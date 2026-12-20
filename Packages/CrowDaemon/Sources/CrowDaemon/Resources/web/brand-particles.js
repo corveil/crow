@@ -207,7 +207,15 @@
       if (host.getAttribute('data-brand-mode') === 'pulse') this.holdSphere(0);
       this.visible = !('IntersectionObserver' in window); // assume on screen without IO
       this.sized = false;
-      cv.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.lose(); });
+      cv.addEventListener('webglcontextlost', (e) => {
+        e.preventDefault();
+        this.lose();
+        // crow#1801: the moment the crow freezes, with a snapshot of the page.
+        if (window.crowDiag) window.crowDiag.contextLost('brand', hostLabel(host));
+      });
+      cv.addEventListener('webglcontextrestored', () => {
+        if (window.crowDiag) window.crowDiag.record('webgl_context_restored', { source: 'brand', host: hostLabel(host) });
+      });
       // `.live` (canvas shown, img hidden) waits for the first drawn frame, so
       // the correct /brand.svg stays up while the mark holds for its color.
       host.appendChild(cv);
@@ -330,6 +338,15 @@
     if (!raf && marks.size && typeof requestAnimationFrame === 'function') raf = requestAnimationFrame(frame);
   }
 
+  // A mark's host for the diagnostic log (crow#1801): `#brand-img`, or its
+  // classes for the hosts without an id (chat's "Working…" ball).
+  function hostLabel(host) {
+    if (!host) return null;
+    if (host.id) return '#' + host.id;
+    const cls = (host.className && typeof host.className === 'string') ? host.className.trim().split(/\s+/).join('.') : '';
+    return cls ? '.' + cls : host.tagName.toLowerCase();
+  }
+
   const byHost = new WeakMap();
   function mount(host) {
     if (!host) return null;
@@ -401,6 +418,8 @@
     color: () => color,
     // The /brand.svg URL for the current color, for imgs made after boot.
     src: () => srcFor(color),
+    // The marks still drawing, by host (web-diag.js snapshots, crow#1801).
+    liveMarks: () => [...marks].filter((m) => m.gl).map((m) => hostLabel(m.host)),
   };
 
   // The empty-state and Disconnected-cover marks ship in index.html; the

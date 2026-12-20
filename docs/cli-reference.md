@@ -1783,6 +1783,19 @@ crow ci-queue start --repo corveil/corveil
 ```
 
 The decisions only you can make arrive as `ciQueueDecision` notifications with buttons, and each button is one of these verbs (`status` lists them under `decisions[].actions[].cli`). Turning it off with `crow ci-queue set --enabled false` stops every queue write at once and leaves each PR as it is.
+
+### `crow web-diag tail`
+
+The web UI's diagnostic log (crow#1801). Every open web UI page sends `crowd` a snapshot about every 60 s and an event for each WebGL context loss, visibility change, `pagehide` / `pageshow`, `online` / `offline` and `/rpc` connect or drop. `crowd` appends them to `~/.local/share/crow/web-diag.jsonl` (2 MiB, one rotated generation in `web-diag.jsonl.1`). It exists for a browser with no inspector attached, such as an iPad: when the operator says "it just happened", read what led up to it.
+
+```bash
+crow web-diag tail                                  # the newest 200 events, oldest first, plus one row per page load
+crow web-diag tail --since 15m                      # what crowd received in the last 15 minutes
+crow web-diag tail --type webgl_context_lost        # every context loss, each with a snapshot of that moment
+crow web-diag tail --client lq3x9a2b --since 2h --limit 1000   # one page load (an id prefix works)
+```
+
+Each event has `type`, `client_id` (one page load), `ua`, `ts` (the browser's clock), `t` (ms since that page loaded) and `received_at` (`crowd`'s clock, which `--since` filters on). A `snapshot` carries `dom`, `chat_log`, `agent_log`, `sidebar_rows`, `animations` (`document.getAnimations()`), `canvases`, `brand_marks` (the particle marks still drawing), the sidebar rebuilds and chat pages, resets and events since the last snapshot, `stalls` and `stall_max_ms` (animation-frame gaps over 250 ms while visible), `memory` (Chromium only) and `view` (`session_id`, `kind`, `sidebar_open`). A `webgl_context_lost` names its `source` (`brand` with the mark's `host`, or `xterm`), the `visibility` and a `snapshot`. No prompts, transcript text or keys are logged.
 ### `crow attribution`
 
 Print the finished Crow footer line for a review or an authored artifact, naming the model as well as the harness (CROW-1533). Skills call this when they post, then paste its output verbatim at the end of the body.

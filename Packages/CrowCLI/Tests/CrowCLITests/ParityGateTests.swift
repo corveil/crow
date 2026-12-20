@@ -397,6 +397,9 @@ struct ParityGateTests {
         "run-setup",
         "set-config",
         "set-pinned",
+        // crow#1801: the web client's own diagnostic batches. Only the page can
+        // measure what it sends; `crow web-diag tail` reads the log back.
+        "web-diag",
     ]
 
     @Test("The set of writes with no CLI path is exactly the pinned list")

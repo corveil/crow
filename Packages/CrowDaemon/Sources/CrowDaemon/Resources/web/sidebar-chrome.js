@@ -111,7 +111,9 @@ function syncDisconnectCover() {
   const cover = document.getElementById('conn-cover');
   if (cover) {
     const appearing = cover.hidden && disconnectCoverShown;
+    const leaving = !cover.hidden && !disconnectCoverShown;
     cover.hidden = !disconnectCoverShown;
+    if ((appearing || leaving) && window.crowDiag) window.crowDiag.coverChanged(appearing);
     // CROW-1471/1517: each appearance restarts the pulsing particle ball. It
     // never forms the crow: a finished crow reads as "all fine".
     if (appearing && window.crowBrand) window.crowBrand.pulse(document.getElementById('conn-cover-brand'));

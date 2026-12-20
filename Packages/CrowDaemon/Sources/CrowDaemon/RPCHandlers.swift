@@ -87,6 +87,10 @@ func makeCommandRouter(
     // The CI queue controller (crow#1787). Nil: `get-ci-queue` reports the
     // flag only and `ci-queue-control` answers with an application error.
     ciQueue: CIQueueController? = nil,
+    // The web client's diagnostic log (crow#1801). Nil, the default, keeps a
+    // test router off `~/.local/share/crow`: `web-diag` and `list-web-diag`
+    // then answer with an application error. Production passes `.live`.
+    webDiag: WebDiagLog? = nil,
     fallback: CommandRouter? = nil
 ) -> CommandRouter {
     // First-wins on a key collision. Groups are disjoint today; the uniquing
@@ -151,5 +155,6 @@ func makeCommandRouter(
     handlers.merge(makeClaudeAuthHandlers(service: claudeAuth)) { existing, _ in existing }
     handlers.merge(makeAgentEventsHandlers(store: agentEventStore, appState: appState)) { existing, _ in existing }
     handlers.merge(makeCIQueueHandlers(controller: ciQueue, devRoot: devRoot)) { existing, _ in existing }
+    handlers.merge(makeWebDiagHandlers(log: webDiag)) { existing, _ in existing }
     return CommandRouter(handlers: handlers, fallback: fallback)
 }

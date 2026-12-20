@@ -568,6 +568,12 @@ function applyChatPage(st, res) {
   // came later (answered in the terminal) from one already in the backlog.
   st.pageSeq = (st.pageSeq || 0) + 1;
   const events = res.events || [];
+  // crow#1801: Chat's re-render work per diagnostic snapshot.
+  if (window.crowDiag) {
+    window.crowDiag.count('chat_pages');
+    if (res.reset) window.crowDiag.count('chat_resets');
+    if (events.length) window.crowDiag.count('chat_events', events.length);
+  }
   if (log && events.length) {
     const pinned = res.reset || chatNearBottom(log);
     if (res.reset && st.truncated) {

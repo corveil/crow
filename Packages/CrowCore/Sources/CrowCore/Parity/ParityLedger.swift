@@ -464,6 +464,17 @@ public enum ParityLedger {
         .read("get-ci-queue", cli: "ci-queue status"),
         .write("ci-queue-set", cli: "ci-queue set"),
         .write("ci-queue-control", cli: "ci-queue hold"),
+        // crow#1801: the web client's diagnostic log. Un-gated on `/rpc`: the
+        // client that needs it is an iPad, and the events carry counts, ids
+        // and timings only.
+        .write(
+            "web-diag",
+            noCLI: """
+                The web client's own batch append (web-diag.js): counts, ids and \
+                timings from the page that sends it, which only that page can \
+                measure. Agents read the log with `crow web-diag tail`.
+                """),
+        .read("list-web-diag", cli: "web-diag tail"),
         // CROW-809. Un-gated on `/rpc`: the payloads carry no credential, since
         // the per-workspace gateway is excluded from them rather than gated.
         .read("workspace-list", cli: "workspace list"),

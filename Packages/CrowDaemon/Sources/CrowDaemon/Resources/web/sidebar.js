@@ -495,6 +495,8 @@ function renderSidebar() {
   const sig = sidebarSignature();
   if (sig === lastSidebarSig) return; // nothing changed — don't repaint
   lastSidebarSig = sig;
+  // crow#1801: rebuilds per diagnostic snapshot.
+  if (window.crowDiag) window.crowDiag.count('sidebar_renders');
   // The phone's ☰ carries the Inbox's count while the sidebar is hidden.
   if (typeof renderInboxBadge === 'function') renderInboxBadge();
   const root = document.getElementById('sidebar');
