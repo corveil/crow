@@ -14,13 +14,22 @@ public struct AgentQueuedMessage: Codable, Sendable, Equatable, Identifiable {
     /// new one). The same id across tries that didn't get an answer, so a
     /// resend after a lost ack is applied once.
     public var commandID: UUID
+    /// Who queued it, as crowd's input route names an origin: `session` when
+    /// another Crow session did (`crow send --queue` with `from_session`,
+    /// crow#1812). Nil for the operator. It goes with the entry, so the
+    /// session's attention record counts it as that sender's when it is sent.
+    public var origin: String?
 
-    public init(id: UUID, text: String, attachments: [String] = [], queuedAt: Date, commandID: UUID? = nil) {
+    public init(
+        id: UUID, text: String, attachments: [String] = [], queuedAt: Date, commandID: UUID? = nil,
+        origin: String? = nil
+    ) {
         self.id = id
         self.text = text
         self.attachments = attachments
         self.queuedAt = queuedAt
         self.commandID = commandID ?? id
+        self.origin = origin
     }
 
     public init(from decoder: Decoder) throws {
@@ -30,10 +39,11 @@ public struct AgentQueuedMessage: Codable, Sendable, Equatable, Identifiable {
         attachments = (try? c.decodeIfPresent([String].self, forKey: .attachments)) ?? nil ?? []
         queuedAt = (try? c.decodeIfPresent(Date.self, forKey: .queuedAt)) ?? nil ?? Date(timeIntervalSince1970: 0)
         commandID = (try? c.decodeIfPresent(UUID.self, forKey: .commandID)) ?? nil ?? id
+        origin = (try? c.decodeIfPresent(String.self, forKey: .origin)) ?? nil
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, text, attachments, queuedAt, commandID
+        case id, text, attachments, queuedAt, commandID, origin
     }
 }
 

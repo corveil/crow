@@ -35,6 +35,12 @@ public struct StoreData: Codable, Sendable {
     /// keep their persisted values; only weeks the DB still covers are
     /// overwritten.
     public var managerUsageWeekly: [String: ManagerWeeklyUsage]?
+    /// Durable attention record per session (crow#1812), keyed by session UUID
+    /// string: the session's `attention` copied when it completes, archives,
+    /// has a PR merge, or is deleted. Optional for the same backward-compat
+    /// reason as `hookStates`. Entries deliberately outlive session deletion,
+    /// like `analyticsSnapshots`, and need no telemetry.
+    public var attentionSnapshots: [String: SessionAttentionSnapshot]?
     /// Durable pre-ticket idea list (CROW-1231). Optional so older `store.json`
     /// files lacking the key still decode. Explicitly **not** visited by the
     /// session retention reaper — a parked idea must persist until acted on,
@@ -50,6 +56,7 @@ public struct StoreData: Codable, Sendable {
         analyticsSnapshots: [String: SessionAnalyticsSnapshot]? = nil,
         prAttributions: [String: PRSessionAttribution]? = nil,
         managerUsageWeekly: [String: ManagerWeeklyUsage]? = nil,
+        attentionSnapshots: [String: SessionAttentionSnapshot]? = nil,
         todos: [TodoItem]? = nil
     ) {
         self.sessions = sessions
@@ -60,6 +67,7 @@ public struct StoreData: Codable, Sendable {
         self.analyticsSnapshots = analyticsSnapshots
         self.prAttributions = prAttributions
         self.managerUsageWeekly = managerUsageWeekly
+        self.attentionSnapshots = attentionSnapshots
         self.todos = todos
     }
 }

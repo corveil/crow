@@ -144,6 +144,17 @@ public struct RenameTerminal: ParsableCommand {
     }
 }
 
+/// The Crow session this command runs in (`$CROW_SESSION_ID`), as a
+/// `from_session` param: verbs that write to another session's agent name
+/// their sender with it, so the target's attention record counts the write
+/// as that session's, not the operator's (crow#1812). Nil outside a Crow
+/// session, or when the variable isn't a UUID.
+func callerSession(_ environment: [String: String]) -> JSONValue? {
+    guard let raw = environment["CROW_SESSION_ID"]?.trimmingCharacters(in: .whitespaces),
+          UUID(uuidString: raw) != nil else { return nil }
+    return .string(raw)
+}
+
 /// Send text to a session's agent, or to a terminal tab.
 public struct Send: ParsableCommand {
     public static let configuration = CommandConfiguration(
@@ -174,7 +185,10 @@ public struct Send: ParsableCommand {
             Text for a session's agent terminal is refused when the agent has exited and its \
             pane is back at a shell, since the shell would run it as a command; relaunch the \
             agent, or pass --allow-shell to type into the shell anyway. A bare agent launch \
-            (e.g. "claude --continue": the binary and its flags, nothing else) is allowed into a shell.
+            (e.g. "claude --continue": the binary and its flags, nothing else) is allowed into a shell. \
+            Run inside a Crow session ($CROW_SESSION_ID set, as in a Manager), the send names that \
+            session as its sender (from_session): the target's attention record (get-session \
+            attention) counts it under session, not as one of the operator's touches.
             """)
     @Option(name: .long, help: "Session UUID") var session: String
     @Option(name: .long, help: "Terminal UUID to type into (default: the session's agent)")
@@ -202,8 +216,12 @@ public struct Send: ParsableCommand {
         try AgentWait.validateTimeout(timeout)
     }
 
-    /// The `send` params.
-    var params: [String: JSONValue] {
+    /// The `send` params, with this process's environment.
+    var params: [String: JSONValue] { params(environment: ProcessInfo.processInfo.environment) }
+
+    /// The `send` params. Run inside a Crow session, the send names it as
+    /// its sender (`from_session`, crow#1812).
+    func params(environment: [String: String]) -> [String: JSONValue] {
         var params: [String: JSONValue] = [
             "session_id": .string(session),
             "text": .string(text),
@@ -211,6 +229,7 @@ public struct Send: ParsableCommand {
         if let terminal { params["terminal_id"] = .string(terminal) }
         if queue { params["mode"] = .string("queue") }
         if allowShell { params["allow_shell"] = .bool(true) }
+        if let caller = callerSession(environment) { params["from_session"] = caller }
         return params
     }
 

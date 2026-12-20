@@ -366,6 +366,29 @@ import CrowPersistence
         #expect(resp.result?["action"]?.stringValue == "fixChecks")
     }
 
+    /// crow#1812: `crow quick-action` run inside a Crow session passes its
+    /// id as `from_session`; anything but a UUID is refused before dispatch.
+    @Test @MainActor func quickActionValidatesFromSession() async {
+        let appState = AppState()
+        let session = Session(name: "s", kind: .work, agentKind: .claudeCode)
+        appState.sessions = [session]
+        let coordinator = AutoRespondCoordinator(
+            appState: appState, providerManager: ProviderManager(),
+            settingsProvider: { AutoRespondSettings() })
+        let r = router(appState: appState, autoRespond: coordinator)
+        let bad = await r.handle(request: JSONRPCRequest(
+            id: 1, method: "quick-action",
+            params: ["session_id": .string(session.id.uuidString), "action": .string("fixChecks"),
+                     "from_session": .string("manager")]))
+        #expect(bad.error?.code == RPCErrorCode.invalidParams)
+        let good = await r.handle(request: JSONRPCRequest(
+            id: 2, method: "quick-action",
+            params: ["session_id": .string(session.id.uuidString), "action": .string("fixChecks"),
+                     "from_session": .string(UUID().uuidString)]))
+        #expect(good.error == nil)
+        #expect(good.result?["dispatched"]?.boolValue == false, "no managed terminal: skipped as before")
+    }
+
     // MARK: quick-action mergePR merges through the daemon (CROW-1598)
 
     /// Answers the merge snapshot query with a green PR and records argv. No
@@ -628,6 +651,37 @@ import CrowPersistence
         let a = resp.result?["sessions"]?.objectValue?[session.id.uuidString]?.objectValue?["analytics"]?.objectValue
         #expect(a?["source"]?.stringValue == "live")
         #expect(num(a?["totalCost"]) == 9.75)
+    }
+
+    /// crow#1812: a deleted session's attention snapshot lives only in
+    /// store.json. `reseed` mirrors it, so after a restart the Attention card
+    /// still counts the PR it merged.
+    @Test @MainActor func reseedSurfacesAttentionSnapshotsOnScorecard() async throws {
+        let sessionID = UUID()
+        var record = SessionAttention(kickoffAt: Date().addingTimeInterval(-3600))
+        record.addTouch(.answer, viaMCP: false, at: Date().addingTimeInterval(-1800))
+        let snapshot = SessionAttentionSnapshot(
+            sessionID: sessionID, kind: .work, agentRuntime: .sdk, capturedAt: Date(), attention: record)
+        let store = JSONStore.temporary()
+        store.mutate { $0.attentionSnapshots = [sessionID.uuidString: snapshot] }
+
+        let appState = AppState()
+        CrowDaemon.reseed(appState, from: store)
+        #expect(appState.attentionSnapshots[sessionID.uuidString] == snapshot)
+
+        let mergedAt = Date().addingTimeInterval(-1)
+        appState.prAttributions["https://github.com/o/r/pull/1"] = PRSessionAttribution(
+            prURL: "https://github.com/o/r/pull/1", repoNameWithOwner: "o/r", prNumber: 1, sessionIDs: [sessionID],
+            state: "MERGED", mergedAt: mergedAt, firstSeenAt: mergedAt, updatedAt: mergedAt)
+        let resp = await router(appState: appState, store: store)
+            .handle(request: JSONRPCRequest(id: 1, method: "get-scorecard"))
+        let attention = try #require(resp.result?["attention"]?.objectValue)
+        let week = try #require(attention["weeks"]?.arrayValue?.last?.objectValue)
+        #expect(week["merged"]?.intValue == 1)
+        #expect(week["merged_untouched"]?.intValue == 0)
+        #expect(num(week["touches_per_merged_pr_median"]) == 1)
+        #expect(week["no_merges"]?.boolValue == false)
+        #expect(attention["coverage"]?.stringValue?.hasPrefix("SDK sessions only") == true)
     }
 
     @Test @MainActor func reseedSurfacesPersistedManagerWeeksOnScorecard() async {

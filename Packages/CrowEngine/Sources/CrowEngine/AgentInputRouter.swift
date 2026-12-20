@@ -42,10 +42,16 @@ public enum AgentInputMode: String, Sendable, CaseIterable {
     }
 }
 
-/// Who is writing to the agent, for the log line.
-public enum AgentInputOrigin: String, Sendable {
-    /// `crow send`, the web composer.
+/// Who is writing to the agent, for the log line and the session's attention
+/// record (crow#1812).
+public enum AgentInputOrigin: String, Sendable, CaseIterable {
+    /// `crow send` from a shell that isn't a Crow session's, the web composer.
     case operatorSend = "operator"
+    /// `crow send` from another Crow session: the CLI passes `from_session`
+    /// when `$CROW_SESSION_ID` is set, as when a Manager drives a coder
+    /// (crow#1812). It goes in as the operator's own send does; only the
+    /// attention record tells the two apart.
+    case session
     /// An MCP client (`send_prompt`, `answer_question`, …).
     case mcp
     /// An auto-respond prompt (CI, a review).
@@ -74,7 +80,23 @@ public enum AgentInputOrigin: String, Sendable {
     /// prompts wait for a runner instead (``AgentInputHold/runnerDetached``),
     /// and the paths that start one themselves (Managers, job runs, reviews,
     /// restart recovery) do so before they deliver.
-    public var startsStoppedRunner: Bool { self == .operatorSend }
+    public var startsStoppedRunner: Bool { self == .operatorSend || self == .session }
+
+    /// How the session's attention record counts an input from here
+    /// (crow#1812): the operator's own and an MCP client's are touches,
+    /// another session's is tallied apart, Crow's own prompts are not counted.
+    /// A quick action counts where the operator clicks it (`quick-action`),
+    /// not here: Crow's own auto-rebase and CI-queue dispatches send it too.
+    public var attentionSource: AttentionSource {
+        switch self {
+        case .operatorSend: .operator
+        case .mcp: .mcp
+        case .session: .session
+        case .autoRespond, .quickAction, .heldPrompt, .mergeNotice, .scheduledJob, .workOnIssue, .autoDispatch,
+             .scratch:
+            .automation
+        }
+    }
 }
 
 /// The way into a session's agent right now.
@@ -245,6 +267,11 @@ public final class AgentInputRouter {
     public let runtime: (any AgentRuntimeControl)?
     public let requests: (any AgentRuntimeRequestSource)?
     public let terminal: TerminalIO
+    /// Where the inputs that reach an SDK session's agent are counted
+    /// (crow#1812): each message, answer, approval and stop, by origin. Nil
+    /// counts nothing (the app, and the routers that only carry Crow's own
+    /// prompts).
+    public var attention: SessionAttentionRecorder?
     private let newCommandID: @Sendable () -> UUID
     private let now: @Sendable () -> Date
 
@@ -253,6 +280,7 @@ public final class AgentInputRouter {
         runtime: (any AgentRuntimeControl)?,
         requests: (any AgentRuntimeRequestSource)? = nil,
         terminal: TerminalIO = .live,
+        attention: SessionAttentionRecorder? = nil,
         newCommandID: @escaping @Sendable () -> UUID = { UUID() },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
@@ -260,6 +288,7 @@ public final class AgentInputRouter {
         self.runtime = runtime
         self.requests = requests
         self.terminal = terminal
+        self.attention = attention
         self.newCommandID = newCommandID
         self.now = now
     }
@@ -433,7 +462,21 @@ public final class AgentInputRouter {
             throw AgentInputError.notDelivered(why)
         }
         CrowLog.info("[AgentInput] \(origin.rawValue) → SDK session \(sessionID.uuidString) accepted (\(mode.rawValue), \(message.count) chars, \(attachments.count) attachment(s), command \(commandID.uuidString.lowercased()))")
+        attention?.noteInput(
+            sessionID: sessionID, .message(Self.delivery(mode: mode, turnRunning: info.turnState == "running")),
+            origin: origin)
         return commandID
+    }
+
+    /// How a message went in, for the attention record (crow#1812): one
+    /// queued (crowd's queue, or `mode: queue`) is `queue` whether or not a
+    /// turn ran when it went; one steered is `steer` into a running turn and
+    /// `start` otherwise.
+    nonisolated static func delivery(mode: AgentInputMode, turnRunning: Bool) -> AgentMessageDelivery {
+        switch mode {
+        case .queue: .queue
+        case .steer: turnRunning ? .steer : .start
+        }
     }
 
     /// A runner in this state is started again for the operator's message:
@@ -527,6 +570,8 @@ public final class AgentInputRouter {
             throw AgentInputError.notDelivered("The SDK runtime didn't take the answer: \(error.localizedDescription)")
         }
         CrowLog.info("[AgentInput] \(origin.rawValue) answered \(requestID) of SDK session \(sessionID.uuidString): \(response.decision.rawValue)")
+        // A question's answer carries `answers`; an approval's decision doesn't.
+        attention?.noteInput(sessionID: sessionID, response.answers != nil ? .answer : .approval, origin: origin)
     }
 
     // MARK: - Answers by command id
@@ -600,6 +645,7 @@ public final class AgentInputRouter {
                 "The SDK runtime didn't take the \(force ? "force stop" : "interrupt"): \(error.localizedDescription)")
         }
         CrowLog.info("[AgentInput] \(origin.rawValue) \(force ? "force-stopped" : "interrupted") SDK session \(sessionID.uuidString)")
+        attention?.noteInput(sessionID: sessionID, .stop, origin: origin)
         return force ? .forceStopped : .interruptRequested
     }
 
@@ -643,6 +689,7 @@ public final class AgentInputRouter {
             throw AgentInputError.notDelivered("The SDK runtime didn't take the task stop: \(error.localizedDescription)")
         }
         let stopped = outcomes.filter(\.stopped).count
+        if !outcomes.isEmpty { attention?.noteInput(sessionID: sessionID, .stop, origin: origin) }
         CrowLog.info("[AgentInput] \(origin.rawValue) stopped \(stopped) of \(outcomes.count) task(s) "
             + "(\(taskID ?? "all")) of SDK session \(sessionID.uuidString)")
         return outcomes

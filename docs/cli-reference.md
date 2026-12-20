@@ -150,6 +150,28 @@ SDK sessions also carry these fields. Terminal sessions never have them.
 | `latest_run_completed_at` | ISO 8601: when the latest run ended, or `null` |
 | `unseen_completion`       | `true` when the latest run completed (not interrupted or cancelled) after the operator last opened the session ([`crow mark-session-visited`](#crow-mark-session-visited)), or after the session was created when it was never opened, so a session started in the background flags its first finished run |
 
+An SDK session's `attention` is how often it needed the operator (crow#1812). It is `null` for a terminal session, whose inputs Crow can't count. Don't confuse it with the `attention` string on `list-sessions` rows, which names a pending notification.
+
+```json
+{"measured": true, "kickoff_at": "2026-12-14T09:00:00Z", "touches": 3,
+ "by_kind": {"message": 2, "answer": 1, "approval": 0, "stop": 0, "quick_action": 0},
+ "messages": {"start": 1, "steer": 1, "queue": 0}, "via_mcp": 1, "session": 4,
+ "first_touch_at": "2026-12-14T09:40:00Z", "last_touch_at": "2026-12-14T11:05:00Z",
+ "asks": {"opened": 2, "resolved": 1, "open": 1, "wait_total_s": 412.5, "wait_longest_s": 300, "open_wait_s": 300}}
+```
+
+| Field | Meaning |
+| ----- | ------- |
+| `measured` | `true` once Crow saw the session's kickoff (its first message). A session started before crow#1812 never is, and the Scorecard leaves it out |
+| `kickoff_at` | When the kickoff went in. The kickoff is never a touch, whoever sent it |
+| `touches` | Inputs from the operator after the kickoff: the web, `crow send` and `crow quick-action` outside a Crow session, and MCP |
+| `by_kind` | Touches by kind. `message` is a message (`messages` splits it into `start`, a new turn; `steer`, into a running turn; and `queue`, sent from the queue), `answer` a question's answer, `approval` an approval's decision, `stop` a Stop or a task stop, `quick_action` a PR quick action |
+| `via_mcp` | How many of the touches came in over MCP; they are in `touches` too |
+| `session` | Inputs from another Crow session (a Manager's `crow send`): not touches |
+| `asks` | The "needs you" asks (approvals and questions). `wait_total_s` and `wait_longest_s` count each resolved ask's wait, and an open ask's wait so far (`open_wait_s`) |
+
+Crow's own inputs (auto-respond, held prompts, merge notices, jobs, `work-on-issue`, auto-dispatch, Scratch) aren't counted. The record is copied into a durable snapshot when the session completes or is archived, when a PR of its merges, and before it is deleted, with or without telemetry, for the Scorecard's Attention card ([`crow get-scorecard`](#crow-get-scorecard)).
+
 It also reports which gateway the session launches with, so a rejected credential can be traced without starting a session:
 
 | Field              | Meaning                                                                       |
@@ -1964,6 +1986,14 @@ crow send --session <sdk-session-uuid> "Also run the linter before you push."
 crow send --session <sdk-session-uuid> --queue "When you're done, summarise what changed."
 ```
 
+Run inside a Crow session, `crow send` passes `$CROW_SESSION_ID` as `from_session` (crow#1812). crowd treats that send as the session's (a Manager driving a coder), not the operator's: it goes in the same way, but the target's `attention` record ([`crow get-session`](#crow-get-session)) counts it under `session`, never as a touch. An SDK send's output adds `origin`: `session` for such a send, otherwise `operator`. A `from_session` that isn't a UUID is refused. A queued message keeps its origin until crowd sends it.
+
+```bash
+# In a Manager's terminal, CROW_SESSION_ID is the Manager's id:
+crow send --session <sdk-session-uuid> "Rebase on main, then push."
+# → {"command_id": "…", "mode": "steer", "origin": "session", "route": "sdk", "sent": true}
+```
+
 An SDK session whose runner has stopped (a completed session left idle, say) gets a new runner that resumes its conversation, then the text; the session keeps its status. `--queue` starts it the same way unless the session's queue is paused, and `--wait-ready` sends at once instead of waiting for a stopped runner to come up on its own. The send's RPC allows 90 seconds for the start. It refuses text while its runner is starting or reconnecting, once the session is archived, and while its agent waits on an approval or a question, since the text would not answer it: the error names the open request and points at [`crow approve`](#crow-approve) and [`crow answer-question`](#crow-answer-question). `--terminal` still types into an SDK session's Shell tab, but naming its agent terminal is refused, so a second agent never resumes the same conversation. `--queue` doesn't go with `--terminal`.
 
 `--wait-ready` waits until the session's agent is `idle` (see `agent_state` under [`crow get-session`](#crow-get-session)) before pasting, so the text can't land in a shell or a half-drawn TUI. It fails with an error, and sends nothing, when the agent exits first or `--timeout` passes. `--wait-ack` waits after the paste until the agent picks the text up — `agent_state` moves to `working` (or `waiting_permission`), or `last_prompt_at` changes — and adds `"accepted": true` to the output. On timeout it prints `"accepted": false` and exits non-zero. If the agent was already busy before the send, only a new `last_prompt_at` counts. Both flags need the agent as the target: leave `--terminal` off, or set it to `agent_terminal_id`; on an SDK session leave it off. They read the same `agent_state` and `last_prompt_at` for SDK sessions, where crowd derives `agent_state` from the runtime (#1621). Should a crowd report none for one, the CLI reads its runner instead (`starting` while it connects, `waiting_permission` while it holds a request, else `working` or `idle` by `agent_runner.turn_state`). On an SDK session `--wait-ack` takes the runner's ack of the message as the pick-up and adds `"accepted_by": "runtime"`: the message is in the conversation (steering the turn, or queued for the next), with no composer to sit in, so a busy agent needs no new `last_prompt_at`. `--timeout` applies to each wait separately.
@@ -2334,6 +2364,31 @@ crow get-scorecard | jq '{telemetryEnabled, snapshotCount}'
 Takes no flags. The result object **is** the scorecard — grade, weekly rollups, baseline medians, per-session rows, and Manager usage weeks — not a wrapper around one. Grading runs daemon-side so the CLI, web, and desktop can never drift apart.
 
 With telemetry disabled the result is an empty shell; check `telemetryEnabled` and `snapshotCount` before reading grades. All timestamps are **epoch milliseconds**, not ISO 8601.
+
+The `attention` block (crow#1812) measures how often sessions needed you, per merged PR. It is computed from the sessions' attention records and their snapshots, so it is there with telemetry off too. Its keys are snake_case, unlike the rest of the scorecard. `weeks` runs oldest first: the last row is this week, so `jq '.attention.weeks[-1]'` reads it.
+
+```bash
+crow get-scorecard | jq '.attention.weeks[-1]'
+# → {"week_start": "2026-12-14", "week_start_millis": 1797206400000, "merged": 3, "merged_untouched": 1,
+#    "not_measured": 0, "untouched_share": 0.3333333333333333, "touches_per_merged_pr_median": 2,
+#    "touches_per_merged_pr_mean": 2.3333333333333335, "asks": 4, "needs_you_wait_p50_s": 30, "needs_you_wait_p90_s": 86,
+#    "no_merges": false}
+```
+
+| Key | Meaning |
+| --- | ------- |
+| `weeks[]` | This ISO week (Monday start, local time) and the four before it |
+| `merged` | Merged PRs this week with at least one measured SDK session behind them. A PR is the unit: a session behind two merged PRs counts for each |
+| `merged_untouched` | Of those, the PRs whose sessions you never touched after the kickoff |
+| `not_measured` | Merged PRs this week with no measured session behind them (terminal sessions, Managers, sessions from before crow#1812). Left out of every rate |
+| `untouched_share` | `merged_untouched / merged` |
+| `touches_per_merged_pr_median`, `_mean` | Touches per merged PR, summed over its measured sessions |
+| `asks` | Resolved "needs you" asks of those sessions |
+| `needs_you_wait_p50_s`, `_p90_s` | Percentiles of those asks' waits, in seconds |
+| `no_merges` | `true` for a week with no measured merges. Its rates are `null`, never zero |
+| `baseline` | The median of each rate over the prior four weeks that had merges, with `weeks_available` (0 to 4) |
+| `coverage` | What is measured: SDK sessions only |
+
 
 ### `crow rebuild-scorecard`
 
@@ -3166,6 +3221,8 @@ crow quick-action --session <uuid> --action fixChecks
 | `--via-agent` | no     | `mergePR` only: send the merge prompt to the agent instead of merging directly  |
 
 Returns `{"dispatched": true, "action": "..."}` on success. A **skipped** dispatch is reported as `{"dispatched": false, "action": "...", "reason": "..."}` with a **zero** exit code — the RPC succeeded, the session just had no managed terminal, no ready surface, or no linked PR. Scripts must branch on `dispatched`, not the exit code.
+
+Run inside a Crow session, `crow quick-action` passes `$CROW_SESSION_ID` as `from_session`, as `crow send` does: a dispatched action counts in the target's `attention` record as the session's, not as the operator's touch (crow#1812). A direct `mergePR` isn't counted.
 
 `addressChanges`, `fixChecks`, and `fixConflicts` are refused on a **review** session (`reason: "a reviewer can't modify the branch under review — use Re-review instead"`); use `reReview` there.
 

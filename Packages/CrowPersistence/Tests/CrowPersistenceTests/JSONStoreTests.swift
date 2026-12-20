@@ -487,3 +487,52 @@ import Testing
     #expect(store.data.sessions.count == 2)
     #expect(store.data.sessions.contains { $0.name == "theirs" })
 }
+
+// crow#1812: a store written before the attention record (no `attention` on
+// its sessions, no `attentionSnapshots`) loads with neither, and never trips
+// the corrupt-store backup path.
+@Test func storeDataDecodesWithoutAttentionFields() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let legacyJSON = """
+    {
+      "sessions": [{"id": "8B0C3D2E-1111-4222-8333-944455556666", "name": "w", "status": "active",
+                    "createdAt": "2026-12-01T10:00:00Z", "updatedAt": "2026-12-01T10:00:00Z"}],
+      "worktrees": [],
+      "links": [],
+      "terminals": []
+    }
+    """
+    try legacyJSON.data(using: .utf8)!.write(to: dir.appendingPathComponent("store.json"))
+
+    let store = JSONStore(directory: dir)
+    #expect(store.data.sessions.count == 1)
+    #expect(store.data.sessions.first?.attention == nil)
+    #expect(store.data.attentionSnapshots == nil)
+}
+
+// crow#1812: a session's attention record and its durable snapshot survive a
+// relaunch (a new store over the same directory).
+@Test func attentionRoundTripsAcrossReload() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    // Whole-second dates: the store encodes dates as ISO8601.
+    var record = SessionAttention(kickoffAt: Date(timeIntervalSince1970: 1_800_000_000))
+    record.addTouch(.answer, viaMCP: true, at: Date(timeIntervalSince1970: 1_800_000_060))
+    record.openAsk("request:claude:toolu_1", at: Date(timeIntervalSince1970: 1_800_000_120))
+    var session = Session(name: "w", agentRuntime: .sdk, createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+                          updatedAt: Date(timeIntervalSince1970: 1_800_000_000))
+    session.attention = record
+    let snapshot = try #require(SessionAttentionSnapshot(session, at: Date(timeIntervalSince1970: 1_800_000_200)))
+
+    let store = JSONStore(directory: dir)
+    store.mutate { data in
+        data.sessions = [session]
+        data.attentionSnapshots = [session.id.uuidString: snapshot]
+    }
+
+    let reloaded = JSONStore(directory: dir)
+    #expect(reloaded.data.sessions.first?.attention == record)
+    #expect(reloaded.data.attentionSnapshots?[session.id.uuidString] == snapshot)
+}

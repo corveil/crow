@@ -75,10 +75,20 @@ func makeSnapshotHandlers(
         // Read-only and always local (same posture as get-state).
         "get-scorecard": { _ in
             let dto = await MainActor.run { () -> ScorecardDTO in
+                let now = Date()
                 let model = ScorecardModel.build(
                     snapshots: Array(appState.analyticsSnapshots.values),
                     attributions: Array(appState.prAttributions.values),
-                    now: Date(),
+                    now: now,
+                    calendar: .current
+                )
+                // How often merged work needed the operator (crow#1812):
+                // PR attributions and attention records, no telemetry.
+                let attention = AttentionScorecard.build(
+                    attributions: Array(appState.prAttributions.values),
+                    snapshots: Array(appState.attentionSnapshots.values),
+                    sessions: appState.sessions,
+                    now: now,
                     calendar: .current
                 )
                 let telemetryEnabled = ConfigStore.loadConfig(devRoot: devRoot)?.telemetry.enabled ?? false
@@ -95,7 +105,8 @@ func makeSnapshotHandlers(
                     managerNames: Dictionary(
                         appState.managerSessions.map { ($0.id, $0.name) },
                         uniquingKeysWith: { first, _ in first }),
-                    captureStatus: appState.telemetryCaptureStatus
+                    captureStatus: appState.telemetryCaptureStatus,
+                    attention: attention
                 )
             }
             do {

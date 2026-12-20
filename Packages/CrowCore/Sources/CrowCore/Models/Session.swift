@@ -34,6 +34,13 @@ public struct Session: Identifiable, Codable, Sendable {
     // completion (`unseen_completion` on SDK sessions). Nil until the first
     // visit, and for every row written before this field existed.
     public var lastVisitedAt: Date?
+    // How often this session needed the operator (crow#1812): the touches
+    // after its kickoff, other sessions' sends, and the "needs you" asks with
+    // their waits. Recorded for SDK sessions only, by crowd's input route and
+    // its event store. Nil until the first thing is counted, and for every row
+    // written before this field existed. Decoded tolerantly: a malformed record
+    // reads as none.
+    public var attention: SessionAttention?
     // The prompts a scheduled job's SDK run sends, one turn each (crow#1633),
     // as the job held them when the run started. Kept on the session so a
     // `crow job edit` mid-run doesn't change a running run, and so a crowd
@@ -378,6 +385,7 @@ public struct Session: Identifiable, Codable, Sendable {
         agentEffort: String? = nil,
         agentQueue: AgentMessageQueueState? = nil,
         lastVisitedAt: Date? = nil,
+        attention: SessionAttention? = nil,
         jobPrompts: [String]? = nil,
         resumeByID: Bool = false,
         ticketURL: String? = nil,
@@ -415,6 +423,7 @@ public struct Session: Identifiable, Codable, Sendable {
         self.agentEffort = agentEffort
         self.agentQueue = agentQueue
         self.lastVisitedAt = lastVisitedAt
+        self.attention = attention
         self.jobPrompts = jobPrompts
         self.resumeByID = resumeByID
         self.ticketURL = ticketURL
@@ -475,6 +484,7 @@ public struct Session: Identifiable, Codable, Sendable {
         agentQueue = (try? container.decodeIfPresent(AgentMessageQueueState.self, forKey: .agentQueue)) ?? nil
         // Tolerant too: a wrong-typed value reads as never visited.
         lastVisitedAt = (try? container.decodeIfPresent(Date.self, forKey: .lastVisitedAt)) ?? nil
+        attention = (try? container.decodeIfPresent(SessionAttention.self, forKey: .attention)) ?? nil
         jobPrompts = (try? container.decodeIfPresent([String].self, forKey: .jobPrompts)) ?? nil
 
         resumeByID = (try? container.decodeIfPresent(Bool.self, forKey: .resumeByID)) ?? nil ?? false

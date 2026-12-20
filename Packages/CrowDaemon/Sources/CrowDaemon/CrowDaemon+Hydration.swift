@@ -141,6 +141,10 @@ extension CrowDaemon {
         // store.json stay invisible on the cold / telemetry-off path — the very
         // #745 empty-state invisibility this restores.
         appState.managerUsageWeekly = data.managerUsageWeekly ?? [:]
+        // And the attention snapshots (crow#1812): `get-scorecard`'s Attention
+        // card reads `appState.attentionSnapshots`, so a deleted session's
+        // record must come back after a restart.
+        appState.attentionSnapshots = data.attentionSnapshots ?? [:]
     }
 
     /// Mirror the config-derived `AppState` fields the desktop app syncs in

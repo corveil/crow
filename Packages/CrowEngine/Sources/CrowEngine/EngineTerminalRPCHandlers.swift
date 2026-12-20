@@ -414,6 +414,21 @@ func makeEngineTerminalHandlers(
                 }
                 requestedTerminal = id
             }
+            // crow#1812: `crow send` run inside a Crow session passes its
+            // `$CROW_SESSION_ID` as `from_session`. That send is another
+            // session's (a Manager driving a coder), not the operator's: it
+            // goes in the same way, and the attention record tallies it as
+            // `session`, never as a touch.
+            let sender: AgentInputOrigin
+            switch params["from_session"] {
+            case nil, .null?:
+                sender = .operatorSend
+            case let value?:
+                guard let raw = value.stringValue, UUID(uuidString: raw) != nil else {
+                    throw RPCError.invalidParams("from_session must be a session UUID")
+                }
+                sender = .session
+            }
             // How an SDK session takes a message that arrives mid-turn.
             var mode = AgentInputMode.steer
             if let raw = params["mode"], raw != .null {
@@ -450,14 +465,15 @@ func makeEngineTerminalHandlers(
                 if mode == .queue, let queue = await MainActor.run(body: { capturedService.agentQueue }) {
                     return try await enqueueAgentMessage(
                         queue: queue, sessionID: sessionID, text: text, attachments: attachmentNames,
-                        id: commandID ?? UUID())
+                        id: commandID ?? UUID(), origin: sender)
+                    .merging(["origin": .string(sender.rawValue)]) { first, _ in first }
                 }
                 // One user message, in `mode`. Refused while a request is open.
                 let receipt: AgentInputReceipt
                 do {
                     let files = try AgentAttachments.resolve(sessionID: sessionID, names: attachmentNames)
                     receipt = try await router.deliver(
-                        sessionID: sessionID, text: text, mode: mode, origin: .operatorSend, commandID: commandID,
+                        sessionID: sessionID, text: text, mode: mode, origin: sender, commandID: commandID,
                         attachments: files)
                 } catch let error as AgentAttachments.Problem {
                     throw RPCError.invalidParams(error.localizedDescription)
@@ -466,7 +482,7 @@ func makeEngineTerminalHandlers(
                 }
                 // The operator sent: a queue held by a Stop goes on after it.
                 await MainActor.run { capturedService.agentQueue?.resume(sessionID: sessionID) }
-                return ["sent": .bool(true)].merging(receipt.json) { first, _ in first }
+                return ["sent": .bool(true), "origin": .string(sender.rawValue)].merging(receipt.json) { first, _ in first }
             case .terminal(let id):
                 guard attachmentNames.isEmpty else {
                     throw RPCError.invalidParams("attachments go to SDK sessions only")

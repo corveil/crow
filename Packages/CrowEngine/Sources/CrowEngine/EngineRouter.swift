@@ -75,9 +75,12 @@ public func makeEngineRouter(_ ctx: EngineContext) -> CommandRouter {
     // closure is the same one the daemon's pre-split merges used, so a future
     // overlap keeps the earlier registration rather than silently swapping bodies.
     var handlers: [String: CommandRouter.Handler] = [:]
-    // One input route for every RPC that writes to an agent (crow#1623).
+    // One input route for every RPC that writes to an agent (crow#1623). It
+    // counts what reaches an SDK session's agent in the session's attention
+    // record (crow#1812).
     let inputRouter = AgentInputRouter(
-        appState: ctx.appState, runtime: ctx.agentRuntime, requests: ctx.agentRequests)
+        appState: ctx.appState, runtime: ctx.agentRuntime, requests: ctx.agentRequests,
+        attention: ctx.sessionService.attention)
     handlers.merge(
         makeEngineSessionHandlers(
             appState: ctx.appState, store: ctx.store,

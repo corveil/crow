@@ -122,6 +122,9 @@ function renderScorecard(root) {
   // gate is meant to fix (#745) — same condition the desktop view used.
   if (!data.snapshotCount && !manager.length) {
     root.appendChild(scorecardEmpty(data));
+    // The Attention card needs no telemetry (crow#1812): it is built from PR
+    // attributions and the sessions' attention records, so it shows here too.
+    if (data.attention) root.appendChild(attentionCardEl(data.attention, data));
     return;
   }
 
@@ -133,6 +136,8 @@ function renderScorecard(root) {
 
   wrap.appendChild(combinedCardEl(data.currentWeek));
   wrap.appendChild(baselineCardEl(data));
+  // Tolerates a daemon predating crow#1812, whose `get-scorecard` has no such block.
+  if (data.attention) wrap.appendChild(attentionCardEl(data.attention, data));
   wrap.appendChild(displayedStatsEl(data.currentWeek));
   if (manager.length) wrap.appendChild(managerUsageEl(manager));
   if (data.priorWeeks.length) wrap.appendChild(priorWeeksEl(data.priorWeeks));
@@ -291,6 +296,74 @@ function comparisonRowEl(name, current, baseline, higherIsBetter, fmt) {
   row.appendChild(arrow);
   row.appendChild(el('span', 'score-comparison-baseline', fmt(baseline)));
   return row;
+}
+
+// ===== Attention (crow#1812) =====
+// How often merged work needed the operator: the share of merged session PRs
+// with no touch after their kickoff, touches per merged PR, and how long a
+// "needs you" ask waited. Built by the daemon's one `AttentionScorecard`
+// (snake_case keys, as `crow get-scorecard | jq .attention` reads them). The
+// operator's own trend on this machine, against their trailing 4-week median:
+// it names no one and ranks nothing (ADR 0008).
+function fmtTouches(v) {
+  const n = Number(v);
+  return n === Math.round(n) ? n.toFixed(0) : n.toFixed(1);
+}
+function fmtWait(seconds) { return seconds == null ? 'no asks' : fmtTime(seconds); }
+
+function attentionCardEl(att, data) {
+  const body = [scoreLabel('Attention — how often merged work needed you')];
+  const weeks = att.weeks || [];
+  const wk = weeks.length ? weeks[weeks.length - 1] : null;
+  if (!wk || wk.no_merges) {
+    // Absence isn't a zero: a week with no merges has no rates.
+    body.push(el('div', 'score-attention-none score-muted', 'No merges this week.'));
+  } else {
+    const chips = el('div', 'score-chips');
+    chips.appendChild(statChipEl('Merged', String(wk.merged)));
+    chips.appendChild(statChipEl('Untouched', fmtPct(wk.untouched_share),
+      wk.merged_untouched + ' of ' + wk.merged + ' merged with no touch after the kickoff'));
+    chips.appendChild(statChipEl('Touches / PR', fmtTouches(wk.touches_per_merged_pr_median), 'Median'));
+    chips.appendChild(statChipEl('Touches / PR (mean)', fmtTouches(wk.touches_per_merged_pr_mean)));
+    chips.appendChild(statChipEl('Needs-you wait p50', fmtWait(wk.needs_you_wait_p50_s)));
+    chips.appendChild(statChipEl('Needs-you wait p90', fmtWait(wk.needs_you_wait_p90_s)));
+    body.push(chips);
+  }
+  if (wk && wk.not_measured > 0) {
+    body.push(el('div', 'score-muted',
+      wk.not_measured + ' merged PR' + (wk.not_measured === 1 ? '' : 's') +
+      ' this week not measured: Crow didn\'t see ' + (wk.not_measured === 1 ? 'its session' : 'their sessions') +
+      ' from the kickoff.'));
+  }
+  const b = att.baseline || { weeks_available: 0 };
+  const total = (data && data.baselineWeekCount) || 4;
+  if (!b.weeks_available) {
+    body.push(el('div', 'score-muted', 'Baseline building — 0 of ' + total + ' weeks with merges.'));
+  } else if (wk && !wk.no_merges) {
+    body.push(el('div', 'score-sub', 'vs. your trailing ' + total + '-week median (' + b.weeks_available +
+      ' week' + (b.weeks_available === 1 ? '' : 's') + ' with merges)'));
+    const rows = el('div', 'score-comparisons');
+    const add = (name, current, baseline, higherIsBetter, fmt) => {
+      if (baseline == null || current == null) return;
+      rows.appendChild(comparisonRowEl(name, current, baseline, higherIsBetter, fmt));
+    };
+    add('Untouched share', wk.untouched_share, b.untouched_share, true, fmtPct);
+    add('Touches/PR (median)', wk.touches_per_merged_pr_median, b.touches_per_merged_pr_median, false, fmtTouches);
+    add('Touches/PR (mean)', wk.touches_per_merged_pr_mean, b.touches_per_merged_pr_mean, false, fmtTouches);
+    add('Needs-you wait p50', wk.needs_you_wait_p50_s, b.needs_you_wait_p50_s, false, fmtTime);
+    add('Needs-you wait p90', wk.needs_you_wait_p90_s, b.needs_you_wait_p90_s, false, fmtTime);
+    body.push(rows);
+  } else {
+    body.push(el('div', 'score-muted', 'Your normal: ' +
+      (b.untouched_share == null ? '' : fmtPct(b.untouched_share) + ' untouched, ') +
+      (b.touches_per_merged_pr_median == null ? '' : fmtTouches(b.touches_per_merged_pr_median) + ' touches per PR (median), ') +
+      'over ' + b.weeks_available + ' week' + (b.weeks_available === 1 ? '' : 's') + ' with merges.'));
+  }
+  body.push(el('div', 'score-attention-coverage score-muted',
+    (att.coverage || '') + ' Your own trend on this machine: it names no one and ranks nothing.'));
+  const card = scoreCard(body);
+  card.classList.add('score-attention');
+  return card;
 }
 
 function displayedStatsEl(week) {

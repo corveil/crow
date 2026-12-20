@@ -432,7 +432,9 @@ public struct QuickActionCmd: ParsableCommand {
         On a GitHub session, mergePR merges through the daemon after re-checking \
         the PR, with no agent involved, and prints {"direct": true, "result": \
         "merged|refused|branch_updating|merge_failed", …}; --via-agent sends the \
-        merge prompt instead.
+        merge prompt instead. Run inside a Crow session ($CROW_SESSION_ID set), \
+        the action names that session as its sender (from_session), so the target's \
+        attention record counts it under session, not as the operator's.
         """
     )
 
@@ -459,13 +461,21 @@ public struct QuickActionCmd: ParsableCommand {
         }
     }
 
-    public func run() throws {
+    /// The `quick-action` params. Run inside a Crow session, the action
+    /// names it as its sender (`from_session`, crow#1812).
+    func params(environment: [String: String]) -> [String: JSONValue] {
         var params: [String: JSONValue] = [
             "session_id": .string(session),
             "action": .string(action),
         ]
         if let headSha { params["head_sha"] = .string(headSha) }
         if viaAgent { params["via_agent"] = .bool(true) }
+        if let caller = callerSession(environment) { params["from_session"] = caller }
+        return params
+    }
+
+    public func run() throws {
+        let params = params(environment: ProcessInfo.processInfo.environment)
         let result = try rpc("quick-action", params: params, timeoutSeconds: boardTimeout)
         printJSON(result)
     }

@@ -279,11 +279,13 @@ func parseAgentOptionsChange(_ params: [String: JSONValue]) throws -> AgentRunti
 
 /// `send` with mode `queue` on an SDK session: into crowd's queue.
 func enqueueAgentMessage(
-    queue: AgentMessageQueue, sessionID: UUID, text: String, attachments: [String], id: UUID
+    queue: AgentMessageQueue, sessionID: UUID, text: String, attachments: [String], id: UUID,
+    origin: AgentInputOrigin = .operatorSend
 ) async throws -> [String: JSONValue] {
     let entry: AgentQueuedMessage
     do {
-        entry = try await queue.enqueue(sessionID: sessionID, text: text, attachments: attachments, id: id)
+        entry = try await queue.enqueue(
+            sessionID: sessionID, text: text, attachments: attachments, id: id, origin: origin)
     } catch let error as AgentInputError {
         throw RPCError.applicationError(error.localizedDescription)
     }

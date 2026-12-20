@@ -85,6 +85,11 @@ public final class IssueTracker {
     /// Wired in AppDelegate to call `appState.onDeleteSession`.
     public var onDeleteSession: ((UUID) async -> Void)?
 
+    /// Fired after every write to the PR attributions, once
+    /// `appState.prAttributions` holds it. crowd snapshots the attention
+    /// record of each session a newly merged PR names (crow#1812).
+    public var onPRAttributionsChanged: (@MainActor () -> Void)?
+
     /// Reads the latest `AppConfig.autoMergeWatcherEnabled` snapshot on
     /// every poll. Closure rather than direct AppConfig binding so toggling
     /// the setting in Settings takes effect on the next refresh without
