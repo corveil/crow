@@ -530,8 +530,15 @@ public final class AgentInputRouter {
     ) async throws -> AgentRunnerInfo {
         let why = session.isAgentParked ? "parked" : "stopped"
         CrowLog.info("[AgentInput] starting the \(why) SDK runner of \(session.status.rawValue) session \(session.id.uuidString) for a message (\(origin.rawValue))")
+        let started = ContinuousClock.now
         do {
-            return try await runtime.start(session: session.id)
+            let info = try await runtime.start(session: session.id)
+            // A wake's cost for the threads.idlePark trial's readout (crow#1818).
+            let elapsed = started.duration(to: .now)
+            let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+            CrowLog.info("[AgentInput] the \(why) SDK runner of session \(session.id.uuidString) started in "
+                + String(format: "%.1f", seconds) + "s")
+            return info
         } catch {
             CrowLog.info("[AgentInput] SDK session \(session.id.uuidString)'s runner didn't start: \(error.localizedDescription)")
             throw AgentInputError.runnerNotStarted(name: session.name, why: error.localizedDescription)

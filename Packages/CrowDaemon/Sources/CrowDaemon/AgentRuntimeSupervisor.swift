@@ -139,6 +139,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// Record when the session's runner was parked, or clear it (nil):
         /// `Session.agentParkedAt`, persisted (crow#1818).
         var setParked: @Sendable (UUID, Date?) async -> Void = { _, _ in }
+        /// The session's stored calls to the scheduling tools
+        /// (``AgentArmedSchedules/toolNames``), oldest first: what a runner's
+        /// Claude Code armed before this crowd saw it (crow#1818).
+        var scheduleCalls: @Sendable (UUID) async -> [AgentArmedSchedules.Call] = { _ in [] }
     }
 
     private final class Pending {
@@ -198,6 +202,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// welcome, then its `task.updated` events. Background work outlives
         /// its turn, and stopping the runner ends it.
         var liveTasks: Set<String> = []
+        /// The wakeups and crons its Claude Code armed in its own process
+        /// (crow#1818): from the store when the slot is made, then its
+        /// `item.upserted` events. A park would drop them.
+        var schedules = AgentArmedSchedules()
         /// The usage limit the runner reported (crow#1623); see
         /// ``AgentRunnerInfo/usageLimit``.
         var usageLimit: AgentUsageLimit?
@@ -603,6 +611,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     func reap() async {
         for (id, slot) in slots where [.running, .reconnecting].contains(slot.state) {
             let session = await sessions.session(id)
+            // A busy runner could only be parked once idle: the trial isn't
+            // read for it (crow#1818).
+            if Self.retirement(session) == nil, !idleLongEnough(slot, for: timing.completedIdle) { continue }
             switch await retirement(of: session) {
             case .now(let why)?:
                 log("agent runner for \(id.uuidString): \(why); stopping it")
@@ -669,12 +680,15 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     }
 
     /// What keeps an idle runner from being parked (crow#1818) beyond
-    /// ``idleLongEnough(_:for:)``: a message queued for the next turn that
-    /// isn't paused, an auto-respond prompt in flight or held for a reason
-    /// other than the runner, or the session's SDK view open in a browser,
-    /// until the runner has been idle for ``Timing/viewedIdle``. Nil when it
-    /// may park; else why not, for the log.
+    /// ``idleLongEnough(_:for:)``: a wakeup or cron its agent armed in its
+    /// `claude` process (``AgentArmedSchedules``), which the park would drop,
+    /// a message queued for the next turn that isn't paused, an auto-respond
+    /// prompt in flight or held for a reason other than the runner, or the
+    /// session's SDK view open in a browser, until the runner has been idle
+    /// for ``Timing/viewedIdle``. Nil when it may park; else why not, for the
+    /// log.
     private func parkHold(_ session: Session, _ slot: Slot) async -> String? {
+        if slot.schedules.isArmed(at: now()) { return "a wakeup or cron its agent scheduled is still armed" }
         if let queue = session.agentQueue, !queue.paused, !queue.entries.isEmpty {
             return "a queued message waits for the next turn"
         }
@@ -683,6 +697,20 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             return "its SDK view is open"
         }
         return nil
+    }
+
+    /// The schedules the session's runner holds armed (crow#1818); none
+    /// without a runner.
+    func armedSchedules(_ id: UUID) -> AgentArmedSchedules { slots[id]?.schedules ?? AgentArmedSchedules() }
+
+    /// What the slot's runner armed before this crowd saw its events: its
+    /// stored scheduling calls since it started, and durable crons from any
+    /// time (crow#1818). Read before the slot connects, so no event of its
+    /// own is folded in first.
+    private func loadSchedules(_ slot: Slot) async {
+        let calls = await sessions.scheduleCalls(slot.session)
+        guard !calls.isEmpty else { return }
+        slot.schedules = .folding(calls, since: slot.record.createdAt)
     }
 
     /// Stop a completed session's idle runner, or park an open one's
@@ -892,6 +920,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         slot.connecting = true
         slots[id] = slot
         publish(slot)
+        await loadSchedules(slot)
         let token = slot.token
         let launch = AgentRunnerLaunch(
             executable: tools.nodePath,
@@ -1069,6 +1098,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         defer { slot.connecting = false }
         slots[id] = slot
         publish(slot)
+        await loadSchedules(slot)
 
         var welcome: RunnerWelcome?
         let deadline = ContinuousClock.now + timing.welcome
@@ -1377,6 +1407,12 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             if slot.turnState == "running" { slot.turnState = "idle" }
             // What it ran ended with it.
             slot.liveTasks.removeAll()
+            slot.schedules.processEnded()
+        case "item.upserted":
+            if let call = AgentArmedSchedules.Call(event: payload),
+               AgentArmedSchedules.counts(call, forProcessSince: slot.record.createdAt) {
+                slot.schedules.apply(call)
+            }
         case "task.updated":
             if let id = payload["task_id"]?.stringValue {
                 let live = payload["status"]?.stringValue == AgentTaskStatus.running.rawValue

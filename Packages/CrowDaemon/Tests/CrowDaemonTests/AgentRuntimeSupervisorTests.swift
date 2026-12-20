@@ -482,6 +482,8 @@ struct AgentRuntimeSupervisorTests {
         var viewers: [UUID: Int] = [:]
         /// Every park recorded (a date) or cleared (nil), in order.
         private(set) var parks: [(UUID, Date?)] = []
+        /// Each session's stored scheduling calls (crow#1818).
+        var scheduleCalls: [UUID: [AgentArmedSchedules.Call]] = [:]
 
         init(worktree: String) { self.worktree = worktree }
 
@@ -564,7 +566,8 @@ struct AgentRuntimeSupervisorTests {
                         $0.parks.append((id, at))
                         $0.sessions[id]?.agentParkedAt = at
                     }
-                })
+                },
+                scheduleCalls: { id in self.read { $0.scheduleCalls[id] ?? [] } })
         }
     }
 
@@ -1362,10 +1365,133 @@ struct AgentRuntimeSupervisorTests {
             s.runner.emit(task(id, kind, "completed"))
             #expect(await Self.eventually { s.info().liveTasks.isEmpty })
         }
+        // In a turn, so its end says the ambient task was read.
+        s.runner.emit(s.f.event("turn.started"))
+        #expect(await Self.eventually { s.info().turnState == "running" })
         s.runner.emit(task("w0", "monitor", "running", ambient: true))
-        try await Task.sleep(for: .milliseconds(50))
+        s.runner.emit(s.f.event("turn.completed"))
+        #expect(await Self.eventually { s.info().turnState == "idle" })
         try await s.idle(for: ParkSetup.window)
         await s.expectParked()
+    }
+
+    static func timestamp(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: date)
+    }
+
+    /// A finished call to a scheduling tool, as the runner reports it.
+    static func scheduleCall(
+        _ f: Fixture, _ tool: String, at: Date, input: [String: JSONValue], output: String = "",
+        error: Bool = false, id: String = "item:claude:\(UUID().uuidString)"
+    ) -> JSONValue {
+        f.event("item.upserted", [
+            "item_id": .string(id), "turn_id": .string("turn:1"), "kind": .string("tool_call"),
+            "status": .string("completed"), "tool_name": .string(tool), "input": .object(input),
+            "output_text": .string(output), "is_error": .bool(error),
+            "started_at": .string(timestamp(at)), "completed_at": .string(timestamp(at)),
+        ])
+    }
+
+    @Test("park guard: a wakeup the agent scheduled keeps the runner until it is due, or cancelled")
+    func parkGuardScheduledWakeup() async throws {
+        let s = try await parkSetup()
+        defer { s.f.cleanUp() }
+        s.runner.emit(Self.scheduleCall(
+            s.f, "ScheduleWakeup", at: s.clock.now, input: ["delaySeconds": .int(1800), "prompt": .string("check CI")],
+            output: "Next wakeup scheduled for 21:38:00 (in 1800s). Then end the turn."))
+        #expect(await Self.eventually { await s.supervisor.armedSchedules(s.session.id).isArmed(at: s.clock.now) })
+        try await s.idle(for: ParkSetup.window * 2)
+        #expect(!s.parked, "a park would drop the wakeup, due in 10 minutes")
+        try await s.idle(for: 1800 + AgentArmedSchedules.grace)
+        await s.expectParked()
+
+        // `stop: true` cancels the loop's pending wakeup.
+        let c = try await parkSetup()
+        defer { c.f.cleanUp() }
+        c.runner.emit(Self.scheduleCall(
+            c.f, "ScheduleWakeup", at: c.clock.now, input: ["delaySeconds": .int(3600)],
+            output: "Next wakeup scheduled for 22:00:00 (in 3600s)."))
+        // Armed first, so "not armed" below means the stop was read.
+        #expect(await Self.eventually { await c.supervisor.armedSchedules(c.session.id).isArmed(at: c.clock.now) })
+        c.runner.emit(Self.scheduleCall(
+            c.f, "ScheduleWakeup", at: c.clock.now, input: ["stop": .bool(true)],
+            output: "Loop stopped — cancelled 1 pending wakeup(s)."))
+        #expect(await Self.eventually { await !c.supervisor.armedSchedules(c.session.id).isArmed(at: c.clock.now) })
+        try await c.idle(for: ParkSetup.window)
+        await c.expectParked()
+    }
+
+    @Test("park guard: a cron the agent armed keeps the runner until it is deleted; a failed call arms nothing")
+    func parkGuardArmedCron() async throws {
+        let s = try await parkSetup()
+        defer { s.f.cleanUp() }
+        s.runner.emit(Self.scheduleCall(
+            s.f, "CronCreate", at: s.clock.now, input: ["cron": .string("*/30 * * * *"), "prompt": .string("poll")],
+            output: "Scheduled recurring job 7f3a9c21 (*/30 * * * *). Session-only (dies when Claude exits)."))
+        #expect(await Self.eventually { await s.supervisor.armedSchedules(s.session.id).isArmed(at: s.clock.now) })
+        try await s.idle(for: ParkSetup.window * 6)
+        #expect(!s.parked, "an armed cron keeps it")
+        s.runner.emit(Self.scheduleCall(
+            s.f, "CronDelete", at: s.clock.now, input: ["id": .string("7f3a9c21")], output: "Deleted 7f3a9c21."))
+        #expect(await Self.eventually { await !s.supervisor.armedSchedules(s.session.id).isArmed(at: s.clock.now) })
+        try await s.idle(for: ParkSetup.window)
+        await s.expectParked()
+
+        // In a turn, so its end says the call was read.
+        let e = try await parkSetup()
+        defer { e.f.cleanUp() }
+        e.runner.emit(e.f.event("turn.started"))
+        #expect(await Self.eventually { e.info().turnState == "running" })
+        e.runner.emit(Self.scheduleCall(
+            e.f, "CronCreate", at: e.clock.now, input: ["cron": .string("bad")], output: "Invalid cron", error: true))
+        e.runner.emit(e.f.event("turn.completed"))
+        #expect(await Self.eventually { e.info().turnState == "idle" })
+        try await e.idle(for: ParkSetup.window)
+        await e.expectParked()
+    }
+
+    @Test("after a crowd restart, what an adopted runner armed is read back: its own calls and durable crons count, an earlier process's don't")
+    func parkGuardSchedulesAfterRestart() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.sessions.update { $0.idlePark = true }
+        let clock = Clock()
+        let start = clock.now  // `f.record`'s createdAt
+        func call(_ tool: String, at: Date, durable: Bool? = nil, output: String) -> AgentArmedSchedules.Call {
+            AgentArmedSchedules.Call(
+                itemID: UUID().uuidString, toolName: tool, completedAt: at, delaySeconds: 3600,
+                cron: tool == "CronCreate" ? "0 * * * *" : nil, durable: durable, output: output)
+        }
+        let own = f.sessions.add(conversation: "conv-own")
+        let earlier = f.sessions.add(conversation: "conv-earlier")
+        let durable = f.sessions.add(conversation: "conv-durable")
+        f.sessions.update {
+            $0.scheduleCalls[own.id] = [call("CronCreate", at: start + 5, output: "Scheduled recurring job aa11bb22 (0 * * * *).")]
+            // The process before this runner armed it, and took it along.
+            $0.scheduleCalls[earlier.id] = [call("ScheduleWakeup", at: start - 60, output: "(in 3600s)")]
+            $0.scheduleCalls[durable.id] = [call(
+                "CronCreate", at: start - 86_400, durable: true, output: "Scheduled recurring job cc33dd44 (0 * * * *).")]
+        }
+        var runners: [UUID: FakeRunner] = [:]
+        for (i, session) in [own, earlier, durable].enumerated() {
+            let record = try f.record(session.id, pid: 6_200 + Int32(i), startTime: 3)
+            runners[session.id] = f.world.adopt(record, socket: f.directory.socketPath(session.id),
+                                                recordPath: f.directory.recordPath(session.id))
+        }
+        let supervisor = f.supervisor(now: { clock.now })
+        await supervisor.bootstrap()
+        for session in [own, earlier, durable] {
+            #expect(supervisor.runnerInfo(session: session.id).state == .running)
+        }
+        clock.advance(ParkSetup.window)
+        await supervisor.reap()
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(runners[own.id]?.frames("shutdown").isEmpty == true, "its own cron, armed before the restart")
+        #expect(runners[durable.id]?.frames("shutdown").isEmpty == true, "a durable cron outlives the process")
+        #expect(await Self.eventually { runners[earlier.id]?.frames("shutdown").isEmpty == false },
+                "an earlier process's wakeup died with it: parked")
     }
 
     @Test("park guard: a queued message that isn't paused keeps the runner; a paused queue doesn't")

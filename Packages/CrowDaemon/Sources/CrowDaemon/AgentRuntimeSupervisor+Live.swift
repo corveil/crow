@@ -16,7 +16,8 @@ extension AgentRuntimeSupervisor.Sessions {
         devRoot: String,
         eventHub: EventHub,
         autoRespond: AutoRespondCoordinator? = nil,
-        agentEvents: AgentEventHub? = nil
+        agentEvents: AgentEventHub? = nil,
+        agentEventStore: AgentEventStore? = nil
     ) -> Self {
         Self(
             session: { id in await MainActor.run { appState.sessions.first { $0.id == id } } },
@@ -180,6 +181,12 @@ extension AgentRuntimeSupervisor.Sessions {
                         }
                     }
                 }
+            },
+            scheduleCalls: { id in
+                guard let agentEventStore else { return [] }
+                let items = (try? await agentEventStore.toolCalls(
+                    session: id, named: AgentArmedSchedules.toolNames)) ?? []
+                return items.compactMap(AgentArmedSchedules.Call.init(item:))
             })
     }
 }

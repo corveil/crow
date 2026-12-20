@@ -362,11 +362,13 @@ Each SDK runner and its `claude` process hold about 350 MB for as long as the se
   - a turn runs, or a Stop is on its way;
   - an approval or question is open;
   - background work runs: a background command, a Monitor or a subagent ([Background work](#background-work));
+  - the agent scheduled something in its session that hasn't happened yet, which a park would drop with the `claude` process: a `/loop` wakeup (`ScheduleWakeup`) until it is due, or a cron (`CronCreate`) until it is deleted, a one-shot at a plain time has fired, or a week has passed. Crow reads these from the agent's tool calls (from the event store after a `crowd` restart);
   - a message waits in its queue and the queue isn't paused;
   - one of Crow's prompts is on its way to it, or is held for anything but the runner (an open request, the usage limit);
   - its SDK view is open in a browser, for up to 4 hours: after 4 hours idle, an open view no longer keeps it.
 - **What wakes it.** Any input that must reach the agent: your message (the SDK view or `crow send`), Crow's prompts (failing CI, a change request, a failed self-review, quick actions, the merge notice, and prompts held before it parked), Crow's lines to a Manager (work-on-issue, auto-dispatch, Scratch) and MCP `send_prompt`. Crow starts a runner that resumes the conversation by its id, then delivers the input once, under the same command id. Reads never wake it: `crow get-session`, `crow list-sessions`, `crow wait`, the sidebar and opening the SDK view leave it parked.
 - **What it reads as.** `agent_state` reads `idle`, never `exited`, and `parked_at` on `crow get-session` and `list-sessions` (and MCP's `list_sessions` and `get_session`) says when Crow parked it; it is `null` whenever the session isn't parked. `crow wait --until idle` returns at once, and the sidebar row doesn't say "Agent exited".
+- **What a wake costs.** The new runner starts before the input goes, and `crowd`'s log says how long it took ("the parked SDK runner of session … started in 4.2s"). The first turn after a wake can read the conversation uncached (its usage's `cache_creation_input_tokens`): a 5-minute prompt cache has expired by then, and a 1-hour one may not carry over to the new process.
 - **Not a crash.** A park counts toward no crash window, sends no "Continue where you left off." prompt and posts no "Stopped when the runner exited" notice.
 - **Across restarts.** The park is kept on the session, so it survives a `crowd` restart: the next `crowd` doesn't start a parked Manager's runner, and the first input afterwards does. A runner that starts for any reason clears the park.
 - **Turning the trial off** parks nothing more. A session already parked stays parked until its next input starts it.

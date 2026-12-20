@@ -83,7 +83,9 @@ extension ExperimentSpec {
             + "conversation on the next message or Crow prompt.",
         owner: "dgershman",
         metric: "Resident memory of the SDK runners and their claude processes, against the number of open "
-            + "SDK sessions (baseline: about 8.9 GB for 27 sessions, 2026-12-18)",
+            + "SDK sessions (baseline: about 8.9 GB for 27 sessions, 2026-12-18), weighed against what a wake "
+            + "costs: how long the runner takes to start (crowd's log) and the uncached input tokens of the "
+            + "first turn after it",
         scope: .global,
         issue: 1818)
 
