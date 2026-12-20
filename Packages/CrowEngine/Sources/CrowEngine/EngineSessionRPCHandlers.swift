@@ -139,6 +139,11 @@ func makeEngineSessionHandlers(
                     // (crow#1631); null for terminal sessions.
                     "agent_queue": AgentMessageQueue.field(for: s),
                     "agent_options": AgentMessageQueue.optionsField(for: s),
+                    // How often the session needed the operator (crow#1812):
+                    // touches by kind, other sessions' sends, and the "needs
+                    // you" asks with their waits (an open ask's so far). Null
+                    // for a terminal session, whose inputs Crow can't count.
+                    "attention": SessionAttentionRecorder.field(for: s),
                     "agent_display_name": .string(CrowAttribution.agentDisplayName(for: s.agentKind)),
                     "ticket_url": s.ticketURL.map { .string($0) } ?? .null,
                     "ticket_title": s.ticketTitle.map { .string($0) } ?? .null,

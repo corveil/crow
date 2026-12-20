@@ -194,6 +194,14 @@ public final class AppState {
     /// this; the web client cannot read the store directly.
     public var prAttributions: [String: PRSessionAttribution] = [:]
 
+    /// Read-only mirror of the store's persisted attention snapshots
+    /// (crow#1812), keyed by session UUID string: each session's attention
+    /// record as of its completion, PR merge or deletion. Hydrated by
+    /// SessionService on load and kept in sync as snapshots are written. The
+    /// Scorecard's Attention block reads it with `prAttributions` and the live
+    /// sessions; the web client cannot read the store directly.
+    public var attentionSnapshots: [String: SessionAttentionSnapshot] = [:]
+
     /// Read-only mirror of the store's persisted Manager weekly usage rollups
     /// (#745), keyed by week-start "yyyy-MM-dd" — hydrated by SessionService
     /// on load and resynced by `refreshManagerUsage`. Rendered by the

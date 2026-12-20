@@ -519,6 +519,11 @@ func makeSessionHandlers(
                             data.sessions[i].updatedAt = Date()
                         }
                     }
+                    // The attention record's durable copy (crow#1812), as
+                    // `updateSessionStatus` takes it.
+                    if status == .completed || status == .archived {
+                        sessionService?.attention.snapshot(sessionID: id)
+                    }
                     return ["session_id": .string(id.uuidString), "status": .string(status.rawValue)]
                 }
             }
@@ -654,6 +659,18 @@ func makeSessionHandlers(
             guard let actionStr = params["action"]?.stringValue, let action = QuickAction(rawValue: actionStr) else {
                 throw DaemonRPCError.invalidParams("action required (fixConflicts, addressChanges, fixChecks, mergePR, reReview)")
             }
+            // crow#1812: `crow quick-action` run inside a Crow session passes
+            // `from_session`, like `crow send`: another session's, not a touch.
+            let source: AttentionSource
+            switch params["from_session"] {
+            case nil, .null?:
+                source = .operator
+            case let value?:
+                guard let raw = value.stringValue, UUID(uuidString: raw) != nil else {
+                    throw DaemonRPCError.invalidParams("from_session must be a session UUID")
+                }
+                source = .session
+            }
             // Merge PR merges through the daemon when the session's code
             // backend can (CROW-1598): no agent turn, and it works with the
             // agent exited or rate-limited. `via_agent` is the web's "Ask agent
@@ -685,7 +702,15 @@ func makeSessionHandlers(
                 // The operator asking directly supersedes auto-rebase's
                 // per-head hand-off count (CROW-1453).
                 if action == .fixConflicts { tracker?.clearAutoRebaseConflictHandoff(sessionID: id) }
-                return autoRespond.dispatchManual(action: action, sessionID: id)
+                let result = autoRespond.dispatchManual(action: action, sessionID: id)
+                // The click is the touch (crow#1812), sent now or held until
+                // the agent can take it. Counted here, not where the prompt
+                // goes in: Crow's own auto-rebase and CI-queue dispatches send
+                // it the same way. SDK sessions only, as every touch.
+                if result.isSent || result.isHeld {
+                    sessionService?.attention.noteInput(sessionID: id, .quickAction, source: source)
+                }
+                return result
             }
             if result.isHeld, let reason = result.skipReason {
                 // CROW-1541 / CROW-1540: queued behind the usage limit or an exited agent, not dropped.

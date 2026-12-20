@@ -230,7 +230,8 @@ private func sdkSession(state: String?, turn: String?, lastPrompt: String? = nil
 @Test func sendWithoutTerminalAndWithQueue() throws {
     let plain = try Send.parse(["--session", sessionUUID, "hi"])
     #expect(plain.terminal == nil)
-    #expect(plain.params == ["session_id": .string(sessionUUID), "text": .string("hi")])
+    // No `$CROW_SESSION_ID`: the operator's own send (crow#1812).
+    #expect(plain.params(environment: [:]) == ["session_id": .string(sessionUUID), "text": .string("hi")])
 
     let queued = try Send.parse(["--session", sessionUUID, "--queue", "after this"])
     #expect(queued.params["mode"] == .string("queue"))

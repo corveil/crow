@@ -279,5 +279,88 @@ const emptyManagerRoot = window.document.createElement('div');
 T.renderSessionAnalyticsStrip({ id: 'm2', kind: 'manager' }, emptyManagerRoot);
 check('Manager with no week data renders no strip', emptyManagerRoot.children.length === 0);
 
+console.log('\nAttention card (crow#1812):');
+const COVERAGE = 'SDK sessions only: on a terminal session the operator types straight into its terminal.';
+function attentionWeek(over) {
+  return Object.assign({
+    week_start: '2026-07-13', week_start_millis: MONDAY, merged: 0, merged_untouched: 0, not_measured: 0,
+    untouched_share: null, touches_per_merged_pr_median: null, touches_per_merged_pr_mean: null, asks: 0,
+    needs_you_wait_p50_s: null, needs_you_wait_p90_s: null, no_merges: true,
+  }, over || {});
+}
+function attention(current, baselineOver, priorOver) {
+  return {
+    weeks: [attentionWeek(Object.assign({ week_start_millis: MONDAY - WEEK }, priorOver || {})), current],
+    baseline: Object.assign({ weeks_available: 0, untouched_share: null, touches_per_merged_pr_median: null,
+      touches_per_merged_pr_mean: null, needs_you_wait_p50_s: null, needs_you_wait_p90_s: null }, baselineOver || {}),
+    coverage: COVERAGE,
+  };
+}
+function renderAttention(att, snapshotCount) {
+  const p = payload([managerWeek()]);
+  p.attention = att;
+  if (snapshotCount != null) p.snapshotCount = snapshotCount;
+  T.boardData.scorecard = p;
+  T.selectedBoard = 'scorecard';
+  T.renderBoard();
+}
+const cardText = () => Array.from(q('.score-attention')).map((n) => n.textContent).join(' ');
+
+renderAttention(attention(attentionWeek({
+  merged: 5, merged_untouched: 2, untouched_share: 0.4, touches_per_merged_pr_median: 1,
+  touches_per_merged_pr_mean: 1.6, asks: 3, needs_you_wait_p50_s: 90, needs_you_wait_p90_s: 600, no_merges: false,
+}), { weeks_available: 2, untouched_share: 0.25, touches_per_merged_pr_median: 2,
+  touches_per_merged_pr_mean: 2.5, needs_you_wait_p50_s: 120, needs_you_wait_p90_s: 900 }));
+check('one Attention card', q('.score-attention').length === 1);
+const attChips = Array.from(q('.score-attention .score-chip')).map((c) =>
+  c.querySelector('.score-chip-label').textContent + '=' + c.querySelector('.score-chip-value').textContent);
+check('merged chip', attChips.includes('Merged=5'));
+check('untouched share as a percent', attChips.includes('Untouched=40%'));
+check('touches per PR median', attChips.includes('Touches / PR=1'));
+check('touches per PR mean keeps a decimal', attChips.includes('Touches / PR (mean)=1.6'));
+check('needs-you wait p50 as a time', attChips.includes('Needs-you wait p50=1m'));
+check('needs-you wait p90 as a time', attChips.includes('Needs-you wait p90=10m'));
+const attRows = Array.from(q('.score-attention .score-comparison-name')).map((n) => n.textContent);
+check('baseline rows for each metric', attRows.length === 5 && attRows.includes('Untouched share'));
+const untouchedRow = Array.from(q('.score-attention .score-comparison')).find((r) =>
+  r.querySelector('.score-comparison-name').textContent === 'Untouched share');
+check('a higher untouched share reads as better', untouchedRow &&
+  untouchedRow.querySelector('.score-comparison-arrow').classList.contains('good'));
+const touchesRow = Array.from(q('.score-attention .score-comparison')).find((r) =>
+  r.querySelector('.score-comparison-name').textContent === 'Touches/PR (median)');
+check('fewer touches per PR reads as better', touchesRow &&
+  touchesRow.querySelector('.score-comparison-arrow').classList.contains('good'));
+check('coverage note says SDK sessions only', /SDK sessions only/.test(cardText()));
+check('names no one and ranks nothing', /names no one and ranks nothing/.test(cardText()));
+
+console.log('\nAttention card, a week with no merges:');
+renderAttention(attention(attentionWeek(), { weeks_available: 1, untouched_share: 0.5,
+  touches_per_merged_pr_median: 1 }));
+check('says no merges', textOf('.score-attention-none').includes('No merges this week.'));
+check('no chips for a week with no merges', q('.score-attention .score-chip').length === 0);
+check('no zero rates shown', !/\b0%/.test(cardText()));
+check('still shows the normal', /Your normal: 50% untouched/.test(cardText()));
+
+console.log('\nAttention card, not measured and baseline building:');
+renderAttention(attention(attentionWeek({ merged: 1, untouched_share: 1, merged_untouched: 1,
+  touches_per_merged_pr_median: 0, touches_per_merged_pr_mean: 0, not_measured: 2, no_merges: false })));
+check('counts merged PRs not measured', /2 merged PRs this week not measured/.test(cardText()));
+check('baseline building', /Baseline building — 0 of 4 weeks with merges/.test(cardText()));
+check('a week with no asks says so', Array.from(q('.score-attention .score-chip-value')).some((n) =>
+  n.textContent === 'no asks'));
+
+console.log('\nAttention card without telemetry data:');
+// The empty state (no snapshots, no Manager weeks) still shows the card: it
+// needs no telemetry.
+T.boardData.scorecard = Object.assign(payload([]), { telemetryEnabled: false, attention: attention(attentionWeek()) });
+T.selectedBoard = 'scorecard';
+T.renderBoard();
+check('empty state rendered', q('.score-empty-msg').length === 1);
+check('Attention card rendered under it', q('.score-attention').length === 1);
+
+console.log('\nAttention card, a daemon without the block:');
+render([managerWeek()]);
+check('no Attention card', q('.score-attention').length === 0);
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

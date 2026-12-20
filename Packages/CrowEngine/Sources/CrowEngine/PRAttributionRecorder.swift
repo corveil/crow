@@ -129,6 +129,7 @@ final class PRAttributionRecorder {
     /// mutation, so the scorecard's v2 combined score (#699) sees the write.
     private func syncPRAttributionMirror() {
         appState.prAttributions = store.data.prAttributions ?? [:]
+        owner.onPRAttributionsChanged?()
     }
 
     /// Persist the PR→session mapping parsed from the PR's commits (#693).

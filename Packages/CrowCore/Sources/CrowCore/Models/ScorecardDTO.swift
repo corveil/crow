@@ -41,6 +41,12 @@ public struct ScorecardDTO: Codable, Sendable, Equatable {
     /// grade needs no outcome, so withholding it was hiding a signal the data
     /// already supported. The outcome surfaces above stay absent.
     public let managerWeeks: [ManagerUsageWeekDTO]
+    /// How often merged work needed the operator, weekly (crow#1812). Built
+    /// from PR attributions and attention records, so it needs no telemetry
+    /// and is present whenever the caller passes it (`get-scorecard` always
+    /// does). Its keys are snake_case, as `crow get-scorecard | jq .attention`
+    /// reads them. Nil from a builder that has no attention data.
+    public let attention: AttentionScorecard?
 
     // Live telemetry capture health (#745), for the header status line and the
     // empty state's "why is this empty" copy. `telemetryCapturing == false`
@@ -61,8 +67,10 @@ public struct ScorecardDTO: Codable, Sendable, Equatable {
         snapshotCount: Int,
         managerUsage: [ManagerWeeklyUsage] = [],
         managerNames: [UUID: String] = [:],
-        captureStatus: TelemetryCaptureStatus? = nil
+        captureStatus: TelemetryCaptureStatus? = nil,
+        attention: AttentionScorecard? = nil
     ) {
+        self.attention = attention
         self.telemetryEnabled = telemetryEnabled
         self.snapshotCount = snapshotCount
         self.managerWeeks = Self.projectManagerWeeks(managerUsage, names: managerNames)

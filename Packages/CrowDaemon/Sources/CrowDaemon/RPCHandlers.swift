@@ -150,7 +150,8 @@ func makeCommandRouter(
     handlers.merge(makeTuiHandlers(appState: appState, tuiRecorder: tuiRecorder)) { existing, _ in existing }
     handlers.merge(makeReviewHandlers(appState: appState, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(
-        makeAgentRuntimeHandlers(status: agentRuntimeStatus, appState: appState, agentRuntime: agentRuntime)
+        makeAgentRuntimeHandlers(
+            status: agentRuntimeStatus, appState: appState, agentRuntime: agentRuntime, sessionService: sessionService)
     ) { existing, _ in existing }
     handlers.merge(makeClaudeAuthHandlers(service: claudeAuth)) { existing, _ in existing }
     handlers.merge(makeAgentEventsHandlers(store: agentEventStore, appState: appState)) { existing, _ in existing }

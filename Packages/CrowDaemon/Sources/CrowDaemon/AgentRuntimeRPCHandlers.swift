@@ -22,7 +22,10 @@ func makeAgentRuntimeHandlers(
     status: AgentRuntimeStatusService?,
     appState: AppState,
     agentRuntime: (any AgentRuntimeControl)?,
-    launches: AgentLaunchLedger = .shared
+    launches: AgentLaunchLedger = .shared,
+    // Where `start-agent` records its prompt as the session's kickoff
+    // (crow#1812). Nil records nothing.
+    sessionService: SessionService? = nil
 ) -> [String: CommandRouter.Handler] {
     [
         "agent-runtime-status": { params in
@@ -50,8 +53,10 @@ func makeAgentRuntimeHandlers(
             guard let agentRuntime else {
                 throw DaemonRPCError.applicationError("The SDK runtime supervisor isn't running in this crowd.")
             }
+            let attention = await MainActor.run { sessionService?.attention }
             return try await AgentRuntimeLaunch.start(
-                sessionID: sessionID, prompt: prompt, appState: appState, runtime: agentRuntime, ledger: launches)
+                sessionID: sessionID, prompt: prompt, appState: appState, runtime: agentRuntime, ledger: launches,
+                attention: attention)
         },
     ]
 }

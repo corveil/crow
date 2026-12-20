@@ -265,6 +265,12 @@ public final class SessionService {
     /// Terminal ⇄ SDK runtime switches, keeping the conversation (crow#1624).
     lazy var runtimeSwitch = RuntimeSwitchController(owner: self)
 
+    /// How often each SDK session needs the operator (crow#1812): the input
+    /// routers that carry the operator's inputs count them here, and its
+    /// snapshots outlive the session. Over this service's store, so its writes
+    /// share the one injected `JSONStore` (#728).
+    public private(set) lazy var attention = SessionAttentionRecorder(appState: appState, store: store)
+
     /// tmux surface lifecycle + crash recovery (CROW-1113).
     lazy var surfaces = SessionSurfaceController(owner: self)
 
@@ -737,6 +743,7 @@ public final class SessionService {
         }
 
         scheduleAnalyticsSnapshot(for: id, status: status)
+        if status == .completed || status == .archived { attention.snapshot(sessionID: id) }
     }
 
     /// Lock or unlock a session to exempt it from (or restore it to) the

@@ -559,6 +559,10 @@ public enum CrowDaemon {
             Task { @MainActor in runtimeStatus.refresh(sessionID: id) }
         }
         Task.detached { await RuntimeSessionStatusPublisher.follow(runtimeEventStore, publisher: runtimeStatus) }
+        // "Needs you" asks and their waits (crow#1812), from the same batches.
+        if let attention = await MainActor.run(body: { sessionService?.attention }) {
+            Task.detached { await SessionAttentionRecorder.follow(runtimeEventStore, recorder: attention) }
+        }
         // Reattach to the runners a previous crowd left, then recover the
         // sessions whose runner didn't survive. Off the startup path (a runner
         // that doesn't answer takes up to 5 s), but started before the board
@@ -620,12 +624,17 @@ public enum CrowDaemon {
         await MainActor.run {
             // The SDK sessions' message queue (crow#1631): the RPCs and the
             // supervisor's turn-ended callback reach it through SessionService.
+            // Its router counts what it sends in the session's attention
+            // record (crow#1812), as the queuing sender's.
             sessionService?.agentQueue = AgentMessageQueue(
                 appState: appState, store: store,
-                router: AgentInputRouter(appState: appState, runtime: agentRuntimeSupervisor, requests: agentRequests))
+                router: AgentInputRouter(
+                    appState: appState, runtime: agentRuntimeSupervisor, requests: agentRequests,
+                    attention: sessionService?.attention))
             guard let autoRespond else { return }
             autoRespond.delivery = .init(router: AgentInputRouter(
-                appState: appState, runtime: agentRuntimeSupervisor, requests: agentRequests))
+                appState: appState, runtime: agentRuntimeSupervisor, requests: agentRequests,
+                attention: sessionService?.attention))
             autoRespond.startRuntimeReleaseLoop()
         }
 
@@ -639,6 +648,13 @@ public enum CrowDaemon {
         // automations below (CROW-771).
         await MainActor.run {
             tracker.onLoadingIssuesChanged = { Task { await eventHub.broadcast() } }
+            // A PR Crow saw merge keeps its sessions' attention records
+            // (crow#1812), so the Scorecard can roll them up after the
+            // sessions are gone.
+            tracker.onPRAttributionsChanged = { [weak appState] in
+                guard let appState else { return }
+                sessionService?.attention.snapshotMerged(Array(appState.prAttributions.values))
+            }
             // A direct Merge PR marks its PR merged in `prStatus` outside the
             // poll, which is runtime-only too: push it the way a poll does, so
             // other tabs, the desktop window and phones drop Merge PR now

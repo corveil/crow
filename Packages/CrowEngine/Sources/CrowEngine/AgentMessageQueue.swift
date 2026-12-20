@@ -177,9 +177,11 @@ public final class AgentMessageQueue {
     /// the same conversation first, unless the queue is paused and the entry
     /// would wait anyway (crow#1685). An archived session takes none.
     @discardableResult
-    public func enqueue(sessionID: UUID, text: String, attachments: [String] = [], id: UUID) async throws
-        -> AgentQueuedMessage
-    {
+    /// `origin` is who queued it: the operator, or another Crow session
+    /// (crow#1812). The entry keeps it, and is sent as it.
+    public func enqueue(
+        sessionID: UUID, text: String, attachments: [String] = [], id: UUID, origin: AgentInputOrigin = .operatorSend
+    ) async throws -> AgentQueuedMessage {
         let session = try sdkSession(sessionID)
         if let existing = state(sessionID).entries.first(where: { $0.id == id }) { return existing }
         if session.status == .archived { throw AgentInputError.sessionArchived(name: session.name, id: sessionID) }
@@ -192,7 +194,9 @@ public final class AgentMessageQueue {
         if !state(sessionID).paused { try await router.startRunnerForOperator(sessionID: sessionID) }
         // A repeat that arrived while the runner started was queued by then.
         if let existing = state(sessionID).entries.first(where: { $0.id == id }) { return existing }
-        let entry = AgentQueuedMessage(id: id, text: message, attachments: attachments, queuedAt: now())
+        let entry = AgentQueuedMessage(
+            id: id, text: message, attachments: attachments, queuedAt: now(),
+            origin: origin == .operatorSend ? nil : origin.rawValue)
         mutate(sessionID) { $0.entries.append(entry) }
         CrowLog.info("[AgentQueue] queued \(id.uuidString.lowercased()) for SDK session \(sessionID.uuidString) (\(state(sessionID).entries.count) queued)")
         await pump(sessionID)
@@ -283,6 +287,11 @@ public final class AgentMessageQueue {
         }
     }
 
+    /// Who an entry goes as: the session that queued it, else the operator.
+    nonisolated static func origin(of entry: AgentQueuedMessage) -> AgentInputOrigin {
+        entry.origin.flatMap(AgentInputOrigin.init(rawValue:)) == .session ? .session : .operatorSend
+    }
+
     /// Deliver one entry, and take it out of the queue once the runtime has it.
     private func send(_ entry: AgentQueuedMessage, sessionID: UUID, mode: AgentInputMode) async throws {
         inFlight.insert(entry.id)
@@ -297,7 +306,7 @@ public final class AgentMessageQueue {
         }
         do {
             try await router.deliver(
-                sessionID: sessionID, text: entry.text, mode: mode, origin: .operatorSend,
+                sessionID: sessionID, text: entry.text, mode: mode, origin: Self.origin(of: entry),
                 commandID: entry.commandID, attachments: files)
         } catch AgentInputError.runtimeRefused(let why) {
             // The runner keeps its refusal for this id: the next try gets a

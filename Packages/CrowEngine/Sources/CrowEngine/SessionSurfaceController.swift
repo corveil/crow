@@ -49,6 +49,9 @@ final class SessionSurfaceController {
         appState.prAttributions = data.prAttributions ?? [:]
         // And the Manager weekly usage rollups (#745, CROW-983).
         appState.managerUsageWeekly = data.managerUsageWeekly ?? [:]
+        // And the attention snapshots, for the Scorecard's Attention block
+        // (crow#1812).
+        appState.attentionSnapshots = data.attentionSnapshots ?? [:]
 
         // Migrate a legacy primary Manager (persisted as `.work` before
         // SessionKind.manager existed) to `.manager` BEFORE the per-session loop.

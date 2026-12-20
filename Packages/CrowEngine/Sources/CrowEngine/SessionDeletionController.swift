@@ -126,6 +126,10 @@ final class SessionDeletionController {
             owner.clearReviewingLabel(prURL: reviewingPRURL, end: .deleted)
         }
 
+        // The session's attention record outlives it (crow#1812): the
+        // Scorecard rolls it up by the week its PR merged.
+        owner.attention.snapshot(sessionID: id)
+
         // Cleanup succeeded — destroy live terminal surfaces and tear down state.
         for terminal in terminals {
             TerminalRouter.destroy(terminal)

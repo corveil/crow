@@ -34,9 +34,12 @@ enum AgentRuntimeLaunch {
         case firstMessage = "the runner didn't accept the first message"
     }
 
+    /// `attention` records the prompt as the session's kickoff (crow#1812)
+    /// when it is the first message its agent gets.
     static func start(
         sessionID: UUID, prompt: String?, appState: AppState, runtime: any AgentRuntimeControl,
-        limit: Duration = Self.limit, ledger: AgentLaunchLedger = .shared
+        limit: Duration = Self.limit, ledger: AgentLaunchLedger = .shared,
+        attention: SessionAttentionRecorder? = nil
     ) async throws -> [String: JSONValue] {
         let (session, hasWorktree, live) = await MainActor.run {
             (appState.sessions.first { $0.id == sessionID }, appState.primaryWorktree(for: sessionID) != nil,
@@ -74,6 +77,9 @@ enum AgentRuntimeLaunch {
         let deadline = ContinuousClock.now + limit
         let name = session.name
         let prompt = prompt.flatMap { $0.isEmpty ? nil : $0 }
+        // Read before the send: the conversation id can arrive before it returns.
+        let kickoff = prompt != nil
+            ? await MainActor.run { attention?.awaitsKickoff(sessionID: sessionID) ?? false } : false
         do {
             // A conversation id on the session makes this a resume by id: the
             // runner continues that conversation rather than starting another.
@@ -109,6 +115,7 @@ enum AgentRuntimeLaunch {
                     }
                     await ledger.finish(sessionID)
                 }
+                if kickoff { await MainActor.run { attention?.markKickoff(sessionID: sessionID) } }
             }
         } catch let error as DaemonRPCError {
             throw error
