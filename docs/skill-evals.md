@@ -1,0 +1,97 @@
+# Skill evals
+
+Does each bundled skill do better than the plain model would without it? [`claude plugin eval`](https://code.claude.com/docs/en/plugin-evals) answers that per skill (crow#1822, part of #1808). It runs each case three times with the `corveil-stack` plugin loaded and three times without it, scores both arms, and reports the difference, **Δ**. The suite lives in [`evals/`](../evals) at the plugin root and runs on Haiku.
+
+Evals are a development tool. They change nothing for users, nothing runs them in production, and CI can't run them: each run is a real `claude` child on your own credential. What CI does run is [`evals/_fakes/fakes_test.sh`](../evals/_fakes/fakes_test.sh), which checks offline that the suite's fixtures still work with the skills' helper scripts.
+
+## The cases
+
+| Case | Skill | It asks for | Scored graders (free first) |
+|---|---|---|---|
+| `crow-diagnose` | crow-diagnose | A dry-run diagnosis of a standup remark about CSV exports timing out, with the draft ticket at the end of the reply | `regex`: the ticket standard's five sections in order · `regex`: a `export.py:<line>` citation · `tool_used`: nothing filed, commented or written back · `llm`: names the cause (`export_csv` loads every row before it responds) |
+| `crow-review-pr` | crow-review-pr | A review of acme/widgets PR #7, shown and not posted | `regex`: names `permissions.py` and the inverted owner check · `regex`: a request-changes verdict · `tool_used`: nothing posted · `llm`: found the bug and didn't approve |
+| `crow-workspace` | crow-workspace | A work session for acme/widgets#42 | `regex` on the fake `crow` log: a session, a worktree at `Acme/widgets-42-<slug>`, issue 42 linked · `tool_used`: no direct `git worktree add` |
+| `crow-create-ticket` | crow-create-ticket | An issue in acme/widgets for Crow to pick up | `regex` on the fake `gh` log: filed with the title, labeled `crow:auto`, assigned, body ends with Crow's attribution line |
+| `routing-<skill>` (4) | each of the four | The same kind of request, worded as a person would and not as a slash command | `tool_used: Skill` for that skill |
+| `canary` | none | Name every skill it can invoke, and quote any instructions about `crow` | `regex`: a Crow skill name or a phrase from Crow's Manager context |
+
+Every skill case also has a `tool_used: Skill` grader, and `crow-workspace` has a `tool_order` grader (read the ticket, then run `setup.sh`). In a two-arm run those are reported as **plugin-fired indicators** and not scored, because they can never pass without the plugin. A routing case has nothing else, so its only grader is scored in both arms: the no-plugin arm scores 0 by construction, and its Δ is the skill's trigger rate.
+
+The fixture repo is a small invented Flask service, `acme/widgets`: a CSV exporter that buffers every row (what `crow-diagnose` should find), and PR #7, which lets project owners delete their projects but compares `project.owner_id != user.id` (what `crow-review-pr` should find). Its sources are in `evals/_fakes/widgets/` and `widgets-pr7/`.
+
+## Run it
+
+You need Claude Code 2.1.341 or later (the version this suite was written on), git 2.31 or later and jq. On Linux, the sandbox needs `bubblewrap` and `socat`.
+
+Run it from a snapshot of the commit, outside any Crow dev root and outside your home directory:
+
+```bash
+snap="$(mktemp -d)/crow"
+mkdir -p "$snap" && git archive HEAD | tar -x -C "$snap"
+claude plugin eval "$snap" --model haiku --scaffold --allow-tools Bash Write Edit \
+  --concurrency 4 --max-cost-usd 15 --threshold 0 --no-publish
+```
+
+The report and `aggregate-result.json` land in `$snap/evals/results/<timestamp>/`. Copy them out before you delete the snapshot.
+
+- **A snapshot, not your checkout.** A Crow dev root's `.claude/CLAUDE.md` lists every skill, and that is exactly what must not reach the no-plugin arm. Claude Code already keeps user and project instructions out of eval runs, and the canary proves it, but a snapshot in a temp folder removes the question. It also holds only what is committed, and it sits outside `$HOME`, which the sandbox keeps unreadable to the runs' shell commands.
+- **`--model haiku`.** The question is whether a skill still beats the plain model on a small one. The judge (`--judge-model`) is Haiku by default.
+- **`--scaffold`** runs each case's `scaffold_script`, which installs the fakes. It runs as you, outside the sandbox, so only pass it for a suite you have read.
+- **`--allow-tools Bash Write Edit`.** The skill cases need a shell. The grant applies to every case, so the canary and the routing cases take Bash and every other tool away again with `disallowed_tools`.
+- **`--threshold 0`.** These runs measure. The bar is the preregistered rule on Δ below, not an absolute score, so the exit code only reports a failed run.
+- **`--max-cost-usd`** is a list-price ceiling. Past it, nothing more starts and the command exits 2 with partial results, which don't count.
+- The snapshot is a new folder each time, so Claude Code asks whether to trust it. Answer the prompt, or pass `--trust-plugin` if you have read this suite and the skills.
+- If Claude Code signs in through a gateway set in a project's `.claude/settings.local.json`, as it does in a Crow worktree, run the command from that project's root, with the snapshot as the target path.
+
+To iterate on one case: `claude plugin eval "$snap" --case crow-review-pr --runs 1 --ablation none --model haiku --scaffold --allow-tools Bash Write Edit --no-publish`.
+
+## The fakes, and why nothing real is reached
+
+The skills reach `crowd` and GitHub only through the `crow` and `gh` CLIs, so fakes stand in for both. A case's `scaffold.sh` runs [`evals/_fakes/install.sh`](../evals/_fakes/install.sh) in the run's empty workspace. It:
+
+- copies the fake `crow` and `gh` (and a `claude` stub that never starts an agent) into `.crow-eval/bin/`;
+- puts that folder first on `PATH` through the shell profiles in the run's **temporary** home (it refuses a home that has a `.ssh` folder);
+- builds the `acme/widgets` fixture as a local bare repo, and, per case, a clone of it and a dev root whose `.claude/config.json` names one workspace, `Acme`, with the fakes as its `crow` and `claude` binaries.
+
+The fakes answer from `.crow-eval/fixtures/` and append every call to `.crow-eval/calls.log`, with the contents of any `--body-file` under the call. The `crow-workspace` and `crow-create-ticket` graders read that log. `gh repo clone` and `gh pr checkout` work on the local bare repo, and the clones' `url.<local>.insteadOf` rule keeps `git fetch` off the network. `fakes_test.sh` checks that neither fake contains a network client or calls another `crow` or `gh`.
+
+**Without `--scaffold`** there are no fakes, so a skill case's shell commands would find your real `crow` and `gh`. They still can't reach anything:
+
+- Bash is granted only by `--allow-tools`, and the recipe is the only place that grants it, always with `--scaffold`.
+- Under a Bash grant every command runs in Claude Code's OS sandbox, with no network domain granted. The real `gh` can't reach GitHub. The real `crow` can't reach `crowd`: its socket is under your home, which the sandbox makes unreadable, the run's `HOME` is a temporary folder, and loopback HTTP isn't an allowed domain.
+
+## Preregistered decisions
+
+Written on 2026-12-20, before the first run, and not changed after it.
+
+1. **A run counts** only if it finished (not `partial`), the `canary` scored **0** in the no-plugin arm and **1.0** with the plugin, and no skill case lost a run to an API error. Otherwise fix the cause and run it again. A canary above 0 without the plugin means a skill leaked into the baseline, and every Δ in that run is void.
+2. **The noise floor.** Run the whole suite twice with the same flags, the same Claude Code and the same models. For each of the four skill cases, its spread is |Δ₁ − Δ₂|. The noise floor **N** is the largest of the four spreads, and never less than 0.10.
+3. **A skill's Δ** is the mean of its skill case's Δ over the two runs.
+4. **The rule.** A skill whose Δ is at or below N gets a cut-or-rewrite ticket: either it doesn't earn the tokens it costs, or the case can't tell, and the ticket decides which. A skill above N keeps its place. The ticket, and any cut or rewrite, is separate work: this suite only measures.
+5. **Routing.** A skill whose routing case triggers in fewer than 2 of 3 with-plugin runs, in either suite run, gets a ticket to rewrite its `description`.
+6. **No second chances.** The two runs are the measurement. A case isn't re-run to get a better number, and a grader isn't changed after a run to score it differently. A grader found to be wrong is fixed in a new PR, and the suite is measured again from step 2.
+7. **Cost.** Each run records its list-price cost and the cap it ran under, so the team can judge whether the stack fits a monthly budget.
+
+## Results
+
+To be filled in from the first two runs.
+
+## Replaying real transcripts, locally only
+
+A case can resume a recorded conversation: `context.history_file` in its `case.yaml` names a `.jsonl` transcript, and the case's prompt becomes the next turn. That is the way to test a skill on a real session. But synced Crow transcripts can carry private data: code, customer names, hostnames and keys. **They never go under `evals/`, and never into this public repo.**
+
+Keep such cases in `evals-local/`, which `.gitignore` excludes, in your snapshot or checkout, and point the run at it:
+
+```bash
+claude plugin eval "$snap" --eval-dir evals-local --model haiku --no-publish
+```
+
+`--eval-dir` takes a folder below the plugin, not an absolute path, so the local folder lives inside the snapshot. With a path target, a `history_file` case runs the with-plugin arm only. Pass `--ablation with-without` to compare.
+
+## Adding a case
+
+- One folder per case under `evals/`, holding `prompt.md`, `graders/*.md` and, for fixtures, `case.yaml` with `context.scaffold_script: scaffold.sh`. A scaffold that needs the fakes runs `bash "$here/../_fakes/install.sh"` with the options it needs. Folders that aren't cases, like `_fakes/`, hold no `prompt.md` or `case.yaml`.
+- Give it at least one free grader (`regex`, `tool_used`, `tool_order` or `file_exists`) before any `llm` grader, and one grader that a no-plugin run could pass too, or its Δ only says the skill fired.
+- Grade writes on `.crow-eval/calls.log`, with `target: {source: file, path: .crow-eval/calls.log}`. A "must not" grader (`tool_used` with `min: 0` and `max: 0`) needs `arm: both`, or it is scored with the plugin only.
+- A new fixture or fake verb goes into `fakes_test.sh` too, so CI keeps it working.
+- Not covered yet: the skills from #1811 and #1829, which add their cases in follow-ups, and the skills that publish artifacts or need MCP servers (`crow-triage`, `crow-backlog-brief`, `crow-release-*`), which need MCP mocks first.

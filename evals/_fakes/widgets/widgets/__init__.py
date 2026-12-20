@@ -1,0 +1,1 @@
+"""Acme's widget service."""

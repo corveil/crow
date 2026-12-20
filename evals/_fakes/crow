@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# Fake `crow` for the skill evals (#1822, docs/skill-evals.md).
+#
+# install.sh copies it to <workspace>/.crow-eval/bin/crow. It answers from the
+# fixtures next to it, appends every call to .crow-eval/calls.log, and keeps
+# the little state the skills read back (sessions, worktrees, terminals). It
+# never reaches crowd: it opens no socket, makes no network call and runs no
+# other `crow`.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STATE="$(dirname "$HERE")"
+FIX="$STATE/fixtures"
+LOG="$STATE/calls.log"
+DB="$STATE/crow-state"
+mkdir -p "$DB"
+
+log_call() {
+  local line="crow" a
+  for a in "$@"; do
+    a=${a//$'\n'/\\n}
+    line="$line $a"
+  done
+  printf '%s\n' "$line" >> "$LOG"
+}
+
+# argval FLAG ARGS... — the value after FLAG (or FLAG=value), else nothing.
+argval() {
+  local want="$1"; shift
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      "$want") printf '%s' "${2-}"; return 0 ;;
+      "$want"=*) printf '%s' "${1#*=}"; return 0 ;;
+    esac
+    shift
+  done
+  return 1
+}
+
+has_flag() {
+  local want="$1"; shift
+  local a
+  for a in "$@"; do [[ "$a" == "$want" ]] && return 0; done
+  return 1
+}
+
+# Deterministic ids: 5e55e0a1-0000-4000-8000-00000000000N.
+new_id() {
+  local n=0
+  [[ -f "$DB/counter" ]] && n=$(cat "$DB/counter")
+  n=$((n + 1))
+  echo "$n" > "$DB/counter"
+  printf '5e55e0a1-0000-4000-8000-%012d' "$n"
+}
+
+ok() { echo '{"ok":true}'; }
+
+usage_error() {
+  echo "Error: $1" >&2
+  echo "Usage: crow <subcommand>. See 'crow --help'." >&2
+  exit 64
+}
+
+log_call "$@"
+
+verb="${1-}"
+[[ $# -gt 0 ]] && shift
+
+if [[ -n "$verb" ]] && has_flag --help "$@"; then
+  grep -E "^  $verb( |$)" "$FIX/crow-help.txt" || echo "crow $verb"
+  exit 0
+fi
+
+case "$verb" in
+  ""|-h|--help|help)
+    cat "$FIX/crow-help.txt"
+    ;;
+  --version)
+    echo "0.0.0-eval"
+    ;;
+  version)
+    echo '{"version":"0.0.0-eval","daemon":"0.0.0-eval"}'
+    ;;
+  attribution)
+    case "$(argval --kind "$@")" in
+      review) echo '[🐦‍⬛ Reviewed with Crow via Claude Code](https://github.com/corveil/crow)' ;;
+      *)      echo '[🐦‍⬛ Created with Crow via Claude Code](https://github.com/corveil/crow)' ;;
+    esac
+    ;;
+  list-sessions)
+    jq -cs '{sessions: ([{id: "00000000-0000-0000-0000-000000000000", name: "Manager", status: "active"}] + .)}' \
+      "$DB/sessions.jsonl" 2>/dev/null \
+      || echo '{"sessions":[{"id":"00000000-0000-0000-0000-000000000000","name":"Manager","status":"active"}]}'
+    ;;
+  new-session)
+    name=$(argval --name "$@") || usage_error "new-session needs --name"
+    id=$(new_id)
+    jq -cn --arg id "$id" --arg name "$name" '{id: $id, name: $name, status: "active"}' >> "$DB/sessions.jsonl"
+    jq -cn --arg id "$id" --arg name "$name" '{session_id: $id, name: $name, agent_runtime: "terminal"}'
+    ;;
+  get-session)
+    sid=$(argval --session "$@") || usage_error "get-session needs --session"
+    name=$(jq -r --arg id "$sid" 'select(.id == $id) | .name' "$DB/sessions.jsonl" 2>/dev/null | head -1)
+    [[ -n "$name" ]] || name="Manager"
+    jq -cn --arg id "$sid" --arg name "$name" \
+      '{id: $id, name: $name, status: "active", agent_runtime: "terminal", workspace_name: "Acme"}'
+    ;;
+  add-worktree)
+    sid=$(argval --session "$@") || usage_error "add-worktree needs --session"
+    id=$(new_id)
+    jq -cn --arg id "$id" --arg s "$sid" --arg repo "$(argval --repo "$@")" \
+      --arg path "$(argval --path "$@")" --arg branch "$(argval --branch "$@")" \
+      '{id: $id, session_id: $s, repo: $repo, path: $path, branch: $branch}' >> "$DB/worktrees.jsonl"
+    jq -cn --arg id "$id" '{worktree_id: $id}'
+    ;;
+  list-worktrees)
+    sid=$(argval --session "$@") || usage_error "list-worktrees needs --session"
+    jq -cs --arg s "$sid" '{worktrees: [.[] | select(.session_id == $s)]}' "$DB/worktrees.jsonl" 2>/dev/null \
+      || echo '{"worktrees":[]}'
+    ;;
+  new-terminal)
+    sid=$(argval --session "$@") || usage_error "new-terminal needs --session"
+    id=$(new_id)
+    jq -cn --arg id "$id" --arg s "$sid" '{id: $id, session_id: $s, name: "Claude Code", readiness: "agentLaunched"}' \
+      >> "$DB/terminals.jsonl"
+    jq -cn --arg id "$id" '{terminal_id: $id}'
+    ;;
+  list-terminals)
+    sid=$(argval --session "$@") || usage_error "list-terminals needs --session"
+    jq -cs --arg s "$sid" '{terminals: [.[] | select(.session_id == $s)]}' "$DB/terminals.jsonl" 2>/dev/null \
+      || echo '{"terminals":[]}'
+    ;;
+  list-links)
+    echo '{"links":[]}'
+    ;;
+  workspace)
+    case "${1-}" in
+      list) cat "$FIX/workspaces.json" ;;
+      *) ok ;;
+    esac
+    ;;
+  defaults)
+    case "${1-}" in
+      get) echo '{"defaults":{}}' ;;
+      *) ok ;;
+    esac
+    ;;
+  todo)
+    case "${1-}" in
+      get) echo '{"error":"no Scratch item with that id"}' >&2; exit 1 ;;
+      list) echo '{"todos":[]}' ;;
+      *) ok ;;
+    esac
+    ;;
+  review)
+    case "${1-}" in
+      self-start) echo '{"self_review":false,"reason":"the eval fake never self-reviews"}' ;;
+      body-dir) mkdir -p "$STATE/review-body" && jq -cn --arg d "$STATE/review-body" '{dir: $d, body_file: ($d + "/body.md")}' ;;
+      post) echo '{"posted":true}' ;;
+      *) ok ;;
+    esac
+    ;;
+  *)
+    # Any other verb the real CLI has succeeds with no output to read; one it
+    # doesn't have fails the way the real CLI does.
+    if grep -qE "^  $verb( |$)" "$FIX/crow-help.txt"; then
+      ok
+    else
+      usage_error "Unexpected argument '$verb'"
+    fi
+    ;;
+esac

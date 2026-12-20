@@ -1,0 +1,16 @@
+{
+  "workspaces": [
+    {
+      "id": "5e55e0a1-0000-4000-8000-0000000000ac",
+      "name": "Acme",
+      "provider": "github",
+      "task_provider": "github",
+      "cli": "gh",
+      "host": null,
+      "always_include": ["acme/widgets"],
+      "auto_review_repos": [],
+      "exclude_review_repos": [],
+      "custom_instructions": null
+    }
+  ]
+}

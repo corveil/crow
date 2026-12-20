@@ -1,0 +1,25 @@
+{
+  "number": 7,
+  "title": "Let project owners delete their own projects",
+  "url": "https://github.com/acme/widgets/pull/7",
+  "state": "OPEN",
+  "isDraft": false,
+  "author": {"login": "sam"},
+  "headRefName": "feature/owner-delete",
+  "baseRefName": "main",
+  "headRefOid": "0000000000000000000000000000000000000007",
+  "body": "Owners keep asking support to delete projects they made. This lets the owner of a project delete it, as well as admins.\n\n- `can_delete` allows admins and the project's owner\n- tests updated",
+  "additions": 4,
+  "deletions": 4,
+  "changedFiles": 2,
+  "files": [
+    {"path": "tests/test_permissions.py", "additions": 2, "deletions": 2},
+    {"path": "widgets/permissions.py", "additions": 2, "deletions": 2}
+  ],
+  "labels": [],
+  "reviews": [],
+  "comments": [],
+  "reviewDecision": "",
+  "statusCheckRollup": [],
+  "mergeable": "MERGEABLE"
+}
