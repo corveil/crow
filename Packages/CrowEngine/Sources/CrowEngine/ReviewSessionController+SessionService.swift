@@ -35,23 +35,23 @@ extension SessionService {
     nonisolated static func buildReviewPrompt(
         prURL: String, prTitle: String, repoSlug: String, prNumber: Int,
         agentKind: AgentKind, skillBody: String? = nil, reviewInstructions: String? = nil,
-        inlineSkill: Bool = false, roundArgument: String? = nil
+        inlineSkill: Bool = false, roundArguments: String? = nil
     ) -> String {
         ReviewSessionController.buildReviewPrompt(
             prURL: prURL, prTitle: prTitle, repoSlug: repoSlug, prNumber: prNumber,
             agentKind: agentKind, skillBody: skillBody, reviewInstructions: reviewInstructions,
-            inlineSkill: inlineSkill, roundArgument: roundArgument)
+            inlineSkill: inlineSkill, roundArguments: roundArguments)
     }
 
     /// Inlined-SKILL substitutions for slash-command-less review agents
     /// (see `ReviewSessionController.cursorReviewPrompt`).
     nonisolated static func cursorReviewPrompt(
         skillBody: String, prURL: String, agentKind: AgentKind = .cursor, reviewInstructions: String? = nil,
-        roundArgument: String? = nil
+        roundArguments: String? = nil
     ) -> String {
         ReviewSessionController.cursorReviewPrompt(
             skillBody: skillBody, prURL: prURL, agentKind: agentKind, reviewInstructions: reviewInstructions,
-            roundArgument: roundArgument)
+            roundArguments: roundArguments)
     }
 
     nonisolated static func shouldRefuseReviewHandoff(

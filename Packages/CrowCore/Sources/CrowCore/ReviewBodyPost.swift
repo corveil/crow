@@ -319,7 +319,7 @@ public enum ReviewBodyPost {
     /// Runs `executable` with `arguments` (no shell), keeping stdout apart
     /// from stderr: `gh` prints notices such as its update check to stderr,
     /// and a value read from stdout must not pick them up. Both trimmed.
-    private static func runSplit(
+    static func runSplit(
         _ executable: String, _ arguments: [String]
     ) throws -> (status: Int32, stdout: String, stderr: String) {
         let process = Process()

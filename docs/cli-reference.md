@@ -3179,6 +3179,24 @@ crow review self-start --pr "https://github.com/dgershman/pndr/pull/365" --head-
 
 When a workspace opts the repo in and the `gh` viewer wrote the PR, it sets the status (`pending`, `Crow review in progress`) and returns `{"self_review": true, "target": "owner/repo#N", "head_sha": "...", "author": "...", "status_context": "crow/review", "status_state": "pending"}`. Post the review later with `crow review post --self-review --head-sha <the same SHA>`. Otherwise it sets nothing and returns `{"self_review": false, "target": "...", "reason": "..."}`, and the review posts with a verdict as usual. A repo nobody opts in costs no `gh` call. If the daemon or `gh` can't answer, or the status can't be set, it prints the error and exits 1, and the review stops.
 
+### `crow review line`
+
+Write a review round's line into the PR body (crow#1816). The review skill runs it once the review posts, passing `--round` and `--baseline` exactly as Crow passed them to the review.
+
+```bash
+crow review line --pr "https://github.com/corveil/crow/pull/1582" --round 2/3 --baseline 120@1 --request-changes
+```
+
+| Flag                                              | Required | Description                                                        |
+| ------------------------------------------------- | -------- | ------------------------------------------------------------------ |
+| `--pr`                                            | yes      | Pull request URL                                                   |
+| `--approve` / `--request-changes` / `--growth-stop` | yes    | The round's verdict; `--growth-stop` is Request Changes because the diff grew past the stop |
+| `--round`                                         | no       | The round and budget Crow passed to the review, `N/M`               |
+| `--baseline`                                      | no       | The growth stop's baseline Crow passed, `<lines>@<round>`           |
+| `--agent`                                         | no       | The reviewing agent's name; from `CROW_AGENT_DISPLAY_NAME` / `CROW_AGENT_KIND` when omitted |
+
+It reads the PR with `gh pr view --json body,additions,deletions,changedFiles,labels`, replaces the line that starts with `<!-- crow:review-line -->` (or adds one at the end after a blank line), and saves the body with `gh pr edit --body-file` from a private temporary directory, changing nothing else. The line reads `**Crow review:** Codex · round 2 of 3 · diff 4 files, +150 −40 (round 1: 120 lines) · Request Changes`. The budget comes from the PR's labels at that moment (5 with `crow:high-risk`), so a label the review just added shows. It returns `{"ok": true, "target": "owner/repo#N", "line": "...", "changed": true}`, with `changed: false` when the body already had that line. It runs locally with the agent's own `gh`, no daemon. If `gh` can't read or save the PR (you may not edit someone else's PR), it prints the error and exits 1. Nothing reads the line back: crowd keeps the round count and the baseline itself, so an author who edits the line changes only what it shows.
+
 ### `crow create-manager`
 
 Create an additional Manager session, named with the lowest unused `Manager N` (or `--name`). Without `--name` and a prompt it is identical to the sidebar's `+` button.

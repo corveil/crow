@@ -333,21 +333,30 @@ for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.templa
 done
 
 # crow#1816: Crow starts a bounded number of review rounds per PR (3, or 5 with
-# `crow:high-risk`) and passes `--round N/M`. The skill owns the judgment half:
-# the risk label in round 1, the shortstat growth stop (which never approves),
-# and the one marked review line in the PR body. Pin it in both halves.
+# `crow:high-risk`) and passes `--round N/M`, the diff size, the growth stop's
+# baseline and `--growth-stop`, all decided in crowd. The skill owns the
+# judgment half: the risk label in round 1, obeying the growth stop (which
+# never approves), and saying when there is no baseline. The review line is
+# written by `crow review line`, never by the model copying the PR body back:
+# the body is the author's, and nothing may read Crow's state from it.
+# Pin it in both halves.
 # shellcheck disable=SC2016  # the needles are literal, not expansion
 for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.template; do
     require "$f" \
-        "**\`--round N/M\`** (optional)" \
-        "### Step 2b: Round budget and diff size (crow#1816)" \
-        'git diff --shortstat "origin/<baseRefName>...HEAD"' \
-        "more than **25%** larger than round 1's size **and** at least **40** changed lines larger" \
+        "**\`--round N/M\`**, **\`--diff D\`**, **\`--baseline L@R\`**, **\`--growth-stop\`** (optional)" \
+        "### Step 2b: Round budget and growth stop (crow#1816)" \
+        "Crow measures and decides all of them; you only read them." \
+        "don't read sizes from the PR body" \
         "a growth stop is not an approval" \
+        "so the growth stop was not checked." \
         "### Step 5e: Risk label and the review line (crow#1816)" \
         'gh pr edit "$PR" --add-label "crow:high-risk"' \
-        "<!-- crow:review-line --> **Crow review:**" \
-        'gh pr edit "$PR" --body-file "<dir>/pr-body.md"'
+        'crow review line --pr "$PR"' \
+        "Never edit the PR body yourself."
+    if grep -Fq -- '--body-file "<dir>/pr-body.md"' "$f"; then
+        echo "DRIFT: $f has the model rewrite the PR body again (crow#1816: use crow review line)" >&2
+        fail=1
+    fi
 done
 
 # CROW-960: `gh pr checkout` restores attacker-controlled harness config into

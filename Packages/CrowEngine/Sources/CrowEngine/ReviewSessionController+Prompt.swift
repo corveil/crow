@@ -59,10 +59,11 @@ extension ReviewSessionController {
     /// (crow#1635) loads no project skills, so it can't resolve
     /// `/crow-review-pr` from the clone.
     ///
-    /// `roundArgument` is the review round and the PR's round budget, `N/M`
-    /// (crow#1816). It rides the skill's arguments as `--round N/M` on both
-    /// delivery paths, the slash command and the inlined `$ARGUMENTS`, so
-    /// every agent reads it the same way. Nil passes no `--round`.
+    /// `roundArguments` is what crowd tells the round about itself
+    /// (crow#1816), ``ReviewRoundArguments/rendered``: `--round 2/3 --diff 190
+    /// --baseline 120@1 [--growth-stop]`. It follows the PR URL in the skill's
+    /// arguments on both delivery paths, the slash command and the inlined
+    /// `$ARGUMENTS`, so every agent reads it the same way. Nil passes none.
     nonisolated static func buildReviewPrompt(
         prURL: String,
         prTitle: String,
@@ -72,7 +73,7 @@ extension ReviewSessionController {
         skillBody: String? = nil,
         reviewInstructions: String? = nil,
         inlineSkill: Bool = false,
-        roundArgument: String? = nil
+        roundArguments: String? = nil
     ) -> String {
         if inlineSkill {
             return cursorReviewPrompt(
@@ -80,7 +81,7 @@ extension ReviewSessionController {
                 prURL: prURL,
                 agentKind: agentKind,
                 reviewInstructions: reviewInstructions,
-                roundArgument: roundArgument
+                roundArguments: roundArguments
             )
         }
         switch agentKind {
@@ -103,22 +104,23 @@ extension ReviewSessionController {
                 prURL: prURL,
                 agentKind: agentKind,
                 reviewInstructions: reviewInstructions,
-                roundArgument: roundArgument
+                roundArguments: roundArguments
             )
         default:
             // Claude Code (and any future agent with a compatible slash-
             // command engine) gets the terse `/crow-review-pr <URL>` form.
             return """
-            /crow-review-pr \(reviewArguments(prURL: prURL, roundArgument: roundArgument))
+            /crow-review-pr \(reviewArguments(prURL: prURL, roundArguments: roundArguments))
             """
         }
     }
 
-    /// The review skill's arguments: the PR URL, then `--round N/M` when
-    /// Crow knows the round (crow#1816). The skill's Step 0 parses both.
-    nonisolated static func reviewArguments(prURL: String, roundArgument: String?) -> String {
-        guard let roundArgument, !roundArgument.isEmpty else { return prURL }
-        return "\(prURL) --round \(roundArgument)"
+    /// The review skill's arguments: the PR URL, then the round's
+    /// arguments when Crow numbered the round (crow#1816). The skill's Step 0
+    /// parses them.
+    nonisolated static func reviewArguments(prURL: String, roundArguments: String?) -> String {
+        guard let roundArguments, !roundArguments.isEmpty else { return prURL }
+        return "\(prURL) \(roundArguments)"
     }
 
     /// Apply the inlined-SKILL substitutions to a raw `crow-review-pr` SKILL
@@ -154,14 +156,14 @@ extension ReviewSessionController {
     /// scaffolder's file-resolution fallback.
     nonisolated static func cursorReviewPrompt(
         skillBody: String, prURL: String, agentKind: AgentKind = .cursor, reviewInstructions: String? = nil,
-        roundArgument: String? = nil
+        roundArguments: String? = nil
     ) -> String {
         // The `$ARGUMENTS` substitution runs before the instructions are
         // rendered (inside `expandSkillBody`, last), so it can't rewrite them.
         CrowAttribution.expandSkillBody(
             MarkdownFrontmatter.stripped(skillBody)
                 .replacingOccurrences(
-                    of: "$ARGUMENTS", with: reviewArguments(prURL: prURL, roundArgument: roundArgument)),
+                    of: "$ARGUMENTS", with: reviewArguments(prURL: prURL, roundArguments: roundArguments)),
             agentKind: agentKind,
             reviewInstructions: reviewInstructions
         )

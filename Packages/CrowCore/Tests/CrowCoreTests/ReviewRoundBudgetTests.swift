@@ -82,8 +82,63 @@ struct ReviewRoundBudgetTests {
 
     // MARK: - What Crow says
 
-    @Test func roundArgumentIsRoundSlashBudget() {
-        #expect(ReviewRoundBudget.roundArgument(round: 2, budget: 3) == "2/3")
+    @Test func roundArgumentsRenderWhatCrowKnows() {
+        let full = ReviewRoundArguments(
+            round: 2, budget: 3, diffLines: 190, baseline: ReviewDiffBaseline(round: 1, lines: 120), growthStop: true)
+        #expect(full.rendered == "--round 2/3 --diff 190 --baseline 120@1 --growth-stop")
+        let bare = ReviewRoundArguments(round: 1, budget: 5, diffLines: nil, baseline: nil, growthStop: false)
+        #expect(bare.rendered == "--round 1/5")
+    }
+
+    // MARK: - The growth stop (crow#1816)
+
+    @Test func growthStopNeedsMoreThanAQuarterAndFortyLines() {
+        let base = ReviewDiffBaseline(round: 1, lines: 120)
+        // +30 lines is +25%: not more than a quarter, and under 40.
+        #expect(!ReviewGrowth.isStop(lines: 150, baseline: base, round: 2))
+        // +40 lines is +33%: both.
+        #expect(ReviewGrowth.isStop(lines: 160, baseline: base, round: 2))
+        // A big PR: +40 lines of 1000 is 4%.
+        #expect(!ReviewGrowth.isStop(lines: 1040, baseline: ReviewDiffBaseline(round: 1, lines: 1000), round: 2))
+        // A tiny PR: +39 lines is far over 25%, but under 40.
+        #expect(!ReviewGrowth.isStop(lines: 49, baseline: ReviewDiffBaseline(round: 1, lines: 10), round: 3))
+        // Shrinking never stops.
+        #expect(!ReviewGrowth.isStop(lines: 20, baseline: base, round: 2))
+    }
+
+    /// The round the baseline was measured in has nothing to compare with.
+    @Test func growthStopNeverFiresInTheBaselinesOwnRound() {
+        #expect(!ReviewGrowth.isStop(lines: 500, baseline: ReviewDiffBaseline(round: 2, lines: 100), round: 2))
+    }
+
+    @Test func roundArgumentsFromTheLedgerTakeTheBaselineFromRoundOne() {
+        let ledger = ReviewRoundLedger(started: 1, baseline: ReviewDiffBaseline(round: 1, lines: 120))
+        let args = ReviewRoundArguments(round: 2, budget: 3, diffLines: 200, ledger: ledger)
+        #expect(args.baseline == ReviewDiffBaseline(round: 1, lines: 120))
+        #expect(args.growthStop)
+        // No ledger yet: this round is the baseline, and nothing stops.
+        let first = ReviewRoundArguments(round: 1, budget: 3, diffLines: 200, ledger: nil)
+        #expect(first.baseline == ReviewDiffBaseline(round: 1, lines: 200))
+        #expect(!first.growthStop)
+    }
+
+    @Test func baselineTokenRoundTrips() {
+        let base = ReviewDiffBaseline(round: 1, lines: 120)
+        #expect(base.token == "120@1")
+        #expect(ReviewDiffBaseline(token: "120@1") == base)
+        for bad in ["120", "@1", "120@", "120@0", "-1@1", "a@b", "1@2@3", ""] {
+            #expect(ReviewDiffBaseline(token: bad) == nil, "\(bad)")
+        }
+    }
+
+    /// The copies of a PR's ledger merge to the most rounds, the latest
+    /// notice and the earliest baseline.
+    @Test func ledgerCopiesMerge() {
+        let link = ReviewRoundLedger(started: 2, baseline: ReviewDiffBaseline(round: 1, lines: 120))
+        let store = ReviewRoundLedger(started: 3, spentNoticeBudget: 3, baseline: ReviewDiffBaseline(round: 2, lines: 300))
+        #expect(link.merging(store) == ReviewRoundLedger(
+            started: 3, spentNoticeBudget: 3, baseline: ReviewDiffBaseline(round: 1, lines: 120)))
+        #expect(store.merging(link) == link.merging(store))
     }
 
     @Test func spentCommentSaysItIsNotAnApproval() {
@@ -161,5 +216,14 @@ struct ReviewRoundBudgetTests {
          "label": "PR #9", "url": "https://github.com/acme/app/pull/9", "linkType": "pr"}
         """.data(using: .utf8)!
         #expect(try JSONDecoder().decode(SessionLink.self, from: legacy).reviewRounds == nil)
+    }
+
+    /// A ledger written before the baseline existed still decodes.
+    @Test func ledgerWithoutABaselineDecodes() throws {
+        let legacy = #"{"started": 2, "spentNoticeBudget": 3}"#.data(using: .utf8)!
+        #expect(try JSONDecoder().decode(ReviewRoundLedger.self, from: legacy)
+            == ReviewRoundLedger(started: 2, spentNoticeBudget: 3))
+        let full = ReviewRoundLedger(started: 1, baseline: ReviewDiffBaseline(round: 1, lines: 120))
+        #expect(try JSONDecoder().decode(ReviewRoundLedger.self, from: JSONEncoder().encode(full)) == full)
     }
 }

@@ -163,6 +163,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow retry-readiness`](#crow-retry-readiness) | Re-arm the readiness watch for a stuck terminal |
 | [`crow review`](#crow-review) | Act on a PR review session's clone |
 | [`crow review body-dir`](#crow-review-body-dir) | Make a private directory for one PR review's body |
+| [`crow review line`](#crow-review-line) | Write this round's review line into the PR body |
 | [`crow review post`](#crow-review-post) | Check a review body against its PR and verdict, then post it with gh pr review |
 | [`crow review restrip`](#crow-review-restrip) | Remove PR-supplied harness config from a review session's clone |
 | [`crow review self-start`](#crow-review-self-start) | If this review is of your own PR in a self-review repo, set crow/review to pending |
@@ -2760,10 +2761,10 @@ The daemon applies this only to a terminal that timed out or never reached shell
 Act on a PR review session's clone.
 
 ```
-crow review <restrip|body-dir|post|self-start>
+crow review <restrip|body-dir|post|self-start|line>
 ```
 
-Subcommands: [`restrip`](#crow-review-restrip), [`body-dir`](#crow-review-body-dir), [`post`](#crow-review-post), [`self-start`](#crow-review-self-start).
+Subcommands: [`restrip`](#crow-review-restrip), [`body-dir`](#crow-review-body-dir), [`post`](#crow-review-post), [`self-start`](#crow-review-self-start), [`line`](#crow-review-line).
 
 ---
 
@@ -2781,6 +2782,28 @@ Creates a new directory under $TMPDIR (mode 0700, random name) and records the P
 | --- | --- | --- | --- |
 | `--pr` | `<pr>` | yes | Pull request URL (https://<host>/<owner>/<repo>/pull/<N>) |
 | `--session` | `<session>` | no | Review session UUID, used in the directory name (usually "$CROW_SESSION_ID") |
+
+---
+
+## `crow review line`
+
+Write this round's review line into the PR body.
+
+```
+crow review line --pr <pr> [--round <round>] [--baseline <baseline>] --approve --request-changes --growth-stop [--agent <agent>]
+```
+
+Reads the PR with `gh pr view`, replaces the line that starts with `<!-- crow:review-line -->` (or adds one at the end), and saves the body with `gh pr edit --body-file`, changing nothing else. The line names the reviewing agent, the round and the PR's round budget (5 when it carries crow:high-risk, else 3), the diff size, the growth stop's baseline and the verdict. Pass --round and --baseline exactly as Crow passed them to the review. Nothing reads the line back: Crow keeps the round count and the baseline itself. Exits non-zero when gh can't read or save the PR.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--pr` | `<pr>` | yes | Pull request URL (https://<host>/<owner>/<repo>/pull/<N>) |
+| `--round` | `<round>` | no | The round and budget Crow passed to the review, N/M |
+| `--baseline` | `<baseline>` | no | The baseline Crow passed to the review, <lines>@<round> |
+| `--approve` | — | yes | The round's verdict |
+| `--request-changes` | — | yes | The round's verdict |
+| `--growth-stop` | — | yes | The round's verdict |
+| `--agent` | `<agent>` | no | The reviewing agent's name (default: from CROW_AGENT_DISPLAY_NAME / CROW_AGENT_KIND) |
 
 ---
 

@@ -33,7 +33,14 @@ extension ReviewSessionController {
     /// worktree path first, then the PR's repo slug. No owner, a config that
     /// can't be read, or an owner on an agent with no counterpart all get the
     /// configured agent, as before.
-    func reviewAgentKind(forPRURL url: String, config: AppConfig?, devRoot: String) -> AgentKind {
+    ///
+    /// So does a counterpart `canLaunch` says can't start on this machine
+    /// (Codex not installed, say): a review that can't launch would still use
+    /// up a round of the budget.
+    func reviewAgentKind(
+        forPRURL url: String, config: AppConfig?, devRoot: String,
+        canLaunch: @MainActor (AgentKind) -> Bool = ReviewSessionController.agentCanLaunch
+    ) -> AgentKind {
         let configured = appState.agentKind(for: .review)
         guard let config, let owner = owningWorkSession(forPRURL: url) else { return configured }
         let match = SessionService.gatewayMatch(
@@ -42,8 +49,19 @@ extension ReviewSessionController {
             devRoot: devRoot,
             config: config)
         let workspace = match?.workspaceID.flatMap { id in config.workspaces.first { $0.id == id } }
-        return CrossModelReview.reviewAgent(
+        let chosen = CrossModelReview.reviewAgent(
             configured: configured, author: owner.agentKind, enabled: workspace?.crossModelReview == true)
+        guard chosen != configured, !canLaunch(chosen) else { return chosen }
+        CrowLog.automation(
+            "[ReviewAgent] \(url) cross-model review picked \(chosen.rawValue), which can't launch here; using \(configured.rawValue)")
+        return configured
+    }
+
+    /// Whether `kind` can launch here: registered, with a binary that passes
+    /// the same identity check its launch makes (`launchBinary()`, as the
+    /// agent handoff gate asks).
+    static func agentCanLaunch(_ kind: AgentKind) -> Bool {
+        AgentRegistry.shared.agent(for: kind)?.launchBinary() != nil
     }
 
     // MARK: The round budget
@@ -54,13 +72,14 @@ extension ReviewSessionController {
         appState.links.values.joined().filter { $0.linkType == .pr && $0.url == url }
     }
 
-    /// The review rounds Crow has started on `prURL`: the furthest ledger on
-    /// any of its `.pr` links. Nil when Crow has started none it still has a
-    /// record of.
+    /// The review rounds Crow has started on `prURL`: every copy merged, the
+    /// one on each of its `.pr` links and the store's per-PR copy that
+    /// outlives the sessions (``ReviewRoundLedger/merging(_:)``). Nil when
+    /// Crow has started none it still has a record of.
     func reviewRoundLedger(forPRURL url: String) -> ReviewRoundLedger? {
-        prLinks(forPRURL: url).compactMap(\.reviewRounds).max { lhs, rhs in
-            (lhs.started, lhs.spentNoticeBudget ?? 0) < (rhs.started, rhs.spentNoticeBudget ?? 0)
-        }
+        let copies = prLinks(forPRURL: url).compactMap(\.reviewRounds)
+            + [store.data.reviewRounds?[url]].compactMap { $0 }
+        return copies.reduce(nil) { merged, copy in merged?.merging(copy) ?? copy }
     }
 
     /// Whether a kickoff may start another round on `prURL`, given the PR's
@@ -79,16 +98,31 @@ extension ReviewSessionController {
         ReviewRoundBudget.isHeld(ledger: reviewRoundLedger(forPRURL: prURL), labels: labels)
     }
 
-    /// Record that round `round` started on `prURL`. Call it once the review
-    /// session and its `.pr` link exist, so a kickoff that fails before then
-    /// doesn't use up a round.
-    func recordReviewRoundStarted(prURL: String, round: Int) {
-        updateReviewRounds(forPRURL: prURL) { $0.started = max($0.started, round) }
+    /// Record that round `round` started on `prURL`, and its diff `baseline`
+    /// when the PR has none yet. Call it once the review session and its
+    /// `.pr` link exist, so a kickoff that fails before then doesn't use up a
+    /// round.
+    func recordReviewRoundStarted(prURL: String, round: Int, baseline: ReviewDiffBaseline? = nil) {
+        updateReviewRounds(forPRURL: prURL) { ledger in
+            ledger.started = max(ledger.started, round)
+            if ledger.baseline == nil { ledger.baseline = baseline }
+        }
     }
 
-    /// Rewrite the ledger on every `.pr` link to `prURL`, in memory and in
-    /// the shared store (#728), so each link agrees and the count survives a
-    /// `crowd` restart.
+    /// What round `round` of `budget` on `prURL` is told about itself: the
+    /// diff size now (`diffLines`, from the PR fetch the kickoff makes
+    /// anyway), the baseline the growth stop measures from, and whether it
+    /// fired. crowd decides all of it from its own ledger, never from text
+    /// in the PR.
+    func reviewRoundArguments(prURL: String, round: Int, budget: Int, diffLines: Int?) -> ReviewRoundArguments {
+        ReviewRoundArguments(
+            round: round, budget: budget, diffLines: diffLines, ledger: reviewRoundLedger(forPRURL: prURL))
+    }
+
+    /// Rewrite the ledger on every `.pr` link to `prURL` and in the store's
+    /// per-PR map, in memory and in the shared store (#728), so every copy
+    /// agrees and the count survives a `crowd` restart and the retention
+    /// reaper.
     private func updateReviewRounds(forPRURL url: String, _ change: (inout ReviewRoundLedger) -> Void) {
         var ledger = reviewRoundLedger(forPRURL: url) ?? ReviewRoundLedger(started: 0)
         change(&ledger)
@@ -103,11 +137,40 @@ extension ReviewSessionController {
                 appState.links[sessionID] = updated
             }
         }
-        guard !changedIDs.isEmpty else { return }
         store.mutate { data in
             for index in data.links.indices where changedIDs.contains(data.links[index].id) {
                 data.links[index].reviewRounds = ledger
             }
+            var byPR = data.reviewRounds ?? [:]
+            byPR[url] = ledger
+            data.reviewRounds = byPR
+        }
+    }
+
+    /// Decide whether a kickoff may start a round on `prURL`, and act on it.
+    ///
+    /// Past the budget for an automatic kickoff, it says so on the PR
+    /// (``announceReviewBudgetSpent(prURL:repoSlug:started:budget:backend:)``)
+    /// and returns nil without calling `retireStaleRound`: a refused kickoff
+    /// must not end the round that is there. Otherwise it retires the stale
+    /// round, then returns the round to start and its budget.
+    ///
+    /// `createReviewSession` calls it after its duplicate-round guard, so
+    /// reusing a live round never reaches here and counts nothing.
+    func openReviewRound(
+        prURL: String, repoSlug: String, labels: [String], origin: ReviewKickoffOrigin,
+        backend: CodeBackend?, retireStaleRound: () -> Void
+    ) async -> (round: Int, budget: Int)? {
+        switch reviewRoundGate(prURL: prURL, labels: labels, origin: origin) {
+        case .spent(let started, let budget):
+            Self.logKickoff(
+                "budgetSpent", "\(prURL) \(started) of \(budget) rounds started; \(origin.rawValue) round not started")
+            await announceReviewBudgetSpent(
+                prURL: prURL, repoSlug: repoSlug, started: started, budget: budget, backend: backend)
+            return nil
+        case .start(let round, let budget):
+            retireStaleRound()
+            return (round, budget)
         }
     }
 

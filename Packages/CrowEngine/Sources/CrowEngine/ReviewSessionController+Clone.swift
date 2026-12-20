@@ -32,7 +32,7 @@ extension ReviewSessionController {
         reviewInstructions: String? = nil,
         prMetadata: PRMetadata,
         inlinePrompt: Bool = false,
-        roundArgument: String? = nil
+        roundArguments: String? = nil
     ) async throws -> ReviewClonePrep {
         let prTitle = prMetadata.title
         let headBranch = prMetadata.headRefName
@@ -267,7 +267,7 @@ extension ReviewSessionController {
         let reviewPrompt = Self.clonePrompt(
             prURL: prURL, prTitle: prTitle, repoSlug: repoSlug, prNumber: prNumber, agentKind: reviewAgentKind,
             reviewBlocking: reviewBlocking, reviewInstructions: reviewInstructions, inlineSkill: inlinePrompt,
-            roundArgument: roundArgument)
+            roundArguments: roundArguments)
         try reviewPrompt.write(toFile: promptPath, atomically: true, encoding: .utf8)
         guard fm.fileExists(atPath: promptPath) else {
             throw NSError(
@@ -345,18 +345,18 @@ extension ReviewSessionController {
     nonisolated static func clonePrompt(
         prURL: String, prTitle: String, repoSlug: String, prNumber: Int, agentKind: AgentKind,
         reviewBlocking: [ReviewSeverity], reviewInstructions: String?, inlineSkill: Bool,
-        roundArgument: String? = nil,
+        roundArguments: String? = nil,
         bundledSkill: String = Scaffolder.bundledReviewSkill()
     ) -> String {
         if inlineSkill {
             return sdkReviewBrief(
                 prURL: prURL, agentKind: agentKind, reviewBlocking: reviewBlocking,
-                reviewInstructions: reviewInstructions, roundArgument: roundArgument, bundledSkill: bundledSkill)
+                reviewInstructions: reviewInstructions, roundArguments: roundArguments, bundledSkill: bundledSkill)
         }
         return buildReviewPrompt(
             prURL: prURL, prTitle: prTitle, repoSlug: repoSlug, prNumber: prNumber, agentKind: agentKind,
             skillBody: policySkillBody(reviewBlocking: reviewBlocking, bundledSkill: bundledSkill),
-            reviewInstructions: reviewInstructions, inlineSkill: false, roundArgument: roundArgument)
+            reviewInstructions: reviewInstructions, inlineSkill: false, roundArguments: roundArguments)
     }
 
     /// The review skill as an SDK review is told it (crow#1635): Crow's bundled
@@ -366,17 +366,18 @@ extension ReviewSessionController {
     /// first message (`clonePrompt(…inlineSkill: true)`), a kickoff re-driven
     /// after a restart and every re-review prompt carry this text.
     ///
-    /// `roundArgument` is the round and budget the review was started with,
-    /// `N/M` (crow#1816), or nil when the caller doesn't know it.
+    /// `roundArguments` is what the round was started with
+    /// (``ReviewRoundArguments/rendered``, crow#1816), or nil when the caller
+    /// doesn't know it.
     nonisolated static func sdkReviewBrief(
         prURL: String, agentKind: AgentKind, reviewBlocking: [ReviewSeverity], reviewInstructions: String?,
-        roundArgument: String? = nil,
+        roundArguments: String? = nil,
         bundledSkill: String = Scaffolder.bundledReviewSkill()
     ) -> String {
         buildReviewPrompt(
             prURL: prURL, prTitle: "", repoSlug: "", prNumber: 0, agentKind: agentKind,
             skillBody: policySkillBody(reviewBlocking: reviewBlocking, bundledSkill: bundledSkill),
-            reviewInstructions: reviewInstructions, inlineSkill: true, roundArgument: roundArgument)
+            reviewInstructions: reviewInstructions, inlineSkill: true, roundArguments: roundArguments)
     }
 
     /// The verdict policy and review instructions of the workspace that claims

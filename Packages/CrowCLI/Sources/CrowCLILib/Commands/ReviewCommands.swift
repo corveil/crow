@@ -13,6 +13,7 @@ public struct Review: ParsableCommand {
             ReviewBodyDir.self,
             ReviewPost.self,
             ReviewSelfStart.self,
+            ReviewLineCommand.self,
         ]
     )
 
@@ -298,6 +299,95 @@ public struct ReviewSelfStart: ParsableCommand {
                     "reason": .string(why.reason),
                 ])
             }
+        } catch let refusal as ReviewBodyPost.Refusal {
+            FileHandle.standardError.write(Data("crow: \(refusal.reason)\n".utf8))
+            throw ExitCode.failure
+        }
+    }
+}
+
+/// Rewrite the PR body's review line after a round (crow#1816).
+///
+/// CLI-local like `body-dir` and `post`: the agent's own `gh` reads the PR and
+/// saves the body, behind `ReviewLineUpdate`. The values are crowd's, passed
+/// through from the review's own arguments; the command measures the diff
+/// itself and takes the budget from the PR's labels.
+public struct ReviewLineCommand: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "line",
+        abstract: "Write this round's review line into the PR body",
+        discussion: """
+            Reads the PR with `gh pr view`, replaces the line that starts with \
+            `<!-- crow:review-line -->` (or adds one at the end), and saves the body \
+            with `gh pr edit --body-file`, changing nothing else. The line names the \
+            reviewing agent, the round and the PR's round budget (5 when it carries \
+            crow:high-risk, else 3), the diff size, the growth stop's baseline and \
+            the verdict. Pass --round and --baseline exactly as Crow passed them to \
+            the review. Nothing reads the line back: Crow keeps the round count and \
+            the baseline itself. Exits non-zero when gh can't read or save the PR.
+            """
+    )
+    @Option(name: .long, help: "Pull request URL (https://<host>/<owner>/<repo>/pull/<N>)") var pr: String
+    @Option(name: .long, help: "The round and budget Crow passed to the review, N/M") var round: String?
+    @Option(name: .long, help: "The baseline Crow passed to the review, <lines>@<round>") var baseline: String?
+    @Flag(help: "The round's verdict") var verdict: Verdict
+    @Option(name: .long, help: "The reviewing agent's name (default: from CROW_AGENT_DISPLAY_NAME / CROW_AGENT_KIND)")
+    var agent: String?
+
+    public enum Verdict: String, EnumerableFlag {
+        case approve
+        case requestChanges
+        case growthStop
+
+        var line: ReviewLine.Verdict {
+            switch self {
+            case .approve: return .approve
+            case .requestChanges: return .requestChanges
+            case .growthStop: return .growthStop
+            }
+        }
+    }
+
+    public init() {}
+
+    /// The round number from `N/M`, or nil when `text` isn't that.
+    static func roundNumber(_ text: String) -> Int? {
+        let parts = text.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, let round = Int(parts[0]), let budget = Int(parts[1]),
+              round >= 1, budget >= 1 else { return nil }
+        return round
+    }
+
+    public func validate() throws {
+        guard ReviewBodyPost.Target(prURL: pr) != nil else {
+            throw ValidationError("--pr must be a pull request URL, https://<host>/<owner>/<repo>/pull/<N>")
+        }
+        if let round, Self.roundNumber(round) == nil {
+            throw ValidationError("--round must be N/M, as Crow passed it (e.g. 2/3)")
+        }
+        if let baseline, ReviewDiffBaseline(token: baseline) == nil {
+            throw ValidationError("--baseline must be <lines>@<round>, as Crow passed it (e.g. 120@1)")
+        }
+    }
+
+    public func run() throws {
+        guard let target = ReviewBodyPost.Target(prURL: pr) else { throw ExitCode.validationFailure }
+        let environment = ProcessInfo.processInfo.environment
+        let name = agent.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+            ?? CrowAttribution.agentDisplayName(fromEnvironment: environment)
+        let parent = environment["TMPDIR"].flatMap { $0.isEmpty ? nil : $0 } ?? "/tmp"
+        do {
+            guard let gh = ReviewBodyPost.findGH() else { throw ReviewBodyPost.Refusal("gh is not on PATH") }
+            let updated = try ReviewLineUpdate.update(
+                target: target, round: round.flatMap(Self.roundNumber),
+                baseline: baseline.flatMap { ReviewDiffBaseline(token: $0) }, verdict: verdict.line,
+                agent: name, gh: gh, tmpParent: parent)
+            printJSON([
+                "ok": .bool(true),
+                "target": .string(target.ref),
+                "line": .string(updated.line),
+                "changed": .bool(updated.changed),
+            ])
         } catch let refusal as ReviewBodyPost.Refusal {
             FileHandle.standardError.write(Data("crow: \(refusal.reason)\n".utf8))
             throw ExitCode.failure

@@ -1388,6 +1388,19 @@ final class BackendsTests: XCTestCase {
         fake.responses = [.success(#"{"title":"T","number":7,"headRefName":"f","headRefOid":"abc","baseRefName":"main"}"#)]
         let meta = try await GitHubCodeBackend(shellRunner: fake).fetchPRMetadata(prURL: "https://github.com/a/b/pull/7")
         XCTAssertEqual(meta.labels, [])
+        XCTAssertNil(meta.diffLines)
+    }
+
+    /// The growth stop's diff size (crow#1816): additions plus deletions.
+    func testGitHubCodeBackendFetchPRMetadataReadsTheDiffSize() async throws {
+        let fake = FakeShellRunner()
+        fake.responses = [.success(#"{"title":"T","number":7,"headRefName":"f","headRefOid":"abc","baseRefName":"main","additions":150,"deletions":40}"#)]
+        let meta = try await GitHubCodeBackend(shellRunner: fake).fetchPRMetadata(prURL: "https://github.com/a/b/pull/7")
+        XCTAssertEqual(meta.additions, 150)
+        XCTAssertEqual(meta.deletions, 40)
+        XCTAssertEqual(meta.diffLines, 190)
+        let args = fake.calls.first?.args.joined(separator: " ") ?? ""
+        XCTAssertTrue(args.contains("additions,deletions"), args)
     }
 
     /// The budget-spent notice's three calls go to `gh` as direct argv.

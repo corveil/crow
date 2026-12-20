@@ -621,7 +621,7 @@ public struct GitHubCodeBackend: CodeBackend {
     public func fetchPRMetadata(prURL: String) async throws -> PRMetadata {
         let output = try await shellRunner.run(
             "gh", "pr", "view", prURL,
-            "--json", "title,headRefName,headRefOid,baseRefName,number,author,labels"
+            "--json", "title,headRefName,headRefOid,baseRefName,number,author,labels,additions,deletions"
         )
         guard let metadata = Self.parsePRMetadata(output) else {
             throw ProviderError.commandFailed("fetchPRMetadata: failed to parse `gh pr view` output")
@@ -629,9 +629,10 @@ public struct GitHubCodeBackend: CodeBackend {
         return metadata
     }
 
-    /// Parse `gh pr view --json title,headRefName,headRefOid,baseRefName,number,author,labels`.
+    /// Parse `gh pr view --json title,headRefName,headRefOid,baseRefName,number,author,labels,additions,deletions`.
     /// `labels` is an array of `{name, …}` objects; a missing one reads as no
-    /// labels (crow#1816).
+    /// labels, and a missing `additions` or `deletions` as an unknown diff
+    /// size (crow#1816).
     static func parsePRMetadata(_ output: String) -> PRMetadata? {
         guard let data = output.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -645,7 +646,9 @@ public struct GitHubCodeBackend: CodeBackend {
             headRefOid: (json["headRefOid"] as? String) ?? "",
             baseRefName: (json["baseRefName"] as? String) ?? "",
             author: ((json["author"] as? [String: Any])?["login"] as? String) ?? "",
-            labels: labels
+            labels: labels,
+            additions: json["additions"] as? Int,
+            deletions: json["deletions"] as? Int
         )
     }
 
