@@ -371,6 +371,9 @@ public enum ParityLedger {
         // Deterministic `/crow-workspace <url>` in crowd (crow#1803). Not on
         // MCP yet: #1802 routes `start_work` through it behind a flag.
         .write("start-work", cli: "start-work"),
+        // The deterministic dispatch log the locked primary Manager's view
+        // reads (crow#1805).
+        .read("list-dispatch-log", cli: "dispatch-log"),
         // `create-manager --runtime terminal|sdk` (crow#1634) is a param of
         // the same verb.
         .write("create-manager", cli: "create-manager", mcp: .write(scope: .sessionsSpawn)),

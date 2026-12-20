@@ -28,6 +28,8 @@ func makeBoardHandlers(
         // double-polling until the app becomes a pure client (Milestone F).
         "list-tickets": { _ in
             if tracker != nil {
+                // A failed deterministic dispatch shows on its row (crow#1806).
+                let failures = await dispatcher?.failureNotes() ?? [:]
                 return await MainActor.run {
                     let fmt = ISO8601DateFormatter()
                     let issues: [JSONValue] = appState.filteredAssignedIssues.map { issue in
@@ -56,7 +58,11 @@ func makeBoardHandlers(
                             "linked_session_id": linked.map { .string($0.id.uuidString) } ?? .null,
                             "linked_session_is_explore": linked.map { .bool($0.isExplore) } ?? .null,
                         ]
-                        return .object(row.merging(ticketEpicFields(issue)) { current, _ in current })
+                        var extra = ticketEpicFields(issue)
+                        extra["dispatch_error"] = linked == nil
+                            ? failures[DeterministicDispatcher.key(issue.url)].map { .object($0.json) } ?? .null
+                            : .null
+                        return .object(row.merging(extra) { current, _ in current })
                     }
                     var counts: [String: JSONValue] = [:]
                     for status in TicketStatus.pipelineStatuses {

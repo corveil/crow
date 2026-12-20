@@ -31,6 +31,9 @@ const epilogue = `
   set live(v){ liveById = v; },
   set hideDetails(v){ uiConfig.hideSessionDetails = v; },
   set debugMode(v){ uiConfig.debugMode = v; },
+  // crow#1819: the threads.inbox trial flag's pill labels.
+  set inbox(v){ threadsInboxOn = v; },
+  terminalStatusPill(s){ return terminalStatusPill(s); },
 };
 `;
 const appjs = loadClientSource() + epilogue;
@@ -684,6 +687,73 @@ console.log('\nSidebar signature ignores idle_seconds (crow#1799):');
   check('the badge line wraps rather than truncating the pill', !!badgeLine && badgeLine.style.getPropertyValue('flex-wrap') === 'wrap'
     && !rules.some((r) => /sdk-pill|subagent-badge/.test(r.selectorText || '')
       && (r.style.getPropertyValue('text-overflow') === 'ellipsis' || r.style.getPropertyValue('white-space') === 'nowrap')));
+
+  // crow#1819: with the threads.inbox trial flag on, the pills read as the
+  // sidebar's inbox does, on SDK and terminal rows alike.
+  console.log('\ninbox pills (crow#1819)');
+  T.inbox = true;
+  const PLAN = { activity: 'waiting', attention: 'permission_prompt', agent_state: 'waiting_permission',
+    pending_request: { id: 'r9', kind: 'plan', tool_name: 'ExitPlanMode' } };
+  const inboxCases = [
+    ['an approval', STATES[0][3], 'Needs you', 'var(--orange)', /^Needs you: approve Bash$/],
+    ['a plan', PLAN, 'Plan ready', 'var(--orange)', /plan for you to approve/],
+    ['a question', STATES[1][3], 'Needs you', 'var(--orange)', /asked you a question/],
+    ['a run', STATES[2][3], 'Working 1m 05s', 'var(--green)', /Working/],
+    ['a failed run', STATES[4][3], 'Failed', 'var(--red)', /failed/],
+    ['an unseen completion', STATES[5][3], 'Unread', 'var(--accent)', /since you last opened it/],
+  ];
+  for (const [what, fields, label, color, title] of inboxCases) {
+    const p = T.sdkStatusPill({ ...SDK, ...fields }, NOW);
+    const r = sdkRow(fields);
+    check(`SDK, ${what}: "${label}"`, pills(r).length === 1 && pills(r)[0].textContent === label
+      && p.color === color && dotOf(r).style.background === color && title.test(p.title));
+  }
+  check('a plan takes the needs-you accent and wash', (() => {
+    const r = sdkRow(PLAN);
+    return r.style.borderLeftColor === 'var(--orange)' && r.style.background === 'var(--attention-wash)';
+  })());
+  check('a plan is still an approval with the flag off', (() => {
+    T.inbox = false;
+    const label = pills(sdkRow(PLAN))[0].textContent;
+    T.inbox = true;
+    return label === 'Pending approval';
+  })());
+  check('Needs you over Working, Plan ready over Unread',
+    pills(sdkRow({ ...STATES[2][3], ...STATES[0][3] }))[0].textContent === 'Needs you'
+    && pills(sdkRow({ ...STATES[5][3], ...PLAN }))[0].textContent === 'Plan ready');
+
+  const TERM = { ...SESSION, links: [], agent_runtime: 'terminal', activity: 'idle', last_prompt_at: START };
+  const termCases = [
+    ['a permission prompt', { activity: 'waiting', attention: 'permission_prompt' }, 'Needs you', /waiting for your permission/],
+    ['a question', { activity: 'waiting', attention: 'question' }, 'Needs you', /asked you a question/],
+    ['a turn', { activity: 'working' }, 'Working 1m 05s', /Working/],
+  ];
+  for (const [what, fields, label, title] of termCases) {
+    const r = sdkRow({ ...TERM, ...fields });
+    check(`terminal, ${what}: "${label}", no activity badge`, pills(r).length === 1
+      && pills(r)[0].textContent === label && title.test(pills(r)[0].title) && !r.querySelector('.activity-badge')
+      && dotOf(r).style.background === pills(r)[0].style.color && dotOf(r).classList.contains('pulse'));
+  }
+  check('terminal Working with no prompt time reads plain Working',
+    pills(sdkRow({ ...TERM, activity: 'working', last_prompt_at: null }))[0].textContent === 'Working');
+  const termDone = sdkRow({ ...TERM, activity: 'done' });
+  check('terminal Done keeps its old badge, no pill',
+    !pills(termDone).length && termDone.querySelector('.activity-badge').textContent === 'Done');
+  const termExited = sdkRow({ ...TERM, activity: 'working', agent_state: 'exited', attention: 'question' });
+  check('an exited terminal agent keeps its Agent exited badge, no pill',
+    !pills(termExited).length && !!termExited.querySelector('.agent-exited-badge'));
+  check('a terminal usage limit keeps its badge, no pill',
+    !pills(sdkRow({ ...TERM, activity: 'working', usage_limit: LIMIT })).length);
+  check('a terminal Manager keeps its dot alone',
+    !pills(sdkRow({ ...TERM, kind: 'manager', activity: 'working' })).length);
+  check('a terminal session in review draws no pill',
+    !pills(sdkRow({ ...TERM, status: 'inReview', attention: 'question' })).length);
+  T.inbox = false;
+  check('flag off: a terminal row draws no pill',
+    !pills(sdkRow({ ...TERM, activity: 'working', attention: 'question' })).length
+    && sdkRow({ ...TERM, attention: 'question' }).querySelector('.activity-badge').textContent === 'Question');
+  check('flag off: the SDK labels are the old ones',
+    pills(sdkRow(STATES[5][3]))[0].textContent === 'Completed' && pills(sdkRow(STATES[1][3]))[0].textContent === 'Awaiting input');
 }
 
 

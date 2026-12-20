@@ -341,7 +341,26 @@ Off by default (crow#1804, epic #1802). While it is on, every ticket URL dispatc
 - MCP `start_work`, which keeps its rate limit (3 an hour per grant) and its audit line, whose outcome is `dispatched` instead of `typed`;
 - the `crow:auto` / `crow:explore` watcher above, always `--unattended`. The cold-primary routing to `auto-dispatch` Managers (#211 below) is skipped.
 
-Each call answers once its dispatch has started, because `setup.sh` can take longer than a client waits: `"route":"start-work"` and a `status` of `dispatched` (or `already_dispatching` when the same URL is already being set up). A batch answers with one `results` row per URL. At most three `start-work` runs go at once, across every entry point. Each dispatch writes one `crowd-automation.log` line (`dispatch <origin> <url>: ok <session> (<name>)` or `: error <step>: <message>`), and a created session sends **Auto-Workspace Created**, naming it. A failure is only logged for now; the fallback Manager for it is #1806.
+Each call answers once its dispatch has started, because `setup.sh` can take longer than a client waits: `"route":"start-work"` and a `status` of `dispatched` (or `already_dispatching` when the same URL is already being set up). A batch answers with one `results` row per URL. At most three `start-work` runs go at once, across every entry point. Each dispatch writes one `crowd-automation.log` line (`dispatch <origin> <url>: ok <session> (<name>)` or `: error <step>: <message>`), and a created session sends **Auto-Workspace Created**, naming it. A failure gets a Manager of its own (#1806), described next.
+
+**When `start-work` fails** (any error it returns: the known ones are retried inside it), the primary Manager is never the fallback. Crow opens a fresh extra Manager, `setup <repo>-<number>`, the way `crow create-manager --prompt-file` does. Its brief has the URL, `start-work`'s error JSON (`step`, `message`, `partial`), and an instruction to finish with `/crow-workspace`'s full flow, passing `--session-id` when `partial.session_id` shows a session was already created. A label dispatch's fallback runs the skill `--unattended` too. The Manager is tagged with the ticket's workspace: the one `start-work` resolved (`partial.workspace`), else the one that claims the repo, else `defaults.managerWorkspace`. The log line ends `→ fallback Manager <id> (<name>)`, and the failure notification opens that Manager.
+
+- **No workspace at all.** When none of those resolves, no session is created. The ticket's row on the Ticket board says where setup stopped and why there's no session, and a notification says the same. Set `crow defaults set --manager-workspace NAME` to give every unplaced ticket a fallback.
+- **Already set up.** A `resolve_names` failure (the worktree exists, or another start is setting it up) opens no Manager, because it would collide. It gets the row and the notification.
+
+The row shows a failed dispatch until the next dispatch of the same URL or a `crowd` restart, and only while no session is linked to the ticket. **Start Working** stays on it, and a fallback Manager gets a **Go to** button. `crow list-tickets` carries the same thing as `dispatch_error` (`step`, `message`, `fallback_manager_id`, `fallback_manager_name`, `no_fallback_reason`, `at`). See [ADR 0041](adr/0041-deterministic-dispatch-primary-manager-not-a-target.md).
+
+`/crow-workspace` with one ticket URL is a thin wrapper over the same code: it runs `crow start-work`, reports the result, and on success makes no `gh` call of its own. It runs its full LLM flow only when `start-work` fails, or when a fallback Manager's brief says it already did. `/crow-batch-workspace` runs one `start-work` per ticket URL. Natural-language and multi-repo asks keep the full flow.
+
+**The primary Manager is locked while it is on** (crow#1805). Its tab in the web UI (the **Manager** pill, or a link to `#/sessions/<primary>`) doesn't open its terminal: it shows a read-only **dispatch log**, newest first, with each URL, when it finished, where it came from (board, `crow:auto`, `crow:explore`, Scratch, MCP), and the session it created (linked) or the step that failed, with the fallback Manager it was handed to (#1806) or why there is none. A note says the flag is on and how to turn it off. The same log is `crow dispatch-log`; crowd keeps the last 200 entries in `~/.local/share/crow/dispatch-log.json`, across restarts. Nothing automated reaches the primary, and each of these is refused with an error that names the flag:
+
+- `crow send` and MCP `send_prompt` to it;
+- Manager jobs aimed at it: refused when saved (`crow job add` / `edit --manager`), and an existing job's run, scheduled or manual, is skipped with a run record saying why;
+- Scratch `todo link` to it, and `todo talk`, Explore or Ticket on an item linked to it;
+- auto-compact's `/compact` paste (it is left out);
+- `crow launch-agent`, `restart-manager`, `recreate-terminal` and `handoff-agent` on it.
+
+The agent itself keeps running: nothing stops, compacts or deletes its conversation. Turn the flag off and the tab opens its terminal again, with the conversation intact.
 
 Backed by `AppConfig.deterministicDispatch.enabled`. Set it in **Settings → Automation** or with `crow automation set --deterministic-dispatch true|false`. Turning it off restores the Manager path at once.
 
@@ -426,6 +445,27 @@ A work session can be **full-send** or **full-stop** (crow#1817, behind the `ses
 
 Which mode is in force: a mode set on the session (`crow set-autonomy`, `crow new-session --autonomy`, or **Merge mode** in the session menu) wins. A session with a ticket and no mode of its own keeps the label rule above. A ticketless session is full-stop, unless its workspace lists the repo in `fullSendRepos` (`crow workspace edit --workspace <name> --full-send-repo owner/repo`). Managers and review sessions never have one. `/crow-cascade-epic` sets each session's mode at kickoff: full-stop for its human gate, full-send for its auto gate.
 
+## Working shelf and inbox order (trial)
+
+The web sidebar can keep running sessions out of the way and bring each one back when it needs you (crow#1819). It runs as the `threads.inbox` [trial flag](trial-flags.md), off by default: `crow flag on threads.inbox` starts a week's trial, and the sidebar follows within one poll, with no reload. With the flag off, the sidebar is unchanged.
+
+- **The Working section.** A work session or review whose agent is running a turn, and that waits on nothing, leaves **Active**, **In Review** or **Reviews** for **Working**, just below Active. Click its heading to fold it to the heading and its count. Each browser remembers whether it is folded. A session with a pending approval or question is never under Working, and neither is one whose agent exited or hit its usage limit. Jobs keep their section, and extra Managers keep their place and drag order.
+- **Back to the top.** When the turn ends, fails or asks you something, the session goes back to its own section, at the top. crowd already holds an SDK session at `working` for 2 s after a run ends, so a queued next run doesn't bounce the row. A terminal session gets the same 2 s grace in the browser. Neither is held when it now needs you. An SDK session whose turn ended with background work still running (a dev server, say) is at its prompt, with its reply there to read, so it comes back too.
+- **The order.** Active, Working, In Review and Reviews sort by `inbox_at`, newest first: the latest of the session's creation, the last prompt it was sent, the end of its latest run and the opening of the request it waits on ([`crow list-sessions`](cli-reference.md#crow-list-sessions)). Paused and Completed keep their order.
+- **The pills.** Active rows say what they need:
+
+  | Pill | Means |
+  |---|---|
+  | **Needs you** | An approval or a question waits. The tooltip says which. |
+  | **Plan ready** | The agent's plan waits for your approval (an `ExitPlanMode` request, SDK sessions). |
+  | **Failed** | The last run failed. |
+  | **Unread** | The latest run finished since you last opened the session (SDK sessions). It was **Completed** before. |
+  | **Working** | A turn is running, with its time so far. |
+
+  Terminal rows get **Needs you** from a permission prompt or question, and **Working** from their hooks, timed from the last prompt. Their other states (Done, Waiting, Agent exited, the usage limit) look as they did.
+
+The trial's metric is how fast you answer a "needs you" request: the average minutes from an SDK approval or question opening to its answer, before and during the trial. Its keep-or-kill verdict follows the week.
+
 ## Automation notifications
 
 Every automation above acts without you asking, so each one announces itself. Alongside the
@@ -435,7 +475,7 @@ watcher acts:
 
 | Event                    | Fires when                                                              |
 | ------------------------ | ----------------------------------------------------------------------- |
-| Auto-Workspace Created   | A `crow:auto`-labeled assigned issue triggered `/crow-workspace`, or, with [deterministic dispatch](#deterministic-dispatch-experimental) on, any dispatch created its session (named in the title) |
+| Auto-Workspace Created   | A `crow:auto`-labeled assigned issue triggered `/crow-workspace`, or, with [deterministic dispatch](#deterministic-dispatch-experimental) on, any dispatch created its session (named in the title) or failed (`Workspace setup failed`, naming the fallback Manager when one opened) |
 | Auto-Merge Enabled       | Crow enabled auto-merge on a `crow:merge`-labeled PR                     |
 | Auto-Merge Blocked       | Crow gave up on a `crow:merge` PR (needs attention — a permanent skip latches, so nothing re-announces it) |
 | Branch Rebased           | An auto-rebase succeeded and force-pushed                               |

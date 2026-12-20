@@ -527,3 +527,41 @@ public struct ListReviews: ParsableCommand {
         printJSON(result)
     }
 }
+
+// MARK: - crow dispatch-log
+
+/// `crow dispatch-log` (crow#1805): the deterministic dispatch log the locked
+/// primary Manager's view shows.
+public struct DispatchLogCommand: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "dispatch-log",
+        abstract: "List recent deterministic dispatches (start-work runs), newest first",
+        discussion: """
+        Each entry is one URL that the board, crow:auto / crow:explore, Scratch \
+        or MCP sent through start-work while deterministic dispatch was on: url, \
+        at, origin, explore, status (ok or error), session_id and session_name \
+        when it worked, step and message when it didn't, and \
+        fallback_session_id / fallback_session_name (or no_fallback_reason) for \
+        the fallback Manager a failure was handed to. crowd keeps the \
+        last 200 in ~/.local/share/crow/dispatch-log.json, across restarts. \
+        locked says whether the flag is on, which locks the primary Manager.
+        """
+    )
+
+    @Option(name: .long, help: "At most this many entries (default all, up to 200)") var limit: Int?
+
+    public init() {}
+
+    public func validate() throws {
+        if let limit, limit <= 0 { throw ValidationError("--limit must be a positive number") }
+    }
+
+    /// The `list-dispatch-log` payload, split out so the wire shape is assertable.
+    func sentParams() -> [String: JSONValue] {
+        limit.map { ["limit": .int($0)] } ?? [:]
+    }
+
+    public func run() throws {
+        printJSON(try rpc("list-dispatch-log", params: sentParams()))
+    }
+}

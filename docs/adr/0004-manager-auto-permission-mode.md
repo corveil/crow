@@ -37,6 +37,14 @@ The trust scope is explicit: only the Manager. The user can disable Manager auto
 > Even if it became TUI-legal, applying it on the Manager would deny extra-
 > workdir Reads (`$HOME` / `$TMPDIR`) that today only stall — worse than a
 > hang for orchestration. Do not emit it here.
+>
+> **Amendment (2026-12-20, crow#1806, [ADR 0041](./0041-deterministic-dispatch-primary-manager-not-a-target.md)):**
+> with the experimental `deterministicDispatch.enabled` on, URL dispatches
+> (board, Scratch, MCP `start_work`, `crow:auto` / `crow:explore`) run
+> `crow start-work` in `crowd` and never reach the primary Manager; a failure
+> goes to a fresh workspace-tagged Manager. Spawning work sessions is then no
+> longer part of why the primary runs in auto mode. With the flag off, nothing
+> here changes.
 
 ## Consequences
 

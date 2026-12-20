@@ -136,7 +136,7 @@ struct DeterministicDispatcherTests {
         #expect(await recorder.notes.first?.title == "Workspace created — crow-1804-route-url")
     }
 
-    @Test("a failure logs its step and message on one line and sends no notification")
+    @Test("a failure logs its step and message on one line and notifies, keyed on the URL when no Manager opened")
     func failure() async throws {
         let recorder = Recorder()
         let d = dispatcher(recorder) { _ in
@@ -145,9 +145,15 @@ struct DeterministicDispatcherTests {
         let outcome = try #require(await d.dispatch(DispatchRequest(url: "https://github.com/o/r/issues/2", origin: .mcp)))
         #expect(!outcome.ok)
         #expect(outcome.sessionName == nil)
-        #expect(await recorder.notes.isEmpty)
+        // This IO reads no config, so no fallback Manager (crow#1806) can be tagged.
+        #expect(outcome.fallbackManager == nil)
+        let notes = await recorder.notes
+        #expect(notes.count == 1)
+        #expect(notes.first?.key == "https://github.com/o/r/issues/2")
+        #expect(notes.first?.title == "Workspace setup failed")
         let lines = await recorder.lines
-        #expect(lines == ["dispatch mcp https://github.com/o/r/issues/2: error resolve_workspace: No workspace claims o/r and none holds a clone"])
+        #expect(lines == ["dispatch mcp https://github.com/o/r/issues/2: error resolve_workspace: No workspace claims o/r and none holds a clone"
+            + " → no fallback Manager: Crow's config could not be read"])
     }
 
     @Test("start answers at once, one ack per request, and runs the work in the background")

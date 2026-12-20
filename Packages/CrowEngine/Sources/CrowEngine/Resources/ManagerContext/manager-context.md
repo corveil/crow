@@ -40,6 +40,7 @@ crow list-terminals --session <uuid>
 crow send --session <uuid> --terminal <uuid> "text to send"
 crow list-tickets / crow list-reviews           → board payloads verbatim; filter with jq
 crow work-on-issue --url "..."                  → types /crow-workspace <url> into the Manager
+crow start-work --url "..." [--explore] [--unattended]  → setup.sh's JSON; one ticket URL to a session, no LLM
 crow start-review --url "<pr-url>"              → {"session_id":"<uuid>"}
 crow create-manager [--agent KIND] [--workspace NAME] [--name "..."] [--prompt "..." | --prompt-file PATH|-]
                                                 → {session_id, name, seeded, ...}
@@ -55,7 +56,8 @@ To hand work to a new Manager, do it in one call: `crow create-manager --workspa
 - `--session` always expects a full UUID (e.g., `a1b2c3d4-e5f6-7890-abcd-ef1234567890`), not a session name
 - Always capture the `session_id` from `new-session` output before using it in subsequent commands
 - The Manager session UUID is always `00000000-0000-0000-0000-000000000000` — do not delete it
-- Use `/crow-workspace` skill for full workspace setup (worktrees + session + Claude Code)
+- Use `/crow-workspace` skill for full workspace setup (worktrees + session + Claude Code). For one ticket URL it runs `crow start-work` and stops on `ok`; on an error it runs its full flow, with `--session-id` from `partial.session_id`
+- With the experimental deterministic dispatch on (`crow automation set --deterministic-dispatch true`), board, Scratch, MCP and `crow:auto` URLs run `start-work` and never reach the primary Manager. A failure opens a workspace-tagged `setup <repo>-<n>` Manager whose brief holds the error JSON: finish with `/crow-workspace`'s full flow (ADR 0041)
 - **Worktree paths go DIRECTLY under the workspace folder**: `{devRoot}/{workspace}/{repo}-{number}-{slug}` — NOT in a subfolder
 - Use `$TMPDIR` (not `/tmp`) for temporary files
 - The `crow` CLI is safe to run concurrently, and parallel `setup.sh` runs share nothing (each gets its own worktree, session and terminal)

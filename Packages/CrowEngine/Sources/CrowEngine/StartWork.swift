@@ -20,11 +20,16 @@ public struct StartWorkFailure: Error, Equatable, Sendable {
     public var step: String
     public var message: String
     public var sessionID: String?
+    /// The workspace step 2 resolved, when the failure came after it. It
+    /// reaches the error's `partial.workspace`, so a dispatch fallback
+    /// Manager is tagged with it (crow#1806).
+    public var workspace: String?
 
-    public init(_ step: String, _ message: String, sessionID: String? = nil) {
+    public init(_ step: String, _ message: String, sessionID: String? = nil, workspace: String? = nil) {
         self.step = step
         self.message = message
         self.sessionID = sessionID
+        self.workspace = workspace
     }
 }
 

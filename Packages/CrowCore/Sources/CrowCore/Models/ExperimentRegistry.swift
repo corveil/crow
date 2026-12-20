@@ -66,6 +66,22 @@ extension ExperimentSpec {
             + "full-stop sessions with no automated merge (target: all of them).",
         scope: .perSession,
         issue: 1817)
+
+    /// The web sidebar's Working shelf and inbox order (crow#1819). A running
+    /// session moves to a Working section and comes back to the top of its
+    /// own section when it finishes, fails or needs you; Active, In Review
+    /// and Reviews sort by `inbox_at`; and the status pills read Needs you,
+    /// Plan ready, Failed, Unread and Working. Global: the sidebar is one
+    /// view of every session, so a per-session override would split it.
+    public static let threadsInbox = ExperimentSpec(
+        key: "threads.inbox",
+        summary: "The sidebar shelves running sessions under Working and brings each back to the top "
+            + "of its section when it finishes, fails or needs you.",
+        owner: "dhilgaertner",
+        metric: "Operator response time to a \"needs you\" request: average minutes from an SDK "
+            + "approval or question opening to its answer, before and during the trial",
+        scope: .global,
+        issue: 1819)
 }
 
 /// Every trial flag this build of Crow knows (crow#1810).
@@ -76,7 +92,7 @@ extension ExperimentSpec {
 /// untouched and is ignored.
 public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
-    public static let all: [ExperimentSpec] = [.sessionAutonomy]
+    public static let all: [ExperimentSpec] = [.threadsInbox, .sessionAutonomy]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it
     /// on. Tests pass it (or ``testSpecs``) wherever a registry is injected.

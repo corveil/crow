@@ -111,7 +111,12 @@ Validate each is a recognizable format.
 
 ### Phase 2: Resolve Each Workspace (sequential)
 
-For each workspace spec, perform the same resolution as `/crow-workspace`:
+**Ticket URLs take `/crow-workspace`'s fast path** (crow#1806): skip this
+phase for them. In Phase 3, each one is a single `crow start-work` call, which
+resolves, fetches, names and writes the prompt itself. Only natural-language
+specs, and ticket URLs whose `start-work` failed, need the resolution below.
+
+For each remaining workspace spec, perform the same resolution as `/crow-workspace`:
 
 > Issue each `gh`/`git` fetch below as a **single, clean invocation** — one command per Bash call, no `cd …`/`echo`/`find` prefix or `| head` pipe — so the allowlist auto-approves it instead of prompting (see CLAUDE.md → "Fetching Ticket / PR Data").
 
@@ -134,7 +139,20 @@ This phase is sequential because each resolution involves LLM reasoning (scoring
 
 ### Phase 3: Parallel Execution
 
-**CRITICAL: Launch ALL `setup.sh` calls in a SINGLE message using multiple Bash tool calls.**
+**CRITICAL: Launch ALL `crow start-work` and `setup.sh` calls in a SINGLE message using multiple Bash tool calls.**
+
+Each ticket URL is one call, with the batch's `--explore`, `--unattended` and
+`--runtime` flags when it had them (`start-work` is safe to run in parallel:
+two starts of one ticket can't both reach `setup.sh`):
+
+```bash
+crow start-work --url "{ticket_url}" [--explore] [--unattended] [--runtime terminal|sdk]
+```
+
+A ticket whose `start-work` answers `"status": "error"` (other than
+`resolve_names`, which means it is already set up) goes through Phase 2 and a
+`setup.sh` call afterwards, with `--session-id {partial.session_id}` when that
+is set. Each natural-language spec is one `setup.sh` call, below.
 
 Claude Code supports making multiple independent Bash calls simultaneously in a single response. Since each workspace creates its own independent session, there are no dependencies between them.
 
@@ -143,7 +161,7 @@ Record the start time:
 date +%s
 ```
 
-Then, in a **single message**, fire one Bash tool call per workspace:
+Then, in a **single message**, fire one Bash tool call per workspace: `crow start-work` for each ticket URL, and for each natural-language spec:
 
 ```bash
 ${CLAUDE_SKILL_DIR}/../crow-workspace/setup.sh \
@@ -182,7 +200,7 @@ date +%s
 
 ### Phase 4: Report Results
 
-Parse the JSON output from each `setup.sh` call and present a summary:
+Parse the JSON output from each `crow start-work` and `setup.sh` call (the same shape) and present a summary:
 
 ```
 ## Batch Workspace Setup Complete
