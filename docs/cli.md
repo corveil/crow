@@ -2154,7 +2154,7 @@ Show the machine id, the label and each heartbeat destination's last result.
 crow machine show
 ```
 
-Prints {machine_id, label, label_source, flag, interval_seconds, destinations}. label_source is host_name until crow machine label sets one. destinations is empty while machines.identity is off; each entry has base_url, workspaces, last_ok_at, last_attempt_at, last_error, consecutive_failures, next_attempt_at and paused (feature_disabled when the organization doesn't have machine registration, conflict when another member registered this id). A paused destination waits until the flag or the workspace config changes, or crowd restarts; a feature_disabled one is also checked once an hour.
+Prints {machine_id, label, label_source, flag, interval_seconds, destinations}. label_source is host_name until crow machine label sets one. destinations is empty while machines.identity is off; each entry has base_url, workspaces, last_ok_at, last_attempt_at, last_error, consecutive_failures, next_attempt_at and paused (feature_disabled when the organization doesn't have machine registration, conflict when another member registered this id). A paused destination waits until the flag or its own workspaces' config changes, or crowd restarts; a feature_disabled one is also checked once an hour.
 
 ---
 

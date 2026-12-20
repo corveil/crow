@@ -555,7 +555,7 @@ crow machine show                               → {machine_id, label, label_so
 crow machine label "<name>" | --clear           → same JSON; local-only; --clear goes back to the short host name
 ```
 
-- `destinations` is `[]` while the flag is off. A `paused` destination waits until the flag or workspace config changes, or crowd restarts; `feature_disabled` is also checked hourly.
+- `destinations` is `[]` while the flag is off. A `paused` destination waits until the flag or its own workspaces' config changes, or crowd restarts; `feature_disabled` is also checked hourly.
 
 ## Session Backfill
 

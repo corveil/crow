@@ -29,18 +29,27 @@ struct MachineHeartbeatServiceTests {
     }
 
     /// Records requests and answers each with the next scripted response
-    /// (the last one repeats).
+    /// (the last one repeats), or with a fixed answer for one key.
     final class Transport: MachineHeartbeatTransport, @unchecked Sendable {
         enum Answer { case status(Int, String), failure(URLError.Code) }
         private let lock = NSLock()
         private var answers: [Answer]
+        private var byKey: [String: Answer] = [:]
         private var _requests: [URLRequest] = []
         init(_ answers: [Answer]) { self.answers = answers }
         var requests: [URLRequest] { lock.withLock { _requests } }
         func script(_ answers: [Answer]) { lock.withLock { self.answers = answers } }
+        /// Answer every request sent with `key` this way, whatever the script says.
+        func answer(key: String, with answer: Answer) { lock.withLock { byKey["Bearer \(key)"] = answer } }
+        func requests(key: String) -> [URLRequest] {
+            requests.filter { $0.value(forHTTPHeaderField: "Authorization") == "Bearer \(key)" }
+        }
         func perform(_ request: URLRequest) async throws -> (status: Int, body: Data) {
             let answer: Answer = lock.withLock {
                 _requests.append(request)
+                if let auth = request.value(forHTTPHeaderField: "Authorization"), let fixed = byKey[auth] {
+                    return fixed
+                }
                 return answers.count > 1 ? answers.removeFirst() : answers[0]
             }
             switch answer {
@@ -263,14 +272,85 @@ struct MachineHeartbeatServiceTests {
         #expect(f.transport.requests.count == 2)
         #expect(f.logs.value.filter { $0.contains("paused") }.count == 2)
 
-        // A config change lifts the pause.
+        // A change to a destination's own workspace lifts its pause. The
+        // other org's destination, untouched, stays paused.
         f.transport.script([.status(200, "{}")])
         var config = f.config.value
         config.workspaces[0].name = "RadiusMethod2"
         f.config.value = config
         await f.service.tick()
-        #expect(f.transport.requests.count == 4)
-        #expect(await f.service.statuses().allSatisfy { $0.paused == nil && $0.lastError == nil })
+        #expect(f.transport.requests.count == 3)
+        #expect(f.transport.requests(key: Self.keyA).count == 2)
+        let after = await f.service.statuses()
+        let a = try #require(after.first { $0.workspaces == ["Corveil", "RadiusMethod2"] })
+        let b = try #require(after.first { $0.workspaces == ["Acme"] })
+        #expect(a.paused == nil && a.lastError == nil)
+        #expect(b.paused == "feature_disabled")
+    }
+
+    @Test func aPauseIsPerDestinationAndOnlyItsOwnConfigLiftsIt() async throws {
+        // Org A's key draws a 409; org B's is healthy.
+        let f = try fixture()
+        f.transport.answer(key: Self.keyA, with: .status(409, #"{"error":{"message":"taken","type":"conflict"}}"#))
+        await f.service.tick()
+        func status(_ workspaces: [String]) async throws -> MachineHeartbeatService.DestinationStatus {
+            try #require(await f.service.statuses().first { $0.workspaces == workspaces })
+        }
+        #expect(try await status(["Corveil", "RadiusMethod"]).paused == "conflict")
+        #expect(try await status(["Acme"]).paused == nil)
+        #expect(try await status(["Acme"]).lastOKAt == Self.t0)
+
+        // B keeps its 30 s beat while A stays paused.
+        f.advance(MachineHeartbeat.interval)
+        await f.service.tick()
+        #expect(f.transport.requests(key: Self.keyA).count == 1)
+        #expect(f.transport.requests(key: Self.keyB).count == 2)
+
+        // Editing B's workspace sends B again at once, and doesn't lift A's pause.
+        var config = f.config.value
+        config.workspaces[2].name = "Acme2"
+        f.config.value = config
+        f.advance(1)
+        await f.service.tick()
+        #expect(f.transport.requests(key: Self.keyB).count == 3)
+        #expect(f.transport.requests(key: Self.keyA).count == 1)
+        #expect(try await status(["Corveil", "RadiusMethod"]).paused == "conflict")
+
+        // Editing one of A's workspaces does: A is sent again at once.
+        config.workspaces[1].name = "Corveil2"
+        f.config.value = config
+        f.advance(1)
+        await f.service.tick()
+        #expect(f.transport.requests(key: Self.keyA).count == 2)
+        #expect(try await status(["Corveil2", "RadiusMethod"]).lastAttemptAt == f.clock.value)
+        // B, whose inputs didn't change, keeps its own schedule.
+        #expect(f.transport.requests(key: Self.keyB).count == 3)
+    }
+
+    @Test func aWorkspaceNameTooLongForCorveilIsLeftOutAndSaidOnce() async throws {
+        let f = try fixture()
+        let long = String(repeating: "w", count: MachineHeartbeat.maxWorkspaceNameBytes + 1)
+        var config = f.config.value
+        config.workspaces.append(WorkspaceInfo(
+            name: long, uploadSessionLogs: true, gateway: Self.gateway("https://corveil.example", key: Self.keyA)))
+        f.config.value = config
+        await f.service.tick()
+
+        // A's heartbeat still goes out, with its other workspaces.
+        let sentA = try #require(f.transport.requests(key: Self.keyA).first?.httpBody)
+        let json = try #require(try JSONSerialization.jsonObject(with: sentA) as? [String: Any])
+        let caps = try #require(json["capabilities"] as? [String: Any])
+        #expect(caps["workspaces"] as? [String] == ["Corveil", "RadiusMethod"])
+        #expect(await f.service.statuses().allSatisfy { $0.lastOKAt == Self.t0 })
+
+        // Said once, naming it; not again on the next beats.
+        for _ in 0..<3 {
+            f.advance(MachineHeartbeat.interval)
+            await f.service.tick()
+        }
+        let notes = f.logs.value.filter { $0.contains("leaves out") }
+        #expect(notes.count == 1)
+        #expect(notes.first?.contains(long) == true)
     }
 
     @Test func aFeatureDisabledPauseIsCheckedAgainHourly() async throws {
@@ -436,6 +516,48 @@ struct MachineHeartbeatServiceTests {
             transport: transport, loadConfig: { _ in frozen }, resolveSecret: resolveSecret,
             now: { clock.value }, hostFacts: { MachineHostFacts(defaultLabel: "h", os: "o", arch: "a", alwaysOn: false) },
             agentKinds: { [] }, crowVersion: { "v" }, log: { _ in })
+    }
+
+    @Test func aGatewayWithNoCorveilKeyIsNotRetried() async throws {
+        // An opted-in workspace on a gateway that carries no Corveil key
+        // header will never resolve: only an `op://` key that failed is
+        // retried. The vaulted one here resolves, so nothing is pending.
+        let calls = Box(0)
+        let clock = Box(Self.t0)
+        var config = AppConfig()
+        config.workspaces = [
+            WorkspaceInfo(name: "Vaulted", uploadSessionLogs: true,
+                          gateway: WorkspaceGateway(baseURL: "https://corveil.example",
+                                                    customHeaders: ["x-citadel-api-key": "op://vault/corveil/key"])),
+            WorkspaceInfo(name: "OtherGateway", uploadSessionLogs: true,
+                          gateway: WorkspaceGateway(baseURL: "https://llm.example",
+                                                    customHeaders: ["x-team": "platform"])),
+        ]
+        try ExperimentFlags.startTrial(.machinesIdentity, now: Self.t0, in: &config)
+        let frozen = config
+        let transport = Transport([.status(200, "{}")])
+        let service = MachineHeartbeatService(
+            devRoot: "/nonexistent",
+            identity: MachineIdentityStore(
+                url: FileManager.default.temporaryDirectory.appendingPathComponent("machine-\(UUID().uuidString).json"),
+                platformUUID: { nil }, log: { _ in }),
+            transport: transport, loadConfig: { _ in frozen },
+            resolveSecret: { _ in calls.value += 1; return "sk-citadel-TESTTESTTEST-A" },
+            now: { clock.value }, hostFacts: { MachineHostFacts(defaultLabel: "h", os: "o", arch: "a", alwaysOn: false) },
+            agentKinds: { [] }, crowVersion: { "v" }, log: { _ in })
+
+        await service.tick()
+        #expect(calls.value == 1)
+        clock.value = Self.t0.addingTimeInterval(MachineHeartbeatService.unresolvedRetry)
+        await service.tick()
+        #expect(calls.value == 1)
+
+        let spaced = WorkspaceGateway(baseURL: "https://corveil.example", customHeaders: ["X-Citadel-API-Key": " op://v/i/f "])
+        #expect(MachineHeartbeatService.hasKeyReference(spaced))
+        #expect(!MachineHeartbeatService.hasKeyReference(
+            WorkspaceGateway(baseURL: "https://corveil.example", customHeaders: ["x-citadel-api-key": "Bearer sk-x"])))
+        #expect(!MachineHeartbeatService.hasKeyReference(
+            WorkspaceGateway(baseURL: " ", customHeaders: ["x-citadel-api-key": "op://v/i/f"])))
     }
 
     @Test func a401ReadsTheKeyAgainSoARotatedKeyIsPickedUp() async throws {

@@ -131,6 +131,10 @@ public enum MachineHeartbeat {
     /// Corveil refuses more than these; crowd sends at most this many.
     public static let maxWorkspaces = 64
     public static let maxAgentKinds = 16
+    /// Corveil refuses the whole heartbeat (400) when one entry is longer
+    /// than this many UTF-8 bytes, so crowd leaves such an entry out.
+    public static let maxWorkspaceNameBytes = 128
+    public static let maxAgentKindBytes = 64
     /// Longest Corveil error message kept for `last_error`.
     static let maxMessageLength = 200
 
@@ -165,18 +169,32 @@ public enum MachineHeartbeat {
     }
 
     /// `body` with its lists deduplicated, sorted and cut to Corveil's limits,
-    /// so a machine with many workspaces still heartbeats instead of drawing a
-    /// 400.
+    /// so a machine with many workspaces, or one long workspace name, still
+    /// heartbeats instead of drawing a 400. An entry over its byte limit is
+    /// left out, not shortened: a cut name would name no workspace.
     public static func normalized(_ body: MachineHeartbeatBody) -> MachineHeartbeatBody {
-        func list(_ values: [String], max: Int) -> [String] {
-            Array(Set(values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
-                .sorted().prefix(max))
+        func list(_ values: [String], max: Int, maxBytes: Int) -> [String] {
+            Array(Set(trimmed(values).filter { $0.utf8.count <= maxBytes }).sorted().prefix(max))
         }
         var out = body
         out.capabilities = .init(
-            workspaces: list(body.capabilities.workspaces, max: maxWorkspaces),
-            agentKinds: list(body.capabilities.agentKinds, max: maxAgentKinds))
+            workspaces: list(body.capabilities.workspaces, max: maxWorkspaces, maxBytes: maxWorkspaceNameBytes),
+            agentKinds: list(body.capabilities.agentKinds, max: maxAgentKinds, maxBytes: maxAgentKindBytes))
         return out
+    }
+
+    /// The entries ``normalized(_:)`` leaves out for being too long, sorted,
+    /// so crowd can say which ones Corveil won't see.
+    public static func tooLong(_ body: MachineHeartbeatBody) -> (workspaces: [String], agentKinds: [String]) {
+        func over(_ values: [String], _ maxBytes: Int) -> [String] {
+            Array(Set(trimmed(values).filter { $0.utf8.count > maxBytes })).sorted()
+        }
+        return (over(body.capabilities.workspaces, maxWorkspaceNameBytes),
+                over(body.capabilities.agentKinds, maxAgentKindBytes))
+    }
+
+    private static func trimmed(_ values: [String]) -> [String] {
+        values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
 
     /// Read a response. `body` is Corveil's `{"error":{"message","type"}}`

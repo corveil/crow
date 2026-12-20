@@ -334,6 +334,11 @@ clone keeps its id. Give each clone its own machine id
 crowd first starts there. Neither gap sends the hash anywhere, and Corveil
 refuses (409) an id that another member of the org already registered.
 
+When `machine.json` can't be written (a read-only or full disk), crowd uses the
+id it just minted for this run and logs `[machine] could not write …`. Nothing
+on disk remembers it, so the next start mints another, and Corveil sees a new
+machine after each restart until the file can be written.
+
 **The label** is the short host name until `crow machine label "<name>"` sets
 one (at most 200 bytes, no control characters); `crow machine label --clear`
 goes back to the host name. Setting it is local-only.
@@ -361,7 +366,10 @@ are two, because Corveil keeps a registry per org. The body:
 
 `always_on` is true when the machine has no battery. `workspaces` lists only
 that destination's opted-in workspaces, and `agent_kinds` the agents installed
-on this machine (at most 64 and 16). The key goes in `Authorization: Bearer`,
+on this machine (at most 64 and 16). A workspace name over 128 UTF-8 bytes, or
+an agent kind over 64, is left out, because Corveil refuses the whole heartbeat
+for one such entry. crowd logs which ones once (`[machine] heartbeat to … leaves
+out …`). The key goes in `Authorization: Bearer`,
 as for uploads, and never into a log line: every heartbeat log line is redacted
 against every key crowd holds.
 
@@ -372,14 +380,16 @@ against every key crowd holds.
   key's org. crowd logs it once and sends one check an hour there, so an org
   that turns the registry on reaches running machines within the hour. The
   pause lifts at once when the flag (a new `crow flag on machines.identity`) or
-  the workspace config changes, or crowd restarts. A 409 (another member of the
+  that destination's own workspaces' config changes, or crowd restarts.
+  Editing another org's workspace lifts nothing here. A 409 (another member of the
   org already registered this id) pauses with no hourly check, since the id
   won't change hands on its own.
 - **Flag off** sends nothing and forgets the destinations. A `config.json` that
   can't be read (caught mid-write) is not off: that pass sends nothing, keeps
   every pause and backoff, and looks again in 5 s.
 - An `op://` key is read when the workspace config changes, not every 30 s. One
-  that fails to resolve is retried every 5 minutes, and a 401 has the keys read
+  that fails to resolve is retried every 5 minutes (a gateway with no Corveil
+  key header isn't: it never will resolve), and a 401 has the keys read
   again on the next pass, so a key rotated in the vault behind the same
   reference is picked up without a restart. The read runs off the heartbeat's
   actor, so `crow machine show` answers while it does.

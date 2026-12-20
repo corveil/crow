@@ -165,6 +165,33 @@ struct MachineHeartbeatTests {
         #expect(out.capabilities.agentKinds.count == MachineHeartbeat.maxAgentKinds)
     }
 
+    @Test func anEntryOverCorveilsByteLimitIsLeftOutNotCut() throws {
+        // Corveil 400s the whole heartbeat for one entry past its limit, which
+        // counts UTF-8 bytes: 43 three-byte characters are 129.
+        let atLimit = String(repeating: "a", count: MachineHeartbeat.maxWorkspaceNameBytes)
+        let overASCII = String(repeating: "a", count: MachineHeartbeat.maxWorkspaceNameBytes + 1)
+        let overCJK = String(repeating: "語", count: 43)
+        let longKind = String(repeating: "k", count: MachineHeartbeat.maxAgentKindBytes + 1)
+        let sent = body(workspaces: ["Corveil", atLimit, overASCII, overCJK, "Corveil"],
+                        agents: ["codex", longKind])
+
+        let out = MachineHeartbeat.normalized(sent)
+        #expect(out.capabilities.workspaces == ["Corveil", atLimit])
+        #expect(out.capabilities.agentKinds == ["codex"])
+
+        let left = MachineHeartbeat.tooLong(sent)
+        #expect(left.workspaces == [overASCII, overCJK].sorted())
+        #expect(left.agentKinds == [longKind])
+
+        // The request still goes out, with the rest of the list.
+        let req = try #require(MachineHeartbeat.makeRequest(
+            baseURL: "https://corveil.example", apiKey: key, machineID: machineID, body: sent))
+        let data = try #require(req.httpBody)
+        let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let caps = try #require(json["capabilities"] as? [String: Any])
+        #expect(caps["workspaces"] as? [String] == ["Corveil", atLimit])
+    }
+
     @Test func requestIsNilWhenMisconfigured() {
         #expect(MachineHeartbeat.makeRequest(baseURL: "", apiKey: key, machineID: machineID, body: body()) == nil)
         #expect(MachineHeartbeat.makeRequest(baseURL: "https://c.example", apiKey: " ", machineID: machineID, body: body()) == nil)

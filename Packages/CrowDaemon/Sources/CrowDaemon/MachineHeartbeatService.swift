@@ -40,8 +40,8 @@ struct MachineHostFacts: Sendable, Equatable {
 ///   `op://` reference is picked up without a restart.
 /// - **`feature_disabled` pauses** the destination (Corveil's `crow_machines`
 ///   is off for that org), as does a 409 (the id belongs to another member).
-///   A pause is logged once and lifts when the flag or the workspace config
-///   changes, or crowd restarts. A `feature_disabled` one is also checked
+///   A pause is logged once and lifts when the flag or that destination's
+///   workspace config changes, or crowd restarts. A `feature_disabled` one is also checked
 ///   again every hour, so an org that turns the registry on reaches running
 ///   machines unprompted.
 /// - **No key in any log line.** Every line is redacted against the keys it
@@ -54,6 +54,10 @@ actor MachineHeartbeatService {
         let baseURL: String
         let apiKey: String
         let workspaces: [String]
+        /// A digest of what this destination was built from: the flag's trial
+        /// and its own workspaces' names and gateways. Only a change here
+        /// lifts its pause and backoff.
+        var inputs: String = ""
     }
 
     /// How one destination is doing, as `crow machine show` reports it.
@@ -97,6 +101,9 @@ actor MachineHeartbeatService {
     private var anyUnresolved = false
     /// A destination answered 401: read the keys again on the next pass.
     private var rereadKeys = false
+    /// The over-long names last logged for each destination, so each set is
+    /// logged once.
+    private var loggedTooLong: [String: [String]] = [:]
 
     init(
         devRoot: String,
@@ -158,6 +165,7 @@ actor MachineHeartbeatService {
             destinations = []
             states = [:]
             signature = nil
+            loggedTooLong = [:]
             return MachineHeartbeat.interval
         }
         if !enabled { log("[machine] machines.identity is on: heartbeats start") }
@@ -185,11 +193,13 @@ actor MachineHeartbeatService {
 
     // MARK: - Destinations
 
-    /// Re-resolve the destinations when the relevant config changed, when a
-    /// key didn't resolve last time and ``unresolvedRetry`` has passed, or
-    /// when a destination answered 401 (its key may have been rotated behind
-    /// the same `op://` reference). A config change also lifts every pause and
-    /// backoff: something the operator did may have fixed it.
+    /// Re-resolve the destinations when the relevant config changed, when an
+    /// `op://` key didn't resolve last time and ``unresolvedRetry`` has
+    /// passed, or when a destination answered 401 (its key may have been
+    /// rotated behind the same reference). A destination whose own inputs
+    /// changed (the flag's trial, or one of its workspaces' names or gateways)
+    /// gets its pause and backoff lifted: something the operator did may have
+    /// fixed it. A change to another org's workspace lifts nothing here.
     private func refreshDestinations(_ config: AppConfig) async {
         let sig = Self.signature(config)
         let changed = sig != signature
@@ -206,6 +216,7 @@ actor MachineHeartbeatService {
                 continuation.resume(returning: Self.destinations(in: config, resolveSecret: resolveSecret))
             }
         }
+        let previousInputs = Dictionary(destinations.map { ($0.id, $0.inputs) }, uniquingKeysWith: { first, _ in first })
         destinations = resolved
         anyUnresolved = unresolved
         resolvedAt = now()
@@ -215,7 +226,7 @@ actor MachineHeartbeatService {
         for d in resolved {
             var state = states[d.id] ?? DestinationStatus(baseURL: d.baseURL, workspaces: d.workspaces)
             state.workspaces = d.workspaces
-            if changed {
+            if let before = previousInputs[d.id], before != d.inputs {
                 state.paused = nil
                 state.consecutiveFailures = 0
                 state.nextAttemptAt = nil
@@ -223,48 +234,72 @@ actor MachineHeartbeatService {
             next[d.id] = state
         }
         states = next
+        loggedTooLong = loggedTooLong.filter { next[$0.key] != nil }
     }
 
     /// The opted-in workspaces' destinations, grouped. The second value is
-    /// true when an opted-in workspace's gateway didn't resolve.
+    /// true when an opted-in workspace's Corveil key is an `op://` reference
+    /// that didn't resolve: the only failure a later read can fix. A gateway
+    /// with no Corveil key header (not a Corveil gateway) or no base URL will
+    /// never resolve, so it isn't retried.
     static func destinations(
         in config: AppConfig, resolveSecret: (String) -> String?
     ) -> ([Destination], Bool) {
-        var byID: [String: (baseURL: String, apiKey: String, workspaces: [String])] = [:]
+        var byID: [String: (baseURL: String, apiKey: String, workspaces: [String], lines: [String])] = [:]
         var unresolved = false
         for workspace in config.workspaces where workspace.uploadSessionLogs {
             guard let upload = LogSyncCollector.resolvedUpload(for: workspace, resolveSecret: resolveSecret) else {
-                // No gateway at all is the operator's choice, not a failure.
-                if workspace.gateway.map({ !$0.isEmpty }) == true { unresolved = true }
+                if let gateway = workspace.gateway, hasKeyReference(gateway) { unresolved = true }
                 continue
             }
             let base = upload.baseURL.hasSuffix("/") ? String(upload.baseURL.dropLast()) : upload.baseURL
             let id = SHA256Digest.hex(Array("\(base)\n\(upload.apiKey)".utf8))
-            byID[id, default: (base, upload.apiKey, [])].workspaces.append(workspace.name)
+            byID[id, default: (base, upload.apiKey, [], [])].workspaces.append(workspace.name)
+            byID[id]?.lines.append(workspaceLine(workspace))
         }
+        let flag = flagLine(config)
         let list = byID.map { id, value in
-            Destination(id: id, baseURL: value.baseURL, apiKey: value.apiKey, workspaces: value.workspaces.sorted())
+            Destination(
+                id: id, baseURL: value.baseURL, apiKey: value.apiKey, workspaces: value.workspaces.sorted(),
+                inputs: SHA256Digest.hex(Array(([flag] + value.lines.sorted()).joined(separator: "\n").utf8)))
         }.sorted { ($0.baseURL, $0.id) < ($1.baseURL, $1.id) }
         return (list, unresolved)
     }
 
-    /// A digest of everything a destination depends on: the flag's trial and
+    /// Whether a gateway with a base URL names its Corveil key by an `op://`
+    /// reference, under one of the headers log sync reads the key from.
+    static func hasKeyReference(_ gateway: WorkspaceGateway) -> Bool {
+        guard !gateway.baseURL.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
+        let byLowerName = Dictionary(
+            gateway.customHeaders.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
+        return LogSyncCollector.corveilKeyHeaderNames.contains { name in
+            byLowerName[name]?.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("op://") == true
+        }
+    }
+
+    /// A digest of everything the destinations depend on: the flag's trial and
     /// the opted-in workspaces' names and gateways (raw header values, so an
     /// `op://` reference isn't read to compute it).
     static func signature(_ config: AppConfig) -> String {
-        var parts = ["flag:" + (config.experiments[ExperimentSpec.machinesIdentity.key]?.startedAt
-            .map { String($0.timeIntervalSince1970) } ?? "-")]
-        for workspace in config.workspaces where workspace.uploadSessionLogs {
-            var line = "ws:\(workspace.id.uuidString):\(workspace.name)"
-            if let gateway = workspace.gateway {
-                line += "|\(gateway.baseURL)"
-                for (key, value) in gateway.customHeaders.sorted(by: { $0.key < $1.key }) {
-                    line += "|\(key)=\(value)"
-                }
-            }
-            parts.append(line)
-        }
+        let parts = [flagLine(config)]
+            + config.workspaces.filter(\.uploadSessionLogs).map(workspaceLine)
         return SHA256Digest.hex(Array(parts.joined(separator: "\n").utf8))
+    }
+
+    private static func flagLine(_ config: AppConfig) -> String {
+        "flag:" + (config.experiments[ExperimentSpec.machinesIdentity.key]?.startedAt
+            .map { String($0.timeIntervalSince1970) } ?? "-")
+    }
+
+    private static func workspaceLine(_ workspace: WorkspaceInfo) -> String {
+        var line = "ws:\(workspace.id.uuidString):\(workspace.name)"
+        if let gateway = workspace.gateway {
+            line += "|\(gateway.baseURL)"
+            for (key, value) in gateway.customHeaders.sorted(by: { $0.key < $1.key }) {
+                line += "|\(key)=\(value)"
+            }
+        }
+        return line
     }
 
     // MARK: - One heartbeat
@@ -278,6 +313,7 @@ actor MachineHeartbeatService {
             label: MachineIdentity.effectiveLabel(record, defaultLabel: facts.defaultLabel),
             os: facts.os, arch: facts.arch, crowVersion: version, alwaysOn: facts.alwaysOn,
             capabilities: .init(workspaces: destination.workspaces, agentKinds: kinds))
+        noteTooLong(body, for: destination)
         let result: MachineHeartbeatResult
         if let request = MachineHeartbeat.makeRequest(
             baseURL: destination.baseURL, apiKey: destination.apiKey, machineID: record.machineID, body: body) {
@@ -345,6 +381,28 @@ actor MachineHeartbeatService {
                 + "\(state.consecutiveFailures) in a row, next try in \(Int(wait)) s")
         }
         states[destination.id] = state
+    }
+
+    /// Say once which workspace names or agent kinds this destination's
+    /// heartbeat leaves out for being longer than Corveil accepts.
+    private func noteTooLong(_ body: MachineHeartbeatBody, for destination: Destination) {
+        let left = MachineHeartbeat.tooLong(body)
+        let names = left.workspaces + left.agentKinds
+        guard loggedTooLong[destination.id, default: []] != names else { return }
+        loggedTooLong[destination.id] = names
+        guard !names.isEmpty else { return }
+        var parts: [String] = []
+        if !left.workspaces.isEmpty {
+            parts.append("workspace name(s) over \(MachineHeartbeat.maxWorkspaceNameBytes) bytes: "
+                + left.workspaces.joined(separator: ", "))
+        }
+        if !left.agentKinds.isEmpty {
+            parts.append("agent kind(s) over \(MachineHeartbeat.maxAgentKindBytes) bytes: "
+                + left.agentKinds.joined(separator: ", "))
+        }
+        let secrets = destinations.map(\.apiKey) + [destination.apiKey]
+        log(redacted("[machine] heartbeat to \(destination.baseURL) leaves out "
+            + parts.joined(separator: "; ") + " (Corveil refuses longer ones)", secrets))
     }
 
     private func redacted(_ text: String, _ secrets: [String]) -> String {
