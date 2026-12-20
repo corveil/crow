@@ -216,3 +216,18 @@ func flagJSON(_ status: ExperimentFlags.Status) -> JSONValue {
         }),
     ])
 }
+
+/// `flags` on `list-sessions` (crow#1819): each registered global-scope trial
+/// flag's key and whether it is on, read through ``ExperimentFlags/isOn(_:session:in:)``.
+/// The web client gates the sidebar's `threads.inbox` behavior on it, so
+/// `crow flag on|off` shows within one poll, with no reload. Per-session flags
+/// aren't listed: their value depends on the session, not the sidebar. An
+/// unreadable config reads every flag as off, as `flag-list` does.
+func globalFlagsJSON(_ config: AppConfig?, specs: [ExperimentSpec] = ExperimentRegistry.all) -> JSONValue {
+    let config = config ?? AppConfig()
+    var flags: [String: JSONValue] = [:]
+    for spec in specs where spec.scope == .global {
+        flags[spec.key] = .bool(ExperimentFlags.isOn(spec, in: config))
+    }
+    return .object(flags)
+}

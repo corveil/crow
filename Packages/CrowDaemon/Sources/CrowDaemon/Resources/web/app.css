@@ -101,6 +101,21 @@ body {
   font-size: 10px; font-weight: 700; letter-spacing: 0.5px; cursor: pointer;
 }
 .divider-selall:hover { color: var(--accent); border-color: var(--accent); }
+/* The Working shelf's heading (crow#1819): the whole label folds the section.
+   It reads as the other dividers, with a chevron and a count. */
+.shelf-toggle {
+  flex: 1 1 auto; display: flex; align-items: center; gap: 6px; min-width: 0;
+  background: none; border: 0; padding: 0; margin: 0; cursor: pointer;
+  color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; text-align: left;
+}
+.shelf-toggle:hover { color: var(--accent); }
+.shelf-toggle:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.shelf-chevron { flex: 0 0 auto; width: 10px; }
+.shelf-toggle .divider-label { flex: 0 1 auto; }
+.shelf-count {
+  flex: 0 0 auto; font-variant-numeric: tabular-nums; letter-spacing: 0;
+  border: 1px solid var(--border-subtle); border-radius: 8px; padding: 0 6px;
+}
 .session-row.selecting { display: flex; align-items: flex-start; gap: 8px; }
 /* Circular multi-select checkboxes (sidebar) — native input kept for
    keyboard/a11y; appearance stripped so the control reads as a circle (CROW-614). */

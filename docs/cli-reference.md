@@ -112,8 +112,12 @@ crow mark-session-visited --session <uuid>
 
 Print all sessions. Each row includes `is_explore` (`true` when launched with Start Exploring / `crow:explore`), `agent_runtime` (`terminal` or `sdk`), `agent_runner`, `agent_conversations` and `context`, the same values `crow get-session` returns.
 
+Each row also carries `inbox_at` (crow#1819): when the session last came back to you, as ISO 8601 with milliseconds. It is the latest of the session's creation, the last prompt it was sent (for an SDK session, the start of its current run), the end of its latest run and the opening of the request it waits on. The web sidebar sorts by it while the `threads.inbox` trial flag is on ([Working shelf and inbox order](automation.md#working-shelf-and-inbox-order-trial)). Beside `sessions`, `flags` maps each global [trial flag](trial-flags.md) to whether it is on, so the web UI follows `crow flag on|off` within one poll.
+
 ```bash
 crow list-sessions
+crow list-sessions | jq '.sessions | sort_by(.inbox_at) | reverse | .[].name'   # newest first
+crow list-sessions | jq '.flags["threads.inbox"]'
 ```
 
 ### `crow get-session`

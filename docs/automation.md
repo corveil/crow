@@ -427,6 +427,27 @@ Backed by `AppConfig.autoMergeWatcherEnabled`. Hand-written PRs without the Crow
 - When the repo has GitHub's **Allow auto-merge** setting off, `gh pr merge --auto` can never succeed. Crow reads `Repository.autoMergeAllowed` from the same GraphQL fetch it already makes, so it knows this before attempting the mutation, and **falls back to a direct squash merge** (`gh pr merge --squash --delete-branch`) when the PR is OPEN, non-draft, `CLEAN`, `MERGEABLE`, checks `SUCCESS`, `APPROVED` (or, for an opted-in repo, unreviewed; see the next item), and Crow-authored. Anything short of that is reported as blocked rather than merged — a direct merge has no server-side gate, so every check GitHub would have enforced is re-checked first.
 - **Merging without a review** (CROW-1763). A repo nobody reviews reports an empty `reviewDecision`, so by default the fallback never merges there: the PR sits with the ⛙ chip saying Crow is waiting for an approval, and once the PR is green the chip names the command that opts the repo in. To opt a repo in, list it in its workspace's `mergeWithoutReviewRepos`, from **Settings → Workspaces → Merge without review** or with `crow workspace edit --workspace <name> --merge-without-review-repo owner/repo` (repeatable, and it replaces the whole list). Entries use the same `owner/*` glob syntax as `autoReviewRepos` and match the PR's base repo, case-insensitively; a repo listed in any workspace counts. For a listed repo the fallback also accepts an empty `reviewDecision`, and only the review gate changes: `CHANGES_REQUESTED` and `REVIEW_REQUIRED` still refuse, so does any latest review that requests changes, and so does **any pending review request**: GitHub hides a change request from `latestReviews` once its author is re-requested, so Crow can't tell that apart from a fresh request, and a repo that merges without review shouldn't be asking for one. Crow only takes this path on a PR record whose reviews it actually fetched (the board's viewer-PR query), never on the lighter stale-PR record. The label, Crow-Session trailer, open, non-draft, `CLEAN`, `MERGEABLE` and checks `SUCCESS` gates all stay. It also requires at least one check to have reported, because a repo without branch protection has nothing that says which checks matter. The list does nothing for a repo that allows GitHub auto-merge: there `gh pr merge --auto` leaves review requirements to GitHub's branch protection. If the repo is also on a `selfReviewRepos` list, an unreviewed PR also needs its head's `crow/review` to be `success` (CROW-1767, see [Reviewing your own PRs](#reviewing-your-own-prs)).
 
+## Working shelf and inbox order (trial)
+
+The web sidebar can keep running sessions out of the way and bring each one back when it needs you (crow#1819). It runs as the `threads.inbox` [trial flag](trial-flags.md), off by default: `crow flag on threads.inbox` starts a week's trial, and the sidebar follows within one poll, with no reload. With the flag off, the sidebar is unchanged.
+
+- **The Working section.** A work session or review whose agent is running a turn, and that waits on nothing, leaves **Active**, **In Review** or **Reviews** for **Working**, just below Active. Click its heading to fold it to the heading and its count. Each browser remembers whether it is folded. A session with a pending approval or question is never under Working, and neither is one whose agent exited or hit its usage limit. Jobs keep their section, and extra Managers keep their place and drag order.
+- **Back to the top.** When the turn ends, fails or asks you something, the session goes back to its own section, at the top. crowd already holds an SDK session at `working` for 2 s after a run ends, so a queued next run doesn't bounce the row. A terminal session gets the same 2 s grace in the browser. Neither is held when it now needs you. An SDK session whose turn ended with background work still running (a dev server, say) is at its prompt, with its reply there to read, so it comes back too.
+- **The order.** Active, Working, In Review and Reviews sort by `inbox_at`, newest first: the latest of the session's creation, the last prompt it was sent, the end of its latest run and the opening of the request it waits on ([`crow list-sessions`](cli-reference.md#crow-list-sessions)). Paused and Completed keep their order.
+- **The pills.** Active rows say what they need:
+
+  | Pill | Means |
+  |---|---|
+  | **Needs you** | An approval or a question waits. The tooltip says which. |
+  | **Plan ready** | The agent's plan waits for your approval (an `ExitPlanMode` request, SDK sessions). |
+  | **Failed** | The last run failed. |
+  | **Unread** | The latest run finished since you last opened the session (SDK sessions). It was **Completed** before. |
+  | **Working** | A turn is running, with its time so far. |
+
+  Terminal rows get **Needs you** from a permission prompt or question, and **Working** from their hooks, timed from the last prompt. Their other states (Done, Waiting, Agent exited, the usage limit) look as they did.
+
+The trial's metric is how fast you answer a "needs you" request: the average minutes from an SDK approval or question opening to its answer, before and during the trial. Its keep-or-kill verdict follows the week.
+
 ## Automation notifications
 
 Every automation above acts without you asking, so each one announces itself. Alongside the

@@ -284,6 +284,10 @@ func makeSessionHandlers(
                     object.merge(
                         AgentStateReport.fields(for: session, appState: appState, paneCommands: paneCommands),
                         uniquingKeysWith: { _, new in new })
+                    // When the session last came back to the operator: the
+                    // sidebar's inbox order (crow#1819). Every session kind.
+                    object["inbox_at"] = SessionInboxTime.field(
+                        SessionInboxTime.inboxAt(for: session, appState: appState))
                     return object
                 }
                 return (rows, contextSources)
@@ -299,7 +303,7 @@ func makeSessionHandlers(
                     id.flatMap { contexts[$0] }, largeThreshold: largeContext)
                 return .object(object)
             }
-            return ["sessions": .array(items)]
+            return ["sessions": .array(items), "flags": globalFlagsJSON(config)]
         },
 
         // Terminal-surface ops (rename / (re)launch agent / retry readiness /
