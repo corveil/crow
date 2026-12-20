@@ -102,6 +102,7 @@ function load(listing) {
       return state.list instanceof Error ? Promise.reject(state.list) : Promise.resolve(state.list);
     }
     if (method === 'flag-set') {
+      if (state.failSet) return Promise.reject(state.failSet);
       // The server's answer: the trial starts (or ends), and the list moves.
       state.list = JSON.parse(JSON.stringify(state.list));
       const f = state.list.flags.find((x) => x.key === params.key);
@@ -229,6 +230,30 @@ const facts = (box) => {
     await settle(); await settle();
     const last = state.saved[state.saved.length - 1];
     check('a Settings save writes no experiments block', !!last && last.chatView.enabled === true && !('experiments' in last));
+  }
+
+  console.log('\nA failed flag-set puts the toggle back');
+  {
+    const { T, doc, state } = load(LIST);
+    await T.openSettings('experimental');
+    await settle(); await settle();
+    state.failSet = new Error('crowd says no');
+    state.calls.length = 0;
+    const toggle = trial(doc, 'threads.idlePark').querySelector('.st-trial-toggle');
+    toggle.checked = true;
+    toggle.onchange();
+    check('…while the call runs, the toggle is disabled', toggle.disabled);
+    await settle(); await settle();
+    check('flag-set was called', state.calls.some(([m, p]) => m === 'flag-set' && p.enabled === true));
+    check('…the toggle shows the state the server kept (off)', !toggle.checked);
+    check('…is usable again', !toggle.disabled);
+    check('…and the failure is shown', /Failed: crowd says no/.test(doc.querySelector('.st-trials-state').textContent));
+    check('…with no reload in between', !state.calls.some(([m]) => m === 'flag-list'));
+    const on = trial(doc, 'threads.inbox').querySelector('.st-trial-toggle');
+    on.checked = false;
+    on.onchange();
+    await settle(); await settle();
+    check('a running flag the server failed to turn off shows on again', on.checked);
   }
 
   console.log('\nKeep / Kill call flag-verdict');

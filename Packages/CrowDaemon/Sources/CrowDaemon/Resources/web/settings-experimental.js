@@ -413,11 +413,14 @@
     const list = el('div', 'st-trials');
     body.append(state, list);
 
-    function act(method, params, button) {
-      if (button) button.disabled = true;
+    // On a failure, `revert` puts the control back the way the server still
+    // has it (a toggle the server didn't flip shows its old state again).
+    function act(method, params, control, revert) {
+      if (control) control.disabled = true;
       return rpc(method, params).then(load, (e) => {
         state.textContent = 'Failed: ' + ((e && e.message) || e);
-        if (button) button.disabled = false;
+        if (revert) revert();
+        if (control) control.disabled = false;
       });
     }
 
@@ -429,7 +432,8 @@
       input.type = 'checkbox';
       input.checked = !!f.enabled;
       input.title = 'On starts a new trial, off ends it. A verdict already given stays on record.';
-      input.onchange = () => act('flag-set', { key: f.key, enabled: input.checked }, input);
+      input.onchange = () => act('flag-set', { key: f.key, enabled: input.checked }, input,
+        () => { input.checked = !!f.enabled; });
       head.appendChild(input);
       head.appendChild(el('span', 'st-switch-label st-trial-key', f.key));
       if (f.state === 'needs_verdict') head.appendChild(el('span', 'st-trial-badge', 'Needs a verdict'));

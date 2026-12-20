@@ -248,6 +248,32 @@ jq '. + {"session.autonomy:2026-11-01T09:00:00Z": {"id": "e-7", "verdict": "kill
 out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$TMP/flags-earlier.json" --recorded "$TMP/recorded-earlier.json"); rc=$?
 check "an earlier verdict a later on or off replaced still counts until it is recorded" "0:2" "$rc:$(jq -r .flags_to_record <<<"$out")"
 check "and an off flag with earlier verdicts doesn't wait on a person" "2" "$(jq -r .flags_waiting <<<"$out")"
+# A verdict recorded with a link still pending (its issue wasn't in the graph
+# yet) counts while /crow-record-decisions would retry it: 7 days from the
+# mark's since, else its recorded_at. Otherwise Phase 4 never runs to retry it.
+MK="machines.identity:2026-11-10T09:00:00Z"
+jq --arg mk "$MK" '.[$mk] += {"pending": ["REFERENCES Issue corveil/crow#1830"], "since": "2026-12-10T12:00:00Z"}' "$REC" > "$TMP/recorded-pending.json"
+out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$FLAGS" --recorded "$TMP/recorded-pending.json" --now 2026-12-11T14:00:00Z)
+check "a verdict with a link pending inside 7 days counts, so Phase 4 retries it" "2" "$(jq -r .flags_to_record <<<"$out")"
+out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$FLAGS" --recorded "$TMP/recorded-pending.json" --now 2026-12-17T11:59:59Z)
+check "…up to the last second of the 7 days" "2" "$(jq -r .flags_to_record <<<"$out")"
+out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$FLAGS" --recorded "$TMP/recorded-pending.json" --now 2026-12-17T12:00:00Z)
+check "…and not once they are over" "1" "$(jq -r .flags_to_record <<<"$out")"
+jq --arg mk "$MK" '.[$mk] |= (del(.since) + {"pending": ["REFERENCES Issue corveil/crow#1830"], "recorded_at": "2026-12-10T12:00:00Z"})' "$REC" > "$TMP/recorded-pending-old.json"
+out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$FLAGS" --recorded "$TMP/recorded-pending-old.json" --now 2026-12-11T14:00:00Z)
+check "a mark with no since starts the 7 days at recorded_at" "2" "$(jq -r .flags_to_record <<<"$out")"
+jq --arg mk "$MK" '.[$mk] += {"pending": ["REFERENCES Issue corveil/crow#1830"], "since": "2026-12-12T12:00:00Z"}' "$REC" > "$TMP/recorded-pending-future.json"
+out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$FLAGS" --recorded "$TMP/recorded-pending-future.json" --now 2026-12-11T14:00:00Z)
+check "a since in the future doesn't count, as in record.sh" "1" "$(jq -r .flags_to_record <<<"$out")"
+# The control room counts exactly what record.sh flags-plan would record.
+RECORD_SH="$SCRIPT_DIR/../crow-record-decisions/record.sh"
+if [[ -f "$RECORD_SH" ]]; then
+  for t in 2026-12-11T14:00:00Z 2026-12-17T12:00:00Z; do
+    room_n=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$FLAGS" --recorded "$TMP/recorded-pending.json" --now "$t" | jq -r .flags_to_record)
+    plan_n=$(bash "$RECORD_SH" flags-plan --flags "$FLAGS" --recorded "$TMP/recorded-pending.json" --corveil yes --now "$t" | jq -r .counts.to_record)
+    check "at $t the control room and flags-plan agree" "$plan_n" "$room_n"
+  done
+fi
 
 if command -v node >/dev/null 2>&1; then
   rt=$(node -e '

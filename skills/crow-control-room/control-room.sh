@@ -24,7 +24,9 @@
 # as waiting on a person. --recorded is /crow-record-decisions' mark file for
 # trial-flag verdicts (default .claude/crow-flags/recorded.json): each verdict
 # with no mark there, on a flag's current trial or in its earlier_verdicts (a
-# trial a restart or `crow flag off` replaced), counts in flags_to_record.
+# trial a restart or `crow flag off` replaced), counts in flags_to_record, and
+# so does one recorded with links still pending inside their 7-day retry
+# window, the rule `record.sh flags-plan` applies, so Phase 4 retries them.
 #
 # The built page carries each page's url, surface, title, last run, run id,
 # item and waiting counts, when the decisions were last read, its session's
@@ -136,15 +138,43 @@ else . end
 # registered, the ones waiting on a person (past expiry with no verdict, or
 # within 2 days of it) with only the fields the page shows, needs a verdict
 # first and then soonest to expire, and each verdict (current trial or
-# earlier_verdicts) with no mark in $rec, /crow-record-decisions' mark file,
-# as <key>:<started_at>.
+# earlier_verdicts) that /crow-record-decisions would record now, as
+# <key>:<started_at>: no mark in $rec (its mark file), a mark for another
+# verdict or with no id, or links still pending within 7 days of the mark's
+# since (else recorded_at), as `record.sh flags-plan` decides at $now.
 # shellcheck disable=SC2016  # $vars below are jq's, not the shell's
 FLAGS_ROOM='
 def str: if type == "string" then . else null end;
 def count: if type == "number" and . >= 0 then floor else null end;
 def url: if type == "string" and test("^https?://[^[:space:]]+$") then . else null end;
 def waiting_flag: .waiting == true or .state == "needs_verdict" or (.state == "on" and .expiring_soon == true);
-[ .flags[] | select(type == "object" and (.key | type) == "string") ] as $all
+# Seconds since 1970 for an ISO 8601 UTC time, else null: the same parser as
+# record.sh, with no fromdateiso8601 (jq 1.6 reads that through local time).
+def civil_days($y; $m; $d):
+  (if $m <= 2 then $y - 1 else $y end) as $yy
+  | ((if $yy >= 0 then $yy else $yy - 399 end) / 400 | floor) as $era
+  | ($yy - $era * 400) as $yoe
+  | (((153 * (if $m > 2 then $m - 3 else $m + 9 end) + 2) / 5 | floor) + $d - 1) as $doy
+  | ($yoe * 365 + ($yoe / 4 | floor) - ($yoe / 100 | floor) + $doy) as $doe
+  | $era * 146097 + $doe - 719468;
+def epoch:
+  if type != "string" then null
+  else ([capture("^(?<y>[0-9]{4})-(?<mo>[0-9]{2})-(?<d>[0-9]{2})T(?<h>[0-9]{2}):(?<mi>[0-9]{2})(?::(?<s>[0-9]{2})(?:\\.[0-9]+)?)?Z$")] | .[0]) as $c
+    | if $c == null then null
+      else ($c.y | tonumber) as $y | ($c.mo | tonumber) as $m | ($c.d | tonumber) as $d
+        | ($c.h | tonumber) as $h | ($c.mi | tonumber) as $mi | (($c.s // "0") | tonumber) as $s
+        | if $m < 1 or $m > 12 or $d < 1 or $d > 31 or $h > 23 or $mi > 59 or $s > 60 then null
+          else civil_days($y; $m; $d) * 86400 + $h * 3600 + $mi * 60 + $s end
+      end
+  end;
+# A mark whose links are still pending, inside the 7 days from its since (else
+# recorded_at) that record.sh flags-plan retries them for.
+def pending_retry($t):
+  (.pending | type) == "array" and (.pending | length) > 0
+  and ((.since | epoch) // (.recorded_at | epoch)) as $s
+  | $s != null and $t != null and $s <= $t and $s + 7 * 86400 > $t;
+($now | epoch) as $t
+| [ .flags[] | select(type == "object" and (.key | type) == "string") ] as $all
 | [ $all[] | select(waiting_flag)
     | { key, summary: (.summary | str), owner: (.owner | str), metric: (.metric | str),
         state: (.state | str), started_at: (.started_at | str), expires_at: (.expires_at | str),
@@ -158,7 +188,7 @@ def waiting_flag: .waiting == true or .state == "needs_verdict" or (.state == "o
     | . as $v
     | ($rec["\($f.key):\($v.started_at)"] // null) as $m
     | select(($m | type) != "object" or $m.verdict != $v.verdict or $m.verdict_at != $v.verdict_at
-             or ($m.id | type) != "string" or $m.id == "")
+             or ($m.id | type) != "string" or $m.id == "" or ($m | pending_retry($t)))
     | "\($f.key):\($v.started_at)" ] | unique ) as $to_record
 | { count: ($all | length), shown: $shown, to_record: $to_record }
 '
@@ -212,8 +242,10 @@ cmd_build() {
   # A missing or unreadable mark file means no verdict is recorded yet.
   recorded=$(jq -c 'if type == "object" then . else {} end' "$RECORDED" 2>/dev/null) || recorded='{}'
   [[ -n "$recorded" ]] || recorded='{}'
+  local page_url now room
+  now="${NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
   if [[ -n "$flags_listing" ]]; then
-    flags_room=$(jq -c --argjson rec "$recorded" "$FLAGS_ROOM" <<<"$flags_listing" 2>&1) || {
+    flags_room=$(jq -c --argjson rec "$recorded" --arg now "$now" "$FLAGS_ROOM" <<<"$flags_listing" 2>&1) || {
       flags_problem="could not read the trial flags: ${flags_room#jq: error*: }"
       flags_room='{"count":0,"shown":[],"to_record":[]}'
     }
@@ -221,9 +253,7 @@ cmd_build() {
     flags_room='{"count":0,"shown":[],"to_record":[]}'
   fi
 
-  local page_url now room
   page_url=$(read_page_url "$DIR/artifact-url") || { printf '%s\n' "$page_url"; exit 2; }
-  now="${NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
   room=$(jq -c --arg now "$now" --arg url "$page_url" --argjson flags "$(jq -c .shown <<<"$flags_room")" "$ROOM" <<<"$listing" 2>&1) || {
     jq -cn --arg msg "${room#jq: error*: }" '{status:"error", step:"pages", errors:[$msg]}'
     exit 1

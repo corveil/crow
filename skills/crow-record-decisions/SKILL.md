@@ -155,7 +155,7 @@ A trial flag's verdict (`crow flag verdict <key> keep` or `kill`) becomes one Co
 - **`external_id`:** `crow:flag:{key}:{started_at}`, with `started_at` exactly as `crow flag list` prints it. A changed verdict (`keep` to `kill`, or a new one at a later time) goes to the same Decision, renamed. A restarted trial has a new `started_at`, so it is a new Decision; the earlier trial's verdict, listed in `earlier_verdicts`, keeps its own.
 - **Properties:** `description`, `surface: "crow-flags"`, `flag_key`, `flag_summary`, `owner`, `metric`, `scope`, `issue_url`, `started_at`, `expires_at`, `choice` (`keep` or `kill`), `choice_label`, `note`, `decided_by` (the verdict's `verdict_by`), `decided_at` (its `verdict_at`) and `recorded_by: "crow-record-decisions"`. `choice`, `note`, `decided_by` and `decided_at` are always sent, as `""` when empty.
 - **Links:** `REFERENCES` from the Decision to the GitHub issue that added the flag, and `DECIDED_ON` from the Person who gave the verdict, when it names one.
-- **Idempotent:** after `flags-mark`, the next plan lists the verdict under `up_to_date` and writes nothing new. Links left `pending` are retried for 7 days from `since`.
+- **Idempotent:** after `flags-mark`, the next plan lists the verdict under `up_to_date` and writes nothing new. Links left `pending` are retried for 7 days from `since`: the control room counts such a verdict in `flags_to_record`, so its run in that window runs this surface again.
 
 ## What gets recorded
 
