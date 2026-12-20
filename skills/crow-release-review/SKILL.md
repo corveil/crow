@@ -1,18 +1,13 @@
 ---
 name: crow-release-review
 description: >-
-  Study everything on main since each repo's last release, publish a release
-  review page (a private claude.ai Artifact) with what changes for users, a
-  plain-language before and after, risks, blockers, a phased runbook and
-  post-release test steps, then read the operator's notes and decisions back,
-  help run each tag only on their explicit go, and after each release goes
-  live run the agent-runnable test steps and check them off on the page with
-  evidence. The page is a dossier: one per slug, on one URL, that a daily
-  check keeps current with main. Use when the user invokes
-  /crow-release-review, asks for a release review, a release page or a
-  release dossier, asks what is on main since the last release, runs the
-  daily check (`/crow-release-review {slug} check`), or asks to verify a
-  release that this skill published.
+  Study everything on main since each repo's last release and publish a
+  release review page (user impact, before and after, risks, runbook,
+  post-release tests); read the operator's decisions back, run each tag only
+  on their go, then verify the release once it is live. Use when the user asks
+  for a release review, a release page or dossier, what is on main since the
+  last release, the dossier's daily check, or to verify a release this skill
+  published.
 ---
 
 # Crow Release Review Skill
@@ -70,8 +65,8 @@ This skill activates when:
 
 | Path | What |
 |---|---|
-| `{devRoot}/.claude/skills/crow-release-review/release.sh` | The deterministic helper. |
-| `{devRoot}/.claude/skills/crow-release-review/page.html` | The page template. Never edit it or a built page by hand: change `items.json` and build again. |
+| `${CLAUDE_SKILL_DIR}/release.sh` | The deterministic helper. |
+| `${CLAUDE_SKILL_DIR}/page.html` | The page template. Never edit it or a built page by hand: change `items.json` and build again. |
 | `D/scope/{repo id}.json` | `R scope` output, one per repo. |
 | `D/study/{group}.json` | One study group's items, as a subagent returned them. |
 | `D/page.json` | Your synthesis: everything on the page except the items. |
@@ -83,7 +78,7 @@ This skill activates when:
 | `D/record/`, `D/results-{repo id}.json` | The Corveil record step's fresh read, and what happened to each held change (**Phase 8**). |
 | `$CROW_JOB_STATE_DIR/release-review/{slug}/` | A shared Crow job's run only: the saved copy of `items.json` and `artifact-url` (**Shared job state**). Written only by `R state push`. |
 
-Below, `D` is `{devRoot}/.claude/release-review/{slug}` and `R` is `bash .claude/skills/crow-release-review/release.sh`. Run from `{devRoot}`. `release.sh` is pre-approved (`Bash(bash .claude/skills/crow-release-review/release.sh *)`). Every subcommand prints one JSON object (`report` prints Markdown) and exits 0 on success, 1 with an `errors` list, or 2 on a usage error. `scope` calls `git fetch` and `gh`, so it needs `dangerouslyDisableSandbox: true`; the rest only read and write files under `D`. If the sandbox refuses a write under `.claude/`, re-run the same command with `dangerouslyDisableSandbox: true`.
+Below, `D` is `{devRoot}/.claude/release-review/{slug}` and `R` is `bash ${CLAUDE_SKILL_DIR}/release.sh`. Run from `{devRoot}`. In a Crow dev root, `release.sh` is pre-approved (`Bash(bash ${CLAUDE_SKILL_DIR}/release.sh *)`). Every subcommand prints one JSON object (`report` prints Markdown) and exits 0 on success, 1 with an `errors` list, or 2 on a usage error. `scope` calls `git fetch` and `gh`, so it needs `dangerouslyDisableSandbox: true`; the rest only read and write files under `D`. If the sandbox refuses a write under `.claude/`, re-run the same command with `dangerouslyDisableSandbox: true`.
 
 ## The storage contract
 
@@ -375,7 +370,7 @@ One repo at a time, in the runbook's order:
 5. **A pre-existing problem is not the release's risk.** When a check surfaces something the release didn't cause (in the reference run, a stray prod DB-dump bucket), add it to `findings`, not to the item's risk, and offer a ticket.
 6. **Update the page.** Set the stage's `progress` to `done` (or `held`, with why), add any findings, rebuild with `--url-file`, and republish.
    - **A pinned repo** (one with a `since`: no `v*` tag marks its releases) can't show this release to the daily check. Once it is live, set the repo's `since` in `D/items.json` to the commit that shipped (an image tag `sha-abc1234` means `abc1234`), and tell the operator. The next check scopes from there with `--since`, sees the release, and retires what shipped.
-7. **Record the repo's decisions in Corveil.** Write `D/results-{repo id}.json` with your file writer: `{"{item id}": "{what happened}"}` for each of the repo's changes marked **Hold**, such as `"Held out of api v2.4.0: reverted in #60"`. Then follow `/crow-record-decisions` (`.claude/skills/crow-record-decisions/SKILL.md`) with `K` = `D/record`, `--items D/items.json`, `--url-file D/artifact-url`, `--notes D/record/notes`, `--repo {repo id}`, `--result "Shipped in {repo name} {version}"` and `--results D/results-{repo id}.json`. It writes one Corveil `Decision` per decided change of that repo, linked to its PR, and marks the change **Recorded in Corveil**. A hold without its own line waits. Without a Corveil MCP server it marks each change **Not recorded in Corveil** instead. It never holds the release.
+7. **Record the repo's decisions in Corveil.** Write `D/results-{repo id}.json` with your file writer: `{"{item id}": "{what happened}"}` for each of the repo's changes marked **Hold**, such as `"Held out of api v2.4.0: reverted in #60"`. Then follow `/crow-record-decisions` (`${CLAUDE_SKILL_DIR}/../crow-record-decisions/SKILL.md`) with `K` = `D/record`, `--items D/items.json`, `--url-file D/artifact-url`, `--notes D/record/notes`, `--repo {repo id}`, `--result "Shipped in {repo name} {version}"` and `--results D/results-{repo id}.json`. It writes one Corveil `Decision` per decided change of that repo, linked to its PR, and marks the change **Recorded in Corveil**. A hold without its own line waits. Without a Corveil MCP server it marks each change **Not recorded in Corveil** instead. It never holds the release.
 8. **Report**: passed, failed with evidence, steps left for people (`for_people`), and the time-gated ones (`time_gated`). Offer to come back for the time-gated steps: a one-off `CronCreate` at that time in Claude Code (session-only), or the operator asks again.
 
 A second coding agent can run the same steps from the **Copy agent brief** box on the Test ledger tab. It follows the same write rules.

@@ -97,20 +97,7 @@ git worktree add /path -b feature/name --no-track origin/main
 
 ## Bundled skills
 
-Each one documents itself; use it by name.
-
-- `/crow-workspace` sets up one work session; `/crow-batch-workspace` sets up several in parallel.
-- `/crow-cascade-epic <epic-url>` runs an epic's sub-tickets wave by wave, starting the next wave only after the current wave's PRs merge.
-- `/crow-triage` turns proposed work items into a Kick off / Later / Drop decision page and hands the Kick off set to `/crow-cascade-epic`.
-- `/crow-ci-queue` serializes the label-gated `ci:full` suite across live session PRs, one per repo at a time.
-- `/crow-backlog-brief` drains the backlog in rounds of decision pages.
-- `/crow-release-review` publishes a release review page and runs each tag only on the operator's go.
-- `crow-record-decisions` records a decision page's acted decisions in Corveil; those three skills run it after they act.
-- `/crow-control-room` publishes one page listing every decision page (`crow page list`), its last run and what waits on a person.
-- `/crow-release-test owner/repo` runs a shipped release's test pass on prod: a checklist page, tiered checks (one OK per tier), a Chrome Manager, an operator survey, findings filed on their go.
-- `/crow-diagnose <observation>` turns one observation into a diagnosed ticket or epic (or a non-ticket outcome).
-- `/my-follow-ups [owner/repo]` lists your open Corveil follow-ups and files, triages or closes the ones you pick. `/my-follow-ups page` puts them on a daily decision page, and `page check` acts on it.
-- `crow-cli` is the per-verb `crow` reference (above).
+Crow installs its skills in `.claude/skills/`, and each one's description says when to use it: `crow-workspace`, `crow-batch-workspace`, `crow-cascade-epic`, `crow-triage`, `crow-backlog-brief`, `crow-release-review`, `crow-release-test`, `crow-control-room`, `crow-record-decisions`, `crow-diagnose`, `crow-ci-queue`, `crow-review-pr`, `crow-create-ticket`, `my-follow-ups` and `crow-cli` (above). A harness that doesn't load skills reads `.claude/skills/<name>/SKILL.md` and follows it.
 
 ## Fetching Ticket / PR Data
 

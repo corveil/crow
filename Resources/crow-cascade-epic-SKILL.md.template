@@ -1,15 +1,16 @@
 ---
 name: crow-cascade-epic
 description: >-
-  Drive a dependency-gated epic cascade in Crow — read one epic ticket, order
-  its sub-tickets into dependency waves, start a Crow work session per ticket
-  wave by wave (delegating to crow-workspace's setup.sh), seed each coder with
-  the one-PR / human-reviewer / merge-gate contract, and release the next wave
-  only after the current wave's PRs merge. Use when the user invokes
-  /crow-cascade-epic or asks to cascade, or run the waves of, an epic in Crow.
+  Run an epic as a dependency-gated cascade of Crow work sessions: order its
+  sub-tickets into waves, start one session per ticket, seed each coder with
+  the one-PR contract, and start the next wave only after the current wave's
+  PRs merge. Use when the user asks to cascade an epic, run its waves, or work
+  through its sub-tickets in dependency order.
 ---
 
 # Crow Cascade Epic Skill
+
+> **Needs Crow.** This skill drives the `crow` CLI and the Crow daemon behind it. If `crow` isn't installed, or a `crow` command fails because it can't reach the daemon (`connection failed`), say in one sentence that Crow isn't running here, and stop.
 
 ## Purpose
 
@@ -21,7 +22,7 @@ Turns **one epic** into a **dependency-gated cascade** of Crow work sessions:
 4. Seed every coder with the **cascade contract**: one PR scoped to its ticket, `Closes #N`, a human reviewer requested, no self-approval, and the gate's label rule.
 5. Arm a **wave watcher** that returns when every PR in the wave has **merged**, then launch the next wave.
 
-This skill is an **orchestrator** on top of `/crow-workspace`. It never creates worktrees, sessions, or terminals itself: every ticket goes through `.claude/skills/crow-workspace/setup.sh`, and every naming, ticket pre-fetch, custom-instructions, and prompt rule in `/crow-workspace` still applies. Read that skill for anything this one says "per `/crow-workspace`".
+This skill is an **orchestrator** on top of `/crow-workspace`. It never creates worktrees, sessions, or terminals itself: every ticket goes through `${CLAUDE_SKILL_DIR}/../crow-workspace/setup.sh`, and every naming, ticket pre-fetch, custom-instructions, and prompt rule in `/crow-workspace` still applies. Read that skill for anything this one says "per `/crow-workspace`".
 
 It does not replace `/crow-batch-workspace` either — see **Why sessions are created one at a time**.
 
@@ -70,13 +71,13 @@ Two gate variants — both keep the no-self-review rule:
 
 ## Autonomous Execution
 
-`setup.sh` and `cascade.sh` are pre-approved in `{devRoot}/.claude/settings.local.json` (`Bash(bash .claude/skills/crow-cascade-epic/cascade.sh *)` and the `crow-workspace/setup.sh` entries), as are the `crow`, `gh issue view`, `gh api repos`, and `gh api graphql` calls below. Posting a ticket comment (`gh issue comment`) and editing a PR (`gh pr edit`) are **not** pre-approved — those write to GitHub, so they prompt.
+`setup.sh` and `cascade.sh` are pre-approved in `{devRoot}/.claude/settings.local.json` (`Bash(bash ${CLAUDE_SKILL_DIR}/cascade.sh *)` and the `crow-workspace/setup.sh` entries), as are the `crow`, `gh issue view`, `gh api repos`, and `gh api graphql` calls below. Posting a ticket comment (`gh issue comment`) and editing a PR (`gh pr edit`) are **not** pre-approved — those write to GitHub, so they prompt.
 
 ## Files
 
 | Path | What |
 |---|---|
-| `{devRoot}/.claude/skills/crow-cascade-epic/cascade.sh` | The deterministic helper: `plan` (validate the DAG, assign waves), `status` (merge state, contract drift, resume point), `watch` (wait for a wave to merge). |
+| `${CLAUDE_SKILL_DIR}/cascade.sh` | The deterministic helper: `plan` (validate the DAG, assign waves), `status` (merge state, contract drift, resume point), `watch` (wait for a wave to merge). |
 | `{devRoot}/.claude/cascades/{slug}.json` | The plan file for one epic — `{owner}-{repo}-{number}.json` for GitHub (e.g. `corveil-corveil-cloud-terraform-618.json`), the lowercased key for Jira. |
 | `{devRoot}/.claude/prompts/crow-prompt-{session_name}.md` | Each coder's prompt, same as `/crow-workspace`. |
 
@@ -168,7 +169,7 @@ JSON
 Then layer it:
 
 ```bash
-bash .claude/skills/crow-cascade-epic/cascade.sh plan --plan-file {devRoot}/.claude/cascades/{slug}.json
+bash ${CLAUDE_SKILL_DIR}/cascade.sh plan --plan-file {devRoot}/.claude/cascades/{slug}.json
 ```
 
 It validates the plan and writes `wave` onto each ticket, plus a `waves` list, back into the file. It also prints the map as JSON. On `"status":"error"` (a cycle, an unknown dependency, a missing field), **stop** and show the operator the `errors` — a cycle means the epic's dependency text contradicts itself, and only a human can say which edge is wrong.
@@ -176,7 +177,7 @@ It validates the plan and writes `wave` onto each ticket, plus a `waves` list, b
 ### Phase 4: Status and the wave map
 
 ```bash
-bash .claude/skills/crow-cascade-epic/cascade.sh status --plan-file {devRoot}/.claude/cascades/{slug}.json
+bash ${CLAUDE_SKILL_DIR}/cascade.sh status --plan-file {devRoot}/.claude/cascades/{slug}.json
 ```
 
 `status` reads GitHub and Crow — nothing in the plan file is trusted for progress. If it can't read Crow's session list, it returns an error instead of guessing, so a ticket already in flight is never offered for launch again. Otherwise it returns:
@@ -234,7 +235,7 @@ Creating many sessions back to back hit a lost-update race: `crow add-worktree` 
 Claude Code — a Bash call with `run_in_background: true`, `timeout: 3600000`, and `dangerouslyDisableSandbox: true`:
 
 ```bash
-bash .claude/skills/crow-cascade-epic/cascade.sh watch --plan-file {devRoot}/.claude/cascades/{slug}.json --wave {current_wave}
+bash ${CLAUDE_SKILL_DIR}/cascade.sh watch --plan-file {devRoot}/.claude/cascades/{slug}.json --wave {current_wave}
 ```
 
 It polls every 2 minutes, prints a line whenever a ticket's state or drift changes, and exits within 50 minutes, so each re-arm finds the prompt cache still warm. You're re-invoked when it exits:
@@ -302,7 +303,7 @@ gh pr create --title "<summary>" --body-file "$TMPDIR/pr-body-$CROW_SESSION_ID.m
 If `crow attribution` fails, or doesn't print one line that starts with `[🐦‍⬛ Created with Crow via ` and ends with `](https://github.com/corveil/crow)`, end the body with this line instead:
 
 ```
-[🐦‍⬛ Created with Crow via {{CROW_AGENT_DISPLAY_NAME}}](https://github.com/corveil/crow)
+[🐦‍⬛ Created with Crow via Claude Code](https://github.com/corveil/crow)
 ```
 
 7. Register that PR with the Crow session **once**, then request the human reviewer. `add-link --type pr` is idempotent:
@@ -410,7 +411,7 @@ The Manager **never** approves or merges a cascade PR — not to unstick a wave,
 - Phase 5 uses `/crow-workspace`'s **Explore Prompt Template**, `--explore` on `setup.sh`, and the `-explore-` names, for each ticket of the wave with no `explore_session`:
 
   ```bash
-  bash .claude/skills/crow-cascade-epic/cascade.sh status --plan-file {plan} --wave {n}
+  bash ${CLAUDE_SKILL_DIR}/cascade.sh status --plan-file {plan} --wave {n}
   # tickets to explore: .tickets[] | select((.external | not) and .explore_session == null) | .id
   ```
 

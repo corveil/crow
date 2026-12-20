@@ -1,20 +1,16 @@
 ---
 name: crow-backlog-brief
 description: >-
-  Run the daily backlog brief loop for a set of repos: scope the open issues
-  (each epic as one unit, freestanding tickets one at a time, nothing assigned
-  to someone else), study each one against main, its PRs and comments (and the
-  org's Corveil ontology when configured), publish one decision page per round
-  at a stable claude.ai Artifact URL, wait for the operator's choices, then act
-  on them — kick off Crow workspaces, relabel, close, file follow-ups — and
-  carry undecided cards into the next round. With auto kick-off on, it also
-  starts, without asking, the few tickets that pass its written litmus. Use
-  when the user invokes
-  /crow-backlog-brief, asks for a backlog brief or a daily brief, or asks to
-  drain the backlog with decision rounds.
+  Run the backlog brief for a set of repos: scope the open issues, study each
+  one against main, its PRs and comments, publish one decision page per round,
+  then act on the operator's picks (kick off Crow workspaces, relabel, close,
+  file follow-ups). Use when the user asks for a backlog brief or a daily
+  brief, or to drain the backlog in decision rounds.
 ---
 
 # Crow Backlog Brief Skill
+
+> **Needs Crow.** This skill drives the `crow` CLI and the Crow daemon behind it. If `crow` isn't installed, or a `crow` command fails because it can't reach the daemon (`connection failed`), say in one sentence that Crow isn't running here, and stop.
 
 ## Purpose
 
@@ -73,8 +69,8 @@ Flags override `config.json` and are written back into it. Nothing org-specific 
 
 | Path | What |
 |---|---|
-| `{devRoot}/.claude/skills/crow-backlog-brief/brief.sh` | The deterministic helper (scope, PR snapshot, compose, card check, build guards, readback, safety checks). |
-| `{devRoot}/.claude/skills/crow-backlog-brief/page.html` | The page template. Never edit it or a built page by hand. |
+| `${CLAUDE_SKILL_DIR}/brief.sh` | The deterministic helper (scope, PR snapshot, compose, card check, build guards, readback, safety checks). |
+| `${CLAUDE_SKILL_DIR}/page.html` | The page template. Never edit it or a built page by hand. |
 | `{devRoot}/.claude/backlog-brief/{slug}/config.json` | Repos, operator, cadence, labels, release. |
 | `{devRoot}/.claude/backlog-brief/{slug}/artifact-url` | The published URL, one line. |
 | `{devRoot}/.claude/backlog-brief/{slug}/current-round` | The round id on the page right now, one line. |
@@ -84,7 +80,7 @@ Flags override `config.json` and are written back into it. Nothing org-specific 
 | `{devRoot}/.claude/backlog-brief/auto-kickoff.jsonl` | The auto kick-off log, shared by every brief: one line per ticket labelled (or refused), with its round, reason and litmus. The 24-hour limit counts it. Never edit it by hand. |
 | `$CROW_JOB_STATE_DIR/backlog-brief/{slug}/` | A shared Crow job's run only: the saved copy of `config.json`, `artifact-url`, `current-round` and the current round's `round.json`, `cards.json` and `brief.json` (**Shared job state**). Written only by `B state push`. |
 
-Below, `B` is `bash .claude/skills/crow-backlog-brief/brief.sh`, `C` is the config path, `R` is the round folder, and `L` is `.claude/backlog-brief/auto-kickoff.jsonl`. Run from `{devRoot}`. `brief.sh` is pre-approved (`Bash(bash .claude/skills/crow-backlog-brief/brief.sh *)`). `fetch`, `prs`, `litmus`, `autokick` and `corveil` call `gh`, `crow` or `corveil`, so they need `dangerouslyDisableSandbox: true`. Every subcommand prints one JSON object; exit 1 lists `errors`.
+Below, `B` is `bash ${CLAUDE_SKILL_DIR}/brief.sh`, `C` is the config path, `R` is the round folder, and `L` is `.claude/backlog-brief/auto-kickoff.jsonl`. Run from `{devRoot}`. In a Crow dev root, `brief.sh` is pre-approved (`Bash(bash ${CLAUDE_SKILL_DIR}/brief.sh *)`). `fetch`, `prs`, `litmus`, `autokick` and `corveil` call `gh`, `crow` or `corveil`, so they need `dangerouslyDisableSandbox: true`. Every subcommand prints one JSON object; exit 1 lists `errors`.
 
 ## Config
 
@@ -429,7 +425,7 @@ If the issue carries `crow:auto` (its `labels` in `scope.json`), remove it in a 
 
 Write only `result` and `ticket`. An `earlier` action keeps its old id: write to that doc. `update` merges, so the operator's `status`, `note`, `by` and `at` stay as they are. If a pinned write fails because the doc changed, `get` it, check the decision still stands, and write again with the new version. Never change a decision yourself: ask the operator.
 
-**Record the decisions in Corveil** once the results are written back, on every check that acted on something. Follow `/crow-record-decisions` (`.claude/skills/crow-record-decisions/SKILL.md`) with `K` = `R/record`, `--items R/brief.json` and `--url-file .claude/backlog-brief/{slug}/artifact-url`. It writes one Corveil `Decision` per card whose result is final, `earlier` actions included, linked to its ticket or PR, and marks the card **Recorded in Corveil**. A card already recorded isn't written again. Without a Corveil MCP server it marks each card **Not recorded in Corveil** instead, and records it on a later check. It never holds an action. Run it before **Phase 8** composes the next round: a finished card leaves `brief.json` then.
+**Record the decisions in Corveil** once the results are written back, on every check that acted on something. Follow `/crow-record-decisions` (`${CLAUDE_SKILL_DIR}/../crow-record-decisions/SKILL.md`) with `K` = `R/record`, `--items R/brief.json` and `--url-file .claude/backlog-brief/{slug}/artifact-url`. It writes one Corveil `Decision` per card whose result is final, `earlier` actions included, linked to its ticket or PR, and marks the card **Recorded in Corveil**. A card already recorded isn't written again. Without a Corveil MCP server it marks each card **Not recorded in Corveil** instead, and records it on a later check. It never holds an action. Run it before **Phase 8** composes the next round: a finished card leaves `brief.json` then.
 
 **Report** one line per card: what you did, with links. Then **Phase 8**.
 

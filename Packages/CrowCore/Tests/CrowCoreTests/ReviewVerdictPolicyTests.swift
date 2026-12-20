@@ -130,14 +130,64 @@ struct ReviewVerdictPolicyTests {
         #expect(ReviewVerdictPolicy.expand(stub, blocking: [.red]) == stub)
     }
 
-    // MARK: - The bundled skill actually carries the placeholders
+    // MARK: - Regions (CROW-1814)
 
-    /// Both halves of the skill must carry every placeholder, or the policy
+    /// The skill carries each block between markers, with Crow's default in
+    /// between. Expanding it renders exactly what a `{{…}}` placeholder on that
+    /// line did, so a Crow install reads the same brief as before, and the
+    /// workspace's policy still replaces the default.
+    @Test func expandReplacesEachRegionAsItsPlaceholderDid() {
+        func region(_ r: SkillRegion, _ text: String) -> String { "\(r.open)\n\(text)\n\(r.close)" }
+        let regions = """
+        Before.
+
+        \(region(ReviewVerdictPolicy.ruleRegion, "default rule"))
+
+        \(region(ReviewVerdictPolicy.gradingGuidanceRegion, "default grading"))
+
+        - a note
+        \(region(ReviewVerdictPolicy.notesRegion, "- default notes"))
+        - after
+        """
+        let placeholders = """
+        Before.
+
+        \(ReviewVerdictPolicy.rulePlaceholder)
+
+        \(ReviewVerdictPolicy.gradingGuidancePlaceholder)
+
+        - a note
+        \(ReviewVerdictPolicy.notesPlaceholder)
+        - after
+        """
+        for blocking in [[ReviewSeverity.red], ReviewSeverity.defaultBlocking, ReviewSeverity.allCases] {
+            let expanded = ReviewVerdictPolicy.expand(regions, blocking: blocking)
+            #expect(expanded == ReviewVerdictPolicy.expand(placeholders, blocking: blocking))
+            #expect(!expanded.contains("<!-- crow:") && !expanded.contains("<!-- /crow:"))
+            #expect(!expanded.contains("default rule") && !expanded.contains("- default notes"))
+            #expect(ReviewVerdictPolicy.expand(expanded, blocking: ReviewSeverity.defaultBlocking) == expanded)
+        }
+    }
+
+    /// What a plugin install reads, with no Crow expansion: each region's text
+    /// is Crow's default policy, word for word. A reword of the default must
+    /// land in the skill too, or plugin users get a different rule.
+    @Test func theShippedRegionsHoldTheDefaultPolicy() throws {
+        let skill = try Self.realSkill()
+        #expect(ReviewVerdictPolicy.ruleRegion.content(in: skill) == Self.goldenRule)
+        #expect(ReviewVerdictPolicy.gradingGuidanceRegion.content(in: skill) == ReviewVerdictPolicy.gradingGuidanceBlock)
+        #expect(ReviewVerdictPolicy.notesRegion.content(in: skill) == Self.goldenNotes)
+        #expect(!skill.contains("{{CROW_"), "a plugin install would show a raw placeholder")
+    }
+
+    // MARK: - The bundled skill actually carries the regions
+
+    /// Both halves of the skill must carry every region, or the policy
     /// silently stops reaching the agent for whichever build reads that half
     /// (dev reads `skills/`, release reads `Resources/*.template`). The shell
     /// gate `check-workspace-custom-instructions.sh` asserts this too; this is
     /// the version that runs in `swift test`.
-    @Test func bothHalvesOfTheBundledSkillCarryEveryPlaceholder() throws {
+    @Test func bothHalvesOfTheBundledSkillCarryEveryRegion() throws {
         var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         var root: URL?
         for _ in 0..<10 {
@@ -158,12 +208,13 @@ struct ReviewVerdictPolicyTests {
             encoding: .utf8)
 
         #expect(skill == template, "the two halves of crow-review-pr must stay byte-identical")
-        for placeholder in [
-            ReviewVerdictPolicy.rulePlaceholder,
-            ReviewVerdictPolicy.gradingGuidancePlaceholder,
-            ReviewVerdictPolicy.notesPlaceholder,
+        for region in [
+            ReviewVerdictPolicy.ruleRegion,
+            ReviewVerdictPolicy.gradingGuidanceRegion,
+            ReviewVerdictPolicy.notesRegion,
         ] {
-            #expect(skill.contains(placeholder), "SKILL.md lost \(placeholder)")
+            #expect(region.content(in: skill) != nil, "SKILL.md lost the \(region.name) region")
+            #expect(skill.components(separatedBy: region.open).count == 2, "\(region.name) appears once")
         }
         // CROW-1511: the static Summary Table legend and its placeholder are gone.
         #expect(!skill.contains("{{CROW_REVIEW_VERDICT_TABLE}}"))
@@ -188,7 +239,7 @@ struct ReviewVerdictPolicyTests {
         let asDefault = ReviewVerdictPolicy.expand(skill, blocking: ReviewSeverity.defaultBlocking)
         #expect(asDefault.contains(Self.goldenRule))
         #expect(asDefault.contains(Self.goldenNotes))
-        // CROW-986: the real skill carries the grading placeholder and expands it.
+        // CROW-986: the real skill carries the grading guidance and expands it.
         #expect(asDefault.contains("An accepted risk is not a blocker."))
 
         let asRedOnly = ReviewVerdictPolicy.expand(skill, blocking: [.red])

@@ -324,14 +324,16 @@ extension ReviewSessionController {
     nonisolated static let cloneSkillFile = ".claude/skills/crow-review-pr/SKILL.md"
 
     /// The bundled review skill with the workspace's verdict policy rendered
-    /// in (CROW-963).
+    /// in (CROW-963), and its `${CLAUDE_SKILL_DIR}` paths as dev-root paths
+    /// (CROW-1814).
     ///
     /// - Parameter bundledSkill: `Scaffolder.bundledReviewSkill()`, injectable
     ///   so tests can render the skill the repo ships.
     nonisolated static func policySkillBody(
         reviewBlocking: [ReviewSeverity], bundledSkill: String = Scaffolder.bundledReviewSkill()
     ) -> String {
-        ReviewVerdictPolicy.expand(bundledSkill, blocking: reviewBlocking)
+        SkillDirectory.expand(
+            ReviewVerdictPolicy.expand(bundledSkill, blocking: reviewBlocking), skill: "crow-review-pr")
     }
 
     /// The first prompt `prepareReviewClone` writes to `.crow-review-prompt.md`

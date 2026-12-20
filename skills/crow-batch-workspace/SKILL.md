@@ -1,13 +1,14 @@
 ---
 name: crow-batch-workspace
 description: >-
-  Set up multiple Crow workspaces in parallel, delegating to crow-workspace's
-  setup.sh for each and firing them simultaneously to cut total setup time. Use
-  when the user invokes /crow-batch-workspace or asks to set up several Crow
-  workspaces at once.
+  Set up several Crow work sessions in parallel, one per ticket, all fired at
+  once to cut setup time. Use when the user asks to set up, start or kick off
+  several Crow workspaces or tickets at once.
 ---
 
 # Crow Batch Workspace Setup Skill
+
+> **Needs Crow.** This skill drives the `crow` CLI and the Crow daemon behind it. If `crow` isn't installed, or a `crow` command fails because it can't reach the daemon (`connection failed`), say in one sentence that Crow isn't running here, and stop.
 
 ## Purpose
 
@@ -70,7 +71,7 @@ The crow CLI is safe for concurrent use. Multiple `crow` commands can run simult
 This skill runs autonomously without permission prompts because:
 1. All `crow`, `gh`, `glab`, and `git` commands are pre-approved in `{devRoot}/.claude/settings.local.json`
 2. All commands use `dangerouslyDisableSandbox: true` (sandbox excludes these binaries)
-3. `setup.sh` is pre-approved via `Bash(bash .claude/skills/crow-workspace/setup.sh *)`
+3. In a Crow dev root, `setup.sh` is pre-approved via `Bash(bash ${CLAUDE_SKILL_DIR}/../crow-workspace/setup.sh *)`
 
 No additional permission configuration is needed.
 
@@ -145,7 +146,7 @@ date +%s
 Then, in a **single message**, fire one Bash tool call per workspace:
 
 ```bash
-.claude/skills/crow-workspace/setup.sh \
+${CLAUDE_SKILL_DIR}/../crow-workspace/setup.sh \
   --dev-root "{devRoot}" \
   --workspace "{workspace}" \
   --repo "{repo}" \

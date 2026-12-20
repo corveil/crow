@@ -1,9 +1,10 @@
 ---
 name: crow-create-ticket
 description: >-
-  Create a new ticket — a GitHub issue via gh, a GitLab issue via glab, or a
-  Jira work item — from a title and description. Use when the user invokes
-  /crow-create-ticket or asks to create a ticket/issue through Crow.
+  Create a ticket (a GitHub issue, a GitLab issue or a Jira work item) from a
+  title and a description, assigned to the user and labeled for Crow's
+  auto-pickup. Use when the user asks to create or file a ticket or issue
+  through Crow, or for Crow to pick up.
 ---
 
 # Crow Create Ticket
@@ -110,7 +111,7 @@ Extract the title (required) and optional body from `$ARGUMENTS` per the **Argum
 rules above. If there is no usable title, ask the user for one and stop until provided.
 
 The body is the text the user provided (or empty). It MUST end with the Crow
-attribution footer (see **Step 4b** and `.claude/skills/crow-attribution/FOOTER.md`):
+attribution footer (see **Step 4b** and `${CLAUDE_SKILL_DIR}/../crow-attribution/FOOTER.md`):
 a blank line, then the line `crow attribution --kind created` prints, copied
 as-is into the body.
 Do NOT add any other footer — no "Generated with Claude Code" line and no co-author
@@ -195,7 +196,7 @@ is GitHub/GitLab-only); Jira accepts arbitrary labels.
 
 ### Step 4b: Attribution (REQUIRED)
 
-See `.claude/skills/crow-attribution/FOOTER.md` for the full rules. Print this session's footer
+See `${CLAUDE_SKILL_DIR}/../crow-attribution/FOOTER.md` for the full rules. Print this session's footer
 (like every `crow` command, run it with `dangerouslyDisableSandbox: true`):
 
 ```bash
@@ -203,13 +204,13 @@ crow attribution --kind created
 ```
 
 It prints one line naming the harness and, when Crow knows it, the model, e.g.
-`[🐦‍⬛ Created with Crow via {{CROW_AGENT_DISPLAY_NAME}} · claude-opus-5-5](https://github.com/corveil/crow)`.
+`[🐦‍⬛ Created with Crow via Claude Code · claude-opus-5-5](https://github.com/corveil/crow)`.
 The body MUST end with a blank line followed by that line, copied verbatim.
 
 If the command fails, or its output is not one line that starts with `[🐦‍⬛ Created with Crow via ` and ends with `](https://github.com/corveil/crow)`, use this line instead:
 
 ```
-[🐦‍⬛ Created with Crow via {{CROW_AGENT_DISPLAY_NAME}}](https://github.com/corveil/crow)
+[🐦‍⬛ Created with Crow via Claude Code](https://github.com/corveil/crow)
 ```
 
 - Copy the printed line into the body file as text. Never put `$(crow attribution …)` or any other `${…}` / `$(…)` expansion in the body: it silently fails inside single-quoted heredocs and the literal text leaks into the issue body (#447).

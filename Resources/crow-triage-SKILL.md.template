@@ -1,13 +1,12 @@
 ---
 name: crow-triage
 description: >-
-  Publish a triage decision page for a list of proposed work items — a private
-  claude.ai Artifact where the operator marks each item Kick off, Later or
-  Drop and writes notes — then read those decisions back with ArtifactData,
-  act on the notes, write filed ticket URLs back to the page, and hand the
-  Kick off set to /crow-cascade-epic. Use when the user invokes /crow-triage
-  or asks for a triage page, a decision page, or a Kick off / Later / Drop
-  page for proposals.
+  Publish a triage decision page for a list of proposed work items, where the
+  operator marks each one Kick off, Later or Drop and writes notes; then read
+  the decisions back, act on the notes, write filed ticket URLs back to the
+  page, and hand the Kick off set to the epic cascade. Use when the user asks
+  for a triage page, a decision page, or a Kick off / Later / Drop page for
+  proposals.
 ---
 
 # Crow Triage Skill
@@ -41,8 +40,8 @@ This skill activates when:
 
 | Path | What |
 |---|---|
-| `{devRoot}/.claude/skills/crow-triage/triage.sh` | The deterministic helper: `check` and `build` validate `items.json` and write the page; `readback` joins the decisions to the items. |
-| `{devRoot}/.claude/skills/crow-triage/page.html` | The page template. Never edit it or a built page by hand: change `items.json` and build again. |
+| `${CLAUDE_SKILL_DIR}/triage.sh` | The deterministic helper: `check` and `build` validate `items.json` and write the page; `readback` joins the decisions to the items. |
+| `${CLAUDE_SKILL_DIR}/page.html` | The page template. Never edit it or a built page by hand: change `items.json` and build again. |
 | `{devRoot}/.claude/triage/{slug}/items.json` | The items, the page's only content source. You write it. |
 | `{devRoot}/.claude/triage/{slug}/page.html` | The built page. You publish this exact file path. |
 | `{devRoot}/.claude/triage/{slug}/published/items.json` | The page's items as data, written by `build`. You publish it next to the page, served as `items.json` (**Phase 3**). Never edit it by hand. |
@@ -52,7 +51,7 @@ This skill activates when:
 
 `{slug}` is a short kebab-case name for the triage, such as `corveil-ci-2026-10-12`. Re-running on the same slug **republishes the same page**.
 
-`triage.sh` only reads and writes files under `.claude/triage/` and needs no network. It is pre-approved (`Bash(bash .claude/skills/crow-triage/triage.sh *)`). If the sandbox refuses a write under `.claude/`, re-run the same command with `dangerouslyDisableSandbox: true`.
+`triage.sh` only reads and writes files under `.claude/triage/` and needs no network. In a Crow dev root it is pre-approved (`Bash(bash ${CLAUDE_SKILL_DIR}/triage.sh *)`). If the sandbox refuses a write under `.claude/`, re-run the same command with `dangerouslyDisableSandbox: true`.
 
 ## The decisions contract
 
@@ -118,7 +117,7 @@ Write the verdict you actually believe, including `counterproductive` for a prop
 ### Phase 2: Build
 
 ```bash
-bash .claude/skills/crow-triage/triage.sh build --items .claude/triage/{slug}/items.json --out .claude/triage/{slug}/page.html
+bash ${CLAUDE_SKILL_DIR}/triage.sh build --items .claude/triage/{slug}/items.json --out .claude/triage/{slug}/page.html
 ```
 
 It validates the items and fails with `"status":"error"` and an `errors` list (duplicate ids, a bad id, an unknown verdict or group, a missing repo…). Fix `items.json` and build again. On success it writes the page and `published/items.json`, and prints the item, group and verdict counts, `items_out` and `page_url`. Show any `warnings`, such as an empty group.
@@ -165,7 +164,7 @@ When the operator says they're done, or asks where things stand:
 3. Join the decisions to the items:
 
    ```bash
-   bash .claude/skills/crow-triage/triage.sh readback --items .claude/triage/{slug}/items.json --decisions .claude/triage/{slug}/raw/decisions
+   bash ${CLAUDE_SKILL_DIR}/triage.sh readback --items .claude/triage/{slug}/items.json --decisions .claude/triage/{slug}/raw/decisions
    ```
 
 `readback` prints one JSON object:
@@ -212,7 +211,7 @@ After each ticket exists, write its URL to the item's doc, so the page shows **F
 
 Write **only** `ticket`; `update` merges, so the viewer's `status`, `note`, `by` and `at` stay as they are. If a pinned write fails because the doc changed (someone edited it meanwhile), `get` that doc, check that it is still Kick off, and write again with the new version.
 
-**Then record the decisions in Corveil.** Follow `/crow-record-decisions` (`.claude/skills/crow-record-decisions/SKILL.md`) with `K` = `.claude/triage/{slug}/record` and `--items .claude/triage/{slug}/published/items.json`. It writes one Corveil `Decision` per acted item: **Later** and **Drop** at once, **Kick off** once its ticket is written back, linked to that ticket. A decision already recorded isn't written again, so run it after every filing and every later read back. Without a Corveil MCP server it marks each item **Not recorded in Corveil** instead. It never holds a filing.
+**Then record the decisions in Corveil.** Follow `/crow-record-decisions` (`${CLAUDE_SKILL_DIR}/../crow-record-decisions/SKILL.md`) with `K` = `.claude/triage/{slug}/record` and `--items .claude/triage/{slug}/published/items.json`. It writes one Corveil `Decision` per acted item: **Later** and **Drop** at once, **Kick off** once its ticket is written back, linked to that ticket. A decision already recorded isn't written again, so run it after every filing and every later read back. Without a Corveil MCP server it marks each item **Not recorded in Corveil** instead. It never holds a filing.
 
 ### Phase 8: Hand off to `/crow-cascade-epic`
 

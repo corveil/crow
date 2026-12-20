@@ -51,7 +51,8 @@ public struct StartWorkPrompt: Sendable {
     public var unattended: Bool
     public var signedInLogin: String?
     public var customInstructions: String?
-    /// The footer fallback's agent name (`{{CROW_AGENT_DISPLAY_NAME}}`).
+    /// The footer fallback's agent name: the skill's `via Claude Code`, which
+    /// Crow's scaffold rewrites to the session's agent.
     public var agentDisplayName: String
 
     public init(

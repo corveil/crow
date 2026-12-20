@@ -1,12 +1,14 @@
 ---
 name: crow-review-pr
 description: >-
-  Perform a comprehensive code and security review on a GitHub pull request,
-  then post the findings as a PR review. Use when the user invokes
-  /crow-review-pr or asks to review a pull request through Crow.
+  Perform a comprehensive code and security review of a GitHub pull request,
+  then post the findings as a PR review with a verdict. Use when the user asks
+  to review a pull request through Crow, or when a Crow review session starts.
 ---
 
 # Crow Review PR
+
+> **Needs Crow.** This skill drives the `crow` CLI and the Crow daemon behind it. If `crow` isn't installed, or a `crow` command fails because it can't reach the daemon (`connection failed`), say in one sentence that Crow isn't running here, and stop.
 
 Perform a comprehensive code and security review on a GitHub pull request, then post the findings as a PR review.
 
@@ -172,7 +174,7 @@ When the PR already has a review from you (a re-review round), review it fresh f
 
 If the fresh pass finds nothing new, say so (`Full pass over the diff: nothing new.`). Do not copy your earlier review and add "fixed in <sha>".
 
-{{CROW_REVIEW_WORKSPACE_INSTRUCTIONS}}
+<!-- crow:review-workspace-instructions -->
 ### Step 4: Run Static Analysis
 
 Run the `gh`/`git` review commands (Steps 1–3 and Step 5) as **single, clean invocations** so the allowlist auto-approves them — one command per Bash call, no `cd …`/`echo` prefix or pipe bundling (see CLAUDE.md → "Fetching Ticket / PR Data"). Use a tool's own directory flag (`go -C <dir>`, `git -C <path>`) rather than `cd <dir> && …`.
@@ -219,9 +221,41 @@ Every Crow review must end with a verdict — **exactly one** of the two actions
 
 The one exception is a self-review (`SELF_REVIEW=true` from Step 1's **Self-review check**). GitHub refuses a verdict from the PR's author, so `crow review post --self-review` posts the body as a comment review and records the verdict as the `crow/review` commit status. The verdict is still required: the body carries exactly one `**Recommendation:**` line, you still pass `--approve` or `--request-changes`, and the same verdict rule applies. Never run `--comment` yourself.
 
-{{CROW_REVIEW_VERDICT_RULE}}
+<!-- crow:review-verdict-rule -->
+Verdict rule — **only a review whose findings are entirely Green (or empty) may approve**. Any Yellow or Red finding forces `--request-changes`.
 
-{{CROW_REVIEW_GRADING_GUIDANCE}}
+- **Approve** (`--approve`): no Red, no Yellow, only Green or no findings.
+- **Request Changes** (`--request-changes`): any Red **or** any Yellow finding.
+
+Yellow findings are "should fix" — the implementing agent will address them as soon as it sees the request-changes verdict, so rejecting on Yellow lands them in the same round trip instead of a follow-up. Comment-only reviews remain forbidden; if uncertain, request changes.
+<!-- /crow:review-verdict-rule -->
+
+<!-- crow:review-grading-guidance -->
+Grading discipline — the rules below bound the **severity you may assign** to a finding. They hold no matter which severities gate the verdict above, because they are about how to grade, not about what blocks.
+
+The cross-tenant floor comes first. It sets a minimum grade, and none of the rules after it can lower it:
+
+- **Cross-tenant effect or exposure is always Red.** A tenant is whatever the repo isolates customers by — an org, workspace, account or team. *Cross-tenant effect* means one tenant's config or data changes another tenant's requests, responses, records, limits, availability or costs. *Cross-tenant exposure* means one tenant can read another tenant's config or data, directly or through an error, a log line, a listing or a count. A finding of either is **Red** — never Yellow, never Green. The consequence, accepted-risk and declined-finding rules below **do not apply** to it: a PR that documents the hazard, calls it defense-in-depth or lower priority, or defers it in prose has not accepted the risk, and an author's reply declining the finding does not lower it. The only way such a finding merges is the deferral bar.
+- **Deferral bar.** A cross-tenant finding may merge as deferred only when all of these exist, and you have checked each one yourself rather than taking the PR's word for it:
+  - an **open** tracking issue — check with `gh issue view <N> --json state`; an issue this PR closes does not count;
+  - a `// DEFERRED(#N):` marker at the site, naming that issue (in the file's own comment syntax);
+  - a row for the site in the exceptions table of the repo's tenant-isolation ADR, where the repo has one.
+
+  When every one holds, list the finding in the review body's Tenant effect section as **Deferred (#N)** with what you checked; it does not gate the verdict. When any one is missing, the finding stays **Red**.
+- **Tenant effect checklist.** When the diff touches tenant-scoped code — rows keyed by a tenant id, process-wide state (caches, registries, package-level variables) built from such rows, a function that takes a tenant argument, or access scoping — the review body's `### Tenant effect` section answers these four questions, each with `file:line` or test evidence:
+  1. Which org's requests consult this state?
+  2. Can org A's row change org B's outcome?
+  3. Is any org argument dropped, Nil, or optional?
+  4. Does a test pin cross-org behavior?
+
+  A "yes" to question 2 is a cross-tenant finding. So is a "yes" to question 3, unless you cite the code that rejects the missing org or fails closed. In a repo with no tenancy, or a diff that touches no tenant-scoped code, the section is the single line `n/a — <why>`, without the four questions. A repo's own tenancy rules (its `CLAUDE.md`, a tenant-isolation ADR) apply on top of this floor: they can add to it, never lower it.
+
+The three rules below grade every other finding. A cross-tenant finding is exempt from all three:
+
+- **Grade by the consequence if this merges as-is.** Ask what goes wrong if the PR merges exactly as written, and grade that, not how confident or polite the PR is, and not what the author intends to do later. **Red**: merging breaks something — wrong results, lost or corrupted data, a security hole, a crash, an outage — unless the finding is cross-tenant, which is **Red** under the floor above whatever this rule suggests. **Yellow**: it works on the main path, but what is written has a real defect — a missed edge case, an error swallowed, new behavior with no test, a "Done when" item of the ticket it closes left unmet, or the wrong shape for this codebase. The wrong shape is a defect in what is written: a change that reinvents a pathway the codebase already has, misreads the current control flow, or assumes a behavior the system already provides may be graded **Yellow** or **Red**, not waved through as a future refactor. **Green**: nothing goes wrong if it merges — a style point, a clearer name, an improvement you would like to see later — and never a cross-tenant finding. Grade the code that is written, not the roadmap; study the surrounding architecture before you decide whether a mismatch is a defect or a future improvement.
+- **An accepted risk is not a blocker.** A hazard the PR explicitly documents and consciously accepts is at most **Green** — except a cross-tenant finding, which stays **Red** under the floor above. When the diff is correct and the only disagreement is whether to accept a risk the author has already called out, and that risk is not cross-tenant, the acceptance is the author's decision to make — state your view in the body and let the verdict follow the grade, rather than blocking on it. A cross-tenant risk is never the author's to accept: it stays **Red**, and the verdict follows the floor.
+- **Judge a declined finding on its merits.** When the author answers a finding you raised in an earlier round with a reply instead of a code change, the reply is an argument, not a waiver: check it against the code. If it holds — it cites code, a test or a spec that shows the finding is wrong or does not apply — drop the finding or lower its grade and say in the body why it holds, unless it is a cross-tenant finding, which stays **Red** whatever the reply says until it is fixed or clears the deferral bar. If the reply does not hold, keep the grade and say why not, with `file:line` or test evidence. A preference, a restatement of the design, or a promised follow-up is not evidence and does not change the grade. After **two** rounds of disagreement on the same finding (you kept it, the author declined it again), stop re-blocking it on your own judgment — unless it is a cross-tenant finding, which is restated at **Red** every round until it is fixed or clears the deferral bar, because a follow-up issue on its own is not a deferral. To hand a finding that is not cross-tenant to a human: list it under **Needs a human** in the review body with each side's case in one line, add the `crow:needs-human` label (Step 5d), and take it out of the verdict by recording it as **Green (needs a human)** — the label, not your verdict, now holds it for a human.
+<!-- /crow:review-grading-guidance -->
 
 Draft the review using this format:
 
@@ -375,20 +409,20 @@ Each step below is **one** Bash call with no `cd`, pipe or `&&`, so the review's
 
 ### Step 5b: Attribution (REQUIRED)
 
-See `.claude/skills/crow-attribution/FOOTER.md` for the full rules. Print this session's review footer (like every `crow` command, run it with `dangerouslyDisableSandbox: true`):
+See `${CLAUDE_SKILL_DIR}/../crow-attribution/FOOTER.md` for the full rules. Print this session's review footer (like every `crow` command, run it with `dangerouslyDisableSandbox: true`):
 
 ```bash
 crow attribution --kind review
 ```
 
 It prints one line naming the harness and, when Crow knows it, the model, e.g.
-`[🐦‍⬛ Reviewed by Crow via {{CROW_AGENT_DISPLAY_NAME}} · claude-opus-5-5](https://github.com/corveil/crow)`.
+`[🐦‍⬛ Reviewed by Crow via Claude Code · claude-opus-5-5](https://github.com/corveil/crow)`.
 The review body MUST end with a blank line followed by that line, copied verbatim.
 
 If the command fails, or its output is not one line that starts with `[🐦‍⬛ Reviewed by Crow via ` and ends with `](https://github.com/corveil/crow)`, use this line instead:
 
 ```
-[🐦‍⬛ Reviewed by Crow via {{CROW_AGENT_DISPLAY_NAME}}](https://github.com/corveil/crow)
+[🐦‍⬛ Reviewed by Crow via Claude Code](https://github.com/corveil/crow)
 ```
 
 - Copy the printed line into the body file as text. Never put `$(crow attribution …)` or any other `${…}` / `$(…)` expansion in the body or the `gh` command: it silently fails inside single-quoted heredocs and the literal text leaks into the review body (#447).
@@ -456,6 +490,9 @@ If creating or adding the label fails for any other reason, report the failure. 
 - Include file:line references for specific issues
 - Don't include sensitive information in the review
 - If tests fail, note which ones and why
-{{CROW_REVIEW_VERDICT_NOTES}}
+<!-- crow:review-verdict-notes -->
+- Use `--approve` only when findings are entirely Green or empty (no Red, no Yellow).
+- Use `--request-changes` when there is any Red or Yellow finding.
+<!-- /crow:review-verdict-notes -->
 - **Never** use `--comment` — a Crow review must always be a verdict. If you would have commented, request changes instead. A self-review's comment review is posted by `crow review post --self-review`, with a verdict, never by you.
 - All `gh` and `git` commands require `dangerouslyDisableSandbox: true`

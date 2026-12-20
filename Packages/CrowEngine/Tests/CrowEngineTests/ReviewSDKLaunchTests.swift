@@ -145,13 +145,18 @@ struct ReviewSDKLaunchTests {
         #expect(message.contains("Check the migrations twice."))
         #expect(!message.hasPrefix("---"), "frontmatter stripped")
         #expect(!message.contains("$ARGUMENTS"))
-        for placeholder in [
-            ReviewWorkspaceInstructions.placeholder, ReviewVerdictPolicy.rulePlaceholder,
-            ReviewVerdictPolicy.gradingGuidancePlaceholder, ReviewVerdictPolicy.notesPlaceholder,
+        // CROW-1814: the shipped skill carries markers with the default text,
+        // and none of them, nor a `${CLAUDE_SKILL_DIR}`, reaches the message.
+        for marker in [
+            ReviewWorkspaceInstructions.marker, ReviewVerdictPolicy.ruleRegion.open,
+            ReviewVerdictPolicy.gradingGuidanceRegion.open, ReviewVerdictPolicy.notesRegion.open,
         ] {
-            #expect(skill.contains(placeholder), "the shipped skill has \(placeholder)")
-            #expect(!message.contains(placeholder), "\(placeholder) left in the first message")
+            #expect(skill.contains(marker), "the shipped skill has \(marker)")
+            #expect(!message.contains(marker), "\(marker) left in the first message")
         }
+        #expect(!message.contains("{{CROW_"))
+        #expect(!message.contains(SkillDirectory.variable))
+        #expect(message.contains(".claude/skills/crow-attribution/FOOTER.md"))
         // The re-strip instruction survives, with Crow's exact command.
         #expect(message.contains(ReviewCloneRestrip.cliCommand))
 

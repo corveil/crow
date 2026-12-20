@@ -1,0 +1,23 @@
+{
+  "name": "crow",
+  "owner": {
+    "name": "Corveil",
+    "url": "https://github.com/corveil/crow"
+  },
+  "description": "Crow's skills for Claude Code, packaged as one plugin: the Corveil stack.",
+  "plugins": [
+    {
+      "name": "corveil-stack",
+      "source": "./",
+      "strict": false,
+      "description": "Crow's SDLC skills, left to right: diagnose an observation into a ticket, triage proposals, cascade an epic, set up work sessions, review PRs, queue CI, brief the backlog, review and test a release. Most of them drive the crow CLI and need the Crow daemon running.",
+      "author": {
+        "name": "Corveil"
+      },
+      "homepage": "https://github.com/corveil/crow",
+      "repository": "https://github.com/corveil/crow",
+      "license": "Apache-2.0",
+      "keywords": ["crow", "corveil", "sdlc", "workflow", "code-review"]
+    }
+  ]
+}

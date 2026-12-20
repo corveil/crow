@@ -34,9 +34,10 @@ public enum ReviewSeverity: String, Codable, Sendable, CaseIterable {
 /// Renders a workspace's review-verdict policy into the bundled `crow-review-pr`
 /// SKILL body (CROW-963).
 ///
-/// The skill carries three placeholders — the Step 5 verdict rule, the grading
-/// guidance that bounds the severity a finding may be assigned, and the two
-/// reinforcing bullets under Important Notes. All must agree, or the agent is
+/// The skill carries three regions (``SkillRegion``, CROW-1814), each holding
+/// Crow's default text — the Step 5 verdict rule, the grading guidance that
+/// bounds the severity a finding may be assigned, and the two reinforcing
+/// bullets under Important Notes. All must agree, or the agent is
 /// handed a brief that contradicts itself.
 ///
 /// CROW-1511 dropped the fourth, the static `### Summary Table` legend
@@ -59,23 +60,43 @@ public enum ReviewVerdictPolicy {
     public static let gradingGuidancePlaceholder = "{{CROW_REVIEW_GRADING_GUIDANCE}}"
     public static let notesPlaceholder = "{{CROW_REVIEW_VERDICT_NOTES}}"
 
+    // MARK: - Regions
+
+    /// Where the shipped skill carries each block (CROW-1814). The skill holds
+    /// the default text between the region's markers, so a plugin install, which
+    /// Crow never expands, reads Crow's default policy instead of a raw
+    /// placeholder. ``expand(_:blocking:)`` replaces each region, markers
+    /// included, with the workspace's rendering. `ReviewVerdictPolicyTests` pins
+    /// each default to the text below. The `{{…}}` placeholders above are still
+    /// expanded, for a body that carries them.
+    public static let ruleRegion = SkillRegion(name: "review-verdict-rule")
+    public static let gradingGuidanceRegion = SkillRegion(name: "review-grading-guidance")
+    public static let notesRegion = SkillRegion(name: "review-verdict-notes")
+
     // MARK: - Expansion
 
-    /// Substitute the three verdict placeholders for `blocking`.
+    /// Render the three verdict blocks for `blocking`, in their regions and in
+    /// any `{{…}}` placeholder.
     ///
-    /// Idempotent: a body with no placeholders left (already expanded, or the
-    /// test-environment stub from `Scaffolder.bundledReviewSkill()`) passes
-    /// through unchanged. That is what lets the review path pre-expand once
-    /// before its launch paths diverge and still route through
+    /// Idempotent: a body with no region or placeholder left (already expanded,
+    /// or the test-environment stub from `Scaffolder.bundledReviewSkill()`)
+    /// passes through unchanged. That is what lets the review path pre-expand
+    /// once before its launch paths diverge and still route through
     /// `CrowAttribution.expandSkillBody`, which expands again with the default.
     /// The grading-guidance block is policy-independent, so its second pass is a
     /// no-op regardless of which set the re-expansion uses.
     public static func expand(_ body: String, blocking: [ReviewSeverity]) -> String {
         let canonical = ReviewSeverity.canonicalize(blocking)
-        return body
-            .replacingOccurrences(of: rulePlaceholder, with: ruleBlock(blocking: canonical))
+        let rule = ruleBlock(blocking: canonical)
+        let notes = notesBullets(blocking: canonical)
+        let regions = notesRegion.replace(
+            in: gradingGuidanceRegion.replace(
+                in: ruleRegion.replace(in: body, with: rule), with: gradingGuidanceBlock),
+            with: notes)
+        return regions
+            .replacingOccurrences(of: rulePlaceholder, with: rule)
             .replacingOccurrences(of: gradingGuidancePlaceholder, with: gradingGuidanceBlock)
-            .replacingOccurrences(of: notesPlaceholder, with: notesBullets(blocking: canonical))
+            .replacingOccurrences(of: notesPlaceholder, with: notes)
     }
 
     // MARK: - Rendered blocks

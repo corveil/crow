@@ -2,16 +2,15 @@
 name: crow-ci-queue
 description: >-
   Serialize the label-gated `ci:full` suite across the PRs of live Crow
-  sessions — per repo, exactly one session PR holds `ci:full`, runs the full
-  suite and merges; then the next ready PR is updated from main and labeled.
-  Strips the extras, orders the rest, and waits on a background watcher. Keeps
-  running after a repo drains, and picks up new session PRs and repos, until
-  the operator stops it. Use when the user invokes /crow-ci-queue, or asks to
-  queue, serialize, or run one at a time the `ci:full` / CI Gate suite across
-  session PRs.
+  sessions: per repo, one PR holds the label, runs the full suite and merges,
+  then the next ready PR is updated from main and labeled. Use when the user
+  asks to queue, serialize or run one at a time the `ci:full` or CI Gate suite
+  across session PRs.
 ---
 
 # Crow CI Queue Skill
+
+> **Needs Crow.** This skill drives the `crow` CLI and the Crow daemon behind it. If `crow` isn't installed, or a `crow` command fails because it can't reach the daemon (`connection failed`), say in one sentence that Crow isn't running here, and stop.
 
 ## Purpose
 
@@ -70,13 +69,13 @@ While the queue runs, the operator can ask you to add, reorder, hold, or release
 
 ## Autonomous Execution
 
-`queue.sh` is pre-approved in `{devRoot}/.claude/settings.local.json` (`Bash(bash .claude/skills/crow-ci-queue/queue.sh *)` and the direct form), as are `crow` and `gh pr view`. That includes the script's writes, which are limited to adding or removing `ci:full` and running `gh pr update-branch` on queued session PRs. Raw `gh pr edit` / `gh pr update-branch` calls of your own are not pre-approved and prompt. Writing a queue file (below) may prompt too.
+`queue.sh` is pre-approved in `{devRoot}/.claude/settings.local.json` (`Bash(bash ${CLAUDE_SKILL_DIR}/queue.sh *)` and the direct form), as are `crow` and `gh pr view`. That includes the script's writes, which are limited to adding or removing `ci:full` and running `gh pr update-branch` on queued session PRs. Raw `gh pr edit` / `gh pr update-branch` calls of your own are not pre-approved and prompt. Writing a queue file (below) may prompt too.
 
 ## Files
 
 | Path | What |
 |---|---|
-| `{devRoot}/.claude/skills/crow-ci-queue/queue.sh` | The helper: `status`, `normalize`, `advance`, `watch`. |
+| `${CLAUDE_SKILL_DIR}/queue.sh` | The helper: `status`, `normalize`, `advance`, `watch`. |
 | `{devRoot}/.claude/ci-queues/{owner}-{name}.json` | The optional **queue file** for one repo: PRs to add, the order, PRs on hold. |
 | `{devRoot}/.claude/ci-queues/.watch-{owner}-{name}.pid` | The lock a running watcher holds on its repo (Phase 4). `queue.sh` manages it; don't edit it. |
 | `{devRoot}/.claude/ci-queues/.convention-{owner}-{name}` | Touched by every read that finds the repo following the CI Gate convention, so a read right after a push doesn't drop it (Phase 1). `queue.sh` manages it; don't edit it. |
@@ -90,7 +89,7 @@ Run `queue.sh` from `{devRoot}`. That is the Manager's working directory, and th
 ### Phase 1: Status
 
 ```bash
-bash .claude/skills/crow-ci-queue/queue.sh status
+bash ${CLAUDE_SKILL_DIR}/queue.sh status
 ```
 
 Add `--repo owner/name` when the operator named one. `status` changes nothing on GitHub.
@@ -146,7 +145,7 @@ Note which `manual_merge` PRs this first report lists. They count as reported (s
 For each repo:
 
 ```bash
-bash .claude/skills/crow-ci-queue/queue.sh normalize --repo {repo}
+bash ${CLAUDE_SKILL_DIR}/queue.sh normalize --repo {repo}
 ```
 
 It keeps the holder and strips `ci:full` from every other queued PR in `to_strip`. The holder is the open, ready PR carrying `ci:full` whose suite is furthest along. In order of preference:
@@ -168,7 +167,7 @@ Ties go to whichever PR was labeled first. If no ready PR carries the label, `ho
 For each repo whose `normalize` left `holder: null`:
 
 ```bash
-bash .claude/skills/crow-ci-queue/queue.sh advance --repo {repo}
+bash ${CLAUDE_SKILL_DIR}/queue.sh advance --repo {repo}
 ```
 
 It walks the ready PRs in queue order. For each one it:
@@ -204,13 +203,13 @@ Every repo in the run has exactly one watcher for as long as the queue runs: a h
 With a holder:
 
 ```bash
-bash .claude/skills/crow-ci-queue/queue.sh watch --repo {repo} --pr {holder}
+bash ${CLAUDE_SKILL_DIR}/queue.sh watch --repo {repo} --pr {holder}
 ```
 
 With no holder (idle; waits for a queued PR to become ready, or to get `ci:full`):
 
 ```bash
-bash .claude/skills/crow-ci-queue/queue.sh watch --repo {repo}
+bash ${CLAUDE_SKILL_DIR}/queue.sh watch --repo {repo}
 ```
 
 It polls every 60 seconds (120 when idle). It prints a line when something changes, and reports foreign `ci:full` PRs once. It exits with a final `EVENT=<NAME> repo=… …` line, after at most 50 minutes (`HEARTBEAT`). You're re-invoked when it exits.
@@ -253,7 +252,7 @@ Handle the event, then run **Phase 6**.
 After every watcher exit (each event, and each `HEARTBEAT`), once Phase 5 has handled it, re-read the whole picture:
 
 ```bash
-bash .claude/skills/crow-ci-queue/queue.sh status
+bash ${CLAUDE_SKILL_DIR}/queue.sh status
 ```
 
 Add `--repo {repo}` only when the operator scoped the run with `--repo`. One `status` serves both checks:
@@ -292,7 +291,7 @@ Removing the label would start a new, unlabeled run, and that run fails `CI Gate
 3. Re-arm with the failed head acknowledged, so the watcher waits for a fix instead of exiting on the same red:
 
    ```bash
-   bash .claude/skills/crow-ci-queue/queue.sh watch --repo {repo} --pr {holder} --ack-failure {sha}
+   bash ${CLAUDE_SKILL_DIR}/queue.sh watch --repo {repo} --pr {holder} --ack-failure {sha}
    ```
 
    - A fix push gives the PR a new head and a new labeled run. The watcher carries on with no event.

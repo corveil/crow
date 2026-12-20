@@ -3,10 +3,10 @@ import Foundation
 /// Renders a workspace's ``WorkspaceInfo/reviewInstructions`` into the
 /// `crow-review-pr` brief (CROW-1340).
 ///
-/// The skill carries one placeholder, on its own line at the end of Step 3
+/// The skill carries one marker line (``marker``), at the end of Step 3
 /// (Review the Code). ``expand(_:instructions:)`` replaces it with a
 /// `### Workspace Review Instructions` section, or — when the workspace has no
-/// instructions — deletes the placeholder line outright, so a repo claimed by
+/// instructions — deletes the marker line outright, so a repo claimed by
 /// no workspace gets a brief **byte-identical** to the one before this field
 /// existed.
 ///
@@ -26,6 +26,12 @@ import Foundation
 public enum ReviewWorkspaceInstructions {
 
     public static let placeholder = "{{CROW_REVIEW_WORKSPACE_INSTRUCTIONS}}"
+
+    /// The line the shipped skill carries instead of ``placeholder``
+    /// (CROW-1814): an HTML comment, so a plugin install, which Crow never
+    /// expands, reads an inert line rather than a raw placeholder.
+    /// ``expand(_:instructions:)`` treats the two alike.
+    public static let marker = "<!-- crow:review-workspace-instructions -->"
 
     public static let heading = "### Workspace Review Instructions"
 
@@ -57,9 +63,13 @@ public enum ReviewWorkspaceInstructions {
     /// passes through unchanged.
     public static func expand(_ body: String, instructions: String?) -> String {
         let rendered = block(instructions)
-        return body
-            .replacingOccurrences(of: placeholder + "\n", with: rendered)
-            .replacingOccurrences(of: placeholder, with: rendered)
+        var result = body
+        for line in [marker, placeholder] {
+            result = result
+                .replacingOccurrences(of: line + "\n", with: rendered)
+                .replacingOccurrences(of: line, with: rendered)
+        }
+        return result
     }
 
     /// A single-line form for the re-review prompt.
