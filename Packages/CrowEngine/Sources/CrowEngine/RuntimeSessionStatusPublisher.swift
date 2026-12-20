@@ -24,6 +24,14 @@ extension RuntimeRunnerPhase {
     }
 }
 
+extension RuntimeSessionStatusPublisher {
+    /// The phase the session's status derives from: the runner's, except
+    /// that no runner reads as parked when crowd parked it (crow#1818).
+    public nonisolated static func phase(_ runner: RuntimeRunnerPhase, session: Session) -> RuntimeRunnerPhase {
+        runner == .gone && session.isAgentParked ? .parked : runner
+    }
+}
+
 /// At most one call per `interval`: the first runs at once, later ones in the
 /// same window collapse into one at its end.
 @MainActor
@@ -246,7 +254,9 @@ public final class RuntimeSessionStatusPublisher {
         let hook = appState.hookState(for: id)
         let previous = hook.runtimeStatus
         let derived = RuntimeSessionStatus.derive(
-            .init(runner: runnerPhase(id), status: rows[id], pendingRequests: pending[id] ?? []), now: at)
+            .init(runner: Self.phase(runnerPhase(id), session: session), status: rows[id],
+                  pendingRequests: pending[id] ?? []),
+            now: at)
         let published = RuntimeSessionStatus.publish(derived, previous: previous, now: at)
 
         let before = hook.persistedSnapshot

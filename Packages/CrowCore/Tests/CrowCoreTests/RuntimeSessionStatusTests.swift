@@ -76,6 +76,18 @@ import Testing
         #expect(s.doingNow == nil)
     }
 
+    @Test func parkedRunnerReadsIdleAndTakesInput() {
+        // crow#1818: crowd parks only a runner whose last run ended.
+        let s = Self.derive(.parked, Self.row(run: .completed, completedAt: "2026-12-08T20:00:05.000Z"))
+        Self.expectRow(s, .done, nil, .idle)
+        #expect(!s.runnerIsLive)
+        #expect(s.agentTakesInput)
+        #expect(Self.derive(.parked, nil).agentState == .idle, "no run yet")
+        #expect(Self.derive(.live, nil).agentTakesInput)
+        #expect(!Self.derive(.gone, nil).agentTakesInput)
+        #expect(!Self.derive(.starting, nil).agentTakesInput)
+    }
+
     @Test(arguments: [
         AgentRequestKind.command, .fileRead, .fileChange, .mcpElicitation, .permission,
     ])

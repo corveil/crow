@@ -173,7 +173,7 @@ public struct Send: ParsableCommand {
             tmux terminal instead (a Shell tab, say). \
             --wait-ready waits until the session's agent is idle before sending, and fails \
             on timeout. An SDK session whose runner has stopped (a completed session left \
-            idle) needs no wait: the send starts a new runner on the same conversation, \
+            idle, or one whose idle runner Crow parked) needs no wait: the send starts a new runner on the same conversation, \
             plain or with --queue. --wait-ack waits after the send until the agent picks the text up \
             (agent_state moves to working, or last_prompt_at changes) and reports \
             "accepted"; it exits non-zero with "accepted": false on timeout. Both wait on \

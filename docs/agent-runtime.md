@@ -16,6 +16,7 @@ The SDK runtime is **experimental and off by default**. You turn it on for this 
 - [Scheduled jobs](#scheduled-jobs)
 - [Switch back and forth](#switch-back-and-forth)
 - [Managers](#managers)
+- [Parked sessions (trial)](#parked-sessions-trial)
 - [crowd restarts and runner crashes](#crowd-restarts-and-runner-crashes)
 - [Where data lives](#where-data-lives)
 - [Troubleshooting](#troubleshooting)
@@ -351,6 +352,24 @@ Claude can leave work running after its turn ends: a command run in the backgrou
 - **Its runner stops once it is idle.** A completed session's runner keeps running while a turn runs, an approval or question is open, or background work it started still runs ([Background work](#background-work)), and stops after 10 minutes with none of these. Your next message starts it again. Only your own messages do that: Crow's prompts (CI, reviews, quick actions), Crow's lines to a completed Manager (work-on-issue, auto-dispatch, Scratch), MCP `send_prompt` and restart recovery never start a completed session's runner. Those to a Manager are refused with a message that says to send it a message or move it back to active.
 - **If it crashes mid-turn,** Crow closes what it left open, as for any session, and says "Stopped when the runner exited. Send a message to continue." It doesn't resume the conversation on its own.
 - **An archived session takes no messages.** Crow stops its runner at once, and a message is refused with "Session … is archived". Move it back to active (`crow set-status --session <id> active`) to talk to its agent again.
+
+## Parked sessions (trial)
+
+Each SDK runner and its `claude` process hold about 350 MB for as long as the session is open. With the `threads.idlePark` trial on (`crow flag on threads.idlePark`, see [Trial flags](trial-flags.md)), `crowd` **parks** an open session's runner once it has been idle for 10 minutes: it stops the runner and keeps the conversation, and the next input that must reach the agent starts a new runner that resumes it. The trial is off by default, and while it is off nothing is parked.
+
+- **Which sessions.** Every SDK session that isn't completed or archived, whatever its status (active, paused, in review), extra Managers included. The primary Manager is never parked, and terminal sessions aren't touched. A completed session keeps its own rule ([Completed and archived sessions](#completed-and-archived-sessions)), and an archived one's runner stops at once.
+- **When.** After 10 minutes with nothing going on, the same window as a completed session's stop; there is no separate setting. Crow doesn't park a runner while:
+  - a turn runs, or a Stop is on its way;
+  - an approval or question is open;
+  - background work runs: a background command, a Monitor or a subagent ([Background work](#background-work));
+  - a message waits in its queue and the queue isn't paused;
+  - one of Crow's prompts is on its way to it, or is held for anything but the runner (an open request, the usage limit);
+  - its SDK view is open in a browser, for up to 4 hours: after 4 hours idle, an open view no longer keeps it.
+- **What wakes it.** Any input that must reach the agent: your message (the SDK view or `crow send`), Crow's prompts (failing CI, a change request, a failed self-review, quick actions, the merge notice, and prompts held before it parked), Crow's lines to a Manager (work-on-issue, auto-dispatch, Scratch) and MCP `send_prompt`. Crow starts a runner that resumes the conversation by its id, then delivers the input once, under the same command id. Reads never wake it: `crow get-session`, `crow list-sessions`, `crow wait`, the sidebar and opening the SDK view leave it parked.
+- **What it reads as.** `agent_state` reads `idle`, never `exited`, and `parked_at` on `crow get-session` and `list-sessions` (and MCP's `list_sessions` and `get_session`) says when Crow parked it; it is `null` whenever the session isn't parked. `crow wait --until idle` returns at once, and the sidebar row doesn't say "Agent exited".
+- **Not a crash.** A park counts toward no crash window, sends no "Continue where you left off." prompt and posts no "Stopped when the runner exited" notice.
+- **Across restarts.** The park is kept on the session, so it survives a `crowd` restart: the next `crowd` doesn't start a parked Manager's runner, and the first input afterwards does. A runner that starts for any reason clears the park.
+- **Turning the trial off** parks nothing more. A session already parked stays parked until its next input starts it.
 
 ## crowd restarts and runner crashes
 

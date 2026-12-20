@@ -474,6 +474,14 @@ struct AgentRuntimeSupervisorTests {
         var fallbackStays: String?
         private(set) var notifications: [(UUID, String)] = []
         private(set) var prepared: [UUID] = []
+        /// The `threads.idlePark` trial (crow#1818).
+        var idlePark = false
+        /// Sessions auto-respond has a prompt in flight or held for (crow#1818).
+        var autoRespondBusy: Set<UUID> = []
+        /// Browsers following each session's SDK view (crow#1818).
+        var viewers: [UUID: Int] = [:]
+        /// Every park recorded (a date) or cleared (nil), in order.
+        private(set) var parks: [(UUID, Date?)] = []
 
         init(worktree: String) { self.worktree = worktree }
 
@@ -547,7 +555,16 @@ struct AgentRuntimeSupervisorTests {
                     return nil
                 },
                 notifyFallback: { id, body in self.update { $0.notifications.append((id, body)) } },
-                statusChanged: { id in self.update { $0.statusChanges.append(id) } })
+                statusChanged: { id in self.update { $0.statusChanges.append(id) } },
+                idlePark: { _ in self.read { $0.idlePark } },
+                autoRespondKeepsRunner: { id in self.read { $0.autoRespondBusy.contains(id) } },
+                viewers: { id in self.read { $0.viewers[id] ?? 0 } },
+                setParked: { id, at in
+                    self.update {
+                        $0.parks.append((id, at))
+                        $0.sessions[id]?.agentParkedAt = at
+                    }
+                })
         }
     }
 
@@ -1145,6 +1162,326 @@ struct AgentRuntimeSupervisorTests {
         await supervisor.reap()
         #expect(await Self.eventually { runner.snapshot { $0.exited } })
         #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).state == .stopped })
+    }
+
+    // MARK: - Parking idle runners (crow#1818)
+
+    /// A started runner for a session, with the `threads.idlePark` trial on
+    /// and a clock the test moves.
+    struct ParkSetup {
+        let f: Fixture
+        let session: Session
+        let supervisor: AgentRuntimeSupervisor
+        let runner: FakeRunner
+        let clock: Clock
+
+        static let window = AgentRuntimeSupervisor.Timing().completedIdle
+
+        func info() -> AgentRunnerInfo { supervisor.runnerInfo(session: session.id) }
+        var parkedAt: Date? { f.sessions.read { $0.sessions[session.id]?.agentParkedAt } }
+        var parked: Bool { !runner.frames("shutdown").isEmpty }
+
+        /// Move the clock on, reap, and let what the reap started settle.
+        func idle(for seconds: TimeInterval) async throws {
+            clock.advance(seconds)
+            await supervisor.reap()
+            try await Task.sleep(for: .milliseconds(80))
+        }
+
+        /// The runner stopped as a park does: told to shut down now, gone,
+        /// and the park recorded at the clock's time.
+        func expectParked(sourceLocation: SourceLocation = #_sourceLocation) async {
+            #expect(await AgentRuntimeSupervisorTests.eventually { info().state == .stopped },
+                    sourceLocation: sourceLocation)
+            #expect(runner.frames("shutdown").first?["when"]?.stringValue == "now", sourceLocation: sourceLocation)
+            #expect(runner.snapshot { $0.exited }, sourceLocation: sourceLocation)
+            #expect(parkedAt == clock.now, sourceLocation: sourceLocation)
+        }
+    }
+
+    private func parkSetup(
+        status: SessionStatus = .active, kind: SessionKind = .work, trial: Bool = true
+    ) async throws -> ParkSetup {
+        let f = try Fixture()
+        f.sessions.update { $0.idlePark = trial }
+        let session = f.sessions.add(kind: kind, status: status, conversation: "conv-parked")
+        let clock = Clock()
+        let supervisor = f.supervisor(now: { clock.now })
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        return ParkSetup(f: f, session: session, supervisor: supervisor, runner: runner, clock: clock)
+    }
+
+    @Test("retirement: the trial parks an open SDK session in any status, never the primary Manager; the rest keep their rule")
+    func parkRetirementRule() {
+        func session(_ status: SessionStatus, kind: SessionKind = .work, id: UUID = UUID(),
+                     runtime: AgentRuntime = .sdk) -> Session {
+            var s = Session(id: id, name: "s", kind: kind, agentKind: .claudeCode, agentRuntime: runtime)
+            s.status = status
+            return s
+        }
+        typealias S = AgentRuntimeSupervisor
+        for status in [SessionStatus.active, .paused, .inReview] {
+            #expect(S.retirement(session(status), idlePark: true) == .park)
+            #expect(S.retirement(session(status), idlePark: false) == nil, "the trial off: kept, as before")
+        }
+        #expect(S.retirement(session(.active, kind: .manager), idlePark: true) == .park, "an extra Manager parks")
+        #expect(S.retirement(session(.active, kind: .review), idlePark: true) == .park)
+        #expect(S.retirement(session(.active, kind: .manager, id: AppState.managerSessionID), idlePark: true) == nil,
+                "the primary Manager is never parked")
+        #expect(S.retirement(session(.completed), idlePark: true) == .whenIdle("the session is completed"),
+                "a completed session keeps crow#1685's rule")
+        #expect(S.retirement(session(.archived), idlePark: true) == .now("the session is archived"))
+        #expect(S.retirement(session(.active, runtime: .terminal), idlePark: true)
+                == .now("the session is on the terminal runtime"))
+        #expect(S.retirement(nil, idlePark: true) == .now("the session was deleted"))
+    }
+
+    @Test("threads.idlePark on: an active, paused, inReview or extra Manager session's runner is parked after 10 idle minutes, and its claude exits")
+    func idleRunnerIsParked() async throws {
+        for (status, kind) in [(SessionStatus.active, SessionKind.work), (.paused, .work), (.inReview, .work),
+                               (.active, .manager)] {
+            let s = try await parkSetup(status: status, kind: kind)
+            defer { s.f.cleanUp() }
+            let claude = s.f.world.addClaude(to: s.runner)
+            #expect(ParkSetup.window == 600, "the existing completedIdle: no new setting")
+            try await s.idle(for: ParkSetup.window - 1)
+            #expect(!s.parked, "\(status) \(kind): not idle long enough yet")
+            #expect(s.parkedAt == nil)
+
+            try await s.idle(for: 1)
+            await s.expectParked()
+            #expect(!s.f.world.isAlive(s.runner.pid), "agent_runner.pid names no live process")
+            #expect(await Self.eventually { !s.f.world.isAlive(claude) }, "its claude is gone too")
+            #expect(s.f.sessions.read { $0.sessions[s.session.id]?.isAgentParked } == true)
+        }
+    }
+
+    @Test("threads.idlePark off: an open session's idle runner is kept, and a completed one is retired unparked, as before")
+    func trialOffParksNothing() async throws {
+        let s = try await parkSetup(trial: false)
+        defer { s.f.cleanUp() }
+        try await s.idle(for: ParkSetup.window * 100)
+        #expect(!s.parked)
+        #expect(s.info().state == .running)
+        #expect(s.f.sessions.read { $0.parks.isEmpty })
+
+        // A completed session's runner goes as crow#1685 retires it, trial on
+        // or off, and is never recorded as parked.
+        for trial in [false, true] {
+            let done = try await parkSetup(status: .completed, trial: trial)
+            defer { done.f.cleanUp() }
+            try await done.idle(for: ParkSetup.window)
+            #expect(await Self.eventually { done.info().state == .stopped })
+            #expect(done.f.sessions.read { $0.parks.isEmpty })
+        }
+    }
+
+    @Test("the primary Manager's runner is never parked")
+    func primaryManagerNeverParked() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.sessions.update {
+            $0.idlePark = true
+            $0.sessions[AppState.managerSessionID] = Session(
+                id: AppState.managerSessionID, name: "Manager", kind: .manager, agentKind: .claudeCode,
+                agentRuntime: .sdk)
+        }
+        let clock = Clock()
+        let supervisor = f.supervisor(now: { clock.now })
+        _ = try await supervisor.start(session: AppState.managerSessionID)
+        let runner = try #require(f.world.read { $0.runners.first })
+        clock.advance(ParkSetup.window * 100)
+        await supervisor.reap()
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(runner.frames("shutdown").isEmpty)
+        #expect(f.sessions.read { $0.parks.isEmpty })
+    }
+
+    @Test("park guard: a running turn keeps the runner")
+    func parkGuardRunningTurn() async throws {
+        let s = try await parkSetup()
+        defer { s.f.cleanUp() }
+        s.runner.emit(s.f.event("turn.started"))
+        #expect(await Self.eventually { s.info().turnState == "running" })
+        try await s.idle(for: ParkSetup.window * 6)
+        #expect(!s.parked)
+        s.runner.emit(s.f.event("turn.completed"))
+        #expect(await Self.eventually { s.info().turnState == "idle" })
+        try await s.idle(for: ParkSetup.window)
+        await s.expectParked()
+    }
+
+    @Test("park guard: an open approval or question keeps the runner")
+    func parkGuardOpenRequest() async throws {
+        let s = try await parkSetup()
+        defer { s.f.cleanUp() }
+        s.runner.emit(s.f.event("request.opened", ["request_id": .string("request:claude:q")]))
+        #expect(await Self.eventually { s.info().pendingRequests == ["request:claude:q"] })
+        try await s.idle(for: ParkSetup.window * 6)
+        #expect(!s.parked)
+        s.runner.emit(s.f.event("request.resolved", ["request_id": .string("request:claude:q")]))
+        #expect(await Self.eventually { s.info().pendingRequests.isEmpty })
+        try await s.idle(for: ParkSetup.window)
+        await s.expectParked()
+    }
+
+    @Test("park guard: a Stop in progress keeps the runner")
+    func parkGuardStopInProgress() async throws {
+        let s = try await parkSetup()
+        defer { s.f.cleanUp() }
+        // A Force stop is tracked until its turn reports the end.
+        try await s.supervisor.forceStop(session: s.session.id, commandID: "force-1")
+        #expect(s.info().stop != nil)
+        try await s.idle(for: ParkSetup.window * 6)
+        #expect(!s.parked)
+        s.runner.emit(s.f.event("turn.completed", ["status": .string("interrupted")]))
+        #expect(await Self.eventually { s.info().stop == nil })
+        try await s.idle(for: ParkSetup.window)
+        await s.expectParked()
+    }
+
+    @Test("park guard: a live background shell, Monitor or subagent keeps the runner; an ambient one doesn't")
+    func parkGuardLiveTask() async throws {
+        let s = try await parkSetup()
+        defer { s.f.cleanUp() }
+        func task(_ id: String, _ kind: String, _ status: String, ambient: Bool = false) -> JSONValue {
+            var payload: [String: JSONValue] = [
+                "task_id": .string(id), "kind": .string(kind), "status": .string(status),
+                "description": .string("work"), "started_at": .string("2026-12-08T00:00:00.000Z"),
+                "is_backgrounded": .bool(true),
+            ]
+            if ambient { payload["ambient"] = .bool(true) }
+            return s.f.event("task.updated", payload)
+        }
+        for (id, kind) in [("b1", "shell"), ("m1", "monitor"), ("k1", "subagent")] {
+            s.runner.emit(task(id, kind, "running"))
+            #expect(await Self.eventually { s.info().liveTasks == [id] })
+            try await s.idle(for: ParkSetup.window * 6)
+            #expect(!s.parked, "a live \(kind) keeps it")
+            s.runner.emit(task(id, kind, "completed"))
+            #expect(await Self.eventually { s.info().liveTasks.isEmpty })
+        }
+        s.runner.emit(task("w0", "monitor", "running", ambient: true))
+        try await Task.sleep(for: .milliseconds(50))
+        try await s.idle(for: ParkSetup.window)
+        await s.expectParked()
+    }
+
+    @Test("park guard: a queued message that isn't paused keeps the runner; a paused queue doesn't")
+    func parkGuardQueuedMessage() async throws {
+        let s = try await parkSetup()
+        defer { s.f.cleanUp() }
+        let entry = AgentQueuedMessage(id: UUID(), text: "next", queuedAt: s.clock.now)
+        s.f.sessions.update { $0.sessions[s.session.id]?.agentQueue = AgentMessageQueueState(entries: [entry]) }
+        try await s.idle(for: ParkSetup.window * 6)
+        #expect(!s.parked)
+        #expect(s.parkedAt == nil)
+        // Paused (after a Stop or a failed turn): nothing goes until the
+        // operator sends, which starts a runner again.
+        s.f.sessions.update {
+            $0.sessions[s.session.id]?.agentQueue = AgentMessageQueueState(
+                entries: [entry], paused: true, pauseReason: "stopped")
+        }
+        try await s.idle(for: 0)
+        await s.expectParked()
+    }
+
+    @Test("park guard: an auto-respond prompt in flight, or held for a reason other than the runner, keeps it")
+    func parkGuardAutoRespond() async throws {
+        let s = try await parkSetup()
+        defer { s.f.cleanUp() }
+        s.f.sessions.update { $0.autoRespondBusy = [s.session.id] }
+        try await s.idle(for: ParkSetup.window * 6)
+        #expect(!s.parked)
+        #expect(s.parkedAt == nil)
+        s.f.sessions.update { $0.autoRespondBusy = [] }
+        try await s.idle(for: 0)
+        await s.expectParked()
+    }
+
+    @Test("park guard: an open SDK view keeps the runner for up to 4 idle hours, then it parks anyway")
+    func parkGuardOpenView() async throws {
+        let s = try await parkSetup()
+        defer { s.f.cleanUp() }
+        let viewed = AgentRuntimeSupervisor.Timing().viewedIdle
+        #expect(viewed == 4 * 60 * 60)
+        s.f.sessions.update { $0.viewers[s.session.id] = 2 }
+        try await s.idle(for: ParkSetup.window)
+        #expect(!s.parked, "someone is looking at it")
+        try await s.idle(for: viewed - ParkSetup.window - 1)
+        #expect(!s.parked, "not 4 hours yet")
+        try await s.idle(for: 1)
+        await s.expectParked()
+    }
+
+    @Test("a park adds nothing to the crash count and posts no \"Stopped when the runner exited\" notice")
+    func parkIsNoCrash() async throws {
+        let s = try await parkSetup()
+        defer { s.f.cleanUp() }
+        final class Heard: @unchecked Sendable {
+            private let lock = NSLock()
+            private var ids: [UUID] = []
+            func add(_ id: UUID) { lock.withLock { ids.append(id) } }
+            var all: [UUID] { lock.withLock { ids } }
+        }
+        let heard = Heard()
+        await s.supervisor.onUnexpectedExit { heard.add($0) }
+        try await s.idle(for: ParkSetup.window)
+        await s.expectParked()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(heard.all.isEmpty, "restart recovery, which posts that notice, never hears of a park")
+        let stored = await s.f.stored(s.session.id).compactMap { $0.event.objectValue }
+        #expect(!stored.contains { $0["type"]?.stringValue == "notice" })
+        let ended = stored.filter { $0["type"]?.stringValue == "session.ended" }
+        #expect(ended.count == 1)
+        #expect(ended.first?["payload"]?.objectValue?["reason"]?.stringValue == "stopped")
+        // Two failures now don't reach the limit of 3: the park wasn't one.
+        await s.supervisor.noteFailure(s.session.id, "one")
+        await s.supervisor.noteFailure(s.session.id, "two")
+        #expect(s.f.sessions.read { $0.fallbacks.isEmpty })
+        #expect(s.f.sessions.read { $0.notifications.isEmpty })
+    }
+
+    @Test("a parked session's next start resumes its conversation by id and clears the park")
+    func parkedSessionResumes() async throws {
+        let s = try await parkSetup()
+        defer { s.f.cleanUp() }
+        try await s.idle(for: ParkSetup.window)
+        await s.expectParked()
+        let info = try await s.supervisor.start(session: s.session.id)
+        #expect(info.state == .running && info.connected)
+        let second = try #require(s.f.world.read { $0.runners.count == 2 ? $0.runners[1] : nil })
+        let options = second.frames("start").first?["options"]?.objectValue
+        #expect(options?["resume"]?.stringValue == "conv-parked")
+        #expect(options?["continue"] == nil)
+        #expect(s.parkedAt == nil)
+        #expect(s.f.sessions.read { $0.parks.last.map { $0.1 == nil } } == true)
+    }
+
+    @Test("a crowd restart leaves a parked session parked, and clears a park a still-running runner outlived")
+    func parkSurvivesRestart() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let parkedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let parked = f.sessions.add(conversation: "conv-a")
+        let outlived = f.sessions.add(conversation: "conv-b")
+        f.sessions.update {
+            $0.sessions[parked.id]?.agentParkedAt = parkedAt
+            $0.sessions[outlived.id]?.agentParkedAt = parkedAt
+        }
+        // crowd recorded the second park and exited before it stopped the runner.
+        let record = try f.record(outlived.id, pid: 6_100, startTime: 3)
+        let runner = f.world.adopt(record, socket: f.directory.socketPath(outlived.id),
+                                   recordPath: f.directory.recordPath(outlived.id))
+        let supervisor = f.supervisor()
+        await supervisor.bootstrap()
+        #expect(supervisor.runnerInfo(session: parked.id).state == .stopped)
+        #expect(f.sessions.read { $0.sessions[parked.id]?.agentParkedAt } == parkedAt, "still parked")
+        #expect(f.world.read { $0.launches.isEmpty }, "nothing started for it")
+        #expect(supervisor.runnerInfo(session: outlived.id).state == .running)
+        #expect(runner.frames("shutdown").isEmpty)
+        #expect(f.sessions.read { $0.sessions[outlived.id]?.agentParkedAt } == nil, "its runner runs on")
     }
 
     @Test("a socket path past sun_path is refused with the reason")

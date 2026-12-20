@@ -70,6 +70,23 @@ extension ExperimentSpec {
         scope: .global,
         issue: 1819)
 
+    /// Park an idle SDK session's runner (crow#1818). Each live runner keeps a
+    /// Node process and a `claude` process, about 350 MB together, for as
+    /// long as its session is open. With this on, crowd stops the runner of
+    /// an open SDK session that has been idle for 10 minutes, records the
+    /// park on the session, and starts a new runner on the same conversation
+    /// for the next input that must reach the agent. Read by crowd's runner
+    /// supervisor; a park already made wakes the same way with the flag off.
+    public static let threadsIdlePark = ExperimentSpec(
+        key: "threads.idlePark",
+        summary: "Park an open SDK session's runner once it has been idle for 10 minutes, and resume its "
+            + "conversation on the next message or Crow prompt.",
+        owner: "dgershman",
+        metric: "Resident memory of the SDK runners and their claude processes, against the number of open "
+            + "SDK sessions (baseline: about 8.9 GB for 27 sessions, 2026-12-18)",
+        scope: .global,
+        issue: 1818)
+
     /// Record which session spawned each session, and send it with session
     /// logs to Corveil (crow#1820). Global: the switch is whether crowd
     /// records a parent at all, not a choice any one session makes.
@@ -90,7 +107,7 @@ extension ExperimentSpec {
 /// untouched and is ignored.
 public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
-    public static let all: [ExperimentSpec] = [.threadsInbox, .threadsLineage, .machinesIdentity]
+    public static let all: [ExperimentSpec] = [.threadsInbox, .threadsIdlePark, .threadsLineage, .machinesIdentity]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it
     /// on. Tests pass it (or ``testSpecs``) wherever a registry is injected.

@@ -232,8 +232,8 @@ Once an `auto_merge_stuck` session's blocker is fixed, [`retry_auto_merge`](#ret
 `list_sessions` keeps each row's activity and readiness fields, and
 `parent_session_id`: the session that spawned it, or `null` (crow#1820). An SDK-runtime
 session's row also has `pending_request`, `doing_now`, `running_subagents`,
-`background_tasks`, `last_error_class`, `working_since`, `latest_run_completed_at` and
-`unseen_completion`; a terminal session's row never does. Their meaning is in
+`background_tasks`, `last_error_class`, `working_since`, `latest_run_completed_at`,
+`unseen_completion` and `parked_at`; a terminal session's row never does. Their meaning is in
 [`crow get-session`](cli-reference.md#crow-get-session). `doing_now`,
 `pending_request` and each `background_tasks` description carry text the agent wrote
 (a todo's wording, a file or tool name, a subagent's progress), so `list_sessions`,
