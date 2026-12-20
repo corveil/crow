@@ -110,6 +110,35 @@ console.log('CROW-976 session switcher helpers:');
   check('binding is case-insensitive', T.eventMatchesSwitcherBinding(e, 'Shift+Tab'));
 }
 
+// crow#1813: with switcher.order = sidebar the list is built from the sidebar's
+// groups, which used to drop paused work sessions and jobs even with
+// include.paused on.
+console.log('\ncrow#1813 sidebar order keeps paused sessions:');
+{
+  const list = [
+    { id: 'a', kind: 'work', status: 'active' },
+    { id: 'pw', kind: 'work', status: 'paused' },
+    { id: 'pj', kind: 'job', status: 'paused' },
+    { id: 'pr', kind: 'review', status: 'paused' },
+  ];
+  const withJobs = Object.assign({}, DEFAULT_INCLUDE, { jobs: true });
+  const on = T.switcherSidebarOrdered(list, withJobs).map((s) => s.id);
+  check('sidebar order lists a paused work session', on.includes('pw'));
+  check('sidebar order lists a paused job', on.includes('pj'));
+  check('sidebar order still lists a paused review', on.includes('pr'));
+  check('sidebar order lists each paused session once',
+    on.filter((id) => id === 'pw').length === 1 && on.filter((id) => id === 'pj').length === 1);
+  check('paused rows follow the sidebar: after Active and Reviews',
+    on.join(',') === 'a,pr,pw,pj');
+  const off = T.switcherSidebarOrdered(list, Object.assign({}, withJobs, { paused: false }))
+    .map((s) => s.id);
+  check('include.paused off drops paused sessions in sidebar order',
+    off.join(',') === 'a');
+  const mru = T.switcherMruOrdered(list, withJobs).map((s) => s.id);
+  check('MRU order lists the same sessions as sidebar order',
+    mru.slice().sort().join(',') === on.slice().sort().join(','));
+}
+
 // CROW-980: the default is a *sequence*, not a chord — Esc is a prefix key, so
 // it can't be read off the Tab event the way Shift can.
 console.log('\nCROW-980 esc+tab prefix binding:');

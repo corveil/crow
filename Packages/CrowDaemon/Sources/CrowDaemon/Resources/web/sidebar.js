@@ -187,11 +187,16 @@ const STATUS_COLOR = {
 const AGENT_GLYPH = { 'claude-code': '✦', cursor: '▲', codex: '◆', 'open-code': '◇', opencode: '◇', grok: '⚡', antigravity: '↑', muse: '✶' };
 
 // Sidebar session groups (Managers now live in the nav pill row, not a group).
+// Every status of a work session or job must land in some group: one that
+// matches none renders nowhere (crow#1813). "Paused" is its own section rather
+// than part of Active, so what is running and what was set aside stay apart. A
+// paused review stays under Reviews, which comes first.
 const GROUPS = [
   { title: 'Jobs', match: (s) => s.status === 'active' && s.kind === 'job' },
   { title: 'Active', match: (s) => s.status === 'active' && s.kind === 'work' },
   { title: 'Reviews', match: (s) => s.kind === 'review' && s.status !== 'completed' && s.status !== 'archived' },
   { title: 'In Review', match: (s) => s.status === 'inReview' && s.kind !== 'manager' },
+  { title: 'Paused', match: (s) => s.status === 'paused' && (s.kind === 'work' || s.kind === 'job') },
   { title: 'Completed', match: (s) => (s.status === 'completed' || s.status === 'archived') && s.kind !== 'manager' },
 ];
 
