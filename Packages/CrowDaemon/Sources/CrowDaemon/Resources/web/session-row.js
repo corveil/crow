@@ -253,21 +253,45 @@ function contextBadge(s) {
   const cold = c.large && c.cache_expired === true;
   const text = c.tokens == null ? 'compacted' : formatContextTokens(c.tokens) + (cold ? ' · cold' : '');
   const b = el('span', 'ctx-badge' + (c.large ? ' ctx-large' : '') + (cold ? ' ctx-cold' : ''), text);
+  const label = () => {
+    const lines = contextBadgeLines(c, Date.now());
+    b.title = lines.join('\n');
+    b.setAttribute('aria-label', lines.join(' '));
+  };
+  label();
+  // The row can be minutes old: the sidebar signature leaves out
+  // `idle_seconds` (crow#1799), so the idle text is worked out again on read.
+  b.addEventListener('pointerenter', label);
+  b.addEventListener('focus', label);
+  return b;
+}
+
+// Seconds since the session's last model call, as of `now` (crow#1799). Taken
+// from `last_request_at` rather than the payload's `idle_seconds`: that one
+// changes on every `list-sessions` call, so the sidebar signature drops it,
+// and a row built from an older payload would show a stale figure. Falls back
+// to `idle_seconds` when there's no timestamp to read.
+function contextIdleSeconds(c, now) {
+  const at = c.last_request_at ? Date.parse(c.last_request_at) : NaN;
+  if (!Number.isNaN(at)) return Math.max(0, (now - at) / 1000);
+  return c.idle_seconds != null ? c.idle_seconds : null;
+}
+
+function contextBadgeLines(c, now) {
   const lines = [];
   if (c.tokens != null) {
     lines.push('Context: ' + c.tokens.toLocaleString() + ' tokens'
       + (c.max_tokens ? ' of ' + c.max_tokens.toLocaleString() : ''));
   }
   if (c.compacted_at) lines.push('Compacted, nothing sent since.');
-  if (c.idle_seconds != null) lines.push('Last model call ' + formatIdle(c.idle_seconds) + ' ago.');
+  const idle = contextIdleSeconds(c, now);
+  if (idle != null) lines.push('Last model call ' + formatIdle(idle) + ' ago.');
   if (c.cache_expired === true) {
     lines.push('Prompt cache likely expired: the next message re-writes the whole context instead of reading it.');
-  } else if (c.cache_expired === false && c.cache_ttl_seconds && c.idle_seconds != null) {
-    lines.push('Prompt cache warm for about ' + formatIdle(Math.max(0, c.cache_ttl_seconds - c.idle_seconds)) + ' more.');
+  } else if (c.cache_expired === false && c.cache_ttl_seconds && idle != null) {
+    lines.push('Prompt cache warm for about ' + formatIdle(Math.max(0, c.cache_ttl_seconds - idle)) + ' more.');
   }
-  b.title = lines.join('\n');
-  b.setAttribute('aria-label', lines.join(' '));
-  return b;
+  return lines;
 }
 
 function sessionRow(s) {

@@ -19,6 +19,12 @@ const epilogue = `
   renderSidebar(){ return renderSidebar(); },
   sidebarSignature(){ return sidebarSignature(); },
   set sessions(v){ sessions = v; sessionsLoaded = true; },
+  get sessionsRaw(){ return sessions; },
+  refreshSessions(){ return refreshSessions(); },
+  // Swap module-scope functions (rpc, persistSidebarCache) for the length of a test.
+  _saved: {},
+  stub(o){ for (const k of Object.keys(o)) { this._saved[k] = globalThis[k]; globalThis[k] = o[k]; } },
+  restoreStubs(){ for (const k of Object.keys(this._saved)) globalThis[k] = this._saved[k]; this._saved = {}; },
   prStatusInline(pr, am, enabled, ar){ return prStatusInline(pr, am, enabled, ar); },
   reviewCard(r){ return reviewCard(r); },
   ICONS,
@@ -360,7 +366,52 @@ cb = ctxBadgeOf({ tokens: null, large: false, compacted_at: '2026-11-20T10:00:00
 check('compacted with unknown size reads "compacted"', cb && cb.textContent === 'compacted');
 cb = ctxBadgeOf({ tokens: 700000, large: true, cache_expired: true }, { kind: 'manager' });
 check('Manager rows show it too', !!cb);
+// crow#1799: the idle text comes from `last_request_at`, read when the
+// tooltip is, so a row built from an older payload isn't stale.
+{
+  const realNow = window.Date.now;
+  const t0 = Date.parse('2026-12-19T20:00:00Z');
+  window.Date.now = () => t0 + 5 * 60000;
+  cb = ctxBadgeOf({ tokens: 42000, large: false, cache_expired: false, last_request_at: '2026-12-19T20:00:00Z',
+    idle_seconds: 1, cache_ttl_seconds: 3600 });
+  check('idle text is worked out from last_request_at, not idle_seconds',
+    cb && cb.title.includes('Last model call 5m ago') && cb.title.includes('warm for about 55m'));
+  window.Date.now = () => t0 + 12 * 60000;
+  cb.dispatchEvent(new window.Event('pointerenter'));
+  check('reading the tooltip later recomputes it', cb.title.includes('Last model call 12m ago')
+    && cb.getAttribute('aria-label').includes('warm for about 48m'));
+  window.Date.now = realNow;
+}
 T.debugMode = false;
+
+// crow#1799: `list-sessions` recomputes `context.idle_seconds` on every call.
+// It must not change the sidebar signature (that rebuilt every row, and
+// restarted every pulsing dot, on each 10 s poll), in or out of debug mode.
+console.log('\nSidebar signature ignores idle_seconds (crow#1799):');
+{
+  const ctxOf = (idle) => ({ tokens: 42000, large: false, cache_expired: false,
+    last_request_at: '2026-12-19T20:00:00Z', idle_seconds: idle, cache_ttl_seconds: 3600 });
+  const payload = (idle, extra) => [
+    { ...SESSION, context: ctxOf(idle), ...(extra || {}) },
+    { ...SESSION, id: 'sess-2', name: 'no-context' },
+  ];
+  for (const debug of [false, true]) {
+    T.debugMode = debug;
+    const tag = debug ? ' (debug mode)' : '';
+    T.sessions = payload(120);
+    const a = T.sidebarSignature();
+    T.sessions = payload(124);
+    check('two payloads differing only in idle_seconds sign the same' + tag, T.sidebarSignature() === a);
+    T.sessions = payload(124, { doing_now: 'Running the web tests' });
+    check('a doing_now change still changes the signature' + tag, T.sidebarSignature() !== a);
+    T.sessions = [{ ...SESSION, context: { ...ctxOf(4000), cache_expired: true } }, payload(0)[1]];
+    check('the cache going cold still changes the signature' + tag, T.sidebarSignature() !== a);
+  }
+  T.debugMode = false;
+  T.sessions = payload(120);
+  check('the view leaves the session data itself alone', T.sessionsRaw[0].context.idle_seconds === 120);
+}
+
 
 // CROW-1541: a session at its usage limit says so, and never reads as Done.
 {
@@ -635,5 +686,31 @@ T.debugMode = false;
       && (r.style.getPropertyValue('text-overflow') === 'ellipsis' || r.style.getPropertyValue('white-space') === 'nowrap')));
 }
 
-console.log(`\n${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+
+// …and refreshSessions doesn't count an idle-only poll as a change, so it
+// doesn't rewrite the sidebar cache every 10 s.
+(async () => {
+  console.log('\nrefreshSessions ignores idle_seconds (crow#1799):');
+  const ctxOf = (idle) => ({ tokens: 42000, large: false, last_request_at: '2026-12-19T20:00:00Z', idle_seconds: idle });
+  let reply = [{ ...SESSION, context: ctxOf(120) }];
+  let persisted = 0;
+  T.stub({
+    rpc: async (method) => (method === 'list-sessions' ? { sessions: reply } : {}),
+    persistSidebarCache: () => { persisted++; },
+  });
+  await T.refreshSessions();
+  const base = persisted;
+  reply = [{ ...SESSION, context: ctxOf(130) }];
+  await T.refreshSessions();
+  check('an idle-only poll does not rewrite the sidebar cache', persisted === base);
+  check('but the session data is still the latest', T.sessionsRaw[0].context.idle_seconds === 130);
+  reply = [{ ...SESSION, context: ctxOf(140), doing_now: 'Building' }];
+  await T.refreshSessions();
+  check('a real change does rewrite it', persisted === base + 1);
+  T.restoreStubs();
+})().then(finish, (e) => { console.log('FATAL', e); process.exit(2); });
+
+function finish() {
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+}
