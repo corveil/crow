@@ -102,17 +102,20 @@ Do **not** read the PR's earlier reviews yet. On a re-review you read them only 
 
 ### Step 2b: Round budget and growth stop (crow#1816)
 
-Crow starts at most **3** review rounds on a PR by itself, or **5** when the PR carries `crow:high-risk`. Past the budget it starts no automatic round, labels the PR `crow:needs-human` and leaves `crow/review` unset: hitting the limit is never an approval. A round the operator starts by hand still runs, so `ROUND` can be larger than `ROUND_BUDGET`; review such a round as usual.
+Crow starts at most **3** review rounds on a PR by itself, or **5** when the PR carries `crow:high-risk`. Past the budget it starts no automatic round (and refuses an agent's MCP `start_review`), labels the PR `crow:needs-human` and leaves `crow/review` unset: hitting the limit is never an approval. A round the operator starts by hand still runs, so `ROUND` can be larger than `ROUND_BUDGET`; review such a round as usual.
 
-Crow also measures the PR's diff each round, as lines added plus lines deleted against the merge-base with the base branch (what `git diff --shortstat "origin/<baseRefName>...HEAD"` counts), and keeps the size from the first round it measured as the baseline. When the diff has grown more than **25%** and by at least **40** lines since then, the review loop is growing the change instead of closing it, and Crow passes `--growth-stop`. Don't measure or recompute any of it, and don't read sizes from the PR body: Crow's numbers are the ones that count.
+Crow also measures the PR's diff each round, as lines added plus lines deleted against the merge-base with the base branch (what `git diff --shortstat "origin/<baseRefName>...HEAD"` counts), and keeps the size from the first round it measured as the baseline. A round the operator starts by hand replaces the baseline with its own size: starting it accepts the change as it is now, so that round never gets the growth stop. When the diff has grown more than **25%** and by at least **40** lines since then, the review loop is growing the change instead of closing it, and Crow passes `--growth-stop`. Don't measure or recompute any of it, and don't read sizes from the PR body: Crow's numbers are the ones that count.
 
 **Growth stop** (`GROWTH_STOP=true`):
 
 - Review the diff as usual and grade every finding as usual.
 - The recommendation is **Request Changes** whatever the grades: a growth stop is not an approval. Write the line as `**Recommendation:** Request Changes — growth stop; driven by [N Red, M Yellow, K Green] findings.`
-- List it under **Needs a human**: `Diff grew from <lines in BASELINE> changed lines in round <round in BASELINE> to <DIFF> — a person decides whether this is still the change the PR set out to make.` Step 5d then adds `crow:needs-human`.
+- List it under **Needs a human**: `Diff grew from <lines in BASELINE> changed lines in round <round in BASELINE> to <DIFF> — a person decides whether this is still the change the PR set out to make. Starting the next round by hand with `crow start-review --url <PR>` accepts this size as the new baseline.` Step 5d then adds `crow:needs-human`.
 
-**No baseline.** When `ROUND` is 2 or more and `BASELINE` is `none`, or `BASELINE`'s round is this round, Crow had no earlier size to compare with. Say so in the body, above the recommendation: `Crow has no diff size from an earlier round of this PR, so the growth stop was not checked.` It is not "no growth".
+**No baseline.** When `ROUND` is 2 or more, the growth stop may not have been checked this round. Say which in the body, above the recommendation. It is not "no growth".
+
+- `BASELINE` is `none`: Crow has no size to compare with. Write `Crow has no diff size for this PR, so the growth stop was not checked.`
+- `BASELINE`'s round is this round: this round's size is the baseline, because the operator started the round by hand or Crow measured this PR for the first time. Write `The growth stop measures from this round's size, so it was not checked this round.`
 
 **Last round.** When `ROUND` equals `ROUND_BUDGET` and you request changes, say so in the body, above the recommendation: `This was round <ROUND> of <ROUND_BUDGET>: Crow will not review this PR again by itself. A person decides what happens next.`
 
@@ -314,7 +317,7 @@ Draft the review using this format:
 
 ### Needs a human (only when a finding is handed off, or on a growth stop)
 - [Finding — reviewer's case in one line; author's case in one line. Added `crow:needs-human`.]
-- [Growth stop (Step 2b) — how much the diff grew since round 1. Added `crow:needs-human`.]
+- [Growth stop (Step 2b) — how much the diff grew since the baseline's round. Added `crow:needs-human`.]
 
 **Recommendation:** [Approve | Request Changes] — driven by [N Red, M Yellow, K Green] findings.
 

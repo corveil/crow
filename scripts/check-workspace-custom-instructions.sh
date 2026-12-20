@@ -336,7 +336,9 @@ done
 # `crow:high-risk`) and passes `--round N/M`, the diff size, the growth stop's
 # baseline and `--growth-stop`, all decided in crowd. The skill owns the
 # judgment half: the risk label in round 1, obeying the growth stop (which
-# never approves), and saying when there is no baseline. The review line is
+# never approves), and saying when there is no baseline. An operator round
+# re-baselines, so the skill must tell the person that this is the way past a
+# stop. The review line is
 # written by `crow review line`, never by the model copying the PR body back:
 # the body is the author's, and nothing may read Crow's state from it.
 # Pin it in both halves.
@@ -349,6 +351,9 @@ for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.templa
         "don't read sizes from the PR body" \
         "a growth stop is not an approval" \
         "so the growth stop was not checked." \
+        "A round the operator starts by hand replaces the baseline with its own size" \
+        "accepts this size as the new baseline." \
+        "so it was not checked this round." \
         "### Step 5e: Risk label and the review line (crow#1816)" \
         'gh pr edit "$PR" --add-label "crow:high-risk"' \
         'crow review line --pr "$PR"' \

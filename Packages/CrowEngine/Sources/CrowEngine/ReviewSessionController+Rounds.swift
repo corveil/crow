@@ -90,42 +90,62 @@ extension ReviewSessionController {
     }
 
     /// Whether an automatic kickoff of `prURL` can be dropped before anything
-    /// is fetched: its budget is spent and Crow has said so
-    /// (``ReviewRoundBudget/isHeld(ledger:labels:)``). The auto-review and
-    /// self-review watchers ask it each poll, with the labels they already
-    /// hold, so a PR at its limit costs no `gh` call.
-    func automaticReviewHeld(prURL: String, labels: [String]) -> Bool {
-        ReviewRoundBudget.isHeld(ledger: reviewRoundLedger(forPRURL: prURL), labels: labels)
+    /// is fetched: its budget is spent, and Crow has said so or is waiting to
+    /// try a failed notice again
+    /// (``ReviewRoundBudget/isHeld(ledger:labels:noticeRetryAfter:now:)``).
+    /// The auto-review and self-review watchers ask it each poll, with the
+    /// labels they already hold, so a PR at its limit costs no `gh` call.
+    func automaticReviewHeld(prURL: String, labels: [String], now: Date = Date()) -> Bool {
+        let key = Self.spentNoticeKey(prURL: prURL, budget: ReviewRoundBudget.budget(labels: labels))
+        return ReviewRoundBudget.isHeld(
+            ledger: reviewRoundLedger(forPRURL: prURL), labels: labels,
+            noticeRetryAfter: spentNoticeRetryAfter[key], now: now)
     }
 
-    /// Record that round `round` started on `prURL`, and its diff `baseline`
-    /// when the PR has none yet. Call it once the review session and its
-    /// `.pr` link exist, so a kickoff that fails before then doesn't use up a
-    /// round.
-    func recordReviewRoundStarted(prURL: String, round: Int, baseline: ReviewDiffBaseline? = nil) {
-        updateReviewRounds(forPRURL: prURL) { ledger in
+    /// The key of ``spentNoticeRetryAfter``: one PR at one budget, so a new
+    /// budget (`crow:high-risk` added) isn't held by the old one's retry.
+    static func spentNoticeKey(prURL: String, budget: Int) -> String { "\(prURL)#\(budget)" }
+
+    /// Record that round `round` started on `prURL`, with its diff
+    /// `baseline`: kept only when the PR has none yet, unless
+    /// `replacingBaseline` (a round the operator started,
+    /// ``ReviewRoundArguments/replacesBaseline``). Call it once the review
+    /// session and its `.pr` link exist, so a kickoff that fails before then
+    /// doesn't use up a round.
+    func recordReviewRoundStarted(
+        prURL: String, round: Int, baseline: ReviewDiffBaseline? = nil, replacingBaseline: Bool = false,
+        now: Date = Date()
+    ) {
+        updateReviewRounds(forPRURL: prURL, now: now) { ledger in
             ledger.started = max(ledger.started, round)
-            if ledger.baseline == nil { ledger.baseline = baseline }
+            if ledger.baseline == nil || (replacingBaseline && baseline != nil) { ledger.baseline = baseline }
         }
     }
 
     /// What round `round` of `budget` on `prURL` is told about itself: the
     /// diff size now (`diffLines`, from the PR fetch the kickoff makes
     /// anyway), the baseline the growth stop measures from, and whether it
-    /// fired. crowd decides all of it from its own ledger, never from text
-    /// in the PR.
-    func reviewRoundArguments(prURL: String, round: Int, budget: Int, diffLines: Int?) -> ReviewRoundArguments {
+    /// fired. crowd decides all of it from its own ledger and who asked
+    /// (`origin`), never from text in the PR.
+    func reviewRoundArguments(
+        prURL: String, round: Int, budget: Int, diffLines: Int?, origin: ReviewKickoffOrigin
+    ) -> ReviewRoundArguments {
         ReviewRoundArguments(
-            round: round, budget: budget, diffLines: diffLines, ledger: reviewRoundLedger(forPRURL: prURL))
+            round: round, budget: budget, diffLines: diffLines, ledger: reviewRoundLedger(forPRURL: prURL),
+            origin: origin)
     }
 
     /// Rewrite the ledger on every `.pr` link to `prURL` and in the store's
     /// per-PR map, in memory and in the shared store (#728), so every copy
     /// agrees and the count survives a `crowd` restart and the retention
-    /// reaper.
-    private func updateReviewRounds(forPRURL url: String, _ change: (inout ReviewRoundLedger) -> Void) {
+    /// reaper. Stamps the ledger with `now`, and drops from the map every PR
+    /// Crow hasn't written for ``ReviewRoundLedger/retention``.
+    private func updateReviewRounds(
+        forPRURL url: String, now: Date = Date(), _ change: (inout ReviewRoundLedger) -> Void
+    ) {
         var ledger = reviewRoundLedger(forPRURL: url) ?? ReviewRoundLedger(started: 0)
         change(&ledger)
+        ledger.updatedAt = now
         var changedIDs: Set<UUID> = []
         for (sessionID, links) in appState.links {
             var updated = links
@@ -143,14 +163,14 @@ extension ReviewSessionController {
             }
             var byPR = data.reviewRounds ?? [:]
             byPR[url] = ledger
-            data.reviewRounds = byPR
+            data.reviewRounds = ReviewRoundLedger.pruned(byPR, now: now)
         }
     }
 
     /// Decide whether a kickoff may start a round on `prURL`, and act on it.
     ///
-    /// Past the budget for an automatic kickoff, it says so on the PR
-    /// (``announceReviewBudgetSpent(prURL:repoSlug:started:budget:backend:)``)
+    /// Past the budget for a kickoff the budget binds, it says so on the PR
+    /// (``announceReviewBudgetSpent(prURL:repoSlug:started:budget:backend:now:)``)
     /// and returns nil without calling `retireStaleRound`: a refused kickoff
     /// must not end the round that is there. Otherwise it retires the stale
     /// round, then returns the round to start and its budget.
@@ -159,14 +179,14 @@ extension ReviewSessionController {
     /// reusing a live round never reaches here and counts nothing.
     func openReviewRound(
         prURL: String, repoSlug: String, labels: [String], origin: ReviewKickoffOrigin,
-        backend: CodeBackend?, retireStaleRound: () -> Void
+        backend: CodeBackend?, now: Date = Date(), retireStaleRound: () -> Void
     ) async -> (round: Int, budget: Int)? {
         switch reviewRoundGate(prURL: prURL, labels: labels, origin: origin) {
         case .spent(let started, let budget):
             Self.logKickoff(
                 "budgetSpent", "\(prURL) \(started) of \(budget) rounds started; \(origin.rawValue) round not started")
             await announceReviewBudgetSpent(
-                prURL: prURL, repoSlug: repoSlug, started: started, budget: budget, backend: backend)
+                prURL: prURL, repoSlug: repoSlug, started: started, budget: budget, backend: backend, now: now)
             return nil
         case .start(let round, let budget):
             retireStaleRound()
@@ -179,25 +199,33 @@ extension ReviewSessionController {
     /// it is not an approval. Crow never sets `crow/review` here, so a
     /// self-review's merge gate stays shut.
     ///
-    /// Once per budget: the ledger records the budget before the calls go out,
-    /// so a slow or failing call is never repeated on every poll. A failed call
-    /// is logged; the round still doesn't start.
+    /// Once per budget, and only once it has said so: the ledger records the
+    /// budget when the comment posts. While the calls run, and for
+    /// ``ReviewRoundBudget/noticeRetryInterval`` after they fail,
+    /// ``spentNoticeRetryAfter`` holds the PR, so a failing call isn't
+    /// repeated on every poll. A label Crow can't add (no triage rights on
+    /// someone else's repo) doesn't stop the comment, which says so. With no
+    /// code backend nothing could ever post, so the notice is recorded as
+    /// given. Either way the round doesn't start.
     func announceReviewBudgetSpent(
-        prURL: String, repoSlug: String, started: Int, budget: Int, backend: CodeBackend?
+        prURL: String, repoSlug: String, started: Int, budget: Int, backend: CodeBackend?, now: Date = Date()
     ) async {
         if reviewRoundLedger(forPRURL: prURL)?.spentNoticeBudget == budget {
             CrowLog.automation("[ReviewBudget] \(prURL) budget \(budget) spent (\(started) rounds); already said so")
             return
         }
-        updateReviewRounds(forPRURL: prURL) { ledger in
-            ledger.started = max(ledger.started, started)
-            ledger.spentNoticeBudget = budget
+        let key = Self.spentNoticeKey(prURL: prURL, budget: budget)
+        if let retryAfter = spentNoticeRetryAfter[key], now < retryAfter {
+            CrowLog.automation("[ReviewBudget] \(prURL) budget \(budget) spent; notice retries after \(retryAfter)")
+            return
         }
         CrowLog.automation("[ReviewBudget] \(prURL) budget \(budget) spent (\(started) rounds); no automatic round")
         guard let backend else {
             CrowLog.automation("[ReviewBudget] \(prURL) no code backend; label and comment skipped")
+            recordSpentNotice(prURL: prURL, budget: budget, now: now)
             return
         }
+        spentNoticeRetryAfter[key] = now.addingTimeInterval(ReviewRoundBudget.noticeRetryInterval)
         do {
             try await backend.ensureLabel(
                 repo: repoSlug, name: ReviewRoundBudget.needsHumanLabel,
@@ -208,16 +236,31 @@ extension ReviewSessionController {
             // for another reason can still be added.
             CrowLog.automation("[ReviewBudget] \(prURL) ensure label failed: \(error.localizedDescription)")
         }
+        var labeled = true
         do {
             try await backend.addLabel(prURL: prURL, name: ReviewRoundBudget.needsHumanLabel)
         } catch {
+            labeled = false
             CrowLog.automation("[ReviewBudget] \(prURL) add label failed: \(error.localizedDescription)")
         }
         do {
             try await backend.commentOnPR(
-                prURL: prURL, body: ReviewRoundBudget.spentComment(prURL: prURL, started: started, budget: budget))
+                prURL: prURL,
+                body: ReviewRoundBudget.spentComment(prURL: prURL, started: started, budget: budget, labeled: labeled))
         } catch {
-            CrowLog.automation("[ReviewBudget] \(prURL) comment failed: \(error.localizedDescription)")
+            CrowLog.automation(
+                "[ReviewBudget] \(prURL) comment failed, trying again in "
+                    + "\(Int(ReviewRoundBudget.noticeRetryInterval / 60)) minutes: \(error.localizedDescription)")
+            return
+        }
+        spentNoticeRetryAfter[key] = nil
+        recordSpentNotice(prURL: prURL, budget: budget, now: now)
+    }
+
+    /// Record that Crow said on `prURL` that `budget` is spent.
+    private func recordSpentNotice(prURL: String, budget: Int, now: Date) {
+        updateReviewRounds(forPRURL: prURL, now: now) { ledger in
+            ledger.spentNoticeBudget = budget
         }
     }
 }

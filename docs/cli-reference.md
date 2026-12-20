@@ -3069,6 +3069,8 @@ crow start-review --url "https://github.com/corveil/crow/pull/842" --runtime sdk
 
 Unlike `work-on-issue`, the URL is only checked for non-emptiness: it goes to `git clone` rather than terminal keystrokes. Returns `{"session_id": "..."}`.
 
+**It is your own round** ([crow#1816](https://github.com/corveil/crow/issues/1816)): it runs past the PR's [review round budget](automation.md#review-round-budget), and the PR's diff size then becomes the growth stop's new baseline, so the round never gets `--growth-stop` and can approve. That is the way past a budget spent or a growth stop. The MCP `start_review` tool gets neither: the budget binds it, and it leaves the baseline alone.
+
 **`--runtime sdk`** ([crow#1635](https://github.com/corveil/crow/issues/1635)) runs the review on the [SDK runtime](agent-runtime.md#reviews): its agent loads only your user settings, never the clone's `.claude/` settings, `CLAUDE.md`, `.mcp.json`, subagents or commands, and gets Crow's hooks and allowlist from `crowd`. It is refused before anything is cloned while the SDK runtime is off ("The SDK runtime is off: crow agents set --sdk-runtime true") or when the review agent isn't Claude Code. Without `--runtime`, a review gets `sdk` only when the SDK runtime is on, `--review-runtime` is `sdk` and the review agent is Claude Code; otherwise `terminal`. The `start-review` and `batch-start-review` RPCs take the same `runtime` param (one for the whole batch), and so does the MCP `start_review` tool.
 
 ### `crow start-work`

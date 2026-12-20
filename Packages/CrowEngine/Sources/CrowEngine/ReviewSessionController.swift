@@ -30,6 +30,10 @@ final class ReviewSessionController {
     /// SDK reviews whose kickoff (runner start and first message) is running
     /// now, so the startup re-drive never doubles one (crow#1635).
     var sdkKickoffsInFlight: Set<UUID> = []
+    /// "Budget spent" notices that failed to post (crow#1816), keyed by
+    /// ``ReviewSessionController/spentNoticeKey(prURL:budget:)``: when Crow
+    /// tries the PR again. In memory only: a `crowd` restart tries at once.
+    var spentNoticeRetryAfter: [String: Date] = [:]
     /// The review policy of the workspace claiming a repo slug, as a re-driven
     /// kickoff renders it (crow#1635). Tests inject one (ADR 0012).
     var reviewPolicy: (String) -> (blocking: [ReviewSeverity], instructions: String?) = { slug in
@@ -57,10 +61,11 @@ final class ReviewSessionController {
     /// An explicit `sdk` it can't use creates nothing (the RPCs refuse it
     /// first, with the reason: `SessionService.reviewRuntime(requested:settings:)`).
     ///
-    /// `origin` says who asked (crow#1816). An automatic kickoff (a requested
-    /// review or a self-review) starts no round past the PR's review round
-    /// budget: it says so on the PR and returns nil. The operator's own
-    /// request (the default) always runs.
+    /// `origin` says who asked (crow#1816). A kickoff the budget binds (a
+    /// requested review, a self-review, or MCP `start_review`) starts no
+    /// round past the PR's review round budget: it says so on the PR and
+    /// returns nil. The operator's own request (the default) always runs, and
+    /// takes the PR's size now as the growth stop's new baseline.
     @discardableResult
     public func createReviewSession(
         prURL: String, selectAfterCreate: Bool = false, runtime requestedRuntime: AgentRuntime? = nil,
@@ -218,9 +223,10 @@ final class ReviewSessionController {
         let (round, roundBudget) = opened
         // What the round is told about itself: its number, the diff size, the
         // growth stop's baseline and whether the stop fired, all from crowd's
-        // ledger and this fetch, never from the PR body.
+        // ledger and this fetch, never from the PR body. An operator round
+        // measures from its own size.
         let roundArguments = reviewRoundArguments(
-            prURL: prURL, round: round, budget: roundBudget, diffLines: prMetadata.diffLines)
+            prURL: prURL, round: round, budget: roundBudget, diffLines: prMetadata.diffLines, origin: origin)
         if roundArguments.growthStop {
             Self.logKickoff("growthStop", "\(prURL) round \(round): \(roundArguments.rendered)")
         }
@@ -342,8 +348,11 @@ final class ReviewSessionController {
         // session's link, on every other `.pr` link to the PR (the owning
         // work session's included) and in the store's per-PR map, so neither
         // a restart nor the retention reaper resets the count. The PR's first
-        // measured round also records the growth stop's baseline.
-        recordReviewRoundStarted(prURL: prURL, round: round, baseline: roundArguments.baseline)
+        // measured round records the growth stop's baseline, and an operator
+        // round replaces it.
+        recordReviewRoundStarted(
+            prURL: prURL, round: round, baseline: roundArguments.baseline,
+            replacingBaseline: roundArguments.replacesBaseline)
 
         // Select the new session
         if selectAfterCreate {

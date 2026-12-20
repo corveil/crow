@@ -54,10 +54,25 @@ struct ReviewRoundBudgetTests {
         #expect(ReviewRoundBudget.gate(started: 9, labels: [], origin: .operator) == .start(round: 10, budget: 3))
     }
 
-    @Test func onlyTheOperatorIsNotAutomatic() {
-        #expect(ReviewKickoffOrigin.requested.isAutomatic)
-        #expect(ReviewKickoffOrigin.selfReview.isAutomatic)
-        #expect(!ReviewKickoffOrigin.operator.isAutomatic)
+    @Test func onlyTheOperatorIsNotBoundByTheBudget() {
+        #expect(ReviewKickoffOrigin.requested.isBoundByBudget)
+        #expect(ReviewKickoffOrigin.selfReview.isBoundByBudget)
+        #expect(ReviewKickoffOrigin.mcp.isBoundByBudget)
+        #expect(!ReviewKickoffOrigin.operator.isBoundByBudget)
+    }
+
+    /// An agent's MCP `start_review` is not the operator: the budget stops
+    /// it like an automatic round.
+    @Test func mcpRoundStopsAtTheBudget() {
+        #expect(ReviewRoundBudget.gate(started: 2, labels: [], origin: .mcp) == .start(round: 3, budget: 3))
+        #expect(ReviewRoundBudget.gate(started: 3, labels: [], origin: .mcp) == .spent(started: 3, budget: 3))
+    }
+
+    @Test func onlyTheOperatorResetsTheGrowthBaseline() {
+        #expect(ReviewKickoffOrigin.operator.resetsGrowthBaseline)
+        #expect(!ReviewKickoffOrigin.requested.resetsGrowthBaseline)
+        #expect(!ReviewKickoffOrigin.selfReview.resetsGrowthBaseline)
+        #expect(!ReviewKickoffOrigin.mcp.resetsGrowthBaseline)
     }
 
     // MARK: - Held (the watcher's no-fetch skip)
@@ -78,6 +93,19 @@ struct ReviewRoundBudgetTests {
     @Test func highRiskLabelReleasesTheHold() {
         let ledger = ReviewRoundLedger(started: 3, spentNoticeBudget: 3)
         #expect(!ReviewRoundBudget.isHeld(ledger: ledger, labels: ["crow:high-risk"]))
+    }
+
+    /// A notice that failed to post holds the PR until its retry time, then
+    /// lets the kickoff through to try again.
+    @Test func failedNoticeHoldsUntilItsRetry() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let spent = ReviewRoundLedger(started: 3)
+        #expect(ReviewRoundBudget.isHeld(
+            ledger: spent, labels: [], noticeRetryAfter: now.addingTimeInterval(60), now: now))
+        #expect(!ReviewRoundBudget.isHeld(ledger: spent, labels: [], noticeRetryAfter: now, now: now))
+        // A retry never holds a PR whose budget isn't spent.
+        #expect(!ReviewRoundBudget.isHeld(
+            ledger: ReviewRoundLedger(started: 2), labels: [], noticeRetryAfter: now.addingTimeInterval(60), now: now))
     }
 
     // MARK: - What Crow says
@@ -113,13 +141,35 @@ struct ReviewRoundBudgetTests {
 
     @Test func roundArgumentsFromTheLedgerTakeTheBaselineFromRoundOne() {
         let ledger = ReviewRoundLedger(started: 1, baseline: ReviewDiffBaseline(round: 1, lines: 120))
-        let args = ReviewRoundArguments(round: 2, budget: 3, diffLines: 200, ledger: ledger)
-        #expect(args.baseline == ReviewDiffBaseline(round: 1, lines: 120))
-        #expect(args.growthStop)
+        for origin in [ReviewKickoffOrigin.requested, .selfReview, .mcp] {
+            let args = ReviewRoundArguments(round: 2, budget: 3, diffLines: 200, ledger: ledger, origin: origin)
+            #expect(args.baseline == ReviewDiffBaseline(round: 1, lines: 120))
+            #expect(args.growthStop)
+            #expect(!args.replacesBaseline)
+        }
         // No ledger yet: this round is the baseline, and nothing stops.
-        let first = ReviewRoundArguments(round: 1, budget: 3, diffLines: 200, ledger: nil)
+        let first = ReviewRoundArguments(round: 1, budget: 3, diffLines: 200, ledger: nil, origin: .requested)
         #expect(first.baseline == ReviewDiffBaseline(round: 1, lines: 200))
         #expect(!first.growthStop)
+        #expect(!first.replacesBaseline)
+    }
+
+    /// A round the operator starts is the way past a growth stop: its own
+    /// size is the new baseline, so it never stops, and it says to replace
+    /// the ledger's.
+    @Test func operatorRoundMeasuresFromItsOwnSize() {
+        let ledger = ReviewRoundLedger(started: 3, baseline: ReviewDiffBaseline(round: 1, lines: 120))
+        let args = ReviewRoundArguments(round: 4, budget: 3, diffLines: 400, ledger: ledger, origin: .operator)
+        #expect(args.baseline == ReviewDiffBaseline(round: 4, lines: 400))
+        #expect(!args.growthStop)
+        #expect(args.replacesBaseline)
+        #expect(args.rendered == "--round 4/3 --diff 400 --baseline 400@4")
+        // With no size from GitHub there is nothing to re-baseline at: the
+        // ledger's stands, and with no size the stop can't fire either.
+        let unmeasured = ReviewRoundArguments(round: 4, budget: 3, diffLines: nil, ledger: ledger, origin: .operator)
+        #expect(unmeasured.baseline == ReviewDiffBaseline(round: 1, lines: 120))
+        #expect(!unmeasured.growthStop)
+        #expect(!unmeasured.replacesBaseline)
     }
 
     @Test func baselineTokenRoundTrips() {
@@ -131,14 +181,41 @@ struct ReviewRoundBudgetTests {
         }
     }
 
-    /// The copies of a PR's ledger merge to the most rounds, the latest
-    /// notice and the earliest baseline.
+    /// The copies of a PR's ledger merge to the most rounds and otherwise
+    /// the newest copy, so a stale copy can't bring back a baseline an
+    /// operator round replaced.
     @Test func ledgerCopiesMerge() {
-        let link = ReviewRoundLedger(started: 2, baseline: ReviewDiffBaseline(round: 1, lines: 120))
-        let store = ReviewRoundLedger(started: 3, spentNoticeBudget: 3, baseline: ReviewDiffBaseline(round: 2, lines: 300))
-        #expect(link.merging(store) == ReviewRoundLedger(
-            started: 3, spentNoticeBudget: 3, baseline: ReviewDiffBaseline(round: 1, lines: 120)))
-        #expect(store.merging(link) == link.merging(store))
+        let earlier = Date(timeIntervalSince1970: 1_000)
+        let later = Date(timeIntervalSince1970: 2_000)
+        let stale = ReviewRoundLedger(
+            started: 5, baseline: ReviewDiffBaseline(round: 1, lines: 120), updatedAt: earlier)
+        let newest = ReviewRoundLedger(
+            started: 4, spentNoticeBudget: 3, baseline: ReviewDiffBaseline(round: 4, lines: 300), updatedAt: later)
+        let merged = ReviewRoundLedger(
+            started: 5, spentNoticeBudget: 3, baseline: ReviewDiffBaseline(round: 4, lines: 300), updatedAt: later)
+        #expect(stale.merging(newest) == merged)
+        #expect(newest.merging(stale) == merged)
+        // A copy with no date counts as the older; the newer fills in
+        // nothing it lacks from it.
+        let undated = ReviewRoundLedger(started: 1, spentNoticeBudget: 5, baseline: ReviewDiffBaseline(round: 1, lines: 9))
+        let dated = ReviewRoundLedger(started: 2, updatedAt: later)
+        #expect(undated.merging(dated) == ReviewRoundLedger(
+            started: 2, spentNoticeBudget: 5, baseline: ReviewDiffBaseline(round: 1, lines: 9), updatedAt: later))
+    }
+
+    /// The store's per-PR map keeps a PR for 90 days after Crow last wrote
+    /// it, and keeps an undated entry.
+    @Test func prunedDropsLedgersPastTheRetention() {
+        let now = Date(timeIntervalSince1970: 100_000_000)
+        let day: TimeInterval = 24 * 60 * 60
+        let map = [
+            "recent": ReviewRoundLedger(started: 1, updatedAt: now.addingTimeInterval(-89 * day)),
+            "edge": ReviewRoundLedger(started: 1, updatedAt: now.addingTimeInterval(-ReviewRoundLedger.retention)),
+            "old": ReviewRoundLedger(started: 1, updatedAt: now.addingTimeInterval(-91 * day)),
+            "undated": ReviewRoundLedger(started: 1),
+        ]
+        #expect(Set(ReviewRoundLedger.pruned(map, now: now).keys) == ["recent", "edge", "undated"])
+        #expect(ReviewRoundLedger.retention == 90 * day)
     }
 
     @Test func spentCommentSaysItIsNotAnApproval() {
@@ -150,7 +227,18 @@ struct ReviewRoundBudgetTests {
         #expect(body.contains("`crow/review`"))
         #expect(body.contains("`crow:needs-human`"))
         #expect(body.contains("crow start-review --url \(url)"))
+        #expect(body.contains("the size the growth stop measures from"))
         #expect(body.contains(ReviewRoundBudget.spentCommentMarker))
+        #expect(body.contains("has labeled the PR"))
+    }
+
+    /// A label Crow couldn't add isn't claimed.
+    @Test func spentCommentSaysWhenTheLabelFailed() {
+        let body = ReviewRoundBudget.spentComment(
+            prURL: "https://github.com/acme/app/pull/9", started: 3, budget: 3, labeled: false)
+        #expect(!body.contains("has labeled the PR"))
+        #expect(body.contains("could not label the PR `crow:needs-human`"))
+        #expect(body.contains("**This is not an approval.**"))
     }
 
     // MARK: - Cross-model choice
@@ -218,12 +306,15 @@ struct ReviewRoundBudgetTests {
         #expect(try JSONDecoder().decode(SessionLink.self, from: legacy).reviewRounds == nil)
     }
 
-    /// A ledger written before the baseline existed still decodes.
+    /// A ledger written before the baseline and its date existed still
+    /// decodes.
     @Test func ledgerWithoutABaselineDecodes() throws {
         let legacy = #"{"started": 2, "spentNoticeBudget": 3}"#.data(using: .utf8)!
         #expect(try JSONDecoder().decode(ReviewRoundLedger.self, from: legacy)
             == ReviewRoundLedger(started: 2, spentNoticeBudget: 3))
-        let full = ReviewRoundLedger(started: 1, baseline: ReviewDiffBaseline(round: 1, lines: 120))
+        let full = ReviewRoundLedger(
+            started: 1, baseline: ReviewDiffBaseline(round: 1, lines: 120),
+            updatedAt: Date(timeIntervalSince1970: 1_000_000))
         #expect(try JSONDecoder().decode(ReviewRoundLedger.self, from: JSONEncoder().encode(full)) == full)
     }
 }

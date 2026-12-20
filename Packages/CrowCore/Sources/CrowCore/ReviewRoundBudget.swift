@@ -14,33 +14,63 @@ public struct ReviewRoundLedger: Codable, Sendable, Equatable {
     /// Review rounds Crow has started on the PR, by any path: a requested
     /// review, a self-review, or the operator's `crow start-review`.
     public var started: Int
-    /// The budget in force when Crow last said the budget was spent (the
-    /// `crow:needs-human` label and the "review budget spent" comment). Nil
-    /// until then. A different budget, from `crow:high-risk` coming or going,
-    /// makes the notice due again.
+    /// The budget in force when Crow last said on the PR that the budget was
+    /// spent (its "review budget spent" comment posted). Nil until then. A
+    /// different budget, from `crow:high-risk` coming or going, makes the
+    /// notice due again.
     public var spentNoticeBudget: Int?
-    /// The PR's diff size the first time Crow started a round and could
-    /// measure it: round 1, unless the PR's first rounds ran before Crow
-    /// recorded sizes. The growth stop measures from it
-    /// (``ReviewGrowth/isStop(lines:baseline:round:)``). Nil until then.
+    /// The size the growth stop measures from
+    /// (``ReviewGrowth/isStop(lines:baseline:round:)``): the PR's diff size
+    /// in the first round Crow could measure it (round 1, unless the PR's
+    /// first rounds ran before Crow recorded sizes), replaced by the size in
+    /// each round the operator starts by hand
+    /// (``ReviewKickoffOrigin/resetsGrowthBaseline``). Nil until then.
     public var baseline: ReviewDiffBaseline?
+    /// When Crow last wrote the ledger. The store's per-PR map drops a PR
+    /// Crow hasn't touched for ``retention`` (``pruned(_:now:)``). Nil on a
+    /// ledger written before Crow recorded it.
+    public var updatedAt: Date?
 
-    public init(started: Int, spentNoticeBudget: Int? = nil, baseline: ReviewDiffBaseline? = nil) {
+    public init(
+        started: Int, spentNoticeBudget: Int? = nil, baseline: ReviewDiffBaseline? = nil, updatedAt: Date? = nil
+    ) {
         self.started = started
         self.spentNoticeBudget = spentNoticeBudget
         self.baseline = baseline
+        self.updatedAt = updatedAt
     }
 
-    /// This ledger and `other` as one: the most rounds, the latest notice,
-    /// and the earliest baseline. Crow writes every copy together, so the
-    /// copies only differ when one was lost or written by an older Crow.
+    /// This ledger and `other` as one: the most rounds, and otherwise the
+    /// copy Crow wrote last, filling in what it lacks from the other. Crow
+    /// writes every copy together, so the copies only differ when one was
+    /// lost, or sits on a link that was added or restored after the other
+    /// was written. The newest copy wins the baseline, so an older copy can't
+    /// bring back a baseline an operator round replaced. A copy with no
+    /// `updatedAt` counts as the older one.
     public func merging(_ other: ReviewRoundLedger) -> ReviewRoundLedger {
-        let notices = [spentNoticeBudget, other.spentNoticeBudget].compactMap { $0 }
-        let baselines = [baseline, other.baseline].compactMap { $0 }
+        let otherIsNewer = (other.updatedAt ?? .distantPast) > (updatedAt ?? .distantPast)
+        let (newer, older) = otherIsNewer ? (other, self) : (self, other)
         return ReviewRoundLedger(
             started: max(started, other.started),
-            spentNoticeBudget: notices.max(),
-            baseline: baselines.min { $0.round < $1.round })
+            spentNoticeBudget: newer.spentNoticeBudget ?? older.spentNoticeBudget,
+            baseline: newer.baseline ?? older.baseline,
+            updatedAt: newer.updatedAt ?? older.updatedAt)
+    }
+
+    /// How long the store's per-PR map keeps a PR Crow hasn't written to:
+    /// 90 days. A session that still links the PR keeps its own copy on the
+    /// link; once the reaper has deleted those too, a PR Crow comes back to
+    /// after this long starts its count over.
+    public static let retention: TimeInterval = 90 * 24 * 60 * 60
+
+    /// `ledgers` without the entries Crow last wrote more than ``retention``
+    /// before `now`. An entry with no `updatedAt` is kept.
+    public static func pruned(_ ledgers: [String: ReviewRoundLedger], now: Date) -> [String: ReviewRoundLedger] {
+        let cutoff = now.addingTimeInterval(-retention)
+        return ledgers.filter { _, ledger in
+            guard let updatedAt = ledger.updatedAt else { return true }
+            return updatedAt >= cutoff
+        }
     }
 }
 
@@ -104,24 +134,41 @@ public struct ReviewRoundArguments: Sendable, Equatable {
     public var baseline: ReviewDiffBaseline?
     /// Whether the diff has grown past the stop since the baseline.
     public var growthStop: Bool
+    /// Whether this round's size replaces the PR's baseline: a round the
+    /// operator starts, measured (``ReviewKickoffOrigin/resetsGrowthBaseline``).
+    /// Otherwise the round records ``baseline`` only when the PR has none.
+    public var replacesBaseline: Bool
 
-    public init(round: Int, budget: Int, diffLines: Int?, baseline: ReviewDiffBaseline?, growthStop: Bool) {
+    public init(
+        round: Int, budget: Int, diffLines: Int?, baseline: ReviewDiffBaseline?, growthStop: Bool,
+        replacesBaseline: Bool = false
+    ) {
         self.round = round
         self.budget = budget
         self.diffLines = diffLines
         self.baseline = baseline
         self.growthStop = growthStop
+        self.replacesBaseline = replacesBaseline
     }
 
-    /// The arguments for a round, from the PR's ledger before it starts and
-    /// its diff size now. The first round Crow can measure records the
-    /// baseline (see ``ReviewRoundLedger/baseline``).
-    public init(round: Int, budget: Int, diffLines: Int?, ledger: ReviewRoundLedger?) {
-        let baseline = ledger?.baseline ?? diffLines.map { ReviewDiffBaseline(round: round, lines: $0) }
+    /// The arguments for a round, from the PR's ledger before it starts, its
+    /// diff size now and who asked for it. The first round Crow can measure
+    /// records the baseline (see ``ReviewRoundLedger/baseline``). A round
+    /// the operator starts measures from its own size: it is the operator
+    /// accepting the diff as it is now, so it never gets the growth stop, and
+    /// later rounds measure from it.
+    public init(
+        round: Int, budget: Int, diffLines: Int?, ledger: ReviewRoundLedger?, origin: ReviewKickoffOrigin
+    ) {
+        let measuredHere = diffLines.map { ReviewDiffBaseline(round: round, lines: $0) }
+        let replaces = origin.resetsGrowthBaseline && measuredHere != nil
+        let baseline = replaces ? measuredHere : (ledger?.baseline ?? measuredHere)
         let stop = diffLines.flatMap { lines in
             baseline.map { ReviewGrowth.isStop(lines: lines, baseline: $0, round: round) }
         } ?? false
-        self.init(round: round, budget: budget, diffLines: diffLines, baseline: baseline, growthStop: stop)
+        self.init(
+            round: round, budget: budget, diffLines: diffLines, baseline: baseline, growthStop: stop,
+            replacesBaseline: replaces)
     }
 
     /// `--round 2/3 --diff 190 --baseline 120@1 --growth-stop`. `--diff` and
@@ -136,8 +183,9 @@ public struct ReviewRoundArguments: Sendable, Equatable {
     }
 }
 
-/// Who asked for a review round. Only automatic rounds count against the
-/// budget's stop; the operator's own request always runs.
+/// Who asked for a review round. The budget stops every round but the
+/// operator's own, which always runs and also resets the growth stop's
+/// baseline.
 public enum ReviewKickoffOrigin: String, Sendable, Equatable {
     /// The auto-review watcher, for a review request in an `autoReviewRepos`
     /// repo.
@@ -145,12 +193,19 @@ public enum ReviewKickoffOrigin: String, Sendable, Equatable {
     /// The self-review kickoff, for the viewer's own PR in a `selfReviewRepos`
     /// repo (CROW-1767).
     case selfReview
-    /// The operator: `crow start-review`, the Reviews board, or MCP
-    /// `start_review`.
+    /// An agent through the Crow MCP server's `start_review` tool. An agent
+    /// asking is not the operator deciding, so the budget binds it.
+    case mcp
+    /// The operator: `crow start-review` or the Reviews board.
     case `operator`
 
-    /// Whether Crow started the round by itself, so the budget can stop it.
-    public var isAutomatic: Bool { self != .operator }
+    /// Whether the budget can stop the round: every origin but the operator.
+    public var isBoundByBudget: Bool { self != .operator }
+
+    /// Whether the round's diff size becomes the PR's new growth-stop
+    /// baseline: only the operator's. Starting a round by hand is the
+    /// documented way past a growth stop.
+    public var resetsGrowthBaseline: Bool { self == .operator }
 }
 
 /// How many review rounds Crow starts on a PR by itself (crow#1816).
@@ -158,9 +213,9 @@ public enum ReviewKickoffOrigin: String, Sendable, Equatable {
 /// The budget is ``standardBudget`` rounds, or ``highRiskBudget`` when the PR
 /// carries ``highRiskLabel`` (the review skill adds it in round 1 to a change
 /// that touches security, auth, permissions, data loss or concurrency). Past
-/// the budget Crow starts no further automatic or self-review round, labels
-/// the PR ``needsHumanLabel`` and says so on the PR. Hitting the limit is
-/// **not** approval: Crow never sets the `crow/review` status for it, so a
+/// the budget Crow starts no further requested, self-review or MCP round,
+/// labels the PR ``needsHumanLabel`` and says so on the PR. Hitting the limit
+/// is **not** approval: Crow never sets the `crow/review` status for it, so a
 /// self-review's merge gate stays shut. A round the operator starts by hand
 /// still runs.
 public enum ReviewRoundBudget {
@@ -177,6 +232,10 @@ public enum ReviewRoundBudget {
         "A reviewer and the author disagree on a finding; a human decides"
     /// Marks Crow's "review budget spent" comment, so it can be found again.
     public static let spentCommentMarker = "<!-- crow:review-budget-spent -->"
+    /// How long Crow waits before it tries again to post a "budget spent"
+    /// notice that failed. The PR stays held meanwhile, so a failing `gh`
+    /// call isn't repeated on every poll.
+    public static let noticeRetryInterval: TimeInterval = 60 * 60
 
     /// The budget for a PR with these label names. Matched case-insensitively,
     /// as GitHub matches label names.
@@ -190,8 +249,8 @@ public enum ReviewRoundBudget {
         /// Start round `round` of `budget`. Past the budget only for the
         /// operator, whose request always runs.
         case start(round: Int, budget: Int)
-        /// An automatic round was asked for, and `started` rounds already used
-        /// the `budget`. Start nothing.
+        /// A round the budget binds was asked for, and `started` rounds
+        /// already used the `budget`. Start nothing.
         case spent(started: Int, budget: Int)
     }
 
@@ -199,34 +258,44 @@ public enum ReviewRoundBudget {
     /// started on the PR, and `labels` the PR's current label names.
     public static func gate(started: Int, labels: [String], origin: ReviewKickoffOrigin) -> Gate {
         let budget = budget(labels: labels)
-        if origin.isAutomatic && started >= budget {
+        if origin.isBoundByBudget && started >= budget {
             return .spent(started: started, budget: budget)
         }
         return .start(round: started + 1, budget: budget)
     }
 
     /// Whether an automatic kickoff for this PR can be skipped before anything
-    /// is fetched: the budget is spent and Crow has already said so for this
-    /// budget. Without it the auto-review watcher would fetch the PR every
-    /// poll only to stop again. A new label set (`crow:high-risk` added) makes
-    /// the budget differ, and the kickoff goes through to decide again.
-    public static func isHeld(ledger: ReviewRoundLedger?, labels: [String]) -> Bool {
+    /// is fetched: the budget is spent, and Crow has said so for this budget
+    /// or is waiting to try again (`noticeRetryAfter`, later than `now`)
+    /// after the notice failed to post. Without it the auto-review watcher
+    /// would fetch the PR every poll only to stop again. A new label set
+    /// (`crow:high-risk` added) makes the budget differ, and the kickoff goes
+    /// through to decide again.
+    public static func isHeld(
+        ledger: ReviewRoundLedger?, labels: [String], noticeRetryAfter: Date? = nil, now: Date = Date()
+    ) -> Bool {
         guard let ledger else { return false }
         let budget = budget(labels: labels)
-        return ledger.started >= budget && ledger.spentNoticeBudget == budget
+        guard ledger.started >= budget else { return false }
+        if ledger.spentNoticeBudget == budget { return true }
+        return noticeRetryAfter.map { now < $0 } ?? false
     }
 
     /// The comment Crow posts on a PR whose budget is spent. It is Crow's
     /// verdict on the loop, not on the code, and it says plainly that it is
-    /// not an approval.
-    public static func spentComment(prURL: String, started: Int, budget: Int) -> String {
+    /// not an approval. `labeled` is whether Crow could add
+    /// ``needsHumanLabel`` (it needs triage rights on the repo).
+    public static func spentComment(prURL: String, started: Int, budget: Int, labeled: Bool = true) -> String {
         let rounds = started == 1 ? "1 review round" : "\(started) review rounds"
+        let label = labeled
+            ? "has labeled the PR `\(needsHumanLabel)`"
+            : "could not label the PR `\(needsHumanLabel)` (that needs triage rights on this repo)"
         return """
         ## Crow review: budget spent
 
         Crow has started \(rounds) on this pull request, and its budget is \(budget). It will not start another review by itself.
 
-        **This is not an approval.** Crow has not set `crow/review` for this head, and has labeled the PR `\(needsHumanLabel)`: a person decides what happens next. Review it yourself, or start one more round by hand with `crow start-review --url \(prURL)`.
+        **This is not an approval.** Crow has not set `crow/review` for this head, and \(label): a person decides what happens next. Review it yourself, or start one more round by hand with `crow start-review --url \(prURL)`. A round you start by hand also takes the diff as it is now as the size the growth stop measures from, so that round can approve.
 
         A change that touches security, auth, permissions, data loss or concurrency gets a budget of \(highRiskBudget) when it carries `\(highRiskLabel)`.
 

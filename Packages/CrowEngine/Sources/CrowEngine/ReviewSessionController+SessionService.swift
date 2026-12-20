@@ -17,9 +17,9 @@ extension SessionService {
     }
 
     /// Whether an automatic review kickoff of `prURL` can be dropped without
-    /// a fetch: its review round budget is spent and Crow has said so on the
-    /// PR (crow#1816). `labels` are the PR's label names as the caller
-    /// already holds them.
+    /// a fetch: its review round budget is spent, and Crow has said so on the
+    /// PR or is waiting to try a failed notice again (crow#1816). `labels`
+    /// are the PR's label names as the caller already holds them.
     public func automaticReviewHeld(prURL: String, labels: [String]) -> Bool {
         review.automaticReviewHeld(prURL: prURL, labels: labels)
     }
