@@ -218,6 +218,63 @@ public struct StartReview: ParsableCommand {
     }
 }
 
+/// `crow start-work` — sets up a work session for one ticket URL in `crowd`,
+/// with no LLM (crow#1803): what `/crow-workspace <url>` does, run as code.
+/// Prints `setup.sh`'s JSON and exits 1 when its `status` is `error`.
+public struct StartWork: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "start-work",
+        abstract: "Set up a work session for a ticket URL, with no LLM (deterministic /crow-workspace)",
+        discussion: """
+        Parses the GitHub, GitLab or Jira ticket URL, finds the workspace and \
+        clone, fetches the ticket, its default branch and any open PR, renders \
+        the skill's prompt, and runs the crow-workspace setup.sh. Names are \
+        fixed: {repo}-{number}-{slug}, the slug being the title's first four \
+        non-stopwords; an existing PR's branch is used as is. --explore starts \
+        an exploration session. --unattended embeds only comments from the \
+        repo's owners, members and collaborators, the ticket's author and you. \
+        --runtime terminal|sdk is passed to setup.sh. The output is setup.sh's \
+        JSON (status ok with session_id, terminal_id, runtime, worktree_path \
+        and branch; or status error with step, message and partial), plus \
+        retries, the known errors retried on the way. Exits 1 on status error.
+        """
+    )
+
+    @Option(name: .long, help: "Ticket / issue URL (GitHub, GitLab or Jira)") var url: String
+    @Flag(name: .long, help: "Start an exploration session (maps the ticket, no edits)") var explore = false
+    @Flag(name: .long, help: "Embed only trusted comments, as a label-started session does") var unattended = false
+    @Option(name: .long, help: "How the agent runs: terminal or sdk. Defaults to the configured runtime.")
+    var runtime: String?
+
+    public init() {}
+
+    var trimmedURL: String { url.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    public func validate() throws {
+        guard !trimmedURL.isEmpty else { throw ValidationError("--url must not be blank.") }
+        if let runtime, !["terminal", "sdk"].contains(runtime) {
+            throw ValidationError("runtime must be one of: terminal, sdk")
+        }
+    }
+
+    /// The `start-work` payload, split out so the wire shape is assertable.
+    func sentParams() -> [String: JSONValue] {
+        var params: [String: JSONValue] = [
+            "url": .string(trimmedURL), "explore": .bool(explore), "unattended": .bool(unattended),
+        ]
+        if let runtime { params["runtime"] = .string(runtime) }
+        return params
+    }
+
+    public func run() throws {
+        // It fetches the ticket, runs setup.sh (git fetch, worktree, session,
+        // agent launch) and may retry it: well past the board's 60 s.
+        let result = try rpc("start-work", params: sentParams(), timeoutSeconds: 300)
+        printJSON(result)
+        if result["status"]?.stringValue == "error" { throw ExitCode.failure }
+    }
+}
+
 /// `crow create-manager` — spawns an additional Manager session, named with the
 /// lowest unused "Manager N" (or `--name`). Same behavior as the sidebar's `+`
 /// button. `--prompt` / `--prompt-file` seed its first prompt as argv, the way

@@ -190,6 +190,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow skin remove`](#crow-skin-remove) | Remove a custom skin (built-ins cannot be removed) |
 | [`crow start-agent`](#crow-start-agent) | Start an SDK session's agent with its first prompt |
 | [`crow start-review`](#crow-start-review) | Start a review session for a pull request |
+| [`crow start-work`](#crow-start-work) | Set up a work session for a ticket URL, with no LLM (deterministic /crow-workspace) |
 | [`crow stop-agent-task`](#crow-stop-agent-task) | Stop one background task of an SDK session (a command, Monitor or subagent), or all of them |
 | [`crow telemetry`](#crow-telemetry) | View or change session-analytics collection |
 | [`crow telemetry get`](#crow-telemetry-get) | Show the current telemetry settings |
@@ -3217,6 +3218,25 @@ crow start-review --url <url> [--runtime <runtime>]
 | --- | --- | --- | --- |
 | `--url` | `<url>` | yes | Pull request URL |
 | `--runtime` | `<runtime>` | no | How the review agent runs: terminal or sdk. Defaults to the runtime set for reviews. |
+
+---
+
+## `crow start-work`
+
+Set up a work session for a ticket URL, with no LLM (deterministic /crow-workspace).
+
+```
+crow start-work --url <url> [--explore] [--unattended] [--runtime <runtime>]
+```
+
+Parses the GitHub, GitLab or Jira ticket URL, finds the workspace and clone, fetches the ticket, its default branch and any open PR, renders the skill's prompt, and runs the crow-workspace setup.sh. Names are fixed: {repo}-{number}-{slug}, the slug being the title's first four non-stopwords; an existing PR's branch is used as is. --explore starts an exploration session. --unattended embeds only comments from the repo's owners, members and collaborators, the ticket's author and you. --runtime terminal|sdk is passed to setup.sh. The output is setup.sh's JSON (status ok with session_id, terminal_id, runtime, worktree_path and branch; or status error with step, message and partial), plus retries, the known errors retried on the way. Exits 1 on status error.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--url` | `<url>` | yes | Ticket / issue URL (GitHub, GitLab or Jira) |
+| `--explore` | — | no | Start an exploration session (maps the ticket, no edits) |
+| `--unattended` | — | no | Embed only trusted comments, as a label-started session does |
+| `--runtime` | `<runtime>` | no | How the agent runs: terminal or sdk. Defaults to the configured runtime. |
 
 ---
 

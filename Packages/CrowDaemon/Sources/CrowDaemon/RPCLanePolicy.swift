@@ -155,6 +155,11 @@ enum RPCLanePolicy {
         // against. Laning it would convert that early return into a wait and
         // make a timeout more likely, not less.
         "refresh-tickets": .concurrent,
+        // Deterministic `/crow-workspace` (crow#1803): two starts of one
+        // ticket wait for each other, so the second finds the first's worktree
+        // and is refused instead of racing it to a second session. Different
+        // tickets run side by side, as parallel `setup.sh` runs do.
+        "start-work": .on("url"),
         "start-review": .fixed(.reviewKickoff),
         "batch-start-review": .fixed(.reviewKickoff),
         "quick-action": .on("session_id"),

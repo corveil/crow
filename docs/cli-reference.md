@@ -2999,6 +2999,34 @@ Unlike `work-on-issue`, the URL is only checked for non-emptiness: it goes to `g
 
 **`--runtime sdk`** ([crow#1635](https://github.com/corveil/crow/issues/1635)) runs the review on the [SDK runtime](agent-runtime.md#reviews): its agent loads only your user settings, never the clone's `.claude/` settings, `CLAUDE.md`, `.mcp.json`, subagents or commands, and gets Crow's hooks and allowlist from `crowd`. It is refused before anything is cloned while the SDK runtime is off ("The SDK runtime is off: crow agents set --sdk-runtime true") or when the review agent isn't Claude Code. Without `--runtime`, a review gets `sdk` only when the SDK runtime is on, `--review-runtime` is `sdk` and the review agent is Claude Code; otherwise `terminal`. The `start-review` and `batch-start-review` RPCs take the same `runtime` param (one for the whole batch), and so does the MCP `start_review` tool.
 
+### `crow start-work`
+
+Set up a work session for one ticket URL in `crowd`, with no LLM ([crow#1803](https://github.com/corveil/crow/issues/1803), part of [#1802](https://github.com/corveil/crow/issues/1802)). It does what `/crow-workspace <url>` does, as code: parse the GitHub, GitLab or Jira URL; find the workspace and clone (the workspace that claims the repo, else the one folder holding a clone of it, else `defaults.managerWorkspace` among several); fetch the ticket, its comments, the default branch and any open PR; render the skill's prompt to `{devRoot}/.claude/prompts/crow-prompt-{session}.md`; and run the `crow-workspace` `setup.sh`. Nothing routes here yet: the board's Start Working still types `/crow-workspace` into the Manager.
+
+```bash
+crow start-work --url "https://github.com/corveil/crow/issues/1803"
+crow start-work --url "https://github.com/corveil/crow/issues/1803" --explore --runtime sdk
+crow start-work --url "https://acme.atlassian.net/browse/MAXX-6859" --unattended
+```
+
+| Flag            | Required | Description |
+| --------------- | -------- | ----------- |
+| `--url`         | yes      | Issue URL (GitHub, GitLab) or Jira browse URL / key. Pull and merge request URLs are refused |
+| `--explore`     | no       | An exploration session: the explore prompt, `-explore` names, never the PR's branch |
+| `--unattended`  | no       | Embed only comments from `OWNER`, `MEMBER` or `COLLABORATOR`, the ticket's (or PR's) author, and you; each other comment becomes a "withheld" line. GitLab and Jira embed none |
+| `--runtime`     | no       | `terminal` or `sdk`, passed to `setup.sh` |
+
+Names are deterministic. The slug is the title lowercased, accents folded, punctuation as word breaks, stopwords dropped, the first four words joined with `-`, capped at 40 characters on a word boundary. The session and worktree are `{repo}-{number}-{slug}` (Jira: `{repo}-{key}-{slug}`), the branch `feature/` plus that; an empty slug gives `{repo}-{number}`. With an open PR (of several, the one whose branch names the issue number; one alone is used as is) the PR's `headRefName` is the branch. A worktree path that already exists is refused before `setup.sh` runs.
+
+The output is `setup.sh`'s JSON plus `retries`, and the exit code is 1 on `status: error`:
+
+```json
+{"status": "ok", "session_id": "…", "terminal_id": "…", "runtime": "terminal", "worktree_path": "…", "branch": "feature/crow-1803-deterministic-start-work-crowd", "retries": []}
+{"status": "error", "step": "resolve_workspace", "message": "No clone of acme/api in any workspace folder …", "partial": {}, "retries": []}
+```
+
+Steps of its own are `parse_url`, `parse_args`, `resolve_workspace`, `fetch_ticket`, `resolve_names`, `write_prompt` and `setup` (no JSON from the script); the rest are `setup.sh`'s. Each known error is retried once and named in `retries`: `crow-1218-missing-worktree` (re-run with `--session-id`), `branch-checked-out` (the other worktree is clean and matches origin, so it is switched to a detached HEAD first), `partial-session` (resume with `--session-id` after `set_ticket`, `add_worktree` or `new_terminal`). Jira tickets are read over its REST API with the credential from Settings → Automation, and only from the matched workspace's Jira site: a browse URL on any other host is refused. A GitLab URL binds a clone only when the clone's `origin` is on the URL's host, and `glab` is aimed at that host.
+
 ### `crow review restrip`
 
 Remove PR-supplied harness config from a review session's clone (CROW-1492). The review skill and the re-review prompt run it right after `gh pr checkout`, which restores the PR head's `.cursor/`, `.grok/`, `.agents/`, `.gemini/`, `.muse/`, `.codex/`, `.mcp.json`, `.claude/settings.json` and `.claude/settings.local.json` into the live session (CROW-960).

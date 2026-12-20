@@ -360,6 +360,9 @@ public enum ParityLedger {
         .write("work-on-issue", cli: "work-on-issue", mcp: .write(scope: .sessionsSpawn)),
         .write("batch-work-on-issues", cli: "batch-work-on-issues"),
         .write("start-review", cli: "start-review", mcp: .write(scope: .sessionsSpawn)),
+        // Deterministic `/crow-workspace <url>` in crowd (crow#1803). Not on
+        // MCP yet: #1802 routes `start_work` through it behind a flag.
+        .write("start-work", cli: "start-work"),
         // `create-manager --runtime terminal|sdk` (crow#1634) is a param of
         // the same verb.
         .write("create-manager", cli: "create-manager", mcp: .write(scope: .sessionsSpawn)),
