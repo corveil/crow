@@ -113,6 +113,19 @@ import Testing
     #expect(clearParams["self_review_repos"] == nil)
 }
 
+@Test func workspaceCrossModelReviewFlagMapsToParams() throws {
+    let on = try WorkspaceEdit.parse(["--workspace", "rm", "--cross-model-review", "true"])
+    #expect(on.fields.hasAnyField)
+    #expect(try on.fields.paramsJSON()["cross_model_review"] == .bool(true))
+
+    let off = try WorkspaceEdit.parse(["--workspace", "rm", "--cross-model-review", "false"])
+    #expect(off.fields.hasAnyField)
+    #expect(try off.fields.paramsJSON()["cross_model_review"] == .bool(false))
+
+    let untouched = try WorkspaceEdit.parse(["--workspace", "rm", "--custom-instructions", "x"])
+    #expect(try untouched.fields.paramsJSON()["cross_model_review"] == nil)
+}
+
 @Test func workspaceMergeWithoutReviewFlagsMapToParams() throws {
     let cmd = try WorkspaceEdit.parse([
         "--workspace", "rm",

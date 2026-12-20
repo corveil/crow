@@ -595,7 +595,7 @@ struct ReviewVerdictPolicyTests {
     /// The template trims what repeats every review: no Summary Table, a
     /// one-line Tenant effect when tenancy is n/a (Step 5a still requires the
     /// section), optional Strengths. A disputed finding gets its own section and
-    /// the `crow:needs-human` step.
+    /// the `crow:needs-human` step, and so does a growth stop (crow#1816).
     @Test func expandedSkillTrimsTheFixedTemplateSections() throws {
         let skill = try Self.realSkill()
         let expanded = ReviewVerdictPolicy.expand(skill, blocking: ReviewSeverity.defaultBlocking)
@@ -605,7 +605,7 @@ struct ReviewVerdictPolicyTests {
         #expect(expanded.contains("**No section** ⇒ do not post."))
         #expect(expanded.contains("- **Strengths:** [optional — only when something is worth calling out]"))
         #expect(!expanded.contains("**Strengths:**\n- [Positive security aspects]"))
-        #expect(expanded.contains("### Needs a human (only when a finding is handed off)"))
+        #expect(expanded.contains("### Needs a human (only when a finding is handed off, or on a growth stop)"))
         #expect(expanded.contains("### Step 5d: Add `crow:needs-human` after a hand-off (CROW-1511)"))
         #expect(expanded.contains("gh label create \"crow:needs-human\" --repo \"$REPO\""))
         #expect(expanded.contains("gh pr edit \"$PR\" --add-label \"crow:needs-human\""))

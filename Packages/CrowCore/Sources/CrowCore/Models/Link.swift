@@ -19,6 +19,12 @@ public struct SessionLink: Identifiable, Codable, Sendable {
     /// make the watcher forget a hand-off and type the same prompt again.
     /// Optional so older `store.json` files still decode.
     public var autoRebaseConflictHandoff: AutoRebaseConflictHandoff?
+    /// The review rounds Crow has started on this PR (crow#1816). Only ever
+    /// set on a `.pr` link: the owning work session's and each review
+    /// session's. Kept in `store.json`, like ``autoRebaseConflictHandoff``, so
+    /// a `crowd` restart can't reset the round budget. Optional so older
+    /// `store.json` files still decode.
+    public var reviewRounds: ReviewRoundLedger?
     /// `secondary` for a page the session produced or pointed at (crow#1757).
     /// Nil means primary, which is what every link stored before then is.
     public var role: LinkRole?
@@ -36,6 +42,7 @@ public struct SessionLink: Identifiable, Codable, Sendable {
         url: String,
         linkType: LinkType,
         autoRebaseConflictHandoff: AutoRebaseConflictHandoff? = nil,
+        reviewRounds: ReviewRoundLedger? = nil,
         role: LinkRole? = nil,
         pinned: Bool? = nil,
         hidden: Bool? = nil
@@ -46,6 +53,7 @@ public struct SessionLink: Identifiable, Codable, Sendable {
         self.url = url
         self.linkType = linkType
         self.autoRebaseConflictHandoff = autoRebaseConflictHandoff
+        self.reviewRounds = reviewRounds
         self.role = role
         self.pinned = pinned
         self.hidden = hidden

@@ -621,19 +621,65 @@ public struct GitHubCodeBackend: CodeBackend {
     public func fetchPRMetadata(prURL: String) async throws -> PRMetadata {
         let output = try await shellRunner.run(
             "gh", "pr", "view", prURL,
-            "--json", "title,headRefName,headRefOid,baseRefName,number,author"
+            "--json", "title,headRefName,headRefOid,baseRefName,number,author,labels"
         )
-        guard let data = output.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let metadata = Self.parsePRMetadata(output) else {
             throw ProviderError.commandFailed("fetchPRMetadata: failed to parse `gh pr view` output")
         }
+        return metadata
+    }
+
+    /// Parse `gh pr view --json title,headRefName,headRefOid,baseRefName,number,author,labels`.
+    /// `labels` is an array of `{name, …}` objects; a missing one reads as no
+    /// labels (crow#1816).
+    static func parsePRMetadata(_ output: String) -> PRMetadata? {
+        guard let data = output.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        let labels = ((json["labels"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
         return PRMetadata(
             title: (json["title"] as? String) ?? "",
             number: (json["number"] as? Int) ?? 0,
             headRefName: (json["headRefName"] as? String) ?? "",
             headRefOid: (json["headRefOid"] as? String) ?? "",
             baseRefName: (json["baseRefName"] as? String) ?? "",
-            author: ((json["author"] as? [String: Any])?["login"] as? String) ?? ""
+            author: ((json["author"] as? [String: Any])?["login"] as? String) ?? "",
+            labels: labels
+        )
+    }
+
+    // MARK: - Review round budget (crow#1816)
+
+    public func ensureLabel(repo: String, name: String, color: String, description: String) async throws {
+        do {
+            _ = try await shellRunner.run(
+                "gh", "label", "create", name,
+                "--repo", repo,
+                "--color", color,
+                "--description", description
+            )
+        } catch ShellRunnerError.nonZeroExit(_, let output) where output.localizedCaseInsensitiveContains("already exists") {
+            return
+        }
+    }
+
+    public func addLabel(prURL: String, name: String) async throws {
+        // Direct argv from a temp directory, like `addReviewingLabel`: the
+        // review clone is untrusted PR code, and the daemon never labels from it.
+        _ = try await shellRunner.run(
+            args: ["gh", "pr", "edit", prURL, "--add-label", name],
+            env: [:],
+            cwd: NSTemporaryDirectory()
+        )
+    }
+
+    public func commentOnPR(prURL: String, body: String) async throws {
+        // Direct argv, never a shell: the body goes to `gh` as one argument.
+        _ = try await shellRunner.run(
+            args: ["gh", "pr", "comment", prURL, "--body", body],
+            env: [:],
+            cwd: NSTemporaryDirectory()
         )
     }
 }

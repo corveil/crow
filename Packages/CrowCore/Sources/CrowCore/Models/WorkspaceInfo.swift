@@ -40,6 +40,17 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
     /// older config decodes to) changes nothing: a review of your own PR still
     /// can't post.
     public var selfReviewRepos: [String]
+    /// Review a PR with an agent from the other model family (crow#1816).
+    ///
+    /// When on, a review of a PR whose owning local work session runs Claude
+    /// Code is run by Codex, and one whose session runs Codex by Claude Code,
+    /// so the reviewer is never the model family that wrote the code. A PR with
+    /// no local work session, or whose session runs another agent, gets the
+    /// configured review agent (`agentsByKind.review`, else the default) as
+    /// before. Resolved for the owning work session's workspace, the same way
+    /// its gateway is: the worktree path first, then the repo slug. Off (the
+    /// default, and what an older config decodes to) changes nothing.
+    public var crossModelReview: Bool
     public var customInstructions: String? // free-text instructions appended to session prompts
     /// Standing guidance for this workspace's **review** sessions (CROW-1340),
     /// rendered into the `crow-review-pr` brief as a `Workspace Review
@@ -161,6 +172,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         excludeReviewRepos: [String] = [],
         mergeWithoutReviewRepos: [String] = [],
         selfReviewRepos: [String] = [],
+        crossModelReview: Bool = false,
         customInstructions: String? = nil,
         reviewInstructions: String? = nil,
         reviewBlockingSeverities: [ReviewSeverity]? = nil,
@@ -184,6 +196,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.excludeReviewRepos = excludeReviewRepos
         self.mergeWithoutReviewRepos = mergeWithoutReviewRepos
         self.selfReviewRepos = selfReviewRepos
+        self.crossModelReview = crossModelReview
         self.customInstructions = customInstructions
         self.reviewInstructions = reviewInstructions
         self.reviewBlockingSeverities = reviewBlockingSeverities.map(ReviewSeverity.canonicalize)
@@ -214,6 +227,10 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
             try container.decodeIfPresent([String].self, forKey: .mergeWithoutReviewRepos) ?? []
         // Absent in every config written before CROW-1766: no repo self-reviews.
         selfReviewRepos = try container.decodeIfPresent([String].self, forKey: .selfReviewRepos) ?? []
+        // Absent in every config written before crow#1816: the configured
+        // review agent reviews every PR. `try?`: a wrong-typed value reads as
+        // off rather than failing the whole config.
+        crossModelReview = (try? container.decodeIfPresent(Bool.self, forKey: .crossModelReview)) ?? false
         customInstructions = try container.decodeIfPresent(String.self, forKey: .customInstructions)
         // Blank → nil: the web form saves an emptied textarea as `""`, and that
         // must mean "unset", not "render an empty section" (CROW-1340).
@@ -261,7 +278,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
     // ignores. That is how `sessionEnv` was being dropped (CROW-809).
     private enum CodingKeys: String, CodingKey {
         case id, name, provider, cli, host, alwaysInclude, autoReviewRepos, excludeReviewRepos, customInstructions
-        case reviewInstructions, reviewBlockingSeverities, mergeWithoutReviewRepos, selfReviewRepos
+        case reviewInstructions, reviewBlockingSeverities, mergeWithoutReviewRepos, selfReviewRepos, crossModelReview
         case taskProvider, jiraProjectKey, jiraJQL, jiraSite, jiraStatusMap, sessionEnv, uploadSessionLogs, gateway
         case prUpdateStrategy
     }

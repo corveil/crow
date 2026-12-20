@@ -56,9 +56,15 @@ final class ReviewSessionController {
     /// runs on the SDK only when the flag is on and its agent is Claude Code.
     /// An explicit `sdk` it can't use creates nothing (the RPCs refuse it
     /// first, with the reason: `SessionService.reviewRuntime(requested:settings:)`).
+    ///
+    /// `origin` says who asked (crow#1816). An automatic kickoff (a requested
+    /// review or a self-review) starts no round past the PR's review round
+    /// budget: it says so on the PR and returns nil. The operator's own
+    /// request (the default) always runs.
     @discardableResult
     public func createReviewSession(
-        prURL: String, selectAfterCreate: Bool = false, runtime requestedRuntime: AgentRuntime? = nil
+        prURL: String, selectAfterCreate: Bool = false, runtime requestedRuntime: AgentRuntime? = nil,
+        origin: ReviewKickoffOrigin = .operator
     ) async -> UUID? {
         // The duplicate/round guard lives *below*, after `fetchPRMetadata`,
         // because deciding it needs the PR's real head — see the note there.
@@ -88,14 +94,19 @@ final class ReviewSessionController {
         // detached prepareReviewClone can pick the right prompt-file content
         // — Claude reads a `/crow-review-pr` slash command; Cursor reads the
         // expanded SKILL.md body (#431).
-        let reviewAgentKind = appState.agentKind(for: .review)
+        //
+        // With the owning workspace's `crossModelReview` on, the agent is the
+        // other model family from the one the PR's work session runs
+        // (crow#1816), so it is resolved per PR, not once for every review.
+        let config = ConfigStore.loadConfig(devRoot: devRoot)
+        let reviewAgentKind = reviewAgentKind(forPRURL: prURL, config: config, devRoot: devRoot)
         // The runtime, sampled with the agent for the same reason: the clone's
         // prompt form and the session's launch must agree (crow#1635).
         let runtime: AgentRuntime
         do {
             runtime = try Self.reviewRuntime(
                 requested: requestedRuntime, agent: reviewAgentKind,
-                settings: ConfigStore.loadConfig(devRoot: devRoot)?.sdkRuntime ?? SDKRuntimeSettings())
+                settings: config?.sdkRuntime ?? SDKRuntimeSettings())
         } catch {
             Self.logKickoff("error", "\(prURL) \(error.localizedDescription)")
             return nil
@@ -152,6 +163,7 @@ final class ReviewSessionController {
         // are serialized on the review kickoff queue, so this is belt and
         // braces.) The fetch is not extra work — the clone below needs it
         // regardless.
+        var staleRoundID: UUID?
         if let existing = appState.existingReviewSession(forPRURL: prURL) {
             let action = IssueTracker.reviewKickoffAction(
                 reviewSessionID: existing.id,
@@ -168,23 +180,48 @@ final class ReviewSessionController {
                 if selectAfterCreate { appState.selectedSessionID = existing.id }
                 return existing.id
             case .reReview(let staleID):
-                // Retire the stale round before creating the new one. Called
-                // directly rather than through `appState.onCompleteSession`:
-                // that callback is optional and only CrowDaemon wires it, so a
-                // nil one would complete nothing and then leave two live
-                // sessions on one PR — the CROW-406 double-session this guard
-                // exists to prevent. Completing (not deleting) also writes the
-                // round's end-of-run analytics snapshot, and makes it invisible
-                // to `existingReviewSession`, which is what lets the create
-                // below proceed.
-                //
-                // Keep `crow:reviewing` across the handoff (CROW-1310). The
-                // new round starts in this same call; removing the label here
-                // would flash it off, and a poll during the clone would sweep
-                // it because the old session is already gone.
-                Self.logKickoff("reReview", "\(prURL) retiring \(staleID)")
-                self.owner.completeSession(id: staleID, keepReviewingLabel: true)
+                // Retired below, once the round budget lets a new round start.
+                staleRoundID = staleID
             }
+        }
+
+        // The review round budget (crow#1816). Decided after the round guard,
+        // which may reuse a live round (no new round, nothing counted), and
+        // before the stale round is retired: an automatic kickoff past the
+        // budget starts nothing, so it must not end the round that is there.
+        // The labels are the PR's own, fetched just now, so a `crow:high-risk`
+        // the review added in round 1 counts.
+        let round: Int
+        let roundBudget: Int
+        switch reviewRoundGate(prURL: prURL, labels: prMetadata.labels, origin: origin) {
+        case .spent(let started, let budget):
+            Self.logKickoff("budgetSpent", "\(prURL) \(started) of \(budget) rounds started; \(origin.rawValue) round not started")
+            await announceReviewBudgetSpent(
+                prURL: prURL, repoSlug: repoSlug, started: started, budget: budget,
+                backend: providerManager?.codeBackend(for: .github))
+            return nil
+        case .start(let next, let budget):
+            round = next
+            roundBudget = budget
+        }
+
+        if let staleID = staleRoundID {
+            // Retire the stale round before creating the new one. Called
+            // directly rather than through `appState.onCompleteSession`:
+            // that callback is optional and only CrowDaemon wires it, so a
+            // nil one would complete nothing and then leave two live
+            // sessions on one PR — the CROW-406 double-session this guard
+            // exists to prevent. Completing (not deleting) also writes the
+            // round's end-of-run analytics snapshot, and makes it invisible
+            // to `existingReviewSession`, which is what lets the create
+            // below proceed.
+            //
+            // Keep `crow:reviewing` across the handoff (CROW-1310). The
+            // new round starts in this same call; removing the label here
+            // would flash it off, and a poll during the clone would sweep
+            // it because the old session is already gone.
+            Self.logKickoff("reReview", "\(prURL) retiring \(staleID)")
+            self.owner.completeSession(id: staleID, keepReviewingLabel: true)
         }
 
         // Held until the new session exists and the label add has been
@@ -210,7 +247,8 @@ final class ReviewSessionController {
                 reviewBlocking: reviewBlocking,
                 reviewInstructions: reviewInstructions,
                 prMetadata: prMetadata,
-                inlinePrompt: runtime == .sdk
+                inlinePrompt: runtime == .sdk,
+                roundArgument: ReviewRoundBudget.roundArgument(round: round, budget: roundBudget)
             )
         }
         do {
@@ -299,13 +337,20 @@ final class ReviewSessionController {
             if let preparedTerminal { data.terminals.append(preparedTerminal) }
             data.links.append(prLink)
         }
+        // Count the round only now that it exists (crow#1816): on this
+        // session's link and on every other `.pr` link to the PR, the owning
+        // work session's included, so a restart keeps the count.
+        recordReviewRoundStarted(prURL: prURL, round: round)
 
         // Select the new session
         if selectAfterCreate {
             appState.selectedSessionID = session.id
         }
 
-        Self.logKickoff("create", "\(prURL) session \(session.id) runtime \(runtime.rawValue)")
+        Self.logKickoff(
+            "create",
+            "\(prURL) session \(session.id) runtime \(runtime.rawValue) agent \(reviewAgentKind.rawValue) "
+                + "round \(round) of \(roundBudget) (\(origin.rawValue))")
         if runtime == .sdk {
             // Not awaited: the runner coming up and taking the first message
             // can take a while, and the kickoff serializer moves on. The
@@ -329,7 +374,8 @@ final class ReviewSessionController {
     /// Kickoff decisions go to `crowd-automation.log`, not only stdout.
     /// Desktop-launched `crowd` leaves stdout on a TTY nobody tails, which
     /// is why a 10-hour wedge left no review-kickoff line (CROW-1323).
-    /// `decision` is `create`, `reReview`, `skip`, or `error`. Timeout is
+    /// `decision` is `create`, `reReview`, `skip`, `budgetSpent` (crow#1816),
+    /// or `error`. Timeout is
     /// logged by `ReviewKickoffSerializer`.
     private static func logKickoff(_ decision: String, _ detail: String) {
         CrowLog.automation("[ReviewKickoff] \(decision) \(detail)")

@@ -373,12 +373,21 @@ extension CrowDaemon {
         // is retried on the next poll instead of being stuck until restart
         // (CROW-1323). In-memory only — a daemon restart can re-ask, and
         // `createReviewSession` still refuses to duplicate a live round.
+        //
+        // Both automatic paths pass their origin, so a PR past its review
+        // round budget starts no round (crow#1816), and both drop a PR whose
+        // budget is spent and already announced before it reaches the queue:
+        // otherwise its nil kickoff would clear the fingerprint and fetch the
+        // PR again on every poll, only to stop again.
         let kickoffs = AutoReviewKickoffQueue(serializer: reviewSerializer)
         tracker.onReviewRequestsRefreshed = { requests in
             let patterns = (config()?.workspaces ?? []).flatMap { $0.autoReviewRepos }
             guard !patterns.isEmpty else { return }
-            kickoffs.schedule(requests: requests, patterns: patterns) { url in
-                await sessionService.createReviewSession(prURL: url, selectAfterCreate: false)
+            let open = requests.filter {
+                !sessionService.automaticReviewHeld(prURL: $0.url, labels: $0.labels.map(\.name))
+            }
+            kickoffs.schedule(requests: open, patterns: patterns) { url in
+                await sessionService.createReviewSession(prURL: url, selectAfterCreate: false, origin: .requested)
             }
         }
         // Self-review kickoff (CROW-1767): the viewer's own PRs in
@@ -389,9 +398,12 @@ extension CrowDaemon {
         // added: the review session finds it is a self-review on its own
         // (`crow review self-start`, CROW-1766).
         tracker.onSelfReviewCandidates = { candidates in
-            guard !candidates.isEmpty else { return }
-            kickoffs.schedule(selfReviews: candidates) { url in
-                await sessionService.createReviewSession(prURL: url, selectAfterCreate: false)
+            let open = candidates.filter {
+                !sessionService.automaticReviewHeld(prURL: $0.url, labels: $0.labels)
+            }
+            guard !open.isEmpty else { return }
+            kickoffs.schedule(selfReviews: open) { url in
+                await sessionService.createReviewSession(prURL: url, selectAfterCreate: false, origin: .selfReview)
             }
         }
     }

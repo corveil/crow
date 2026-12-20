@@ -332,6 +332,24 @@ for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.templa
     fi
 done
 
+# crow#1816: Crow starts a bounded number of review rounds per PR (3, or 5 with
+# `crow:high-risk`) and passes `--round N/M`. The skill owns the judgment half:
+# the risk label in round 1, the shortstat growth stop (which never approves),
+# and the one marked review line in the PR body. Pin it in both halves.
+# shellcheck disable=SC2016  # the needles are literal, not expansion
+for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.template; do
+    require "$f" \
+        "**\`--round N/M\`** (optional)" \
+        "### Step 2b: Round budget and diff size (crow#1816)" \
+        'git diff --shortstat "origin/<baseRefName>...HEAD"' \
+        "more than **25%** larger than round 1's size **and** at least **40** changed lines larger" \
+        "a growth stop is not an approval" \
+        "### Step 5e: Risk label and the review line (crow#1816)" \
+        'gh pr edit "$PR" --add-label "crow:high-risk"' \
+        "<!-- crow:review-line --> **Crow review:**" \
+        'gh pr edit "$PR" --body-file "<dir>/pr-body.md"'
+done
+
 # CROW-960: `gh pr checkout` restores attacker-controlled harness config into
 # a live review session. Both halves must re-strip immediately after checkout
 # (working tree only, never `git rm`) so Cursor/Grok/Antigravity/Claude/Muse/

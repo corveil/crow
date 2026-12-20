@@ -436,14 +436,21 @@ public struct PRMetadata: Sendable {
     /// PR author login (e.g. "octocat"). Empty when the provider didn't surface
     /// it. Used to show "PR by @author" on a review session (CROW-593).
     public let author: String
+    /// The PR's label names. The review round budget reads `crow:high-risk`
+    /// from them (crow#1816). Empty when the provider didn't surface them.
+    public let labels: [String]
 
-    public init(title: String, number: Int, headRefName: String, headRefOid: String, baseRefName: String, author: String = "") {
+    public init(
+        title: String, number: Int, headRefName: String, headRefOid: String, baseRefName: String,
+        author: String = "", labels: [String] = []
+    ) {
         self.title = title
         self.number = number
         self.headRefName = headRefName
         self.headRefOid = headRefOid
         self.baseRefName = baseRefName
         self.author = author
+        self.labels = labels
     }
 }
 

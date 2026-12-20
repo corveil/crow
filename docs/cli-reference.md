@@ -2905,6 +2905,7 @@ Notes:
 | `--clear-merge-without-review-repos` | Empty the merge-without-review list                                 |
 | `--self-review-repo` | Repo where a Crow review of your own PR posts a comment review and a `crow/review` status (repeatable) |
 | `--clear-self-review-repos` | Empty the self-review list                                                 |
+| `--cross-model-review`       | Review a PR with the other model family from its work session's agent (Claude Code ↔ Codex): `true` or `false` |
 | `--session-env`              | `KEY=VALUE` exported into agents in this workspace (repeatable)             |
 | `--clear-session-env`        | Drop every session env var                                                  |
 | `--review-blocking-severity` | Review finding severity that forces `--request-changes`: `red`, `yellow`, or `green` (repeatable) |
@@ -2926,6 +2927,11 @@ Notes:
 
   ```bash
   crow workspace edit --workspace rm --self-review-repo dgershman/pndr
+  ```
+- **`--cross-model-review` reviews a PR with the other model family** (crow#1816). With it on, a review of a PR whose work session runs Claude Code is run by Codex, and one whose work session runs Codex by Claude Code. The workspace that counts is the work session's own, found the way its gateway is (worktree path, then repo slug). A PR with no local work session, or one whose session runs another agent, keeps the review agent from `crow agents set --review` (or the default). Off by default. A Codex review runs in a terminal, because only Claude Code reviews run on the SDK runtime. `crow workspace get` echoes it as `cross_model_review`. Every review also has a round budget, whether or not this is on: see [Review round budget](automation.md#review-round-budget).
+
+  ```bash
+  crow workspace edit --workspace rm --cross-model-review true
   ```
 - **`--review-blocking-severity` decides which review findings block.** Unset means Crow's default, `red` + `yellow` — the rule every install had before this flag existed — so a workspace that never sets it is unchanged. `--clear-review-blocking-severities` returns to that default by **removing** the key, never writing a null or an empty list. **At least one severity must block**: a workspace where nothing gates the verdict approves every review, and with `autoMergeWatcherEnabled` on merges it too, so an empty set is rejected rather than stored. Non-blocking findings are still reported in the review body — only the verdict changes. `crow workspace get` echoes the *effective* list plus `review_blocking_severities_explicit`, which separates "inheriting the default" from "pinned to red + yellow".
 

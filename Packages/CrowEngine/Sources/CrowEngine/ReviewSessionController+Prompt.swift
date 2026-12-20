@@ -58,6 +58,11 @@ extension ReviewSessionController {
     /// `inlineSkill` inlines the skill for Claude too: an SDK review's runner
     /// (crow#1635) loads no project skills, so it can't resolve
     /// `/crow-review-pr` from the clone.
+    ///
+    /// `roundArgument` is the review round and the PR's round budget, `N/M`
+    /// (crow#1816). It rides the skill's arguments as `--round N/M` on both
+    /// delivery paths, the slash command and the inlined `$ARGUMENTS`, so
+    /// every agent reads it the same way. Nil passes no `--round`.
     nonisolated static func buildReviewPrompt(
         prURL: String,
         prTitle: String,
@@ -66,14 +71,16 @@ extension ReviewSessionController {
         agentKind: AgentKind,
         skillBody: String? = nil,
         reviewInstructions: String? = nil,
-        inlineSkill: Bool = false
+        inlineSkill: Bool = false,
+        roundArgument: String? = nil
     ) -> String {
         if inlineSkill {
             return cursorReviewPrompt(
                 skillBody: skillBody ?? Scaffolder.bundledReviewSkill(),
                 prURL: prURL,
                 agentKind: agentKind,
-                reviewInstructions: reviewInstructions
+                reviewInstructions: reviewInstructions,
+                roundArgument: roundArgument
             )
         }
         switch agentKind {
@@ -95,15 +102,23 @@ extension ReviewSessionController {
                 skillBody: skillBody ?? Scaffolder.bundledReviewSkill(),
                 prURL: prURL,
                 agentKind: agentKind,
-                reviewInstructions: reviewInstructions
+                reviewInstructions: reviewInstructions,
+                roundArgument: roundArgument
             )
         default:
             // Claude Code (and any future agent with a compatible slash-
             // command engine) gets the terse `/crow-review-pr <URL>` form.
             return """
-            /crow-review-pr \(prURL)
+            /crow-review-pr \(reviewArguments(prURL: prURL, roundArgument: roundArgument))
             """
         }
+    }
+
+    /// The review skill's arguments: the PR URL, then `--round N/M` when
+    /// Crow knows the round (crow#1816). The skill's Step 0 parses both.
+    nonisolated static func reviewArguments(prURL: String, roundArgument: String?) -> String {
+        guard let roundArgument, !roundArgument.isEmpty else { return prURL }
+        return "\(prURL) --round \(roundArgument)"
     }
 
     /// Apply the inlined-SKILL substitutions to a raw `crow-review-pr` SKILL
@@ -138,13 +153,15 @@ extension ReviewSessionController {
     /// substitutions against a known input without depending on the
     /// scaffolder's file-resolution fallback.
     nonisolated static func cursorReviewPrompt(
-        skillBody: String, prURL: String, agentKind: AgentKind = .cursor, reviewInstructions: String? = nil
+        skillBody: String, prURL: String, agentKind: AgentKind = .cursor, reviewInstructions: String? = nil,
+        roundArgument: String? = nil
     ) -> String {
         // The `$ARGUMENTS` substitution runs before the instructions are
         // rendered (inside `expandSkillBody`, last), so it can't rewrite them.
         CrowAttribution.expandSkillBody(
             MarkdownFrontmatter.stripped(skillBody)
-                .replacingOccurrences(of: "$ARGUMENTS", with: prURL),
+                .replacingOccurrences(
+                    of: "$ARGUMENTS", with: reviewArguments(prURL: prURL, roundArgument: roundArgument)),
             agentKind: agentKind,
             reviewInstructions: reviewInstructions
         )

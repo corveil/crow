@@ -1372,6 +1372,46 @@ final class BackendsTests: XCTestCase {
         XCTAssertEqual(meta.baseRefName, "main")
     }
 
+    /// crow#1816: the review round budget reads `crow:high-risk` from the
+    /// metadata's labels, so `fetchPRMetadata` asks for them.
+    func testGitHubCodeBackendFetchPRMetadataParsesLabels() async throws {
+        let fake = FakeShellRunner()
+        fake.responses = [.success(#"{"title":"T","number":7,"headRefName":"f","headRefOid":"abc","baseRefName":"main","labels":[{"id":"L1","name":"crow:high-risk","color":"B60205"},{"name":"bug"}]}"#)]
+        let backend = GitHubCodeBackend(shellRunner: fake)
+        let meta = try await backend.fetchPRMetadata(prURL: "https://github.com/a/b/pull/7")
+        XCTAssertEqual(meta.labels, ["crow:high-risk", "bug"])
+        XCTAssertTrue(fake.calls.first?.args.joined(separator: " ").contains("labels") == true)
+    }
+
+    func testGitHubCodeBackendFetchPRMetadataWithoutLabelsReadsEmpty() async throws {
+        let fake = FakeShellRunner()
+        fake.responses = [.success(#"{"title":"T","number":7,"headRefName":"f","headRefOid":"abc","baseRefName":"main"}"#)]
+        let meta = try await GitHubCodeBackend(shellRunner: fake).fetchPRMetadata(prURL: "https://github.com/a/b/pull/7")
+        XCTAssertEqual(meta.labels, [])
+    }
+
+    /// The budget-spent notice's three calls go to `gh` as direct argv.
+    func testGitHubCodeBackendLabelAndCommentArgv() async throws {
+        let fake = FakeShellRunner()
+        fake.responses = [.success(""), .success(""), .success("")]
+        let backend = GitHubCodeBackend(shellRunner: fake)
+        let url = "https://github.com/a/b/pull/7"
+        try await backend.ensureLabel(repo: "a/b", name: "crow:needs-human", color: "D93F0B", description: "d")
+        try await backend.addLabel(prURL: url, name: "crow:needs-human")
+        try await backend.commentOnPR(prURL: url, body: "body with `code` and $(x)")
+        XCTAssertEqual(fake.calls.count, 3)
+        XCTAssertEqual(fake.calls[0].args, ["gh", "label", "create", "crow:needs-human", "--repo", "a/b", "--color", "D93F0B", "--description", "d"])
+        XCTAssertEqual(fake.calls[1].args, ["gh", "pr", "edit", url, "--add-label", "crow:needs-human"])
+        XCTAssertEqual(fake.calls[2].args, ["gh", "pr", "comment", url, "--body", "body with `code` and $(x)"])
+    }
+
+    func testGitHubCodeBackendEnsureLabelTreatsAlreadyExistsAsSuccess() async throws {
+        let fake = FakeShellRunner()
+        fake.responses = [.failure(ShellRunnerError.nonZeroExit(exitCode: 1, output: "label with name \"crow:needs-human\" already exists"))]
+        try await GitHubCodeBackend(shellRunner: fake)
+            .ensureLabel(repo: "a/b", name: "crow:needs-human", color: "D93F0B", description: "d")
+    }
+
     func testGitHubCodeBackendFindRecentPRsForBranchesParses() async throws {
         let fake = FakeShellRunner()
         let json = """
