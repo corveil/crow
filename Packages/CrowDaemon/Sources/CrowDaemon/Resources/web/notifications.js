@@ -333,6 +333,9 @@ function showEventNotification(event, key, detail) {
       try {
         if (isSession) {
           selectSession(key);
+        } else if (isAutomation && typeof key === 'string' && NOTIF_SESSION_ID_RE.test(key)) {
+          // A session created just before this frame (crow#1806).
+          openNotifiedSession(key);
         } else if (!isAutomation) {
           const r = ((boardData.reviews && boardData.reviews.reviews) || []).find((x) => x.id === key);
           if (r && r.review_session_id) selectSession(r.review_session_id);
@@ -729,6 +732,20 @@ window.addEventListener('storage', (e) => {
   try { renderSidebar(); } catch (_) { /* pre-boot */ }
 });
 
+// A session id as crowd writes it (an upper-case UUID; matched case-blind).
+const NOTIF_SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Open a session a notification names. An automation event can name a session
+// crowd created a moment before it pushed the frame (a dispatch's fallback
+// Manager, crow#1806), before the sidebar's poll has seen it: refresh the list
+// once and select it if it is there now. Never selects an id no list knows.
+async function openNotifiedSession(id) {
+  if (!sessions.find((x) => x.id === id)) {
+    try { await refreshSessions(); } catch (_) { /* best-effort */ }
+  }
+  if (sessions.find((x) => x.id === id)) selectSession(id);
+}
+
 // Classify the click-through target at append time (event type is stable),
 // while leaving the live lookup (review→session, session existence) to click
 // time where the state is fresh. Mirrors the routing in showEventNotification's
@@ -736,6 +753,8 @@ window.addEventListener('storage', (e) => {
 function classifyNotification(event, key) {
   if (sessions.find((x) => x.id === key)) return { kind: 'session', target: key };
   if (AUTOMATION_EVENTS.indexOf(event) === -1) return { kind: 'review', target: key };
+  // Automation keyed by a session id the client hasn't polled yet (crow#1806).
+  if (typeof key === 'string' && NOTIF_SESSION_ID_RE.test(key)) return { kind: 'session', target: key };
   // Automation keyed by an issue URL opens externally; `config`/other → no target.
   if (typeof key === 'string' && /^https?:\/\//.test(key)) return { kind: 'url', target: key };
   return { kind: 'none', target: null };
@@ -800,7 +819,8 @@ function notifRelTime(ts) {
 function navigateToNotification(entry) {
   try {
     if (entry.kind === 'session') {
-      if (sessions.find((x) => x.id === entry.target)) selectSession(entry.target);
+      if (typeof entry.target === 'string' && NOTIF_SESSION_ID_RE.test(entry.target)) openNotifiedSession(entry.target);
+      else if (sessions.find((x) => x.id === entry.target)) selectSession(entry.target);
     } else if (entry.kind === 'review') {
       const r = ((boardData.reviews && boardData.reviews.reviews) || []).find((x) => x.id === entry.target);
       if (r && r.review_session_id) selectSession(r.review_session_id);

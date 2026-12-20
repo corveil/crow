@@ -341,7 +341,16 @@ Off by default (crow#1804, epic #1802). While it is on, every ticket URL dispatc
 - MCP `start_work`, which keeps its rate limit (3 an hour per grant) and its audit line, whose outcome is `dispatched` instead of `typed`;
 - the `crow:auto` / `crow:explore` watcher above, always `--unattended`. The cold-primary routing to `auto-dispatch` Managers (#211 below) is skipped.
 
-Each call answers once its dispatch has started, because `setup.sh` can take longer than a client waits: `"route":"start-work"` and a `status` of `dispatched` (or `already_dispatching` when the same URL is already being set up). A batch answers with one `results` row per URL. At most three `start-work` runs go at once, across every entry point. Each dispatch writes one `crowd-automation.log` line (`dispatch <origin> <url>: ok <session> (<name>)` or `: error <step>: <message>`), and a created session sends **Auto-Workspace Created**, naming it. A failure is only logged for now; the fallback Manager for it is #1806.
+Each call answers once its dispatch has started, because `setup.sh` can take longer than a client waits: `"route":"start-work"` and a `status` of `dispatched` (or `already_dispatching` when the same URL is already being set up). A batch answers with one `results` row per URL. At most three `start-work` runs go at once, across every entry point. Each dispatch writes one `crowd-automation.log` line (`dispatch <origin> <url>: ok <session> (<name>)` or `: error <step>: <message>`), and a created session sends **Auto-Workspace Created**, naming it. A failure gets a Manager of its own (#1806), described next.
+
+**When `start-work` fails** (any error it returns: the known ones are retried inside it), the primary Manager is never the fallback. Crow opens a fresh extra Manager, `setup <repo>-<number>`, the way `crow create-manager --prompt-file` does. Its brief has the URL, `start-work`'s error JSON (`step`, `message`, `partial`), and an instruction to finish with `/crow-workspace`'s full flow, passing `--session-id` when `partial.session_id` shows a session was already created. A label dispatch's fallback runs the skill `--unattended` too. The Manager is tagged with the ticket's workspace: the one `start-work` resolved (`partial.workspace`), else the one that claims the repo, else `defaults.managerWorkspace`. The log line ends `→ fallback Manager <id> (<name>)`, and the failure notification opens that Manager.
+
+- **No workspace at all.** When none of those resolves, no session is created. The ticket's row on the Ticket board says where setup stopped and why there's no session, and a notification says the same. Set `crow defaults set --manager-workspace NAME` to give every unplaced ticket a fallback.
+- **Already set up.** A `resolve_names` failure (the worktree exists, or another start is setting it up) opens no Manager, because it would collide. It gets the row and the notification.
+
+The row shows a failed dispatch until the next dispatch of the same URL or a `crowd` restart, and only while no session is linked to the ticket. **Start Working** stays on it, and a fallback Manager gets a **Go to** button. `crow list-tickets` carries the same thing as `dispatch_error` (`step`, `message`, `fallback_manager_id`, `fallback_manager_name`, `no_fallback_reason`, `at`). See [ADR 0041](adr/0041-deterministic-dispatch-primary-manager-not-a-target.md).
+
+`/crow-workspace` with one ticket URL is a thin wrapper over the same code: it runs `crow start-work`, reports the result, and on success makes no `gh` call of its own. It runs its full LLM flow only when `start-work` fails, or when a fallback Manager's brief says it already did. `/crow-batch-workspace` runs one `start-work` per ticket URL. Natural-language and multi-repo asks keep the full flow.
 
 Backed by `AppConfig.deterministicDispatch.enabled`. Set it in **Settings → Automation** or with `crow automation set --deterministic-dispatch true|false`. Turning it off restores the Manager path at once.
 
@@ -417,7 +426,7 @@ watcher acts:
 
 | Event                    | Fires when                                                              |
 | ------------------------ | ----------------------------------------------------------------------- |
-| Auto-Workspace Created   | A `crow:auto`-labeled assigned issue triggered `/crow-workspace`, or, with [deterministic dispatch](#deterministic-dispatch-experimental) on, any dispatch created its session (named in the title) |
+| Auto-Workspace Created   | A `crow:auto`-labeled assigned issue triggered `/crow-workspace`, or, with [deterministic dispatch](#deterministic-dispatch-experimental) on, any dispatch created its session (named in the title) or failed (`Workspace setup failed`, naming the fallback Manager when one opened) |
 | Auto-Merge Enabled       | Crow enabled auto-merge on a `crow:merge`-labeled PR                     |
 | Auto-Merge Blocked       | Crow gave up on a `crow:merge` PR (needs attention — a permanent skip latches, so nothing re-announces it) |
 | Branch Rebased           | An auto-rebase succeeded and force-pushed                               |

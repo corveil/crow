@@ -184,7 +184,12 @@ public struct StartWorkRunner: Sendable {
         do {
             let plan = try await prepare(request)
             defer { claims.release(plan.names.worktreePath) }
-            return try await setUp(plan, request: request, retries: &retries)
+            do {
+                return try await setUp(plan, request: request, retries: &retries)
+            } catch var failure as StartWorkFailure {
+                failure.workspace = failure.workspace ?? plan.placement.workspace.name
+                throw failure
+            }
         } catch let failure as StartWorkFailure {
             return Self.errorJSON(failure, retries: retries)
         } catch {
@@ -219,6 +224,19 @@ public struct StartWorkRunner: Sendable {
         }
         let placement = try StartWorkPlacement.resolve(
             ticket: parsed, config: config, devRoot: devRoot, clones: clones)
+        do {
+            return try await prepare(request, placement: placement, clones: clones)
+        } catch var failure as StartWorkFailure {
+            // Past step 2, every failure names its workspace (crow#1806).
+            failure.workspace = failure.workspace ?? placement.workspace.name
+            throw failure
+        }
+    }
+
+    /// Steps 3–7, once the workspace and clone are known.
+    private func prepare(
+        _ request: StartWorkRequest, placement: StartWorkPlacement, clones: [UUID: [StartWorkClone]]
+    ) async throws -> Plan {
         let ticket = placement.ticket
         let code = placement.code
 
@@ -482,6 +500,7 @@ public struct StartWorkRunner: Sendable {
     static func errorJSON(_ failure: StartWorkFailure, retries: [Retry]) -> [String: JSONValue] {
         var partial: [String: JSONValue] = [:]
         if let id = failure.sessionID { partial["session_id"] = .string(id) }
+        if let workspace = failure.workspace { partial["workspace"] = .string(workspace) }
         return [
             "status": .string("error"),
             "step": .string(failure.step),

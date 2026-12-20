@@ -11,6 +11,10 @@ const epilogue = `
 ;globalThis.__t = {
   setRpc(fn) { rpc = fn; },
   openSettings: (tab) => window.openSettings(tab),
+  classify: (event, key) => classifyNotification(event, key),
+  navigate: (entry) => navigateToNotification(entry),
+  setSessions(v) { sessions = v; },
+  spySelect(fn) { selectSession = fn; },
 };
 `;
 
@@ -96,6 +100,42 @@ const body = (doc) => doc.querySelector('.settings-body');
     await settle();
     const toggle = doc.querySelector('.st-deterministic-dispatch-toggle');
     check('checked', !!toggle && toggle.checked);
+  }
+
+  // crow#1806 review: a failed dispatch's notification is keyed on the fallback
+  // Manager crowd created a moment earlier, before the sidebar has polled it.
+  console.log('\nA fallback Manager\'s notification opens it before the sidebar knows it');
+  {
+    const { T } = load({});
+    const id = 'FA11BACC-0000-0000-0000-000000001806';
+    const selected = [];
+    let listed = 0;
+    T.spySelect((sid) => { selected.push(sid); });
+    T.setSessions([]);
+    T.setRpc((method) => {
+      if (method === 'list-sessions') {
+        listed++;
+        return Promise.resolve({ sessions: [{ id, name: 'setup api-45', kind: 'manager', status: 'active' }] });
+      }
+      return Promise.reject(new Error('not stubbed: ' + method));
+    });
+    const entry = T.classify('autoWorkspaceCreated', id);
+    check('an automation event keyed on an unknown session id is a session entry',
+      entry.kind === 'session' && entry.target === id);
+    T.navigate(entry);
+    await settle(); await settle();
+    check('clicking it refreshes the session list once', listed === 1);
+    check('and selects the new Manager', selected.length === 1 && selected[0] === id);
+
+    const url = T.classify('autoWorkspaceCreated', 'https://github.com/acme/api/issues/45');
+    check('an issue-URL key still opens the URL', url.kind === 'url');
+    check('a config key still has no target', T.classify('configReloaded', 'config').kind === 'none');
+
+    selected.length = 0;
+    T.setRpc(() => Promise.resolve({ sessions: [] }));
+    T.navigate({ kind: 'session', target: 'DEADBEEF-0000-0000-0000-000000000000' });
+    await settle(); await settle();
+    check('an id no list knows is never selected', selected.length === 0);
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);

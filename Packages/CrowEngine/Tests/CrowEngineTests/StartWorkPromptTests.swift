@@ -475,7 +475,8 @@ struct StartWorkRunnerTests {
         let result = await runner(fake).run(StartWorkRequest(url: Self.url))
         #expect(result["status"] == .string("error"))
         #expect(result["step"] == .string("git_worktree_add"))
-        #expect(result["partial"] == .object([:]))
+        // Past step 2, `partial` names the workspace (crow#1806).
+        #expect(result["partial"] == .object(["workspace": .string("Corveil")]))
         #expect(fake.setupCalls.count == 1)
         #expect(!fake.gitCalls.contains { $0.args == ["switch", "--detach"] })
     }
@@ -502,7 +503,7 @@ struct StartWorkRunnerTests {
         let result = await runner(fake).run(StartWorkRequest(url: Self.url))
         #expect(result["status"] == .string("error"))
         #expect(result["step"] == .string("add_worktree"))
-        #expect(result["partial"] == .object(["session_id": .string("S9")]))
+        #expect(result["partial"] == .object(["session_id": .string("S9"), "workspace": .string("Corveil")]))
         #expect(result["retries"] == .array([.string("partial-session")]))
         #expect(fake.setupCalls.count == 2)
         #expect(Self.value(fake.call(1), "--session-id") == "S9")
@@ -517,7 +518,7 @@ struct StartWorkRunnerTests {
         #expect(result == [
             "status": .string("error"), "step": .string("launch_agent"),
             "message": .string("claude binary not found at PATH or known locations"),
-            "partial": .object(["session_id": .string("S2")]), "retries": .array([]),
+            "partial": .object(["session_id": .string("S2"), "workspace": .string("Corveil")]), "retries": .array([]),
         ])
         #expect(fake.setupCalls.count == 1)
     }

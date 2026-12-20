@@ -899,6 +899,16 @@ body.update-banner-visible #back-to-sidebar {
 }
 .card-desc-toggle:hover { text-decoration: underline; }
 
+/* crow#1806: a failed deterministic dispatch on its ticket row. */
+.card-dispatch-error {
+  margin-top: 7px; padding: 6px 9px; border-radius: 6px; font-size: 12px; line-height: 1.4;
+  color: var(--red); border: 1px solid color-mix(in srgb, var(--red) 40%, transparent);
+  background: color-mix(in srgb, var(--red) 8%, var(--bg-card));
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+}
+.card-dispatch-error-text { overflow-wrap: anywhere; flex: 1 1 200px; }
+.card-dispatch-error-why { color: var(--text-secondary); flex-basis: 100%; }
+
 /* #751 right-aligned action cluster. Overrides the single-button margin rule
    (.card-foot .action-btn) so multiple buttons group together on the right. */
 .card-actions { margin-left: auto; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
