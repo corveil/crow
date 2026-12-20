@@ -265,6 +265,8 @@ final class FakeStartWorkIO: @unchecked Sendable {
     var gitAnswers: [String: Result<String, StartWorkIOError>] = [:]
 
     private(set) var setupCalls: [[String]] = []
+    /// The environment each setup.sh run got over crowd's (crow#1820).
+    private(set) var setupEnvs: [[String: String]] = []
     private(set) var gitCalls: [(args: [String], cwd: String)] = []
     private(set) var fetchedWithComments: [Bool] = []
     private(set) var fetchedHosts: [String] = []
@@ -272,6 +274,7 @@ final class FakeStartWorkIO: @unchecked Sendable {
 
     /// The `n`th setup.sh argv, or [] when there was none.
     func call(_ n: Int) -> [String] { with { setupCalls.indices.contains(n) ? setupCalls[n] : [] } }
+    func env(_ n: Int) -> [String: String] { with { setupEnvs.indices.contains(n) ? setupEnvs[n] : [:] } }
 
     func with<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
 
@@ -298,9 +301,10 @@ final class FakeStartWorkIO: @unchecked Sendable {
                     return self.gitAnswers[args.joined(separator: " ")] ?? .failure(StartWorkIOError("no answer"))
                 }
             },
-            runSetup: { _, args, _ in
+            runSetup: { _, args, env, _ in
                 self.with {
                     self.setupCalls.append(args)
+                    self.setupEnvs.append(env)
                     let out = self.setupResults.isEmpty ? "" : self.setupResults.removeFirst()
                     return StartWorkSetupRun(exitCode: out.contains("\"ok\"") ? 0 : 1, stdout: out, stderr: "[setup.sh] log")
                 }
@@ -359,6 +363,22 @@ struct StartWorkRunnerTests {
         #expect(prompt.contains("OUTSIDER TEXT"))  // attended: every comment
         #expect(prompt.contains("## Custom Instructions\n\nAsk dana to review."))
         #expect(fake.viewerReads == 0)
+    }
+
+    /// crow#1820: setup.sh's `crow new-session` sends `$CROW_SESSION_ID` as
+    /// the new session's caller. crowd sets it every time: to the session that
+    /// ran `crow start-work`, or blank, so a variable crowd inherited can't
+    /// leak in as a parent.
+    @Test func setupRunsWithTheCallerAsItsSession() async {
+        let caller = UUID()
+        let inside = FakeStartWorkIO()
+        inside.setupResults = [Self.ok]
+        _ = await runner(inside).run(StartWorkRequest(url: Self.url, callerSessionID: caller))
+        #expect(inside.env(0) == ["CROW_SESSION_ID": caller.uuidString])
+        let dispatched = FakeStartWorkIO()
+        dispatched.setupResults = [Self.ok]
+        _ = await runner(dispatched).run(StartWorkRequest(url: Self.url))
+        #expect(dispatched.env(0) == ["CROW_SESSION_ID": ""])
     }
 
     @Test func unattendedFiltersCommentsInTheWrittenPrompt() async {

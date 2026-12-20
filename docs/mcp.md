@@ -229,7 +229,8 @@ watcher verdicts — and reports each reason with its underlying message:
 Once an `auto_merge_stuck` session's blocker is fixed, [`retry_auto_merge`](#retry_auto_merge)
 (`sessions:status`) has Crow try the merge again without waiting for a `crowd` restart.
 
-`list_sessions` keeps each row's activity and readiness fields. An SDK-runtime
+`list_sessions` keeps each row's activity and readiness fields, and
+`parent_session_id`: the session that spawned it, or `null` (crow#1820). An SDK-runtime
 session's row also has `pending_request`, `doing_now`, `running_subagents`,
 `background_tasks`, `last_error_class`, `working_since`, `latest_run_completed_at` and
 `unseen_completion`; a terminal session's row never does. Their meaning is in
@@ -643,7 +644,9 @@ and add `mcp_origin`, and crowd runs the guards in the MCP mode of `create-manag
 
 It returns `{session_id, name, workspace_name, seeded, marked_as, warning?}`. It
 never sends `from_session`, so a caller can't borrow another Manager's workspace tag,
-and crowd refuses one that arrives anyway. The prompt rides the launch as argv, like
+and crowd refuses one that arrives anyway. Over `crow mcp serve` run inside a Crow
+session, that session is still recorded as the new Manager's parent (see
+[Lineage](#the-guards)), and never used to pick its workspace. The prompt rides the launch as argv, like
 `crow create-manager --prompt`: it is never pasted. Crow's workspace brief comes
 first, then a `---` line, then the prompt behind `[via MCP: <label> <id>] `.
 
@@ -755,6 +758,7 @@ pane.
 | Marker | `create_manager`'s prompt, and the item's text, note and tags in an `explore_todo` or `ticket_todo` brief. `start_work` and `start_review` carry no caller text. |
 | Opt-out | **Block MCP writes** on the primary Manager also stops `start_work`; on an item's running Manager it stops `explore_todo` and `ticket_todo` from pointing it at a new brief. |
 | Credentials | As for `sessions:prompt`: never ticked for you, a minted token must expire, and `crow mcp serve` serves it only when named. |
+| Lineage | While the `threads.lineage` trial flag is on (crow#1820), a session that `create_manager`, `start_review`, `explore_todo` or `ticket_todo` creates records its caller as `parent_session_id` (shown by `list_sessions`). Only `crow mcp serve` has a caller: the Crow session it runs in, read from its own `$CROW_SESSION_ID`, never from a tool argument. It is used for nothing else. A token or OAuth caller isn't a Crow session and records none. `start_work`'s session records the primary Manager, whose `/crow-workspace` sets it up, or none when crowd's `start-work` does; never you. |
 
 ## Local client (stdio)
 

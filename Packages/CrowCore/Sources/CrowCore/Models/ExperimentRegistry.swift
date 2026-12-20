@@ -69,6 +69,17 @@ extension ExperimentSpec {
             + "approval or question opening to its answer, before and during the trial",
         scope: .global,
         issue: 1819)
+
+    /// Record which session spawned each session, and send it with session
+    /// logs to Corveil (crow#1820). Global: the switch is whether crowd
+    /// records a parent at all, not a choice any one session makes.
+    public static let threadsLineage = ExperimentSpec(
+        key: "threads.lineage",
+        summary: "Record which session spawned each new session (parent_session_id) and send it with session logs.",
+        owner: "dhilgaertner",
+        metric: "Share of sessions created from inside another session that record a parent",
+        scope: .global,
+        issue: 1820)
 }
 
 /// Every trial flag this build of Crow knows (crow#1810).
@@ -79,7 +90,7 @@ extension ExperimentSpec {
 /// untouched and is ignored.
 public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
-    public static let all: [ExperimentSpec] = [.threadsInbox]
+    public static let all: [ExperimentSpec] = [.threadsInbox, .threadsLineage]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it
     /// on. Tests pass it (or ``testSpecs``) wherever a registry is injected.

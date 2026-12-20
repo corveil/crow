@@ -26,6 +26,10 @@ import Foundation
 ///
 /// `create_manager` never forwards `from_session`, so a remote caller cannot
 /// borrow a Manager's workspace tag; crowd refuses it in MCP mode too.
+///
+/// A stdio caller running inside a Crow session carries that session in
+/// `mcp_origin` (``MCPCaller/sessionID``, crow#1820). crowd records it as the
+/// parent of the session a spawn tool creates, and uses it for nothing else.
 extension MCPToolCatalog {
 
     /// The agent kinds a caller may name. Crow registers no others.

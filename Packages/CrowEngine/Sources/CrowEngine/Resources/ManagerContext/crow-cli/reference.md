@@ -12,7 +12,7 @@ crow rename-session --session <uuid> "new-name" → {"session_id":"...","name":"
 crow select-session --session <uuid>            → {"session_id":"..."}
 crow mark-session-visited --session <uuid>      → {"session_id":"...","visited_at":"..."}  (clears an SDK session's unseen_completion)
 crow list-sessions                              → {"sessions":[...]}
-crow get-session --session <uuid>               → {id, name, status, kind, ticket_url, agent_state, last_prompt_at, agent_terminal_id, ..., agent_conversations:[{id, agent_kind, started_at, last_active_at}], context:{tokens, max_tokens, idle_seconds, cache_ttl_seconds, cache_expired, large, compacted_at, …}|null}
+crow get-session --session <uuid>               → {id, name, status, kind, ticket_url, agent_state, last_prompt_at, agent_terminal_id, ..., agent_conversations:[{id, agent_kind, started_at, last_active_at}], context:{tokens, max_tokens, idle_seconds, cache_ttl_seconds, cache_expired, large, compacted_at, …}|null, parent_session_id:"<uuid>"|null}
 crow find-session --agent-session <id|prefix|transcript path> → {session_id, name, status, kind, agent_kind, conversation:{…}}  agent conversation id → Crow session
 crow wait --session <uuid> --until idle|working|waiting_permission|usage_limited|starting|exited [--timeout 60] → blocks; errors on exit/timeout
 crow set-status --session <uuid> active|paused|inReview|completed|archived
@@ -25,6 +25,8 @@ crow reorder-manager --session <uuid> (--before <uuid> | --after <uuid>) → {"s
 ```
 
 `--runtime` picks how the agent runs. Without it, a work session is `sdk` only when the SDK runtime is on (`crow agents set --sdk-runtime true --work-runtime sdk`) and its agent is `claude-code`, else `terminal`. An explicit `--runtime sdk` is refused (no session created) when the flag is off, the agent isn't Claude Code, or the kind is `review` or `manager`. Creating a session starts nothing; `setup.sh` starts the agent (`--runtime sdk` there runs `start-agent`).
+
+`parent_session_id` (on `get-session` and `list-sessions` rows, and MCP `list_sessions`) is the session that spawned this one, recorded once at creation while the `threads.lineage` trial flag is on (crow#1820). `new-session`, `create-manager`, `start-review`, `start-work` and `todo explore|ticket` send `$CROW_SESSION_ID` as `from_session`, so a session you create from inside your session records yours, and a work session `/crow-workspace` sets up records the Manager that ran it. `crow mcp serve` names the session it runs in. A missing or unknown caller records `null` and never fails the spawn; a deleted parent's id stays. The web UI, auto-review, jobs and label watchers record none.
 
 `start-agent` runs an SDK session's agent in its primary worktree, in `plan` mode (`auto` with `coderViewAutoPermissionMode`), and sends the prompt as the first message; a session with a conversation resumes it by id. The CLI reads `--prompt-file`. Refused for a terminal session, a session with no worktree, or one whose agent is already running. Fails after 60 s, naming the step that didn't finish; running it again finishes a launch that failed between its steps (the runner up without its first message), sending the prompt once. `conversation_id` is null for a new conversation until Claude Code reports it.
 

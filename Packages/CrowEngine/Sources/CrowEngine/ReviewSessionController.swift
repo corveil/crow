@@ -66,10 +66,14 @@ final class ReviewSessionController {
     /// round past the PR's review round budget: it says so on the PR and
     /// returns nil. The operator's own request (the default) always runs, and
     /// takes the PR's size now as the growth stop's new baseline.
+    ///
+    /// `parentSessionID` is the session that asked for the review, already
+    /// resolved by `SessionLineage.parent` (crow#1820). It is recorded only
+    /// on a new session: a review already open for the PR keeps its own.
     @discardableResult
     public func createReviewSession(
         prURL: String, selectAfterCreate: Bool = false, runtime requestedRuntime: AgentRuntime? = nil,
-        origin: ReviewKickoffOrigin = .operator
+        origin: ReviewKickoffOrigin = .operator, parentSessionID: UUID? = nil
     ) async -> UUID? {
         // The duplicate/round guard lives *below*, after `fetchPRMetadata`,
         // because deciding it needs the PR's real head — see the note there.
@@ -292,7 +296,8 @@ final class ReviewSessionController {
             ticketTitle: prep.prTitle,
             provider: .github,
             lastReviewedHeadSha: prep.headRefOid,
-            reviewAuthor: prMetadata.author.isEmpty ? nil : prMetadata.author
+            reviewAuthor: prMetadata.author.isEmpty ? nil : prMetadata.author,
+            parentSessionID: parentSessionID
         )
 
         let worktree = SessionWorktree(

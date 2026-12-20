@@ -60,6 +60,34 @@ struct MCPWriteGuardTests {
         }
     }
 
+    @Test("A stdio caller carries its Crow session to crowd; a token or OAuth caller never does (crow#1820)")
+    func callerSession() throws {
+        let session = UUID()
+        let stdio = MCPWriteOrigin(caller: .stdio(session: session), tool: "create_manager")
+        #expect(stdio.json.objectValue?["session_id"] == .string(session.uuidString))
+        #expect(try MCPWriteOrigin.from(params: [MCPWriteOrigin.paramKey: stdio.json])?.caller.sessionID == session)
+        // Outside a Crow session there is none on the wire.
+        #expect(MCPWriteOrigin(caller: .stdio(session: nil), tool: "t").json.objectValue?["session_id"] == nil)
+        #expect(MCPCaller.stdio(session: nil) == .stdio)
+
+        // A remote caller isn't a Crow session: dropped at construction and
+        // when read, whatever the wire claims.
+        let remote = MCPCaller(
+            kind: .oauth, credentialID: Self.grant, tokenID: nil, label: "Claude", tokenPrefix: nil, sessionID: session)
+        #expect(remote.sessionID == nil)
+        var forged = try #require(MCPWriteOrigin(caller: Self.oauth, tool: "create_manager").json.objectValue)
+        forged["session_id"] = .string(session.uuidString)
+        #expect(try MCPWriteOrigin.from(params: [MCPWriteOrigin.paramKey: .object(forged)])?.caller.sessionID == nil)
+
+        // An unreadable session is lineage only, so it reads as none rather
+        // than refusing the call.
+        var mangled = try #require(stdio.json.objectValue)
+        mangled["session_id"] = .string("not-a-uuid")
+        let parsed = try MCPWriteOrigin.from(params: [MCPWriteOrigin.paramKey: .object(mangled)])
+        #expect(parsed?.caller.sessionID == nil)
+        #expect(parsed?.caller.kind == .stdio)
+    }
+
     // MARK: - Marker (3b)
 
     @Test("The marker names the client and the grant's short id; stdio is marked too")

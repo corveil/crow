@@ -143,6 +143,11 @@ func startWorkRequest(_ params: [String: JSONValue]) throws -> StartWorkRequest 
         }
         runtime = value
     }
+    // `crow start-work` run inside a Crow session (crow#1820). Passed to
+    // setup.sh, whose `crow new-session` sends it on; crowd decides there
+    // whether it becomes the parent. Anything but a UUID reads as none.
+    let caller = SessionLineage.callerID(params["from_session"]?.stringValue)
     return StartWorkRequest(
-        url: url, explore: try flag("explore"), unattended: try flag("unattended"), runtime: runtime)
+        url: url, explore: try flag("explore"), unattended: try flag("unattended"), runtime: runtime,
+        callerSessionID: caller)
 }

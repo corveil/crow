@@ -121,6 +121,11 @@ public struct TranscriptUploader: Sendable {
         if let n = metadata.prNumber { add("pr_number", String(n)) }
         add("repo", metadata.repo)
         add("org_goal", metadata.orgGoal)
+        // Lineage (crow#1820): the Crow session that owns this transcript, and
+        // the session that spawned it. Hints like the rest, omitted when unset;
+        // the collector sets them only while the `threads.lineage` trial is on.
+        add("crow_session_id", metadata.crowSessionID)
+        add("parent_session_id", metadata.parentSessionID)
         components.queryItems = items
 
         guard let url = components.url else { return nil }

@@ -663,9 +663,15 @@ import CrowPersistence
             extraLogDirs: [AgentKind: URL] = [:],
             devRootConfigured: Bool = true,
             locateConversation: (@Sendable (AgentKind, String, String) -> (path: String, format: AgentLogFormat)?)? = nil,
-            log: LogSyncLog = LogSyncLog(sink: { _ in })
+            log: LogSyncLog = LogSyncLog(sink: { _ in }),
+            lineage: Bool = false
         ) -> LogSyncCollector {
-            let config = AppConfig(workspaces: [workspace])
+            // The `threads.lineage` trial (crow#1820), running or never started.
+            let config: AppConfig = {
+                var config = AppConfig(workspaces: [workspace])
+                if lineage { try? ExperimentFlags.startTrial(.threadsLineage, now: Date(), in: &config) }
+                return config
+            }()
             let claudeRoot = claudeRoot, codexRoot = codexRoot
             return LogSyncCollector(
                 devRoot: devRoot,
@@ -1096,6 +1102,74 @@ import CrowPersistence
         #expect(transport.harnesses == ["claude"])
         let items = URLComponents(url: try #require(transport.requests.first?.url), resolvingAgainstBaseURL: false)?.queryItems
         #expect(items?.first(where: { $0.name == "agent_kind" })?.value == "claude-code")
+    }
+
+    // MARK: Lineage hints (crow#1820)
+
+    private func query(_ request: URLRequest?) throws -> [String: String] {
+        let items = URLComponents(url: try #require(request?.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// With the trial on, a work session's upload names itself and its parent,
+    /// next to the hints it always sent.
+    @Test @MainActor func workSessionUploadCarriesLineageWhileTheTrialRuns() async throws {
+        let f = try Fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try f.writeClaudeLog()
+        let transport = RecordingTransport()
+        let parent = UUID()
+        let session = Session(
+            name: "thing", status: .completed, kind: .work, agentKind: .claudeCode, parentSessionID: parent)
+
+        await f.collector(transport: transport, lineage: true).sweep(appState: f.appState(with: session))
+
+        let items = try query(transport.requests.first)
+        #expect(items["crow_session_id"] == session.id.uuidString)
+        #expect(items["parent_session_id"] == parent.uuidString)
+        #expect(items["name"] == "thing")
+        #expect(items["status"] == "completed")
+        #expect(items["agent_kind"] == "claude-code")
+        #expect(items["repo"] == "crow")
+    }
+
+    /// With the trial off, the same upload carries neither hint.
+    @Test @MainActor func workSessionUploadCarriesNoLineageWithTheTrialOff() async throws {
+        let f = try Fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try f.writeClaudeLog()
+        let transport = RecordingTransport()
+        let session = Session(
+            name: "thing", status: .completed, kind: .work, agentKind: .claudeCode, parentSessionID: UUID())
+
+        await f.collector(transport: transport).sweep(appState: f.appState(with: session))
+
+        let items = try query(transport.requests.first)
+        #expect(items["crow_session_id"] == nil)
+        #expect(items["parent_session_id"] == nil)
+        #expect(items["name"] == "thing")
+    }
+
+    /// A Manager uploads under its conversation's id; `crow_session_id` ties
+    /// the conversation back to the Manager, and a parentless Manager sends no
+    /// `parent_session_id`.
+    @Test @MainActor func managerConversationUploadNamesItsManager() async throws {
+        let f = try Fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let transcript = f.root.appendingPathComponent("conv-a.jsonl")
+        try "{\"type\":\"user\"}\n".write(to: transcript, atomically: true, encoding: .utf8)
+        let transport = RecordingTransport()
+        let collector = f.collector(transport: transport, managerTranscript: transcript.path, lineage: true)
+        let session = taggedManager(f)
+
+        await collector.uploadBeforeDelete(sessionID: session.id, appState: f.appState(with: session))
+
+        let request = try #require(transport.requests.first)
+        #expect(request.url?.path == "/api/crow-sessions/conv-a/artifacts")
+        let items = try query(request)
+        #expect(items["crow_session_id"] == session.id.uuidString)
+        #expect(items["parent_session_id"] == nil)
+        #expect(items["agent_session_id"] == "conv-a")
     }
 
     /// `claude` is no registered kind; the session still ships.

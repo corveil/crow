@@ -67,6 +67,8 @@ cat > "$FAKE_CROW" <<'SH'
 printf '%s\n' "$*" >> "${CROW_LOG:?}"
 case "$1" in
   new-session)
+    # The caller `crow new-session` names as from_session (crow#1820).
+    printf '%s\n' "${CROW_SESSION_ID-<unset>}" > "${CROW_LOG:?}.caller"
     printf '{\n  "agent_kind" : "claude-code",\n  "agent_runtime" : "%s",\n  "name" : "x",\n  "session_id" : "%s"\n}\n' \
       "${CROW_FAKE_RUNTIME:-terminal}" "$CROW_FAKE_SID"
     ;;
@@ -288,6 +290,15 @@ check "an unreadable runtime fails the launch" "1" "$unknown_status"
 contains "step is launch_agent" "$unknown_out" '"step":"launch_agent"'
 not_contains "no guess at a terminal" "$(cat "$CROW_LOG")" "new-terminal"
 not_contains "no start-agent either" "$(cat "$CROW_LOG")" "start-agent"
+
+echo "== lineage (crow#1820): new-session runs with the caller's CROW_SESSION_ID =="
+reset_run
+MANAGER="00000000-0000-0000-0000-000000000000"
+(export CROW_SESSION_ID="$MANAGER"; create_session >/dev/null 2>&1)
+check "the Manager that ran setup.sh is the caller" "$MANAGER" "$(cat "$CROW_LOG.caller")"
+reset_run
+(unset CROW_SESSION_ID; create_session >/dev/null 2>&1)
+check "outside a Crow session there is none" "<unset>" "$(cat "$CROW_LOG.caller")"
 
 echo "== --skip-launch: nothing starts, the result still names the runtime =="
 reset_run --runtime sdk --skip-launch

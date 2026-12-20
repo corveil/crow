@@ -50,6 +50,18 @@ extension EngineMCPGuard {
         }
     }
 
+    // MARK: - Lineage (crow#1820)
+
+    /// The session a spawn names as its caller, which crowd records as the new
+    /// session's parent (`SessionLineage.parent`). In MCP mode it is the stdio
+    /// caller's own session, from the transport, and a `from_session` param is
+    /// never read: a token or OAuth caller isn't a Crow session and names none.
+    /// Otherwise it is the CLI's `from_session`, its `$CROW_SESSION_ID`.
+    public nonisolated static func lineageCaller(origin: MCPWriteOrigin?, params: [String: JSONValue]) -> UUID? {
+        if let origin { return origin.caller.sessionID }
+        return SessionLineage.callerID(params["from_session"]?.stringValue)
+    }
+
     // MARK: - create_manager
 
     /// `create-manager` in its MCP mode (`create_manager`).
