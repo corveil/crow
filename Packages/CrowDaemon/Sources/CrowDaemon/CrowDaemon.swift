@@ -726,7 +726,8 @@ public enum CrowDaemon {
         // Deterministic dispatch (crow#1804): one dispatcher for the label
         // watchers and the board / Scratch / MCP RPCs, so its concurrency cap
         // covers every entry point. Idle while the flag is off.
-        let dispatcher = makeLiveDispatcher(appState: appState, devRoot: options.devRoot, eventHub: eventHub)
+        let dispatcher = makeLiveDispatcher(
+            appState: appState, devRoot: options.devRoot, eventHub: eventHub, sessionService: sessionService)
         if let sessionService {
             await MainActor.run {
                 wireTerminalAutomations(

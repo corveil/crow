@@ -14,7 +14,7 @@ import Foundation
 /// `branch`, or `status: "error"` with `step`, `message` and `partial`. Only a
 /// malformed request is an RPC error. While `deterministicDispatch.enabled` is
 /// on, the board, Scratch, MCP and label-watcher entry points run the same
-/// steps through ``makeLiveDispatcher(appState:devRoot:eventHub:io:)`` (crow#1804).
+/// steps through ``makeLiveDispatcher(appState:devRoot:eventHub:sessionService:io:)`` (crow#1804).
 ///
 /// Lane: on `url` (`RPCLanePolicy`), so a double-click can't race two
 /// sessions onto one ticket; the second finds the worktree and is refused.
@@ -52,11 +52,18 @@ func runStartWork(
 
 /// The dispatcher deterministic dispatch runs through (crow#1804): live
 /// `start-work` with the config read fresh on each run, session names from
-/// `appState`, and successes pushed as Auto-Workspace Created notifications.
+/// `appState`, and outcomes pushed as Auto-Workspace Created notifications.
 /// One per crowd, shared by the board, Scratch, MCP and label-watcher entry
 /// points so its concurrency cap covers them all.
+///
+/// A failure's fallback Manager (crow#1806) is an extra Manager made through
+/// `createManagerSession`, the `create-manager --prompt-file` path: tagged
+/// with the ticket's workspace, its brief passed on first launch, never
+/// pasted. Without a `sessionService` (no tmux) none is made, and the failure
+/// stays on the board row and in the notification. Never the primary.
 func makeLiveDispatcher(
-    appState: AppState, devRoot: String, eventHub: EventHub, io: StartWorkIO? = nil
+    appState: AppState, devRoot: String, eventHub: EventHub, sessionService: SessionService? = nil,
+    io: StartWorkIO? = nil
 ) -> DeterministicDispatcher {
     DeterministicDispatcher(io: .init(
         run: { request in
@@ -75,6 +82,16 @@ func makeLiveDispatcher(
         notify: { key, title, body in
             await eventHub.broadcastNotification(
                 event: .autoWorkspaceCreated, key: key, title: title, body: body)
+        },
+        config: { ConfigStore.loadConfig(devRoot: devRoot) },
+        createManager: { base, prompt, workspaceID in
+            guard let sessionService else { return nil }
+            return await MainActor.run {
+                let name = DispatchFallback.uniqueName(base, existing: Set(appState.sessions.map(\.name)))
+                let id = sessionService.createManagerSession(
+                    name: name, cwd: devRoot, initialPrompt: prompt, workspaceID: workspaceID)
+                return DispatchFallbackManager(id: id, name: name)
+            }
         }))
 }
 

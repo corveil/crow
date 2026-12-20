@@ -733,7 +733,7 @@ crow defaults set --manager-workspace ''                   # clear it
 | `--binary NAME=PATH`             | no¹      | Absolute binary path override, repeatable; `NAME=` removes the entry        |
 | `--corveil-auto-update`        | no¹      | Download and link the host-platform corveil CLI from `corveil/corveil-releases` (`true` or `false`; default `true`) |
 | `--corveil-version`             | no¹      | Tag to keep linked: `latest` or a pin like `v0.4.32`                      |
-| `--manager-workspace`            | no¹      | Workspace new extra Managers are tagged with when `create-manager` names none (name or UUID); `''` clears. Stored by name — a workspace rename rewrites it and a removal clears it. Unset, `create-manager` without `--workspace` fails and the web "+" opens the workspace dialog. Never applies to the primary Manager |
+| `--manager-workspace`            | no¹      | Workspace new extra Managers are tagged with when `create-manager` names none (name or UUID); `''` clears. Stored by name — a workspace rename rewrites it and a removal clears it. Unset, `create-manager` without `--workspace` fails and the web "+" opens the workspace dialog. Also tags a failed [deterministic dispatch](automation.md#deterministic-dispatch-experimental)'s fallback Manager when no workspace claims the repo; unset, that failure creates no session. Never applies to the primary Manager |
 | `--add-exclude-review-repo`      | no¹      | Hide a repo from the review board, repeatable; one `*` wildcard allowed     |
 | `--remove-exclude-review-repo`   | no¹      | Stop hiding a repo from the review board, repeatable                        |
 | `--clear-exclude-review-repos`   | no¹      | Empty the review-board repo exclusions                                      |
@@ -3127,7 +3127,10 @@ The output is `setup.sh`'s JSON plus `retries`, and the exit code is 1 on `statu
 ```json
 {"status": "ok", "session_id": "…", "terminal_id": "…", "runtime": "terminal", "worktree_path": "…", "branch": "feature/crow-1803-deterministic-start-work-crowd", "retries": []}
 {"status": "error", "step": "resolve_workspace", "message": "No clone of acme/api in any workspace folder …", "partial": {}, "retries": []}
+{"status": "error", "step": "git_worktree_add", "message": "…", "partial": {"session_id": "…", "workspace": "corveil"}, "retries": []}
 ```
+
+`partial.session_id` is the session `setup.sh` created before it failed, and `partial.workspace` the workspace `start-work` resolved, once it got past that step (crow#1806). With [deterministic dispatch](automation.md#deterministic-dispatch-experimental) on, a dispatch that fails opens a Manager tagged with that workspace to finish the setup. `/crow-workspace <url>` calls this verb and stops when it succeeds.
 
 Steps of its own are `parse_url`, `parse_args`, `resolve_workspace`, `fetch_ticket`, `resolve_names`, `write_prompt` and `setup` (no JSON from the script); the rest are `setup.sh`'s. Each known error is retried once and named in `retries`: `crow-1218-missing-worktree` (re-run with `--session-id`), `branch-checked-out` (the other worktree is clean and matches origin, so it is switched to a detached HEAD first), `partial-session` (resume with `--session-id` after `set_ticket`, `add_worktree` or `new_terminal`). Jira tickets are read over its REST API with the credential from Settings → Automation, and only from the matched workspace's Jira site: a browse URL on any other host is refused. A GitLab URL binds a clone only when the clone's `origin` is on the URL's host, and `glab` is aimed at that host.
 

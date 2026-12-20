@@ -623,5 +623,41 @@ check('nor does a PR your own review just parked with its author',
   !emitted.some(([, k]) => k === 'g5'));
 T.setEmitEventSpy(null);
 
+console.log('\nFailed deterministic dispatch on the row (crow#1806):');
+T.selectedBoard = 'tickets';
+T.boardData.tickets = {
+  done_last_24h: 0, counts: { All: 3 },
+  issues: [
+    { id: 'f1', number: 1, title: 'Handed to a fallback Manager', state: 'open', url: 'https://github.com/o/r/issues/1',
+      repo: 'o/r', project_status: 'Backlog', labels: [], linked_session_id: null,
+      dispatch_error: { step: 'git_worktree_add', message: 'fatal: <b>boom</b>', fallback_manager_id: 'mgr-1',
+        fallback_manager_name: 'setup r-1', no_fallback_reason: null, at: iso(1) } },
+    { id: 'f2', number: 2, title: 'Nowhere to go', state: 'open', url: 'https://github.com/o/r/issues/2',
+      repo: 'o/r', project_status: 'Backlog', labels: [], linked_session_id: null,
+      dispatch_error: { step: 'resolve_workspace', message: 'No clone of o/r', fallback_manager_id: null,
+        fallback_manager_name: null, no_fallback_reason: 'no workspace claims this repo', at: iso(1) } },
+    { id: 'f3', number: 3, title: 'Linked since', state: 'open', url: 'https://github.com/o/r/issues/3',
+      repo: 'o/r', project_status: 'Backlog', labels: [], linked_session_id: 'sess-3',
+      dispatch_error: { step: 'setup', message: 'stale', at: iso(1) } },
+  ],
+};
+T.renderBoard();
+{
+  const card = (n) => [...q('.board-card')].find((c) => c.textContent.includes(n));
+  const handed = card('Handed to a fallback Manager');
+  const nowhere = card('Nowhere to go');
+  const linked = card('Linked since');
+  check('error note names the step and message', handed && /Setup failed at git_worktree_add: fatal: <b>boom<\/b>/.test(
+    handed.querySelector('.card-dispatch-error').textContent));
+  check('message is text, not markup', handed && !handed.querySelector('.card-dispatch-error b'));
+  check('a fallback Manager gets a Go to button', handed && [...handed.querySelectorAll('.card-dispatch-error button')]
+    .some((b) => b.textContent === 'Go to setup r-1'));
+  check('Start Working stays on a failed row', handed && handed.querySelector('.split-btn'));
+  check('no Manager: the reason is shown', nowhere && /No session was created: no workspace claims this repo\./.test(
+    nowhere.querySelector('.card-dispatch-error').textContent));
+  check('no Manager: no Go to button', nowhere && !nowhere.querySelector('.card-dispatch-error button'));
+  check('a linked row hides a stale error', linked && !linked.querySelector('.card-dispatch-error'));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

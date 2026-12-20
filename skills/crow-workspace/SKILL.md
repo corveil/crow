@@ -30,6 +30,47 @@ This skill activates when:
 - User asks to "set up crow workspace" or "start working on" a feature in Crow
 - User asks to "start exploring" a ticket in Crow
 
+For a single ticket URL, start with **Fast path** below: one `crow start-work`
+call does the whole setup.
+
+## Fast path: one ticket URL (`crow start-work`)
+
+When the request is **one** GitHub, GitLab or Jira ticket URL (or a bare Jira
+key), with any of `--explore`, `--unattended` and `--runtime terminal|sdk` and
+nothing else, don't run the full flow below. Crow's daemon runs the same steps
+with no LLM (`crow start-work`, crow#1803), so this skill and the daemon can't
+drift apart. One call, with `dangerouslyDisableSandbox: true`, passing each flag
+only when the invocation had it:
+
+```bash
+crow start-work --url "{ticket_url}" [--explore] [--unattended] [--runtime terminal|sdk]
+```
+
+It prints `setup.sh`'s JSON and exits 1 on an error; read the JSON either way.
+
+- **`"status": "ok"`**: report the `session_id`, `worktree_path`, `branch` and
+  `runtime` (and any `retries`), then **stop**. Make no `gh`, `glab`, `git` or
+  other `crow` calls of your own: `start-work` already fetched the ticket and
+  any PR, wrote the prompt and ran `setup.sh`.
+- **`"status": "error"` at `resolve_names`**: the ticket already has a
+  worktree, or another start is setting it up. Report it and stop.
+- **Any other `"status": "error"`**: read `step` and `message`, fix the cause
+  when `message` names it, then run the full flow below for the same URL.
+  When `partial.session_id` is set, pass `--session-id {partial.session_id}`
+  to `setup.sh` so it finishes that session instead of creating a second one
+  (see **Error Handling**). `partial.workspace`, when set, is the workspace it
+  resolved.
+- **No `start-work` verb** (an older Crow answers `unknown verb`): run the full flow.
+
+Skip the fast path and go straight to the full flow when the request says
+`crow start-work` already failed for this URL. A dispatch fallback Manager's
+brief says so (crow#1806): it carries the error JSON, so use its
+`partial.session_id` as above.
+
+A natural-language ask that you resolve to one ticket URL takes the fast path
+with that URL. Several tickets, a feature with no ticket, and multi-repo
+setups keep the full flow, which still hands the mechanical part to `setup.sh`.
+
 ## Explore mode (`--explore`)
 
 When the invocation includes `--explore` (the board's **Start Exploring**,
