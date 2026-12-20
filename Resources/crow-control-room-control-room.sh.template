@@ -168,11 +168,14 @@ def epoch:
       end
   end;
 # A mark whose links are still pending, inside the 7 days from its since (else
-# recorded_at) that record.sh flags-plan retries them for.
+# recorded_at) that record.sh flags-plan retries them for. The `as $s` sits in
+# its own parentheses: jq versions bind `A and B as $s | C` in different
+# ways (the jq on the Ubuntu 26.04 CI image reads it as `(A and B) as $s`).
+# No apostrophes in these comments: the program is one single-quoted string.
 def pending_retry($t):
-  (.pending | type) == "array" and (.pending | length) > 0
-  and ((.since | epoch) // (.recorded_at | epoch)) as $s
-  | $s != null and $t != null and $s <= $t and $s + 7 * 86400 > $t;
+  ((.pending | type) == "array" and (.pending | length) > 0)
+  and ( ((.since | epoch) // (.recorded_at | epoch)) as $s
+        | ($s != null and $t != null and $s <= $t and $s + 7 * 86400 > $t) );
 ($now | epoch) as $t
 | [ .flags[] | select(type == "object" and (.key | type) == "string") ] as $all
 | [ $all[] | select(waiting_flag)
