@@ -83,6 +83,8 @@ Returns `{"session_id": "<uuid>", "name": "...", "agent_kind": "...", "agent_run
 
 **The runtime.** An explicit `--runtime` wins. Without one, a work session gets `sdk` only when the SDK runtime is on (`crow agents set --sdk-runtime true`), its work runtime is `sdk` (`--work-runtime sdk`) and the session's agent is `claude-code`; otherwise `terminal`. So a configured default never fails a create: with another agent it falls back to `terminal`. An explicit `--runtime sdk` is refused, and no session is created, when the SDK runtime is off ("The SDK runtime is off: crow agents set --sdk-runtime true"), when the agent is not Claude Code ("The SDK runtime runs Claude Code only"), or for a Manager (`new-session` creates work sessions only; a Manager on the SDK comes from [`crow create-manager --runtime sdk`](#crow-create-manager)). Creating a session starts nothing: an SDK session's agent starts with [`crow start-agent`](#crow-start-agent), a terminal session's with a managed terminal (`setup.sh` does both).
 
+**The parent** (crow#1820). Run inside a Crow session, `new-session` sends `$CROW_SESSION_ID` as `from_session`, and the new session records that session as its `parent_session_id` (see [Session lineage](#session-lineage)). `setup.sh` runs `new-session` with the `CROW_SESSION_ID` of the agent that ran `/crow-workspace`: its own shell's in the full flow, and the one `crow start-work` passes to the `setup.sh` crowd runs on the fast path. So a work session a Manager sets up records that Manager.
+
 ### `crow rename-session`
 
 ```bash
@@ -112,7 +114,7 @@ crow mark-session-visited --session <uuid>
 
 ### `crow list-sessions`
 
-Print all sessions. Each row includes `is_explore` (`true` when launched with Start Exploring / `crow:explore`), `agent_runtime` (`terminal` or `sdk`), `agent_runner`, `agent_conversations` and `context`, the same values `crow get-session` returns.
+Print all sessions. Each row includes `is_explore` (`true` when launched with Start Exploring / `crow:explore`), `agent_runtime` (`terminal` or `sdk`), `agent_runner`, `agent_conversations`, `context` and `parent_session_id`, the same values `crow get-session` returns.
 
 Each row also carries `inbox_at` (crow#1819): when the session last came back to you, as ISO 8601 with milliseconds. It is the latest of the session's creation, the last prompt it was sent (for an SDK session, the start of its current run), the end of its latest run and the opening of the request it waits on. The web sidebar sorts by it while the `threads.inbox` trial flag is on ([Working shelf and inbox order](automation.md#working-shelf-and-inbox-order-trial)). Beside `sessions`, `flags` maps each global [trial flag](trial-flags.md) to whether it is on, so the web UI follows `crow flag on|off` within one poll.
 
@@ -195,6 +197,28 @@ These are the **redacted** subset — a set flag and the non-secret base URL, ne
 `agent_conversations` lists every conversation the session's agent has run, oldest first (CROW-1476): `[{"id":"…","agent_kind":"claude-code","started_at":"…","last_active_at":"…"}]`. `id` is the agent's own conversation id: a Claude Code session id (the transcript's file name), a Codex thread id, a Cursor chat id. It is the id a gateway's request log records from the request body. `started_at` and `last_active_at` are when Crow first and most recently saw a hook carrying it, to the minute; both are `null` for a conversation recorded before Crow stamped them. A `/clear`, a resume and an agent handoff each add a row. Work sessions recorded only their latest conversation before CROW-1476, so an older work session lists at most one.
 
 `context` is how much context the agent carries and whether its prompt cache has likely expired (CROW-1493), read from the latest model call in its transcript: `{"tokens":512004,"max_tokens":1000000,"model":"claude-opus-5-5","last_request_at":"…","idle_seconds":4210,"cache_ttl_seconds":3600,"cache_expired":true,"large":true,"compacted_at":null}`. `cache_expired: true` means the next message will likely re-write the whole context at the cache-write price. `large` compares `tokens` with `contextCompaction.minContextTokens`. It is `null` for a harness other than Claude Code or Codex, and until the agent's first hook reports its conversation id. Every field is described in [Context size and compaction](context-compaction.md).
+
+`parent_session_id` is the session that spawned this one, or `null` (crow#1820). See [Session lineage](#session-lineage).
+
+#### Session lineage
+
+While the `threads.lineage` [trial flag](trial-flags.md) is on (`crow flag on threads.lineage`), crowd records which session spawned each new session, once, when it is created. The parent is the session whose agent made the spawn call:
+
+| Spawned by | Parent |
+| --- | --- |
+| `crow new-session` (so `setup.sh`, and `/crow-workspace` and every skill built on it), `crow create-manager`, `crow start-review`, `crow start-work`, `crow todo explore`, `crow todo ticket` | The session in `$CROW_SESSION_ID`, which each sends as `from_session` |
+| MCP `create_manager`, `start_review`, `explore_todo`, `ticket_todo` over `crow mcp serve` | The session `crow mcp serve` runs in (its own `$CROW_SESSION_ID`, never a tool argument) |
+| MCP over a token or an OAuth grant | None: the caller isn't a Crow session |
+| MCP `start_work`, `crow work-on-issue`, the board's Start Working | The primary Manager, whose `/crow-workspace` runs `setup.sh` (none when deterministic dispatch runs `start-work` itself) |
+| The web UI, auto-review, scheduled jobs, label watchers | None |
+
+`from_session` becomes the parent only when it names a session that exists at that moment. A missing, stale or unknown value records none and never fails the spawn. The field is never changed afterwards: deleting the parent leaves its children's `parent_session_id` as it was, and readers treat a parent that no longer exists as none. With the flag off nothing is recorded, and sessions created before it was on have none. Over MCP the caller's session is used only as the parent: `create_manager` still refuses `from_session` and never takes a workspace from the caller. Log sync sends the parent with each upload (see [session-log-collector.md](session-log-collector.md)).
+
+```bash
+crow flag on threads.lineage
+crow get-session --session <child-uuid> | jq .parent_session_id
+crow list-sessions | jq -r '.sessions[] | select(.parent_session_id != null) | "\(.name) <- \(.parent_session_id)"'
+```
 
 ### `crow find-session`
 

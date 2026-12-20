@@ -439,7 +439,8 @@ struct LogSyncCollector: Sendable {
             prURL: entry.producedPR?.url,
             prNumber: entry.producedPR?.number,
             repo: worktree.repoName,
-            orgGoal: session.orgGoal)
+            orgGoal: session.orgGoal
+        ).withLineage(of: session, lineage: SessionLineage.isOn(pass.appConfig))
 
         let result = await uploader.upload(
             baseURL: upload.baseURL, apiKey: upload.apiKey,
@@ -534,7 +535,10 @@ struct LogSyncCollector: Sendable {
                 name: session.name,
                 status: session.status.rawValue,
                 agentKind: ref.agentKind.rawValue,
-                orgGoal: session.orgGoal)
+                orgGoal: session.orgGoal
+            // The URL's id is the conversation's; `crow_session_id` names the
+            // Manager it belongs to (crow#1820).
+            ).withLineage(of: session, lineage: SessionLineage.isOn(pass.appConfig))
             let result = await uploader.upload(
                 baseURL: upload.baseURL, apiKey: upload.apiKey,
                 sessionUID: ref.id,

@@ -92,6 +92,14 @@ public struct LogSyncSessionMetadata: Sendable, Equatable {
     public var prNumber: Int?
     public var repo: String?
     public var orgGoal: String?
+    /// The Crow session that owns the transcript (crow#1820). For a work
+    /// session it is the upload's own id; for a Manager, whose uploads are
+    /// keyed by conversation id, it is what ties each conversation back to its
+    /// Manager. Set only while the `threads.lineage` trial is on.
+    public var crowSessionID: String?
+    /// The Crow session that spawned the owning session (crow#1820), when it
+    /// recorded one. Set only while the `threads.lineage` trial is on.
+    public var parentSessionID: String?
 
     public init(
         name: String? = nil,
@@ -102,7 +110,9 @@ public struct LogSyncSessionMetadata: Sendable, Equatable {
         prURL: String? = nil,
         prNumber: Int? = nil,
         repo: String? = nil,
-        orgGoal: String? = nil
+        orgGoal: String? = nil,
+        crowSessionID: String? = nil,
+        parentSessionID: String? = nil
     ) {
         self.name = name
         self.status = status
@@ -113,5 +123,18 @@ public struct LogSyncSessionMetadata: Sendable, Equatable {
         self.prNumber = prNumber
         self.repo = repo
         self.orgGoal = orgGoal
+        self.crowSessionID = crowSessionID
+        self.parentSessionID = parentSessionID
+    }
+
+    /// The lineage hints for `session`'s uploads (crow#1820): its own Crow id
+    /// and its parent's, when `lineage` (the `threads.lineage` trial) is on.
+    /// Unchanged when it is off, so nothing new is sent.
+    public func withLineage(of session: Session, lineage: Bool) -> LogSyncSessionMetadata {
+        guard lineage else { return self }
+        var copy = self
+        copy.crowSessionID = session.id.uuidString
+        copy.parentSessionID = session.parentSessionID?.uuidString
+        return copy
     }
 }

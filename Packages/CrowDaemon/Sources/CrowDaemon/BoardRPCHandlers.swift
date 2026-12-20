@@ -203,18 +203,27 @@ func makeBoardHandlers(
             // `sdkRuntime.byKind.review`. An explicit `sdk` the review can't
             // run on is refused before anything is cloned.
             let runtime = try await reviewRuntimeParam(params, sessionService: sessionService, devRoot: devRoot)
+            let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
+            let origin = try daemonMCPOrigin(params)
+            // The session that asked (crow#1820): the stdio caller's over MCP,
+            // `from_session` from `crow start-review`. Resolved now, so it
+            // names a session that exists when the review is asked for.
+            let caller = EngineMCPGuard.lineageCaller(origin: origin, params: params)
+            let parent = await MainActor.run {
+                SessionLineage.parent(of: caller, sessions: appState.sessions, config: config)
+            }
             // MCP `start_review` (CROW-1563): only a tracked GitHub pull
             // request, by its canonical URL. See `EngineMCPGuard.startReview`.
             // An agent asking is not the operator: the review round budget
             // binds it (crow#1816).
-            if let origin = try daemonMCPOrigin(params) {
-                let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
+            if let origin {
                 return try await EngineMCPGuard.startReview(
                     origin: origin, params: params, config: config, limiter: .shared
                 ) { url in
                     let task = await reviewSerializer.enqueue(url: url) {
                         await sessionService.createReviewSession(
-                            prURL: url, selectAfterCreate: false, runtime: runtime, origin: .mcp)
+                            prURL: url, selectAfterCreate: false, runtime: runtime, origin: .mcp,
+                            parentSessionID: parent)
                     }
                     return await task.value
                 }
@@ -223,7 +232,8 @@ func makeBoardHandlers(
                 throw DaemonRPCError.invalidParams("url required")
             }
             let task = await reviewSerializer.enqueue(url: url) {
-                await sessionService.createReviewSession(prURL: url, selectAfterCreate: false, runtime: runtime)
+                await sessionService.createReviewSession(
+                    prURL: url, selectAfterCreate: false, runtime: runtime, parentSessionID: parent)
             }
             guard let id = await task.value else {
                 throw DaemonRPCError.applicationError("Could not start a review for \(url)")

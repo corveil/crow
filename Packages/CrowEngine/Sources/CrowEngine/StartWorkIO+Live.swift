@@ -204,8 +204,8 @@ extension StartWorkIO {
             git: { args, cwd in
                 await StartWorkProcess.output(["git", "-C", cwd] + args, cwd: cwd)
             },
-            runSetup: { script, args, cwd in
-                await StartWorkProcess.run(["bash", script] + args, cwd: cwd)
+            runSetup: { script, args, env, cwd in
+                await StartWorkProcess.run(["bash", script] + args, env: env, cwd: cwd)
             }
         )
     }

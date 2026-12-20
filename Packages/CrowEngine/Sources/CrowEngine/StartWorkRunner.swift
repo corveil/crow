@@ -68,8 +68,11 @@ public struct StartWorkIO: Sendable {
     public var writeFile: @Sendable (_ path: String, _ contents: String) throws -> Void
     /// `git <args>` in `cwd`; stdout on success.
     public var git: @Sendable (_ args: [String], _ cwd: String) async -> Result<String, StartWorkIOError>
-    /// `bash <script> <args>` in `cwd`.
-    public var runSetup: @Sendable (_ script: String, _ args: [String], _ cwd: String) async -> StartWorkSetupRun
+    /// `bash <script> <args>` in `cwd`, with `env` set over crowd's own
+    /// environment.
+    public var runSetup: @Sendable (
+        _ script: String, _ args: [String], _ env: [String: String], _ cwd: String
+    ) async -> StartWorkSetupRun
 
     public init(
         fetchIssue: @escaping @Sendable (StartWorkTicket, Bool) async -> Result<StartWorkIssue, StartWorkIOError>,
@@ -82,7 +85,7 @@ public struct StartWorkIO: Sendable {
         fileExists: @escaping @Sendable (String) -> Bool,
         writeFile: @escaping @Sendable (String, String) throws -> Void,
         git: @escaping @Sendable ([String], String) async -> Result<String, StartWorkIOError>,
-        runSetup: @escaping @Sendable (String, [String], String) async -> StartWorkSetupRun
+        runSetup: @escaping @Sendable (String, [String], [String: String], String) async -> StartWorkSetupRun
     ) {
         self.fetchIssue = fetchIssue
         self.signedInLogin = signedInLogin
@@ -131,12 +134,20 @@ public struct StartWorkRequest: Equatable, Sendable {
     public var unattended: Bool
     /// `terminal`, `sdk`, or nil for the configured default.
     public var runtime: String?
+    /// The session that asked (crow#1820): `crow start-work`'s
+    /// `$CROW_SESSION_ID`. Nil for crowd's own dispatches (the board,
+    /// Scratch, MCP, the label watchers), which record no parent.
+    public var callerSessionID: UUID?
 
-    public init(url: String, explore: Bool = false, unattended: Bool = false, runtime: String? = nil) {
+    public init(
+        url: String, explore: Bool = false, unattended: Bool = false, runtime: String? = nil,
+        callerSessionID: UUID? = nil
+    ) {
         self.url = url
         self.explore = explore
         self.unattended = unattended
         self.runtime = runtime
+        self.callerSessionID = callerSessionID
     }
 }
 
@@ -408,10 +419,21 @@ public struct StartWorkRunner: Sendable {
         return args
     }
 
+    /// What `setup.sh` runs with over crowd's environment (crow#1820). Its
+    /// `crow new-session` sends `$CROW_SESSION_ID` as the new session's
+    /// caller, so it is always set here: to the session that ran `crow
+    /// start-work`, or blank. Blank, a variable crowd itself inherited (a dev
+    /// build started from inside a Crow session) can never become a parent.
+    static func setupEnvironment(_ request: StartWorkRequest) -> [String: String] {
+        ["CROW_SESSION_ID": request.callerSessionID?.uuidString ?? ""]
+    }
+
     func setUp(_ plan: Plan, request: StartWorkRequest, retries: inout [Retry]) async throws -> [String: JSONValue] {
         var sessionID: String?
         while true {
-            let run = await io.runSetup(scriptPath, setupArgs(plan, request: request, sessionID: sessionID), devRoot)
+            let run = await io.runSetup(
+                scriptPath, setupArgs(plan, request: request, sessionID: sessionID),
+                Self.setupEnvironment(request), devRoot)
             guard let result = Self.parseSetupResult(run.stdout) else {
                 let log = run.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
                 throw StartWorkFailure(

@@ -46,6 +46,11 @@ private let validUUID = "b7c1e2d3-4f5a-6789-abcd-0123456789ab"
     #expect(throws: (any Error).self) {
         _ = try NewSession.parse(["--name", "x", "--kind", "manager", "--autonomy", "stop"])
     }
+    // The mode rides the new-session payload, beside crow#1820's caller.
+    let stop = try NewSession.parse(["--name", "x", "--autonomy", "stop"])
+    #expect(stop.sentParams(environment: [:]) == ["name": .string("x"), "autonomy": .string("stop")])
+    #expect(stop.sentParams(environment: ["CROW_SESSION_ID": validUUID])["autonomy"] == .string("stop"))
+    #expect(try NewSession.parse(["--name", "x"]).sentParams(environment: [:])["autonomy"] == nil)
 }
 
 @Test func workspaceFullSendFlagsMapToParams() throws {

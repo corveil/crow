@@ -100,7 +100,11 @@ func makeSessionHandlers(
             // Absent: none of its own, so `SessionAutonomy.resolve` derives it.
             let autonomy = try parseAutonomyParam(params["autonomy"])
             // Read once, off the main actor, as `list-sessions` does.
-            let sdkRuntime = ConfigStore.loadConfig(devRoot: devRoot)?.sdkRuntime ?? SDKRuntimeSettings()
+            let config = ConfigStore.loadConfig(devRoot: devRoot)
+            let sdkRuntime = config?.sdkRuntime ?? SDKRuntimeSettings()
+            // The session `crow new-session` ran in (crow#1820): setup.sh's
+            // caller is the Manager whose agent ran /crow-workspace.
+            let caller = SessionLineage.callerID(params["from_session"]?.stringValue)
             return try await MainActor.run {
                 // Registry gate (CROW-593; #834), matching the app's new-session
                 // surface: honor the requested kind only if registered, else the
@@ -116,8 +120,11 @@ func makeSessionHandlers(
                 } catch {
                     throw DaemonRPCError.applicationError(error.localizedDescription)
                 }
+                let parent = SessionLineage.parent(
+                    of: caller, sessions: appState.sessions, config: config ?? AppConfig())
                 let session = Session(name: name, kind: .work, agentKind: agentKind,
-                                      agentRuntime: runtime, isExplore: isExplore, autonomy: autonomy)
+                                      agentRuntime: runtime, isExplore: isExplore, autonomy: autonomy,
+                                      parentSessionID: parent)
                 appState.sessions.append(session)
                 store.mutate { $0.sessions.append(session) }
                 var body: [String: JSONValue] = [
@@ -230,6 +237,9 @@ func makeSessionHandlers(
                         // the same array `get-session` returns.
                         "agent_conversations": AgentConversationRPC.conversationsJSON(session),
                     ]
+                    // The session that spawned it (crow#1820), whether or not
+                    // that session still exists; null when none was recorded.
+                    object["parent_session_id"] = session.parentSessionID.map { .string($0.uuidString) } ?? .null
                     // Gateway traffic + transcript upload. Base URL, key ids/names,
                     // org names and text only — `list-sessions` is remote-readable
                     // (see the ⚠️ REDACTION note on `RecordingStatusJSON`).

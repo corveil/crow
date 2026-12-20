@@ -108,6 +108,11 @@ public struct MCPServe: ParsableCommand {
             scopes = Set((try? MCPTokenWire.parseScopes(scope).get()) ?? [])
         }
         let server = MCPServer(serverVersion: CLIVersion.version)
+        // Run inside a Crow session, this server's caller is that session
+        // (crow#1820): a spawn tool records it as the new session's parent.
+        // From this process's environment, never from a tool argument.
+        let caller = MCPCaller.stdio(
+            session: SessionLineage.callerID(ProcessInfo.processInfo.environment["CROW_SESSION_ID"]))
 
         // One JSON object per line, both directions. `readLine` is line-buffered on
         // the client side by every MCP stdio implementation, and a JSON object never
@@ -117,7 +122,7 @@ public struct MCPServe: ParsableCommand {
             if trimmed.isEmpty { continue }
 
             let outcome = runBlocking {
-                await server.handle(Data(trimmed.utf8), scopes: scopes) { method, params in
+                await server.handle(Data(trimmed.utf8), scopes: scopes, caller: caller) { method, params in
                     // The daemon call is synchronous (a Unix-socket round trip), so
                     // it is hopped off the cooperative pool. Requests are handled
                     // one at a time here by design: an MCP stdio client sends the

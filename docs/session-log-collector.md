@@ -144,6 +144,22 @@ SessionService.deleteSession (CLI, web UI, cleanup reaper)
   `.pr` link; review sessions produce nothing and are excluded), repo, org goal.
   The server derives the *authoring principal* from the API key, never from these
   hints.
+- **Lineage hints** (crow#1820), only while the `threads.lineage` [trial
+  flag](trial-flags.md) is on, for work sessions and Manager conversations alike:
+  - `crow_session_id`: the Crow session that owns the transcript. For a work
+    session it equals the `{sessionUID}`. A Manager uploads each conversation
+    under the conversation's own id, so this is what ties a Manager's
+    conversations back to the Manager.
+  - `parent_session_id`: the session that spawned the owning session
+    (`parent_session_id` on `crow get-session`), sent only when it recorded
+    one. It is an opaque id and nothing more: no content or metadata of the
+    parent travels with it. The parent can belong to another workspace, whose
+    uploads go to that workspace's Corveil org (a Manager tagged to workspace A
+    can set up a session in workspace B), so a reader must not assume the
+    parent's conversations are in the same org.
+
+  With the flag off, neither is sent. `crow backfill upload` sends neither,
+  because a historical transcript has no Crow session.
 - **Upload** authenticates with the workspace operator's own Corveil API key
   (`Authorization: Bearer …`, resolved from an `op://…` reference via the same
   `GatewayResolver.opRead` the gateway uses). The server performs the

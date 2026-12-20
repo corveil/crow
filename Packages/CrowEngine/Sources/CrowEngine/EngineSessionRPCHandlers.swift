@@ -195,6 +195,9 @@ func makeEngineSessionHandlers(
                     // times only, no transcript text.
                     "context": SessionContextReport.json(contextHit, largeThreshold: largeThreshold),
                 ]
+                // The session that spawned this one (crow#1820), whether or not
+                // that session still exists; null when none was recorded.
+                result["parent_session_id"] = s.parentSessionID.map { .string($0.uuidString) } ?? .null
                 // Did the agent's traffic reach the gateway, and has its
                 // transcript reached Corveil? Base URL, key ids/names, org names
                 // and text only (the same redaction line as above).
