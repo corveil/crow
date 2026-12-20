@@ -133,6 +133,28 @@ private let prURL = "https://github.com/corveil/crow/pull/842"
     #expect(cmd.trimmedURL == prURL)
 }
 
+// MARK: start-work (crow#1803)
+
+@Test func startWorkSendsDefaults() throws {
+    let cmd = try StartWork.parse(["--url", " \(issueURL)\n"])
+    #expect(cmd.sentParams() == [
+        "url": .string(issueURL), "explore": .bool(false), "unattended": .bool(false),
+    ])
+}
+
+@Test func startWorkSendsEveryFlag() throws {
+    let cmd = try StartWork.parse(["--url", issueURL, "--explore", "--unattended", "--runtime", "sdk"])
+    #expect(cmd.sentParams() == [
+        "url": .string(issueURL), "explore": .bool(true), "unattended": .bool(true), "runtime": .string("sdk"),
+    ])
+}
+
+@Test func startWorkRejectsBadInput() {
+    #expect(throws: (any Error).self) { _ = try StartWork.parse(["--url", "  "]) }
+    #expect(throws: (any Error).self) { _ = try StartWork.parse(["--url", issueURL, "--runtime", "tmux"]) }
+    #expect(throws: (any Error).self) { _ = try StartWork.parse([]) }
+}
+
 // MARK: create-manager
 
 @Test func createManagerParsesWithoutAgent() throws {
