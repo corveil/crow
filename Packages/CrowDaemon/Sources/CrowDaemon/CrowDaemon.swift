@@ -74,6 +74,13 @@ public enum CrowDaemon {
             ?? BuildInfo(version: "?", gitSha: "dev", buildDate: "")
         CrowVersionHeader.install(buildInfo)
 
+        // This install's machine id (crow#1821): read `machine.json` and check
+        // it against this machine's hardware now, so a copied file is replaced
+        // (and logged) at start rather than at the first upload. Local only;
+        // nothing is sent unless `machines.identity` is on.
+        let machineIdentity = MachineIdentityStore.shared.current()
+        log("machine id \(machineIdentity.machineID)")
+
         // The WS endpoints are unauthenticated; the Origin guard blocks
         // cross-site browser hijacking but not same-origin/native clients on the
         // network. Binding beyond loopback exposes git + a shell — warn loudly
@@ -695,6 +702,12 @@ public enum CrowDaemon {
         ConfigStore.migrateLogSyncAtBoot(devRoot: options.devRoot)
         startLogSyncPoll(appState: appState, collector: logSyncCollector)
 
+        // The machine heartbeat (crow#1821). Idle until `machines.identity` is
+        // on; then it registers this machine with each Corveil destination log
+        // sync uploads to, every 30 s.
+        let machineHeartbeat = MachineHeartbeatService(devRoot: options.devRoot)
+        _ = machineHeartbeat.start()
+
         // Gateway-traffic verification for the debug-mode recording indicator
         // (CROW-1423). Reads no Corveil request log unless debug mode is on.
         startGatewayTrafficPoll(appState: appState, devRoot: options.devRoot)
@@ -911,6 +924,7 @@ public enum CrowDaemon {
             webDiag: .live,
             dispatcher: dispatcher,
             dispatchLog: dispatchLog,
+            machineHeartbeat: machineHeartbeat,
             fallback: engineFallback)
 
         // Unix socket — lets the existing `crow` CLI talk to the daemon. By

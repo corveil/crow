@@ -115,6 +115,36 @@ final class MockUploadTransport: TranscriptUploadTransport, @unchecked Sendable 
         #expect(names.contains("harness")) // required ones stay
     }
 
+    /// crow#1821: `machine_id` rides only when the collector passes one (the
+    /// `machines.identity` flag is on); it is absent otherwise.
+    @Test func machineIDIsSentOnlyWhenGiven() throws {
+        func names(_ machineID: String?) throws -> [String: String?] {
+            let req = try #require(TranscriptUploader.makeRequest(
+                baseURL: "https://api.x", apiKey: "k", sessionUID: "S", harness: .claude,
+                kind: .sessionTranscript, format: .jsonl, transcript: transcript,
+                metadata: meta(), agentSessionID: nil, machineID: machineID))
+            let url = try #require(req.url)
+            let comps = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+            return Dictionary(uniqueKeysWithValues: (comps.queryItems ?? []).map { ($0.name, $0.value) })
+        }
+        #expect(try names(nil)["machine_id"] == nil)
+        #expect(try names("")["machine_id"] == nil)
+        let id = "6F1C2A3B-0D4E-4F50-8A61-7B82C93D0E1F"
+        #expect(try names(id)["machine_id"] == id)
+    }
+
+    @Test func uploadPassesMachineIDThrough() async throws {
+        let transport = MockUploadTransport(outcomes: [.success(201)])
+        let id = "6F1C2A3B-0D4E-4F50-8A61-7B82C93D0E1F"
+        let result = await TranscriptUploader(transport: transport).upload(
+            baseURL: "https://api.x", apiKey: "k", sessionUID: "S", harness: .claude,
+            kind: .sessionTranscript, format: .jsonl, transcript: transcript,
+            metadata: meta(), agentSessionID: nil, machineID: id)
+        #expect(result == .created)
+        let url = try #require(transport.requests.first?.url)
+        #expect(url.query?.contains("machine_id=\(id)") == true)
+    }
+
     @Test func makeRequestNilWhenMisconfigured() {
         #expect(TranscriptUploader.makeRequest(
             baseURL: "", apiKey: "k", sessionUID: "S", harness: .claude, kind: .sessionTranscript,

@@ -122,6 +122,9 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow logsync`](#crow-logsync) | View or change session-log upload behavior knobs |
 | [`crow logsync get`](#crow-logsync-get) | Show the session-log collector behavior knobs |
 | [`crow logsync set`](#crow-logsync-set) | Change session-log upload behavior knobs |
+| [`crow machine`](#crow-machine) | This machine's identity: its machine id, its label and its Corveil heartbeat |
+| [`crow machine label`](#crow-machine-label) | Name this machine in Corveil, or go back to the host name |
+| [`crow machine show`](#crow-machine-show) | Show the machine id, the label and each heartbeat destination's last result |
 | [`crow mark-in-review`](#crow-mark-in-review) | Move a session to In Review |
 | [`crow mark-issue-done`](#crow-mark-issue-done) | Close the session's linked issue and complete the session |
 | [`crow mark-session-visited`](#crow-mark-session-visited) | Record that a session was opened (clears an SDK session's unseen_completion) |
@@ -2109,6 +2112,49 @@ Live: the collector re-reads config each tick, so changes apply within a few min
 | `--retention-days` | `<retention-days>` | no | Days to keep the local upload ledger (0 = forever, default 30) |
 | `--quiet-period-minutes` | `<quiet-period-minutes>` | no | Wait this long after a session's last activity before uploading (default 30) |
 | `--max-upload-bytes` | `<max-upload-bytes>` | no | Per-transcript upload cap in bytes, after gzip (default 8388608) |
+
+---
+
+## `crow machine`
+
+This machine's identity: its machine id, its label and its Corveil heartbeat.
+
+```
+crow machine <show|label>
+```
+
+crowd mints a machine id once per install and keeps it in machine.json in Application Support, checked against a hash of this machine's hardware UUID on every start: a copy from another machine gets a new id. The raw hardware UUID is never stored or sent. While the machines.identity trial flag is on (crow flag on machines.identity), crowd registers the machine with each Corveil destination of the workspaces that upload session logs, with a heartbeat every 30 s, and each session-log upload carries the machine id.
+
+Subcommands: [`show`](#crow-machine-show), [`label`](#crow-machine-label).
+
+---
+
+## `crow machine label`
+
+Name this machine in Corveil, or go back to the host name.
+
+```
+crow machine label [<name>] [--clear]
+```
+
+The label is what Corveil shows for this machine; it rides on the next heartbeat. It defaults to the short host name. At most 200 bytes, with no control characters. --clear (or an empty name) goes back to the host name. Local-only: run it on the machine itself.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| _(positional)_ | `<name>` | no | The label, such as "Mac mini (reviews)" |
+| `--clear` | — | no | Go back to the short host name |
+
+---
+
+## `crow machine show`
+
+Show the machine id, the label and each heartbeat destination's last result.
+
+```
+crow machine show
+```
+
+Prints {machine_id, label, label_source, flag, interval_seconds, destinations}. label_source is host_name until crow machine label sets one. destinations is empty while machines.identity is off; each entry has base_url, workspaces, last_ok_at, last_attempt_at, last_error, consecutive_failures, next_attempt_at and paused (feature_disabled when the organization doesn't have machine registration, conflict when another member registered this id). A paused destination waits until the flag or its own workspaces' config changes, or crowd restarts; a feature_disabled one is also checked once an hour.
 
 ---
 

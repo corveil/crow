@@ -54,6 +54,10 @@ struct LogSyncCollector: Sendable {
     /// Where each skip is also recorded as a structured note, so the sidebar
     /// can show it (spike: recording indicator).
     let skipBoard: LogSyncSkipBoard
+    /// This machine's id (crow#1821). Read only while `machines.identity` is
+    /// on, so an upload carries `machine_id` then and never otherwise.
+    /// Injected for tests.
+    let machineID: @Sendable () -> String
 
     /// Don't re-attempt a transiently-failed upload for this long.
     private let retryBackoff: TimeInterval = 30 * 60
@@ -77,7 +81,8 @@ struct LogSyncCollector: Sendable {
         loadConfig: @escaping @Sendable (String) -> AppConfig? = { ConfigStore.loadConfig(devRoot: $0) },
         log: LogSyncLog = .shared,
         deleteUploadTimeout: Duration = .seconds(10),
-        skipBoard: LogSyncSkipBoard = .shared
+        skipBoard: LogSyncSkipBoard = .shared,
+        machineID: @escaping @Sendable () -> String = { MachineIdentityStore.shared.current().machineID }
     ) {
         self.devRoot = devRoot
         self.devRootConfigured = devRootConfigured
@@ -91,6 +96,7 @@ struct LogSyncCollector: Sendable {
         self.log = log
         self.deleteUploadTimeout = deleteUploadTimeout
         self.skipBoard = skipBoard
+        self.machineID = machineID
     }
 
     /// A session as the collector needs it, captured on the main actor.
@@ -125,6 +131,9 @@ struct LogSyncCollector: Sendable {
         /// Set only before a delete: the slots in flight, so a timeout can
         /// record them as `failedTransient`.
         let inFlight: InFlightSlots?
+        /// The `machine_id` every upload in this pass carries: this machine's
+        /// while `machines.identity` is on, nil otherwise (crow#1821).
+        let machineID: String?
 
         var nowEpoch: Double { nowDate.timeIntervalSince1970 }
         var cap: Int { max(1, config.maxUploadBytes) }
@@ -154,7 +163,7 @@ struct LogSyncCollector: Sendable {
             ledgerStore: LogSyncLedgerStore.shared(devRoot: devRoot),
             nowDate: now(),
             quietPeriod: TimeInterval(max(0, config.quietPeriodMinutes) * 60),
-            inFlight: nil)
+            inFlight: nil, machineID: uploadMachineID(appConfig))
 
         for entry in snapshot {
             await collect(entry, pass)
@@ -189,7 +198,7 @@ struct LogSyncCollector: Sendable {
         let pass = Pass(
             appConfig: appConfig, config: appConfig.logSync ?? LogSyncConfig(),
             ledgerStore: LogSyncLedgerStore.shared(devRoot: devRoot),
-            nowDate: now(), quietPeriod: 0, inFlight: inFlight)
+            nowDate: now(), quietPeriod: 0, inFlight: inFlight, machineID: uploadMachineID(appConfig))
 
         let work = Task { await collect(entry, pass) }
         guard await !Self.finishes(work, within: deleteUploadTimeout) else { return }
@@ -208,6 +217,12 @@ struct LogSyncCollector: Sendable {
         if !stranded.isEmpty {
             log.info("upload before deleting session \(sessionID.uuidString) timed out; \(stranded.count) transcript(s) left for `crow backfill upload`")
         }
+    }
+
+    /// The `machine_id` a pass's uploads carry (crow#1821): nil unless
+    /// `machines.identity` is on, so with the flag off the id is never read.
+    func uploadMachineID(_ config: AppConfig) -> String? {
+        ExperimentFlags.isOn(.machinesIdentity, in: config) ? machineID() : nil
     }
 
     /// Snapshot every session (`only: nil`) or one, with what the collector
@@ -446,7 +461,8 @@ struct LogSyncCollector: Sendable {
             baseURL: upload.baseURL, apiKey: upload.apiKey,
             sessionUID: session.id.uuidString,
             harness: harness, kind: kind, format: format.artifactStamp,
-            transcript: transcript, metadata: metadata, agentSessionID: agentSessionID)
+            transcript: transcript, metadata: metadata, agentSessionID: agentSessionID,
+            machineID: pass.machineID)
         await finish(
             ledgerKey, result: result, transcript: transcript, pass,
             label: "transcript for session \(session.id.uuidString) (\(harness.rawValue)")
@@ -543,7 +559,8 @@ struct LogSyncCollector: Sendable {
                 baseURL: upload.baseURL, apiKey: upload.apiKey,
                 sessionUID: ref.id,
                 harness: harness, kind: kind, format: located.format.artifactStamp,
-                transcript: transcript, metadata: metadata, agentSessionID: ref.id)
+                transcript: transcript, metadata: metadata, agentSessionID: ref.id,
+                machineID: pass.machineID)
             await finish(
                 ledgerKey, result: result, transcript: transcript, pass,
                 label: "Manager transcript \(ref.id) for session \(session.id.uuidString) (\(harness.rawValue)")
