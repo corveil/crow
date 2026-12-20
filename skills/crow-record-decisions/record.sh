@@ -608,13 +608,13 @@ def CLEARABLE_FLAG: ["choice", "note", "decided_by", "decided_at"];
                                key: "DECIDED_ON Person \(.verdict_by)"} ] else [] end );
   def entry:
     (.started_at[0:10]) as $day
-    | verdict_label as $label
+    | verdict_label as $verdict_word
     | {
         entity_type: "Decision",
-        name: "\($label): \(.key) (trial from \($day))",
+        name: "\($verdict_word): \(.key) (trial from \($day))",
         external_id: "crow:flag:\(.key):\(.started_at)",
         properties: ({
-          description: ("\($label): the Crow trial flag \(.key)"
+          description: ("\($verdict_word): the Crow trial flag \(.key)"
                         + (if .summary then " (\"\(.summary | plain | clip(200))\")" else "" end)
                         + ", on trial from \($day)" + (if .expires_at then " to \(.expires_at[0:10])" else "" end)
                         + (if .owner then ", owned by \(.owner)" else "" end)
@@ -632,7 +632,7 @@ def CLEARABLE_FLAG: ["choice", "note", "decided_by", "decided_at"];
           started_at: .started_at,
           expires_at: .expires_at,
           choice: .verdict,
-          choice_label: $label,
+          choice_label: $verdict_word,
           note: .note,
           decided_by: .verdict_by,
           decided_at: .verdict_at,
