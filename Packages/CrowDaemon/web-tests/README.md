@@ -206,6 +206,14 @@ timeout); terminal rows still drawing through `activityIndicator`; and the
 `app.css` rules (the existing pulse, none under `prefers-reduced-motion`, a
 badge line that wraps rather than truncates).
 
+`context.idle_seconds` (crow#1799), which `list-sessions` recomputes on every
+call: two payloads differing only in it give the same `sidebarSignature`, in
+and out of debug mode, while a `doing_now` change or the cache going cold
+still changes it; `refreshSessions` doesn't count an idle-only poll as a
+change, so it doesn't rewrite the sidebar cache; and the debug-mode context
+badge works its idle and cache-warm text out from `last_request_at`, again
+whenever the tooltip is read.
+
 ## `rpc-timeout.test.js` — JSON-RPC deadlines + late responses (#931)
 
 Drives `rpc`, `rpcTimeoutFor`, `sessionAction` and `dismissModalDialog` against

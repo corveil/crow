@@ -321,7 +321,10 @@ async function refreshSessions() {
     if (managerReorderInFlight > 0 || reorderEpochAtStart !== managerReorderEpoch) {
       next = applyExtraManagerOrder(next, extraManagersOf(sessions).map((s) => s.id));
     }
-    const changed = JSON.stringify(sessions) !== JSON.stringify(next);
+    // `idle_seconds` alone moves on every call (crow#1799): it is not a change,
+    // so an idle poll doesn't rewrite the sidebar cache or the grid.
+    const changed = JSON.stringify(sessionsSignatureView(sessions))
+      !== JSON.stringify(sessionsSignatureView(next));
     // The open session's Scratch link lives on this payload (CROW-1288).
     // Re-render the header when it appears or disappears so "Mark Scratch
     // Done" tracks Explore / todo-done without waiting on the live poll,
@@ -437,12 +440,28 @@ function sidebarLiveView() {
   }
   return view;
 }
+// `list-sessions` rows as the sidebar sees them: without `context.idle_seconds`
+// (crow#1799). The daemon works it out against its own clock on every call, so
+// it differs on every poll, and leaving it in rebuilt the whole sidebar, and
+// restarted every pulsing dot, at least every 10 s. No row draws it: the
+// debug-mode context badge reads `last_request_at` instead (session-row.js).
+// `cache_expired` stays, so a cache going cold still repaints its badge.
+function sessionsSignatureView(list) {
+  return (list || []).map((s) => {
+    const c = s && s.context;
+    if (!c || typeof c !== 'object' || !('idle_seconds' in c)) return s;
+    const context = Object.assign({}, c);
+    delete context.idle_seconds;
+    return Object.assign({}, s, { context });
+  });
+}
 function sidebarSignature() {
   // `recording` (debug mode, CROW-1423) is folded in by recordingSignatureView,
   // which drops its relative-time text unless the row is expanded.
+  const view = sessionsSignatureView(sessions);
   const rows = uiConfig.debugMode
-    ? sessions.map((s) => (s.recording ? Object.assign({}, s, { recording: undefined }) : s))
-    : sessions;
+    ? view.map((s) => (s.recording ? Object.assign({}, s, { recording: undefined }) : s))
+    : view;
   return JSON.stringify([
     sessionsLoaded, sidebarCacheHit, rows, recordingSignatureView(sessions), sidebarLiveView(), selectedId, selectedBoard,
     selectionMode, [...selectedSessionIDs],
