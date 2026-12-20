@@ -362,7 +362,7 @@ Each SDK runner and its `claude` process hold about 350 MB for as long as the se
   - a turn runs, or a Stop is on its way;
   - an approval or question is open;
   - background work runs: a background command, a Monitor or a subagent ([Background work](#background-work));
-  - the agent scheduled something in its session that hasn't happened yet, which a park would drop with the `claude` process: a `/loop` wakeup (`ScheduleWakeup`) until it is due, or a cron (`CronCreate`) until it is deleted, a one-shot at a plain time has fired, or a week has passed. Crow reads these from the agent's tool calls (from the event store after a `crowd` restart);
+  - the agent scheduled something in its session that hasn't happened yet, which a park would drop with the `claude` process: a `/loop` wakeup (`ScheduleWakeup`) until it is due, or a cron (`CronCreate`) until it is deleted, a one-shot at a plain time has fired, or 30 days have passed, when Claude Code runs a recurring one a last time and expires it. Claude Code keeps every such job in the process only (`CronCreate`'s `durable` has no effect), so one an earlier process armed holds nothing. Crow reads these from the agent's tool calls (from the event store after a `crowd` restart);
   - a message waits in its queue and the queue isn't paused;
   - one of Crow's prompts is on its way to it, or is held for anything but the runner (an open request, the usage limit);
   - its SDK view is open in a browser, for up to 4 hours: after 4 hours idle, an open view no longer keeps it.

@@ -611,9 +611,14 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     func reap() async {
         for (id, slot) in slots where [.running, .reconnecting].contains(slot.state) {
             let session = await sessions.session(id)
-            // A busy runner could only be parked once idle: the trial isn't
-            // read for it (crow#1818).
-            if Self.retirement(session) == nil, !idleLongEnough(slot, for: timing.completedIdle) { continue }
+            // An open session's runner could only be parked once it is idle
+            // and nothing holds it, so the trial, read from disk, isn't read
+            // for a busy or held one (crow#1818). `retireIdle` checks again in
+            // order.
+            if Self.retirement(session) == nil {
+                guard let session, idleLongEnough(slot, for: timing.completedIdle),
+                      await parkHold(session, slot) == nil else { continue }
+            }
             switch await retirement(of: session) {
             case .now(let why)?:
                 log("agent runner for \(id.uuidString): \(why); stopping it")
@@ -704,9 +709,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     func armedSchedules(_ id: UUID) -> AgentArmedSchedules { slots[id]?.schedules ?? AgentArmedSchedules() }
 
     /// What the slot's runner armed before this crowd saw its events: its
-    /// stored scheduling calls since it started, and durable crons from any
-    /// time (crow#1818). Read before the slot connects, so no event of its
-    /// own is folded in first.
+    /// stored scheduling calls since it started (crow#1818). Read before the
+    /// slot connects, so no event of its own is folded in first.
     private func loadSchedules(_ slot: Slot) async {
         let calls = await sessions.scheduleCalls(slot.session)
         guard !calls.isEmpty else { return }

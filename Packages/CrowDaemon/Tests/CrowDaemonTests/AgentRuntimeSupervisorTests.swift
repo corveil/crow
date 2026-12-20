@@ -476,6 +476,9 @@ struct AgentRuntimeSupervisorTests {
         private(set) var prepared: [UUID] = []
         /// The `threads.idlePark` trial (crow#1818).
         var idlePark = false
+        /// How many times the supervisor read the trial: the live port reads
+        /// config from disk.
+        private(set) var idleParkReads = 0
         /// Sessions auto-respond has a prompt in flight or held for (crow#1818).
         var autoRespondBusy: Set<UUID> = []
         /// Browsers following each session's SDK view (crow#1818).
@@ -558,7 +561,10 @@ struct AgentRuntimeSupervisorTests {
                 },
                 notifyFallback: { id, body in self.update { $0.notifications.append((id, body)) } },
                 statusChanged: { id in self.update { $0.statusChanges.append(id) } },
-                idlePark: { _ in self.read { $0.idlePark } },
+                idlePark: { _ in
+                    self.update { $0.idleParkReads += 1 }
+                    return self.read { $0.idlePark }
+                },
                 autoRespondKeepsRunner: { id in self.read { $0.autoRespondBusy.contains(id) } },
                 viewers: { id in self.read { $0.viewers[id] ?? 0 } },
                 setParked: { id, at in
@@ -1375,6 +1381,28 @@ struct AgentRuntimeSupervisorTests {
         await s.expectParked()
     }
 
+    @Test("the trial, which the live port reads from disk, isn't read for a busy or held runner, only for one free to park")
+    func parkTrialReadOnlyWhenFree() async throws {
+        let s = try await parkSetup()
+        defer { s.f.cleanUp() }
+        let base = s.f.sessions.read { $0.idleParkReads }
+        func reads() -> Int { s.f.sessions.read { $0.idleParkReads } - base }
+        s.runner.emit(s.f.event("turn.started"))
+        #expect(await Self.eventually { s.info().turnState == "running" })
+        try await s.idle(for: ParkSetup.window * 2)
+        #expect(reads() == 0, "a turn runs")
+        s.runner.emit(s.f.event("turn.completed"))
+        #expect(await Self.eventually { s.info().turnState == "idle" })
+        s.f.sessions.update { $0.viewers[s.session.id] = 1 }
+        try await s.idle(for: ParkSetup.window * 2)
+        #expect(!s.parked)
+        #expect(reads() == 0, "its SDK view holds it")
+        s.f.sessions.update { $0.viewers[s.session.id] = 0 }
+        try await s.idle(for: 1)
+        await s.expectParked()
+        #expect(reads() >= 1)
+    }
+
     static func timestamp(_ date: Date) -> String {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -1452,46 +1480,47 @@ struct AgentRuntimeSupervisorTests {
         await e.expectParked()
     }
 
-    @Test("after a crowd restart, what an adopted runner armed is read back: its own calls and durable crons count, an earlier process's don't")
+    @Test("after a crowd restart, what an adopted runner armed is read back: its own calls count, an earlier process's don't")
     func parkGuardSchedulesAfterRestart() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }
         f.sessions.update { $0.idlePark = true }
         let clock = Clock()
         let start = clock.now  // `f.record`'s createdAt
-        func call(_ tool: String, at: Date, durable: Bool? = nil, output: String) -> AgentArmedSchedules.Call {
+        func call(_ tool: String, at: Date, output: String) -> AgentArmedSchedules.Call {
             AgentArmedSchedules.Call(
                 itemID: UUID().uuidString, toolName: tool, completedAt: at, delaySeconds: 3600,
-                cron: tool == "CronCreate" ? "0 * * * *" : nil, durable: durable, output: output)
+                cron: tool == "CronCreate" ? "0 * * * *" : nil, output: output)
         }
         let own = f.sessions.add(conversation: "conv-own")
-        let earlier = f.sessions.add(conversation: "conv-earlier")
-        let durable = f.sessions.add(conversation: "conv-durable")
+        let earlierWakeup = f.sessions.add(conversation: "conv-earlier-wakeup")
+        let earlierCron = f.sessions.add(conversation: "conv-earlier-cron")
         f.sessions.update {
             $0.scheduleCalls[own.id] = [call("CronCreate", at: start + 5, output: "Scheduled recurring job aa11bb22 (0 * * * *).")]
-            // The process before this runner armed it, and took it along.
-            $0.scheduleCalls[earlier.id] = [call("ScheduleWakeup", at: start - 60, output: "(in 3600s)")]
-            $0.scheduleCalls[durable.id] = [call(
-                "CronCreate", at: start - 86_400, durable: true, output: "Scheduled recurring job cc33dd44 (0 * * * *).")]
+            // The process before this runner armed them, and took them along:
+            // every cron is session-only, whatever `durable` said.
+            $0.scheduleCalls[earlierWakeup.id] = [call("ScheduleWakeup", at: start - 60, output: "(in 3600s)")]
+            $0.scheduleCalls[earlierCron.id] = [call(
+                "CronCreate", at: start - 86_400, output: "Scheduled recurring job cc33dd44 (0 * * * *).")]
         }
         var runners: [UUID: FakeRunner] = [:]
-        for (i, session) in [own, earlier, durable].enumerated() {
+        for (i, session) in [own, earlierWakeup, earlierCron].enumerated() {
             let record = try f.record(session.id, pid: 6_200 + Int32(i), startTime: 3)
             runners[session.id] = f.world.adopt(record, socket: f.directory.socketPath(session.id),
                                                 recordPath: f.directory.recordPath(session.id))
         }
         let supervisor = f.supervisor(now: { clock.now })
         await supervisor.bootstrap()
-        for session in [own, earlier, durable] {
+        for session in [own, earlierWakeup, earlierCron] {
             #expect(supervisor.runnerInfo(session: session.id).state == .running)
         }
         clock.advance(ParkSetup.window)
         await supervisor.reap()
-        try await Task.sleep(for: .milliseconds(80))
-        #expect(runners[own.id]?.frames("shutdown").isEmpty == true, "its own cron, armed before the restart")
-        #expect(runners[durable.id]?.frames("shutdown").isEmpty == true, "a durable cron outlives the process")
-        #expect(await Self.eventually { runners[earlier.id]?.frames("shutdown").isEmpty == false },
+        #expect(await Self.eventually { runners[earlierWakeup.id]?.frames("shutdown").isEmpty == false },
                 "an earlier process's wakeup died with it: parked")
+        #expect(await Self.eventually { runners[earlierCron.id]?.frames("shutdown").isEmpty == false },
+                "an earlier process's cron died with it: parked")
+        #expect(runners[own.id]?.frames("shutdown").isEmpty == true, "its own cron, armed before the restart")
     }
 
     @Test("park guard: a queued message that isn't paused keeps the runner; a paused queue doesn't")

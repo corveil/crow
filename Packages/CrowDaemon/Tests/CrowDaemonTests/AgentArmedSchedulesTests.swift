@@ -14,11 +14,11 @@ struct AgentArmedSchedulesTests {
 
     func call(
         _ tool: String, at offset: TimeInterval = 0, stop: Bool = false, delay: Double? = nil, cron: String? = nil,
-        recurring: Bool? = nil, durable: Bool? = nil, id: String? = nil, output: String = ""
+        recurring: Bool? = nil, id: String? = nil, output: String = ""
     ) -> Schedules.Call {
         Schedules.Call(
             itemID: "item:\(UUID().uuidString)", toolName: tool, completedAt: t0 + offset, stop: stop,
-            delaySeconds: delay, cron: cron, recurring: recurring, durable: durable, id: id, output: output)
+            delaySeconds: delay, cron: cron, recurring: recurring, id: id, output: output)
     }
 
     @Test func aWakeupHoldsUntilItIsDueThenItsGrace() {
@@ -45,11 +45,12 @@ struct AgentArmedSchedulesTests {
         #expect(!s.isArmed(at: t0 + 131))
     }
 
-    @Test func aRecurringCronHoldsUntilDeletedOrAWeek() {
+    @Test func aRecurringCronHoldsUntilDeletedOrItsLastRunAt30Days() {
+        #expect(Schedules.cronCap == 30 * 24 * 60 * 60, "CronCreate: recurring tasks auto-expire after 30 days")
         var s = Schedules()
         s.apply(call("CronCreate", cron: "*/5 * * * *", output: "Scheduled recurring job 7f3a9c21 (*/5 * * * *)."))
-        #expect(s.isArmed(at: t0 + Schedules.cronCap - 1))
-        #expect(!s.isArmed(at: t0 + Schedules.cronCap), "Claude Code expires it after a week")
+        #expect(s.isArmed(at: t0 + Schedules.cronCap + Schedules.grace - 1), "its last run, at expiry")
+        #expect(!s.isArmed(at: t0 + Schedules.cronCap + Schedules.grace))
         s.apply(call("CronDelete", at: 10, id: "someone-else"))
         #expect(s.isArmed(at: t0 + 11))
         s.apply(call("CronDelete", at: 20, id: "7f3a9c21"))
@@ -72,6 +73,7 @@ struct AgentArmedSchedulesTests {
         ranged.apply(call("CronCreate", cron: "0 9-17 * * 1-5", recurring: false, output: "Scheduled one-shot task 1234abcd"),
                      timeZone: utc)
         #expect(ranged.isArmed(at: t0 + Schedules.cronCap - 1))
+        #expect(!ranged.isArmed(at: t0 + Schedules.cronCap + Schedules.grace))
     }
 
     @Test func nextRunReadsPlainFieldsOnly() throws {
@@ -96,25 +98,34 @@ struct AgentArmedSchedulesTests {
         #expect(s.crons.keys.contains(unread.itemID), "kept, under the item's id")
     }
 
-    @Test func aProcessEndDropsSessionOnlySchedulesAndKeepsDurableCrons() {
+    @Test func aProcessEndDropsEverySchedule() throws {
+        // `durable: true` "has no effect" (CronCreate): every job is session-only.
+        let durable: [String: JSONValue] = [
+            "item_id": .string("item:claude:toolu_d"), "kind": .string("tool_call"), "status": .string("completed"),
+            "tool_name": .string("CronCreate"),
+            "input": .object(["cron": .string("0 * * * *"), "prompt": .string("poll"), "durable": .bool(true)]),
+            "output_text": .string("Scheduled recurring job bbbb2222 (0 * * * *)."),
+            "completed_at": .string("2027-01-15T08:00:00.000Z"),
+        ]
         var s = Schedules()
         s.apply(call("ScheduleWakeup", output: "(in 3600s)"))
         s.apply(call("CronCreate", cron: "0 * * * *", output: "Scheduled recurring job aaaa1111"))
-        s.apply(call("CronCreate", cron: "0 * * * *", durable: true, output: "Scheduled recurring job bbbb2222"))
+        s.apply(try #require(Schedules.Call(event: durable)))
+        #expect(Set(s.crons.keys) == ["aaaa1111", "bbbb2222"])
         s.processEnded()
         #expect(s.wakeupUntil == nil)
-        #expect(Array(s.crons.keys) == ["bbbb2222"])
-        #expect(s.isArmed(at: t0 + 60))
+        #expect(s.crons.isEmpty)
+        #expect(!s.isArmed(at: t0 + 60))
     }
 
-    @Test func foldingKeepsTheProcessesOwnCallsDurableCronsAndDeletes() {
+    @Test func foldingKeepsOnlyTheProcessesOwnCalls() {
         let start = t0 + 1000
         let folded = Schedules.folding([
             call("ScheduleWakeup", at: 0, output: "(in 3600s)"),  // an earlier process's
             call("CronCreate", at: 10, cron: "0 * * * *", output: "Scheduled recurring job aaaa1111"),
-            call("CronCreate", at: 20, cron: "0 * * * *", durable: true, output: "Scheduled recurring job bbbb2222"),
             call("CronCreate", at: 1010, cron: "0 * * * *", output: "Scheduled recurring job cccc3333"),
-            call("CronDelete", at: 1020, id: "bbbb2222"),
+            call("CronCreate", at: 1015, cron: "0 * * * *", output: "Scheduled recurring job dddd4444"),
+            call("CronDelete", at: 1020, id: "dddd4444"),
         ], since: start)
         #expect(folded.wakeupUntil == nil)
         #expect(Array(folded.crons.keys) == ["cccc3333"])
@@ -146,12 +157,11 @@ struct AgentArmedSchedulesTests {
         let item = AgentRuntimeItem(
             itemID: "item:claude:toolu_2", turnID: "turn:1", kind: .toolCall, status: .completed,
             completedAt: "2027-01-15T08:00:00.000Z", toolName: "CronCreate",
-            input: .object(["cron": .string("9 15 15 1 *"), "recurring": .bool(false), "durable": .bool(true)]),
+            input: .object(["cron": .string("9 15 15 1 *"), "recurring": .bool(false)]),
             outputText: "Scheduled one-shot task 49eb2683 (9 15 15 1 *).")
         let fromItem = try #require(Schedules.Call(item: item))
         #expect(fromItem.cron == "9 15 15 1 *")
         #expect(fromItem.recurring == false)
-        #expect(fromItem.durable == true)
         #expect(fromItem.completedAt == t0)
     }
 }

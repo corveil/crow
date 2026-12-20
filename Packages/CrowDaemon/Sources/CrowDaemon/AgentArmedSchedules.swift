@@ -5,10 +5,10 @@ import Foundation
 /// The schedules a runner's Claude Code holds inside its own process
 /// (crow#1818): a dynamic loop's next wakeup (`ScheduleWakeup`) and the crons
 /// it armed (`CronCreate`, until `CronDelete`). The runner reports no such
-/// state; crowd folds it from the session's tool calls. A session-only
-/// schedule dies with the `claude` process, so parking the runner while one is
-/// armed would drop it, and a durable one wouldn't fire until the next input
-/// woke the session. ``AgentRuntimeSupervisor`` parks no runner while
+/// state; crowd folds it from the session's tool calls. Every such schedule is
+/// session-only and dies with the `claude` process (`CronCreate`'s `durable`
+/// "has no effect", per its tool description), so parking the runner while one
+/// is armed would drop it. ``AgentRuntimeSupervisor`` parks no runner while
 /// ``isArmed(at:)``.
 ///
 /// What a call says it armed is read from its input and its answer. When the
@@ -26,7 +26,6 @@ struct AgentArmedSchedules: Equatable, Sendable {
         /// `CronCreate`.
         var cron: String?
         var recurring: Bool?
-        var durable: Bool?
         /// `CronDelete`: the id of the job it deletes.
         var id: String?
         var output: String = ""
@@ -38,16 +37,15 @@ struct AgentArmedSchedules: Equatable, Sendable {
     /// runner: the turn it starts may be a moment late.
     static let grace: TimeInterval = 2 * 60
     /// How long a cron holds the runner when its end can't be worked out: a
-    /// recurring one, which Claude Code expires after a week, or a one-shot
-    /// whose next run isn't a plain time.
-    static let cronCap: TimeInterval = 7 * 24 * 60 * 60
+    /// recurring one, or a one-shot whose next run isn't a plain time. Claude
+    /// Code expires a recurring cron after 30 days, with one last run then
+    /// (`CronCreate`'s tool description), so it holds for this plus ``grace``.
+    static let cronCap: TimeInterval = 30 * 24 * 60 * 60
 
     /// When the loop's pending wakeup is due, plus ``grace``.
     private(set) var wakeupUntil: Date?
     /// Each armed cron by its job id, and until when it holds the runner.
     private(set) var crons: [String: Date] = [:]
-    /// The durable crons (`durable: true`), which outlive the process.
-    private(set) var durable: Set<String> = []
 
     /// Whether a schedule is still armed at `now`.
     func isArmed(at now: Date) -> Bool {
@@ -55,11 +53,10 @@ struct AgentArmedSchedules: Equatable, Sendable {
         return crons.values.contains { $0 > now }
     }
 
-    /// The `claude` process ended: its session-only schedules went with it.
-    /// Durable crons stay, as Claude Code keeps them on disk.
+    /// The `claude` process ended, and every schedule it held went with it.
     mutating func processEnded() {
         wakeupUntil = nil
-        crons = crons.filter { durable.contains($0.key) }
+        crons = [:]
     }
 
     /// Fold one finished call in. `timeZone`: where Claude Code reads a cron's
@@ -76,23 +73,19 @@ struct AgentArmedSchedules: Equatable, Sendable {
         case "CronCreate":
             let id = Self.jobID(in: call.output) ?? call.itemID
             crons[id] = Self.cronUntil(call, timeZone: timeZone)
-            if call.durable == true { durable.insert(id) } else { durable.remove(id) }
         case "CronDelete":
-            if let id = call.id {
-                crons[id] = nil
-                durable.remove(id)
-            }
+            if let id = call.id { crons[id] = nil }
         default:
             break
         }
     }
 
     /// Whether `call` speaks for the process that started at `processStart`:
-    /// made since, or a durable cron, which Claude Code keeps on disk, or a
-    /// delete, which only ever removes. A call read back from a transcript
-    /// (crow#1686) ran in an earlier process.
+    /// made since. What an earlier process armed died with it, `durable: true`
+    /// or not. A call read back from a transcript (crow#1686) ran in an
+    /// earlier process.
     static func counts(_ call: Call, forProcessSince processStart: Date) -> Bool {
-        call.completedAt >= processStart || call.durable == true || call.toolName == "CronDelete"
+        call.completedAt >= processStart
     }
 
     /// The calls in order, keeping those that ``counts(_:forProcessSince:)``.
@@ -125,9 +118,10 @@ struct AgentArmedSchedules: Equatable, Sendable {
     }
 
     /// Until when a cron holds the runner: a one-shot until just after it
-    /// fires, when its fields name a plain next time; else ``cronCap``.
+    /// fires, when its fields name a plain next time; else ``cronCap`` and
+    /// ``grace``.
     static func cronUntil(_ call: Call, timeZone: TimeZone) -> Date {
-        let capped = call.completedAt.addingTimeInterval(cronCap)
+        let capped = call.completedAt.addingTimeInterval(cronCap + grace)
         guard call.recurring == false, let cron = call.cron,
               let next = nextRun(cron, after: call.completedAt, timeZone: timeZone) else { return capped }
         return min(next.addingTimeInterval(grace), capped)
@@ -176,8 +170,7 @@ extension AgentArmedSchedules.Call {
             itemID: payload["item_id"]?.stringValue ?? "", toolName: tool, completedAt: at,
             stop: input["stop"]?.boolValue == true,
             delaySeconds: input["delaySeconds"]?.doubleValue ?? input["delaySeconds"]?.intValue.map(Double.init),
-            cron: input["cron"]?.stringValue, recurring: input["recurring"]?.boolValue,
-            durable: input["durable"]?.boolValue, id: input["id"]?.stringValue,
+            cron: input["cron"]?.stringValue, recurring: input["recurring"]?.boolValue, id: input["id"]?.stringValue,
             output: payload["output_text"]?.stringValue ?? "")
     }
 
@@ -196,6 +189,6 @@ extension AgentArmedSchedules.Call {
         self.init(
             itemID: item.itemID, toolName: tool, completedAt: at, stop: bool("stop") == true,
             delaySeconds: delay, cron: item.input?["cron"]?.stringValue, recurring: bool("recurring"),
-            durable: bool("durable"), id: item.input?["id"]?.stringValue, output: item.outputText ?? "")
+            id: item.input?["id"]?.stringValue, output: item.outputText ?? "")
     }
 }
