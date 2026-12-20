@@ -73,6 +73,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow defaults get`](#crow-defaults-get) | Show the current workspace and automation defaults |
 | [`crow defaults set`](#crow-defaults-set) | Change workspace and automation defaults |
 | [`crow delete-session`](#crow-delete-session) | Delete a session |
+| [`crow dispatch-log`](#crow-dispatch-log) | List recent deterministic dispatches (start-work runs), newest first |
 | [`crow edit-link`](#crow-edit-link) | Edit a link's label, URL, type, pin or visibility in place |
 | [`crow explore-issue`](#crow-explore-issue) | Start exploring a ticket (types /crow-workspace --explore into the Manager) |
 | [`crow find-session`](#crow-find-session) | Find the Crow session that ran an agent conversation |
@@ -1336,6 +1337,22 @@ crow delete-session --session <session>
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
+
+---
+
+## `crow dispatch-log`
+
+List recent deterministic dispatches (start-work runs), newest first.
+
+```
+crow dispatch-log [--limit <limit>]
+```
+
+Each entry is one URL that the board, crow:auto / crow:explore, Scratch or MCP sent through start-work while deterministic dispatch was on: url, at, origin, explore, status (ok or error), session_id and session_name when it worked, step and message when it didn't, and fallback_session_id / fallback_session_name (or no_fallback_reason) for the fallback Manager a failure was handed to. crowd keeps the last 200 in ~/.local/share/crow/dispatch-log.json, across restarts. locked says whether the flag is on, which locks the primary Manager.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--limit` | `<limit>` | no | At most this many entries (default all, up to 200) |
 
 ---
 

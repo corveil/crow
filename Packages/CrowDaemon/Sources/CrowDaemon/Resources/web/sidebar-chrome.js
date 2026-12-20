@@ -323,7 +323,11 @@ function sidebarLeftStack() {
   if (inboxOffered()) row3.appendChild(inboxPill());
   const primaryManager = sessions.find(isPrimaryManager);
   if (primaryManager) {
-    const mgr = navPill('Manager', selectedId === primaryManager.id, () => selectSession(primaryManager.id));
+    // While deterministic dispatch locks it (crow#1805), the pill opens the
+    // dispatch log (selectSession sends it there) and is active on it.
+    const mgr = navPill('Manager',
+      selectedId === primaryManager.id || selectedBoard === 'dispatch-log',
+      () => selectSession(primaryManager.id));
     mgr.dataset.sessionId = primaryManager.id;
     const ind = activityIndicator(primaryManager);
     const dot = el('span', 'pill-dot' + (ind.pulse ? ' pulse' : ''));

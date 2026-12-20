@@ -95,6 +95,10 @@ func makeCommandRouter(
     // the URL entry points answer with an application error instead of
     // typing into the primary. Production passes `makeLiveDispatcher`'s.
     dispatcher: DeterministicDispatcher? = nil,
+    // The dispatch log the primary Manager's locked view reads (crow#1805).
+    // Nil, the default: `list-dispatch-log` answers with an application error.
+    // Production passes `.live`, the one the dispatcher records into.
+    dispatchLog: DispatchLog? = nil,
     fallback: CommandRouter? = nil
 ) -> CommandRouter {
     // First-wins on a key collision. Groups are disjoint today; the uniquing
@@ -165,5 +169,6 @@ func makeCommandRouter(
     handlers.merge(makeFlagHandlers(appState: appState, store: store, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeWebDiagHandlers(log: webDiag)) { existing, _ in existing }
     handlers.merge(makeStartWorkHandlers(devRoot: devRoot)) { existing, _ in existing }
+    handlers.merge(makeDispatchLogHandlers(log: dispatchLog, devRoot: devRoot)) { existing, _ in existing }
     return CommandRouter(handlers: handlers, fallback: fallback)
 }

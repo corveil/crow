@@ -375,6 +375,10 @@ func makeEngineTerminalHandlers(
                   let terminalID = UUID(uuidString: terminalIDStr) else {
                 throw RPCError.invalidParams("session_id and terminal_id required")
             }
+            // crow#1805: the primary's recreate is a Manager restart, which
+            // would stop its agent while deterministic dispatch locks it.
+            try PrimaryManagerLock.refuse(
+                "Recreating the primary Manager's terminal", sessionID: sessionID, devRoot: devRoot)
             return try await MainActor.run {
                 guard capturedService.recreateTerminalSurface(
                     sessionID: sessionID, terminalID: terminalID, devRoot: devRoot) else {
@@ -395,16 +399,23 @@ func makeEngineTerminalHandlers(
                 throw RPCError.invalidParams(error.localizedDescription)
             }
             if let origin {
+                // crow#1805: the primary is refused either way (3e); with the
+                // lock on, the refusal names the flag.
+                let primaryLocked = PrimaryManagerLock.applies(
+                    to: (params["session_id"]?.stringValue).flatMap(UUID.init(uuidString:)), devRoot: devRoot)
                 return try await EngineMCPGuard.sendPrompt(
                     origin: origin, params: params, appState: capturedAppState,
                     limiter: mcpRateLimiter, paneCommands: paneCommands,
-                    deliverText: deliverText, router: router)
+                    deliverText: deliverText, router: router, primaryLocked: primaryLocked)
             }
             guard let sessionIDStr = params["session_id"]?.stringValue,
                   let sessionID = UUID(uuidString: sessionIDStr),
                   var text = params["text"]?.stringValue else {
                 throw RPCError.invalidParams("session_id and text required")
             }
+            // crow#1805: while deterministic dispatch is on, nothing types
+            // into the primary Manager. Its agent keeps running untouched.
+            try PrimaryManagerLock.refuse("crow send to the primary Manager", sessionID: sessionID, devRoot: devRoot)
             // crow#1623: `terminal_id` is optional. Without it the text goes to
             // the session's agent, wherever that runs.
             var requestedTerminal: UUID?

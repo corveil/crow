@@ -97,6 +97,10 @@ func makeTodoHandlers(
                         throw RPCError.invalidParams(
                             "session links need --session (a session UUID) or --url set to a session UUID")
                     }
+                    // crow#1805: a link is how Explore, Ticket and talk find
+                    // the Manager they type into.
+                    try PrimaryManagerLock.refuse(
+                        "Linking a Scratch item to the primary Manager", sessionID: sessionID, devRoot: devRoot)
                     link = TodoLink(
                         type: .session,
                         url: nonemptyURL,
@@ -146,7 +150,8 @@ func makeTodoHandlers(
         },
         "todo-talk": { params in
             try await mapRPCError {
-                try await talkTodo(params: params, repo: repo, appState: appState, sessionService: sessionService)
+                try await talkTodo(
+                    params: params, repo: repo, appState: appState, sessionService: sessionService, devRoot: devRoot)
             }
         },
     ]
@@ -354,12 +359,16 @@ private func talkTodo(
     params: [String: JSONValue],
     repo: TodoRepository,
     appState: AppState,
-    sessionService: SessionService?
+    sessionService: SessionService?,
+    devRoot: String
 ) async throws -> [String: JSONValue] {
     let item = try requireTodo(id: try TodoRPC.decodeID(params), repo: repo)
     guard let sessionID = item.linkedSessionID else {
         throw RPCError.applicationError("Explore this item first (`crow todo explore`)")
     }
+    // crow#1805: nothing types into the primary while deterministic dispatch
+    // locks it.
+    try PrimaryManagerLock.refuse("crow todo talk to the primary Manager", sessionID: sessionID, devRoot: devRoot)
     guard let text = params["text"]?.stringValue, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
         throw RPCError.invalidParams("text is required")
     }

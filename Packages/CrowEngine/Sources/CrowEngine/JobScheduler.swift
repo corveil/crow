@@ -146,6 +146,11 @@ public final class JobScheduler {
         // A shared fresh-Manager run's state lives in the shared repo (#1709).
         // Weak: a run saves its state long after it started.
         managerJobs.sharedJobs = { [weak self] in self?.sharedJobs }
+        // A run aimed at the primary is skipped while deterministic dispatch
+        // locks it (crow#1805). Read only for a run into the primary.
+        managerJobs.primaryLocked = { [weak self] in
+            self?.devRootProvider().map(PrimaryManagerLock.isOn(devRoot:)) ?? false
+        }
     }
 
     /// Local jobs plus the shared ones this process knows about.
@@ -294,6 +299,9 @@ public final class JobScheduler {
         /// A shared fresh-Manager job's state couldn't be restored, so no
         /// Manager was opened (#1709).
         case stateUnavailable(String)
+        /// The job's Manager is the primary, locked while deterministic
+        /// dispatch is on, so nothing was sent (crow#1805).
+        case primaryManagerLocked
 
         public var errorDescription: String? {            switch self {
             case .noDevRoot: "No dev root configured"
@@ -307,6 +315,7 @@ public final class JobScheduler {
             case .managerUnavailable(let why): "\(why), so nothing was sent."
             case .jobWithdrawn(let why): "\(why) before its prompt went in, so nothing was sent."
             case .stateUnavailable(let why): "\(why), so no Manager was opened."
+            case .primaryManagerLocked: ManagerJobRunner.primaryLockedDetail
             }
         }
     }
