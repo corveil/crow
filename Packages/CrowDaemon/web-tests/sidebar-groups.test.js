@@ -9,6 +9,13 @@ const { loadClientSource } = require('./load-client');
 const epilogue = `
 ;globalThis.__t = {
   groupSessions(list){ return groupSessions(list); },
+  // crow#1813: drive the real renderSidebar for the "No sessions" and
+  // select-all checks.
+  render(list, { selecting = false } = {}){
+    sessions = list; sessionsLoaded = true; selectionMode = selecting;
+    selectedSessionIDs.clear(); lastSidebarSig = null; renderSidebar();
+  },
+  get selectedSessionIDs(){ return selectedSessionIDs; },
 };
 `;
 const appjs = loadClientSource() + epilogue;
@@ -82,17 +89,18 @@ console.log('CROW-877 sidebar grouping:');
   check('a live work session is never hidden by its open review', rowCount([work, rev]) === 2);
 }
 
-// 2b. A survivor is never a row that matches no group. A `paused` work row
-//     matches no GROUP; collapsing it in would drop the completed review that
-//     WOULD render, printing "No sessions" while sessions exist (CROW-877
-//     review, Red 2). Within-section collapse can't do this.
+// 2b. Collapse never crosses sections. A paused work row and the completed
+//     review clone for the same PR land in different sections (Paused and
+//     Completed), so neither hides the other (CROW-877 review, Red 2). Before
+//     crow#1813 the paused row matched no group and rendered nowhere.
 {
   const work = { id: 'w2b', kind: 'work', status: 'paused', links: prLink(12) };
   const rev = { id: 'v2b', kind: 'review', status: 'completed', links: prLink(12) };
   const g = groupsOf([work, rev]);
-  check('completed review still renders when the other row matches no group',
+  check('paused work row renders in Paused', (g['Paused'] || []).includes('w2b'));
+  check('completed review clone still renders in Completed',
     (g['Completed'] || []).includes('v2b'));
-  check('no-group work row does not suppress a renderable review', rowCount([work, rev]) === 1);
+  check('paused work row and completed review both render', rowCount([work, rev]) === 2);
 }
 
 // 3. Once the review closes, the work row represents the PR.
@@ -178,6 +186,101 @@ console.log('CROW-877 sidebar grouping:');
   const ids = allIdsFor([work, clone], 'Completed');
   check('select-all still reaches the collapsed review clone',
     ids.includes('w11') && ids.includes('c11'));
+}
+
+console.log('\ncrow#1813 paused sessions:');
+
+// 12. Every status of a work session or job lands in exactly one section, so
+//     none disappears from the sidebar.
+{
+  const statuses = ['active', 'paused', 'inReview', 'completed', 'archived'];
+  for (const kind of ['work', 'job']) {
+    for (const status of statuses) {
+      const s = { id: `${kind}-${status}`, kind, status };
+      const hits = T.groupSessions([s]).filter((g) => g.rows.some((r) => r.id === s.id));
+      check(`${kind} / ${status} renders in exactly one section`, hits.length === 1);
+    }
+  }
+}
+
+// 13. A paused work session and a paused job each render once, in Paused.
+{
+  const work = { id: 'pw13', kind: 'work', status: 'paused' };
+  const job = { id: 'pj13', kind: 'job', status: 'paused' };
+  const g = groupsOf([work, job]);
+  check('paused work session renders in Paused', (g['Paused'] || []).includes('pw13'));
+  check('paused job renders in Paused', (g['Paused'] || []).includes('pj13'));
+  check('paused job is not under Jobs', !(g['Jobs'] || []).includes('pj13'));
+  check('paused work is not under Active', !(g['Active'] || []).includes('pw13'));
+  check('each paused row renders once', rowCount([work, job]) === 2);
+}
+
+// 14. A paused review stays under Reviews, not Paused.
+{
+  const rev = { id: 'pr14', kind: 'review', status: 'paused', links: prLink(14) };
+  const g = groupsOf([rev]);
+  check('paused review renders under Reviews', (g['Reviews'] || []).includes('pr14'));
+  check('paused review is not in Paused', !(g['Paused'] || []).includes('pr14'));
+  check('paused review renders once', rowCount([rev]) === 1);
+}
+
+// 15. A paused Manager still drops out of the groups (renderSidebar's own
+//     Manager pass draws it).
+{
+  const mgr = { id: 'pm15', kind: 'manager', status: 'paused' };
+  check('paused Manager is in no group', rowCount([mgr]) === 0);
+}
+
+// 16. Paused sits between In Review and Completed.
+{
+  const list = [
+    { id: 'c16', kind: 'work', status: 'completed' },
+    { id: 'p16', kind: 'work', status: 'paused' },
+    { id: 'i16', kind: 'work', status: 'inReview' },
+    { id: 'a16', kind: 'work', status: 'active' },
+  ];
+  const titles = T.groupSessions(list).map((g) => g.title).join(',');
+  check('section order is Active, In Review, Paused, Completed',
+    titles === 'Active,In Review,Paused,Completed');
+}
+
+// 17. Select-all reaches paused rows: the Paused section's allIds lists them.
+{
+  const list = [
+    { id: 'pw17', kind: 'work', status: 'paused' },
+    { id: 'pj17', kind: 'job', status: 'paused' },
+  ];
+  const ids = allIdsFor(list, 'Paused');
+  check('Paused allIds lists the paused work session and job',
+    ids.length === 2 && ids.includes('pw17') && ids.includes('pj17'));
+}
+
+// 18. The real sidebar: an all-paused list shows its rows, not "No sessions",
+//     and the Paused section's "All" button selects them.
+{
+  const sidebar = window.document.getElementById('sidebar');
+  const list = [
+    { id: 'pw18', name: 'paused-work', kind: 'work', status: 'paused' },
+    { id: 'pj18', name: 'paused-job', kind: 'job', status: 'paused' },
+  ];
+  T.render(list);
+  const dividers = [...sidebar.querySelectorAll('.divider')].map((n) => n.textContent);
+  check('all-paused sidebar shows a Paused section', dividers.includes('Paused'));
+  check('all-paused sidebar does not say "No sessions"', !sidebar.querySelector('.empty'));
+  const names = [...sidebar.querySelectorAll('.session-row .name')].map((n) => n.textContent);
+  check('both paused rows render in the sidebar',
+    names.includes('paused-work') && names.includes('paused-job'));
+
+  T.render(list, { selecting: true });
+  const head = [...sidebar.querySelectorAll('.divider-sel')]
+    .find((n) => n.querySelector('.divider-label').textContent === 'Paused');
+  check('selection mode gives Paused a select-all header', !!head);
+  if (head) head.querySelector('.divider-selall').onclick({ stopPropagation() {} });
+  check('Paused select-all selects both paused rows',
+    T.selectedSessionIDs.has('pw18') && T.selectedSessionIDs.has('pj18'));
+
+  T.render([]);
+  check('an empty list still says "No sessions"', !!sidebar.querySelector('.empty'));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
