@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 import CrowCore
+import CrowPersistence
+import CrowProvider
 @testable import CrowEngine
 
 @Suite("IssueTracker completion decisions")
@@ -352,6 +354,165 @@ struct IssueTrackerCompletionTests {
             prDataComplete: true
         )
         #expect(result.completions.isEmpty)
+    }
+
+    // MARK: - PR-only sessions (#1815)
+
+    // A session with a `pr` link and no ticket used to be skipped outright:
+    // the PR check only ran inside the ticketed loop, so it stayed Active
+    // after its PR merged.
+
+    private func decidePROnly(
+        state: String?,
+        prDataComplete: Bool = true,
+        kind: SessionKind = .work,
+        openIssueURLs: Set<String> = ["https://github.com/foo/bar/issues/other"]
+    ) -> (session: Session, result: SessionCompletionController.CompletionResult) {
+        let session = makeSession(kind: kind, ticketURL: nil)
+        let prURL = "https://github.com/foo/bar/pull/2"
+        let result = IssueTracker.decideSessionCompletions(
+            candidateSessions: [session],
+            linksBySessionID: [session.id: [prLink(sessionID: session.id, url: prURL)]],
+            openIssueURLs: openIssueURLs,
+            closedIssueURLs: [],
+            prsByURL: state.map { [prURL: makeViewerPR(url: prURL, state: $0)] } ?? [:],
+            prDataComplete: prDataComplete
+        )
+        return (session, result)
+    }
+
+    @Test
+    func prOnlySessionCompletesWhenPRMerges() {
+        let (session, result) = decidePROnly(state: "MERGED")
+        #expect(result.completions == [
+            IssueTracker.CompletionDecision(sessionID: session.id, reason: "PR merged")
+        ])
+    }
+
+    @Test
+    func prOnlySessionCompletesWhenPRCloses() {
+        let (session, result) = decidePROnly(state: "CLOSED")
+        #expect(result.completions == [
+            IssueTracker.CompletionDecision(sessionID: session.id, reason: "PR closed")
+        ])
+    }
+
+    @Test
+    func prOnlySessionStaysOpenWhilePRIsOpen() {
+        #expect(decidePROnly(state: "OPEN").result.completions.isEmpty)
+    }
+
+    @Test
+    func prOnlySessionStaysOpenWhenPRDataIsIncomplete() {
+        // A MERGED record from a degraded cycle is not trusted, exactly as
+        // for a ticketed session.
+        #expect(decidePROnly(state: "MERGED", prDataComplete: false).result.completions.isEmpty)
+    }
+
+    @Test
+    func prOnlySessionStaysOpenWhenPRIsMissingFromPayload() {
+        #expect(decidePROnly(state: nil).result.completions.isEmpty)
+    }
+
+    @Test
+    func prOnlyJobSessionCompletesWhenPRMerges() {
+        let (session, result) = decidePROnly(state: "MERGED", kind: .job)
+        #expect(result.completions == [
+            IssueTracker.CompletionDecision(sessionID: session.id, reason: "PR merged")
+        ])
+    }
+
+    @Test
+    func prOnlyReviewSessionIsLeftToReviewRules() {
+        // Review sessions are PR-only by nature; `decideReviewCompletions`
+        // completes them, with its own rules.
+        #expect(decidePROnly(state: "MERGED", kind: .review).result.completions.isEmpty)
+    }
+
+    @Test
+    func prOnlySessionsDoNotTripFloorGuard() {
+        // A user with no open assigned issues is not a partial fetch when
+        // every candidate is PR-only.
+        let (session, result) = decidePROnly(state: "MERGED", openIssueURLs: [])
+        #expect(result.floorGuardTriggered == false)
+        #expect(result.completions == [
+            IssueTracker.CompletionDecision(sessionID: session.id, reason: "PR merged")
+        ])
+    }
+
+    @Test
+    func floorGuardHoldsTicketedSessionsButNotPROnly() {
+        // The guard reads the open-issue set, which says nothing about PR
+        // data: it holds back the ticketed session, and the PR-only session
+        // still completes on its MERGED PR.
+        let ticketed = makeSession(ticketURL: "https://github.com/foo/bar/issues/1")
+        let ticketedPR = "https://github.com/foo/bar/pull/2"
+        let prOnly = makeSession(ticketURL: nil)
+        let prOnlyPR = "https://github.com/foo/bar/pull/3"
+        let result = IssueTracker.decideSessionCompletions(
+            candidateSessions: [ticketed, prOnly],
+            linksBySessionID: [
+                ticketed.id: [prLink(sessionID: ticketed.id, url: ticketedPR)],
+                prOnly.id: [prLink(sessionID: prOnly.id, url: prOnlyPR)],
+            ],
+            openIssueURLs: [],
+            closedIssueURLs: [],
+            prsByURL: [
+                ticketedPR: makeViewerPR(url: ticketedPR, state: "MERGED"),
+                prOnlyPR: makeViewerPR(url: prOnlyPR, state: "MERGED"),
+            ],
+            prDataComplete: true
+        )
+        #expect(result.floorGuardTriggered == true)
+        #expect(result.completions == [
+            IssueTracker.CompletionDecision(sessionID: prOnly.id, reason: "PR merged")
+        ])
+    }
+
+    @Test
+    func sessionWithNeitherTicketNorPRStaysOpen() {
+        // Unchanged by #1815; completing these is the settle ticket's job.
+        let session = makeSession(ticketURL: nil)
+        let result = IssueTracker.decideSessionCompletions(
+            candidateSessions: [session],
+            linksBySessionID: [session.id: [
+                SessionLink(sessionID: session.id, label: "Docs", url: "https://example.com", linkType: .custom)
+            ]],
+            openIssueURLs: ["https://github.com/foo/bar/issues/other"],
+            closedIssueURLs: ["https://github.com/foo/bar/issues/1"],
+            prsByURL: [:],
+            prDataComplete: true
+        )
+        #expect(result.floorGuardTriggered == false)
+        #expect(result.completions.isEmpty)
+    }
+
+    @Test @MainActor
+    func adapterCompletesPROnlySessionWhileFloorGuardHoldsTicketed() {
+        // The adapter used to return as soon as the guard fired.
+        let state = AppState()
+        let ticketed = makeSession(name: "ticketed", ticketURL: "https://github.com/foo/bar/issues/1")
+        let prOnly = makeSession(name: "pr-only", ticketURL: nil)
+        let prURL = "https://github.com/foo/bar/pull/3"
+        state.sessions = [ticketed, prOnly]
+        state.links[prOnly.id] = [prLink(sessionID: prOnly.id, url: prURL)]
+        final class Completed { var ids: [UUID] = [] }
+        let completed = Completed()
+        state.onCompleteSession = { completed.ids.append($0) }
+        let tracker = IssueTracker(
+            appState: state,
+            providerManager: ProviderManager(),
+            store: JSONStore(directory: URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("crow-pr-only-\(UUID().uuidString)")))
+
+        tracker.completion.autoCompleteFinishedSessions(
+            openIssues: [],
+            closedIssueURLs: ["https://github.com/foo/bar/issues/1"],
+            viewerPRs: [makeViewerPR(url: prURL, state: "MERGED")],
+            prDataComplete: true
+        )
+
+        #expect(completed.ids == [prOnly.id])
     }
 
     // MARK: - Review completion

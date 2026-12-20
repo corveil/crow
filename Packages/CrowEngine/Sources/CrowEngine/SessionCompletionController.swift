@@ -45,11 +45,12 @@ public final class SessionCompletionController {
     }
 
     /// Result of a completion-decision pass. `floorGuardTriggered` is `true`
-    /// when the decider refused to complete anything because the fetched
-    /// open-issue set was empty while candidate sessions had ticket URLs —
-    /// a strong indicator that the underlying GraphQL response was partial
-    /// or errored. Surfaced so the adapter can log a warning and tests can
-    /// assert the guard fired.
+    /// when the decider refused to complete any ticketed session because the
+    /// fetched open-issue set was empty while candidate sessions had ticket
+    /// URLs — a strong indicator that the underlying GraphQL response was
+    /// partial or errored. `completions` can still hold PR-only sessions
+    /// (#1815), which the guard doesn't cover. Surfaced so the adapter can
+    /// log a warning and tests can assert the guard fired.
     struct CompletionResult: Equatable {
         let completions: [CompletionDecision]
         let floorGuardTriggered: Bool
@@ -65,9 +66,21 @@ public final class SessionCompletionController {
     /// it has an `add-link --type ticket` row (CROW-1244). The two stores are
     /// the same product concept; auto-complete used to ignore the link.
     ///
+    /// A session with no ticket but a `pr` link completes on that PR alone
+    /// (#1815), under the same MERGED/CLOSED and `prDataComplete` rules: a PR
+    /// opened before a ticket was linked, a `/crow-workspace` run on a PR with
+    /// no closing issue, and the ticketless child sessions that carry extra
+    /// PRs. Review sessions are left out: `decideReviewCompletions` owns them.
+    /// A session with neither a ticket nor a PR never completes here.
+    ///
     /// `prDataComplete` is `false` when the stale-PR follow-up errored
     /// (rate-limited, non-zero exit, parse failure). In that case, PR-linked
     /// completions are skipped entirely to avoid completing on stale data.
+    ///
+    /// The floor guard counts ticketed candidates only, and holds back only
+    /// ticketed completions. An empty open-issue set says nothing about PR
+    /// data, so PR-only sessions neither trip it nor wait on it; `prDataComplete`
+    /// is their integrity check.
     nonisolated static func decideSessionCompletions(
         candidateSessions: [Session],
         linksBySessionID: [UUID: [SessionLink]],
@@ -79,34 +92,45 @@ public final class SessionCompletionController {
         func ticketURL(for session: Session) -> String? {
             session.effectiveTicketURL(from: linksBySessionID[session.id] ?? [])
         }
-        let withTickets = candidateSessions.filter { ticketURL(for: $0) != nil }
-
-        // Floor guard: if we have candidates but openIssueURLs is empty, the
-        // consolidated query likely returned partial data. Skip this cycle.
-        // This is belt-and-suspenders — the positive-evidence rules below
-        // already refuse to complete without a MERGED/CLOSED PR or a
-        // closedIssueURLs hit — but the guard catches future regressions
-        // that reintroduce an absence-based path.
-        if !withTickets.isEmpty && openIssueURLs.isEmpty {
-            return CompletionResult(completions: [], floorGuardTriggered: true)
+        func prLink(for session: Session) -> SessionLink? {
+            (linksBySessionID[session.id] ?? []).first(where: { $0.linkType == .pr })
+        }
+        /// A MERGED or CLOSED PR, read only from complete PR data.
+        func prDecision(for session: Session, prLink: SessionLink) -> CompletionDecision? {
+            guard prDataComplete, let pr = prsByURL[prLink.url] else { return nil }
+            switch pr.state {
+            case "MERGED": return CompletionDecision(sessionID: session.id, reason: "PR merged")
+            case "CLOSED": return CompletionDecision(sessionID: session.id, reason: "PR closed")
+            default: return nil
+            }
         }
 
+        // Floor guard: if we have ticketed candidates but openIssueURLs is
+        // empty, the consolidated query likely returned partial data. Skip
+        // the ticketed completions this cycle. This is belt-and-suspenders —
+        // the positive-evidence rules below already refuse to complete
+        // without a MERGED/CLOSED PR or a closedIssueURLs hit — but the guard
+        // catches future regressions that reintroduce an absence-based path.
+        let floorGuardTriggered = openIssueURLs.isEmpty
+            && candidateSessions.contains { ticketURL(for: $0) != nil }
+
         var decisions: [CompletionDecision] = []
-        for session in withTickets {
-            guard let ticketURL = ticketURL(for: session) else { continue }
+        for session in candidateSessions {
+            guard let ticketURL = ticketURL(for: session) else {
+                // PR-only (#1815). No ticket, so no open-issue check and no
+                // floor guard: the PR's own state is the whole decision.
+                if session.kind != .review, let link = prLink(for: session),
+                   let decision = prDecision(for: session, prLink: link) {
+                    decisions.append(decision)
+                }
+                continue
+            }
+            if floorGuardTriggered { continue }
             if openIssueURLs.contains(ticketURL) { continue }
 
-            let sessionLinks = linksBySessionID[session.id] ?? []
-            if let prLink = sessionLinks.first(where: { $0.linkType == .pr }) {
-                guard prDataComplete else { continue }
-                guard let pr = prsByURL[prLink.url] else { continue }
-                switch pr.state {
-                case "MERGED":
-                    decisions.append(CompletionDecision(sessionID: session.id, reason: "PR merged"))
-                case "CLOSED":
-                    decisions.append(CompletionDecision(sessionID: session.id, reason: "PR closed"))
-                default:
-                    break
+            if let link = prLink(for: session) {
+                if let decision = prDecision(for: session, prLink: link) {
+                    decisions.append(decision)
                 }
                 continue
             }
@@ -117,7 +141,7 @@ public final class SessionCompletionController {
                 }
             }
         }
-        return CompletionResult(completions: decisions, floorGuardTriggered: false)
+        return CompletionResult(completions: decisions, floorGuardTriggered: floorGuardTriggered)
     }
 
     /// The reviewer-side auto-kickoff decision for a single review request,
@@ -307,9 +331,10 @@ public final class SessionCompletionController {
         return selfReviews(repo)
     }
 
-    /// Check active sessions whose linked ticket is no longer in the open
-    /// issues list. Delegates to `decideSessionCompletions` so the decision
-    /// logic is covered by unit tests without a shell/Process abstraction.
+    /// Complete active sessions whose ticket closed or whose PR merged or
+    /// closed (a session with no ticket goes by its PR alone, #1815).
+    /// Delegates to `decideSessionCompletions` so the decision logic is
+    /// covered by unit tests without a shell/Process abstraction.
     func autoCompleteFinishedSessions(
         openIssues: [AssignedIssue],
         closedIssueURLs: Set<String>,
@@ -337,12 +362,13 @@ public final class SessionCompletionController {
             prDataComplete: prDataComplete
         )
 
+        // Only ticketed completions are held back; PR-only ones (#1815) in
+        // `result.completions` still go through.
         if result.floorGuardTriggered {
             let count = candidateSessions.filter {
                 $0.effectiveTicketURL(from: linksBySessionID[$0.id] ?? []) != nil
             }.count
-            print("[IssueTracker] skipping auto-complete — openIssues empty with \(count) candidate sessions (likely partial fetch)")
-            return
+            print("[IssueTracker] skipping ticketed auto-complete — openIssues empty with \(count) ticketed candidate sessions (likely partial fetch)")
         }
 
         let sessionsByID = Dictionary(uniqueKeysWithValues: candidateSessions.map { ($0.id, $0) })

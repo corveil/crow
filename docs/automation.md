@@ -12,7 +12,7 @@ A fully automated ticket walks through these stages:
 4. **PR open** — when Claude pushes the branch and you open a PR, Crow auto-suggests opening one if you forget (#213).
 5. **Review** — repos that opt in get a review session auto-started when the PR turns reviewable (#209). The review board lets you batch-start, bulk-delete, and filter sessions (#207, #210, #212, #220, #226, #231).
 6. **Status response** — Crow can prompt Claude to fix changes-requested reviews and failing CI runs without you typing anything (#214).
-7. **Completion** — the session moves to Completed once its linked PR is MERGED/CLOSED or its ticket is in the recently-closed set (positive evidence — not mere absence from the open-issue list; #182). The ticket may be `set-ticket` **or** an `add-link --type ticket` row (CROW-1244). Session analytics are emitted via Claude Code's OpenTelemetry pipeline (#137).
+7. **Completion** — the session moves to Completed when its ticket closes or, if it has no ticket, when its PR merges or closes (#1815). Both need positive evidence, not mere absence from the open-issue list (#182): a ticketed session with a PR link completes once that PR is MERGED/CLOSED and the ticket is no longer open, and one without a PR once its ticket is in the recently-closed set. The ticket may be `set-ticket` **or** an `add-link --type ticket` row (CROW-1244). A session with neither a ticket nor a PR stays open. Session analytics are emitted via Claude Code's OpenTelemetry pipeline (#137).
 
 ## Settings → Automation tab
 
@@ -379,7 +379,7 @@ The Manager terminal launches in `--permission-mode auto` by default so orchestr
 
 ### #182 — Positive-evidence auto-complete
 
-Auto-complete (PR merged / issue closed) no longer fires solely because the ticket dropped out of the open-issue list. Work sessions need a MERGED/CLOSED PR record in the payload, or the ticket URL in the recently-closed set. A Claude Code terminal is **not** required (`decideSessionCompletions` does not look at one). The ticket may be `session.ticketURL` (`set-ticket`) or a `.ticket` add-link row (CROW-1244) — the two stores are the same product concept. Review sessions complete on a `.pr` link alone.
+Auto-complete (PR merged / issue closed) no longer fires solely because the ticket dropped out of the open-issue list. Work sessions need a MERGED/CLOSED PR record in the payload, or the ticket URL in the recently-closed set. A Claude Code terminal is **not** required (`decideSessionCompletions` does not look at one). The ticket may be `session.ticketURL` (`set-ticket`) or a `.ticket` add-link row (CROW-1244) — the two stores are the same product concept. A work or job session with no ticket completes on its `.pr` link alone, on the same MERGED/CLOSED record and only when the cycle's PR data is complete (#1815). The floor guard, which skips a cycle whose open-issue list is empty while ticketed sessions exist (a likely partial fetch), holds back only ticketed sessions, and PR-only sessions don't count toward it. Review sessions complete on a `.pr` link alone, under their own rules.
 
 ### #213 — Auto-suggest opening a PR
 
