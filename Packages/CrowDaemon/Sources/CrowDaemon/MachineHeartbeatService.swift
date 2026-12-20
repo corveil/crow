@@ -33,12 +33,17 @@ struct MachineHostFacts: Sendable, Equatable {
 /// registry per org.
 ///
 /// - **Off by default.** With the flag off, nothing is sent and the
-///   destinations are forgotten.
-/// - **Failures back off**, doubling from 60 s to 15 minutes.
+///   destinations are forgotten. A config that can't be read is not off: the
+///   pass sends nothing and keeps every pause and backoff.
+/// - **Failures back off**, doubling from 60 s to 15 minutes. A 401 also has
+///   the keys read again on the next pass, so a key rotated behind an
+///   `op://` reference is picked up without a restart.
 /// - **`feature_disabled` pauses** the destination (Corveil's `crow_machines`
 ///   is off for that org), as does a 409 (the id belongs to another member).
-///   It is logged once, and the destination stays paused until the flag or the
-///   workspace config changes, or crowd restarts.
+///   A pause is logged once and lifts when the flag or the workspace config
+///   changes, or crowd restarts. A `feature_disabled` one is also checked
+///   again every hour, so an org that turns the registry on reaches running
+///   machines unprompted.
 /// - **No key in any log line.** Every line is redacted against the keys it
 ///   could hold; the status never holds one.
 actor MachineHeartbeatService {
@@ -69,6 +74,10 @@ actor MachineHeartbeatService {
     /// workspace config changes, so `op read` doesn't run every 30 s.
     static let unresolvedRetry: TimeInterval = 5 * 60
 
+    /// How soon to look again when `config.json` can't be read (caught
+    /// mid-write, say). Nothing is sent and no state is dropped meanwhile.
+    static let unreadableConfigRetry: TimeInterval = 5
+
     let devRoot: String
     private let identity: MachineIdentityStore
     private let transport: any MachineHeartbeatTransport
@@ -86,6 +95,8 @@ actor MachineHeartbeatService {
     private var signature: String?
     private var resolvedAt: Date?
     private var anyUnresolved = false
+    /// A destination answered 401: read the keys again on the next pass.
+    private var rereadKeys = false
 
     init(
         devRoot: String,
@@ -138,7 +149,10 @@ actor MachineHeartbeatService {
     /// return the seconds until the next pass.
     @discardableResult
     func tick() async -> TimeInterval {
-        guard let config = loadConfig(devRoot), ExperimentFlags.isOn(.machinesIdentity, in: config) else {
+        // Unreadable is not off: dropping the state here would lift every
+        // pause and backoff on a config caught mid-write.
+        guard let config = loadConfig(devRoot) else { return Self.unreadableConfigRetry }
+        guard ExperimentFlags.isOn(.machinesIdentity, in: config) else {
             if enabled { log("[machine] machines.identity is off: no heartbeat is sent") }
             enabled = false
             destinations = []
@@ -148,11 +162,13 @@ actor MachineHeartbeatService {
         }
         if !enabled { log("[machine] machines.identity is on: heartbeats start") }
         enabled = true
-        refreshDestinations(config)
+        await refreshDestinations(config)
 
         let started = now()
         let due = destinations.filter { d in
-            guard let state = states[d.id], state.paused == nil else { return false }
+            guard let state = states[d.id] else { return false }
+            // A pause with no next attempt (a conflict) waits for a change.
+            if state.paused != nil, state.nextAttemptAt == nil { return false }
             return (state.nextAttemptAt ?? .distantPast) <= started
         }
         if !due.isEmpty {
@@ -169,17 +185,27 @@ actor MachineHeartbeatService {
 
     // MARK: - Destinations
 
-    /// Re-resolve the destinations when the relevant config changed, or when a
-    /// key didn't resolve last time and ``unresolvedRetry`` has passed. A
-    /// config change also lifts every pause and backoff: something the
-    /// operator did may have fixed it.
-    private func refreshDestinations(_ config: AppConfig) {
+    /// Re-resolve the destinations when the relevant config changed, when a
+    /// key didn't resolve last time and ``unresolvedRetry`` has passed, or
+    /// when a destination answered 401 (its key may have been rotated behind
+    /// the same `op://` reference). A config change also lifts every pause and
+    /// backoff: something the operator did may have fixed it.
+    private func refreshDestinations(_ config: AppConfig) async {
         let sig = Self.signature(config)
         let changed = sig != signature
         let retry = anyUnresolved && (resolvedAt.map { now().timeIntervalSince($0) >= Self.unresolvedRetry } ?? true)
-        guard changed || retry else { return }
+        guard changed || retry || rereadKeys else { return }
+        rereadKeys = false
 
-        let (resolved, unresolved) = Self.destinations(in: config, resolveSecret: resolveSecret)
+        // `op read` can take seconds: run it off the actor, so `machine-get`
+        // (`statuses()`) answers meanwhile. Only `tick()` changes the state,
+        // and its passes don't overlap.
+        let resolveSecret = self.resolveSecret
+        let (resolved, unresolved) = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: Self.destinations(in: config, resolveSecret: resolveSecret))
+            }
+        }
         destinations = resolved
         anyUnresolved = unresolved
         resolvedAt = now()
@@ -278,24 +304,40 @@ actor MachineHeartbeatService {
         if result == .ok {
             if state.lastOKAt == nil {
                 log(redacted("[machine] registered \(machineID) with \(base)", secrets))
+            } else if let paused = state.paused {
+                log(redacted("[machine] heartbeat to \(base) ok again after a pause (\(paused))", secrets))
             } else if state.consecutiveFailures > 0 {
                 log(redacted("[machine] heartbeat to \(base) ok after \(state.consecutiveFailures) failure(s)", secrets))
             }
+            state.paused = nil
             state.lastOKAt = at
             state.lastError = nil
             state.consecutiveFailures = 0
             state.nextAttemptAt = at.addingTimeInterval(MachineHeartbeat.interval)
         } else if result.pauses {
             let text = redacted(result.errorText ?? "paused", secrets)
-            state.paused = result == .featureDisabled ? "feature_disabled" : "conflict"
+            let reason = result == .featureDisabled ? "feature_disabled" : "conflict"
+            let wasPaused = state.paused == reason
+            state.paused = reason
             state.lastError = text
-            state.nextAttemptAt = nil
-            // Logged once: a paused destination sends nothing more until the
-            // flag or config changes.
-            log("[machine] heartbeat to \(redacted(base, secrets)) paused (\(text)) until machines.identity or the workspace config changes")
+            state.consecutiveFailures = 0
+            // feature_disabled is checked again hourly; a conflict waits for
+            // a change, since this member can't take the id back.
+            state.nextAttemptAt = result == .featureDisabled ? at.addingTimeInterval(MachineHeartbeat.pausedRetry) : nil
+            // Logged once: an hourly check that finds it still off says nothing.
+            if !wasPaused {
+                let until = result == .featureDisabled
+                    ? "checked again hourly, and lifted when machines.identity or the workspace config changes"
+                    : "until machines.identity or the workspace config changes"
+                log("[machine] heartbeat to \(redacted(base, secrets)) paused (\(text)); \(until)")
+            }
         } else {
             state.consecutiveFailures += 1
-            let wait = MachineHeartbeat.delay(afterFailures: state.consecutiveFailures)
+            if case .rejected(status: 401, _) = result { rereadKeys = true }
+            // A paused destination's check that fails keeps the hourly pace.
+            let wait = state.paused == nil
+                ? MachineHeartbeat.delay(afterFailures: state.consecutiveFailures)
+                : MachineHeartbeat.pausedRetry
             let text = redacted(result.errorText ?? "failed", secrets)
             state.lastError = text
             state.nextAttemptAt = at.addingTimeInterval(wait)
@@ -313,7 +355,7 @@ actor MachineHeartbeatService {
     /// interval, so a new destination or the flag going off is seen within one.
     private func nextWait() -> TimeInterval {
         let at = now()
-        let soonest = states.values.compactMap { $0.paused == nil ? $0.nextAttemptAt : nil }.min()
+        let soonest = states.values.compactMap(\.nextAttemptAt).min()
         guard let soonest else { return MachineHeartbeat.interval }
         return min(MachineHeartbeat.interval, max(1, soonest.timeIntervalSince(at)))
     }

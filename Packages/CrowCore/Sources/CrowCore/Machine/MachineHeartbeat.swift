@@ -61,8 +61,9 @@ public enum MachineHeartbeatResult: Sendable, Equatable {
     /// 2xx: registered (201) or seen again (200).
     case ok
     /// Corveil's `crow_machines` feature is off for the key's org: a 403 or
-    /// 404 whose error type is `feature_disabled`. Retrying can't help until
-    /// something changes, so the destination pauses.
+    /// 404 whose error type is `feature_disabled`. Retrying every 30 s can't
+    /// help, so the destination pauses, and is checked again every
+    /// ``MachineHeartbeat/pausedRetry`` in case the org turns it on.
     case featureDisabled
     /// 409: another member of the org already registered this machine id. A
     /// machine never changes owner, so this destination pauses too.
@@ -73,7 +74,8 @@ public enum MachineHeartbeatResult: Sendable, Equatable {
     /// 408, 429, 5xx or a transport error. Backs off.
     case transient(status: Int?, message: String?)
 
-    /// Whether the destination should stop until the flag or config changes.
+    /// Whether the destination should pause: until the flag or config
+    /// changes, and for `featureDisabled` also until its hourly check.
     public var pauses: Bool {
         self == .featureDisabled || self == .conflict
     }
@@ -122,6 +124,10 @@ public enum MachineHeartbeat {
     public static let interval: TimeInterval = 30
     /// The longest wait between attempts to a failing destination.
     public static let maxBackoff: TimeInterval = 15 * 60
+    /// How often a destination paused by `feature_disabled` is checked again,
+    /// so an org that turns the machine registry on reaches running machines
+    /// within the hour, with nobody touching them.
+    public static let pausedRetry: TimeInterval = 60 * 60
     /// Corveil refuses more than these; crowd sends at most this many.
     public static let maxWorkspaces = 64
     public static let maxAgentKinds = 16

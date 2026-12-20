@@ -173,7 +173,7 @@ extension ExperimentSpec {
         key: "machines.identity",
         summary: "Register this machine with Corveil (a heartbeat every 30 s) and tag uploaded session logs with its machine id.",
         owner: "dhilgaertner",
-        metric: "The share of session-log uploads that carry a machine_id, and heartbeat failures per day.",
+        metric: "Of the session-log uploads that carry a machine_id, the share Corveil links to a registered machine; and heartbeat failures per day.",
         scope: .global,
         issue: 1821)
 }

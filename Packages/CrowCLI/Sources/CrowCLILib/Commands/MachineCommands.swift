@@ -41,7 +41,8 @@ public struct MachineShow: ParsableCommand {
         consecutive_failures, next_attempt_at and paused (feature_disabled when \
         the organization doesn't have machine registration, conflict when \
         another member registered this id). A paused destination waits until \
-        the flag or the workspace config changes, or crowd restarts.
+        the flag or the workspace config changes, or crowd restarts; a \
+        feature_disabled one is also checked once an hour.
         """
     )
 

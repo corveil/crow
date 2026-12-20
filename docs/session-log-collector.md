@@ -324,6 +324,16 @@ machine. The OAuth client id from [Corveil Connect](configuration.md#corveil-con
 is not used: it changes on every reconnect, travels with `config.json`, and
 doesn't exist for a hand-entered key.
 
+The hardware check has two gaps. If the platform UUID couldn't be read when the
+id was minted, `hw` is empty, and the first machine that reads one adopts the
+id: a `machine.json` copied from such a machine keeps its id on the new
+hardware. And Linux machines cloned from one image share `/etc/machine-id`, so
+crowd can't tell them apart: if the image already holds a `machine.json`, every
+clone keeps its id. Give each clone its own machine id
+(`systemd-machine-id-setup`) and delete `machine.json` from the image before
+crowd first starts there. Neither gap sends the hash anywhere, and Corveil
+refuses (409) an id that another member of the org already registered.
+
 **The label** is the short host name until `crow machine label "<name>"` sets
 one (at most 200 bytes, no control characters); `crow machine label --clear`
 goes back to the host name. Setting it is local-only.
@@ -359,13 +369,20 @@ against every key crowd holds.
   to 30 s after a success.
 - **`feature_disabled` pauses the destination.** Corveil answers 404 (or 403)
   with error type `feature_disabled` when its machine registry is off for the
-  key's org. crowd logs it once and sends nothing more there until the flag
-  (a new `crow flag on machines.identity`) or the workspace config changes, or
-  crowd restarts. A 409 (another member of the org already registered this id)
-  pauses the same way.
-- **Flag off** sends nothing and forgets the destinations.
+  key's org. crowd logs it once and sends one check an hour there, so an org
+  that turns the registry on reaches running machines within the hour. The
+  pause lifts at once when the flag (a new `crow flag on machines.identity`) or
+  the workspace config changes, or crowd restarts. A 409 (another member of the
+  org already registered this id) pauses with no hourly check, since the id
+  won't change hands on its own.
+- **Flag off** sends nothing and forgets the destinations. A `config.json` that
+  can't be read (caught mid-write) is not off: that pass sends nothing, keeps
+  every pause and backoff, and looks again in 5 s.
 - An `op://` key is read when the workspace config changes, not every 30 s. One
-  that fails to resolve is retried every 5 minutes.
+  that fails to resolve is retried every 5 minutes, and a 401 has the keys read
+  again on the next pass, so a key rotated in the vault behind the same
+  reference is picked up without a restart. The read runs off the heartbeat's
+  actor, so `crow machine show` answers while it does.
 
 **Uploads.** While the flag is on, each transcript upload (live, before a
 delete, and `crow backfill upload`) adds `machine_id=<id>` to its query. Corveil
@@ -378,8 +395,8 @@ flag is on, and each destination's `last_ok_at`, `last_error`, `paused` and
 renames the machine from a local browser.
 
 **The trial.** `machines.identity` is a one-week trial owned by `dhilgaertner`.
-Its metric: the share of session-log uploads that carry a `machine_id`, and
-heartbeat failures per day (each failure is one `[machine] heartbeat to … failed`
+Its metric: of the session-log uploads that carry a `machine_id`, the share
+Corveil links to a registered machine, and heartbeat failures per day (each failure is one `[machine] heartbeat to … failed`
 line in crowd's log). The `machines.*` flags that follow need this one on.
 
 ## Depends on

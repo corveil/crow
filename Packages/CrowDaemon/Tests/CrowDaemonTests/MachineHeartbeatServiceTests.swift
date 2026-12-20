@@ -55,6 +55,8 @@ struct MachineHeartbeatServiceTests {
 
     struct Fixture {
         let config: Box<AppConfig>
+        /// While true, `loadConfig` answers nil, as for a config caught mid-write.
+        let unreadable: Box<Bool>
         let clock: Box<Date>
         let transport: Transport
         let logs: Box<[String]>
@@ -109,16 +111,19 @@ struct MachineHeartbeatServiceTests {
         var config = AppConfig()
         config.workspaces = Self.workspaces()
         let box = Box(config)
+        let unreadable = Box(false)
         let clock = Box(Self.t0)
         let transport = Transport(answers)
         let logs = Box<[String]>([])
         let service = MachineHeartbeatService(
             devRoot: "/nonexistent", identity: identity, transport: transport,
-            loadConfig: { _ in box.value }, resolveSecret: { _ in nil }, now: { clock.value },
+            loadConfig: { _ in unreadable.value ? nil : box.value }, resolveSecret: { _ in nil }, now: { clock.value },
             hostFacts: { MachineHostFacts(defaultLabel: "studio", os: "macOS 26.2.0", arch: "arm64", alwaysOn: true) },
             agentKinds: { ["codex", "claude-code"] }, crowVersion: { "1.2.3+abc1234" },
             log: { line in logs.value.append(line) })
-        let f = Fixture(config: box, clock: clock, transport: transport, logs: logs, identity: identity, service: service)
+        let f = Fixture(
+            config: box, unreadable: unreadable, clock: clock, transport: transport, logs: logs,
+            identity: identity, service: service)
         if flagOn { f.setFlag(on: true) }
         return f
     }
@@ -244,12 +249,14 @@ struct MachineHeartbeatServiceTests {
         await f.service.tick()
         #expect(f.transport.requests.count == 2)
         let statuses = await f.service.statuses()
-        #expect(statuses.allSatisfy { $0.paused == "feature_disabled" && $0.nextAttemptAt == nil })
+        let check = Self.t0.addingTimeInterval(MachineHeartbeat.pausedRetry)
+        #expect(statuses.allSatisfy { $0.paused == "feature_disabled" && $0.nextAttemptAt == check })
         let pauseLines = f.logs.value.filter { $0.contains("paused") }
         #expect(pauseLines.count == 2)
+        #expect(pauseLines.allSatisfy { $0.contains("checked again hourly") })
 
-        // Paused: nothing more is sent, and nothing more is logged.
-        for _ in 0..<5 {
+        // Paused: nothing more is sent within the hour, and nothing more is logged.
+        for _ in 0..<3 {
             f.advance(900)
             await f.service.tick()
         }
@@ -264,6 +271,58 @@ struct MachineHeartbeatServiceTests {
         await f.service.tick()
         #expect(f.transport.requests.count == 4)
         #expect(await f.service.statuses().allSatisfy { $0.paused == nil && $0.lastError == nil })
+    }
+
+    @Test func aFeatureDisabledPauseIsCheckedAgainHourly() async throws {
+        let f = try fixture(answers: [.status(404, Self.featureDisabled)])
+        await f.service.tick()
+        #expect(f.transport.requests.count == 2)
+
+        // An hour on: one check each. Still off, so still paused, and not
+        // logged again.
+        f.advance(MachineHeartbeat.pausedRetry)
+        await f.service.tick()
+        #expect(f.transport.requests.count == 4)
+        #expect(f.logs.value.filter { $0.contains("paused") }.count == 2)
+        #expect(await f.service.statuses().allSatisfy { $0.paused == "feature_disabled" })
+
+        // The org turns the registry on. Nothing is sent before the next check…
+        f.transport.script([.status(201, "{}")])
+        f.advance(MachineHeartbeat.pausedRetry - 1)
+        await f.service.tick()
+        #expect(f.transport.requests.count == 4)
+        // …which registers the machine, and the 30 s beat resumes.
+        f.advance(1)
+        await f.service.tick()
+        #expect(f.transport.requests.count == 6)
+        let now = f.clock.value
+        #expect(await f.service.statuses().allSatisfy { $0.paused == nil && $0.lastError == nil && $0.lastOKAt == now })
+        #expect(f.logs.value.filter { $0.contains("registered") }.count == 2)
+        f.advance(MachineHeartbeat.interval)
+        await f.service.tick()
+        #expect(f.transport.requests.count == 8)
+    }
+
+    @Test func anUnreadableConfigKeepsEveryPauseAndBackoff() async throws {
+        let f = try fixture(answers: [.status(404, Self.featureDisabled)])
+        await f.service.tick()
+        #expect(f.transport.requests.count == 2)
+
+        // Caught mid-write: not the same as the flag going off.
+        f.unreadable.value = true
+        f.advance(60)
+        #expect(await f.service.tick() == MachineHeartbeatService.unreadableConfigRetry)
+        #expect(await f.service.isEnabled)
+        #expect(await f.service.statuses().allSatisfy { $0.paused == "feature_disabled" })
+
+        // Readable again: still paused, so nothing is sent, and the flag was
+        // never reported off.
+        f.unreadable.value = false
+        f.advance(MachineHeartbeatService.unreadableConfigRetry)
+        await f.service.tick()
+        #expect(f.transport.requests.count == 2)
+        #expect(await f.service.statuses().allSatisfy { $0.paused == "feature_disabled" })
+        #expect(!f.logs.value.contains { $0.contains("is off") })
     }
 
     @Test func restartingTheTrialLiftsAPause() async throws {
@@ -355,6 +414,100 @@ struct MachineHeartbeatServiceTests {
         await service.tick()
         #expect(calls.value == 2)
         #expect(transport.requests.first?.value(forHTTPHeaderField: "Authorization") == "Bearer sk-from-vault")
+    }
+
+    /// One opted-in workspace whose key is an `op://` reference, and a
+    /// service over it with the given resolver.
+    static func vaultedService(
+        transport: Transport, clock: Box<Date>, resolveSecret: @escaping @Sendable (String) -> String?
+    ) throws -> MachineHeartbeatService {
+        var config = AppConfig()
+        config.workspaces = [WorkspaceInfo(
+            name: "Vaulted", uploadSessionLogs: true,
+            gateway: WorkspaceGateway(baseURL: "https://corveil.example",
+                                      customHeaders: ["x-citadel-api-key": "op://vault/corveil/key"]))]
+        try ExperimentFlags.startTrial(.machinesIdentity, now: Self.t0, in: &config)
+        let frozen = config
+        return MachineHeartbeatService(
+            devRoot: "/nonexistent",
+            identity: MachineIdentityStore(
+                url: FileManager.default.temporaryDirectory.appendingPathComponent("machine-\(UUID().uuidString).json"),
+                platformUUID: { nil }, log: { _ in }),
+            transport: transport, loadConfig: { _ in frozen }, resolveSecret: resolveSecret,
+            now: { clock.value }, hostFacts: { MachineHostFacts(defaultLabel: "h", os: "o", arch: "a", alwaysOn: false) },
+            agentKinds: { [] }, crowVersion: { "v" }, log: { _ in })
+    }
+
+    @Test func a401ReadsTheKeyAgainSoARotatedKeyIsPickedUp() async throws {
+        let calls = Box(0)
+        let vault = Box("sk-citadel-TESTTESTTEST-old")
+        let clock = Box(Self.t0)
+        let unauthorized = Transport.Answer.status(401, #"{"error":{"message":"invalid key","type":"authentication_error"}}"#)
+        let transport = Transport([unauthorized])
+        let service = try Self.vaultedService(transport: transport, clock: clock) { _ in
+            calls.value += 1
+            return vault.value
+        }
+
+        await service.tick()
+        #expect(calls.value == 1)
+        #expect(transport.requests.count == 1)
+
+        // The next pass reads the key again. Unchanged, the destination keeps
+        // its backoff: nothing is sent before it is due.
+        clock.value = Self.t0.addingTimeInterval(30)
+        await service.tick()
+        #expect(calls.value == 2)
+        #expect(transport.requests.count == 1)
+
+        // Rotated in the vault behind the same reference, so the config never
+        // changes. The old key's next 401 has the new one read and used.
+        vault.value = "sk-citadel-TESTTESTTEST-new"
+        transport.script([unauthorized, .status(200, "{}")])
+        clock.value = Self.t0.addingTimeInterval(60)
+        await service.tick()
+        #expect(transport.requests.count == 2)
+        clock.value = Self.t0.addingTimeInterval(90)
+        await service.tick()
+        #expect(calls.value == 3)
+        #expect(transport.requests.count == 3)
+        #expect(transport.requests.last?.value(forHTTPHeaderField: "Authorization")
+            == "Bearer sk-citadel-TESTTESTTEST-new")
+
+        // Healthy: the key isn't read on every pass.
+        clock.value = Self.t0.addingTimeInterval(120)
+        await service.tick()
+        #expect(calls.value == 3)
+        #expect(transport.requests.count == 4)
+    }
+
+    @Test func statusAnswersWhileAKeyIsBeingRead() async throws {
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let timedOut = Box(false)
+        let clock = Box(Self.t0)
+        let transport = Transport([.status(200, "{}")])
+        let service = try Self.vaultedService(transport: transport, clock: clock) { _ in
+            entered.signal()
+            release.wait()
+            return "sk-citadel-TESTTESTTEST-A"
+        }
+
+        let pass = Task { await service.tick() }
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global().async { entered.wait(); done.resume() }
+        }
+        // A read the actor waits on would hold `statuses()` until this fires,
+        // which fails the test instead of hanging it.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5) {
+            timedOut.value = true
+            release.signal()
+        }
+        _ = await service.statuses()
+        #expect(!timedOut.value, "statuses() waited for the key read")
+        release.signal()
+        await pass.value
+        #expect(transport.requests.first?.value(forHTTPHeaderField: "Authorization") == "Bearer sk-citadel-TESTTESTTEST-A")
     }
 
     // MARK: RPCs
