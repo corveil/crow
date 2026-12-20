@@ -476,6 +476,62 @@ struct StartWorkTests {
         #expect(placement.code.slug == "acme/max-monorepo")
     }
 
+    /// Review of #1838 (Red): the Jira fetch carries the Automation
+    /// credential, so its host is the workspace's site, never the URL's.
+    @Test func jiraBrowseURLOnAnotherHostIsRefused() throws {
+        let jira = WorkspaceInfo(name: "Max", taskProvider: "jira", jiraProjectKey: "MAXX", jiraSite: "https://acme.atlassian.net/")
+        let clones = [jira.id: [clone("Max", "max", "git@github.com:acme/max.git")]]
+        let foreign = try StartWork.parseTicketURL("https://attacker.example/browse/MAXX-6859")
+        do {
+            _ = try StartWorkPlacement.resolve(ticket: foreign, config: config([jira]), devRoot: "/d", clones: clones)
+            Issue.record("a browse URL on another host must be refused")
+        } catch let f as StartWorkFailure {
+            #expect(f.step == "resolve_workspace")
+            #expect(f.message.contains("attacker.example"))
+        }
+        let lookalike = try StartWork.parseTicketURL("https://acme.atlassian.net.evil.io/browse/MAXX-6859")
+        #expect(throws: StartWorkFailure.self) {
+            try StartWorkPlacement.resolve(ticket: lookalike, config: config([jira]), devRoot: "/d", clones: clones)
+        }
+        // The configured site itself (scheme and slash stripped) is accepted.
+        let own = try StartWork.parseTicketURL("https://ACME.atlassian.net/browse/MAXX-6859")
+        let placement = try StartWorkPlacement.resolve(ticket: own, config: config([jira]), devRoot: "/d", clones: clones)
+        #expect(placement.ticket.host == "acme.atlassian.net")
+        #expect(placement.ticket.url == "https://acme.atlassian.net/browse/MAXX-6859")
+    }
+
+    @Test func jiraWorkspaceWithNoSiteIsRefusedEvenWithABrowseURL() throws {
+        let jira = WorkspaceInfo(name: "Max", taskProvider: "jira", jiraProjectKey: "MAXX")
+        let ticket = try StartWork.parseTicketURL("https://acme.atlassian.net/browse/MAXX-1")
+        #expect(throws: StartWorkFailure.self) {
+            try StartWorkPlacement.resolve(
+                ticket: ticket, config: config([jira]), devRoot: "/d",
+                clones: [jira.id: [clone("Max", "max", "git@github.com:acme/max.git")]])
+        }
+    }
+
+    /// Review of #1838 (Yellow): a lookalike GitLab host for the same slug
+    /// must not bind the clone, and `glab` is aimed at the clone's host.
+    @Test func gitlabLookalikeHostDoesNotBindTheClone() throws {
+        let clones = [Self.lab.id: [clone("Lab", "web", "git@gitlab.example.com:acme/platform/web.git")]]
+        let lookalike = try StartWork.parseTicketURL("https://gitlab.evil.io/acme/platform/web/-/issues/4")
+        #expect(throws: StartWorkFailure.self) {
+            try StartWorkPlacement.resolve(ticket: lookalike, config: config([Self.lab]), devRoot: "/d", clones: clones)
+        }
+    }
+
+    @Test func gitlabFolderNameFallbackNeedsTheWorkspaceHost() throws {
+        let clones = [Self.lab.id: [clone("Lab", "web", nil)]]
+        let own = try StartWork.parseTicketURL(
+            "https://gitlab.example.com/acme/platform/web/-/issues/4", gitLabHosts: ["gitlab.example.com"])
+        let placement = try StartWorkPlacement.resolve(ticket: own, config: config([Self.lab]), devRoot: "/d", clones: clones)
+        #expect(placement.code.host == "gitlab.example.com")
+        let other = try StartWork.parseTicketURL("https://gitlab.com/acme/platform/web/-/issues/4")
+        #expect(throws: StartWorkFailure.self) {
+            try StartWorkPlacement.resolve(ticket: other, config: config([Self.lab]), devRoot: "/d", clones: clones)
+        }
+    }
+
     @Test func jiraWithSeveralUnnamedClonesIsARefusal() throws {
         let jira = WorkspaceInfo(name: "Max", taskProvider: "jira", jiraProjectKey: "MAXX", jiraSite: "acme.atlassian.net")
         let ticket = try StartWork.parseTicketURL("https://acme.atlassian.net/browse/MAXX-1")

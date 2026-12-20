@@ -52,10 +52,19 @@ public struct StartWorkPlacement: Equatable, Sendable {
     /// `defaults.managerWorkspace`. Anything else is a `resolve_workspace`
     /// error naming what was found: Crow never guesses.
     ///
+    /// GitHub matches a clone by `origin` slug (the URL's host is always
+    /// `github.com`). GitLab also needs `origin`'s host to be the URL's (or,
+    /// with `origin` unreadable, the workspace's `host`), and its API host is
+    /// the clone's, never the URL's: a lookalike `gitlab*` URL for the same
+    /// slug must not bind a private clone and aim `glab` elsewhere.
+    ///
     /// Jira: the workspace whose `jiraProjectKey` matches the key's project,
     /// else whose `jiraSite` matches the URL's host, else the only Jira
     /// workspace; its code repo is its only clone, or the only clone its
-    /// `alwaysInclude` names.
+    /// `alwaysInclude` names. The REST host is always that workspace's
+    /// `jiraSite`, as `BoardPoller.jiraConfig` pins it, because the request
+    /// carries the Settings → Automation credential: a browse URL on any other
+    /// host is refused, and a workspace with no site can't be fetched.
     ///
     /// - Parameter clones: each workspace's clones, by workspace id.
     public static func resolve(
@@ -70,19 +79,30 @@ public struct StartWorkPlacement: Equatable, Sendable {
             return try resolveJira(ticket: ticket, config: config, clones: clones)
         }
         let slug = ticket.repoSlug.lowercased()
+        let isGitLab = ticket.provider == .gitlab
+        func workspaceHost(_ workspace: WorkspaceInfo) -> String? {
+            workspace.host.map(siteHost).flatMap { $0.isEmpty ? nil : $0 }
+        }
         func matches(_ clone: StartWorkClone, in workspace: WorkspaceInfo) -> Bool {
             if let remote = clone.remote {
-                return remote.slug == slug
-                    && (remote.host == ticket.host || workspace.provider == ticket.provider.rawValue)
+                guard remote.slug == slug else { return false }
+                if isGitLab { return remote.host == ticket.host }
+                return remote.host == ticket.host || workspace.provider == ticket.provider.rawValue
             }
-            return clone.name.lowercased() == ticket.repo.lowercased()
+            guard clone.name.lowercased() == ticket.repo.lowercased() else { return false }
+            if isGitLab {
+                return workspace.provider == "gitlab" && workspaceHost(workspace) == ticket.host
+            }
+            return true
         }
         func placement(_ workspace: WorkspaceInfo, _ clone: StartWorkClone) -> StartWorkPlacement {
-            let provider: StartWorkCodeRepo.Provider = ticket.provider == .gitlab ? .gitlab : .github
-            return StartWorkPlacement(
-                workspace: workspace, clone: clone,
-                code: StartWorkCodeRepo(provider: provider, host: ticket.host ?? "github.com", slug: ticket.repoSlug),
-                ticket: ticket)
+            // The API host comes from what matched locally, never the URL
+            // alone: for GitLab both are required to agree by `matches`.
+            let code = isGitLab
+                ? StartWorkCodeRepo(
+                    provider: .gitlab, host: clone.remote?.host ?? workspaceHost(workspace) ?? "", slug: ticket.repoSlug)
+                : StartWorkCodeRepo(provider: .github, host: "github.com", slug: ticket.repoSlug)
+            return StartWorkPlacement(workspace: workspace, clone: clone, code: code, ticket: ticket)
         }
 
         if let claimed = config.workspace(forRepoSlug: slug),
@@ -129,15 +149,20 @@ public struct StartWorkPlacement: Equatable, Sendable {
                 "resolve_workspace",
                 "Several workspaces use Jira (\(candidates.map(\.name).joined(separator: ", "))) and none names project \(ticket.namespace) or this site.")
         }
-        var ticket = ticket
-        if ticket.host == nil {
-            guard let site = workspace.jiraSite.map(siteHost), !site.isEmpty else {
-                throw StartWorkFailure(
-                    "resolve_workspace", "Workspace \(workspace.name) has no Jira site set, so \(ticket.jiraKey ?? "") can't be fetched.")
-            }
-            ticket.host = site
-            ticket.url = "https://\(site)/browse/\(ticket.jiraKey ?? "")"
+        // The site comes from the workspace, never the URL: the fetch carries
+        // the Automation credential.
+        guard let site = workspace.jiraSite.map(siteHost), !site.isEmpty else {
+            throw StartWorkFailure(
+                "resolve_workspace", "Workspace \(workspace.name) has no Jira site set, so \(ticket.jiraKey ?? "") can't be fetched.")
         }
+        if let host = ticket.host, host != site {
+            throw StartWorkFailure(
+                "resolve_workspace",
+                "\(ticket.url) is on \(host), but workspace \(workspace.name)'s Jira site is \(site); start-work only reads Jira from the configured site.")
+        }
+        var ticket = ticket
+        ticket.host = site
+        ticket.url = "https://\(site)/browse/\(ticket.jiraKey ?? "")"
         let own = clones[workspace.id] ?? []
         let named = own.filter { clone in
             workspace.alwaysInclude.contains { pattern in

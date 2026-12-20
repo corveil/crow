@@ -268,6 +268,7 @@ final class FakeStartWorkIO: @unchecked Sendable {
     private(set) var setupCalls: [[String]] = []
     private(set) var gitCalls: [(args: [String], cwd: String)] = []
     private(set) var fetchedWithComments: [Bool] = []
+    private(set) var fetchedHosts: [String] = []
     private(set) var viewerReads = 0
 
     /// The `n`th setup.sh argv, or [] when there was none.
@@ -277,8 +278,12 @@ final class FakeStartWorkIO: @unchecked Sendable {
 
     var io: StartWorkIO {
         StartWorkIO(
-            fetchIssue: { _, comments in
-                self.with { self.fetchedWithComments.append(comments); return self.issue }
+            fetchIssue: { ticket, comments in
+                self.with {
+                    self.fetchedWithComments.append(comments)
+                    self.fetchedHosts.append(ticket.host ?? "")
+                    return self.issue
+                }
             },
             signedInLogin: { _ in self.with { self.viewerReads += 1; return "jane" } },
             defaultBranch: { _ in "main" },
@@ -550,6 +555,26 @@ struct StartWorkRunnerTests {
         #expect(ok["status"] == .string("ok"))
         // Released after the run, whatever its outcome.
         #expect(claims.claim("/dev/Corveil/acme-api-45-fix-tab-url-hash"))
+    }
+
+    @Test func jiraFetchUsesTheWorkspaceSiteAndNeverAForeignHost() async {
+        let fake = FakeStartWorkIO()
+        let jira = WorkspaceInfo(name: "Max", taskProvider: "jira", jiraProjectKey: "MAXX", jiraSite: "acme.atlassian.net")
+        fake.clones = ["/dev/Max": [StartWorkClone(
+            name: "max", path: "/dev/Max/max", remote: StartWorkRemote(host: "github.com", slug: "acme/max"))]]
+        fake.setupResults = [Self.ok]
+        var config = AppConfig()
+        config.workspaces = [jira]
+        let runner = StartWorkRunner(devRoot: "/dev", config: config, io: fake.io, claims: StartWorkClaims())
+
+        let refused = await runner.run(StartWorkRequest(url: "https://attacker.example/browse/MAXX-7"))
+        #expect(refused["step"] == .string("resolve_workspace"))
+        #expect(fake.fetchedHosts.isEmpty, "no request, so no credential, leaves for a foreign host")
+
+        let ok = await runner.run(StartWorkRequest(url: "MAXX-7"))
+        #expect(ok["status"] == .string("ok"))
+        #expect(fake.fetchedHosts == ["acme.atlassian.net"])
+        #expect(Self.value(fake.call(0), "--ticket-url") == "https://acme.atlassian.net/browse/MAXX-7")
     }
 
     @Test func aFailedTicketFetchStopsBeforeSetup() async {

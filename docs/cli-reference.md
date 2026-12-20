@@ -3025,7 +3025,7 @@ The output is `setup.sh`'s JSON plus `retries`, and the exit code is 1 on `statu
 {"status": "error", "step": "resolve_workspace", "message": "No clone of acme/api in any workspace folder …", "partial": {}, "retries": []}
 ```
 
-Steps of its own are `parse_url`, `parse_args`, `resolve_workspace`, `fetch_ticket`, `resolve_names`, `write_prompt` and `setup` (no JSON from the script); the rest are `setup.sh`'s. Each known error is retried once and named in `retries`: `crow-1218-missing-worktree` (re-run with `--session-id`), `branch-checked-out` (the other worktree is clean and matches origin, so it is switched to a detached HEAD first), `partial-session` (resume with `--session-id` after `set_ticket`, `add_worktree` or `new_terminal`). Jira tickets are read over its REST API with the credential from Settings → Automation.
+Steps of its own are `parse_url`, `parse_args`, `resolve_workspace`, `fetch_ticket`, `resolve_names`, `write_prompt` and `setup` (no JSON from the script); the rest are `setup.sh`'s. Each known error is retried once and named in `retries`: `crow-1218-missing-worktree` (re-run with `--session-id`), `branch-checked-out` (the other worktree is clean and matches origin, so it is switched to a detached HEAD first), `partial-session` (resume with `--session-id` after `set_ticket`, `add_worktree` or `new_terminal`). Jira tickets are read over its REST API with the credential from Settings → Automation, and only from the matched workspace's Jira site: a browse URL on any other host is refused. A GitLab URL binds a clone only when the clone's `origin` is on the URL's host, and `glab` is aimed at that host.
 
 ### `crow review restrip`
 
