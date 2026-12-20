@@ -32,20 +32,30 @@ struct ReviewLineTests {
             baseline: ReviewDiffBaseline(round: 1, lines: 1), verdict: .approve)
         #expect(!line.contains("\n"))
         #expect(line.contains("Codex Injected · round 1 of 3 · diff 1 file, +1 −0"))
+        let crlf = ReviewLine.compose(
+            agent: "Codex\r\nInjected", round: nil, budget: 3, size: nil, baseline: nil, verdict: .approve)
+        #expect(!crlf.utf8.contains(UInt8(ascii: "\n")) && !crlf.utf8.contains(UInt8(ascii: "\r")))
     }
 
     // MARK: - Swap
 
+    /// A body saved from GitHub's web UI has `\r\n` endings. In Swift `\r\n`
+    /// is one `Character`, so the swap splits on the `\n` byte; a
+    /// character-wise split missed the line on Linux and appended a second one.
     @Test func swapReplacesTheMarkedLineAndNothingElse() {
         let body = "Closes #9\r\n\r\nSome text.\r\n<!-- crow:review-line --> old\r\nTail"
         let swapped = ReviewLine.replacing(in: body, with: "<!-- crow:review-line --> new")
-        #expect(swapped == "Closes #9\r\n\r\nSome text.\r\n<!-- crow:review-line --> new\r\nTail")
+        let expected = "Closes #9\r\n\r\nSome text.\r\n<!-- crow:review-line --> new\r\nTail"
+        #expect(swapped == expected)
+        #expect(Array(swapped.utf8) == Array(expected.utf8))
     }
 
     @Test func swapAddsTheLineAfterABlankLineWhenThereIsNone() {
         let line = "<!-- crow:review-line --> new"
         #expect(ReviewLine.replacing(in: "Closes #9", with: line) == "Closes #9\n\n\(line)")
         #expect(ReviewLine.replacing(in: "Closes #9\n", with: line) == "Closes #9\n\n\(line)")
+        #expect(Array(ReviewLine.replacing(in: "Closes #9\r\n", with: line).utf8)
+            == Array("Closes #9\r\n\n\(line)".utf8))
         #expect(ReviewLine.replacing(in: "", with: line) == line)
     }
 

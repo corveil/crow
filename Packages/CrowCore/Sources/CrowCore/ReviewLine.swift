@@ -53,8 +53,9 @@ public enum ReviewLine {
     public static func compose(
         agent: String, round: Int?, budget: Int, size: DiffSize?, baseline: ReviewDiffBaseline?, verdict: Verdict
     ) -> String {
-        let name = agent.components(separatedBy: .newlines).joined(separator: " ")
-            .trimmingCharacters(in: .whitespaces)
+        // Per scalar, not per Character: `\r\n` is one Character (see `replacing`).
+        let flattened = agent.unicodeScalars.map { CharacterSet.newlines.contains($0) ? " " : $0 }
+        let name = String(String.UnicodeScalarView(flattened)).trimmingCharacters(in: .whitespaces)
         let roundText = round.map { "round \($0) of \(budget)" } ?? "round n/a"
         let sizeText = size.map {
             "diff \($0.files) \($0.files == 1 ? "file" : "files"), +\($0.additions) −\($0.deletions)"
@@ -66,22 +67,29 @@ public enum ReviewLine {
     /// `body` with its review line replaced by `line`, or `line` added at the
     /// end after a blank line when it has none. Any further marked lines are
     /// dropped. Everything else is kept byte for byte, `\r\n` endings too.
+    ///
+    /// Lines are split on the `\n` byte, not on `Character`s: in Swift `\r\n`
+    /// is one `Character`, so a character-wise split (and Linux Foundation's
+    /// `components(separatedBy:)`) never finds the `\n` inside it, and a body
+    /// edited on GitHub's web UI, which saves `\r\n`, would get a second line.
     public static func replacing(in body: String, with line: String) -> String {
+        let newline = UInt8(ascii: "\n")
         var kept: [String] = []
         var replaced = false
-        for existing in body.components(separatedBy: "\n") {
-            guard existing.trimmingCharacters(in: .whitespaces).hasPrefix(marker) else {
+        for bytes in body.utf8.split(separator: newline, omittingEmptySubsequences: false) {
+            let existing = String(decoding: bytes, as: UTF8.self)
+            guard existing.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(marker) else {
                 kept.append(existing)
                 continue
             }
             if !replaced {
-                kept.append(existing.hasSuffix("\r") ? line + "\r" : line)
+                kept.append(bytes.last == UInt8(ascii: "\r") ? line + "\r" : line)
                 replaced = true
             }
         }
         if replaced { return kept.joined(separator: "\n") }
         if body.isEmpty { return line }
-        return body + (body.hasSuffix("\n") ? "\n" : "\n\n") + line
+        return body + (body.utf8.last == newline ? "\n" : "\n\n") + line
     }
 }
 
