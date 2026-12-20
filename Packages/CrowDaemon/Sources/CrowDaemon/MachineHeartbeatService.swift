@@ -1,0 +1,335 @@
+import CrowCore
+import CrowPersistence
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// What the heartbeat says about this machine besides its id, read fresh on
+/// each pass (crow#1821). Injected for tests.
+struct MachineHostFacts: Sendable, Equatable {
+    /// The short host name: the label until `crow machine label` sets one.
+    var defaultLabel: String
+    var os: String
+    var arch: String
+    /// No battery: a desktop or server that stays up.
+    var alwaysOn: Bool
+
+    static func live() -> MachineHostFacts {
+        MachineHostFacts(
+            defaultLabel: MachineHost.shortHostName(), os: MachineHost.osDescription(),
+            arch: MachineHost.architecture(), alwaysOn: !MachineHost.hasBattery())
+    }
+}
+
+/// The machine heartbeat (crow#1821): while `machines.identity` is on, every
+/// 30 s, `PUT {base}/api/crow/machines/{machine_id}` to each distinct Corveil
+/// destination of the workspaces that upload session logs.
+///
+/// A destination is what log sync uploads to: the base URL and Corveil key of
+/// an opted-in workspace's gateway (`LogSyncCollector.resolvedUpload`), never
+/// a browser-writable field. Two workspaces on one gateway are one
+/// destination; two org keys on one base URL are two, because Corveil keeps a
+/// registry per org.
+///
+/// - **Off by default.** With the flag off, nothing is sent and the
+///   destinations are forgotten.
+/// - **Failures back off**, doubling from 60 s to 15 minutes.
+/// - **`feature_disabled` pauses** the destination (Corveil's `crow_machines`
+///   is off for that org), as does a 409 (the id belongs to another member).
+///   It is logged once, and the destination stays paused until the flag or the
+///   workspace config changes, or crowd restarts.
+/// - **No key in any log line.** Every line is redacted against the keys it
+///   could hold; the status never holds one.
+actor MachineHeartbeatService {
+    /// One place heartbeats go. `id` hashes the base URL and the key, so a
+    /// status never needs the key to name it.
+    struct Destination: Sendable, Equatable {
+        let id: String
+        let baseURL: String
+        let apiKey: String
+        let workspaces: [String]
+    }
+
+    /// How one destination is doing, as `crow machine show` reports it.
+    struct DestinationStatus: Sendable, Equatable {
+        var baseURL: String
+        var workspaces: [String]
+        var lastOKAt: Date?
+        var lastAttemptAt: Date?
+        var lastError: String?
+        var consecutiveFailures = 0
+        var nextAttemptAt: Date?
+        /// `feature_disabled` or `conflict` while paused.
+        var paused: String?
+    }
+
+    /// How long to wait before re-reading a gateway key that didn't resolve
+    /// (a locked 1Password, say). A resolved one is re-read only when the
+    /// workspace config changes, so `op read` doesn't run every 30 s.
+    static let unresolvedRetry: TimeInterval = 5 * 60
+
+    let devRoot: String
+    private let identity: MachineIdentityStore
+    private let transport: any MachineHeartbeatTransport
+    private let loadConfig: @Sendable (String) -> AppConfig?
+    private let resolveSecret: @Sendable (String) -> String?
+    private let now: @Sendable () -> Date
+    private let hostFacts: @Sendable () -> MachineHostFacts
+    private let agentKinds: @Sendable () -> [String]
+    private let crowVersion: @Sendable () -> String
+    private let log: @Sendable (String) -> Void
+
+    private var enabled = false
+    private var destinations: [Destination] = []
+    private var states: [String: DestinationStatus] = [:]
+    private var signature: String?
+    private var resolvedAt: Date?
+    private var anyUnresolved = false
+
+    init(
+        devRoot: String,
+        identity: MachineIdentityStore = .shared,
+        transport: any MachineHeartbeatTransport = URLSessionHeartbeatTransport(),
+        loadConfig: @escaping @Sendable (String) -> AppConfig? = { ConfigStore.loadConfig(devRoot: $0) },
+        resolveSecret: @escaping @Sendable (String) -> String? = { GatewayResolver.opRead($0) },
+        now: @escaping @Sendable () -> Date = { Date() },
+        hostFacts: @escaping @Sendable () -> MachineHostFacts = { .live() },
+        agentKinds: @escaping @Sendable () -> [String] = {
+            AgentRegistry.shared.allKnownAgents().filter(\.available).map(\.agent.kind.rawValue)
+        },
+        crowVersion: @escaping @Sendable () -> String = { CrowVersionHeader.current ?? "unknown" },
+        log: @escaping @Sendable (String) -> Void = { CrowLog.info($0) }
+    ) {
+        self.devRoot = devRoot
+        self.identity = identity
+        self.transport = transport
+        self.loadConfig = loadConfig
+        self.resolveSecret = resolveSecret
+        self.now = now
+        self.hostFacts = hostFacts
+        self.agentKinds = agentKinds
+        self.crowVersion = crowVersion
+        self.log = log
+    }
+
+    /// Run the loop for the life of crowd. Each pass says how long to sleep:
+    /// until the next destination is due, at most the interval.
+    nonisolated func start() -> Task<Void, Never> {
+        Task {
+            while !Task.isCancelled {
+                let wait = await self.tick()
+                try? await Task.sleep(for: .seconds(wait))
+            }
+        }
+    }
+
+    /// Whether the last pass found `machines.identity` on.
+    var isEnabled: Bool { enabled }
+
+    /// Each destination's state, ordered by base URL then workspaces.
+    func statuses() -> [DestinationStatus] {
+        states.values.sorted {
+            ($0.baseURL, $0.workspaces.joined(separator: ",")) < ($1.baseURL, $1.workspaces.joined(separator: ","))
+        }
+    }
+
+    /// One pass: read config, send to every destination that is due, and
+    /// return the seconds until the next pass.
+    @discardableResult
+    func tick() async -> TimeInterval {
+        guard let config = loadConfig(devRoot), ExperimentFlags.isOn(.machinesIdentity, in: config) else {
+            if enabled { log("[machine] machines.identity is off: no heartbeat is sent") }
+            enabled = false
+            destinations = []
+            states = [:]
+            signature = nil
+            return MachineHeartbeat.interval
+        }
+        if !enabled { log("[machine] machines.identity is on: heartbeats start") }
+        enabled = true
+        refreshDestinations(config)
+
+        let started = now()
+        let due = destinations.filter { d in
+            guard let state = states[d.id], state.paused == nil else { return false }
+            return (state.nextAttemptAt ?? .distantPast) <= started
+        }
+        if !due.isEmpty {
+            let record = identity.current()
+            let facts = hostFacts()
+            let kinds = agentKinds()
+            let version = crowVersion()
+            for destination in due {
+                await beat(destination, record: record, facts: facts, kinds: kinds, version: version)
+            }
+        }
+        return nextWait()
+    }
+
+    // MARK: - Destinations
+
+    /// Re-resolve the destinations when the relevant config changed, or when a
+    /// key didn't resolve last time and ``unresolvedRetry`` has passed. A
+    /// config change also lifts every pause and backoff: something the
+    /// operator did may have fixed it.
+    private func refreshDestinations(_ config: AppConfig) {
+        let sig = Self.signature(config)
+        let changed = sig != signature
+        let retry = anyUnresolved && (resolvedAt.map { now().timeIntervalSince($0) >= Self.unresolvedRetry } ?? true)
+        guard changed || retry else { return }
+
+        let (resolved, unresolved) = Self.destinations(in: config, resolveSecret: resolveSecret)
+        destinations = resolved
+        anyUnresolved = unresolved
+        resolvedAt = now()
+        signature = sig
+
+        var next: [String: DestinationStatus] = [:]
+        for d in resolved {
+            var state = states[d.id] ?? DestinationStatus(baseURL: d.baseURL, workspaces: d.workspaces)
+            state.workspaces = d.workspaces
+            if changed {
+                state.paused = nil
+                state.consecutiveFailures = 0
+                state.nextAttemptAt = nil
+            }
+            next[d.id] = state
+        }
+        states = next
+    }
+
+    /// The opted-in workspaces' destinations, grouped. The second value is
+    /// true when an opted-in workspace's gateway didn't resolve.
+    static func destinations(
+        in config: AppConfig, resolveSecret: (String) -> String?
+    ) -> ([Destination], Bool) {
+        var byID: [String: (baseURL: String, apiKey: String, workspaces: [String])] = [:]
+        var unresolved = false
+        for workspace in config.workspaces where workspace.uploadSessionLogs {
+            guard let upload = LogSyncCollector.resolvedUpload(for: workspace, resolveSecret: resolveSecret) else {
+                // No gateway at all is the operator's choice, not a failure.
+                if workspace.gateway.map({ !$0.isEmpty }) == true { unresolved = true }
+                continue
+            }
+            let base = upload.baseURL.hasSuffix("/") ? String(upload.baseURL.dropLast()) : upload.baseURL
+            let id = SHA256Digest.hex(Array("\(base)\n\(upload.apiKey)".utf8))
+            byID[id, default: (base, upload.apiKey, [])].workspaces.append(workspace.name)
+        }
+        let list = byID.map { id, value in
+            Destination(id: id, baseURL: value.baseURL, apiKey: value.apiKey, workspaces: value.workspaces.sorted())
+        }.sorted { ($0.baseURL, $0.id) < ($1.baseURL, $1.id) }
+        return (list, unresolved)
+    }
+
+    /// A digest of everything a destination depends on: the flag's trial and
+    /// the opted-in workspaces' names and gateways (raw header values, so an
+    /// `op://` reference isn't read to compute it).
+    static func signature(_ config: AppConfig) -> String {
+        var parts = ["flag:" + (config.experiments[ExperimentSpec.machinesIdentity.key]?.startedAt
+            .map { String($0.timeIntervalSince1970) } ?? "-")]
+        for workspace in config.workspaces where workspace.uploadSessionLogs {
+            var line = "ws:\(workspace.id.uuidString):\(workspace.name)"
+            if let gateway = workspace.gateway {
+                line += "|\(gateway.baseURL)"
+                for (key, value) in gateway.customHeaders.sorted(by: { $0.key < $1.key }) {
+                    line += "|\(key)=\(value)"
+                }
+            }
+            parts.append(line)
+        }
+        return SHA256Digest.hex(Array(parts.joined(separator: "\n").utf8))
+    }
+
+    // MARK: - One heartbeat
+
+    private func beat(
+        _ destination: Destination, record: MachineIdentityRecord, facts: MachineHostFacts,
+        kinds: [String], version: String
+    ) async {
+        let at = now()
+        let body = MachineHeartbeatBody(
+            label: MachineIdentity.effectiveLabel(record, defaultLabel: facts.defaultLabel),
+            os: facts.os, arch: facts.arch, crowVersion: version, alwaysOn: facts.alwaysOn,
+            capabilities: .init(workspaces: destination.workspaces, agentKinds: kinds))
+        let result: MachineHeartbeatResult
+        if let request = MachineHeartbeat.makeRequest(
+            baseURL: destination.baseURL, apiKey: destination.apiKey, machineID: record.machineID, body: body) {
+            do {
+                let (status, data) = try await transport.perform(request)
+                result = MachineHeartbeat.classify(status: status, body: data)
+            } catch {
+                result = .transient(status: nil, message: Self.describe(error))
+            }
+        } else {
+            result = .rejected(status: 0, message: "the gateway's base URL is not an http(s) URL")
+        }
+        apply(result, to: destination, at: at, machineID: record.machineID)
+    }
+
+    private func apply(_ result: MachineHeartbeatResult, to destination: Destination, at: Date, machineID: String) {
+        // Dropped while the request was in flight (the flag went off).
+        guard var state = states[destination.id] else { return }
+        let base = destination.baseURL
+        // Every key crowd holds, not only this destination's: a line must not
+        // carry one whichever server echoed it.
+        let secrets = destinations.map(\.apiKey) + [destination.apiKey]
+        state.lastAttemptAt = at
+        if result == .ok {
+            if state.lastOKAt == nil {
+                log(redacted("[machine] registered \(machineID) with \(base)", secrets))
+            } else if state.consecutiveFailures > 0 {
+                log(redacted("[machine] heartbeat to \(base) ok after \(state.consecutiveFailures) failure(s)", secrets))
+            }
+            state.lastOKAt = at
+            state.lastError = nil
+            state.consecutiveFailures = 0
+            state.nextAttemptAt = at.addingTimeInterval(MachineHeartbeat.interval)
+        } else if result.pauses {
+            let text = redacted(result.errorText ?? "paused", secrets)
+            state.paused = result == .featureDisabled ? "feature_disabled" : "conflict"
+            state.lastError = text
+            state.nextAttemptAt = nil
+            // Logged once: a paused destination sends nothing more until the
+            // flag or config changes.
+            log("[machine] heartbeat to \(redacted(base, secrets)) paused (\(text)) until machines.identity or the workspace config changes")
+        } else {
+            state.consecutiveFailures += 1
+            let wait = MachineHeartbeat.delay(afterFailures: state.consecutiveFailures)
+            let text = redacted(result.errorText ?? "failed", secrets)
+            state.lastError = text
+            state.nextAttemptAt = at.addingTimeInterval(wait)
+            log("[machine] heartbeat to \(redacted(base, secrets)) failed (\(text)); "
+                + "\(state.consecutiveFailures) in a row, next try in \(Int(wait)) s")
+        }
+        states[destination.id] = state
+    }
+
+    private func redacted(_ text: String, _ secrets: [String]) -> String {
+        MachineHeartbeat.redacting(text, secrets)
+    }
+
+    /// The seconds until the next destination is due: at least 1, at most the
+    /// interval, so a new destination or the flag going off is seen within one.
+    private func nextWait() -> TimeInterval {
+        let at = now()
+        let soonest = states.values.compactMap { $0.paused == nil ? $0.nextAttemptAt : nil }.min()
+        guard let soonest else { return MachineHeartbeat.interval }
+        return min(MachineHeartbeat.interval, max(1, soonest.timeIntervalSince(at)))
+    }
+
+    /// A transport error, short: the URL error's code name, never its URL.
+    static func describe(_ error: Error) -> String {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .timedOut: return "timed out"
+            case .cannotFindHost, .dnsLookupFailed: return "host not found"
+            case .cannotConnectToHost: return "could not connect"
+            case .notConnectedToInternet, .networkConnectionLost: return "offline"
+            case .secureConnectionFailed, .serverCertificateUntrusted: return "TLS failed"
+            default: return "URL error \(urlError.code.rawValue)"
+            }
+        }
+        return "transport error"
+    }
+}

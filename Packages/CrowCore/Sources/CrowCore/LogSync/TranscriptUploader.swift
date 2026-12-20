@@ -81,7 +81,8 @@ public struct TranscriptUploader: Sendable {
         format: AgentLogFormat,
         transcript: NormalizedTranscript,
         metadata: LogSyncSessionMetadata,
-        agentSessionID: String?
+        agentSessionID: String?,
+        machineID: String? = nil
     ) -> URLRequest? {
         let trimmedBase = baseURL.trimmingCharacters(in: .whitespaces)
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -126,6 +127,10 @@ public struct TranscriptUploader: Sendable {
         // the collector sets them only while the `threads.lineage` trial is on.
         add("crow_session_id", metadata.crowSessionID)
         add("parent_session_id", metadata.parentSessionID)
+        // The machine the session ran on (crow#1821), sent only while
+        // `machines.identity` is on. Corveil records it when it names one of
+        // the uploader's own registered machines, and ignores it otherwise.
+        add("machine_id", machineID)
         components.queryItems = items
 
         guard let url = components.url else { return nil }
@@ -168,12 +173,14 @@ public struct TranscriptUploader: Sendable {
         format: AgentLogFormat,
         transcript: NormalizedTranscript,
         metadata: LogSyncSessionMetadata,
-        agentSessionID: String?
+        agentSessionID: String?,
+        machineID: String? = nil
     ) async -> TranscriptUploadResult {
         guard let request = Self.makeRequest(
             baseURL: baseURL, apiKey: apiKey, sessionUID: sessionUID,
             harness: harness, kind: kind, format: format,
-            transcript: transcript, metadata: metadata, agentSessionID: agentSessionID
+            transcript: transcript, metadata: metadata, agentSessionID: agentSessionID,
+            machineID: machineID
         ) else {
             return .rejected(status: 0) // misconfigured — permanent, not retried
         }

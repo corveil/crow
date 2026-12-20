@@ -90,7 +90,7 @@ extension ExperimentSpec {
 /// untouched and is ignored.
 public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
-    public static let all: [ExperimentSpec] = [.threadsInbox, .threadsLineage]
+    public static let all: [ExperimentSpec] = [.threadsInbox, .threadsLineage, .machinesIdentity]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it
     /// on. Tests pass it (or ``testSpecs``) wherever a registry is injected.
@@ -158,4 +158,22 @@ public enum ExperimentRegistry {
             return part.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
         }
     }
+}
+
+extension ExperimentSpec {
+    /// crow#1821: register this machine with Corveil and tag uploads with it.
+    ///
+    /// While on, crowd sends a heartbeat every 30 s to each Corveil destination
+    /// of the workspaces that upload session logs, and each transcript upload
+    /// carries `machine_id`. The id itself (`machine.json`) exists either way.
+    /// The `machines.*` flags that follow (sending a session to another
+    /// machine, live session state, host resources) need this one on: they
+    /// build on the registration it keeps alive.
+    public static let machinesIdentity = ExperimentSpec(
+        key: "machines.identity",
+        summary: "Register this machine with Corveil (a heartbeat every 30 s) and tag uploaded session logs with its machine id.",
+        owner: "dhilgaertner",
+        metric: "The share of session-log uploads that carry a machine_id, and heartbeat failures per day.",
+        scope: .global,
+        issue: 1821)
 }

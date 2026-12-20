@@ -304,6 +304,84 @@ nor change.
    migration is idempotent. A legacy workspace with no gateway simply needs a gateway
    configured before it uploads — that reuse is now the point.
 
+## Machine identity and heartbeat (crow#1821)
+
+Corveil can tell which machine a session ran on. Each install of Crow has a
+**machine id**, and while the `machines.identity` [trial flag](trial-flags.md)
+is on, crowd registers the machine with Corveil and every upload carries the id.
+The flag is off by default.
+
+**The id.** `machine.json` in Application Support (beside `store.json`, mode
+0600) holds `{machine_id, hw, label}`. `machine_id` is a UUID crowd minted on
+this machine. `hw` is the SHA-256 of the platform UUID (`IOPlatformUUID` on
+macOS, `/etc/machine-id` on Linux). Only that hash is stored, and neither the
+hash nor the platform UUID is ever sent. On every start crowd compares `hw`
+with this machine's hash. A mismatch means the file was copied from another
+machine (Migration Assistant, a copied Application Support folder), so crowd
+mints a new id, drops the copied label and logs the change. The file and the id
+exist whether or not the flag is on; with the flag off nothing leaves the
+machine. The OAuth client id from [Corveil Connect](configuration.md#corveil-connection-first-class)
+is not used: it changes on every reconnect, travels with `config.json`, and
+doesn't exist for a hand-entered key.
+
+**The label** is the short host name until `crow machine label "<name>"` sets
+one (at most 200 bytes, no control characters); `crow machine label --clear`
+goes back to the host name. Setting it is local-only.
+
+**The heartbeat.** Every 30 s, crowd sends `PUT {base}/api/crow/machines/{machine_id}`
+to each distinct Corveil destination: the `(base URL, key)` of each workspace
+with `uploadSessionLogs` on, resolved exactly as an upload resolves it (the
+workspace's local-only gateway, [above](#gateway-reuse--destination-and-credential-the-security-invariant)).
+Two workspaces on one gateway are one destination; two org keys on one base URL
+are two, because Corveil keeps a registry per org. The body:
+
+```json
+{
+  "label": "Mac-mini",
+  "os": "macOS 26.2.0",
+  "arch": "arm64",
+  "crow_version": "1.2.3+abc1234",
+  "always_on": true,
+  "capabilities": {
+    "workspaces": ["RadiusMethod"],
+    "agent_kinds": ["claude-code", "codex"]
+  }
+}
+```
+
+`always_on` is true when the machine has no battery. `workspaces` lists only
+that destination's opted-in workspaces, and `agent_kinds` the agents installed
+on this machine (at most 64 and 16). The key goes in `Authorization: Bearer`,
+as for uploads, and never into a log line: every heartbeat log line is redacted
+against every key crowd holds.
+
+- **Failures back off**: 60 s after the first, doubling to 15 minutes, and back
+  to 30 s after a success.
+- **`feature_disabled` pauses the destination.** Corveil answers 404 (or 403)
+  with error type `feature_disabled` when its machine registry is off for the
+  key's org. crowd logs it once and sends nothing more there until the flag
+  (a new `crow flag on machines.identity`) or the workspace config changes, or
+  crowd restarts. A 409 (another member of the org already registered this id)
+  pauses the same way.
+- **Flag off** sends nothing and forgets the destinations.
+- An `op://` key is read when the workspace config changes, not every 30 s. One
+  that fails to resolve is retried every 5 minutes.
+
+**Uploads.** While the flag is on, each transcript upload (live, before a
+delete, and `crow backfill upload`) adds `machine_id=<id>` to its query. Corveil
+records it only when it names one of the uploader's own registered machines,
+and accepts the transcript either way.
+
+**Where to look.** `crow machine show` prints the id, the label, whether the
+flag is on, and each destination's `last_ok_at`, `last_error`, `paused` and
+`next_attempt_at`. Settings → Integrations → This machine shows the same, and
+renames the machine from a local browser.
+
+**The trial.** `machines.identity` is a one-week trial owned by `dhilgaertner`.
+Its metric: the share of session-log uploads that carry a `machine_id`, and
+heartbeat failures per day (each failure is one `[machine] heartbeat to … failed`
+line in crowd's log). The `machines.*` flags that follow need this one on.
+
 ## Depends on
 
 - The artifact contract + upload endpoint, [#2426](https://github.com/corveil/corveil/issues/2426)

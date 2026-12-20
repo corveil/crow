@@ -174,6 +174,7 @@ public enum ParityLedger {
         "corveil-deselect-org",
         "corveil-detect-gateways",
         "corveil-link-gateway",
+        "machine-set-label",
         "notifications-add-sound",
         "skin-add",
         "page-register",
@@ -630,6 +631,14 @@ public enum ParityLedger {
         // key prefixes; the write authors a credential into the connection).
         .read("corveil-detect-gateways", cli: "corveil detect-gateways"),
         .write("corveil-link-gateway", cli: "corveil link-gateway"),
+
+        // crow#1821: this machine's identity. `machine-get` is un-gated on
+        // `/rpc` (no secret: destinations are named by base URL and
+        // workspaces), so Settings → Integrations shows it in any browser.
+        // `machine-set-label` is local-only, like the Corveil connection
+        // verbs. Neither is exported over MCP.
+        .read("machine-get", cli: "machine show"),
+        .write("machine-set-label", cli: "machine label"),
 
         // Jobs
         .read("job-list", cli: "job list"),
