@@ -1205,6 +1205,8 @@ public enum ParityLedger {
         .field("autoRespond.autoReRequestReview", read: "automation get", write: "automation set"),
         // Rebase vs merge for behind/conflicting PRs (CROW-1544).
         .field("autoRespond.prUpdateStrategy", read: "automation get", write: "automation set"),
+        // Old PRs go to /crow-modernize instead of being rebased (crow#1811).
+        .field("autoRespond.modernizeAfterDays", read: "automation get", write: "automation set"),
         // Context size + pre-expiry compaction (CROW-1493), the same tab and verbs.
         .field("contextCompaction.autoCompact", read: "automation get", write: "automation set"),
         .field("contextCompaction.minContextTokens", read: "automation get", write: "automation set"),

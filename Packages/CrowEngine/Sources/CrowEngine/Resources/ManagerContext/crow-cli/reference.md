@@ -606,6 +606,7 @@ crow automation set [--remote-control-enabled true|false]
                     [--auto-re-request-review true|false]
                     [--auto-rebase-and-resolve-conflicts true|false]
                     [--pr-update-strategy rebase|merge]                → how behind/conflicting PRs are updated (default rebase)
+                    [--modernize-after-days N]                          → 0–365, default 7; 0 = off. Old PRs go to /crow-modernize instead of being updated
                     [--auto-compact true|false]                         → /compact idle, large Claude Code sessions before their cache expires
                     [--auto-compact-min-context-tokens N]               → 10000–10000000, default 200000
                     [--auto-compact-idle-minutes N]                     → 1–1440, default 50
@@ -623,6 +624,12 @@ Booleans take an explicit `true`/`false` — a bare flag can't express "leave al
 
 ```
 crow automation set --pr-update-strategy merge
+```
+
+`--modernize-after-days` (crow#1811) applies while auto-rebase is on. A Crow PR that has gone more than N days without its base's newer commits isn't rebased or merged: Crow types one prompt per PR head asking the session's agent to run `/crow-modernize <pr-url> --strategy rebase|merge`, which reports MODERNIZE (update per the strategy), REWORK or CLOSE (push nothing, close nothing). A new head resumes auto-rebase. `0` turns it off. `automation get` reports it as `auto_respond.modernize_after_days`.
+
+```
+crow automation set --modernize-after-days 14
 ```
 
 Everything applies within ~1 board poll (no `crowd` restart) — permission modes and `--remote-control-enabled` to newly launched sessions, `--attribution-trailers` to newly created worktrees. `--manager-auto-permission-mode` is the exception: it's baked into the Manager terminal's stored command, so a change returns `manager_restart_required: true` and needs `crow restart-manager`.

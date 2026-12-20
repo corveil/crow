@@ -251,6 +251,8 @@ func makeSettingsHandlers(
                     params, "auto_rebase_and_resolve_conflicts")
                 let autoReRequest = try SettingsRPC.patchBool(params, "auto_re_request_review")
                 let prUpdateStrategy = try SettingsRPC.patchPRUpdateStrategy(params, "pr_update_strategy")
+                let modernizeAfterDays = try SettingsRPC.patchInt(
+                    params, "modernize_after_days", in: AutoRespondSettings.modernizeAfterDaysRange)
                 let autoCompact = try SettingsRPC.patchBool(params, "auto_compact")
                 let compactMinTokens = try SettingsRPC.patchInt(
                     params, "auto_compact_min_context_tokens",
@@ -268,7 +270,7 @@ func makeSettingsHandlers(
                     autoCreate, autoMerge, reviewInProgress, changesRequested, failedChecks,
                     autoRebase, autoReRequest, autoKickoff, deterministicDispatch,
                 ]
-                let numbers = [compactMinTokens, compactIdleMinutes, autoKickoffLimit]
+                let numbers = [compactMinTokens, compactIdleMinutes, autoKickoffLimit, modernizeAfterDays]
                 guard booleans.contains(where: { $0 != nil }) || autoCompact != nil
                     || numbers.contains(where: { $0 != nil }) || prUpdateStrategy != nil else {
                     throw RPCError.invalidParams("Nothing to set — provide at least one field")
@@ -300,6 +302,7 @@ func makeSettingsHandlers(
                         config.autoRespond.autoReRequestReview = autoReRequest
                     }
                     if let prUpdateStrategy { config.autoRespond.prUpdateStrategy = prUpdateStrategy }
+                    if let modernizeAfterDays { config.autoRespond.modernizeAfterDays = modernizeAfterDays }
                     if let autoCompact { config.contextCompaction.autoCompact = autoCompact }
                     if let compactMinTokens { config.contextCompaction.minContextTokens = compactMinTokens }
                     if let compactIdleMinutes { config.contextCompaction.idleMinutes = compactIdleMinutes }

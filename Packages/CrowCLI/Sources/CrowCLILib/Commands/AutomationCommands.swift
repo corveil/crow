@@ -186,7 +186,8 @@ struct AutomationWatcherArgs: ParsableArguments {
     }
 }
 
-/// The `AppConfig.autoRespond` toggles, plus its PR update strategy.
+/// The `AppConfig.autoRespond` toggles, plus its PR update strategy and the
+/// modernize threshold.
 struct AutomationRespondArgs: ParsableArguments {
     @Option(
         name: .customLong("respond-to-changes-requested"),
@@ -213,10 +214,15 @@ struct AutomationRespondArgs: ParsableArguments {
         help: "How behind or conflicting PRs are updated, by auto-rebase and in the conflict prompt: rebase (rebase + force-with-lease, the default) or merge (merge the base in and push without force; never rewrites history). A workspace's own setting wins")
     var prUpdateStrategy: PRUpdateStrategy?
 
+    @Option(
+        name: .customLong("modernize-after-days"),
+        help: "Days a Crow PR may go without its base's newer commits before auto-rebase stops updating it and asks the agent to run /crow-modernize (MODERNIZE, REWORK or CLOSE) instead. 0 turns this off (0-365, default 7)")
+    var modernizeAfterDays: Int?
+
     var isEmpty: Bool {
         respondToChangesRequested == nil && respondToFailedChecks == nil
             && autoRebaseAndResolveConflicts == nil && autoReRequestReview == nil
-            && prUpdateStrategy == nil
+            && prUpdateStrategy == nil && modernizeAfterDays == nil
     }
 
     var params: [String: JSONValue] {
@@ -235,6 +241,9 @@ struct AutomationRespondArgs: ParsableArguments {
         }
         if let prUpdateStrategy {
             params["pr_update_strategy"] = .string(prUpdateStrategy.rawValue)
+        }
+        if let modernizeAfterDays {
+            params["modernize_after_days"] = .int(modernizeAfterDays)
         }
         return params
     }
@@ -333,6 +342,12 @@ public struct AutomationSet: ParsableCommand {
         --auto-compact-idle-minutes and while their prompt cache is still warm. \
         Compaction keeps a summary, not the conversation: the agent loses detail. \
         See docs/context-compaction.md.
+
+        --modernize-after-days applies while --auto-rebase-and-resolve-conflicts \
+        is on. A Crow PR that has gone longer than that without its base's newer \
+        commits is not rebased or merged: Crow asks the session's agent once per \
+        head to run /crow-modernize, which decides MODERNIZE, REWORK or CLOSE \
+        first. 0 turns the check off. See docs/automation.md.
 
         --auto-kickoff-enabled lets a /crow-backlog-brief round label crow:auto on \
         up to --auto-kickoff-daily-limit tickets in any 24 hours that pass the \

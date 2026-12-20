@@ -145,6 +145,59 @@ public actor GitManager {
         }
     }
 
+    /// How long the PR head has gone without its base's newer commits
+    /// (crow#1811): the commit date of the oldest commit on
+    /// `origin/<baseBranch>`'s first-parent line that the head doesn't have.
+    ///
+    /// Reads the refs ``behindBase(worktreePath:branch:baseBranch:head:)``
+    /// just fetched and fetches nothing itself, so call it after that probe.
+    /// The head ref is `origin/<branch>`, or a fork head's Crow-owned ref.
+    ///
+    /// Why not the merge-base's own date: a base that sat quiet for weeks gives
+    /// a PR branched yesterday a weeks-old merge-base the moment it moves
+    /// again. What makes an old PR risky to rebase is how long the base has
+    /// been changing without it, which is when the first commit it lacks
+    /// landed. First-parent, because a merged branch's commits keep the dates
+    /// they were written on, not the date they reached the base; a squash or a
+    /// merge commit on the base is dated when it landed.
+    public func baseBehindSince(
+        worktreePath: String,
+        branch: String,
+        baseBranch: String,
+        head: HeadRemote = .origin
+    ) async -> BaseBehindSince {
+        let headRef: String
+        switch head {
+        case .origin: headRef = "origin/\(branch)"
+        case .fork: headRef = Self.forkHeadRef(branch: branch)
+        }
+        do {
+            // Newest first; the last line is the oldest commit the head lacks.
+            let out = try await run([
+                "git", "-C", worktreePath, "log", "--first-parent", "--format=%ct",
+                "\(headRef)..origin/\(baseBranch)", "--",
+            ])
+            return Self.parseBaseBehindSince(logOutput: out)
+        } catch let error as GitError {
+            return .unknown(error.errorDescription ?? "git error")
+        } catch {
+            return .unknown(error.localizedDescription)
+        }
+    }
+
+    /// The oldest `%ct` timestamp in `git log --format=%ct` output (its last
+    /// line). Pure so the parse is testable without git.
+    static func parseBaseBehindSince(logOutput: String) -> BaseBehindSince {
+        let lines = logOutput.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard let last = lines.last else { return .notBehind }
+        guard let seconds = TimeInterval(last) else {
+            return .unknown("unparseable commit date: \(last.prefix(100))")
+        }
+        return .since(Date(timeIntervalSince1970: seconds))
+    }
+
     /// Rebase the worktree's current branch onto `origin/<baseBranch>` and
     /// force-push it with `--force-with-lease`.
     ///
@@ -1000,6 +1053,17 @@ public enum BaseBehindState: Sendable, Equatable {
     /// fork PR, the fork). Unlike `.unknown`, a rebase can't do better — it
     /// would run the same fetch — so callers skip rather than fall through.
     case headUnavailable(String)
+}
+
+/// Result of `GitManager.baseBehindSince` (crow#1811).
+public enum BaseBehindSince: Sendable, Equatable {
+    /// The head has every commit on the base's first-parent line.
+    case notBehind
+    /// The oldest base commit the head lacks was committed at this date.
+    case since(Date)
+    /// git failed or printed something unexpected. Callers treat it as "no
+    /// answer", never as old.
+    case unknown(String)
 }
 
 public struct RepoInfo: Sendable {

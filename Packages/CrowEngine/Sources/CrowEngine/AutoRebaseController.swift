@@ -7,8 +7,10 @@ import CrowProvider
 /// The auto-rebase watcher (CROW-318), extracted from `IssueTracker`
 /// (CROW-1094). Rebases behind-but-clean PR branches onto their base, defers
 /// when the worktree is dirty or diverged, and escalates a wedged branch to a
-/// human. Owns all its per-head bookkeeping (in-flight / attempted / deferrals
-/// / failure counts / up-to-date heads / stuck-notified). It reads the
+/// human. Hands a PR whose base has moved on without it for too long to
+/// `/crow-modernize` instead of updating it (crow#1811). Owns all its per-head
+/// bookkeeping (in-flight / attempted / deferrals / failure counts / up-to-date
+/// heads / stuck-notified). It reads the
 /// auto-merge branch-ownership state (owner.autoMergeInFlight / owner.autoUpdateBranchAttempted
 /// / shouldUpdateBranchBeforeMerge) and the shared codeBackend /
 /// prHasCrowAuthoredCommit / owner.gitManager through an unowned back-reference to the
@@ -128,16 +130,25 @@ final class AutoRebaseController {
         /// The agent has had `maxConflictHandoffsPerHead` prompts for this head
         /// and it still conflicts (CROW-1453).
         case conflictsUnresolved(prompts: Int)
+        /// The base has been moving on without this head for longer than
+        /// `modernizeAfterDays`, so Crow asked the agent to run
+        /// `/crow-modernize` instead of updating it (crow#1811). `since` is
+        /// when the oldest base commit the head lacks landed.
+        case waitingOnModernize(since: Date)
 
         /// Token identical to the one in `crowd-automation.log`. Only
-        /// `.gaveUp` and `.conflictsUnresolved` need new ones.
+        /// `.gaveUp`, `.conflictsUnresolved` and `.waitingOnModernize` need
+        /// new ones.
         var reason: String {
             switch self {
             case .deferred(let reason, _): reason.rawValue
             case .gaveUp: "rebase-failed"
             case .conflictsUnresolved: "conflicts-unresolved"
+            case .waitingOnModernize: Self.waitingOnModernizeReason
             }
         }
+
+        static let waitingOnModernizeReason = "waiting-on-modernize"
 
         var state: AutoRebaseState {
             switch self {
@@ -167,7 +178,28 @@ final class AutoRebaseController {
                         + "Crow has stopped asking. Resolve them yourself, or click "
                         + "Rebase & Fix Conflicts to ask the agent again.",
                     permanent: true)
+            case .waitingOnModernize(let since):
+                // `.stalled`, not `.blocked`: nothing is wrong yet, and a
+                // `.blocked` verdict would fire the "Rebase stuck" notification.
+                // The agent's report says what it decided.
+                return AutoRebaseState(
+                    phase: .stalled, reason: reason,
+                    message: "Crow didn't update this PR: its branch has gone without the base's newer "
+                        + "commits since \(Self.day(since)), longer than the modernize limit, so Crow asked "
+                        + "the agent to run /crow-modernize and decide whether it still belongs. Auto-rebase "
+                        + "resumes once the branch gets a new commit.",
+                    permanent: false)
             }
+        }
+
+        /// `yyyy-MM-dd` in UTC: a stable day for the chip, whatever the
+        /// daemon's locale.
+        static func day(_ date: Date) -> String {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(identifier: "UTC")
+            formatter.dateFormat = "yyyy-MM-dd"
+            return formatter.string(from: date)
         }
 
         private static func message(
@@ -249,6 +281,15 @@ final class AutoRebaseController {
     /// Pure so the cap is unit-testable without an `IssueTracker` or git.
     nonisolated static func conflictHandoffDecision(promptsSentForHead sent: Int) -> ConflictHandoffDecision {
         sent < maxConflictHandoffsPerHead ? .prompt(number: sent + 1) : .escalate(promptsSent: sent)
+    }
+
+    /// Whether a head whose base started moving on without it at
+    /// `baseBehindSince` is old enough to go to `/crow-modernize` instead of
+    /// being updated (crow#1811). Strictly older than `afterDays` whole days;
+    /// `afterDays <= 0` is the check turned off. Pure so the threshold is
+    /// unit-testable without git or a clock.
+    nonisolated static func isModernizeDue(baseBehindSince: Date, afterDays: Int, now: Date) -> Bool {
+        afterDays > 0 && now.timeIntervalSince(baseBehindSince) > TimeInterval(afterDays) * 86_400
     }
 
     /// Backoff bounds for deferred auto-rebase attempts. The base matches one
@@ -368,7 +409,25 @@ final class AutoRebaseController {
             // Turning the setting off also forgets every conflict hand-off
             // (CROW-1453), so turning it back on starts each head's count again.
             clearConflictHandoffs { _ in true }
+            // ...and every modernize hand-off (crow#1811).
+            clearModernizeHandoffs { _ in true }
             return
+        }
+        // The modernize check (crow#1811). Read once per poll. With it off,
+        // nothing it recorded may hold a head back: auto-rebase must behave
+        // exactly as it did before the setting existed.
+        let modernizeAfterDays = owner.modernizeAfterDaysProvider()
+        if modernizeAfterDays <= 0 {
+            clearModernizeHandoffs { _ in true }
+            // ...nor may its chip stay up, saying the PR waits on something
+            // that no longer holds it.
+            if appState.autoRebaseState.values.contains(where: {
+                $0.reason == AutoRebaseVerdict.waitingOnModernizeReason
+            }) {
+                appState.autoRebaseState = appState.autoRebaseState.filter {
+                    $0.value.reason != AutoRebaseVerdict.waitingOnModernizeReason
+                }
+            }
         }
         guard !viewerPRs.isEmpty else { return }
         let byURL = Dictionary(viewerPRs.map { ($0.url, $0) }, uniquingKeysWith: IssueTracker.mergePRRecords)
@@ -399,9 +458,13 @@ final class AutoRebaseController {
                 // never runs again for a non-candidate), so without the clear a
                 // `blocked` chip would outlive its cause forever.
                 publishAutoRebaseVerdict(nil, session: session, pr: pr)
-                // A merged or closed PR's conflict hand-off is finished.
+                // A merged or closed PR's conflict hand-off is finished, and so
+                // is its modernize hand-off.
                 if pr.state != "OPEN", prLink.autoRebaseConflictHandoff != nil {
                     setConflictHandoff(nil, sessionID: session.id, linkID: prLink.id)
+                }
+                if pr.state != "OPEN", prLink.autoRebaseModernizeHandoff != nil {
+                    setModernizeHandoff(nil, sessionID: session.id, linkID: prLink.id)
                 }
                 continue
             }
@@ -412,6 +475,16 @@ final class AutoRebaseController {
             // branch moved, so this head gets its own prompts (CROW-1453).
             if let handoff = prLink.autoRebaseConflictHandoff, handoff.headRefOid != pr.headRefOid {
                 setConflictHandoff(nil, sessionID: session.id, linkID: prLink.id)
+            }
+            // Same for a modernize hand-off (crow#1811): a new head, from the
+            // agent's MODERNIZE push or any other, is updated normally again.
+            if let handoff = prLink.autoRebaseModernizeHandoff, handoff.headRefOid != pr.headRefOid {
+                setModernizeHandoff(nil, sessionID: session.id, linkID: prLink.id)
+                // Its chip asked for exactly this. Take it down now: an attempt
+                // that ends in a skip publishes nothing to replace it.
+                if appState.autoRebaseState[session.id]?.reason == AutoRebaseVerdict.waitingOnModernizeReason {
+                    publishAutoRebaseVerdict(nil, session: session, pr: pr)
+                }
             }
 
             // A fork PR GitHub doesn't say needs a rebase is left alone, before
@@ -463,6 +536,22 @@ final class AutoRebaseController {
                     CrowLog.automation(
                         "auto-rebase: #\(pr.number) skipped:conflicts-already-handed-off "
                         + "(\(handoff.prompts)/\(Self.maxConflictHandoffsPerHead) prompts for this head)")
+                }
+                continue
+            }
+
+            // This head went to `/crow-modernize` (crow#1811). Its verdict may
+            // be REWORK or CLOSE, which push nothing, so the head stays put;
+            // updating it anyway is the mechanical rebase the hand-off argued
+            // against. The durable record outranks the in-memory latch, as
+            // above, so a restart doesn't hand it off again either.
+            if modernizeAfterDays > 0,
+               let handoff = prLink.autoRebaseModernizeHandoff, handoff.headRefOid == pr.headRefOid {
+                publishAutoRebaseVerdict(.waitingOnModernize(since: handoff.baseBehindSince), session: session, pr: pr)
+                if autoRebaseAttempted.insert(key).inserted {
+                    CrowLog.automation(
+                        "auto-rebase: #\(pr.number) skipped:waiting-on-modernize "
+                        + "(handed off \(AutoRebaseVerdict.day(handoff.handedOffAt)) for this head)")
                 }
                 continue
             }
@@ -545,7 +634,9 @@ final class AutoRebaseController {
         return min(autoRebaseDeferralBaseDelay * pow(2, Double(doublings)), autoRebaseDeferralMaxDelay)
     }
 
-    /// Locate the session's primary worktree, verify Crow authorship, then
+    /// Locate the session's primary worktree, verify Crow authorship, hand a
+    /// head whose base has moved on without it for longer than
+    /// `modernizeAfterDays` to `/crow-modernize` instead (crow#1811), then
     /// bring it up to date with the session's `PRUpdateStrategy`: rebase onto
     /// base and force-push, or (`.merge`, CROW-1544) update-branch / merge the
     /// base in and push without force. On conflicts, fire
@@ -616,6 +707,34 @@ final class AutoRebaseController {
         guard await owner.prHasCrowAuthoredCommit(pr: pr, backend: backend) else {
             CrowLog.automation("auto-rebase: #\(pr.number) skipped:no-crow-session-trailer")
             return
+        }
+
+        // A clean rebase doesn't prove an old PR still belongs (crow#1811).
+        // When the base has been moving on without this head for longer than
+        // `modernizeAfterDays`, ask the agent to decide first (MODERNIZE,
+        // REWORK or CLOSE) and don't update the branch. Read from the refs
+        // `behindBase` just fetched. No answer from git is not an answer:
+        // update as before rather than hold a PR back on a guess.
+        let modernizeAfterDays = owner.modernizeAfterDaysProvider()
+        if modernizeAfterDays > 0 {
+            switch await owner.gitManager.baseBehindSince(
+                worktreePath: primary.worktreePath,
+                branch: primary.branch,
+                baseBranch: pr.baseRefName,
+                head: head
+            ) {
+            case .since(let since)
+                where Self.isModernizeDue(baseBehindSince: since, afterDays: modernizeAfterDays, now: Date()):
+                handleModernizeDue(
+                    headKey: headKey, session: session, pr: pr,
+                    baseBehindSince: since, afterDays: modernizeAfterDays)
+                return
+            case .unknown(let msg):
+                CrowLog.automation(
+                    "auto-rebase: #\(pr.number) modernize-check inconclusive, updating anyway: \(msg)")
+            case .since, .notBehind:
+                break
+            }
         }
 
         let outcome: RebaseOutcome
@@ -803,6 +922,52 @@ final class AutoRebaseController {
         }
     }
 
+    /// A head whose base has been moving on without it for longer than
+    /// `modernizeAfterDays` (crow#1811): don't update it, record the hand-off
+    /// on the PR link, and ask the agent once to run `/crow-modernize`.
+    /// Internal (not private) so `@testable` tests can drive it without git,
+    /// like ``handleRebaseConflicts(headKey:session:pr:)``.
+    ///
+    /// The per-head `autoRebaseAttempted` key stays set, so this head isn't
+    /// dispatched again; the record keeps it that way across a restart or a
+    /// partial poll (see `applyAutoRebase`).
+    func handleModernizeDue(
+        headKey: String, session: Session, pr: ViewerPR,
+        baseBehindSince: Date, afterDays: Int, now: Date = Date()
+    ) {
+        autoRebaseFailureCounts[headKey] = nil
+        autoRebaseDeferrals[headKey] = nil
+        // A head first latched "already on base" would otherwise be re-armed
+        // by the 15-minute re-check, as CROW-1453 found for conflicts.
+        autoRebaseUpToDateHeads[headKey] = nil
+
+        let link = appState.links(for: session.id).first { $0.linkType == .pr && $0.url == pr.url }
+        // One hand-off per head. A path that re-armed the in-memory latch must
+        // not send a second one.
+        if let existing = link?.autoRebaseModernizeHandoff, existing.headRefOid == pr.headRefOid {
+            publishAutoRebaseVerdict(.waitingOnModernize(since: existing.baseBehindSince), session: session, pr: pr)
+            CrowLog.automation("auto-rebase: #\(pr.number) skipped:waiting-on-modernize (already handed off)")
+            return
+        }
+        // Record before dispatching, so a crash between the two can't leave a
+        // hand-off sent with no record of it.
+        if let link {
+            setModernizeHandoff(
+                AutoRebaseModernizeHandoff(
+                    headRefOid: pr.headRefOid, baseBehindSince: baseBehindSince, handedOffAt: now),
+                sessionID: session.id, linkID: link.id)
+        }
+        publishAutoRebaseVerdict(.waitingOnModernize(since: baseBehindSince), session: session, pr: pr)
+        let days = Int(now.timeIntervalSince(baseBehindSince) / 86_400)
+        CrowLog.automation(
+            "auto-rebase: #\(pr.number) modernize-handoff — base \(pr.baseRefName) has moved on without "
+            + "head \(pr.headRefOid.prefix(12)) for \(days) days (limit \(afterDays)); not updating it, "
+            + "asking the agent to run /crow-modernize (session \(session.id))")
+        owner.onAutoRebaseModernize?(AutoRebaseModernizeRequest(
+            sessionID: session.id, prURL: pr.url, prNumber: pr.number,
+            baseRefName: pr.baseRefName, baseBehindSince: baseBehindSince, afterDays: afterDays))
+    }
+
     // MARK: - Durable conflict hand-off record (CROW-1453)
 
     /// Forget the conflict hand-off on `sessionID`'s PR link: the operator
@@ -816,36 +981,63 @@ final class AutoRebaseController {
     /// store only when something was actually set, since the toggle-off path
     /// calls this on every poll.
     func clearConflictHandoffs(where predicate: (SessionLink) -> Bool) {
+        clearLinkRecords(\.autoRebaseConflictHandoff, where: predicate)
+    }
+
+    /// Set or clear one link's hand-off record in `appState` and `store.json`.
+    func setConflictHandoff(_ handoff: AutoRebaseConflictHandoff?, sessionID: UUID, linkID: UUID) {
+        setLinkRecord(\.autoRebaseConflictHandoff, handoff, sessionID: sessionID, linkID: linkID)
+    }
+
+    // MARK: - Durable modernize hand-off record (crow#1811)
+
+    /// Clear every modernize hand-off on a link matching `predicate`. Like
+    /// ``clearConflictHandoffs(where:)``, writes the store only when one was set.
+    func clearModernizeHandoffs(where predicate: (SessionLink) -> Bool) {
+        clearLinkRecords(\.autoRebaseModernizeHandoff, where: predicate)
+    }
+
+    /// Set or clear one link's modernize hand-off in `appState` and `store.json`.
+    func setModernizeHandoff(_ handoff: AutoRebaseModernizeHandoff?, sessionID: UUID, linkID: UUID) {
+        setLinkRecord(\.autoRebaseModernizeHandoff, handoff, sessionID: sessionID, linkID: linkID)
+    }
+
+    // MARK: - Link records, shared by both hand-offs
+
+    private func clearLinkRecords<Record>(
+        _ field: WritableKeyPath<SessionLink, Record?>, where predicate: (SessionLink) -> Bool
+    ) {
         var cleared: Set<UUID> = []
         for (sessionID, links) in appState.links {
             var updated = links
             var changed = false
             for i in updated.indices
-            where updated[i].autoRebaseConflictHandoff != nil && predicate(updated[i]) {
-                updated[i].autoRebaseConflictHandoff = nil
+            where updated[i][keyPath: field] != nil && predicate(updated[i]) {
+                updated[i][keyPath: field] = nil
                 cleared.insert(updated[i].id)
                 changed = true
             }
             if changed { appState.links[sessionID] = updated }
         }
         guard !cleared.isEmpty else { return }
-        persistConflictHandoffs { data in
+        persistLinkRecords { data in
             for i in data.links.indices where cleared.contains(data.links[i].id) {
-                data.links[i].autoRebaseConflictHandoff = nil
+                data.links[i][keyPath: field] = nil
             }
         }
     }
 
-    /// Set or clear one link's hand-off record in `appState` and `store.json`.
-    func setConflictHandoff(_ handoff: AutoRebaseConflictHandoff?, sessionID: UUID, linkID: UUID) {
+    private func setLinkRecord<Record: Equatable>(
+        _ field: WritableKeyPath<SessionLink, Record?>, _ value: Record?, sessionID: UUID, linkID: UUID
+    ) {
         guard var links = appState.links[sessionID],
               let i = links.firstIndex(where: { $0.id == linkID }) else { return }
-        guard links[i].autoRebaseConflictHandoff != handoff else { return }
-        links[i].autoRebaseConflictHandoff = handoff
+        guard links[i][keyPath: field] != value else { return }
+        links[i][keyPath: field] = value
         appState.links[sessionID] = links
-        persistConflictHandoffs { data in
+        persistLinkRecords { data in
             for j in data.links.indices where data.links[j].id == linkID {
-                data.links[j].autoRebaseConflictHandoff = handoff
+                data.links[j][keyPath: field] = value
             }
         }
     }
@@ -853,7 +1045,7 @@ final class AutoRebaseController {
     /// Route through the shared, injected `store`, never a throwaway
     /// `JSONStore()`, whose full-store write could clobber another writer's
     /// record (#728).
-    private func persistConflictHandoffs(_ body: (inout StoreData) -> Void) {
+    private func persistLinkRecords(_ body: (inout StoreData) -> Void) {
         owner.store.mutate(body)
     }
 
@@ -966,6 +1158,34 @@ final class AutoRebaseController {
     private func clearAutoRebaseStuckNotifications(prURL: String?) {
         guard let prURL else { return }
         autoRebaseStuckNotified = autoRebaseStuckNotified.filter { !$0.hasPrefix("\(prURL)\n") }
+    }
+}
+
+/// What auto-rebase hands the daemon when a PR head is old enough for
+/// `/crow-modernize` (crow#1811): enough for
+/// ``AutoRespondCoordinator/dispatchModernize(_:)`` to write the prompt
+/// without looking anything up again.
+public struct AutoRebaseModernizeRequest: Sendable, Equatable {
+    public let sessionID: UUID
+    public let prURL: String
+    public let prNumber: Int
+    /// The branch the PR targets, e.g. `main`.
+    public let baseRefName: String
+    /// When the oldest base commit the head lacks landed.
+    public let baseBehindSince: Date
+    /// `AutoRespondSettings.modernizeAfterDays` when the hand-off was made.
+    public let afterDays: Int
+
+    public init(
+        sessionID: UUID, prURL: String, prNumber: Int, baseRefName: String,
+        baseBehindSince: Date, afterDays: Int
+    ) {
+        self.sessionID = sessionID
+        self.prURL = prURL
+        self.prNumber = prNumber
+        self.baseRefName = baseRefName
+        self.baseBehindSince = baseBehindSince
+        self.afterDays = afterDays
     }
 }
 

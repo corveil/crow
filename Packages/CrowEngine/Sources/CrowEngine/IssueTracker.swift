@@ -142,6 +142,13 @@ public final class IssueTracker {
     /// behaviour before the setting existed.
     public var prUpdateStrategyProvider: (Session) -> PRUpdateStrategy = { _ in .rebase }
 
+    /// Reads `AutoRespondSettings.modernizeAfterDays` on every poll
+    /// (crow#1811): how long a PR may go without its base's newer commits
+    /// before auto-rebase hands it to `/crow-modernize` instead of updating
+    /// it. Defaults to `0`, the check off, so auto-rebase behaves as it did
+    /// before the setting until crowd wires the configured value.
+    public var modernizeAfterDaysProvider: () -> Int = { 0 }
+
     /// Reads the latest `AutoRespondSettings.respondToChangesRequested`
     /// snapshot on every poll. Gates the stateless "needs refine" emission
     /// (CROW-508) — when the user has opted out, we suppress both the
@@ -166,6 +173,12 @@ public final class IssueTracker {
     /// Wired in AppDelegate to delegate resolution to the session's Claude
     /// terminal (the `fixConflicts` quick action) and notify.
     public var onAutoRebaseConflicts: ((UUID, String, Int) -> Void)?
+
+    /// Fires once per PR head when auto-rebase finds a PR whose base has been
+    /// moving on without it for longer than `modernizeAfterDays` (crow#1811).
+    /// Auto-rebase doesn't update that head. The daemon asks the session's
+    /// agent to run `/crow-modernize` (``AutoRespondCoordinator/dispatchModernize(_:)``).
+    public var onAutoRebaseModernize: ((AutoRebaseModernizeRequest) -> Void)?
 
     /// Fires when an auto-rebase has deferred often enough that only a human
     /// can unwedge it (#944) — a dirty worktree, or a branch holding commits

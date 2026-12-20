@@ -432,7 +432,10 @@ public enum CrowDaemon {
                     PRUpdateStrategyResolver.strategy(
                         forSessionID: sessionID, appState: appState,
                         config: ConfigStore.loadConfig(devRoot: options.devRoot), devRoot: options.devRoot)
-                })
+                },
+                // The modernize prompt names /crow-modernize's SKILL.md by its
+                // absolute path (crow#1811).
+                devRoot: options.devRoot)
             return (service, coordinator)
         }
 
@@ -752,6 +755,7 @@ public enum CrowDaemon {
             + "autoRebaseAndResolveConflicts=\(cfg?.autoRespond.autoRebaseAndResolveConflicts ?? false) "
             + "prUpdateStrategy=\((cfg?.autoRespond.prUpdateStrategy ?? .default).rawValue)"
             + "\(Self.workspacePRUpdateStrategyOverrides(cfg)) "
+            + "modernizeAfterDays=\(cfg?.autoRespond.modernizeAfterDays ?? AutoRespondSettings.defaultModernizeAfterDays) "
             + "autoCompact=\(cfg?.contextCompaction.autoCompact ?? false) "
             + "ciQueue=\(cfg?.ciQueue.enabled ?? false)")
 

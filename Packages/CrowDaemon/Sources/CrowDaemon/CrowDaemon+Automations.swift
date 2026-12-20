@@ -60,6 +60,10 @@ extension CrowDaemon {
                 forSessionID: sessionID, appState: appState, config: config(), devRoot: devRoot)
         }
         tracker.prUpdateStrategyProvider = { session in prUpdateStrategy(session.id) }
+        // Old PRs go to /crow-modernize instead of being updated (crow#1811).
+        tracker.modernizeAfterDaysProvider = {
+            config()?.autoRespond.modernizeAfterDays ?? AutoRespondSettings.defaultModernizeAfterDays
+        }
 
         // Auto re-request review (CROW-921). Needs no terminal at all — the
         // daemon calls the host API directly — which is the point: the PRs it
@@ -107,6 +111,21 @@ extension CrowDaemon {
                    title: "\(prUpdateStrategy(sessionID) == .merge ? "Merge" : "Rebase") conflicts — "
                        + sessionName(sessionID),
                    body: body)
+        }
+        // An old PR auto-rebase didn't update (crow#1811): ask the agent to run
+        // /crow-modernize. The PR pill's chip says so either way; this line
+        // says whether the prompt reached the agent, or why not.
+        tracker.onAutoRebaseModernize = { request in
+            let result = autoRespond?.dispatchModernize(request)
+            let outcome: String
+            if result?.isSent == true {
+                outcome = "sent"
+            } else if let result, result.isHeld, let reason = result.skipReason {
+                outcome = "held: \(reason)"
+            } else {
+                outcome = "not sent: \(result?.skipReason ?? "no terminal automations on this daemon")"
+            }
+            CrowLog.automation("auto-rebase: #\(request.prNumber) modernize prompt \(outcome) (session \(request.sessionID))")
         }
         // The third auto-rebase outcome, and the one with no automated next
         // step: a dirty worktree, or a branch holding commits `origin` doesn't.
