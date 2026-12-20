@@ -467,6 +467,13 @@ public enum ParityLedger {
         .read("get-ci-queue", cli: "ci-queue status"),
         .write("ci-queue-set", cli: "ci-queue set"),
         .write("ci-queue-control", cli: "ci-queue hold"),
+        // crow#1810: trial flags. Un-gated on `/rpc`, like the CI queue: no
+        // secrets, and Settings → Experimental → Trials toggles them from any
+        // browser. Not exported over MCP. `flag-set` backs `flag on`, `flag
+        // off` and `flag clear`; `on` is the row's representative path.
+        .read("flag-list", cli: "flag list"),
+        .write("flag-set", cli: "flag on"),
+        .write("flag-verdict", cli: "flag verdict"),
         // crow#1801: the web client's diagnostic log. Un-gated on `/rpc`: the
         // client that needs it is an iPad, and the events carry counts, ids
         // and timings only.
@@ -1096,6 +1103,15 @@ public enum ParityLedger {
         // `--review-runtime` (crow#1635) / `--job-runtime` /
         // `--manager-runtime` (crow#1634) write it.
         .field("ciQueue.enabled", read: "ci-queue status", write: "ci-queue set"),
+        // Trial flags (crow#1810): `flag on` starts a trial (enabled, the two
+        // dates), `flag off` clears it, and `flag verdict` writes the rest.
+        .field("experiments[].enabled", read: "flag list", write: "flag on"),
+        .field("experiments[].startedAt", read: "flag list", write: "flag on"),
+        .field("experiments[].expiresAt", read: "flag list", write: "flag on"),
+        .field("experiments[].verdict", read: "flag list", write: "flag verdict"),
+        .field("experiments[].verdictAt", read: "flag list", write: "flag verdict"),
+        .field("experiments[].verdictBy", read: "flag list", write: "flag verdict"),
+        .field("experiments[].note", read: "flag list", write: "flag verdict"),
         .field("sdkRuntime.enabled", read: "agents list", write: "agents set"),
         .field("sdkRuntime.byKind", read: "agents list", write: "agents set"),
         // Restart recovery (#1625): `agents set --sdk-continue-after-restart`.

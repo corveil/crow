@@ -532,6 +532,18 @@ Three top-level blocks in `{devRoot}/.claude/config.json`, editable from **Setti
 | --------- | ------- | ------- | --------------------------------------------------------------------------- |
 | `enabled` | `false` | boolean | Runs ticket URL dispatches through `start-work`. Off: they type into the primary Manager, as before |
 
+**`experiments`** — trial flags' state (crow#1810), keyed by flag key. The flags themselves are defined in Crow's code (`ExperimentRegistry`), each with an owner, a metric and a scope; see [Trial flags](trial-flags.md). Read with `crow flag list`, written with `crow flag on|off|verdict` or Settings → Experimental → Trials. A Settings save (`set-config`) keeps the stored block, so an open modal can't roll a trial back. Absent, or malformed, means every flag is off; a malformed entry never fails the config. State for a key this build doesn't register is kept and ignored. Per-session overrides live on the session (`crow flag on|off|clear <key> --session <uuid>`), not here.
+
+| Key (per flag) | Default | Range                 | Description                                                                                       |
+| -------------- | ------- | --------------------- | ------------------------------------------------------------------------------------------------- |
+| `enabled`      | `false` | boolean               | The global switch. `kill` sets it false; `keep` leaves it true                                    |
+| `startedAt`    | —       | ISO 8601 UTC          | When the current trial started. Absent while off                                                  |
+| `expiresAt`    | —       | ISO 8601 UTC          | `startedAt` plus the trial's days (7 unless `--days`, 1–30). Past it with no verdict the flag stays on and reads `needs_verdict` |
+| `verdict`      | —       | `keep` \| `kill`      | The trial's verdict. A verdict wins over `enabled`                                                |
+| `verdictAt`    | —       | ISO 8601 UTC          | When the verdict was given                                                                        |
+| `verdictBy`    | —       | string                | Who gave it, as a display name                                                                    |
+| `note`         | —       | string (≤ 2000 chars) | Why                                                                                               |
+
 **`chatView`** — the experimental [web Chat view](web-chat-view.md) (`crow ui set --chat-view`, Settings → Experimental).
 
 | Key       | Default | Range   | Description                                                                 |

@@ -6,9 +6,12 @@
 # the Decision's name, external_id, properties and links; idempotency across
 # re-reads (the `corveil` marker on the decision doc); re-recording a changed
 # decision; retrying links whose target wasn't in the graph; and the skip
-# write when the Corveil MCP server is missing.
+# write when the Corveil MCP server is missing. Then the crow-flags surface
+# (#1810): trial-flag verdicts from `crow flag list`, their mark file
+# (flags-mark), idempotency, changed verdicts, restarted trials and retries.
 #
-# record.sh only reads files, so nothing touches Corveil or claude.ai.
+# record.sh only reads files, except flags-mark, which writes the mark file in
+# this test's temp folder. Nothing touches Corveil or claude.ai.
 
 set -uo pipefail
 
@@ -327,6 +330,144 @@ out=$(plan --items "$T/other.json" --decisions "$TR/raw/decisions" --corveil yes
 check "an unknown items file is refused" "1" "$rc"
 out=$(plan --items "$TR/published/items.json" --items "$RR/items.json" --decisions "$TR/raw/decisions" --corveil yes); rc=$?
 check "two surfaces in one plan are refused" "1" "$rc"
+
+# ─── crow-flags: trial-flag verdicts from `crow flag list` (#1810) ──────────
+echo "crow-flags"
+FL="$T/flags"
+mkdir -p "$FL"
+REC="$FL/state/recorded.json"
+FNOW=2026-12-20T15:00:00Z
+fplan() { bash "$RECORD_SH" flags-plan --now "$FNOW" "$@"; }
+fmark() { bash "$RECORD_SH" flags-mark --now "$FNOW" --recorded "$REC" "$@"; }
+# flag_row <key> <state> <started_at|null> <verdict|null> <verdict_at|null> <verdict_by|null>
+flag_row() {
+  jq -cn --arg key "$1" --arg state "$2" --argjson started "$3" --argjson verdict "$4" --argjson vat "$5" --argjson by "$6" '
+    {key: $key, summary: "Try \($key)", owner: "dgershman", metric: "Manager turns per merged PR", scope: "global",
+     issue: 1818, issue_url: "https://github.com/corveil/crow/issues/1818", state: $state,
+     enabled: ($state == "on" or $state == "kept" or $state == "needs_verdict"),
+     started_at: $started, expires_at: (if $started then "2026-12-20T15:00:00Z" else null end),
+     days_left: null, expiring_soon: false, waiting: ($state == "needs_verdict"),
+     verdict: $verdict, verdict_at: $vat, verdict_by: $by, note: (if $verdict then "Turns went **up**." else null end),
+     overrides: [{session_id: "6F1D2C3B-0000-4000-8000-000000000001", session_name: "probe", on: true}]}'
+}
+write_flags() { # write_flags <row> ... → $FL/flags.json
+  jq -cn --argjson rows "$(printf '%s\n' "$@" | jq -sc .)" '{now: "2026-12-20T15:00:00Z", waiting: 0, needs_verdict: 0, flags: $rows}' > "$FL/flags.json"
+}
+killed=$(flag_row threads.idlePark killed '"2026-12-13T15:00:00Z"' '"kill"' '"2026-12-20T14:00:00Z"' '"Dana Smith"')
+kept=$(flag_row threads.inbox kept '"2026-12-12T09:30:00Z"' '"keep"' '"2026-12-19T10:00:00Z"' null)
+running=$(flag_row threads.lineage on '"2026-12-18T09:00:00Z"' null null null)
+off=$(flag_row session.autonomy off null null null null)
+write_flags "$killed" "$kept" "$running" "$off"
+
+out=$(fplan --flags "$FL/flags.json" --recorded "$REC" --corveil yes); rc=$?
+check "flags plan exits 0" "0" "$rc"
+check "flags plan surface" "crow-flags" "$(jq -r .surface <<<"$out")"
+check "only the two verdicts are recorded, both new" '[["threads.idlePark","new"],["threads.inbox","new"]]' "$(jq -c '[.record[] | [.key, .why]]' <<<"$out")"
+check "a flag with no verdict (on or off) is left out" '{"flags":4,"decided":2}' "$(jq -c '.counts | {flags, decided}' <<<"$out")"
+fk=$(jq -c '.record[] | select(.key == "threads.idlePark")' <<<"$out")
+check "Decision entity type" "Decision" "$(jq -r .create.entity_type <<<"$fk")"
+check "name: verdict, key, trial start" "Kill: threads.idlePark (trial from 2026-12-13)" "$(jq -r .create.name <<<"$fk")"
+check "external_id: the key and started_at as listed" "crow:flag:threads.idlePark:2026-12-13T15:00:00Z" "$(jq -r .create.external_id <<<"$fk")"
+check "properties name the flag, its metric, the verdict, who and when" \
+  '{"surface":"crow-flags","flag_key":"threads.idlePark","metric":"Manager turns per merged PR","owner":"dgershman","choice":"kill","choice_label":"Kill","note":"Turns went **up**.","decided_by":"Dana Smith","decided_at":"2026-12-20T14:00:00Z","started_at":"2026-12-13T15:00:00Z","recorded_by":"crow-record-decisions"}' \
+  "$(jq -c '.create.properties | {surface, flag_key, metric, owner, choice, choice_label, note, decided_by, decided_at, started_at, recorded_by}' <<<"$fk")"
+contains "the description is plain text with the note quoted" "$(jq -r .create.properties.description <<<"$fk")" 'Note: "Turns went up."'
+contains "and names the metric" "$(jq -r .create.properties.description <<<"$fk")" 'measured by "Manager turns per merged PR"'
+check "REFERENCES the flag's issue (retried) and DECIDED_ON from the Person who gave it" \
+  '[["REFERENCES","Issue","corveil/crow#1818",true],["DECIDED_ON","Person","Dana Smith",false]]' \
+  "$(jq -c '[.links[] | [.link_type, (.target_entity_type // .source_entity_type), (.target_name // .source_name), .retry]]' <<<"$fk")"
+check "the mark args to write back, with no id from anywhere but Corveil" \
+  '{"key":"threads.idlePark","started_at":"2026-12-13T15:00:00Z","verdict":"kill","verdict_at":"2026-12-20T14:00:00Z","since":"2026-12-20T15:00:00Z","id":null,"pending":[]}' \
+  "$(jq -c .mark <<<"$fk")"
+kk=$(jq -c '.record[] | select(.key == "threads.inbox")' <<<"$out")
+check "a verdict with no verdict_by: no DECIDED_ON, decided_by sent as \"\"" '[["REFERENCES"],""]' \
+  "$(jq -c '[[.links[].link_type], .create.properties.decided_by]' <<<"$kk")"
+check "keep is labeled Keep" "Keep: threads.inbox (trial from 2026-12-12)" "$(jq -r .create.name <<<"$kk")"
+check "session ids from overrides never reach Corveil" "0" "$(grep -c 6F1D2C3B <<<"$out")"
+check "nothing is written by a plan" "no" "$([[ -e "$REC" ]] && echo yes || echo no)"
+
+echo "crow-flags: no Corveil"
+out=$(fplan --flags "$FL/flags.json" --recorded "$REC" --corveil no); rc=$?
+check "no Corveil still exits 0" "0" "$rc"
+check "no Corveil: both listed to skip, nothing to record" '[[],["threads.idlePark","threads.inbox"]]' "$(jq -c '[[.record[].key], [.skip[].key]]' <<<"$out")"
+check "and still nothing is written" "no" "$([[ -e "$REC" ]] && echo yes || echo no)"
+
+echo "crow-flags: mark, then idempotent"
+out=$(fmark --key threads.idlePark --started-at 2026-12-13T15:00:00Z --verdict kill --verdict-at 2026-12-20T14:00:00Z --id e-flag-1); rc=$?
+check "flags-mark exits 0" "0" "$rc"
+check "it creates the mark file and folder" "e-flag-1" "$(jq -r '."threads.idlePark:2026-12-13T15:00:00Z".id' "$REC")"
+check "the mark holds the verdict it recorded" '{"verdict":"kill","verdict_at":"2026-12-20T14:00:00Z","since":"2026-12-20T15:00:00Z","recorded_at":"2026-12-20T15:00:00Z","pending":[]}' \
+  "$(jq -c '."threads.idlePark:2026-12-13T15:00:00Z" | {verdict, verdict_at, since, recorded_at, pending}' "$REC")"
+fmark --key threads.inbox --started-at 2026-12-12T09:30:00Z --verdict keep --verdict-at 2026-12-19T10:00:00Z --id e-flag-2 >/dev/null
+check "a second mark merges, keeping the first" "2" "$(jq -r 'keys | length' "$REC")"
+out=$(fplan --flags "$FL/flags.json" --recorded "$REC" --corveil yes)
+check "after marking, a second plan records nothing" "[]" "$(jq -c '[.record[].key]' <<<"$out")"
+check "and lists both as up to date" '["threads.idlePark","threads.inbox"]' "$(jq -c '[.up_to_date[].key]' <<<"$out")"
+out=$(fplan --flags "$FL/flags.json" --recorded "$REC" --corveil no)
+check "with no Corveil either, nothing recorded is skipped again" "[]" "$(jq -c '[.skip[].key]' <<<"$out")"
+
+echo "crow-flags: a changed verdict and a restarted trial"
+rekept=$(flag_row threads.idlePark kept '"2026-12-13T15:00:00Z"' '"keep"' '"2026-12-20T16:00:00Z"' '"Dana Smith"')
+restart=$(flag_row threads.inbox killed '"2026-12-20T09:00:00Z"' '"kill"' '"2026-12-20T12:00:00Z"' null)
+write_flags "$rekept" "$restart" "$running" "$off"
+out=$(fplan --flags "$FL/flags.json" --recorded "$REC" --corveil yes)
+check "kill changed to keep is changed, on the same external_id" '["changed","crow:flag:threads.idlePark:2026-12-13T15:00:00Z","Keep: threads.idlePark (trial from 2026-12-13)"]' \
+  "$(jq -c '.record[] | select(.key == "threads.idlePark") | [.why, .create.external_id, .create.name]' <<<"$out")"
+check "a changed verdict prunes the old decider's DECIDED_ON edge" '[{"link_type":"DECIDED_ON","decision_end":"target"}]' \
+  "$(jq -c '.record[] | select(.key == "threads.idlePark") | .prune' <<<"$out")"
+check "a restarted trial is a new Decision" '["new","crow:flag:threads.inbox:2026-12-20T09:00:00Z"]' \
+  "$(jq -c '.record[] | select(.key == "threads.inbox") | [.why, .create.external_id]' <<<"$out")"
+write_flags "$killed" "$kept" "$running" "$off"
+
+echo "crow-flags: a link whose target wasn't in the graph is retried for 7 days"
+fmark --key threads.idlePark --started-at 2026-12-13T15:00:00Z --verdict kill --verdict-at 2026-12-20T14:00:00Z --id e-flag-1 \
+  --since 2026-12-20T15:00:00Z --pending "REFERENCES Issue corveil/crow#1818" >/dev/null
+out=$(FNOW=2026-12-22T15:00:00Z fplan --flags "$FL/flags.json" --recorded "$REC" --corveil yes)
+check "a pending link is retried alone, keeping since" '["pending",["REFERENCES Issue corveil/crow#1818"],"2026-12-20T15:00:00Z",[]]' \
+  "$(jq -c '.record[] | select(.key == "threads.idlePark") | [.why, [.links[].key], .mark.since, .prune]' <<<"$out")"
+out=$(FNOW=2026-12-28T15:00:00Z fplan --flags "$FL/flags.json" --recorded "$REC" --corveil yes)
+check "after 7 days it is up to date" '["threads.idlePark","threads.inbox"]' "$(jq -c '[.up_to_date[].key]' <<<"$out")"
+
+echo "crow-flags: bad input"
+printf '{"sessions": []}\n' > "$FL/wrong.json"
+out=$(fplan --flags "$FL/wrong.json" --recorded "$REC" --corveil yes); rc=$?
+check "output that isn't crow flag list exits 1" "1" "$rc"
+contains "and says why" "$out" "no flags array"
+printf 'not json\n' > "$FL/junk.json"
+out=$(fplan --flags "$FL/junk.json" --recorded "$REC" --corveil yes); rc=$?
+check "junk flags exit 1" "1" "$rc"
+printf '[1, 2]\n' > "$FL/bad-recorded.json"
+out=$(fplan --flags "$FL/flags.json" --recorded "$FL/bad-recorded.json" --corveil yes); rc=$?
+check "a damaged mark file exits 1" "1" "$rc"
+contains "and says what to do" "$out" "Move it aside"
+out=$(bash "$RECORD_SH" flags-mark --recorded "$FL/bad-recorded.json" --key a.b --started-at 2026-12-13T15:00:00Z --verdict kill --verdict-at 2026-12-20T14:00:00Z --id e-1); rc=$?
+check "flags-mark never writes over a damaged mark file" "2:[1, 2]" "$rc:$(cat "$FL/bad-recorded.json")"
+badkey=$(flag_row 'bad key!' killed '"2026-12-13T15:00:00Z"' '"kill"' '"2026-12-20T14:00:00Z"' null)
+nostart=$(flag_row no.start killed null '"kill"' '"2026-12-20T14:00:00Z"' null)
+write_flags "$badkey" "$nostart"
+out=$(fplan --flags "$FL/flags.json" --recorded "$REC" --corveil yes)
+check "a bad key or a verdict without started_at is reported, not recorded" '[[],["not a flag key","a verdict with no started_at"]]' \
+  "$(jq -c '[[.record[].key], [.invalid[].problem]]' <<<"$out")"
+
+echo "crow-flags: usage"
+out=$(fplan --flags "$FL/flags.json" --recorded "$REC"); rc=$?
+check "flags-plan needs --corveil" "2" "$rc"
+out=$(fplan --recorded "$REC" --corveil yes); rc=$?
+check "flags-plan needs --flags" "2" "$rc"
+out=$(fplan --flags "$FL/flags.json" --corveil yes); rc=$?
+check "flags-plan needs --recorded" "2" "$rc"
+good=(--key threads.idlePark --started-at 2026-12-13T15:00:00Z --verdict kill --verdict-at 2026-12-20T14:00:00Z --id e-1)
+for bad in "--key bad;key" "--started-at yesterday" "--verdict maybe" "--verdict-at 2026-12-20" "--id e\$(touch)" "--since soon" "--pending "; do
+  # shellcheck disable=SC2086  # each case is a flag and its value, split on purpose
+  out=$(fmark "${good[@]}" ${bad% *} "${bad#* }"); rc=$?
+  check "flags-mark refuses ${bad% *} \"${bad#* }\"" "2" "$rc"
+done
+out=$(bash "$RECORD_SH" flags-mark "${good[@]}"); rc=$?
+check "flags-mark needs --recorded" "2" "$rc"
+check "refused marks wrote nothing" '["threads.idlePark:2026-12-13T15:00:00Z","threads.inbox:2026-12-12T09:30:00Z"]' "$(jq -c 'keys_unsorted' "$REC")"
+out=$(bash "$RECORD_SH" bogus); rc=$?
+check "an unknown subcommand names the three" "2" "$rc"
+contains "and lists them" "$out" "plan, flags-plan or flags-mark"
 
 echo
 echo "record_test.sh: $pass passed, $fail failed"

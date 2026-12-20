@@ -3,8 +3,9 @@
 # /crow-control-room. The LLM half (publishing the page, reporting it) lives
 # in SKILL.md.
 #
-#   build [--dir D] [--pages F] [--template F] [--now T]
-#         read the registered pages and write D/page.html (and D/pages.json)
+#   build [--dir D] [--pages F] [--flags F] [--recorded F] [--template F] [--now T]
+#         read the registered pages and the trial flags, and write D/page.html
+#         (and D/pages.json, D/flags.json)
 #
 # --dir is the control room's folder (default .claude/control-room, run from
 # the dev root). It holds page.html, the pages snapshot pages.json, and
@@ -14,10 +15,22 @@
 # Without it, build runs `crow page list` itself ($CROW_BIN overrides the
 # binary) and saves the output as D/pages.json.
 #
+# --flags reads the trial flags from a file holding `crow flag list` output
+# (#1810). Without it, a build that runs `crow page list` also runs `crow flag
+# list` and saves it as D/flags.json; a build from --pages reads no flags.
+# A flag read that fails (an older crowd has no `crow flag`) never fails the
+# build: it reports flags_problem and the page has no flags. Flags past their
+# expiry with no verdict, or within 2 days of it, show on the page and count
+# as waiting on a person. --recorded is /crow-record-decisions' mark file for
+# trial-flag verdicts (default .claude/crow-flags/recorded.json): a kept or
+# killed flag whose verdict has no mark there counts in flags_to_record.
+#
 # The built page carries each page's url, surface, title, last run, run id,
 # item and waiting counts, when the decisions were last read, its session's
 # name, and any problem. Local paths (items, decisions, and any path in a
 # problem) and session ids stay out of it. Pages are ordered most waiting first, then newest run first.
+# Flags carry their key, summary, owner, metric, state, dates, verdict and
+# issue link; never their per-session overrides.
 #
 # Prints one JSON object and exits 0 on success, 1 when the pages input isn't
 # `crow page list` output, 2 on a usage or environment error. Requires jq 1.6
@@ -28,6 +41,8 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIR=".claude/control-room"
 PAGES=""
+FLAGS=""
+RECORDED=".claude/crow-flags/recorded.json"
 TEMPLATE="$SCRIPT_DIR/page.html"
 NOW=""
 CROW_BIN="${CROW_BIN:-crow}"
@@ -38,7 +53,7 @@ die() { # die <step> <message>
 }
 
 usage() {
-  sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,37p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -60,6 +75,8 @@ parse_args() {
     case "$1" in
       --dir)      DIR="${2:-}"; shift 2 ;;
       --pages)    PAGES="${2:-}"; shift 2 ;;
+      --flags)    FLAGS="${2:-}"; shift 2 ;;
+      --recorded) RECORDED="${2:-}"; shift 2 ;;
       --template) TEMPLATE="${2:-}"; shift 2 ;;
       --now)      NOW="${2:-}"; shift 2 ;;
       --help|-h)  usage ;;
@@ -71,6 +88,7 @@ parse_args() {
   [[ -z "$NOW" || "$NOW" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
     || die "parse_args" "--now must be an ISO 8601 UTC time such as 2026-12-11T09:00:00Z (got $NOW)"
   [[ -z "$PAGES" || -f "$PAGES" ]] || die "parse_args" "pages file not found: $PAGES"
+  [[ -z "$FLAGS" || -f "$FLAGS" ]] || die "parse_args" "flags file not found: $FLAGS"
 }
 
 # read_page_url <file>: the URL on the file's first line, "" when the file is
@@ -110,7 +128,33 @@ else . end
     | select(.url != null) ] as $pages
 | ($pages | sort_by(.last_run // "") | reverse
     | sort_by(if .waiting == null then 1 else 0 - .waiting end)) as $sorted
-| { generated_at: $now, page_url: (if $url == "" then null else $url end), pages: $sorted }
+| { generated_at: $now, page_url: (if $url == "" then null else $url end), pages: $sorted, flags: $flags }
+'
+
+# The trial flags (#1810), from `crow flag list` output: how many are
+# registered, the ones waiting on a person (past expiry with no verdict, or
+# within 2 days of it) with only the fields the page shows, needs a verdict
+# first and then soonest to expire, and the kept or killed flags whose verdict
+# has no mark in $rec, /crow-record-decisions' mark file.
+# shellcheck disable=SC2016  # $vars below are jq's, not the shell's
+FLAGS_ROOM='
+def str: if type == "string" then . else null end;
+def count: if type == "number" and . >= 0 then floor else null end;
+def url: if type == "string" and test("^https?://[^[:space:]]+$") then . else null end;
+def waiting_flag: .waiting == true or .state == "needs_verdict" or (.state == "on" and .expiring_soon == true);
+[ .flags[] | select(type == "object" and (.key | type) == "string") ] as $all
+| [ $all[] | select(waiting_flag)
+    | { key, summary: (.summary | str), owner: (.owner | str), metric: (.metric | str),
+        state: (.state | str), started_at: (.started_at | str), expires_at: (.expires_at | str),
+        days_left: (.days_left | count), verdict: (.verdict | str), issue_url: (.issue_url | url) } ]
+  | sort_by((if .state == "needs_verdict" then 0 else 1 end), (.expires_at // "")) as $shown
+| [ $all[] | select((.verdict == "keep" or .verdict == "kill") and (.started_at | type) == "string")
+    | . as $f
+    | ($rec["\($f.key):\($f.started_at)"] // null) as $m
+    | select(($m | type) != "object" or $m.verdict != $f.verdict or $m.verdict_at != $f.verdict_at
+             or ($m.id | type) != "string" or $m.id == "")
+    | $f.key ] as $to_record
+| { count: ($all | length), shown: $shown, to_record: $to_record }
 '
 
 cmd_build() {
@@ -134,10 +178,47 @@ cmd_build() {
       || { rm -f "$tmp"; die "build" "could not save the pages to $DIR/pages.json"; }
   fi
 
+  # The trial flags. A failed read (an older crowd has no `crow flag`) or
+  # output that isn't `crow flag list` never fails the build.
+  local flags_listing="" flags_problem="" flags_room recorded
+  if [[ -n "$FLAGS" ]]; then
+    flags_listing=$(cat "$FLAGS") || die "build" "cannot read $FLAGS"
+  elif [[ -z "$PAGES" ]]; then
+    if ! flags_listing=$("$CROW_BIN" flag list 2>&1); then
+      flags_problem="crow flag list failed, so no trial flags are shown (an older crowd has no crow flag): $(printf '%s' "$flags_listing" | tr '\n' ' ' | head -c 300)"
+      flags_listing=""
+    fi
+  fi
+  if [[ -n "$flags_listing" ]] && ! jq -e 'type == "object" and (.flags | type) == "array"' >/dev/null 2>&1 <<<"$flags_listing"; then
+    flags_problem="not crow flag list output (no flags array), so no trial flags are shown"
+    flags_listing=""
+  fi
+  if [[ -z "$FLAGS" && -z "$PAGES" ]]; then
+    # Saved only when it was read, so a later step never acts on a stale list.
+    if [[ -n "$flags_listing" ]]; then
+      tmp=$(mktemp "$DIR/.flags.XXXXXX") || die "build" "cannot write to $DIR"
+      printf '%s\n' "$flags_listing" > "$tmp" && mv -f "$tmp" "$DIR/flags.json" \
+        || { rm -f "$tmp"; die "build" "could not save the flags to $DIR/flags.json"; }
+    else
+      rm -f "$DIR/flags.json"
+    fi
+  fi
+  # A missing or unreadable mark file means no verdict is recorded yet.
+  recorded=$(jq -c 'if type == "object" then . else {} end' "$RECORDED" 2>/dev/null) || recorded='{}'
+  [[ -n "$recorded" ]] || recorded='{}'
+  if [[ -n "$flags_listing" ]]; then
+    flags_room=$(jq -c --argjson rec "$recorded" "$FLAGS_ROOM" <<<"$flags_listing" 2>&1) || {
+      flags_problem="could not read the trial flags: ${flags_room#jq: error*: }"
+      flags_room='{"count":0,"shown":[],"to_record":[]}'
+    }
+  else
+    flags_room='{"count":0,"shown":[],"to_record":[]}'
+  fi
+
   local page_url now room
   page_url=$(read_page_url "$DIR/artifact-url") || { printf '%s\n' "$page_url"; exit 2; }
   now="${NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
-  room=$(jq -c --arg now "$now" --arg url "$page_url" "$ROOM" <<<"$listing" 2>&1) || {
+  room=$(jq -c --arg now "$now" --arg url "$page_url" --argjson flags "$(jq -c .shown <<<"$flags_room")" "$ROOM" <<<"$listing" 2>&1) || {
     jq -cn --arg msg "${room#jq: error*: }" '{status:"error", step:"pages", errors:[$msg]}'
     exit 1
   }
@@ -165,13 +246,19 @@ cmd_build() {
                      | {url, surface, title, problem}]' <<<"$listing") || problems='[]'
 
   jq -c --arg out "$DIR/page.html" --argjson bytes "$(wc -c < "$DIR/page.html" | tr -d ' ')" \
-    --argjson problems "$problems" '
+    --argjson problems "$problems" --argjson fr "$flags_room" \
+    --arg flags_problem "$flags_problem" '
     {status: "ok", out: $out, bytes: $bytes, page_url,
      pages: (.pages | length),
-     waiting: ([.pages[] | .waiting // 0] | add // 0),
+     waiting: (([.pages[] | .waiting // 0] | add // 0) + (.flags | length)),
      pages_waiting: ([.pages[] | select((.waiting // 0) > 0)] | length),
      not_counted: ([.pages[] | select(.waiting == null)] | length),
-     problems: $problems}' <<<"$room"
+     problems: $problems,
+     flags: $fr.count,
+     flags_waiting: (.flags | length),
+     waiting_flags: [.flags[] | {key, state, days_left, expires_at, owner}],
+     flags_to_record: ($fr.to_record | length),
+     flags_problem: (if $flags_problem == "" then null else $flags_problem end)}' <<<"$room"
 }
 
 sub="${1:-}"

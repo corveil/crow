@@ -204,6 +204,11 @@ struct ParityGateTests {
             sharedJobs: SharedJobsSettings(workspace: "probe", repo: "owner/repo"),
             agentsByKind: ["work": .claudeCode],
             sdkRuntime: SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk]),
+            experiments: [
+                "sample.trial": ExperimentState(
+                    enabled: true, startedAt: Date(), expiresAt: Date(), verdict: .keep,
+                    verdictAt: Date(), verdictBy: "probe", note: "probe")
+            ],
             managerGateway: gateway,
             jiraCredential: JiraCredential(username: "probe", tokenRef: "op://probe/token"),
             webAuth: WebAuthConfig(hashB64: "aGFzaA==", saltB64: "c2FsdA==", iterations: 210_000),

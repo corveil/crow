@@ -536,3 +536,31 @@ import Testing
     #expect(reloaded.data.sessions.first?.attention == record)
     #expect(reloaded.data.attentionSnapshots?[session.id.uuidString] == snapshot)
 }
+
+// Trial-flag overrides (crow#1810) are an optional `Session` field: a
+// store.json written before them must decode with every session intact and
+// no override, never trip the corrupt-store backup path (ADR 0008, CROW-983).
+@Test func storeDataDecodesSessionsWrittenBeforeExperimentOverrides() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+    let legacyJSON = """
+    {
+      "sessions": [{"id": "6B1C1F6E-1C2B-4E54-9C61-0D7A0E4F1A11", "name": "old", "status": "active",
+                    "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z"}],
+      "worktrees": [],
+      "links": [],
+      "terminals": []
+    }
+    """
+    try legacyJSON.data(using: .utf8)!.write(to: dir.appendingPathComponent("store.json"))
+
+    let store = JSONStore(directory: dir)
+    #expect(store.data.sessions.map(\.name) == ["old"])
+    #expect(store.data.sessions.first?.experimentOverrides == nil)
+
+    store.mutate { $0.sessions[0].setExperimentOverride("sample.trial", true) }
+    let reloaded = JSONStore(directory: dir)
+    #expect(reloaded.data.sessions.first?.experimentOverrides == ["sample.trial": true])
+}

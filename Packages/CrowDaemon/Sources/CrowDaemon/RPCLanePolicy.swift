@@ -245,6 +245,12 @@ enum RPCLanePolicy {
         // re-reads the PR and adds `ci:full`). Keyed on the repo: two actions on
         // one queue never interleave, and a GitHub call never parks Settings saves.
         "ci-queue-control": .on("repo"),
+        // MARK: Trial flags (crow#1810)
+        // A trial's state is `experiments` in config.json, so both writers share
+        // the config lane. `flag-set --session` writes one session's override
+        // instead: one quick MainActor write, harmless behind a Settings save.
+        "flag-set": .fixed(.config),
+        "flag-verdict": .fixed(.config),
         // Long, user-initiated upload run — its own lane so it serializes against
         // itself (never two concurrent backfills) without blocking config writes
         // (CROW-1075).

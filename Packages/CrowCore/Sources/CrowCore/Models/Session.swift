@@ -192,6 +192,14 @@ public struct Session: Identifiable, Codable, Sendable {
     // header.
     public var launchedGateway: LaunchedGateway?
 
+    // Per-session overrides of trial flags (crow#1810), keyed by flag key:
+    // `crow flag on|off <key> --session <uuid>`. Read only through
+    // `ExperimentFlags.isOn`, and only for flags whose scope is `perSession`;
+    // an absent key follows the global state. Optional, because `StoreData`
+    // decoding is all-or-nothing (ADR 0008, CROW-983): nil on every row
+    // written before it existed, and a wrong-typed value reads as nil.
+    public var experimentOverrides: [String: Bool]?
+
     /// Most conversations `harnessConversationHistory` keeps. Older entries
     /// drop off the front; a Manager that clears this often has long since
     /// shipped (or given up on) the early ones.
@@ -410,7 +418,8 @@ public struct Session: Identifiable, Codable, Sendable {
         harnessConversationID: String? = nil,
         workspaceID: UUID? = nil,
         harnessConversationHistory: [HarnessConversationRef] = [],
-        launchedGateway: LaunchedGateway? = nil
+        launchedGateway: LaunchedGateway? = nil,
+        experimentOverrides: [String: Bool]? = nil
     ) {
         self.id = id
         self.name = name
@@ -449,6 +458,7 @@ public struct Session: Identifiable, Codable, Sendable {
         self.workspaceID = workspaceID
         self.harnessConversationHistory = harnessConversationHistory
         self.launchedGateway = launchedGateway
+        self.experimentOverrides = experimentOverrides
     }
 
     /// Parse a GitHub PR URL (`https://github.com/<owner>/<repo>/pull/<number>`)
@@ -510,6 +520,7 @@ public struct Session: Identifiable, Codable, Sendable {
         harnessConversationHistory = try container.decodeIfPresent(
             [HarnessConversationRef].self, forKey: .harnessConversationHistory) ?? []
         launchedGateway = try container.decodeIfPresent(LaunchedGateway.self, forKey: .launchedGateway)
+        experimentOverrides = (try? container.decodeIfPresent([String: Bool].self, forKey: .experimentOverrides)) ?? nil
         mcpWritesBlocked = try container.decodeIfPresent(Bool.self, forKey: .mcpWritesBlocked) ?? false
         // CROW-573 renamed `pinned` → `locked`. Prefer the new key, but fall
         // back to the legacy `pinned` key so sessions locked under CROW-569

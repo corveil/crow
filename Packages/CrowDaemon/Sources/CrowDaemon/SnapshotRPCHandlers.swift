@@ -212,6 +212,11 @@ func makeSnapshotHandlers(
                     // A job's run state is the scheduler's: a modal opened
                     // before a run must not roll it back (CROW-1606).
                     m.jobs = JobConfig.preservingRunState(m.jobs, current: current?.jobs ?? [])
+                    // Trial flags (crow#1810) are written only by `flag-set` /
+                    // `flag-verdict`, which stamp their dates: a modal opened
+                    // before `crow flag on` must not roll the trial back. The
+                    // stored block wins; with no config yet, take what came.
+                    if let current { m.experiments = current.experiments }
                     m.defaults.corveilAutoUpdateOptOut = ConfigDefaults.stickyOptOutSentinel(
                         incoming: incoming.defaults.corveilAutoUpdateOptOut,
                         stored: current?.defaults.corveilAutoUpdateOptOut,
