@@ -215,7 +215,7 @@ An SDK session's agent has one Crow tool of its own, `mcp__crow_session_view__sh
 
 ### The sidebar and the header
 
-- **Status pill.** An SDK session's sidebar row shows one pill: **Pending approval**, **Awaiting input**, **Working** with the time since the run started, **Agent exited**, the usage-limit label or **Failed**, then **Completed** for a run that finished since you last opened the session. A bot badge counts running subagents. With no turn open and background work running, the row reads "2 running" instead, counting it all.
+- **Status pill.** An SDK session's sidebar row shows one pill: **Pending approval**, **Awaiting input**, **Working** with the time since the run started, **Agent exited**, the usage-limit label or **Failed**, then **Completed** for a run that finished since you last opened the session. A bot badge counts running subagents. With no turn open and background work running, the row reads "2 running" instead, counting it all. With the `threads.inbox` trial flag on, the labels read **Needs you**, **Plan ready** and **Unread** instead, and running sessions move to a Working section ([Working shelf and inbox order](automation.md#working-shelf-and-inbox-order-trial)).
 - **Runtime pill.** A work session's, review's or Manager's header shows **Terminal** or **SDK**; click it to move the conversation to the other runtime. The session menu has the same as **Switch to SDK runtime** / **Switch to terminal runtime**. The pill shows while the SDK runtime is on, and always on a session already on the SDK, so you can bring it back.
 
 ### On a phone

@@ -73,20 +73,34 @@ function usesSdkPill(s) {
 //
 // `since` is the run's start for the Working timer: the elapsed text is not
 // part of the row data (see tickSdkElapsed). `now` is for tests.
+//
+// With the `threads.inbox` trial flag on (crow#1819) the labels read as the
+// sidebar's inbox does: any approval or question is **Needs you** (orange,
+// the tooltip says which), a plan waiting for approval (`ExitPlanMode`) is
+// **Plan ready**, and an unseen completion is **Unread**. The order and the
+// other states are the same.
 function sdkStatusPill(s, now) {
+  const inbox = threadsInboxOn;
   // An exited agent can't take an answer, so a request it left open is stale,
   // as on terminal rows (CROW-1540).
   const exited = agentExited(s);
   const pending = !exited && s.pending_request;
   if (pending && pending.kind !== 'user_input') {
+    if (inbox && pending.tool_name === 'ExitPlanMode') {
+      return { kind: 'plan', label: 'Plan ready', color: 'var(--orange)', pulse: true,
+        title: 'Needs you: the agent has a plan for you to approve' };
+    }
     return {
-      kind: 'approval', label: 'Pending approval', color: 'var(--orange)', pulse: true,
-      title: 'Waiting for you to approve ' + (pending.tool_name || 'a tool'),
+      kind: 'approval', label: inbox ? 'Needs you' : 'Pending approval', color: 'var(--orange)', pulse: true,
+      title: (inbox ? 'Needs you: approve ' : 'Waiting for you to approve ') + (pending.tool_name || 'a tool'),
     };
   }
   if (pending) {
-    return { kind: 'question', label: 'Awaiting input', color: 'var(--blue)', pulse: true,
-      title: 'The agent asked you a question' };
+    return inbox
+      ? { kind: 'question', label: 'Needs you', color: 'var(--orange)', pulse: true,
+        title: 'Needs you: the agent asked you a question' }
+      : { kind: 'question', label: 'Awaiting input', color: 'var(--blue)', pulse: true,
+        title: 'The agent asked you a question' };
   }
   if (!exited && s.activity === 'working') {
     const since = s.working_since && !isNaN(Date.parse(s.working_since)) ? s.working_since : null;
@@ -111,10 +125,39 @@ function sdkStatusPill(s, now) {
   // The latest run completed after the session was last opened. Opening it
   // (`mark-session-visited`) clears the flag on the server.
   if (s.unseen_completion === true) {
-    return { kind: 'completed', label: 'Completed', color: 'var(--accent)',
+    return { kind: 'completed', label: inbox ? 'Unread' : 'Completed', color: 'var(--accent)',
       title: 'Finished since you last opened it' };
   }
   return null;
+}
+
+// A terminal session's pill, with the `threads.inbox` trial flag on
+// (crow#1819): **Needs you** from `attention` (a permission prompt or a
+// question; the tooltip says which), else **Working** from `activity`, timed
+// from the last prompt when crowd has one. Null otherwise: an exited agent, a
+// usage limit, Waiting and Done keep the row's badges and dot as before.
+function terminalStatusPill(s) {
+  if (agentExited(s)) return null;
+  if (s.attention) {
+    const question = s.attention === 'question';
+    return {
+      kind: question ? 'question' : 'approval', label: 'Needs you', color: 'var(--orange)', pulse: true,
+      title: question ? 'Needs you: the agent asked you a question'
+        : 'Needs you: the agent is waiting for your permission',
+    };
+  }
+  if (s.usage_limit) return null;
+  if (s.activity === 'working') {
+    const since = s.last_prompt_at && !isNaN(Date.parse(s.last_prompt_at)) ? s.last_prompt_at : null;
+    return { kind: 'working', label: 'Working', color: 'var(--green)', pulse: true, since, title: 'Working' };
+  }
+  return null;
+}
+
+// Active terminal work and review rows draw `terminalStatusPill` with the
+// flag on. Managers keep their dot alone, as they keep no activity badge.
+function usesTerminalPill(s) {
+  return threadsInboxOn && s.agent_runtime !== 'sdk' && s.status === 'active' && s.kind !== 'manager';
 }
 
 // `45s`, `1m 05s`, `2h 03m`: how long a run has been working.
@@ -154,7 +197,9 @@ function sdkPillNode(pill, now) {
 // green only while a completion is unseen.
 function sdkRowTone(pill) {
   const kind = pill && pill.kind;
-  if (kind === 'approval' || kind === 'question') return { accent: 'var(--orange)', wash: 'var(--attention-wash)' };
+  if (kind === 'approval' || kind === 'question' || kind === 'plan') {
+    return { accent: 'var(--orange)', wash: 'var(--attention-wash)' };
+  }
   if (kind === 'completed') return { accent: 'var(--green)', wash: 'var(--bg-done)' };
   if (pill && pill.color === 'var(--red)') return { accent: 'var(--red)', wash: '' };
   return { accent: 'var(--border-subtle)', wash: '' };
@@ -310,10 +355,13 @@ function sessionRow(s) {
     showSessionMenu({ preventDefault() {}, clientX: x, clientY: y }, s);
   });
   // An active SDK session's row is drawn from its pill (#1627): the dot takes
-  // the pill's color and pulse, and an idle one is a plain green dot.
+  // the pill's color and pulse, and an idle one is a plain green dot. With the
+  // `threads.inbox` flag on, an active terminal row gets a pill too while it
+  // needs you or works (crow#1819); otherwise it keeps activityIndicator.
   const sdk = usesSdkPill(s);
-  const pill = sdk ? sdkStatusPill(s) : null;
-  const ind = sdk ? (pill || { color: 'var(--green)' }) : activityIndicator(s);
+  const termPill = !sdk && usesTerminalPill(s) ? terminalStatusPill(s) : null;
+  const pill = sdk ? sdkStatusPill(s) : termPill;
+  const ind = sdk ? (pill || { color: 'var(--green)' }) : (termPill || activityIndicator(s));
   // Left accent hue: amber for attention (permission/question), green for done,
   // neutral otherwise (mirrors the desktop rowBackgroundColor logic).
   // A usage-limited session never reads as done (CROW-1541).
@@ -373,7 +421,7 @@ function sessionRow(s) {
   // can distinguish "armed" from "Crow gave up" — two ⛙ marks on one row
   // meaning different things would be worse than the bug (#888, CROW-773).
   // Trailing glowing status dot.
-  const dot = el('span', 'dot glow' + (ind.pulse ? ' pulse' : '') + (sdk ? ' sdk-dot' : ''));
+  const dot = el('span', 'dot glow' + (ind.pulse ? ' pulse' : '') + (sdk || termPill ? ' sdk-dot' : ''));
   dot.style.background = ind.color;
   dot.style.color = ind.color; // drives the glow ring (box-shadow: currentColor)
   trail.appendChild(dot);
@@ -483,8 +531,9 @@ function sessionRow(s) {
   // it would say it twice; a permission prompt on top still gets its badge.
   const labelIsUsageLimit = showsUsageLimit && !s.attention;
   // Same for an exited agent (CROW-1540), whose badge is already there.
-  // An SDK row shows its pill instead (#1627), and the running subagents.
-  if (!sdk && ind.label && s.kind !== 'manager' && !labelIsUsageLimit && !agentExited(s)) {
+  // An SDK row shows its pill instead (#1627), and the running subagents; so
+  // does a terminal row drawing a pill (crow#1819).
+  if (!sdk && !termPill && ind.label && s.kind !== 'manager' && !labelIsUsageLimit && !agentExited(s)) {
     const activity = el('span', 'activity-badge', ind.label);
     activity.style.color = ind.color;
     badges.appendChild(activity);
