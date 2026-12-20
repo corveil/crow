@@ -193,7 +193,12 @@ public actor DeterministicDispatcher {
         let result = await io.run(StartWorkRequest(
             url: request.url, explore: request.explore, unattended: request.unattended))
         releaseSlot()
-        inFlight.remove(key)
+        // The URL stays claimed until its outcome is recorded: a failure's
+        // fallback Manager (or the reason there is none) and its board note
+        // exist before a second Start Working can run, so a retry during
+        // `handOff` answers `already_dispatching` instead of racing the
+        // Manager that is finishing `partial.session_id` (crow#1806 review).
+        defer { inFlight.remove(key) }
 
         var outcome = DispatchOutcome(request: request, result: result)
         if outcome.ok, let id = outcome.sessionID {

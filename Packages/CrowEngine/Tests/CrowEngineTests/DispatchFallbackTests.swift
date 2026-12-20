@@ -137,6 +137,41 @@ struct DispatchFallbackTests {
         #expect(await d.failureNote(for: Self.url)?.fallbackManager == nil)
     }
 
+    @Test("the URL stays claimed while its fallback Manager is being created, so a retry can't race it")
+    func retryDuringHandOffIsAlreadyDispatching() async throws {
+        let fake = FakeStartWorkIO()
+        fake.setupResults = [Self.unknownWorktreeError]
+        let recorder = Recorder()
+        let gate = DeterministicDispatcherTests.Gate()
+        let entered = DeterministicDispatcherTests.Gate()
+        let config = config([Self.corveil])
+        let runner = StartWorkRunner(devRoot: "/dev", config: config, io: fake.io, claims: StartWorkClaims())
+        let d = DeterministicDispatcher(io: .init(
+            run: { await runner.run($0) },
+            sessionName: { _ in nil },
+            notify: { key, title, body in recorder.note(key, title, body) },
+            config: { config },
+            createManager: { name, prompt, id in
+                await entered.release()
+                await gate.wait()
+                return recorder.create(name, prompt, id)
+            },
+            log: { recorder.log($0) }))
+
+        #expect(await d.start([DispatchRequest(url: Self.url, origin: .board)]) == [.dispatched])
+        await entered.wait()
+        // start-work has finished; the Manager isn't made yet. A second click:
+        #expect(await d.start([DispatchRequest(url: Self.url, origin: .board)]) == [.alreadyDispatching])
+        #expect(await d.inFlightURLs == [Self.url])
+        await gate.release()
+        await d.waitUntilIdle()
+
+        #expect(fake.with { fake.setupCalls.count } == 1)
+        #expect(recorder.created.count == 1)
+        #expect(await d.failureNote(for: Self.url)?.fallbackManager?.id == recorder.managerID)
+        #expect(await d.inFlightURLs.isEmpty)
+    }
+
     @Test("a later success clears the row's failure")
     func successClearsTheRow() async {
         let fake = FakeStartWorkIO()
