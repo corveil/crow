@@ -1161,6 +1161,19 @@ import CrowPersistence
         #expect(RPCWebSocketHandler.localOnlyDenial(for: get, devRoot: tempDevRoot()) == nil)
     }
 
+    @Test func previewingTheLiveStatePushIsLocalOnly() {
+        // crow#1825: the preview resolves the gateway keys (possibly an
+        // `op read`) to pick a destination, and prints every opted-in
+        // session's pending request. Like the Corveil verbs above, only a
+        // local caller gets it.
+        for params: [String: JSONValue] in [[:], ["workspace": .string("RadiusMethod")],
+                                            ["destination": .string("https://corveil.example")]] {
+            let req = JSONRPCRequest(id: 1, method: "machine-fleet-preview", params: params)
+            #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot())
+                == "previewing the live-state push is local-only")
+        }
+    }
+
     @Test func logsyncMethodsAreNotLocalOnly() {
         // CROW-1070 removed the credential + opt-in from the `logSync` block — it
         // now holds only behavior knobs (retention / quiet period / upload cap), and

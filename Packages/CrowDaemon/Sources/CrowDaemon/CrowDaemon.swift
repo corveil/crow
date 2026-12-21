@@ -715,6 +715,11 @@ public enum CrowDaemon {
         let machineHeartbeat = MachineHeartbeatService(devRoot: options.devRoot)
         _ = machineHeartbeat.start()
 
+        // The live-state push (crow#1825). Idle until `machines.fleet` and
+        // `machines.identity` are on; it starts once the command router it
+        // reads through exists, below.
+        let fleetPush = FleetPushService(devRoot: options.devRoot)
+
         // Gateway-traffic verification for the debug-mode recording indicator
         // (CROW-1423). Reads no Corveil request log unless debug mode is on.
         startGatewayTrafficPoll(appState: appState, devRoot: options.devRoot)
@@ -932,7 +937,22 @@ public enum CrowDaemon {
             dispatcher: dispatcher,
             dispatchLog: dispatchLog,
             machineHeartbeat: machineHeartbeat,
+            fleetPush: fleetPush,
             fallback: engineFallback)
+
+        // The live-state push reads the RPCs MCP reads, in process, and
+        // follows `EventHub`'s `changed` frames (crow#1825).
+        await fleetPush.attach { method, params in
+            let response = await commandRouter.handle(
+                request: JSONRPCRequest(id: 0, method: method, params: params))
+            if let error = response.error { throw FleetPushService.ReadError(message: error.message) }
+            return response.result ?? [:]
+        }
+        _ = await eventHub.subscribe { frame in
+            guard frame == EventHub.changedFrame else { return }
+            Task { await fleetPush.noteChange() }
+        }
+        _ = fleetPush.start()
 
         // Unix socket — lets the existing `crow` CLI talk to the daemon. By
         // default this IS the app's well-known `crow.sock` (the daemon owns it in

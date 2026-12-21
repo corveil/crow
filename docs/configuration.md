@@ -398,6 +398,7 @@ Each install of Crow has a stable **machine id** (crow#1821), minted once and ke
 
 - **Label.** The short host name until `crow machine label "<name>"` sets one; `crow machine label --clear` goes back. Local-only.
 - **Heartbeat and upload tag.** Only while the `machines.identity` [trial flag](trial-flags.md) is on (off by default): every 30 s crowd registers the machine with each Corveil destination of the workspaces that have `uploadSessionLogs` on, and each session-log upload carries `machine_id`. What the heartbeat sends, its backoff and the `feature_disabled` pause are in the [session-log collector](session-log-collector.md#machine-identity-and-heartbeat-crow1821) doc.
+- **Live state.** Only while the `machines.fleet` trial flag is on (off by default; it needs `machines.identity` on): crowd sends each of those destinations a snapshot of its own workspaces' live sessions, for Corveil's Crows page, within 15 s of a change and every 5 minutes. Sessions of any other workspace, and the primary Manager, are never sent. `crow machine fleet-preview` prints the exact body without sending it. Every field is listed in the [session-log collector](session-log-collector.md#live-state-crow1825) doc.
 - **Read it** with `crow machine show` or Settings → Integrations → This machine.
 
 ## Jira MCP

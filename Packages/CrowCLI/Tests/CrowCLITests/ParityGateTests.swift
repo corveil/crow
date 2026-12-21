@@ -354,6 +354,10 @@ struct ParityGateTests {
         // read, no mutation — but its name isn't `get-`/`list-` shaped, so
         // the heuristic presumes a write (crow#1817).
         "merge-gate",
+        // `machine-fleet-preview` builds the next live-state push and prints
+        // it without sending it — a read — but `-preview` isn't
+        // `get-`/`list-` shaped, so the heuristic presumes a write (crow#1825).
+        "machine-fleet-preview",
         // `agent-runtime-status` reports whether the host can run the Agent SDK
         // runtime — a read; `refresh` reruns the check but mutates nothing — but
         // `-status` isn't `get-`/`list-` shaped, so the heuristic presumes a
