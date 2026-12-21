@@ -564,3 +564,60 @@ import Testing
     let reloaded = JSONStore(directory: dir)
     #expect(reloaded.data.sessions.first?.experimentOverrides == ["sample.trial": true])
 }
+
+// Sidebar session groups (crow#1826) are an optional `sessionGroups`
+// collection. A store.json written before them decodes with no groups; one
+// that has them round-trips; and an entry this build can't read is dropped,
+// never the store (the corrupt-store backup would start it empty).
+@Test func storeDataKeepsSessionGroupsAndDropsOnlyEntriesItCantRead() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+    let sessionID = "6B1C1F6E-1C2B-4E54-9C61-0D7A0E4F1A11"
+    let groupID = "0C0FFEE0-0000-4000-8000-000000000001"
+    let json = """
+    {
+      "sessions": [{"id": "\(sessionID)", "name": "old", "status": "active",
+                    "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z"}],
+      "worktrees": [], "links": [], "terminals": [],
+      "sessionGroups": {
+        "groups": [
+          {"id": "\(groupID)", "name": "Threads", "origin": "epic", "epicKey": "corveil/crow#1808",
+           "createdAt": "2026-12-01T00:00:00Z"},
+          {"id": "not-a-uuid", "name": "broken", "origin": "manual", "createdAt": "2026-12-01T00:00:00Z"},
+          {"id": "0C0FFEE0-0000-4000-8000-000000000002", "name": "future", "origin": "someday",
+           "createdAt": "2026-12-01T00:00:00Z"}
+        ],
+        "members": {
+          "\(sessionID)": {"groupID": "\(groupID)", "placedBy": "epic"},
+          "not-a-uuid": {"groupID": "\(groupID)", "placedBy": "epic"},
+          "0C0FFEE0-0000-4000-8000-0000000000AA": {"placedBy": "nobody"}
+        }
+      }
+    }
+    """
+    try json.data(using: .utf8)!.write(to: dir.appendingPathComponent("store.json"))
+
+    let store = JSONStore(directory: dir)
+    #expect(store.data.sessions.map(\.name) == ["old"], "the store itself decoded")
+    let groups = try #require(store.data.sessionGroups)
+    #expect(groups.groups.map(\.name) == ["Threads"])
+    #expect(groups.groups.first?.origin == .epic)
+    #expect(groups.members.count == 1)
+    #expect(groups.groupID(for: UUID(uuidString: sessionID)!) == UUID(uuidString: groupID))
+
+    // Round trip: members are written as an object keyed by session id.
+    store.mutate { $0.sessionGroups = groups }
+    let raw = try String(contentsOf: dir.appendingPathComponent("store.json"), encoding: .utf8)
+    #expect(raw.contains("\"\(sessionID)\""))
+    #expect(JSONStore(directory: dir).data.sessionGroups == groups)
+
+    // A store written before groups existed has none.
+    let legacy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: legacy) }
+    try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+    try #"{"sessions": [], "worktrees": [], "links": [], "terminals": []}"#.data(using: .utf8)!
+        .write(to: legacy.appendingPathComponent("store.json"))
+    #expect(JSONStore(directory: legacy).data.sessionGroups == nil)
+}

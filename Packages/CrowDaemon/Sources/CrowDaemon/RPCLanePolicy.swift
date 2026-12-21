@@ -318,6 +318,16 @@ enum RPCLanePolicy {
         "todo-work": .fixed(.manager),
         "todo-talk": .fixed(.manager),
 
+        // MARK: Sidebar session groups (crow#1826)
+        // Each one reads, changes and saves the groups in a single synchronous
+        // MainActor block (`SessionGroupService.change`), so two can't
+        // interleave and none waits on anything; a lane would only queue them.
+        "group-create": .concurrent,
+        "group-rename": .concurrent,
+        "group-delete": .concurrent,
+        "group-add": .concurrent,
+        "group-remove": .concurrent,
+
         // MARK: TUI form-factor recording (CROW-1255)
         "tui-record-start": .on("session_id"),
         "tui-record-hud": .on("session_id"),

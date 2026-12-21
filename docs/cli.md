@@ -92,6 +92,13 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow get-scorecard`](#crow-get-scorecard) | Print the efficiency scorecard as JSON |
 | [`crow get-session`](#crow-get-session) | Get session details |
 | [`crow get-state`](#crow-get-state) | Print the daemon's full render-state snapshot as JSON |
+| [`crow group`](#crow-group) | Group sessions in the sidebar: list, create, rename, delete, add, remove |
+| [`crow group add`](#crow-group-add) | Put sessions in a group, moving any that are in another |
+| [`crow group create`](#crow-group-create) | Make an empty group (crow group add puts sessions in it) |
+| [`crow group delete`](#crow-group-delete) | Delete a group; its sessions are ungrouped and stay out of groups |
+| [`crow group list`](#crow-group-list) | List every group with its members |
+| [`crow group remove`](#crow-group-remove) | Take sessions out of their groups; they stay out |
+| [`crow group rename`](#crow-group-rename) | Rename a group |
 | [`crow handoff-agent`](#crow-handoff-agent) | Switch a session to a different coding agent (e.g. when credits run out) |
 | [`crow hook-event`](#crow-hook-event) | Forward an agent hook event to the app (reads JSON from stdin) |
 | [`crow interrupt`](#crow-interrupt) | Stop an SDK session's running turn |
@@ -1666,6 +1673,112 @@ crow get-state
 ```
 
 Sessions, terminals, worktrees, links, PR status, review requests, assigned issues, and config (credentials stripped). This is the whole snapshot in one call and it is large — prefer list-sessions / get-session / list-links when you want one slice.
+
+---
+
+## `crow group`
+
+Group sessions in the sidebar: list, create, rename, delete, add, remove.
+
+```
+crow group <list|create|rename|delete|add|remove>
+```
+
+A session is in at most one group. While the threads.groups trial flag is on, crowd also places sessions itself, once each, the first time one qualifies: a session whose parent session is recorded joins its parent's group (made and named after the parent if needed; a work parent joins it too, a Manager parent doesn't, and the primary Manager doesn't count as a parent), and a session whose ticket has an epic joins that epic's group. A session you move out of a group stays out. Managers are never grouped. The verbs work with the flag off too; the sidebar draws the groups only while it is on. list-sessions rows carry group_id.
+
+Subcommands: [`list`](#crow-group-list), [`create`](#crow-group-create), [`rename`](#crow-group-rename), [`delete`](#crow-group-delete), [`add`](#crow-group-add), [`remove`](#crow-group-remove).
+
+---
+
+## `crow group add`
+
+Put sessions in a group, moving any that are in another.
+
+```
+crow group add --group <group> [--session <session> ...]
+```
+
+A session is in at most one group, so adding one that is in another group moves it. All or nothing: an unknown session, or a Manager, refuses the whole change.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--group` | `<group>` | yes | The group's id (crow group list) |
+| `--session` | `<session>` _(repeatable)_ | no | Session UUIDs (--session A B or --session A --session B) |
+
+---
+
+## `crow group create`
+
+Make an empty group (crow group add puts sessions in it).
+
+```
+crow group create --name <name>
+```
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--name` | `<name>` | yes | The group's name (1 to 120 characters) |
+
+---
+
+## `crow group delete`
+
+Delete a group; its sessions are ungrouped and stay out of groups.
+
+```
+crow group delete --group <group>
+```
+
+The sessions themselves are untouched. Each is out of every group, as if moved out by hand, so crowd won't place it again. ungrouped lists them.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--group` | `<group>` | yes | The group's id (crow group list) |
+
+---
+
+## `crow group list`
+
+List every group with its members.
+
+```
+crow group list
+```
+
+Each group has id, name, origin (parent, epic or manual), parent_session_id (parent groups), epic_key (epic groups), created_at and member_ids. enabled says whether the threads.groups trial flag is on: whether crowd places sessions and the sidebar draws the groups.
+
+---
+
+## `crow group remove`
+
+Take sessions out of their groups; they stay out.
+
+```
+crow group remove [--session <session> ...]
+```
+
+crowd won't place a removed session in a group again; only crow group add (or the sidebar) puts it back. removed lists the sessions that were in a group.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` _(repeatable)_ | no | Session UUIDs (--session A B or --session A --session B) |
+
+---
+
+## `crow group rename`
+
+Rename a group.
+
+```
+crow group rename --group <group> <name>
+```
+
+Any group can be renamed. It keeps its origin, so a renamed epic group is still the one that epic's sessions join.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--group` | `<group>` | yes | The group's id (crow group list) |
+| _(positional)_ | `<name>` | yes | The new name (1 to 120 characters) |
 
 ---
 

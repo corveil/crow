@@ -40,6 +40,18 @@ struct ExperimentFlagsTests {
         #expect(!ExperimentFlags.isOn(spec, in: AppConfig()), "it ships off")
     }
 
+    /// crow#1826: sidebar session groups ship as a global flag, off, with the
+    /// metric its trial reports against.
+    @Test func threadsGroupsIsRegisteredGlobalAndOff() {
+        let spec = ExperimentSpec.threadsGroups
+        #expect(ExperimentRegistry.spec("threads.groups") == spec)
+        #expect(spec.scope == .global)
+        #expect(spec.issue == 1826)
+        #expect(spec.owner == "dhilgaertner")
+        #expect(spec.metric.contains("collapsed"))
+        #expect(!ExperimentFlags.isOn(spec, in: AppConfig()), "it ships off")
+    }
+
     @Test func problemsCatchAnIncompleteOrDuplicateSpec() {
         let blank = ExperimentSpec(key: "a.b", summary: " ", owner: "", metric: "", scope: .global, issue: 0)
         let badKey = ExperimentSpec(key: "nodots", summary: "s", owner: "@me", metric: "m", scope: .global, issue: 1)

@@ -484,6 +484,17 @@ A session you are done with for now, but don't want to end, can be **settled** (
 
 The trial's metric is how many rows the open sections hold: the open, unsettled sessions in Active, In Review and Reviews, before and during the trial.
 
+## Session groups (trial)
+
+The web sidebar can group sessions under collapsible headings, by parent, by epic or by hand (crow#1826). It runs as the `threads.groups` [trial flag](trial-flags.md), off by default: `crow flag on threads.groups` starts a week's trial, and the sidebar follows within one poll. With it off, the sidebar is as it was; the groups and their members are kept for when it is on again.
+
+- **Headings inside sections.** The status sections stay. Inside each one, every group with members there draws as a heading above the section's ungrouped rows, with its members indented under it, in the order of the section's rows (so newest first while `threads.inbox` is on). A group with members in two sections has a heading in each.
+- **Folding.** Click a heading to fold it. A folded heading shows its member count and its most urgent member's status, in the SDK pill's order: an approval or a plan, then a question, then Working, then an exited agent, a usage limit, a failed run and an unread finish. The session you have open stays visible under a folded heading. Each browser remembers which headings are folded, per section, and a new heading starts open.
+- **How sessions join.** With the flag on, crowd places each session once, the first time it qualifies. A session with a recorded parent (`parent_session_id`, from the `threads.lineage` flag) joins its parent's group, made and named after the parent if needed; a work parent joins it too, and a Manager parent keeps its place among the Managers. The primary Manager doesn't count as a parent: most work starts there, and one group of everything it spawned would be the flat list again. A session with no group whose ticket has an epic joins that epic's group, made and named after the epic if needed, so a cascade's coders group under their epic even when no parent was recorded. A session you move out of a group stays out.
+- **By hand.** A row's menu has **Add to group…**, **Move to group…** and **Remove from group**. In selection mode, **Group…** adds every ticked session at once, and each heading has a select-all. A heading's **⋯** (or right-click) renames or deletes its group; deleting ungroups its sessions and keeps them out. The same changes are [`crow group`](cli-reference.md#crow-group-list--create--rename--delete--add--remove).
+
+The groups live in `store.json` (`sessionGroups`); `list-sessions` rows carry `group_id`. The trial's metric is how many sidebar rows are on screen with groups folded, against the number of open sessions.
+
 ## Automation notifications
 
 Every automation above acts without you asking, so each one announces itself. Alongside the

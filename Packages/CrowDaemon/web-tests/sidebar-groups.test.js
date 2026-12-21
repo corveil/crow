@@ -27,6 +27,19 @@ const epilogue = `
   refreshSessions(){ return refreshSessions(); },
   get workingCollapsed(){ return workingCollapsed; },
   WORKING_COLLAPSED_KEY,
+  // crow#1826: session groups behind the threads.groups trial flag.
+  setGroups(on, list){ applySessionGroups(on, list); },
+  get groupsOn(){ return threadsGroupsOn; },
+  get groupList(){ return sessionGroupList; },
+  select(id){ selectedId = id; },
+  groupPill(rows){ return groupPill(rows); },
+  menuLabels(s){ return sessionMenuItems(s).filter((it) => !it.sep).map((it) => it.label); },
+  menuItem(s, label){ return sessionMenuItems(s).find((it) => it.label === label); },
+  get collapsedKeys(){ return [...groupsCollapsed]; },
+  GROUPS_COLLAPSED_KEY,
+  // crow#1827's Settled section, which groups draw inside too.
+  set settle(v){ threadsSettleOn = v; },
+  settledExpanded(v){ setSettledExpanded(v); },
 };
 `;
 const appjs = loadClientSource() + epilogue;
@@ -570,6 +583,287 @@ const groupsAt = (list, now) => {
     const rowNode = sidebar.querySelector('.session-row');
     T.repaint([term('a', { context: ctxOf(20) }), term('w', Object.assign({ context: ctxOf(20) }, WORKING_TERM))]);
     check('the same rows are kept when only idle_seconds moved', sidebar.querySelector('.session-row') === rowNode);
+  }
+
+  // -------------------------------------------------------------------------
+  // crow#1826: session groups, behind the `threads.groups` trial flag.
+  // -------------------------------------------------------------------------
+  const sidebarEl = window.document.getElementById('sidebar');
+  const G1 = { id: 'g-1', name: 'Threads epic', origin: 'epic' };
+  const G2 = { id: 'g-2', name: 'Release', origin: 'manual' };
+  // The sidebar as text: D:<section>, G:<name> <count>[ <pill>][ folded],
+  // R:<row> (R>: indented under a heading).
+  const outline = () => Array.from(sidebarEl.children).map((n) => {
+    if (n.classList.contains('group-heading')) {
+      const pill = n.querySelector('.sdk-pill-label');
+      return 'G:' + n.querySelector('.group-name').textContent + ' ' + n.querySelector('.group-count').textContent
+        + (pill ? ' ' + pill.textContent : '') + (n.classList.contains('collapsed') ? ' folded' : '');
+    }
+    if (n.classList.contains('divider')) {
+      const label = n.querySelector('.divider-label');
+      return 'D:' + (label ? label.textContent : n.textContent);
+    }
+    if (n.classList.contains('session-row') && !n.classList.contains('skeleton-row')) {
+      return (n.classList.contains('in-group') ? 'R>' : 'R:') + n.querySelector('.name').textContent;
+    }
+    return null;
+  }).filter(Boolean).join(' | ');
+  const heading = (name, section) => Array.from(sidebarEl.querySelectorAll('.group-heading'))
+    .find((n) => n.querySelector('.group-name').textContent === name && (!section || n.dataset.section === section));
+  const fold = (name, section) => heading(name, section).querySelector('.group-toggle').onclick({ stopPropagation() {} });
+  const settle = () => new Promise((r) => setImmediate(r));
+
+  T.inbox = false;
+  window.localStorage.removeItem(T.GROUPS_COLLAPSED_KEY);
+  T.setNow(T0 + 60000);
+  T.select(null);
+  const grouped = () => [
+    term('loose'),
+    term('a', { group_id: 'g-1' }),
+    term('b', { group_id: 'g-2' }),
+    term('c', { group_id: 'g-1' }),
+    term('done-a', { status: 'completed', group_id: 'g-1' }),
+    term('done-loose', { status: 'completed' }),
+  ];
+
+  console.log('\ncrow#1826 flag off: rows with a group draw as before');
+  {
+    T.setGroups(false, [G1, G2]);
+    T.render(grouped());
+    const off = outline();
+    check('no headings while the flag is off', !sidebarEl.querySelector('.group-heading'));
+    T.render(grouped().map((s) => Object.assign({}, s, { group_id: undefined })));
+    check('…and the sidebar is the same as with no groups at all', outline() === off);
+    check('rows are in their sections, in store order',
+      off === 'D:Active | R:loose | R:a | R:b | R:c | D:Completed | R:done-a | R:done-loose');
+    check('no group items in the row menu', !T.menuLabels(term('a', { group_id: 'g-1' })).some((l) => /group/i.test(l)));
+  }
+
+  console.log('\ncrow#1826 headings inside sections, above the ungrouped rows');
+  {
+    T.setGroups(true, [G1, G2]);
+    T.render(grouped());
+    check('each group with members in a section gets a heading there, in first-member order, then the loose rows',
+      outline() === 'D:Active | G:Threads epic 2 | R>a | R>c | G:Release 1 | R>b | R:loose'
+        + ' | D:Completed | G:Threads epic 1 | R>done-a | R:done-loose');
+    check('a group split over two sections has a heading in each',
+      !!heading('Threads epic', 'Active') && !!heading('Threads epic', 'Completed'));
+    check('an open heading shows no pill', !heading('Threads epic', 'Active').querySelector('.sdk-pill'));
+    T.render([term('x', { group_id: 'gone' })]);
+    check('a group_id the groups list doesn\'t name draws ungrouped', outline() === 'D:Active | R:x');
+    T.render([{ id: 'm', name: 'm', kind: 'manager', status: 'active', group_id: 'g-1' }]);
+    check('Managers stay out of sections and headings', !sidebarEl.querySelector('.group-heading'));
+  }
+
+  console.log('\ncrow#1826 a heading folds; this browser remembers it; a new heading starts open');
+  {
+    T.render(grouped());
+    fold('Threads epic', 'Active');
+    check('folding hides its members and keeps the count',
+      outline().startsWith('D:Active | G:Threads epic 2 folded | G:Release 1 | R>b | R:loose'));
+    check('the same group\'s heading in another section stays open',
+      outline().includes('D:Completed | G:Threads epic 1 | R>done-a'));
+    check('the folded heading is remembered per section',
+      JSON.stringify(T.collapsedKeys) === JSON.stringify(['Active|g-1'])
+      && JSON.parse(window.localStorage.getItem(T.GROUPS_COLLAPSED_KEY)).includes('Active|g-1'));
+    T.render(grouped());
+    check('the next render keeps it folded', outline().includes('G:Threads epic 2 folded'));
+    T.render([term('a', { group_id: 'g-1' })]);
+    check('rows under a folded heading still count: no "No sessions"', !sidebarEl.querySelector('.empty'));
+    T.render(grouped().concat([term('d', { status: 'paused', group_id: 'g-1' })]));
+    check('a heading in a section the group just reached starts open', outline().includes('D:Paused | G:Threads epic 1 | R>d'));
+    T.render(grouped());
+    fold('Threads epic', 'Active');
+    check('a second click unfolds it', outline().startsWith('D:Active | G:Threads epic 2 | R>a | R>c')
+      && window.localStorage.getItem(T.GROUPS_COLLAPSED_KEY) === null);
+  }
+
+  console.log('\ncrow#1826 the open session stays visible under a folded heading');
+  {
+    T.render(grouped());
+    fold('Threads epic', 'Active');
+    T.select('c');
+    T.render(grouped());
+    check('only the open member shows', outline().startsWith('D:Active | G:Threads epic 2 folded | R>c | G:Release 1'));
+    T.select(null);
+    T.render(grouped());
+    check('…and it folds away once another session is open', outline().startsWith('D:Active | G:Threads epic 2 folded | G:Release 1'));
+    fold('Threads epic', 'Active');
+  }
+
+  console.log('\ncrow#1826 a folded heading shows its most urgent member\'s pill, in sdkStatusPill\'s order');
+  {
+    const pillOf = (rows) => { const p = T.groupPill(rows); return p ? p.label : null; };
+    const working = sdk('w', WORKING_SDK);
+    const question = sdk('q', { activity: 'waiting', pending_request: { id: 'r', kind: 'user_input', tool_name: 'AskUserQuestion' } });
+    const approval = sdk('ap', { activity: 'waiting', pending_request: { id: 'r', kind: 'command', tool_name: 'Bash' } });
+    const exited = sdk('ex', { agent_state: 'exited' });
+    const failed = sdk('f', { activity: 'waiting', last_error_class: 'provider_error' });
+    const unread = sdk('u', { activity: 'done', unseen_completion: true });
+    check('an approval beats a question, Working and the rest', pillOf([unread, working, question, approval]) === 'Pending approval');
+    check('a question beats Working', pillOf([working, question]) === 'Awaiting input');
+    check('Working beats an exited agent', pillOf([exited, working]) === 'Working');
+    check('an exited agent beats a failed run', pillOf([failed, exited]) === 'Agent exited');
+    check('a failed run beats an unread one', pillOf([unread, failed]) === 'Failed');
+    check('idle members: no pill', pillOf([sdk('i1'), term('i2')]) === null);
+    check('a terminal row asking a question reads Awaiting input',
+      pillOf([term('t', { activity: 'working' }), term('tq', { activity: 'waiting', attention: 'question' })]) === 'Awaiting input');
+    check('a terminal permission prompt reads Pending approval',
+      pillOf([term('tp', { attention: 'permission_prompt' })]) === 'Pending approval');
+    check('completed members never draw a pill', pillOf([sdk('c', { status: 'completed', unseen_completion: true })]) === null);
+    T.inbox = true;
+    check('with threads.inbox on the labels are the inbox\'s', pillOf([question]) === 'Needs you');
+    T.inbox = false;
+
+    const list = [sdk('w', Object.assign({ group_id: 'g-1' }, WORKING_SDK)),
+      sdk('q', { group_id: 'g-1', activity: 'waiting', pending_request: { id: 'r', kind: 'user_input' } })];
+    T.render(list);
+    fold('Threads epic', 'Active');
+    check('the folded heading shows the count and the most urgent pill',
+      outline() === 'D:Active | G:Threads epic 2 Awaiting input folded');
+    fold('Threads epic', 'Active');
+  }
+
+  console.log('\ncrow#1826 group state is in the signature: joins, renames and folds repaint, idle polls don\'t');
+  {
+    T.render(grouped());
+    const head = heading('Threads epic', 'Active');
+    const rowOf = (name) => Array.from(sidebarEl.querySelectorAll('.session-row'))
+      .find((n) => n.querySelector('.name').textContent === name);
+    const row = rowOf('loose');
+    T.repaint(grouped());
+    check('an idle poll keeps the heading and row nodes', heading('Threads epic', 'Active') === head && rowOf('loose') === row);
+    const joined = grouped().map((s) => (s.id === 'loose' ? Object.assign({}, s, { group_id: 'g-2' }) : s));
+    T.repaint(joined);
+    // `loose` is the section's first row, so its group's heading now leads.
+    check('a join moves the row under its heading',
+      outline().startsWith('D:Active | G:Release 2 | R>loose | R>b | G:Threads epic 2 | R>a | R>c'));
+    check('…keeping its node, now indented', rowOf('loose') === row && row.classList.contains('in-group'));
+    T.setGroups(true, [{ id: 'g-1', name: 'Threads', origin: 'epic' }, G2]);
+    T.repaint(joined);
+    check('a rename repaints the heading', outline().includes('G:Threads 2 | R>a') && !outline().includes('Threads epic'));
+    T.setGroups(true, [G1, G2]);
+  }
+
+  console.log('\ncrow#1826 the flag and the groups come from list-sessions');
+  {
+    let flags = { 'threads.groups': true };
+    let groups = [G1];
+    const list = [term('a', { group_id: 'g-1' }), term('b')];
+    T.setRpc(async (method) => (method === 'list-sessions' ? { sessions: list, flags, groups } : {}));
+    await T.refreshSessions();
+    check('flags["threads.groups"] true draws the headings',
+      T.groupsOn === true && outline() === 'D:Active | G:Threads epic 1 | R>a | R:b');
+    groups = [{ id: 'g-1', name: 'Renamed', origin: 'epic' }];
+    await T.refreshSessions();
+    check('a renamed group repaints on the next poll', outline() === 'D:Active | G:Renamed 1 | R>a | R:b');
+    flags = { 'threads.groups': false };
+    await T.refreshSessions();
+    check('false turns them off at the next poll', T.groupsOn === false && outline() === 'D:Active | R:a | R:b');
+    flags = undefined;
+    groups = undefined;
+    await T.refreshSessions();
+    check('an older crowd with no flags or groups reads as off', T.groupsOn === false && T.groupList.length === 0);
+  }
+
+  console.log('\ncrow#1826 folded headings of deleted groups are forgotten');
+  {
+    T.setGroups(true, [G1, G2]);
+    T.render(grouped());
+    fold('Release', 'Active');
+    check('Release is folded', T.collapsedKeys.includes('Active|g-2'));
+    T.setGroups(true, [G1]);
+    check('a groups list without it forgets the fold', !T.collapsedKeys.includes('Active|g-2'));
+  }
+
+  console.log('\ncrow#1826 groups draw inside the Settled section (crow#1827) too');
+  {
+    T.setGroups(true, [G1, G2]);
+    T.settle = true;
+    const list = [
+      term('loose'),
+      term('a', { group_id: 'g-1' }),
+      term('parked', { group_id: 'g-1', settled_at: new Date(T0).toISOString() }),
+      term('parked-loose', { settled_at: new Date(T0).toISOString() }),
+    ];
+    T.settledExpanded(true);
+    T.render(list);
+    check('a settled member draws under its group\'s heading in Settled, above the loose settled rows',
+      outline() === 'D:Active | G:Threads epic 1 | R>a | R:loose | D:Settled | G:Threads epic 1 | R>parked | R:parked-loose');
+    T.settledExpanded(false);
+    T.render(list);
+    check('a folded Settled section draws no group heading',
+      outline() === 'D:Active | G:Threads epic 1 | R>a | R:loose | D:Settled');
+    T.settle = false;
+  }
+
+  console.log('\ncrow#1826 the row menu, the heading menu and multi-select');
+  {
+    T.setGroups(true, [G1, G2]);
+    const loose = term('loose');
+    const inOne = term('a', { group_id: 'g-1' });
+    check('a session in no group: Add to group…', T.menuLabels(loose).includes('Add to group…')
+      && !T.menuLabels(loose).includes('Remove from group'));
+    check('a session in a group: Move to group… and Remove from group',
+      T.menuLabels(inOne).includes('Move to group…') && T.menuLabels(inOne).includes('Remove from group')
+      && !T.menuLabels(inOne).includes('Add to group…'));
+    check('a review gets them too', T.menuLabels({ id: 'rv', kind: 'review', status: 'active' }).includes('Add to group…'));
+    check('a Manager doesn\'t', !T.menuLabels({ id: 'm', kind: 'manager', status: 'active' }).some((l) => /group/i.test(l)));
+
+    const calls = [];
+    T.setRpc(async (method, params) => {
+      calls.push([method, params]);
+      return method === 'list-sessions' ? { sessions: [inOne, loose], flags: { 'threads.groups': true }, groups: [G1, G2] } : {};
+    });
+    await T.menuItem(inOne, 'Remove from group').action();
+    check('Remove from group calls group-remove with the session',
+      JSON.stringify(calls[0]) === JSON.stringify(['group-remove', { session_ids: ['a'] }]));
+    check('…then refreshes the sidebar', calls.some(([m]) => m === 'list-sessions'));
+
+    calls.length = 0;
+    T.render([inOne, loose]);
+    T.menuItem(loose, 'Add to group…').action();
+    const picker = window.document.querySelector('.ctx-menu.group-picker');
+    const items = picker ? Array.from(picker.querySelectorAll('.ctx-item')).map((n) => n.textContent) : [];
+    check('Add to group… lists the groups and New group…', items.join(',') === 'Threads epic,Release,New group…');
+    if (picker) picker.querySelectorAll('.ctx-item')[1].onclick({ stopPropagation() {} });
+    await settle();
+    check('choosing one calls group-add with the group and the session',
+      JSON.stringify(calls[0]) === JSON.stringify(['group-add', { group_id: 'g-2', session_ids: ['loose'] }]));
+
+    T.menuItem(inOne, 'Move to group…').action();
+    const move = window.document.querySelector('.ctx-menu.group-picker');
+    const moveItems = move ? Array.from(move.querySelectorAll('.ctx-item')).map((n) => n.textContent) : [];
+    check('Move to group… leaves out the group it is in', !moveItems.includes('Threads epic') && moveItems.includes('Release'));
+    window.document.querySelectorAll('.ctx-menu').forEach((n) => n.remove());
+
+    T.render([inOne, term('c', { group_id: 'g-1' }), loose]);
+    heading('Threads epic', 'Active').querySelector('.group-more').onclick({ stopPropagation() {} });
+    const headMenu = window.document.querySelector('.ctx-menu');
+    check('a heading\'s menu renames and deletes the group', !!headMenu
+      && Array.from(headMenu.querySelectorAll('.ctx-item')).map((n) => n.textContent).join(',') === 'Rename group…,Delete group');
+    window.document.querySelectorAll('.ctx-menu').forEach((n) => n.remove());
+
+    T.render([inOne, term('c', { group_id: 'g-1' }), loose], { selecting: true });
+    const selAll = heading('Threads epic', 'Active').querySelector('.divider-selall');
+    check('in selection mode a heading has a select-all', !!selAll);
+    if (selAll) selAll.onclick({ stopPropagation() {} });
+    check('…that ticks its members only', T.selectedSessionIDs.has('a') && T.selectedSessionIDs.has('c')
+      && !T.selectedSessionIDs.has('loose'));
+    const bulk = sidebarEl.querySelector('.bulk-group');
+    check('the selection bar offers Group…', !!bulk && bulk.textContent === 'Group…');
+    calls.length = 0;
+    if (bulk) bulk.onclick();
+    const bulkPicker = window.document.querySelector('.ctx-menu.group-picker');
+    const release = bulkPicker && Array.from(bulkPicker.querySelectorAll('.ctx-item')).find((n) => n.textContent === 'Release');
+    if (release) release.onclick({ stopPropagation() {} });
+    await settle();
+    check('choosing a group adds every ticked session at once',
+      JSON.stringify(calls[0]) === JSON.stringify(['group-add', { group_id: 'g-2', session_ids: ['a', 'c'] }]));
+    window.document.querySelectorAll('.ctx-menu').forEach((n) => n.remove());
+    T.setGroups(false, [G1, G2]);
+    T.render([inOne, loose], { selecting: true });
+    check('no Group… with the flag off', !sidebarEl.querySelector('.bulk-group'));
   }
 
   T.inbox = false;
