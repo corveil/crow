@@ -627,6 +627,24 @@ struct StartWorkRunnerTests {
         #expect(result["step"] == .string("resolve_workspace"))
     }
 
+    /// crow#1861: the clone found through the workspace's worktrees is the
+    /// `--repo-path`; the new worktree still goes in the workspace folder.
+    @Test func aCloneFoundThroughWorktreesIsTheRepoPath() async {
+        let fake = FakeStartWorkIO()
+        fake.clones = ["/dev/Corveil": [StartWorkClone(
+            name: "acme-api", path: "/dev/elsewhere/acme-api",
+            remote: StartWorkRemote(host: "github.com", slug: "acme/api"),
+            found: .throughWorktrees(["/dev/Corveil/acme-api-12-old"]))]]
+        fake.setupResults = [Self.ok]
+        let result = await runner(fake).run(StartWorkRequest(url: Self.url))
+        #expect(result["status"] == .string("ok"))
+        let args = fake.call(0)
+        #expect(Self.value(args, "--workspace") == "Corveil")
+        #expect(Self.value(args, "--repo") == "acme-api")
+        #expect(Self.value(args, "--repo-path") == "/dev/elsewhere/acme-api")
+        #expect(Self.value(args, "--worktree-path") == "/dev/Corveil/acme-api-45-fix-tab-url-hash")
+    }
+
     @Test func aBadRuntimeIsRefused() async {
         let result = await runner(FakeStartWorkIO()).run(StartWorkRequest(url: Self.url, runtime: "docker"))
         #expect(result["step"] == .string("parse_args"))
