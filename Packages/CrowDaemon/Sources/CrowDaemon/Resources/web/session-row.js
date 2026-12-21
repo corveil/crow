@@ -31,9 +31,11 @@ function activityIndicator(s) {
 
 // `agent_state` from `list-sessions` (CROW-1475) says the session's agent is
 // gone: its pane fell back to a shell, or a relaunch never came up (CROW-1540).
-// Not shown for completed/archived sessions, whose panes are expected to idle.
+// Not shown for completed/archived sessions, whose panes are expected to idle,
+// nor for an SDK session whose idle runner crowd parked (`parked_at`,
+// crow#1818): it reads `idle`, and the next message starts a runner again.
 function agentExited(s) {
-  return s.agent_state === 'exited' && s.status !== 'completed' && s.status !== 'archived';
+  return s.agent_state === 'exited' && s.status !== 'completed' && s.status !== 'archived' && !s.parked_at;
 }
 
 // `Usage limit until 6:06 PM` from `list-sessions` `usage_limit` (CROW-1541).

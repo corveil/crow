@@ -204,6 +204,23 @@ struct ManagerSDKRuntimeTests {
         #expect(!f.runtime.starts.contains(done.id))
     }
 
+    @Test func crowdStartLeavesAParkedManagerParkedUntilItsNextInput() async throws {
+        let f = fixture()
+        defer { cleanUp(f) }
+        var parked = Session(name: "triage", kind: .manager, agentKind: .claudeCode, agentRuntime: .sdk)
+        parked.harnessConversationID = "conv-parked"
+        parked.agentParkedAt = Date(timeIntervalSince1970: 1_000)
+        f.appState.sessions = [parked]
+
+        f.service.ensureManagerSession(devRoot: f.devRoot)
+        _ = await f.service.awaitManagerLaunch(sessionID: AppState.managerSessionID)
+        #expect(f.runtime.starts == [AppState.managerSessionID], "the parked Manager's runner stays stopped")
+
+        _ = try await f.service.deliverToSDKManager(sessionID: parked.id, text: "next issue", origin: .workOnIssue)
+        #expect(f.runtime.starts.last == parked.id)
+        #expect(f.runtime.sent.map(\.text) == ["next issue"])
+    }
+
     @Test func nothingStartsBeforeCrowdHasReattachedThePreviousRunners() async throws {
         let f = fixture(ready: false)
         defer { cleanUp(f) }

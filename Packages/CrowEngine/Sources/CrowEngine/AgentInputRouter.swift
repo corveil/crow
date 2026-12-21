@@ -80,6 +80,10 @@ public enum AgentInputOrigin: String, Sendable, CaseIterable {
     /// prompts wait for a runner instead (``AgentInputHold/runnerDetached``),
     /// and the paths that start one themselves (Managers, job runs, reviews,
     /// restart recovery) do so before they deliver.
+    ///
+    /// A parked session (``Session/isAgentParked``, crow#1818) is the
+    /// exception: every origin starts its runner, since crowd stopped it only
+    /// to free memory and nothing else would ever bring it back.
     public var startsStoppedRunner: Bool { self == .operatorSend || self == .session }
 
     /// How the session's attention record counts an input from here
@@ -332,6 +336,14 @@ public final class AgentInputRouter {
         return info.state == .running && info.connected
     }
 
+    /// Whether crowd parked the session's idle runner (crow#1818) and none
+    /// runs now: ``deliver`` starts a new one on the same conversation for
+    /// any origin, so Crow's prompts go instead of waiting for a runner.
+    public func isParked(_ sessionID: UUID) -> Bool {
+        guard session(sessionID)?.isAgentParked == true else { return false }
+        return Self.restartable(runnerInfo(sessionID).state)
+    }
+
     /// Whether the route can take text now: the terminal's window is bound,
     /// or the runner is attached.
     public func canDeliver(sessionID: UUID) -> Bool {
@@ -353,9 +365,12 @@ public final class AgentInputRouter {
     /// an approval or question, or its usage limit is in force. All three
     /// read the runner's own board. Terminal sessions have their own holds
     /// (the usage limit and an exited agent), checked against the pane.
+    /// A parked session's prompt goes now: its delivery starts the runner.
     public func runtimeHold(sessionID: UUID) -> AgentInputHold? {
         let info = runnerInfo(sessionID)
-        guard info.state == .running, info.connected else { return .runnerDetached }
+        guard info.state == .running, info.connected else {
+            return isParked(sessionID) ? nil : .runnerDetached
+        }
         if !info.pendingRequests.isEmpty { return .requestPending }
         if info.usageLimitInForce(at: now()) != nil { return .usageLimit }
         return nil
@@ -385,7 +400,8 @@ public final class AgentInputRouter {
     /// it is archived. The operator's own message (`origin`
     /// ``AgentInputOrigin/startsStoppedRunner``) first starts a runner that
     /// was stopped, resuming the conversation, whatever the session's status
-    /// (crow#1685).
+    /// (crow#1685). So does any origin's message to a parked session
+    /// (``Session/isAgentParked``, crow#1818).
     ///
     /// `commandID` names an SDK message: a caller that retries passes the
     /// same id each time, so the runner applies it once. Nil mints one.
@@ -429,8 +445,8 @@ public final class AgentInputRouter {
             throw AgentInputError.sessionArchived(name: session.name, id: sessionID)
         }
         var info = runnerInfo(sessionID)
-        if origin.startsStoppedRunner, Self.restartable(info.state) {
-            info = try await startStoppedRunner(session, runtime: runtime)
+        if origin.startsStoppedRunner || session.isAgentParked, Self.restartable(info.state) {
+            info = try await startStoppedRunner(session, runtime: runtime, origin: origin)
         }
         guard info.state == .running, info.connected else { throw AgentInputError.runnerDetached(name: session.name) }
         guard info.pendingRequests.isEmpty else {
@@ -446,11 +462,13 @@ public final class AgentInputRouter {
         do {
             do {
                 try await send()
-            } catch AgentRuntimeError.notRunning where origin.startsStoppedRunner {
+            } catch AgentRuntimeError.notRunning
+                where origin.startsStoppedRunner || self.session(sessionID)?.isAgentParked == true {
                 // Stopped between the check and the send: crowd retired an
-                // idle completed session's runner just then. The message
-                // never reached it, so it goes to the new one under the same id.
-                _ = try await startStoppedRunner(session, runtime: runtime)
+                // idle completed session's runner, or parked an idle one
+                // (crow#1818), just then. The message never reached it, so
+                // it goes to the new one under the same id.
+                _ = try await startStoppedRunner(session, runtime: runtime, origin: origin)
                 try await send()
             }
         } catch let error as AgentInputError {
@@ -481,9 +499,9 @@ public final class AgentInputRouter {
 
     /// A runner in this state is started again for the operator's message:
     /// none runs, or the one that ran is on its way out (crowd retiring a
-    /// completed session's idle runner). The supervisor's `start` waits that
-    /// one out. A runner starting, reconnecting or being replaced comes back
-    /// on its own.
+    /// completed session's idle runner, or parking one). The supervisor's
+    /// `start` waits that one out. A runner starting, reconnecting or being
+    /// replaced comes back on its own.
     nonisolated static func restartable(_ state: AgentRunnerState) -> Bool {
         state == .stopped || state == .stopping
     }
@@ -499,17 +517,28 @@ public final class AgentInputRouter {
             throw AgentInputError.sessionArchived(name: session.name, id: sessionID)
         }
         guard Self.restartable(runnerInfo(sessionID).state) else { return }
-        _ = try await startStoppedRunner(session, runtime: runtime)
+        _ = try await startStoppedRunner(session, runtime: runtime, origin: .operatorSend)
     }
 
-    /// Start the session's runner for the operator's message (crow#1685). It
-    /// resumes the session's conversation by id, and the session keeps its
-    /// status: a completed session stays completed, as a terminal session
-    /// does when you type to its agent.
-    private func startStoppedRunner(_ session: Session, runtime: any AgentRuntimeControl) async throws -> AgentRunnerInfo {
-        CrowLog.info("[AgentInput] starting the stopped SDK runner of \(session.status.rawValue) session \(session.id.uuidString) for the operator's message")
+    /// Start the session's runner for a message (crow#1685): the operator's,
+    /// or any origin's to a parked session (crow#1818). It resumes the
+    /// session's conversation by id, and the session keeps its status: a
+    /// completed session stays completed, as a terminal session does when you
+    /// type to its agent. The supervisor clears the park once it runs.
+    private func startStoppedRunner(
+        _ session: Session, runtime: any AgentRuntimeControl, origin: AgentInputOrigin
+    ) async throws -> AgentRunnerInfo {
+        let why = session.isAgentParked ? "parked" : "stopped"
+        CrowLog.info("[AgentInput] starting the \(why) SDK runner of \(session.status.rawValue) session \(session.id.uuidString) for a message (\(origin.rawValue))")
+        let started = ContinuousClock.now
         do {
-            return try await runtime.start(session: session.id)
+            let info = try await runtime.start(session: session.id)
+            // A wake's cost for the threads.idlePark trial's readout (crow#1818).
+            let elapsed = started.duration(to: .now)
+            let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+            CrowLog.info("[AgentInput] the \(why) SDK runner of session \(session.id.uuidString) started in "
+                + String(format: "%.1f", seconds) + "s")
+            return info
         } catch {
             CrowLog.info("[AgentInput] SDK session \(session.id.uuidString)'s runner didn't start: \(error.localizedDescription)")
             throw AgentInputError.runnerNotStarted(name: session.name, why: error.localizedDescription)

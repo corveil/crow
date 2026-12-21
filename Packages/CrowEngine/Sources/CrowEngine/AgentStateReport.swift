@@ -77,7 +77,7 @@ public enum AgentStateReport {
     /// `get-session` alike. Terminal sessions never have them.
     public static let runtimeFieldNames = [
         "pending_request", "doing_now", "running_subagents", "background_tasks", "last_error_class",
-        "working_since", "latest_run_completed_at", "unseen_completion",
+        "working_since", "latest_run_completed_at", "unseen_completion", "parked_at",
     ]
 
     /// The SDK session's derived status as crowd last published it, or nil
@@ -93,22 +93,28 @@ public enum AgentStateReport {
     ///   reads as `starting` (not ready for input), never as `exited`: a
     ///   runner that is reattaching may be mid-turn;
     /// - after, the session has had no runner and no events (created, never
-    ///   started), so it reads as having no runner (`exited`).
+    ///   started), so it reads as having no runner (`exited`), unless crowd
+    ///   parked its runner (crow#1818), which reads as `idle`.
     public static func runtimeStatus(
         for session: Session, appState: AppState, now: Date = Date()
     ) -> RuntimeSessionStatus {
         publishedRuntimeStatus(for: session, appState: appState)
             ?? RuntimeSessionStatus.derive(
-                .init(runner: appState.runtimeStatusPublishing ? .gone : .starting), now: now)
+                .init(runner: appState.runtimeStatusPublishing
+                    ? RuntimeSessionStatusPublisher.phase(.gone, session: session) : .starting),
+                now: now)
     }
 
     /// `agent_state` from the runtime, `agent_terminal_id` always null (the
     /// agent runs in a detached runner, not a pane), and the runtime fields.
+    /// `parked_at` is when crowd parked the session's idle runner
+    /// (crow#1818), null unless it is parked now.
     static func runtimeFields(for session: Session, appState: AppState, now: Date) -> [String: JSONValue] {
         let status = runtimeStatus(for: session, appState: appState, now: now)
         let hook = appState.existingHookState(for: session.id)
         let fmt = ISO8601DateFormatter()
         fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let parkedAt = session.isAgentParked ? session.agentParkedAt : nil
         return [
             "agent_state": .string(status.agentState.rawValue),
             "last_prompt_at": hook?.lastPromptAt.map { .string(fmt.string(from: $0)) } ?? .null,
@@ -122,6 +128,7 @@ public enum AgentStateReport {
             "working_since": status.workingSince.map { .string($0) } ?? .null,
             "latest_run_completed_at": status.latestRunCompletedAt.map { .string($0) } ?? .null,
             "unseen_completion": .bool(status.unseenCompletion(since: session.lastVisitedAt ?? session.createdAt)),
+            "parked_at": parkedAt.map { .string(fmt.string(from: $0)) } ?? .null,
         ]
     }
 

@@ -91,9 +91,10 @@ public enum AgentWait {
         public var isSDK: Bool { agentRuntime == "sdk" }
 
         /// An SDK session whose runner has stopped, or is stopping (a
-        /// completed session left idle): `crow send` to its agent starts a
-        /// new runner on the same conversation before the message goes
-        /// (crow#1685), so there is no agent to wait for first.
+        /// completed session left idle, or a parked one, crow#1818): `crow
+        /// send` to its agent starts a new runner on the same conversation
+        /// before the message goes (crow#1685), so there is no agent to wait
+        /// for first.
         public var startsOnSend: Bool { isSDK && (runnerState == "stopped" || runnerState == "stopping") }
 
         /// An SDK session's agent is still in a turn: its runner says a turn

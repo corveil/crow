@@ -200,6 +200,15 @@ public struct Session: Identifiable, Codable, Sendable {
     // written before it existed, and a wrong-typed value reads as nil.
     public var experimentOverrides: [String: Bool]?
 
+    // When crowd parked this SDK session's idle runner (crow#1818, the
+    // `threads.idlePark` trial): it stopped the runner and its `claude` to
+    // free their memory, and the next input that must reach the agent starts
+    // a new runner on the same conversation. Kept here so a parked session
+    // still reads as parked after a crowd restart; cleared once a runner
+    // starts. Read it through ``isAgentParked``. Nil on every row written
+    // before it existed, and a wrong-typed value reads as nil.
+    public var agentParkedAt: Date?
+
     // The session whose agent created this one (crow#1820): the Manager whose
     // `/crow-workspace` made a work session, the session that ran `crow
     // create-manager` or `crow start-review`, a stdio MCP caller's session.
@@ -234,6 +243,16 @@ public struct Session: Identifiable, Codable, Sendable {
     /// Whether this session is a Manager (orchestration) session. Managers run
     /// Claude Code in the devRoot and are excluded from PR/issue tracking.
     public var isManager: Bool { kind == .manager }
+
+    /// Whether crowd parked this SDK session's idle runner (crow#1818) and the
+    /// session is still open: it reads as idle, not exited, and any input that
+    /// must reach its agent, Crow's own prompts included, starts a new runner
+    /// on the same conversation. A completed or archived session keeps the
+    /// rules it had before parking existed, whatever ``agentParkedAt`` says,
+    /// and so does one moved back to the terminal runtime.
+    public var isAgentParked: Bool {
+        agentParkedAt != nil && agentRuntime == .sdk && status != .completed && status != .archived
+    }
 
     /// Short label for the session's ticket badge/chip, or `nil` when no ticket
     /// is attached. Jira tickets have no standalone numeric id, so prefer the
@@ -431,6 +450,7 @@ public struct Session: Identifiable, Codable, Sendable {
         harnessConversationHistory: [HarnessConversationRef] = [],
         launchedGateway: LaunchedGateway? = nil,
         experimentOverrides: [String: Bool]? = nil,
+        agentParkedAt: Date? = nil,
         parentSessionID: UUID? = nil
     ) {
         self.id = id
@@ -471,6 +491,7 @@ public struct Session: Identifiable, Codable, Sendable {
         self.harnessConversationHistory = harnessConversationHistory
         self.launchedGateway = launchedGateway
         self.experimentOverrides = experimentOverrides
+        self.agentParkedAt = agentParkedAt
         self.parentSessionID = parentSessionID
     }
 
@@ -534,6 +555,7 @@ public struct Session: Identifiable, Codable, Sendable {
             [HarnessConversationRef].self, forKey: .harnessConversationHistory) ?? []
         launchedGateway = try container.decodeIfPresent(LaunchedGateway.self, forKey: .launchedGateway)
         experimentOverrides = (try? container.decodeIfPresent([String: Bool].self, forKey: .experimentOverrides)) ?? nil
+        agentParkedAt = (try? container.decodeIfPresent(Date.self, forKey: .agentParkedAt)) ?? nil
         // Tolerant: absent or a wrong type reads as no parent (crow#1820).
         parentSessionID = (try? container.decodeIfPresent(UUID.self, forKey: .parentSessionID)) ?? nil
         mcpWritesBlocked = try container.decodeIfPresent(Bool.self, forKey: .mcpWritesBlocked) ?? false

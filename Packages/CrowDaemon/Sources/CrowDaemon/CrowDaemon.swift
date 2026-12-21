@@ -536,7 +536,9 @@ public enum CrowDaemon {
             sink: agentRuntimeSink,
             sessions: .live(
                 appState: appState, store: store, sessionService: sessionService,
-                telemetryPort: telemetryPort, devRoot: options.devRoot, eventHub: eventHub),
+                telemetryPort: telemetryPort, devRoot: options.devRoot, eventHub: eventHub,
+                autoRespond: autoRespond, agentEvents: agentEventHub,
+                agentEventStore: agentEventStore.store),
             tools: { await AgentRuntimeSupervisor.liveTools(status: agentRuntimeStatus) },
             crowdVersion: buildInfo.version,
             log: { CrowLog.info("[crowd] \($0)") })

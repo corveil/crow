@@ -211,11 +211,13 @@ public enum EngineMCPGuard {
     /// Why an MCP write can't reach this SDK session's agent now: no runner is
     /// attached, or, for a new message (`answering` false), it waits on an
     /// approval or a question, which the operator or `answer_question` /
-    /// `approve_request` answer first, or it is at its usage limit.
+    /// `approve_request` answer first, or it is at its usage limit. A new
+    /// message to a parked session (crow#1818) goes: its delivery starts the
+    /// runner. An answer doesn't: a parked runner holds no request.
     static func runtimeRefusal(
         session: Session, router: AgentInputRouter, tool: String, answering: Bool = false
     ) throws {
-        guard router.runnerAttached(session.id) else {
+        guard router.runnerAttached(session.id) || (!answering && router.isParked(session.id)) else {
             throw Refusal(message:
                 "\(tool) can't reach session \(session.name): its SDK runner isn't attached. Try again once it is running.")
         }

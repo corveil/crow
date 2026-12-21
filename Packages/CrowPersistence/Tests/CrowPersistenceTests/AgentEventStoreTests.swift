@@ -624,6 +624,34 @@ import Testing
         #expect(status == [["waiting", "turn:claude:0a1b2c3d-5555-4a6b-8c7d-000000000006"]])
     }
 
+    /// crow#1818: crowd reads back the scheduling calls a runner made before
+    /// a restart, oldest first, and only those tools'.
+    @Test func toolCallsReadsTheNamedToolsCallsInOrder() async throws {
+        let store = try AgentEventStore.inMemory()
+        let at = "2026-12-08T20:00:00.000Z"
+        func call(_ id: String, _ tool: String, _ output: String) -> AgentRuntimeEventBody {
+            .itemUpserted(AgentRuntimeItem(
+                itemID: id, turnID: "turn:1", kind: .toolCall, status: .completed, completedAt: at,
+                toolName: tool, input: .object(["cron": .string("0 * * * *")]), outputText: output))
+        }
+        let events: [AgentRuntimeEvent] = [
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "turn:1", status: .running)),
+            call("item:cron", "CronCreate", "Scheduled recurring job aaaa1111"),
+            call("item:bash", "Bash", "ok"),
+            call("item:wake", "ScheduleWakeup", "(in 600s)"),
+            .itemUpserted(AgentRuntimeItem(
+                itemID: "item:text", turnID: "turn:1", kind: .assistantMessage, status: .completed, text: "CronCreate")),
+        ].map { AgentRuntimeEvent(sessionID: Self.session, at: at, body: $0) }
+        try await store.append(session: Self.session, events: Self.inputs(events, prefix: "sched"))
+
+        let calls = try await store.toolCalls(session: Self.session, named: ["ScheduleWakeup", "CronCreate", "CronDelete"])
+        #expect(calls.map(\.itemID) == ["item:cron", "item:wake"])
+        #expect(calls.first?.outputText == "Scheduled recurring job aaaa1111")
+        #expect(calls.first?.input?["cron"]?.stringValue == "0 * * * *")
+        #expect(try await store.toolCalls(session: UUID(), named: ["CronCreate"]).isEmpty)
+        #expect(try await store.toolCalls(session: Self.session, named: []).isEmpty)
+    }
+
     /// Restart recovery's read (#1625): status, newest turns first, the latest
     /// turn's requests whatever their status, and the active turn's open items.
     @Test func theRecoveryViewShowsWhatADeadRunnerLeftOpen() async throws {
