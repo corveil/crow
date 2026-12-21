@@ -555,9 +555,10 @@ function el(tag, className, text) {
   return node;
 }
 
-// The animated particle crow (CROW-1469), built once and re-appended on every
-// render: `root.innerHTML = ''` only detaches it, so the canvas keeps its one
-// WebGL context and the formation isn't replayed on each poll. The <img> of
+// The animated particle crow (CROW-1469), built once and kept: the sidebar
+// reconciles in place (crow#1858) and even a forced rebuild re-appends this
+// same node, so the canvas keeps its one WebGL context and the formation isn't
+// replayed on each poll. The <img> of
 // /brand.svg inside is the fallback when WebGL is unavailable.
 let sidebarBrandNode = null;
 function sidebarBrandmark() {
@@ -575,34 +576,28 @@ function sidebarBrandmark() {
   return host;
 }
 
-// Signature of everything the sidebar renders — used to skip rebuilds when the
-// poll returns identical data (avoids the repaint/layout jump).
+// The sidebar is reconciled in place, not torn down (crow#1858). Each piece of
+// it (the brand mark, the top stack, the bulk bar, each divider, each session
+// row, the footer) is a keyed node with its own signature, built from only
+// what that piece draws. A render builds the pieces whose signature changed,
+// moves the ones whose place changed, removes the ones that left, and leaves
+// every other node alone, so a pulsing dot keeps its phase while another
+// agent's `doing_now` or token count ticks. Before this, any change to one
+// whole-sidebar signature rebuilt every row, and restarted every animation,
+// several times a second while agents worked.
+//
+// `lastSidebarSig` is the whole layout's signature, to skip a render that
+// would change nothing. Setting it to null forces a full rebuild: every keyed
+// node is dropped and built again (the manager drag, the recording toggle,
+// grid pins, boot recovery).
 let lastSidebarSig = null;
+// key → { node, sig } for the nodes the last render placed.
+let sidebarNodes = new Map();
 
-// `liveById` as the sidebar sees it: without `analytics` (#1772). The rows
-// never draw it (that's the detail header's strip), and its cost, tokens and
-// durations move on nearly every 4s tick while an agent works, so leaving it
-// in rebuilt the whole sidebar, and restarted every pulsing dot, on the beat.
-function sidebarLiveView() {
-  const view = {};
-  for (const id of Object.keys(liveById)) {
-    const live = liveById[id];
-    if (live && typeof live === 'object' && 'analytics' in live) {
-      const rest = Object.assign({}, live);
-      delete rest.analytics;
-      view[id] = rest;
-    } else {
-      view[id] = live;
-    }
-  }
-  return view;
-}
-// `list-sessions` rows as the sidebar sees them: without `context.idle_seconds`
-// (crow#1799). The daemon works it out against its own clock on every call, so
-// it differs on every poll, and leaving it in rebuilt the whole sidebar, and
-// restarted every pulsing dot, at least every 10 s. No row draws it: the
-// debug-mode context badge reads `last_request_at` instead (session-row.js).
-// `cache_expired` stays, so a cache going cold still repaints its badge.
+// `list-sessions` rows without `context.idle_seconds` (crow#1799). The daemon
+// works it out against its own clock on every call, so it differs on every
+// poll. refreshSessions compares this view to decide whether the payload
+// changed (and the sidebar cache is worth rewriting).
 function sessionsSignatureView(list) {
   return (list || []).map((s) => {
     const c = s && s.context;
@@ -612,30 +607,28 @@ function sessionsSignatureView(list) {
     return Object.assign({}, s, { context });
   });
 }
-function sidebarSignature(now) {
-  // `recording` (debug mode, CROW-1423) is folded in by recordingSignatureView,
-  // which drops its relative-time text unless the row is expanded.
-  const view = sessionsSignatureView(sessions);
-  const rows = uiConfig.debugMode
-    ? view.map((s) => (s.recording ? Object.assign({}, s, { recording: undefined }) : s))
-    : view;
+
+// The top stack's signature (CROW-917): the Tickets card, the nav pills and
+// their badges, the primary Manager pill, and the icon column. Session rows
+// are not in it: each row has its own (sessionRowSignature).
+function sidebarSignature() {
+  const primary = sessions.find(isPrimaryManager);
+  let manager = null;
+  if (primary) {
+    const ind = activityIndicator(primary);
+    const rec = recordingRowView(primary);
+    manager = [primary.id, selectedId === primary.id, ind.color, !!ind.pulse,
+      !!liveFor(primary.id).remote_control_active, rec && rec.slice(0, 3)];
+  }
   return JSON.stringify([
-    sessionsLoaded, sidebarCacheHit, rows, recordingSignatureView(sessions), sidebarLiveView(), selectedId, selectedBoard,
-    selectionMode, [...selectedSessionIDs],
-    uiConfig.hideSessionDetails,
-    uiConfig.debugMode,
-    // The Working shelf (crow#1819): the flag, the fold, and which terminal
-    // rows are held there, so a hold ending repaints with no new data.
-    threadsInboxOn, threadsInboxOn && workingCollapsed,
-    threadsInboxOn ? heldOnShelf(now != null ? now : Date.now()) : null,
-    gridPinnedIds,
+    selectedBoard, manager,
     boardData.tickets && boardData.tickets.counts,
     boardData.tickets && boardData.tickets.done_last_24h,
     boardData.reviews && boardData.reviews.unseen,
-    boardData.scratch && (boardData.scratch.todos || []).length,
+    scratchOpenCount(),
     // The Inbox's count (crow#1714): its requests aren't in `sessions`. And
     // whether its pill shows, which follows the SDK runtime flag: a flag
-    // flipped by `loadUIConfig` must repaint the sidebar.
+    // flipped by `loadUIConfig` must repaint the top stack.
     typeof inboxCount === 'function' ? inboxCount() : 0,
     typeof inboxOffered === 'function' ? inboxOffered() : false,
     // The bell's unread badge (CROW-909) — not store-backed, so name it here so
@@ -643,7 +636,152 @@ function sidebarSignature(now) {
     notifUnreadCount(),
     // The ↻ spins off this, and the local half isn't in `boardData` (CROW-771).
     ticketsRefreshing(),
+    selectionMode,
+    !!uiConfig.debugMode,
   ]);
+}
+
+// What the sidebar should hold, in order: `{ key, sig, build, patch }` per
+// node. `build` makes a fresh node; `patch`, when given, updates a kept one
+// with what its signature leaves out.
+function sidebarPlan(now) {
+  const plan = [];
+  const keys = new Map();
+  const add = (key, sig, build, patch) => {
+    // A key twice (a repeated title) gets a suffix, so neither steals the
+    // other's node.
+    const n = keys.get(key) || 0;
+    keys.set(key, n + 1);
+    plan.push({ key: n ? key + '#' + n : key, sig, build, patch });
+  };
+  const addRow = (s, drag) => add('row:' + s.id, sessionRowSignature(s) + (drag ? '|drag' : ''), () => {
+    const row = sessionRow(s);
+    if (drag) attachExtraManagerDrag(row, s);
+    return row;
+  }, (node) => patchSessionRow(node, s));
+  const allSelected = (ids) => !!ids.length && ids.every((id) => selectedSessionIDs.has(id));
+
+  add('brand', '', sidebarBrandmark);
+  // Two-column sidebar top (CROW-917): a left stack [tickets → Reviews/Scorecard
+  // → Manager] over a far-right column of four stacked icon buttons
+  // [bell, gear, +, select], grouped and centered in the column (CROW-922).
+  add('top', sidebarSignature(), () => {
+    const top = el('div', 'sidebar-top');
+    top.appendChild(sidebarLeftStack());
+    top.appendChild(sidebarIconColumn());
+    return top;
+  });
+  if (selectionMode) add('bulk', String(selectedSessionIDs.size), bulkActionBar);
+
+  // Cold start only: structured skeleton rows so the left pane isn't blank
+  // while list-sessions is in flight. A cached empty workspace keeps the
+  // remembered "No sessions" state instead of shimmering (CROW-613).
+  if (!sessionsLoaded && !sessions.length && !sidebarCacheHit) {
+    add('skeleton-divider', '', () => el('div', 'divider', 'Active'));
+    for (let i = 0; i < 4; i++) {
+      add('skeleton:' + i, String(!!uiConfig.hideSessionDetails), () => skeletonRow(i));
+    }
+    add('footer', '', sidebarStatusFooter);
+    return plan;
+  }
+
+  // Extra Managers render as rows, no section header. The primary is the nav
+  // pill (`isPrimaryManager`), not "first manager in the array" — a drop must
+  // not be able to move the pill onto a different session (CROW-1294).
+  const extras = extraManagersOf(sessions);
+  const drag = !selectionMode && extras.length > 1;
+  for (const m of extras) addRow(m, drag);
+
+  let shown = 0;
+  for (const { title, rows, allIds } of groupSessions(sessions, now)) {
+    const selection = selectionMode ? [allIds, allSelected(allIds)] : null;
+    if (title === WORKING_TITLE) {
+      add('divider:' + title, JSON.stringify([rows.length, workingCollapsed, selection]),
+        () => workingShelfHeader(rows.length, allIds));
+      // A folded shelf still counts: its sessions exist, so no "No sessions".
+      shown += rows.length;
+      if (workingCollapsed) continue;
+      for (const s of rows) addRow(s, false);
+      continue;
+    }
+    add('divider:' + title, JSON.stringify([selection]),
+      () => (selectionMode ? sectionHeader(title, allIds) : el('div', 'divider', title)));
+    for (const s of rows) { addRow(s, false); shown++; }
+  }
+  const anyManager = extras.length > 0 || sessions.some(isPrimaryManager);
+  if ((sessionsLoaded || sidebarCacheHit) && !shown && !anyManager) {
+    add('empty', '', () => el('div', 'empty', 'No sessions'));
+  }
+  // Last child: the phone-width status bar (CROW-1584), hidden on desktop.
+  add('footer', '', sidebarStatusFooter);
+  return plan;
+}
+
+// Which of `positions` (each node's current index among the root's children,
+// -1 for a new node) can stay where it is: a longest increasing run. Every
+// other node is moved, and moving a node restarts its animations, so this
+// moves as few as it can.
+function sidebarStayMask(positions) {
+  const tails = [];      // tails[k]: smallest position ending a run of length k+1
+  const tailAt = [];     // tailAt[k]: the plan index of that position
+  const prev = new Array(positions.length).fill(-1);
+  for (let i = 0; i < positions.length; i++) {
+    const v = positions[i];
+    if (v < 0) continue;
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (tails[mid] < v) lo = mid + 1; else hi = mid;
+    }
+    tails[lo] = v;
+    tailAt[lo] = i;
+    prev[i] = lo > 0 ? tailAt[lo - 1] : -1;
+  }
+  const stay = new Array(positions.length).fill(false);
+  for (let k = tailAt.length ? tailAt[tailAt.length - 1] : -1; k >= 0; k = prev[k]) stay[k] = true;
+  return stay;
+}
+
+// Make `root` hold the plan's nodes in order, reusing every node whose
+// signature is unchanged. Returns how many nodes it built, moved and removed.
+function reconcileSidebar(root, plan) {
+  const before = sidebarNodes;
+  const after = new Map();
+  let built = 0;
+  let rowsBuilt = 0;
+  const nodes = plan.map((item) => {
+    const had = before.get(item.key);
+    let node;
+    if (had && had.sig === item.sig && had.node.parentNode === root) {
+      node = had.node;
+      if (item.patch) item.patch(node);
+    } else {
+      node = item.build();
+      built++;
+      if (item.key.startsWith('row:')) rowsBuilt++;
+    }
+    after.set(item.key, { node, sig: item.sig });
+    return node;
+  });
+  const wanted = new Set(nodes);
+  let removed = 0;
+  for (const child of Array.from(root.childNodes)) {
+    if (!wanted.has(child)) { root.removeChild(child); removed++; }
+  }
+  const at = new Map(Array.from(root.childNodes, (n, i) => [n, i]));
+  const stay = sidebarStayMask(nodes.map((n) => (at.has(n) ? at.get(n) : -1)));
+  let moved = 0;
+  let anchor = null;
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    if (!stay[i]) {
+      if (at.has(nodes[i])) moved++;
+      root.insertBefore(nodes[i], anchor);
+    }
+    anchor = nodes[i];
+  }
+  sidebarNodes = after;
+  return { built, rowsBuilt, moved, removed };
 }
 
 function renderSidebar() {
@@ -657,66 +795,28 @@ function renderSidebar() {
     lastSidebarSig = null;
     return;
   }
-  const sig = sidebarSignature(now);
-  if (sig === lastSidebarSig) return; // nothing changed — don't repaint
-  lastSidebarSig = sig;
-  // crow#1801: rebuilds per diagnostic snapshot.
-  if (window.crowDiag) window.crowDiag.count('sidebar_renders');
   // The phone's ☰ carries the Inbox's count while the sidebar is hidden.
   if (typeof renderInboxBadge === 'function') renderInboxBadge();
   const root = document.getElementById('sidebar');
-  root.innerHTML = '';
-
-  root.appendChild(sidebarBrandmark());
-
-  // Two-column sidebar top (CROW-917): a left stack [tickets → Reviews/Scorecard
-  // → Manager] over a far-right column of four stacked icon buttons
-  // [bell, gear, +, select], grouped and centered in the column (CROW-922).
-  const top = el('div', 'sidebar-top');
-  top.appendChild(sidebarLeftStack());
-  top.appendChild(sidebarIconColumn());
-  root.appendChild(top);
-  if (selectionMode) root.appendChild(bulkActionBar());
-
-  // Cold start only: structured skeleton rows so the left pane isn't blank
-  // while list-sessions is in flight. A cached empty workspace keeps the
-  // remembered "No sessions" state instead of shimmering (CROW-613).
-  if (!sessionsLoaded && !sessions.length && !sidebarCacheHit) {
-    root.appendChild(el('div', 'divider', 'Active'));
-    for (let i = 0; i < 4; i++) root.appendChild(skeletonRow(i));
-    root.appendChild(sidebarStatusFooter());
+  const plan = sidebarPlan(now);
+  const sig = JSON.stringify(plan.map((item) => [item.key, item.sig]));
+  if (lastSidebarSig === null) sidebarNodes = new Map(); // forced: build every node again
+  else if (sig === lastSidebarSig && plan.every((item) => {
+    const had = sidebarNodes.get(item.key);
+    return had && had.node.parentNode === root;
+  })) {
+    // Nothing the sidebar draws changed: only bring kept rows' tooltips up to date.
+    for (const item of plan) if (item.patch) item.patch(sidebarNodes.get(item.key).node);
     return;
   }
-
-  // Extra Managers render as rows, no section header. The primary is the nav
-  // pill (`isPrimaryManager`), not "first manager in the array" — a drop must
-  // not be able to move the pill onto a different session (CROW-1294).
-  const extras = extraManagersOf(sessions);
-  for (const m of extras) {
-    const row = sessionRow(m);
-    if (!selectionMode && extras.length > 1) attachExtraManagerDrag(row, m);
-    root.appendChild(row);
+  lastSidebarSig = sig;
+  const { built, rowsBuilt, moved, removed } = reconcileSidebar(root, plan);
+  // crow#1801 / crow#1858: renders that changed the sidebar's DOM, and how
+  // many session rows they built, per diagnostic snapshot.
+  if (window.crowDiag && (built || moved || removed)) {
+    window.crowDiag.count('sidebar_renders');
+    if (rowsBuilt) window.crowDiag.count('sidebar_rows_rebuilt', rowsBuilt);
   }
-
-  let shown = 0;
-  for (const { title, rows, allIds } of groupSessions(sessions, now)) {
-    if (title === WORKING_TITLE) {
-      root.appendChild(workingShelfHeader(rows.length, allIds));
-      // A folded shelf still counts: its sessions exist, so no "No sessions".
-      shown += rows.length;
-      if (workingCollapsed) continue;
-      for (const s of rows) root.appendChild(sessionRow(s));
-      continue;
-    }
-    root.appendChild(selectionMode ? sectionHeader(title, allIds) : el('div', 'divider', title));
-    for (const s of rows) { root.appendChild(sessionRow(s)); shown++; }
-  }
-  const anyManager = extras.length > 0 || sessions.some(isPrimaryManager);
-  if ((sessionsLoaded || sidebarCacheHit) && !shown && !anyManager) {
-    root.appendChild(el('div', 'empty', 'No sessions'));
-  }
-  // Last child: the phone-width status bar (CROW-1584), hidden on desktop.
-  root.appendChild(sidebarStatusFooter());
 }
 
 // The primary Manager is the nav pill. `is_primary_manager` is authoritative.

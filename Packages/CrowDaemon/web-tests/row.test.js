@@ -17,6 +17,7 @@ const epilogue = `
   tickSdkElapsed(now){ return tickSdkElapsed(now); },
   get sdkTimer(){ return sdkElapsedTimer; },
   renderSidebar(){ return renderSidebar(); },
+  rowSig(s){ return sessionRowSignature(s); },
   sidebarSignature(){ return sidebarSignature(); },
   set sessions(v){ sessions = v; sessionsLoaded = true; },
   get sessionsRaw(){ return sessions; },
@@ -388,30 +389,35 @@ check('Manager rows show it too', !!cb);
 T.debugMode = false;
 
 // crow#1799: `list-sessions` recomputes `context.idle_seconds` on every call.
-// It must not change the sidebar signature (that rebuilt every row, and
-// restarted every pulsing dot, on each 10 s poll), in or out of debug mode.
-console.log('\nSidebar signature ignores idle_seconds (crow#1799):');
+// It must not change a row's signature (that rebuilt every row, and restarted
+// every pulsing dot, on each 10 s poll), in or out of debug mode. crow#1858:
+// the signature holds only what the row draws, so neither do `doing_now`, the
+// exact token count or `last_request_at`; the rounded badge text and the cache
+// going cold on a large context do, and only in debug mode, where it's drawn.
+console.log('\nRow signature holds only what the row draws (crow#1799, crow#1858):');
 {
-  const ctxOf = (idle) => ({ tokens: 42000, large: false, cache_expired: false,
-    last_request_at: '2026-12-19T20:00:00Z', idle_seconds: idle, cache_ttl_seconds: 3600 });
-  const payload = (idle, extra) => [
-    { ...SESSION, context: ctxOf(idle), ...(extra || {}) },
-    { ...SESSION, id: 'sess-2', name: 'no-context' },
-  ];
+  const ctxOf = (idle, extra) => ({ tokens: 42000, large: true, cache_expired: false,
+    last_request_at: '2026-12-19T20:00:00Z', idle_seconds: idle, cache_ttl_seconds: 3600, ...(extra || {}) });
+  const row = (ctx, extra) => ({ ...SESSION, context: ctx, ...(extra || {}) });
   for (const debug of [false, true]) {
     T.debugMode = debug;
     const tag = debug ? ' (debug mode)' : '';
-    T.sessions = payload(120);
-    const a = T.sidebarSignature();
-    T.sessions = payload(124);
-    check('two payloads differing only in idle_seconds sign the same' + tag, T.sidebarSignature() === a);
-    T.sessions = payload(124, { doing_now: 'Running the web tests' });
-    check('a doing_now change still changes the signature' + tag, T.sidebarSignature() !== a);
-    T.sessions = [{ ...SESSION, context: { ...ctxOf(4000), cache_expired: true } }, payload(0)[1]];
-    check('the cache going cold still changes the signature' + tag, T.sidebarSignature() !== a);
+    const a = T.rowSig(row(ctxOf(120)));
+    check('two payloads differing only in idle_seconds sign the same' + tag, T.rowSig(row(ctxOf(124))) === a);
+    check('a doing_now change does not change it' + tag,
+      T.rowSig(row(ctxOf(120), { doing_now: 'Running the web tests' })) === a);
+    check('a token count that rounds to the same text does not change it' + tag,
+      T.rowSig(row(ctxOf(120, { tokens: 42300, last_request_at: '2026-12-19T20:01:00Z' }))) === a);
+    check('nor does usage.used_tokens' + tag, T.rowSig(row(ctxOf(120), { usage: { used_tokens: 9001 } })) === a);
+    const cold = T.rowSig(row(ctxOf(4000, { cache_expired: true })));
+    const grown = T.rowSig(row(ctxOf(120, { tokens: 58000 })));
+    check(debug ? 'the cache going cold changes it (debug mode)' : 'the cache going cold does not (no badge outside debug mode)',
+      debug ? cold !== a : cold === a);
+    check(debug ? 'a token count whose text changes changes it (debug mode)' : 'nor a bigger context (no badge)',
+      debug ? grown !== a : grown === a);
   }
   T.debugMode = false;
-  T.sessions = payload(120);
+  T.sessions = [row(ctxOf(120))];
   check('the view leaves the session data itself alone', T.sessionsRaw[0].context.idle_seconds === 120);
 }
 
@@ -607,11 +613,11 @@ console.log('\nSidebar signature ignores idle_seconds (crow#1799):');
   const node = root.querySelector('.sdk-pill [data-since]');
   const rowNode = node && node.closest('.session-row');
   check('a working row arms one 1 s ticker', !!node && armed().length === 1);
-  const sigBefore = T.sidebarSignature();
+  const sigBefore = T.rowSig(T.sessionsRaw[0]);
   T.tickSdkElapsed(NOW.getTime() + 5000);
   check('a tick rewrites the time in place', node.textContent === '1m 10s' && rowNode.isConnected);
   T.tickSdkElapsed(NOW.getTime() + 6000);
-  check('the time is not row data: the signature does not change', T.sidebarSignature() === sigBefore);
+  check('the time is not row data: the signature does not change', T.rowSig(T.sessionsRaw[0]) === sigBefore);
   T.renderSidebar();
   check('so the next render keeps the same row node', root.querySelector('.session-row') === rowNode
     && node.textContent === '1m 11s');

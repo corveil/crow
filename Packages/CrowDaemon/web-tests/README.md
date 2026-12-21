@@ -198,21 +198,40 @@ exited agent left open; an idle row with no pill and a plain green dot; an
 interrupted run after a failure, and a completion already seen, showing no
 pill; the row's accent and tint following the pill; `formatElapsed`; one 1 s
 ticker shared by every Working row, rewriting the `[data-since]` text in place
-so `sidebarSignature` doesn't change and the row node survives the next
-render, stopping while the page is hidden and once no row is working; the bot
+so the row's signature (`sessionRowSignature`) doesn't change and the row
+node survives the next render, stopping while the page is hidden and once no row is working; the bot
 badge and its "N subagents running" label; no browser-side hold (the next
 payload after crowd's held Working shows at once, and drawing schedules no
 timeout); terminal rows still drawing through `activityIndicator`; and the
 `app.css` rules (the existing pulse, none under `prefers-reduced-motion`, a
 badge line that wraps rather than truncates).
 
-`context.idle_seconds` (crow#1799), which `list-sessions` recomputes on every
-call: two payloads differing only in it give the same `sidebarSignature`, in
-and out of debug mode, while a `doing_now` change or the cache going cold
-still changes it; `refreshSessions` doesn't count an idle-only poll as a
+The row signature holds only what the row draws (crow#1799, crow#1858): in
+and out of debug mode, payloads differing only in `context.idle_seconds`,
+`doing_now`, `context.tokens` with `last_request_at`, or `usage.used_tokens`
+give the same `sessionRowSignature`, while the cache going cold or the rounded
+token count moving changes it in debug mode only; `refreshSessions` doesn't count an idle-only poll as a
 change, so it doesn't rewrite the sidebar cache; and the debug-mode context
 badge works its idle and cache-warm text out from `last_request_at`, again
 whenever the tooltip is read.
+
+## `sidebar-reconcile.test.js` — the sidebar reconciles rows in place (crow#1858)
+
+Drives the real `renderSidebar` and asserts on DOM node identity. Coverage:
+with three SDK agents working, a change to one session's `doing_now`,
+`context.tokens`, `usage.used_tokens` or `agent_runner.live_tasks` keeps every
+row node, the brand mark and the top stack, counts no `sidebar_renders`, and
+sets the kept pill's tooltip to the new `doing_now`; thirty such polls render
+nothing; a `recording.transcripts.detail`-only change rebuilds nothing outside
+debug mode, and in debug mode only a drawn recording field rebuilds its one
+row; a real change (a rename) rebuilds only that row; a reorder moves nodes
+without rebuilding them; a removed row leaves while the rest stay; a section
+change lands the row in its new section; the Working shelf (crow#1819) keeps
+its rows on a tick and rebuilds only the row that leaves it and the shelf
+header; selection mode rebuilds only the rows whose selection changed; a
+forced rebuild rebuilds every row, keeps the one brand mark and counts one
+render; and the skeleton cold start gives way to rows on load, keeping the
+brand mark and the one footer as the last child.
 
 ## `rpc-timeout.test.js` — JSON-RPC deadlines + late responses (#931)
 
