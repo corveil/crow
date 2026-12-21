@@ -12,7 +12,8 @@
 #   .crow-eval/remotes/acme/widgets.git  a local bare repo: main, and PR #7's branch
 #   .crow-eval/calls.log             every fake call, in order (graders read it)
 #   $HOME/.zshrc, .bashrc, …         put .crow-eval/bin first on PATH. HOME is the
-#                                    run's own temporary home, never yours.
+#                                    run's own temporary home, never yours: it
+#                                    refuses your account's home before writing.
 # --dev-root  .claude/config.json naming one workspace, Acme, with the fakes as
 #             its crow and claude binaries, and an empty Acme/ folder
 # --repo DIR  a clone of acme/widgets at DIR ('.' for the workspace itself).
@@ -48,6 +49,32 @@ while [[ $# -gt 0 ]]; do
     *) echo "install.sh: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+
+# ─── refuse a real home ─────────────────────────────────────────────────────
+# This appends to the shell profiles in $HOME, so HOME must be a throwaway one,
+# as `claude plugin eval` gives a scaffold. Checked before anything is written.
+# Refused: no HOME, /, a HOME with a .ssh folder, and the account's own home as
+# the user database records it (not as $HOME says), resolved through symlinks.
+# CROW_EVAL_ACCOUNT_HOME stands in for that lookup in fakes_test.sh only.
+account_home() {
+  if [[ -n "${CROW_EVAL_ACCOUNT_HOME:-}" ]]; then printf '%s\n' "$CROW_EVAL_ACCOUNT_HOME"; return; fi
+  local user
+  user="$(id -un 2>/dev/null)" || return 1
+  [[ "$user" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+  local home
+  eval "home=~$user"  # tilde expansion of ~name reads the user database
+  [[ "$home" != "~$user" ]] || return 1
+  printf '%s\n' "$home"
+}
+resolved() { (cd "$1" 2>/dev/null && pwd -P) || printf '%s\n' "$1"; }
+refuse_home() {
+  echo "install.sh: HOME=${HOME:-} $1, and this writes shell profiles there; run it only from a case's scaffold_script under \`claude plugin eval --scaffold\`, which gives it a temporary HOME" >&2
+  exit 2
+}
+[[ -n "${HOME:-}" && "$HOME" != "/" ]] || refuse_home "is not a temporary home"
+[[ ! -d "$HOME/.ssh" ]] || refuse_home "has a .ssh folder, so it looks like a person's home"
+ACCOUNT_HOME="$(account_home)" || refuse_home "can't be checked against this account's home"
+[[ "$(resolved "$HOME")" != "$(resolved "$ACCOUNT_HOME")" ]] || refuse_home "is this account's own home"
 
 # Fixed identity and dates, and none of the operator's git config.
 export GIT_CONFIG_NOSYSTEM=1
@@ -99,11 +126,7 @@ rm -rf "$src"
 # ─── PATH ───────────────────────────────────────────────────────────────────
 # The run's Bash tool reads its shell profile from the run's HOME, so this puts
 # the fakes ahead of any real `crow` or `gh` for the agent and for every script
-# it starts. Refuse a HOME that looks like a person's: an eval run's has no .ssh.
-if [[ -z "${HOME:-}" || "$HOME" == "/" || -d "$HOME/.ssh" ]]; then
-  echo "install.sh: HOME=${HOME:-} looks like a real home directory, and this writes shell profiles there; run it only from a case's scaffold_script, or under a temporary HOME" >&2
-  exit 2
-fi
+# it starts. The guard at the top made sure HOME is not a person's.
 for rc in .zshenv .zshrc .bashrc .bash_profile .profile; do
   # shellcheck disable=SC2016  # $PATH is for the profile to expand, not this script
   printf '\n# crow skill evals: the fake crow and gh come first\nexport PATH="%s:$PATH"\n' "$STATE/bin" >> "$HOME/$rc"

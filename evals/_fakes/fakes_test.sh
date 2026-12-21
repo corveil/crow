@@ -16,9 +16,24 @@ ROOT="$(cd "$FAKES/../.." && pwd)"
 SETUP_SH="$ROOT/skills/crow-workspace/setup.sh"
 DIAGNOSE_SH="$ROOT/skills/crow-diagnose/diagnose.sh"
 
-TMP="$(mktemp -d)"
-TMP="$(cd "$TMP" && pwd -P)"
+# The trap deletes $TMP, so it must be a folder this run just made, and never
+# empty: `cd ""` stays put, which would make the caller's cwd $TMP. The template
+# keeps it under $TMPDIR, which a sandboxed session can write to. (A bare
+# `mktemp -d` on macOS ignores $TMPDIR.)
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/crow-fakes-test.XXXXXX")" \
+  || { echo "fakes_test: cannot make a temporary folder under ${TMPDIR:-/tmp}" >&2; exit 1; }
+TMP="$(cd "$TMP" && pwd -P)" || { echo "fakes_test: cannot enter $TMP" >&2; exit 1; }
+if [[ -z "$TMP" || "$TMP" == "/" || "$TMP" == "$(pwd -P)" || ! -d "$TMP" ]]; then
+  echo "fakes_test: refusing to use '$TMP' as a temporary folder" >&2
+  exit 1
+fi
 trap 'rm -rf "$TMP"' EXIT
+# The self-test below runs this script again with an unusable $TMPDIR, and it
+# must stop above. If it got this far, say so, and don't recurse.
+if [[ -n "${CROW_FAKES_TEST_NESTED:-}" ]]; then
+  echo "fakes_test: the nested run got past the temporary-folder guard" >&2
+  exit 3
+fi
 
 PASS=0
 FAIL=0
@@ -85,9 +100,31 @@ check "clone is on main" "main" "$(git -C "$WS/Acme/widgets" branch --show-curre
 check_match "PR #7's diff plants the inverted owner check" 'owner_id != user\.id' "$(cat "$WS/.crow-eval/fixtures/pr-7.diff")"
 check "the ticket standard is served" "0" "$(grep -q '^## ' "$WS/.crow-eval/fixtures/ticket-standard.md"; echo $?)"
 
-mkdir -p "$TMP/realhome/.ssh"
-check "install.sh refuses a real-looking HOME" "2" \
-  "$(cd "$TMP" && HOME="$TMP/realhome" bash "$FAKES/install.sh" >/dev/null 2>&1; echo $?)"
+# install.sh writes shell profiles into HOME, so it refuses a person's home
+# before it writes anything at all.
+mkdir -p "$TMP/realhome/.ssh" "$TMP/accthome" "$TMP/guardws"
+ln -s "$TMP/accthome" "$TMP/accthome-link"
+check "install.sh refuses a HOME with .ssh" "2" \
+  "$(cd "$TMP/guardws" && HOME="$TMP/realhome" bash "$FAKES/install.sh" >/dev/null 2>&1; echo $?)"
+check "install.sh refuses the account's own home" "2" \
+  "$(cd "$TMP/guardws" && CROW_EVAL_ACCOUNT_HOME="$TMP/accthome" HOME="$TMP/accthome" bash "$FAKES/install.sh" >/dev/null 2>&1; echo $?)"
+check "install.sh refuses it through a symlink too" "2" \
+  "$(cd "$TMP/guardws" && CROW_EVAL_ACCOUNT_HOME="$TMP/accthome" HOME="$TMP/accthome-link" bash "$FAKES/install.sh" >/dev/null 2>&1; echo $?)"
+check "a refused install wrote nothing" "" "$(find "$TMP/guardws" "$TMP/accthome" "$TMP/realhome" -mindepth 1 ! -path "$TMP/realhome/.ssh")"
+
+# fakes_test.sh itself: with no temporary folder it stops, and deletes nothing.
+mkdir -p "$TMP/selftest"; : > "$TMP/selftest/keep"
+check "fakes_test stops when mktemp fails, deleting nothing" "1 keep" \
+  "$(cd "$TMP/selftest" && CROW_FAKES_TEST_NESTED=1 TMPDIR="$TMP/selftest/missing" bash "$FAKES/fakes_test.sh" >/dev/null 2>&1; echo "$? $(ls)")"
+
+# The fake's footers are the real CLI's, for a session it can't name a model for.
+ATTRIBUTION_SWIFT="$ROOT/Packages/CrowCore/Sources/CrowCore/CrowAttribution.swift"
+for kind in review created; do
+  line="$(in_ws dev crow attribution --kind "$kind")"
+  phrase="${line#\[🐦‍⬛ }"; phrase="${phrase%Claude Code](https://github.com/corveil/crow)}"
+  check "fake attribution --kind $kind matches CrowAttribution.swift" "1" \
+    "$(grep -cF "\"[🐦‍⬛ ${phrase}\\(agentDisplayName)](\\(repoURL))\"" "$ATTRIBUTION_SWIFT")"
+done
 
 # ─── fakes never reach the network or a real CLI ────────────────────────────
 code() { grep -vE '^[[:space:]]*#' "$FAKES/$1"; } # the script without its comments

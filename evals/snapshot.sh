@@ -13,7 +13,15 @@
 set -euo pipefail
 
 root="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
-dest="${1:-$(mktemp -d)/corveil-stack}"
+if [[ $# -gt 0 ]]; then
+  dest="$1"
+else
+  # Not `$(mktemp -d)/…`: a failed mktemp would leave `/corveil-stack`.
+  base="$(mktemp -d "${TMPDIR:-/tmp}/corveil-stack-snapshot.XXXXXX")" \
+    || { echo "snapshot.sh: cannot make a temporary folder under ${TMPDIR:-/tmp}" >&2; exit 1; }
+  [[ -n "$base" && -d "$base" ]] || { echo "snapshot.sh: mktemp gave no folder" >&2; exit 1; }
+  dest="$base/corveil-stack"
+fi
 if [[ -e "$dest" ]]; then
   echo "snapshot.sh: $dest already exists" >&2
   exit 2

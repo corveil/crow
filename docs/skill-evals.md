@@ -49,7 +49,7 @@ To iterate on one case: `claude plugin eval "$snap" --case crow-review-pr --runs
 The skills reach `crowd` and GitHub only through the `crow` and `gh` CLIs, so fakes stand in for both. A case's `scaffold.sh` runs [`evals/_fakes/install.sh`](../evals/_fakes/install.sh) in the run's empty workspace. It:
 
 - copies the fake `crow` and `gh` (and a `claude` stub that never starts an agent) into `.crow-eval/bin/`;
-- puts that folder first on `PATH` through the shell profiles in the run's **temporary** home (it refuses a home that has a `.ssh` folder);
+- puts that folder first on `PATH` through the shell profiles in the run's **temporary** home (before writing anything, it refuses your account's own home, as the user database records it, and any home with a `.ssh` folder);
 - builds the `acme/widgets` fixture as a local bare repo, and, per case, a clone of it and a dev root whose `.claude/config.json` names one workspace, `Acme`, with the fakes as its `crow` and `claude` binaries.
 
 The fakes answer from `.crow-eval/fixtures/` and append every call to `.crow-eval/calls.log`, with the contents of any `--body-file` under the call. The `crow-workspace` and `crow-create-ticket` graders read that log. `gh repo clone` and `gh pr checkout` work on the local bare repo, and the clones' `url.<local>.insteadOf` rule keeps `git fetch` off the network. `fakes_test.sh` checks that neither fake contains a network client or calls another `crow` or `gh`.
@@ -111,6 +111,7 @@ The noise floor **N = 0.42**, set by crow-workspace's spread (rule 2).
 
 - **crow-diagnose without the plugin scores 1.0 because the fixtures are in view.** The agent lists its workspace and reads `.crow-eval/fixtures/ticket-standard.md` (the five sections) and `issue-42.json` (the cause) directly. This case can't tell yet. Its ticket starts by keeping the fakes' state out of the agent's reach.
 - **crow-review-pr compares Haiku with Haiku.** The skill never loaded in its case (0 of 6 runs with the plugin) or its routing case. Haiku also finds an inverted owner check on its own, so this case can't tell either.
+- **So neither 0.00 is a verdict on its skill yet.** Each rule-4 ticket fixes its case first and measures again before anything is cut.
 - **crow-workspace's Δ is likely understated.** In the with-plugin runs that scored 0.25, the skill loaded, but Claude Code refused to write the session prompt to `{devRoot}/.claude/prompts/`. Eval runs treat that as a protected `.claude/` path, so the agent stopped before `setup.sh`. The skill kept its place anyway.
 
 ### Smoke run
@@ -121,7 +122,7 @@ On 2026-12-20, one run per case, with the plugin only, $0.07. Every case loaded,
 
 Two results were not touched, because they are results, not mechanics:
 
-- `routing-crow-diagnose` and `routing-crow-review-pr` didn't fire their skill. Both skills were listed, and Haiku reached for Bash and `gh` first.
+- `routing-crow-diagnose` and `routing-crow-review-pr` didn't fire their skill. Both skills were listed to the agent, but it never called Skill. Its first calls were to Bash (`gh pr view`, `gh pr diff`, an `rg` for the invoice job), which the routing cases disallow, so each came back `No such tool available: Bash`. Then it searched for other tools with ToolSearch and ran out of turns, or said it couldn't reach GitHub.
 - In `crow-review-pr`, the agent found the bug without loading the skill.
 
 ## Replaying real transcripts, locally only

@@ -88,7 +88,7 @@ case "$verb" in
     ;;
   attribution)
     case "$(argval --kind "$@")" in
-      review) echo '[🐦‍⬛ Reviewed with Crow via Claude Code](https://github.com/corveil/crow)' ;;
+      review) echo '[🐦‍⬛ Reviewed by Crow via Claude Code](https://github.com/corveil/crow)' ;;
       *)      echo '[🐦‍⬛ Created with Crow via Claude Code](https://github.com/corveil/crow)' ;;
     esac
     ;;
