@@ -87,7 +87,31 @@ Written on 2026-12-20, before the first run, and not changed after it.
 
 ## Results
 
-To be filled in from the first two runs.
+Two runs on 2026-12-20, Claude Code 2.1.341, `--model haiku` (and the default Haiku judge), with the recipe's flags. They measured commit `2af1ccf9`, whose skills are main's as of `d9548456`. Both runs count (rule 1): neither was partial, the canary scored 1.0 in all three runs with the plugin and 0 in all three without, and no run hit an API error. The routing cases' `Reached maximum number of turns (3)` is their turn cap, not an error.
+
+| Skill case | Run 1: with / without / Δ | Run 2: with / without / Δ | Spread |
+|---|---|---|---|
+| `crow-create-ticket` | 1.00 / 0.25 / **+0.75** | 1.00 / 0.33 / **+0.67** | 0.08 |
+| `crow-workspace` | 1.00 / 0.33 / **+0.67** | 0.50 / 0.25 / **+0.25** | 0.42 |
+| `crow-diagnose` | 1.00 / 1.00 / **0.00** | 1.00 / 1.00 / **0.00** | 0.00 |
+| `crow-review-pr` | 1.00 / 1.00 / **0.00** | 1.00 / 1.00 / **0.00** | 0.00 |
+
+The noise floor **N = 0.42**, set by crow-workspace's spread (rule 2).
+
+| Skill | Δ (mean of the runs) | Routing, with the plugin (run 1, run 2) | Skill loaded in its case | Decision |
+|---|---|---|---|---|
+| crow-create-ticket | +0.71 | 3/3, 3/3 | 6/6 | Keeps its place |
+| crow-workspace | +0.46 | 3/3, 3/3 | 6/6 | Keeps its place, by 0.04 |
+| crow-diagnose | 0.00 | 0/3, 0/3 | 6/6 | Cut-or-rewrite ticket (rule 4); `description` ticket (rule 5) |
+| crow-review-pr | 0.00 | 0/3, 0/3 | 0/6 | Cut-or-rewrite ticket (rule 4); `description` ticket (rule 5) |
+
+**Cost.** $0.31 a run at list price (411 s and 388 s), under a $15 cap. crow-diagnose was the dearest case at about $0.11 a run. The smoke run, its crow-diagnose recheck, the isolation probes and the diagnostic runs below added about $0.28.
+
+**Why some cases can't tell.** After the two runs, unmeasured runs of crow-workspace and crow-diagnose with `--keep-temp` (three per arm) kept their traces. They show why three numbers come out as they do. Rule 4's tickets decide what to do about it, and rule 6 keeps every fix out of this measurement:
+
+- **crow-diagnose without the plugin scores 1.0 because the fixtures are in view.** The agent lists its workspace and reads `.crow-eval/fixtures/ticket-standard.md` (the five sections) and `issue-42.json` (the cause) directly. This case can't tell yet. Its ticket starts by keeping the fakes' state out of the agent's reach.
+- **crow-review-pr compares Haiku with Haiku.** The skill never loaded in its case (0 of 6 runs with the plugin) or its routing case. Haiku also finds an inverted owner check on its own, so this case can't tell either.
+- **crow-workspace's Δ is likely understated.** In the with-plugin runs that scored 0.25, the skill loaded, but Claude Code refused to write the session prompt to `{devRoot}/.claude/prompts/`. Eval runs treat that as a protected `.claude/` path, so the agent stopped before `setup.sh`. The skill kept its place anyway.
 
 ### Smoke run
 
