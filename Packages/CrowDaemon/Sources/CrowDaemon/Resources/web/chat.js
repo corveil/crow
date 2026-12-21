@@ -1087,7 +1087,7 @@ function setChatAutoReadState(btn) {
 //
 // - Trigger: emitEvent (notifications.js) calls chatFollowEvent for every
 //   event; only those two, for a session other than the selected one, while
-//   the page shows a session's Chat. Never from a board, the grid or Terminal.
+//   the page shows a session's Chat. Never from a board or Terminal.
 // - Wait: a reply playing (auto-read or Listen), or queued, holds the switch
 //   until it ends. Several sessions finishing meanwhile are followed one at a
 //   time, oldest first, each once (chatFollowQueue).
@@ -1134,7 +1134,7 @@ function chatFollowEnabled() {
   return chatFollow && chatAutoRead && chatViewEnabled() && chatSpeechSupported();
 }
 
-// The page shows a session's Chat (not a board, the grid or Terminal).
+// The page shows a session's Chat (not a board or Terminal).
 function chatFollowInChat() {
   return !!selectedId && !selectedBoard && chatViewShown();
 }

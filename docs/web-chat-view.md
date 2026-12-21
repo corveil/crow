@@ -86,7 +86,7 @@ Platform limits:
 Auto-read only hears the session you're looking at. **Follow**, right after **Auto-read** in the header, fills that gap: when another session finishes or needs you, Chat switches to it and reads its latest reply. It is off by default, kept per browser (in `localStorage`) like Auto-read, and shows under the same conditions. It does nothing while Auto-read is off; the pill then shows a dashed outline.
 
 - **What it follows.** A session finishing its turn, or waiting on you (the **Task complete** and **Agent waiting** notifications). Not failing checks, requested changes, review requests or automation events. The session you're already on is never "followed": Auto-read reads it.
-- **Only from a session's Chat.** Follow never pulls you off a board, the grid or the terminal. Opening one of those drops any switch that was waiting.
+- **Only from a session's Chat.** Follow never pulls you off a board or the terminal. Opening one of those drops any switch that was waiting.
 - **One reply at a time.** If a reply is playing (read automatically or by Listen), the switch waits until it ends. Sessions that finish meanwhile are followed in the order they finished, each once.
 - **It reads the reply it came for, once.** The switch reads that session's latest reply, then later replies as they arrive. Switching session yourself, clicking a notification, opening Chat or reloading still reads nothing that's already there.
 - **It doesn't interrupt you.** No switch while the composer holds unsent text, within 5 seconds of a key press, tap, click or scroll, or while a dialog, Settings or the session switcher is open. The switch goes once that clears.

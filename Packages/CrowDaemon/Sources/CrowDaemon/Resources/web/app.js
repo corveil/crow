@@ -37,7 +37,6 @@ document.getElementById('back-to-sidebar').onclick = () => {
 try {
   restoreSidebarCache();
   restoreNotifHistory();
-  loadGridPins();
   renderSidebar();
 } catch (_) {
   clearSidebarCache();

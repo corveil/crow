@@ -664,9 +664,9 @@ import Testing
             "the relocated Select toggle needs its .nav-select styles")
     }
 
-    /// CROW-1237: Scratch is a nav pill on its own two-pill row with Reviews
-    /// (Grid · Scorecard above), not a fourth pill on one line and not a
-    /// Tickets-style card stacked under Tickets.
+    /// CROW-1237: Scratch is a nav pill, two to a row with the others, not a
+    /// fourth pill on one line and not a Tickets-style card stacked under
+    /// Tickets. The Grid pill is gone (crow#1857).
     @Test func scratchIsANavPillNotACardUnderTickets() throws {
         let js = try Self.webClientJS()
         let stack = try Self.stripComments(String(Self.functionBody("sidebarLeftStack", in: js)))
@@ -677,11 +677,15 @@ import Testing
             try Self.functionBody("scratchPill", in: js).contains("'Scratch'"),
             "scratchPill must label the pill Scratch")
         #expect(
-            stack.contains("navPill('Grid'") && stack.contains("navPill('Scorecard'"),
-            "row 1 is Grid · Scorecard (CROW-1237)")
+            !stack.contains("navPill('Grid'") && !stack.contains("'grid'"),
+            "the session grid board and its Grid pill are retired (crow#1857)")
         #expect(
-            stack.contains("navPill('Reviews'") && stack.contains("scratchPill()"),
-            "row 2 is Reviews · Scratch (CROW-1237)")
+            stack.contains("navPill('Scorecard'") && stack.contains("navPill('Reviews'")
+                && stack.contains("scratchPill()"),
+            "Scorecard, Reviews and Scratch are nav pills (CROW-1237)")
+        #expect(
+            stack.contains("i += 2"),
+            "the pills pair two to a row, so Scorecard never sits alone (crow#1857)")
         let css = try Self.webAsset("app.css")
         #expect(
             !css.contains(".scratch-card") && !css.contains(".scratch-sub"),
@@ -709,9 +713,9 @@ import Testing
             "title/chips stay in the body; actions stay in card-foot")
     }
 
-    /// CROW-1241: the 2×2 nav pills must share width and height. `flex: 1 1 auto`
-    /// sizes each button from its label (and Reviews/Scratch badges), so Scorecard
-    /// outgrows Grid and a badge steals width from its neighbor. Pin `flex: 1 1 0`
+    /// CROW-1241: the nav pills in a row must share width and height. `flex: 1 1 auto`
+    /// sizes each button from its label (and Reviews/Scratch badges), so a longer
+    /// label outgrows its neighbor and a badge steals width from it. Pin `flex: 1 1 0`
     /// + a shared min-height on the row's pills so content no longer drives the box.
     @Test func navPillsInARowAreEqualSize() throws {
         // stripComments: the flex/min-height values are also named in the rule's

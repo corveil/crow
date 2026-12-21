@@ -586,10 +586,9 @@ public struct TmuxController: Sendable {
         return try run(args, timeout: max(TmuxController.defaultTimeout, 10.0))
     }
 
-    /// Visible pane only (no `-S` history). Used by the session-grid snapshot
-    /// (CROW-1153): a watch wall must not attach a PTY, because `window-size
-    /// latest` would let a tiny cell SIGWINCH the shared agent window. The
-    /// current frame is small, so the default CLI budget is enough.
+    /// Visible pane only (no `-S` history). A read-only capture that attaches
+    /// no PTY, so it cannot SIGWINCH the shared agent window. The current
+    /// frame is small, so the default CLI budget is enough.
     public func captureVisiblePane(target: String, escapes: Bool = true) throws -> String {
         var args = ["capture-pane", "-p"]
         if escapes { args.append("-e") }

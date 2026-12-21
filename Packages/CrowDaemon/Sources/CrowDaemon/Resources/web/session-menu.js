@@ -167,10 +167,6 @@ function sessionMenuItems(s) {
   // Copy-link items first — available for any session with an issue and/or PR.
   if (s.ticket_url) items.push({ label: 'Copy issue link', action: () => copyToClipboard(s.ticket_url) });
   if (prUrl) items.push({ label: 'Copy PR link', action: () => copyToClipboard(prUrl) });
-  items.push({
-    label: isGridPinned(s.id) ? 'Unpin from grid' : 'Pin to grid',
-    action: () => toggleGridPin(s.id),
-  });
   if (s.ticket_url || prUrl) items.push({ sep: true });
   // Org-goal tagging (#723) — any non-manager session can ladder its work up to
   // an org KPI/goal. Managers are excluded from PR/issue tracking, so no goal.
