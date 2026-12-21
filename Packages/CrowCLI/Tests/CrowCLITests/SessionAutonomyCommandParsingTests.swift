@@ -27,6 +27,20 @@ private let validUUID = "b7c1e2d3-4f5a-6789-abcd-0123456789ab"
     #expect(throws: (any Error).self) { _ = try SetAutonomy.parse(["--session", "not-a-uuid", "send"]) }
 }
 
+/// Inside a Crow session the payload names it as `from_session`, so crowd can
+/// refuse a session loosening its own mode (crow#1817 review).
+@Test func setAutonomySendsItsCallerSession() throws {
+    let caller = "c0ffee00-1111-2222-3333-444455556666"
+    let send = try SetAutonomy.parse(["--session", validUUID, "send"])
+    #expect(send.sentParams(environment: [:]) == ["session_id": .string(validUUID), "autonomy": .string("send")])
+    #expect(send.sentParams(environment: ["CROW_SESSION_ID": caller]) == [
+        "session_id": .string(validUUID), "autonomy": .string("send"), "from_session": .string(caller),
+    ])
+    let clear = try SetAutonomy.parse(["--session", validUUID, "clear"])
+    #expect(clear.sentParams(environment: [:])["autonomy"] == .null)
+    #expect(send.sentParams(environment: ["CROW_SESSION_ID": "stale"])["from_session"] == nil)
+}
+
 @Test func markWIPTakesASession() throws {
     #expect(try MarkWIP.parse(["--session", validUUID]).session == validUUID)
     #expect(throws: (any Error).self) { _ = try MarkWIP.parse([]) }

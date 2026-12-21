@@ -114,6 +114,8 @@ extension AutoMergeController {
         ///
         /// `gateReasons` (crow#1817) is the merge gate's sentence for
         /// `.mergeGateHold`: what still holds a full-send session's merge.
+        /// `optInCommand` also rides `.mergeGateHold` when only the missing
+        /// review holds a green full-send PR.
         func state(
             repo: String, mergesWithoutReview: Bool = false, optInCommand: String? = nil,
             selfReviewHold: SelfReviewState? = nil, gateReasons: String? = nil
@@ -125,14 +127,16 @@ extension AutoMergeController {
                 return AutoMergeState(
                     phase: .off, reason: rawValue,
                     message: "This session is full-stop, so Crow won't merge its PR, even with "
-                        + "crow:merge. Merge it yourself, or switch the session to full-send.",
+                        + "crow:merge. Merge it yourself with Merge PR, or switch the session to "
+                        + "full-send from its menu.",
                     permanent: false)
             case .mergeGateHold:
-                return AutoMergeState(
-                    phase: .stalled, reason: rawValue,
-                    message: "Full-send: Crow merges this PR once the merge gate passes. Waiting on: "
-                        + (gateReasons ?? "the merge gate") + ".",
-                    permanent: false)
+                var message = "Full-send: Crow merges this PR once the merge gate passes. Waiting on: "
+                    + (gateReasons ?? "the merge gate") + "."
+                if let optInCommand {
+                    message += " To merge this repo's PRs without a review, run: \(optInCommand)"
+                }
+                return AutoMergeState(phase: .stalled, reason: rawValue, message: message, permanent: false)
             case .notOpen, .draft, .noMergeLabel, .conflicting, .changesRequested:
                 return nil
             case .alreadyEnabled:

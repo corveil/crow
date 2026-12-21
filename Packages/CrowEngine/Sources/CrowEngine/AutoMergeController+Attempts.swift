@@ -159,6 +159,22 @@ extension AutoMergeController {
     /// Persist the one-shot merge guard and publish the success verdict, shared
     /// by the auto-merge and direct-merge paths so they can't drift on which
     /// state they write.
+    /// The session's message after `gh pr merge --auto` succeeded. gh merges
+    /// at once, instead of arming auto-merge, when GitHub already reports the
+    /// PR mergeable (`CLEAN`, `HAS_HOOKS` or `UNSTABLE`); a full-send PR is
+    /// always `CLEAN` here, since the merge gate passed. Say so, rather than
+    /// "auto-merge is enabled" for a PR that has merged.
+    nonisolated static func enabledMessage(mergeStateStatus: String) -> String {
+        switch mergeStateStatus {
+        case "CLEAN", "HAS_HOOKS", "UNSTABLE":
+            return "Crow asked GitHub to merge this PR. It was ready to merge, so GitHub merges it "
+                + "now rather than waiting."
+        default:
+            return "Auto-merge is enabled. GitHub will merge this PR once required reviews and "
+                + "checks pass."
+        }
+    }
+
     private func recordAutoMergeSuccess(
         session: Session, pr: ViewerPR, phase: AutoMergeState.Phase, detail: String
     ) {
@@ -185,8 +201,7 @@ extension AutoMergeController {
             message: phase == .merged
                 ? "Crow merged this PR directly (squash), because the repository has GitHub's "
                     + "\"Allow auto-merge\" setting turned off."
-                : "Auto-merge is enabled. GitHub will merge this PR once required reviews and "
-                    + "checks pass.",
+                : Self.enabledMessage(mergeStateStatus: pr.mergeStateStatus),
             permanent: false)
         clearAutoMergeBlockNotifications(prURL: pr.url)
         owner.onAutoMergeEnabled?(session.id, pr.url, pr.number)

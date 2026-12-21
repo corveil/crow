@@ -88,6 +88,25 @@ final class PRModeMechanicsBackendTests: XCTestCase {
             prURL: "https://github.com/acme/app/pull/7", name: "crow:merge")
     }
 
+    /// Only gh's missing-label error passes: a PR or repo gh can't resolve
+    /// also says "not found", and a disarm against it must report failure.
+    func testAnyOtherNotFoundStillThrows() async {
+        for output in [
+            "GraphQL: Could not resolve to a PullRequest with the number of 7. (repository.pullRequest)",
+            "GraphQL: Could not resolve to a Repository with the name 'acme/app'. (repository)",
+            "HTTP 404: Not Found (https://api.github.com/repos/acme/app)",
+            "'needs-triage' not found",
+        ] {
+            let fake = FakeShellRunner()
+            fake.responses = [.failure(ShellRunnerError.nonZeroExit(exitCode: 1, output: output))]
+            do {
+                try await GitHubCodeBackend(shellRunner: fake).removeLabel(
+                    prURL: "https://github.com/acme/app/pull/7", name: "crow:merge")
+                XCTFail("treated as removed: \(output)")
+            } catch {}
+        }
+    }
+
     func testGitHubDeclaresTheMechanicsAndGitLabDoesNot() async {
         XCTAssertTrue(GitHubCodeBackend.declaredCapabilities.contains(.prModeMechanics))
         let gitlab = GitLabCodeBackend(shellRunner: FakeShellRunner(), host: nil)

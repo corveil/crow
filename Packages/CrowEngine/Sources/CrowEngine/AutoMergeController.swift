@@ -162,6 +162,12 @@ final class AutoMergeController {
     /// ``maxFullSendLabelFailures`` crowd stops trying until the PR is a
     /// draft again.
     var fullSendLabelFailures: [String: Int] = [:]
+    /// Full-stop sessions whose PR crowd is disarming right now (crow#1817).
+    var fullStopDisarming: Set<UUID> = []
+    /// Consecutive failed full-stop disarms per PR URL. Past
+    /// ``maxFullStopDisarmFailures`` crowd stops retrying until the
+    /// session's mode changes.
+    var fullStopDisarmFailures: [String: Int] = [:]
 
     /// How a targeted evaluation fetches its one PR. Tests replace it so a
     /// retry or `add-merge-label` pass can see a chosen PR without a provider.
@@ -183,6 +189,12 @@ final class AutoMergeController {
     /// rather than paying for a whole board poll.
     func applyAutoMerge(viewerPRs: [ViewerPR]) {
         let byURL = Dictionary(viewerPRs.map { ($0.url, $0) }, uniquingKeysWith: IssueTracker.mergePRRecords)
+
+        // A full-stop session's PR loses every path to an automated merge
+        // (crow#1817), however the session got to full-stop and whether or not
+        // the watcher is on: GitHub auto-merge Crow armed earlier would merge
+        // it with the watcher off too.
+        applyFullStopDisarms(byURL: byURL)
 
         guard owner.autoMergeWatcherEnabledProvider() else {
             // Durable, not silent: this exact early return is how the tmux-gated
@@ -416,14 +428,27 @@ final class AutoMergeController {
             // `--auto` would hand the gates to GitHub, which in a repo with no
             // required review merges as soon as checks pass. Not latched, so
             // the next poll re-checks.
+            //
+            // Approval is the board's rule, the one Merge PR uses: in a repo
+            // whose branch protection requires no review, GitHub leaves the
+            // review decision empty even after an approving review, so the
+            // latest approving review has to count or the PR waits forever. A
+            // repo that does require reviews still gates the `--auto` below.
+            let facts = MergeGateFacts(pr)
             let verdict = MergeGate.evaluate(
-                MergeGateFacts(pr),
+                facts,
                 rules: MergeGateRules(
-                    approval: .decision, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview))
+                    approval: .board, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview))
             if !verdict.pass {
+                // Only the missing review holds a green PR: name the opt-in,
+                // as the repo-disallows path does.
+                let optInCommand: String? = verdict.reasons == [.notApproved]
+                    && Self.isGreenButUnreviewed(pr: pr, session: session, mergeWithoutReview: mergeWithoutReview)
+                    ? Self.mergeWithoutReviewOptInCommand(repo: pr.repoNameWithOwner, config: mergeConfig)
+                    : nil
                 publishAutoMergeVerdict(
-                    .mergeGateHold, session: session, pr: pr,
-                    gateReasons: verdict.reasons.map { $0.sentence(MergeGateFacts(pr)) }.joined(separator: "; "))
+                    .mergeGateHold, session: session, pr: pr, optInCommand: optInCommand,
+                    gateReasons: verdict.reasons.map { $0.sentence(facts) }.joined(separator: "; "))
                 return AutoMergeOutcome(
                     skip: "#\(pr.number):\(AutoMergeSkipReason.mergeGateHold.rawValue)("
                         + verdict.reasons.map(\.rawValue).joined(separator: ",") + ")")

@@ -66,6 +66,9 @@ public struct SetAutonomy: ParsableCommand {
         The response carries the mode in force (autonomy, autonomy_source) and, \
         when there is one, its seed: the text that tells the session's agent \
         what the mode means for it.
+
+        Run inside a session, it sets that session's own mode only to stop: \
+        loosening it is the operator's call.
         """
     )
 
@@ -81,11 +84,21 @@ public struct SetAutonomy: ParsableCommand {
         }
     }
 
+    /// The `set-autonomy` payload. Run inside a Crow session, it names that
+    /// session as `from_session`: crowd refuses a session loosening its own
+    /// mode.
+    func sentParams(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: JSONValue] {
+        var params: [String: JSONValue] = [
+            "session_id": .string(session),
+            "autonomy": SessionAutonomy(argument: mode).map { .string($0.rawValue) } ?? .null,
+        ]
+        if let caller = callerSession(environment) { params["from_session"] = caller }
+        return params
+    }
+
     public func run() throws {
-        let value: JSONValue = SessionAutonomy(argument: mode).map { .string($0.rawValue) } ?? .null
         // Turning full-stop can call the provider twice (label, auto-merge).
-        printJSON(try rpc(
-            "set-autonomy", params: ["session_id": .string(session), "autonomy": value], timeoutSeconds: 60))
+        printJSON(try rpc("set-autonomy", params: sentParams(), timeoutSeconds: 60))
     }
 }
 

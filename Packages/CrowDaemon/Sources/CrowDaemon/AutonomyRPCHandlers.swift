@@ -67,6 +67,14 @@ func makeAutonomyHandlers(
                 throw DaemonRPCError.invalidParams("autonomy is required: send, stop or clear")
             }
             let mode = try parseAutonomyParam(params["autonomy"])
+            // A session loosening its own mode (crow#1817 review): the CLI
+            // sends `$CROW_SESSION_ID` as `from_session`.
+            if SessionAutonomy.refusesSelfChange(
+                caller: SessionLineage.callerID(params["from_session"]?.stringValue), target: id, mode: mode) {
+                throw DaemonRPCError.applicationError(
+                    "set-autonomy refused: a session can't change its own merge mode, except to full-stop. "
+                    + "The mode is the operator's choice; they change it from the session's menu.")
+            }
             guard let sessionService else {
                 throw DaemonRPCError.applicationError("Setting a session's merge mode requires the session service")
             }

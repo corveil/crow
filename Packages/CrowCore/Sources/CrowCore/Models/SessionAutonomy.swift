@@ -83,9 +83,11 @@ public enum SessionAutonomy: String, Codable, Sendable, CaseIterable {
     /// reads as the flag off). `links` are the session's links: a ticket link
     /// counts as a ticket, and PR links name the repos matched against
     /// ``WorkspaceInfo/fullSendRepos``. `repoNames` are its worktrees' repo
-    /// names, for a session with no PR yet.
+    /// names, for a session with no PR yet, and `workspaceNames` the folders
+    /// they sit in: see ``AppConfig/defaultsToFullSend(repoSlugs:repoNames:workspaceNames:)``.
     public static func resolve(
-        session: Session, links: [SessionLink], repoNames: [String], config: AppConfig?
+        session: Session, links: [SessionLink], repoNames: [String], workspaceNames: [String] = [],
+        config: AppConfig?
     ) -> Resolution? {
         guard let config, ExperimentFlags.isOn(.sessionAutonomy, session: session, in: config) else { return nil }
         let hasTicket = session.effectiveTicketURL(from: links) != nil
@@ -93,7 +95,33 @@ public enum SessionAutonomy: String, Codable, Sendable, CaseIterable {
         return resolve(
             kind: session.kind, explicit: session.autonomy, flagOn: true, hasTicket: hasTicket,
             fullSendDefault: !hasTicket && session.autonomy == nil
-                && config.defaultsToFullSend(repoSlugs: prSlugs, repoNames: repoNames))
+                && config.defaultsToFullSend(repoSlugs: prSlugs, repoNames: repoNames, workspaceNames: workspaceNames))
+    }
+
+    /// The same, from the session's worktrees: their repo names and the
+    /// workspace folders they sit in.
+    public static func resolve(
+        session: Session, links: [SessionLink], worktrees: [SessionWorktree], config: AppConfig?
+    ) -> Resolution? {
+        resolve(
+            session: session, links: links, repoNames: worktrees.map(\.repoName),
+            workspaceNames: worktrees.map { workspaceFolder(ofWorktreePath: $0.worktreePath) }, config: config)
+    }
+
+    /// The folder a worktree sits in: its workspace's name, since a worktree
+    /// path is `{devRoot}/{workspace}/{dir}` (CROW-1396).
+    public static func workspaceFolder(ofWorktreePath path: String) -> String {
+        ((path as NSString).deletingLastPathComponent as NSString).lastPathComponent
+    }
+
+    /// Whether `set-autonomy` refuses `caller` setting `target`'s mode to
+    /// `mode` (nil clears it). A session may set its own mode only to
+    /// full-stop; loosening it is the operator's call (the session menu, or
+    /// `crow set-autonomy` from a Manager). `caller` is the CLI's
+    /// `$CROW_SESSION_ID`, which the caller declares itself, so this stops an
+    /// agent following an instruction, not one set on getting round it.
+    public static func refusesSelfChange(caller: UUID?, target: UUID, mode: SessionAutonomy?) -> Bool {
+        caller == target && mode != .stop
     }
 
     /// `owner/repo` from a GitHub `…/owner/repo/pull/N` or GitLab
@@ -125,11 +153,13 @@ public enum SessionAutonomy: String, Codable, Sendable, CaseIterable {
     ```
 
     It turns the PR into a draft and prefixes its title with `WIP: `. Running it again changes nothing. Leave the PR as a draft; the person who pushed back marks it ready.
+
+    The merge mode is the operator's choice: don't change this session's mode yourself.
     """
 
     /// The contract a full-send session's agent is given.
     public static let fullSendSeed = """
-    This session is **full-send**: once the PR is ready for review (not a draft), Crow adds `crow:merge` itself and merges it when the merge gate passes (`crow merge-gate --pr <url>` shows what still holds it). Don't add the label or approve the PR yourself. If the work isn't ready, open the PR as a draft.
+    This session is **full-send**: once the PR is ready for review (not a draft), Crow adds `crow:merge` itself and merges it when the merge gate passes (`crow merge-gate --pr <url>` shows what still holds it). Don't add the label or approve the PR yourself. If the work isn't ready, open the PR as a draft. The merge mode is the operator's choice: don't change this session's mode yourself.
     """
 
     /// The seed for this mode.

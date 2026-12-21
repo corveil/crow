@@ -689,8 +689,11 @@ public struct GitHubCodeBackend: CodeBackend {
 
     // MARK: - Session merge modes (crow#1817)
 
-    /// Direct argv from `$TMPDIR`, like `addLabel`. A label the repo doesn't
-    /// have can't be on the PR, so gh's "not found" is success.
+    /// `gh pr edit --remove-label`, direct argv from `$TMPDIR` like `addLabel`.
+    /// Removing a label the PR doesn't carry is already a no-op on GitHub; the
+    /// one failure that also means "nothing to remove" is gh's label lookup,
+    /// `'<name>' not found`, when the repo has no such label at all. Every
+    /// other failure, such as a PR or repo gh can't resolve, still throws.
     public func removeLabel(prURL: String, name: String) async throws {
         do {
             _ = try await shellRunner.run(
@@ -698,9 +701,14 @@ public struct GitHubCodeBackend: CodeBackend {
                 env: [:],
                 cwd: NSTemporaryDirectory()
             )
-        } catch ShellRunnerError.nonZeroExit(_, let output) where output.localizedCaseInsensitiveContains("not found") {
+        } catch ShellRunnerError.nonZeroExit(_, let output) where Self.isMissingLabel(output, name: name) {
             return
         }
+    }
+
+    /// gh's error for a label name the repo doesn't have.
+    static func isMissingLabel(_ output: String, name: String) -> Bool {
+        output.localizedCaseInsensitiveContains("'\(name)' not found")
     }
 
     public func disableAutoMerge(prURL: String) async throws {

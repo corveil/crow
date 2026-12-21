@@ -3151,6 +3151,8 @@ clear: no mode of its own. A session with no ticket is then full-stop (full-send
 
 The response carries the mode in force (autonomy, autonomy_source) and, when there is one, its seed: the text that tells the session's agent what the mode means for it.
 
+Run inside a session, it sets that session's own mode only to stop: loosening it is the operator's call.
+
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |

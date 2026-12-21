@@ -15,7 +15,7 @@ public enum SessionAutonomyJSON {
         let resolution = SessionAutonomy.resolve(
             session: session,
             links: appState.links(for: session.id),
-            repoNames: appState.worktrees(for: session.id).map(\.repoName),
+            worktrees: appState.worktrees(for: session.id),
             config: config)
         let enabled = config.map { ExperimentFlags.isOn(.sessionAutonomy, session: session, in: $0) } ?? false
         return [

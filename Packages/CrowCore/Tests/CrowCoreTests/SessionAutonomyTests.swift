@@ -70,11 +70,15 @@ struct SessionAutonomyTests {
             == .init(mode: .send, source: .workspace))
         #expect(SessionAutonomy.resolve(session: session, links: [otherPR], repoNames: [], config: on)
             == .init(mode: .stop, source: .noTicket))
-        // No PR yet: the worktree's repo name.
-        #expect(SessionAutonomy.resolve(session: session, links: [], repoNames: ["docs"], config: on)
+        // No PR yet: the worktree's repo name, read in the session's own workspace.
+        #expect(SessionAutonomy.resolve(
+            session: session, links: [], repoNames: ["docs"], workspaceNames: ["Acme"], config: on)
             == .init(mode: .send, source: .workspace))
-        #expect(SessionAutonomy.resolve(session: session, links: [], repoNames: ["api"], config: on)
+        #expect(SessionAutonomy.resolve(
+            session: session, links: [], repoNames: ["api"], workspaceNames: ["Acme"], config: on)
             == .init(mode: .stop, source: .noTicket))
+        #expect(SessionAutonomy.resolve(session: session, links: [], repoNames: ["docs"], config: on)
+            == .init(mode: .stop, source: .noTicket), "a bare name needs the session's workspace")
         // A ticket link, or ticketURL, counts as a ticket.
         #expect(SessionAutonomy.resolve(session: session, links: [ticket, pr], repoNames: [], config: on) == nil)
         let ticketed = Session(id: id, name: "s", ticketURL: "https://github.com/acme/docs/issues/1")
@@ -94,10 +98,59 @@ struct SessionAutonomyTests {
         #expect(config.defaultsToFullSend(repoSlugs: ["ACME/Docs"]))
         #expect(config.defaultsToFullSend(repoSlugs: ["tools/anything"]))
         #expect(!config.defaultsToFullSend(repoSlugs: ["acme/api"]))
-        #expect(config.defaultsToFullSend(repoSlugs: [], repoNames: ["docs"]))
+        #expect(config.defaultsToFullSend(repoSlugs: [], repoNames: ["docs"], workspaceNames: ["a"]))
         // A glob never matches a bare worktree name: its owner is unknown.
-        #expect(!config.defaultsToFullSend(repoSlugs: [], repoNames: ["anything"]))
+        #expect(!config.defaultsToFullSend(repoSlugs: [], repoNames: ["anything"], workspaceNames: ["A"]))
         #expect(!AppConfig().defaultsToFullSend(repoSlugs: ["acme/docs"], repoNames: ["docs"]))
+    }
+
+    /// One workspace's list never makes another workspace's session full-send
+    /// (crow#1817 review): the session's own workspace decides.
+    @Test func fullSendReposBelongToTheSessionsOwnWorkspace() {
+        let config = AppConfig(workspaces: [
+            WorkspaceInfo(name: "Acme", fullSendRepos: ["acme/tools"]),
+            WorkspaceInfo(name: "Other", fullSendRepos: []),
+        ])
+        // Acme's own session: its PR, or its worktree's repo before a PR.
+        #expect(config.defaultsToFullSend(repoSlugs: ["acme/tools"], workspaceNames: ["Acme"]))
+        #expect(config.defaultsToFullSend(repoSlugs: [], repoNames: ["tools"], workspaceNames: ["Acme"]))
+        // A session in Other: neither a bare `tools` (some other owner's) nor
+        // even the same slug.
+        #expect(!config.defaultsToFullSend(repoSlugs: [], repoNames: ["tools"], workspaceNames: ["Other"]))
+        #expect(!config.defaultsToFullSend(repoSlugs: ["acme/tools"], workspaceNames: ["Other"]))
+        // Workspace unknown (a worktree outside any workspace folder): the PR
+        // slug against every list, never a bare name.
+        #expect(config.defaultsToFullSend(repoSlugs: ["acme/tools"], workspaceNames: ["elsewhere"]))
+        #expect(!config.defaultsToFullSend(repoSlugs: [], repoNames: ["tools"], workspaceNames: ["elsewhere"]))
+        #expect(!config.defaultsToFullSend(repoSlugs: [], repoNames: ["tools"]))
+    }
+
+    @Test func aSessionsWorkspaceIsItsWorktreesFolder() throws {
+        let config = try Self.flagOn(workspaces: [WorkspaceInfo(name: "Acme", fullSendRepos: ["acme/tools"])])
+        let session = Session(name: "s")
+        func worktree(_ path: String) -> SessionWorktree {
+            SessionWorktree(sessionID: session.id, repoName: "tools", repoPath: path, worktreePath: path, branch: "b")
+        }
+        #expect(SessionAutonomy.workspaceFolder(ofWorktreePath: "/dev/Acme/tools-12-fix") == "Acme")
+        #expect(SessionAutonomy.resolve(
+            session: session, links: [], worktrees: [worktree("/dev/Acme/tools-12-fix")], config: config)
+            == .init(mode: .send, source: .workspace))
+        #expect(SessionAutonomy.resolve(
+            session: session, links: [], worktrees: [worktree("/dev/Other/tools-12-fix")], config: config)
+            == .init(mode: .stop, source: .noTicket))
+    }
+
+    /// A session may set its own mode only to full-stop (crow#1817 review).
+    @Test func aSessionCanOnlyTightenItsOwnMode() {
+        let me = UUID()
+        let manager = UUID()
+        #expect(SessionAutonomy.refusesSelfChange(caller: me, target: me, mode: .send))
+        #expect(SessionAutonomy.refusesSelfChange(caller: me, target: me, mode: nil))
+        #expect(!SessionAutonomy.refusesSelfChange(caller: me, target: me, mode: .stop))
+        // The operator (no caller) and a Manager set it freely.
+        #expect(!SessionAutonomy.refusesSelfChange(caller: nil, target: me, mode: .send))
+        #expect(!SessionAutonomy.refusesSelfChange(caller: manager, target: me, mode: .send))
+        #expect(!SessionAutonomy.refusesSelfChange(caller: manager, target: me, mode: nil))
     }
 
     @Test func prSlugsFromGitHubAndGitLab() {
@@ -117,6 +170,12 @@ struct SessionAutonomyTests {
         #expect(SessionAutonomy.stop.displayName == "full-stop")
         #expect(SessionAutonomy.stop.seed.contains("crow mark-wip --session \"$CROW_SESSION_ID\""))
         #expect(SessionAutonomy.send.seed.contains("crow merge-gate"))
+        // Both seeds leave the mode to the operator, and neither names the
+        // command that changes it.
+        for mode in [SessionAutonomy.send, .stop] {
+            #expect(mode.seed.contains("don't change this session's mode yourself"))
+            #expect(!mode.seed.contains("set-autonomy"))
+        }
     }
 
     @Test func theFlagIsRegisteredPerSession() {

@@ -15,12 +15,12 @@ import CrowProvider
 extension IssueTracker {
     /// The merge mode in force for `session`, or nil when the `crow:merge`
     /// label decides (the flag is off for it, or it has a ticket and no mode
-    /// of its own). See ``SessionAutonomy/resolve(session:links:repoNames:config:)``.
+    /// of its own). See ``SessionAutonomy/resolve(session:links:worktrees:config:)``.
     public func autonomy(for session: Session) -> SessionAutonomy.Resolution? {
         SessionAutonomy.resolve(
             session: session,
             links: appState.links(for: session.id),
-            repoNames: appState.worktrees(for: session.id).map(\.repoName),
+            worktrees: appState.worktrees(for: session.id),
             config: mergeWithoutReviewConfigProvider())
     }
 
@@ -165,11 +165,20 @@ extension IssueTracker {
     /// turns full-stop: remove `crow:merge`, and turn off the GitHub
     /// auto-merge Crow armed (else GitHub would still merge it). Returns a
     /// warning for each step that failed; the mode is set either way.
-    public func disarmForFullStop(sessionID: UUID) async -> [String] {
+    ///
+    /// Two callers: `set-autonomy` when it sets full-stop, and the watcher
+    /// (`applyFullStopDisarms`) for a session that reached full-stop any other
+    /// way, or whose earlier disarm failed partway. `trigger` names the caller
+    /// in the log.
+    public func disarmForFullStop(sessionID: UUID, trigger: String = "set-autonomy") async -> [String] {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }),
               let prLink = appState.links(for: sessionID).first(where: { $0.linkType == .pr }),
               let backend = codeBackend(for: session),
               backend.capabilities.contains(.prModeMechanics) else { return [] }
+        // The label comes off, so a later switch back to full-send labels the
+        // PR again instead of remembering this ready phase as done.
+        autoMerge.fullSendLabeled.remove(prLink.url)
+        autoMerge.fullSendLabelFailures[prLink.url] = nil
         var warnings: [String] = []
         do {
             try await backend.removeLabel(prURL: prLink.url, name: AutoMergeController.autoMergeLabel)
@@ -199,7 +208,7 @@ extension IssueTracker {
             }
         }
         CrowLog.automation(
-            "set-autonomy: session \(sessionID.uuidString) is full-stop — disarmed \(prLink.url)"
+            "\(trigger): session \(sessionID.uuidString) is full-stop — disarmed \(prLink.url)"
             + (warnings.isEmpty ? "" : " with warnings: \(warnings.joined(separator: "; "))"))
         return warnings
     }
@@ -246,7 +255,13 @@ public struct MergeGateReport: Sendable {
     }
 
     public var json: [String: JSONValue] {
-        let review = verdict.reasons.filter(\.isReview)
+        // The review half on its own, unfiltered: exactly what crowd's CI
+        // queue asks (`CIQueuePolicy` calls `MergeGate.reviewReasons`), so
+        // `queue.sh` reading `review.pass` gives the same answer. The whole
+        // verdict drops `no-checks-ran` beside `checks-not-passing` only to
+        // say it once; here it must stay, or an unreviewed merge-without-review
+        // PR no check reported on would read as review-ready.
+        let review = MergeGate.reviewReasons(facts, rules: rules)
         return [
             "pr": .string(prURL),
             "number": .int(number),
