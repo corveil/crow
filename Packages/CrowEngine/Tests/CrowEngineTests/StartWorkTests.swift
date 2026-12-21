@@ -454,6 +454,171 @@ struct StartWorkTests {
         }
     }
 
+    // crow#1861: a workspace folder that holds only linked worktrees of a
+    // repo whose clone sits outside any workspace folder.
+    private static let personal = WorkspaceInfo(name: "personal", alwaysInclude: ["bmlt-enabled/*"])
+
+    private func viaWorktrees(_ path: String, _ remote: String?, _ worktrees: [String]) -> StartWorkClone {
+        StartWorkClone(
+            name: (path as NSString).lastPathComponent, path: path,
+            remote: remote.flatMap(StartWorkRemote.parse), found: .throughWorktrees(worktrees))
+    }
+
+    @Test func aWorktreesOnlyWorkspaceResolvesToTheirClone() throws {
+        let ticket = try StartWork.parseTicketURL("https://github.com/bmlt-enabled/yap/issues/1738")
+        let yap = viaWorktrees(
+            "/d/bmlt-enabled/yap", "git@github.com:bmlt-enabled/yap.git",
+            ["/d/personal/yap-1660-a", "/d/personal/yap-1685-b"])
+        let placement = try StartWorkPlacement.resolve(
+            ticket: ticket, config: config([Self.corveil, Self.personal]), devRoot: "/d",
+            clones: [Self.personal.id: [yap]])
+        #expect(placement.workspace.name == "personal")
+        #expect(placement.clone.path == "/d/bmlt-enabled/yap")
+        #expect(placement.clone.name == "yap")
+        #expect(placement.code.slug == "bmlt-enabled/yap")
+
+        // Unclaimed, it is still the one clone found.
+        let unclaimed = try StartWorkPlacement.resolve(
+            ticket: ticket, config: config([Self.corveil, Self.radius]), devRoot: "/d",
+            clones: [Self.radius.id: [yap]])
+        #expect(unclaimed.workspace.name == "Radius")
+    }
+
+    @Test func aFolderCloneWinsOverOneFoundThroughWorktrees() throws {
+        let ticket = try StartWork.parseTicketURL("https://github.com/acme/api/issues/2")
+        let elsewhere = viaWorktrees("/d/elsewhere/api", "git@github.com:acme/api.git", ["/d/Radius/api-1-x"])
+        let own = clone("Radius", "api", "git@github.com:acme/api.git")
+        for listed in [[elsewhere, own], [own, elsewhere]] {
+            let placement = try StartWorkPlacement.resolve(
+                ticket: ticket, config: config([Self.radius]), devRoot: "/d", clones: [Self.radius.id: listed])
+            #expect(placement.clone.path == "/d/Radius/api")
+        }
+        // Claimed workspace first, then the single hit: unchanged.
+        let claims = WorkspaceInfo(name: "Claims", alwaysInclude: ["acme/api"])
+        let claimed = try StartWorkPlacement.resolve(
+            ticket: ticket, config: config([Self.radius, claims]), devRoot: "/d",
+            clones: [Self.radius.id: [own], claims.id: [elsewhere]])
+        #expect(claimed.workspace.name == "Claims")
+        #expect(claimed.clone.path == "/d/elsewhere/api")
+        // Unclaimed in two workspaces: the default workspace decides, as before.
+        let picked = try StartWorkPlacement.resolve(
+            ticket: ticket, config: config([Self.corveil, Self.radius], defaultWorkspace: "Corveil"), devRoot: "/d",
+            clones: [Self.radius.id: [own], Self.corveil.id: [elsewhere]])
+        #expect(picked.workspace.name == "Corveil")
+    }
+
+    @Test func anUnreadableWorktreeIsSkippedAndNamedInTheError() throws {
+        let ticket = try StartWork.parseTicketURL("https://github.com/bmlt-enabled/yap/issues/1738")
+        let broken = StartWorkClone(
+            name: "yap", path: "/d/bmlt-enabled/yap", remote: nil,
+            found: .unreadable(worktrees: ["/d/personal/yap-1660-a"]))
+        do {
+            _ = try StartWorkPlacement.resolve(
+                ticket: ticket, config: config([Self.personal]), devRoot: "/d", clones: [Self.personal.id: [broken]])
+            Issue.record("an unreadable clone must not be placed")
+        } catch let f as StartWorkFailure {
+            #expect(f.step == "resolve_workspace")
+            #expect(f.message.contains(
+                "personal has worktrees of bmlt-enabled/yap (/d/personal/yap-1660-a) whose clone /d/bmlt-enabled/yap could not be read"))
+            #expect(!f.message.contains("Clone it into"))
+        }
+        // A usable clone beside it still resolves.
+        let good = viaWorktrees("/d/bmlt-enabled/yap2", "git@github.com:bmlt-enabled/yap.git", ["/d/personal/yap-1-b"])
+        let placement = try StartWorkPlacement.resolve(
+            ticket: ticket, config: config([Self.personal]), devRoot: "/d", clones: [Self.personal.id: [broken, good]])
+        #expect(placement.clone.path == "/d/bmlt-enabled/yap2")
+        // An unreadable `.git` file says nothing of its clone: the worktree's
+        // folder name ties it to the repo.
+        let silent = StartWorkClone(
+            name: "yap-9-c", path: "/d/personal/yap-9-c", remote: nil,
+            found: .unreadable(worktrees: ["/d/personal/yap-9-c"]))
+        do {
+            _ = try StartWorkPlacement.resolve(
+                ticket: ticket, config: config([Self.personal]), devRoot: "/d", clones: [Self.personal.id: [silent]])
+            Issue.record("an unreadable worktree must not be placed")
+        } catch let f as StartWorkFailure {
+            #expect(f.message.contains("personal has worktrees of bmlt-enabled/yap"))
+        }
+    }
+
+    @Test func noCloneOrWorktreeSaysHowToAddOne() throws {
+        let ticket = try StartWork.parseTicketURL("https://github.com/acme/api/issues/2")
+        let unrelated = StartWorkClone(
+            name: "web", path: "/d/x/web", remote: nil, found: .unreadable(worktrees: ["/d/Radius/web-1-a"]))
+        do {
+            _ = try StartWorkPlacement.resolve(
+                ticket: ticket, config: config([Self.radius]), devRoot: "/d", clones: [Self.radius.id: [unrelated]])
+            Issue.record("expected a refusal")
+        } catch let f as StartWorkFailure {
+            #expect(f.message == "No clone of acme/api in any workspace folder under /d, and no worktree of one "
+                + "(looked in: Radius). Clone it into a workspace folder first, or, if it is already cloned "
+                + "elsewhere, add a worktree of that clone to a workspace folder.")
+        }
+    }
+
+    /// Review of #1862 (Yellow): `crow add-worktree` refuses a `repo_path`
+    /// outside devRoot, after setup.sh already added the worktree. Such a
+    /// clone is never matched, and the error names the bound.
+    @Test func aCloneOutsideDevRootIsNotMatched() throws {
+        let ticket = try StartWork.parseTicketURL("https://github.com/bmlt-enabled/yap/issues/1738")
+        let outside = viaWorktrees("/elsewhere/yap", "git@github.com:bmlt-enabled/yap.git", ["/d/personal/yap-1660-a"])
+        do {
+            _ = try StartWorkPlacement.resolve(
+                ticket: ticket, config: config([Self.personal]), devRoot: "/d", clones: [Self.personal.id: [outside]])
+            Issue.record("a clone outside devRoot must not be placed")
+        } catch let f as StartWorkFailure {
+            #expect(f.step == "resolve_workspace")
+            #expect(f.message.contains(
+                "personal has worktrees of bmlt-enabled/yap (/d/personal/yap-1660-a) whose clone /elsewhere/yap is outside /d"))
+            #expect(!f.message.contains("Clone it into"))
+        }
+        // `/dx` is not under `/d`.
+        let lookalike = viaWorktrees("/dx/yap", "git@github.com:bmlt-enabled/yap.git", ["/d/personal/yap-1-a"])
+        #expect(throws: StartWorkFailure.self) {
+            try StartWorkPlacement.resolve(
+                ticket: ticket, config: config([Self.personal]), devRoot: "/d", clones: [Self.personal.id: [lookalike]])
+        }
+        // One inside devRoot elsewhere is still found beside it.
+        let inside = viaWorktrees("/d/bmlt-enabled/yap", "git@github.com:bmlt-enabled/yap.git", ["/d/personal/yap-2-b"])
+        let placement = try StartWorkPlacement.resolve(
+            ticket: ticket, config: config([Self.personal]), devRoot: "/d", clones: [Self.personal.id: [outside, inside]])
+        #expect(placement.clone.path == "/d/bmlt-enabled/yap")
+    }
+
+    /// Review of #1862 (Yellow): an unreadable worktree is the ticket repo's
+    /// only by Crow's `{repo}-{number}-…` shape, so `api-gateway-1-a` is not
+    /// `api`'s and can't turn "clone it" into "restore that clone".
+    @Test func anotherReposUnreadableWorktreeDoesNotStealTheError() throws {
+        let ticket = try StartWork.parseTicketURL("https://github.com/acme/api/issues/2")
+        let gateway = StartWorkClone(
+            name: "api-gateway-1-a", path: "/d/Radius/api-gateway-1-a", remote: nil,
+            found: .unreadable(worktrees: ["/d/Radius/api-gateway-1-a"]))
+        do {
+            _ = try StartWorkPlacement.resolve(
+                ticket: ticket, config: config([Self.radius]), devRoot: "/d", clones: [Self.radius.id: [gateway]])
+            Issue.record("expected a refusal")
+        } catch let f as StartWorkFailure {
+            #expect(f.message.hasPrefix("No clone of acme/api"))
+        }
+        #expect(StartWorkPlacement.isWorktreeName("api-12-fix", ofRepo: "api"))
+        #expect(StartWorkPlacement.isWorktreeName("API-12", ofRepo: "api"))
+        #expect(!StartWorkPlacement.isWorktreeName("api-gateway-1-a", ofRepo: "api"))
+        #expect(!StartWorkPlacement.isWorktreeName("api-", ofRepo: "api"))
+        #expect(!StartWorkPlacement.isWorktreeName("apix-1", ofRepo: "api"))
+    }
+
+    @Test func jiraPrefersItsFolderClone() throws {
+        let jira = WorkspaceInfo(name: "Max", taskProvider: "jira", jiraProjectKey: "MAXX", jiraSite: "acme.atlassian.net")
+        let ticket = try StartWork.parseTicketURL("MAXX-6859")
+        let placement = try StartWorkPlacement.resolve(
+            ticket: ticket, config: config([jira]), devRoot: "/d",
+            clones: [jira.id: [
+                viaWorktrees("/d/other/lib", "git@github.com:acme/lib.git", ["/d/Max/lib-1-a"]),
+                clone("Max", "max", "git@github.com:acme/max.git"),
+            ]])
+        #expect(placement.code.slug == "acme/max")
+    }
+
     @Test func gitlabTicketFindsItsClone() throws {
         let ticket = try StartWork.parseTicketURL(
             "https://gitlab.example.com/acme/platform/web/-/issues/4", gitLabHosts: ["gitlab.example.com"])

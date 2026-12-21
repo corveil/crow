@@ -60,7 +60,8 @@ public struct StartWorkIO: Sendable {
     public var openPRs: @Sendable (_ code: StartWorkCodeRepo, _ search: String) async -> Result<[StartWorkPR], StartWorkIOError>
     /// A PR's title, body and author, with its comments and reviews when asked.
     public var fetchPR: @Sendable (_ code: StartWorkCodeRepo, _ number: Int, _ comments: Bool) async -> Result<StartWorkIssue, StartWorkIOError>
-    /// The main clones in a workspace folder.
+    /// The main clones a workspace folder leads to, in it or through its
+    /// linked worktrees (`StartWorkCloneScan.scan`, crow#1861).
     public var listClones: @Sendable (_ workspaceDir: String) -> [StartWorkClone]
     public var readFile: @Sendable (_ path: String) -> String?
     public var fileExists: @Sendable (_ path: String) -> Bool
