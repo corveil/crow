@@ -416,7 +416,7 @@ public final class AgentInputRouter {
     @discardableResult
     public func deliver(
         sessionID: UUID, text: String, mode: AgentInputMode = .steer, origin: AgentInputOrigin,
-        commandID: UUID? = nil, attachments: [AgentRuntimeAttachment] = []
+        commandID: UUID? = nil, attachments: [AgentRuntimeAttachment] = [], fromQueue: Bool = false
     ) async throws -> AgentInputReceipt {
         switch route(for: sessionID) {
         case .unavailable(let why):
@@ -430,21 +430,30 @@ public final class AgentInputRouter {
                 throw AgentInputError.notDelivered("The text did not reach the terminal: \(error)")
             }
             CrowLog.info("[AgentInput] \(origin.rawValue) → terminal \(managed.id.uuidString) of session \(sessionID.uuidString) (\(text.count) chars)")
-            noteDelivered(sessionID: sessionID, origin: origin)
+            if !fromQueue { noteOperatorAct(sessionID: sessionID, origin: origin) }
             return AgentInputReceipt(route: "terminal")
         case .runtime:
             let sent = try await sendToRuntime(
                 sessionID: sessionID, text: text, mode: mode, origin: origin, commandID: commandID ?? newCommandID(),
                 attachments: attachments)
-            noteDelivered(sessionID: sessionID, origin: origin)
+            if !fromQueue { noteOperatorAct(sessionID: sessionID, origin: origin) }
             return AgentInputReceipt(route: "sdk", mode: mode, commandID: sent)
         }
     }
 
-    /// A message reached the session's agent. The operator's own wakes a
-    /// snoozed session (crow#1828); another session's send, an MCP client's
-    /// and Crow's own prompts don't.
-    private func noteDelivered(sessionID: UUID, origin: AgentInputOrigin) {
+    /// The operator queued a message for the session. That is when they
+    /// acted, so a snoozed session wakes now, not when the queue sends it.
+    public func noteQueued(sessionID: UUID, origin: AgentInputOrigin) {
+        noteOperatorAct(sessionID: sessionID, origin: origin)
+    }
+
+    /// Someone wrote to the session's agent. The operator's own message wakes
+    /// a snoozed session (crow#1828); another session's send, an MCP
+    /// client's and Crow's own prompts don't. A direct send counts as it is
+    /// delivered and a queued one as it is queued (``noteQueued``). The
+    /// queue's own later send passes `fromQueue` and counts nothing, so a
+    /// message queued before a snooze doesn't end it when it goes.
+    private func noteOperatorAct(sessionID: UUID, origin: AgentInputOrigin) {
         guard origin == .operatorSend else { return }
         snooze?.noteOperatorMessage(sessionID: sessionID)
     }

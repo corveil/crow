@@ -266,6 +266,72 @@ struct SessionSnoozeControllerTests {
         #expect(!session(f, f.term.id).isSnoozed)
     }
 
+    /// The SDK composer's queue, with a snooze controller on its router. The
+    /// controller's clock is real time, as the queue's is.
+    func queueFixture() throws -> (queue: AgentComposerTests.Fixture, controller: SessionSnoozeController) {
+        let f = try AgentComposerTests.fixture()
+        let controller = SessionSnoozeController(appState: f.appState, store: nil, isEnabled: { true })
+        f.base.router.snooze = controller
+        return (f, controller)
+    }
+
+    func snoozed(_ f: AgentComposerTests.Fixture) -> Session { f.appState.sessions.first { $0.id == f.sdk.id }! }
+
+    @Test("A message queued before the snooze doesn't wake it when the queue sends it")
+    func queuedBeforeTheSnoozeDoesNotWake() async throws {
+        let (f, controller) = try queueFixture()
+        f.runtime.attach(f.sdk.id, turn: "running")
+        try await f.queue.enqueue(sessionID: f.sdk.id, text: "and then the tests", id: AgentComposerTests.id(1))
+        try controller.snooze(sessionID: f.sdk.id, until: SessionSnooze.indefiniteUntil, wakeOn: [])
+
+        f.runtime.attach(f.sdk.id, turn: "idle")
+        await f.queue.turnEnded(sessionID: f.sdk.id, status: "completed")
+        #expect(f.runtime.sent.map(\.text) == ["and then the tests"], "the queue still sends it")
+        #expect(snoozed(f).isSnoozed, "sending it isn't the operator acting")
+        #expect(snoozed(f).lastSnoozeWakeReason == nil)
+    }
+
+    @Test("A message queued while snoozed wakes it when it is queued, not when it goes")
+    func queuedWhileSnoozedWakesAtOnce() async throws {
+        let (f, controller) = try queueFixture()
+        f.runtime.attach(f.sdk.id, turn: "running")
+        try controller.snooze(sessionID: f.sdk.id, until: SessionSnooze.indefiniteUntil, wakeOn: [])
+
+        // Another session's queued message isn't the operator's.
+        try await f.queue.enqueue(
+            sessionID: f.sdk.id, text: "from a sibling", id: AgentComposerTests.id(1), origin: .session)
+        #expect(snoozed(f).isSnoozed)
+
+        try await f.queue.enqueue(sessionID: f.sdk.id, text: "one more thing", id: AgentComposerTests.id(2))
+        #expect(f.runtime.sent.isEmpty, "still waiting for the turn")
+        #expect(!snoozed(f).isSnoozed)
+        #expect(snoozed(f).lastSnoozeWakeReason == .operatorMessage)
+    }
+
+    @Test("Send now on a message queued before the snooze is the operator acting now: it wakes")
+    func sendNowWakes() async throws {
+        let (f, controller) = try queueFixture()
+        f.runtime.attach(f.sdk.id, turn: "running")
+        try await f.queue.enqueue(sessionID: f.sdk.id, text: "steer this", id: AgentComposerTests.id(1))
+        try controller.snooze(sessionID: f.sdk.id, until: SessionSnooze.indefiniteUntil, wakeOn: [])
+        _ = try await f.queue.sendNow(sessionID: f.sdk.id, id: nil)
+        #expect(f.runtime.sent.map(\.text) == ["steer this"])
+        #expect(snoozed(f).lastSnoozeWakeReason == .operatorMessage)
+    }
+
+    @Test("A time past the indefinite sentinel (a huge --for) is stored as indefinitely")
+    func untilPastTheSentinelIsIndefinitely() throws {
+        let f = Self.fixture()
+        // `--for 1000000w` lands in the year ~21000, past 9999-12-31.
+        let s = try f.controller.snooze(
+            sessionID: f.sdk.id, until: f.clock.now.addingTimeInterval(1_000_000 * 7 * 86_400), wakeOn: [])
+        #expect(s.snoozedUntil == SessionSnooze.indefiniteUntil)
+        #expect(SessionSnooze.isIndefinite(s.snoozedUntil!))
+        // A time short of it is kept as given.
+        let year4001 = Date.distantFuture
+        #expect(try f.controller.snooze(sessionID: f.sdk.id, until: year4001, wakeOn: []).snoozedUntil == year4001)
+    }
+
     @Test("PR events wake only when picked, and only on a change after the snooze")
     func prEventsWake() throws {
         let f = Self.fixture()

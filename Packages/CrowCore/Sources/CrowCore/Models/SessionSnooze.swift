@@ -160,7 +160,11 @@ public enum SessionSnooze {
     /// completed or archived session has nothing to wait for, a pending
     /// approval must be answered first (it would block the agent out of
     /// sight), and the time must be ahead. A pending question doesn't
-    /// refuse: snoozing it means "ask me later", and it stays open.
+    /// refuse: snoozing it means "ask me later", and it stays open. Any
+    /// other kind can be snoozed, job runs included ("any session kind but
+    /// the primary Manager", crow#1828). Settling refuses a job run because
+    /// it ends on its own; a snooze has its own end, and a job run that
+    /// completes while snoozed just leaves its snooze (`tick`).
     public static func refusal(
         _ session: Session, pendingApproval: Bool, until: Date, now: Date, primaryManagerID: UUID
     ) -> String? {

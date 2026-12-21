@@ -469,7 +469,7 @@ crow snooze-session --session <uuid> --indefinitely --wake-on closed
 crow unsnooze-session --session <uuid>
 ```
 
-Give exactly one of `--until` (ISO 8601: with no zone it is this machine's local time, sent to crowd in UTC), `--for` (`90m`, `3h`, `1h30m`, `2d`, `1w`) or `--indefinitely` (stored as `9999-12-31T23:59:59Z`). `--wake-on` adds PR events that end the snooze early: `review` (a reviewer requests changes, or the self-review asks for changes), `checks` (a check newly fails) and `closed` (merged or closed). Snoozing a snoozed session starts a new snooze from now.
+Give exactly one of `--until` (ISO 8601: with no zone it is this machine's local time, sent to crowd in UTC), `--for` (`90m`, `3h`, `1h30m`, `2d`, `1w`) or `--indefinitely` (stored as `9999-12-31T23:59:59Z`; a `--for` that runs past it is indefinitely). `--wake-on` adds PR events that end the snooze early: `review` (a reviewer requests changes, or the self-review asks for changes), `checks` (a check newly fails) and `closed` (merged or closed). Snoozing a snoozed session starts a new snooze from now.
 
 crowd checks every snoozed session every 30 s and ends the snooze at its time, or on the first of these that happens after it was snoozed: an approval, a question, a failed run, a message you send it (from the web composer, or `crow send` run outside a Crow session), or a `--wake-on` event. A finished run never wakes it, and Crow's own prompts reach the agent without ending the snooze. Any open session can be snoozed except the primary Manager; a session completed or archived while snoozed leaves the snooze, with no wake. A snooze is refused while the agent waits on an approval. A question may be open: it stays open and doesn't wake the session.
 

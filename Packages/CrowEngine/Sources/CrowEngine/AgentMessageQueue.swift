@@ -199,6 +199,8 @@ public final class AgentMessageQueue {
             origin: origin == .operatorSend ? nil : origin.rawValue)
         mutate(sessionID) { $0.entries.append(entry) }
         CrowLog.info("[AgentQueue] queued \(id.uuidString.lowercased()) for SDK session \(sessionID.uuidString) (\(state(sessionID).entries.count) queued)")
+        // The operator acted now: a snoozed session wakes now (crow#1828).
+        router.noteQueued(sessionID: sessionID, origin: origin)
         await pump(sessionID)
         return entry
     }
@@ -225,7 +227,8 @@ public final class AgentMessageQueue {
         guard let entry = id.map({ id in queue.entries.first { $0.id == id } }) ?? queue.entries.first,
               !inFlight.contains(entry.id) else { return .notQueued }
         let mode: AgentInputMode = router.runnerInfo(sessionID).turnState == "running" ? .steer : .queue
-        try await send(entry, sessionID: sessionID, mode: mode)
+        // Send now is the operator acting now, so it counts as their message.
+        try await send(entry, sessionID: sessionID, mode: mode, operatorActedNow: true)
         mutate(sessionID) {
             $0.paused = false
             $0.pauseReason = nil
@@ -293,7 +296,11 @@ public final class AgentMessageQueue {
     }
 
     /// Deliver one entry, and take it out of the queue once the runtime has it.
-    private func send(_ entry: AgentQueuedMessage, sessionID: UUID, mode: AgentInputMode) async throws {
+    /// Unless `operatorActedNow` (Send now), the send isn't the operator
+    /// acting: they did when they queued it, so it wakes no snoozed session.
+    private func send(
+        _ entry: AgentQueuedMessage, sessionID: UUID, mode: AgentInputMode, operatorActedNow: Bool = false
+    ) async throws {
         inFlight.insert(entry.id)
         defer { inFlight.remove(entry.id) }
         let files: [AgentRuntimeAttachment]
@@ -307,7 +314,7 @@ public final class AgentMessageQueue {
         do {
             try await router.deliver(
                 sessionID: sessionID, text: entry.text, mode: mode, origin: Self.origin(of: entry),
-                commandID: entry.commandID, attachments: files)
+                commandID: entry.commandID, attachments: files, fromQueue: !operatorActedNow)
         } catch AgentInputError.runtimeRefused(let why) {
             // The runner keeps its refusal for this id: the next try gets a
             // new one, and the queue waits for the operator.

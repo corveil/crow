@@ -67,11 +67,13 @@ public final class SessionSnoozeController {
 
     /// Snooze the session until `until` (``SessionSnooze/indefiniteUntil``
     /// for indefinitely), waking early also for the PR events in `wakeOn`.
-    /// Snoozing a snoozed session starts a new snooze from now. Returns the
-    /// session as stored.
+    /// A time past ``SessionSnooze/indefiniteUntil`` (a huge `--for`) is
+    /// indefinitely. Snoozing a snoozed session starts a new snooze from now.
+    /// Returns the session as stored.
     @discardableResult
     public func snooze(sessionID: UUID, until: Date, wakeOn: [SnoozePRWake]) throws -> Session {
         guard isEnabled() else { throw SnoozeError.off }
+        let until = min(until, SessionSnooze.indefiniteUntil)
         guard let session = session(sessionID) else { throw SnoozeError.sessionNotFound }
         let at = now()
         if let why = SessionSnooze.refusal(
@@ -118,9 +120,10 @@ public final class SessionSnoozeController {
     // MARK: - Waking
 
     /// The operator sent the session a message (`crow send` from outside a
-    /// Crow session, or the web composer): a snoozed session wakes. Another
-    /// session's send, an MCP client's and Crow's own prompts never call
-    /// this.
+    /// Crow session, or the web composer): a snoozed session wakes. Called
+    /// when they act: a direct send as it is delivered, a queued one as it
+    /// is queued, never when the queue sends it later. Another session's
+    /// send, an MCP client's and Crow's own prompts never call this.
     public func noteOperatorMessage(sessionID: UUID) {
         guard let session = session(sessionID), session.isSnoozed, isEnabled() else { return }
         wake(session, reason: .operatorMessage, at: now())

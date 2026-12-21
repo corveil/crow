@@ -642,8 +642,10 @@ public enum CrowDaemon {
             // The SDK sessions' message queue (crow#1631): the RPCs and the
             // supervisor's turn-ended callback reach it through SessionService.
             // Its router counts what it sends in the session's attention
-            // record (crow#1812), as the queuing sender's, and an operator's
-            // queued message wakes a snoozed session when it goes (crow#1828).
+            // record (crow#1812), as the queuing sender's. An operator's
+            // queued message wakes a snoozed session when they queue it, not
+            // when it goes, so one queued before the snooze doesn't end it
+            // (crow#1828).
             sessionService?.agentQueue = AgentMessageQueue(
                 appState: appState, store: store,
                 router: AgentInputRouter(
