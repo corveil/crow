@@ -118,6 +118,23 @@ extension ExperimentSpec {
         metric: "Sidebar rows on screen with groups collapsed, against open sessions",
         scope: .global,
         issue: 1826)
+    /// Snooze a session until a time, and wake it early only when it needs
+    /// the operator (crow#1828). A snoozed session moves to a folded Snoozed
+    /// section of the sidebar, its SDK runner parks as soon as the park
+    /// guards allow (crow#1818), and crowd ends the snooze when its time
+    /// comes or something newer than the snooze needs the operator. Global:
+    /// the sidebar is one view of every session. With it off,
+    /// `snooze-session` and `unsnooze-session` refuse, the sidebar is as it
+    /// was, and crowd ends any snooze left over.
+    public static let threadsSnooze = ExperimentSpec(
+        key: "threads.snooze",
+        summary: "Snooze a session until a time; it hides in a Snoozed section, parks its runner, and wakes "
+            + "early only for an approval, a question, a failed run, your message or a PR event you chose.",
+        owner: "dhilgaertner",
+        metric: "Snoozes a day, early wakes by reason, and noise wakes (the session snoozed again within 10 "
+            + "minutes of waking), from crowd's [Snooze] log lines",
+        scope: .global,
+        issue: 1828)
 
     /// Record which session spawned each session, and send it with session
     /// logs to Corveil (crow#1820). Global: the switch is whether crowd
@@ -157,7 +174,7 @@ public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
     public static let all: [ExperimentSpec] = [
         .threadsInbox, .threadsIdlePark, .threadsLineage, .machinesIdentity, .machinesFleet, .sessionAutonomy,
-        .threadsSettle, .threadsGroups, .machinesDispatch,
+        .threadsSettle, .threadsGroups, .threadsSnooze, .machinesDispatch,
     ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it

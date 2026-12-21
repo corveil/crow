@@ -479,6 +479,8 @@ struct AgentRuntimeSupervisorTests {
         /// How many times the supervisor read the trial: the live port reads
         /// config from disk.
         private(set) var idleParkReads = 0
+        /// Sessions snoozed with the `threads.snooze` trial on (crow#1828).
+        var snoozed: Set<UUID> = []
         /// Sessions auto-respond has a prompt in flight or held for (crow#1818).
         var autoRespondBusy: Set<UUID> = []
         /// Browsers following each session's SDK view (crow#1818).
@@ -567,6 +569,7 @@ struct AgentRuntimeSupervisorTests {
                     self.update { $0.idleParkReads += 1 }
                     return self.read { $0.idlePark }
                 },
+                snoozed: { session in self.read { $0.snoozed.contains(session.id) } },
                 autoRespondKeepsRunner: { id in self.read { $0.autoRespondBusy.contains(id) } },
                 viewers: { id in self.read { $0.viewers[id] ?? 0 } },
                 settlePark: { _ in self.read { $0.settle } },
@@ -1247,6 +1250,57 @@ struct AgentRuntimeSupervisorTests {
         #expect(S.retirement(session(.active, runtime: .terminal), idlePark: true)
                 == .now("the session is on the terminal runtime"))
         #expect(S.retirement(nil, idlePark: true) == .now("the session was deleted"))
+    }
+
+    @Test("retirement: a snoozed session parks with idlePark off; never the primary Manager, and a finished one keeps its rule (crow#1828)")
+    func snoozeRetirementRule() {
+        func session(_ status: SessionStatus, id: UUID = UUID()) -> Session {
+            var s = Session(id: id, name: "s", kind: .work, agentKind: .claudeCode, agentRuntime: .sdk)
+            s.status = status
+            return s
+        }
+        typealias S = AgentRuntimeSupervisor
+        for status in [SessionStatus.active, .paused, .inReview] {
+            #expect(S.retirement(session(status), snoozed: true) == .park)
+        }
+        #expect(S.retirement(session(.active, id: AppState.managerSessionID), snoozed: true) == nil)
+        #expect(S.retirement(session(.completed), snoozed: true) == .whenIdle("the session is completed"))
+        #expect(S.retirement(session(.archived), snoozed: true) == .now("the session is archived"))
+        var both = session(.active)
+        both.settledAt = Date()
+        #expect(S.retirement(both, settled: true, snoozed: true) == .settled,
+                "settled and snoozed with threads.settle on: the settle rule (crow#1827)")
+    }
+
+    @Test("threads.snooze: a snoozed session's runner parks on the next reap, without the idle window or threads.idlePark (crow#1828)")
+    func snoozedRunnerParksAtOnce() async throws {
+        let s = try await parkSetup(trial: false)
+        defer { s.f.cleanUp() }
+        try await s.idle(for: 1)
+        #expect(!s.parked, "not snoozed, idlePark off: kept")
+        s.f.sessions.update { $0.snoozed.insert(s.session.id) }
+        try await s.idle(for: 1)
+        await s.expectParked()
+        #expect(s.f.sessions.read { $0.sessions[s.session.id]?.isAgentParked } == true)
+    }
+
+    @Test("threads.snooze: the park guards still hold a snoozed session's runner (crow#1828)")
+    func snoozedRunnerKeepsTheGuards() async throws {
+        let s = try await parkSetup(trial: false)
+        defer { s.f.cleanUp() }
+        s.f.sessions.update { $0.snoozed.insert(s.session.id) }
+        s.runner.emit(s.f.event("turn.started"))
+        #expect(await Self.eventually { s.info().turnState == "running" })
+        try await s.idle(for: ParkSetup.window * 6)
+        #expect(!s.parked, "a running turn keeps it")
+        s.runner.emit(s.f.event("turn.completed"))
+        #expect(await Self.eventually { s.info().turnState == "idle" })
+        s.f.sessions.update { $0.viewers[s.session.id] = 1 }
+        try await s.idle(for: 1)
+        #expect(!s.parked, "its SDK view open in a browser keeps it")
+        s.f.sessions.update { $0.viewers[s.session.id] = 0 }
+        try await s.idle(for: 1)
+        await s.expectParked()
     }
 
     @Test("threads.idlePark on: an active, paused, inReview or extra Manager session's runner is parked after 10 idle minutes, and its claude exits")

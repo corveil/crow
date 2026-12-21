@@ -84,6 +84,9 @@ function restoreSidebarCache() {
     if (data.groups === true || Array.isArray(data.sessionGroups)) {
       applySessionGroups(data.groups === true, data.sessionGroups);
     }
+    // And the Snoozed section's (crow#1828), so a snoozed row doesn't flash
+    // back into its old section.
+    if (data.snooze === true) threadsSnoozeOn = true;
     if (data.tickets) boardData.tickets = data.tickets;
     if (data.reviews) boardData.reviews = data.reviews;
     // `loading` is runtime-only and never survives a reload meaningfully: a
@@ -102,6 +105,7 @@ function persistSidebarCache() {
       settle: threadsSettleOn,
       groups: threadsGroupsOn,
       sessionGroups: sessionGroupList,
+      snooze: threadsSnoozeOn,
       // Strip the runtime-only in-flight flag — a cache written mid-fetch must
       // not resurrect a spinner on the next boot (CROW-771).
       tickets: boardData.tickets && Object.assign({}, boardData.tickets, { loading: false }),
@@ -252,10 +256,18 @@ function groupSessions(list, now) {
   let titles = inbox ? INBOX_GROUP_TITLES : GROUPS.map((g) => g.title);
   // Settled sits right above Completed (crow#1827).
   if (threadsSettleOn) titles = titles.flatMap((t) => (t === 'Completed' ? [SETTLED_TITLE, t] : [t]));
+  // And Snoozed right above those (crow#1828).
+  titles = withSnoozedTitle(titles);
   const buckets = titles.map((title) => ({ title, assigned: [] }));
   for (const s of list) {
     if (seenIds.has(s.id)) continue;
     seenIds.add(s.id);
+    // A snoozed session, extra Managers included, sits in Snoozed until it
+    // wakes (crow#1828), settled or not: it says when it comes back.
+    if (snoozedInSidebar(s)) {
+      buckets[titles.indexOf(SNOOZED_TITLE)].assigned.push(s);
+      continue;
+    }
     // A settled session leaves its section, whatever it is doing; an extra
     // Manager leaves its place at the top too.
     if (isSettledRow(s)) {
@@ -271,7 +283,8 @@ function groupSessions(list, now) {
   const out = [];
   for (const b of buckets) {
     if (!b.assigned.length) continue;
-    const assigned = b.title === SETTLED_TITLE ? bySettledNewest(b.assigned)
+    const assigned = b.title === SNOOZED_TITLE ? bySoonestWake(b.assigned)
+      : b.title === SETTLED_TITLE ? bySettledNewest(b.assigned)
       : (inbox && INBOX_SORTED.has(b.title) ? byInboxNewest(b.assigned) : b.assigned);
     const { rows, collapsedIds } = collapsePRDuplicates(assigned);
     // `allIds` = rendered survivors + folded-away ids, so a section's "select
@@ -444,6 +457,34 @@ function setSettledExpanded(expanded) {
   renderSidebar();
 }
 
+// ---------------------------------------------------------------------------
+// Snoozed section (crow#1828, trial flag `threads.snooze`)
+// ---------------------------------------------------------------------------
+// With the flag on, a snoozed session (`snoozed_until` set) leaves its section,
+// or Settled, for a Snoozed one above Settled and Completed. It is folded to
+// its heading by default, soonest wake first, and each row says when it wakes.
+// When crowd wakes it, it goes back to its own section with a Woke pill until
+// it is opened (session-row.js). The menu items and the snooze dialog are in
+// session-snooze.js. With the flag off none of this runs, and the sidebar is
+// as it was.
+const SNOOZE_FLAG_KEY = 'threads.snooze';
+let threadsSnoozeOn = false;
+const SNOOZED_TITLE = 'Snoozed';
+// Folded unless this browser unfolded it.
+const SNOOZED_EXPANDED_KEY = 'crow.sidebar.snoozedExpanded';
+let snoozedExpanded = (() => {
+  try { return localStorage.getItem(SNOOZED_EXPANDED_KEY) === '1'; } catch (_) { return false; }
+})();
+
+function setSnoozedExpanded(expanded) {
+  snoozedExpanded = !!expanded;
+  try {
+    if (snoozedExpanded) localStorage.setItem(SNOOZED_EXPANDED_KEY, '1');
+    else localStorage.removeItem(SNOOZED_EXPANDED_KEY);
+  } catch (_) { /* private mode: it holds for this page */ }
+  renderSidebar();
+}
+
 // The sessions Settle applies to: open ones, never the primary Manager or a
 // job run. crowd refuses the rest.
 function settleOffered(s) {
@@ -470,6 +511,31 @@ function bySettledNewest(rows) {
     .map((x) => x.s);
 }
 
+// Whether the row belongs in the Snoozed section: the flag is on and crowd
+// holds a snooze for it. The primary Manager is never snoozed: it stays the
+// nav pill.
+function snoozedInSidebar(s) {
+  return threadsSnoozeOn && !!(s && s.snoozed_until) && !isPrimaryManager(s);
+}
+
+// The section titles with Snoozed before Settled (crow#1827) when it is
+// there, else before Completed.
+function withSnoozedTitle(titles) {
+  if (!threadsSnoozeOn) return titles;
+  const settled = titles.indexOf(SETTLED_TITLE);
+  const at = settled >= 0 ? settled : titles.indexOf('Completed');
+  return at < 0 ? titles.concat([SNOOZED_TITLE])
+    : titles.slice(0, at).concat([SNOOZED_TITLE], titles.slice(at));
+}
+
+// Soonest wake first; an indefinite snooze (year 9999) last.
+function bySoonestWake(rows) {
+  const t = (s) => { const v = Date.parse(s.snoozed_until); return isNaN(v) ? Infinity : v; };
+  return rows.map((s, i) => ({ s, i, t: t(s) }))
+    .sort((a, b) => (a.t === b.t ? a.i - b.i : (a.t < b.t ? -1 : 1)))
+    .map((x) => x.s);
+}
+
 // ---------------------------------------------------------------------------
 // Sidebar
 // ---------------------------------------------------------------------------
@@ -493,10 +559,13 @@ let managerDrag = null;
 
 // SDK sessions (#1621): `unseen_completion` is true when the latest turn
 // completed after the operator last opened the session. Opening one records
-// the visit; terminal sessions never call it. One call per session at a time.
+// the visit; terminal sessions never call it, unless they show a Woke pill
+// (`snooze_woke`, crow#1828), which the visit clears too. One call per
+// session at a time.
 const markVisitedInFlight = new Set();
 function markSessionVisitedIfSDK(session) {
-  if (!session || session.agent_runtime !== 'sdk' || markVisitedInFlight.has(session.id)) return;
+  if (!session || markVisitedInFlight.has(session.id)) return;
+  if (session.agent_runtime !== 'sdk' && session.snooze_woke !== true) return;
   markVisitedInFlight.add(session.id);
   Promise.resolve()
     .then(() => rpc('mark-session-visited', { session_id: session.id }))
@@ -508,7 +577,8 @@ function markSessionVisitedIfSDK(session) {
 function markOpenSessionSeen() {
   if (!selectedId || selectedBoard || document.hidden) return;
   const open = sessions.find((x) => x.id === selectedId);
-  if (open && open.unseen_completion === true) markSessionVisitedIfSDK(open);
+  // A session that woke from its snooze while open has been seen too (crow#1828).
+  if (open && (open.unseen_completion === true || open.snooze_woke === true)) markSessionVisitedIfSDK(open);
 }
 
 async function refreshSessions() {
@@ -525,12 +595,14 @@ async function refreshSessions() {
     // so an idle poll doesn't rewrite the sidebar cache.
     // The `threads.inbox` trial flag rides the same payload (crow#1819).
     const nextInbox = !!(res.flags && res.flags[INBOX_FLAG_KEY] === true);
-    // And `threads.settle`'s (crow#1827).
+    // And `threads.settle`'s (crow#1827) and `threads.snooze`'s (crow#1828).
     const nextSettle = !!(res.flags && res.flags[SETTLE_FLAG_KEY] === true);
+    const nextSnooze = !!(res.flags && res.flags[SNOOZE_FLAG_KEY] === true);
     // And the `threads.groups` flag with the groups themselves (crow#1826).
     const nextGroupsOn = !!(res.flags && res.flags[GROUPS_FLAG_KEY] === true);
     const nextGroups = Array.isArray(res.groups) ? res.groups : [];
     const changed = nextInbox !== threadsInboxOn || nextSettle !== threadsSettleOn
+      || nextSnooze !== threadsSnoozeOn
       || nextGroupsOn !== threadsGroupsOn
       || JSON.stringify(nextGroups) !== JSON.stringify(sessionGroupList)
       || JSON.stringify(sessionsSignatureView(sessions)) !== JSON.stringify(sessionsSignatureView(next));
@@ -545,6 +617,7 @@ async function refreshSessions() {
     sessions = next;
     threadsInboxOn = nextInbox;
     threadsSettleOn = nextSettle;
+    threadsSnoozeOn = nextSnooze;
     applySessionGroups(nextGroupsOn, nextGroups);
     sessionsLoaded = true;
     if (changed) persistSidebarCache();
@@ -752,8 +825,9 @@ function sidebarPlan(now) {
   // Extra Managers render as rows, no section header. The primary is the nav
   // pill (`isPrimaryManager`), not "first manager in the array" — a drop must
   // not be able to move the pill onto a different session (CROW-1294).
-  // A settled extra Manager is under Settled instead (crow#1827).
-  const extras = extraManagersOf(sessions).filter((m) => !isSettledRow(m));
+  // A settled extra Manager is under Settled instead (crow#1827), and a
+  // snoozed one under Snoozed (crow#1828).
+  const extras = extraManagersOf(sessions).filter((m) => !isSettledRow(m) && !snoozedInSidebar(m));
   const drag = !selectionMode && extras.length > 1;
   for (const m of extras) addRow(m, drag);
 
@@ -800,6 +874,14 @@ function sidebarPlan(now) {
       // A folded section still counts: its sessions exist.
       shown += rows.length;
       if (!settledExpanded) continue;
+      addSectionRows(title, rows);
+      continue;
+    }
+    if (title === SNOOZED_TITLE) {
+      add('divider:' + title, JSON.stringify([rows.length, snoozedExpanded, selection]),
+        () => snoozedHeader(rows.length, allIds));
+      shown += rows.length;
+      if (!snoozedExpanded) continue;
       addSectionRows(title, rows);
       continue;
     }
@@ -1230,6 +1312,26 @@ function settledSectionHeader(count, ids) {
   toggle.onclick = (e) => {
     e.stopPropagation();
     setSettledExpanded(!settledExpanded);
+  };
+  head.appendChild(toggle);
+  if (selectionMode) head.appendChild(selectAllButton(ids));
+  return head;
+}
+
+// The Snoozed section's heading (crow#1828): a toggle like Working's, folded
+// by default, with the count, and the same select-all in selection mode.
+function snoozedHeader(count, ids) {
+  const head = el('div', 'divider divider-sel divider-shelf divider-snoozed');
+  const toggle = el('button', 'shelf-toggle');
+  toggle.type = 'button';
+  toggle.setAttribute('aria-expanded', String(snoozedExpanded));
+  toggle.title = snoozedExpanded ? 'Hide the snoozed sessions' : 'Show the snoozed sessions';
+  toggle.appendChild(el('span', 'shelf-chevron', snoozedExpanded ? '▾' : '▸'));
+  toggle.appendChild(el('span', 'divider-label', SNOOZED_TITLE));
+  toggle.appendChild(el('span', 'shelf-count', String(count)));
+  toggle.onclick = (e) => {
+    e.stopPropagation();
+    setSnoozedExpanded(!snoozedExpanded);
   };
   head.appendChild(toggle);
   if (selectionMode) head.appendChild(selectAllButton(ids));

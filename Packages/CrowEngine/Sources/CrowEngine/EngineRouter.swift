@@ -77,10 +77,11 @@ public func makeEngineRouter(_ ctx: EngineContext) -> CommandRouter {
     var handlers: [String: CommandRouter.Handler] = [:]
     // One input route for every RPC that writes to an agent (crow#1623). It
     // counts what reaches an SDK session's agent in the session's attention
-    // record (crow#1812).
+    // record (crow#1812). The operator's own messages wake a snoozed session
+    // (crow#1828).
     let inputRouter = AgentInputRouter(
         appState: ctx.appState, runtime: ctx.agentRuntime, requests: ctx.agentRequests,
-        attention: ctx.sessionService.attention)
+        attention: ctx.sessionService.attention, snooze: ctx.sessionService.snooze)
     handlers.merge(
         makeEngineSessionHandlers(
             appState: ctx.appState, store: ctx.store,

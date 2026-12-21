@@ -79,6 +79,10 @@ enum RPCLanePolicy {
         "settle-session": .on("session_id"),
         "unsettle-session": .on("session_id"),
         "set-auto-settle": .on("session_id"),
+        // crow#1828: one MainActor write of the session's snooze fields each.
+        // A snooze and an unsnooze of one session apply in the order sent.
+        "snooze-session": .on("session_id"),
+        "unsnooze-session": .on("session_id"),
 
         // MARK: Web diagnostics
         // One locked append to a capped file (crow#1801); batches from two

@@ -202,6 +202,8 @@ func makeEngineSessionHandlers(
                 // (crow#1824); null for every session no run started.
                 result["dispatch_run_id"] = s.dispatchRunID.map { .string($0) } ?? .null
                 result["dispatch_requested_by"] = s.dispatchRequestedBy.map { .string($0) } ?? .null
+                // The session's snooze (crow#1828), as on `list-sessions`.
+                result.merge(SessionSnoozeJSON.fields(for: s), uniquingKeysWith: { _, new in new })
                 // Did the agent's traffic reach the gateway, and has its
                 // transcript reached Corveil? Base URL, key ids/names, org names
                 // and text only (the same redaction line as above).

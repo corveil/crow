@@ -222,6 +222,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow skin get`](#crow-skin-get) | Show one skin with every token resolved |
 | [`crow skin list`](#crow-skin-list) | List the skins crowd serves, built in and custom, and the default |
 | [`crow skin remove`](#crow-skin-remove) | Remove a custom skin (built-ins cannot be removed) |
+| [`crow snooze-session`](#crow-snooze-session) | Hide a session until a time; it wakes early only when it needs you |
 | [`crow start-agent`](#crow-start-agent) | Start an SDK session's agent with its first prompt |
 | [`crow start-review`](#crow-start-review) | Start a review session for a pull request |
 | [`crow start-work`](#crow-start-work) | Set up a work session for a ticket URL, with no LLM (deterministic /crow-workspace) |
@@ -263,6 +264,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow ui get`](#crow-ui-get) | Show the current UI display preferences |
 | [`crow ui set`](#crow-ui-set) | Change UI display preferences |
 | [`crow unsettle-session`](#crow-unsettle-session) | Bring a settled session back to its section |
+| [`crow unsnooze-session`](#crow-unsnooze-session) | End a session's snooze now |
 | [`crow version`](#crow-version) | Show the local build and check for upstream updates |
 | [`crow version check`](#crow-version-check) | Compare this build against corveil/crow main |
 | [`crow version get`](#crow-version-get) | Show version-update settings and the cached check result |
@@ -3794,6 +3796,30 @@ Browsers using it fall back to the default. If it was the default, the default i
 
 ---
 
+## `crow snooze-session`
+
+Hide a session until a time; it wakes early only when it needs you.
+
+```
+crow snooze-session --session <session> [--until <until>] [--for <for>] [--indefinitely] [--wake-on <wake-on>]
+```
+
+Behind the threads.snooze trial flag (crow#1828); with it off, this refuses. The session moves to the sidebar's folded Snoozed section, and an SDK session's runner parks as soon as nothing holds it. It keeps working: Crow's own prompts (a failing check, a change request) still reach its agent and don't end the snooze.
+
+crowd checks every 30 s, browsers or not, and ends the snooze at its time, or earlier on the first of these that happens after it was snoozed: an approval, a question, a failed run, a message you send it (not another session's, an MCP client's or Crow's), or a PR event named in --wake-on (review: a change request or a failing self-review; checks: a check newly failing; closed: merged or closed). A finished run never wakes it. A woken session shows a Woke pill until you open it.
+
+Give one of --until (ISO 8601; with no zone it is local time), --for (90m, 3h, 1h30m, 2d, 1w) or --indefinitely. It is refused while the agent waits on an approval; with a question open it is allowed, and the question stays open. The primary Manager and a completed or archived session can't be snoozed.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| `--until` | `<until>` | no | Wake at this time: 2026-12-22T09:00 (local), or with a zone (…T15:00:00Z) |
+| `--for` | `<for>` | no | Wake after this long: 90m, 3h, 1h30m, 2d, 1w |
+| `--indefinitely` | — | no | Wake only on an event or crow unsnooze-session |
+| `--wake-on` | `<wake-on>` | no | Also wake on these PR events: review, checks, closed (comma-separated) |
+
+---
+
 ## `crow start-agent`
 
 Start an SDK session's agent with its first prompt.
@@ -4434,6 +4460,22 @@ crow unsettle-session --session <session>
 Clears settled_at and sets unsettled_at (crow#1827). Auto-settle counts the session's 7 idle days from then. Works with the threads.settle flag off, so a session settled during a trial can always come back. A session that isn't settled is left as it is (was_settled: false).
 
 Prints {ok, session_id, settled_at, unsettled_at, auto_settle, was_settled}.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+
+---
+
+## `crow unsnooze-session`
+
+End a session's snooze now.
+
+```
+crow unsnooze-session --session <session>
+```
+
+Behind the threads.snooze trial flag (crow#1828). The session goes back to its own sidebar section. This is your choice, not a wake, so it shows no Woke pill and last_snooze_wake_at stays as it was. A session that isn't snoozed is left as it is (was_snoozed: false).
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

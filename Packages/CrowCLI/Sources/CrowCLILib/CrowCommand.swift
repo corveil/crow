@@ -35,6 +35,8 @@ public struct CrowCommand: ParsableCommand {
             SettleSession.self,
             UnsettleSession.self,
             SetAutoSettle.self,
+            SnoozeSession.self,
+            UnsnoozeSession.self,
             HandoffAgent.self,
             StartAgent.self,
             SetRuntime.self,
