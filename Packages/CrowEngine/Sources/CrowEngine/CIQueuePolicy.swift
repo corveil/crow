@@ -1,4 +1,5 @@
 import CrowCore
+import CrowProvider
 import Foundation
 
 // The CI queue controller's policy (crow#1787), ported from the
@@ -92,6 +93,8 @@ public struct CIQueuePR: Sendable, Equatable {
     /// `statusCheckRollup.state`, or "" when no check ever reported.
     public var checksState: String
     public var latestReviewStates: [String]
+    /// The commit each latest APPROVED review was given on (crow#1817).
+    public var approvedCommitOids: [String]
     public var changesRequestedReviewerLogins: [String]
     public var pendingReviewerLogins: [String]
     public var hasPendingReviewRequest: Bool
@@ -112,7 +115,7 @@ public struct CIQueuePR: Sendable, Equatable {
         unlabeledAt: Date? = nil, unlabeledBy: String? = nil, hasGate: Bool = false,
         headRuns: Int = 0, headWorkflows: [String] = [], gatedWorkflows: [String] = [],
         run: CIQueueRun? = nil, checksState: String = "", latestReviewStates: [String] = [],
-        changesRequestedReviewerLogins: [String] = [], pendingReviewerLogins: [String] = [],
+        approvedCommitOids: [String] = [], changesRequestedReviewerLogins: [String] = [], pendingReviewerLogins: [String] = [],
         hasPendingReviewRequest: Bool = false, reviewsFetched: Bool = false,
         selfReviewState: SelfReviewState = .missing, gate: MergeGateRules = .approvedOnly
     ) {
@@ -143,6 +146,7 @@ public struct CIQueuePR: Sendable, Equatable {
         self.run = run
         self.checksState = checksState
         self.latestReviewStates = latestReviewStates
+        self.approvedCommitOids = approvedCommitOids
         self.changesRequestedReviewerLogins = changesRequestedReviewerLogins
         self.pendingReviewerLogins = pendingReviewerLogins
         self.hasPendingReviewRequest = hasPendingReviewRequest
@@ -211,7 +215,8 @@ public struct CIQueuePR: Sendable, Equatable {
         MergeGateFacts(
             number: number, state: state, isDraft: draft, mergeable: mergeable ?? "UNKNOWN",
             mergeStateStatus: mergeState ?? "UNKNOWN", checksState: checksState, reviewDecision: review ?? "",
-            latestReviewStates: latestReviewStates, reviewsFetched: reviewsFetched,
+            latestReviewStates: latestReviewStates, headRefOid: head, approvedCommitOids: approvedCommitOids,
+            reviewsFetched: reviewsFetched,
             changesRequestedReviewerLogins: changesRequestedReviewerLogins,
             pendingReviewerLogins: pendingReviewerLogins, hasPendingReviewRequest: hasPendingReviewRequest,
             selfReviewState: selfReviewState, labels: labels)
@@ -242,7 +247,7 @@ public enum CIQueueGitHubParse {
           baseRefName headRefName headRefOid reviewDecision mergeable mergeStateStatus
           autoMergeRequest { enabledAt }
           labels(first: 50) { nodes { name } }
-          latestReviews(first: 20) { nodes { author { login } state } }
+          latestReviews(first: 20) { nodes { author { login } state commit { oid } } }
           reviewRequests(first: 20) {
             totalCount
             nodes { requestedReviewer { __typename ... on User { login } } }
@@ -380,6 +385,7 @@ public enum CIQueueGitHubParse {
             run: run,
             checksState: rollup?["state"] as? String ?? "",
             latestReviewStates: nodes(p["latestReviews"]).compactMap { $0["state"] as? String },
+            approvedCommitOids: GitHubCodeBackend.approvedCommitOids(nodes(p["latestReviews"])),
             changesRequestedReviewerLogins: changesRequestedLogins,
             pendingReviewerLogins: nodes(p["reviewRequests"])
                 .compactMap { ($0["requestedReviewer"] as? [String: Any])?["login"] as? String }

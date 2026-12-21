@@ -59,7 +59,7 @@ final class PRModeMechanicsBackendTests: XCTestCase {
     func testTheQueryAsksForThem() {
         let query = GitHubCodeBackend.mergeSnapshotQuery
         for field in ["autoMergeAllowed", "nameWithOwner", "title", "labels(first: 50)", "reviewRequests(",
-                      "reviewAuthors: latestReviews(first: 20) { nodes { author { login } state } }"] {
+                      "reviewAuthors: latestReviews(first: 20) { nodes { author { login } state commit { oid } } }"] {
             XCTAssertTrue(query.contains(field), field)
         }
     }

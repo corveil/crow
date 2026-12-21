@@ -152,7 +152,7 @@ extension GitHubCodeBackend {
                 }
               }
             }
-            latestReviews(first: 20) { nodes { author { login } state submittedAt } }
+            latestReviews(first: 20) { nodes { author { login } state submittedAt commit { oid } } }
             reviewRequests(first: 20) {
               totalCount
               nodes { requestedReviewer { __typename ... on User { login } } }
@@ -504,6 +504,18 @@ extension GitHubCodeBackend {
         return allPassed ? "SUCCESS" : rollupState
     }
 
+    /// The commit each APPROVED node of a `latestReviews` connection was
+    /// given on (`commit { oid }`), for the full-send merge gate (crow#1817):
+    /// a repo that requires no review keeps an approval through later pushes,
+    /// so the gate counts only an approval of the head. Shared with crowd's CI
+    /// queue, which reads the same connection.
+    public static func approvedCommitOids(_ latestReviewNodes: [[String: Any]]) -> [String] {
+        latestReviewNodes
+            .filter { ($0["state"] as? String) == "APPROVED" }
+            .compactMap { ($0["commit"] as? [String: Any])?["oid"] as? String }
+            .filter { !$0.isEmpty }
+    }
+
     /// `effectiveChecksState` straight from a `statusCheckRollup` object, for
     /// a reader that needs only the state. `""` when there's no rollup.
     static func effectiveChecksState(rollup: [String: Any]?) -> String {
@@ -748,6 +760,7 @@ extension GitHubCodeBackend {
             checksState: checksState,
             failedCheckNames: failedCheckNames,
             latestReviewStates: reviewStates,
+            approvedCommitOids: Self.approvedCommitOids(latestReviewNodes),
             lastChangesRequestedAt: lastChangesRequestedAt,
             lastSubstantiveCommitAt: lastSubstantiveCommitAt,
             changesRequestedReviewerLogins: changesRequestedReviewerLogins,
@@ -1141,7 +1154,7 @@ extension GitHubCodeBackend {
             }
           }
           latestReviews(first: 20) { nodes { state } }
-          reviewAuthors: latestReviews(first: 20) { nodes { author { login } state } }
+          reviewAuthors: latestReviews(first: 20) { nodes { author { login } state commit { oid } } }
           reviewRequests(first: 20) {
             totalCount
             nodes { requestedReviewer { __typename ... on User { login } } }
@@ -1194,6 +1207,7 @@ extension GitHubCodeBackend {
             mergeStateStatus: (pr["mergeStateStatus"] as? String) ?? "UNKNOWN",
             reviewDecision: (pr["reviewDecision"] as? String) ?? "",
             latestReviewStates: LenientJSON.nodes(pr, "latestReviews").compactMap { $0["state"] as? String },
+            approvedCommitOids: approvedCommitOids(latestReviewNodes),
             // Latest run per check, like the board's read (CROW-1675): a stale
             // superseded red must not refuse a merge GitHub would accept.
             checksState: effectiveChecksState(rollup: pr["statusCheckRollup"] as? [String: Any]),

@@ -252,6 +252,20 @@ extension AutoMergeController {
         return message.localizedCaseInsensitiveContains("Auto merge is not allowed for this repository")
     }
 
+    /// Whether a merge was refused because the PR isn't mergeable right now
+    /// (crow#1817), so nothing merged: gh's own check ("Pull request
+    /// owner/repo#N is not mergeable: …") or GitHub's ("Pull Request is not
+    /// mergeable").
+    nonisolated static func isNotMergeableNow(_ error: Error) -> Bool {
+        let message: String
+        if case ShellRunnerError.nonZeroExit(_, let output) = error {
+            message = output
+        } else {
+            message = error.localizedDescription
+        }
+        return message.localizedCaseInsensitiveContains("is not mergeable")
+    }
+
     /// The green-state gates a PR must clear before Crow will merge it *itself*.
     ///
     /// `shouldAttemptAutoMerge` is a much weaker bar on purpose: that path hands

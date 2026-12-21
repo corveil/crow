@@ -132,8 +132,8 @@ extension IssueTracker {
         // the method inside its own initializer, which some compilers reject.
         let resolution: SessionAutonomy.Resolution? = session.flatMap { self.autonomy(for: $0) }
         let slug = snapshot.repoNameWithOwner.isEmpty ? repo : snapshot.repoNameWithOwner
-        // A full-send session's merge is held on the board's approval rule,
-        // so the verb that session is told to read uses it too.
+        // A full-send session's merge is held on the unattended approval
+        // rule, so the verb that session is told to read uses it too.
         let approval = MergeGateApproval.forMode(resolution?.mode, otherwise: .decision)
         let rules = flagOn || snapshot.repoAutoMergeAllowed == false
             ? MergeGateRules.forRepo(slug, config: config, approval: approval) : .approvedOnly
@@ -214,7 +214,8 @@ extension IssueTracker {
     /// Take a session's PR off every path to an automated merge, once it
     /// turns full-stop: remove `crow:merge`, and turn off the GitHub
     /// auto-merge Crow armed (else GitHub would still merge it). Returns a
-    /// warning for each step that failed; the mode is set either way.
+    /// warning for each step that failed, and one when the session's provider
+    /// can't do either; the mode is set either way.
     ///
     /// Two callers: `set-autonomy` when it sets full-stop, and the watcher
     /// (`applyFullStopDisarms`) for a session that reached full-stop any other
@@ -222,9 +223,14 @@ extension IssueTracker {
     /// in the log.
     public func disarmForFullStop(sessionID: UUID, trigger: String = "set-autonomy") async -> [String] {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }),
-              let prLink = appState.links(for: sessionID).first(where: { $0.linkType == .pr }),
-              let backend = codeBackend(for: session),
-              backend.capabilities.contains(.prModeMechanics) else { return [] }
+              let prLink = appState.links(for: sessionID).first(where: { $0.linkType == .pr }) else { return [] }
+        // Nothing to do is not the same as nothing done: say so.
+        guard let backend = codeBackend(for: session), backend.capabilities.contains(.prModeMechanics) else {
+            let warning = "couldn't take crow:merge off \(prLink.url) or turn off its auto-merge: this session's "
+                + "provider doesn't let Crow change either, so check the PR by hand"
+            CrowLog.automation("\(trigger): session \(sessionID.uuidString) is full-stop — \(warning)")
+            return [warning]
+        }
         // The label comes off, so a later switch back to full-send labels the
         // PR again instead of remembering this ready phase as done.
         autoMerge.fullSendLabeled.remove(prLink.url)
@@ -269,8 +275,10 @@ extension MergeGateRules {
     /// with `session.autonomy` on for the session (globally, when there is
     /// none), the repo's merge-without-review and self-review lists; with it
     /// off, `approval` alone, exactly as before. Merge PR passes `.board`, the
-    /// CI queue `.decision`; a full-send session's PR gets `.board` from
-    /// either, the rule its merge is held on (``MergeGateApproval/forMode(_:otherwise:)``).
+    /// CI queue `.decision`. A full-send session's PR gets `.unattended`
+    /// instead of `.decision`, the rule its merge is held on, while Merge PR
+    /// keeps `.board`, since a person presses it
+    /// (``MergeGateApproval/forMode(_:otherwise:)``).
     @MainActor
     public static func forSession(
         _ sessionID: UUID?, repoSlug: String, approval: MergeGateApproval, appState: AppState, config: AppConfig?

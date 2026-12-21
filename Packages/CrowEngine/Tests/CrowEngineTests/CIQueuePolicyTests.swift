@@ -34,7 +34,7 @@ struct CIQueuePolicyTests {
         merged: String? = nil, review: String? = "APPROVED", mergeable: String = "MERGEABLE",
         mss: String = "BLOCKED", labels: [String] = ["crow:merge"], timeline: [Ev] = [],
         rollup: [String] = ["CI Gate"], suites: [Suite_] = [], head: String? = nil, branch: String? = nil,
-        autoMerge: Bool = false
+        autoMerge: Bool = false, latestReviews: [[String: Any]]? = nil
     ) -> String {
         func runsJSON(_ runs: [(String, String?)]) -> [[String: Any]] {
             runs.map { ["name": $0.0, "status": $0.1 == nil ? "IN_PROGRESS" : "COMPLETED", "conclusion": $0.1 ?? NSNull()] }
@@ -47,7 +47,7 @@ struct CIQueuePolicyTests {
                 return ["__typename": "UnlabeledEvent", "createdAt": at, "actor": ["login": by], "lbl": ["name": "ci:full"]]
             }
         }
-        let pr: [String: Any] = [
+        var pr: [String: Any] = [
             "number": n, "url": "https://github.com/o/r/pull/\(n)", "title": "PR \(n)",
             "state": state, "isDraft": draft, "createdAt": created, "mergedAt": merged ?? NSNull(),
             "author": ["login": "coder"], "baseRefName": "main", "headRefOid": head ?? "h\(n)",
@@ -68,6 +68,10 @@ struct CIQueuePolicyTests {
                 }],
             ]]]],
         ]
+        if let latestReviews {
+            pr["latestReviews"] = ["nodes": latestReviews]
+            pr["reviewRequests"] = ["totalCount": 0, "nodes": [[String: Any]]()]
+        }
         let root: [String: Any] = ["data": ["repository": ["pullRequest": pr]]]
         let data = try! JSONSerialization.data(withJSONObject: root)
         return String(data: data, encoding: .utf8)!
@@ -193,6 +197,23 @@ struct CIQueuePolicyTests {
         #expect(try Self.pr(22) {
             Self.graphQL($0, timeline: [.on("2026-10-23T10:00:00Z"), .off("2026-10-23T10:01:00Z")], rollup: [])
         }.showsConvention)
+    }
+
+    /// crow#1817 review round 4: the commit each approval was given on, so
+    /// a full-send PR's unattended rule reads the same answer here as in the
+    /// watcher.
+    @Test func readsTheCommitEachApprovalWasGivenOn() throws {
+        let reviews: [[String: Any]] = [
+            ["author": ["login": "ada"], "state": "APPROVED", "commit": ["oid": "abc1234"]],
+            ["author": ["login": "bob"], "state": "COMMENTED", "commit": ["oid": "def5678"]],
+        ]
+        let stale = try Self.pr(7) { Self.graphQL($0, head: "def5678", latestReviews: reviews) }
+        #expect(stale.approvedCommitOids == ["abc1234"])
+        #expect(CIQueueGitHubParse.prQuery.contains("state commit { oid } }"))
+        let unattended = MergeGateRules(approval: .unattended)
+        #expect(MergeGate.reviewReasons(stale.gateFacts, rules: unattended) == [.approvalStale])
+        let onHead = try Self.pr(7) { Self.graphQL($0, head: "abc1234", latestReviews: reviews) }
+        #expect(MergeGate.reviewPasses(onHead.gateFacts, rules: unattended))
     }
 
     @Test func malformedResponseThrows() {

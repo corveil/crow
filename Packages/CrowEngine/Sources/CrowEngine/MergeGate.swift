@@ -33,6 +33,11 @@ public struct MergeGateFacts: Sendable, Equatable {
     /// APPROVED / CHANGES_REQUESTED / REVIEW_REQUIRED / "".
     public var reviewDecision: String
     public var latestReviewStates: [String]
+    /// The PR's head commit, and the commit each latest APPROVED review was
+    /// given on (crow#1817): the unattended approval rule counts only an
+    /// approval of the head.
+    public var headRefOid: String
+    public var approvedCommitOids: [String]
     /// Whether the per-reviewer reads below were fetched at all. When they
     /// weren't, empty lists mean "not read", never "nobody objected".
     public var reviewsFetched: Bool
@@ -45,7 +50,8 @@ public struct MergeGateFacts: Sendable, Equatable {
     public init(
         number: Int = 0, state: String = "OPEN", isDraft: Bool = false, mergeable: String = "MERGEABLE",
         mergeStateStatus: String = "CLEAN", checksState: String = "SUCCESS", reviewDecision: String = "",
-        latestReviewStates: [String] = [], reviewsFetched: Bool = false,
+        latestReviewStates: [String] = [], headRefOid: String = "", approvedCommitOids: [String] = [],
+        reviewsFetched: Bool = false,
         changesRequestedReviewerLogins: [String] = [], pendingReviewerLogins: [String] = [],
         hasPendingReviewRequest: Bool = false, selfReviewState: SelfReviewState = .missing,
         labels: [String] = []
@@ -58,6 +64,8 @@ public struct MergeGateFacts: Sendable, Equatable {
         self.checksState = checksState
         self.reviewDecision = reviewDecision
         self.latestReviewStates = latestReviewStates
+        self.headRefOid = headRefOid
+        self.approvedCommitOids = approvedCommitOids
         self.reviewsFetched = reviewsFetched
         self.changesRequestedReviewerLogins = changesRequestedReviewerLogins
         self.pendingReviewerLogins = pendingReviewerLogins
@@ -72,6 +80,7 @@ public struct MergeGateFacts: Sendable, Equatable {
             number: pr.number, state: pr.state, isDraft: pr.isDraft, mergeable: pr.mergeable,
             mergeStateStatus: pr.mergeStateStatus, checksState: pr.checksState,
             reviewDecision: pr.reviewDecision, latestReviewStates: pr.latestReviewStates,
+            headRefOid: pr.headRefOid, approvedCommitOids: pr.approvedCommitOids,
             reviewsFetched: pr.reviewsFetched,
             changesRequestedReviewerLogins: pr.changesRequestedReviewerLogins,
             pendingReviewerLogins: pr.pendingReviewerLogins,
@@ -85,6 +94,7 @@ public struct MergeGateFacts: Sendable, Equatable {
             number: pr.number, state: pr.state, isDraft: pr.isDraft, mergeable: pr.mergeable,
             mergeStateStatus: pr.mergeStateStatus, checksState: pr.checksState,
             reviewDecision: pr.reviewDecision, latestReviewStates: pr.latestReviewStates,
+            headRefOid: pr.headRefOid, approvedCommitOids: pr.approvedCommitOids,
             reviewsFetched: pr.reviewsFetched,
             changesRequestedReviewerLogins: pr.changesRequestedReviewerLogins,
             pendingReviewerLogins: pr.pendingReviewerLogins,
@@ -106,17 +116,25 @@ public enum MergeGateApproval: String, Sendable, Equatable {
     /// review also counts when the repo requires none. The Merge PR action's
     /// rule, so the card that offered Merge PR and the gate agree.
     case board
+    /// The board's rule for a merge nobody presses (crow#1817, a full-send
+    /// session): the approving latest review must have been given on the PR's
+    /// head, and no review request may be pending. A repo that requires no
+    /// review keeps an approval through later pushes, and GitHub hides a
+    /// change request from `latestReviews` once its author is re-requested,
+    /// so the board's rule alone would merge commits nobody approved, or
+    /// merge while the reviewer who objected is still looking.
+    case unattended
 
-    /// The rule for a PR whose session is in `mode` (crow#1817): a full-send
-    /// session's merge is held on the board's rule, so every reader of the
-    /// gate for that PR (the watcher's hold and its direct merge, `crow
-    /// merge-gate`, the CI queue, Merge PR) uses it too and they give one
-    /// answer. In a repo whose branch protection requires no review, GitHub
-    /// leaves the review decision empty even after an approving review, so
-    /// `.decision` would never pass there. Any other session keeps `fallback`,
-    /// the caller's own rule.
+    /// The rule for a PR whose session is in `mode` (crow#1817). A full-send
+    /// session's merge is unattended, so every automated reader of the gate
+    /// for its PR (the watcher's hold and its direct merge, `crow
+    /// merge-gate`, both CI queues) uses ``unattended`` and they give one
+    /// answer. `.board` stays as it is: it is Merge PR's rule, and a person
+    /// pressing the button is the human step `unattended` stands in for. Any
+    /// other session keeps `fallback`, the caller's own rule.
     public static func forMode(_ mode: SessionAutonomy?, otherwise fallback: MergeGateApproval) -> MergeGateApproval {
-        mode == .send ? .board : fallback
+        guard mode == .send, fallback != .board else { return fallback }
+        return .unattended
     }
 }
 
@@ -171,13 +189,17 @@ public enum MergeGateReason: String, Sendable, Equatable, CaseIterable {
     case selfReviewMissing = "self-review-missing"
     case selfReviewPending = "self-review-pending"
     case selfReviewFailing = "self-review-failing"
-    /// Merge-without-review only: the per-reviewer reads weren't fetched.
+    /// Merge-without-review and the unattended approval: the per-reviewer
+    /// reads weren't fetched.
     case reviewsNotFetched = "reviews-not-fetched"
     /// Merge-without-review only: a latest review requests changes.
     case changeRequestStands = "change-request-stands"
-    /// Merge-without-review only: a review request is pending, which may hide
-    /// a change request.
+    /// Merge-without-review and the unattended approval: a review request is
+    /// pending, which may hide a change request.
     case reviewRequestPending = "review-request-pending"
+    /// The unattended approval only: no approving review was given on the
+    /// PR's head, only on earlier commits.
+    case approvalStale = "approval-stale"
     /// The PR's session is full-stop (crow#1817): only a person merges it.
     case fullStop = "full-stop"
 
@@ -185,7 +207,7 @@ public enum MergeGateReason: String, Sendable, Equatable, CaseIterable {
     public var isReview: Bool {
         switch self {
         case .changesRequested, .notApproved, .noChecksRan, .selfReviewMissing, .selfReviewPending,
-             .selfReviewFailing, .reviewsNotFetched, .changeRequestStands, .reviewRequestPending:
+             .selfReviewFailing, .reviewsNotFetched, .changeRequestStands, .reviewRequestPending, .approvalStale:
             return true
         default:
             return false
@@ -219,6 +241,10 @@ public enum MergeGateReason: String, Sendable, Equatable, CaseIterable {
         case .reviewsNotFetched: return "its reviews weren't read, so Crow can't tell that nobody objected"
         case .changeRequestStands: return "a reviewer's change request still stands"
         case .reviewRequestPending: return "a review request is still pending"
+        case .approvalStale:
+            let head = f.headRefOid.isEmpty ? "" : " (\(f.headRefOid.prefix(7)))"
+            return "it was approved on an earlier commit, not its head\(head): an unattended merge needs an "
+                + "approval of the head"
         case .fullStop: return "its session is full-stop: only a person merges it"
         }
     }
@@ -287,6 +313,12 @@ public enum MergeGate {
     ///
     /// - Approved under `rules.approval` → passes. That path takes none of
     ///   the gates below.
+    /// - `unattended` (crow#1817, a full-send merge) counts the board's
+    ///   approval only when the reviews were fetched, an approving review was
+    ///   given on the head, and no review request is pending
+    ///   (``unattendedApprovalHolds(_:)``). Otherwise those holds are the
+    ///   answer, unless the repo merges without review anyway, when the PR is
+    ///   judged as if nobody had approved it.
     /// - Otherwise, without `mergeWithoutReview` → `changesRequested` or
     ///   `notApproved`.
     /// - With it (CROW-1763): only an empty review decision can pass
@@ -298,14 +330,24 @@ public enum MergeGate {
     public static func reviewReasons(_ f: MergeGateFacts, rules: MergeGateRules) -> [MergeGateReason] {
         let board = PRStatus.ReviewStatus.from(
             reviewDecision: f.reviewDecision, latestReviewStates: f.latestReviewStates)
+        // What keeps the unattended rule from counting the board's approval.
+        var unattendedHolds: [MergeGateReason] = []
         let approved: Bool
         switch rules.approval {
         case .decision: approved = f.reviewDecision == "APPROVED"
         case .board: approved = board == .approved
+        case .unattended:
+            if board == .approved { unattendedHolds = unattendedApprovalHolds(f) }
+            approved = board == .approved && unattendedHolds.isEmpty
         }
         if approved { return [] }
+        // An approval of an earlier commit mustn't leave a PR worse off than
+        // none: in a repo that merges without review, judge it unreviewed.
+        if !unattendedHolds.isEmpty, !(rules.mergeWithoutReview && f.reviewDecision.isEmpty) {
+            return unattendedHolds
+        }
         let refusal: MergeGateReason =
-            f.reviewDecision == "CHANGES_REQUESTED" || (rules.approval == .board && board == .changesRequested)
+            f.reviewDecision == "CHANGES_REQUESTED" || (rules.approval != .decision && board == .changesRequested)
             ? .changesRequested : .notApproved
         guard rules.mergeWithoutReview, f.reviewDecision.isEmpty else { return [refusal] }
         var reasons: [MergeGateReason] = []
@@ -323,6 +365,34 @@ public enum MergeGate {
         } else if f.latestReviewStates.contains("CHANGES_REQUESTED") {
             reasons.append(.changeRequestStands)
         } else if PRStatus.changesRequestedReviewerIsPending(
+            changesRequestedReviewers: f.changesRequestedReviewerLogins,
+            pendingReviewers: f.pendingReviewerLogins,
+            anyPendingRequest: f.hasPendingReviewRequest) {
+            reasons.append(.reviewRequestPending)
+        }
+        return reasons
+    }
+
+    /// Why the unattended rule doesn't count an approval the board counts
+    /// (crow#1817). Empty when it does.
+    ///
+    /// - The reviews weren't fetched: nothing says which commit was approved,
+    ///   or that nobody was re-requested.
+    /// - No approving review was given on the head (`approvalStale`). A repo
+    ///   that requires no review, or doesn't dismiss stale approvals, keeps
+    ///   an approval through later pushes, and those commits are unreviewed.
+    /// - A review request is pending (`PRStatus.changesRequestedReviewerIsPending`):
+    ///   GitHub hides a change request from `latestReviews` once its author is
+    ///   re-requested, so a pending request may be an objection still being
+    ///   looked at.
+    public static func unattendedApprovalHolds(_ f: MergeGateFacts) -> [MergeGateReason] {
+        guard f.reviewsFetched else { return [.reviewsNotFetched] }
+        var reasons: [MergeGateReason] = []
+        let head = f.headRefOid.lowercased()
+        if head.isEmpty || !f.approvedCommitOids.contains(where: { $0.lowercased() == head }) {
+            reasons.append(.approvalStale)
+        }
+        if PRStatus.changesRequestedReviewerIsPending(
             changesRequestedReviewers: f.changesRequestedReviewerLogins,
             pendingReviewers: f.pendingReviewerLogins,
             anyPendingRequest: f.hasPendingReviewRequest) {

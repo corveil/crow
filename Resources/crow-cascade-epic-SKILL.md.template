@@ -76,7 +76,7 @@ Two gate variants — both keep the no-self-review rule:
 | `human` | **full-stop** | Refuses `crow add-merge-label` for the session and never merges its PR, even if someone labels it. @reviewer's merge lands it. On pushback the coder runs `crow mark-wip` (the PR becomes a draft titled `WIP: …`). |
 | `auto` | **full-send** | Adds `crow:merge` itself when the PR leaves draft, and merges it only when the merge gate passes. |
 
-The merge gate is `crow merge-gate --pr <url>`: one answer, `{pass, reasons}`, to whether Crow's automation may merge the PR now. Cite it; don't restate its rule. It requires an approval (unless the repo is on a workspace's merge-without-review list) even where the branch requires none, so under full-send the auto gate also waits for @reviewer.
+The merge gate is `crow merge-gate --pr <url>`: one answer, `{pass, reasons}`, to whether Crow's automation may merge the PR now. Cite it; don't restate its rule. It requires an approval (unless the repo is on a workspace's merge-without-review list) even where the branch requires none, and for full-send an approval of the PR's head commit, so under full-send the auto gate also waits for @reviewer, again after each push.
 
 Whether the flag is on: `crow flag list` → the `session.autonomy` entry's `enabled`. Read it once per run, before composing prompts.
 

@@ -68,6 +68,11 @@ public struct PRRecord: Sendable {
     /// can't report a failure (CROW-1454).
     public let failedCheckNames: [String]
     public let latestReviewStates: [String]
+    /// The commit each latest APPROVED review was given on (crow#1817). A
+    /// full-send merge counts only an approval of the head: a repo that
+    /// requires no review keeps an approval through later pushes. Empty when
+    /// not fetched (the stale-PR query, GitLab).
+    public let approvedCommitOids: [String]
     /// Max `submittedAt` across CHANGES_REQUESTED reviews currently visible
     /// on the PR. Drives the stateless "needs refine" rule in `IssueTracker`
     /// (CROW-508): compared against `lastSubstantiveCommitAt` to decide
@@ -234,6 +239,7 @@ public struct PRRecord: Sendable {
         checksState: String = "",
         failedCheckNames: [String] = [],
         latestReviewStates: [String] = [],
+        approvedCommitOids: [String] = [],
         lastChangesRequestedAt: Date? = nil,
         lastSubstantiveCommitAt: Date? = nil,
         changesRequestedReviewerLogins: [String] = [],
@@ -270,6 +276,7 @@ public struct PRRecord: Sendable {
         self.checksState = checksState
         self.failedCheckNames = failedCheckNames
         self.latestReviewStates = latestReviewStates
+        self.approvedCommitOids = approvedCommitOids
         self.lastChangesRequestedAt = lastChangesRequestedAt
         self.lastSubstantiveCommitAt = lastSubstantiveCommitAt
         self.changesRequestedReviewerLogins = changesRequestedReviewerLogins

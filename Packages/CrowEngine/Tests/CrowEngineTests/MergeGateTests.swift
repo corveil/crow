@@ -18,12 +18,13 @@ struct MergeGateTests {
         latestReviewStates: [String] = [], reviewsFetched: Bool = true,
         changesRequestedReviewerLogins: [String] = [], pendingReviewerLogins: [String] = [],
         hasPendingReviewRequest: Bool = false, selfReviewState: SelfReviewState = .missing,
-        labels: [String] = ["crow:merge"]
+        labels: [String] = ["crow:merge"], headRefOid: String = "abc1234", approvedCommitOids: [String] = []
     ) -> MergeGateFacts {
         MergeGateFacts(
             number: 7, state: state, isDraft: isDraft, mergeable: mergeable,
             mergeStateStatus: mergeStateStatus, checksState: checksState, reviewDecision: reviewDecision,
-            latestReviewStates: latestReviewStates, reviewsFetched: reviewsFetched,
+            latestReviewStates: latestReviewStates, headRefOid: headRefOid, approvedCommitOids: approvedCommitOids,
+            reviewsFetched: reviewsFetched,
             changesRequestedReviewerLogins: changesRequestedReviewerLogins,
             pendingReviewerLogins: pendingReviewerLogins, hasPendingReviewRequest: hasPendingReviewRequest,
             selfReviewState: selfReviewState, labels: labels)
@@ -116,6 +117,59 @@ struct MergeGateTests {
         let facts = Self.green(reviewDecision: "", latestReviewStates: ["APPROVED"])
         #expect(MergeGate.reviewPasses(facts, rules: MergeGateRules(approval: .board)))
         #expect(!MergeGate.reviewPasses(facts, rules: .approvedOnly))
+    }
+
+    // MARK: - The unattended rule (crow#1817 review round 4)
+
+    static let unattended = MergeGateRules(approval: .unattended)
+
+    @Test func theUnattendedRuleCountsAnApprovalOfTheHead() {
+        let onHead = Self.green(latestReviewStates: ["APPROVED"], approvedCommitOids: ["ABC1234"])
+        #expect(MergeGate.reviewReasons(onHead, rules: Self.unattended) == [])
+        // GitHub's decision alone isn't enough either: the approval must be of the head.
+        let decided = Self.green(reviewDecision: "APPROVED", latestReviewStates: ["APPROVED"])
+        #expect(MergeGate.reviewReasons(decided, rules: Self.unattended) == [.approvalStale])
+        #expect(MergeGate.reviewReasons(Self.green(), rules: Self.unattended) == [.notApproved])
+    }
+
+    @Test func anApprovalOfAnEarlierCommitIsStale() {
+        let stale = Self.green(
+            latestReviewStates: ["APPROVED"], headRefOid: "def5678", approvedCommitOids: ["abc1234"])
+        #expect(MergeGate.reviewReasons(stale, rules: Self.unattended) == [.approvalStale])
+        #expect(MergeGate.reviewPasses(stale, rules: MergeGateRules(approval: .board)), "Merge PR's rule is unchanged")
+        #expect(MergeGateReason.approvalStale.sentence(stale).contains("def5678"))
+        let noHead = Self.green(latestReviewStates: ["APPROVED"], headRefOid: "", approvedCommitOids: [""])
+        #expect(MergeGate.reviewReasons(noHead, rules: Self.unattended) == [.approvalStale])
+        // In a repo that merges without review, it is judged as unreviewed.
+        let mwrUnattended = MergeGateRules(approval: .unattended, mergeWithoutReview: true)
+        #expect(MergeGate.reviewReasons(stale, rules: mwrUnattended) == [])
+        let staleWithAPendingRequest = Self.green(
+            latestReviewStates: ["APPROVED"], hasPendingReviewRequest: true, headRefOid: "def5678",
+            approvedCommitOids: ["abc1234"])
+        #expect(MergeGate.reviewReasons(staleWithAPendingRequest, rules: mwrUnattended) == [.reviewRequestPending])
+    }
+
+    @Test func aPendingReRequestHoldsTheUnattendedRuleOnly() {
+        // One reviewer asked for changes and was re-requested (GitHub drops
+        // that review from `latestReviews`); another approved the head.
+        let reRequested = Self.green(
+            latestReviewStates: ["APPROVED"], pendingReviewerLogins: ["alice"], hasPendingReviewRequest: true,
+            approvedCommitOids: ["abc1234"])
+        #expect(MergeGate.reviewReasons(reRequested, rules: Self.unattended) == [.reviewRequestPending])
+        #expect(MergeGate.reviewPasses(reRequested, rules: MergeGateRules(approval: .board)))
+        let both = Self.green(
+            latestReviewStates: ["APPROVED"], changesRequestedReviewerLogins: ["alice"],
+            pendingReviewerLogins: ["alice"], hasPendingReviewRequest: true, headRefOid: "def5678",
+            approvedCommitOids: ["abc1234"])
+        #expect(MergeGate.reviewReasons(both, rules: Self.unattended) == [.approvalStale, .reviewRequestPending])
+    }
+
+    @Test func theUnattendedRuleNeedsTheReviews() {
+        let unread = Self.green(
+            reviewDecision: "APPROVED", latestReviewStates: ["APPROVED"], reviewsFetched: false,
+            approvedCommitOids: ["abc1234"])
+        #expect(MergeGate.reviewReasons(unread, rules: Self.unattended) == [.reviewsNotFetched])
+        #expect(MergeGate.reviewPasses(unread, rules: .approvedOnly), "the queue's own rule is unchanged")
     }
 
     @Test func everyReasonHasACodeAndASentence() {

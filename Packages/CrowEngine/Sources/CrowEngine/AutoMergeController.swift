@@ -316,7 +316,7 @@ final class AutoMergeController {
         }
         let fullSend = autonomy?.mode == .send
         // What counts as an approval, the same everywhere this PR's gate is
-        // asked: a full-send session's merge is held on the board's rule
+        // asked: a full-send session's merge is held on the unattended rule
         // (crow#1817), so its direct merge and its pending hint use it too.
         let approval = MergeGateApproval.forMode(autonomy?.mode, otherwise: .decision)
         guard !autoMergeInFlight.contains(prLink.url) else {
@@ -387,7 +387,7 @@ final class AutoMergeController {
                     + (selfReview ? " (crow/review passed on \(pr.headRefOid))" : ""))
             }
             autoMergeInFlight.insert(prLink.url)
-            runAttempt(prURL: prLink.url) { await $0.attemptDirectMerge(session: session, pr: pr) }
+            runAttempt(prURL: prLink.url) { await $0.attemptDirectMerge(session: session, pr: pr, pinHead: fullSend) }
             return AutoMergeOutcome(dispatch: .directMerge)
         }
         if Self.shouldUpdateBranchBeforeMerge(pr: pr, session: session) {
@@ -434,11 +434,11 @@ final class AutoMergeController {
             // required review merges as soon as checks pass. Not latched, so
             // the next poll re-checks.
             //
-            // Approval is the board's rule, the one Merge PR uses: in a repo
-            // whose branch protection requires no review, GitHub leaves the
-            // review decision empty even after an approving review, so the
-            // latest approving review has to count or the PR waits forever. A
-            // repo that does require reviews still gates the `--auto` below.
+            // Approval is the unattended rule (`approval` above): the board's
+            // rule, since in a repo whose branch protection requires no review
+            // GitHub leaves the review decision empty even after an approving
+            // review, but counting only an approval of the head with no review
+            // request pending. The merge below is pinned to that head.
             let facts = MergeGateFacts(pr)
             let verdict = MergeGate.evaluate(
                 facts,
@@ -461,6 +461,15 @@ final class AutoMergeController {
             }
         }
         autoMergeInFlight.insert(prLink.url)
+        if fullSend {
+            // Full-send merges the head the gate just checked, pinned as Merge
+            // PR pins it, and never arms GitHub auto-merge: the gate passed
+            // only on a `CLEAN` head, so there is nothing for auto-merge to
+            // wait on, and an armed PR would merge whatever head it has when
+            // GitHub's own rules pass, after Crow stopped checking.
+            runAttempt(prURL: prLink.url) { await $0.attemptDirectMerge(session: session, pr: pr, pinHead: true) }
+            return AutoMergeOutcome(dispatch: .directMerge)
+        }
         runAttempt(prURL: prLink.url) { await $0.attemptEnableAutoMerge(session: session, pr: pr) }
         return AutoMergeOutcome(dispatch: .enable)
     }
