@@ -121,7 +121,7 @@
     return (getComputedStyle(document.documentElement).getPropertyValue(name) || '').trim();
   }
 
-  // Read by terminal.js, grid.js, tui-record.js, and web/terminal.html. A
+  // Read by terminal.js, tui-record.js, and web/terminal.html. A
   // token that is not resolvable yet (stylesheet race) is left out rather than
   // sent empty — xterm's css.toColor throws on '' — so xterm falls back to its
   // own default for that slot until the next `crow-theme` re-applies.

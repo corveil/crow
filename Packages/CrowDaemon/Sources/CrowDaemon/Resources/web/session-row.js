@@ -402,7 +402,7 @@ function sessionRowSignature(s) {
     s.last_error_class || null, s.unseen_completion === true,
     pill ? [pill.kind, pill.label, pill.color, !!pill.pulse, pill.since || null] : null,
     termPill ? 1 : 0, [ind.color, !!ind.pulse, ind.label || null],
-    !!s.locked, isPrimaryManager(s), !!live.remote_control_active, isGridPinned(s.id),
+    !!s.locked, isPrimaryManager(s), !!live.remote_control_active,
     uiConfig.hideSessionDetails ? null : [s.ticket_title || null, s.repo || null, s.branch || null, s.labels || null],
     s.ticket_badge || null, s.ticket_state || null,
     s.manager_workspace_id || null, s.manager_workspace_name || null,
@@ -497,12 +497,6 @@ function sessionRow(s) {
   // Context size (CROW-1493). On the top line so a Manager card stays one line.
   const ctxBadge = contextBadge(s);
   if (ctxBadge) trail.appendChild(ctxBadge);
-  if (isGridPinned(s.id)) {
-    const pinMark = icon('pin', 11);
-    pinMark.classList.add('row-pin');
-    pinMark.title = 'Pinned to the session grid';
-    trail.appendChild(pinMark);
-  }
   if (s.locked) trail.appendChild(el('span', 'lock', '🔒'));
   // The auto-merge ⛙ used to live here, untinted and structurally divorced from
   // the PR pill. It now lives IN the pill (see prAutoMergeGlyph), where a color

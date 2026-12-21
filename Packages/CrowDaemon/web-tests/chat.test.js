@@ -1442,9 +1442,6 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
     T.sessions = followSessions; // expiry cleared the page's session list
     T.emitEvent('taskComplete', 'FA');
     check('…and nothing is followed from a board', T.chatFollowQueue.length === 0);
-    try { T.selectBoard('grid'); } catch (_) { /* unrelated repaint in jsdom */ }
-    T.emitEvent('taskComplete', 'FA');
-    check('…or from the grid', T.chatFollowQueue.length === 0);
 
     T.selectedBoard = null;
     go('FX');

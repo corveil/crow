@@ -332,8 +332,8 @@ async function run() {
     await T.land(w.rows);
     T.renderSidebar();
     const rows = T.$$('#sidebar .nav-pills-row').map((r) => [...r.querySelectorAll('.pill-label')].map((n) => n.textContent));
-    eq('rows: Grid · Scorecard, Reviews · Scratch, Inbox · Manager', rows,
-      [['Grid', 'Scorecard'], ['Reviews', 'Scratch'], ['Inbox', 'Manager']]);
+    eq('rows: Scorecard · Reviews, Scratch · Inbox, Manager', rows,
+      [['Scorecard', 'Reviews'], ['Scratch', 'Inbox'], ['Manager']]);
     eq('the Inbox pill counts every open request', T.pillBadge() && T.pillBadge().textContent, '4');
     check('…and says what it counts', /4 questions and approvals wait in the Inbox/.test(T.pillBadge().title));
     eq('the ☰ carries the count too', T.backBadge() && T.backBadge().textContent, '4');
@@ -344,11 +344,12 @@ async function run() {
     eq('the pill opens the Inbox', T.selectedBoard, 'inbox');
     check('…marked active', T.$$('#sidebar .nav-pill.active').some((p) => p.textContent.startsWith('Inbox')));
 
-    // Without a primary Manager, the Inbox has row 3 to itself.
+    // Without a primary Manager, the Inbox closes row 2 and there is no row 3.
     await T.land(w.rows.filter((r) => r !== PRIMARY));
     T.renderSidebar();
     const rows2 = T.$$('#sidebar .nav-pills-row').map((r) => [...r.querySelectorAll('.pill-label')].map((n) => n.textContent));
-    eq('no primary Manager: Inbox alone on row 3', rows2[2], ['Inbox']);
+    eq('no primary Manager: two rows, Inbox beside Scratch', rows2,
+      [['Scorecard', 'Reviews'], ['Scratch', 'Inbox']]);
   }
 
   // -------------------------------------------------------------------------
@@ -365,12 +366,12 @@ async function run() {
     await T.loadUIConfig();
     T.sessionsLoaded = true;
     await T.land([PRIMARY, terminal]);
-    eq('flag off, every session in a terminal: no Inbox pill, the Manager alone on row 3', labels(),
-      [['Grid', 'Scorecard'], ['Reviews', 'Scratch'], ['Manager']]);
+    eq('flag off, every session in a terminal: no Inbox pill, the Manager beside Scratch', labels(),
+      [['Scorecard', 'Reviews'], ['Scratch', 'Manager']]);
     check('…and no badge on the ☰', !T.backBadge());
     await T.land([terminal]);
-    eq('…and with no primary Manager either, no third row at all', labels(),
-      [['Grid', 'Scorecard'], ['Reviews', 'Scratch']]);
+    eq('…and with no primary Manager either, Scratch spans row 2', labels(),
+      [['Scorecard', 'Reviews'], ['Scratch']]);
 
     T.selectBoard('inbox');
     await settle();
@@ -384,19 +385,19 @@ async function run() {
     // sidebar through its signature: the flag must be in it.
     T.server['get-config'] = config(true);
     await T.loadUIConfig();
-    eq('flag on: the Inbox pill shows', labels()[2], ['Inbox']);
+    eq('flag on: the Inbox pill shows', labels()[1], ['Scratch', 'Inbox']);
     check('…saying nothing waits', /nothing waits on you/.test(inboxPillNode().title));
     T.renderBoard();
     check('…and the open board says so too, in place', /Nothing waits on you/.test(note()));
 
     T.server['get-config'] = config(false);
     await T.loadUIConfig();
-    eq('flag off again: the pill goes', labels().length, 2);
+    eq('flag off again: the pill goes', labels()[1], ['Scratch']);
     await T.land([terminal, sdk('N', 'idle-one', { pending_request: null })]);
     eq('flag off, but a session still runs on the SDK: the pill shows, as the runtime switch does',
-      labels()[2], ['Inbox']);
+      labels()[1], ['Scratch', 'Inbox']);
     await T.land([terminal, sdk('N', 'idle-one', { pending_request: null, status: 'archived' })]);
-    eq('…but not for an archived one', labels().length, 2);
+    eq('…but not for an archived one', labels()[1], ['Scratch']);
   }
 
   // -------------------------------------------------------------------------
