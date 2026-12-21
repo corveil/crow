@@ -57,7 +57,8 @@ struct DispatchPolicyContext: Sendable {
     var config: AppConfig
     /// The agent kinds installed here.
     var installedAgents: [String]
-    /// Dispatched sessions this machine started in the last hour.
+    /// Dispatched sessions this machine started in the last hour, plus those
+    /// claimed and still starting (``DispatchLedger/budgetCount(since:)``).
     var startsLastHour: Int
 }
 
@@ -162,7 +163,7 @@ enum MachineDispatchPolicy {
         // when approved, not refused here.
         if !plan.needsApproval, context.startsLastHour >= settings.perHour {
             return .refuse(check: "hourly-budget", reason:
-                "this machine already started \(context.startsLastHour) dispatched sessions in the last hour "
+                "this machine started or is starting \(context.startsLastHour) dispatched sessions in the last hour "
                     + "(its limit is \(settings.perHour))")
         }
         return plan.needsApproval ? .approve(plan) : .start(plan)

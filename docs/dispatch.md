@@ -14,7 +14,8 @@ and an opt-in on each machine. Both are off by default.
 1. **Queued.** `crow dispatch` (or a Corveil decision) asks Corveil to queue a
    `crow-session` worker run. Corveil (T11 of epic #1808) stamps who asked
    (`requested_by`) from the credential and where it came from (`source`:
-   `interactive` for your own `crow dispatch`). A run either names one
+   `interactive` for anything sent as you, whether by `crow dispatch` or by
+   an MCP client signed in to Corveil as you). A run either names one
    machine (`host:<machine id>`) or any of your machines that has the
    workspace (`ws:<workspace>`, `--host auto`).
 2. **Listed.** Every 15 s, each opted-in machine asks every Corveil
@@ -78,13 +79,16 @@ Before claiming, crowd checks every run against this machine's own settings:
 | `ticketless` | A work run with a prompt and no issue: ticketless sessions (crow#1823) aren't supported yet. |
 | `url` | The URL doesn't parse, or its repository isn't tracked by the run's own workspace. The URL is rebuilt from its validated parts, as for MCP spawns ([ADR 0019](adr/0019-read-only-mcp-server.md)). |
 | `prompt` | The prompt is too large or carries control characters. |
-| `hourly-budget` | This machine already started its `--per-hour` dispatched sessions in the last hour. |
+| `hourly-budget` | This machine already started, or is starting, its `--per-hour` dispatched sessions in the last hour. A run claimed and still starting counts, so one poll can't start more than the budget allows. |
 
 A run **pinned** to this machine that fails a check is claimed and completed
 with a non-retryable error naming the check, so the person who sent it sees
 why. A run **routed by workspace** that fails one is left in the queue for
 another of your machines, and logged once. Over the hourly budget or the
-concurrency cap, a routed run waits and is looked at again.
+concurrency cap, a routed run waits and is looked at again. Over the
+concurrency cap (`--max-concurrent` sessions still starting), a pinned run
+waits too, since a start finishes within minutes; over the hourly budget
+it is refused, so the sender learns why instead of waiting up to an hour.
 
 ## Approval
 
@@ -96,6 +100,13 @@ marker the session would get. **Approve** claims it and starts it; budget and
 concurrency don't hold back a run you approved, but it counts toward both.
 **Decline** claims it and fails it with "declined by the operator". From a
 terminal: `crow machine dispatch approve <run id>` and `decline <run id>`.
+
+Your own `interactive` runs start without asking, and Corveil marks as
+`interactive` everything sent as you, including runs from an MCP client you
+signed in to Corveil. With the defaults, such a client can start a Manager
+here with its own prompt, held back only by the allowlists and the hourly
+budget. To see every run before it starts, enable dispatch with
+`--require-approval`.
 
 ## How it starts
 
@@ -109,6 +120,12 @@ audit line, URL rules, the primary Manager's opt-out and its agent-pane check:
 | `review` | `start-review` with the rebuilt pull request URL |
 | `manager` | `create-manager --prompt` with the prompt behind the marker, in the run's workspace, with its agent |
 
+`work-on-issue` returns before the session exists: it asks the primary
+Manager to set it up. So crowd waits up to 15 minutes for it and takes the
+newest work session created since the start whose ticket URL is the run's
+and that no other run claimed. If you open the same issue yourself on that
+machine in those minutes, your session can be the one marked with the run.
+
 `autonomy` (crow#1817) is passed through: once a work session exists, crowd
 sets its merge mode with `set-autonomy`. The dispatch opt-in's own hourly
 budget stands in for the MCP spawn rate limit.
@@ -121,7 +138,9 @@ budget stands in for the MCP spawn rate limit.
   It is written when the claim succeeds and again with the session before the
   run is completed, so a run Corveil delivers again starts nothing, and a run
   crowd was starting when it stopped is finished after a restart, never
-  started twice.
+  started twice. An unfinished run whose Corveil destination has left the config
+  (so there's no key to complete it with) is closed as failed here once its
+  lease has lapsed, 20 minutes after the claim; Corveil fails it on its own.
 - **The session** carries `dispatch_run_id` and `dispatch_requested_by`
   (`get-session`, `list-sessions`), and its header in the web UI says it was
   sent through Corveil dispatch.

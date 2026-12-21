@@ -784,11 +784,13 @@ const DISPATCH_MODE_TEXT = {
 function inboxDispatchSource(run) {
   const source = run.source || 'unknown';
   const where = run.base_url ? ' via ' + run.base_url : '';
-  return (source === 'interactive' ? 'crow dispatch' : source) + where;
+  // `interactive` is anything sent as the owner: `crow dispatch`, or an MCP
+  // client signed in to Corveil as them.
+  return (source === 'interactive' ? 'you (interactive)' : source) + where;
 }
 
-// A run queued for this machine by someone or something other than the
-// operator's own `crow dispatch` (or any run, with approval required).
+// A run queued for this machine whose source isn't `interactive` (a
+// Corveil decision, say), or any run when approval is required.
 // Everything it shows is the requester's text, drawn as text.
 function inboxDispatchCard(run) {
   const card = el('article', 'inbox-card inbox-card-dispatch');

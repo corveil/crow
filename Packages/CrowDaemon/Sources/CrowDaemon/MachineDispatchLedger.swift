@@ -39,7 +39,8 @@ struct DispatchLedgerEntry: Codable, Sendable, Equatable {
     /// can complete the run with the same key.
     var destinationID: String
     var claimedAt: Date
-    /// When the RPC that starts it answered: what the hourly budget counts.
+    /// When the RPC that starts it answered. The hourly budget counts this,
+    /// and a run still `starting`.
     var startedAt: Date?
     var finishedAt: Date?
     var sessionID: String?
@@ -94,9 +95,13 @@ final class DispatchLedger: @unchecked Sendable {
         return entries().last { $0.runID == id }
     }
 
-    /// Dispatched sessions started at or after `since`.
-    func startedCount(since: Date) -> Int {
-        entries().filter { ($0.startedAt ?? .distantPast) >= since }.count
+    /// What the hourly budget counts: dispatched sessions started at or
+    /// after `since`, plus runs claimed and still starting (their RPC hasn't
+    /// answered, so they have no `startedAt` yet). Without those, every run
+    /// one poll looks at would see the same count and together they could go
+    /// past `--per-hour`.
+    func budgetCount(since: Date) -> Int {
+        entries().filter { $0.state == .starting || ($0.startedAt ?? .distantPast) >= since }.count
     }
 
     /// Insert or replace the entry for `entry.runID`, and write the file.

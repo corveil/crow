@@ -445,6 +445,31 @@ struct MachineDispatchServiceTests {
         #expect(f.recorder.methods() == ["work-on-issue", "work-on-issue"])
     }
 
+    @Test func theHourlyBudgetCountsRunsThatAreStillStarting() async throws {
+        // One start left in the hour and two routed runs in one poll. The
+        // first one's RPC hasn't answered when the second is looked at, so it
+        // has no startedAt yet; it must count anyway, or both would start.
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme"], kinds: [.work], maxConcurrent: 10, perHour: 2))
+        f.recorder.workSession.value = (UUID(), "first")
+        queue(f, Self.run(ticketURL: "https://github.com/acme/widgets/issues/1"))
+        await pass(f)
+        #expect(f.recorder.methods() == ["work-on-issue"])
+
+        let gate = Gate()
+        f.recorder.gate.value = gate
+        let a = queue(f, Self.run(routed: true, ticketURL: "https://github.com/acme/widgets/issues/2"))
+        let b = queue(f, Self.run(routed: true, ticketURL: "https://github.com/acme/widgets/issues/3"))
+        f.advance(15)
+        await f.service.tick()
+        #expect(f.corveil.claimed.intersection([a, b]).count == 1)
+        #expect(f.logs.value.contains { $0.contains("waits (hourly-budget)") })
+        await gate.release()
+        await f.service.drain()
+        #expect(f.recorder.methods() == ["work-on-issue", "work-on-issue"])
+        #expect(f.corveil.claimed.intersection([a, b]).count == 1)
+    }
+
     @Test func theConcurrencyCapHoldsARunForALaterPoll() async throws {
         let f = try fixture(settings: MachineDispatchSettings(
             enabled: true, workspaces: ["Acme"], kinds: [.work], maxConcurrent: 1))
@@ -587,6 +612,27 @@ struct MachineDispatchServiceTests {
         #expect(f.recorder.calls.value.isEmpty)
         #expect((f.corveil.completions[id]?["output"] as? [String: String])?["session_id"] == session.uuidString)
         #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.state == .completed)
+    }
+
+    @Test func anUnfinishedRunWhoseDestinationLeftTheConfigIsClosedOnceItsLeaseLapsed() async throws {
+        let f = try fixture()
+        let id = UUID().uuidString.lowercased()
+        try DispatchLedger(url: f.ledgerURL).upsert(DispatchLedgerEntry(
+            runID: id, state: .starting, mode: "work", workspace: "Acme",
+            url: "https://github.com/acme/widgets/issues/7", requestedBy: Self.user, source: "interactive",
+            destinationID: "a-destination-no-longer-configured", claimedAt: Self.t0))
+        await pass(f)
+        // Corveil may still hold its lease: left alone.
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.state == .starting)
+
+        f.advance(MachineDispatchService.sessionTimeout + TimeInterval(MachineDispatchService.leaseSeconds) + 1)
+        await pass(f)
+        let entry = DispatchLedger(url: f.ledgerURL).entry(id)
+        #expect(entry?.state == .failed)
+        #expect(entry?.error == MachineDispatchService.orphanError)
+        // No key to tell Corveil with, and nothing started.
+        #expect(f.corveil.completions[id] == nil)
+        #expect(f.recorder.calls.value.isEmpty)
     }
 
     @Test func aClaimCorveilRefusesStartsNothing() async throws {

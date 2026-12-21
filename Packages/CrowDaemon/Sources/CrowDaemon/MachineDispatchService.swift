@@ -196,6 +196,7 @@ actor MachineDispatchService {
             resumed = true
             resumeUnfinished(machineID: record.machineID)
         }
+        closeOrphans()
         let at = now()
         for destination in destinations {
             guard let state = states[destination.id], (state.nextPollAt ?? .distantPast) <= at else { continue }
@@ -293,7 +294,7 @@ actor MachineDispatchService {
     ) async {
         let context = DispatchPolicyContext(
             machineID: machineID, settings: settings, userID: states[d.id]?.userID, config: config,
-            installedAgents: installed, startsLastHour: ledger.startedCount(since: now().addingTimeInterval(-3600)))
+            installedAgents: installed, startsLastHour: ledger.budgetCount(since: now().addingTimeInterval(-3600)))
         switch MachineDispatchPolicy.decide(run, context: context) {
         case .skip:
             return
@@ -581,6 +582,31 @@ actor MachineDispatchService {
                 await self.resume(entry, destination: d, machineID: machineID)
             }
             running[entry.runID] = task
+        }
+    }
+
+    /// The error an orphaned entry is closed with.
+    static let orphanError = "its Corveil destination left this machine's config before the run finished"
+
+    /// Close unfinished entries nothing will finish: no task owns them, their
+    /// destination left the config (so ``resumeUnfinished(machineID:)``
+    /// skipped them, and there is no key to complete them with), and they
+    /// were claimed longer ago than the session timeout plus a lease, by
+    /// which time Corveil has failed the run when its lease lapsed. Without
+    /// this they would stay in flight in `dispatch-get` forever, and a
+    /// `starting` one would hold a place in the hourly budget.
+    private func closeOrphans() {
+        let cutoff = now().addingTimeInterval(-(Self.sessionTimeout + TimeInterval(Self.leaseSeconds)))
+        let live = Set(destinations.map(\.id))
+        for var entry in ledger.entries()
+        where !entry.state.finished && running[entry.runID] == nil && !live.contains(entry.destinationID)
+            && entry.claimedAt < cutoff {
+            entry.state = .failed
+            entry.error = Self.orphanError
+            entry.finishedAt = now()
+            save(entry)
+            log("[dispatch] run \(entry.runID) closed here: \(Self.orphanError); "
+                + "Corveil failed it when its lease lapsed")
         }
     }
 
