@@ -1045,6 +1045,29 @@ const groupsAt = (list, now) => {
     T.selected = null;
   }
 
+  console.log('\ncrow#1828 with threads.groups on too (crow#1826): groups draw inside an open Snoozed');
+  {
+    T.snooze = true;
+    T.setGroups(true, [G1, G2]);
+    window.localStorage.removeItem(T.GROUPS_COLLAPSED_KEY);
+    T.setSnoozedExpanded(true);
+    T.select(null);
+    const list = [
+      term('a', { group_id: 'g-1' }),
+      term('z1', { group_id: 'g-1', snoozed_until: at(3600) }),
+      term('z2', { snoozed_until: at(600) }),
+    ];
+    T.setNow(T0);
+    T.render(list);
+    check('a snoozed member draws under its group\'s heading in Snoozed, as in any section',
+      outline() === 'D:Active | G:Threads epic 1 | R>a | D:Snoozed | G:Threads epic 1 | R>z1 | R:z2');
+    T.setSnoozedExpanded(false);
+    T.render(list);
+    check('folded, Snoozed draws no headings or rows', outline() === 'D:Active | G:Threads epic 1 | R>a | D:Snoozed');
+    T.setGroups(false, [G1, G2]);
+    T.snooze = false;
+  }
+
   console.log('\ncrow#1828 the flag comes from list-sessions');
   {
     T.snooze = false;
