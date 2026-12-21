@@ -99,7 +99,7 @@ function renderDispatchLogBoard(root) {
   const data = boardData['dispatch-log'];
   const flag = (data && data.flag) || 'deterministicDispatch.enabled';
   const turnOff = (data && data.turn_off)
-    || 'crow automation set --deterministic-dispatch false, or Settings → Automation';
+    || 'crow automation set --deterministic-dispatch false, or Settings → Experimental';
   const note = el('div', 'score-banner dispatch-lock-note',
     'Deterministic dispatch is on (' + flag + '), so the primary Manager is locked: new work goes through '
     + 'start-work, and nothing automated types into the Manager. Its agent keeps running. '

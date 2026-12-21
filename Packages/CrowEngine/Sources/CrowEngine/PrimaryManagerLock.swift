@@ -26,7 +26,7 @@ public enum PrimaryManagerLock {
     /// How to turn the flag off, as the refusals and the web client's locked
     /// view say it.
     public static let howToTurnOff =
-        "crow automation set --deterministic-dispatch false, or Settings → Automation"
+        "crow automation set --deterministic-dispatch false, or Settings → Experimental"
 
     /// Whether the lock is on: the deterministic dispatch flag.
     public static func isOn(_ config: AppConfig?) -> Bool {

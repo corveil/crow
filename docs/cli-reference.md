@@ -1994,11 +1994,11 @@ The web UI's diagnostic log (crow#1801). Every open web UI page sends `crowd` a 
 ```bash
 crow web-diag tail                                  # the newest 200 events, oldest first, plus one row per page load
 crow web-diag tail --since 15m                      # what crowd received in the last 15 minutes
-crow web-diag tail --type webgl_context_lost        # every context loss, each with a snapshot of that moment
+crow web-diag tail --type webgl_context_lost        # each canvas's first context loss, with snapshots of that moment and the minute before
 crow web-diag tail --client lq3x9a2b --since 2h --limit 1000   # one page load (an id prefix works)
 ```
 
-Each event has `type`, `client_id` (one page load), `ua`, `ts` (the browser's clock), `t` (ms since that page loaded) and `received_at` (`crowd`'s clock, which `--since` filters on). A `snapshot` carries `dom`, `chat_log`, `agent_log`, `sidebar_rows`, `animations` (`document.getAnimations()`), `canvases`, `brand_marks` (the particle marks still drawing), the sidebar rebuilds and chat pages, resets and events since the last snapshot, `stalls` and `stall_max_ms` (animation-frame gaps over 250 ms while visible), `memory` (Chromium only) and `view` (`session_id`, `kind`, `sidebar_open`). A `webgl_context_lost` names its `source` (`brand` with the mark's `host`, or `xterm`), the `visibility` and a `snapshot`. No prompts, transcript text or keys are logged.
+Each event has `type`, `client_id` (one page load), `ua`, `ts` (the browser's clock), `t` (ms since that page loaded) and `received_at` (`crowd`'s clock, which `--since` filters on). A `snapshot` carries `dom`, `chat_log`, `agent_log`, `sidebar_rows`, `animations` (`document.getAnimations()`), `canvases`, `brand_marks` (the particle marks still drawing), the sidebar rebuilds and chat pages, resets and events since the last snapshot, `stalls` and `stall_max_ms` (animation-frame gaps over 250 ms while visible), `memory` (Chromium only) and `view` (`session_id`, `kind`, `sidebar_open`), plus `context_losses` (the page's total) and `context_losses_by_host` (per canvas, keyed `source host`: `lost`, `restored` and `storm` since load; null before any loss). A `webgl_context_lost` names its `source` (`brand` with the mark's `host`, or `xterm`), the `visibility`, a `snapshot` and `before` (the last periodic snapshot, or null). It is logged once per canvas: a canvas that keeps losing its context can't push other events out of the log (crow#1845). Later losses and restores are only counted, a `webgl_context_restored` is logged for the first restore only, and a canvas that loses its context 20 times within a second logs one `webgl_context_storm` (`losses`, `restores`, `window_losses`, `window_ms`). No prompts, transcript text or keys are logged.
 ### `crow attribution`
 
 Print the finished Crow footer line for a review or an authored artifact, naming the model as well as the harness (CROW-1533). Skills call this when they post, then paste its output verbatim at the end of the body.
@@ -3296,7 +3296,7 @@ crow dispatch-log --limit 20 | jq '.entries[] | select(.status == "error")'
 | `--limit` | no       | At most this many entries (default all, up to 200) |
 
 ```json
-{"locked": true, "capacity": 200, "flag": "deterministicDispatch.enabled", "turn_off": "crow automation set --deterministic-dispatch false, or Settings → Automation",
+{"locked": true, "capacity": 200, "flag": "deterministicDispatch.enabled", "turn_off": "crow automation set --deterministic-dispatch false, or Settings → Experimental",
  "entries": [{"id": "…", "at": "2026-12-20T18:00:00Z", "url": "https://github.com/corveil/crow/issues/1805", "origin": "crow:auto", "explore": false, "status": "ok", "session_id": "…", "session_name": "crow-1805-lock-primary-manager-deterministic", "step": null, "message": null, "fallback_session_id": null, "fallback_session_name": null, "no_fallback_reason": null}]}
 ```
 

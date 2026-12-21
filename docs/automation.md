@@ -362,7 +362,7 @@ The row shows a failed dispatch until the next dispatch of the same URL or a `cr
 
 The agent itself keeps running: nothing stops, compacts or deletes its conversation. Turn the flag off and the tab opens its terminal again, with the conversation intact.
 
-Backed by `AppConfig.deterministicDispatch.enabled`. Set it in **Settings → Automation** or with `crow automation set --deterministic-dispatch true|false`. Turning it off restores the Manager path at once.
+Backed by `AppConfig.deterministicDispatch.enabled`. Set it in **Settings → Experimental → Deterministic dispatch** or with `crow automation set --deterministic-dispatch true|false`. Turning it off restores the Manager path at once.
 
 ### Auto kick-off
 

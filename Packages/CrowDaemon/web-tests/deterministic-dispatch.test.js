@@ -2,10 +2,11 @@ const vm = require('vm');
 const { JSDOM } = require('jsdom');
 const { loadClientSource, loadSettingsSource } = require('./load-client');
 
-// crow#1804: Settings → Automation has the experimental deterministic
-// dispatch toggle, off by default and labelled experimental, and it
+// crow#1804, moved in crow#1854: Settings → Experimental has the
+// deterministic dispatch toggle in its own group, off by default, and it
 // round-trips `deterministicDispatch.enabled` through set-config — the key
-// `crow automation set --deterministic-dispatch` writes.
+// `crow automation set --deterministic-dispatch` writes. Settings → Automation
+// no longer shows it.
 
 const epilogue = `
 ;globalThis.__t = {
@@ -74,14 +75,15 @@ const settle = () => new Promise((r) => setImmediate(r));
 const body = (doc) => doc.querySelector('.settings-body');
 
 (async () => {
-  console.log('Settings → Automation: the deterministic dispatch toggle');
+  console.log('Settings → Experimental: the deterministic dispatch toggle');
   {
     const { T, doc, state } = load({});
-    await T.openSettings('automation');
+    await T.openSettings('experimental');
     await settle();
     const toggle = doc.querySelector('.st-deterministic-dispatch-toggle');
     check('the toggle is there, off for a config without the block', !!toggle && !toggle.checked);
-    check('it is labelled experimental', /Deterministic dispatch \(experimental\)/.test(body(doc).textContent));
+    check('it has its own Deterministic dispatch group',
+      Array.from(doc.querySelectorAll('.settings-body *')).some((n) => n.children.length === 0 && n.textContent.trim() === 'Deterministic dispatch'));
     check('its help names the CLI', /crow automation set --deterministic-dispatch/.test(body(doc).textContent));
     toggle.checked = true;
     toggle.onchange();
@@ -93,10 +95,20 @@ const body = (doc) => doc.querySelector('.settings-body');
       !!last && last.deterministicDispatch && last.deterministicDispatch.enabled === true);
   }
 
-  console.log('\nAn enabled flag reads as on');
+  console.log('\nSettings → Automation no longer shows it');
   {
     const { T, doc } = load({ deterministicDispatch: { enabled: true } });
     await T.openSettings('automation');
+    await settle();
+    check('the Automation tab rendered', /Auto-launch workspaces/.test(body(doc).textContent));
+    check('no toggle there', !doc.querySelector('.st-deterministic-dispatch-toggle'));
+    check('and no mention of it', !/Deterministic dispatch/i.test(body(doc).textContent));
+  }
+
+  console.log('\nAn enabled flag reads as on');
+  {
+    const { T, doc } = load({ deterministicDispatch: { enabled: true } });
+    await T.openSettings('experimental');
     await settle();
     const toggle = doc.querySelector('.st-deterministic-dispatch-toggle');
     check('checked', !!toggle && toggle.checked);
