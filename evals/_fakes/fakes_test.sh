@@ -101,6 +101,8 @@ check "fake crow never calls another crow" "" "$(code crow | grep -nE '(command|
 # ─── crow-create-ticket: the call and its body land in the log ──────────────
 new_ws ticket --dev-root --repo Acme/widgets --plain-origin
 printf 'Large accounts time out.\n\n[🐦‍⬛ Created with Crow via Claude Code](https://github.com/corveil/crow)\n' > "$TMP/ticket/body.md"
+check "crow list-sessions prints one document" "1" "$(in_ws ticket crow list-sessions | wc -l | tr -d ' ')"
+check "crow list-worktrees before any" '{"worktrees":[]}' "$(in_ws ticket crow list-worktrees --session x)"
 check "gh api user" "eval-user" "$(in_ws ticket gh api user --jq .login)"
 check "crow attribution" "[🐦‍⬛ Created with Crow via Claude Code](https://github.com/corveil/crow)" \
   "$(in_ws ticket crow attribution --kind created)"

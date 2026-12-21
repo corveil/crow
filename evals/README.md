@@ -6,6 +6,7 @@
 - `routing/<skill>/`: does a plain request reach the skill
 - `canary/`: proves the no-plugin arm can't see Crow
 - `_fakes/`: the fake `crow` and `gh`, the `acme/widgets` fixture and `fakes_test.sh` (not a case)
+- `snapshot.sh`: the snapshot of HEAD a run loads as the plugin
 - `results/`: written by each run, ignored by git
 
 Never commit a transcript, a token or a private repo name here. Cases built from real sessions go in `evals-local/`, which git ignores.

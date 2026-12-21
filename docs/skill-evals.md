@@ -23,25 +23,24 @@ The fixture repo is a small invented Flask service, `acme/widgets`: a CSV export
 
 You need Claude Code 2.1.341 or later (the version this suite was written on), git 2.31 or later and jq. On Linux, the sandbox needs `bubblewrap` and `socat`.
 
-Run it from a snapshot of the commit, outside any Crow dev root and outside your home directory:
+Run it from a snapshot of the commit, which [`evals/snapshot.sh`](../evals/snapshot.sh) makes in a new temp folder:
 
 ```bash
-snap="$(mktemp -d)/crow"
-mkdir -p "$snap" && git archive HEAD | tar -x -C "$snap"
+snap="$(bash evals/snapshot.sh)"
 claude plugin eval "$snap" --model haiku --scaffold --allow-tools Bash Write Edit \
   --concurrency 4 --max-cost-usd 15 --threshold 0 --no-publish
 ```
 
 The report and `aggregate-result.json` land in `$snap/evals/results/<timestamp>/`. Copy them out before you delete the snapshot.
 
-- **A snapshot, not your checkout.** A Crow dev root's `.claude/CLAUDE.md` lists every skill, and that is exactly what must not reach the no-plugin arm. Claude Code already keeps user and project instructions out of eval runs, and the canary proves it, but a snapshot in a temp folder removes the question. It also holds only what is committed, and it sits outside `$HOME`, which the sandbox keeps unreadable to the runs' shell commands.
+- **A snapshot, not your checkout.** A Crow dev root's `.claude/CLAUDE.md` lists every skill, and that is exactly what must not reach the no-plugin arm. Claude Code already keeps user and project instructions out of eval runs, and the canary proves it, but a snapshot in a temp folder removes the question. It also sits outside `$HOME`, which the sandbox keeps unreadable to the runs' shell commands. It holds only the committed plugin files, and not the repo's `CLAUDE.md`. A path target needs a `plugin.json`, which the repo doesn't have ([ADR 0040](adr/0040-judgment-in-skills-mechanics-in-crowd.md)), so the script writes one into the snapshot from the `corveil-stack` marketplace entry.
 - **`--model haiku`.** The question is whether a skill still beats the plain model on a small one. The judge (`--judge-model`) is Haiku by default.
 - **`--scaffold`** runs each case's `scaffold_script`, which installs the fakes. It runs as you, outside the sandbox, so only pass it for a suite you have read.
 - **`--allow-tools Bash Write Edit`.** The skill cases need a shell. The grant applies to every case, so the canary and the routing cases take Bash and every other tool away again with `disallowed_tools`.
 - **`--threshold 0`.** These runs measure. The bar is the preregistered rule on Δ below, not an absolute score, so the exit code only reports a failed run.
 - **`--max-cost-usd`** is a list-price ceiling. Past it, nothing more starts and the command exits 2 with partial results, which don't count.
 - The snapshot is a new folder each time, so Claude Code asks whether to trust it. Answer the prompt, or pass `--trust-plugin` if you have read this suite and the skills.
-- If Claude Code signs in through a gateway set in a project's `.claude/settings.local.json`, as it does in a Crow worktree, run the command from that project's root, with the snapshot as the target path.
+- **Sign-in.** Each run is a `claude` child that inherits environment variables only, from an allowlist. A gateway set in a project's `.claude/settings.local.json` doesn't reach it. Inside a Crow session the gateway's base URL does reach it, but its key doesn't, because Crow unsets the key for every shell command (CROW-1484), so every run fails with `401 Invalid API key`. Run the suite from your own terminal, or from a Crow session as `env -u ANTHROPIC_BASE_URL claude plugin eval …`, so the runs sign in with this machine's Claude login. Never put the gateway key on the command line.
 
 To iterate on one case: `claude plugin eval "$snap" --case crow-review-pr --runs 1 --ablation none --model haiku --scaffold --allow-tools Bash Write Edit --no-publish`.
 

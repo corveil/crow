@@ -55,6 +55,11 @@ new_id() {
 
 ok() { echo '{"ok":true}'; }
 
+records() { # records KIND — the JSON lines recorded so far, or nothing
+  [[ -f "$DB/$1.jsonl" ]] && cat "$DB/$1.jsonl"
+  return 0
+}
+
 usage_error() {
   echo "Error: $1" >&2
   echo "Usage: crow <subcommand>. See 'crow --help'." >&2
@@ -88,9 +93,7 @@ case "$verb" in
     esac
     ;;
   list-sessions)
-    jq -cs '{sessions: ([{id: "00000000-0000-0000-0000-000000000000", name: "Manager", status: "active"}] + .)}' \
-      "$DB/sessions.jsonl" 2>/dev/null \
-      || echo '{"sessions":[{"id":"00000000-0000-0000-0000-000000000000","name":"Manager","status":"active"}]}'
+    records sessions | jq -cs '{sessions: ([{id: "00000000-0000-0000-0000-000000000000", name: "Manager", status: "active"}] + .)}'
     ;;
   new-session)
     name=$(argval --name "$@") || usage_error "new-session needs --name"
@@ -100,7 +103,7 @@ case "$verb" in
     ;;
   get-session)
     sid=$(argval --session "$@") || usage_error "get-session needs --session"
-    name=$(jq -r --arg id "$sid" 'select(.id == $id) | .name' "$DB/sessions.jsonl" 2>/dev/null | head -1)
+    name=$(records sessions | jq -r --arg id "$sid" 'select(.id == $id) | .name' | head -1)
     [[ -n "$name" ]] || name="Manager"
     jq -cn --arg id "$sid" --arg name "$name" \
       '{id: $id, name: $name, status: "active", agent_runtime: "terminal", workspace_name: "Acme"}'
@@ -115,8 +118,7 @@ case "$verb" in
     ;;
   list-worktrees)
     sid=$(argval --session "$@") || usage_error "list-worktrees needs --session"
-    jq -cs --arg s "$sid" '{worktrees: [.[] | select(.session_id == $s)]}' "$DB/worktrees.jsonl" 2>/dev/null \
-      || echo '{"worktrees":[]}'
+    records worktrees | jq -cs --arg s "$sid" '{worktrees: [.[] | select(.session_id == $s)]}'
     ;;
   new-terminal)
     sid=$(argval --session "$@") || usage_error "new-terminal needs --session"
@@ -127,8 +129,7 @@ case "$verb" in
     ;;
   list-terminals)
     sid=$(argval --session "$@") || usage_error "list-terminals needs --session"
-    jq -cs --arg s "$sid" '{terminals: [.[] | select(.session_id == $s)]}' "$DB/terminals.jsonl" 2>/dev/null \
-      || echo '{"terminals":[]}'
+    records terminals | jq -cs --arg s "$sid" '{terminals: [.[] | select(.session_id == $s)]}'
     ;;
   list-links)
     echo '{"links":[]}'
