@@ -28,7 +28,6 @@ function selectBoard(key) {
   document.getElementById('tabbar').innerHTML = '';
   renderSidebar();
   renderBoard();       // instant paint (may be stale/empty)…
-  if (key === 'grid') return;
   refreshBoard(key); // …then refresh from the app
 }
 
@@ -65,12 +64,6 @@ async function refreshBoard(key) {
 
 function renderBoard() {
   const root = document.getElementById('board');
-  if (selectedBoard === 'grid') {
-    renderSessionGrid(root);
-    return;
-  }
-  leaveGridView();
-  root.classList.remove('session-grid-board');
   // The Inbox keeps its cards across renders, so a half-typed answer
   // survives a poll (inbox.js).
   if (selectedBoard === 'inbox') { renderInboxBoard(root); return; }

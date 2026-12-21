@@ -20,30 +20,8 @@ let liveById = {};
 // Boards (Ticket Board / Reviews), mirroring the desktop's full-pane boards.
 // Served by `crowd` off its own IssueTracker (CROW-581 M-C), so they populate
 // whether or not the desktop app is running.
-let selectedBoard = null; // 'tickets' | 'reviews' | 'scorecard' | 'grid' | 'scratch' | 'inbox' | 'dispatch-log' | null
+let selectedBoard = null; // 'tickets' | 'reviews' | 'scorecard' | 'scratch' | 'inbox' | 'dispatch-log' | null
 const boardData = { tickets: null, reviews: null, scorecard: null, scratch: null };
-
-// Session grid (CROW-1153): an ordered per-browser pin list. Pinned ids lead
-// the wall; remaining slots auto-fill with active/in-review sessions. Caps at
-// 16 cells per page so a cell stays large enough to read.
-const GRID_PAGE_SIZE = 16;
-// CROW-1162: 16 xterm paints on an 800 ms cadence contended with the live
-// session's fit/reflow. 1500 ms is still a watch wall, just not a main-thread
-// storm; the first paint on enter is still immediate (`refreshGridSnapshots`).
-const GRID_POLL_MS = 1500;
-const GRID_PINS_KEY = 'crow.grid.pins';
-let gridPinnedIds = [];
-let gridPage = 0;
-// True while the open session view was reached by clicking a grid cell
-// (CROW-1163). Escape / the ‹ Grid header control return to `#/grid` only
-// then — a session opened from the sidebar, a ticket, or a deep link must not
-// steal Escape from the agent. Memory-only: a reload of `#/sessions/…` is not
-// "from the grid".
-let sessionCameFromGrid = false;
-let gridPollTimer = null;
-let gridTeardownGen = 0;
-let gridTeardownTimer = null;
-const gridTerms = new Map(); // sessionId → { term, host, lastSnap, cols, rows }
 
 // Last-known sidebar layout (sessions + ticket/review badge counts) so first
 // paint isn't blank while /rpc connects (CROW-613).
@@ -67,8 +45,6 @@ function purgeSharedBrowserCaches() {
   clearSidebarCache();
   notifHistory = [];
   try { localStorage.removeItem(NOTIF_HISTORY_KEY); } catch (_) {}
-  try { localStorage.removeItem(GRID_PINS_KEY); } catch (_) {}
-  gridPinnedIds = [];
 }
 // The in-page counterpart of purgeSharedBrowserCaches, for session expiry only
 // (CROW-1460). The opaque #679 scrim already hides the workspace, but the data
@@ -84,8 +60,6 @@ function clearPageDataOnExpiry() {
   activeTerminal = null;
   Object.keys(boardData).forEach((k) => { boardData[k] = null; });
   try { if (term) term.reset(); } catch (_) {}
-  if (typeof stopGridPolling === 'function') stopGridPolling();
-  if (typeof disposeGridTerm === 'function') [...gridTerms.keys()].forEach(disposeGridTerm);
   if (typeof stopChatPoll === 'function') stopChatPoll();
   // Don't keep reading a reply aloud behind the expiry scrim (#1488).
   if (typeof stopChatSpeech === 'function') stopChatSpeech();
@@ -476,7 +450,7 @@ async function refreshSessions() {
       next = applyExtraManagerOrder(next, extraManagersOf(sessions).map((s) => s.id));
     }
     // `idle_seconds` alone moves on every call (crow#1799): it is not a change,
-    // so an idle poll doesn't rewrite the sidebar cache or the grid.
+    // so an idle poll doesn't rewrite the sidebar cache.
     // The `threads.inbox` trial flag rides the same payload (crow#1819).
     const nextInbox = !!(res.flags && res.flags[INBOX_FLAG_KEY] === true);
     const changed = nextInbox !== threadsInboxOn
@@ -516,7 +490,6 @@ async function refreshSessions() {
       return; // showEmptyDetail renders the sidebar itself
     }
     renderSidebar();
-    if (changed && selectedBoard === 'grid') renderBoard();
     // The open SDK session's status line, and its view when a runtime switch
     // flipped it (agent-view.js, crow#1626).
     if (typeof onAgentViewSessions === 'function') onAgentViewSessions();
@@ -543,7 +516,6 @@ async function refreshLive() {
     const s = sessions.find((x) => x.id === selectedId);
     if (s) renderHeaderIfChanged(s);
   }
-  if (selectedBoard === 'grid') updateGridCellHeaders();
 }
 
 function liveFor(id) { return liveById[id] || {}; }
@@ -589,7 +561,7 @@ function sidebarBrandmark() {
 // `lastSidebarSig` is the whole layout's signature, to skip a render that
 // would change nothing. Setting it to null forces a full rebuild: every keyed
 // node is dropped and built again (the manager drag, the recording toggle,
-// grid pins, boot recovery).
+// boot recovery).
 let lastSidebarSig = null;
 // key → { node, sig } for the nodes the last render placed.
 let sidebarNodes = new Map();
@@ -1187,7 +1159,7 @@ const ICONS = {
   bell: '<path d="M4.5 7a3.5 3.5 0 0 1 7 0c0 3 1 4 1.5 4.5H3C3.5 11 4.5 10 4.5 7Z"/><path d="M6.6 13a1.6 1.6 0 0 0 2.8 0"/>',
   pin: '<path d="M8 2.2c.7 0 1.3.3 1.7.8.4.5.5 1.1.4 1.7-.2 1.1-1.1 2.1-2.1 3.6v3.2M8 2.2c-.7 0-1.3.3-1.7.8-.4.5-.5 1.1-.4 1.7.2 1.1 1.1 2.1 2.1 3.6"/><path d="M5.4 6.4h5.2"/>',
   paperclip: '<path d="M13 7.5 8.2 12.3a3 3 0 0 1-4.2-4.2l5.3-5.3a2 2 0 0 1 2.8 2.8L6.8 10.9a1 1 0 0 1-1.4-1.4L10 4.9"/>',
-  grid: '<rect x="2.5" y="2.5" width="4.6" height="4.6" rx=".8"/><rect x="8.9" y="2.5" width="4.6" height="4.6" rx=".8"/><rect x="2.5" y="8.9" width="4.6" height="4.6" rx=".8"/><rect x="8.9" y="8.9" width="4.6" height="4.6" rx=".8"/>',
+  tiles: '<rect x="2.5" y="2.5" width="4.6" height="4.6" rx=".8"/><rect x="8.9" y="2.5" width="4.6" height="4.6" rx=".8"/><rect x="2.5" y="8.9" width="4.6" height="4.6" rx=".8"/><rect x="8.9" y="8.9" width="4.6" height="4.6" rx=".8"/>',
   // Running subagents on an SDK session's row (#1627).
   bot: '<rect x="3" y="5.5" width="10" height="7.5" rx="2"/><path d="M8 5.5V3.2"/><circle cx="8" cy="2.4" r=".8"/><path d="M6.2 8.6v1.2M9.8 8.6v1.2"/><path d="M1.5 8.5v2M14.5 8.5v2"/>',
 };
@@ -1234,8 +1206,6 @@ function showEmptyDetail(msg, opts) {
   document.getElementById('detail-header').innerHTML = '';
   document.getElementById('tabbar').innerHTML = '';
   document.getElementById('board').innerHTML = '';
-  document.getElementById('board').classList.remove('session-grid-board');
-  leaveGridView();
 
   const empty = document.getElementById('detail-empty');
   if (empty) {

@@ -34,7 +34,6 @@ const epilogue = `
     navigate = () => {};
     touchSessionMRU = () => {};
     showSelectedSessionStrips = () => {};
-    leaveGridView = () => {};
     renderSidebar = () => {};
     renderHeader = () => {};
     ensureTerminal = () => {};

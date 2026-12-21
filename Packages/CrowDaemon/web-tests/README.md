@@ -290,8 +290,8 @@ below the setup wizard; `body.app-covered` lifting `#statusbar`); boot treating
 showing the cover; a sustained drop covering the app (`#app` inert) and the
 reconnect clearing it and re-fetching sessions and boards; a plain disconnect
 leaving localStorage alone; and session expiry showing the scrim, not the
-cover, and emptying `sessions`, `boardData`, the session xterm, the grid
-xterms and the content DOM. The shipped markup carries the particle crow host
+cover, and emptying `sessions`, `boardData`, the session xterm and the
+content DOM. The shipped markup carries the particle crow host
 (`#conn-cover-brand`, CROW-1471) with its `/brand.svg` fallback above the
 "Disconnected" title, and none on the session-expired scrim.
 
@@ -698,11 +698,11 @@ submits), a named question left unanswered; a field being typed in survives
 a poll. A restarted runner's question goes through `send` as "Header: answer"
 or is dismissed, and is put away for the session view too. A session whose
 read failed stands in with what its row knows and Open session. The count:
-the sidebar's rows read Grid · Scorecard, Reviews · Scratch, Inbox · Manager
-(Inbox alone without a primary Manager), the Inbox pill's badge and title,
+the sidebar's rows read Scorecard · Reviews, Scratch · Inbox, Manager
+(Scratch · Inbox and no third row without a primary Manager), the Inbox pill's badge and title,
 and the phone's ☰ badge and label, both dropping as requests are answered.
 The SDK runtime flag: with it off and every session in a terminal there is no
-Inbox pill (the Manager alone on row 3, or no row 3 at all), and the board,
+Inbox pill (the Manager beside Scratch, or Scratch alone on row 2), and the board,
 reached at `#/inbox`, says it lists SDK sessions rather than that nothing
 waits; a config reload that turns the flag on repaints the sidebar with the
 pill, and a session still on the SDK (not an archived one) keeps it with the
@@ -720,22 +720,6 @@ genuinely hides the flex banner, behind/up-to-date toggling, SHA dismiss
 surviving a poll, a new SHA re-showing, the `setItem`-throws path with stale
 storage, no-SHA session dismiss resetting when a SHA arrives, `getItem` throws
 not blocking render or in-memory dismiss, and RPC failure hiding the banner.
-
-## `grid.test.js` — Session grid (CROW-1153)
-
-Drives `gridRoster` / pin helpers / `renderSessionGrid` against mock sessions.
-Coverage: column count (1 / 2×2 / 3×3 / 4×4), pinned-first roster with
-active auto-fill and activity sort, pin persist + reorder in `localStorage`,
-the Grid nav pill, Pin/Unpin on the session menu, `#/grid` routing, empty
-state copy, and cell DOM (pinned class, name, column count). CROW-1162: poll
-interval is 1500 ms, `leaveGridView` defers xterm dispose off the live-attach
-turn, and `scaleGridTerm` skips an unchanged CSS scale. CROW-1163:
-grid-cell clicks pass `{ fromGrid: true }`, `selectSession` sets/clears
-`sessionCameFromGrid`, the `‹ Grid` header control renders only then, and
-Escape returns to `#/grid` from app chrome — never while the xterm textarea
-has focus, while a lightbox is open, in place of closing a context menu, or
-when the session switcher is bound to an Escape prefix (`esc+tab`).
-Snapshot painting is skipped — jsdom has no xterm.js, matching a failed asset fetch.
 
 ## `tui-trace.test.js` — TUI form-factor sampler (CROW-1255)
 
