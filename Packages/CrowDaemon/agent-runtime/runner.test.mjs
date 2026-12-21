@@ -22,7 +22,7 @@ import { QUESTION_BRIEF_PROMPT } from './question-brief.mjs';
 import { CONTRACT_VERSION } from './runtime-events.mjs';
 import { groupTurns, readChain, translateHistory } from './runtime-history.mjs';
 import {
-  createRunner, PERMISSION_MODES, RUNNER_PROTOCOL_VERSION, runnerQueryOptions,
+  createRunner, DEFAULT_HARNESS, PERMISSION_MODES, RUNNER_PROTOCOL_VERSION, runnerQueryOptions,
 } from './runner-core.mjs';
 import { createJournal, JOURNAL_CAP_BYTES, readJournal, streamKey } from './runner-journal.mjs';
 
@@ -230,6 +230,122 @@ test('start never passes continue, whatever crowd sends, and the query resumes b
   assert.equal(fake.state.options.resume, 'conv-9');
   assert.deepEqual(fake.state.options.settingSources, ['user', 'project', 'local']);
   assert.equal(c.of('welcome')[0].sdk_session_id, null);
+});
+
+// crow#1868: `start` names the harness and its executable. `claude` is still
+// read, and a start that names no harness runs Claude, as every crowd before
+// it meant.
+test('start takes a harness and its binary, and still reads claude', async () => {
+  for (const [options, binary] of [
+    [{ cwd: '/w', harness: 'claude', binary: '/bin/claude-b' }, '/bin/claude-b'],
+    [{ cwd: '/w', binary: '/bin/claude-b' }, '/bin/claude-b'],
+    [{ cwd: '/w', claude: '/bin/claude-c' }, '/bin/claude-c'],
+    // crowd sends both while a runner older than it may read only `claude`.
+    [{ cwd: '/w', harness: 'claude', claude: '/bin/claude-d', binary: '/bin/claude-d' }, '/bin/claude-d'],
+  ]) {
+    const { runner, fake } = setup();
+    const c = await connect(runner);
+    const r = await command(runner, c, { type: 'start', command_id: 'c1', options });
+    assert.equal(r.ok, true, `${JSON.stringify(options)}: ${r.error}`);
+    assert.equal(r.harness, DEFAULT_HARNESS);
+    assert.equal(runner.queryOptions.pathToClaudeCodeExecutable, binary);
+    await command(runner, c, { type: 'message', command_id: uuid(1), text: 'go' });
+    assert.equal(fake.state.options.pathToClaudeCodeExecutable, binary);
+  }
+  assert.equal(DEFAULT_HARNESS, 'claude');
+});
+
+test('start refuses a harness this runner can\'t run, and options that disagree', async () => {
+  const bad = [
+    [{ cwd: '/w', harness: 'codex', binary: '/bin/codex' }, /can't start codex: it runs claude/],
+    [{ cwd: '/w', harness: 'opencode', binary: '/bin/opencode' }, /can't start opencode/],
+    [{ cwd: '/w', harness: '', binary: '/bin/claude' }, /options.harness must name a harness/],
+    [{ cwd: '/w', harness: 7, binary: '/bin/claude' }, /options.harness must name a harness/],
+    [{ cwd: '/w', harness: 'toString', binary: '/bin/claude' }, /can't start toString/],
+    [{ cwd: '/w', binary: '/bin/a', claude: '/bin/b' }, /name different executables/],
+    [{ cwd: '/w', binary: '' }, /options.binary must be a path/],
+    [{ cwd: '/w', claude: 3 }, /options.claude must be a path/],
+    [{ cwd: '/w' }, /options.cwd and options.binary are required/],
+    [{ binary: '/bin/claude' }, /options.cwd and options.binary are required/],
+  ];
+  for (const [i, [options, error]] of bad.entries()) {
+    const { runner } = setup();
+    const c = await connect(runner);
+    const r = await command(runner, c, { type: 'start', command_id: 'bad' + i, options });
+    assert.equal(r.ok, false, JSON.stringify(options));
+    assert.match(r.error, error);
+    assert.equal(runner.state.started, false);
+  }
+  // `claude` is Claude Code's path, never another harness's.
+  const loads = [];
+  const { runner } = setup({ deps: { harnesses: {
+    claude: async () => { loads.push('claude'); return { query: scriptedQuery() }; },
+    codex: async () => { loads.push('codex'); return { query: scriptedQuery() }; },
+  } } });
+  const c = await connect(runner);
+  const r = await command(runner, c, { type: 'start', command_id: 'x', options: { cwd: '/w', harness: 'codex', claude: '/c' } });
+  assert.match(r.error, /options.claude is Claude Code's path; codex takes options.binary/);
+  assert.deepEqual(loads, []);
+});
+
+test('a harness is loaded by the start that names it, and only then', async () => {
+  const loads = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const fake = scriptedQuery();
+  const { runner } = setup({ deps: { harnesses: {
+    claude: async () => { loads.push('claude'); await gate; return { query: fake }; },
+    codex: async () => { loads.push('codex'); return { query: fake }; },
+  } } });
+  const c = await connect(runner);
+  assert.deepEqual(c.of('welcome')[0].harnesses, ['claude', 'codex']);
+  assert.deepEqual(loads, [], 'nothing loads before a start');
+  runner.handleFrame(c, { type: 'start', command_id: 's1', options: { cwd: '/w', claude: '/c' } });
+  // A second start while the first loads waits for it, and loads nothing.
+  runner.handleFrame(c, { type: 'start', command_id: 's2', options: { cwd: '/w', claude: '/c' } });
+  await flush();
+  assert.equal(c.result('s1'), undefined);
+  assert.equal(runner.state.started, false);
+  release();
+  await flush();
+  assert.equal(c.result('s1').ok, true);
+  assert.equal(c.result('s1').harness, 'claude');
+  assert.equal(c.result('s2').already_started, true);
+  assert.deepEqual(loads, ['claude']);
+  assert.equal(runner.state.started, true);
+});
+
+test('a harness that fails to load fails the start, and the next start tries again', async () => {
+  let attempts = 0;
+  const fake = scriptedQuery();
+  const { runner } = setup({ deps: { harnesses: {
+    claude: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('Cannot find package @anthropic-ai/claude-agent-sdk');
+      return { query: fake };
+    },
+  } } });
+  const c = await connect(runner);
+  const first = await command(runner, c, { type: 'start', command_id: 's1', options: { cwd: '/w', claude: '/c' } });
+  assert.equal(first.ok, false);
+  assert.match(first.error, /couldn't load the claude harness: Cannot find package/);
+  assert.equal(runner.state.started, false);
+  const second = await command(runner, c, { type: 'start', command_id: 's2', options: { cwd: '/w', claude: '/c' } });
+  assert.equal(second.ok, true, second.error);
+  assert.equal(attempts, 2);
+});
+
+test('runner.mjs imports no harness SDK at the top: a start loads it', () => {
+  const source = fs.readFileSync(new URL('./runner.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /^import[^;]*from '@anthropic-ai\/claude-agent-sdk'/m);
+  assert.doesNotMatch(source, /^import[^;]*from 'zod'/m);
+  assert.match(source, /import\('@anthropic-ai\/claude-agent-sdk'\)/);
+  // Neither does anything it imports.
+  for (const file of ['bridge.mjs', 'claude-process.mjs', 'components.mjs', 'runner-core.mjs', 'runner-journal.mjs',
+    'runtime-events.mjs', 'runtime-history.mjs', 'question-brief.mjs']) {
+    const text = fs.readFileSync(new URL('./' + file, import.meta.url), 'utf8');
+    assert.doesNotMatch(text, /^import[^;]*from '(@anthropic-ai\/claude-agent-sdk|zod)'/m, file);
+  }
 });
 
 // A review (crow#1635): crowd names the settings sources and the flag
@@ -484,6 +600,8 @@ test('hello gets a welcome with the runner\'s identity and state', async () => {
   assert.equal(w.protocol, RUNNER_PROTOCOL_VERSION);
   assert.equal(w.pid, 4242);
   assert.deepEqual(w.versions, { events: CONTRACT_VERSION, bundle: 'b1', node: 'v22', sdk: '0.3.332', claude: '2.1' });
+  // The harnesses this build can start (crow#1868).
+  assert.deepEqual(w.harnesses, ['claude']);
   assert.equal(w.turn_state, 'not_started');
   assert.equal(w.started, false);
   assert.deepEqual(w.pending_requests, []);
@@ -1556,6 +1674,7 @@ test('runner.mjs serves the socket, then stops and removes its files', { timeout
     assert.equal(lines[0].type, 'welcome');
     assert.equal(lines[0].runner_id, 'run-1');
     assert.equal(lines[0].pid, child.pid);
+    assert.deepEqual(lines[0].harnesses, ['claude']);
     s.write(JSON.stringify({ type: 'shutdown', command_id: 'x', reason: 'stopped', when: 'now' }) + '\n');
     assert.equal(await until(() => lines.some((l) => l.type === 'event')), true);
     const ended = lines.find((l) => l.type === 'event');

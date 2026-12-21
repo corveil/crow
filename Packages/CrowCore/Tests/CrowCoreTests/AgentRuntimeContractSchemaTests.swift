@@ -34,6 +34,7 @@ extension AgentRuntimeContractTests {
     @Test func capabilitiesAndStatusRowValidateAgainstTheSchema() throws {
         let validator = try Self.validator()
         #expect(validator.errors(try Self.json(Self.fixture("capabilities-claude")), against: "capabilities").isEmpty)
+        #expect(validator.errors(try Self.json(Self.fixture("capabilities-codex")), against: "capabilities").isEmpty)
         #expect(validator.errors(try Self.json(Self.fixture("status-row")), against: "session_status").isEmpty)
     }
 
@@ -198,7 +199,7 @@ extension AgentRuntimeContractTests {
                 ],
                 lastErrorClass: .usageLimit, lastError: "e", lastErrorResetAt: at,
                 latestTurnCompletedAt: at, promptSuggestion: AgentRuntimeSuggestion(text: "Run the tests", turnID: turn),
-                lastVisitedAt: at
+                harness: .codex, capabilities: .codex, lastVisitedAt: at
             ))),
             ("pending_request_summary", try Self.encoded(pending)),
         ]

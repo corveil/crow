@@ -805,6 +805,10 @@ struct AgentRuntimeSupervisorTests {
         #expect(options["continue"] == nil)
         #expect(options["cwd"]?.stringValue == f.sessions.worktree)
         #expect(options["claude"]?.stringValue == "/fake/claude")
+        // The harness is named (crow#1868), and the executable still goes as
+        // `claude`, which a runner bundle older than crowd reads.
+        #expect(options["harness"]?.stringValue == "claude")
+        #expect(options["binary"] == nil)
         // D12: a work session starts in plan mode, and the mode is kept.
         #expect(options["permission_mode"]?.stringValue == "plan")
         #expect(f.sessions.read { $0.modes[session.id] } == "plan")
@@ -3320,6 +3324,16 @@ struct AgentRuntimeSupervisorTests {
         let source = try String(contentsOf: Self.agentRuntimeDir.appendingPathComponent("runner-core.mjs"), encoding: .utf8)
         let match = try #require(source.firstMatch(of: /export const RUNNER_PROTOCOL_VERSION = (\d+);/))
         #expect(Int(match.1) == AgentRuntimeSupervisor.runnerProtocols.upperBound)
+    }
+
+    @Test("the welcome's harnesses are read, and a runner older than crow#1868 names none")
+    func welcomeHarnesses() throws {
+        var frame: [String: JSONValue] = [
+            "type": .string("welcome"), "runner_id": .string("R1"), "protocol": .int(1), "pid": .int(42),
+        ]
+        #expect(try #require(AgentRuntimeSupervisor.RunnerWelcome(frame)).harnesses == nil)
+        frame["harnesses"] = .array([.string("claude"), .string("codex")])
+        #expect(try #require(AgentRuntimeSupervisor.RunnerWelcome(frame)).harnesses == ["claude", "codex"])
     }
 
     @Test("the runner's own shutdown fits inside crowd's stop window, so crowd's SIGTERM only meets a stuck runner")

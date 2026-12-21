@@ -80,7 +80,7 @@ import Testing
         let names = try FileManager.default.contentsOfDirectory(atPath: Self.fixtureDirectory.path)
             .filter { $0.hasSuffix(".json") }
         let expected = Self.scenarios.map { "\($0).json" }
-            + ["capabilities-claude.json", "status-row.json", "schema.json"]
+            + ["capabilities-claude.json", "capabilities-codex.json", "status-row.json", "schema.json"]
         #expect(Set(names) == Set(expected))
     }
 
@@ -176,6 +176,9 @@ import Testing
         #expect(row.backgroundTasks.last?.parentTaskID == "a7d6c3dd1a28e6929")
         // The shell keeps the session working; the Monitor alone wouldn't.
         #expect(row.isWorkingInBackground)
+        // The latest session.started's, for a reader that joins late (crow#1868).
+        #expect(row.harness == .claude)
+        #expect(row.capabilities == .claude)
     }
 
     // MARK: - Unknown values
@@ -255,8 +258,14 @@ import Testing
         // Stored before components (crow#1638): none, and still none once re-encoded.
         #expect(caps.value.components == nil && !caps.value.showsComponents)
 
-        let harness = try JSONDecoder().decode(AgentRuntimeHarness.self, from: Data(#""codex""#.utf8))
-        #expect(harness == .unknown("codex"))
+        // Codex is known since crow#1868; a harness this build doesn't know
+        // still reads, and writes back as it came.
+        let codex = try JSONDecoder().decode(AgentRuntimeHarness.self, from: Data(#""codex""#.utf8))
+        #expect(codex == .codex && codex.isKnown)
+        let harness = try JSONDecoder().decode(AgentRuntimeHarness.self, from: Data(#""opencode""#.utf8))
+        #expect(harness == .unknown("opencode"))
+        #expect(String(decoding: try JSONEncoder().encode(harness), as: UTF8.self) == #""opencode""#)
+        #expect(AgentRuntimeCapabilities.known(for: harness) == nil)
     }
 
     /// `unknown` is a real failure class, distinct from a class this build
@@ -311,9 +320,12 @@ import Testing
         )
         #expect(row == AgentSessionStatus(sessionID: try #require(UUID(uuidString: session))))
         // No live tasks: the row is written without `background_tasks`, as
-        // a row stored before crow#1696 was.
+        // a row stored before crow#1696 was. No harness yet: without
+        // `harness` and `capabilities`, as one stored before crow#1868 was.
         let encoded = try #require(String(data: try JSONEncoder().encode(row), encoding: .utf8))
         #expect(!encoded.contains("background_tasks"))
+        #expect(row.harness == nil && row.capabilities == nil)
+        #expect(!encoded.contains("harness") && !encoded.contains("capabilities"))
     }
 
     @Test func aMissingRequiredFieldThrows() {
@@ -367,7 +379,8 @@ import Testing
         // Native ids are used as given: no case folding.
         #expect(AgentRuntimeID.turn(userMessageUUID: uuid.uppercased()) != AgentRuntimeID.turn(userMessageUUID: uuid))
         // The harness is part of every id.
-        #expect(AgentRuntimeID.item(native: toolUse, harness: .unknown("codex")) == "item:codex:toolu_01ApproveGit1")
+        #expect(AgentRuntimeID.item(native: toolUse, harness: .codex) == "item:codex:toolu_01ApproveGit1")
+        #expect(AgentRuntimeID.item(native: toolUse, harness: .codex) != AgentRuntimeID.item(native: toolUse))
     }
 
     @Test func fixtureIdsAreTheDerivedIds() throws {
@@ -404,6 +417,42 @@ import Testing
         }
         #expect(off.sorted() == ["checkpointing.supported", "planning.emits_proposed_plan"])
         #expect(AgentRuntimeCapabilities.claude.turns.terminalStatusQuality == .strong)
+    }
+
+    @Test func codexCapabilitiesEqualTheFixture() throws {
+        let data = try Self.fixture("capabilities-codex")
+        #expect(try JSONDecoder().decode(AgentRuntimeCapabilities.self, from: data) == .codex)
+        #expect(try Self.json(JSONEncoder().encode(AgentRuntimeCapabilities.codex)) == Self.json(data))
+    }
+
+    /// Codex's starting set (crow#1868): Claude's, less file-read approvals
+    /// and components, with plan cards and checkpoints off for both.
+    @Test func codexHasClaudesSetLessFileReadApprovalsAndComponents() throws {
+        guard case .object(let groups) = try Self.json(JSONEncoder().encode(AgentRuntimeCapabilities.codex)) else {
+            Issue.record("capabilities are not an object")
+            return
+        }
+        var off: [String] = []
+        for (group, flags) in groups {
+            guard case .object(let fields) = flags else { continue }
+            for (field, value) in fields where value == .bool(false) {
+                off.append("\(group).\(field)")
+            }
+        }
+        #expect(off.sorted() == [
+            "approvals.supports_file_read_approval", "checkpointing.supported", "components.supported",
+            "planning.emits_proposed_plan",
+        ])
+        #expect(AgentRuntimeCapabilities.codex.turns.terminalStatusQuality == .strong)
+        #expect(!AgentRuntimeCapabilities.codex.showsComponents)
+    }
+
+    @Test func everyKnownHarnessHasACapabilitySet() {
+        #expect(AgentRuntimeCapabilities.known(for: .claude) == .claude)
+        #expect(AgentRuntimeCapabilities.known(for: .codex) == .codex)
+        for harness in AgentRuntimeHarness.knownCases {
+            #expect(AgentRuntimeCapabilities.known(for: harness) != nil, "\(harness.rawValue) has no set")
+        }
     }
 
     // MARK: - schema.json
