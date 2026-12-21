@@ -141,6 +141,8 @@ func makeCommandRouter(
     ) { existing, _ in existing }
     // crow#1826: the sidebar's session groups.
     handlers.merge(makeGroupHandlers(appState: appState, store: store, devRoot: devRoot)) { existing, _ in existing }
+    // crow#1828: session snoozes.
+    handlers.merge(makeSnoozeHandlers(sessionService: sessionService)) { existing, _ in existing }
     handlers.merge(
         makeTodoHandlers(
             appState: appState, store: store, sessionService: sessionService, devRoot: devRoot,

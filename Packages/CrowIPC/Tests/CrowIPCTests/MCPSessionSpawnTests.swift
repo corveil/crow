@@ -468,6 +468,25 @@ struct MCPSpawnLineageTests {
         #expect(row["settled_at"] == .string("2026-12-21T10:00:00.000Z"))
         #expect(row["auto_settle"] == .bool(false))
     }
+
+    @Test("list_sessions keeps the snooze fields (crow#1828)")
+    func listSessionsCarriesTheSnooze() async throws {
+        let snooze: [String: JSONValue] = [
+            "snoozed_until": .string("2026-12-22T09:00:00.000Z"), "snoozed_at": .string("2026-12-21T15:00:00.000Z"),
+            "snooze_wake_on": .array([.string("review")]), "last_snooze_wake_at": .null,
+            "last_snooze_wake_reason": .null, "snooze_woke": .bool(false),
+        ]
+        var session: [String: JSONValue] = [
+            "id": .string(UUID().uuidString), "name": .string("w"), "status": .string("active"), "kind": .string("work"),
+        ]
+        session.merge(snooze) { a, _ in a }
+        let recorder = SpawnInvokeRecorder(reply: ["sessions": .array([.object(session)])])
+        let result = try await MCPToolCatalog.listSessions.run([:], recorder.invoke)
+        let row = try #require(result.objectValue?["sessions"]?.arrayValue?.first?.objectValue)
+        for (key, value) in snooze {
+            #expect(row[key] == value, "\(key)")
+        }
+    }
 }
 
 private final class SpawnInvokeRecorder: @unchecked Sendable {

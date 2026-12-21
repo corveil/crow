@@ -248,6 +248,9 @@ func makeSessionHandlers(
                     object["parent_session_id"] = session.parentSessionID.map { .string($0.uuidString) } ?? .null
                     // Its sidebar group (crow#1826), or null.
                     object["group_id"] = SessionGroupRPC.rowField(session.id, in: groups)
+                    // The session's snooze (crow#1828): the sidebar's Snoozed
+                    // section and Woke pill read these.
+                    object.merge(SessionSnoozeJSON.fields(for: session), uniquingKeysWith: { _, new in new })
                     // Gateway traffic + transcript upload. Base URL, key ids/names,
                     // org names and text only — `list-sessions` is remote-readable
                     // (see the ⚠️ REDACTION note on `RecordingStatusJSON`).

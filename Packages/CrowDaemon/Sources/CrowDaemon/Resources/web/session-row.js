@@ -418,6 +418,9 @@ function sessionRowSignature(s) {
     !!uiConfig.hideSessionDetails, !!uiConfig.debugMode, !!threadsInboxOn,
     // The row's Settle button (crow#1827).
     settleOffered(s) && !s.settled_at,
+    // The snooze's wake time (its text moves with the day) and the Woke pill
+    // (crow#1828).
+    snoozeBadgeView(s), snoozeWokeView(s),
   ]);
 }
 
@@ -523,6 +526,12 @@ function sessionRow(s) {
   if (recDetail) content.appendChild(recDetail);
 
   const badges = el('div', 'row-badges');
+  // Woke from its snooze, until it's opened; or, under Snoozed, when it wakes
+  // (crow#1828).
+  const woke = snoozeWokeView(s);
+  if (woke) badges.appendChild(snoozeWokeBadge(woke));
+  const snoozed = snoozeBadgeView(s);
+  if (snoozed) badges.appendChild(snoozeBadge(snoozed));
   // Ticket pill — purple once the linked issue is closed, mirroring the
   // merged-PR pill so the row shows issue state at a glance (#792).
   if (s.ticket_badge) {
@@ -664,4 +673,83 @@ function sessionRow(s) {
     row.appendChild(kebab);
   }
   return row;
+}
+
+// ---------------------------------------------------------------------------
+// Snooze badges (crow#1828, trial flag `threads.snooze`)
+// ---------------------------------------------------------------------------
+
+// What each wake reason (`last_snooze_wake_reason`) means, for the Woke pill's
+// tooltip. The same words as crowd's log line.
+const SNOOZE_WAKE_PHRASE = {
+  timer: 'its snooze time came',
+  approval: 'the agent asked for an approval',
+  question: 'the agent asked a question',
+  failed_run: 'a run failed',
+  operator_message: 'you sent it a message',
+  review: 'its PR got a change request',
+  checks: 'a check on its PR failed',
+  closed: 'its PR was merged or closed',
+};
+const SNOOZE_PR_WAKE_LABEL = { review: 'a change request', checks: 'a failing check', closed: 'a merge or close' };
+
+// An indefinite snooze is until the last second of year 9999.
+function snoozeIsIndefinite(until) {
+  const t = Date.parse(until);
+  return isNaN(t) || new Date(t).getUTCFullYear() >= 9999;
+}
+
+// When a snooze ends, short: `6:00 PM` today, `Tomorrow 9:00 AM`, `Mon 9:00 AM`
+// within the week, else `Dec 28, 9:00 AM` (with the year when it isn't this
+// one). `now` is for tests.
+function snoozeTimeLabel(until, now) {
+  if (snoozeIsIndefinite(until)) return 'Indefinitely';
+  const at = new Date(until);
+  const today = now || new Date();
+  const time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const day = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(at) - day(today)) / 86400000);
+  if (days === 0) return time;
+  if (days === 1) return 'Tomorrow ' + time;
+  if (days > 1 && days < 7) return at.toLocaleDateString([], { weekday: 'short' }) + ' ' + time;
+  const opts = { month: 'short', day: 'numeric' };
+  if (at.getFullYear() !== today.getFullYear()) opts.year = 'numeric';
+  return at.toLocaleDateString([], opts) + ', ' + time;
+}
+
+// The Snoozed row's badge: when it wakes, and what else wakes it. Null for a
+// row outside Snoozed.
+function snoozeBadgeView(s, now) {
+  if (typeof snoozedInSidebar !== 'function' || !snoozedInSidebar(s)) return null;
+  const indefinite = snoozeIsIndefinite(s.snoozed_until);
+  const when = snoozeTimeLabel(s.snoozed_until, now);
+  const events = (s.snooze_wake_on || []).map((e) => SNOOZE_PR_WAKE_LABEL[e]).filter(Boolean);
+  const wakes = ['an approval', 'a question', 'a failed run', 'your message'].concat(events);
+  const title = (indefinite ? 'Snoozed indefinitely' : 'Snoozed until ' + when)
+    + '\nWakes early for ' + wakes.slice(0, -1).join(', ') + ' or ' + wakes[wakes.length - 1] + '.';
+  return { text: indefinite ? 'Snoozed' : 'Until ' + when, title };
+}
+
+function snoozeBadge(view) {
+  const b = el('span', 'badge snooze-badge', view.text);
+  b.title = view.title;
+  b.setAttribute('aria-label', view.title.replace('\n', '. '));
+  return b;
+}
+
+// The Woke pill: the snooze ended on its own after the session was last
+// opened (`snooze_woke`). Null otherwise, and with the flag off.
+function snoozeWokeView(s) {
+  if (!threadsSnoozeOn || !s || s.snooze_woke !== true || s.snoozed_until) return null;
+  const why = SNOOZE_WAKE_PHRASE[s.last_snooze_wake_reason];
+  return { reason: s.last_snooze_wake_reason || null,
+    title: 'Woke from its snooze' + (why ? ': ' + why : '') + '.\nOpening the session clears this.' };
+}
+
+function snoozeWokeBadge(view) {
+  const b = el('span', 'badge snooze-woke-badge', 'Woke');
+  b.dataset.reason = view.reason || '';
+  b.title = view.title;
+  b.setAttribute('aria-label', view.title.replace('\n', ' '));
+  return b;
 }
