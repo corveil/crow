@@ -400,6 +400,46 @@ struct ReviewRoundsTests {
         withExtendedLifetime(svc) {}
     }
 
+    /// crow#1885: a workspace with `--review-round-budget 2` refuses the
+    /// third automatic round, adds `crow:needs-human`, and the comment says
+    /// 2 rounds and names the workspace's high-risk budget.
+    @Test func aWorkspaceBudgetOfTwoRefusesTheThirdAutomaticRound() async {
+        let appState = AppState()
+        addWorkSession(appState, agent: .claudeCode, prURL: prURL)
+        let svc = service(appState)
+        let limits = ReviewRoundBudget.Limits(standard: 2, highRisk: nil)
+        let backend = RecordingBudgetBackend()
+        var retired = 0
+        svc.review.recordReviewRoundStarted(prURL: prURL, round: 1)
+        let second = await svc.review.openReviewRound(
+            prURL: prURL, repoSlug: "acme/app", labels: [], origin: .requested, limits: limits,
+            backend: backend, retireStaleRound: { retired += 1 })
+        #expect(second?.round == 2)
+        #expect(second?.budget == 2)
+        svc.review.recordReviewRoundStarted(prURL: prURL, round: 2)
+
+        let third = await svc.review.openReviewRound(
+            prURL: prURL, repoSlug: "acme/app", labels: [], origin: .selfReview, limits: limits,
+            backend: backend, retireStaleRound: { retired += 1 })
+        #expect(third == nil)
+        #expect(retired == 1)
+        #expect(backend.log.calls.contains("add crow:needs-human"))
+        #expect(backend.log.comments.count == 1)
+        #expect(backend.log.comments.first?.contains("has started 2 review rounds on this pull request, and its budget is 2") == true)
+        #expect(backend.log.comments.first?.contains("gets a budget of 5 when") == true)
+        #expect(svc.review.reviewRoundLedger(forPRURL: prURL)?.spentNoticeBudget == 2)
+        // Held under the workspace's limits, not under Crow's defaults.
+        #expect(svc.review.automaticReviewHeld(prURL: prURL, labels: [], limits: limits))
+        #expect(!svc.review.automaticReviewHeld(prURL: prURL, labels: []))
+
+        // The operator's rounds stay unbound.
+        let byHand = await svc.review.openReviewRound(
+            prURL: prURL, repoSlug: "acme/app", labels: [], origin: .operator, limits: limits,
+            backend: backend, retireStaleRound: { retired += 1 })
+        #expect(byHand?.round == 3)
+        withExtendedLifetime(svc) {}
+    }
+
     // MARK: - Reaching the budget
 
     /// An automatic review that reaches the budget starts nothing.
