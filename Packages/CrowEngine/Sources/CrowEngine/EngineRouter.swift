@@ -94,8 +94,12 @@ public func makeEngineRouter(_ ctx: EngineContext) -> CommandRouter {
             telemetryPort: ctx.telemetryPort, devRoot: ctx.devRoot,
             inputRouter: inputRouter)
     ) { existing, _ in existing }
+    handlers.merge(makeEngineLinkHandlers(appState: ctx.appState, store: ctx.store)
+    ) { existing, _ in existing }
+    // Settle a session as done for now (crow#1827).
     handlers.merge(
-        makeEngineLinkHandlers(appState: ctx.appState, store: ctx.store)
+        makeEngineSettleHandlers(
+            appState: ctx.appState, sessionService: ctx.sessionService, loadConfig: ctx.loadConfig)
     ) { existing, _ in existing }
     handlers.merge(
         makeEngineHookHandlers(

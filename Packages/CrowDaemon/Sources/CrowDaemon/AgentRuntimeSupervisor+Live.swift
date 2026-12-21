@@ -170,6 +170,12 @@ extension AgentRuntimeSupervisor.Sessions {
                 await MainActor.run { autoRespond?.keepsRunnerUp(sessionID: id) ?? false }
             },
             viewers: { id in await agentEvents?.subscriberCount(session: id) ?? 0 },
+            settlePark: { session in
+                // Read afresh per reap of a settled session (crow#1827).
+                let root = ConfigStore.loadDevRoot() ?? devRoot
+                guard let config = ConfigStore.loadConfig(devRoot: root) else { return false }
+                return ExperimentFlags.isOn(.threadsSettle, session: session, in: config)
+            },
             setParked: { id, at in
                 await MainActor.run {
                     guard let idx = appState.sessions.firstIndex(where: { $0.id == id }),

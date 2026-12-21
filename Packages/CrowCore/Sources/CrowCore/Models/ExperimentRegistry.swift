@@ -112,6 +112,22 @@ extension ExperimentSpec {
         metric: "Share of sessions created from inside another session that record a parent",
         scope: .global,
         issue: 1820)
+
+    /// Settle a session as done for now, and settle idle ones automatically
+    /// (crow#1827). With this on, `crow settle-session` and the web row's
+    /// Settle move a session to a collapsed Settled section and park its SDK
+    /// runner, a new turn or request brings it back, and an open session with
+    /// nothing pending settles itself after 7 idle days. Global: the sidebar
+    /// is one view of every session, and auto-settle runs across all of them.
+    public static let threadsSettle = ExperimentSpec(
+        key: "threads.settle",
+        summary: "Settle a session as done for now (a collapsed Settled section, its SDK runner parked) and "
+            + "settle open sessions idle for 7 days on their own; any new turn or request brings one back.",
+        owner: "dhilgaertner",
+        metric: "Rows in the sidebar's Active, In Review and Reviews sections (open, unsettled sessions), "
+            + "before and during the trial",
+        scope: .global,
+        issue: 1827)
 }
 
 /// Every trial flag this build of Crow knows (crow#1810).
@@ -123,7 +139,7 @@ extension ExperimentSpec {
 public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
     public static let all: [ExperimentSpec] = [
-        .threadsInbox, .threadsIdlePark, .threadsLineage, .machinesIdentity, .sessionAutonomy,
+        .threadsInbox, .threadsIdlePark, .threadsLineage, .machinesIdentity, .sessionAutonomy, .threadsSettle,
     ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it

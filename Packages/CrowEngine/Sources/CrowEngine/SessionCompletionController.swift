@@ -426,6 +426,38 @@ public final class SessionCompletionController {
         }
     }
 
+    // MARK: - Auto-Settle (crow#1827)
+
+    /// Settle the open sessions that have sat idle for 7 days with nothing
+    /// pending (``SessionSettlement/decideAutoSettle(_:now:)``), while the
+    /// `threads.settle` trial flag is on. Runs in the same pass as
+    /// auto-complete and cleanup, after both, so a session whose PR just
+    /// merged completes instead. Completion and cleanup don't read settled at
+    /// all.
+    ///
+    /// An SDK session's state is read only once crowd publishes it: before
+    /// that its last run's end is unknown, and a busy session would read as
+    /// idle since its creation.
+    func autoSettleIdleSessions(config: AppConfig, now: Date = Date()) {
+        guard ExperimentFlags.isOn(.threadsSettle, session: nil, in: config) else { return }
+        let heldPrompts = owner.heldPromptSessionsProvider()
+        let publishing = appState.runtimeStatusPublishing
+        let candidates = appState.sessions.filter { session in
+            (session.status == .active || session.status == .paused || session.status == .inReview)
+                && session.settledAt == nil
+                && (publishing || session.agentRuntime != .sdk)
+        }
+        let inputs = candidates.map {
+            SessionSettlement.inputs(for: $0, appState: appState, heldPrompts: heldPrompts)
+        }
+        let byID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) })
+        for id in SessionSettlement.decideAutoSettle(inputs, now: now) {
+            let name = byID[id]?.name ?? id.uuidString
+            print("[IssueTracker] Session '\(name)' — idle for 7 days with nothing pending, settling it")
+            owner.onAutoSettle?(id)
+        }
+    }
+
     // MARK: - Auto-Cleanup
 
     /// Protected session IDs that must never be deleted by auto-cleanup.
@@ -440,7 +472,9 @@ public final class SessionCompletionController {
     /// Pure decision function: returns session IDs eligible for auto-cleanup.
     /// A session is eligible when its status is `.completed` or `.archived`,
     /// its `updatedAt` is older than the retention cutoff, and its ID is not
-    /// in the protected set.
+    /// in the protected set. Being settled (crow#1827) is not a status, so a
+    /// settled session that is still active, paused or in review is never
+    /// eligible, however long ago it was settled.
     nonisolated static func sessionsEligibleForCleanup(
         sessions: [Session],
         retentionHours: Int,

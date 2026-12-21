@@ -432,6 +432,28 @@ crow mark-wip --session <uuid>
 
 `get-session` and `list-sessions` carry `autonomy` (`send`, `stop` or null when the label decides), `autonomy_source` (`set`, `workspace` or `no-ticket`), `autonomy_set` (the mode stored on the session, or null) and `autonomy_enabled` (the flag is on for it).
 
+### Settling: `crow settle-session`, `crow unsettle-session`, `crow set-auto-settle`
+
+Settle a session you are done with for now, without ending it (crow#1827, [Settling sessions](automation.md#settling-sessions-trial)). It ships behind the `threads.settle` trial flag (`crow flag on threads.settle`); `settle-session` is refused while the flag is off. Settled is not a status: the session stays active, paused or in review and keeps its worktree, branch, terminals and links. The web sidebar moves it to the folded Settled section, and an SDK session's runner is parked once nothing holds it. Any new turn, from any origin, or a new approval or question brings it back.
+
+```bash
+crow settle-session --session <uuid>
+crow unsettle-session --session <uuid>
+crow set-auto-settle --session <uuid> off   # auto-settle leaves this session alone
+crow set-auto-settle --session <uuid> on
+crow list-sessions | jq '.sessions[] | select(.settled_at != null) | .name'
+```
+
+`settle-session` refuses the primary Manager, a job run, a completed or archived session, and a session waiting on an approval or question. Settling a settled session changes nothing (`already_settled: true`). `unsettle-session` works with the flag off, so a session settled during a trial can always come back; one that isn't settled is left alone (`was_settled: false`). `set-auto-settle` stores the setting with the flag off too, and says so in `warning`. Each prints the session's settle fields:
+
+```json
+{"ok": true, "session_id": "3f2a…", "settled_at": "2026-12-21T15:04:05.123Z", "unsettled_at": null, "auto_settle": true, "already_settled": false}
+```
+
+`get-session`, `list-sessions` and MCP's `list_sessions` carry `settled_at` (when it was settled, or `null`), `auto_settle` (`false` after `set-auto-settle off`), and, on the first two, `unsettled_at` (when it last came back, or `null`). `settled_at` is cleared only by an unsettle, so a session that completes while settled keeps it: read it with `status`.
+
+With the flag on, auto-settle settles an active, paused or in-review session idle for 7 days (since the latest of its creation, last prompt, latest run's end and `unsettled_at`), unless an approval or question is open, a turn or background task runs, Crow holds a prompt for it, its PR is open, or it is the primary Manager or a job.
+
 ### `crow handoff-agent`
 
 Switch a session to a different coding agent mid-flight (e.g. when credits run out). Preserves session identity, worktree, branch, and ticket context. Tears down the managed agent terminal and launches the target agent with a handoff prompt. Conversation history does **not** transfer across agents — see [ADR 0009](adr/0009-agent-handoff-preserves-session-not-chat.md).

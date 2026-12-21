@@ -221,8 +221,9 @@ function switcherSidebarOrdered(list, include) {
   const eligible = list.filter((s) => switcherIncludesSession(s, include));
   const out = [];
   // Same Manager order as the sidebar: the primary pill, then extra-Manager
-  // rows. Array position does not choose the primary (CROW-1294).
-  for (const m of managersInSidebarOrder(eligible)) out.push(m);
+  // rows. Array position does not choose the primary (CROW-1294). A settled
+  // extra Manager comes with the Settled section instead (crow#1827).
+  for (const m of managersInSidebarOrder(eligible)) if (!isSettledRow(m)) out.push(m);
   for (const g of groupSessions(eligible)) {
     for (const row of g.rows) out.push(row);
   }

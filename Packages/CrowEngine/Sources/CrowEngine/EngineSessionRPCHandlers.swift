@@ -208,6 +208,8 @@ func makeEngineSessionHandlers(
                 result.merge(
                     SessionAutonomyJSON.fields(for: s, appState: capturedAppState, config: recConfig),
                     uniquingKeysWith: { _, new in new })
+                // Settled as done for now (crow#1827), as on `list-sessions`.
+                result.merge(SessionSettlement.fields(for: s), uniquingKeysWith: { _, new in new })
                 // Can the agent take input, and when did it last accept a
                 // prompt (CROW-1475)? One tmux read for the pane command.
                 result.merge(

@@ -372,6 +372,7 @@ Each SDK runner and its `claude` process hold about 350 MB for as long as the se
 - **Not a crash.** A park counts toward no crash window, sends no "Continue where you left off." prompt and posts no "Stopped when the runner exited" notice.
 - **Across restarts.** The park is kept on the session, so it survives a `crowd` restart: the next `crowd` doesn't start a parked Manager's runner, and the first input afterwards does. A runner that starts for any reason clears the park.
 - **Turning the trial off** parks nothing more. A session already parked stays parked until its next input starts it.
+- **Settled sessions.** With the `threads.settle` trial on, a [settled](automation.md#settling-sessions-trial) session's runner is parked at the next reaper pass, with no 10-minute wait, whether `threads.idlePark` is on or not (crow#1827). The holds above still apply, except an open SDK view: the operator set the session aside. It wakes as any parked session does, and the turn that wakes it also brings it back from settled.
 
 ## crowd restarts and runner crashes
 
