@@ -514,7 +514,7 @@ You can snooze a session until a time, so it stays out of your way until then. I
   | With `--wake-on checks`: a check on its PR newly fails | `checks` |
   | With `--wake-on closed`: its PR is merged or closed | `closed` |
 
-  A finished run never wakes it, and neither does a message from another session, an MCP client or Crow itself. A terminal session wakes for a permission prompt or question newer than the snooze. A check that was already failing when you snoozed, or a PR already closed, wakes nothing.
+  A finished run never wakes it, and neither does a message from another session, an MCP client or Crow itself. A terminal session wakes for a permission prompt or question newer than the snooze. Its agent's other notices, such as Grok's at its prompt or OpenCode's state bridge going down, neither wake it nor refuse a snooze. A check that was already failing when you snoozed, or a PR already closed, wakes nothing.
 - **After it wakes.** It goes back to its own section with a **Woke** pill, which stays until you open the session. Waking doesn't start a parked runner. `get-session`, `list-sessions` and MCP `list_sessions` carry `snoozed_until`, `snoozed_at`, `snooze_wake_on`, `last_snooze_wake_at`, `last_snooze_wake_reason` and `snooze_woke`. **Unsnooze** in the menu, or `crow unsnooze-session`, ends a snooze as your own choice, which is not a wake: it shows no Woke pill.
 
 Each snooze, wake and unsnooze is one `[Snooze]` line in crowd's log. A wake line names its reason, and a snooze line made within 10 minutes of a wake is marked as a noise wake. The trial's metrics come from those lines: snoozes a day, early wakes by reason, and noise wakes (the session snoozed again within 10 minutes of waking).

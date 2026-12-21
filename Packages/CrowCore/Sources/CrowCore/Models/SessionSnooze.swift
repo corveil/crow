@@ -119,6 +119,21 @@ public struct SnoozeRequestSignal: Sendable, Equatable {
         self.isQuestion = isQuestion
         self.since = since
     }
+
+    /// A terminal agent's pending hook notification as a request, or nil
+    /// when it isn't one the operator answers. `permission_prompt` is an
+    /// approval and `question` a question, as every agent's signal source
+    /// sets them. Any other type isn't a request: Grok passes its raw
+    /// `Notification` type through, idle-at-prompt included, and OpenCode
+    /// sets `bridge_unavailable`. Those neither wake a snoozed session nor
+    /// refuse a snooze, so a finished turn never reads as an approval.
+    public init?(notificationType: String, since: Date) {
+        switch notificationType {
+        case "permission_prompt": self.init(isQuestion: false, since: since)
+        case "question": self.init(isQuestion: true, since: since)
+        default: return nil
+        }
+    }
 }
 
 /// The snooze rules (crow#1828).

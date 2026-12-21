@@ -226,6 +226,26 @@ struct SessionSnoozeControllerTests {
         #expect(session(f, f.term.id).lastSnoozeWakeReason == .approval)
     }
 
+    @Test("A terminal notification that isn't a permission prompt or a question neither refuses nor wakes")
+    func otherTerminalNotificationsAreNotRequests() throws {
+        // Grok passes its raw `Notification` type through, idle-at-prompt
+        // included; OpenCode sets `bridge_unavailable`.
+        for type in ["idle_prompt", "notification", "bridge_unavailable"] {
+            let f = Self.fixture()
+            f.appState.hookState(for: f.term.id).pendingNotification = HookNotification(
+                message: "Grok needs your input", notificationType: type, timestamp: f.clock.now.addingTimeInterval(-5))
+            #expect(!SessionSnoozeController.pendingApproval(
+                session(f, f.term.id), appState: f.appState), "\(type) isn't an approval")
+            try f.controller.snooze(sessionID: f.term.id, until: SessionSnooze.indefiniteUntil, wakeOn: [])
+            f.clock.advance(30)
+            f.appState.hookState(for: f.term.id).pendingNotification = HookNotification(
+                message: "Grok needs your input", notificationType: type, timestamp: f.clock.now)
+            f.controller.tick()
+            #expect(session(f, f.term.id).isSnoozed, "\(type) doesn't wake it")
+            #expect(session(f, f.term.id).lastSnoozeWakeReason == nil)
+        }
+    }
+
     @Test("Only the operator's own message wakes it")
     func operatorMessageWakes() async throws {
         let f = Self.fixture()

@@ -204,7 +204,8 @@ public final class SessionSnoozeController {
     /// The open request the session names first, and when it opened. An SDK
     /// session's from its runtime status (approvals ahead of questions,
     /// newer ahead of older); a terminal session's from its pending hook
-    /// notification (`attention_since`).
+    /// notification (`attention_since`), when that is a permission prompt or
+    /// a question (`SnoozeRequestSignal(notificationType:since:)`).
     public static func request(for session: Session, appState: AppState) -> SnoozeRequestSignal? {
         if session.agentRuntime == .sdk {
             guard let request = AgentStateReport.publishedRuntimeStatus(for: session, appState: appState)?
@@ -215,8 +216,7 @@ public final class SessionSnoozeController {
         guard let notification = appState.existingHookState(for: session.id)?.pendingNotification else {
             return nil
         }
-        return SnoozeRequestSignal(
-            isQuestion: notification.notificationType == "question", since: notification.timestamp)
+        return SnoozeRequestSignal(notificationType: notification.notificationType, since: notification.timestamp)
     }
 
     /// When an SDK session's latest run ended, if it failed. Terminal

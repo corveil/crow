@@ -147,6 +147,18 @@ struct SessionSnoozeTests {
                 "a question open when it was snoozed doesn't wake it")
     }
 
+    @Test func onlyAPermissionPromptOrAQuestionIsATerminalRequest() {
+        #expect(SnoozeRequestSignal(notificationType: "permission_prompt", since: after)
+            == SnoozeRequestSignal(isQuestion: false, since: after))
+        #expect(SnoozeRequestSignal(notificationType: "question", since: after)
+            == SnoozeRequestSignal(isQuestion: true, since: after))
+        // Grok passes its raw `Notification` type through (idle-at-prompt
+        // included); OpenCode sets `bridge_unavailable`. Neither is a request.
+        for other in ["idle_prompt", "notification", "bridge_unavailable", "usage_limit", ""] {
+            #expect(SnoozeRequestSignal(notificationType: other, since: after) == nil, "\(other) isn't a request")
+        }
+    }
+
     @Test func aRunThatFailsAfterTheSnoozeWakesIt() {
         let s = snoozed()
         #expect(SessionSnooze.wakeReason(s, request: nil, failedRunAt: after, previousPR: nil, currentPR: nil, now: now) == .failedRun)
