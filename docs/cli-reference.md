@@ -3253,7 +3253,7 @@ Unlike `work-on-issue`, the URL is only checked for non-emptiness: it goes to `g
 
 ### `crow start-work`
 
-Set up a work session for one ticket URL in `crowd`, with no LLM ([crow#1803](https://github.com/corveil/crow/issues/1803), part of [#1802](https://github.com/corveil/crow/issues/1802)). It does what `/crow-workspace <url>` does, as code: parse the GitHub, GitLab or Jira URL; find the workspace and clone (the workspace that claims the repo, else the one folder holding a clone of it, else `defaults.managerWorkspace` among several); fetch the ticket, its comments, the default branch and any open PR; render the skill's prompt to `{devRoot}/.claude/prompts/crow-prompt-{session}.md`; and run the `crow-workspace` `setup.sh`. With [deterministic dispatch](automation.md#deterministic-dispatch-experimental) on (`crow automation set --deterministic-dispatch true`, experimental), the board, Scratch, MCP and label entry points run it instead of typing `/crow-workspace` into the Manager.
+Set up a work session for one ticket URL in `crowd`, with no LLM ([crow#1803](https://github.com/corveil/crow/issues/1803), part of [#1802](https://github.com/corveil/crow/issues/1802)). It does what `/crow-workspace <url>` does, as code: parse the GitHub, GitLab or Jira URL; find the workspace and clone (the workspace that claims the repo, else the one folder holding a clone of it or a worktree of one, else `defaults.managerWorkspace` among several); fetch the ticket, its comments, the default branch and any open PR; render the skill's prompt to `{devRoot}/.claude/prompts/crow-prompt-{session}.md`; and run the `crow-workspace` `setup.sh`. With [deterministic dispatch](automation.md#deterministic-dispatch-experimental) on (`crow automation set --deterministic-dispatch true`, experimental), the board, Scratch, MCP and label entry points run it instead of typing `/crow-workspace` into the Manager.
 
 ```bash
 crow start-work --url "https://github.com/corveil/crow/issues/1803"
@@ -3277,6 +3277,14 @@ The output is `setup.sh`'s JSON plus `retries`, and the exit code is 1 on `statu
 {"status": "error", "step": "resolve_workspace", "message": "No clone of acme/api in any workspace folder …", "partial": {}, "retries": []}
 {"status": "error", "step": "git_worktree_add", "message": "…", "partial": {"session_id": "…", "workspace": "corveil"}, "retries": []}
 ```
+
+A workspace folder leads to a clone in two ways ([crow#1861](https://github.com/corveil/crow/issues/1861)): it holds the clone (a folder with a `.git` directory), or it holds linked worktrees of a clone that sits anywhere else (folders with a `.git` file). For a worktree, `start-work` follows its `gitdir:` line and `commondir` back to the main clone, reads that clone's `origin`, and passes the clone's real path as `--repo-path`; the new worktree still goes in the workspace folder, `{devRoot}/{workspace}/{repo}-{number}-{slug}`. Within one workspace, a clone in the folder wins over one found through worktrees. The clone must sit under `devRoot`, as `crow add-worktree` requires of `repo_path`: one outside it is never used, and the `resolve_workspace` error names it before `setup.sh` runs. An unreadable worktree counts as the repo's when its clone's folder is named for the repo or its own name is Crow's `{repo}-{number}-…`. A worktree whose `.git` file can't be read, or whose clone is gone, is skipped, and when it is the only trace of the repo the error says so instead of asking for a second clone:
+
+```json
+{"status": "error", "step": "resolve_workspace", "message": "personal has worktrees of bmlt-enabled/yap (…/personal/yap-1660-…) whose clone …/bmlt-enabled/yap could not be read. Restore that clone (if it moved, run `git worktree repair <worktree>` from its new place); don't clone the repo again, which would split its worktrees across two clones.", "partial": {}, "retries": []}
+```
+
+With no clone and no worktree of the repo anywhere, the error says how to add one: clone it into a workspace folder, or, when it is already cloned elsewhere, add a worktree of that clone to a workspace folder.
 
 `partial.session_id` is the session `setup.sh` created before it failed, and `partial.workspace` the workspace `start-work` resolved, once it got past that step (crow#1806). With [deterministic dispatch](automation.md#deterministic-dispatch-experimental) on, a dispatch that fails opens a Manager tagged with that workspace to finish the setup. `/crow-workspace <url>` calls this verb and stops when it succeeds.
 
