@@ -287,6 +287,19 @@ function formatIdle(seconds) {
   return h < 48 ? h + 'h ' + (m % 60) + 'm' : Math.floor(h / 24) + 'd';
 }
 
+// What the context badge draws: its text and its two classes, or null for no
+// badge. The token count is rounded (`512k`), so a reply that adds a few
+// hundred tokens leaves the row alone (crow#1858); the exact figure is in the
+// tooltip, worked out on hover from the latest poll.
+function contextBadgeView(s) {
+  if (!uiConfig.debugMode) return null;
+  const c = s.context;
+  if (!c || (c.tokens == null && !c.compacted_at)) return null;
+  const cold = !!(c.large && c.cache_expired === true);
+  const text = c.tokens == null ? 'compacted' : formatContextTokens(c.tokens) + (cold ? ' · cold' : '');
+  return { text, large: !!c.large, cold };
+}
+
 // The session's context size from `list-sessions` `context` (CROW-1493), or
 // null when the transcript gave none. Amber once it's past the large threshold
 // (`contextCompaction.minContextTokens`). A large context whose prompt cache has
@@ -294,20 +307,19 @@ function formatIdle(seconds) {
 // the web UI is driven from a phone, where there is no hover. A debug-mode
 // feature (CROW-1515): null unless debug mode is on (Settings → About).
 function contextBadge(s) {
-  if (!uiConfig.debugMode) return null;
-  const c = s.context;
-  if (!c || (c.tokens == null && !c.compacted_at)) return null;
-  const cold = c.large && c.cache_expired === true;
-  const text = c.tokens == null ? 'compacted' : formatContextTokens(c.tokens) + (cold ? ' · cold' : '');
-  const b = el('span', 'ctx-badge' + (c.large ? ' ctx-large' : '') + (cold ? ' ctx-cold' : ''), text);
+  const view = contextBadgeView(s);
+  if (!view) return null;
+  const b = el('span', 'ctx-badge' + (view.large ? ' ctx-large' : '') + (view.cold ? ' ctx-cold' : ''), view.text);
   const label = () => {
+    const c = latestSession(s).context || s.context;
     const lines = contextBadgeLines(c, Date.now());
     b.title = lines.join('\n');
     b.setAttribute('aria-label', lines.join(' '));
   };
   label();
-  // The row can be minutes old: the sidebar signature leaves out
-  // `idle_seconds` (crow#1799), so the idle text is worked out again on read.
+  // The row can be minutes old: its signature leaves out the exact tokens,
+  // `last_request_at` and `idle_seconds` (crow#1799, crow#1858), so the
+  // tooltip is worked out again on read, from the latest poll.
   b.addEventListener('pointerenter', label);
   b.addEventListener('focus', label);
   return b;
@@ -341,29 +353,103 @@ function contextBadgeLines(c, now) {
   return lines;
 }
 
+// The session as the latest poll has it. A row node outlives the payload it
+// was built from (crow#1858: renderSidebar keeps a row whose signature didn't
+// change), so a handler on it reads this rather than the `s` it closed over.
+function latestSession(s) {
+  const list = typeof sessions !== 'undefined' && Array.isArray(sessions) ? sessions : [];
+  return list.find((x) => x.id === s.id) || s;
+}
+
+// A row's pill and dot: an active SDK session draws its pill (#1627); with the
+// `threads.inbox` flag on an active terminal row draws one while it needs you
+// or works (crow#1819); every other row keeps activityIndicator.
+function sessionRowPill(s) {
+  const sdk = usesSdkPill(s);
+  const termPill = !sdk && usesTerminalPill(s) ? terminalStatusPill(s) : null;
+  const pill = sdk ? sdkStatusPill(s) : termPill;
+  const ind = sdk ? (pill || { color: 'var(--green)' }) : (termPill || activityIndicator(s));
+  return { sdk, termPill, pill, ind };
+}
+
+// Everything sessionRow draws for `s`, and nothing it doesn't (crow#1858).
+// renderSidebar rebuilds a row only when this changes, so it is a whitelist:
+// `list-sessions` rows carry fields that move on every poll while an agent
+// works (`doing_now`, `context.tokens` and `last_request_at`, `usage`,
+// `agent_runner.live_tasks`, `recording` detail text, `inbox_at`…), and naming
+// one here rebuilds the row, and restarts its pulsing dot, on that beat.
+//
+// Left out on purpose:
+//   - the pill's tooltip (`doing_now` for a working SDK row), which
+//     patchSessionRow sets on the kept node instead;
+//   - the context badge's exact tokens and idle time: only its rounded text
+//     is drawn, and only in debug mode (contextBadgeView); the tooltip reads
+//     the latest poll on hover;
+//   - `recording` outside debug mode, and its detail text unless the row is
+//     expanded (recordingRowView);
+//   - the Working timer's text, which tickSdkElapsed rewrites in place.
+function sessionRowSignature(s) {
+  const live = liveFor(s.id);
+  const { sdk, termPill, pill, ind } = sessionRowPill(s);
+  const prLink = (s.links || []).find((l) => l.type === 'pr') || live.pr_link;
+  const background = sdk ? sdkBackgroundWork(s) : [];
+  const subagents = sdk && !agentExited(s) && !background.length ? Number(s.running_subagents) || 0 : 0;
+  const pr = s.pending_request;
+  return JSON.stringify([
+    s.id, s.name, s.agent_kind, s.status, s.kind, s.activity, s.attention || null,
+    s.usage_limit || null, s.agent_state || null, !!s.parked_at, s.agent_runtime || null,
+    pr ? [pr.kind, pr.tool_name || null] : null,
+    s.last_error_class || null, s.unseen_completion === true,
+    pill ? [pill.kind, pill.label, pill.color, !!pill.pulse, pill.since || null] : null,
+    termPill ? 1 : 0, [ind.color, !!ind.pulse, ind.label || null],
+    !!s.locked, isPrimaryManager(s), !!live.remote_control_active, isGridPinned(s.id),
+    uiConfig.hideSessionDetails ? null : [s.ticket_title || null, s.repo || null, s.branch || null, s.labels || null],
+    s.ticket_badge || null, s.ticket_state || null,
+    s.manager_workspace_id || null, s.manager_workspace_name || null,
+    !!s.is_explore, s.org_goal || null,
+    prLink ? [prLink.label || 'PR', live.pr || null, live.auto_merge_state || null,
+      s.auto_merge === undefined ? null : s.auto_merge, live.auto_rebase_state || null] : null,
+    background.length
+      ? [background.length, typeof agentTaskCountPhrase === 'function' ? agentTaskCountPhrase(background) : null]
+      : 0,
+    subagents,
+    recordingRowView(s), contextBadgeView(s),
+    selectionMode, selectionMode && selectedSessionIDs.has(s.id), !selectionMode && s.id === selectedId,
+    !!uiConfig.hideSessionDetails, !!uiConfig.debugMode, !!threadsInboxOn,
+  ]);
+}
+
+// Bring a kept row node up to date with what its signature leaves out: the
+// pill's tooltip, which is `doing_now` on a working SDK row (crow#1858).
+function patchSessionRow(row, s) {
+  const node = row.querySelector('.sdk-pill');
+  if (!node) return;
+  const { pill } = sessionRowPill(s);
+  const title = (pill && pill.title) || '';
+  if (node.title !== title) node.title = title;
+}
+
 function sessionRow(s) {
   const multiSel = selectionMode && selectedSessionIDs.has(s.id);
   const row = el('div', 'session-row status-accent'
     + (!selectionMode && s.id === selectedId ? ' selected' : '')
     + (selectionMode ? ' selecting' : '')
     + (multiSel ? ' multi-selected' : ''));
+  row.dataset.sessionId = s.id;
   row.onclick = selectionMode ? (() => toggleSelect(s.id)) : (() => selectSession(s.id));
-  row.oncontextmenu = (e) => showSessionMenu(e, s);
+  row.oncontextmenu = (e) => showSessionMenu(e, latestSession(s));
   // Touch devices have no right-click: a long-press opens the same menu at the
   // finger, the standard mobile equivalent (rename/delete were unreachable on
   // mobile otherwise — CROW-593).
   attachLongPress(row, (x, y) => {
     if (selectionMode) return;
-    showSessionMenu({ preventDefault() {}, clientX: x, clientY: y }, s);
+    showSessionMenu({ preventDefault() {}, clientX: x, clientY: y }, latestSession(s));
   });
   // An active SDK session's row is drawn from its pill (#1627): the dot takes
   // the pill's color and pulse, and an idle one is a plain green dot. With the
   // `threads.inbox` flag on, an active terminal row gets a pill too while it
   // needs you or works (crow#1819); otherwise it keeps activityIndicator.
-  const sdk = usesSdkPill(s);
-  const termPill = !sdk && usesTerminalPill(s) ? terminalStatusPill(s) : null;
-  const pill = sdk ? sdkStatusPill(s) : termPill;
-  const ind = sdk ? (pill || { color: 'var(--green)' }) : (termPill || activityIndicator(s));
+  const { sdk, termPill, pill, ind } = sessionRowPill(s);
   // Left accent hue: amber for attention (permission/question), green for done,
   // neutral otherwise (mirrors the desktop rowBackgroundColor logic).
   // A usage-limited session never reads as done (CROW-1541).
@@ -562,7 +648,7 @@ function sessionRow(s) {
     kebab.onclick = (e) => {
       e.stopPropagation();
       const r = kebab.getBoundingClientRect();
-      showSessionMenu({ preventDefault() {}, clientX: r.right, clientY: r.bottom }, s);
+      showSessionMenu({ preventDefault() {}, clientX: r.right, clientY: r.bottom }, latestSession(s));
     };
     row.appendChild(kebab);
   }

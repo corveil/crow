@@ -166,15 +166,15 @@ function renderStatusBar() {
   syncDisconnectCover();
   const bar = document.getElementById('statusbar');
   if (bar) paintStatusBar(bar);
-  // renderSidebar() rebuilds this footer on every repaint (it clears #sidebar);
-  // between repaints a connect/disconnect lands here.
+  // renderSidebar() keeps this footer across repaints (crow#1858) and builds
+  // it again only on a forced rebuild; a connect/disconnect lands here.
   const foot = document.getElementById('sidebar-status');
   if (foot) paintStatusBar(foot);
 }
 
 // The sidebar's copy of the status bar (CROW-1584), appended last by
-// renderSidebar(). Built fresh each repaint and painted from shared state,
-// never moved: renderSidebar() does `root.innerHTML = ''`.
+// renderSidebar(). Built once and kept (a forced rebuild builds it again),
+// painted from shared state by renderStatusBar().
 function sidebarStatusFooter() {
   const foot = el('div', 'statusbar sidebar-status');
   foot.id = 'sidebar-status';
