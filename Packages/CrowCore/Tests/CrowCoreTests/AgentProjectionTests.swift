@@ -113,7 +113,8 @@ import Testing
         #expect(state.status == AgentSessionStatus(
             sessionID: Self.session, runStatus: .completed,
             activityStartedAt: "2026-12-08T19:20:00.250Z",
-            latestTurnCompletedAt: "2026-12-08T19:20:01.780Z"))
+            latestTurnCompletedAt: "2026-12-08T19:20:01.780Z",
+            harness: .claude, capabilities: .claude))
     }
 
     @Test func streamingTextReadsWritingUntilItsSnapshot() throws {
@@ -406,6 +407,47 @@ import Testing
         let old = try JSONDecoder().decode(
             AgentSessionStatus.self, from: Data(#"{"session_id":"\#(Self.session.uuidString)","running_subagents":0}"#.utf8))
         #expect(old.promptSuggestion == nil)
+    }
+
+    /// crow#1868: the status row keeps the harness and capabilities of the
+    /// latest `session.started`, so a snapshot carries them to a browser
+    /// that joins after it.
+    @Test func theStatusRowKeepsTheLatestHarnessAndCapabilities() throws {
+        // Every scenario that starts a session ends with Claude's set.
+        let state = try Self.replay("thinking-and-bash")
+        #expect(state.status.harness == .claude)
+        #expect(state.status.capabilities == .claude)
+        // Before any session.started there is none.
+        let imported = try Self.replay("imported-history")
+        #expect(imported.status.harness == nil && imported.status.capabilities == nil)
+
+        // A start that names another harness replaces both, as a change to the row.
+        var next = state
+        next.changes = AgentProjectionChanges()
+        AgentProjection.apply(Self.event(.sessionStarted(AgentRuntimeSessionStarted(
+            conversationID: "thr_01", harness: .codex, capabilities: .codex))), to: &next)
+        #expect(next.status.harness == .codex)
+        #expect(next.status.capabilities == .codex)
+        #expect(next.changes.status)
+
+        // The same start again changes nothing.
+        next.changes = AgentProjectionChanges()
+        AgentProjection.apply(Self.event(.sessionStarted(AgentRuntimeSessionStarted(
+            conversationID: "thr_01", harness: .codex, capabilities: .codex))), to: &next)
+        #expect(!next.changes.status)
+
+        // Turns, items and requests leave them alone.
+        AgentProjection.apply([
+            Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:codex:t", status: .running))),
+            Self.event(.turnCompleted(AgentRuntimeTurnCompleted(
+                turnID: "turn:codex:t", status: .completed,
+                usage: AgentRuntimeTurnUsage(totalInputTokens: 1, outputTokens: 1), durationMs: 1))),
+        ], to: &next)
+        #expect(next.status.harness == .codex && next.status.capabilities == .codex)
+
+        // The row stores them.
+        let data = try JSONEncoder().encode(next.status)
+        #expect(try JSONDecoder().decode(AgentSessionStatus.self, from: data) == next.status)
     }
 
     @Test func unknownEventsChangeNothingButTheSequence() throws {

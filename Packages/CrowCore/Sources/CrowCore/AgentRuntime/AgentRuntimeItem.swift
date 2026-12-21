@@ -75,13 +75,16 @@ public enum AgentItemStatus: AgentRuntimeOpenEnum {
 }
 
 /// What a tool call does, so a reader can pick a row without knowing every
-/// tool name.
+/// tool name. This is the field consumers key on: every harness sets it, and
+/// `tool_name` is only the harness's own name for the tool, which differs
+/// from one harness to the next (crow#1868).
 public enum AgentToolKind: AgentRuntimeOpenEnum {
-    /// Runs a shell command (Claude's `Bash`).
+    /// Runs a shell command (Claude's `Bash`, Codex's command execution).
     case command
     case fileRead
     /// Writes or edits files (Claude's `Edit`, `Write`, `MultiEdit`,
-    /// `NotebookEdit`).
+    /// `NotebookEdit`; Codex's file change). A change to several files is
+    /// one `file_change` item per file, each with its own `result`.
     case fileChange
     case search
     case web
@@ -242,8 +245,11 @@ public struct AgentRuntimeItem: Sendable, Equatable, Codable {
     public var images: [AgentRuntimeImageRef]?
 
     /// `tool_call`: the tool's name as the harness gives it (`Bash`,
-    /// `Edit`, `mcp__server__tool`, …).
+    /// `Edit`, `mcp__server__tool`, …). Each harness names its tools its own
+    /// way, so a reader shows it but picks a row by `tool_kind`.
     public var toolName: String?
+    /// `tool_call`: what the tool does. Every harness sets it, and it is
+    /// what readers key on.
     public var toolKind: AgentToolKind?
     /// `tool_call`: the tool's full input, up to
     /// `AgentRuntimeLimits.maxToolInputBytes`. Over it, the input keeps its
@@ -276,7 +282,9 @@ public struct AgentRuntimeItem: Sendable, Equatable, Codable {
     ///   of written, so the file is unchanged and the hunks are the proposal.
     ///   `diff_unavailable`: the hunks don't describe the change (the diff
     ///   timed out, or the file was too large to diff); an update with
-    ///   neither it nor hunks changed nothing;
+    ///   neither it nor hunks changed nothing. One result holds one file: a
+    ///   harness that changes several files in one call (Codex) emits one
+    ///   `file_change` item per file;
     /// - `{"type": "notebook_edit", "file_path", "new_source",
     ///   "old_source"?, "edit_mode"?}` (NotebookEdit): the cell before and
     ///   after;

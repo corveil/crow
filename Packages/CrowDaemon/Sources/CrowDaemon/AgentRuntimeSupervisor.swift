@@ -254,6 +254,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var pendingRequests: [String]
         /// Absent from a runner older than crow#1696: none known.
         var liveTasks: [String]
+        /// The harnesses this runner build can start (crow#1868). Nil from a
+        /// runner older than that, which starts Claude only.
+        var harnesses: [String]?
         var lastSeq: Int
         var started: Bool
         var closing: Bool
@@ -278,6 +281,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             turnState = frame["turn_state"]?.stringValue
             pendingRequests = (frame["pending_requests"]?.arrayValue ?? []).compactMap(\.stringValue)
             liveTasks = (frame["live_tasks"]?.arrayValue ?? []).compactMap(\.stringValue)
+            harnesses = frame["harnesses"]?.arrayValue?.compactMap(\.stringValue)
             lastSeq = frame["last_seq"]?.intValue ?? 0
             started = frame["started"]?.boolValue ?? false
             closing = frame["closing"]?.boolValue ?? false
@@ -1028,9 +1032,12 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         }
 
         // Resume by the session's conversation id, never `continue`: that
-        // picks whichever conversation last ran in the worktree.
+        // picks whichever conversation last ran in the worktree. The harness
+        // is named (crow#1868); its executable goes as `claude`, which every
+        // runner reads, so a bundle older than this crowd still starts.
         var options: [String: JSONValue] = [
-            "cwd": .string(cwd), "claude": .string(tools.claudePath), "permission_mode": .string(mode),
+            "cwd": .string(cwd), "harness": .string(AgentRuntimeHarness.claude.rawValue),
+            "claude": .string(tools.claudePath), "permission_mode": .string(mode),
         ]
         if let resume = session.harnessConversationID, !resume.isEmpty {
             options["resume"] = .string(resume)

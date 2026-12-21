@@ -6,7 +6,8 @@ Golden data for the SDK runtime's event contract ([ADR 0035](../../../../../../d
 |---|---|
 | `schema.json` | JSON Schema 2020-12 for one event, strict: every type, field and enum value of contract version 1, nothing else. Also defines `capabilities` and `session_status`. |
 | `capabilities-claude.json` | `AgentRuntimeCapabilities.claude`. |
-| `status-row.json` | One `AgentSessionStatus` row. |
+| `capabilities-codex.json` | `AgentRuntimeCapabilities.codex` (crow#1868): Claude's set without file-read approvals or components. |
+| `status-row.json` | One `AgentSessionStatus` row, with the harness and capabilities of its latest `session.started`. |
 | everything else | One scenario each: an array of events in order, as a producer emits them. |
 
 Every scenario validates against `schema.json` (the Swift tests check this on every CI lane) except `unknown-event.json`, which holds an event type this version doesn't define (and the `seq` / `session_seq` a store adds), to show that readers keep what they don't know.

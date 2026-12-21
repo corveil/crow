@@ -118,6 +118,14 @@ public struct AgentSessionStatus: Sendable, Equatable, Codable {
     /// `session.started` clears it. The SDK view shows it grayed out in an
     /// empty composer, so a reload still has it.
     public var promptSuggestion: AgentRuntimeSuggestion?
+    /// The harness behind the session, from its latest `session.started`
+    /// (crow#1868). Left out until a runner has started the conversation,
+    /// and on a row stored before crow#1868 until the next one does.
+    public var harness: AgentRuntimeHarness?
+    /// What that harness can do, from the same `session.started`, so a
+    /// reader that joins late (a snapshot) gates its controls the way a live
+    /// one does. Left out with `harness`.
+    public var capabilities: AgentRuntimeCapabilities?
     /// ISO-8601 in UTC, when the operator last opened the session. A turn
     /// that completed after it is an unseen completion.
     ///
@@ -135,7 +143,8 @@ public struct AgentSessionStatus: Sendable, Equatable, Codable {
         backgroundTasks: [AgentBackgroundTaskSummary] = [],
         lastErrorClass: AgentFailureClass? = nil, lastError: String? = nil,
         lastErrorResetAt: String? = nil, latestTurnCompletedAt: String? = nil,
-        promptSuggestion: AgentRuntimeSuggestion? = nil, lastVisitedAt: String? = nil
+        promptSuggestion: AgentRuntimeSuggestion? = nil, harness: AgentRuntimeHarness? = nil,
+        capabilities: AgentRuntimeCapabilities? = nil, lastVisitedAt: String? = nil
     ) {
         self.sessionID = sessionID
         self.runStatus = runStatus
@@ -150,6 +159,8 @@ public struct AgentSessionStatus: Sendable, Equatable, Codable {
         self.lastErrorResetAt = lastErrorResetAt
         self.latestTurnCompletedAt = latestTurnCompletedAt
         self.promptSuggestion = promptSuggestion
+        self.harness = harness
+        self.capabilities = capabilities
         self.lastVisitedAt = lastVisitedAt
     }
 
@@ -173,11 +184,15 @@ public struct AgentSessionStatus: Sendable, Equatable, Codable {
         case lastErrorResetAt = "last_error_reset_at"
         case latestTurnCompletedAt = "latest_turn_completed_at"
         case promptSuggestion = "prompt_suggestion"
+        case harness
+        case capabilities
         case lastVisitedAt = "last_visited_at"
     }
 
     // `background_tasks` is left out when empty, so a row stored before
-    // crow#1696 reads the same and writes back unchanged.
+    // crow#1696 reads the same and writes back unchanged. `harness` and
+    // `capabilities` are left out while unknown, so one stored before
+    // crow#1868 does too.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         sessionID = try c.decode(UUID.self, forKey: .sessionID)
@@ -193,6 +208,8 @@ public struct AgentSessionStatus: Sendable, Equatable, Codable {
         lastErrorResetAt = try c.decodeIfPresent(String.self, forKey: .lastErrorResetAt)
         latestTurnCompletedAt = try c.decodeIfPresent(String.self, forKey: .latestTurnCompletedAt)
         promptSuggestion = try c.decodeIfPresent(AgentRuntimeSuggestion.self, forKey: .promptSuggestion)
+        harness = try c.decodeIfPresent(AgentRuntimeHarness.self, forKey: .harness)
+        capabilities = try c.decodeIfPresent(AgentRuntimeCapabilities.self, forKey: .capabilities)
         lastVisitedAt = try c.decodeIfPresent(String.self, forKey: .lastVisitedAt)
     }
 
@@ -211,6 +228,8 @@ public struct AgentSessionStatus: Sendable, Equatable, Codable {
         try c.encodeIfPresent(lastErrorResetAt, forKey: .lastErrorResetAt)
         try c.encodeIfPresent(latestTurnCompletedAt, forKey: .latestTurnCompletedAt)
         try c.encodeIfPresent(promptSuggestion, forKey: .promptSuggestion)
+        try c.encodeIfPresent(harness, forKey: .harness)
+        try c.encodeIfPresent(capabilities, forKey: .capabilities)
         try c.encodeIfPresent(lastVisitedAt, forKey: .lastVisitedAt)
     }
 }

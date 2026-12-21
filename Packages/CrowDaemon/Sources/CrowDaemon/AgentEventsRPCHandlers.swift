@@ -14,7 +14,9 @@ import Foundation
 ///   200), with `has_more_before` and the `before_ordinal` to page from next.
 ///   `thread_id` is `main` (the default) or a subagent's thread, named by
 ///   the item id of its task tool call; the answer names the thread it paged
-///   (crow#1732).
+///   (crow#1732). The status row carries the session's `harness` and
+///   `capabilities` from its latest `session.started` (crow#1868), so a
+///   reader gates its controls without that event.
 /// - `agent-events-subscribe` / `agent-events-unsubscribe` — the browser's
 ///   live stream. Handled by `RPCWebSocketHandler` before the dispatcher,
 ///   because they bind to the calling connection; over the Unix socket and
@@ -135,6 +137,9 @@ enum AgentEventsRPC {
 
     /// A snapshot as JSON, its oldest items dropped until it encodes within
     /// `frameBytes` (`has_more_before` then says older items exist).
+    /// `status` is the status row, with the `harness` and `capabilities` of
+    /// the latest `session.started` (crow#1868): a browser that joins after
+    /// that event, even once it is pruned, gates its controls by them.
     /// `thread_id` names the thread the page is of (crow#1732). With
     /// `keepOne` the newest item stays even when it alone is larger, so a
     /// page always moves on. `before_ordinal` is where the next older page

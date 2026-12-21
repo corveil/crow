@@ -22,7 +22,8 @@ public enum AgentTerminalStatusQuality: AgentRuntimeOpenEnum {
     }
 }
 
-/// What a harness can do on the runtime, sent with `session.started`.
+/// What a harness can do on the runtime, sent with `session.started` and kept
+/// on the status row, so a snapshot carries them too.
 ///
 /// The contract is the same for every harness. These flags say which parts
 /// of it a harness fills in, so the UI hides a control the harness cannot
@@ -267,4 +268,67 @@ extension AgentRuntimeCapabilities {
         checkpointing: Checkpointing(supported: false),
         components: Components(supported: true)
     )
+
+    /// Codex on Crow's SDK runtime, through `codex app-server` (crow#1868,
+    /// epic crow#1866). The runner's Codex producer (crow#1870, crow#1871)
+    /// fills these in. On:
+    /// - interrupt (`turn/interrupt`), steering (`turn/steer`), and queued
+    ///   messages: Codex has no queue of its own, so the runner holds one
+    ///   and starts it with `turn/start` once the running turn completes;
+    /// - streamed text and reasoning (Codex's item deltas);
+    /// - tool calls under Codex's own item ids, reported when they start and
+    ///   when they complete, with their output;
+    /// - command and file-change approvals, which the runner answers while it
+    ///   lives (a server request waits on the answer);
+    /// - the plan as a task list, and questions (`requestUserInput`);
+    /// - subagents, and images sent as content.
+    ///
+    /// Off: file-read approvals (Codex reads inside its sandbox without
+    /// asking), plan cards (crow#1639), checkpoints (crow#1637), and
+    /// components (no `show_component` tool for Codex yet).
+    ///
+    /// The probe ADR (crow#1867) confirms these against an installed Codex.
+    /// A value the producer can't honour is turned off here and in the
+    /// runner's copy together.
+    public static let codex = AgentRuntimeCapabilities(
+        turns: Turns(
+            supportsInterrupt: true,
+            supportsActiveSteering: true,
+            supportsQueuedMessages: true,
+            terminalStatusQuality: .strong
+        ),
+        streaming: Streaming(streamsAssistantText: true, streamsReasoning: true),
+        tools: Tools(
+            exposesToolItemIds: true,
+            emitsToolStarted: true,
+            emitsToolCompleted: true,
+            emitsToolOutput: true
+        ),
+        approvals: Approvals(
+            supportsCommandApproval: true,
+            supportsFileReadApproval: false,
+            supportsFileChangeApproval: true,
+            approvalCallbacksAreLiveOnly: true
+        ),
+        planning: Planning(
+            emitsTodoList: true,
+            supportsStructuredQuestions: true,
+            emitsProposedPlan: false
+        ),
+        subagents: Subagents(supportsSubagents: true, emitsSubagentLifecycle: true),
+        input: Input(imagesAsContentBlocks: true),
+        checkpointing: Checkpointing(supported: false),
+        components: Components(supported: false)
+    )
+
+    /// This build's set for a known harness, or nil for one it doesn't know.
+    /// What a runner sends in `session.started` wins over it: the set here is
+    /// what this build's runner sends.
+    public static func known(for harness: AgentRuntimeHarness) -> AgentRuntimeCapabilities? {
+        switch harness {
+        case .claude: .claude
+        case .codex: .codex
+        case .unknown: nil
+        }
+    }
 }

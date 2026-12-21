@@ -25,7 +25,10 @@ import { COMPONENT_TOOL_NAME, checkComponent } from './components.mjs';
 
 /** The runtime event contract's version, `v` on every event. Equals bridge.mjs `PROTOCOL_VERSION` (tested). */
 export const CONTRACT_VERSION = 1;
+/** The harness this translator produces events for. */
 export const HARNESS = 'claude';
+/** Every harness the contract knows: `AgentRuntimeHarness.knownCases`, and schema.json's `harness` (tested). */
+export const HARNESSES = Object.freeze(['claude', 'codex']);
 
 /** `AgentRuntimeLimits` in CrowCore. */
 export const MAX_TOOL_INPUT_BYTES = 1_048_576;
@@ -89,6 +92,45 @@ export const CLAUDE_CAPABILITIES = Object.freeze({
   checkpointing: { supported: false },
   components: { supported: true },
 });
+
+/**
+ * `AgentRuntimeCapabilities.codex` (crow#1868): Claude's set without
+ * file-read approvals (Codex reads inside its sandbox without asking) or
+ * components (no `show_component` tool for Codex yet). Queued messages are
+ * the runner's: Codex has no queue, so it holds one and starts it with
+ * `turn/start` once the running turn completes. The Codex producer
+ * (crow#1870, crow#1871) sends these; a value it can't honour is turned off
+ * here and in Swift together.
+ */
+export const CODEX_CAPABILITIES = Object.freeze({
+  turns: {
+    supports_interrupt: true,
+    supports_active_steering: true,
+    supports_queued_messages: true,
+    terminal_status_quality: 'strong',
+  },
+  streaming: { streams_assistant_text: true, streams_reasoning: true },
+  tools: {
+    exposes_tool_item_ids: true,
+    emits_tool_started: true,
+    emits_tool_completed: true,
+    emits_tool_output: true,
+  },
+  approvals: {
+    supports_command_approval: true,
+    supports_file_read_approval: false,
+    supports_file_change_approval: true,
+    approval_callbacks_are_live_only: true,
+  },
+  planning: { emits_todo_list: true, supports_structured_questions: true, emits_proposed_plan: false },
+  subagents: { supports_subagents: true, emits_subagent_lifecycle: true },
+  input: { images_as_content_blocks: true },
+  checkpointing: { supported: false },
+  components: { supported: false },
+});
+
+/** Each known harness's set: `AgentRuntimeCapabilities.known(for:)`. */
+export const CAPABILITIES = Object.freeze({ claude: CLAUDE_CAPABILITIES, codex: CODEX_CAPABILITIES });
 
 /** `AgentRuntimeID`: every id is derived from Claude's own ids, never random. */
 export const ids = {

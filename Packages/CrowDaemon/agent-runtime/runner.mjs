@@ -15,13 +15,15 @@
 //
 // `node runner.mjs --check` prints one hello line and exits 0: the build's
 // smoke test that the bundled file starts.
+//
+// A harness's SDK is loaded when crowd's `start` names that harness, never
+// before (crow#1868): the Agent SDK is Claude's, and a runner that runs
+// another harness, or is only asked `--check`, never loads it.
 
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { createSdkMcpServer, query, tool } from '@anthropic-ai/claude-agent-sdk';
-import { z } from 'zod';
 import { createCanonicalBridge, PROTOCOL_VERSION } from './bridge.mjs';
 import { createDescendantTracker, killGroup, spawnClaudeGroup } from './claude-process.mjs';
 import { componentServerFactory } from './components.mjs';
@@ -102,6 +104,16 @@ if (record.session_id !== args.session || typeof record.runner_id !== 'string' |
 }
 const runnerId = record.runner_id;
 
+/** The harnesses this build starts, each loaded by the `start` that names it. */
+const harnesses = {
+  claude: async () => {
+    const [{ createSdkMcpServer, query, tool }, { z }] = await Promise.all([
+      import('@anthropic-ai/claude-agent-sdk'), import('zod'),
+    ]);
+    return { query, components: componentServerFactory({ createSdkMcpServer, tool, z }) };
+  },
+};
+
 const server = net.createServer();
 const journal = createJournal({ path: path.join(dir, `${args.session}.journal`) });
 
@@ -117,8 +129,7 @@ const runner = createRunner({
   journal,
   log,
   createBridge: createCanonicalBridge,
-  query,
-  components: componentServerFactory({ createSdkMcpServer, tool, z }),
+  harnesses,
   spawnClaude: spawnClaudeGroup,
   createTracker: (pid, marker) => createDescendantTracker(pid, marker),
   killGroup: (pid, signal) => killGroup(pid, signal),

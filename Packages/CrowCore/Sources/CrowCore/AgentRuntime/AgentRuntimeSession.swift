@@ -1,16 +1,23 @@
 import Foundation
 
-/// The coding-agent harness behind a runtime session. v1 has only Claude;
-/// other harnesses join on the same contract later.
+/// The coding-agent harness behind a runtime session. Every harness emits the
+/// same contract; its ``AgentRuntimeCapabilities`` say which parts it fills
+/// in, so a reader branches on those, never on this name.
+///
+/// `codex` joined in crow#1868 (epic crow#1866): OpenAI's Codex, driven
+/// through `codex app-server`. Adding a harness is additive and doesn't
+/// change `v` (ADR 0035).
 public enum AgentRuntimeHarness: AgentRuntimeOpenEnum {
     case claude
+    case codex
     case unknown(String)
 
-    public static let knownCases: [AgentRuntimeHarness] = [.claude]
+    public static let knownCases: [AgentRuntimeHarness] = [.claude, .codex]
 
     public var rawValue: String {
         switch self {
         case .claude: "claude"
+        case .codex: "codex"
         case .unknown(let raw): raw
         }
     }
@@ -19,9 +26,9 @@ public enum AgentRuntimeHarness: AgentRuntimeOpenEnum {
 /// `session.started`: a runner started, or resumed, the session's
 /// conversation.
 public struct AgentRuntimeSessionStarted: Sendable, Equatable, Codable {
-    /// The harness's own conversation id (for Claude, the SDK session id).
-    /// Resuming by this id, in either runtime, continues the same
-    /// conversation.
+    /// The harness's own conversation id (for Claude, the SDK session id;
+    /// for Codex, the thread id). Resuming by this id, in either runtime,
+    /// continues the same conversation.
     public var conversationID: String
     public var harness: AgentRuntimeHarness
     /// The model the harness reports it is using.
@@ -38,7 +45,9 @@ public struct AgentRuntimeSessionStarted: Sendable, Equatable, Codable {
     /// Where the harness says its credentials come from, as it reports it.
     /// Crow shows it and never reads the credentials.
     public var apiKeySource: String?
-    /// What this harness can do on the runtime. Readers gate features on these.
+    /// What this harness can do on the runtime. Readers gate features on
+    /// these. The status row keeps the latest, so a reader that joins later
+    /// reads them from a snapshot (``AgentSessionStatus/capabilities``).
     public var capabilities: AgentRuntimeCapabilities
 
     public init(
