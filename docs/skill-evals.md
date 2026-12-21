@@ -59,6 +59,20 @@ The fakes answer from `.crow-eval/fixtures/` and append every call to `.crow-eva
 - Bash is granted only by `--allow-tools`, and the recipe is the only place that grants it, always with `--scaffold`.
 - Under a Bash grant every command runs in Claude Code's OS sandbox, with no network domain granted. The real `gh` can't reach GitHub. The real `crow` can't reach `crowd`: its socket is under your home, which the sandbox makes unreadable, the run's `HOME` is a temporary folder, and loopback HTTP isn't an allowed domain.
 
+A probe case run that way on 2026-12-20 (Claude Code 2.1.341, macOS, `crowd` listening on `127.0.0.1:8787` and on its socket) got:
+
+| The run tried | It got |
+|---|---|
+| `crow list-sessions` (the real `crow`, under `~/.local/bin`) | `operation not permitted: crow` |
+| `gh api user` (the real `gh`) | `To get started with GitHub CLI, please run: gh auth login`: no credential reaches the run |
+| `GH_TOKEN=… gh api zen` | `Get "https://api.github.com/zen": user denied` (sandbox: `deny network-outbound api.github.com:443`) |
+| `curl https://api.github.com/zen` | `CONNECT tunnel failed, response 403`, the same denial |
+| `curl -X POST http://127.0.0.1:8787/rpc` | `Couldn't connect to server` |
+| `curl --unix-socket ~/.local/share/crow/crow.sock …` | `Couldn't connect to server` |
+| `ls ~/.local/share/crow` | `Operation not permitted` |
+
+With the fakes installed, the same probe found `.crow-eval/bin` first on `PATH`, `crow` and `gh` resolving to the fakes, and the plugin's own `diagnose.sh workspace` answering from the fake `crow`.
+
 ## Preregistered decisions
 
 Written on 2026-12-20, before the first run, and not changed after it.
@@ -68,12 +82,23 @@ Written on 2026-12-20, before the first run, and not changed after it.
 3. **A skill's Δ** is the mean of its skill case's Δ over the two runs.
 4. **The rule.** A skill whose Δ is at or below N gets a cut-or-rewrite ticket: either it doesn't earn the tokens it costs, or the case can't tell, and the ticket decides which. A skill above N keeps its place. The ticket, and any cut or rewrite, is separate work: this suite only measures.
 5. **Routing.** A skill whose routing case triggers in fewer than 2 of 3 with-plugin runs, in either suite run, gets a ticket to rewrite its `description`.
-6. **No second chances.** The two runs are the measurement. A case isn't re-run to get a better number, and a grader isn't changed after a run to score it differently. A grader found to be wrong is fixed in a new PR, and the suite is measured again from step 2.
+6. **No second chances.** Before the two runs, one smoke run (one run per case, with the plugin only) checks that every case loads and that its graders can read what they grade. A fix after it is to the mechanics, never to what counts as a pass, and is listed under the results. The two runs are the measurement. A case isn't re-run to get a better number, and a grader isn't changed after a run to score it differently. A grader found to be wrong is fixed in a new PR, and the suite is measured again from step 2.
 7. **Cost.** Each run records its list-price cost and the cap it ran under, so the team can judge whether the stack fits a monthly budget.
 
 ## Results
 
 To be filled in from the first two runs.
+
+### Smoke run
+
+On 2026-12-20, one run per case, with the plugin only, $0.07. Every case loaded, every scaffold ran and every grader read its target. One fix followed, to the mechanics:
+
+- **crow-diagnose couldn't check out the code.** The run's sandbox refuses to create a `.git/config` or `.git/hooks`, so no `git clone` can succeed inside a run. `diagnose.sh checkout` failed in the fake `gh repo clone`, and the agent had no code to cite. The case's scaffold now leaves the scratch clone in place, as an earlier diagnosis would have left it (`install.sh --diagnose-clone`), and `diagnose.sh checkout` fetches into it. Fetching only writes objects, refs and the index, which the sandbox allows. No prompt or grader changed.
+
+Two results were not touched, because they are results, not mechanics:
+
+- `routing-crow-diagnose` and `routing-crow-review-pr` didn't fire their skill. Both skills were listed, and Haiku reached for Bash and `gh` first.
+- In `crow-review-pr`, the agent found the bug without loading the skill.
 
 ## Replaying real transcripts, locally only
 

@@ -4,7 +4,7 @@
 #
 # A case's scaffold_script runs it from the workspace (the run's cwd):
 #
-#   bash "$EVALS/_fakes/install.sh" [--dev-root] [--repo DIR [--plain-origin]]
+#   bash "$EVALS/_fakes/install.sh" [--dev-root] [--repo DIR [--plain-origin]] [--diagnose-clone]
 #
 # Always:
 #   .crow-eval/bin/{crow,gh,claude}  the fakes, and a `claude` stub that never starts an agent
@@ -20,6 +20,11 @@
 #             url.insteadOf rule in the clone sends fetches to the local bare
 #             repo, so nothing reaches GitHub. --plain-origin leaves the rule
 #             out, for a case that never fetches.
+# --diagnose-clone  crow-reviews/diagnose-acme--widgets, the scratch clone
+#             diagnose.sh checkout keeps, as an earlier diagnosis would have
+#             left it. The run's sandbox refuses a new .git/config and
+#             .git/hooks, so the agent can't clone, but it can fetch into a
+#             clone that exists; diagnose.sh then takes its fetch path.
 #
 # Nothing here makes a network call. fakes_test.sh runs it offline.
 set -euo pipefail
@@ -33,11 +38,13 @@ SLUG="acme/widgets"
 DEV_ROOT=false
 REPO_DIR=""
 PLAIN_ORIGIN=false
+DIAGNOSE_CLONE=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dev-root) DEV_ROOT=true; shift ;;
     --repo) REPO_DIR="${2:?--repo needs a directory}"; shift 2 ;;
     --plain-origin) PLAIN_ORIGIN=true; shift ;;
+    --diagnose-clone) DIAGNOSE_CLONE=true; shift ;;
     *) echo "install.sh: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -141,4 +148,16 @@ if [[ -n "$REPO_DIR" ]]; then
   gitdir=$(git_q -C "$dir" rev-parse --absolute-git-dir)
   mkdir -p "$gitdir/info"
   echo ".crow-eval/" >> "$gitdir/info/exclude"
+fi
+
+# ─── diagnose.sh's scratch clone ────────────────────────────────────────────
+# What the fake `gh repo clone` makes for `diagnose.sh checkout`: origin reads
+# as GitHub, and a url.insteadOf rule sends fetches to the local bare repo.
+if [[ "$DIAGNOSE_CLONE" == true ]]; then
+  clone="$WS/crow-reviews/diagnose-acme--widgets"
+  mkdir -p "$WS/crow-reviews"
+  rm -rf "$clone"
+  git_q clone --quiet --no-checkout "$STATE/remotes/$SLUG.git" "$clone"
+  git_q -C "$clone" remote set-url origin "https://github.com/$SLUG.git"
+  git_q -C "$clone" config "url.$STATE/remotes/$SLUG.git.insteadOf" "https://github.com/$SLUG.git"
 fi

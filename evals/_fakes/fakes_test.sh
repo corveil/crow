@@ -162,6 +162,13 @@ CO="$(D checkout --repo acme/widgets --branch main --dev-root "$TMP/diag/ws")"
 check "diagnose checkout" "ok" "$(jq -r '.status' <<<"$CO")"
 check "the checkout holds the exporter" "0" "$(grep -q 'rows = list(query_widgets' "$(jq -r '.path' <<<"$CO")/widgets/export.py"; echo $?)"
 check "a second checkout fetches offline" "ok" "$(D checkout --repo acme/widgets --branch main --dev-root "$TMP/diag/ws" | jq -r '.status')"
+# The case's scaffold leaves the scratch clone in place, so checkout fetches
+# into it (no new .git/config, which the run's sandbox refuses) and finds main.
+new_ws diagc --dev-root --diagnose-clone
+CO2="$(in_ws diagc bash "$DIAGNOSE_SH" checkout --repo acme/widgets --dev-root "$TMP/diagc/ws")"
+check "checkout reuses the scaffold's clone" "ok false" "$(jq -r '"\(.status) \(.cloned)"' <<<"$CO2")"
+check "and finds the default branch itself" "0" "$(grep -q 'rows = list(query_widgets' "$(jq -r '.path' <<<"$CO2")/widgets/export.py"; echo $?)"
+check "the scaffold's clone made no fake call" "" "$(cat "$TMP/diagc/ws/.crow-eval/calls.log")"
 check "diagnose dupes" "https://github.com/acme/widgets/issues/12" \
   "$(D dupes --repos acme/widgets --terms "csv export timeout" | jq -r '.results[0].url')"
 printf 'CSV exports keep timing out for the biggest accounts.\n' > "$TMP/diag/ws/observation.txt"
