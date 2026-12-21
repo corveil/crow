@@ -18,10 +18,13 @@ import Foundation
 ///
 /// The answer carries `session_id`, `name`, `worktree_path`, `branch`,
 /// `workspace`, `repo`, `parent_session_id`, `permission_mode`,
-/// `took_over_worktree`, `prompt_path`, `agent_started` and, with `pr_url`,
-/// `pr_url`, `pr_number` and `pr_link_id`. A refusal is an RPC error whose
-/// message says why. A session whose agent didn't start is still returned,
-/// with `agent_started: false` and a `warning` that says how to start it.
+/// `took_over_worktree`, `prompt_path` (null when the file couldn't be
+/// written), `agent_started` and, with `pr_url`, `pr_url`, `pr_number` and
+/// `pr_link_id`. A refusal is an RPC error whose message says why, and means
+/// nothing was created. A session whose agent didn't start is still
+/// returned, with `agent_started: false` and a `warning` that says how to
+/// start it. A takeover's `warning` tells the parent to stop working in the
+/// worktree it handed over.
 ///
 /// Lane: on `parent_session_id` (`RPCLanePolicy`), so two spawns from one
 /// parent can't both pass its cap.
@@ -81,11 +84,10 @@ func runSpawnChild(
     }
     var result = spawned.result
     let id = spawned.sessionID.uuidString
-    let promptPath = result["prompt_path"]?.stringValue ?? ""
-    let retry = "Start it with: crow start-agent --session \(id) --prompt-file \(promptPath)"
+    let retry = spawnChildRetryHint(sessionID: id, promptPath: result["prompt_path"]?.stringValue)
     guard let agentRuntime else {
         result["agent_started"] = .bool(false)
-        result["warning"] = .string("The session was created, but this crowd runs no SDK runtime. " + retry)
+        ChildSpawnRunner.addWarning("The session was created, but this crowd runs no SDK runtime. " + retry, to: &result)
         return result
     }
     do {
@@ -96,10 +98,22 @@ func runSpawnChild(
         result["agent_started"] = .bool(true)
     } catch {
         result["agent_started"] = .bool(false)
-        result["warning"] = .string(
-            "The session was created, but its agent didn't start: \(error.localizedDescription). " + retry)
+        ChildSpawnRunner.addWarning(
+            "The session was created, but its agent didn't start: \(error.localizedDescription). " + retry,
+            to: &result)
     }
     CrowLog.automation(
         "spawn-child: \(result["name"]?.stringValue ?? id) (\(id)) agent_started=\(result["agent_started"]?.boolValue == true)")
     return result
+}
+
+/// How to start a spawned child whose agent didn't start. It names the
+/// prompt file only when the file was written; otherwise the caller passes
+/// the brief itself.
+func spawnChildRetryHint(sessionID: String, promptPath: String?) -> String {
+    if let promptPath {
+        return "Start it with: crow start-agent --session \(sessionID) --prompt-file \(promptPath)"
+    }
+    return "Its prompt file couldn't be written, so start it with: "
+        + "crow start-agent --session \(sessionID) --prompt \"<the brief>\""
 }

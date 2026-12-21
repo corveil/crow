@@ -191,6 +191,21 @@ struct ChildSpawnTests {
         }
     }
 
+    /// ADR 0039 rule 5: a ticketless PR's body gives its brief and how the
+    /// change was verified. The task child writes that body; a PR child's PR
+    /// already has one.
+    @Test func aTaskChildIsToldItsPRBodyMustCarryTheBriefAndTheVerification() {
+        let task = ChildSpawn.taskPrompt(
+            task: "Bump the SDK", parentName: nil, repo: "crow", worktreePath: "/dev/ws/crow-bump",
+            branch: "feature/bump", base: "main")
+        #expect(task.contains(ChildSpawn.prBodyRule))
+        #expect(task.contains("give the brief above"))
+        #expect(task.contains("how you verified the change"))
+        #expect(task.contains("not with `gh pr create --fill`"))
+        // The rule comes after the brief, so the brief is still the message's start.
+        #expect(task.hasPrefix("Bump the SDK"))
+    }
+
     // MARK: Worktree lists
 
     @Test func aPorcelainWorktreeListGivesPathsAndShortBranches() {

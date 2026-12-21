@@ -5,7 +5,9 @@ import Foundation
 /// `spawn-child` in its MCP mode (`spawn_child`, crow#1823), under
 /// `sessions:spawn` with the same guards as the other spawn tools:
 ///
-/// - the shared budget of 3 starts an hour per grant, counted first (3c);
+/// - the `threads.children` trial flag, checked first, so a call the trial
+///   would refuse anyway costs no budget;
+/// - the shared budget of 3 starts an hour per grant, counted next (3c);
 /// - one audit line per call, whatever the outcome (3a);
 /// - `task` checked as a prompt is and marked `[via MCP: …] ` (3b);
 /// - `pr_url` re-parsed, rebuilt from its parts, and tracked by a configured
@@ -27,6 +29,9 @@ extension EngineMCPGuard {
         let task = params["task"]?.stringValue
         var extra: [(String, String)] = []
         do {
+            guard ExperimentFlags.isOn(.threadsChildren, in: config) else {
+                throw Refusal(message: ChildSpawnRefusal.flagOff.message)
+            }
             try admitSpawn(origin, limiter: limiter)
             var request: ChildSpawnRequest
             do {

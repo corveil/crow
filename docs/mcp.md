@@ -742,7 +742,9 @@ and `send_prompt`.
 ### `spawn_child`
 
 Behind the `threads.children` trial flag (crow#1823): with the flag off, it is refused
-and the message names the flag.
+and the message names the flag. The flag is checked before the rate limit, so a call
+refused for it doesn't use one of the grant's starts. The tool is still listed while
+the flag is off: a client's tool list depends on its scopes, not on Crow's settings.
 
 | Argument | |
 | --- | --- |
@@ -759,7 +761,9 @@ Pass exactly one of `task` or `pr_url`. It is `crow spawn-child`
 `{session_id, name, worktree_path, branch, workspace, repo, parent_session_id,
 permission_mode, took_over_worktree, agent_started, marked_as}`, plus `pr_url`,
 `pr_number` and `pr_link_id` for a pull request, and `warning` when the session was
-created but its agent didn't start.
+created but its agent didn't start, or when the child took over one of the parent's
+worktrees (the parent should stop working there). The `pr` link and `pr_url` hold the
+URL GitHub gives the pull request. `name` must be no other session's.
 
 `task` is caller text, so the child's first message carries it behind
 `[via MCP: <label> <id>] `. `pr_url` takes the [URL rules](#urls) below, and on top of

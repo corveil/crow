@@ -106,4 +106,22 @@ struct ChildSpawnRPCHandlerTests {
     @Test func theLaneIsTheParent() {
         #expect(RPCLanePolicy.rules["spawn-child"] == .on("parent_session_id"))
     }
+
+    /// The retry names the prompt file only when it was written: a missing
+    /// file fails the retry, and an old one could hold another session's brief.
+    @Test func theRetryHintNamesThePromptFileOnlyWhenItExists() {
+        let id = "3F2C9A10-1111-4222-8333-444455556666"
+        #expect(spawnChildRetryHint(sessionID: id, promptPath: "/dev/.claude/prompts/crow-prompt-x.md")
+            == "Start it with: crow start-agent --session \(id) --prompt-file /dev/.claude/prompts/crow-prompt-x.md")
+        let without = spawnChildRetryHint(sessionID: id, promptPath: nil)
+        #expect(without.contains("crow start-agent --session \(id) --prompt "))
+        #expect(!without.contains("--prompt-file"))
+    }
+
+    @Test func warningsAddUpInsteadOfReplacingEachOther() {
+        var result: [String: JSONValue] = [:]
+        ChildSpawnRunner.addWarning("Stop working there.", to: &result)
+        ChildSpawnRunner.addWarning("Its agent didn't start.", to: &result)
+        #expect(result["warning"] == .string("Stop working there. Its agent didn't start."))
+    }
 }

@@ -228,9 +228,20 @@ extension ChildSpawn {
         session by its branch and watches it as it watches any session's: CI, reviews, auto-merge, and \
         completion when it merges.
 
+        \(prBodyRule)
+
         \(onePRRule(repo: repo))
         """
     }
+
+    /// What a ticketless PR's body must say, since no ticket says it (ADR
+    /// 0039 rule 5). Review can send the PR back for lacking either part.
+    public static let prBodyRule = """
+        With no ticket, the PR body is the only record of why this change exists, so write it yourself, \
+        not with `gh pr create --fill`. It must give the brief above (quote it, or summarize it if it is \
+        long) and say how you verified the change: the tests you ran or added and what they showed, or \
+        what you checked by hand. A reviewer can send the PR back for lacking either.
+        """
 
     /// The first message of a child started on a PR.
     public static func prPrompt(

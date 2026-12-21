@@ -149,6 +149,9 @@ public struct ChildSpawnCommit: Sendable {
     public var session: Session
     public var worktree: SessionWorktree
     public var prLink: SessionLink?
+    /// A takeover's worktree row as the parent held it, so a spawn that
+    /// fails after the commit can give it back.
+    public var takenFrom: SessionWorktree?
 }
 
 /// Runs a `spawn-child` (crow#1823): checks every refusal before anything is
@@ -194,10 +197,36 @@ public struct ChildSpawnRunner: Sendable {
             await undoCheckOut(plan)
             throw error
         }
-        let promptPath = try await finish(plan, session: committed.session)
+        let promptPath: String?
+        do {
+            promptPath = try await finish(plan, session: committed.session)
+        } catch {
+            // The worktree's settings weren't written, so the child would
+            // commit without its session trailer. Take everything back, so a
+            // refusal still means nothing was created and a second spawn works.
+            Self.uncommit(committed, appState: appState, store: store)
+            await undoCheckOut(plan)
+            throw error
+        }
         var result = Self.resultJSON(plan, committed: committed, promptPath: promptPath)
-        if let warning { result["warning"] = .string(warning) }
+        if let warning { Self.addWarning(warning, to: &result) }
+        if case .takeover = plan.checkout, let parent = plan.parent {
+            Self.addWarning(
+                "Session \(parent.name) handed its worktree \(plan.worktreePath) and branch \(plan.branch) to "
+                    + "\(committed.session.name), which owns them from now on. Stop working there: don't "
+                    + "edit, commit or push in that worktree from \(parent.name).",
+                to: &result)
+        }
         return (result, committed.session.id, plan.prompt)
+    }
+
+    /// Add a sentence to the answer's `warning`, after any already there.
+    public static func addWarning(_ text: String, to result: inout [String: JSONValue]) {
+        if let existing = result["warning"]?.stringValue, !existing.isEmpty {
+            result["warning"] = .string(existing + " " + text)
+        } else {
+            result["warning"] = .string(text)
+        }
     }
 
     // MARK: Plan
@@ -219,6 +248,9 @@ public struct ChildSpawnRunner: Sendable {
             throw ChildSpawnRefusal(
                 "bad_request",
                 "Invalid name (max \(Validation.maxSessionNameLength) characters, no control characters).")
+        }
+        if let name = request.name, let holder = Self.nameClash(name, sessions: snapshot.sessions) {
+            throw Self.nameTaken(name, by: holder)
         }
         guard config.sdkRuntime.runtime(for: .work) == .sdk else {
             throw ChildSpawnRefusal(
@@ -341,6 +373,7 @@ public struct ChildSpawnRunner: Sendable {
             let names = ChildSpawn.taskNames(repo: clone.name, slug: candidate)
             let path = "\(workspaceDir(workspace))/\(names.directory)"
             if io.fileExists(path) { continue }
+            if request.name == nil, Self.nameClash(names.directory, sessions: snapshot.sessions) != nil { continue }
             if await refExists("refs/heads/\(names.branch)", clone: clone.path) { continue }
             if await refExists("refs/remotes/origin/\(names.branch)", clone: clone.path) { continue }
             try validatePath(path)
@@ -448,10 +481,13 @@ public struct ChildSpawnRunner: Sendable {
                     + "which watches it. A PR has one session.")
         }
 
-        let canonical = parsed.canonical
+        let canonical = Self.storedPRURL(fetched: pr.url, asked: parsed)
         var resolvedPR = pr
         resolvedPR.url = canonical
         let sessionName = request.name ?? ChildSpawn.prDirectory(repo: clone.name, number: pr.number, title: pr.title)
+        if let holder = Self.nameClash(sessionName, sessions: snapshot.sessions) {
+            throw Self.nameTaken(sessionName, by: holder)
+        }
         let options = ChildSpawn.inheritedOptions(parent: parent)
         func plan(path: String, checkout: ChildSpawnPlan.Checkout) -> ChildSpawnPlan {
             ChildSpawnPlan(
@@ -573,6 +609,9 @@ public struct ChildSpawnRunner: Sendable {
                 throw refusal
             }
         }
+        if let holder = nameClash(plan.sessionName, sessions: appState.sessions) {
+            throw nameTaken(plan.sessionName, by: holder)
+        }
         if let pr = plan.pr, let key = ChildSpawn.prKey(pr.url),
            let holder = ChildSpawn.holder(ofPR: key, sessions: appState.sessions, links: appState.links) {
             throw ChildSpawnRefusal(
@@ -622,14 +661,45 @@ public struct ChildSpawnRunner: Sendable {
             "[spawn-child] created \(session.name) (\(session.id.uuidString)) at \(plan.worktreePath)"
                 + (plan.parent.map { ", parent \($0.name) (\($0.id.uuidString))" } ?? "")
                 + (moved != nil ? ", took over the parent's worktree" : ""))
-        return ChildSpawnCommit(session: session, worktree: worktree, prLink: link)
+        return ChildSpawnCommit(session: session, worktree: worktree, prLink: link, takenFrom: moved)
+    }
+
+    /// Undo ``commit(_:appState:store:cap:)``: the session, its link and its
+    /// worktree row go, and a taken-over row goes back to the parent as it was.
+    /// Nothing else has seen the session yet: its agent hasn't started.
+    @MainActor
+    static func uncommit(_ committed: ChildSpawnCommit, appState: AppState, store: JSONStore) {
+        let id = committed.session.id
+        appState.sessions.removeAll { $0.id == id }
+        appState.worktrees[id] = nil
+        appState.links[id] = nil
+        if let row = committed.takenFrom {
+            appState.worktrees[row.sessionID, default: []].append(row)
+        }
+        store.mutate { data in
+            data.sessions.removeAll { $0.id == id }
+            data.links.removeAll { $0.sessionID == id }
+            if let row = committed.takenFrom, let index = data.worktrees.firstIndex(where: { $0.id == row.id }) {
+                data.worktrees[index] = row
+            } else {
+                data.worktrees.removeAll { $0.id == committed.worktree.id }
+            }
+        }
+        CrowLog.info("[spawn-child] took back \(committed.session.name) (\(id.uuidString)): its settings failed")
     }
 
     // MARK: Finish
 
     /// Write what `/crow-workspace` writes into the worktree, and the prompt
-    /// file, as `setup.sh` names it. Returns the prompt file's path.
-    func finish(_ plan: ChildSpawnPlan, session: Session) async throws -> String {
+    /// file, as `setup.sh` names it. Returns the prompt file's path, or nil
+    /// when it couldn't be written: the agent gets the prompt directly, so
+    /// only a retry with `crow start-agent --prompt-file` needs the file.
+    ///
+    /// Throws when the settings can't be written. ``run(_:appState:store:)``
+    /// then takes the session back. `WorktreeSessionSettings.apply` throws
+    /// only from its first step, an atomic write of the settings file, so
+    /// the worktree is as it was.
+    func finish(_ plan: ChildSpawnPlan, session: Session) async throws -> String? {
         let context = WorktreeSessionSettings.Context(
             sessionID: session.id, sessionName: session.name, slug: plan.slug, branch: plan.branch,
             repo: plan.repoName, workspace: plan.workspace.name, worktreePath: plan.worktreePath)
@@ -638,18 +708,27 @@ public struct ChildSpawnRunner: Sendable {
                 context, workspace: plan.workspace, attribution: config.attributionTrailers,
                 agentKind: session.agentKind, git: io.git)
         } catch {
+            let settings = "\(plan.worktreePath)/.claude/settings.local.json"
             throw ChildSpawnRefusal(
                 "settings",
-                "Session \(session.name) (\(session.id.uuidString)) was created, but its worktree settings "
-                    + "couldn't be written: \(error.localizedDescription)")
+                "Couldn't write \(settings): \(error.localizedDescription). Without it the child's commits "
+                    + "wouldn't carry its session trailer, so nothing was created"
+                    + (Self.isTakeover(plan) ? " and the worktree is still the parent's" : "")
+                    + ". Fix or remove that file, then spawn again.")
         }
         let promptPath = "\(devRoot)/.claude/prompts/crow-prompt-\(Self.fileSafe(session.name)).md"
         do {
             try io.writeFile(promptPath, plan.prompt)
+            return promptPath
         } catch {
             CrowLog.info("[spawn-child] could not write \(promptPath): \(error.localizedDescription)")
+            return nil
         }
-        return promptPath
+    }
+
+    static func isTakeover(_ plan: ChildSpawnPlan) -> Bool {
+        if case .takeover = plan.checkout { return true }
+        return false
     }
 
     /// A session name as one file name: `setup.sh`'s prompt file is named
@@ -660,7 +739,40 @@ public struct ChildSpawnRunner: Sendable {
         return mapped.isEmpty ? "child" : mapped
     }
 
-    static func resultJSON(_ plan: ChildSpawnPlan, committed: ChildSpawnCommit, promptPath: String) -> [String: JSONValue] {
+    /// The session whose name the child can't take: the same name, or one
+    /// that names the same prompt file (``fileSafe(_:)``, compared without
+    /// case, as macOS compares file names). The child's prompt file would
+    /// overwrite that session's.
+    static func nameClash(_ name: String, sessions: [Session]) -> Session? {
+        let file = fileSafe(name).lowercased()
+        return sessions.first { $0.name == name || fileSafe($0.name).lowercased() == file }
+    }
+
+    static func nameTaken(_ name: String, by holder: Session) -> ChildSpawnRefusal {
+        ChildSpawnRefusal(
+            "name_taken",
+            "Session \(holder.name) (\(holder.id.uuidString)) already has the name \(name), or one that names "
+                + "the same prompt file. Pass a different --name.")
+    }
+
+    /// The URL the child's `.pr` link stores: GitHub's own `url` for the PR,
+    /// because completion looks a link up by GitHub's `url` as an exact
+    /// string (`SessionCompletionController`), and the caller may have typed
+    /// the owner or repo in another case. The caller's canonical URL is kept
+    /// only if GitHub's answer doesn't parse as the same PR.
+    static func storedPRURL(fetched: String, asked: MCPSpawnURL) -> String {
+        guard let own = try? MCPSpawnURL.parse(fetched, expecting: .pullRequest),
+              own.number == asked.number,
+              own.host.lowercased() == asked.host.lowercased(),
+              own.repo.lowercased() == asked.repo.lowercased()
+        else {
+            CrowLog.info("[spawn-child] gh gave PR url \(fetched.prefix(200)) for \(asked.canonical); keeping the latter")
+            return asked.canonical
+        }
+        return own.canonical
+    }
+
+    static func resultJSON(_ plan: ChildSpawnPlan, committed: ChildSpawnCommit, promptPath: String?) -> [String: JSONValue] {
         var tookOver = false
         if case .takeover = plan.checkout { tookOver = true }
         var result: [String: JSONValue] = [
@@ -673,7 +785,7 @@ public struct ChildSpawnRunner: Sendable {
             "parent_session_id": plan.parent.map { .string($0.id.uuidString) } ?? .null,
             "permission_mode": .string(plan.permissionMode),
             "took_over_worktree": .bool(tookOver),
-            "prompt_path": .string(promptPath),
+            "prompt_path": promptPath.map { .string($0) } ?? .null,
         ]
         if let model = plan.model { result["model"] = .string(model) }
         if let effort = plan.effort { result["effort"] = .string(effort) }

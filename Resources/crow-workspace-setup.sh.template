@@ -916,6 +916,19 @@ setup_worktree() {
 
 # ─── Crow Session ────────────────────────────────────────────────────────────
 
+# The form link URLs are compared in: no fragment, query or trailing slash,
+# no PR tab (`/files`, `/commits`, `/checks`), and lowercase, since GitHub
+# owners and repos ignore case. For comparing only: links keep the URL given.
+link_url_key() {
+  local url="${1%%#*}"
+  url="${url%%\?*}"
+  while [[ "$url" == */ ]]; do url="${url%/}"; done
+  case "$url" in
+    */files|*/commits|*/checks) url="${url%/*}" ;;
+  esac
+  printf '%s' "$url" | tr '[:upper:]' '[:lower:]'
+}
+
 create_session() {
   # Step 1: Create session (or use existing)
   if [[ -z "$SESSION_ID" ]]; then
@@ -1010,10 +1023,11 @@ create_session() {
       || log "Warning: add-link (PR) failed"
   fi
 
-  # Step 4a: Add ticket link (if URL provided), unless it is the PR's own URL,
+  # Step 4a: Add ticket link (if URL provided), unless it is the PR's own URL
+  # (compared by link_url_key, so `/files` or a `#comment` doesn't count),
   # which step 4 already linked as the PR. GitHub/GitLab chips read
   # `Issue #N`; Jira (non-numeric) stays `Issue` (CROW-1167).
-  if [[ -n "$TICKET_URL" && "$TICKET_URL" != "$PR_URL" ]]; then
+  if [[ -n "$TICKET_URL" && "$(link_url_key "$TICKET_URL")" != "$(link_url_key "$PR_URL")" ]]; then
     log "Adding ticket link..."
     local ticket_label="Issue"
     [[ "$TICKET_NUMBER" =~ ^[0-9]+$ ]] && ticket_label="Issue #$TICKET_NUMBER"

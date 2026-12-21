@@ -178,7 +178,8 @@ struct MCPLedgerExportTests {
                 "retry-auto-merge",
                 "create-manager", "work-on-issue", "start-review",
                 "todo-explore", "todo-ticket",
-                // crow#1823: spawn_child, under sessions:spawn.
+                // crow#1823: spawn_child, under sessions:spawn (ADR 0019's
+                // "child sessions over MCP" amendment).
                 "spawn-child",
             ])
     }
