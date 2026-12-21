@@ -342,18 +342,14 @@ func machineRowJSON(_ m: [String: Any], baseURL: String, thisMachineID: String) 
     return .object(row)
 }
 
-/// A JSONSerialization value as a `JSONValue`.
+/// A JSONSerialization value as a `JSONValue`, by way of its JSON text. An
+/// `NSNumber` can't say portably whether it was a bool (`CFBooleanGetTypeID`
+/// is Darwin-only, and Linux CI builds this), but the text it serializes to
+/// does: `true`, not `1`. Anything that won't serialize is null.
 func dispatchJSONValue(_ any: Any) -> JSONValue {
-    switch any {
-    case let s as String: return .string(s)
-    case let n as NSNumber:
-        if CFGetTypeID(n) == CFBooleanGetTypeID() { return .bool(n.boolValue) }
-        if n.doubleValue == Double(n.intValue) { return .int(n.intValue) }
-        return .double(n.doubleValue)
-    case let a as [Any]: return .array(a.map(dispatchJSONValue))
-    case let o as [String: Any]: return .object(dispatchJSONObject(o))
-    default: return .null
-    }
+    guard let data = try? JSONSerialization.data(withJSONObject: any, options: [.fragmentsAllowed]),
+          let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { return .null }
+    return value
 }
 
 func dispatchJSONObject(_ o: [String: Any]) -> [String: JSONValue] {

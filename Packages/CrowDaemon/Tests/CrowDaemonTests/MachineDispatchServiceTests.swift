@@ -715,6 +715,20 @@ struct MachineDispatchServiceTests {
         #expect(f.corveil.claims().isEmpty)
     }
 
+    // MARK: - Corveil's JSON
+
+    @Test func corveilJSONKeepsBoolsApartFromNumbersOnEveryPlatform() throws {
+        let text = #"{"on":true,"off":false,"one":1,"half":1.5,"name":"mini","none":null,"list":[false,2]}"#
+        let any = try JSONSerialization.jsonObject(with: Data(text.utf8))
+        #expect(dispatchJSONValue(any) == .object([
+            "on": .bool(true), "off": .bool(false), "one": .int(1), "half": .double(1.5),
+            "name": .string("mini"), "none": .null, "list": .array([.bool(false), .int(2)]),
+        ]))
+        #expect(dispatchJSONValue("plain") == .string("plain"))
+        #expect(dispatchJSONValue(NSNumber(value: true)) == .bool(true))
+        #expect(dispatchJSONValue(NSNumber(value: 0)) == .int(0))
+    }
+
     // MARK: - The ledger file
 
     static func ledgerEntry(_ id: String = UUID().uuidString.lowercased()) -> DispatchLedgerEntry {
