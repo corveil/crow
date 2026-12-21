@@ -1,0 +1,8 @@
+{"type":"transcript_start","provider":"codex","protocol":"codex.app-server","version":"0.166.0","scenario":"initialize","metadata":{"source":"hand-written","description":"Initialize, then read the account and the models. No model call."}}
+{"type":"expect_outbound","label":"initialize","frame":{"id":1,"method":"initialize","params":{"clientInfo":{"name":"crow","title":"Crow","version":"0.0.0"},"capabilities":{"experimentalApi":true}}}}
+{"type":"emit_inbound","label":"initialize","frame":{"id":1,"result":{"userAgent":"crow/0.166.0 (Mac OS 26.4.0; arm64) dumb (crow; 0.0.0)","codexHome":"/home/replay-user/.codex","platformFamily":"unix","platformOs":"macos"}}}
+{"type":"expect_outbound","label":"initialized","frame":{"method":"initialized"}}
+{"type":"expect_outbound","label":"account/read","frame":{"id":2,"method":"account/read","params":{"refreshToken":false}}}
+{"type":"emit_inbound","label":"account/read","frame":{"id":2,"result":{"account":{"type":"chatgpt","email":"replay@example.com","planType":"unknown"},"requiresOpenaiAuth":true}}}
+{"type":"expect_outbound","label":"model/list","frame":{"id":3,"method":"model/list","params":{}}}
+{"type":"emit_inbound","label":"model/list","frame":{"id":3,"result":{"data":[{"id":"gpt-replay-codex","model":"gpt-replay-codex","displayName":"Replay Codex","description":"A model that exists only in fixtures.","hidden":false,"isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Fast"},{"reasoningEffort":"medium","description":"Balanced"},{"reasoningEffort":"high","description":"Thorough"}]}],"nextCursor":null}}}

@@ -1,7 +1,9 @@
-// How a detached runner (runner.mjs, crow#1618) runs its `claude`.
+// How a detached runner (runner.mjs, crow#1618) runs its `claude`, and the
+// Codex client (codex-app-server.mjs, crow#1869) its `codex app-server`.
 //
 // The SDK starts Claude Code through the runner's `spawnClaudeCodeProcess`,
-// which lands here. Three rules:
+// which lands here. Nothing below is Claude's own: `spawnProcessGroup` runs any
+// command, and `spawnClaudeGroup` is its older name. Three rules:
 //
 // 1. `claude` gets its own process group, so the runner can stop it and the
 //    MCP servers and tools it started with one signal (`killGroup`).
@@ -24,7 +26,7 @@ import { readFile } from 'node:fs/promises';
 export const CLI_MARKER_ENV = 'CROW_RUNNER_CLI';
 
 /**
- * argv: `sh -c SCRIPT crow-claude <cwd> <command> <args…>`. The watcher runs in
+ * argv: `sh -c SCRIPT <label> <cwd> <command> <args…>`. The watcher runs in
  * the background with fd 3; the CLI is exec'd with fd 3 closed, so only the
  * watcher (and the runner's end) hold the pipe.
  */
@@ -47,23 +49,25 @@ export function killGroup(pid, signal, kill = process.kill.bind(process)) {
 }
 
 /**
- * Spawn one `claude` in its own group under the watcher. Returns the child,
- * which satisfies the SDK's `SpawnedProcess`, plus the marker it carries.
+ * Spawn one command (`claude`, `codex app-server`) in its own group under the
+ * watcher. Returns the child, which satisfies the SDK's `SpawnedProcess`, plus
+ * the marker it carries.
  *
  * @param {object} spawnOptions  The SDK's `{command, args, cwd, env, signal}`.
  * @param {object} [hooks]
  * @param {(text: string) => void} [hooks.onStderr]  Every stderr chunk. The SDK
  *   does not read stderr from a custom spawn, so it is drained here.
  * @param {(code: number|null, signal: string|null) => void} [hooks.onExit]
+ * @param {string} [hooks.label]  The watcher shell's `$0`, which `ps` shows.
  * @param {Function} [hooks.spawn]  `child_process.spawn`, injected in tests.
  */
-export function spawnClaudeGroup(spawnOptions, hooks = {}) {
-  const { onStderr = () => {}, onExit = () => {}, spawn = nodeSpawn } = hooks;
+export function spawnProcessGroup(spawnOptions, hooks = {}) {
+  const { onStderr = () => {}, onExit = () => {}, label = 'crow-claude', spawn = nodeSpawn } = hooks;
   const cwd = spawnOptions.cwd || '.';
   const marker = randomUUID();
   const env = Object.assign({}, spawnOptions.env, { [CLI_MARKER_ENV]: marker });
   const child = spawn('/bin/sh', [
-    '-c', GROUP_WATCH_SCRIPT, 'crow-claude',
+    '-c', GROUP_WATCH_SCRIPT, label,
     // `./` keeps a relative cwd from being looked up through CDPATH.
     cwd.startsWith('/') ? cwd : './' + cwd,
     spawnOptions.command, ...(spawnOptions.args || []),
@@ -84,6 +88,9 @@ export function spawnClaudeGroup(spawnOptions, hooks = {}) {
   });
   return { child, marker };
 }
+
+/** The runner's name for `spawnProcessGroup`, from when it ran only `claude`. */
+export const spawnClaudeGroup = spawnProcessGroup;
 
 // --- Descendants that left the group -------------------------------------
 
