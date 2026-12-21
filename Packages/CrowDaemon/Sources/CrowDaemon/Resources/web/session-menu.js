@@ -256,6 +256,8 @@ function sessionMenuItems(s) {
   if (s.kind !== 'manager') {
     items.push({ label: s.org_goal ? 'Edit org goal…' : 'Set org goal…', action: () => setSessionGoal(s.id, s.org_goal) });
     if (s.org_goal) items.push({ label: 'Clear org goal', action: () => clearSessionGoal(s.id) });
+    // Sidebar groups (crow#1826), while the threads.groups flag is on.
+    if (typeof groupMenuItems === 'function') items.push(...groupMenuItems(s));
     items.push({ sep: true });
   }
   const hasPR = (s.links || []).some((l) => l.type === 'pr');

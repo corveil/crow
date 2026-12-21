@@ -80,6 +80,10 @@ function restoreSidebarCache() {
     if (data.inbox === true) threadsInboxOn = true;
     // The Settled section's flag (crow#1827), likewise.
     if (data.settle === true) threadsSettleOn = true;
+    // The session groups' (crow#1826), with the groups to draw.
+    if (data.groups === true || Array.isArray(data.sessionGroups)) {
+      applySessionGroups(data.groups === true, data.sessionGroups);
+    }
     if (data.tickets) boardData.tickets = data.tickets;
     if (data.reviews) boardData.reviews = data.reviews;
     // `loading` is runtime-only and never survives a reload meaningfully: a
@@ -96,6 +100,8 @@ function persistSidebarCache() {
       sessions,
       inbox: threadsInboxOn,
       settle: threadsSettleOn,
+      groups: threadsGroupsOn,
+      sessionGroups: sessionGroupList,
       // Strip the runtime-only in-flight flag — a cache written mid-fetch must
       // not resurrect a spinner on the next boot (CROW-771).
       tickets: boardData.tickets && Object.assign({}, boardData.tickets, { loading: false }),
@@ -521,7 +527,12 @@ async function refreshSessions() {
     const nextInbox = !!(res.flags && res.flags[INBOX_FLAG_KEY] === true);
     // And `threads.settle`'s (crow#1827).
     const nextSettle = !!(res.flags && res.flags[SETTLE_FLAG_KEY] === true);
+    // And the `threads.groups` flag with the groups themselves (crow#1826).
+    const nextGroupsOn = !!(res.flags && res.flags[GROUPS_FLAG_KEY] === true);
+    const nextGroups = Array.isArray(res.groups) ? res.groups : [];
     const changed = nextInbox !== threadsInboxOn || nextSettle !== threadsSettleOn
+      || nextGroupsOn !== threadsGroupsOn
+      || JSON.stringify(nextGroups) !== JSON.stringify(sessionGroupList)
       || JSON.stringify(sessionsSignatureView(sessions)) !== JSON.stringify(sessionsSignatureView(next));
     // The open session's Scratch link lives on this payload (CROW-1288).
     // Re-render the header when it appears or disappears so "Mark Scratch
@@ -534,6 +545,7 @@ async function refreshSessions() {
     sessions = next;
     threadsInboxOn = nextInbox;
     threadsSettleOn = nextSettle;
+    applySessionGroups(nextGroupsOn, nextGroups);
     sessionsLoaded = true;
     if (changed) persistSidebarCache();
     detectSessionSounds();
@@ -700,11 +712,17 @@ function sidebarPlan(now) {
     keys.set(key, n + 1);
     plan.push({ key: n ? key + '#' + n : key, sig, build, patch });
   };
-  const addRow = (s, drag) => add('row:' + s.id, sessionRowSignature(s) + (drag ? '|drag' : ''), () => {
+  // `inGroup` indents a row under its group's heading (crow#1826). It isn't in
+  // the row's signature: a row that joins or leaves a group keeps its node.
+  const addRow = (s, drag, inGroup) => add('row:' + s.id, sessionRowSignature(s) + (drag ? '|drag' : ''), () => {
     const row = sessionRow(s);
     if (drag) attachExtraManagerDrag(row, s);
+    if (inGroup) row.classList.add('in-group');
     return row;
-  }, (node) => patchSessionRow(node, s));
+  }, (node) => {
+    patchSessionRow(node, s);
+    if (node.classList.contains('in-group') !== !!inGroup) node.classList.toggle('in-group', !!inGroup);
+  });
   const allSelected = (ids) => !!ids.length && ids.every((id) => selectedSessionIDs.has(id));
 
   add('brand', '', sidebarBrandmark);
@@ -717,7 +735,7 @@ function sidebarPlan(now) {
     top.appendChild(sidebarIconColumn());
     return top;
   });
-  if (selectionMode) add('bulk', String(selectedSessionIDs.size), bulkActionBar);
+  if (selectionMode) add('bulk', String(selectedSessionIDs.size) + '|' + threadsGroupsOn, bulkActionBar);
 
   // Cold start only: structured skeleton rows so the left pane isn't blank
   // while list-sessions is in flight. A cached empty workspace keeps the
@@ -739,6 +757,31 @@ function sidebarPlan(now) {
   const drag = !selectionMode && extras.length > 1;
   for (const m of extras) addRow(m, drag);
 
+  // A section's rows. With `threads.groups` on (crow#1826), each group with
+  // members here first, as a heading over its members (only the open session
+  // while the heading is folded), then the ungrouped rows.
+  const addSectionRows = (section, rows) => {
+    if (!threadsGroupsOn) {
+      for (const s of rows) addRow(s, false);
+      return;
+    }
+    const { groups, ungrouped } = splitSectionByGroup(rows);
+    for (const { group, rows: members } of groups) {
+      const collapsed = isGroupCollapsed(section, group.id);
+      const pill = collapsed ? groupPill(members) : null;
+      const ids = members.map((s) => s.id);
+      const selection = selectionMode ? [ids, allSelected(ids)] : null;
+      add('group:' + section + ':' + group.id,
+        groupHeadingSignature(section, group, members, collapsed, pill, selection),
+        () => groupHeading(section, group, members, collapsed, pill));
+      for (const s of members) {
+        if (collapsed && s.id !== selectedId) continue;
+        addRow(s, false, true);
+      }
+    }
+    for (const s of ungrouped) addRow(s, false);
+  };
+
   let shown = 0;
   for (const { title, rows, allIds } of groupSessions(sessions, now)) {
     const selection = selectionMode ? [allIds, allSelected(allIds)] : null;
@@ -748,7 +791,7 @@ function sidebarPlan(now) {
       // A folded shelf still counts: its sessions exist, so no "No sessions".
       shown += rows.length;
       if (workingCollapsed) continue;
-      for (const s of rows) addRow(s, false);
+      addSectionRows(title, rows);
       continue;
     }
     if (title === SETTLED_TITLE) {
@@ -757,12 +800,14 @@ function sidebarPlan(now) {
       // A folded section still counts: its sessions exist.
       shown += rows.length;
       if (!settledExpanded) continue;
-      for (const s of rows) addRow(s, false);
+      addSectionRows(title, rows);
       continue;
     }
     add('divider:' + title, JSON.stringify([selection]),
       () => (selectionMode ? sectionHeader(title, allIds) : el('div', 'divider', title)));
-    for (const s of rows) { addRow(s, false); shown++; }
+    // Rows under a folded group heading still count, as the folded shelf's do.
+    addSectionRows(title, rows);
+    shown += rows.length;
   }
   const anyManager = extras.length > 0 || sessions.some(isPrimaryManager);
   if ((sessionsLoaded || sidebarCacheHit) && !shown && !anyManager) {
@@ -1200,6 +1245,14 @@ function bulkActionBar() {
   cancel.title = 'Cancel selection';
   cancel.onclick = () => { selectionMode = false; selectedSessionIDs.clear(); renderSidebar(); };
   bar.appendChild(cancel);
+  // Put the ticked sessions in a group (crow#1826).
+  if (selectedSessionIDs.size && threadsGroupsOn) {
+    const group = el('button', 'bulk-group', 'Group…');
+    group.type = 'button';
+    group.title = 'Add the selected sessions to a group';
+    group.onclick = () => groupSelectedSessions(group);
+    bar.appendChild(group);
+  }
   if (selectedSessionIDs.size) {
     const del = el('button', 'bulk-delete');
     del.appendChild(icon('trash', 12));

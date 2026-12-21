@@ -719,6 +719,18 @@ public enum ParityLedger {
         .write("todo-work", cli: "todo work"),
         .write("todo-talk", cli: "todo talk"),
 
+        // Sidebar session groups (crow#1826). Un-gated on `/rpc`: names and
+        // session ids only, and the web sidebar's row and heading menus call
+        // them from any browser. Not exported over MCP yet (agents organizing
+        // groups is a later ticket). The groups live in `store.json`, not
+        // `AppConfig`, so they have no `configFields` row.
+        .read("group-list", cli: "group list"),
+        .write("group-create", cli: "group create"),
+        .write("group-rename", cli: "group rename"),
+        .write("group-delete", cli: "group delete"),
+        .write("group-add", cli: "group add"),
+        .write("group-remove", cli: "group remove"),
+
         // Agent hooks — emitted by agent hook processes over the 0600 Unix
         // socket only; local-only on `/rpc` (RPCWebSocketHandler.localOnlyDenial,
         // #903) so a remote peer can't forge session state or poison the

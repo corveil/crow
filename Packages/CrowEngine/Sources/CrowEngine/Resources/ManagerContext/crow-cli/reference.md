@@ -738,6 +738,19 @@ crow flag verdict <key> keep|kill [--note "…"] [--by "name"]  → kill turns i
 
 Each write prints `{"flag": {…}}`, the flag as `list` shows it. An unknown key is refused with the known keys. Dates are ISO 8601 UTC and null while off. `earlier_verdicts` (oldest first, up to 20) are verdicts on trials a restart or `off` replaced; they never change whether the flag is on, and they are still recorded in Corveil. `waiting` is true past expiry with no verdict, or within 2 days of expiry; the control room lists those as waiting on a person and runs `/crow-record-decisions` (`crow-flags` surface) to copy each verdict into Corveil. See `docs/trial-flags.md`.
 
+## Sidebar Session Groups
+
+The web sidebar groups sessions under collapsible headings inside each status section (crow#1826), while the `threads.groups` trial flag is on. A session is in at most one group; Managers are never grouped. With the flag on, crowd places each session once, the first time it qualifies: a session with a recorded parent joins its parent's group (made and named after the parent; a work parent joins too, a Manager parent doesn't, the primary Manager doesn't count), else a session whose ticket has an epic joins that epic's group. A session removed from a group, or whose group was deleted, stays out. `list-sessions` rows carry `group_id`, and the reply carries `groups` (`id`, `name`, `origin`).
+
+```
+crow group list                                 → {"enabled": bool, "groups":[{id, name, origin: parent|epic|manual, parent_session_id, epic_key, created_at, member_ids}]}
+crow group create --name "<name>"               → {"group": {…}}  an empty manual group
+crow group rename --group <id> "<name>"         → {"group": {…}}  keeps its origin
+crow group delete --group <id>                  → {"deleted": true, "group_id", "ungrouped": [ids]}  its sessions stay out of groups
+crow group add --group <id> --session <uuid>…   → {"group": {…}}  moves sessions in another group; all or nothing
+crow group remove --session <uuid>…             → {"session_ids", "removed": [ids that were in a group]}  they stay out
+```
+
 ## Web UI Diagnostics
 
 The web UI logs counts, ids and timings to `~/.local/share/crow/web-diag.jsonl` (crow#1801): a `snapshot` about every 60 s per open page, and `webgl_context_lost`, `visibility`, `pagehide` / `pageshow`, `online` / `offline`, `ws` and `conn_cover` events. Use it when the operator reports a web UI glitch on a device with no inspector (an iPad): ask when it happened, then read around that time.
