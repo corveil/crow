@@ -19,8 +19,13 @@
 // The workspace is a new temp folder (`git init`), unless --workspace names
 // one. What would identify the machine or the account is replaced before
 // anything is written: the workspace path (`<workspace>` in what the client
-// sent, /home/replay-user/work elsewhere), $HOME, the host name, and the
-// account's email, workspace name, plan and installation id.
+// sent, /home/replay-user/work elsewhere), $HOME, the host name, the
+// workspace's git remote, and the account's email, workspace name, plan,
+// installation id, account ids and routing (REPLAY_VALUES_BY_KEY; the client
+// turns on the experimental API, whose `account/read.workspaceRouting` names
+// the ChatGPT account and backend). A transcript that still holds one of the
+// account's values after that, under a key the table doesn't list, isn't
+// written at all.
 //
 // Codex signs in as it does in a terminal. Nothing here reads ~/.codex.
 
@@ -39,13 +44,33 @@ export const REPLAY_WORKSPACE = '<workspace>';
 export const REPLAY_WORK_DIR = '/home/replay-user/work';
 export const REPLAY_HOME = '/home/replay-user';
 export const REPLAY_HOST = 'replay-host';
-/** Values replaced by key, wherever they appear. */
+/**
+ * Values replaced by key, wherever they appear: any value but null, so an
+ * object (a routing record) goes whole. Codex rust-v0.166.0 sends these in
+ * `account/read` (`workspaceRouting` under the experimental API, per upstream's
+ * app-server README, "Selected workspace routing"), `account/rateLimits/read`
+ * (`accountId`), `config/read` (`forced_chatgpt_workspace_id`), a thread's
+ * `gitInfo` (`originUrl`) and `remoteControl/status/changed` (`installationId`).
+ */
 export const REPLAY_VALUES_BY_KEY = Object.freeze({
   email: 'replay@example.com',
   workspaceName: null,
   planType: 'unknown',
   installationId: '00000000-0000-4000-8000-000000000000',
+  chatgptAccountId: 'replay-chatgpt-account',
+  accountId: 'replay-chatgpt-account',
+  forced_chatgpt_workspace_id: 'replay-chatgpt-account',
+  backendOrigin: 'https://chatgpt.example.com',
+  accountRoutingOverride: 'NO_CONSTRAINT',
+  originUrl: 'https://example.com/replay/work.git',
 });
+/** The keys whose replaced values are looked for again across the transcript. */
+const LEAK_CHECKED_KEYS = new Set([
+  'email', 'workspaceName', 'installationId', 'chatgptAccountId', 'accountId',
+  'forced_chatgpt_workspace_id', 'backendOrigin', 'originUrl',
+]);
+/** Shorter values would match ordinary text. */
+const LEAK_MIN_LENGTH = 6;
 
 const readOnlyThread = { approvalPolicy: 'untrusted', approvalsReviewer: 'user', sandbox: 'read-only' };
 const writableThread = { approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: 'workspace-write' };
@@ -81,8 +106,9 @@ export const SCENARIOS = Object.freeze({
  * Replace what identifies the machine and the account. `machine` is
  * `{workspaces: string[], home, hostname}`; `outbound` frames name the
  * workspace `<workspace>`, so a replay with another one still matches.
+ * `replaced`, a Map, collects the account values replaced (value → key).
  */
-export function sanitizeFrame(frame, machine, { outbound = false } = {}) {
+export function sanitizeFrame(frame, machine, { outbound = false, replaced = null } = {}) {
   const workspaces = [...new Set(machine.workspaces.filter(Boolean))].sort((a, b) => b.length - a.length);
   const replaceText = (text) => {
     if (outbound && workspaces.includes(text)) return REPLAY_WORKSPACE;
@@ -92,10 +118,18 @@ export function sanitizeFrame(frame, machine, { outbound = false } = {}) {
     if (machine.home && machine.home.length > 1) out = out.split(machine.home).join(REPLAY_HOME);
     return out;
   };
+  const remember = (value, key) => {
+    if (typeof value === 'string') {
+      if (value.length >= LEAK_MIN_LENGTH && value !== REPLAY_VALUES_BY_KEY[key]) replaced.set(value, key);
+    } else if (value && typeof value === 'object') {
+      for (const item of Object.values(value)) remember(item, key);
+    }
+  };
   const walk = (value, key) => {
-    if (key !== undefined && Object.prototype.hasOwnProperty.call(REPLAY_VALUES_BY_KEY, key)
-      && (typeof value === 'string' || value === null)) {
-      return value === null ? null : REPLAY_VALUES_BY_KEY[key];
+    if (key !== undefined && Object.prototype.hasOwnProperty.call(REPLAY_VALUES_BY_KEY, key)) {
+      if (value === null || value === undefined) return value;
+      if (replaced && LEAK_CHECKED_KEYS.has(key)) remember(value, key);
+      return REPLAY_VALUES_BY_KEY[key];
     }
     if (typeof value === 'string') return replaceText(value);
     if (Array.isArray(value)) return value.map((item) => walk(item));
@@ -105,6 +139,30 @@ export function sanitizeFrame(frame, machine, { outbound = false } = {}) {
     return value;
   };
   return walk(frame);
+}
+
+/**
+ * Sanitize a recording's frames (`{direction, frame}`), then look for every
+ * account value replaced anywhere in the result: one Codex echoes under a key
+ * the table doesn't list (an email in a display name, an account id in a URL)
+ * fails the recording, naming the key, never the value.
+ */
+export function sanitizeFrames(frames, machine) {
+  const replaced = new Map();
+  const out = frames.map(({ direction, frame }) => ({
+    direction,
+    frame: sanitizeFrame(frame, machine, { outbound: direction === 'outbound', replaced }),
+  }));
+  const needles = [...replaced].map(([value, key]) => [JSON.stringify(value).slice(1, -1), key]);
+  out.forEach(({ frame }, index) => {
+    const text = JSON.stringify(frame);
+    for (const [needle, key] of needles) {
+      if (text.includes(needle)) {
+        throw new Error(`frame ${index + 1} (${frame.method || `id ${frame.id}`}) still holds the account's ${key} after scrubbing, so nothing was written. Add the key that carries it to REPLAY_VALUES_BY_KEY in scripts/record-codex-app-server.mjs.`);
+      }
+    }
+  });
+  return out;
 }
 
 function parseArgs(argv) {
@@ -199,14 +257,12 @@ export async function record({ codexPath, scenario, model, workspace, env = proc
         ...(model ? { model } : {}),
       },
     };
-    return [header, ...frames.map(({ direction, frame }) => {
-      const outbound = direction === 'outbound';
-      return {
-        type: outbound ? 'expect_outbound' : 'emit_inbound',
-        label: frame.method || labelOfResponse(frames, frame, direction),
-        frame: sanitizeFrame(frame, machine, { outbound }),
-      };
-    })];
+    const clean = sanitizeFrames(frames, machine);
+    return [header, ...frames.map(({ direction, frame }, index) => ({
+      type: direction === 'outbound' ? 'expect_outbound' : 'emit_inbound',
+      label: frame.method || labelOfResponse(frames, frame, direction),
+      frame: clean[index].frame,
+    }))];
   } finally {
     await client.close({ graceMs: 2000 });
   }

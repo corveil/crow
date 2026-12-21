@@ -24,7 +24,7 @@ import {
 } from './fixtures/codex/replay.mjs';
 import { codexSchema, transcriptSchemaErrors } from './fixtures/codex/schema.mjs';
 import { DEFAULT_TAG, RUNNER_METHODS, pruneBundle } from './scripts/refresh-codex-schemas.mjs';
-import { SCENARIOS, record, sanitizeFrame } from './scripts/record-codex-app-server.mjs';
+import { SCENARIOS, record, sanitizeFrame, sanitizeFrames } from './scripts/record-codex-app-server.mjs';
 
 const MOCK_PEER = fileURLToPath(new URL('./fixtures/codex/mock-peer.mjs', import.meta.url));
 const REPLAY_PEER = fileURLToPath(new URL('./fixtures/codex/replay-peer.mjs', import.meta.url));
@@ -593,6 +593,8 @@ test('serverRequest/resolved: the handler\'s signal aborts, its slot frees, and 
   await settle();
   assert.equal(signal.aborted, true);
   assert.match(signal.reason.message, /resolved item\/commandExecution\/requestApproval itself/);
+  assert.equal(signal.reason.kind, 'resolved'); // not an rpc failure
+  assert.equal(signal.reason.requestId, 7);
   assert.equal(client.activeServerRequests, 0);
   assert.deepEqual(resolvedSeen, [7]); // still delivered
   answer({ decision: 'accept' });
@@ -838,7 +840,9 @@ test('mock peer: serverRequest/resolved aborts the waiting handler, and no answe
   assert.deepEqual(await client.request('mock/serverRequest', {
     id: 'srv-1', method: 'item/tool/requestUserInput', params: question, resolveAfterMs: 20,
   }), { resolved: true });
-  assert.match((await abortedOnce).message, /resolved item\/tool\/requestUserInput itself/);
+  const reason = await abortedOnce;
+  assert.match(reason.message, /resolved item\/tool\/requestUserInput itself/);
+  assert.equal(reason.kind, 'resolved');
   assert.equal(client.activeServerRequests, 0);
   // And an answered one reaches it.
   client.handleRequest('item/commandExecution/requestApproval', () => ({ decision: 'decline' }));
@@ -1046,6 +1050,50 @@ test('recorder: scrubs the workspace, home, host name and account', () => {
       status: { serverName: 'replay-host', installationId: '00000000-0000-4000-8000-000000000000' },
     },
   });
+});
+
+test('recorder: scrubs the ChatGPT account and its routing, account ids and git remotes', () => {
+  const machine = { workspaces: ['/tmp/rec-1'], home: '/Users/someone', hostname: 'someones-mac' };
+  // account/read under the experimental API (rust-v0.166.0's "Selected workspace routing").
+  assert.deepEqual(sanitizeFrame({
+    id: 3,
+    result: {
+      account: { type: 'chatgpt', email: 'someone@example.org', planType: 'team' },
+      workspaceRouting: {
+        chatgptAccountId: 'acct-REAL-1234', backendOrigin: 'https://chatgpt.acme-tenant.example', accountRoutingOverride: 'us_cr',
+      },
+    },
+  }, machine).result.workspaceRouting, {
+    chatgptAccountId: 'replay-chatgpt-account', backendOrigin: 'https://chatgpt.example.com', accountRoutingOverride: 'NO_CONSTRAINT',
+  });
+  // A shape this table doesn't expect goes whole; null stays null.
+  assert.deepEqual(sanitizeFrame({ params: { chatgptAccountId: { id: 'acct-REAL-1234' }, backendOrigin: null } }, machine),
+    { params: { chatgptAccountId: 'replay-chatgpt-account', backendOrigin: null } });
+  // account/rateLimits/read, config/read and a thread's git remote (all in the vendored schema).
+  assert.equal(sanitizeFrame({ id: 4, result: { accountId: 'acct-REAL-1234' } }, machine).result.accountId, 'replay-chatgpt-account');
+  assert.equal(sanitizeFrame({ id: 5, result: { config: { forced_chatgpt_workspace_id: 'ws-REAL-99' } } }, machine)
+    .result.config.forced_chatgpt_workspace_id, 'replay-chatgpt-account');
+  assert.equal(sanitizeFrame({ id: 6, result: { thread: { gitInfo: { originUrl: 'git@github.com:acme/secret.git', branch: 'main' } } } }, machine)
+    .result.thread.gitInfo.originUrl, 'https://example.com/replay/work.git');
+});
+
+test('recorder: an account value left under a key it does not list fails the recording, without printing it', () => {
+  const machine = { workspaces: ['/tmp/rec-1'], home: '/Users/someone', hostname: 'someones-mac' };
+  const frames = [
+    { direction: 'outbound', frame: { id: 3, method: 'account/read', params: { refreshToken: false } } },
+    { direction: 'inbound', frame: { method: 'thread/started', params: { note: 'routed via acct-REAL-1234' } } },
+    { direction: 'inbound', frame: { id: 3, result: { workspaceRouting: { chatgptAccountId: 'acct-REAL-1234' } } } },
+  ];
+  assert.throws(() => sanitizeFrames(frames, machine), (error) => {
+    assert.match(error.message, /frame 2 \(thread\/started\) still holds the account's chatgptAccountId/);
+    assert.doesNotMatch(error.message, /acct-REAL-1234/);
+    return true;
+  });
+  // The replacement itself, and short values like a plan, aren't leaks.
+  const clean = sanitizeFrames([
+    { direction: 'inbound', frame: { id: 3, result: { account: { email: 'replay@example.com', planType: 'pro' }, note: 'a pro plan' } } },
+  ], machine);
+  assert.deepEqual(clean[0].frame.result, { account: { email: 'replay@example.com', planType: 'unknown' }, note: 'a pro plan' });
 });
 
 test('recorder: recording a replayed Codex writes back the transcript it played', async () => {

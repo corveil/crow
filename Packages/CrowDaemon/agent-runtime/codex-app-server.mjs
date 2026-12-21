@@ -199,6 +199,9 @@ const ENUM_SETS = Object.fromEntries(Object.entries(KNOWN_ENUMS).map(([k, v]) =>
  * - `retired`: the process was retired, by a timeout, a refused version or
  *   `retire()` (`cause`): what other pending requests and later calls fail with.
  * - `closed`: `close()` ended the client.
+ * - `resolved`: Codex settled a server request itself (`serverRequest/resolved`)
+ *   while its handler waited: the reason the handler's signal aborts with
+ *   (`method`, `requestId`). Nothing failed; the answer is no longer wanted.
  * - `not_initialized`: a request before `initialize()`.
  * - `encode`: the params can't be sent as JSON.
  */
@@ -770,7 +773,7 @@ export function createCodexAppServerClient(options) {
     const entry = active.get(key);
     if (!entry) return;
     active.delete(key);
-    entry.controller.abort(new CodexAppServerError('rpc', `Codex resolved ${entry.method} itself`, {
+    entry.controller.abort(new CodexAppServerError('resolved', `Codex resolved ${entry.method} itself`, {
       method: entry.method, requestId,
     }));
     debug('Codex resolved a server request itself', { method: entry.method, id: requestId });
@@ -891,7 +894,8 @@ export function createCodexAppServerClient(options) {
    * Answer one server-request method, or every unhandled one with '*'.
    * `handler(params, {id, method, signal})` returns (or resolves to) the
    * result; throw a CodexRpcError to answer with an error. `signal` aborts when
-   * Codex resolves the request itself or the client ends. A handler that sends
+   * Codex resolves the request itself (`reason.kind` is `resolved`) or the
+   * client ends (`reason` is what ended it). A handler that sends
    * something (a `turn/interrupt`) should listen to `signal` first: over
    * in-process streams the resolution can arrive inside that send.
    */
