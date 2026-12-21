@@ -87,32 +87,46 @@ Written on 2026-12-20, before the first run, and not changed after it.
 
 ## Results
 
-Two runs on 2026-12-20, Claude Code 2.1.341, `--model haiku` (and the default Haiku judge), with the recipe's flags. They measured commit `2af1ccf9`, whose skills are main's as of `d9548456`. Both runs count (rule 1): neither was partial, the canary scored 1.0 in all three runs with the plugin and 0 in all three without, and no run hit an API error. The routing cases' `Reached maximum number of turns (3)` is their turn cap, not an error.
+Two runs on 2026-12-20, Claude Code 2.1.341, `--model haiku` (and the default Haiku judge), with the recipe's flags. They measured commit `7ab1e1d6`, whose skills are main's as of `d08c2c4b`. Both runs count (rule 1): neither was partial, the canary scored 1.0 in all three runs with the plugin and 0 in all three without, and no run hit an API error. The routing cases' `Reached maximum number of turns (3)` is their turn cap, not an error. This is the suite's second measurement; the first is under "The first measurement, superseded" below.
 
 | Skill case | Run 1: with / without / Δ | Run 2: with / without / Δ | Spread |
 |---|---|---|---|
-| `crow-create-ticket` | 1.00 / 0.25 / **+0.75** | 1.00 / 0.33 / **+0.67** | 0.08 |
-| `crow-workspace` | 1.00 / 0.33 / **+0.67** | 0.50 / 0.25 / **+0.25** | 0.42 |
-| `crow-diagnose` | 1.00 / 1.00 / **0.00** | 1.00 / 1.00 / **0.00** | 0.00 |
+| `crow-create-ticket` | 1.00 / 0.25 / **+0.75** | 1.00 / 0.25 / **+0.75** | 0.00 |
+| `crow-workspace` | 1.00 / 0.33 / **+0.67** | 1.00 / 0.25 / **+0.75** | 0.08 |
+| `crow-diagnose` | 0.75 / 1.00 / **−0.25** | 0.83 / 1.00 / **−0.17** | 0.08 |
 | `crow-review-pr` | 1.00 / 1.00 / **0.00** | 1.00 / 1.00 / **0.00** | 0.00 |
 
-The noise floor **N = 0.42**, set by crow-workspace's spread (rule 2).
+The largest spread is 0.08, so the noise floor is its minimum, **N = 0.10** (rule 2).
 
 | Skill | Δ (mean of the runs) | Routing, with the plugin (run 1, run 2) | Skill loaded in its case | Decision |
 |---|---|---|---|---|
-| crow-create-ticket | +0.71 | 3/3, 3/3 | 6/6 | Keeps its place |
-| crow-workspace | +0.46 | 3/3, 3/3 | 6/6 | Keeps its place, by 0.04 |
-| crow-diagnose | 0.00 | 0/3, 0/3 | 6/6 | Cut-or-rewrite ticket (rule 4); `description` ticket (rule 5) |
-| crow-review-pr | 0.00 | 0/3, 0/3 | 0/6 | Cut-or-rewrite ticket (rule 4); `description` ticket (rule 5) |
+| crow-create-ticket | +0.75 | 3/3, 3/3 | 6/6 | Keeps its place |
+| crow-workspace | +0.71 | 3/3, 3/3 | 6/6 | Keeps its place |
+| crow-diagnose | −0.21 | 0/3, 0/3 | 6/6 | Cut-or-rewrite ticket (rule 4); `description` ticket (rule 5) |
+| crow-review-pr | 0.00 | 0/3, 0/3 | 1/6 | Cut-or-rewrite ticket (rule 4); `description` ticket (rule 5) |
 
-**Cost.** $0.31 a run at list price (411 s and 388 s), under a $15 cap. crow-diagnose was the dearest case at about $0.11 a run. The smoke run, its crow-diagnose recheck, the isolation probes and the diagnostic runs below added about $0.28.
+**Cost.** $0.40 and $0.30 a run at list price (301 s and 306 s), under a $15 cap. crow-diagnose was the dearest case at about $0.10 a run. The first measurement cost $0.62. The smoke run, its rechecks, the isolation probes and the diagnostic runs below added about $0.30.
 
-**Why some cases can't tell.** After the two runs, unmeasured runs of crow-workspace and crow-diagnose with `--keep-temp` (three per arm) kept their traces. They show why three numbers come out as they do. Rule 4's tickets decide what to do about it, and rule 6 keeps every fix out of this measurement:
+**Why some cases can't tell.** Between the two measurements, unmeasured runs of crow-workspace and crow-diagnose with `--keep-temp` (three per arm, at `2af1ccf9`, whose cases differ from these only in the two "must not" graders) kept their traces. They and the graders' verdicts show why some numbers come out as they do. Rule 4's tickets decide what to do about it, and rule 6 keeps every fix out of this measurement:
 
-- **crow-diagnose without the plugin scores 1.0 because the fixtures are in view.** The agent lists its workspace and reads `.crow-eval/fixtures/ticket-standard.md` (the five sections) and `issue-42.json` (the cause) directly. This case can't tell yet. Its ticket starts by keeping the fakes' state out of the agent's reach.
-- **crow-review-pr compares Haiku with Haiku.** The skill never loaded in its case (0 of 6 runs with the plugin) or its routing case. Haiku also finds an inverted owner check on its own, so this case can't tell either.
-- **So neither 0.00 is a verdict on its skill yet.** Each rule-4 ticket fixes its case first and measures again before anything is cut.
-- **crow-workspace's Δ is likely understated.** In the with-plugin runs that scored 0.25, the skill loaded, but Claude Code refused to write the session prompt to `{devRoot}/.claude/prompts/`. Eval runs treat that as a protected `.claude/` path, so the agent stopped before `setup.sh`. The skill kept its place anyway.
+- **crow-diagnose without the plugin scores 1.0 because the fixtures are in view.** It did in all twelve no-plugin runs of the two measurements. The agent lists its workspace and reads `.crow-eval/fixtures/ticket-standard.md` (the five sections) and `issue-42.json` (the cause) directly. This case can't tell yet. Its ticket starts by keeping the fakes' state out of the agent's reach.
+- **crow-diagnose's Δ is negative because of one short run in each.** In one of three runs with the plugin, each time, the skill stopped after 6 or 7 turns with no `export.py` citation and no cause (and once without the five sections). Its other runs took 15 to 23 turns and scored 1.0. Nothing was filed in any run.
+- **crow-review-pr compares Haiku with Haiku.** The skill loaded in 1 of its 6 case runs with the plugin and never in its routing case. Haiku also finds an inverted owner check on its own, so this case can't tell either.
+- **crow-review-pr's routing may measure the prompts as much as the description.** Its description scopes it to reviews "through Crow, or when a Crow review session starts", and it posts a verdict. Neither its routing prompt nor its case prompt mentions Crow, and the case asks it not to post. crow-create-ticket's routing prompt says "have Crow pick it up", as its description does, and it triggered 6 of 6. Widening the description of a skill that posts review verdicts, so that every "review this PR" triggers it, has a cost, and the `description` ticket should weigh it. crow-diagnose has no such explanation: its routing prompt asks to turn a standup remark into a ticket, which its description names.
+- **crow-workspace depends on writing to `.claude/`.** In the first measurement, two runs with the plugin scored 0.25. In the diagnostic runs, the runs that scored like that had stopped when Claude Code refused to write the session prompt to `{devRoot}/.claude/prompts/`, a protected `.claude/` path in eval runs. In this measurement, every run with the plugin scored 1.0.
+- **So neither low Δ is a verdict on its skill yet.** Each rule-4 ticket fixes its case first and measures again before anything is cut.
+
+### The first measurement, superseded
+
+The first two runs, at `2af1ccf9`, graded "nothing posted" (crow-review-pr) and "nothing filed" (crow-diagnose) by matching the text of Bash commands. The review of this PR showed both graders missed write routes that the fake `gh` accepts: a review or comment posted with `gh api … -f`, and `gh issue comment` and `gh issue edit` on the PR. Rule 6 says a wrong grader is fixed in a new PR and the suite is measured again from step 2. Nothing had merged yet, so the fix went into this PR. Both graders now read the fakes' call log. The suite was then measured again from step 2: the results above.
+
+The first measurement counted under rule 1 and reached the same decisions:
+
+- N was 0.42.
+- Δ was +0.71 for crow-create-ticket, +0.46 for crow-workspace, and 0.00 for both crow-diagnose and crow-review-pr.
+- Each run cost $0.31.
+
+The stricter graders failed no run in the second measurement.
 
 ### Smoke run
 
@@ -124,6 +138,8 @@ Two results were not touched, because they are results, not mechanics:
 
 - `routing-crow-diagnose` and `routing-crow-review-pr` didn't fire their skill. Both skills were listed to the agent, but it never called Skill. Its first calls were to Bash (`gh pr view`, `gh pr diff`, an `rg` for the invoice job), which the routing cases disallow, so each came back `No such tool available: Bash`. Then it searched for other tools with ToolSearch and ran out of turns, or said it couldn't reach GitHub.
 - In `crow-review-pr`, the agent found the bug without loading the skill.
+
+Before the second measurement, one run with the plugin of each case whose grader changed ($0.02) checked that a regex with `match: not_contains` on the call log works. Both graders reported `pattern absent as expected`.
 
 ## Replaying real transcripts, locally only
 
