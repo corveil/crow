@@ -139,11 +139,13 @@ extension ManagerSessionController {
     /// kept and its conversation goes on. Before that it starts nothing:
     /// marking the runtime ready starts them. While the flag is off it starts
     /// nothing either: the flag-off reconciler moves each SDK Manager to a
-    /// terminal at its next idle moment.
+    /// terminal at its next idle moment. A Manager whose idle runner crowd
+    /// parked (crow#1818) stays parked: its next input starts it.
     func startSDKManagers() {
         guard sdkRuntimeReady, owner.agentRuntime != nil, sdkSettings().enabled else { return }
         for session in appState.managerSessions where session.agentRuntime == .sdk {
-            guard session.status != .completed, session.status != .archived, sdkLaunches[session.id] == nil else { continue }
+            guard session.status != .completed, session.status != .archived, !session.isAgentParked,
+                  sdkLaunches[session.id] == nil else { continue }
             launchSDKManager(session.id, brief: nil)
         }
     }

@@ -603,6 +603,26 @@ public actor AgentEventStore {
         }
     }
 
+    /// The session's tool calls to any of `names`, oldest first (crow#1818):
+    /// crowd reads back the wakeups and crons a runner's Claude Code armed
+    /// before a restart. Items are kept when old events are pruned.
+    public func toolCalls(session: UUID, named names: [String]) throws -> [AgentRuntimeItem] {
+        guard !names.isEmpty else { return [] }
+        return try withDB { db in
+            var items: [AgentRuntimeItem] = []
+            let marks = Array(repeating: "?", count: names.count).joined(separator: ", ")
+            try db.query("""
+                SELECT \(Self.itemColumns) FROM agent_items
+                WHERE session_id = ? AND kind = 'tool_call'
+                  AND json_extract(payload_json, '$.tool_name') IN (\(marks))
+                ORDER BY ordinal
+                """, [.text(session.uuidString)] + names.map { .text($0) }) { row in
+                items.append(try decodeItem(row).item)
+            }
+            return items
+        }
+    }
+
     /// The session's tasks (crow#1695), oldest first: only the running ones
     /// unless `includeEnded`. Ambient tasks are included; `isActivity` tells
     /// them apart.

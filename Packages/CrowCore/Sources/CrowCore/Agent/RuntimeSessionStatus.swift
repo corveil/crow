@@ -20,6 +20,11 @@ public enum RuntimeRunnerPhase: String, Sendable, Equatable {
     case starting
     /// Up: connected, or reconnecting while its process lives.
     case live
+    /// No runner serves the session because crowd parked it while it was idle
+    /// (crow#1818): the next input that must reach the agent starts one on
+    /// the same conversation. It reads as a live runner's idle session does,
+    /// never as `exited`.
+    case parked
 }
 
 /// What a pending request asks of the operator, as `attention` names it.
@@ -152,6 +157,11 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
     /// | Latest run completed | done | – | idle |
     /// | Interrupted, cancelled, or no run yet | idle | – | idle |
     ///
+    /// A parked runner (crow#1818) reads through the same rows as a live one
+    /// from "Approval pending" on: a message starts a new runner, so the
+    /// agent takes input. crowd parks only a runner with no run active, no
+    /// request open and no background work, so it reads `idle` in practice.
+    ///
     /// Background work is a live task that outlived its turn: a background
     /// command or subagent (``AgentTaskKind/keepsSessionWorking`` says which
     /// kinds). Until the last one ends the session reads `working` and flags
@@ -185,7 +195,7 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
             out.agentState = .starting
             out.workingSince = nil
             return out
-        case .live:
+        case .live, .parked:
             break
         }
 
@@ -309,9 +319,13 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
         return completed > seenAt
     }
 
-    /// A runner is up to take input: what the PR automation gates call a
-    /// launched agent.
+    /// A runner is up to take input.
     public var runnerIsLive: Bool { runner == .live }
+
+    /// The agent takes a prompt now, what the PR automation gates call a
+    /// launched agent: a runner is up, or crowd parked it (crow#1818) and the
+    /// prompt starts a new one.
+    public var agentTakesInput: Bool { runner == .live || runner == .parked }
 
     /// `requests` still pending, the one the status names first, in the
     /// projection's order (``AgentProjection/namesFirst(_:_:)``). Ties keep

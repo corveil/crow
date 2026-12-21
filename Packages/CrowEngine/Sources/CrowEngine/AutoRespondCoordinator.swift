@@ -706,6 +706,15 @@ public final class AutoRespondCoordinator {
         inFlight[sessionID]?.prompt.reason
     }
 
+    /// Whether a prompt for the session's agent keeps its idle runner up
+    /// (crow#1818): one in flight, or one held for a reason other than the
+    /// runner (a request, the usage limit, an earlier prompt ahead of it).
+    /// Parking would only delay those. A prompt held for the runner itself
+    /// doesn't count: a parked session's runner starts for it.
+    public func keepsRunnerUp(sessionID: UUID) -> Bool {
+        inFlight[sessionID] != nil || held[sessionID]?.contains { $0.reason != .runnerDetached } == true
+    }
+
     /// Sessions with anything held or in flight.
     public var sessionsWithHeldPrompts: Set<UUID> {
         Set(held.keys).union(inFlight.keys)

@@ -559,6 +559,17 @@ console.log('\nSidebar signature ignores idle_seconds (crow#1799):');
   check('Agent exited over an unseen completion',
     pills(sdkRow({ ...STATES[5][3], ...EXITED }))[0].textContent === 'Agent exited');
 
+  // crow#1818: crowd parked the idle runner. It reads `idle`, and even a row
+  // that still says `exited` (an older crowd) draws no Agent exited pill.
+  console.log('\nparked runner');
+  const PARKED_AT = '2026-12-20T10:00:00.000Z';
+  row = sdkRow({ agent_state: 'idle', activity: 'done', parked_at: PARKED_AT });
+  check('a parked session shows no Agent exited pill',
+    pills(row).every(p => p.textContent !== 'Agent exited') && dotOf(row).style.background !== 'var(--red)');
+  check('parked_at wins over an exited agent_state',
+    T.sdkStatusPill({ ...SDK, ...EXITED, parked_at: PARKED_AT }, NOW) === null
+    && !T.sessionRow({ ...SESSION, ...EXITED, parked_at: PARKED_AT }).querySelector('.agent-exited-badge'));
+
   console.log('\nidle, interrupted and seen');
   row = sdkRow({});
   check('an idle SDK row has no pill and a plain green dot',

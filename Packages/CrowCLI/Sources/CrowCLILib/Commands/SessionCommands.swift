@@ -214,6 +214,16 @@ public struct GetSession: ParsableCommand {
         commandName: "get-session",
         abstract: "Get session details",
         discussion: """
+            Prints the session as JSON: its status, agent, ticket and timestamps, and \
+            whether its agent takes input (agent_state, last_prompt_at, \
+            agent_terminal_id). A session on the SDK runtime also carries its runtime \
+            fields (pending_request, doing_now, background_tasks, ...) and parked_at: \
+            when Crow parked the session's idle runner to free its memory (the \
+            threads.idlePark trial), or null when it isn't parked. A parked session \
+            reads agent_state idle, and the next input that must reach its agent \
+            starts a runner that resumes the conversation. docs/cli-reference.md \
+            describes every field.
+
             parent_session_id is the session that spawned this one, or null. While the \
             threads.lineage trial flag is on, crowd records it once at creation: the \
             session whose $CROW_SESSION_ID new-session, create-manager, start-review, \

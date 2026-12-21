@@ -786,6 +786,8 @@ public enum MCPToolCatalog {
         // sessions' rows don't, and `pick` copies only what a row has.
         "pending_request", "doing_now", "running_subagents", "background_tasks", "last_error_class",
         "working_since", "latest_run_completed_at", "unseen_completion",
+        // When crowd parked the session's idle runner (crow#1818).
+        "parked_at",
     ]
 
     /// Every `list-tickets` field except `body`.
