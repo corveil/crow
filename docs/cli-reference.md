@@ -1795,12 +1795,47 @@ crow machine show | jq '.destinations[] | {base_url, last_ok_at, last_error, pau
    {"base_url": "https://corveil.example", "workspaces": ["RadiusMethod"],
     "last_ok_at": "2026-12-20T15:42:00Z", "last_attempt_at": "2026-12-20T15:42:00Z",
     "last_error": null, "consecutive_failures": 0,
-    "next_attempt_at": "2026-12-20T15:42:30Z", "paused": null}]}
+    "next_attempt_at": "2026-12-20T15:42:30Z", "paused": null}],
+ "fleet": {
+   "flag": {"key": "machines.fleet", "on": true},
+   "debounce_seconds": 15, "keep_alive_seconds": 300,
+   "destinations": [
+     {"base_url": "https://corveil.example", "workspaces": ["RadiusMethod"],
+      "last_ok_at": "2026-12-20T15:41:52Z", "last_attempt_at": "2026-12-20T15:41:52Z",
+      "last_error": null, "consecutive_failures": 0, "next_attempt_at": null,
+      "paused": null, "sessions_sent": 4, "content_dropped": false}]}}
 ```
 
 - `destinations` is empty while `machines.identity` is off: crowd sends nothing then.
 - `paused` is `feature_disabled` when Corveil's machine registry is off for the key's organization, or `conflict` when another member already registered this id. A paused destination waits until the flag or its own workspaces' config changes, or crowd restarts; a `feature_disabled` one is also checked once an hour (`next_attempt_at`), so it resumes on its own when the organization turns the registry on.
 - Failures back off from 60 s to 15 minutes; `consecutive_failures` and `next_attempt_at` show where it stands. No key is ever printed.
+- `fleet` is the live-state push (crow#1825, the `machines.fleet` trial flag): one row per destination, with how many sessions the last accepted snapshot carried and whether its content fields had to be dropped to fit. Its `destinations` are empty while the flag is off.
+
+#### `crow machine fleet-preview`
+
+While the `machines.fleet` trial flag is on (it needs `machines.identity` on too), crowd sends each Corveil destination a snapshot of its own workspaces' live sessions within 15 s of a change, and every 5 minutes anyway: activity, stuck reasons, ticket and PR, and, scrubbed, what each one waits on. `fleet-preview` prints exactly the body the next push to one destination would send, and sends nothing. It works with the flag off, so you can read what would go before turning it on. Local-only. Every field is listed in [the session-log collector](session-log-collector.md#live-state-crow1825).
+
+```bash
+crow machine fleet-preview                                   # the only destination
+crow machine fleet-preview --workspace RadiusMethod          # the destination that workspace uploads to
+crow machine fleet-preview --destination https://corveil.example | jq '.sessions[] | {name, activity, stuck_reasons}'
+```
+
+```json
+{"sessions": [
+   {"session_uid": "1A2B3C4D-5E6F-4A7B-8C9D-0E1F2A3B4C5D", "name": "crow-1825-live-state-push",
+    "kind": "work", "status": "active", "agent_kind": "claude-code",
+    "activity": "waiting_input", "stuck_reasons": ["waiting_on_input"],
+    "repo": "corveil/crow", "workspace": "RadiusMethod",
+    "last_activity_at": "2026-12-20T15:41:40Z",
+    "pending_request": {"kind": "user_input", "title": "Which base branch?",
+                        "options": [{"label": "main", "recommended": true}, {"label": "release", "recommended": false}]}}],
+ "pages": [],
+ "reviews": []}
+```
+
+- stdout is the body alone; stderr says which destination it is for, its size, and whether content fields were dropped to fit Corveil's caps (300 sessions, 256 KB) or the flag is off.
+- With several destinations, pick one with `--destination <base URL>` or `--workspace <name>`; otherwise it fails and lists them.
 
 #### `crow machine label`
 

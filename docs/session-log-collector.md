@@ -409,6 +409,132 @@ Its metric: of the session-log uploads that carry a `machine_id`, the share
 Corveil links to a registered machine, and heartbeat failures per day (each failure is one `[machine] heartbeat to … failed`
 line in crowd's log). The `machines.*` flags that follow need this one on.
 
+## Live state (crow#1825)
+
+Corveil's Crows page shows what every machine's sessions are doing right now.
+While the `machines.fleet` [trial flag](trial-flags.md) is on, crowd sends each
+Corveil destination a snapshot of its sessions within 15 s of a change. The flag
+is off by default and needs `machines.identity` on, since the snapshot is filed
+under the machine id.
+
+**The opt-in.** The destinations are the heartbeat's: the `(base URL, key)` of
+each workspace with `uploadSessionLogs` on, resolved as an upload resolves it.
+Each destination gets only its own workspaces' sessions, by log sync's rule:
+
+- a work, review or job session belongs to the workspace folder its worktree
+  sits in under the development root (matched case-insensitively against the
+  configured workspaces);
+- an extra Manager belongs to the workspace it is tagged with.
+
+The primary Manager, an untagged Manager, a session under `crow-reviews/`, and
+every session of a workspace that doesn't upload session logs go nowhere. Two
+workspaces on one gateway share a destination and one snapshot. Use one key per
+org: two keys for the same org at one base URL are two destinations, and since
+Corveil reads a session missing from a snapshot as ended, each would end the
+other's sessions.
+
+**The request.** `PUT {base}/api/crow/machines/{machine_id}/sessions`, the key
+in `Authorization: Bearer`. The whole snapshot each time:
+
+```json
+{
+  "sessions": [
+    {
+      "session_uid": "1A2B3C4D-…",
+      "name": "crow-1825-live-state-push",
+      "kind": "work",
+      "status": "active",
+      "agent_kind": "claude-code",
+      "activity": "needs_approval",
+      "stuck_reasons": ["waiting_on_input"],
+      "ticket_url": "https://github.com/corveil/crow/issues/1825",
+      "pr_url": "https://github.com/corveil/crow/pull/1900",
+      "repo": "corveil/crow",
+      "workspace": "RadiusMethod",
+      "parent_session_uid": "…",
+      "working_since": "2026-12-21T15:02:11Z",
+      "last_activity_at": "2026-12-21T15:09:40Z",
+      "pending_request": {
+        "kind": "command",
+        "title": "Run the daemon tests",
+        "options": [{"label": "Yes", "recommended": true}, {"label": "No", "recommended": false}],
+        "grants": [{"tool": "Bash", "target": "swift test --package-path Packages/CrowDaemon"}]
+      },
+      "doing_now": "Running the fleet push tests"
+    }
+  ],
+  "pages": [{"title": "Backlog brief", "url": "https://claude.ai/…", "waiting": 3}],
+  "reviews": [{"url": "https://github.com/…/pull/12", "title": "…", "repo": "owner/repo", "requested_at": "2026-12-21T14:00:00Z"}]
+}
+```
+
+Per session:
+
+| Field | What it is |
+|---|---|
+| `session_uid` | Crow's session id, the same one session-log uploads carry |
+| `name`, `kind`, `status`, `agent_kind` | as `crow list-sessions` has them |
+| `activity` | `working`, `waiting_input`, `needs_approval`, `idle` or `done` (below) |
+| `stuck_reasons` | the reasons `list_stuck_sessions` gives: `waiting_on_input`, `idle_too_long` (an hour), `checks_failing`, `auto_merge_stuck`, `auto_rebase_stuck`; empty once done |
+| `ticket_url`, `pr_url`, `repo` | the session's ticket, its PR (the live PR link, else its `pr` link) and repo |
+| `workspace` | the workspace the opt-in matched |
+| `parent_session_uid` | the session that spawned it, if any |
+| `working_since` | while working: when the turn started |
+| `last_activity_at` | the latest of the last prompt, turn start, turn end and request |
+| `pending_request.kind` | while it waits: `user_input`, `command`, `file_change`, `file_read`, `mcp_elicitation` or `permission` |
+| `pending_request.title`, `.options`, `.grants` | content: the question or what the tool would do, its options (the recommended one marked), and each tool with its target (a command, a file, a URL) |
+| `doing_now` | content: what an SDK session says it is doing |
+
+A field with no value is left out. `activity` is `done` for a completed or
+archived session; `needs_approval` or `waiting_input` while the agent waits on a
+person (a question or a form is input, anything else an approval; with no
+request in hand, a permission prompt is an approval and anything else input);
+`working` while a turn runs; `idle` otherwise. A request whose agent exited is
+not sent.
+
+`pages` lists the decision pages the sent sessions registered (`crow page`),
+each with its title, URL and the number of items waiting on a person (at most
+100). `reviews` lists the PRs in the destination's workspaces' repos that wait
+on this user's review (`crow list-reviews`), with URL, title, repo and when the
+review was requested (at most 200). Either section is left out when crowd
+couldn't read it; Corveil ignores the sections it doesn't store.
+
+**Scrubbing.** Every string in the snapshot goes through the `ActivityScrubber`
+the MCP tools use, with every destination's key added: a gateway key anywhere is
+redacted, the session's worktree path reads `<worktree>`, and the home directory
+reads `~`. No key reaches a log line either.
+
+**When.**
+
+- After a change (`EventHub`'s `changed` frame: a store write, an SDK session's
+  status, the board poll), at most one snapshot per 15 s. A destination whose
+  body didn't change since Corveil last took it is skipped.
+- Every 5 minutes anyway, as a keep-alive. Corveil shows a machine's sessions
+  as stale after 11 minutes without a snapshot.
+- A failure backs off as the heartbeat does (60 s, doubling to 15 minutes); a
+  401 has the keys read again. `feature_disabled` (the Crows page is off for the
+  key's org) pauses the destination, logged once, with one check an hour; a flag
+  or workspace change lifts it.
+- A pass that can't read the sessions sends nothing, rather than a snapshot that
+  would end them all. With the flag off nothing is sent; Corveil lets the last
+  snapshot go stale.
+
+**Caps.** Corveil takes at most 300 sessions and 256 KB. Over that, crowd drops
+the content fields first (every session's `doing_now` and the request's title,
+options and grants; the request's `kind` stays), then `pages` and `reviews`,
+then the sessions that need a person least (`done`, then `idle`, then
+`working`). It logs once what it dropped.
+
+**Look before it goes.** `crow machine fleet-preview [--destination <base URL>]
+[--workspace <name>]` prints exactly the body the next push to that destination
+would send, and sends nothing. It works with the flag off, so you can read it
+before turning the flag on. `crow machine show` has a `fleet` block with each
+destination's `last_ok_at`, `last_error`, `paused`, `sessions_sent` and
+`content_dropped`.
+
+**The trial.** `machines.fleet` is a trial owned by `dgershman`. Its metric: on
+how many days of the trial someone opened Corveil's Crows page.
+
 ## Depends on
 
 - The artifact contract + upload endpoint, [#2426](https://github.com/corveil/corveil/issues/2426)

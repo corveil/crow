@@ -139,7 +139,8 @@ extension ExperimentSpec {
 public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
     public static let all: [ExperimentSpec] = [
-        .threadsInbox, .threadsIdlePark, .threadsLineage, .machinesIdentity, .sessionAutonomy, .threadsSettle, .machinesDispatch,
+        .threadsInbox, .threadsIdlePark, .threadsLineage, .machinesIdentity, .machinesFleet, .sessionAutonomy,
+        .threadsSettle, .machinesDispatch,
     ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it
@@ -226,4 +227,22 @@ extension ExperimentSpec {
         metric: "Of the session-log uploads that carry a machine_id, the share Corveil links to a registered machine; and heartbeat failures per day.",
         scope: .global,
         issue: 1821)
+
+    /// crow#1825: push each opted-in session's live state to Corveil, for its
+    /// Crows page (the fleet view).
+    ///
+    /// While on, and while ``machinesIdentity`` is on too (the push needs the
+    /// machine registered), crowd sends `PUT {base}/api/crow/machines/{id}/sessions`
+    /// to each Corveil destination of the workspaces that upload session logs:
+    /// within 15 s of a change, and every 5 minutes as a keep-alive. Only the
+    /// sessions, decision pages and reviews of that destination's own
+    /// workspaces go to it. ``FleetPush/isOn(in:)`` reads both flags.
+    public static let machinesFleet = ExperimentSpec(
+        key: "machines.fleet",
+        summary: "Push each opted-in workspace's live sessions (activity, stuck reasons, what each waits on) "
+            + "to Corveil's Crows page, within 15 s of a change. Needs machines.identity on.",
+        owner: "dgershman",
+        metric: "On how many days of the trial someone opened Corveil's Crows page.",
+        scope: .global,
+        issue: 1825)
 }

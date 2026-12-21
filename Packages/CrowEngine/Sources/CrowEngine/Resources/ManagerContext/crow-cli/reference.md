@@ -562,9 +562,12 @@ This install's machine id (crow#1821): minted once into `machine.json` in Applic
 ```
 crow machine show                               → {machine_id, label, label_source: host_name|custom, flag:{key, on}, interval_seconds, destinations:[{base_url, workspaces, last_ok_at, last_attempt_at, last_error, consecutive_failures, next_attempt_at, paused: null|feature_disabled|conflict}]}
 crow machine label "<name>" | --clear           → same JSON; local-only; --clear goes back to the short host name
+crow machine fleet-preview [--destination <base URL>] [--workspace NAME]
+                                                → the exact {sessions, pages, reviews} body the next live-state push sends there; sends nothing; local-only
 ```
 
 - `destinations` is `[]` while the flag is off. A `paused` destination waits until the flag or its own workspaces' config changes, or crowd restarts; `feature_disabled` is also checked hourly.
+- Live state (crow#1825): while `machines.fleet` (and `machines.identity`) is on, each destination gets its own workspaces' sessions within 15 s of a change and every 5 minutes. `machine show` adds `fleet:{flag, debounce_seconds, keep_alive_seconds, destinations:[{base_url, workspaces, last_ok_at, last_error, paused, sessions_sent, content_dropped, …}]}`. `fleet-preview` works with the flag off; with several destinations it needs `--destination` or `--workspace`.
 
 ## Dispatch
 

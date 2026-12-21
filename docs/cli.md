@@ -131,6 +131,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow machine dispatch disable`](#crow-machine-dispatch-disable) | Stop taking dispatched sessions (the allowlists are kept for the next enable) |
 | [`crow machine dispatch enable`](#crow-machine-dispatch-enable) | Let this machine take dispatched sessions for some workspaces and kinds |
 | [`crow machine dispatch show`](#crow-machine-dispatch-show) | Show the opt-in, the poller's state, runs waiting for approval and recent runs |
+| [`crow machine fleet-preview`](#crow-machine-fleet-preview) | Print exactly what the next live-state push to Corveil would send, without sending it |
 | [`crow machine label`](#crow-machine-label) | Name this machine in Corveil, or go back to the host name |
 | [`crow machine show`](#crow-machine-show) | Show the machine id, the label and each heartbeat destination's last result |
 | [`crow machines`](#crow-machines) | Your machines registered in Corveil |
@@ -2180,12 +2181,12 @@ Live: the collector re-reads config each tick, so changes apply within a few min
 This machine's identity: its machine id, its label and its Corveil heartbeat.
 
 ```
-crow machine <show|label|dispatch>
+crow machine <show|label|fleet-preview|dispatch>
 ```
 
 crowd mints a machine id once per install and keeps it in machine.json in Application Support, checked against a hash of this machine's hardware UUID on every start: a copy from another machine gets a new id. The raw hardware UUID is never stored or sent. While the machines.identity trial flag is on (crow flag on machines.identity), crowd registers the machine with each Corveil destination of the workspaces that upload session logs, with a heartbeat every 30 s, and each session-log upload carries the machine id.
 
-Subcommands: [`show`](#crow-machine-show), [`label`](#crow-machine-label), [`dispatch`](#crow-machine-dispatch).
+Subcommands: [`show`](#crow-machine-show), [`label`](#crow-machine-label), [`fleet-preview`](#crow-machine-fleet-preview), [`dispatch`](#crow-machine-dispatch).
 
 ---
 
@@ -2273,6 +2274,23 @@ crow machine dispatch show
 ```
 
 Prints {machine_id, label, flag, identity_flag_on, enabled, settings, active, idle_reason, destinations, pending_approvals, in_flight, recent}. idle_reason says why nothing is polled (a flag off, or dispatch not enabled). Each recent run has its state: starting, started, completed, failed, refused or declined.
+
+---
+
+## `crow machine fleet-preview`
+
+Print exactly what the next live-state push to Corveil would send, without sending it.
+
+```
+crow machine fleet-preview [--destination <destination>] [--workspace <workspace>]
+```
+
+While the machines.fleet and machines.identity trial flags are on, crowd pushes each Corveil destination a snapshot of its own workspaces' live sessions (only workspaces with Upload session logs on), the decision pages they registered and the reviews waiting on you, within 15 s of a change and every 5 minutes. This prints the next body for one destination as JSON: {sessions, pages, reviews}. A line on stderr names the destination and says whether the flag is on; it works with the flag off, so you can look first. With several destinations, pick one with --destination or --workspace. Local-only: run it on the machine itself.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--destination` | `<destination>` | no | The destination's base URL, as in crow machine show |
+| `--workspace` | `<workspace>` | no | Pick the destination this workspace uploads to |
 
 ---
 

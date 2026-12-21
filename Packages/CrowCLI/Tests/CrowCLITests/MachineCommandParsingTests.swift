@@ -26,3 +26,14 @@ import Testing
 func machineLabelRefusesBadArguments(args: [String]) {
     #expect(throws: (any Error).self) { try MachineLabel.parse(args) }
 }
+
+// MARK: - `crow machine fleet-preview` (crow#1825)
+
+@Test func machineFleetPreviewSendsOnlyTheFiltersGiven() throws {
+    #expect(try Machine.parseAsRoot(["fleet-preview"]) is MachineFleetPreview)
+    #expect(try MachineFleetPreview.parse([]).params() == [:])
+    #expect(try MachineFleetPreview.parse(["--destination", "https://corveil.example"]).params()
+        == ["destination": .string("https://corveil.example")])
+    #expect(try MachineFleetPreview.parse(["--workspace", "RadiusMethod", "--destination", "https://c.example/"]).params()
+        == ["destination": .string("https://c.example/"), "workspace": .string("RadiusMethod")])
+}
