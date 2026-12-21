@@ -645,6 +645,19 @@ struct StartWorkRunnerTests {
         #expect(Self.value(args, "--worktree-path") == "/dev/Corveil/acme-api-45-fix-tab-url-hash")
     }
 
+    /// Review of #1862: a clone outside devRoot stops before setup.sh, which
+    /// would add a worktree that `crow add-worktree` then refuses.
+    @Test func aCloneOutsideDevRootStopsBeforeSetup() async {
+        let fake = FakeStartWorkIO()
+        fake.clones = ["/dev/Corveil": [StartWorkClone(
+            name: "acme-api", path: "/elsewhere/acme-api",
+            remote: StartWorkRemote(host: "github.com", slug: "acme/api"),
+            found: .throughWorktrees(["/dev/Corveil/acme-api-12-old"]))]]
+        let result = await runner(fake).run(StartWorkRequest(url: Self.url))
+        #expect(result["step"] == .string("resolve_workspace"))
+        #expect(fake.setupCalls.isEmpty)
+    }
+
     @Test func aBadRuntimeIsRefused() async {
         let result = await runner(FakeStartWorkIO()).run(StartWorkRequest(url: Self.url, runtime: "docker"))
         #expect(result["step"] == .string("parse_args"))

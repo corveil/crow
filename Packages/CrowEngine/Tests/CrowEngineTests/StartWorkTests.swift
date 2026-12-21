@@ -556,6 +556,57 @@ struct StartWorkTests {
         }
     }
 
+    /// Review of #1862 (Yellow): `crow add-worktree` refuses a `repo_path`
+    /// outside devRoot, after setup.sh already added the worktree. Such a
+    /// clone is never matched, and the error names the bound.
+    @Test func aCloneOutsideDevRootIsNotMatched() throws {
+        let ticket = try StartWork.parseTicketURL("https://github.com/bmlt-enabled/yap/issues/1738")
+        let outside = viaWorktrees("/elsewhere/yap", "git@github.com:bmlt-enabled/yap.git", ["/d/personal/yap-1660-a"])
+        do {
+            _ = try StartWorkPlacement.resolve(
+                ticket: ticket, config: config([Self.personal]), devRoot: "/d", clones: [Self.personal.id: [outside]])
+            Issue.record("a clone outside devRoot must not be placed")
+        } catch let f as StartWorkFailure {
+            #expect(f.step == "resolve_workspace")
+            #expect(f.message.contains(
+                "personal has worktrees of bmlt-enabled/yap (/d/personal/yap-1660-a) whose clone /elsewhere/yap is outside /d"))
+            #expect(!f.message.contains("Clone it into"))
+        }
+        // `/dx` is not under `/d`.
+        let lookalike = viaWorktrees("/dx/yap", "git@github.com:bmlt-enabled/yap.git", ["/d/personal/yap-1-a"])
+        #expect(throws: StartWorkFailure.self) {
+            try StartWorkPlacement.resolve(
+                ticket: ticket, config: config([Self.personal]), devRoot: "/d", clones: [Self.personal.id: [lookalike]])
+        }
+        // One inside devRoot elsewhere is still found beside it.
+        let inside = viaWorktrees("/d/bmlt-enabled/yap", "git@github.com:bmlt-enabled/yap.git", ["/d/personal/yap-2-b"])
+        let placement = try StartWorkPlacement.resolve(
+            ticket: ticket, config: config([Self.personal]), devRoot: "/d", clones: [Self.personal.id: [outside, inside]])
+        #expect(placement.clone.path == "/d/bmlt-enabled/yap")
+    }
+
+    /// Review of #1862 (Yellow): an unreadable worktree is the ticket repo's
+    /// only by Crow's `{repo}-{number}-…` shape, so `api-gateway-1-a` is not
+    /// `api`'s and can't turn "clone it" into "restore that clone".
+    @Test func anotherReposUnreadableWorktreeDoesNotStealTheError() throws {
+        let ticket = try StartWork.parseTicketURL("https://github.com/acme/api/issues/2")
+        let gateway = StartWorkClone(
+            name: "api-gateway-1-a", path: "/d/Radius/api-gateway-1-a", remote: nil,
+            found: .unreadable(worktrees: ["/d/Radius/api-gateway-1-a"]))
+        do {
+            _ = try StartWorkPlacement.resolve(
+                ticket: ticket, config: config([Self.radius]), devRoot: "/d", clones: [Self.radius.id: [gateway]])
+            Issue.record("expected a refusal")
+        } catch let f as StartWorkFailure {
+            #expect(f.message.hasPrefix("No clone of acme/api"))
+        }
+        #expect(StartWorkPlacement.isWorktreeName("api-12-fix", ofRepo: "api"))
+        #expect(StartWorkPlacement.isWorktreeName("API-12", ofRepo: "api"))
+        #expect(!StartWorkPlacement.isWorktreeName("api-gateway-1-a", ofRepo: "api"))
+        #expect(!StartWorkPlacement.isWorktreeName("api-", ofRepo: "api"))
+        #expect(!StartWorkPlacement.isWorktreeName("apix-1", ofRepo: "api"))
+    }
+
     @Test func jiraPrefersItsFolderClone() throws {
         let jira = WorkspaceInfo(name: "Max", taskProvider: "jira", jiraProjectKey: "MAXX", jiraSite: "acme.atlassian.net")
         let ticket = try StartWork.parseTicketURL("MAXX-6859")

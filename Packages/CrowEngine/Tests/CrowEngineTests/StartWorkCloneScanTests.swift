@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import CrowCore
 @testable import CrowEngine
 
 /// crow#1861: the workspace-folder scan follows linked worktrees back to
@@ -87,6 +88,22 @@ final class StartWorkCloneScanTests {
         #expect(found[1] == StartWorkClone(
             name: "yap", path: gone, remote: nil, found: .unreadable(worktrees: ["\(root)/personal/yap-1-a"])))
         #expect(found[2].name == "yap-2-b")
+    }
+
+    /// A real clone path under a symlinked devRoot is re-expressed under the
+    /// devRoot as configured, which is what `crow add-worktree` compares.
+    @Test func aRealPathUnderASymlinkedDevRootIsKept() throws {
+        let real = "\(root)/real-dev"
+        try FileManager.default.createDirectory(atPath: "\(real)/bmlt-enabled/yap", withIntermediateDirectories: true)
+        let link = "\(root)/dev"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: real)
+        let clone = StartWorkClone(
+            name: "yap", path: "\(real)/bmlt-enabled/yap", remote: nil, found: .throughWorktrees(["\(link)/personal/yap-1-a"]))
+        #expect(StartWorkPlacement.underDevRoot(clone, devRoot: link)?.path == "\(link)/bmlt-enabled/yap")
+        #expect(StartWorkPlacement.underDevRoot(clone, devRoot: "\(link)/")?.path == "\(link)/bmlt-enabled/yap")
+        #expect(Validation.isPathWithinRoot("\(link)/bmlt-enabled/yap", root: link))
+        #expect(StartWorkPlacement.underDevRoot(clone, devRoot: real)?.path == clone.path)
+        #expect(StartWorkPlacement.underDevRoot(clone, devRoot: "\(root)/other") == nil)
     }
 
     @Test func aSubmoduleGitFileIsNotAWorktree() throws {

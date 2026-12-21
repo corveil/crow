@@ -44,6 +44,15 @@ public struct StartWorkClone: Equatable, Sendable {
     }
 
     public var isInFolder: Bool { found == .inFolder }
+
+    /// The worktrees in the workspace folder that lead to it; empty for a
+    /// clone in the folder.
+    public var worktrees: [String] {
+        switch found {
+        case .inFolder: return []
+        case .throughWorktrees(let paths), .unreadable(let paths): return paths
+        }
+    }
 }
 
 /// The repo the code lands in: the ticket's own for GitHub and GitLab, the
@@ -98,7 +107,10 @@ public struct StartWorkPlacement: Equatable, Sendable {
     /// A workspace folder leads to a clone either by holding it or by holding
     /// linked worktrees of it (crow#1861). Within one workspace a clone in
     /// the folder wins over one found through worktrees; across workspaces
-    /// the order above is unchanged.
+    /// the order above is unchanged. A clone found through worktrees must
+    /// sit under `devRoot`, as `crow add-worktree` requires of `repo_path`:
+    /// one outside it is never matched, and the error names it before
+    /// `setup.sh` could create a worktree that `add-worktree` then refuses.
     ///
     /// - Parameter clones: each workspace's clones, by workspace id, as
     ///   `StartWorkCloneScan.scan` lists them (unreadable entries included).
@@ -106,7 +118,17 @@ public struct StartWorkPlacement: Equatable, Sendable {
         ticket: StartWorkTicket, config: AppConfig, devRoot: String,
         clones allClones: [UUID: [StartWorkClone]]
     ) throws -> StartWorkPlacement {
-        let clones = allClones.mapValues { $0.filter(\.isUsable) }
+        var clones: [UUID: [StartWorkClone]] = [:]
+        var outsideRoot: [UUID: [StartWorkClone]] = [:]
+        for (id, list) in allClones {
+            for clone in list where clone.isUsable {
+                if let inside = Self.underDevRoot(clone, devRoot: devRoot) {
+                    clones[id, default: []].append(inside)
+                } else {
+                    outsideRoot[id, default: []].append(clone)
+                }
+            }
+        }
         guard !config.workspaces.isEmpty else {
             throw StartWorkFailure(
                 "resolve_workspace", "No workspaces are configured. Add one with `crow workspace add --name NAME`.")
@@ -164,6 +186,20 @@ public struct StartWorkPlacement: Equatable, Sendable {
                 "\(ticket.repoSlug) has clones in several workspaces (\(hits.map(\.1.path).joined(separator: ", "))) "
                     + "and none claims it. Add it to one workspace's repos, or set `crow defaults set --manager-workspace NAME`.")
         }
+        // Worktrees of the repo whose clone sits outside devRoot: Crow can't
+        // add worktrees of it, so say so before setup.sh would try.
+        let outside = config.workspaces.flatMap { workspace in
+            (outsideRoot[workspace.id] ?? []).filter { matches($0, in: workspace) }.map { (workspace, $0) }
+        }
+        if !outside.isEmpty {
+            let parts = outside.map { workspace, clone in
+                "\(workspace.name) has worktrees of \(ticket.repoSlug) (\(Self.list(clone.worktrees))) whose clone \(clone.path) is outside \(devRoot)"
+            }
+            throw StartWorkFailure(
+                "resolve_workspace",
+                parts.joined(separator: "; ") + ". Crow only adds worktrees of clones under \(devRoot): move the clone "
+                    + "there, then run `git worktree repair <worktree>` from its new place.")
+        }
         // Worktrees of the repo whose clone can't be read: say where they
         // point, never "clone it", which would split them across two clones.
         let repo = ticket.repo.lowercased()
@@ -171,7 +207,7 @@ public struct StartWorkPlacement: Equatable, Sendable {
             (allClones[workspace.id] ?? []).compactMap { entry -> (WorkspaceInfo, StartWorkClone, [String])? in
                 guard case .unreadable(let worktrees) = entry.found else { return nil }
                 let named = entry.name.lowercased() == repo
-                    || worktrees.contains { ($0 as NSString).lastPathComponent.lowercased().hasPrefix(repo + "-") }
+                    || worktrees.contains { Self.isWorktreeName(($0 as NSString).lastPathComponent, ofRepo: repo) }
                 return named ? (workspace, entry, worktrees) : nil
             }
         }
@@ -197,6 +233,29 @@ public struct StartWorkPlacement: Equatable, Sendable {
     static func preferringFolder(_ clones: [StartWorkClone]) -> [StartWorkClone] {
         let inFolder = clones.filter(\.isInFolder)
         return inFolder.isEmpty ? clones : inFolder
+    }
+
+    /// The clone with its path under `devRoot` as `devRoot` spells it (a
+    /// real path under a symlinked `devRoot` is re-expressed), or nil when
+    /// it is outside: `crow add-worktree` refuses such a `repo_path`
+    /// (`Validation.isPathWithinRoot`).
+    static func underDevRoot(_ clone: StartWorkClone, devRoot: String) -> StartWorkClone? {
+        if Validation.isPathWithinRoot(clone.path, root: devRoot) { return clone }
+        var root = devRoot
+        while root.count > 1, root.hasSuffix("/") { root.removeLast() }
+        let realRoot = StartWorkCloneScan.realPath(root)
+        guard realRoot != root, clone.path.hasPrefix(realRoot + "/") else { return nil }
+        var inside = clone
+        inside.path = root + clone.path.dropFirst(realRoot.count)
+        return Validation.isPathWithinRoot(inside.path, root: devRoot) ? inside : nil
+    }
+
+    /// Whether a worktree folder name is Crow's `{repo}-{number}-…` for this
+    /// repo: `{repo}-` then a digit, so `api-gateway-1-a` is not `api`'s.
+    static func isWorktreeName(_ name: String, ofRepo repo: String) -> Bool {
+        let name = name.lowercased(), prefix = repo.lowercased() + "-"
+        guard name.hasPrefix(prefix) else { return false }
+        return name.dropFirst(prefix.count).first.map { $0.isASCII && $0.isNumber } == true
     }
 
     /// Up to three paths, then a count of the rest.
