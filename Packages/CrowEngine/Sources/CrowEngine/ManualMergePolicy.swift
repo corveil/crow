@@ -89,8 +89,15 @@ public enum ManualMergePolicy {
     /// characters, matched as a prefix); nil or empty skips that check (the
     /// CLI without `--head-sha`). Either way the merge pins the full head it
     /// read.
+    ///
+    /// `rules` is the review half's rule (crow#1817, ``MergeGate``). The
+    /// default is the board's approval rule and nothing relaxed, as before.
+    /// With the `session.autonomy` flag on, the caller passes the repo's
+    /// merge-without-review and self-review lists, so Merge PR follows the
+    /// watcher's rule.
     public nonisolated static func decide(
-        _ pr: PRMergeSnapshot, expectedHeadSha: String?, canUpdateBranch: Bool
+        _ pr: PRMergeSnapshot, expectedHeadSha: String?, canUpdateBranch: Bool,
+        rules: MergeGateRules = MergeGateRules(approval: .board)
     ) -> Decision {
         let ref = "PR #\(pr.number)"
         guard pr.state == "OPEN" else {
@@ -119,14 +126,23 @@ public enum ManualMergePolicy {
         }
         // The board's rule (`PRStatus.ReviewStatus.from`): an approving latest
         // review counts when the repo requires none, so the card that showed
-        // Merge PR and this gate agree.
-        let review = PRStatus.ReviewStatus.from(
-            reviewDecision: pr.reviewDecision, latestReviewStates: pr.latestReviewStates)
-        guard review == .approved else {
+        // Merge PR and this gate agree. The shared merge gate's review half
+        // (crow#1817) applies it, plus the repo's merge-without-review rule
+        // when `rules` carries one.
+        let facts = MergeGateFacts(pr)
+        let reviewReasons = MergeGate.reviewReasons(facts, rules: rules)
+        guard reviewReasons.isEmpty else {
+            let review = PRStatus.ReviewStatus.from(
+                reviewDecision: pr.reviewDecision, latestReviewStates: pr.latestReviewStates)
             let decision: String
-            switch review {
-            case .changesRequested: decision = "changes requested"
-            default: decision = pr.reviewDecision.isEmpty ? "no approving review" : "review decision \(pr.reviewDecision)"
+            if rules.mergeWithoutReview, pr.reviewDecision.isEmpty, review != .changesRequested {
+                // On the merge-without-review path: say what holds it.
+                decision = reviewReasons.map { $0.sentence(facts) }.joined(separator: "; ")
+            } else {
+                switch review {
+                case .changesRequested: decision = "changes requested"
+                default: decision = pr.reviewDecision.isEmpty ? "no approving review" : "review decision \(pr.reviewDecision)"
+                }
             }
             return .refuse(.notApproved, "\(ref) isn't approved (\(decision))")
         }

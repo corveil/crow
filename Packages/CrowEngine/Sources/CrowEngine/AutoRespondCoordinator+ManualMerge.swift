@@ -58,9 +58,15 @@ extension AutoRespondCoordinator {
             return .failed(reason: "couldn't read the PR from \(backend.provider): \(error.localizedDescription)")
         }
 
+        // The review rule (crow#1817): the board's, unless `session.autonomy`
+        // is on for the session, when the repo's merge-without-review list
+        // applies too, as it does for the watcher.
+        let repo = snapshot.repoNameWithOwner.isEmpty
+            ? (SessionAutonomy.prRepoSlug(fromURL: prURL) ?? "") : snapshot.repoNameWithOwner
         switch ManualMergePolicy.decide(
             snapshot, expectedHeadSha: expectedHeadSha,
-            canUpdateBranch: backend.capabilities.contains(.updateBranch)) {
+            canUpdateBranch: backend.capabilities.contains(.updateBranch),
+            rules: manualMergeRulesProvider(sessionID, repo)) {
         case .refuse(let gate, let reason):
             CrowLog.info("[QuickAction] Direct merge of \(prURL) refused (\(gate.rawValue)): \(reason)")
             return .refused(gate: gate, reason: reason)

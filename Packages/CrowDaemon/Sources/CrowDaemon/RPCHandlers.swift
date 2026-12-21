@@ -131,6 +131,10 @@ func makeCommandRouter(
             jobScheduler: jobScheduler, sharedJobs: sharedJobs, tracker: tracker, devRoot: devRoot)
     ) { existing, _ in existing }
     handlers.merge(makeSharedJobHandlers(sharedJobs: sharedJobs, devRoot: devRoot)) { existing, _ in existing }
+    // crow#1817: session merge modes and the shared merge gate.
+    handlers.merge(
+        makeAutonomyHandlers(appState: appState, sessionService: sessionService, tracker: tracker, devRoot: devRoot)
+    ) { existing, _ in existing }
     handlers.merge(
         makeTodoHandlers(
             appState: appState, store: store, sessionService: sessionService, devRoot: devRoot,

@@ -31,6 +31,7 @@ public struct GitHubCodeBackend: CodeBackend {
         .updateBranch,
         .directMerge,
         .requestReviewers,
+        .prModeMechanics,
         .reviewInProgressLabel
     ]
 
@@ -681,6 +682,57 @@ public struct GitHubCodeBackend: CodeBackend {
         // Direct argv, never a shell: the body goes to `gh` as one argument.
         _ = try await shellRunner.run(
             args: ["gh", "pr", "comment", prURL, "--body", body],
+            env: [:],
+            cwd: NSTemporaryDirectory()
+        )
+    }
+
+    // MARK: - Session merge modes (crow#1817)
+
+    /// `gh pr edit --remove-label`, direct argv from `$TMPDIR` like `addLabel`.
+    /// Removing a label the PR doesn't carry is already a no-op on GitHub; the
+    /// one failure that also means "nothing to remove" is gh's label lookup,
+    /// `'<name>' not found`, when the repo has no such label at all. Every
+    /// other failure, such as a PR or repo gh can't resolve, still throws.
+    public func removeLabel(prURL: String, name: String) async throws {
+        do {
+            _ = try await shellRunner.run(
+                args: ["gh", "pr", "edit", prURL, "--remove-label", name],
+                env: [:],
+                cwd: NSTemporaryDirectory()
+            )
+        } catch ShellRunnerError.nonZeroExit(_, let output) where Self.isMissingLabel(output, name: name) {
+            return
+        }
+    }
+
+    /// gh's error for a label name the repo doesn't have.
+    static func isMissingLabel(_ output: String, name: String) -> Bool {
+        output.localizedCaseInsensitiveContains("'\(name)' not found")
+    }
+
+    public func disableAutoMerge(prURL: String) async throws {
+        _ = try await shellRunner.run(
+            args: ["gh", "pr", "merge", prURL, "--disable-auto"],
+            env: [:],
+            cwd: NSTemporaryDirectory()
+        )
+    }
+
+    /// `gh pr ready --undo`: back to a draft.
+    public func convertToDraft(prURL: String) async throws {
+        _ = try await shellRunner.run(
+            args: ["gh", "pr", "ready", prURL, "--undo"],
+            env: [:],
+            cwd: NSTemporaryDirectory()
+        )
+    }
+
+    /// `--title=<title>` as one argument, so a title that starts with `-`
+    /// can't read as a flag.
+    public func setPRTitle(prURL: String, title: String) async throws {
+        _ = try await shellRunner.run(
+            args: ["gh", "pr", "edit", prURL, "--title=\(title)"],
             env: [:],
             cwd: NSTemporaryDirectory()
         )

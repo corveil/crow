@@ -142,6 +142,25 @@ function mcpWritesMenuItem(s) {
 }
 
 // Menu items mirror the desktop sessionContextMenu, gated by kind/status/provider/PR.
+// The session's merge mode (crow#1817), while the session.autonomy trial flag
+// is on for it: full-send (Crow labels the ready PR and merges it once the
+// merge gate passes) or full-stop (only a person merges it). The mode in force
+// carries a check mark; `autonomy` is null when the crow:merge label decides.
+// "default" clears a mode set on the session, so it follows the ticketless
+// default again (or the label, for a session with a ticket).
+function autonomyMenuItems(s) {
+  if (!s.autonomy_enabled) return [];
+  const mark = (mode) => (s.autonomy === mode ? '  ✓' : '');
+  const items = [
+    { label: 'Merge mode: full-send' + mark('send'), action: () => sessionAction('set-autonomy', s.id, { autonomy: 'send' }) },
+    { label: 'Merge mode: full-stop' + mark('stop'), action: () => sessionAction('set-autonomy', s.id, { autonomy: 'stop' }) },
+  ];
+  if (s.autonomy_set) {
+    items.push({ label: 'Merge mode: default', action: () => sessionAction('set-autonomy', s.id, { autonomy: null }) });
+  }
+  return items;
+}
+
 function sessionMenuItems(s) {
   const items = [];
   const prUrl = prUrlForSession(s);
@@ -204,7 +223,11 @@ function sessionMenuItems(s) {
   if (s.status === 'active' || s.status === 'inReview') {
     items.push({ label: 'Mark as Completed', action: () => sessionAction('complete-session', s.id) });
   }
-  if (hasPR) items.push({ label: 'Add label crow:merge to PR', action: () => sessionAction('add-merge-label', s.id) });
+  // A full-stop session's PR never gets crow:merge: crowd refuses it (crow#1817).
+  if (hasPR && s.autonomy !== 'stop') {
+    items.push({ label: 'Add label crow:merge to PR', action: () => sessionAction('add-merge-label', s.id) });
+  }
+  items.push(...autonomyMenuItems(s));
   items.push({ label: s.locked ? 'Unlock' : 'Lock', action: () => sessionAction('set-locked', s.id, { locked: !s.locked }) });
   items.push(mcpWritesMenuItem(s));
   // Mid-session agent switch when credits run out (CROW-627).

@@ -40,6 +40,18 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
     /// older config decodes to) changes nothing: a review of your own PR still
     /// can't post.
     public var selfReviewRepos: [String]
+    /// Repos whose work sessions default to **full-send** (crow#1817).
+    ///
+    /// Read only while the `session.autonomy` trial flag is on for a session,
+    /// and only for a session with no ticket and no mode of its own: such a
+    /// session is full-stop (Crow never merges its PR) unless its repo is
+    /// listed here, in which case it is full-send (Crow adds `crow:merge` once
+    /// the PR is ready for review, and merges it once the merge gate passes).
+    /// Same `owner/repo` glob syntax as ``mergeWithoutReviewRepos``, matched
+    /// against the session's PR repo (or, before it has a PR, its worktree's
+    /// repo name). Empty (the default, and what an older config decodes to)
+    /// leaves every ticketless session full-stop.
+    public var fullSendRepos: [String]
     /// Review a PR with an agent from the other model family (crow#1816).
     ///
     /// When on, a review of a PR whose owning local work session runs Claude
@@ -172,6 +184,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         excludeReviewRepos: [String] = [],
         mergeWithoutReviewRepos: [String] = [],
         selfReviewRepos: [String] = [],
+        fullSendRepos: [String] = [],
         crossModelReview: Bool = false,
         customInstructions: String? = nil,
         reviewInstructions: String? = nil,
@@ -196,6 +209,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.excludeReviewRepos = excludeReviewRepos
         self.mergeWithoutReviewRepos = mergeWithoutReviewRepos
         self.selfReviewRepos = selfReviewRepos
+        self.fullSendRepos = fullSendRepos
         self.crossModelReview = crossModelReview
         self.customInstructions = customInstructions
         self.reviewInstructions = reviewInstructions
@@ -227,6 +241,9 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
             try container.decodeIfPresent([String].self, forKey: .mergeWithoutReviewRepos) ?? []
         // Absent in every config written before CROW-1766: no repo self-reviews.
         selfReviewRepos = try container.decodeIfPresent([String].self, forKey: .selfReviewRepos) ?? []
+        // Absent in every config written before crow#1817: no repo defaults to
+        // full-send. `try?`: a wrong-typed value reads as empty, the safe side.
+        fullSendRepos = (try? container.decodeIfPresent([String].self, forKey: .fullSendRepos)) ?? []
         // Absent in every config written before crow#1816: the configured
         // review agent reviews every PR. `try?`: a wrong-typed value reads as
         // off rather than failing the whole config.
@@ -279,6 +296,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case id, name, provider, cli, host, alwaysInclude, autoReviewRepos, excludeReviewRepos, customInstructions
         case reviewInstructions, reviewBlockingSeverities, mergeWithoutReviewRepos, selfReviewRepos, crossModelReview
+        case fullSendRepos
         case taskProvider, jiraProjectKey, jiraJQL, jiraSite, jiraStatusMap, sessionEnv, uploadSessionLogs, gateway
         case prUpdateStrategy
     }

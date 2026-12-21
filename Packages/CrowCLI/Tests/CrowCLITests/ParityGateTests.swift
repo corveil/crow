@@ -155,6 +155,7 @@ struct ParityGateTests {
                     excludeReviewRepos: ["owner/repo"],
                     mergeWithoutReviewRepos: ["owner/repo"],
                     selfReviewRepos: ["owner/repo"],
+                    fullSendRepos: ["owner/repo"],
                     crossModelReview: true,
                     customInstructions: "probe",
                     reviewInstructions: "probe",
@@ -349,6 +350,10 @@ struct ParityGateTests {
         // read, no mutation — but `find-` isn't `get-`/`list-` shaped, so the
         // heuristic presumes a write (CROW-1476).
         "find-session",
+        // `merge-gate` reads a PR and evaluates the shared merge gate — a
+        // read, no mutation — but its name isn't `get-`/`list-` shaped, so
+        // the heuristic presumes a write (crow#1817).
+        "merge-gate",
         // `agent-runtime-status` reports whether the host can run the Agent SDK
         // runtime — a read; `refresh` reruns the check but mutates nothing — but
         // `-status` isn't `get-`/`list-` shaped, so the heuristic presumes a

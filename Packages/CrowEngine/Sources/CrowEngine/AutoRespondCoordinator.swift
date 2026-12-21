@@ -452,6 +452,46 @@ public final class AutoRespondCoordinator {
             logTag: "[AutoRebase]", label: "modernize")
     }
 
+    /// Give the session's agent the contract of its merge mode, `mode`'s seed
+    /// (crow#1817). Goes the way a quick action does: typed into the managed
+    /// terminal or queued for an SDK runtime, and held while the agent can't
+    /// take it. A held seed goes out once it can, and ``onPromptDelivered``
+    /// reports it under ``QuickActionPrompts/autonomySeedPromptKey(mode:)``.
+    /// Asking again while that mode's seed waits sends nothing more. Never
+    /// sent to a Manager or a review session, which have no merge mode.
+    @discardableResult
+    public func dispatchAutonomySeed(sessionID: UUID, mode: SessionAutonomy) -> QuickActionDispatchResult {
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }),
+              !session.isManager, session.kind != .review else {
+            return .forbiddenOnReviewSession
+        }
+        let key = QuickActionPrompts.autonomySeedPromptKey(mode: mode)
+        if let waiting = held[sessionID]?.first(where: { $0.key == key }) {
+            switch waiting.reason {
+            case .usageLimit: return .heldForUsageLimit
+            case .agentExited: return .heldForAgentExited
+            case .runnerDetached: return .heldForRunner
+            case .requestPending: return .heldForRequest
+            case .queuedBehind: return .sent
+            }
+        }
+        if inFlight[sessionID]?.prompt.key == key { return .sent }
+        var terminal: SessionTerminal?
+        switch inputRoute(sessionID) {
+        case .unavailable:
+            return .noManagedTerminal
+        case .runtime:
+            break
+        case .terminal(let managed):
+            guard delivery.canSend(managed) else { return .surfaceNotReady }
+            terminal = managed
+        }
+        return deliverOrHold(
+            HeldPrompt(key: key, text: QuickActionPrompts.autonomySeedPrompt(mode: mode), heldAt: Date()),
+            sessionID: sessionID, terminal: terminal, origin: .autoRespond,
+            logTag: "[Autonomy]", label: "merge-mode seed")
+    }
+
     /// Send `prompt` to the session's agent now, or hold it until the agent can
     /// take it: an SDK runtime gets it as a queued message, a terminal gets it
     /// typed unless the agent has exited to a shell (CROW-1540) or is at its
@@ -626,6 +666,14 @@ public final class AutoRespondCoordinator {
     private var stillHeldLogged: [UUID: String] = [:]
     /// Where those lines go: crowd.log. Tests count them.
     var logStillHeld: @MainActor (String) -> Void = { CrowLog.info("[AutoRespond] \($0)") }
+
+    /// The review rule **Merge PR** applies for a session's PR in a repo
+    /// (crow#1817): the board's approval rule, nothing relaxed, unless crowd
+    /// wires this to the shared merge gate's rules while `session.autonomy`
+    /// is on for the session.
+    public var manualMergeRulesProvider: @MainActor (_ sessionID: UUID, _ repoSlug: String) -> MergeGateRules = { _, _ in
+        MergeGateRules(approval: .board)
+    }
 
     private func noteStillHeld(_ sessionID: UUID, _ line: String) {
         guard stillHeldLogged[sessionID] != line else { return }
@@ -922,6 +970,24 @@ public enum QuickActionPrompts {
     /// The held-prompt key of a PR's modernize hand-off: one per PR, so a
     /// newer hand-off replaces an older one still held.
     public static func modernizePromptKey(prURL: String) -> String { "modernize|\(prURL)" }
+
+    /// The held-prompt key of a merge mode's seed (crow#1817): one per mode,
+    /// so asking again while it waits replaces it, and a switch to the other
+    /// mode queues that one's contract behind it.
+    public static func autonomySeedPromptKey(mode: SessionAutonomy) -> String {
+        autonomySeedPromptKeyPrefix + mode.rawValue
+    }
+
+    /// What every ``autonomySeedPromptKey(mode:)`` starts with.
+    public static let autonomySeedPromptKeyPrefix = "autonomy-seed|"
+
+    /// The message that gives a session's agent its merge mode's contract
+    /// (crow#1817): the mode's seed, said to come from Crow, so an agent
+    /// mid-task keeps to it and carries on.
+    public static func autonomySeedPrompt(mode: SessionAutonomy) -> String {
+        "Crow: this session's merge mode. Keep to it from now on, and carry on with your work.\n\n"
+            + mode.seed + "\n"
+    }
 
     /// `/crow-modernize`'s `SKILL.md` under `devRoot`, or the relative path
     /// when there is none.

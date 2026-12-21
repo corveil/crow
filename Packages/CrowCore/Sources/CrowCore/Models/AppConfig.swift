@@ -235,6 +235,40 @@ public struct AppConfig: Codable, Sendable, Equatable {
             repoSlug: repoSlug, patterns: workspaces.flatMap(\.selfReviewRepos))
     }
 
+    /// Whether a ticketless session working in one of these repos defaults to
+    /// full-send (crow#1817).
+    ///
+    /// The session's own workspace decides. `workspaceNames` are the folders
+    /// its worktrees sit in (`{devRoot}/{workspace}/{dir}`); when one names a
+    /// configured workspace, only that workspace's ``WorkspaceInfo/fullSendRepos``
+    /// count, so one workspace's list never makes another workspace's session
+    /// full-send. `repoSlugs` (the session's PR repos) match with
+    /// ``repoMatchesPatterns``. `repoNames` (bare worktree repo names, for a
+    /// session with no PR yet) match a pattern whose repo half is that name
+    /// exactly (`acme/tools` matches `tools`); globs never match a bare name.
+    ///
+    /// A session whose workspace isn't known (no worktree in a configured
+    /// workspace's folder) matches its PR slugs against every workspace's
+    /// list, as the merge-without-review and self-review lists do, and never
+    /// a bare name: nothing then says whose `tools` it is.
+    public func defaultsToFullSend(
+        repoSlugs: [String], repoNames: [String] = [], workspaceNames: [String] = []
+    ) -> Bool {
+        let wanted = Set(workspaceNames.map { $0.lowercased() })
+        let own = workspaces.filter { wanted.contains($0.name.lowercased()) }
+        let patterns = (own.isEmpty ? workspaces : own).flatMap(\.fullSendRepos)
+        guard !patterns.isEmpty else { return false }
+        if repoSlugs.contains(where: { !$0.isEmpty && repoMatchesPatterns($0, patterns: patterns) }) {
+            return true
+        }
+        let names = Set(repoNames.map { $0.lowercased() }.filter { !$0.isEmpty })
+        guard !own.isEmpty, !names.isEmpty else { return false }
+        return patterns.contains { pattern in
+            guard !pattern.contains("*"), let name = pattern.split(separator: "/").last else { return false }
+            return names.contains(name.lowercased())
+        }
+    }
+
     /// The PR update strategy for a session in the workspace named `name`
     /// (CROW-1544): that workspace's ``WorkspaceInfo/prUpdateStrategy`` when it
     /// sets one, else the global ``AutoRespondSettings/prUpdateStrategy``.

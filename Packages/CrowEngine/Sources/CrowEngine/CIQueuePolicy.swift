@@ -1,4 +1,5 @@
 import CrowCore
+import CrowProvider
 import Foundation
 
 // The CI queue controller's policy (crow#1787), ported from the
@@ -87,6 +88,24 @@ public struct CIQueuePR: Sendable, Equatable {
     /// The labeled suite; nil when the PR doesn't carry `ci:full`.
     public var run: CIQueueRun?
 
+    // What the merge gate's merge-without-review path reads (crow#1817),
+    // with the same meanings as on `PRRecord`. Only that path reads them.
+    /// `statusCheckRollup.state`, or "" when no check ever reported.
+    public var checksState: String
+    public var latestReviewStates: [String]
+    /// The commit each latest APPROVED review was given on (crow#1817).
+    public var approvedCommitOids: [String]
+    public var changesRequestedReviewerLogins: [String]
+    public var pendingReviewerLogins: [String]
+    public var hasPendingReviewRequest: Bool
+    public var reviewsFetched: Bool
+    public var selfReviewState: SelfReviewState
+    /// The review rule the queue applies to this PR: `reviewDecision ==
+    /// APPROVED` unless the controller sets the repo's merge-without-review
+    /// rule, which it does while `session.autonomy` is on for the PR's
+    /// session (crow#1817). Policy, not a fact read from GitHub.
+    public var gate: MergeGateRules = .approvedOnly
+
     public init(
         number: Int, url: String = "", title: String = "", state: String = "OPEN",
         draft: Bool = false, createdAt: Date? = nil, mergedAt: Date? = nil, author: String? = nil,
@@ -95,7 +114,10 @@ public struct CIQueuePR: Sendable, Equatable {
         labels: [String] = [], labeledAt: Date? = nil, labeledBy: String? = nil,
         unlabeledAt: Date? = nil, unlabeledBy: String? = nil, hasGate: Bool = false,
         headRuns: Int = 0, headWorkflows: [String] = [], gatedWorkflows: [String] = [],
-        run: CIQueueRun? = nil
+        run: CIQueueRun? = nil, checksState: String = "", latestReviewStates: [String] = [],
+        approvedCommitOids: [String] = [], changesRequestedReviewerLogins: [String] = [], pendingReviewerLogins: [String] = [],
+        hasPendingReviewRequest: Bool = false, reviewsFetched: Bool = false,
+        selfReviewState: SelfReviewState = .missing, gate: MergeGateRules = .approvedOnly
     ) {
         self.number = number
         self.url = url
@@ -122,6 +144,15 @@ public struct CIQueuePR: Sendable, Equatable {
         self.headWorkflows = headWorkflows
         self.gatedWorkflows = gatedWorkflows
         self.run = run
+        self.checksState = checksState
+        self.latestReviewStates = latestReviewStates
+        self.approvedCommitOids = approvedCommitOids
+        self.changesRequestedReviewerLogins = changesRequestedReviewerLogins
+        self.pendingReviewerLogins = pendingReviewerLogins
+        self.hasPendingReviewRequest = hasPendingReviewRequest
+        self.reviewsFetched = reviewsFetched
+        self.selfReviewState = selfReviewState
+        self.gate = gate
     }
 
     public var isOpen: Bool { state == "OPEN" }
@@ -154,15 +185,41 @@ public struct CIQueuePR: Sendable, Equatable {
         var out: [String] = []
         if !isOpen { out.append(state.lowercased()) }
         if draft { out.append("draft") }
-        switch review {
-        case "APPROVED": break
-        case "CHANGES_REQUESTED": out.append("changes requested")
-        case "REVIEW_REQUIRED": out.append("not approved yet")
-        default: out.append("review decision is \(review ?? "none")")
-        }
+        out += reviewReasons
         if !mergeLabel { out.append("no crow:merge") }
         if mergeable == "CONFLICTING" { out.append("merge conflict") }
         return out
+    }
+
+    /// The merge gate's review half under ``gate`` (crow#1817), in the
+    /// queue's words. Empty when the review passes.
+    public var reviewReasons: [String] {
+        let facts = gateFacts
+        let reasons = MergeGate.reviewReasons(facts, rules: gate)
+        guard !reasons.isEmpty else { return [] }
+        // A plain refusal keeps the words the queue always used.
+        if reasons == [.changesRequested] || reasons == [.notApproved] {
+            switch review {
+            case "CHANGES_REQUESTED": return ["changes requested"]
+            case "REVIEW_REQUIRED": return ["not approved yet"]
+            default:
+                return reasons == [.changesRequested]
+                    ? ["changes requested"] : ["review decision is \(review ?? "none")"]
+            }
+        }
+        return reasons.map { $0.sentence(facts) }
+    }
+
+    /// This PR as the merge gate reads it.
+    public var gateFacts: MergeGateFacts {
+        MergeGateFacts(
+            number: number, state: state, isDraft: draft, mergeable: mergeable ?? "UNKNOWN",
+            mergeStateStatus: mergeState ?? "UNKNOWN", checksState: checksState, reviewDecision: review ?? "",
+            latestReviewStates: latestReviewStates, headRefOid: head, approvedCommitOids: approvedCommitOids,
+            reviewsFetched: reviewsFetched,
+            changesRequestedReviewerLogins: changesRequestedReviewerLogins,
+            pendingReviewerLogins: pendingReviewerLogins, hasPendingReviewRequest: hasPendingReviewRequest,
+            selfReviewState: selfReviewState, labels: labels)
     }
 
     public var ready: Bool { reasons.isEmpty }
@@ -190,6 +247,11 @@ public enum CIQueueGitHubParse {
           baseRefName headRefName headRefOid reviewDecision mergeable mergeStateStatus
           autoMergeRequest { enabledAt }
           labels(first: 50) { nodes { name } }
+          latestReviews(first: 20) { nodes { author { login } state commit { oid } } }
+          reviewRequests(first: 20) {
+            totalCount
+            nodes { requestedReviewer { __typename ... on User { login } } }
+          }
           timelineItems(last: 50, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) {
             nodes {
               __typename
@@ -198,7 +260,7 @@ public enum CIQueueGitHubParse {
             }
           }
           commits(last: 1) { nodes { commit {
-            statusCheckRollup { contexts(first: 100) { nodes { ... on CheckRun { name } ... on StatusContext { context } } } }
+            statusCheckRollup { state contexts(first: 100) { nodes { ... on CheckRun { name } ... on StatusContext { context state } } } }
             checkSuites(last: 50) { nodes {
               status conclusion createdAt updatedAt
               workflowRun { url workflow { name } }
@@ -238,7 +300,8 @@ public enum CIQueueGitHubParse {
         let on = events.last { $0["__typename"] as? String == "LabeledEvent" && isFull($0) }
         let off = events.last { $0["__typename"] as? String == "UnlabeledEvent" && isFull($0) }
         let commit = (nodes(p["commits"]).first?["commit"] as? [String: Any]) ?? [:]
-        let contexts = nodes((commit["statusCheckRollup"] as? [String: Any])?["contexts"])
+        let rollup = commit["statusCheckRollup"] as? [String: Any]
+        let contexts = nodes(rollup?["contexts"])
         let suites = nodes(commit["checkSuites"]).filter { $0["workflowRun"] is [String: Any] }
 
         func workflow(_ suite: [String: Any]) -> String? {
@@ -286,6 +349,14 @@ public enum CIQueueGitHubParse {
             }
         }
 
+        // Who still requests changes (crow#1817), deduped in order, as the
+        // board poll reads it.
+        var seenLogins = Set<String>()
+        let changesRequestedLogins = nodes(p["latestReviews"])
+            .filter { $0["state"] as? String == "CHANGES_REQUESTED" }
+            .compactMap { ($0["author"] as? [String: Any])?["login"] as? String }
+            .filter { !$0.isEmpty && seenLogins.insert($0).inserted }
+
         return CIQueuePR(
             number: number,
             url: p["url"] as? String ?? "",
@@ -311,7 +382,19 @@ public enum CIQueueGitHubParse {
             headRuns: suites.count,
             headWorkflows: Array(Set(suites.compactMap(workflow))).sorted(),
             gatedWorkflows: gated,
-            run: run)
+            run: run,
+            checksState: rollup?["state"] as? String ?? "",
+            latestReviewStates: nodes(p["latestReviews"]).compactMap { $0["state"] as? String },
+            approvedCommitOids: GitHubCodeBackend.approvedCommitOids(nodes(p["latestReviews"])),
+            changesRequestedReviewerLogins: changesRequestedLogins,
+            pendingReviewerLogins: nodes(p["reviewRequests"])
+                .compactMap { ($0["requestedReviewer"] as? [String: Any])?["login"] as? String }
+                .filter { !$0.isEmpty },
+            hasPendingReviewRequest: (((p["reviewRequests"] as? [String: Any])?["totalCount"] as? Int) ?? 0) > 0,
+            reviewsFetched: p["latestReviews"] is [String: Any] && p["reviewRequests"] is [String: Any],
+            selfReviewState: SelfReviewState.from(statusState: contexts.last {
+                $0["context"] as? String == ReviewBodyPost.selfReviewContext
+            }?["state"] as? String))
     }
 
     /// `gh pr list --label ci:full --json number,title,url,author,headRefName`

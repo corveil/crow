@@ -128,6 +128,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow mark-in-review`](#crow-mark-in-review) | Move a session to In Review |
 | [`crow mark-issue-done`](#crow-mark-issue-done) | Close the session's linked issue and complete the session |
 | [`crow mark-session-visited`](#crow-mark-session-visited) | Record that a session was opened (clears an SDK session's unseen_completion) |
+| [`crow mark-wip`](#crow-mark-wip) | Turn the session's PR into a draft titled "WIP: …" (on pushback) |
 | [`crow mcp`](#crow-mcp) | Serve Crow over MCP, and manage the tokens remote clients use |
 | [`crow mcp connect`](#crow-mcp-connect) | Show how to connect an MCP client: URLs, config snippets and setup prompts |
 | [`crow mcp public-url`](#crow-mcp-public-url) | Set or clear the public URL remote MCP clients use |
@@ -138,6 +139,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow mcp token list`](#crow-mcp-token-list) | List MCP bearer tokens and OAuth grants (never the secrets themselves) |
 | [`crow mcp token mint`](#crow-mcp-token-mint) | Mint a scoped MCP bearer token |
 | [`crow mcp token revoke`](#crow-mcp-token-revoke) | Revoke an MCP bearer token or an OAuth grant |
+| [`crow merge-gate`](#crow-merge-gate) | Say whether Crow's automation may merge a PR now, and if not, why |
 | [`crow new-session`](#crow-new-session) | Create a new session |
 | [`crow new-terminal`](#crow-new-terminal) | Create a terminal tab inside Crow (tmux) |
 | [`crow notifications`](#crow-notifications) | Read and write notification settings |
@@ -180,6 +182,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow select-session`](#crow-select-session) | Switch to a session |
 | [`crow send`](#crow-send) | Send text to a session's agent, or to a terminal |
 | [`crow set-agent-options`](#crow-set-agent-options) | Change an SDK session's model, effort or permission mode |
+| [`crow set-autonomy`](#crow-set-autonomy) | Set a session's merge mode: full-send, full-stop, or clear |
 | [`crow set-goal`](#crow-set-goal) | Set or clear the org-goal tag on a session |
 | [`crow set-locked`](#crow-set-locked) | Lock/unlock a session to protect it from auto-cleanup |
 | [`crow set-mcp-writes-blocked`](#crow-set-mcp-writes-blocked) | Block/allow MCP writes (send_prompt, answer_question, set_session_status, retry_auto_merge, start_work, explore_todo, ticket_todo) for a session |
@@ -2208,6 +2211,22 @@ crow mark-session-visited --session <session>
 
 ---
 
+## `crow mark-wip`
+
+Turn the session's PR into a draft titled "WIP: …" (on pushback).
+
+```
+crow mark-wip --session <session>
+```
+
+Behind the session.autonomy trial flag (crow#1817). The agent decides what counts as pushback and runs this once; crowd does the rest: the PR becomes a draft and its title gets "WIP: " in front. A PR already a draft, or already titled "WIP:", is left as it is, so running it again changes nothing (made_draft and retitled are then false).
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+
+---
+
 ## `crow mcp`
 
 Serve Crow over MCP, and manage the tokens remote clients use.
@@ -2393,12 +2412,30 @@ Revoke by --id (from `crow mcp token list`), or by --name when only one token or
 
 ---
 
+## `crow merge-gate`
+
+Say whether Crow's automation may merge a PR now, and if not, why.
+
+```
+crow merge-gate --pr <pr>
+```
+
+Reads the PR fresh and writes nothing. This is the gate the auto-merge watcher, Merge PR and the CI queue share (crow#1817): open, not a draft, crow:merge, MERGEABLE, checks passing, CLEAN, and the review rule. The review rule is an approval, or, in a repo on a merge-without-review list (and with the session.autonomy flag on, or the repo's GitHub auto-merge off), an empty review decision with at least one check, no standing change request and, in a self-review repo, a passing crow/review. A PR whose session is full-stop never passes.
+
+Prints {pass, reasons, codes, review: {pass, rule, reasons}} plus the PR, its session and that session's merge mode (autonomy, autonomy_source).
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--pr` | `<pr>` | yes | The PR URL |
+
+---
+
 ## `crow new-session`
 
 Create a new session.
 
 ```
-crow new-session --name <name> [--kind <kind>] [--agent <agent>] [--explore] [--runtime <terminal|sdk>]
+crow new-session --name <name> [--kind <kind>] [--agent <agent>] [--explore] [--runtime <terminal|sdk>] [--autonomy <send|stop>]
 ```
 
 Run inside a Crow session, it sends $CROW_SESSION_ID as from_session, and while the threads.lineage trial flag is on the new session records that session as its parent_session_id (crow get-session). setup.sh runs it with the CROW_SESSION_ID of the agent that ran /crow-workspace (crow start-work passes it on), so a work session a Manager sets up records that Manager. A missing, stale or unknown $CROW_SESSION_ID records none and is never an error.
@@ -2410,6 +2447,7 @@ Run inside a Crow session, it sends $CROW_SESSION_ID as from_session, and while 
 | `--agent` | `<agent>` | no | Agent kind (e.g. claude-code). Defaults to the configured default agent. |
 | `--explore` | — | no | Mark this as an exploration session (read/explain only; no build) |
 | `--runtime` | `<terminal\|sdk>` | no | How the agent runs: terminal or sdk. Defaults to the configured runtime for work sessions. |
+| `--autonomy` | `<send\|stop>` | no | The session's merge mode (crow#1817): send (full-send) or stop (full-stop). |
 
 ---
 
@@ -3094,6 +3132,33 @@ The session keeps the change, so every later start, restart or recovery of its r
 | `--model` | `<model>` | no | Model id (get-agent-options lists them), or default |
 | `--effort` | `<effort>` | no | Effort: low, medium, high, xhigh, max, or default |
 | `--permission-mode` | `<permission-mode>` | no | default, acceptEdits or auto |
+
+---
+
+## `crow set-autonomy`
+
+Set a session's merge mode: full-send, full-stop, or clear.
+
+```
+crow set-autonomy --session <session> <send|stop|clear>
+```
+
+Behind the session.autonomy trial flag (crow#1817); the mode is stored either way, and a warning says when the flag is off for the session.
+
+send (full-send): once the session's PR is ready for review (not a draft), Crow adds crow:merge itself, and merges it only when the merge gate passes (crow merge-gate).
+
+stop (full-stop): Crow never merges the PR. add-merge-label is refused and the watcher skips it; a person merges it with Merge PR. Setting it takes crow:merge off the PR and turns off GitHub auto-merge Crow armed. On pushback, the agent runs crow mark-wip.
+
+clear: no mode of its own. A session with no ticket is then full-stop (full-send in a repo its workspace lists with --full-send-repo); one with a ticket keeps the crow:merge label rule.
+
+The response carries the mode in force (autonomy, autonomy_source) and, when there is one, its seed: the text that tells the session's agent what the mode means for it. crowd gives the seed to the agent itself, so there is nothing to pass on; seed_delivery says what became of it (sent, held, pending, or given when the agent already has it).
+
+Run inside a session, it sets that session's own mode only to stop: loosening it is the operator's call.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| _(positional)_ | `<send\|stop\|clear>` | yes | The mode |
 
 ---
 
@@ -4221,7 +4286,7 @@ Subcommands: [`list`](#crow-workspace-list), [`get`](#crow-workspace-get), [`add
 Create a workspace.
 
 ```
-crow workspace add --name <name> [--provider <provider>] [--host <host>] [--task-provider <task-provider>] [--jira-site <jira-site>] [--jira-project-key <jira-project-key>] [--jira-jql <jira-jql>] [--jira-status-backlog <jira-status-backlog>] [--jira-status-ready <jira-status-ready>] [--jira-status-in-progress <jira-status-in-progress>] [--jira-status-in-review <jira-status-in-review>] [--jira-status-done <jira-status-done>] [--clear-jira-status-map] [--custom-instructions <custom-instructions>] [--custom-instructions-file <custom-instructions-file>] [--review-instructions <review-instructions>] [--review-instructions-file <review-instructions-file>] [--always-include <always-include> ...] [--clear-always-include] [--auto-review-repo <auto-review-repo> ...] [--clear-auto-review-repos] [--exclude-review-repo <exclude-review-repo> ...] [--clear-exclude-review-repos] [--merge-without-review-repo <merge-without-review-repo> ...] [--clear-merge-without-review-repos] [--self-review-repo <self-review-repo> ...] [--clear-self-review-repos] [--cross-model-review <cross-model-review>] [--session-env <session-env> ...] [--clear-session-env] [--upload-session-logs <upload-session-logs>] [--review-blocking-severity <review-blocking-severity> ...] [--clear-review-blocking-severities] [--pr-update-strategy <pr-update-strategy>] [--clear-pr-update-strategy]
+crow workspace add --name <name> [--provider <provider>] [--host <host>] [--task-provider <task-provider>] [--jira-site <jira-site>] [--jira-project-key <jira-project-key>] [--jira-jql <jira-jql>] [--jira-status-backlog <jira-status-backlog>] [--jira-status-ready <jira-status-ready>] [--jira-status-in-progress <jira-status-in-progress>] [--jira-status-in-review <jira-status-in-review>] [--jira-status-done <jira-status-done>] [--clear-jira-status-map] [--custom-instructions <custom-instructions>] [--custom-instructions-file <custom-instructions-file>] [--review-instructions <review-instructions>] [--review-instructions-file <review-instructions-file>] [--always-include <always-include> ...] [--clear-always-include] [--auto-review-repo <auto-review-repo> ...] [--clear-auto-review-repos] [--exclude-review-repo <exclude-review-repo> ...] [--clear-exclude-review-repos] [--merge-without-review-repo <merge-without-review-repo> ...] [--clear-merge-without-review-repos] [--self-review-repo <self-review-repo> ...] [--clear-self-review-repos] [--full-send-repo <full-send-repo> ...] [--clear-full-send-repos] [--cross-model-review <cross-model-review>] [--session-env <session-env> ...] [--clear-session-env] [--upload-session-logs <upload-session-logs>] [--review-blocking-severity <review-blocking-severity> ...] [--clear-review-blocking-severities] [--pr-update-strategy <pr-update-strategy>] [--clear-pr-update-strategy]
 ```
 
 Only --name is required; every other field takes its documented default and can be set later with `crow workspace edit`. The name becomes a directory under the dev root, so it cannot contain / or :, cannot be "." or "..", and must not collide with an existing workspace (case-insensitively).
@@ -4257,6 +4322,8 @@ Creating a workspace does not create its directory — the daemon scaffolds it o
 | `--clear-merge-without-review-repos` | — | no | Empty the merge-without-review list |
 | `--self-review-repo` | `<self-review-repo>` _(repeatable)_ | no | Repo where a review of your own PR posts a comment review and a crow/review status (repeatable; replaces the whole list) |
 | `--clear-self-review-repos` | — | no | Empty the self-review list |
+| `--full-send-repo` | `<full-send-repo>` _(repeatable)_ | no | Repo whose ticketless sessions default to full-send while the session.autonomy flag is on (repeatable; replaces the whole list) |
+| `--clear-full-send-repos` | — | no | Empty the full-send list |
 | `--cross-model-review` | `<cross-model-review>` | no | Review a PR with the other model family from its work session's agent (Claude Code ↔ Codex): true or false |
 | `--session-env` | `<session-env>` _(repeatable)_ | no | KEY=VALUE exported into agents in this workspace (repeatable; replaces the whole map) |
 | `--clear-session-env` | — | no | Drop every session env var |
@@ -4273,7 +4340,7 @@ Creating a workspace does not create its directory — the daemon scaffolds it o
 Change fields on an existing workspace.
 
 ```
-crow workspace edit --workspace <workspace> [--name <name>] [--provider <provider>] [--host <host>] [--task-provider <task-provider>] [--jira-site <jira-site>] [--jira-project-key <jira-project-key>] [--jira-jql <jira-jql>] [--jira-status-backlog <jira-status-backlog>] [--jira-status-ready <jira-status-ready>] [--jira-status-in-progress <jira-status-in-progress>] [--jira-status-in-review <jira-status-in-review>] [--jira-status-done <jira-status-done>] [--clear-jira-status-map] [--custom-instructions <custom-instructions>] [--custom-instructions-file <custom-instructions-file>] [--review-instructions <review-instructions>] [--review-instructions-file <review-instructions-file>] [--always-include <always-include> ...] [--clear-always-include] [--auto-review-repo <auto-review-repo> ...] [--clear-auto-review-repos] [--exclude-review-repo <exclude-review-repo> ...] [--clear-exclude-review-repos] [--merge-without-review-repo <merge-without-review-repo> ...] [--clear-merge-without-review-repos] [--self-review-repo <self-review-repo> ...] [--clear-self-review-repos] [--cross-model-review <cross-model-review>] [--session-env <session-env> ...] [--clear-session-env] [--upload-session-logs <upload-session-logs>] [--review-blocking-severity <review-blocking-severity> ...] [--clear-review-blocking-severities] [--pr-update-strategy <pr-update-strategy>] [--clear-pr-update-strategy] [--force]
+crow workspace edit --workspace <workspace> [--name <name>] [--provider <provider>] [--host <host>] [--task-provider <task-provider>] [--jira-site <jira-site>] [--jira-project-key <jira-project-key>] [--jira-jql <jira-jql>] [--jira-status-backlog <jira-status-backlog>] [--jira-status-ready <jira-status-ready>] [--jira-status-in-progress <jira-status-in-progress>] [--jira-status-in-review <jira-status-in-review>] [--jira-status-done <jira-status-done>] [--clear-jira-status-map] [--custom-instructions <custom-instructions>] [--custom-instructions-file <custom-instructions-file>] [--review-instructions <review-instructions>] [--review-instructions-file <review-instructions-file>] [--always-include <always-include> ...] [--clear-always-include] [--auto-review-repo <auto-review-repo> ...] [--clear-auto-review-repos] [--exclude-review-repo <exclude-review-repo> ...] [--clear-exclude-review-repos] [--merge-without-review-repo <merge-without-review-repo> ...] [--clear-merge-without-review-repos] [--self-review-repo <self-review-repo> ...] [--clear-self-review-repos] [--full-send-repo <full-send-repo> ...] [--clear-full-send-repos] [--cross-model-review <cross-model-review>] [--session-env <session-env> ...] [--clear-session-env] [--upload-session-logs <upload-session-logs>] [--review-blocking-severity <review-blocking-severity> ...] [--clear-review-blocking-severities] [--pr-update-strategy <pr-update-strategy>] [--clear-pr-update-strategy] [--force]
 ```
 
 Only the provided flags change. A repeatable list flag replaces the whole list rather than appending, matching `crow job edit`; use the matching --clear-* flag to empty one. The --jira-status-* flags patch individually — each sets one mapping and leaves the other four alone.
@@ -4312,6 +4379,8 @@ An edit whose values already hold is reported as "saved": false and skips the wr
 | `--clear-merge-without-review-repos` | — | no | Empty the merge-without-review list |
 | `--self-review-repo` | `<self-review-repo>` _(repeatable)_ | no | Repo where a review of your own PR posts a comment review and a crow/review status (repeatable; replaces the whole list) |
 | `--clear-self-review-repos` | — | no | Empty the self-review list |
+| `--full-send-repo` | `<full-send-repo>` _(repeatable)_ | no | Repo whose ticketless sessions default to full-send while the session.autonomy flag is on (repeatable; replaces the whole list) |
+| `--clear-full-send-repos` | — | no | Empty the full-send list |
 | `--cross-model-review` | `<cross-model-review>` | no | Review a PR with the other model family from its work session's agent (Claude Code ↔ Codex): true or false |
 | `--session-env` | `<session-env>` _(repeatable)_ | no | KEY=VALUE exported into agents in this workspace (repeatable; replaces the whole map) |
 | `--clear-session-env` | — | no | Drop every session env var |

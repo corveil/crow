@@ -141,7 +141,24 @@ extension CrowDaemon {
             autoRespond?.isPromptQueued(
                 sessionID: sessionID, key: QuickActionPrompts.modernizePromptKey(prURL: prURL)) ?? false
         }
+        // crow#1817: each session's agent hears its merge mode's contract from
+        // crowd (`IssueTracker.deliverAutonomySeeds`), sent the way auto-respond
+        // prompts are and held while the agent can't take it. Without a
+        // coordinator there is nowhere to send it, so nothing is marked given.
+        if let autoRespond {
+            tracker.onAutonomySeed = { sessionID, mode in
+                autoRespond.dispatchAutonomySeed(sessionID: sessionID, mode: mode)
+            }
+        }
         autoRespond?.onPromptDelivered = { [weak tracker] sessionID, key in
+            // A held merge-mode seed reached the agent: it has that contract now.
+            let seedPrefix = QuickActionPrompts.autonomySeedPromptKeyPrefix
+            if key.hasPrefix(seedPrefix) {
+                if let mode = SessionAutonomy(rawValue: String(key.dropFirst(seedPrefix.count))) {
+                    tracker?.markAutonomySeeded(sessionID: sessionID, mode: mode)
+                }
+                return
+            }
             let prefix = QuickActionPrompts.modernizePromptKey(prURL: "")
             guard key.hasPrefix(prefix) else { return }
             tracker?.markModernizePromptDelivered(sessionID: sessionID, prURL: String(key.dropFirst(prefix.count)))
@@ -169,6 +186,11 @@ extension CrowDaemon {
         // Per-repo merge-without-review opt-in (CROW-1763); read fresh so a
         // `crow workspace edit` takes effect on the next poll.
         tracker.mergeWithoutReviewConfigProvider = { config() }
+        // crow#1817: with `session.autonomy` on for the session, Merge PR
+        // follows the watcher's merge-without-review rule too.
+        autoRespond?.manualMergeRulesProvider = { sessionID, repo in
+            .forSession(sessionID, repoSlug: repo, approval: .board, appState: appState, config: config())
+        }
         tracker.onAutoMergeEnabled = { sessionID, _, number in
             notify(.autoMergeEnabled, key: sessionID.uuidString,
                    title: "Auto-merge enabled — \(sessionName(sessionID))",
@@ -207,6 +229,11 @@ extension CrowDaemon {
             store: CIQueueControlsStore(devRoot: devRoot),
             enabledProvider: { config()?.ciQueue.enabled ?? false })
         controller.autoMergeWatcherEnabledProvider = { config()?.autoMergeWatcherEnabled ?? false }
+        // crow#1817: with `session.autonomy` on for a PR's session, the queue
+        // follows the watcher's merge-without-review rule.
+        controller.mergeGateRulesProvider = { sessionID, repo in
+            .forSession(sessionID, repoSlug: repo, approval: .decision, appState: appState, config: config())
+        }
         controller.respondToFailedChecksProvider = { config()?.autoRespond.respondToFailedChecks ?? false }
         controller.dispatchFix = { sessionID in
             autoRespond?.dispatchManual(action: .fixChecks, sessionID: sessionID).isSent == true
