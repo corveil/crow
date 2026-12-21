@@ -63,7 +63,7 @@ window.crowDiag = (() => {
   let startTimer = 0;
   // Totals since load, and per-snapshot deltas (reset by each periodic one).
   const totals = { context_losses: 0, ws_opens: 0, ws_drops: 0 };
-  let counts = { sidebar_renders: 0, chat_pages: 0, chat_resets: 0, chat_events: 0 };
+  let counts = { sidebar_renders: 0, sidebar_rows_rebuilt: 0, chat_pages: 0, chat_resets: 0, chat_events: 0 };
   let agentRendersAtLast = 0;
   let stallCount = 0;
   let stallMax = 0;
@@ -122,6 +122,7 @@ window.crowDiag = (() => {
       canvases: d.getElementsByTagName('canvas').length,
       brand_marks: window.crowBrand && typeof window.crowBrand.liveMarks === 'function' ? window.crowBrand.liveMarks() : null,
       sidebar_renders: counts.sidebar_renders,
+      sidebar_rows_rebuilt: counts.sidebar_rows_rebuilt,
       chat_pages: counts.chat_pages,
       chat_resets: counts.chat_resets,
       chat_events: counts.chat_events,
@@ -145,7 +146,7 @@ window.crowDiag = (() => {
       buffer_dropped: dropped,
     };
     if (reset) {
-      counts = { sidebar_renders: 0, chat_pages: 0, chat_resets: 0, chat_events: 0 };
+      counts = { sidebar_renders: 0, sidebar_rows_rebuilt: 0, chat_pages: 0, chat_resets: 0, chat_events: 0 };
       agentRendersAtLast = agentRenders;
       stallCount = 0;
       stallMax = 0;

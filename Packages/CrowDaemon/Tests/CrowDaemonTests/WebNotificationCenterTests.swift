@@ -79,8 +79,9 @@ import Testing
             "emitEvent must append to the history, not just play the sound/banner")
     }
 
-    /// The Red from review: `renderSidebar()` does `root.innerHTML = ''` and
-    /// rebuilds the tools stack, detaching the `bell` passed in as the anchor. A
+    /// The Red from review: marking notifications seen changes the unread
+    /// count in the top stack's signature, so `renderSidebar()` rebuilds the
+    /// tools stack (crow#1858), detaching the `bell` passed in as the anchor. A
     /// detached node measures all-zeros, so the panel must capture
     /// getBoundingClientRect BEFORE the seen-marking repaint or it clamps to the
     /// viewport corner instead of under the bell — and that path fires exactly
