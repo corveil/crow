@@ -1,0 +1,514 @@
+import CrowCore
+import CrowIPC
+import CrowPersistence
+import Foundation
+import Testing
+@testable import CrowEngine
+
+/// crow#1823: `ChildSpawnRunner` against real git repositories in a temp
+/// folder (ADR 0012): a bare `origin`, a clone in the workspace folder, and a
+/// fixture in place of `gh pr view`. Covers every refusal the ticket names,
+/// the worktree it makes for a task and for a PR, the takeover of a parent's
+/// worktree, and that a local branch with commits is never deleted.
+@Suite("Spawn child: runner (crow#1823)")
+@MainActor
+final class ChildSpawnRunnerTests {
+    let root: String
+    let devRoot: String
+    let workspaceDir: String
+    let origin: String
+    let clone: String
+    let appState = AppState()
+    let store: JSONStore
+    var prs: [Int: ChildSpawnPR] = [:]
+
+    init() async throws {
+        let base = StartWorkCloneScan.realPath(FileManager.default.temporaryDirectory.path)
+        root = "\(base)/crow-1823-\(UUID().uuidString)"
+        devRoot = "\(root)/dev"
+        workspaceDir = "\(devRoot)/Corveil"
+        origin = "\(root)/origin/widgets.git"
+        clone = "\(workspaceDir)/widgets"
+        try FileManager.default.createDirectory(atPath: workspaceDir, withIntermediateDirectories: true)
+        store = JSONStore(directory: URL(fileURLWithPath: "\(root)/store"))
+
+        let seed = "\(root)/seed"
+        try FileManager.default.createDirectory(atPath: seed, withIntermediateDirectories: true)
+        try await git(["init", "-q", "-b", "main"], seed)
+        try "widgets\n".write(toFile: "\(seed)/README.md", atomically: true, encoding: .utf8)
+        try await git(["add", "README.md"], seed)
+        try await git(["commit", "-q", "-m", "first"], seed)
+        try await git(["init", "-q", "--bare", "-b", "main", origin], root)
+        try await git(["push", "-q", origin, "main"], seed)
+        try await git(["clone", "-q", origin, clone], root)
+    }
+
+    deinit { try? FileManager.default.removeItem(atPath: root) }
+
+    // MARK: Helpers
+
+    @discardableResult
+    private func git(_ args: [String], _ cwd: String) async throws -> String {
+        let quiet = ["-c", "user.name=Crow Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                     "-c", "core.hooksPath=/dev/null"]
+        switch await StartWorkProcess.output(["git"] + quiet + args, cwd: cwd) {
+        case .success(let out): return out
+        case .failure(let error): throw error
+        }
+    }
+
+    /// Push a branch with one commit of its own to origin, from a scratch
+    /// worktree that is removed again.
+    private func pushBranch(_ branch: String) async throws {
+        let scratch = "\(root)/scratch-\(UUID().uuidString)"
+        try await git(["worktree", "add", "-q", "-b", branch, scratch, "origin/main"], clone)
+        try "\(branch)\n".write(toFile: "\(scratch)/\(UUID().uuidString).txt", atomically: true, encoding: .utf8)
+        try await git(["add", "-A"], scratch)
+        try await git(["commit", "-q", "-m", branch], scratch)
+        try await git(["push", "-q", "origin", branch], scratch)
+        try await git(["worktree", "remove", "--force", scratch], clone)
+        try await git(["branch", "-q", "-D", branch], clone)
+    }
+
+    private func config(
+        flag: Bool = true, sdk: Bool = true, autoWork: Bool = false, cap: Int = 5
+    ) -> AppConfig {
+        var config = AppConfig(workspaces: [WorkspaceInfo(name: "Corveil", alwaysInclude: ["acme/widgets"])])
+        if flag {
+            config.experiments[ExperimentSpec.threadsChildren.key] = ExperimentState(
+                enabled: true, startedAt: Date(), expiresAt: Date().addingTimeInterval(7 * 86_400))
+        }
+        config.sdkRuntime = SDKRuntimeSettings(enabled: sdk, byKind: ["work": .sdk])
+        config.coderViewAutoPermissionMode = autoWork
+        config.defaults.maxLiveChildren = cap
+        return config
+    }
+
+    private func runner(_ config: AppConfig, promptWriteFails: Bool = false) -> ChildSpawnRunner {
+        let clonePath = clone
+        let prs = self.prs
+        let io = ChildSpawnIO(
+            git: { args, cwd in await StartWorkProcess.output(["git"] + args, cwd: cwd) },
+            fetchPR: { slug, number in
+                guard slug.lowercased() == "acme/widgets", let pr = prs[number] else {
+                    return .failure(StartWorkIOError("no PR \(slug)#\(number)"))
+                }
+                return .success(pr)
+            },
+            listClones: { dir in
+                guard FileManager.default.fileExists(atPath: "\(dir)/widgets") else { return [] }
+                return [StartWorkClone(
+                    name: "widgets", path: clonePath,
+                    remote: StartWorkRemote(host: "github.com", slug: "acme/widgets"))]
+            },
+            fileExists: { FileManager.default.fileExists(atPath: $0) },
+            writeFile: { path, contents in
+                if promptWriteFails { throw StartWorkIOError("disk full") }
+                try FileManager.default.createDirectory(
+                    atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+                try contents.write(toFile: path, atomically: true, encoding: .utf8)
+            })
+        return ChildSpawnRunner(devRoot: devRoot, config: config, io: io, claims: StartWorkClaims())
+    }
+
+    /// A parent work session whose primary worktree is the clone itself.
+    @discardableResult
+    private func addParent(mode: String? = "plan", model: String? = nil, effort: String? = nil) -> Session {
+        let parent = Session(
+            name: "crow-1823-parent", agentPermissionMode: mode, agentModel: model, agentEffort: effort)
+        appState.sessions.append(parent)
+        appState.worktrees[parent.id] = [SessionWorktree(
+            sessionID: parent.id, repoName: "widgets", repoPath: clone, worktreePath: clone, branch: "main",
+            isPrimary: true)]
+        return parent
+    }
+
+    private func refusal(
+        _ request: ChildSpawnRequest, config: AppConfig
+    ) async -> ChildSpawnRefusal? {
+        do {
+            _ = try await runner(config).run(request, appState: appState, store: store)
+            return nil
+        } catch let refusal as ChildSpawnRefusal {
+            return refusal
+        } catch {
+            Issue.record("unexpected error \(error)")
+            return nil
+        }
+    }
+
+    private func pr(_ number: Int, head: String, state: String = "OPEN", fork: Bool = false) -> ChildSpawnPR {
+        ChildSpawnPR(
+            number: number, state: state, title: "Fix the flaky upload", headRefName: head, isCrossRepository: fork,
+            url: "https://github.com/acme/widgets/pull/\(number)")
+    }
+
+    private func task(_ parent: Session?, _ text: String = "Split the settings migration", repo: String = "widgets")
+        -> ChildSpawnRequest {
+        ChildSpawnRequest(parentSessionID: parent?.id, work: .task(repo: repo, text: text))
+    }
+
+    // MARK: Refusals
+
+    @Test func theFlagOffRefusesNamingTheFlag() async {
+        let parent = addParent()
+        let refusal = await refusal(task(parent), config: config(flag: false))
+        #expect(refusal?.code == "flag_off")
+        #expect(refusal?.message.contains("threads.children") == true)
+        #expect(appState.sessions.count == 1)
+    }
+
+    @Test func theSDKRuntimeOffRefusesNamingTheSetting() async {
+        let parent = addParent()
+        let refusal = await refusal(task(parent), config: config(sdk: false))
+        #expect(refusal?.code == "sdk_runtime_off")
+        #expect(refusal?.message.contains("crow agents set --sdk-runtime true --work-runtime sdk") == true)
+    }
+
+    @Test func aRepoNotClonedInTheWorkspaceIsRefusedNamingThePath() async {
+        let parent = addParent()
+        let refusal = await refusal(task(parent, repo: "gadgets"), config: config())
+        #expect(refusal?.code == "repo_not_cloned")
+        #expect(refusal?.message.contains("\(workspaceDir)/gadgets") == true)
+    }
+
+    @Test func aForkPRIsRefused() async {
+        let parent = addParent()
+        prs[7] = pr(7, head: "fork-branch", fork: true)
+        let refusal = await refusal(
+            ChildSpawnRequest(parentSessionID: parent.id, work: .pr(url: "https://github.com/acme/widgets/pull/7")),
+            config: config())
+        #expect(refusal?.code == "pr_fork")
+    }
+
+    @Test func aClosedPRIsRefused() async {
+        let parent = addParent()
+        prs[7] = pr(7, head: "done", state: "MERGED")
+        let refusal = await refusal(
+            ChildSpawnRequest(parentSessionID: parent.id, work: .pr(url: "https://github.com/acme/widgets/pull/7")),
+            config: config())
+        #expect(refusal?.code == "pr_not_open")
+    }
+
+    @Test func aPRAnotherLiveSessionHoldsIsRefused() async {
+        let parent = addParent()
+        let holder = Session(name: "holder")
+        appState.sessions.append(holder)
+        appState.links[holder.id] = [SessionLink(
+            sessionID: holder.id, label: "PR #7", url: "https://github.com/acme/widgets/pull/7", linkType: .pr)]
+        prs[7] = pr(7, head: "fix-upload")
+        let refusal = await refusal(
+            ChildSpawnRequest(parentSessionID: parent.id, work: .pr(url: "https://github.com/ACME/widgets/pull/7/files")),
+            config: config())
+        #expect(refusal?.code == "pr_held")
+        #expect(refusal?.message.contains("holder") == true)
+    }
+
+    @Test func theSixthLiveChildIsRefused() async {
+        let parent = addParent()
+        for i in 0..<2 { appState.sessions.append(Session(name: "child-\(i)", parentSessionID: parent.id)) }
+        let refusal = await refusal(task(parent), config: config(cap: 2))
+        #expect(refusal?.code == "child_cap")
+        #expect(refusal?.message.contains("child-0") == true)
+        #expect(refusal?.message.contains("child-1") == true)
+    }
+
+    @Test func aPathOutsideTheWorkspaceIsRefused() throws {
+        let runner = runner(config())
+        #expect(throws: ChildSpawnRefusal.self) { try runner.validatePath("\(self.devRoot)/not-a-workspace/widgets-x") }
+        #expect(throws: ChildSpawnRefusal.self) { try runner.validatePath("\(self.workspaceDir)/nested/widgets-x") }
+        #expect(throws: ChildSpawnRefusal.self) { try runner.validatePath("\(self.root)/elsewhere/widgets-x") }
+        try runner.validatePath("\(workspaceDir)/widgets-x")
+    }
+
+    @Test func aBranchCheckedOutOutsideTheParentIsRefusedNamingThePath() async throws {
+        let parent = addParent()
+        try await pushBranch("fix-upload")
+        let elsewhere = "\(workspaceDir)/widgets-someone-else"
+        try await git(["worktree", "add", "-q", elsewhere, "fix-upload"], clone)
+        prs[7] = pr(7, head: "fix-upload")
+        let refusal = await refusal(
+            ChildSpawnRequest(parentSessionID: parent.id, work: .pr(url: "https://github.com/acme/widgets/pull/7")),
+            config: config())
+        #expect(refusal?.code == "branch_checked_out")
+        #expect(refusal?.message.contains(elsewhere) == true)
+    }
+
+    @Test func theParentsPrimaryWorktreeIsNotTakenOver() async throws {
+        let parent = addParent()
+        try await pushBranch("fix-upload")
+        try await git(["checkout", "-q", "fix-upload"], clone)
+        prs[7] = pr(7, head: "fix-upload")
+        let refusal = await refusal(
+            ChildSpawnRequest(parentSessionID: parent.id, work: .pr(url: "https://github.com/acme/widgets/pull/7")),
+            config: config())
+        #expect(refusal?.code == "parent_primary")
+    }
+
+    // MARK: Task
+
+    @Test func aTaskGetsAWorktreeOffTheDefaultBranchAndASessionUnderItsParent() async throws {
+        let parent = addParent(mode: "plan", model: "claude-opus-5-5", effort: "high")
+        let spawned = try await runner(config(autoWork: true)).run(task(parent), appState: appState, store: store)
+
+        let slug = ChildSpawn.taskSlug("Split the settings migration")
+        let path = "\(workspaceDir)/widgets-\(slug)"
+        #expect(spawned.result["worktree_path"] == .string(path))
+        #expect(spawned.result["branch"] == .string("feature/\(slug)"))
+        #expect(spawned.result["parent_session_id"] == .string(parent.id.uuidString))
+        #expect(spawned.result["took_over_worktree"] == .bool(false))
+        #expect(spawned.result["warning"] == nil)
+        #expect(spawned.result["pr_link_id"] == nil)
+        // The work default is auto, but the parent is in plan.
+        #expect(spawned.result["permission_mode"] == .string("plan"))
+        #expect(spawned.prompt.hasPrefix("Split the settings migration"))
+        #expect(spawned.prompt.contains("One session, one PR."))
+
+        let child = try #require(appState.sessions.first { $0.id == spawned.sessionID })
+        #expect(child.kind == .work)
+        #expect(child.ticketURL == nil)
+        #expect(child.parentSessionID == parent.id)
+        #expect(child.agentKind == .claudeCode)
+        #expect(child.agentRuntime == .sdk)
+        #expect(child.agentPermissionMode == "plan")
+        #expect(child.agentModel == "claude-opus-5-5")
+        #expect(child.agentEffort == "high")
+        let row = try #require(appState.worktrees[child.id]?.first)
+        #expect(row.isPrimary && row.worktreePath == path && row.branch == "feature/\(slug)")
+        #expect(store.data.sessions.contains { $0.id == child.id })
+        #expect(store.data.worktrees.contains { $0.id == row.id })
+
+        let head = try await git(["rev-parse", "--abbrev-ref", "HEAD"], path)
+        #expect(head.trimmingCharacters(in: .whitespacesAndNewlines) == "feature/\(slug)")
+        let upstream = try? await git(["rev-parse", "--abbrev-ref", "@{upstream}"], path)
+        #expect(upstream == nil, "a task branch tracks nothing, so a push can't land on main")
+        let settings = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: URL(fileURLWithPath: "\(path)/.claude/settings.local.json"))) as? [String: Any]
+        let env = settings?["env"] as? [String: String]
+        #expect(env?["CROW_SESSION_ID"] == child.id.uuidString)
+        let prompt = try String(contentsOfFile: try #require(spawned.result["prompt_path"]?.stringValue), encoding: .utf8)
+        #expect(prompt == spawned.prompt)
+    }
+
+    @Test func aTakenNameStepsToTheNextSuffix() async throws {
+        let parent = addParent()
+        let slug = ChildSpawn.taskSlug("Split the settings migration")
+        // -1 is a folder already, -2's branch is on origin: the child gets -3.
+        try FileManager.default.createDirectory(
+            atPath: "\(workspaceDir)/widgets-\(slug)", withIntermediateDirectories: true)
+        try await pushBranch("feature/\(slug)-2")
+        let spawned = try await runner(config()).run(task(parent), appState: appState, store: store)
+        #expect(spawned.result["branch"] == .string("feature/\(slug)-3"))
+        #expect(spawned.result["worktree_path"] == .string("\(workspaceDir)/widgets-\(slug)-3"))
+    }
+
+    // MARK: PR
+
+    @Test func aPRGetsAWorktreeOnItsBranchAndThePRLinkAtCreation() async throws {
+        let parent = addParent()
+        try await pushBranch("fix-upload")
+        prs[7] = pr(7, head: "fix-upload")
+        let spawned = try await runner(config()).run(
+            ChildSpawnRequest(
+                parentSessionID: parent.id, work: .pr(url: "https://github.com/acme/widgets/pull/7#issuecomment-1")),
+            appState: appState, store: store)
+
+        let path = "\(workspaceDir)/\(ChildSpawn.prDirectory(repo: "widgets", number: 7, title: "Fix the flaky upload"))"
+        #expect(spawned.result["worktree_path"] == .string(path))
+        #expect(spawned.result["branch"] == .string("fix-upload"))
+        #expect(spawned.result["pr_url"] == .string("https://github.com/acme/widgets/pull/7"))
+        let links = appState.links[spawned.sessionID] ?? []
+        let link = try #require(links.first)
+        #expect(links.count == 1)
+        #expect(link.linkType == .pr && link.label == "PR #7")
+        #expect(link.url == "https://github.com/acme/widgets/pull/7")
+        #expect(spawned.result["pr_link_id"] == .string(link.id.uuidString))
+        #expect(store.data.links.contains { $0.id == link.id })
+        #expect(spawned.prompt.hasPrefix("You own PR #7"))
+
+        let upstream = try await git(["rev-parse", "--abbrev-ref", "@{upstream}"], path)
+        #expect(upstream.trimmingCharacters(in: .whitespacesAndNewlines) == "origin/fix-upload")
+    }
+
+    @Test func aLocalBranchWithUnpushedCommitsIsCheckedOutAsItIsAndNeverDeleted() async throws {
+        let parent = addParent()
+        try await pushBranch("fix-upload")
+        // A local branch one commit ahead of origin, checked out nowhere.
+        let scratch = "\(root)/local-work"
+        try await git(["worktree", "add", "-q", "-b", "fix-upload", scratch, "origin/fix-upload"], clone)
+        try "local\n".write(toFile: "\(scratch)/local.txt", atomically: true, encoding: .utf8)
+        try await git(["add", "-A"], scratch)
+        try await git(["commit", "-q", "-m", "unpushed"], scratch)
+        try await git(["worktree", "remove", "--force", scratch], clone)
+        let tip = try await git(["rev-parse", "refs/heads/fix-upload"], clone)
+        prs[7] = pr(7, head: "fix-upload")
+
+        let runner = runner(config())
+        let plan = try await runner.prepare(
+            ChildSpawnRequest(parentSessionID: parent.id, work: .pr(url: "https://github.com/acme/widgets/pull/7")),
+            snapshot: ChildSpawnSnapshot.read(appState, parent: parent.id))
+        #expect(plan.checkout == .existingLocal)
+        _ = try await runner.checkOut(plan)
+        #expect(try await git(["rev-parse", "HEAD"], plan.worktreePath) == tip)
+
+        // A commit that refuses takes the worktree back, and keeps the branch.
+        await runner.undoCheckOut(plan)
+        #expect(!FileManager.default.fileExists(atPath: plan.worktreePath))
+        #expect(try await git(["rev-parse", "refs/heads/fix-upload"], clone) == tip)
+    }
+
+    @Test func aBranchInTheParentsOtherWorktreeIsTakenOver() async throws {
+        let parent = addParent()
+        try await pushBranch("fix-upload")
+        let side = "\(workspaceDir)/widgets-side"
+        try await git(["worktree", "add", "-q", side, "fix-upload"], clone)
+        try "keep me\n".write(toFile: "\(side)/notes.txt", atomically: true, encoding: .utf8)
+        let sideRow = SessionWorktree(
+            sessionID: parent.id, repoName: "widgets", repoPath: clone, worktreePath: side, branch: "fix-upload")
+        appState.worktrees[parent.id]?.append(sideRow)
+        store.mutate { data in data.worktrees.append(sideRow) }
+        prs[7] = pr(7, head: "fix-upload")
+
+        let spawned = try await runner(config()).run(
+            ChildSpawnRequest(parentSessionID: parent.id, work: .pr(url: "https://github.com/acme/widgets/pull/7")),
+            appState: appState, store: store)
+
+        #expect(spawned.result["took_over_worktree"] == .bool(true))
+        #expect(spawned.result["worktree_path"] == .string(side))
+        // The parent is told the worktree isn't its own any more.
+        let warning = try #require(spawned.result["warning"]?.stringValue)
+        #expect(warning.contains("Stop working there"))
+        #expect(warning.contains(side) && warning.contains(parent.name))
+        let moved = try #require(appState.worktrees[spawned.sessionID]?.first)
+        #expect(moved.id == sideRow.id)
+        #expect(moved.isPrimary)
+        #expect(appState.worktrees[parent.id]?.contains { $0.id == sideRow.id } == false)
+        #expect(appState.worktrees[parent.id]?.count == 1)
+        let stored = try #require(store.data.worktrees.first { $0.id == sideRow.id })
+        #expect(stored.sessionID == spawned.sessionID)
+        // The files stay where they are.
+        #expect(try String(contentsOfFile: "\(side)/notes.txt", encoding: .utf8) == "keep me\n")
+        #expect(appState.links[spawned.sessionID]?.first?.linkType == .pr)
+    }
+
+    /// Completion finds a PR link by GitHub's own `url`, as an exact string,
+    /// so the link stores that URL and not the case the caller typed.
+    @Test func aPRURLTypedInAnotherCaseIsLinkedByGitHubsOwnURL() async throws {
+        let parent = addParent()
+        try await pushBranch("fix-upload")
+        prs[7] = pr(7, head: "fix-upload")
+        let spawned = try await runner(config()).run(
+            ChildSpawnRequest(
+                parentSessionID: parent.id, work: .pr(url: "https://github.com/Acme/Widgets/pull/7#issuecomment-1")),
+            appState: appState, store: store)
+        let link = try #require(appState.links[spawned.sessionID]?.first)
+        #expect(link.url == "https://github.com/acme/widgets/pull/7")
+        #expect(spawned.result["pr_url"] == .string("https://github.com/acme/widgets/pull/7"))
+        #expect(spawned.prompt.contains("https://github.com/acme/widgets/pull/7"))
+        #expect(!spawned.prompt.contains("Acme/Widgets"))
+    }
+
+    @Test func theStoredPRURLIsGitHubsWhenItIsTheSamePR() throws {
+        let asked = try MCPSpawnURL.parse("https://github.com/acme/widgets/pull/7", expecting: .pullRequest)
+        #expect(ChildSpawnRunner.storedPRURL(fetched: "https://github.com/Acme/Widgets/pull/7", asked: asked)
+            == "https://github.com/Acme/Widgets/pull/7")
+        // An answer that isn't the PR asked for, or doesn't parse, keeps the caller's.
+        for odd in ["https://github.com/acme/widgets/pull/8", "https://github.com/other/widgets/pull/7", "", "nonsense"] {
+            #expect(ChildSpawnRunner.storedPRURL(fetched: odd, asked: asked) == "https://github.com/acme/widgets/pull/7")
+        }
+    }
+
+    // MARK: Names and prompt files
+
+    @Test func aNameAnotherSessionHasIsRefusedBeforeAnythingIsCreated() async throws {
+        let parent = addParent()
+        for name in [parent.name, parent.name.uppercased(), "crow-1823/parent"] {
+            var request = task(parent)
+            request.name = name
+            let refusal = await refusal(request, config: config())
+            #expect(refusal?.code == "name_taken", "\(name)")
+            #expect(refusal?.message.contains(parent.id.uuidString) == true)
+        }
+        #expect(appState.sessions.count == 1)
+        let slug = ChildSpawn.taskSlug("Split the settings migration")
+        #expect(!FileManager.default.fileExists(atPath: "\(workspaceDir)/widgets-\(slug)"))
+    }
+
+    @Test func aDefaultNameAnotherSessionHasStepsToTheNextSuffix() async throws {
+        let parent = addParent()
+        let slug = ChildSpawn.taskSlug("Split the settings migration")
+        appState.sessions.append(Session(name: "widgets-\(slug)"))
+        let spawned = try await runner(config()).run(task(parent), appState: appState, store: store)
+        #expect(spawned.result["name"] == .string("widgets-\(slug)-2"))
+    }
+
+    @Test func aPromptFileThatCantBeWrittenIsNotReturned() async throws {
+        let parent = addParent()
+        let spawned = try await runner(config(), promptWriteFails: true).run(
+            task(parent), appState: appState, store: store)
+        #expect(spawned.result["prompt_path"] == .null)
+        #expect(appState.sessions.contains { $0.id == spawned.sessionID }, "the agent gets the prompt directly")
+    }
+
+    /// The settings carry the child's session id, which its commit trailer
+    /// needs. When they can't be written, the spawn is taken back whole: the
+    /// session, its PR link, and the worktree the parent handed over.
+    @Test func settingsThatCantBeWrittenTakeTheWholeSpawnBack() async throws {
+        let parent = addParent()
+        try await pushBranch("fix-upload")
+        let side = "\(workspaceDir)/widgets-side"
+        try await git(["worktree", "add", "-q", side, "fix-upload"], clone)
+        try FileManager.default.createDirectory(atPath: "\(side)/.claude", withIntermediateDirectories: true)
+        let settings = "\(side)/.claude/settings.local.json"
+        try "not json\n".write(toFile: settings, atomically: true, encoding: .utf8)
+        let sideRow = SessionWorktree(
+            sessionID: parent.id, repoName: "widgets", repoPath: clone, worktreePath: side, branch: "fix-upload")
+        appState.worktrees[parent.id]?.append(sideRow)
+        store.mutate { data in data.worktrees.append(sideRow) }
+        prs[7] = pr(7, head: "fix-upload")
+        let request = ChildSpawnRequest(
+            parentSessionID: parent.id, work: .pr(url: "https://github.com/acme/widgets/pull/7"))
+
+        let refused = await refusal(request, config: config())
+        #expect(refused?.code == "settings")
+        #expect(refused?.message.contains(settings) == true)
+        #expect(refused?.message.contains("nothing was created") == true)
+        #expect(appState.sessions.map(\.id) == [parent.id])
+        #expect(store.data.sessions.isEmpty)
+        #expect(appState.links.values.flatMap { $0 }.isEmpty)
+        #expect(store.data.links.isEmpty)
+        let back = try #require(appState.worktrees[parent.id]?.first { $0.id == sideRow.id })
+        #expect(back.sessionID == parent.id && !back.isPrimary && back.branch == "fix-upload")
+        let stored = try #require(store.data.worktrees.first { $0.id == sideRow.id })
+        #expect(stored.sessionID == parent.id && !stored.isPrimary)
+        #expect(appState.worktrees.count == 1)
+        #expect(try String(contentsOfFile: settings, encoding: .utf8) == "not json\n")
+
+        // Fixed, the spawn goes through: nothing holds the PR.
+        try FileManager.default.removeItem(atPath: settings)
+        let spawned = try await runner(config()).run(request, appState: appState, store: store)
+        #expect(spawned.result["took_over_worktree"] == .bool(true))
+    }
+
+    @Test func theCommitChecksTheCapAgain() async throws {
+        let parent = addParent()
+        let runner = runner(config(cap: 1))
+        let plan = try await runner.prepare(task(parent), snapshot: ChildSpawnSnapshot.read(appState, parent: parent.id))
+        // Another spawn landed first.
+        appState.sessions.append(Session(name: "raced", parentSessionID: parent.id))
+        #expect(throws: ChildSpawnRefusal.self) {
+            _ = try ChildSpawnRunner.commit(plan, appState: self.appState, store: self.store, cap: 1)
+        }
+    }
+
+    @Test func theCommitChecksTheNameAgain() async throws {
+        let parent = addParent()
+        let runner = runner(config())
+        let plan = try await runner.prepare(task(parent), snapshot: ChildSpawnSnapshot.read(appState, parent: parent.id))
+        // Another session took the name first.
+        appState.sessions.append(Session(name: plan.sessionName))
+        #expect(throws: ChildSpawnRefusal.self) {
+            _ = try ChildSpawnRunner.commit(plan, appState: self.appState, store: self.store, cap: 5)
+        }
+    }
+}

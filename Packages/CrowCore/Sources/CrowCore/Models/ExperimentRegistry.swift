@@ -162,6 +162,22 @@ extension ExperimentSpec {
             + "before and during the trial",
         scope: .global,
         issue: 1827)
+
+    /// Let a session start a ticketless child session that owns its next PR
+    /// (crow#1823): `crow spawn-child`, MCP `spawn_child`, and crowd's
+    /// `spawn-child` RPC. Off, the RPC refuses and names this flag, and
+    /// nothing else changes. Global: the spawn path exists for every session
+    /// or for none. While on, a child records its parent whether or not
+    /// ``threadsLineage`` is on, since the parent is what a child is.
+    public static let threadsChildren = ExperimentSpec(
+        key: "threads.children",
+        summary: "Let a session start a ticketless child session that owns its next PR (crow spawn-child), "
+            + "so every PR a session opens gets its own session and its own babysitting.",
+        owner: "dhilgaertner",
+        metric: "Open PRs that a live session links as custom or has a worktree branch for, but that no "
+            + "session holds as its pr link (target 0).",
+        scope: .global,
+        issue: 1823)
 }
 
 /// Every trial flag this build of Crow knows (crow#1810).
@@ -174,7 +190,7 @@ public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
     public static let all: [ExperimentSpec] = [
         .threadsInbox, .threadsIdlePark, .threadsLineage, .machinesIdentity, .machinesFleet, .sessionAutonomy,
-        .threadsSettle, .threadsGroups, .threadsSnooze,
+        .threadsSettle, .threadsGroups, .threadsSnooze, .threadsChildren,
     ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it

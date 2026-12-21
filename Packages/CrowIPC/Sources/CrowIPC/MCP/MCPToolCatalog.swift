@@ -102,7 +102,8 @@ public struct MCPToolInputError: Error {
 /// stuck PR under the same scope (CROW-1793); and
 /// `create_manager`, `start_work` and `start_review`, which start a new agent
 /// under `sessions:spawn` (CROW-1563), as do `explore_todo` and `ticket_todo`
-/// on a Scratch item (#1496), each under its ADR 0019 amendment.
+/// on a Scratch item (#1496) and `spawn_child`, a session's child that owns
+/// one PR (crow#1823), each under its ADR 0019 amendment.
 /// `MCPLedgerExportTests` fails the build if a write method is exported without
 /// `.write(scope:)` at a write scope, and pins the exported write set, so a second
 /// write tool is a reviewed edit to that test as well as to this file.
@@ -126,6 +127,8 @@ public enum MCPToolCatalog {
         retryAutoMerge,
         // CROW-1563 and #1496, sessions:spawn. Defined in MCPSessionSpawn.swift.
         createManager, startWork, startReview, exploreTodo, ticketTodo,
+        // crow#1823, sessions:spawn. Defined in MCPSpawnChild.swift.
+        spawnChild,
     ]
 
     /// The tools a caller holding `scopes` may see and call.

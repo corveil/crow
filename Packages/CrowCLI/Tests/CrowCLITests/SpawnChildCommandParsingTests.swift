@@ -1,0 +1,59 @@
+import Foundation
+import Testing
+import ArgumentParser
+@testable import CrowCLILib
+
+/// crow#1823: `crow spawn-child` and `crow defaults set --max-live-children`.
+
+private let caller = "6F9619FF-8B86-D011-B42D-00C04FC964FF"
+
+private func spawnChildParseError(_ args: [String]) -> String {
+    do {
+        _ = try SpawnChild.parse(args)
+        return ""
+    } catch {
+        return SpawnChild.message(for: error)
+    }
+}
+
+@Test func spawnChildSendsATaskWithTheCallingSessionAsParent() throws {
+    let cmd = try SpawnChild.parse(["--repo", "crow", "--task", "Bump the SDK", "--base-branch", "release/2.4"])
+    #expect(cmd.sentParams(environment: ["CROW_SESSION_ID": caller]) == [
+        "parent_session_id": .string(caller), "repo": .string("crow"), "task": .string("Bump the SDK"),
+        "base_branch": .string("release/2.4"),
+    ])
+    // Outside a Crow session, or with a stale value: no parent is sent.
+    #expect(cmd.sentParams(environment: [:])["parent_session_id"] == nil)
+    #expect(cmd.sentParams(environment: ["CROW_SESSION_ID": "stale"])["parent_session_id"] == nil)
+}
+
+@Test func spawnChildSendsAPRAndAnExplicitParentWins() throws {
+    let parent = "A1B2C3D4-E5F6-7890-ABCD-EF1234567890"
+    let cmd = try SpawnChild.parse([
+        "--pr", "https://github.com/corveil/crow/pull/1870", "--parent", parent, "--workspace", "Corveil",
+        "--name", "crow-pr-1870",
+    ])
+    #expect(cmd.sentParams(environment: ["CROW_SESSION_ID": caller]) == [
+        "parent_session_id": .string(parent), "pr_url": .string("https://github.com/corveil/crow/pull/1870"),
+        "workspace": .string("Corveil"), "name": .string("crow-pr-1870"),
+    ])
+}
+
+@Test func spawnChildNeedsExactlyOneOfTaskOrPR() {
+    #expect(spawnChildParseError([]).contains("--repo and --task"))
+    #expect(spawnChildParseError(["--task", "x"]).contains("--task needs --repo"))
+    #expect(spawnChildParseError(["--repo", "crow", "--task", "x", "--pr", "https://github.com/a/b/pull/1"])
+        .contains("not both"))
+    #expect(spawnChildParseError(["--pr", "https://github.com/a/b/pull/1", "--repo", "b"]).contains("--repo goes with --task"))
+    #expect(spawnChildParseError(["--pr", "https://github.com/a/b/pull/1", "--base-branch", "main"])
+        .contains("--base-branch goes with --task"))
+    #expect(spawnChildParseError(["--repo", "crow", "--task", "x", "--parent", "me"]).contains("--parent must be"))
+    #expect(spawnChildParseError(["--repo", "crow", "--task", "   "]).contains("--repo and --task"))
+}
+
+@Test func defaultsSetTakesMaxLiveChildrenInRange() throws {
+    let cmd = try DefaultsSet.parse(["--max-live-children", "8"])
+    #expect(cmd.maxLiveChildren == 8)
+    #expect(throws: (any Error).self) { _ = try DefaultsSet.parse(["--max-live-children", "0"]) }
+    #expect(throws: (any Error).self) { _ = try DefaultsSet.parse(["--max-live-children", "51"]) }
+}

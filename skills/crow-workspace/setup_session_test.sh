@@ -150,6 +150,57 @@ check "create_session succeeds without ticket" "0" "$skip_status"
 not_contains "set-ticket not invoked" "$(cat "$CROW_LOG")" "set-ticket"
 contains "add-worktree still invoked" "$(cat "$CROW_LOG")" "add-worktree"
 
+echo "== a PR URL as the ticket ends with a pr link (crow#1823) =="
+reset_log
+reset_session_globals
+saved_url="$TICKET_URL"
+TICKET_URL="https://github.com/corveil/crow/pull/747"
+PR_URL="$TICKET_URL"
+PR_NUMBER="747"
+create_session >/dev/null 2>&1
+pr_status=$?
+log_text="$(cat "$CROW_LOG")"
+check "create_session succeeds" "0" "$pr_status"
+contains "the PR is linked as a pr" "$log_text" "add-link --session $SESSION_ID --label PR #747 --url $PR_URL --type pr"
+not_contains "no ticket link for the PR's own URL" "$log_text" "--type ticket"
+TICKET_URL="$saved_url"
+
+echo "== the PR's URL with a tab, fragment or other case is still the PR (crow#1823) =="
+check "a tab, a fragment and case are dropped" "https://github.com/corveil/crow/pull/747" \
+  "$(link_url_key "https://github.com/Corveil/Crow/pull/747/files/#diff-1")"
+check "a query and trailing slashes are dropped" "https://github.com/corveil/crow/pull/747" \
+  "$(link_url_key "https://github.com/corveil/crow/pull/747//?w=1")"
+check "an issue stays an issue" "https://github.com/corveil/crow/issues/747" \
+  "$(link_url_key "https://github.com/corveil/crow/issues/747")"
+reset_log
+reset_session_globals
+saved_url="$TICKET_URL"
+TICKET_URL="https://github.com/Corveil/Crow/pull/747/files#diff-1"
+PR_URL="https://github.com/corveil/crow/pull/747"
+PR_NUMBER="747"
+create_session >/dev/null 2>&1
+tab_status=$?
+log_text="$(cat "$CROW_LOG")"
+check "create_session succeeds" "0" "$tab_status"
+contains "the PR is linked as a pr" "$log_text" "--url $PR_URL --type pr"
+not_contains "no second, ticket link for the same PR" "$log_text" "--type ticket"
+TICKET_URL="$saved_url"
+
+echo "== an issue and its PR get both links, the PR's first (crow#1823) =="
+reset_log
+reset_session_globals
+create_session >/dev/null 2>&1
+both_status=$?
+log_text="$(cat "$CROW_LOG")"
+check "create_session succeeds" "0" "$both_status"
+contains "the PR is linked" "$log_text" "--url $PR_URL --type pr"
+contains "the issue is linked" "$log_text" "--url $TICKET_URL --type ticket"
+pr_line=$(grep -n -- "--type pr" "$CROW_LOG" | cut -d: -f1)
+ticket_line=$(grep -n -- "--type ticket" "$CROW_LOG" | cut -d: -f1)
+check "the pr link comes before the ticket link" "true" "$([[ "$pr_line" -lt "$ticket_line" ]] && echo true || echo false)"
+PR_URL=""
+PR_NUMBER=""
+
 echo "== add-worktree failure aborts before add-link (CROW-1218) =="
 reset_log
 reset_session_globals

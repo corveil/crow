@@ -213,6 +213,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow skin list`](#crow-skin-list) | List the skins crowd serves, built in and custom, and the default |
 | [`crow skin remove`](#crow-skin-remove) | Remove a custom skin (built-ins cannot be removed) |
 | [`crow snooze-session`](#crow-snooze-session) | Hide a session until a time; it wakes early only when it needs you |
+| [`crow spawn-child`](#crow-spawn-child) | Start a ticketless child session that owns one PR (threads.children trial) |
 | [`crow start-agent`](#crow-start-agent) | Start an SDK session's agent with its first prompt |
 | [`crow start-review`](#crow-start-review) | Start a review session for a pull request |
 | [`crow start-work`](#crow-start-work) | Set up a work session for a ticket URL, with no LLM (deterministic /crow-workspace) |
@@ -1313,7 +1314,7 @@ Echoes the whole defaults block, including `exclude_dirs` and `mirror_claude_mcp
 Change workspace and automation defaults.
 
 ```
-crow defaults set [--provider <provider>] [--cli <cli>] [--branch-prefix <branch-prefix>] [--binary <binary> ...] [--corveil-auto-update <corveil-auto-update>] [--corveil-version <corveil-version>] [--manager-workspace <manager-workspace>] [--add-exclude-review-repo <add-exclude-review-repo> ...] [--remove-exclude-review-repo <remove-exclude-review-repo> ...] [--clear-exclude-review-repos] [--add-exclude-ticket-repo <add-exclude-ticket-repo> ...] [--remove-exclude-ticket-repo <remove-exclude-ticket-repo> ...] [--clear-exclude-ticket-repos] [--add-ignore-review-label <add-ignore-review-label> ...] [--remove-ignore-review-label <remove-ignore-review-label> ...] [--clear-ignore-review-labels]
+crow defaults set [--provider <provider>] [--cli <cli>] [--branch-prefix <branch-prefix>] [--binary <binary> ...] [--corveil-auto-update <corveil-auto-update>] [--corveil-version <corveil-version>] [--manager-workspace <manager-workspace>] [--max-live-children <max-live-children>] [--add-exclude-review-repo <add-exclude-review-repo> ...] [--remove-exclude-review-repo <remove-exclude-review-repo> ...] [--clear-exclude-review-repos] [--add-exclude-ticket-repo <add-exclude-ticket-repo> ...] [--remove-exclude-ticket-repo <remove-exclude-ticket-repo> ...] [--clear-exclude-ticket-repos] [--add-ignore-review-label <add-ignore-review-label> ...] [--remove-ignore-review-label <remove-ignore-review-label> ...] [--clear-ignore-review-labels]
 ```
 
 Only the flags you pass change; at least one is required.
@@ -1324,6 +1325,8 @@ Most of these are live. The provider and CLI are re-read on each repo scan, the 
 
 --manager-workspace is the workspace `crow create-manager` and the web "+" button tag a new extra Manager with when they name none. Every extra Manager needs a workspace, so with this unset, `create-manager` without --workspace fails and "+" opens the workspace dialog. It is stored by name, follows a workspace rename, is cleared when that workspace is removed, and never applies to the primary Manager; pass '' to clear it.
 
+--max-live-children is how many live children (not completed or archived) one session may have at once through `crow spawn-child` (crow#1823, behind the threads.children trial flag): 1 to 50, default 5. The next spawn is refused and lists the live ones.
+
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--provider` | `<provider>` | no | Forge for new workspaces (github or gitlab) |
@@ -1333,6 +1336,7 @@ Most of these are live. The provider and CLI are re-read on each repo scan, the 
 | `--corveil-auto-update` | `<corveil-auto-update>` | no | Download and link the host-platform corveil CLI from corveil/corveil-releases (true or false; default true) |
 | `--corveil-version` | `<corveil-version>` | no | corveil-releases tag to keep linked: 'latest' or a pin like v0.4.32 |
 | `--manager-workspace` | `<manager-workspace>` | no | Workspace new extra Managers are tagged with when create-manager names none (name or UUID; '' clears) |
+| `--max-live-children` | `<max-live-children>` | no | Live children one session may have at once through spawn-child (1-50; default 5) |
 | `--add-exclude-review-repo` | `<add-exclude-review-repo>` _(repeatable)_ | no | Repo to hide from the review board; supports one wildcard, e.g. 'owner/*' (repeatable) |
 | `--remove-exclude-review-repo` | `<remove-exclude-review-repo>` _(repeatable)_ | no | Repo to stop hiding from the review board (repeatable) |
 | `--clear-exclude-review-repos` | — | no | Empty the review-board repo exclusions |
@@ -2467,7 +2471,7 @@ Speaks MCP on stdin/stdout and forwards each tool call to the running `crowd` ov
 
 No token is needed. The socket is 0600 and reachable only from this machine, so a caller that can run this command could already run every other `crow` verb — a token would gate nothing. Remote clients use `POST /mcp` with a token from `crow mcp token mint` instead.
 
-The surface is identical either way: eleven read tools over twelve read RPCs, plus twelve writes. list_pages and get_page (sessions:read) list the decision pages and what waits on each. add_todo (todos:write) adds a Scratch item and nothing else. set_session_status (sessions:status) sets a work session to active, paused or inReview, and can move its ticket to In Review; it refuses completed, archived and Manager sessions. retry_auto_merge (sessions:status) has the auto-merge watcher look again at a stuck PR. send_prompt, answer_question, approve_request and interrupt_session (sessions:prompt) reach a running session's agent, behind crowd's MCP write guards: a [via MCP: …] marker on the text, a crowd.log audit line, the session's MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check (an attached runner for an SDK session). create_manager, start_work, start_review, explore_todo and ticket_todo (sessions:spawn) start a new agent, behind the same guards. start_work and start_review also have a URL rule: only issues and pull requests in repositories a workspace tracks. explore_todo and ticket_todo take a Scratch item's id and open a Manager on it. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot delete, complete or archive sessions, or touch config.
+The surface is identical either way: eleven read tools over twelve read RPCs, plus thirteen writes. list_pages and get_page (sessions:read) list the decision pages and what waits on each. add_todo (todos:write) adds a Scratch item and nothing else. set_session_status (sessions:status) sets a work session to active, paused or inReview, and can move its ticket to In Review; it refuses completed, archived and Manager sessions. retry_auto_merge (sessions:status) has the auto-merge watcher look again at a stuck PR. send_prompt, answer_question, approve_request and interrupt_session (sessions:prompt) reach a running session's agent, behind crowd's MCP write guards: a [via MCP: …] marker on the text, a crowd.log audit line, the session's MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check (an attached runner for an SDK session). create_manager, start_work, start_review, explore_todo and ticket_todo (sessions:spawn) start a new agent, behind the same guards. start_work and start_review also have a URL rule: only issues and pull requests in repositories a workspace tracks. explore_todo and ticket_todo take a Scratch item's id and open a Manager on it. spawn_child (sessions:spawn) starts a session's child that owns one PR, behind the threads.children trial flag. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot delete, complete or archive sessions, or touch config.
 
 sessions:prompt and sessions:spawn are not served by default: a stdio client is an LLM application that may be reading untrusted mail or web pages when it decides to call a tool. Name them with --scope to serve them.
 
@@ -3654,6 +3658,36 @@ Give one of --until (ISO 8601; with no zone it is local time), --for (90m, 3h, 1
 | `--for` | `<for>` | no | Wake after this long: 90m, 3h, 1h30m, 2d, 1w |
 | `--indefinitely` | — | no | Wake only on an event or crow unsnooze-session |
 | `--wake-on` | `<wake-on>` | no | Also wake on these PR events: review, checks, closed (comma-separated) |
+
+---
+
+## `crow spawn-child`
+
+Start a ticketless child session that owns one PR (threads.children trial).
+
+```
+crow spawn-child [--parent <parent>] [--repo <repo>] [--task <task>] [--pr <pr>] [--workspace <workspace>] [--name <name>] [--base-branch <base-branch>]
+```
+
+One session, one PR: Crow's automation watches one PR per session. When the work needs a second PR, start a child for it instead of opening it in this session. The child is a work session with no ticket, running Claude Code on the SDK runtime, with this session as its parent.
+
+--repo REPO --task TEXT starts new work: a worktree {devRoot}/{workspace}/{repo}-{slug} on feature/{slug} off the default branch (or --base-branch), the slug made from the task, -2, -3 on a collision. The repo must be cloned in the workspace. The PR the child opens is linked to it by its branch.
+
+--pr URL hands an open pull request to a child: the worktree {devRoot}/{workspace}/{repo}-pr-{number}-{slug} on the PR's branch, and the PR as the child's pr link from the start. If the branch is checked out in one of the parent's other worktrees, the child takes that worktree over. Refused for a fork, a closed PR, a PR another live session already holds, and a branch checked out anywhere else.
+
+--parent defaults to $CROW_SESSION_ID, so a session's agent spawns its own child with no extra flags; --workspace defaults to the parent's. The child inherits the parent's model and effort, and never starts in auto permission mode unless the parent is in it. A parent may have defaults.maxLiveChildren live children (5; crow defaults set --max-live-children). Needs the trial on (crow flag on threads.children) and the SDK runtime on for work sessions.
+
+The output is the new session: session_id, name, worktree_path, branch, parent_session_id, permission_mode, agent_started and, with --pr, pr_url and pr_link_id.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--parent` | `<parent>` | no | Parent session UUID (default: $CROW_SESSION_ID) |
+| `--repo` | `<repo>` | no | Workspace repo the child works in (with --task) |
+| `--task` | `<task>` | no | What the child should do: its first message (with --repo) |
+| `--pr` | `<pr>` | no | An open GitHub pull request for the child to own |
+| `--workspace` | `<workspace>` | no | Workspace name or UUID (default: the parent's) |
+| `--name` | `<name>` | no | Session name (default: the worktree folder's) |
+| `--base-branch` | `<base-branch>` | no | Branch a --task starts from (default: the repo's default branch) |
 
 ---
 

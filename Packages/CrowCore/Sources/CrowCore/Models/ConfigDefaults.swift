@@ -68,6 +68,18 @@ public struct ConfigDefaults: Codable, Sendable, Equatable {
     /// primary Manager.
     public var managerWorkspace: String?
 
+    /// How many live children (not completed or archived) one session may
+    /// have at once (crow#1823). `spawn-child` refuses the next one and lists
+    /// the live ones. Set with `crow defaults set --max-live-children N`,
+    /// within ``maxLiveChildrenRange``.
+    public var maxLiveChildren: Int
+
+    /// The default for ``maxLiveChildren``.
+    public static let defaultMaxLiveChildren = 5
+    /// The values ``maxLiveChildren`` accepts. A stored value outside it
+    /// decodes as the default.
+    public static let maxLiveChildrenRange = 1...50
+
     /// Forge providers the Settings → Workspaces picker offers.
     ///
     /// Lives on the model, not in the CLI or the RPC layer, so `crow defaults
@@ -163,7 +175,8 @@ public struct ConfigDefaults: Codable, Sendable, Equatable {
         corveilAutoUpdate: Bool = true,
         corveilAutoUpdateOptOut: Bool = false,
         corveilVersion: String = ConfigDefaults.corveilVersionLatest,
-        managerWorkspace: String? = nil
+        managerWorkspace: String? = nil,
+        maxLiveChildren: Int = ConfigDefaults.defaultMaxLiveChildren
     ) {
         self.provider = provider
         self.cli = cli
@@ -178,6 +191,8 @@ public struct ConfigDefaults: Codable, Sendable, Equatable {
         self.corveilAutoUpdateOptOut = corveilAutoUpdateOptOut
         self.corveilVersion = Self.normalizedCorveilVersion(corveilVersion) ?? Self.corveilVersionLatest
         self.managerWorkspace = managerWorkspace
+        self.maxLiveChildren = Self.maxLiveChildrenRange.contains(maxLiveChildren)
+            ? maxLiveChildren : Self.defaultMaxLiveChildren
     }
 
     public init(from decoder: Decoder) throws {
@@ -200,10 +215,14 @@ public struct ConfigDefaults: Codable, Sendable, Equatable {
             corveilVersion = Self.corveilVersionLatest
         }
         managerWorkspace = try container.decodeIfPresent(String.self, forKey: .managerWorkspace)
+        // Tolerant: a wrong-typed or out-of-range value reads as the default.
+        let children = (try? container.decodeIfPresent(Int.self, forKey: .maxLiveChildren)) ?? nil
+        maxLiveChildren = children.flatMap { Self.maxLiveChildrenRange.contains($0) ? $0 : nil }
+            ?? Self.defaultMaxLiveChildren
     }
 
     private enum CodingKeys: String, CodingKey {
-        case provider, cli, branchPrefix, excludeDirs, excludeReviewRepos, excludeTicketRepos, ignoreReviewLabels, binaries, mirrorClaudeMCPToCodex, corveilAutoUpdate, corveilAutoUpdateOptOut, corveilVersion, managerWorkspace
+        case provider, cli, branchPrefix, excludeDirs, excludeReviewRepos, excludeTicketRepos, ignoreReviewLabels, binaries, mirrorClaudeMCPToCodex, corveilAutoUpdate, corveilAutoUpdateOptOut, corveilVersion, managerWorkspace, maxLiveChildren
     }
 
     /// Sticky OR for ``corveilAutoUpdateOptOut`` across a `set-config` replace

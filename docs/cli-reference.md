@@ -212,6 +212,7 @@ While the `threads.lineage` [trial flag](trial-flags.md) is on (`crow flag on th
 | --- | --- |
 | `crow new-session` (so `setup.sh`, and `/crow-workspace` and every skill built on it), `crow create-manager`, `crow start-review`, `crow start-work`, `crow todo explore`, `crow todo ticket` | The session in `$CROW_SESSION_ID`, which each sends as `from_session` |
 | MCP `create_manager`, `start_review`, `explore_todo`, `ticket_todo` over `crow mcp serve` | The session `crow mcp serve` runs in (its own `$CROW_SESSION_ID`, never a tool argument) |
+| [`crow spawn-child`](#crow-spawn-child) and MCP `spawn_child` | `--parent` / `parent_session_id`, else the session in `$CROW_SESSION_ID` (`spawn-child`) or the one `crow mcp serve` runs in (`spawn_child`). Recorded whether or not `threads.lineage` is on |
 | MCP over a token or an OAuth grant | None: the caller isn't a Crow session |
 | MCP `start_work`, `crow work-on-issue`, the board's Start Working | The primary Manager, whose `/crow-workspace` runs `setup.sh` (none when deterministic dispatch runs `start-work` itself) |
 | The web UI, auto-review, scheduled jobs, label watchers | None |
@@ -886,6 +887,7 @@ crow defaults set --binary corveil=                       # remove the override
 crow defaults set --corveil-auto-update true --corveil-version latest
 crow defaults set --manager-workspace Corveil
 crow defaults set --manager-workspace ''                   # clear it
+crow defaults set --max-live-children 8
 ```
 
 | Flag                             | Required | Description                                                                 |
@@ -897,6 +899,7 @@ crow defaults set --manager-workspace ''                   # clear it
 | `--corveil-auto-update`        | no¹      | Download and link the host-platform corveil CLI from `corveil/corveil-releases` (`true` or `false`; default `true`) |
 | `--corveil-version`             | no¹      | Tag to keep linked: `latest` or a pin like `v0.4.32`                      |
 | `--manager-workspace`            | no¹      | Workspace new extra Managers are tagged with when `create-manager` names none (name or UUID); `''` clears. Stored by name — a workspace rename rewrites it and a removal clears it. Unset, `create-manager` without `--workspace` fails and the web "+" opens the workspace dialog. Also tags a failed [deterministic dispatch](automation.md#deterministic-dispatch-experimental)'s fallback Manager when no workspace claims the repo; unset, that failure creates no session. Never applies to the primary Manager |
+| `--max-live-children`            | no¹      | Live children a parent session may have through [`crow spawn-child`](#crow-spawn-child), 1 to 50 (default 5) |
 | `--add-exclude-review-repo`      | no¹      | Hide a repo from the review board, repeatable; one `*` wildcard allowed     |
 | `--remove-exclude-review-repo`   | no¹      | Stop hiding a repo from the review board, repeatable                        |
 | `--clear-exclude-review-repos`   | no¹      | Empty the review-board repo exclusions                                      |
@@ -3412,6 +3415,42 @@ With no clone and no worktree of the repo anywhere, the error says how to add on
 
 Steps of its own are `parse_url`, `parse_args`, `resolve_workspace`, `fetch_ticket`, `resolve_names`, `write_prompt` and `setup` (no JSON from the script); the rest are `setup.sh`'s. Each known error is retried once and named in `retries`: `crow-1218-missing-worktree` (re-run with `--session-id`), `branch-checked-out` (the other worktree is clean and matches origin, so it is switched to a detached HEAD first), `partial-session` (resume with `--session-id` after `set_ticket`, `add_worktree` or `new_terminal`). Jira tickets are read over its REST API with the credential from Settings → Automation, and only from the matched workspace's Jira site: a browse URL on any other host is refused. A GitLab URL binds a clone only when the clone's `origin` is on the URL's host, and `glab` is aimed at that host.
 
+### `crow spawn-child`
+
+Start a ticketless **child session** that owns one PR ([crow#1823](https://github.com/corveil/crow/issues/1823), behind the `threads.children` [trial flag](trial-flags.md)). Crow's automation follows one PR per session, so when a session's work needs a second PR, its agent hands that PR to a child instead of opening it itself. See [Child sessions](automation.md#child-sessions) for what the child's PR gets.
+
+```bash
+crow flag on threads.children
+crow spawn-child --repo crow --task "Split the settings migration into its own PR"
+crow spawn-child --pr "https://github.com/corveil/crow/pull/1870"
+crow spawn-child --parent 3f2c9a10-1111-4222-8333-444455556666 --repo crow --task "Bump the SDK" --base-branch release/2.4 --name sdk-bump
+```
+
+| Flag            | Required | Description |
+| --------------- | -------- | ----------- |
+| `--repo`        | with `--task` | The workspace repo the child works in: its folder name or `owner/repo` |
+| `--task`        | one of   | What the child should do; its first message |
+| `--pr`          | one of   | An open GitHub pull request for the child to own |
+| `--parent`      | no       | Parent session UUID. Default: `$CROW_SESSION_ID` |
+| `--workspace`   | no       | Workspace name or UUID. Default: the parent's (its Manager tag, else the folder its primary worktree sits in); for `--pr`, the workspace that tracks the repo |
+| `--name`        | no       | Session name, which no other session may have. Default: the worktree folder's |
+| `--base-branch` | no       | With `--task`: the branch to start from, which must exist on `origin`. Default: the repo's default branch |
+
+**`--task`** makes `{devRoot}/{workspace}/{repo}-{slug}` on `feature/{slug}`, the slug made from the task as `start-work` makes one from a title, with `-2`, `-3` … when the folder, the branch or the session name is taken. The repo must be cloned in the workspace folder; otherwise it is refused, naming the path it looked for. The PR the child opens is linked to it by its branch. The first message asks the child to write that PR's body itself, not with `gh pr create --fill`, giving the task (or a summary of it) and how it verified the change: with no ticket, the body is the PR's only why ([ADR 0039](adr/0039-a-thread-needs-no-ticket.md) rule 5).
+
+**`--pr`** makes `{devRoot}/{workspace}/{repo}-pr-{number}-{slug}` on the PR's branch, tracking `origin`, and gives the child the PR as its `pr` link at creation (`pr_link_id`), with the URL as GitHub gives it, so `--pr` may be typed in any case and carry `/files` or a fragment. An existing local branch of that name is checked out as it is, never reset or deleted. Refused for a closed or merged PR, a PR from a fork, a PR in a repo no workspace clones, and a PR another live session already holds as its `pr` link. If the branch is checked out in one of the parent's worktrees other than its primary, the child **takes that worktree over**: the row moves to the child and the files stay where they are (`took_over_worktree: true`), and the answer's `warning` tells the parent to stop editing, committing or pushing there. A branch checked out in the parent's primary worktree, or anywhere else, is refused, naming the path.
+
+The child is a work session with no ticket and the parent as its `parent_session_id`. It runs Claude Code on the [SDK runtime](agent-runtime.md), so the SDK runtime must be on for work sessions (`crow agents set --sdk-runtime true --work-runtime sdk`); otherwise it is refused, naming that setting. It takes the parent's model and effort when the parent runs Claude Code. Its permission mode is the work sessions' default, but never `auto` unless the parent is in `auto` (it gets `plan` instead). Its worktree gets what `/crow-workspace` writes: the `Crow-Session` commit trailer and hook, `CROW_SESSION_ID`, and, when its agent starts, the gateway env and the trust seed. The first message is the task, or, for a PR, that the child owns PR #N, keeps it green and answers its reviews; both end with the rule: one session, one PR, and `crow spawn-child` for the next one.
+
+A parent may have `defaults.maxLiveChildren` live children (5; [`crow defaults set --max-live-children`](#crow-defaults-set)). A sixth is refused with the list of live ones; a completed or archived child doesn't count. A `--name` another session has is refused, and so is one that names the same prompt file (`.claude/prompts/crow-prompt-<name>.md`, with `/` and other characters as `-`, ignoring case), which the child's would overwrite. Every refusal is an error whose message says why, and means nothing was created. Most happen before anything is. The one that can't is the worktree's `.claude/settings.local.json`, written once the session exists (an existing file that isn't a JSON object, or a failed write): Crow then takes the session, its PR link and any taken-over worktree back, and the error names the file to fix.
+
+```json
+{"session_id": "…", "name": "crow-split-settings-migration-own", "worktree_path": "/Users/me/Dev/Corveil/crow-split-settings-migration-own", "branch": "feature/split-settings-migration-own", "workspace": "Corveil", "repo": "crow", "parent_session_id": "…", "permission_mode": "plan", "took_over_worktree": false, "agent_started": true}
+{"session_id": "…", "name": "crow-pr-1870-fix-flaky-upload", "branch": "fix-flaky-upload", "pr_url": "https://github.com/corveil/crow/pull/1870", "pr_number": 1870, "pr_link_id": "…", "took_over_worktree": true, "agent_started": true, "…": "…"}
+```
+
+When the session is created but its agent doesn't start, the answer says `agent_started: false` and its `warning` gives the `crow start-agent --session <id> --prompt-file <path>` that starts it. `prompt_path` is `null` when the prompt file couldn't be written; the warning then says to pass the brief with `--prompt`.
+
 ### `crow dispatch-log`
 
 List the recent deterministic dispatches, newest first ([crow#1805](https://github.com/corveil/crow/issues/1805)). While [deterministic dispatch](automation.md#deterministic-dispatch-experimental) is on, every ticket URL the board, `crow:auto` / `crow:explore`, Scratch or MCP sends through `start-work` lands here when it finishes. This is the log the web client shows in place of the locked primary Manager's terminal.
@@ -3822,7 +3861,7 @@ Returns a per-session `results` list (each `uploaded` / `already` / `skipped` / 
 
 ## MCP Commands
 
-Crow serves an MCP surface so agent clients that speak MCP — Cowork, a Grok bot, Claude's connectors — can read the board without a Crow-launched session. Eleven read tools over twelve read RPCs, plus twelve writes. `list_pages` and `get_page` (scope `sessions:read`) list the decision pages and what waits on each. The writes: `add_todo` (scope `todos:write`) adds a Scratch item and nothing else; `set_session_status` (scope `sessions:status`) sets a work session to `active`, `paused` or `inReview`, optionally moving its ticket to In Review, and refuses `completed`, `archived` and Manager sessions; `retry_auto_merge` (same scope) does what `crow retry-auto-merge` does for a session `list_stuck_sessions` reports as `auto_merge_stuck`; `send_prompt`, `answer_question`, `approve_request` and `interrupt_session` (scope `sessions:prompt`) reach a running session's agent, behind crowd's MCP write guards (a remote marker, an audit line, rate limits, the session's opt-out and an agent-in-pane check, or an attached runner for an SDK session); and `create_manager`, `start_work`, `start_review`, `explore_todo` and `ticket_todo` (scope `sessions:spawn`) start a new agent, behind the same guards. `start_work` and `start_review` also have a URL rule (only issues and pull requests in repositories a workspace tracks, rebuilt from their parts); `explore_todo` and `ticket_todo` take a Scratch item's id and are Explore and Ticket on it. `get_session_activity` reads agent transcripts and needs `transcripts:read`, which no other scope implies. There is no session deletion, no completing or archiving, and no config access. See [MCP](mcp.md) for client setup and the full tool list.
+Crow serves an MCP surface so agent clients that speak MCP — Cowork, a Grok bot, Claude's connectors — can read the board without a Crow-launched session. Eleven read tools over twelve read RPCs, plus thirteen writes. `list_pages` and `get_page` (scope `sessions:read`) list the decision pages and what waits on each. The writes: `add_todo` (scope `todos:write`) adds a Scratch item and nothing else; `set_session_status` (scope `sessions:status`) sets a work session to `active`, `paused` or `inReview`, optionally moving its ticket to In Review, and refuses `completed`, `archived` and Manager sessions; `retry_auto_merge` (same scope) does what `crow retry-auto-merge` does for a session `list_stuck_sessions` reports as `auto_merge_stuck`; `send_prompt`, `answer_question`, `approve_request` and `interrupt_session` (scope `sessions:prompt`) reach a running session's agent, behind crowd's MCP write guards (a remote marker, an audit line, rate limits, the session's opt-out and an agent-in-pane check, or an attached runner for an SDK session); and `create_manager`, `start_work`, `start_review`, `explore_todo`, `ticket_todo` and `spawn_child` (scope `sessions:spawn`) start a new agent, behind the same guards. `start_work` and `start_review` also have a URL rule (only issues and pull requests in repositories a workspace tracks, rebuilt from their parts); `explore_todo` and `ticket_todo` take a Scratch item's id and are Explore and Ticket on it. `spawn_child` is [`crow spawn-child`](#crow-spawn-child). `get_session_activity` reads agent transcripts and needs `transcripts:read`, which no other scope implies. There is no session deletion, no completing or archiving, and no config access. See [MCP](mcp.md) for client setup and the full tool list.
 
 Not sure which to use? `crow mcp connect` lists every case with its URL, config snippet and setup prompt.
 
