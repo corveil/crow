@@ -54,7 +54,7 @@ struct PrimaryManagerLockTests {
         #expect(message.hasPrefix("crow send to the primary Manager is refused"))
         #expect(message.contains("deterministicDispatch.enabled"))
         #expect(message.contains("crow automation set --deterministic-dispatch false"))
-        #expect(message.contains("Settings → Automation"))
+        #expect(message.contains("Settings → Experimental"))
     }
 
     @Test func refuseThrowsOnlyForTheLockedPrimary() {

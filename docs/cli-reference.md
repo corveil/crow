@@ -3215,7 +3215,7 @@ crow dispatch-log --limit 20 | jq '.entries[] | select(.status == "error")'
 | `--limit` | no       | At most this many entries (default all, up to 200) |
 
 ```json
-{"locked": true, "capacity": 200, "flag": "deterministicDispatch.enabled", "turn_off": "crow automation set --deterministic-dispatch false, or Settings → Automation",
+{"locked": true, "capacity": 200, "flag": "deterministicDispatch.enabled", "turn_off": "crow automation set --deterministic-dispatch false, or Settings → Experimental",
  "entries": [{"id": "…", "at": "2026-12-20T18:00:00Z", "url": "https://github.com/corveil/crow/issues/1805", "origin": "crow:auto", "explore": false, "status": "ok", "session_id": "…", "session_name": "crow-1805-lock-primary-manager-deterministic", "step": null, "message": null, "fallback_session_id": null, "fallback_session_name": null, "no_fallback_reason": null}]}
 ```
 

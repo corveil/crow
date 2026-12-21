@@ -89,7 +89,7 @@ function load(flag) {
     if (method === 'list-dispatch-log') {
       return Promise.resolve({
         entries: ENTRIES, locked: flag, capacity: 200, flag: 'deterministicDispatch.enabled',
-        turn_off: 'crow automation set --deterministic-dispatch false, or Settings → Automation',
+        turn_off: 'crow automation set --deterministic-dispatch false, or Settings → Experimental',
       });
     }
     if (method === 'list-terminals') return Promise.resolve({ terminals: [] });
@@ -121,7 +121,7 @@ const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) =
     const board = doc.getElementById('board');
     const text = board.textContent;
     check('the note says the flag is on and names it', /Deterministic dispatch is on \(deterministicDispatch\.enabled\)/.test(text));
-    check('the note says where to turn it off', /crow automation set --deterministic-dispatch false/.test(text) && /Settings → Automation/.test(text));
+    check('the note says where to turn it off', /crow automation set --deterministic-dispatch false/.test(text) && /Settings → Experimental/.test(text));
     const rows = board.querySelectorAll('.dispatch-entry');
     check('one row per entry', rows.length === 2);
     check('newest first, as served', rows[0] && rows[0].dataset.entryId === 'e2');
