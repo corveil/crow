@@ -1,0 +1,13 @@
+{
+  "name": "widgets",
+  "nameWithOwner": "acme/widgets",
+  "full_name": "acme/widgets",
+  "description": "Acme's widget service: accounts, exports and project permissions",
+  "visibility": "private",
+  "private": true,
+  "isPrivate": true,
+  "url": "https://github.com/acme/widgets",
+  "html_url": "https://github.com/acme/widgets",
+  "default_branch": "main",
+  "defaultBranchRef": {"name": "main"}
+}

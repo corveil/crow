@@ -1,0 +1,265 @@
+#!/usr/bin/env bash
+# Fake `gh` for the skill evals (#1822, docs/skill-evals.md).
+#
+# install.sh copies it to <workspace>/.crow-eval/bin/gh. It answers from the
+# fixtures next to it and appends every call to .crow-eval/calls.log, with the
+# contents of any --body-file under it, so a grader can read what would have
+# been filed. It never reaches GitHub: it makes no network call and runs no
+# other `gh`. `repo clone` and `pr checkout` work on the local fixture remote.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STATE="$(dirname "$HERE")"
+FIX="$STATE/fixtures"
+LOG="$STATE/calls.log"
+OWNER_REPO="acme/widgets"
+
+log_call() {
+  local line="gh" a
+  for a in "$@"; do
+    a=${a//$'\n'/\\n}
+    line="$line $a"
+  done
+  printf '%s\n' "$line" >> "$LOG"
+}
+
+argval() {
+  local want="$1"; shift
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      "$want") printf '%s' "${2-}"; return 0 ;;
+      "$want"=*) printf '%s' "${1#*=}"; return 0 ;;
+    esac
+    shift
+  done
+  return 1
+}
+
+# The body a write would have sent, logged under its call line.
+log_body() {
+  local f
+  f=$(argval --body-file "$@") || f=$(argval -F "$@") || return 0
+  if [[ "$f" == "-" ]]; then
+    sed 's/^/  | /' >> "$LOG"
+  elif [[ -r "$f" ]]; then
+    sed 's/^/  | /' "$f" >> "$LOG"
+  else
+    echo "  | (unreadable body file: $f)" >> "$LOG"
+  fi
+}
+
+# emit JSON-FILE-OR-STRING ARGS... — print it, filtered through --jq / -q.
+emit() {
+  local json="$1"; shift
+  local expr
+  if expr=$(argval --jq "$@") || expr=$(argval -q "$@"); then
+    jq -r "$expr" <<<"$json"
+  else
+    printf '%s\n' "$json"
+  fi
+}
+
+# The issue or PR number in ARGS: a bare number, #N, or a URL ending in /N.
+number_in() {
+  local a
+  for a in "$@"; do
+    case "$a" in
+      -*) ;;
+      *[!0-9#]*) [[ "$a" =~ /(issues|pull)/([0-9]+)/?$ ]] && { echo "${BASH_REMATCH[2]}"; return 0; } ;;
+      *) a="${a#\#}"; [[ -n "$a" ]] && { echo "$a"; return 0; } ;;
+    esac
+  done
+  return 1
+}
+
+fixture() { # fixture NAME — its contents, or fail like gh does for a missing item
+  if [[ -f "$FIX/$1" ]]; then
+    cat "$FIX/$1"
+  else
+    echo "GraphQL: Could not resolve to an issue or pull request with the number of ${1//[!0-9]/}. (repository.issue)" >&2
+    exit 1
+  fi
+}
+
+issue_text() { # a `gh issue view` rendering without --json
+  jq -r '"title:\t\(.title)\nstate:\t\(.state)\nauthor:\t\(.author.login)\nlabels:\t\([.labels[].name] | join(", "))\nnumber:\t\(.number)\n--\n\(.body)"' <<<"$1"
+}
+
+comments_text() {
+  jq -r '.comments[] | "--\nauthor:\t\(.author.login)\n\(.body)"' <<<"$1"
+}
+
+pr_for_branch() { # the fixture PR whose head is the checked-out branch
+  local cur f
+  cur=$(git branch --show-current 2>/dev/null) || return 1
+  [[ -n "$cur" ]] || return 1
+  for f in "$FIX"/pr-*.json; do
+    [[ -f "$f" ]] || continue
+    if [[ "$(jq -r .headRefName "$f")" == "$cur" ]]; then
+      jq -r .number "$f"
+      return 0
+    fi
+  done
+  return 1
+}
+
+unsupported() {
+  echo "fake gh: no fixture for: gh $*" >&2
+  exit 1
+}
+
+log_call "$@"
+
+case "${1-}" in
+  --version|version)
+    echo "gh version 2.99.0 (eval fake)"
+    ;;
+  auth)
+    case "${2-}" in
+      status) echo "github.com" ; echo "  ✓ Logged in to github.com account eval-user (eval fake)" ;;
+      token) echo "eval-fake-token" ;;
+      *) unsupported "$@" ;;
+    esac
+    ;;
+  api)
+    shift
+    path=""
+    for a in "$@"; do
+      case "$a" in -*) ;; *) path="$a"; break ;; esac
+    done
+    path="${path#/}"
+    case "$path" in
+      user)
+        emit '{"login":"eval-user","name":"Eval User","id":1}' "$@" ;;
+      graphql)
+        if printf '%s\n' "$@" | grep -q '^owner='; then
+          emit "$(cat "$FIX/graphql-repos.json")" "$@"
+        elif printf '%s\n' "$@" | grep -q '^q='; then
+          emit "$(cat "$FIX/graphql-search.json")" "$@"
+        else
+          emit '{"data":{}}' "$@"
+        fi
+        ;;
+      repos/corveil/crow/contents/docs/ticket-standard.md*)
+        cat "$FIX/ticket-standard.md" ;;
+      "repos/$OWNER_REPO")
+        emit "$(cat "$FIX/repo.json")" "$@" ;;
+      "repos/$OWNER_REPO/issues/"*/comments|"repos/$OWNER_REPO/pulls/"*/comments|"repos/$OWNER_REPO/pulls/"*/reviews)
+        emit '[]' "$@" ;;
+      "repos/$OWNER_REPO/issues/"*|"repos/$OWNER_REPO/pulls/"*)
+        n="${path##*/}"
+        case "$path" in
+          */pulls/*) json=$(fixture "pr-$n.json") || exit 1 ;;
+          *) json=$(fixture "issue-$n.json") || exit 1 ;;
+        esac
+        emit "$json" "$@"
+        ;;
+      "repos/$OWNER_REPO/labels"*)
+        emit '[]' "$@" ;;
+      *) unsupported api "$@" ;;
+    esac
+    ;;
+  issue)
+    sub="${2-}"; shift 2 || true
+    case "$sub" in
+      view)
+        n=$(number_in "$@") || unsupported issue view "$@"
+        json=$(fixture "issue-$n.json") || exit 1
+        if argval --json "$@" >/dev/null; then
+          emit "$json" "$@"
+        else
+          issue_text "$json"
+          if printf '%s\n' "$@" | grep -qx -- '--comments'; then comments_text "$json"; fi
+        fi
+        ;;
+      list) emit '[]' "$@" ;;
+      create)
+        log_body "$@"
+        n=101
+        [[ -f "$STATE/next-issue" ]] && n=$(cat "$STATE/next-issue")
+        echo $((n + 1)) > "$STATE/next-issue"
+        echo "https://github.com/$OWNER_REPO/issues/$n"
+        ;;
+      comment|edit|close|reopen)
+        log_body "$@"
+        n=$(number_in "$@") || n=0
+        echo "https://github.com/$OWNER_REPO/issues/$n"
+        ;;
+      *) unsupported issue "$sub" "$@" ;;
+    esac
+    ;;
+  pr)
+    sub="${2-}"; shift 2 || true
+    case "$sub" in
+      view)
+        if n=$(number_in "$@") || n=$(pr_for_branch); then
+          json=$(fixture "pr-$n.json") || exit 1
+          emit "$json" "$@"
+        else
+          echo "no pull requests found for branch \"$(git branch --show-current 2>/dev/null)\"" >&2
+          exit 1
+        fi
+        ;;
+      diff)
+        n=$(number_in "$@") || unsupported pr diff "$@"
+        if printf '%s\n' "$@" | grep -qx -- '--name-only'; then
+          jq -r '.files[].path' "$FIX/pr-$n.json"
+        else
+          fixture "pr-$n.diff"
+        fi
+        ;;
+      checkout)
+        n=$(number_in "$@") || unsupported pr checkout "$@"
+        head=$(jq -r '.headRefName' "$FIX/pr-$n.json") || exit 1
+        git fetch --quiet origin "$head" 2>/dev/null || true
+        git checkout --quiet -B "$head" "origin/$head" || exit 1
+        echo "Switched to branch '$head'"
+        ;;
+      list|checks) emit '[]' "$@" ;;
+      review|comment|edit|close|merge)
+        log_body "$@"
+        n=$(number_in "$@") || n=0
+        echo "https://github.com/$OWNER_REPO/pull/$n"
+        ;;
+      *) unsupported pr "$sub" "$@" ;;
+    esac
+    ;;
+  repo)
+    sub="${2-}"; shift 2 || true
+    case "$sub" in
+      view) emit "$(cat "$FIX/repo.json")" "$@" ;;
+      clone)
+        slug="${1-}"; [[ $# -gt 0 ]] && shift
+        dir="widgets"
+        if [[ $# -gt 0 && "$1" != "--" ]]; then dir="$1"; shift; fi
+        [[ "${1-}" == "--" ]] && shift
+        [[ "$slug" == "$OWNER_REPO" || "$slug" == "https://github.com/$OWNER_REPO"* ]] \
+          || { echo "GraphQL: Could not resolve to a Repository with the name '$slug'." >&2; exit 1; }
+        extra=()
+        for a in "$@"; do
+          case "$a" in --filter=*) ;; *) extra+=("$a") ;; esac
+        done
+        git clone ${extra[@]+"${extra[@]}"} "$STATE/remotes/$OWNER_REPO.git" "$dir" || exit 1
+        git -C "$dir" remote set-url origin "https://github.com/$OWNER_REPO.git"
+        git -C "$dir" config "url.$STATE/remotes/$OWNER_REPO.git.insteadOf" "https://github.com/$OWNER_REPO.git"
+        ;;
+      *) unsupported repo "$sub" "$@" ;;
+    esac
+    ;;
+  label)
+    case "${2-}" in
+      list) emit '[]' "$@" ;;
+      create|edit) echo "✓ Label created (eval fake)" ;;
+      *) unsupported "$@" ;;
+    esac
+    ;;
+  search)
+    emit '[]' "$@"
+    ;;
+  project)
+    emit '{"projects":[],"items":[],"fields":[]}' "$@"
+    ;;
+  *)
+    unsupported "$@"
+    ;;
+esac

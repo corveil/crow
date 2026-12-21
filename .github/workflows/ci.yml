@@ -185,6 +185,13 @@ jobs:
       - name: crow-record-decisions plan (#1713)
         run: bash skills/crow-record-decisions/record_test.sh
 
+      # The skill evals (docs/skill-evals.md) need a Claude credential CI doesn't
+      # have, but their fixtures don't: this drives the real setup.sh and
+      # diagnose.sh against the eval's fake crow and gh, offline, so a skill
+      # change that breaks the fixtures fails here rather than in a paid run.
+      - name: Skill-eval fakes drive setup.sh and diagnose.sh offline (#1822)
+        run: bash evals/_fakes/fakes_test.sh
+
       # jq 1.6 is still what some Macs resolve first (Homebrew), and it rejects
       # 1.7-only syntax such as a keyword used as an object key — which once
       # made `watch` release an unmerged wave. The runner's jq is newer, so run

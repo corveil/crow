@@ -225,6 +225,8 @@ parity:
 	@bash skills/my-follow-ups/intake_test.sh
 	@echo "==> crow-record-decisions plan: what reaches Corveil, idempotency, skips (#1713)..."
 	@bash skills/crow-record-decisions/record_test.sh
+	@echo "==> skill-eval fakes drive setup.sh and diagnose.sh offline (#1822)..."
+	@bash evals/_fakes/fakes_test.sh
 	@echo "==> macos-sign-notarize helpers (CROW-1150)..."
 	@./scripts/macos-sign-notarize_test.sh
 	@echo "==> desktop sidecar helpers (CROW-1189)..."

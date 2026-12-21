@@ -1,0 +1,13 @@
+{
+  "number": 42,
+  "title": "Stream the widgets CSV export instead of building it in memory",
+  "url": "https://github.com/acme/widgets/issues/42",
+  "state": "OPEN",
+  "stateReason": null,
+  "author": {"login": "dana"},
+  "assignees": [],
+  "labels": [{"name": "bug"}],
+  "createdAt": "2026-12-15T16:02:00Z",
+  "body": "`GET /accounts/<id>/widgets.csv` times out for accounts with more than about 200k widgets.\n\n`export_csv` in `widgets/export.py` reads every row into a list and builds the whole CSV in a `StringIO` before the route returns anything, so the load balancer's 30-second idle timeout closes the request. `query_widgets` already yields rows in batches from a server-side cursor.\n\n**Done when** the route streams rows as it reads them, and an export of 500k widgets starts sending within a second.",
+  "comments": []
+}

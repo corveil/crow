@@ -55,3 +55,7 @@ Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/version.json
 # folder's README.md is committed so `swift build` works without npm.
 Packages/CrowDaemon/Sources/CrowDaemon/Resources/agent-runtime/*
 !Packages/CrowDaemon/Sources/CrowDaemon/Resources/agent-runtime/README.md
+
+# Skill evals: run output, and private cases that must never be committed (docs/skill-evals.md)
+evals/results/
+evals-local/

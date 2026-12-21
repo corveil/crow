@@ -1,0 +1,22 @@
+{
+  "data": {
+    "repositoryOwner": {
+      "login": "acme",
+      "repositories": {
+        "nodes": [
+          {
+            "nameWithOwner": "acme/widgets",
+            "description": "Acme's widget service: accounts, exports and project permissions",
+            "isFork": false,
+            "visibility": "PRIVATE",
+            "pushedAt": "2026-12-18T10:00:00Z",
+            "primaryLanguage": {"name": "Python"},
+            "defaultBranchRef": {"name": "main"},
+            "repositoryTopics": {"nodes": [{"topic": {"name": "flask"}}]}
+          }
+        ],
+        "pageInfo": {"hasNextPage": false, "endCursor": null}
+      }
+    }
+  }
+}
