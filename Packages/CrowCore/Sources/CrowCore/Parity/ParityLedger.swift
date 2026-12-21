@@ -384,6 +384,10 @@ public enum ParityLedger {
         // Deterministic `/crow-workspace <url>` in crowd (crow#1803). Not on
         // MCP yet: #1802 routes `start_work` through it behind a flag.
         .write("start-work", cli: "start-work"),
+        // A ticketless child session that owns its next PR (crow#1823),
+        // behind the threads.children trial flag. MCP `spawn_child` under
+        // `sessions:spawn`, with the ADR 0019 CROW-1561 guards (`mcp_origin`).
+        .write("spawn-child", cli: "spawn-child", mcp: .write(scope: .sessionsSpawn)),
         // The deterministic dispatch log the locked primary Manager's view
         // reads (crow#1805).
         .read("list-dispatch-log", cli: "dispatch-log"),
@@ -1104,6 +1108,8 @@ public enum ParityLedger {
         // override is `create-manager --workspace`; the tag itself lives on the
         // session (`get-session` / `list-sessions` report it), not in config.
         .field("defaults.managerWorkspace", read: "defaults get", write: "defaults set"),
+        // The live-children cap `spawn-child` enforces (crow#1823).
+        .field("defaults.maxLiveChildren", read: "defaults get", write: "defaults set"),
         .field(
             "defaults.corveilAutoUpdateOptOut",
             noCLI: """

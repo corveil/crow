@@ -14,7 +14,8 @@ import Foundation
 /// - the audit line in `crowd.log` (3a);
 /// - `create_manager`'s `[via MCP: <label> <id>] ` marker at the start of the
 ///   caller's prompt (3b);
-/// - 3 calls an hour per grant, shared by all five tools (3c);
+/// - 3 calls an hour per grant, shared by every spawn tool, `spawn_child`
+///   (crow#1823, MCPSpawnChild.swift) included (3c);
 /// - for `start_work`, which types into the primary Manager, the primary's
 ///   `mcpWritesBlocked` opt-out (3d) and the agent-pane check (3e);
 /// - for `start_work` and `start_review`, only issue and pull request URLs a
@@ -46,8 +47,7 @@ extension MCPToolCatalog {
             and the prompt after it, prefixed with [via MCP: <client> <id>], and \
             logs the call. The Manager is tagged with workspace, or the operator's \
             default workspace. Rate limited to 3 starts an hour per grant, shared \
-            with start_work, start_review, explore_todo and ticket_todo. Returns \
-            the new session_id.
+            with every sessions:spawn tool. Returns the new session_id.
             """,
         inputSchema: .object([
             "type": .string("object"),
@@ -133,8 +133,8 @@ extension MCPToolCatalog {
             dropped. Refused when the primary Manager's agent isn't running, waits \
             on a prompt, or the operator blocked it from MCP writes. The new \
             session appears in list_sessions once the Manager has set it up. Rate \
-            limited to 3 starts an hour per grant, shared with create_manager, \
-            start_review, explore_todo and ticket_todo.
+            limited to 3 starts an hour per grant, shared with every \
+            sessions:spawn tool.
             """,
         inputSchema: .object([
             "type": .string("object"),
@@ -187,7 +187,7 @@ extension MCPToolCatalog {
             the operator's workspaces tracks: Crow clones it and starts a review \
             agent. Crow rebuilds the URL from its parts, so a query, fragment or \
             /files suffix is dropped. Rate limited to 3 starts an hour per grant, \
-            shared with create_manager, start_work, explore_todo and ticket_todo. \
+            shared with every sessions:spawn tool. \
             Returns the review's session_id; if a review of that pull request is \
             already open, that session's id. Bound by the pull request's review \
             round budget (3 rounds, 5 with crow:high-risk): past it, it starts \

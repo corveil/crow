@@ -54,7 +54,7 @@ import CrowPersistence
         #expect(defaults?["branch_prefix"] == .string("feature/"))
         #expect(defaults?["exclude_review_repos"] == .array([]))
         #expect(defaults?["binaries"] == .object([:]))
-        // Echoes all twelve even though `set` writes ten — hiding the two
+        // Echoes all thirteen even though `set` writes eleven — hiding the two
         // without a CLI flag would make `get` a worse answer to "what is my
         // config?", and neither has a web editor either.
         #expect(defaults?["mirror_claude_mcp_to_codex"] == .bool(true))
@@ -62,7 +62,9 @@ import CrowPersistence
         #expect(defaults?["corveil_version"] == .string("latest"))
         #expect(defaults?["exclude_dirs"] != nil)
         #expect(defaults?["manager_workspace"] == .null)
-        #expect(defaults?.count == 12)
+        // crow#1823: a parent's live-children cap.
+        #expect(defaults?["max_live_children"] == .int(5))
+        #expect(defaults?.count == 13)
         // No config on disk, so the defaults genuinely do apply.
         #expect(resp.result?["config_readable"] == .bool(true))
     }

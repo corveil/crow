@@ -518,15 +518,18 @@ func makeSettingsHandlers(
                 let corveilAutoUpdate = try SettingsRPC.patchBool(params, "corveil_auto_update")
                 let corveilVersion = try DefaultsRPC.patchCorveilVersion(params)
                 let managerWorkspace = try DefaultsRPC.patchManagerWorkspace(params)
+                // crow#1823: how many live children one session may have.
+                let maxLiveChildren = try SettingsRPC.patchInt(
+                    params, "max_live_children", in: ConfigDefaults.maxLiveChildrenRange)
 
                 guard provider != nil || cli != nil || branchPrefix != nil || binaries != nil
                         || excludeReviewRepos != nil || excludeTicketRepos != nil
                         || ignoreReviewLabels != nil
                         || corveilAutoUpdate != nil || corveilVersion != nil
-                        || managerWorkspace != nil else {
+                        || managerWorkspace != nil || maxLiveChildren != nil else {
                     throw RPCError.invalidParams(
                         "Nothing to set — provide at least one of provider, cli, branch_prefix, "
-                      + "binaries, corveil_auto_update, corveil_version, manager_workspace, "
+                      + "binaries, corveil_auto_update, corveil_version, manager_workspace, max_live_children, "
                       + "or an add_/remove_/clear_ param for a list.")
                 }
 
@@ -565,6 +568,7 @@ func makeSettingsHandlers(
                         config.defaults.managerWorkspace =
                             try DefaultsRPC.resolveManagerWorkspace(managerWorkspace, in: config)
                     }
+                    if let maxLiveChildren { config.defaults.maxLiveChildren = maxLiveChildren }
                     return (before, config.defaults)
                 }
 

@@ -37,8 +37,8 @@ public enum MCPOAuthConsentPage {
                 + "Crow logs each change"
         case .sessionsSpawn:
             return "Start new agents: a Manager with the app's own instructions, work on an issue, "
-                + "a review of a pull request in repos your workspaces track, or Explore or Ticket "
-                + "on a Scratch item. Each runs with your "
+                + "a review of a pull request in repos your workspaces track, Explore or Ticket "
+                + "on a Scratch item, or a session's child that owns one PR. Each runs with your "
                 + "permissions, like a prompt. Crow marks and logs each start and allows 3 an hour"
         }
     }

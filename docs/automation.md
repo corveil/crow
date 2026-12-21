@@ -450,6 +450,17 @@ crowd tells the session's agent its mode's contract, the seed: what full-stop me
 
 The mode is the operator's. Both seeds tell the agent not to change it, and `crow set-autonomy` run inside a session sets that session's own mode only to `stop`. That guard trusts the `$CROW_SESSION_ID` the CLI sends, so it stops an agent following an instruction, not one set on getting round it: full-stop is enforced against the label and the watcher, and voluntary against the session's own agent.
 
+### Child sessions
+
+Crow's automation follows one PR per session: the PR link is what the status responder, the auto-merge watcher, merge modes, the review budget and completion all read. A second PR opened from the same session has no link, so nothing babysits it. `crow spawn-child` (crow#1823, behind the `threads.children` [trial flag](trial-flags.md): `crow flag on threads.children`) hands that PR to a **child session** of its own instead. The agent in a session runs it, or the operator does; MCP callers use `spawn_child` (`sessions:spawn`).
+
+- **New work**: `crow spawn-child --repo <repo> --task "<what to do>"` makes a worktree on `feature/<slug>` off the repo's default branch and starts an agent with the task as its first message. When it opens its PR, Crow links the PR to it by its branch, as for any ticketless session.
+- **An open PR**: `crow spawn-child --pr <url>` checks out the PR's branch and gives the child the PR as its `pr` link from the start. If the parent has the branch checked out in one of its other worktrees, the child takes that worktree over (its row moves to the child; the files stay where they are). A fork's PR, a closed PR, a PR another live session holds and a branch checked out anywhere else are refused.
+
+The child is a work session with no ticket, so its PR gets the same babysitting as any session's: auto-respond to changes-requested reviews and failing CI ([#214](#214--auto-respond-to-pr-status-changes)), the auto-merge watcher and the [merge gate](#the-merge-gate), the [review round budget](#review-round-budget), and completion when its PR merges or closes (#1815, see [Lifecycle](#lifecycle)). As a ticketless session it is full-stop under [merge modes](#merge-modes) unless its workspace lists the repo in `fullSendRepos`.
+
+The child runs Claude Code on the [SDK runtime](agent-runtime.md), so the SDK runtime must be on for work sessions (`crow agents set --sdk-runtime true --work-runtime sdk`). It takes the parent's model and effort when the parent runs Claude Code, and the work sessions' permission mode, except that it never starts in auto unless its parent is in auto (it starts in plan instead). It records its parent (`parent_session_id` in `crow list-sessions`). A parent may have 5 live children (`crow defaults set --max-live-children N`, 1 to 50); a sixth is refused with the list of live ones. Both first messages end with the same rule: one session, one PR, and `crow spawn-child` for the next one.
+
 ## Working shelf and inbox order (trial)
 
 The web sidebar can keep running sessions out of the way and bring each one back when it needs you (crow#1819). It runs as the `threads.inbox` [trial flag](trial-flags.md), off by default: `crow flag on threads.inbox` starts a week's trial, and the sidebar follows within one poll, with no reload. With the flag off, the sidebar is unchanged.

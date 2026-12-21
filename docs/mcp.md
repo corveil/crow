@@ -8,7 +8,7 @@ and writes only behind named write scopes: `add_todo` behind `todos:write`,
 `send_prompt`, `answer_question`, `approve_request` and `interrupt_session` behind
 `sessions:prompt`, `set_session_status` and `retry_auto_merge`
 behind `sessions:status`, and `create_manager`, `start_work`, `start_review`,
-`explore_todo` and `ticket_todo` behind `sessions:spawn`.
+`explore_todo`, `ticket_todo` and `spawn_child` behind `sessions:spawn`.
 
 > **Scope.** This page is about `crowd` *serving* MCP. It is a different axis from
 > Crow *provisioning* MCP servers into coding agents, which Crow deliberately does
@@ -75,14 +75,14 @@ the Funnel URL for the connector.
 ## What it can and cannot do
 
 **Read-only by default, and structurally so.** The tool catalog is a closed allowlist
-of twenty-three tools: eleven read tools over twelve read RPC methods, plus twelve writes:
+of twenty-four tools: eleven read tools over twelve read RPC methods, plus thirteen writes:
 `add_todo` over `todo-add`, `send_prompt` over `send`, `answer_question` over
 `answer-question`, `approve_request` over `approve`, `interrupt_session` over
 `interrupt`, `set_session_status` over `set-status` and `mark-in-review`,
 `retry_auto_merge` over `retry-auto-merge`,
 `create_manager` over `create-manager`, `start_work` over `work-on-issue`,
-`start_review` over `start-review`, `explore_todo` over `todo-explore`, and
-`ticket_todo` over `todo-ticket`. There is no passthrough tool and no way to name an RPC method from the
+`start_review` over `start-review`, `explore_todo` over `todo-explore`,
+`ticket_todo` over `todo-ticket`, and `spawn_child` over `spawn-child`. There is no passthrough tool and no way to name an RPC method from the
 wire, so the local-only surfaces — gateways, the web password, MCP tokens themselves,
 `run-setup`, hook events, host-app launches, the Corveil CLI verify/reinstall
 actions — are unreachable regardless of transport or scope.
@@ -106,11 +106,12 @@ first prompt from a valid token. Who gets the scope does.
 
 **Starting an agent is the other one.** `create_manager` starts a new Manager briefed
 with the caller's prompt, `start_work` has the primary Manager set up a work session
-on an issue, `start_review` starts a review of a pull request, and `explore_todo` and
-`ticket_todo` open a Manager on a Scratch item. Each new agent runs
+on an issue, `start_review` starts a review of a pull request, `explore_todo` and
+`ticket_todo` open a Manager on a Scratch item, and `spawn_child` starts a session's
+child that owns one PR. Each new agent runs
 with your permissions, and each is a session you didn't start. `sessions:spawn` has
 the same credential rules as `sessions:prompt`, a tighter rate limit, and URL rules of
-its own: see [`sessions:spawn`](#sessionsspawn-create_manager-start_work-start_review-explore_todo-and-ticket_todo).
+its own: see [`sessions:spawn`](#sessionsspawn-create_manager-start_work-start_review-explore_todo-ticket_todo-and-spawn_child).
 
 **Moving a session along the board runs no agent.** `set_session_status` sets a work
 session to `active`, `paused` or `inReview`, and with `move_ticket` also moves its
@@ -153,7 +154,7 @@ an app you approved with the web password.
 | `transcripts:read` | `get_session_activity` — what a session's agent said and did |
 | `sessions:prompt` | `send_prompt`, `answer_question`, `approve_request`, `interrupt_session` — prompt, answer or stop a running agent |
 | `sessions:status` | `set_session_status` — move a work session between active, paused and in review; `retry_auto_merge` — retry a stuck auto-merge |
-| `sessions:spawn` | `create_manager`, `start_work`, `start_review`, `explore_todo`, `ticket_todo` — start a new agent |
+| `sessions:spawn` | `create_manager`, `start_work`, `start_review`, `explore_todo`, `ticket_todo`, `spawn_child` — start a new agent |
 
 There is no `sessions:write`, no `todos:dispatch`, and no `admin` —
 not "not yet implemented" but *not defined*, so a token cannot name a capability the
@@ -217,6 +218,7 @@ deny-after-call would still teach the model that they do.
 | `start_review` | `sessions:spawn` | Starts a review session on a GitHub pull request and returns its id |
 | `explore_todo` | `sessions:spawn` | Opens a Manager that explores a Scratch item, or points the item's running Manager at a new brief |
 | `ticket_todo` | `sessions:spawn` | Opens a Manager that runs `/crow-diagnose` on a Scratch item and links what it files |
+| `spawn_child` | `sessions:spawn` | Starts a ticketless child session that owns one PR (`threads.children` trial) and returns its id |
 
 `list_stuck_sessions` is the one worth knowing about. It joins two payloads that are
 disjoint on their own — `list-sessions` carries the agent's activity and pending
@@ -633,11 +635,11 @@ them), a session with no linked PR, a session you blocked from MCP writes, and a
 Crow is mid-attempt on or already retrying. The audit line is `set_session_status`'s, with `rpc` and
 `dispatch` fields.
 
-## `sessions:spawn`: `create_manager`, `start_work`, `start_review`, `explore_todo` and `ticket_todo`
+## `sessions:spawn`: `create_manager`, `start_work`, `start_review`, `explore_todo`, `ticket_todo` and `spawn_child`
 
 The same amendment is the spec, and the same split applies: the tools shape arguments
 and add `mcp_origin`, and crowd runs the guards in the MCP mode of `create-manager`,
-`work-on-issue`, `start-review`, `todo-explore` and `todo-ticket`.
+`work-on-issue`, `start-review`, `todo-explore`, `todo-ticket` and `spawn-child`.
 
 ### `create_manager`
 
@@ -737,9 +739,37 @@ previous brief back:
 `todo-work` and `todo-talk` are not exported: their MCP equivalents are `start_work`
 and `send_prompt`.
 
+### `spawn_child`
+
+Behind the `threads.children` trial flag (crow#1823): with the flag off, it is refused
+and the message names the flag.
+
+| Argument | |
+| --- | --- |
+| `task` | The child's first message: what to do. Goes with `repo`. Checked like `create_manager`'s prompt. |
+| `repo` | The workspace repo the child works in, by folder name or `owner/repo`. Goes with `task`. |
+| `pr_url` | Instead of `task`: an open GitHub pull request, `https://github.com/<owner>/<repo>/pull/<n>`, for the child to own. |
+| `workspace` | Optional. Default: the parent's. |
+| `name` | Optional. The sidebar name. Default: the worktree folder's. |
+| `base_branch` | Optional, with `task`. The branch to start from. Default: the repo's default branch. |
+| `parent_session_id` | Optional. The parent. Default: over `crow mcp serve`, the Crow session it runs in; a token or OAuth caller that names none starts a top-level session. |
+
+Pass exactly one of `task` or `pr_url`. It is `crow spawn-child`
+([Child sessions](automation.md#child-sessions)) and returns
+`{session_id, name, worktree_path, branch, workspace, repo, parent_session_id,
+permission_mode, took_over_worktree, agent_started, marked_as}`, plus `pr_url`,
+`pr_number` and `pr_link_id` for a pull request, and `warning` when the session was
+created but its agent didn't start.
+
+`task` is caller text, so the child's first message carries it behind
+`[via MCP: <label> <id>] `. `pr_url` takes the [URL rules](#urls) below, and on top of
+them the pull request must be open, not from a fork, and not already another live
+session's PR. The parent's **Block MCP writes** opt-out stops `spawn_child` from
+starting a child of it, and the parent's live-children cap (5 by default) applies.
+
 ### URLs
 
-Both URL tools open only what your workspaces already track:
+The URL tools open only what your workspaces already track:
 
 - **GitHub**: a repository matching a GitHub workspace's always-include or
   auto-review patterns (Settings → Workspaces), the same membership Crow uses to pick
@@ -760,12 +790,12 @@ pane.
 
 | Guard | What it does |
 | --- | --- |
-| Rate limit | 3 starts an hour per grant, across the five tools, counted like `sessions:prompt`'s limit: per approved credential, in memory, every call that reaches crowd. stdio is not limited. |
-| Audit | One `[MCP write]` line per call. `create_manager` logs the new session and the prompt's length and SHA-256; `start_work` and `start_review` log the rebuilt URL; `explore_todo` and `ticket_todo` log the item id and its text's length and SHA-256. Outcomes are `created`, `typed`, `started`, `already_dispatched` or `refused: <why>`. |
-| Marker | `create_manager`'s prompt, and the item's text, note and tags in an `explore_todo` or `ticket_todo` brief. `start_work` and `start_review` carry no caller text. |
-| Opt-out | **Block MCP writes** on the primary Manager also stops `start_work`; on an item's running Manager it stops `explore_todo` and `ticket_todo` from pointing it at a new brief. |
+| Rate limit | 3 starts an hour per grant, across the six tools, counted like `sessions:prompt`'s limit: per approved credential, in memory, every call that reaches crowd. stdio is not limited. |
+| Audit | One `[MCP write]` line per call. `create_manager` logs the new session and the prompt's length and SHA-256; `start_work` and `start_review` log the rebuilt URL; `explore_todo` and `ticket_todo` log the item id and its text's length and SHA-256; `spawn_child` logs the new session, the task's length and SHA-256, the rebuilt URL and the parent. Outcomes are `created`, `typed`, `started`, `already_dispatched` or `refused: <why>`. |
+| Marker | `create_manager`'s prompt, `spawn_child`'s task, and the item's text, note and tags in an `explore_todo` or `ticket_todo` brief. `start_work` and `start_review` carry no caller text. |
+| Opt-out | **Block MCP writes** on the primary Manager also stops `start_work`; on an item's running Manager it stops `explore_todo` and `ticket_todo` from pointing it at a new brief; on a parent it stops `spawn_child` from starting a child of it. |
 | Credentials | As for `sessions:prompt`: never ticked for you, a minted token must expire, and `crow mcp serve` serves it only when named. |
-| Lineage | While the `threads.lineage` trial flag is on (crow#1820), a session that `create_manager`, `start_review`, `explore_todo` or `ticket_todo` creates records its caller as `parent_session_id` (shown by `list_sessions`). Only `crow mcp serve` has a caller: the Crow session it runs in, read from its own `$CROW_SESSION_ID`, never from a tool argument. It is used for nothing else. A token or OAuth caller isn't a Crow session and records none. `start_work`'s session records the primary Manager, whose `/crow-workspace` sets it up, or none when crowd's `start-work` does; never you. |
+| Lineage | While the `threads.lineage` trial flag is on (crow#1820), a session that `create_manager`, `start_review`, `explore_todo` or `ticket_todo` creates records its caller as `parent_session_id` (shown by `list_sessions`). Only `crow mcp serve` has a caller: the Crow session it runs in, read from its own `$CROW_SESSION_ID`, never from a tool argument. It is used for nothing else. A token or OAuth caller isn't a Crow session and records none. `start_work`'s session records the primary Manager, whose `/crow-workspace` sets it up, or none when crowd's `start-work` does; never you. `spawn_child` records its parent whether or not that flag is on: the one named in `parent_session_id`, else the `crow mcp serve` caller's session. |
 
 ## Local client (stdio)
 

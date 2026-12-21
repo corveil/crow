@@ -178,6 +178,8 @@ struct MCPLedgerExportTests {
                 "retry-auto-merge",
                 "create-manager", "work-on-issue", "start-review",
                 "todo-explore", "todo-ticket",
+                // crow#1823: spawn_child, under sessions:spawn.
+                "spawn-child",
             ])
     }
 
@@ -205,17 +207,20 @@ struct MCPLedgerExportTests {
         // is `sessions:status` too (CROW-1793): no agent runs; it clears the
         // auto-merge watcher's latches on a PR already labeled `crow:merge` and
         // re-runs the watcher's own gates, with set_session_status's guards.
+        // `spawn-child` is `sessions:spawn` too (crow#1823): it starts a
+        // session's ticketless child, behind the same guards, the task marked
+        // and a pull request URL held to the spawn URL rules.
         let writes = Set(ParityLedger.rpcMethods.filter { $0.mcp.isExported && $0.isWrite }.map(\.method))
         #expect(writes == [
             "todo-add", "answer-question", "approve", "interrupt", "send", "set-status", "mark-in-review",
             "retry-auto-merge",
             "create-manager", "work-on-issue", "start-review",
-            "todo-explore", "todo-ticket",
+            "todo-explore", "todo-ticket", "spawn-child",
         ])
         let writeScopes = Set(MCPScope.allCases.filter(\.isWrite))
         #expect(writeScopes == [.todosWrite, .sessionsPrompt, .sessionsStatus, .sessionsSpawn])
         let spawn = Set(ParityLedger.rpcMethods.filter { $0.mcp == .write(scope: .sessionsSpawn) }.map(\.method))
-        #expect(spawn == ["create-manager", "work-on-issue", "start-review", "todo-explore", "todo-ticket"])
+        #expect(spawn == ["create-manager", "work-on-issue", "start-review", "todo-explore", "todo-ticket", "spawn-child"])
         #expect(!MCPToolCatalog.exportedMethods.contains("batch-work-on-issues"))
         #expect(!MCPToolCatalog.exportedMethods.contains("batch-start-review"))
         #expect(!MCPToolCatalog.exportedMethods.contains("todo-work"))

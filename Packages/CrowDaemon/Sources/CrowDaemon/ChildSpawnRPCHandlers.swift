@@ -1,0 +1,105 @@
+import CrowCore
+import CrowEngine
+import CrowIPC
+import CrowPersistence
+import Foundation
+
+/// `spawn-child` (crow#1823, behind the `threads.children` trial flag): start
+/// a ticketless child session that owns one PR. `crow spawn-child` and MCP
+/// `spawn_child` call it.
+///
+/// Params: `parent_session_id` (optional: without it, a top-level ticketless
+/// session, crow#1834), `workspace` (default: the parent's), exactly one of
+/// `task` (with `repo`) or `pr_url`, and optional `name` and `base_branch`.
+/// ``ChildSpawnRunner`` checks every refusal before anything is created,
+/// makes the worktree (or takes over the parent's), creates the session, and
+/// writes what `/crow-workspace` writes into a worktree. This handler then
+/// starts its agent on the SDK runtime with the first message.
+///
+/// The answer carries `session_id`, `name`, `worktree_path`, `branch`,
+/// `workspace`, `repo`, `parent_session_id`, `permission_mode`,
+/// `took_over_worktree`, `prompt_path`, `agent_started` and, with `pr_url`,
+/// `pr_url`, `pr_number` and `pr_link_id`. A refusal is an RPC error whose
+/// message says why. A session whose agent didn't start is still returned,
+/// with `agent_started: false` and a `warning` that says how to start it.
+///
+/// Lane: on `parent_session_id` (`RPCLanePolicy`), so two spawns from one
+/// parent can't both pass its cap.
+func makeChildSpawnHandlers(
+    appState: AppState,
+    store: JSONStore,
+    devRoot: String,
+    agentRuntime: (any AgentRuntimeControl)?,
+    sessionService: SessionService?,
+    io: ChildSpawnIO? = nil,
+    launches: AgentLaunchLedger = .shared
+) -> [String: CommandRouter.Handler] {
+    let handlers: [String: CommandRouter.Handler] = [
+        "spawn-child": { params in
+            try await mapRPCError {
+                guard let config = ConfigStore.loadConfig(devRoot: devRoot) else {
+                    throw RPCError.applicationError("No Crow config under \(devRoot)/.claude/config.json")
+                }
+                let origin = try daemonMCPOrigin(params)
+                let spawn: @Sendable (ChildSpawnRequest) async throws -> [String: JSONValue] = { request in
+                    try await runSpawnChild(
+                        request, config: config, devRoot: devRoot, appState: appState, store: store,
+                        agentRuntime: agentRuntime, sessionService: sessionService, io: io, launches: launches)
+                }
+                if let origin {
+                    return try await EngineMCPGuard.spawnChild(
+                        origin: origin, params: params, config: config, appState: appState, limiter: .shared,
+                        spawn: spawn)
+                }
+                let request: ChildSpawnRequest
+                do {
+                    request = try ChildSpawn.request(from: params)
+                } catch let refusal as ChildSpawnRefusal {
+                    throw RPCError.invalidParams(refusal.message)
+                }
+                return try await spawn(request)
+            }
+        },
+    ]
+    return handlers
+}
+
+/// One spawn: the runner, then the agent. A refusal becomes an application
+/// error carrying its message.
+func runSpawnChild(
+    _ request: ChildSpawnRequest, config: AppConfig, devRoot: String, appState: AppState, store: JSONStore,
+    agentRuntime: (any AgentRuntimeControl)?, sessionService: SessionService?, io: ChildSpawnIO?,
+    launches: AgentLaunchLedger
+) async throws -> [String: JSONValue] {
+    let runner = ChildSpawnRunner(devRoot: devRoot, config: config, io: io ?? .live())
+    let spawned: (result: [String: JSONValue], sessionID: UUID, prompt: String)
+    do {
+        spawned = try await runner.run(request, appState: appState, store: store)
+    } catch let refusal as ChildSpawnRefusal {
+        CrowLog.automation("spawn-child: refused (\(refusal.code)): \(refusal.message.prefix(300))")
+        throw RPCError.applicationError(refusal.message)
+    }
+    var result = spawned.result
+    let id = spawned.sessionID.uuidString
+    let promptPath = result["prompt_path"]?.stringValue ?? ""
+    let retry = "Start it with: crow start-agent --session \(id) --prompt-file \(promptPath)"
+    guard let agentRuntime else {
+        result["agent_started"] = .bool(false)
+        result["warning"] = .string("The session was created, but this crowd runs no SDK runtime. " + retry)
+        return result
+    }
+    do {
+        let attention = await MainActor.run { sessionService?.attention }
+        _ = try await AgentRuntimeLaunch.start(
+            sessionID: spawned.sessionID, prompt: spawned.prompt, appState: appState, runtime: agentRuntime,
+            ledger: launches, attention: attention)
+        result["agent_started"] = .bool(true)
+    } catch {
+        result["agent_started"] = .bool(false)
+        result["warning"] = .string(
+            "The session was created, but its agent didn't start: \(error.localizedDescription). " + retry)
+    }
+    CrowLog.automation(
+        "spawn-child: \(result["name"]?.stringValue ?? id) (\(id)) agent_started=\(result["agent_started"]?.boolValue == true)")
+    return result
+}
