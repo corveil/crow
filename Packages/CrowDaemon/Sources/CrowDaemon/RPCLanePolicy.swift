@@ -175,6 +175,11 @@ enum RPCLanePolicy {
         // and is refused instead of racing it to a second session. Different
         // tickets run side by side, as parallel `setup.sh` runs do.
         "start-work": .on("url"),
+        // A ticketless child (crow#1823): two spawns from one parent wait for
+        // each other, so the second sees the first's child against the cap.
+        // A spawn with no parent takes no lane; the runner's path claims keep
+        // two of them off one folder.
+        "spawn-child": .on("parent_session_id"),
         "start-review": .fixed(.reviewKickoff),
         "batch-start-review": .fixed(.reviewKickoff),
         "quick-action": .on("session_id"),

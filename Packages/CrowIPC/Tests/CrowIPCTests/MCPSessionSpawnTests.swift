@@ -295,6 +295,7 @@ struct MCPSessionSpawnTests {
             ("start_review", .object(["url": .string("https://github.com/corveil/crow/pull/1")])),
             ("explore_todo", .object(["todo_id": .string(UUID().uuidString)])),
             ("ticket_todo", .object(["todo_id": .string(UUID().uuidString)])),
+            ("spawn_child", .object(["task": .string("Bump it"), "repo": .string("crow")])),
         ]
         for (index, (name, arguments)) in calls.enumerated() {
             let outcome = await server.handle(
@@ -312,9 +313,9 @@ struct MCPSessionSpawnTests {
         }
     }
 
-    @Test("Only sessions:spawn lists the five tools")
+    @Test("Only sessions:spawn lists the six tools")
     func scopeFiltering() async throws {
-        let spawnTools = ["create_manager", "start_work", "start_review", "explore_todo", "ticket_todo"]
+        let spawnTools = ["create_manager", "start_work", "start_review", "explore_todo", "ticket_todo", "spawn_child"]
         #expect(MCPToolCatalog.tools(for: [.sessionsSpawn]).map(\.name) == spawnTools)
         let others = Set(MCPScope.allCases).subtracting([.sessionsSpawn])
         let names = MCPToolCatalog.tools(for: others).map(\.name)
@@ -352,7 +353,7 @@ struct MCPSessionSpawnTests {
     @Test("The tools are hidden from crow mcp serve's default scopes")
     func notServedByDefaultOverStdio() {
         let names = MCPToolCatalog.tools(for: MCPScope.stdioDefault).map(\.name)
-        for spawn in ["create_manager", "start_work", "start_review", "explore_todo", "ticket_todo"] {
+        for spawn in ["create_manager", "start_work", "start_review", "explore_todo", "ticket_todo", "spawn_child"] {
             #expect(!names.contains(spawn), "\(spawn)")
         }
     }
@@ -434,6 +435,7 @@ struct MCPSpawnLineageTests {
             (MCPToolCatalog.startReview, ["url": .string(pr)]),
             (MCPToolCatalog.exploreTodo, ["todo_id": .string(UUID().uuidString)]),
             (MCPToolCatalog.ticketTodo, ["todo_id": .string(UUID().uuidString)]),
+            (MCPToolCatalog.spawnChild, ["task": .string("Bump it"), "repo": .string("crow")]),
         ]
         for (tool, arguments) in cases {
             let recorder = SpawnInvokeRecorder(reply: [:])

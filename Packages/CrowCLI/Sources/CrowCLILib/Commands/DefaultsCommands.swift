@@ -1,4 +1,5 @@
 import ArgumentParser
+import CrowCore
 import CrowIPC
 import Foundation
 
@@ -95,6 +96,11 @@ public struct DefaultsSet: ParsableCommand {
         stored by name, follows a workspace rename, is cleared when that \
         workspace is removed, and never applies to the primary Manager; pass \
         '' to clear it.
+
+        --max-live-children is how many live children (not completed or \
+        archived) one session may have at once through `crow spawn-child` \
+        (crow#1823, behind the threads.children trial flag): 1 to 50, \
+        default 5. The next spawn is refused and lists the live ones.
         """
     )
 
@@ -128,6 +134,11 @@ public struct DefaultsSet: ParsableCommand {
         name: .customLong("manager-workspace"),
         help: "Workspace new extra Managers are tagged with when create-manager names none (name or UUID; '' clears)")
     var managerWorkspace: String?
+
+    @Option(
+        name: .customLong("max-live-children"),
+        help: "Live children one session may have at once through spawn-child (1-50; default 5)")
+    var maxLiveChildren: Int?
 
     @Option(
         name: .customLong("add-exclude-review-repo"), parsing: .singleValue,
@@ -191,9 +202,13 @@ public struct DefaultsSet: ParsableCommand {
     public func validate() throws {
         guard provider != nil || cli != nil || branchPrefix != nil || !binary.isEmpty
                 || hasListEdit || corveilAutoUpdate != nil || corveilVersion != nil
-                || managerWorkspace != nil else {
+                || managerWorkspace != nil || maxLiveChildren != nil else {
             throw ValidationError(
-                "Nothing to set — provide at least one of --provider, --cli, --branch-prefix, --binary, --corveil-auto-update, --corveil-version, --manager-workspace, or an --add-/--remove-/--clear- flag for a list.")
+                "Nothing to set — provide at least one of --provider, --cli, --branch-prefix, --binary, --corveil-auto-update, --corveil-version, --manager-workspace, --max-live-children, or an --add-/--remove-/--clear- flag for a list.")
+        }
+        if let maxLiveChildren, !ConfigDefaults.maxLiveChildrenRange.contains(maxLiveChildren) {
+            let range = ConfigDefaults.maxLiveChildrenRange
+            throw ValidationError("--max-live-children must be between \(range.lowerBound) and \(range.upperBound).")
         }
         if let provider { try validateProvider(provider) }
         if let cli { try validateForgeCLI(cli) }
@@ -230,6 +245,7 @@ public struct DefaultsSet: ParsableCommand {
         if let corveilAutoUpdate { params["corveil_auto_update"] = .bool(corveilAutoUpdate) }
         if let corveilVersion { params["corveil_version"] = .string(corveilVersion) }
         if let managerWorkspace { params["manager_workspace"] = .string(managerWorkspace) }
+        if let maxLiveChildren { params["max_live_children"] = .int(maxLiveChildren) }
         for edit in listEdits {
             if !edit.add.isEmpty {
                 params["add_\(edit.field)"] = .array(

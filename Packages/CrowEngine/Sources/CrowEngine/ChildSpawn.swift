@@ -1,0 +1,351 @@
+import CrowCore
+import CrowIPC
+import Foundation
+
+/// A ticketless child session that owns one PR (crow#1823, behind the
+/// `threads.children` trial flag).
+///
+/// A session that would open a second PR starts a child for it instead:
+/// `crow spawn-child --repo <repo> --task <text>` for new work, or `crow
+/// spawn-child --pr <url>` for a PR that already exists. The child is an
+/// ordinary `work` session with no ticket and `parentSessionID` set, so every
+/// automation that watches a session's one PR (auto-merge, auto-rebase,
+/// auto-respond, PR status, completion on merge) watches the child's. One
+/// session, one PR still holds (#946): it is the parent that no longer has to
+/// hold two.
+///
+/// This file holds the pure rules: the request, the refusals, the names, the
+/// permission cap and the first message. ``ChildSpawnRunner`` does the git
+/// work and creates the session; crowd's `spawn-child` RPC starts its agent.
+public enum ChildSpawn {}
+
+// MARK: - Request
+
+/// What `spawn-child` asks for.
+public struct ChildSpawnRequest: Equatable, Sendable {
+    /// What the child works on: a new task in a repo, or a PR that exists.
+    public enum Work: Equatable, Sendable {
+        /// New work: a branch off the default branch of `repo`, a clone in
+        /// the workspace, briefed with `text`.
+        case task(repo: String, text: String)
+        /// An open, same-repository GitHub pull request.
+        case pr(url: String)
+    }
+
+    /// The session spawning it. Nil starts a top-level ticketless session
+    /// through the same path (crow#1834); then `workspace` is required for a
+    /// task, and no cap or permission ceiling applies.
+    public var parentSessionID: UUID?
+    /// The workspace's name or id. Nil: the parent's.
+    public var workspace: String?
+    public var work: Work
+    /// The session's name. Nil: the worktree folder's name.
+    public var name: String?
+    /// The branch a task branches off. Nil: the repo's default branch. Never
+    /// with a PR, whose branch already exists.
+    public var baseBranch: String?
+
+    public init(
+        parentSessionID: UUID?, workspace: String? = nil, work: Work, name: String? = nil,
+        baseBranch: String? = nil
+    ) {
+        self.parentSessionID = parentSessionID
+        self.workspace = workspace
+        self.work = work
+        self.name = name
+        self.baseBranch = baseBranch
+    }
+}
+
+/// Why `spawn-child` started nothing. `code` is stable for scripts; `message`
+/// says what to do about it.
+public struct ChildSpawnRefusal: Error, LocalizedError, Equatable, Sendable {
+    public var code: String
+    public var message: String
+
+    public init(_ code: String, _ message: String) {
+        self.code = code
+        self.message = message
+    }
+
+    public var errorDescription: String? { message }
+
+    /// The flag is off. Names it, as the ticket requires.
+    public static let flagOff = ChildSpawnRefusal(
+        "flag_off",
+        "spawn-child is behind the threads.children trial flag, which is off. "
+            + "Turn it on with: crow flag on threads.children")
+}
+
+// MARK: - Live children and held PRs
+
+extension ChildSpawn {
+    /// A session that still counts: not completed and not archived.
+    public static func isLive(_ session: Session) -> Bool {
+        session.status != .completed && session.status != .archived
+    }
+
+    /// The parent's children that still count against the cap, oldest first.
+    public static func liveChildren(of parent: UUID, in sessions: [Session]) -> [Session] {
+        sessions.filter { $0.parentSessionID == parent && isLive($0) }.sorted { $0.createdAt < $1.createdAt }
+    }
+
+    /// The refusal for a parent at its cap, listing the live children, or nil.
+    public static func capRefusal(parent: Session, sessions: [Session], cap: Int) -> ChildSpawnRefusal? {
+        let live = liveChildren(of: parent.id, in: sessions)
+        guard live.count >= cap else { return nil }
+        let list = live.map { "\($0.name) (\($0.id.uuidString), \($0.status.rawValue))" }.joined(separator: "; ")
+        return ChildSpawnRefusal(
+            "child_cap",
+            "\(parent.name) already has \(live.count) live children, the most one session may have "
+                + "(defaults.maxLiveChildren = \(cap)): \(list). Complete or archive one first, or raise the cap "
+                + "with crow defaults set --max-live-children N.")
+    }
+
+    /// A pull request URL reduced to `owner/repo#number`, lowercased, or nil
+    /// when it isn't a GitHub pull request URL. Two spellings of one PR (a
+    /// trailing `/files`, a fragment, a different case) compare equal.
+    public static func prKey(_ url: String) -> String? {
+        guard let parsed = try? MCPSpawnURL.parse(url, expecting: .pullRequest) else { return nil }
+        return "\(parsed.repo.lowercased())#\(parsed.number)"
+    }
+
+    /// The live session that holds the PR `key` as its `pr` link, or nil.
+    /// Only a session's own (primary) PR link counts: it is the one the
+    /// automations read.
+    public static func holder(
+        ofPR key: String, sessions: [Session], links: [UUID: [SessionLink]]
+    ) -> Session? {
+        sessions.first { session in
+            guard isLive(session) else { return false }
+            return (links[session.id] ?? []).contains {
+                $0.linkType == .pr && !$0.isSecondary && prKey($0.url) == key
+            }
+        }
+    }
+}
+
+// MARK: - Permission mode, model and effort
+
+extension ChildSpawn {
+    /// The mode the child's agent starts in: the one a work session starts in
+    /// (`plan`, or `auto` with `coderViewAutoPermissionMode`), except never
+    /// `auto` when the parent isn't in `auto` (it starts in `plan` then). A
+    /// child can't run with more autonomy than the session that made it.
+    public static func permissionMode(parent: Session?, config: AppConfig) -> String {
+        let work = AgentRuntimePermissionMode.initial(
+            for: .work, coderViewAutoPermissionMode: config.coderViewAutoPermissionMode)
+        guard work == "auto", let parent else { return work }
+        return parentPermissionMode(parent, config: config) == "auto" ? "auto" : "plan"
+    }
+
+    /// The parent's permission mode: the one its SDK runtime holds, or for a
+    /// session that never started on it (a terminal session), the mode its
+    /// launch used for its kind.
+    public static func parentPermissionMode(_ parent: Session, config: AppConfig) -> String {
+        if let mode = parent.agentPermissionMode { return mode }
+        if parent.kind == .job { return AgentRuntimePermissionMode.job(autoPermissionMode: config.jobsAutoPermissionMode) }
+        return AgentRuntimePermissionMode.initial(
+            for: parent.kind, coderViewAutoPermissionMode: config.coderViewAutoPermissionMode,
+            reviewAutoPermissionMode: config.reviewAutoPermissionMode,
+            managerAutoPermissionMode: config.managerAutoPermissionMode)
+    }
+
+    /// The model and effort the child inherits: the parent's, when the parent
+    /// runs Claude Code; nil (the work session default) otherwise.
+    public static func inheritedOptions(parent: Session?) -> (model: String?, effort: String?) {
+        guard let parent, parent.agentKind == .claudeCode else { return (nil, nil) }
+        return (parent.agentModel, parent.agentEffort)
+    }
+}
+
+// MARK: - Names
+
+extension ChildSpawn {
+    /// The most suffixes a task's slug tries (`-2` … `-50`) before giving up.
+    static let maxSuffix = 50
+
+    /// A task's slug: the task's first four non-stopwords, as `start-work`
+    /// makes a title's (``StartWork/slug(fromTitle:)``), or `task` when it
+    /// yields none. An MCP caller's `[via MCP: …] ` marker isn't part of it.
+    public static func taskSlug(_ task: String) -> String {
+        var text = Substring(task)
+        if text.hasPrefix("[via MCP:"), let close = text.firstIndex(of: "]") {
+            text = text[text.index(after: close)...]
+        }
+        let slug = StartWork.slug(fromTitle: String(text))
+        return slug.isEmpty ? "task" : slug
+    }
+
+    /// The slug with its collision suffix: `slug`, `slug-2`, `slug-3`, …
+    public static func suffixed(_ slug: String, _ attempt: Int) -> String {
+        attempt <= 1 ? slug : "\(slug)-\(attempt)"
+    }
+
+    /// A task's folder and branch: `{repo}-{slug}` on `feature/{slug}`, as
+    /// `/crow-workspace` names a ticketless worktree.
+    public static func taskNames(repo: String, slug: String) -> (directory: String, branch: String) {
+        ("\(repo.lowercased())-\(slug)", "feature/\(slug)")
+    }
+
+    /// A PR's folder: `{repo}-pr-{number}-{slug}`, the slug from its title,
+    /// or `{repo}-pr-{number}` when the title yields none.
+    public static func prDirectory(repo: String, number: Int, title: String) -> String {
+        let slug = StartWork.slug(fromTitle: title)
+        let base = "\(repo.lowercased())-pr-\(number)"
+        return slug.isEmpty ? base : "\(base)-\(slug)"
+    }
+}
+
+// MARK: - First message
+
+extension ChildSpawn {
+    /// The rule every child's first message ends with.
+    public static func onePRRule(repo: String) -> String {
+        """
+        One session, one PR. Open at most one pull request from this session: Crow watches only one per \
+        session. If the work needs another (a second repo, or a separate change), don't open it here. \
+        Start a child session for it with `crow spawn-child --repo <repo> --task "<what it should do>"` \
+        (for example `--repo \(repo)`), or `crow spawn-child --pr <url>` for a pull request that already \
+        exists. Each child gets its own worktree, owns its own PR, and runs with your session as its parent.
+        """
+    }
+
+    /// The first message of a child started on a task.
+    public static func taskPrompt(
+        task: String, parentName: String?, repo: String, worktreePath: String, branch: String, base: String
+    ) -> String {
+        let origin = parentName.map { "Session \"\($0)\" started you as a child session" }
+            ?? "Crow started you as a session"
+        return """
+        \(task)
+
+        ---
+
+        \(origin) with `crow spawn-child`. You have no ticket: the text above is your brief. You work in \
+        \(worktreePath), on branch \(branch), which starts from origin/\(base). When the change is ready, \
+        push the branch and open one pull request from it against \(base). Crow links that PR to this \
+        session by its branch and watches it as it watches any session's: CI, reviews, auto-merge, and \
+        completion when it merges.
+
+        \(prBodyRule)
+
+        \(onePRRule(repo: repo))
+        """
+    }
+
+    /// What a ticketless PR's body must say, since no ticket says it (ADR
+    /// 0039 rule 5). Review can send the PR back for lacking either part.
+    public static let prBodyRule = """
+        With no ticket, the PR body is the only record of why this change exists, so write it yourself, \
+        not with `gh pr create --fill`. It must give the brief above (quote it, or summarize it if it is \
+        long) and say how you verified the change: the tests you ran or added and what they showed, or \
+        what you checked by hand. A reviewer can send the PR back for lacking either.
+        """
+
+    /// The first message of a child started on a PR.
+    public static func prPrompt(
+        number: Int, title: String, url: String, branch: String, parentName: String?, repo: String,
+        worktreePath: String
+    ) -> String {
+        let origin = parentName.map { "Session \"\($0)\" started you as a child session" }
+            ?? "Crow started you as a session"
+        return """
+        You own PR #\(number), "\(title)": \(url)
+
+        \(origin) with `crow spawn-child` to look after this pull request. Its branch, \(branch), is \
+        checked out in \(worktreePath). Keep it green and answer its reviews: when a check fails, fix it; \
+        when a reviewer asks for a change, make it, or reply saying why not; push to \(branch). Crow \
+        already links the PR to this session, so its automation watches it, and this session completes \
+        when the PR merges.
+
+        Start by reading where it stands: `gh pr view \(url) --comments` and `gh pr checks \(url)`.
+
+        \(onePRRule(repo: repo))
+        """
+    }
+}
+
+// MARK: - Worktree lists
+
+extension ChildSpawn {
+    /// One entry of `git worktree list --porcelain`.
+    public struct ListedWorktree: Equatable, Sendable {
+        public var path: String
+        /// The branch's short name, or nil for a detached HEAD.
+        public var branch: String?
+    }
+
+    /// Parse `git worktree list --porcelain`.
+    public static func parseWorktreeList(_ text: String) -> [ListedWorktree] {
+        var out: [ListedWorktree] = []
+        var current: ListedWorktree?
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.hasPrefix("worktree ") {
+                if let current { out.append(current) }
+                current = ListedWorktree(path: String(line.dropFirst("worktree ".count)), branch: nil)
+            } else if line.hasPrefix("branch "), current != nil {
+                let ref = String(line.dropFirst("branch ".count))
+                current?.branch = ref.hasPrefix("refs/heads/") ? String(ref.dropFirst("refs/heads/".count)) : ref
+            }
+        }
+        if let current { out.append(current) }
+        return out
+    }
+
+    /// The path with symlinks resolved and `.`/`..` collapsed, for comparing
+    /// what git prints with what Crow stored.
+    public static func samePath(_ a: String, _ b: String) -> Bool {
+        func norm(_ p: String) -> String {
+            URL(fileURLWithPath: p).resolvingSymlinksInPath().standardizedFileURL.path
+        }
+        return norm(a) == norm(b)
+    }
+}
+
+// MARK: - RPC params
+
+extension ChildSpawn {
+    /// The `spawn-child` params as a request: `parent_session_id` (optional),
+    /// `workspace`, exactly one of `task` (with `repo`) or `pr_url`, `name`
+    /// and `base_branch`. A malformed request is a refusal with code
+    /// `bad_request`.
+    public static func request(from params: [String: JSONValue]) throws -> ChildSpawnRequest {
+        func text(_ key: String) throws -> String? {
+            guard let raw = params[key], raw != .null else { return nil }
+            guard let value = raw.stringValue else { throw ChildSpawnRefusal("bad_request", "\(key) must be a string") }
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : value
+        }
+        var parent: UUID?
+        if let raw = try text("parent_session_id") {
+            guard let id = UUID(uuidString: raw.trimmingCharacters(in: .whitespaces)) else {
+                throw ChildSpawnRefusal("bad_request", "parent_session_id must be a session UUID")
+            }
+            parent = id
+        }
+        let task = try text("task")
+        let repo = try text("repo")
+        let prURL = try text("pr_url")
+        let work: ChildSpawnRequest.Work
+        switch (task, prURL) {
+        case (let task?, nil):
+            guard let repo else {
+                throw ChildSpawnRefusal("bad_request", "task needs repo: the workspace repo the child works in")
+            }
+            work = .task(repo: repo, text: task)
+        case (nil, let url?):
+            if repo != nil {
+                throw ChildSpawnRefusal("bad_request", "repo goes with task; a PR names its own repo")
+            }
+            work = .pr(url: url.trimmingCharacters(in: .whitespacesAndNewlines))
+        case (nil, nil):
+            throw ChildSpawnRefusal("bad_request", "Pass task (with repo) for new work, or pr_url for an open PR")
+        case (.some, .some):
+            throw ChildSpawnRefusal("bad_request", "Pass task or pr_url, not both: a child owns one PR")
+        }
+        return ChildSpawnRequest(
+            parentSessionID: parent, workspace: try text("workspace"), work: work, name: try text("name"),
+            baseBranch: try text("base_branch"))
+    }
+}

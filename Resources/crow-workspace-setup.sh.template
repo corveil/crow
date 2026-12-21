@@ -916,6 +916,19 @@ setup_worktree() {
 
 # ─── Crow Session ────────────────────────────────────────────────────────────
 
+# The form link URLs are compared in: no fragment, query or trailing slash,
+# no PR tab (`/files`, `/commits`, `/checks`), and lowercase, since GitHub
+# owners and repos ignore case. For comparing only: links keep the URL given.
+link_url_key() {
+  local url="${1%%#*}"
+  url="${url%%\?*}"
+  while [[ "$url" == */ ]]; do url="${url%/}"; done
+  case "$url" in
+    */files|*/commits|*/checks) url="${url%/*}" ;;
+  esac
+  printf '%s' "$url" | tr '[:upper:]' '[:lower:]'
+}
+
 create_session() {
   # Step 1: Create session (or use existing)
   if [[ -z "$SESSION_ID" ]]; then
@@ -997,9 +1010,24 @@ create_session() {
     fi
   fi
 
-  # Step 4: Add ticket link (if URL provided). GitHub/GitLab chips read
+  # Step 4: Add the PR link (if a PR was detected), before the ticket link.
+  # `add-link` skips a URL the session already links, so with the ticket first
+  # a session started on a PR URL (--ticket-url and --pr-url the same) ended
+  # with only a `ticket` row, and no PR automation watched it (crow#1823).
+  if [[ -n "$PR_URL" && -n "$PR_NUMBER" ]]; then
+    log "Adding PR link..."
+    "$CROW_BIN" add-link --session "$SESSION_ID" \
+      --label "PR #$PR_NUMBER" \
+      --url "$PR_URL" \
+      --type pr >/dev/null 2>&1 \
+      || log "Warning: add-link (PR) failed"
+  fi
+
+  # Step 4a: Add ticket link (if URL provided), unless it is the PR's own URL
+  # (compared by link_url_key, so `/files` or a `#comment` doesn't count),
+  # which step 4 already linked as the PR. GitHub/GitLab chips read
   # `Issue #N`; Jira (non-numeric) stays `Issue` (CROW-1167).
-  if [[ -n "$TICKET_URL" ]]; then
+  if [[ -n "$TICKET_URL" && "$(link_url_key "$TICKET_URL")" != "$(link_url_key "$PR_URL")" ]]; then
     log "Adding ticket link..."
     local ticket_label="Issue"
     [[ "$TICKET_NUMBER" =~ ^[0-9]+$ ]] && ticket_label="Issue #$TICKET_NUMBER"
@@ -1008,16 +1036,6 @@ create_session() {
       --url "$TICKET_URL" \
       --type ticket >/dev/null 2>&1 \
       || log "Warning: add-link (ticket) failed"
-  fi
-
-  # Step 4a: Add PR link (if PR detected)
-  if [[ -n "$PR_URL" && -n "$PR_NUMBER" ]]; then
-    log "Adding PR link..."
-    "$CROW_BIN" add-link --session "$SESSION_ID" \
-      --label "PR #$PR_NUMBER" \
-      --url "$PR_URL" \
-      --type pr >/dev/null 2>&1 \
-      || log "Warning: add-link (PR) failed"
   fi
 }
 
@@ -1218,8 +1236,10 @@ install_commit_hook() {
 
   local hook_path="$hooks_dir/prepare-commit-msg"
   # The hook body is a verbatim heredoc — defined here so it lives in one
-  # place. Resources/crow-workspace-setup.sh.template carries a byte-identical
-  # copy; AttributionSkillTests guards against drift.
+  # place. Resources/crow-workspace-setup.sh.template and crowd's
+  # WorktreeSessionSettings.commitHookBody (crow#1823) carry byte-identical
+  # copies; AttributionSkillTests and WorktreeSessionSettingsTests guard
+  # against drift.
   cat > "$hook_path" <<'CROW_HOOK_EOF'
 #!/bin/sh
 # Crow prepare-commit-msg hook (CROW-518).

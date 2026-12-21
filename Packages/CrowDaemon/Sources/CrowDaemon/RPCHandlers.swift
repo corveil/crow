@@ -190,6 +190,12 @@ func makeCommandRouter(
     handlers.merge(makeMachineDispatchHandlers(service: machineDispatch, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeWebDiagHandlers(log: webDiag)) { existing, _ in existing }
     handlers.merge(makeStartWorkHandlers(devRoot: devRoot)) { existing, _ in existing }
+    // crow#1823: a ticketless child session that owns its next PR.
+    handlers.merge(
+        makeChildSpawnHandlers(
+            appState: appState, store: store, devRoot: devRoot, agentRuntime: agentRuntime,
+            sessionService: sessionService)
+    ) { existing, _ in existing }
     handlers.merge(makeDispatchLogHandlers(log: dispatchLog, devRoot: devRoot)) { existing, _ in existing }
     return CommandRouter(handlers: handlers, fallback: fallback)
 }

@@ -176,7 +176,8 @@ struct ParityGateTests {
                 excludeTicketRepos: ["owner/repo"],
                 ignoreReviewLabels: ["wip"],
                 binaries: ["claude": "/usr/local/bin/claude"],
-                managerWorkspace: "probe"
+                managerWorkspace: "probe",
+                maxLiveChildren: 7
             ),
             notifications: NotificationSettings(
                 eventSettings: [.taskComplete: EventNotificationConfig(voiceEnabled: true, voiceTemplate: "{session} is done")],

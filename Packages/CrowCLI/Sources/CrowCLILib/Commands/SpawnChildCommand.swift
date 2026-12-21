@@ -1,0 +1,106 @@
+import ArgumentParser
+import CrowCore
+import CrowIPC
+import Foundation
+
+/// `crow spawn-child` (crow#1823): start a ticketless child session that owns
+/// one PR, behind the `threads.children` trial flag.
+public struct SpawnChild: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "spawn-child",
+        abstract: "Start a ticketless child session that owns one PR (threads.children trial)",
+        discussion: """
+        One session, one PR: Crow's automation watches one PR per session. When \
+        the work needs a second PR, start a child for it instead of opening it \
+        in this session. The child is a work session with no ticket, running \
+        Claude Code on the SDK runtime, with this session as its parent.
+
+        --repo REPO --task TEXT starts new work: a worktree \
+        {devRoot}/{workspace}/{repo}-{slug} on feature/{slug} off the default \
+        branch (or --base-branch), the slug made from the task, -2, -3 on a \
+        collision. The repo must be cloned in the workspace. The PR the child \
+        opens is linked to it by its branch.
+
+        --pr URL hands an open pull request to a child: the worktree \
+        {devRoot}/{workspace}/{repo}-pr-{number}-{slug} on the PR's branch, and \
+        the PR as the child's pr link from the start. If the branch is checked \
+        out in one of the parent's other worktrees, the child takes that \
+        worktree over. Refused for a fork, a closed PR, a PR another live \
+        session already holds, and a branch checked out anywhere else.
+
+        --parent defaults to $CROW_SESSION_ID, so a session's agent spawns its \
+        own child with no extra flags; --workspace defaults to the parent's. \
+        The child inherits the parent's model and effort, and never starts in \
+        auto permission mode unless the parent is in it. A parent may have \
+        defaults.maxLiveChildren live children (5; crow defaults set \
+        --max-live-children). Needs the trial on (crow flag on \
+        threads.children) and the SDK runtime on for work sessions.
+
+        The output is the new session: session_id, name, worktree_path, \
+        branch, parent_session_id, permission_mode, agent_started and, with \
+        --pr, pr_url and pr_link_id.
+        """
+    )
+
+    @Option(name: .long, help: "Parent session UUID (default: $CROW_SESSION_ID)") var parent: String?
+    @Option(name: .long, help: "Workspace repo the child works in (with --task)") var repo: String?
+    @Option(name: .long, help: "What the child should do: its first message (with --repo)") var task: String?
+    @Option(name: .long, help: "An open GitHub pull request for the child to own") var pr: String?
+    @Option(name: .long, help: "Workspace name or UUID (default: the parent's)") var workspace: String?
+    @Option(name: .long, help: "Session name (default: the worktree folder's)") var name: String?
+    @Option(name: .customLong("base-branch"), help: "Branch a --task starts from (default: the repo's default branch)")
+    var baseBranch: String?
+
+    public init() {}
+
+    func trimmed(_ value: String?) -> String? {
+        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+        return value
+    }
+
+    public func validate() throws {
+        switch (trimmed(task), trimmed(pr)) {
+        case (nil, nil):
+            throw ValidationError("Pass --repo and --task for new work, or --pr <url> for an open pull request.")
+        case (.some, .some):
+            throw ValidationError("Pass --task or --pr, not both: a child owns one PR.")
+        case (.some, nil):
+            guard trimmed(repo) != nil else { throw ValidationError("--task needs --repo: the repo the child works in.") }
+        case (nil, .some):
+            guard trimmed(repo) == nil else { throw ValidationError("--repo goes with --task; a PR names its own repo.") }
+            guard trimmed(baseBranch) == nil else {
+                throw ValidationError("--base-branch goes with --task; a PR's child checks out the PR's branch.")
+            }
+        }
+        if let parent = trimmed(parent), UUID(uuidString: parent) == nil {
+            throw ValidationError("--parent must be a session UUID.")
+        }
+    }
+
+    /// The `spawn-child` payload, split out so the wire shape is assertable.
+    /// Without --parent, the session it runs in ($CROW_SESSION_ID) is the
+    /// parent.
+    func sentParams(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: JSONValue] {
+        var params: [String: JSONValue] = [:]
+        if let parent = trimmed(parent) {
+            params["parent_session_id"] = .string(parent)
+        } else if let caller = callerSession(environment) {
+            params["parent_session_id"] = caller
+        }
+        if let task = trimmed(task) { params["task"] = .string(task) }
+        if let repo = trimmed(repo) { params["repo"] = .string(repo) }
+        if let pr = trimmed(pr) { params["pr_url"] = .string(pr) }
+        if let workspace = trimmed(workspace) { params["workspace"] = .string(workspace) }
+        if let name = trimmed(name) { params["name"] = .string(name) }
+        if let baseBranch = trimmed(baseBranch) { params["base_branch"] = .string(baseBranch) }
+        return params
+    }
+
+    public func run() throws {
+        // A git fetch, a worktree add and the SDK runner's start (up to its
+        // own limit) can take a while.
+        let result = try rpc("spawn-child", params: sentParams(), timeoutSeconds: 180)
+        printJSON(result)
+        if let warning = result["warning"]?.stringValue { warn(warning) }
+    }
+}

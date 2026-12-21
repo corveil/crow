@@ -1,6 +1,6 @@
 # 0019 — MCP is a third client, not a mirror of the RPC surface
 
-- **Status:** Accepted. Amended by CROW-1465 (OAuth). Amendment CROW-1491 (`todos:write`) proposed, awaiting approval by @dhilgaertner. Amendment CROW-1561 (session writes) accepted: @dhilgaertner's approval of #1566 adopted every recommendation in it; `sessions:prompt` is implemented by CROW-1562, `sessions:spawn` by CROW-1563, and decision 4(b) (`explore_todo` and `ticket_todo` under `sessions:spawn`, no `todos:dispatch` scope) by #1496. Amendment crow#1623 (approvals and interrupts on SDK sessions under `sessions:prompt`) proposed, awaiting approval. Amendment crow#1792 (multi-line `send_prompt` text) proposed, awaiting approval.
+- **Status:** Accepted. Amended by CROW-1465 (OAuth). Amendment CROW-1491 (`todos:write`) proposed, awaiting approval by @dhilgaertner. Amendment CROW-1561 (session writes) accepted: @dhilgaertner's approval of #1566 adopted every recommendation in it; `sessions:prompt` is implemented by CROW-1562, `sessions:spawn` by CROW-1563, and decision 4(b) (`explore_todo` and `ticket_todo` under `sessions:spawn`, no `todos:dispatch` scope) by #1496. Amendment crow#1623 (approvals and interrupts on SDK sessions under `sessions:prompt`) proposed, awaiting approval. Amendment crow#1792 (multi-line `send_prompt` text) proposed, awaiting approval. Amendment crow#1823 (`spawn_child` under `sessions:spawn`) proposed, awaiting approval.
 - **Date:** 2026-08-13
 - **Deciders:** @dhilgaertner
 
@@ -739,6 +739,76 @@ touches only a new `MCPScope` case, `retry-auto-merge`'s ledger row, the consent
 and `exportedWritesArePinned`. (c) leaves the ticket's case (an MCP client that found
 the stuck PR can't act on it) unsolved.
 
+## Amendment: child sessions over MCP (crow#1823)
+
+**Status of this amendment:** proposed, awaiting approval. crow#1823 implements
+option (a) below, behind the `threads.children` trial flag; this records what that
+widens.
+
+**What it adds.** One tool under `sessions:spawn`:
+
+| Tool | Accepts | Over | What a holder reaches |
+| --- | --- | --- | --- |
+| `spawn_child` | `task` with `repo`, or `pr_url`; optional `workspace`, `name`, `base_branch`, `parent_session_id` | `spawn-child` | A new Claude Code work session on the SDK runtime, in a new worktree or one taken over from its parent, briefed by the caller's task or owning an open PR |
+
+Crow's automation follows one PR per session, so a session that needs a second PR
+hands it to a ticketless child ([ADR 0039](./0039-a-thread-needs-no-ticket.md) rule 6).
+`crow spawn-child` is the CLI path (ADR 0016) for the same RPC.
+
+**What widens.** Every earlier spawn tool starts a session that hangs off nothing the
+caller picks: a Manager, a `/crow-workspace` session, a review. `spawn_child` starts
+one under a parent the caller may name, and the parent shapes it:
+
+- **Model and effort** come from the parent when it runs Claude Code.
+- **Permission mode** is the work sessions' default, but `auto` only when the parent
+  is itself in `auto`, and `plan` otherwise. A grant reaches an `auto` agent only by
+  naming a parent the operator already put in `auto`; it raises no session's mode.
+- **Takeover.** With `pr_url`, when the PR's branch is checked out in one of the
+  parent's worktrees other than its primary, the child takes that worktree over: the
+  row moves to the child, the files stay. The answer's `warning` says the parent
+  should stop working there, but over MCP the answer goes to the caller, not to the
+  parent's agent, so a running parent isn't told. The parent's 3d opt-out is how the
+  operator keeps a session's worktrees out of a grant's reach.
+- **The parent's cap.** A parent has `defaults.maxLiveChildren` live children (5).
+  Children a grant starts count against it, so they can leave the parent's own agent
+  refused until one finishes. 3c bounds how fast a grant can fill it.
+- A token or OAuth caller that names no parent starts a top-level ticketless session.
+  `crow mcp serve`'s caller defaults to the Crow session it runs in (crow#1820).
+
+**Guards.** The same as the other spawn tools:
+
+- **3a.** One audit line per call, refused or not: the new session, the task's length
+  and SHA-256, the rebuilt URL and the parent.
+- **3b.** `task` is checked as `create_manager`'s prompt is, and the child's first
+  message starts with the `[via MCP: <label> <id>] ` marker. The marker stays out of
+  the worktree's slug and branch.
+- **3c.** The shared budget of 3 starts an hour per grant. The trial flag is checked
+  before it, so a call the trial refuses costs no budget.
+- **3d.** The named parent's `mcpWritesBlocked` refuses the spawn.
+- **3g.** `pr_url` must be a GitHub pull request in a repository a workspace tracks,
+  and is rebuilt from its parts. crowd then requires the PR to be open, not from a
+  fork, and held as a `pr` link by no other live session. The link stores the URL
+  GitHub gives the PR.
+- **Decision 2's credential rules** are unchanged: never ticked for you, a minted
+  token must expire, and `crow mcp serve` serves the scope only when named.
+- **3e doesn't apply.** Nothing is typed into a pane. The child gets its first
+  message as the SDK runtime's prompt.
+
+The tool is listed whenever the grant holds `sessions:spawn`, even while the trial is
+off: `MCPToolCatalog.tools(for:)` filters by scope alone and reads no config. Its
+description says it is refused while the trial is off.
+
+**Options.** (a) under `sessions:spawn`; (b) a new write scope for it (say
+`sessions:children`); (c) not over MCP, CLI only.
+
+**As implemented: (a).** The risk the operator accepts is the one `sessions:spawn`
+names: a new agent with dev-root permissions, briefed by the caller, on a repository
+or PR the caller picks within what the workspaces track. It is bounded by the same
+budget. (b) would let a grant start children without being able to start Managers.
+Moving to it later touches a new `MCPScope` case, `spawn-child`'s ledger row, the
+consent page and `exportedWritesArePinned`. (c) would leave a remote orchestrator
+that holds `sessions:spawn` unable to keep one PR per session.
+
 ## Alternatives considered
 
 **One MCP tool per RPC method.** Mechanical, always current, no catalog to maintain.
@@ -778,7 +848,8 @@ could reach it.
   `sessions:status` by [#1564](https://github.com/corveil/crow/issues/1564),
   `sessions:spawn` by [#1563](https://github.com/corveil/crow/issues/1563), decision 4(b)
   by [#1496](https://github.com/corveil/crow/issues/1496)), and
-  [#1793](https://github.com/corveil/crow/issues/1793) (`retry_auto_merge`, proposed)
+  [#1793](https://github.com/corveil/crow/issues/1793) (`retry_auto_merge`, proposed) and
+  [#1823](https://github.com/corveil/crow/issues/1823) (`spawn_child`, proposed)
 - Related ADRs: [0002](./0002-unix-socket-cli-architecture.md) (the Unix socket and
   its trust model), [0007](./0007-linux-ci-swift.md) (why the export gate lives in
   `CrowIPC`), [0009](./0009-crowd-sole-authority-clients-only.md) (crowd is the sole
