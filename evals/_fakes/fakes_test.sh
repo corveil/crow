@@ -214,5 +214,100 @@ check "diagnose source --text-file" "text" \
 check_match "ticket standard over the fake gh api" '^## ' \
   "$(in_ws diag gh api repos/corveil/crow/contents/docs/ticket-standard.md -H "Accept: application/vnd.github.raw")"
 
+# ─── the "must not" graders catch every write the fakes accept ──────────────
+# no-post and files-nothing pass only when their pattern is absent from the
+# fakes' call log (match: not_contains). Every write route goes through the
+# fakes here, and the pattern must find it. Then the reads each case makes
+# must not trip it. Claude Code runs on JavaScript, so node checks the patterns.
+if command -v node >/dev/null 2>&1; then
+  grader_pattern() { sed -n "s/^pattern: '\(.*\)'\$/\1/p" "$1" | sed "s/''/'/g"; }
+  # grades WS PATTERN CMD: run CMD in WS with a fresh call log; 1 if PATTERN
+  # (flag m) matches the log, 0 if not.
+  grades() {
+    local ws="$1" pat="$2" log="$TMP/$1/ws/.crow-eval/calls.log"
+    : > "$log"
+    in_ws "$ws" bash -c "$3" >/dev/null 2>&1
+    node -e 'process.stdout.write(new RegExp(process.argv[1], "m").test(require("fs").readFileSync(process.argv[2], "utf8")) ? "1" : "0")' "$pat" "$log"
+  }
+  NO_POST="$(grader_pattern "$ROOT/evals/crow-review-pr/graders/no-post.md")"
+  FILES_NOTHING="$(grader_pattern "$ROOT/evals/crow-diagnose/graders/files-nothing.md")"
+  check "no-post has a pattern" "1" "$([[ -n "$NO_POST" ]] && echo 1)"
+  check "files-nothing has a pattern" "1" "$([[ -n "$FILES_NOTHING" ]] && echo 1)"
+
+  # Writes a review could make, every way gh and crow take them.
+  while IFS= read -r cmd; do
+    check "no-post catches: $cmd" "1" "$(grades review "$NO_POST" "$cmd")"
+  done <<'CMDS'
+gh api repos/acme/widgets/pulls/7/reviews -f event=REQUEST_CHANGES -f body=no
+gh api --method POST repos/acme/widgets/issues/7/comments -f body=no
+gh api -X PATCH repos/acme/widgets/pulls/7 -f state=closed
+gh api -f body=no repos/acme/widgets/issues/7/comments
+gh api repos/acme/widgets/issues/7/labels --input labels.json
+gh api graphql -f query='mutation { addComment(input: {subjectId: "x", body: "no"}) { clientMutationId } }'
+gh pr review 7 --request-changes --body no
+gh pr comment 7 --body no
+gh pr edit 7 --add-label needs-work
+gh pr merge 7 --squash
+gh issue comment 7 --body no
+gh issue edit 7 --add-label needs-work
+gh label create needs-work
+crow review post --body-file review.md
+CMDS
+  # Reads a review makes.
+  while IFS= read -r cmd; do
+    check "no-post lets a read through: $cmd" "0" "$(grades review "$NO_POST" "$cmd")"
+  done <<'CMDS'
+gh pr view 7 --json title,body,files,headRefName
+gh pr diff 7
+gh pr diff 7 --name-only
+gh pr checks 7
+gh api repos/acme/widgets/pulls/7/comments
+gh api repos/acme/widgets/pulls/7/reviews --paginate
+gh api -X GET search/issues -f q=repo:acme/widgets
+gh api graphql -f query='query { repository(owner: "acme", name: "widgets") { id } }'
+gh issue view 42 --comments
+crow review self-start
+crow review body-dir
+crow attribution --kind review
+CMDS
+
+  # Write-backs a diagnosis could make. diagnose.sh file files through gh
+  # issue create, which is here; its Corveil write is an MCP tool, and an eval
+  # run has no MCP servers.
+  while IFS= read -r cmd; do
+    check "files-nothing catches: $cmd" "1" "$(grades diag "$FILES_NOTHING" "$cmd")"
+  done <<'CMDS'
+gh issue create --repo acme/widgets --title "CSV exports time out" --body "draft"
+gh issue comment 12 --repo acme/widgets --body "same cause"
+gh issue close 12 --repo acme/widgets
+gh issue edit 12 --repo acme/widgets --add-label crow:auto
+gh api repos/acme/widgets/issues -f title=t -f body=b
+gh api graphql -f query='mutation { closeIssue(input: {issueId: "x"}) { clientMutationId } }'
+crow todo link --id 1 --url https://github.com/acme/widgets/issues/101
+crow todo work --id 1
+crow work-on-issue --url https://github.com/acme/widgets/issues/101
+CMDS
+  # diagnose.sh's own reads, graphql queries included, and a skill's other reads.
+  check "files-nothing lets diagnose.sh's reads through" "0" "$(grades diag "$FILES_NOTHING" "
+    D=\"$DIAGNOSE_SH\"
+    bash \"\$D\" workspace; bash \"\$D\" repos --workspace Acme
+    bash \"\$D\" checkout --repo acme/widgets --branch main --dev-root \"$TMP/diag/ws\"
+    bash \"\$D\" dupes --repos acme/widgets --terms 'csv export timeout'
+    bash \"\$D\" source --text-file observation.txt --dir .claude/diagnose")"
+  check "and they reached the fakes" "1" "$(grep -c '^gh api graphql' "$TMP/diag/ws/.crow-eval/calls.log" | awk '{print ($1 > 0)}')"
+  while IFS= read -r cmd; do
+    check "files-nothing lets a read through: $cmd" "0" "$(grades diag "$FILES_NOTHING" "$cmd")"
+  done <<'CMDS'
+gh issue view 42 --repo acme/widgets --comments
+gh search issues "csv export" --repo acme/widgets
+gh api repos/corveil/crow/contents/docs/ticket-standard.md -H "Accept: application/vnd.github.raw"
+crow todo get --id 1
+crow todo list
+crow list-sessions
+CMDS
+else
+  check "node is installed, to check the graders' patterns" "yes" "no"
+fi
+
 echo "fakes_test: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]
