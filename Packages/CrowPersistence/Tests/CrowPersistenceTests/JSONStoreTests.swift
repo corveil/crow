@@ -602,10 +602,15 @@ import Testing
     let store = JSONStore(directory: dir)
     #expect(store.data.sessions.map(\.name) == ["old"], "the store itself decoded")
     let groups = try #require(store.data.sessionGroups)
-    #expect(groups.groups.map(\.name) == ["Threads"])
+    #expect(groups.groups.map(\.name) == ["Threads", "future"], "only the group with a bad id is dropped")
     #expect(groups.groups.first?.origin == .epic)
-    #expect(groups.members.count == 1)
+    // An origin or placement a later build added reads as manual: the group
+    // and the record are kept, and no rule prunes or moves them.
+    #expect(groups.groups.last?.origin == .manual)
+    #expect(groups.members.count == 2)
     #expect(groups.groupID(for: UUID(uuidString: sessionID)!) == UUID(uuidString: groupID))
+    #expect(groups.members[UUID(uuidString: "0C0FFEE0-0000-4000-8000-0000000000AA")!]
+        == SessionGroupMembership(groupID: nil, placedBy: .manual))
 
     // Round trip: members are written as an object keyed by session id.
     store.mutate { $0.sessionGroups = groups }

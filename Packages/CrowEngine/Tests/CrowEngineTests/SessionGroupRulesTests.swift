@@ -158,6 +158,32 @@ struct SessionGroupRulesTests {
         #expect(name(of: state.groupID(for: id), in: state) == "Billing")
     }
 
+    @Test func anEpicGroupNamedAfterItsKeyTakesTheTitleOnceOneArrives() throws {
+        let id = UUID()
+        let untitled = SessionGroupCandidate(id: id, name: "w", kind: .work, createdAt: t0, epicKey: "PROJ-1")
+        var state = reconcile([untitled])
+        let groupID = try #require(state.groupID(for: id))
+        #expect(state.group(groupID)?.name == "PROJ-1", "no title yet: named after the key")
+
+        // The board loads the epic's title.
+        let titled = SessionGroupCandidate(
+            id: id, name: "w", kind: .work, createdAt: t0, epicKey: "PROJ-1", epicName: "Billing")
+        state = reconcile(state, [titled])
+        #expect(state.group(groupID)?.name == "Billing")
+        #expect(state.groupID(for: id) == groupID, "same group, renamed in place")
+
+        // A group the operator renamed keeps their name.
+        var renamed = reconcile([untitled])
+        let renamedID = try #require(renamed.groupID(for: id))
+        try SessionGroupRules.rename(renamedID, to: "Money", in: &renamed)
+        renamed = reconcile(renamed, [titled])
+        #expect(renamed.group(renamedID)?.name == "Money")
+
+        // With the flag off, crowd doesn't rename it either.
+        let off = reconcile(reconcile([untitled]), [titled], joins: false)
+        #expect(off.groups.map(\.name) == ["PROJ-1"])
+    }
+
     @Test func aRenamedEpicGroupIsStillTheOneItsSessionsJoin() throws {
         let a = session("a", epic: "PROJ-1", epicName: "Billing")
         var state = reconcile([a])

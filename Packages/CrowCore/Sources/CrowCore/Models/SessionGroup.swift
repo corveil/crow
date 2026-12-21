@@ -19,6 +19,14 @@ public struct SessionGroup: Codable, Sendable, Equatable, Identifiable {
         case epic
         /// Made by the operator: `crow group create` or the sidebar.
         case manual
+
+        /// An origin this build doesn't know (one a later build added) reads
+        /// as `manual`. The group and its members are kept, no rule prunes or
+        /// fills it, and the operator can still rename or delete it. Dropping
+        /// it would turn its members into moved-out records for good.
+        public init(from decoder: Decoder) throws {
+            self = Origin(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .manual
+        }
     }
 
     public let id: UUID
@@ -87,6 +95,12 @@ public struct SessionGroupMembership: Codable, Sendable, Equatable {
         case epic
         /// The operator, from the CLI or the sidebar.
         case manual
+
+        /// A placement this build doesn't know reads as `manual`, so the
+        /// session keeps its group and no rule moves it.
+        public init(from decoder: Decoder) throws {
+            self = Placement(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .manual
+        }
     }
 
     /// The group the session is in; nil when it is in none.
@@ -104,7 +118,8 @@ public struct SessionGroupMembership: Codable, Sendable, Equatable {
 ///
 /// Decoded leniently: an entry that doesn't decode is dropped, never the store
 /// (`StoreData` decoding is all-or-nothing, and a failure there backs up the
-/// whole store and starts empty).
+/// whole store and starts empty). An origin or placement this build doesn't
+/// know isn't a reason to drop one: it reads as `manual`.
 public struct SessionGroupState: Codable, Sendable, Equatable {
     /// In creation order.
     public var groups: [SessionGroup]

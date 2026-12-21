@@ -82,10 +82,13 @@ public enum SessionGroupError: Error, LocalizedError, Equatable {
 ///    to the epic rule.
 /// 2. **Epic.** A session whose ticket has an epic (`parentKey`) joins that
 ///    epic's group, made and named after the epic if needed. A cascade's coders
-///    group under their epic even when no parent was recorded.
+///    group under their epic even when no parent was recorded. A group named
+///    after the key (no title yet) takes the epic's title once one arrives.
 ///
 /// A session the operator moved out of a group, or whose group the operator
-/// deleted, has a record with no group, so it stays out. Managers are never
+/// deleted, has a record with no group, so it stays out. Deleting a parent or
+/// epic group ungroups the sessions in it, and stops nothing else: a later
+/// session with that parent or epic makes a new one. Managers are never
 /// placed.
 public enum SessionGroupRules {
 
@@ -136,6 +139,7 @@ public enum SessionGroupRules {
                     next.members[session.id] = SessionGroupMembership(groupID: groupID, placedBy: .epic)
                 }
             }
+            nameEpicGroups(in: &next, sessions: sessions)
         }
 
         let used = Set(next.members.values.compactMap(\.groupID))
@@ -156,6 +160,25 @@ public enum SessionGroupRules {
             origin: .parent, parentSessionID: parent.id, createdAt: now)
         state.groups.append(group)
         return group.id
+    }
+
+    /// An epic group made before the epic's title was known is named after
+    /// its key. Once a session with that epic brings the title, the group
+    /// takes it. A group the operator renamed no longer carries the key as its
+    /// name, so it keeps theirs.
+    private static func nameEpicGroups(in state: inout SessionGroupState, sessions: [SessionGroupCandidate]) {
+        for index in state.groups.indices where state.groups[index].origin == .epic {
+            guard let key = state.groups[index].epicKey,
+                  state.groups[index].name == SessionGroup.derivedName(nil, fallback: key)
+            else { continue }
+            for session in sessions where session.epicKey == key {
+                let name = SessionGroup.derivedName(session.epicName, fallback: key)
+                if name != state.groups[index].name {
+                    state.groups[index].name = name
+                    break
+                }
+            }
+        }
     }
 
     /// The group for the epic `key`, made when there is none.

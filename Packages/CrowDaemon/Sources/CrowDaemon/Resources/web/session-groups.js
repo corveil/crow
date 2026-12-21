@@ -98,6 +98,16 @@ function splitSectionByGroup(rows) {
   return { groups, ungrouped };
 }
 
+// A section's rows in the order the sidebar draws them: each group's members,
+// then the ungrouped rows (the rows as given while the flag is off). Folded
+// members are listed too. The switcher's sidebar order follows it, as it
+// follows the sections (CROW-1294, crow#1813).
+function sectionRowsInGroupOrder(rows) {
+  if (!threadsGroupsOn) return rows;
+  const { groups, ungrouped } = splitSectionByGroup(rows);
+  return groups.flatMap((g) => g.rows).concat(ungrouped);
+}
+
 // ---- A folded heading's pill ----------------------------------------------
 
 // The order sdkStatusPill decides in: a request (an approval or a plan, then
