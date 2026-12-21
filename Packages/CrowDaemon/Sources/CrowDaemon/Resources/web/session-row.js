@@ -416,6 +416,8 @@ function sessionRowSignature(s) {
     recordingRowView(s), contextBadgeView(s),
     selectionMode, selectionMode && selectedSessionIDs.has(s.id), !selectionMode && s.id === selectedId,
     !!uiConfig.hideSessionDetails, !!uiConfig.debugMode, !!threadsInboxOn,
+    // The row's Settle button (crow#1827).
+    settleOffered(s) && !s.settled_at,
   ]);
 }
 
@@ -629,6 +631,21 @@ function sessionRow(s) {
   const subagents = sdk && !exited && !background.length ? Number(s.running_subagents) || 0 : 0;
   if (subagents > 0) badges.appendChild(subagentBadge(subagents));
   if (badges.children.length) content.appendChild(badges);
+
+  // Settle (crow#1827): set the session aside as done for now, with an Undo.
+  // Shown on hover with a precise pointer; on touch the row menu has it.
+  if (!selectionMode && settleOffered(s) && !s.settled_at) {
+    const settle = el('button', 'row-settle');
+    settle.type = 'button';
+    settle.title = 'Settle: done for now';
+    settle.setAttribute('aria-label', 'Settle ' + s.name + ': done for now');
+    settle.appendChild(icon('settle', 13));
+    settle.onclick = (e) => {
+      e.stopPropagation();
+      settleSession(latestSession(s));
+    };
+    row.appendChild(settle);
+  }
 
   // Visible actions affordance (tap = same menu as right-click / long-press).
   // The row reserves a right gutter (.session-row padding-right) so this sits in

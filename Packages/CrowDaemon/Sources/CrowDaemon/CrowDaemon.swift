@@ -575,6 +575,11 @@ public enum CrowDaemon {
         if let attention = await MainActor.run(body: { sessionService?.attention }) {
             Task.detached { await SessionAttentionRecorder.follow(runtimeEventStore, recorder: attention) }
         }
+        // A settled SDK session comes back on a new turn or request
+        // (crow#1827), from the same batches.
+        if let sessionService {
+            Task.detached { await SessionSettlement.follow(runtimeEventStore, service: sessionService) }
+        }
         // Reattach to the runners a previous crowd left, then recover the
         // sessions whose runner didn't survive. Off the startup path (a runner
         // that doesn't answer takes up to 5 s), but started before the board

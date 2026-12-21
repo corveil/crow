@@ -229,8 +229,10 @@ watcher verdicts — and reports each reason with its underlying message:
 Once an `auto_merge_stuck` session's blocker is fixed, [`retry_auto_merge`](#retry_auto_merge)
 (`sessions:status`) has Crow try the merge again without waiting for a `crowd` restart.
 
-`list_sessions` keeps each row's activity and readiness fields, and
-`parent_session_id`: the session that spawned it, or `null` (crow#1820). An SDK-runtime
+`list_sessions` keeps each row's activity and readiness fields,
+`parent_session_id`: the session that spawned it, or `null` (crow#1820), and `settled_at`
+and `auto_settle`: when the operator or auto-settle set the session aside as done for now,
+or `null`, and whether auto-settle may (crow#1827, [Settling sessions](automation.md#settling-sessions-trial)). An SDK-runtime
 session's row also has `pending_request`, `doing_now`, `running_subagents`,
 `background_tasks`, `last_error_class`, `working_since`, `latest_run_completed_at`,
 `unseen_completion` and `parked_at`; a terminal session's row never does. Their meaning is in

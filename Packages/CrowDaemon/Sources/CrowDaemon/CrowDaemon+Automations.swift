@@ -409,6 +409,14 @@ extension CrowDaemon {
             await sessionService.deleteSession(id: id)
         }
 
+        // Auto-settle (crow#1827): the tracker's pass decides, the session
+        // service settles. A session auto-respond holds a prompt for, or has
+        // one in flight to, is left alone.
+        tracker.onAutoSettle = { id in
+            sessionService.settleSession(id: id, why: "idle for 7 days with nothing pending")
+        }
+        tracker.heldPromptSessionsProvider = { autoRespond?.sessionsWithHeldPrompts ?? [] }
+
         // Review auto-kickoff — for review requests on repos opted into
         // `autoReviewRepos`, spawn a review session (mirrors the desktop's
         // enqueueReviewKickoff). Fires on every refresh so requests pending at

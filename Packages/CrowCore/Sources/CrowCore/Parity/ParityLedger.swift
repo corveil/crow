@@ -266,6 +266,12 @@ public enum ParityLedger {
         .read("merge-gate", cli: "merge-gate"),
         .write("set-autonomy", cli: "set-autonomy"),
         .write("mark-wip", cli: "mark-wip"),
+        // crow#1827, behind the `threads.settle` trial flag: set a session
+        // aside as done for now (Settled), bring it back, and keep auto-settle
+        // off it. Not exported over MCP.
+        .write("settle-session", cli: "settle-session"),
+        .write("unsettle-session", cli: "unsettle-session"),
+        .write("set-auto-settle", cli: "set-auto-settle"),
 
         // Metadata & links
         .write("set-ticket", cli: "set-ticket"),

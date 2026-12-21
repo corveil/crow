@@ -788,6 +788,9 @@ public enum MCPToolCatalog {
         "working_since", "latest_run_completed_at", "unseen_completion",
         // When crowd parked the session's idle runner (crow#1818).
         "parked_at",
+        // Settled as done for now, and whether auto-settle may settle it
+        // (crow#1827). Every session's row carries them.
+        "settled_at", "auto_settle",
     ]
 
     /// Every `list-tickets` field except `body`.

@@ -74,6 +74,11 @@ enum RPCLanePolicy {
         // `set-autonomy send` can't land between a `stop` and its disarm.
         "set-autonomy": .on("session_id"),
         "mark-wip": .on("session_id"),
+        // crow#1827: one MainActor write of the session's settle fields each.
+        // Laned so a row's Settle and its Undo land in the order clicked.
+        "settle-session": .on("session_id"),
+        "unsettle-session": .on("session_id"),
+        "set-auto-settle": .on("session_id"),
 
         // MARK: Web diagnostics
         // One locked append to a capped file (crow#1801); batches from two

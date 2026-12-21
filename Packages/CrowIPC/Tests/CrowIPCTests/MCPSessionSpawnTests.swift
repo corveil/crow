@@ -455,6 +455,19 @@ struct MCPSpawnLineageTests {
         let row = try #require(result.objectValue?["sessions"]?.arrayValue?.first?.objectValue)
         #expect(row["parent_session_id"] == .string(Self.session.uuidString))
     }
+
+    @Test("list_sessions keeps settled_at and auto_settle (crow#1827)")
+    func listSessionsCarriesSettle() async throws {
+        let recorder = SpawnInvokeRecorder(reply: ["sessions": .array([
+            .object(["id": .string(UUID().uuidString), "name": .string("w"), "status": .string("active"),
+                     "kind": .string("work"), "settled_at": .string("2026-12-21T10:00:00.000Z"),
+                     "unsettled_at": .null, "auto_settle": .bool(false)]),
+        ])])
+        let result = try await MCPToolCatalog.listSessions.run([:], recorder.invoke)
+        let row = try #require(result.objectValue?["sessions"]?.arrayValue?.first?.objectValue)
+        #expect(row["settled_at"] == .string("2026-12-21T10:00:00.000Z"))
+        #expect(row["auto_settle"] == .bool(false))
+    }
 }
 
 private final class SpawnInvokeRecorder: @unchecked Sendable {

@@ -477,6 +477,21 @@ func makeEngineHookHandlers(
                     }
                 }
 
+                // A settled session comes back when a new turn starts or an
+                // approval or question opens (crow#1827). An SDK session's
+                // turns and requests also come from its runtime events
+                // (`SessionSettlement.follow`); its hooks still carry the
+                // prompt. `unsettleSession` writes nothing unless it was
+                // settled.
+                if sessionIsLive {
+                    if eventName == SessionHookState.promptSubmitEventName {
+                        capturedService.unsettleSession(id: sessionID, why: "a new turn started")
+                    } else if !runtimeOwnsState, let opened = state.pendingNotification,
+                              opened != snapshotBefore.pendingNotification {
+                        capturedService.unsettleSession(id: sessionID, why: "an approval or question opened")
+                    }
+                }
+
                 // Trigger notification/sound for this event
                 hostBridge.presentHookNotification(
                     sessionID: sessionID,

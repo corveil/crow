@@ -250,6 +250,9 @@ func makeSessionHandlers(
                     object.merge(
                         SessionAutonomyJSON.fields(for: session, appState: appState, config: config),
                         uniquingKeysWith: { _, new in new })
+                    // Settled as done for now (crow#1827): the sidebar's
+                    // Settled section and the session menu read these.
+                    object.merge(SessionSettlement.fields(for: session), uniquingKeysWith: { _, new in new })
                     if let worktree = appState.primaryWorktree(for: session.id) {
                         object["repo"] = .string(worktree.repoName)
                         object["branch"] = .string(worktree.branch)

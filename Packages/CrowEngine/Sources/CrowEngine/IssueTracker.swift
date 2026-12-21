@@ -195,6 +195,16 @@ public final class IssueTracker {
     /// Unwired, no seed goes out. See ``deliverAutonomySeeds()``.
     public var onAutonomySeed: ((UUID, SessionAutonomy) -> QuickActionDispatchResult)?
 
+    /// Settles a session auto-settle chose (crow#1827): crowd wires it to
+    /// `SessionService.settleSession`. Unwired, auto-settle decides and
+    /// settles nothing.
+    public var onAutoSettle: ((UUID) -> Void)?
+
+    /// The sessions auto-respond holds a prompt for, or has one in flight to
+    /// (``AutoRespondCoordinator/sessionsWithHeldPrompts``). Auto-settle
+    /// leaves them alone (crow#1827). Defaults to none.
+    public var heldPromptSessionsProvider: () -> Set<UUID> = { [] }
+
     /// Fires when an auto-rebase has deferred often enough that only a human
     /// can unwedge it (#944) — a dirty worktree, or a branch holding commits
     /// `origin` doesn't — or when one PR head has already had
@@ -525,6 +535,11 @@ public final class IssueTracker {
         // after auto-complete so freshly completed sessions respect the
         // full retention window.
         await completion.autoCleanupExpiredSessions(config: config)
+
+        // Auto-settle (crow#1827, `threads.settle`): open sessions idle for
+        // 7 days with nothing pending. Local only, after auto-complete and
+        // cleanup, which it doesn't change.
+        completion.autoSettleIdleSessions(config: config)
 
         // Stale `crow:reviewing` labels: the viewer added one and no live
         // review session covers that PR (crash, abandoned round, restart).

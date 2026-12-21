@@ -182,6 +182,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow select-session`](#crow-select-session) | Switch to a session |
 | [`crow send`](#crow-send) | Send text to a session's agent, or to a terminal |
 | [`crow set-agent-options`](#crow-set-agent-options) | Change an SDK session's model, effort or permission mode |
+| [`crow set-auto-settle`](#crow-set-auto-settle) | Let auto-settle act on a session (on), or keep it off it (off) |
 | [`crow set-autonomy`](#crow-set-autonomy) | Set a session's merge mode: full-send, full-stop, or clear |
 | [`crow set-goal`](#crow-set-goal) | Set or clear the org-goal tag on a session |
 | [`crow set-locked`](#crow-set-locked) | Lock/unlock a session to protect it from auto-cleanup |
@@ -191,6 +192,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow set-session-active`](#crow-set-session-active) | Return a session to active |
 | [`crow set-status`](#crow-set-status) | Set session status |
 | [`crow set-ticket`](#crow-set-ticket) | Set ticket metadata |
+| [`crow settle-session`](#crow-settle-session) | Settle a session as done for now: it leaves Active for Settled, and its SDK runner is parked |
 | [`crow setup`](#crow-setup) | First-time setup for Crow |
 | [`crow skin`](#crow-skin) | List, make, install and remove web UI skins |
 | [`crow skin add`](#crow-skin-add) | Validate a skin file and install it as a custom skin |
@@ -242,6 +244,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow ui`](#crow-ui) | View or change UI display preferences |
 | [`crow ui get`](#crow-ui-get) | Show the current UI display preferences |
 | [`crow ui set`](#crow-ui-set) | Change UI display preferences |
+| [`crow unsettle-session`](#crow-unsettle-session) | Bring a settled session back to its section |
 | [`crow version`](#crow-version) | Show the local build and check for upstream updates |
 | [`crow version check`](#crow-version-check) | Compare this build against corveil/crow main |
 | [`crow version get`](#crow-version-get) | Show version-update settings and the cached check result |
@@ -3135,6 +3138,25 @@ The session keeps the change, so every later start, restart or recovery of its r
 
 ---
 
+## `crow set-auto-settle`
+
+Let auto-settle act on a session (on), or keep it off it (off).
+
+```
+crow set-auto-settle --session <session> <on|off>
+```
+
+With the threads.settle trial flag on, an active, paused or in-review session settles itself once it has been idle for 7 days, counted from the latest of its creation, its last prompt, its latest run's end and its last unsettle. Never while an approval or question is open, a turn or background task runs, Crow holds a prompt for it, or its PR is open (crow#1827). off keeps auto-settle off this session; settling it by hand still works. Stored with the flag off too, with a warning.
+
+Prints {ok, session_id, settled_at, unsettled_at, auto_settle}.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| _(positional)_ | `<on\|off>` | yes | Whether auto-settle may settle the session |
+
+---
+
 ## `crow set-autonomy`
 
 Set a session's merge mode: full-send, full-stop, or clear.
@@ -3289,6 +3311,28 @@ crow set-ticket --session <session> [--url <url>] [--title <title>] [--number <n
 | `--title` | `<title>` | no | Ticket title |
 | `--number` | `<number>` | no | Ticket number |
 | `--priority` | `<priority>` | no | Ticket priority: highest, high, medium, low, or lowest |
+
+---
+
+## `crow settle-session`
+
+Settle a session as done for now: it leaves Active for Settled, and its SDK runner is parked.
+
+```
+crow settle-session --session <session>
+```
+
+Behind the threads.settle trial flag (crow#1827), and refused while it is off. Settled is not a status: the session stays active, paused or in review, and keeps its worktree, branch, terminals and links. In the web sidebar it leaves Active, In Review or Reviews for the collapsed Settled section, and an SDK session's runner is parked as soon as no turn, request, background task, armed wakeup, queued message or Crow prompt holds it.
+
+Any new turn (your message, MCP send_prompt, a Crow prompt such as a failed check), a new approval or question, or crow unsettle-session brings it back, and sets unsettled_at.
+
+Refused for the primary Manager, a job run, a completed or archived session, and one waiting on an approval or question (answer it first). Settling a settled session changes nothing (already_settled: true).
+
+Prints {ok, session_id, settled_at, unsettled_at, auto_settle, already_settled}.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
 
 ---
 
@@ -4082,6 +4126,24 @@ Only the flags you pass change; at least one is required. Connected browsers pic
 | `--switcher-include` | `<switcher-include>` _(repeatable)_ | no | Include filter as key=value (managers, jobs, reviews, active, paused, in_review, completed, archived) |
 | `--chat-view` | `<chat-view>` | no | Show the experimental web Chat view toggle in session headers (true or false; default false) |
 | `--debug-mode` | `<debug-mode>` | no | Debug mode: diagnostic features such as the sidebar recording indicator (true or false; default false) |
+
+---
+
+## `crow unsettle-session`
+
+Bring a settled session back to its section.
+
+```
+crow unsettle-session --session <session>
+```
+
+Clears settled_at and sets unsettled_at (crow#1827). Auto-settle counts the session's 7 idle days from then. Works with the threads.settle flag off, so a session settled during a trial can always come back. A session that isn't settled is left as it is (was_settled: false).
+
+Prints {ok, session_id, settled_at, unsettled_at, auto_settle, was_settled}.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
 
 ---
 

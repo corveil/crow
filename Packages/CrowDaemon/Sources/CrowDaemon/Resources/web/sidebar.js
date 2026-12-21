@@ -78,6 +78,8 @@ function restoreSidebarCache() {
     // The Working shelf's flag (crow#1819), so a reload doesn't draw the
     // old order until the first poll.
     if (data.inbox === true) threadsInboxOn = true;
+    // The Settled section's flag (crow#1827), likewise.
+    if (data.settle === true) threadsSettleOn = true;
     if (data.tickets) boardData.tickets = data.tickets;
     if (data.reviews) boardData.reviews = data.reviews;
     // `loading` is runtime-only and never survives a reload meaningfully: a
@@ -93,6 +95,7 @@ function persistSidebarCache() {
     localStorage.setItem(SIDEBAR_CACHE_KEY, JSON.stringify({
       sessions,
       inbox: threadsInboxOn,
+      settle: threadsSettleOn,
       // Strip the runtime-only in-flight flag — a cache written mid-fetch must
       // not resurrect a spinner on the next boot (CROW-771).
       tickets: boardData.tickets && Object.assign({}, boardData.tickets, { loading: false }),
@@ -240,11 +243,19 @@ function groupSessions(list, now) {
   const inbox = threadsInboxOn;
   const at = now != null ? now : Date.now();
   const seenIds = new Set();
-  const titles = inbox ? INBOX_GROUP_TITLES : GROUPS.map((g) => g.title);
+  let titles = inbox ? INBOX_GROUP_TITLES : GROUPS.map((g) => g.title);
+  // Settled sits right above Completed (crow#1827).
+  if (threadsSettleOn) titles = titles.flatMap((t) => (t === 'Completed' ? [SETTLED_TITLE, t] : [t]));
   const buckets = titles.map((title) => ({ title, assigned: [] }));
   for (const s of list) {
     if (seenIds.has(s.id)) continue;
     seenIds.add(s.id);
+    // A settled session leaves its section, whatever it is doing; an extra
+    // Manager leaves its place at the top too.
+    if (isSettledRow(s)) {
+      buckets[titles.indexOf(SETTLED_TITLE)].assigned.push(s);
+      continue;
+    }
     const gi = GROUPS.findIndex((g) => g.match(s));
     if (gi < 0) continue;
     let title = GROUPS[gi].title;
@@ -254,7 +265,8 @@ function groupSessions(list, now) {
   const out = [];
   for (const b of buckets) {
     if (!b.assigned.length) continue;
-    const assigned = inbox && INBOX_SORTED.has(b.title) ? byInboxNewest(b.assigned) : b.assigned;
+    const assigned = b.title === SETTLED_TITLE ? bySettledNewest(b.assigned)
+      : (inbox && INBOX_SORTED.has(b.title) ? byInboxNewest(b.assigned) : b.assigned);
     const { rows, collapsedIds } = collapsePRDuplicates(assigned);
     // `allIds` = rendered survivors + folded-away ids, so a section's "select
     // all" (and thus bulk-delete) still reaches the hidden collapsed rows.
@@ -399,6 +411,60 @@ function byInboxNewest(rows) {
 }
 
 // ---------------------------------------------------------------------------
+// Settled sessions (crow#1827, trial flag `threads.settle`)
+// ---------------------------------------------------------------------------
+// With the flag on, a session set aside as done for now (`settled_at`, by
+// Settle on its row or menu, `crow settle-session` or auto-settle) leaves
+// Active, In Review, Reviews or Paused, and an extra Manager its place at the
+// top, for a Settled section above Completed. The section is folded to its
+// heading unless this browser opened it. Any new turn or request brings the
+// session back (crowd clears `settled_at`). With the flag off none of this
+// runs, and the sidebar is as it was.
+const SETTLE_FLAG_KEY = 'threads.settle';
+let threadsSettleOn = false;
+const SETTLED_TITLE = 'Settled';
+// Folded unless this browser opened it.
+const SETTLED_EXPANDED_KEY = 'crow.sidebar.settledExpanded';
+let settledExpanded = (() => {
+  try { return localStorage.getItem(SETTLED_EXPANDED_KEY) === '1'; } catch (_) { return false; }
+})();
+
+function setSettledExpanded(expanded) {
+  settledExpanded = !!expanded;
+  try {
+    if (settledExpanded) localStorage.setItem(SETTLED_EXPANDED_KEY, '1');
+    else localStorage.removeItem(SETTLED_EXPANDED_KEY);
+  } catch (_) { /* private mode: it holds for this page */ }
+  renderSidebar();
+}
+
+// The sessions Settle applies to: open ones, never the primary Manager or a
+// job run. crowd refuses the rest.
+function settleOffered(s) {
+  return threadsSettleOn && !!s && !isPrimaryManager(s) && s.kind !== 'job'
+    && (s.status === 'active' || s.status === 'paused' || s.status === 'inReview');
+}
+
+// Drawn under Settled: settled and still open. A completed or archived
+// session keeps its own section, whatever `settled_at` says.
+function isSettledRow(s) {
+  return settleOffered(s) && !!s.settled_at;
+}
+
+function settledTime(s) {
+  const t = Date.parse(s && s.settled_at);
+  return isNaN(t) ? -Infinity : t;
+}
+
+// Most recently settled first, so the one just set aside is on top.
+function bySettledNewest(rows) {
+  return rows
+    .map((s, i) => ({ s, i, t: settledTime(s) }))
+    .sort((a, b) => (b.t === a.t ? a.i - b.i : (b.t > a.t ? 1 : -1)))
+    .map((x) => x.s);
+}
+
+// ---------------------------------------------------------------------------
 // Sidebar
 // ---------------------------------------------------------------------------
 // Last-started list-sessions wins. A poll that began before `todo-done`
@@ -453,7 +519,9 @@ async function refreshSessions() {
     // so an idle poll doesn't rewrite the sidebar cache.
     // The `threads.inbox` trial flag rides the same payload (crow#1819).
     const nextInbox = !!(res.flags && res.flags[INBOX_FLAG_KEY] === true);
-    const changed = nextInbox !== threadsInboxOn
+    // And `threads.settle`'s (crow#1827).
+    const nextSettle = !!(res.flags && res.flags[SETTLE_FLAG_KEY] === true);
+    const changed = nextInbox !== threadsInboxOn || nextSettle !== threadsSettleOn
       || JSON.stringify(sessionsSignatureView(sessions)) !== JSON.stringify(sessionsSignatureView(next));
     // The open session's Scratch link lives on this payload (CROW-1288).
     // Re-render the header when it appears or disappears so "Mark Scratch
@@ -465,6 +533,7 @@ async function refreshSessions() {
       : null;
     sessions = next;
     threadsInboxOn = nextInbox;
+    threadsSettleOn = nextSettle;
     sessionsLoaded = true;
     if (changed) persistSidebarCache();
     detectSessionSounds();
@@ -660,7 +729,8 @@ function sidebarPlan(now) {
   // Extra Managers render as rows, no section header. The primary is the nav
   // pill (`isPrimaryManager`), not "first manager in the array" — a drop must
   // not be able to move the pill onto a different session (CROW-1294).
-  const extras = extraManagersOf(sessions);
+  // A settled extra Manager is under Settled instead (crow#1827).
+  const extras = extraManagersOf(sessions).filter((m) => !isSettledRow(m));
   const drag = !selectionMode && extras.length > 1;
   for (const m of extras) addRow(m, drag);
 
@@ -673,6 +743,15 @@ function sidebarPlan(now) {
       // A folded shelf still counts: its sessions exist, so no "No sessions".
       shown += rows.length;
       if (workingCollapsed) continue;
+      for (const s of rows) addRow(s, false);
+      continue;
+    }
+    if (title === SETTLED_TITLE) {
+      add('divider:' + title, JSON.stringify([rows.length, settledExpanded, selection]),
+        () => settledSectionHeader(rows.length, allIds));
+      // A folded section still counts: its sessions exist.
+      shown += rows.length;
+      if (!settledExpanded) continue;
       for (const s of rows) addRow(s, false);
       continue;
     }
@@ -1087,6 +1166,26 @@ function workingShelfHeader(count, ids) {
   return head;
 }
 
+// The Settled section's heading (crow#1827): folded by default, a toggle
+// that opens it and says how many sessions are settled.
+function settledSectionHeader(count, ids) {
+  const head = el('div', 'divider divider-sel divider-shelf divider-settled');
+  const toggle = el('button', 'shelf-toggle');
+  toggle.type = 'button';
+  toggle.setAttribute('aria-expanded', String(settledExpanded));
+  toggle.title = settledExpanded ? 'Hide the settled sessions' : 'Show the settled sessions';
+  toggle.appendChild(el('span', 'shelf-chevron', settledExpanded ? '▾' : '▸'));
+  toggle.appendChild(el('span', 'divider-label', SETTLED_TITLE));
+  toggle.appendChild(el('span', 'shelf-count', String(count)));
+  toggle.onclick = (e) => {
+    e.stopPropagation();
+    setSettledExpanded(!settledExpanded);
+  };
+  head.appendChild(toggle);
+  if (selectionMode) head.appendChild(selectAllButton(ids));
+  return head;
+}
+
 // "N selected" + cancel + bulk-delete, mirroring the desktop bulkActionBar.
 function bulkActionBar() {
   const bar = el('div', 'bulk-bar');
@@ -1160,8 +1259,10 @@ const ICONS = {
   pin: '<path d="M8 2.2c.7 0 1.3.3 1.7.8.4.5.5 1.1.4 1.7-.2 1.1-1.1 2.1-2.1 3.6v3.2M8 2.2c-.7 0-1.3.3-1.7.8-.4.5-.5 1.1-.4 1.7.2 1.1 1.1 2.1 2.1 3.6"/><path d="M5.4 6.4h5.2"/>',
   paperclip: '<path d="M13 7.5 8.2 12.3a3 3 0 0 1-4.2-4.2l5.3-5.3a2 2 0 0 1 2.8 2.8L6.8 10.9a1 1 0 0 1-1.4-1.4L10 4.9"/>',
   tiles: '<rect x="2.5" y="2.5" width="4.6" height="4.6" rx=".8"/><rect x="8.9" y="2.5" width="4.6" height="4.6" rx=".8"/><rect x="2.5" y="8.9" width="4.6" height="4.6" rx=".8"/><rect x="8.9" y="8.9" width="4.6" height="4.6" rx=".8"/>',
+  // Settle a session as done for now (crow#1827): a tray.
+  settle: '<path d="M2.5 9.5h3l1 1.5h3l1-1.5h3"/><path d="M2.5 9.5v3a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-3L11.7 4.3a1 1 0 0 0-.9-.8H5.2a1 1 0 0 0-.9.8z"/>',
   // Running subagents on an SDK session's row (#1627).
-  bot: '<rect x="3" y="5.5" width="10" height="7.5" rx="2"/><path d="M8 5.5V3.2"/><circle cx="8" cy="2.4" r=".8"/><path d="M6.2 8.6v1.2M9.8 8.6v1.2"/><path d="M1.5 8.5v2M14.5 8.5v2"/>',
+  bot:'<rect x="3" y="5.5" width="10" height="7.5" rx="2"/><path d="M8 5.5V3.2"/><circle cx="8" cy="2.4" r=".8"/><path d="M6.2 8.6v1.2M9.8 8.6v1.2"/><path d="M1.5 8.5v2M14.5 8.5v2"/>',
 };
 function icon(name, size) {
   const span = el('span', 'ico');

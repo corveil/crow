@@ -483,6 +483,8 @@ struct AgentRuntimeSupervisorTests {
         var autoRespondBusy: Set<UUID> = []
         /// Browsers following each session's SDK view (crow#1818).
         var viewers: [UUID: Int] = [:]
+        /// The `threads.settle` trial (crow#1827).
+        var settle = false
         /// Every park recorded (a date) or cleared (nil), in order.
         private(set) var parks: [(UUID, Date?)] = []
         /// Each session's stored scheduling calls (crow#1818).
@@ -567,6 +569,7 @@ struct AgentRuntimeSupervisorTests {
                 },
                 autoRespondKeepsRunner: { id in self.read { $0.autoRespondBusy.contains(id) } },
                 viewers: { id in self.read { $0.viewers[id] ?? 0 } },
+                settlePark: { _ in self.read { $0.settle } },
                 setParked: { id, at in
                     self.update {
                         $0.parks.append((id, at))
@@ -1401,6 +1404,109 @@ struct AgentRuntimeSupervisorTests {
         try await s.idle(for: 1)
         await s.expectParked()
         #expect(reads() >= 1)
+    }
+
+    // MARK: - Parking settled sessions (crow#1827)
+
+    @Test("retirement: a settled open session parks with threads.settle on, never the primary Manager; completed and archived keep their rule")
+    func settledRetirementRule() {
+        func session(_ status: SessionStatus, kind: SessionKind = .work, id: UUID = UUID()) -> Session {
+            var s = Session(id: id, name: "s", kind: kind, agentKind: .claudeCode, agentRuntime: .sdk)
+            s.status = status
+            s.settledAt = Date(timeIntervalSince1970: 1_800_000_000)
+            return s
+        }
+        typealias S = AgentRuntimeSupervisor
+        for status in [SessionStatus.active, .paused, .inReview] {
+            #expect(S.retirement(session(status), settled: true) == .settled)
+            #expect(S.retirement(session(status), idlePark: true, settled: true) == .settled, "settled comes first")
+            #expect(S.retirement(session(status)) == nil, "the trial off: kept, as before")
+        }
+        var unsettled = session(.active)
+        unsettled.settledAt = nil
+        #expect(S.retirement(unsettled, settled: true) == nil, "only a settled session")
+        #expect(S.retirement(session(.active, kind: .manager, id: AppState.managerSessionID), settled: true) == nil,
+                "the primary Manager is never parked")
+        #expect(S.retirement(session(.completed), settled: true) == .whenIdle("the session is completed"))
+        #expect(S.retirement(session(.archived), settled: true) == .now("the session is archived"))
+    }
+
+    /// A started runner for a settled session, with `threads.settle` on and
+    /// `threads.idlePark` off.
+    private func settleSetup(trial: Bool = true) async throws -> ParkSetup {
+        let s = try await parkSetup(trial: false)
+        s.f.sessions.update {
+            $0.settle = trial
+            $0.sessions[s.session.id]?.settledAt = s.clock.now
+        }
+        return s
+    }
+
+    @Test("threads.settle on: a settled session's idle runner is parked at the next reap, even with its SDK view open")
+    func settledRunnerParksAtOnce() async throws {
+        let s = try await settleSetup()
+        defer { s.f.cleanUp() }
+        s.f.sessions.update { $0.viewers[s.session.id] = 2 }
+        try await s.idle(for: 1)
+        await s.expectParked()
+        #expect(s.f.sessions.read { $0.sessions[s.session.id]?.isAgentParked } == true)
+    }
+
+    @Test("threads.settle on: a settled session's running turn or open request keeps its runner until it ends")
+    func settledRunnerWaitsForTheTurn() async throws {
+        let s = try await settleSetup()
+        defer { s.f.cleanUp() }
+        s.runner.emit(s.f.event("turn.started"))
+        #expect(await Self.eventually { s.info().turnState == "running" })
+        try await s.idle(for: ParkSetup.window * 6)
+        #expect(!s.parked, "a turn runs")
+        s.runner.emit(s.f.event("turn.completed"))
+        #expect(await Self.eventually { s.info().turnState == "idle" })
+        s.runner.emit(s.f.event("request.opened", ["request_id": .string("request:claude:q")]))
+        #expect(await Self.eventually { s.info().pendingRequests == ["request:claude:q"] })
+        try await s.idle(for: ParkSetup.window * 6)
+        #expect(!s.parked, "an approval or question is open")
+        s.runner.emit(s.f.event("request.resolved", ["request_id": .string("request:claude:q")]))
+        #expect(await Self.eventually { s.info().pendingRequests.isEmpty })
+        s.f.sessions.update { $0.autoRespondBusy = [s.session.id] }
+        try await s.idle(for: 1)
+        #expect(!s.parked, "the #1818 guards still hold it: an auto-respond prompt is on its way")
+        s.f.sessions.update { $0.autoRespondBusy = [] }
+        try await s.idle(for: 1)
+        await s.expectParked()
+    }
+
+    @Test("threads.settle off: a settled session's runner is kept, as before")
+    func settledTrialOffKeepsTheRunner() async throws {
+        let s = try await settleSetup(trial: false)
+        defer { s.f.cleanUp() }
+        try await s.idle(for: ParkSetup.window * 100)
+        #expect(!s.parked)
+        #expect(s.info().state == .running)
+        #expect(s.f.sessions.read { $0.parks.isEmpty })
+    }
+
+    @Test("a settled primary Manager's runner is never parked")
+    func settledPrimaryManagerNeverParked() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.sessions.update {
+            $0.settle = true
+            var manager = Session(
+                id: AppState.managerSessionID, name: "Manager", kind: .manager, agentKind: .claudeCode,
+                agentRuntime: .sdk)
+            manager.settledAt = Date()
+            $0.sessions[AppState.managerSessionID] = manager
+        }
+        let clock = Clock()
+        let supervisor = f.supervisor(now: { clock.now })
+        _ = try await supervisor.start(session: AppState.managerSessionID)
+        let runner = try #require(f.world.read { $0.runners.first })
+        clock.advance(ParkSetup.window * 100)
+        await supervisor.reap()
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(runner.frames("shutdown").isEmpty)
+        #expect(f.sessions.read { $0.parks.isEmpty })
     }
 
     static func timestamp(_ date: Date) -> String {

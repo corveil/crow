@@ -204,6 +204,43 @@ body {
   cursor: pointer;
 }
 .row-kebab:hover { color: var(--accent); background: var(--accent-soft); }
+/* Settle (crow#1827): revealed on hover with a precise pointer, where the
+   kebab is hidden; on touch the row menu offers it. */
+.row-settle {
+  position: absolute;
+  right: 5px;
+  bottom: 4px;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-card);
+  border: none;
+  border-radius: 6px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.row-settle:hover { color: var(--accent); background: var(--accent-soft); }
+@media (hover: hover) and (pointer: fine) {
+  .session-row:hover .row-settle,
+  .row-settle:focus-visible { display: inline-flex; }
+}
+/* The Undo toast after a settle (crow#1827), bottom center for 5 s. */
+.settle-toast {
+  position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 1000;
+  display: flex; align-items: center; gap: 12px; max-width: min(420px, calc(100vw - 32px));
+  padding: 8px 8px 8px 14px; border-radius: 10px; font-size: 12.5px;
+  background: var(--bg-card); color: var(--text-primary);
+  border: 1px solid var(--border-strong); box-shadow: var(--shadow-popover);
+}
+.settle-toast-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settle-toast-undo {
+  flex: 0 0 auto; background: none; border: 1px solid var(--accent); color: var(--accent);
+  border-radius: 6px; padding: 3px 10px; font: inherit; font-weight: 600; cursor: pointer;
+}
+.settle-toast-undo:hover { background: var(--accent-soft); }
 .row-kebab:active { transform: translateY(1px); }
 .session-row:hover { border-color: var(--border-strong); }
 /* Extra-Manager reorder grip (CROW-1294). The handle, not the whole row, so a
