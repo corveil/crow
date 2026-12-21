@@ -184,6 +184,45 @@
       body.appendChild(policyHint);
     }
 
+    // Review round budgets (crow#1885). Bound to d.reviewRoundBudget and
+    // d.reviewHighRiskRoundBudget. A blank field DELETES the key (Crow's
+    // default, 3 / 5), never storing null. Only a whole number from 1 to 20 is
+    // stored, the range `crow workspace edit` accepts; anything else leaves the
+    // stored value alone and says why.
+    const roundBudgetField = (key, label, placeholder, help) => {
+      const input = el('input', 'st-input');
+      input.type = 'number';
+      input.min = '1';
+      input.max = '20';
+      input.step = '1';
+      input.placeholder = placeholder;
+      input.value = typeof d[key] === 'number' ? String(d[key]) : '';
+      const hint = el('div', 'st-help', '');
+      input.oninput = () => {
+        const raw = input.value.trim();
+        if (raw === '') {
+          delete d[key];
+          hint.textContent = '';
+          S.markDirty();
+          return;
+        }
+        const n = Number(raw);
+        if (!Number.isInteger(n) || n < 1 || n > 20) {
+          hint.textContent = 'Enter a whole number from 1 to 20, or leave it blank for the default.';
+          return;
+        }
+        d[key] = n;
+        hint.textContent = '';
+        S.markDirty();
+      };
+      body.appendChild(S.field(label, input, help));
+      body.appendChild(hint);
+    };
+    roundBudgetField('reviewRoundBudget', 'Review round budget', 'Default (3)',
+      'How many review rounds Crow starts by itself on a PR in this workspace before it labels the PR crow:needs-human and stops. Rounds you start by hand are never capped. Blank uses the default, 3.');
+    roundBudgetField('reviewHighRiskRoundBudget', 'High-risk round budget', 'Default (5)',
+      'The budget for a PR labeled crow:high-risk. Never below the review round budget. Blank uses the default, 5.');
+
     // PR update strategy override (CROW-1544). "Use global" DELETES the key, so
     // the workspace follows Settings → Automation again.
     body.appendChild(S.group('PR updates'));

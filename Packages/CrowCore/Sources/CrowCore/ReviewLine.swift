@@ -138,13 +138,16 @@ public enum ReviewLineUpdate {
     }
 
     /// Reads the PR, writes the line for this round into its body, and saves
-    /// the body when it changed. The budget in the line comes from the PR's
-    /// labels now, so a `crow:high-risk` added this round shows as 5.
+    /// the body when it changed. The budget in the line is `budget`, the `M`
+    /// of the `--round N/M` crowd passed the review, which carries the PR's
+    /// workspace budget (crow#1885). Without it, the budget comes from the
+    /// PR's labels now and Crow's default limits, so a `crow:high-risk` added
+    /// this round shows as 5.
     ///
     /// Throws a ``ReviewBodyPost/Refusal`` when `gh` fails, for example when
     /// the viewer may not edit the PR.
     public static func update(
-        target: ReviewBodyPost.Target, round: Int?, baseline: ReviewDiffBaseline?,
+        target: ReviewBodyPost.Target, round: Int?, budget: Int? = nil, baseline: ReviewDiffBaseline?,
         verdict: ReviewLine.Verdict, agent: String, gh: String, tmpParent: String
     ) throws -> Updated {
         let viewed: (status: Int32, stdout: String, stderr: String)
@@ -161,7 +164,7 @@ public enum ReviewLineUpdate {
             throw ReviewBodyPost.Refusal("gh pr view printed something that isn't the PR's JSON")
         }
         let line = ReviewLine.compose(
-            agent: agent, round: round, budget: ReviewRoundBudget.budget(labels: view.labels),
+            agent: agent, round: round, budget: budget ?? ReviewRoundBudget.budget(labels: view.labels),
             size: view.size, baseline: baseline, verdict: verdict)
         let body = ReviewLine.replacing(in: view.body, with: line)
         guard body != view.body else { return Updated(line: line, changed: false) }

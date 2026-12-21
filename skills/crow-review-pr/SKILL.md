@@ -102,7 +102,7 @@ Do **not** read the PR's earlier reviews yet. On a re-review you read them only 
 
 ### Step 2b: Round budget and growth stop (crow#1816)
 
-Crow starts at most **3** review rounds on a PR by itself, or **5** when the PR carries `crow:high-risk`. Past the budget it starts no automatic round (and refuses an agent's MCP `start_review`), labels the PR `crow:needs-human` and leaves `crow/review` unset: hitting the limit is never an approval. A round the operator starts by hand still runs, so `ROUND` can be larger than `ROUND_BUDGET`; review such a round as usual.
+Crow starts at most **3** review rounds on a PR by itself, or **5** when the PR carries `crow:high-risk`, unless the PR's workspace sets other budgets; `ROUND_BUDGET` is always the one in force. Past the budget it starts no automatic round (and refuses an agent's MCP `start_review`), labels the PR `crow:needs-human` and leaves `crow/review` unset: hitting the limit is never an approval. A round the operator starts by hand still runs, so `ROUND` can be larger than `ROUND_BUDGET`; review such a round as usual.
 
 Crow also measures the PR's diff each round, as lines added plus lines deleted against the merge-base with the base branch (what `git diff --shortstat "origin/<baseRefName>...HEAD"` counts), and keeps the size from the first round it measured as the baseline. A round the operator starts by hand replaces the baseline with its own size: starting it accepts the change as it is now, so that round never gets the growth stop. When the diff has grown more than **25%** and by at least **40** lines since then, the review loop is growing the change instead of closing it, and Crow passes `--growth-stop`. Don't measure or recompute any of it, and don't read sizes from the PR body: Crow's numbers are the ones that count.
 
@@ -514,10 +514,10 @@ If creating or adding the label fails for any other reason, report the failure. 
 
 Run this step after the review posts, whatever the verdict. `--no-post` / `--dry-run` skips it.
 
-**Risk label (round 1 only).** When `ROUND` is `1` and the change touches security, authentication or authorization, permissions, data loss (deletes, migrations, retention, backups, overwrites) or concurrency (locks, queues, shared state, races), add `crow:high-risk`: it raises the PR's round budget to 5 for the rounds after this one. Don't add it in a later round, and never remove it. Each of these is its own Bash call, with `REPO` resolved as in Step 5d; a label that already exists counts as created.
+**Risk label (round 1 only).** When `ROUND` is `1` and the change touches security, authentication or authorization, permissions, data loss (deletes, migrations, retention, backups, overwrites) or concurrency (locks, queues, shared state, races), add `crow:high-risk`: it raises the PR's round budget (to 5, unless its workspace sets another) for the rounds after this one. Don't add it in a later round, and never remove it. Each of these is its own Bash call, with `REPO` resolved as in Step 5d; a label that already exists counts as created.
 
 ```bash
-gh label create "crow:high-risk" --repo "$REPO" --color B60205 --description "Touches security, auth, permissions, data loss or concurrency: review round budget 5"
+gh label create "crow:high-risk" --repo "$REPO" --color B60205 --description "Touches security, auth, permissions, data loss or concurrency: higher review round budget"
 ```
 
 ```bash
@@ -530,7 +530,7 @@ gh pr edit "$PR" --add-label "crow:high-risk"
 crow review line --pr "$PR" --round <ROUND>/<ROUND_BUDGET> --baseline <BASELINE> --request-changes
 ```
 
-It reads the PR, swaps that one line (or adds it at the end), and saves the body, changing nothing else. It measures the diff and reads the budget from the PR's labels itself, so a `crow:high-risk` you just added shows as 5. Never edit the PR body yourself.
+It reads the PR, swaps that one line (or adds it at the end), and saves the body, changing nothing else. It measures the diff itself and takes the budget from `--round`, so a `crow:high-risk` you just added shows from the next round. Never edit the PR body yourself.
 
 If adding the label or `crow review line` fails (you may not be allowed to edit another person's PR), report it and stop. The review has posted either way, and Crow's round count and baseline don't depend on the line.
 

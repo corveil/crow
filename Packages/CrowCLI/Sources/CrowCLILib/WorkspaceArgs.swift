@@ -133,6 +133,19 @@ struct WorkspaceFieldArgs: ParsableArguments {
           help: "Restore the default review blocking set (red + yellow)")
     var clearReviewBlockingSeverities: Bool = false
 
+    @Option(name: .customLong("review-round-budget"),
+            help: "Review rounds Crow starts by itself on a PR in this workspace's repos, 1-20 (default 3)")
+    var reviewRoundBudget: Int?
+    @Flag(name: .customLong("clear-review-round-budget"),
+          help: "Drop this workspace's review round budget so it uses Crow's default (3)")
+    var clearReviewRoundBudget: Bool = false
+    @Option(name: .customLong("review-high-risk-round-budget"),
+            help: "Review round budget for this workspace's crow:high-risk PRs, 1-20 (default 5; never below --review-round-budget)")
+    var reviewHighRiskRoundBudget: Int?
+    @Flag(name: .customLong("clear-review-high-risk-round-budget"),
+          help: "Drop this workspace's high-risk review round budget so it uses Crow's default (5)")
+    var clearReviewHighRiskRoundBudget: Bool = false
+
     @Option(name: .customLong("pr-update-strategy"),
             help: "How this workspace's behind or conflicting PRs are updated: rebase (rebase + force-with-lease) or merge (merge the base in, push without force). Overrides `crow automation set --pr-update-strategy`")
     var prUpdateStrategy: PRUpdateStrategy?
@@ -168,6 +181,8 @@ struct WorkspaceFieldArgs: ParsableArguments {
             || clearMergeWithoutReviewRepos || clearSelfReviewRepos || clearFullSendRepos
             || clearJiraStatusMap || clearSessionEnv || clearReviewBlockingSeverities
             || clearPRUpdateStrategy
+            || reviewRoundBudget != nil || reviewHighRiskRoundBudget != nil
+            || clearReviewRoundBudget || clearReviewHighRiskRoundBudget
     }
 
     func validate() throws {
@@ -189,6 +204,22 @@ struct WorkspaceFieldArgs: ParsableArguments {
         }
         guard prUpdateStrategy == nil || !clearPRUpdateStrategy else {
             throw ValidationError("--pr-update-strategy and --clear-pr-update-strategy are mutually exclusive.")
+        }
+        // crow#1885. The RPC checks the range too; failing here names the flag.
+        let range = ReviewRoundBudget.configurableRange
+        for (flag, value) in [("--review-round-budget", reviewRoundBudget),
+                              ("--review-high-risk-round-budget", reviewHighRiskRoundBudget)] {
+            if let value, !range.contains(value) {
+                throw ValidationError(
+                    "\(flag) must be between \(range.lowerBound) and \(range.upperBound) (got \(value)).")
+            }
+        }
+        guard reviewRoundBudget == nil || !clearReviewRoundBudget else {
+            throw ValidationError("--review-round-budget and --clear-review-round-budget are mutually exclusive.")
+        }
+        guard reviewHighRiskRoundBudget == nil || !clearReviewHighRiskRoundBudget else {
+            throw ValidationError(
+                "--review-high-risk-round-budget and --clear-review-high-risk-round-budget are mutually exclusive.")
         }
     }
 
@@ -262,6 +293,12 @@ struct WorkspaceFieldArgs: ParsableArguments {
         if let crossModelReview { params["cross_model_review"] = .bool(crossModelReview) }
         if let prUpdateStrategy { params["pr_update_strategy"] = .string(prUpdateStrategy.rawValue) }
         if clearPRUpdateStrategy { params["clear_pr_update_strategy"] = .bool(true) }
+        if let reviewRoundBudget { params["review_round_budget"] = .int(reviewRoundBudget) }
+        if clearReviewRoundBudget { params["clear_review_round_budget"] = .bool(true) }
+        if let reviewHighRiskRoundBudget {
+            params["review_high_risk_round_budget"] = .int(reviewHighRiskRoundBudget)
+        }
+        if clearReviewHighRiskRoundBudget { params["clear_review_high_risk_round_budget"] = .bool(true) }
         return params
     }
 
