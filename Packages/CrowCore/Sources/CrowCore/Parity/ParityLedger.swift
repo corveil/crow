@@ -175,6 +175,7 @@ public enum ParityLedger {
         "corveil-detect-gateways",
         "corveil-link-gateway",
         "machine-set-label",
+        "machine-fleet-preview",
         "notifications-add-sound",
         "skin-add",
         "page-register",
@@ -644,6 +645,9 @@ public enum ParityLedger {
         // `machine-set-label` is local-only, like the Corveil connection
         // verbs. Neither is exported over MCP.
         .read("machine-get", cli: "machine show"),
+        // crow#1825: the next live-state push, built and not sent. A read,
+        // local-only (it may run `op read` to group workspaces by key).
+        .read("machine-fleet-preview", cli: "machine fleet-preview"),
         .write("machine-set-label", cli: "machine label"),
 
         // Jobs

@@ -123,6 +123,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow logsync get`](#crow-logsync-get) | Show the session-log collector behavior knobs |
 | [`crow logsync set`](#crow-logsync-set) | Change session-log upload behavior knobs |
 | [`crow machine`](#crow-machine) | This machine's identity: its machine id, its label and its Corveil heartbeat |
+| [`crow machine fleet-preview`](#crow-machine-fleet-preview) | Print exactly what the next live-state push to Corveil would send, without sending it |
 | [`crow machine label`](#crow-machine-label) | Name this machine in Corveil, or go back to the host name |
 | [`crow machine show`](#crow-machine-show) | Show the machine id, the label and each heartbeat destination's last result |
 | [`crow mark-in-review`](#crow-mark-in-review) | Move a session to In Review |
@@ -2128,12 +2129,29 @@ Live: the collector re-reads config each tick, so changes apply within a few min
 This machine's identity: its machine id, its label and its Corveil heartbeat.
 
 ```
-crow machine <show|label>
+crow machine <show|label|fleet-preview>
 ```
 
 crowd mints a machine id once per install and keeps it in machine.json in Application Support, checked against a hash of this machine's hardware UUID on every start: a copy from another machine gets a new id. The raw hardware UUID is never stored or sent. While the machines.identity trial flag is on (crow flag on machines.identity), crowd registers the machine with each Corveil destination of the workspaces that upload session logs, with a heartbeat every 30 s, and each session-log upload carries the machine id.
 
-Subcommands: [`show`](#crow-machine-show), [`label`](#crow-machine-label).
+Subcommands: [`show`](#crow-machine-show), [`label`](#crow-machine-label), [`fleet-preview`](#crow-machine-fleet-preview).
+
+---
+
+## `crow machine fleet-preview`
+
+Print exactly what the next live-state push to Corveil would send, without sending it.
+
+```
+crow machine fleet-preview [--destination <destination>] [--workspace <workspace>]
+```
+
+While the machines.fleet and machines.identity trial flags are on, crowd pushes each Corveil destination a snapshot of its own workspaces' live sessions (only workspaces with Upload session logs on), the decision pages they registered and the reviews waiting on you, within 15 s of a change and every 5 minutes. This prints the next body for one destination as JSON: {sessions, pages, reviews}. A line on stderr names the destination and says whether the flag is on; it works with the flag off, so you can look first. With several destinations, pick one with --destination or --workspace. Local-only: run it on the machine itself.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--destination` | `<destination>` | no | The destination's base URL, as in crow machine show |
+| `--workspace` | `<workspace>` | no | Pick the destination this workspace uploads to |
 
 ---
 

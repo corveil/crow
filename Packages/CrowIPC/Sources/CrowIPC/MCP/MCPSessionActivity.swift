@@ -356,19 +356,60 @@ extension MCPToolCatalog {
 ///   applies nothing; this is the off-box path, so it does.
 /// - The RPC's own transcript path, should any event quote it, is replaced:
 ///   the tool drops `path` and must not leak it through a side door.
+///
+/// The live-state push to Corveil (crow#1825, `FleetSnapshot`) runs every
+/// string it sends through the same scrubber, with three more passes: the
+/// destinations' own keys (`secrets`, whatever their shape), the session's
+/// worktree (read as `<worktree>`) and the home directory (read as `~`), so
+/// no local path names the user or the folder layout off the machine. MCP's
+/// tools leave all three off.
 struct ActivityScrubber {
     let localPath: String?
+    var secrets: [String] = []
+    var worktreePath: String?
+    var homeDirectory: String?
+
+    /// What the session's worktree reads as.
+    static let worktreePlaceholder = "<worktree>"
 
     func clean(_ text: String) -> String {
         var out = text
-        if out.contains(TranscriptRedactor.corveilKeyPrefix) {
-            let redacted = TranscriptRedactor.redact(Data(out.utf8), secrets: [])
+        if out.contains(TranscriptRedactor.corveilKeyPrefix) || secrets.contains(where: { !$0.isEmpty && out.contains($0) }) {
+            let redacted = TranscriptRedactor.redact(Data(out.utf8), secrets: secrets)
             if redacted.count > 0 { out = String(decoding: redacted.data, as: UTF8.self) }
         }
         if let localPath, !localPath.isEmpty, out.contains(localPath) {
             out = out.replacingOccurrences(of: localPath, with: MCPToolCatalog.transcriptPathPlaceholder)
         }
+        // The worktree first: it sits under the home directory.
+        if let worktreePath {
+            out = Self.replacingPath(worktreePath, with: Self.worktreePlaceholder, in: out)
+        }
+        if let homeDirectory {
+            out = Self.replacingPath(homeDirectory, with: "~", in: out)
+        }
         return out
+    }
+
+    /// `text` with every occurrence of the directory `path` replaced, but only
+    /// where it ends a path component: `/Users/al` is replaced in
+    /// `/Users/al/x` and `/Users/al`, never inside `/Users/alice`. A trailing
+    /// `/` on `path` is ignored. A path shorter than two components (`/`,
+    /// `/Users`) is left alone: replacing it would mangle unrelated paths.
+    static func replacingPath(_ path: String, with replacement: String, in text: String) -> String {
+        var dir = path
+        while dir.count > 1, dir.hasSuffix("/") { dir.removeLast() }
+        guard dir.split(separator: "/").count >= 2, text.contains(dir) else { return text }
+        var out = ""
+        var rest = Substring(text)
+        while let range = rest.range(of: dir) {
+            let next = rest[range.upperBound...].first
+            let endsComponent = next.map { !($0.isLetter || $0.isNumber || "._-~".contains($0)) } ?? true
+            out += rest[..<range.lowerBound]
+            out += endsComponent ? replacement : String(rest[range])
+            rest = rest[range.upperBound...]
+        }
+        return out + rest
     }
 
     func clean(_ value: JSONValue) -> JSONValue {

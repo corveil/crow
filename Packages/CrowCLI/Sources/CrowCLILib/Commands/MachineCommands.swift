@@ -5,7 +5,8 @@ import Foundation
 // This machine's identity (crow#1821) as CLI verbs. `show` reads
 // `machine-get`; `label` writes through `machine-set-label`, which is
 // local-only, like the Corveil connection verbs. Settings → Integrations
-// shows the same id, label and destinations.
+// shows the same id, label and destinations. `fleet-preview` (crow#1825)
+// prints the next live-state push without sending it.
 
 // MARK: - crow machine
 
@@ -23,7 +24,7 @@ public struct Machine: ParsableCommand {
         workspaces that upload session logs, with a heartbeat every 30 s, and \
         each session-log upload carries the machine id.
         """,
-        subcommands: [MachineShow.self, MachineLabel.self]
+        subcommands: [MachineShow.self, MachineLabel.self, MachineFleetPreview.self]
     )
 
     public init() {}
@@ -85,4 +86,53 @@ public struct MachineLabel: ParsableCommand {
     }
 
     public func run() throws { printJSON(try rpc("machine-set-label", params: params())) }
+}
+
+public struct MachineFleetPreview: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "fleet-preview",
+        abstract: "Print exactly what the next live-state push to Corveil would send, without sending it",
+        discussion: """
+        While the machines.fleet and machines.identity trial flags are on, \
+        crowd pushes each Corveil destination a snapshot of its own \
+        workspaces' live sessions (only workspaces with Upload session logs \
+        on), the decision pages they registered and the reviews waiting on \
+        you, within 15 s of a change and every 5 minutes. This prints the next \
+        body for one destination as JSON: {sessions, pages, reviews}. A line \
+        on stderr names the destination and says whether the flag is on; it \
+        works with the flag off, so you can look first. With several \
+        destinations, pick one with --destination or --workspace. \
+        Local-only: run it on the machine itself.
+        """
+    )
+
+    @Option(name: .customLong("destination"), help: "The destination's base URL, as in crow machine show")
+    var destination: String?
+
+    @Option(name: .customLong("workspace"), help: "Pick the destination this workspace uploads to")
+    var workspace: String?
+
+    public init() {}
+
+    func params() -> [String: JSONValue] {
+        var params: [String: JSONValue] = [:]
+        if let destination { params["destination"] = .string(destination) }
+        if let workspace { params["workspace"] = .string(workspace) }
+        return params
+    }
+
+    public func run() throws {
+        let result = try rpc("machine-fleet-preview", params: params())
+        let base = result["base_url"]?.stringValue ?? "?"
+        let workspaces = (result["workspaces"]?.arrayValue ?? []).compactMap(\.stringValue).joined(separator: ", ")
+        let sessions = result["session_count"]?.intValue ?? 0
+        let bytes = result["bytes"]?.intValue ?? 0
+        var note = "\(base) (\(workspaces)): \(sessions) session(s), \(bytes) bytes"
+        if result["dropped_content"]?.boolValue == true { note += "; content fields dropped to fit" }
+        if result["flag"]?.objectValue?["on"]?.boolValue != true {
+            note += "; machines.fleet is off, so nothing is sent"
+        }
+        FileHandle.standardError.write(Data("crow: \(note)\n".utf8))
+        printJSON(result["body"]?.objectValue ?? [:])
+    }
 }

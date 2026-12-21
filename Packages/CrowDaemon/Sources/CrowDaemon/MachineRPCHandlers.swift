@@ -5,27 +5,70 @@ import CrowPersistence
 import Foundation
 
 /// This machine's identity (crow#1821): `machine-get` (`crow machine show`)
-/// and `machine-set-label` (`crow machine label`).
+/// and `machine-set-label` (`crow machine label`); and its live-state push
+/// (crow#1825): `machine-fleet-preview` (`crow machine fleet-preview`).
 ///
 /// `machine-get` is un-gated: it carries no secret (destinations are named by
 /// base URL and workspaces, never by key), and Settings → Integrations shows
 /// it to any signed-in browser. `machine-set-label` is local-only, like the
 /// Corveil connection verbs (`RPCWebSocketHandler.localOnlyDenial`): it changes
-/// what this machine calls itself in Corveil. Neither is exported over MCP.
+/// what this machine calls itself in Corveil. `machine-fleet-preview` is
+/// local-only too: it may read the gateway keys (`op read`) to group the
+/// workspaces into destinations. None is exported over MCP.
 func makeMachineHandlers(
     identity: MachineIdentityStore = .shared,
     heartbeat: MachineHeartbeatService?,
+    fleet: FleetPushService? = nil,
     devRoot: String,
     defaultLabel: @escaping @Sendable () -> String = { MachineHost.shortHostName() },
     loadConfig: @escaping @Sendable (String) -> AppConfig? = { ConfigStore.loadConfig(devRoot: $0) }
 ) -> [String: CommandRouter.Handler] {
     @Sendable func status() async -> [String: JSONValue] {
-        await machineStatusJSON(
+        let config = loadConfig(devRoot)
+        return await machineStatusJSON(
             identity: identity, heartbeat: heartbeat, defaultLabel: defaultLabel(),
-            flagOn: loadConfig(devRoot).map { ExperimentFlags.isOn(.machinesIdentity, in: $0) } ?? false)
+            flagOn: config.map { ExperimentFlags.isOn(.machinesIdentity, in: $0) } ?? false,
+            fleet: fleet, fleetOn: config.map(FleetPush.isOn(in:)) ?? false)
     }
     return [
         "machine-get": { _ in await status() },
+        // What the next live-state push to one destination would send
+        // (crow#1825), built now and not sent. `body` is the exact JSON.
+        "machine-fleet-preview": { params in
+            try await mapRPCError {
+                guard let fleet else {
+                    throw RPCError.applicationError("This crowd has no live-state push")
+                }
+                func optionalString(_ key: String) throws -> String? {
+                    switch params[key] {
+                    case nil, .null?: return nil
+                    case .string(let s)?: return s
+                    default: throw RPCError.invalidParams("\(key) must be a string")
+                    }
+                }
+                let preview: FleetPushService.Preview
+                do {
+                    preview = try await fleet.preview(
+                        baseURL: try optionalString("destination"), workspace: try optionalString("workspace"))
+                } catch let error as FleetPushService.PreviewError {
+                    throw RPCError.applicationError(error.message)
+                }
+                return [
+                    "base_url": .string(preview.baseURL),
+                    "workspaces": .array(preview.workspaces.map(JSONValue.string)),
+                    "flag": .object([
+                        "key": .string(ExperimentSpec.machinesFleet.key),
+                        "on": .bool(preview.flagOn),
+                    ]),
+                    "bytes": .int(preview.fitted.data.count),
+                    "session_count": .int(preview.fitted.sessionCount),
+                    "dropped_content": .bool(preview.fitted.droppedContent),
+                    "dropped_sections": .bool(preview.fitted.droppedSections),
+                    "dropped_sessions": .int(preview.fitted.droppedSessions),
+                    "body": .object(preview.fitted.body),
+                ]
+            }
+        },
         "machine-set-label": { params in
             try await mapRPCError {
                 let raw: String?
@@ -48,12 +91,15 @@ func makeMachineHandlers(
 }
 
 /// `crow machine show`'s JSON. The heartbeat's destinations only while the
-/// flag is on: off, crowd sends nothing, and the list is empty.
+/// flag is on: off, crowd sends nothing, and the list is empty. The same for
+/// `fleet`, the live-state push's destinations (crow#1825).
 func machineStatusJSON(
-    identity: MachineIdentityStore, heartbeat: MachineHeartbeatService?, defaultLabel: String, flagOn: Bool
+    identity: MachineIdentityStore, heartbeat: MachineHeartbeatService?, defaultLabel: String, flagOn: Bool,
+    fleet: FleetPushService? = nil, fleetOn: Bool = false
 ) async -> [String: JSONValue] {
     let record = identity.current()
     let destinations = flagOn ? (await heartbeat?.statuses() ?? []) : []
+    let fleetDestinations = fleetOn ? (await fleet?.statuses() ?? []) : []
     func date(_ d: Date?) -> JSONValue { d.map { .string(machineISOString($0)) } ?? .null }
     return [
         "machine_id": .string(record.machineID),
@@ -77,6 +123,28 @@ func machineStatusJSON(
                 "paused": d.paused.map { .string($0) } ?? .null,
             ])
         }),
+        "fleet": .object([
+            "flag": .object([
+                "key": .string(ExperimentSpec.machinesFleet.key),
+                "on": .bool(fleetOn),
+            ]),
+            "debounce_seconds": .int(Int(FleetPush.debounce)),
+            "keep_alive_seconds": .int(Int(FleetPush.keepAlive)),
+            "destinations": .array(fleetDestinations.map { d in
+                .object([
+                    "base_url": .string(d.baseURL),
+                    "workspaces": .array(d.workspaces.map { .string($0) }),
+                    "last_ok_at": date(d.lastOKAt),
+                    "last_attempt_at": date(d.lastAttemptAt),
+                    "last_error": d.lastError.map { .string($0) } ?? .null,
+                    "consecutive_failures": .int(d.consecutiveFailures),
+                    "next_attempt_at": date(d.nextAttemptAt),
+                    "paused": d.paused.map { .string($0) } ?? .null,
+                    "sessions_sent": d.sessionsSent.map { .int($0) } ?? .null,
+                    "content_dropped": .bool(d.contentDropped),
+                ])
+            }),
+        ]),
     ]
 }
 

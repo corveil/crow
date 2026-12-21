@@ -444,6 +444,13 @@ enum RPCWebSocketHandler {
             // key, only base URLs and workspace names) and stays un-gated, so
             // Settings → Integrations shows the id to any browser.
             return "setting the machine label is local-only"
+        case "machine-fleet-preview":
+            // The live-state push's next body (crow#1825). With the push off,
+            // building it groups the workspaces into Corveil destinations by
+            // their gateway keys, which can run `op read` on this machine; a
+            // remote peer doesn't get to start that. `machine-get`'s fleet
+            // status stays un-gated, like the heartbeat's.
+            return "previewing the live-state push is local-only"
         case "notifications-add-sound":
             // Copies a file from a path on the daemon host into the sound library
             // (CROW-1147). A remote `/rpc` peer must not read arbitrary host
