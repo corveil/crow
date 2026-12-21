@@ -72,7 +72,7 @@ Before claiming, crowd checks every run against this machine's own settings:
 | Check | A run fails it when |
 |---|---|
 | `requester` | `requested_by` isn't the user this machine's Corveil key belongs to (`/api/auth/whoami`). |
-| `workspace` | The workspace isn't allowlisted, or isn't configured here. |
+| `workspace` | The workspace isn't allowlisted, isn't configured here, or isn't served by the Corveil gateway the run was queued on. Each gateway is one org's, so a run queued in one org never starts a session in a workspace on another org's gateway, even when it is pinned to this machine. |
 | `mode` | The mode is unknown or not allowlisted. |
 | `agent` | It names an agent that isn't installed or allowlisted, or names one for a work or review run (those start the agent this machine is configured for). |
 | `request` | The request doesn't fit the mode: work and explore need a `ticket_url`, review a `pr_url`, manager a `prompt`. |

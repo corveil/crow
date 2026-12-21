@@ -17,6 +17,7 @@ import FoundationNetworking
 @Suite("Machine dispatch (crow#1824)")
 struct MachineDispatchServiceTests {
     static let key = "sk-citadel-TESTTESTTEST-A"
+    static let keyB = "sk-citadel-TESTTESTTEST-B"
     static let base = "https://corveil.example"
     static let user = "user-owner"
     static let t0 = Date(timeIntervalSince1970: 1_797_000_000)
@@ -45,6 +46,8 @@ struct MachineDispatchServiceTests {
         /// An answer for the claim of one run, in place of 200.
         var claimAnswer: [String: (Int, String)] = [:]
         var whoamiUser = MachineDispatchServiceTests.user
+        /// Runs queued on one gateway only, by host. Others are on every one.
+        var onlyAt: [String: String] = [:]
 
         var requests: [URLRequest] { lock.withLock { _requests } }
         func paths(_ method: String) -> [String] {
@@ -59,10 +62,12 @@ struct MachineDispatchServiceTests {
         private func respond(_ request: URLRequest) -> (status: Int, body: Data) {
             _requests.append(request)
             let path = request.url?.path ?? ""
+            let host = request.url?.host ?? ""
+            func here(_ id: String) -> Bool { onlyAt[id].map { $0 == host } ?? true }
             func json(_ o: Any) -> Data { (try? JSONSerialization.data(withJSONObject: o)) ?? Data() }
             if path == "/api/auth/whoami" { return (200, json(["user_id": whoamiUser, "org_id": "org-1"])) }
             if path == "/api/worker-runs", request.httpMethod == "GET" {
-                let rows = runs.filter { !claimed.contains($0.key) }.values.map { run -> [String: Any] in
+                let rows = runs.filter { !claimed.contains($0.key) && here($0.key) }.values.map { run -> [String: Any] in
                     var row = run
                     row.removeValue(forKey: "input")
                     return row
@@ -72,7 +77,7 @@ struct MachineDispatchServiceTests {
             let parts = path.split(separator: "/").map(String.init)  // api, worker-runs, id, [verb]
             guard parts.count >= 3, parts[1] == "worker-runs" else { return (404, Data()) }
             let id = parts[2]
-            guard let run = runs[id] else { return (404, Data()) }
+            guard let run = runs[id], here(id) else { return (404, Data()) }
             if parts.count == 3 { return (200, json(run)) }
             let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
             switch parts[3] {
@@ -491,6 +496,46 @@ struct MachineDispatchServiceTests {
         #expect(f.corveil.claimed == [first, second])
     }
 
+    // MARK: - Tenancy
+
+    @Test func aRunOnlyStartsInAWorkspaceTheGatewayItWasQueuedOnServes() async throws {
+        // Acme is on gateway A, Beta on gateway B: another org's gateway and
+        // key. A run queued on A that names Beta must not start a session on
+        // B, nor report B's session back to A.
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme", "Beta"], kinds: [.work, .manager]))
+        let gatewayB = WorkspaceGateway(
+            baseURL: "https://corveil-b.example", customHeaders: ["x-citadel-api-key": "Bearer \(Self.keyB)"])
+        f.config.value.workspaces.append(WorkspaceInfo(
+            name: "Beta", alwaysInclude: ["beta/app"], uploadSessionLogs: true, gateway: gatewayB))
+        f.recorder.workSession.value = (UUID(), "beta-session")
+        let pinned = queue(f, Self.run(workspace: "Beta", ticketURL: "https://github.com/beta/app/issues/3"))
+        let routed = queue(f, Self.run(routed: true, workspace: "Beta", mode: "manager", ticketURL: nil,
+                                       prompt: "Say hello."))
+        f.corveil.onlyAt[pinned] = "corveil.example"
+        f.corveil.onlyAt[routed] = "corveil.example"
+        await pass(f)
+        #expect(f.recorder.calls.value.isEmpty)
+        let error = f.corveil.completions[pinned]?["error"] as? String
+        #expect(error?.hasPrefix("refused by this machine (workspace)") == true)
+        #expect(error?.contains("isn't served by the Corveil gateway this run was queued on") == true)
+        #expect(f.corveil.completions[pinned]?["output"] == nil)
+        let completedAt = f.corveil.requests.filter { $0.url?.path.hasSuffix("/\(pinned)/complete") == true }
+        #expect(completedAt.map { $0.url?.host } == ["corveil.example"])
+        // Routed by workspace: left for a machine that gets it from B.
+        #expect(!f.corveil.claimed.contains(routed))
+        #expect(f.corveil.completions[routed] == nil)
+
+        // Queued on B, where Beta lives, the same request starts.
+        let fromB = queue(f, Self.run(workspace: "Beta", ticketURL: "https://github.com/beta/app/issues/4"))
+        f.corveil.onlyAt[fromB] = "corveil-b.example"
+        f.advance(15)
+        await pass(f)
+        #expect(f.recorder.methods() == ["work-on-issue"])
+        #expect(f.corveil.claimed.contains(fromB))
+        #expect(f.corveil.completions[fromB]?["error"] == nil)
+    }
+
     // MARK: - Approval
 
     @Test func aRunFromAnotherSourceWaitsForApprovalThenStarts() async throws {
@@ -700,7 +745,8 @@ struct MachineDispatchServiceTests {
         let context = DispatchPolicyContext(
             machineID: Self.machineID,
             settings: MachineDispatchSettings(enabled: true, workspaces: ["Acme"], kinds: [.work]),
-            userID: Self.user, config: config, installedAgents: ["claude-code"], startsLastHour: 0)
+            userID: Self.user, destinationWorkspaces: ["Acme", "Other"], config: config,
+            installedAgents: ["claude-code"], startsLastHour: 0)
         var other = try #require(CrowSessionRun.parse(Self.run()))
         other.requiredCaps = ["crow", "host:\(UUID().uuidString)"]
         #expect(MachineDispatchPolicy.decide(other, context: context) == .skip)

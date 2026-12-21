@@ -54,6 +54,11 @@ struct DispatchPolicyContext: Sendable {
     /// The Corveil user the destination's key belongs to (`whoami`). Nil
     /// when it couldn't be read: every run is then refused as not the owner's.
     var userID: String?
+    /// The workspaces the destination this run was listed from serves: one
+    /// org's gateway and key (ADR 0020). A run may only start a session in
+    /// one of these, so a run queued in one org never starts a session on
+    /// another org's gateway. Required, so no caller can leave it out.
+    var destinationWorkspaces: [String]
     var config: AppConfig
     /// The agent kinds installed here.
     var installedAgents: [String]
@@ -92,6 +97,14 @@ enum MachineDispatchPolicy {
         }
         guard context.config.workspaces.contains(where: { $0.name == workspace }) else {
             return .refuse(check: "workspace", reason: "workspace \(clip(workspace)) isn't configured on this machine")
+        }
+        // The org the run came from is the destination it was listed from.
+        // Its caps only route runs for that destination's workspaces, but a
+        // run pinned to this machine can name any workspace, and starting it
+        // would run a session on another org's gateway under this org's run.
+        guard context.destinationWorkspaces.contains(workspace) else {
+            return .refuse(check: "workspace", reason:
+                "workspace \(clip(workspace)) isn't served by the Corveil gateway this run was queued on")
         }
 
         guard let rawMode = run.mode, let mode = MachineDispatchMode(rawValue: rawMode.lowercased()) else {

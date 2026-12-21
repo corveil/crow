@@ -293,7 +293,8 @@ actor MachineDispatchService {
         machineID: String, settings: MachineDispatchSettings, installed: [String]
     ) async {
         let context = DispatchPolicyContext(
-            machineID: machineID, settings: settings, userID: states[d.id]?.userID, config: config,
+            machineID: machineID, settings: settings, userID: states[d.id]?.userID,
+            destinationWorkspaces: d.workspaces, config: config,
             installedAgents: installed, startsLastHour: ledger.budgetCount(since: now().addingTimeInterval(-3600)))
         switch MachineDispatchPolicy.decide(run, context: context) {
         case .skip:
@@ -658,7 +659,8 @@ actor MachineDispatchService {
         // The allowlist may have changed since the card went up.
         if let config = loadConfig(devRoot), let settings = record.dispatch, settings.enabled,
            case .refuse(let check, let reason) = MachineDispatchPolicy.decide(waiting.run, context: .init(
-                machineID: record.machineID, settings: settings, userID: states[d.id]?.userID, config: config,
+                machineID: record.machineID, settings: settings, userID: states[d.id]?.userID,
+                destinationWorkspaces: d.workspaces, config: config,
                 installedAgents: agentKinds(), startsLastHour: 0)) {
             throw ApprovalError(message: "run \(runID) no longer passes this machine's checks (\(check)): \(reason)")
         }
