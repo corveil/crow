@@ -75,13 +75,31 @@ final class ReviewSessionController {
         prURL: String, selectAfterCreate: Bool = false, runtime requestedRuntime: AgentRuntime? = nil,
         origin: ReviewKickoffOrigin = .operator, parentSessionID: UUID? = nil
     ) async -> UUID? {
+        try? await startReviewSession(
+            prURL: prURL, selectAfterCreate: selectAfterCreate, runtime: requestedRuntime, origin: origin,
+            parentSessionID: parentSessionID
+        ).get()
+    }
+
+    /// ``createReviewSession(prURL:selectAfterCreate:runtime:origin:parentSessionID:)``
+    /// with the reason a kickoff started nothing (crow#1863). The reason is
+    /// what `crowd-automation.log` records as `[ReviewKickoff] error`, so
+    /// `start-review` can tell the operator why rather than only that it failed.
+    public func startReviewSession(
+        prURL: String, selectAfterCreate: Bool = false, runtime requestedRuntime: AgentRuntime? = nil,
+        origin: ReviewKickoffOrigin = .operator, parentSessionID: UUID? = nil
+    ) async -> Result<UUID, ReviewKickoffFailure> {
+        /// Log the failure as a kickoff `error` and return it.
+        func fail(_ reason: String) -> Result<UUID, ReviewKickoffFailure> {
+            Self.logKickoff("error", "\(prURL) \(reason)")
+            return .failure(ReviewKickoffFailure(reason: reason))
+        }
         // The duplicate/round guard lives *below*, after `fetchPRMetadata`,
         // because deciding it needs the PR's real head — see the note there.
 
         // Parse org/repo and PR number from URL like "https://github.com/org/repo/pull/123"
         guard let parsed = Session.parseReviewPR(url: prURL) else {
-            Self.logKickoff("error", "\(prURL) could not parse PR URL")
-            return nil
+            return fail("could not parse PR URL")
         }
         let owner = parsed.owner
         let repoName = parsed.repo
@@ -90,8 +108,7 @@ final class ReviewSessionController {
 
         // Determine clone path
         guard let devRoot = ConfigStore.loadDevRoot() else {
-            Self.logKickoff("error", "\(prURL) no devRoot")
-            return nil
+            return fail("no devRoot")
         }
 
         // All git/network/file-write work runs off the main actor so the UI
@@ -117,8 +134,7 @@ final class ReviewSessionController {
                 requested: requestedRuntime, agent: reviewAgentKind,
                 settings: config?.sdkRuntime ?? SDKRuntimeSettings())
         } catch {
-            Self.logKickoff("error", "\(prURL) \(error.localizedDescription)")
-            return nil
+            return fail(error.localizedDescription)
         }
         // Which severities gate this review's verdict (CROW-963). Resolved by repo
         // slug, NOT by worktree path: a review clone lives at
@@ -144,14 +160,12 @@ final class ReviewSessionController {
         let prMetadata: PRMetadata
         do {
             guard let manager = providerManager else {
-                Self.logKickoff("error", "\(prURL) no providerManager")
-                return nil
+                return fail("no providerManager")
             }
             let backend = manager.codeBackend(for: .github)!
             prMetadata = try await backend.fetchPRMetadata(prURL: prURL)
         } catch {
-            Self.logKickoff("error", "\(prURL) \(error.localizedDescription)")
-            return nil
+            return fail(error.localizedDescription)
         }
 
         // Duplicate/round guard — the *one* kickoff decision, run through the
@@ -187,7 +201,7 @@ final class ReviewSessionController {
                 // session with a second one for the same PR.
                 Self.logKickoff("skip", "\(prURL) reusing \(existing.id)")
                 if selectAfterCreate { appState.selectedSessionID = existing.id }
-                return existing.id
+                return .success(existing.id)
             case .reReview(let staleID):
                 // Retired below, once the round budget lets a new round start.
                 staleRoundID = staleID
@@ -223,7 +237,10 @@ final class ReviewSessionController {
                 Self.logKickoff("reReview", "\(prURL) retiring \(staleID)")
                 self.owner.completeSession(id: staleID, keepReviewingLabel: true)
             })
-        else { return nil }
+        else {
+            // `openReviewRound` logged it as `budgetSpent`, not an error.
+            return .failure(ReviewKickoffFailure(reason: "its review round budget is spent"))
+        }
         let (round, roundBudget) = opened
         // What the round is told about itself: its number, the diff size, the
         // growth stop's baseline and whether the stop fired, all from crowd's
@@ -269,12 +286,10 @@ final class ReviewSessionController {
                 cloneTask.cancel()
             }
         } catch {
-            Self.logKickoff("error", "\(prURL) \(error.localizedDescription)")
-            return nil
+            return fail(error.localizedDescription)
         }
         if Task.isCancelled {
-            Self.logKickoff("error", "\(prURL) cancelled")
-            return nil
+            return fail("cancelled")
         }
 
         // Create session
@@ -385,7 +400,7 @@ final class ReviewSessionController {
             repo: repoSlug,
             backend: providerManager?.codeBackend(for: .github)
         )
-        return session.id
+        return .success(session.id)
     }
 
     /// Kickoff decisions go to `crowd-automation.log`, not only stdout.
@@ -412,5 +427,23 @@ final class ReviewSessionController {
         /// The first message, as written to `.crow-review-prompt.md`. An SDK
         /// review sends it to its runner (crow#1635).
         var initialPrompt: String = ""
+    }
+}
+
+/// Why a review kickoff started nothing (crow#1863): the text
+/// `crowd-automation.log` records for it, for the RPC error.
+public struct ReviewKickoffFailure: Error, Sendable, Equatable {
+    public let reason: String
+
+    public init(reason: String) {
+        self.reason = reason
+    }
+
+    /// `start-review`'s error: `Could not start a review for <url>: <reason>`,
+    /// or without the reason when there is none (a kickoff that timed out).
+    public static func message(prURL: String, failure: ReviewKickoffFailure?) -> String {
+        let base = "Could not start a review for \(prURL)"
+        guard let reason = failure?.reason, !reason.isEmpty else { return base }
+        return "\(base): \(reason)"
     }
 }

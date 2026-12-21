@@ -17,6 +17,17 @@ extension SessionService {
             parentSessionID: parentSessionID)
     }
 
+    /// `createReviewSession` with the reason a kickoff started nothing
+    /// (crow#1863), for `start-review`'s RPC error.
+    public func startReviewSession(
+        prURL: String, selectAfterCreate: Bool = false, runtime: AgentRuntime? = nil,
+        origin: ReviewKickoffOrigin = .operator, parentSessionID: UUID? = nil
+    ) async -> Result<UUID, ReviewKickoffFailure> {
+        await review.startReviewSession(
+            prURL: prURL, selectAfterCreate: selectAfterCreate, runtime: runtime, origin: origin,
+            parentSessionID: parentSessionID)
+    }
+
     /// Whether an automatic review kickoff of `prURL` can be dropped without
     /// a fetch: its review round budget is spent, and Crow has said so on the
     /// PR or is waiting to try a failed notice again (crow#1816). `labels`

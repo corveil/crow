@@ -17,20 +17,45 @@ import Foundation
 /// - Throws: `ValidationError` if the server returns an error or both
 ///   transports fail.
 public func rpc(_ method: String, params: [String: JSONValue] = [:], timeoutSeconds: Int = 30) throws -> [String: JSONValue] {
+    try rpc(
+        socketSend: { try SocketClient().send(method: method, params: params, timeoutSeconds: timeoutSeconds) },
+        httpSend: { try HTTPJSONRPCClient().send(method: method, params: params, timeoutSeconds: timeoutSeconds) },
+        shouldFallback: { HTTPJSONRPCClient.shouldFallback() })
+}
+
+/// ``rpc(_:params:timeoutSeconds:)`` over injected transports, for tests.
+///
+/// An error the daemon returns over the HTTP fallback is the answer, not a
+/// transport failure: it is thrown as is, never wrapped with the socket's
+/// connect error (crow#1863). Only a failure to get any HTTP answer is
+/// reported with both transports' errors.
+func rpc(
+    socketSend: () throws -> JSONRPCResponse,
+    httpSend: () throws -> JSONRPCResponse,
+    shouldFallback: () -> Bool
+) throws -> [String: JSONValue] {
+    let response: JSONRPCResponse
     do {
-        return try unwrapRPC(try SocketClient().send(
-            method: method, params: params, timeoutSeconds: timeoutSeconds))
+        response = try socketSend()
     } catch let socketError as SocketError where socketError.isConnectFailure {
-        guard HTTPJSONRPCClient.shouldFallback() else { throw socketError }
+        guard shouldFallback() else { throw socketError }
         do {
-            return try unwrapRPC(try HTTPJSONRPCClient().send(
-                method: method, params: params, timeoutSeconds: timeoutSeconds))
+            response = try httpSend()
         } catch {
             throw ValidationError(
-                "\(error.localizedDescription) (Unix socket also failed: \(socketError.localizedDescription))"
+                "\(errorText(error)) (Unix socket also failed: \(socketError.localizedDescription))"
             )
         }
     }
+    return try unwrapRPC(response)
+}
+
+/// An error's own message. `ValidationError` isn't a `LocalizedError`, so its
+/// `localizedDescription` is Foundation's generic "The operation couldn't be
+/// completed" text, which drops the message (crow#1863).
+func errorText(_ error: Error) -> String {
+    if let validation = error as? ValidationError { return validation.message }
+    return error.localizedDescription
 }
 
 /// Fire-and-forget a JSON-RPC request to the running Crow app.

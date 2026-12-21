@@ -63,6 +63,9 @@ extension ReviewSessionController {
         // path that doesn't exist, and the agent would launch with an empty
         // prompt. Throwing here aborts session creation cleanly.
         if !fm.fileExists(atPath: (clonePath as NSString).appendingPathComponent(".git")) {
+            // A folder left without `.git` would make `gh repo clone` refuse
+            // on every kickoff for this PR (crow#1863).
+            try Self.clearLeftoverCloneFolder(clonePath: clonePath)
             CrowLog.info("[SessionService] Cloning \(repoSlug) into \(clonePath)")
             do {
                 try Task.checkCancellation()
@@ -317,6 +320,73 @@ extension ReviewSessionController {
             clonePath: clonePath,
             initialPrompt: reviewPrompt
         )
+    }
+
+    /// Make way for a fresh clone at `clonePath`, which has no `.git`
+    /// (crow#1863). Nothing there, or nothing but leftovers, is fine: an
+    /// agent still running in a clone that was removed under it gets its
+    /// `.claude/.cc-writes/` recreated by Claude Code's sandbox, and that
+    /// folder blocked every later review of the PR. Leftovers are removed.
+    /// Anything else is someone's work, so it is kept and the kickoff fails
+    /// with an error that names the folder, instead of git's.
+    nonisolated static func clearLeftoverCloneFolder(clonePath: String) throws {
+        let fm = FileManager.default
+        guard (try? fm.attributesOfItem(atPath: clonePath)) != nil else { return }
+        guard isLeftoverCloneFolder(clonePath) else {
+            throw NSError(
+                domain: "SessionService",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey:
+                    "Review folder \(clonePath) exists but is not a git clone. "
+                    + "Remove it, then start the review again."]
+            )
+        }
+        do {
+            try fm.removeItem(atPath: clonePath)
+            CrowLog.info("[SessionService] Removed leftover review folder \(clonePath)")
+        } catch {
+            throw NSError(
+                domain: "SessionService",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey:
+                    "Could not remove leftover review folder \(clonePath): \(error.localizedDescription)"]
+            )
+        }
+    }
+
+    /// Whether `path` is a real directory (not a link) whose top level holds
+    /// only `.claude/` (and `.DS_Store`), and under `.claude/` only folders,
+    /// files in `.claude/.cc-writes/`, and `.DS_Store`. A link anywhere, or
+    /// any other file, is not a leftover.
+    nonisolated static func isLeftoverCloneFolder(_ path: String) -> Bool {
+        let fm = FileManager.default
+        func type(_ p: String) -> FileAttributeType? {
+            (try? fm.attributesOfItem(atPath: p))?[.type] as? FileAttributeType
+        }
+        guard type(path) == .typeDirectory,
+              let top = try? fm.contentsOfDirectory(atPath: path)
+        else { return false }
+        for name in top where name != ".DS_Store" {
+            guard name == ".claude" else { return false }
+        }
+        let claude = (path as NSString).appendingPathComponent(".claude")
+        guard top.contains(".claude") else { return true }
+        guard type(claude) == .typeDirectory,
+              let entries = fm.enumerator(atPath: claude)?.allObjects as? [String]
+        else { return false }
+        for relative in entries {
+            switch type((claude as NSString).appendingPathComponent(relative)) {
+            case .typeDirectory?:
+                continue
+            case .typeRegular?:
+                if (relative as NSString).lastPathComponent == ".DS_Store" { continue }
+                if relative.hasPrefix(".cc-writes/") { continue }
+                return false
+            default:
+                return false
+            }
+        }
+        return true
     }
 
     /// Crow's copy of the review skill in a clone, relative to its root. A
