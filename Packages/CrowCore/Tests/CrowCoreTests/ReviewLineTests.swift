@@ -95,6 +95,17 @@ struct ReviewLineTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.tmp).isEmpty)
     }
 
+    /// crow#1885: the `M` of `--round N/M` carries the workspace budget, so
+    /// the line uses it instead of recomputing 3 / 5 from the labels.
+    @Test func updateUsesTheBudgetCrowPassed() throws {
+        let scratch = try FakeGH(view: #"{"body":"Closes #9","additions":10,"deletions":2,"changedFiles":1,"labels":[{"name":"crow:high-risk"}]}"#)
+        let target = try #require(ReviewBodyPost.Target(prURL: url))
+        let updated = try ReviewLineUpdate.update(
+            target: target, round: 2, budget: 2, baseline: nil, verdict: .requestChanges,
+            agent: "Codex", gh: scratch.gh, tmpParent: scratch.tmp)
+        #expect(updated.line.contains("round 2 of 2"))
+    }
+
     @Test func updateSavesNothingWhenTheLineIsAlreadyThere() throws {
         let line = ReviewLine.compose(
             agent: "Codex", round: 2, budget: 3, size: ReviewLine.DiffSize(files: 4, additions: 150, deletions: 40),

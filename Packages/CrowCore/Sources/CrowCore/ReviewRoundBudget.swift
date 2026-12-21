@@ -211,7 +211,10 @@ public enum ReviewKickoffOrigin: String, Sendable, Equatable {
 /// How many review rounds Crow starts on a PR by itself (crow#1816).
 ///
 /// The budget is ``standardBudget`` rounds, or ``highRiskBudget`` when the PR
-/// carries ``highRiskLabel`` (the review skill adds it in round 1 to a change
+/// carries ``highRiskLabel``. A workspace can set its own pair
+/// (``WorkspaceInfo/reviewRoundBudget`` and
+/// ``WorkspaceInfo/reviewHighRiskRoundBudget``, crow#1885), resolved by the
+/// PR's repo slug into ``Limits``; the constants are the defaults (the review skill adds it in round 1 to a change
 /// that touches security, auth, permissions, data loss or concurrency). Past
 /// the budget Crow starts no further requested, self-review or MCP round,
 /// labels the PR ``needsHumanLabel`` and says so on the PR. Hitting the limit
@@ -221,6 +224,35 @@ public enum ReviewKickoffOrigin: String, Sendable, Equatable {
 public enum ReviewRoundBudget {
     public static let standardBudget = 3
     public static let highRiskBudget = 5
+    /// The range a workspace's budget may be set to (crow#1885). The CLI and
+    /// the RPC reject anything else; a hand-edited value outside it decodes
+    /// as unset.
+    public static let configurableRange = 1...20
+
+    /// The two budgets in force for one PR's repo (crow#1885): its
+    /// workspace's, or Crow's defaults where the workspace sets none.
+    public struct Limits: Equatable, Sendable {
+        /// The budget for a PR without ``ReviewRoundBudget/highRiskLabel``.
+        public let standard: Int
+        /// The budget for a PR with it. Never less than ``standard``, so a
+        /// risky change never gets fewer rounds than an ordinary one.
+        public let highRisk: Int
+
+        /// Crow's defaults: 3 and 5.
+        public static let `default` = Limits(standard: nil, highRisk: nil)
+
+        /// The limits from a workspace's settings. Nil takes the default
+        /// (``ReviewRoundBudget/standardBudget``,
+        /// ``ReviewRoundBudget/highRiskBudget``), and the high-risk budget is
+        /// raised to the standard one when it would be lower: a workspace
+        /// that sets only a standard budget of 6 gives a `crow:high-risk` PR
+        /// 6, not 5.
+        public init(standard: Int?, highRisk: Int?) {
+            let standard = standard ?? ReviewRoundBudget.standardBudget
+            self.standard = standard
+            self.highRisk = max(highRisk ?? ReviewRoundBudget.highRiskBudget, standard)
+        }
+    }
     /// Added by the review skill in round 1 to a risky change; raises the
     /// budget to ``highRiskBudget``.
     public static let highRiskLabel = "crow:high-risk"
@@ -237,11 +269,12 @@ public enum ReviewRoundBudget {
     /// call isn't repeated on every poll.
     public static let noticeRetryInterval: TimeInterval = 60 * 60
 
-    /// The budget for a PR with these label names. Matched case-insensitively,
-    /// as GitHub matches label names.
-    public static func budget(labels: [String]) -> Int {
+    /// The budget for a PR with these label names, under `limits` (its
+    /// workspace's, else Crow's defaults). Matched case-insensitively, as
+    /// GitHub matches label names.
+    public static func budget(labels: [String], limits: Limits = .default) -> Int {
         let risky = labels.contains { $0.caseInsensitiveCompare(highRiskLabel) == .orderedSame }
-        return risky ? highRiskBudget : standardBudget
+        return risky ? limits.highRisk : limits.standard
     }
 
     /// Whether Crow may start another round, and which one it would be.
@@ -255,9 +288,12 @@ public enum ReviewRoundBudget {
     }
 
     /// The decision for one kickoff. `started` is the rounds Crow has already
-    /// started on the PR, and `labels` the PR's current label names.
-    public static func gate(started: Int, labels: [String], origin: ReviewKickoffOrigin) -> Gate {
-        let budget = budget(labels: labels)
+    /// started on the PR, `labels` the PR's current label names, and `limits`
+    /// the budgets of the workspace that claims its repo.
+    public static func gate(
+        started: Int, labels: [String], origin: ReviewKickoffOrigin, limits: Limits = .default
+    ) -> Gate {
+        let budget = budget(labels: labels, limits: limits)
         if origin.isBoundByBudget && started >= budget {
             return .spent(started: started, budget: budget)
         }
@@ -272,10 +308,11 @@ public enum ReviewRoundBudget {
     /// (`crow:high-risk` added) makes the budget differ, and the kickoff goes
     /// through to decide again.
     public static func isHeld(
-        ledger: ReviewRoundLedger?, labels: [String], noticeRetryAfter: Date? = nil, now: Date = Date()
+        ledger: ReviewRoundLedger?, labels: [String], limits: Limits = .default,
+        noticeRetryAfter: Date? = nil, now: Date = Date()
     ) -> Bool {
         guard let ledger else { return false }
-        let budget = budget(labels: labels)
+        let budget = budget(labels: labels, limits: limits)
         guard ledger.started >= budget else { return false }
         if ledger.spentNoticeBudget == budget { return true }
         return noticeRetryAfter.map { now < $0 } ?? false
@@ -285,7 +322,12 @@ public enum ReviewRoundBudget {
     /// verdict on the loop, not on the code, and it says plainly that it is
     /// not an approval. `labeled` is whether Crow could add
     /// ``needsHumanLabel`` (it needs triage rights on the repo).
-    public static func spentComment(prURL: String, started: Int, budget: Int, labeled: Bool = true) -> String {
+    /// `highRiskBudget` is the high-risk budget of the PR's workspace, which
+    /// the comment names.
+    public static func spentComment(
+        prURL: String, started: Int, budget: Int, labeled: Bool = true,
+        highRiskBudget: Int = ReviewRoundBudget.highRiskBudget
+    ) -> String {
         let rounds = started == 1 ? "1 review round" : "\(started) review rounds"
         let label = labeled
             ? "has labeled the PR `\(needsHumanLabel)`"
@@ -297,7 +339,7 @@ public enum ReviewRoundBudget {
 
         **This is not an approval.** Crow has not set `crow/review` for this head, and \(label): a person decides what happens next. Review it yourself, or start one more round by hand with `crow start-review --url \(prURL)`. A round you start by hand also takes the diff as it is now as the size the growth stop measures from, so that round can approve.
 
-        A change that touches security, auth, permissions, data loss or concurrency gets a budget of \(highRiskBudget) when it carries `\(highRiskLabel)`.
+        A change that touches security, auth, permissions, data loss or concurrency gets a budget of \(max(highRiskBudget, budget)) when it carries `\(highRiskLabel)`.
 
         \(spentCommentMarker)
         """

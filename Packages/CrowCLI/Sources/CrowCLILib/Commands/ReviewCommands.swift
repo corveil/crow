@@ -320,9 +320,10 @@ public struct ReviewLineCommand: ParsableCommand {
             Reads the PR with `gh pr view`, replaces the line that starts with \
             `<!-- crow:review-line -->` (or adds one at the end), and saves the body \
             with `gh pr edit --body-file`, changing nothing else. The line names the \
-            reviewing agent, the round and the PR's round budget (5 when it carries \
-            crow:high-risk, else 3), the diff size, the growth stop's baseline and \
-            the verdict. Pass --round and --baseline exactly as Crow passed them to \
+            reviewing agent, the round and the PR's round budget (the M of --round \
+            N/M, which carries the workspace's budget; without --round, 5 when the \
+            PR carries crow:high-risk, else 3), the diff size, the growth stop's \
+            baseline and the verdict. Pass --round and --baseline exactly as Crow passed them to \
             the review. Nothing reads the line back: Crow keeps the round count and \
             the baseline itself. Exits non-zero when gh can't read or save the PR.
             """
@@ -352,10 +353,19 @@ public struct ReviewLineCommand: ParsableCommand {
 
     /// The round number from `N/M`, or nil when `text` isn't that.
     static func roundNumber(_ text: String) -> Int? {
+        roundAndBudget(text)?.round
+    }
+
+    /// The budget from `N/M`, or nil when `text` isn't that (crow#1885).
+    static func roundBudget(_ text: String) -> Int? {
+        roundAndBudget(text)?.budget
+    }
+
+    private static func roundAndBudget(_ text: String) -> (round: Int, budget: Int)? {
         let parts = text.split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 2, let round = Int(parts[0]), let budget = Int(parts[1]),
               round >= 1, budget >= 1 else { return nil }
-        return round
+        return (round, budget)
     }
 
     public func validate() throws {
@@ -379,7 +389,7 @@ public struct ReviewLineCommand: ParsableCommand {
         do {
             guard let gh = ReviewBodyPost.findGH() else { throw ReviewBodyPost.Refusal("gh is not on PATH") }
             let updated = try ReviewLineUpdate.update(
-                target: target, round: round.flatMap(Self.roundNumber),
+                target: target, round: round.flatMap(Self.roundNumber), budget: round.flatMap(Self.roundBudget),
                 baseline: baseline.flatMap { ReviewDiffBaseline(token: $0) }, verdict: verdict.line,
                 agent: name, gh: gh, tmpParent: parent)
             printJSON([

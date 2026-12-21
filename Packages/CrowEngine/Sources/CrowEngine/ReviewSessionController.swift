@@ -151,6 +151,10 @@ final class ReviewSessionController {
         // is read — `customInstructions` is work-session guidance and must never
         // reach a reviewer.
         let (reviewBlocking, reviewInstructions) = Self.workspaceReviewPolicy(repoSlug: repoSlug, devRoot: devRoot)
+        // The workspace's review round budgets (crow#1885), by the same repo
+        // slug lookup and from the same config sample. No workspace claims the
+        // repo, or no config: Crow's defaults (3, and 5 for `crow:high-risk`).
+        let roundLimits = config?.reviewRoundLimits(forRepoSlug: repoSlug) ?? .default
         let env = ShellEnvironment.shared.env
 
         // Fetch PR metadata via the GitHub CodeBackend (ADR 0005) before
@@ -216,7 +220,7 @@ final class ReviewSessionController {
         // labels are the PR's own, fetched just now, so a `crow:high-risk` the
         // review added in round 1 counts.
         guard let opened = await openReviewRound(
-            prURL: prURL, repoSlug: repoSlug, labels: prMetadata.labels, origin: origin,
+            prURL: prURL, repoSlug: repoSlug, labels: prMetadata.labels, origin: origin, limits: roundLimits,
             backend: providerManager?.codeBackend(for: .github),
             retireStaleRound: {
                 guard let staleID = staleRoundID else { return }
