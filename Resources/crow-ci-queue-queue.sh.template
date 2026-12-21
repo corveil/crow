@@ -280,9 +280,18 @@ fetch_pr() { # fetch_pr <owner/name> <number> → facts (exit 0), or {"error": �
 # merge-without-review list is ready without an approval, as crowd's watcher
 # and queue controller treat it. A crowd without the verb, or one we can't
 # reach, leaves the facts as they are.
+#
+# A full-send session's PR is asked even when GitHub's decision is APPROVED:
+# its approval rule is `unattended`, which counts only an approval of the
+# head with no review request pending, and its answer replaces the decision's
+# whatever the decision says, as in crowd's queue. FULL_SEND_PRS holds those
+# PRs' lowercased URLs, set by `collect` from list-sessions.
+FULL_SEND_PRS='[]'
 gate_review() { # gate_review <facts> → facts
   local facts="$1" gate
-  if jq_true '.state == "OPEN" and .review != "APPROVED"' <<< "$facts" \
+  # shellcheck disable=SC2016
+  if jq_true --argjson fs "$FULL_SEND_PRS" \
+       '.state == "OPEN" and (.review != "APPROVED" or ((.url | ascii_downcase) as $u | any($fs[]; . == $u)))' <<< "$facts" \
      && gate=$("$CROW_BIN" merge-gate --pr "$(jq -r .url <<< "$facts")" 2>/dev/null) \
      && jq_true '.autonomy_enabled == true and (.review.pass | type == "boolean")
                  and (.review.reasons | type == "array")' <<< "$gate"; then
@@ -291,7 +300,7 @@ gate_review() { # gate_review <facts> → facts
       def review_reason: . == "changes requested" or . == "not approved yet" or startswith("review decision is ");
       if $g.review.pass then
         .reasons |= map(select(review_reason | not)) | .gate_review_pass = true
-      elif $g.review.rule != "approved" and ((.review // "") == "") then
+      elif $g.review.approval == "unattended" or ($g.review.rule != "approved" and ((.review // "") == "")) then
         .reasons |= (map(select(review_reason | not)) + $g.review.reasons) | .gate_review_pass = false
       else . end
       | .ready = ((.reasons | length) == 0)' <<< "$facts"
@@ -520,6 +529,11 @@ collect() { # collect <owner/name or empty>
   load_cfgs || return 1
   # A tracked list we couldn't build must not read as "nothing queued".
   tracked=$(tracked_prs) || { LOAD_ERROR="could not list the PRs linked from live sessions"; return 1; }
+  # shellcheck disable=SC2016
+  FULL_SEND_PRS=$(jq -c -s --argjson ss "$SESSIONS" '
+    [$ss[] | select(.autonomy == "send" and .autonomy_enabled == true) | .id] as $ids
+    | [.[] | select(.session != null) | select(.session.id as $i | any($ids[]; . == $i))
+       | .url | ascii_downcase] | unique' <<< "$tracked") || FULL_SEND_PRS='[]'
   entries=$(mktemp "${TMPDIR:-/tmp}/crow-ci-queue.XXXXXX")
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
@@ -703,8 +717,13 @@ try_advance() { # try_advance <pr>
       sleep "$UPDATE_POLL"
     done
     # corveil/corveil keeps approvals across a push (dismiss_stale_reviews_on_push
-    # is off), but another repo's ruleset may dismiss them. Check anyway.
+    # is off), but another repo's ruleset may dismiss them. Check anyway. A
+    # full-send PR's gate answer decides whatever the decision says: the
+    # update is a new head, and its unattended rule wants an approval of it.
     review=$(jq -r '.review // "none"' <<< "$FACTS")
+    if jq_true '.gate_review_pass == false' <<< "$FACTS"; then
+      attempt "$n" approval_lost "after the update: $(jq -r '.reasons | join(", ")' <<< "$FACTS")"; return 1
+    fi
     if [[ "$review" != "APPROVED" ]] && ! jq_true '.gate_review_pass == true' <<< "$FACTS"; then
       attempt "$n" approval_lost "reviewDecision is $review after the update"; return 1
     fi

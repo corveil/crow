@@ -74,6 +74,7 @@ case "$1 $2" in
   "pr update-branch")
     echo "$*" >> "$FIX/gh.log"
     [[ -f "$FIX/pr-$3.after-update.json" ]] && mv "$FIX/pr-$3.after-update.json" "$FIX/pr-$3.json"
+    [[ -f "$FIX/merge-gate-$3.after-update.json" ]] && mv "$FIX/merge-gate-$3.after-update.json" "$FIX/merge-gate-$3.json"
     if [[ -f "$FIX/update-$3.out" ]]; then cat "$FIX/update-$3.out"; else echo "✓ PR branch updated"; fi
     exit "$(cat "$FIX/update-$3.rc" 2>/dev/null || echo 0)" ;;
   api\ repos/*/compare/*)
@@ -269,6 +270,35 @@ st=$(q status)
 check "a repo off the lists keeps the queue's words" "review decision is " "$(pr 16 '.reasons | join(",")')"
 mkpr 16 '{"created": "2026-10-23T09:00:00Z"}'
 rm -f "$FIX/merge-gate-16.json" "$FIX/merge-gate.log"
+st=$(q status)
+
+echo "status: a full-send session's PR asks the merge gate even when approved (crow#1817)"
+full_send_12() { # full_send_12 <autonomy_enabled>
+  cp "$FIX/sessions.json" "$TMP/sessions.bak"
+  jq --argjson on "$1" '(.sessions[] | select(.id == "S12")) += {autonomy: "send", autonomy_enabled: $on}' \
+    "$TMP/sessions.bak" > "$FIX/sessions.json"
+}
+STALE_12='{"autonomy_enabled": true, "review": {"pass": false, "rule": "approved", "approval": "unattended",
+  "reasons": ["it was approved on an earlier commit, not its head (h12b): an unattended merge needs an approval of the head"]}}'
+HEAD_12='{"autonomy_enabled": true, "review": {"pass": true, "rule": "approved", "approval": "unattended", "reasons": []}}'
+full_send_12 true
+echo "$STALE_12" > "$FIX/merge-gate-12.json"
+st=$(q status)
+contains "an approved full-send PR asks the merge gate" "$(cat "$FIX/merge-gate.log" 2>/dev/null)" "pull/12"
+check "an approval of an earlier commit holds it, as crowd's queue does" "false" "$(pr 12 .ready)"
+contains "in the gate's words" "$(pr 12 '.reasons | join(",")')" "approved on an earlier commit"
+echo "$HEAD_12" > "$FIX/merge-gate-12.json"
+st=$(q status)
+check "an approval of its head: ready" "true" "$(pr 12 .ready)"
+mv "$TMP/sessions.bak" "$FIX/sessions.json"
+full_send_12 false
+rm -f "$FIX/merge-gate.log"
+echo "$STALE_12" > "$FIX/merge-gate-12.json"
+st=$(q status)
+lacks "session.autonomy off for the session: the approved PR isn't asked" "$(cat "$FIX/merge-gate.log" 2>/dev/null)" "pull/12"
+check "and is ready on its decision, as before" "true" "$(pr 12 .ready)"
+mv "$TMP/sessions.bak" "$FIX/sessions.json"
+rm -f "$FIX/merge-gate-12.json" "$FIX/merge-gate.log"
 st=$(q status)
 
 echo "status: run classification"
@@ -505,6 +535,19 @@ mkpr 12 "{\"head\": \"h12b\", \"review\": \"REVIEW_REQUIRED\"}" "$FIX/pr-12.afte
 out=$(q advance --repo o/r --pr 12)
 check "lost approval after the update → not labeled" "approval_lost" "$(jq -r '.attempts[0].outcome' <<< "$out")"
 lacks "and no label" "$(glog)" "--add-label"
+# A full-send PR: GitHub keeps the approval, but it was of the old head.
+full_send_12 true
+mkpr 12 '{"created": "2026-10-23T08:00:00Z"}'
+mkpr 12 '{"head": "h12b"}' "$FIX/pr-12.after-update.json"
+echo "$HEAD_12" > "$FIX/merge-gate-12.json"
+echo "$STALE_12" > "$FIX/merge-gate-12.after-update.json"
+: > "$FIX/gh.log"
+out=$(q advance --repo o/r --pr 12)
+check "a full-send PR's approval doesn't carry over the update → not labeled" "approval_lost" "$(jq -r '.attempts[0].outcome' <<< "$out")"
+contains "and says why" "$(jq -r '.attempts[0].reason' <<< "$out")" "after the update: it was approved on an earlier commit"
+lacks "and no label" "$(glog)" "--add-label"
+mv "$TMP/sessions.bak" "$FIX/sessions.json"
+rm -f "$FIX/merge-gate-12.json" "$FIX/merge-gate.log"
 
 echo "advance: waits for the gated workflow's own run, not any run"
 mkpr 12 "{\"created\": \"2026-10-23T08:00:00Z\", \"suites\": [$(suite 2026-10-23T09:00:00Z "$FAIL_CLOSED" COMPLETED FAILURE)]}"

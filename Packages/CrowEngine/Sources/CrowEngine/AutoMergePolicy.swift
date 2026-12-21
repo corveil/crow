@@ -294,9 +294,10 @@ extension AutoMergeController {
     /// merge-without-review path, and changes nothing else.
     ///
     /// `approval` is what counts as an approval: `.decision` by default, and
-    /// `.board` for a full-send session (crow#1817,
+    /// `.unattended` for a full-send session (crow#1817,
     /// ``MergeGateApproval/forMode(_:otherwise:)``), whose merge is held on
-    /// that rule.
+    /// that rule: an approving latest review given on the head, with no review
+    /// request pending.
     nonisolated static func directMergeGatesPass(
         pr: ViewerPR, session: Session, mergeWithoutReview: Bool = false, selfReview: Bool = false,
         approval: MergeGateApproval = .decision
@@ -353,8 +354,9 @@ extension AutoMergeController {
     /// Since crow#1817 this is ``MergeGate/reviewReasons(_:rules:)`` with the
     /// watcher's rules, the review half the Merge PR action and the CI queue
     /// share. The approval is `reviewDecision == "APPROVED"` by default; a
-    /// full-send session passes `.board`, so an approving latest review counts
-    /// when the decision is empty.
+    /// full-send session passes `.unattended`, so an approving latest review
+    /// counts when the decision is empty, but only one given on the head, and
+    /// none while a review request is pending.
     nonisolated static func reviewGatePasses(
         pr: ViewerPR, mergeWithoutReview: Bool, selfReview: Bool = false, approval: MergeGateApproval = .decision
     ) -> Bool {
