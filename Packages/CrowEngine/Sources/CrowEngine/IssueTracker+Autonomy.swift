@@ -52,6 +52,51 @@ extension IssueTracker {
         }
     }
 
+    // MARK: Seed delivery
+
+    /// Give each session's agent the contract of its merge mode, the mode's
+    /// seed, when the mode first applies or no longer matches the one its
+    /// agent last heard (``Session/autonomySeeded``). Runs on every poll, so
+    /// the seed reaches the agent however the mode came about: a ticketless
+    /// session's full-stop default, `set-autonomy`, the web menu. A session
+    /// whose agent can't take it yet (no terminal, still launching) is asked
+    /// again on the next poll.
+    public func deliverAutonomySeeds() {
+        guard onAutonomySeed != nil else { return }
+        for session in appState.sessions where session.status != .completed && session.status != .archived {
+            deliverAutonomySeed(sessionID: session.id)
+        }
+    }
+
+    /// The seed for one session, when its agent hasn't had its mode's
+    /// contract: what became of it, or nil when none was due (no mode, the
+    /// flag off, a Manager or review session, the contract already given).
+    /// `set-autonomy` calls it at once, so a mode changed from the menu
+    /// reaches the agent without waiting for a poll.
+    @discardableResult
+    public func deliverAutonomySeed(sessionID: UUID) -> QuickActionDispatchResult? {
+        guard let onAutonomySeed,
+              let session = appState.sessions.first(where: { $0.id == sessionID }),
+              let mode = autonomy(for: session)?.mode, session.autonomySeeded != mode else { return nil }
+        let result = onAutonomySeed(sessionID, mode)
+        if result.isSent { markAutonomySeeded(sessionID: sessionID, mode: mode) }
+        return result
+    }
+
+    /// Record that the session's agent has `mode`'s contract: once its seed
+    /// was sent, or, for a held seed, once it reached the agent.
+    public func markAutonomySeeded(sessionID: UUID, mode: SessionAutonomy) {
+        guard let idx = appState.sessions.firstIndex(where: { $0.id == sessionID }),
+              appState.sessions[idx].autonomySeeded != mode else { return }
+        appState.sessions[idx].autonomySeeded = mode
+        store.mutate { data in
+            if let i = data.sessions.firstIndex(where: { $0.id == sessionID }) {
+                data.sessions[i].autonomySeeded = mode
+            }
+        }
+        CrowLog.automation("autonomy: session \(sessionID.uuidString)'s agent has the full-\(mode.rawValue) contract")
+    }
+
     // MARK: crow merge-gate
 
     /// `crow merge-gate --pr <url>`: whether Crow's automation may merge the
@@ -61,7 +106,9 @@ extension IssueTracker {
     /// and self-review lists for a repo with GitHub's auto-merge off (its
     /// direct merge) and, with `session.autonomy` on, for every repo (a
     /// full-send session's merge is held on this gate). The `crow:merge`
-    /// label is required, and a full-stop session's PR never passes.
+    /// label is required, and a full-stop session's PR never passes. A
+    /// full-send session's PR counts an approving latest review as the
+    /// watcher's hold does (``MergeGateApproval/forMode(_:otherwise:)``).
     public func mergeGate(prURL: String) async throws -> MergeGateReport {
         let url = prURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let repo = SessionAutonomy.prRepoSlug(fromURL: url) else {
@@ -85,8 +132,11 @@ extension IssueTracker {
         // the method inside its own initializer, which some compilers reject.
         let resolution: SessionAutonomy.Resolution? = session.flatMap { self.autonomy(for: $0) }
         let slug = snapshot.repoNameWithOwner.isEmpty ? repo : snapshot.repoNameWithOwner
+        // A full-send session's merge is held on the board's approval rule,
+        // so the verb that session is told to read uses it too.
+        let approval = MergeGateApproval.forMode(resolution?.mode, otherwise: .decision)
         let rules = flagOn || snapshot.repoAutoMergeAllowed == false
-            ? MergeGateRules.forRepo(slug, config: config) : .approvedOnly
+            ? MergeGateRules.forRepo(slug, config: config, approval: approval) : .approvedOnly
         let facts = MergeGateFacts(snapshot)
         let verdict = MergeGate.evaluate(
             facts, rules: rules, requireMergeLabel: true, fullStop: resolution?.mode == .stop)
@@ -219,7 +269,8 @@ extension MergeGateRules {
     /// with `session.autonomy` on for the session (globally, when there is
     /// none), the repo's merge-without-review and self-review lists; with it
     /// off, `approval` alone, exactly as before. Merge PR passes `.board`, the
-    /// CI queue `.decision`.
+    /// CI queue `.decision`; a full-send session's PR gets `.board` from
+    /// either, the rule its merge is held on (``MergeGateApproval/forMode(_:otherwise:)``).
     @MainActor
     public static func forSession(
         _ sessionID: UUID?, repoSlug: String, approval: MergeGateApproval, appState: AppState, config: AppConfig?
@@ -228,7 +279,12 @@ extension MergeGateRules {
         guard let config, ExperimentFlags.isOn(.sessionAutonomy, session: session, in: config) else {
             return MergeGateRules(approval: approval)
         }
-        return .forRepo(repoSlug, config: config, approval: approval)
+        let mode: SessionAutonomy? = session.flatMap { found in
+            SessionAutonomy.resolve(
+                session: found, links: appState.links(for: found.id),
+                worktrees: appState.worktrees(for: found.id), config: config)?.mode
+        }
+        return .forRepo(repoSlug, config: config, approval: .forMode(mode, otherwise: approval))
     }
 }
 
@@ -272,6 +328,7 @@ public struct MergeGateReport: Sendable {
             "review": .object([
                 "pass": .bool(review.isEmpty),
                 "rule": .string(reviewRule),
+                "approval": .string(rules.approval.rawValue),
                 "reasons": .array(review.map { .string($0.sentence(facts)) }),
             ]),
             "session_id": sessionID.map { .string($0.uuidString) } ?? .null,

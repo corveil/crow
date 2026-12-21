@@ -189,6 +189,12 @@ public final class IssueTracker {
     /// prompts), so auto-rebase hands the head off again. Defaults to `false`.
     public var modernizePromptQueuedProvider: (UUID, String) -> Bool = { _, _ in false }
 
+    /// Gives a session's agent its merge mode's contract, the mode's seed
+    /// (crow#1817), and says what became of it: crowd wires it to
+    /// ``AutoRespondCoordinator/dispatchAutonomySeed(sessionID:mode:)``.
+    /// Unwired, no seed goes out. See ``deliverAutonomySeeds()``.
+    public var onAutonomySeed: ((UUID, SessionAutonomy) -> QuickActionDispatchResult)?
+
     /// Fires when an auto-rebase has deferred often enough that only a human
     /// can unwedge it (#944) — a dirty worktree, or a branch holding commits
     /// `origin` doesn't — or when one PR head has already had
@@ -440,6 +446,9 @@ public final class IssueTracker {
             _ = await MissingWorktreeRecovery.recoverAll(
                 appState: appState, store: store, devRoot: devRoot)
         }
+        // Local too (crow#1817): each session's agent hears its merge mode's
+        // contract, with or without GitHub.
+        deliverAutonomySeeds()
         // Recovery can suspend, so another refresh may have taken the poll
         // lock meanwhile. Re-check before taking it, or two polls could
         // fetch + apply concurrently and the first `defer` would clear the

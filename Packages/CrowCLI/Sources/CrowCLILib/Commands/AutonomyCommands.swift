@@ -65,7 +65,9 @@ public struct SetAutonomy: ParsableCommand {
 
         The response carries the mode in force (autonomy, autonomy_source) and, \
         when there is one, its seed: the text that tells the session's agent \
-        what the mode means for it.
+        what the mode means for it. crowd gives the seed to the agent itself, \
+        so there is nothing to pass on; seed_delivery says what became of it \
+        (sent, held, pending, or given when the agent already has it).
 
         Run inside a session, it sets that session's own mode only to stop: \
         loosening it is the operator's call.

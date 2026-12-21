@@ -188,9 +188,10 @@ struct SessionAutonomyTests {
     // MARK: Persistence
 
     @Test func theModeRoundTrips() throws {
-        let session = Session(name: "m", autonomy: .send)
+        let session = Session(name: "m", autonomy: .send, autonomySeeded: .stop)
         let decoded = try JSONDecoder().decode(Session.self, from: JSONEncoder().encode(session))
         #expect(decoded.autonomy == .send)
+        #expect(decoded.autonomySeeded == .stop)
     }
 
     @Test func oldSessionFilesStillDecode() throws {
@@ -200,14 +201,16 @@ struct SessionAutonomyTests {
         let decoded = try JSONDecoder().decode(Session.self, from: Data(old.utf8))
         #expect(decoded.id == id)
         #expect(decoded.autonomy == nil)
+        #expect(decoded.autonomySeeded == nil)
     }
 
     @Test func anUnknownModeDecodesAsNone() throws {
         // A newer build's mode must not lose the whole session.
-        let old = #"{"id":"\#(UUID().uuidString)","name":"x","status":"active","createdAt":0,"updatedAt":0,"autonomy":"turbo"}"#
+        let old = #"{"id":"\#(UUID().uuidString)","name":"x","status":"active","createdAt":0,"updatedAt":0,"autonomy":"turbo","autonomySeeded":7}"#
         let decoded = try JSONDecoder().decode(Session.self, from: Data(old.utf8))
         #expect(decoded.name == "x")
         #expect(decoded.autonomy == nil)
+        #expect(decoded.autonomySeeded == nil)
     }
 
     @Test func workspaceFullSendReposRoundTripAndDefaultEmpty() throws {

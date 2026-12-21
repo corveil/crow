@@ -69,8 +69,12 @@ extension AutoMergeController {
                 let mergeConfig = owner.mergeWithoutReviewConfigProvider()
                 let mergeWithoutReview = mergeConfig?.mergesWithoutReview(repoSlug: pr.repoNameWithOwner) ?? false
                 let selfReview = mergeConfig?.selfReviews(repoSlug: pr.repoNameWithOwner) ?? false
+                // A full-send session's approval rule, as on the poll path
+                // (crow#1817): it already passed the gate on that rule.
+                let approval = MergeGateApproval.forMode(owner.autonomy(for: session)?.mode, otherwise: .decision)
                 if Self.directMergeGatesPass(
-                    pr: pr, session: session, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview) {
+                    pr: pr, session: session, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview,
+                    approval: approval) {
                     CrowLog.automation(
                         "auto-merge: #\(pr.number) repo disallows auto-merge — falling back to a direct squash merge")
                     await performDirectMerge(session: session, pr: pr, backend: backend)
@@ -156,9 +160,6 @@ extension AutoMergeController {
         }
     }
 
-    /// Persist the one-shot merge guard and publish the success verdict, shared
-    /// by the auto-merge and direct-merge paths so they can't drift on which
-    /// state they write.
     /// The session's message after `gh pr merge --auto` succeeded. gh merges
     /// at once, instead of arming auto-merge, when GitHub already reports the
     /// PR mergeable (`CLEAN`, `HAS_HOOKS` or `UNSTABLE`); a full-send PR is
@@ -175,6 +176,9 @@ extension AutoMergeController {
         }
     }
 
+    /// Persist the one-shot merge guard and publish the success verdict, shared
+    /// by the auto-merge and direct-merge paths so they can't drift on which
+    /// state they write.
     private func recordAutoMergeSuccess(
         session: Session, pr: ViewerPR, phase: AutoMergeState.Phase, detail: String
     ) {

@@ -3151,7 +3151,7 @@ stop (full-stop): Crow never merges the PR. add-merge-label is refused and the w
 
 clear: no mode of its own. A session with no ticket is then full-stop (full-send in a repo its workspace lists with --full-send-repo); one with a ticket keeps the crow:merge label rule.
 
-The response carries the mode in force (autonomy, autonomy_source) and, when there is one, its seed: the text that tells the session's agent what the mode means for it.
+The response carries the mode in force (autonomy, autonomy_source) and, when there is one, its seed: the text that tells the session's agent what the mode means for it. crowd gives the seed to the agent itself, so there is nothing to pass on; seed_delivery says what became of it (sent, held, pending, or given when the agent already has it).
 
 Run inside a session, it sets that session's own mode only to stop: loosening it is the operator's call.
 

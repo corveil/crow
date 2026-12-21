@@ -315,6 +315,10 @@ final class AutoMergeController {
             return AutoMergeOutcome(skip: "\(ref):\(AutoMergeSkipReason.fullStop.rawValue)")
         }
         let fullSend = autonomy?.mode == .send
+        // What counts as an approval, the same everywhere this PR's gate is
+        // asked: a full-send session's merge is held on the board's rule
+        // (crow#1817), so its direct merge and its pending hint use it too.
+        let approval = MergeGateApproval.forMode(autonomy?.mode, otherwise: .decision)
         guard !autoMergeInFlight.contains(prLink.url) else {
             // A permanent outcome keeps its marker set on purpose — report
             // the reason it stopped, not the bare marker (review #787).
@@ -370,12 +374,13 @@ final class AutoMergeController {
         let mergeWithoutReview = mergeConfig?.mergesWithoutReview(repoSlug: pr.repoNameWithOwner) ?? false
         let selfReview = mergeConfig?.selfReviews(repoSlug: pr.repoNameWithOwner) ?? false
         if Self.shouldDirectMerge(
-            pr: pr, session: session, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview) {
+            pr: pr, session: session, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview,
+            approval: approval) {
             // The repo forbids GitHub's auto-merge queue, so `--auto` can
             // never succeed here — but the PR is green and approved (or its
             // repo opted in to merging without review), which is exactly the
             // case that used to sit labeled forever (#888, CROW-1763).
-            if mergeWithoutReview && pr.reviewDecision != "APPROVED" {
+            if mergeWithoutReview && !Self.reviewGatePasses(pr: pr, mergeWithoutReview: false, approval: approval) {
                 CrowLog.automation(
                     "auto-merge: #\(pr.number) \(pr.repoNameWithOwner) is on a merge-without-review "
                     + "list — direct-merging without an approval"
@@ -412,14 +417,14 @@ final class AutoMergeController {
             // PR before it ever had a chance to qualify for the fallback,
             // which is the case #888 exists to fix. Re-evaluated every poll.
             let optInCommand = Self.isGreenButUnreviewed(
-                pr: pr, session: session, mergeWithoutReview: mergeWithoutReview)
+                pr: pr, session: session, mergeWithoutReview: mergeWithoutReview, approval: approval)
                 ? Self.mergeWithoutReviewOptInCommand(repo: pr.repoNameWithOwner, config: mergeConfig)
                 : nil
             publishAutoMergeVerdict(
                 .repoDisallowsAutoMergePending, session: session, pr: pr,
                 mergesWithoutReview: mergeWithoutReview, optInCommand: optInCommand,
                 selfReviewHold: Self.pendingSelfReviewHold(
-                    pr: pr, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview))
+                    pr: pr, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview, approval: approval))
             return AutoMergeOutcome(
                 skip: "#\(pr.number):\(AutoMergeSkipReason.repoDisallowsAutoMergePending.rawValue)")
         }
@@ -438,12 +443,13 @@ final class AutoMergeController {
             let verdict = MergeGate.evaluate(
                 facts,
                 rules: MergeGateRules(
-                    approval: .board, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview))
+                    approval: approval, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview))
             if !verdict.pass {
                 // Only the missing review holds a green PR: name the opt-in,
                 // as the repo-disallows path does.
                 let optInCommand: String? = verdict.reasons == [.notApproved]
-                    && Self.isGreenButUnreviewed(pr: pr, session: session, mergeWithoutReview: mergeWithoutReview)
+                    && Self.isGreenButUnreviewed(
+                        pr: pr, session: session, mergeWithoutReview: mergeWithoutReview, approval: approval)
                     ? Self.mergeWithoutReviewOptInCommand(repo: pr.repoNameWithOwner, config: mergeConfig)
                     : nil
                 publishAutoMergeVerdict(

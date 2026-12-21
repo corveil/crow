@@ -135,7 +135,9 @@ func makeSessionHandlers(
                 ]
                 if let autonomy {
                     body["autonomy"] = .string(autonomy.rawValue)
-                    // The contract to give the session's agent for its mode.
+                    // The mode's contract. crowd gives it to the session's agent
+                    // itself once the agent is up (`deliverAutonomySeeds`), so a
+                    // caller needn't pass it on.
                     body["seed"] = .string(autonomy.seed)
                 }
                 return body

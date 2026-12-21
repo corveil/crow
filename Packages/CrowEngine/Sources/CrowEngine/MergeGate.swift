@@ -106,6 +106,18 @@ public enum MergeGateApproval: String, Sendable, Equatable {
     /// review also counts when the repo requires none. The Merge PR action's
     /// rule, so the card that offered Merge PR and the gate agree.
     case board
+
+    /// The rule for a PR whose session is in `mode` (crow#1817): a full-send
+    /// session's merge is held on the board's rule, so every reader of the
+    /// gate for that PR (the watcher's hold and its direct merge, `crow
+    /// merge-gate`, the CI queue, Merge PR) uses it too and they give one
+    /// answer. In a repo whose branch protection requires no review, GitHub
+    /// leaves the review decision empty even after an approving review, so
+    /// `.decision` would never pass there. Any other session keeps `fallback`,
+    /// the caller's own rule.
+    public static func forMode(_ mode: SessionAutonomy?, otherwise fallback: MergeGateApproval) -> MergeGateApproval {
+        mode == .send ? .board : fallback
+    }
 }
 
 /// The repo's rules a caller applies.

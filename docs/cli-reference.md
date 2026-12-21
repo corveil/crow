@@ -77,7 +77,7 @@ crow new-session --name "docs-typo-sweep" --autonomy send
 | `--agent`   | no       | Agent kind; defaults to the configured default                              |
 | `--explore` | no       | Stamp the session as exploration (read/explain only). Invalid with `--kind manager`. |
 | `--runtime` | no       | How the agent runs: `terminal` or `sdk`. Defaults to the configured runtime (see below). Any other value is rejected. |
-| `--autonomy` | no      | The session's merge mode, `send` or `stop` (crow#1817, see [Merge modes](#merge-modes-crow-merge-gate-crow-set-autonomy-crow-mark-wip)). The reply then also carries `autonomy` and `seed`, the contract to give the session's agent. Invalid with `--kind manager`. |
+| `--autonomy` | no      | The session's merge mode, `send` or `stop` (crow#1817, see [Merge modes](#merge-modes-crow-merge-gate-crow-set-autonomy-crow-mark-wip)). The reply then also carries `autonomy` and `seed`, the mode's contract, which crowd gives the session's agent itself once the agent is up. Invalid with `--kind manager`. |
 
 Returns `{"session_id": "<uuid>", "name": "...", "agent_kind": "...", "agent_runtime": "terminal"|"sdk"}`. The `isExplore` tag is what the board/sidebar "Exploring" badge reads. `setup.sh --explore` passes this flag.
 
@@ -374,9 +374,11 @@ The mode in force, with the flag on:
 
 **Full-stop.** `add-merge-label` exits non-zero and names the mode. The auto-merge watcher skips the session (skip reason `full-stop`) even if the PR carries `crow:merge`. The operator's own **Merge PR** still merges it. Setting `stop` takes the label off the PR and turns off GitHub auto-merge Crow armed. The watcher does the same on its next poll for a full-stop session whose PR is still labeled or armed, however it got there (the flag turned on over a session labeled while it was off, a ticket link removed), and retries a disarm that failed, up to 3 times. On pushback, the agent runs `crow mark-wip`, which turns the PR into a draft and puts `WIP: ` in front of its title, once.
 
-**Full-send.** crowd adds `crow:merge` when the PR is ready for review (it leaves draft), once per ready phase: if a person takes the label off, crowd leaves it off until the PR has been a draft again. The watcher merges it only when the merge gate passes; until then it holds it (skip reason `merge-gate-hold`) and the session shows what it waits on. Its approval is the board's rule, as for **Merge PR**: in a repo that requires no review, GitHub leaves the review decision empty even after an approval, so the latest approving review counts. When only a missing review holds a green PR, the session names the `--merge-without-review-repo` command that would let it merge.
+**Full-send.** crowd adds `crow:merge` when the PR is ready for review (it leaves draft), once per ready phase: if a person takes the label off, crowd leaves it off until the PR has been a draft again. The watcher merges it only when the merge gate passes; until then it holds it (skip reason `merge-gate-hold`) and the session shows what it waits on. Its approval is the board's rule, as for **Merge PR**: in a repo that requires no review, GitHub leaves the review decision empty even after an approval, so the latest approving review counts. Every reader of the gate uses that rule for a full-send session's PR (the watcher's hold and direct merge, `merge-gate`, both CI queues), so they agree. When only a missing review holds a green PR, the session names the `--merge-without-review-repo` command that would let it merge.
 
-**The merge gate** is the one written answer to "may this PR merge now?": open, not a draft, `crow:merge`, `MERGEABLE`, checks `SUCCESS`, `CLEAN`, and the review rule. The review rule is `reviewDecision == APPROVED` (for **Merge PR** and a full-send session, also an approving latest review when the repo requires none), or, in a repo on a workspace's `--merge-without-review-repo` list, an empty review decision with at least one check, no standing change request, no pending review request, and (in a `--self-review-repo` repo) a passing `crow/review`. The watcher, **Merge PR** and the CI queue (`/crow-ci-queue`) all ask it. With `session.autonomy` off each keeps its rule from before; with it on, **Merge PR** and the CI queue follow the repo lists too, as the watcher already did.
+**The contract.** crowd tells each session's agent what its mode means (the mode's seed): full-stop's `mark-wip` on pushback, or full-send's "crowd labels and merges it". It sends it when the mode first applies and again whenever the mode changes, however it changed, the way auto-respond's prompts go: typed into the agent's terminal or queued for an SDK session, and held while the agent can't take one. The mode last sent is kept on the session, so each one goes once, across restarts too.
+
+**The merge gate** is the one written answer to "may this PR merge now?": open, not a draft, `crow:merge`, `MERGEABLE`, checks `SUCCESS`, `CLEAN`, and the review rule. The review rule is `reviewDecision == APPROVED` (for **Merge PR** and a full-send session, also an approving latest review when the repo requires none), or, in a repo on a workspace's `--merge-without-review-repo` list, an empty review decision with at least one check, no standing change request, no pending review request, and (in a `--self-review-repo` repo) a passing `crow/review`. The watcher, **Merge PR** and the CI queue (`/crow-ci-queue`) all ask it. With `session.autonomy` off each keeps its rule from before; with it on, **Merge PR** and the CI queue follow the repo lists too, as the watcher already did, and all of them judge a full-send session's PR on the board's approval rule.
 
 ```bash
 crow merge-gate --pr https://github.com/acme/api/pull/42
@@ -386,7 +388,7 @@ crow set-autonomy --session <uuid> clear
 crow mark-wip --session <uuid>
 ```
 
-`merge-gate` reads the PR fresh and writes nothing. `reasons` are sentences; `codes` are the same reasons as stable codes (`not-open`, `draft`, `no-crow-merge-label`, `conflicting`, `mergeability-unknown`, `checks-not-passing`, `behind`, `not-clean`, `changes-requested`, `not-approved`, `no-checks-ran`, `self-review-missing`, `self-review-pending`, `self-review-failing`, `reviews-not-fetched`, `change-request-stands`, `review-request-pending`, `full-stop`). `review` is the review half on its own: the CI queue's readiness reads only that half, since a PR waiting for `ci:full` can't be green yet. It is the same answer crowd's own queue gives, so `no-checks-ran` stays in it even when `checks-not-passing` already says so at the top.
+`merge-gate` reads the PR fresh and writes nothing. `reasons` are sentences; `codes` are the same reasons as stable codes (`not-open`, `draft`, `no-crow-merge-label`, `conflicting`, `mergeability-unknown`, `checks-not-passing`, `behind`, `not-clean`, `changes-requested`, `not-approved`, `no-checks-ran`, `self-review-missing`, `self-review-pending`, `self-review-failing`, `reviews-not-fetched`, `change-request-stands`, `review-request-pending`, `full-stop`). `review` is the review half on its own: the CI queue's readiness reads only that half, since a PR waiting for `ci:full` can't be green yet. It is the same answer crowd's own queue gives, so `no-checks-ran` stays in it even when `checks-not-passing` already says so at the top. `review.approval` is the approval rule applied: `decision` (`reviewDecision == APPROVED`), or `board` (an approving latest review counts too), which is the rule for a full-send session's PR.
 
 ```json
 {
@@ -396,7 +398,7 @@ crow mark-wip --session <uuid>
   "pass": false,
   "reasons": ["it isn't approved (review decision none)"],
   "codes": ["not-approved"],
-  "review": {"pass": false, "rule": "approved", "reasons": ["it isn't approved (review decision none)"]},
+  "review": {"pass": false, "rule": "approved", "approval": "board", "reasons": ["it isn't approved (review decision none)"]},
   "session_id": "3f2a…",
   "session_name": "api-42-fix-retries",
   "autonomy": "send",
@@ -407,7 +409,7 @@ crow mark-wip --session <uuid>
 }
 ```
 
-`set-autonomy` takes `send`, `stop` (or `full-send`, `full-stop`), or `clear`, which drops the session's own mode so the default applies again. It refuses Managers and review sessions. Run inside a session (`$CROW_SESSION_ID` set), it sets that session's own mode only to `stop`: loosening it is the operator's call, from the session menu or a Manager. The CLI sends `$CROW_SESSION_ID` as `from_session`, and crowd trusts it, so this keeps an agent from following an instruction to switch, not one set on getting round it. It returns the mode in force and, in `seed`, the contract to give the session's agent for that mode:
+`set-autonomy` takes `send`, `stop` (or `full-send`, `full-stop`), or `clear`, which drops the session's own mode so the default applies again. It refuses Managers and review sessions. Run inside a session (`$CROW_SESSION_ID` set), it sets that session's own mode only to `stop`: loosening it is the operator's call, from the session menu or a Manager. The CLI sends `$CROW_SESSION_ID` as `from_session`, and crowd trusts it, so this keeps an agent from following an instruction to switch, not one set on getting round it. It returns the mode in force and, in `seed`, that mode's contract. crowd gives the contract to the session's agent itself, so nobody needs to pass `seed` on: at once when the mode changed, and otherwise on a later poll. `seed_delivery` says what became of it: `sent`, `held` (until the agent can take it), `pending` (no agent to take it yet; a later poll sends it), or `given` (the agent already has this contract):
 
 ```json
 {
@@ -417,7 +419,8 @@ crow mark-wip --session <uuid>
   "autonomy_source": "set",
   "autonomy_set": "stop",
   "autonomy_enabled": true,
-  "seed": "This session is **full-stop**: Crow never merges its PR, …"
+  "seed": "This session is **full-stop**: Crow never merges its PR, …",
+  "seed_delivery": "sent"
 }
 ```
 

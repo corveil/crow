@@ -32,6 +32,16 @@ func parseAutonomyParam(_ value: JSONValue?) throws -> SessionAutonomy? {
     }
 }
 
+/// What became of a session's seed, for `set-autonomy`'s `seed_delivery`:
+/// `sent` (typed or queued for the agent), `held` (until the agent can take
+/// it), `given` (its agent already has this mode's contract), or `pending`
+/// (no agent to take it yet; crowd sends it on a later poll).
+func autonomySeedDeliveryWord(_ result: QuickActionDispatchResult?) -> String {
+    guard let result else { return "given" }
+    if result.isSent { return "sent" }
+    return result.isHeld ? "held" : "pending"
+}
+
 func makeAutonomyHandlers(
     appState: AppState,
     sessionService: SessionService?,
@@ -100,10 +110,14 @@ func makeAutonomyHandlers(
             }
             var body: [String: JSONValue] = ["ok": .bool(true), "session_id": .string(session.id.uuidString)]
             body.merge(fields) { _, new in new }
-            // What the session's agent should be told (its seed). A Manager
-            // creating a session pastes it into the first prompt.
+            // The mode's contract (its seed). crowd gives it to the session's
+            // agent itself, now if the mode changed, so nobody passes it on.
             if let mode = fields["autonomy"]?.stringValue.flatMap(SessionAutonomy.init(rawValue:)) {
                 body["seed"] = .string(mode.seed)
+                if let tracker, await MainActor.run(body: { tracker.onAutonomySeed != nil }) {
+                    let delivery = await MainActor.run { tracker.deliverAutonomySeed(sessionID: id) }
+                    body["seed_delivery"] = .string(autonomySeedDeliveryWord(delivery))
+                }
             }
             if !warnings.isEmpty { body["warning"] = .string(warnings.joined(separator: " ")) }
             return body

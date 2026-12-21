@@ -141,7 +141,24 @@ extension CrowDaemon {
             autoRespond?.isPromptQueued(
                 sessionID: sessionID, key: QuickActionPrompts.modernizePromptKey(prURL: prURL)) ?? false
         }
+        // crow#1817: each session's agent hears its merge mode's contract from
+        // crowd (`IssueTracker.deliverAutonomySeeds`), sent the way auto-respond
+        // prompts are and held while the agent can't take it. Without a
+        // coordinator there is nowhere to send it, so nothing is marked given.
+        if let autoRespond {
+            tracker.onAutonomySeed = { sessionID, mode in
+                autoRespond.dispatchAutonomySeed(sessionID: sessionID, mode: mode)
+            }
+        }
         autoRespond?.onPromptDelivered = { [weak tracker] sessionID, key in
+            // A held merge-mode seed reached the agent: it has that contract now.
+            let seedPrefix = QuickActionPrompts.autonomySeedPromptKeyPrefix
+            if key.hasPrefix(seedPrefix) {
+                if let mode = SessionAutonomy(rawValue: String(key.dropFirst(seedPrefix.count))) {
+                    tracker?.markAutonomySeeded(sessionID: sessionID, mode: mode)
+                }
+                return
+            }
             let prefix = QuickActionPrompts.modernizePromptKey(prURL: "")
             guard key.hasPrefix(prefix) else { return }
             tracker?.markModernizePromptDelivered(sessionID: sessionID, prURL: String(key.dropFirst(prefix.count)))

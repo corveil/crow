@@ -26,17 +26,20 @@ struct SessionAutonomyEngineTests {
         private var _title: String
         private var _labels: [String]
         private let checksState: String
+        /// The states of the PR's latest reviews, one reviewer each.
+        private let latestReviewStates: [String]
         /// A call whose args contain one of these fails, as gh would.
         private let failing: Set<String>
 
         init(
             isDraft: Bool = false, title: String = "Add the thing", labels: [String] = [],
-            checksState: String = "SUCCESS", failing: Set<String> = []
+            checksState: String = "SUCCESS", latestReviewStates: [String] = [], failing: Set<String> = []
         ) {
             _isDraft = isDraft
             _title = title
             _labels = labels
             self.checksState = checksState
+            self.latestReviewStates = latestReviewStates
             self.failing = failing
         }
 
@@ -71,13 +74,17 @@ struct SessionAutonomyEngineTests {
 
         private func snapshotJSON() -> String {
             let labels = _labels.map { #"{"name":"\#($0)"}"# }.joined(separator: ",")
+            let reviews = latestReviewStates.enumerated()
+                .map { #"{"state":"\#($0.element)","author":{"login":"reviewer\#($0.offset)"}}"# }
+                .joined(separator: ",")
             return """
             {"data":{"repository":{"squashMergeAllowed":true,"autoMergeAllowed":true,"nameWithOwner":"acme/tools",
               "pullRequest":{"number":42,"url":"\(SessionAutonomyEngineTests.prURL)","title":"\(_title)","state":"OPEN",
                 "isDraft":\(_isDraft),"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"",
                 "headRefName":"feature/x","headRefOid":"abc1234def5678","labels":{"nodes":[\(labels)]},
                 "statusCheckRollup":\(checksState.isEmpty ? "null" : #"{"state":"\#(checksState)"}"#),
-                "latestReviews":{"nodes":[]},"reviewAuthors":{"nodes":[]},"reviewRequests":{"totalCount":0,"nodes":[]}}}}}
+                "latestReviews":{"nodes":[\(reviews)]},"reviewAuthors":{"nodes":[\(reviews)]},
+                "reviewRequests":{"totalCount":0,"nodes":[]}}}}}
             """
         }
     }
@@ -195,14 +202,15 @@ struct SessionAutonomyEngineTests {
         #expect(h.state.autoMergeState[h.session.id] == nil)
     }
 
-    @Test func theSameSessionWithTheFlagOffArmsAutoMergeAsBefore() {
+    @Test func theSameSessionWithTheFlagOffArmsAutoMergeAsBefore() async throws {
         let h = Self.harness(flagOn: false, autonomy: .stop)
         let pr = Self.pr(reviewDecision: "APPROVED")
         let outcome = h.tracker.evaluateAutoMerge(session: h.session, byURL: [pr.url: pr])
         #expect(outcome.dispatch == .enable)
+        try await Self.drain(h)
     }
 
-    @Test func aFullSendPRIsHeldUntilTheGatePasses() {
+    @Test func aFullSendPRIsHeldUntilTheGatePasses() async throws {
         // GitHub allows auto-merge, so the watcher would arm `--auto` on any
         // labeled PR; full-send holds it on the whole gate first.
         let h = Self.harness(flagOn: true, autonomy: .send)
@@ -220,20 +228,22 @@ struct SessionAutonomyEngineTests {
 
         let approved = Self.pr(reviewDecision: "APPROVED")
         #expect(h.tracker.evaluateAutoMerge(session: h.session, byURL: [approved.url: approved]).dispatch == .enable)
+        try await Self.drain(h)
     }
 
-    @Test func aFullSendPRInAMergeWithoutReviewRepoPassesUnreviewed() {
+    @Test func aFullSendPRInAMergeWithoutReviewRepoPassesUnreviewed() async throws {
         let h = Self.harness(
             flagOn: true, autonomy: .send,
             workspaces: [WorkspaceInfo(name: "Acme", mergeWithoutReviewRepos: ["acme/tools"])])
         let pr = Self.pr(reviewDecision: "")
         #expect(h.tracker.evaluateAutoMerge(session: h.session, byURL: [pr.url: pr]).dispatch == .enable)
+        try await Self.drain(h)
     }
 
     /// GitHub leaves the review decision empty when branch protection
     /// requires no review, even after an approving review (crow#1817 review).
     /// The hold counts the latest approving review, as Merge PR does.
-    @Test func aFullSendPRApprovedInARepoThatRequiresNoReviewMerges() {
+    @Test func aFullSendPRApprovedInARepoThatRequiresNoReviewMerges() async throws {
         let h = Self.harness(flagOn: true, autonomy: .send)
         let approved = Self.pr(reviewDecision: "", latestReviewStates: ["APPROVED"])
         #expect(h.tracker.evaluateAutoMerge(session: h.session, byURL: [approved.url: approved]).dispatch == .enable)
@@ -242,6 +252,25 @@ struct SessionAutonomyEngineTests {
         let objected = Self.pr(reviewDecision: "", latestReviewStates: ["APPROVED", "CHANGES_REQUESTED"])
         let held = h2.tracker.evaluateAutoMerge(session: h2.session, byURL: [objected.url: objected])
         #expect(held.skip == "#42:merge-gate-hold(changes-requested)")
+        try await Self.drain(h)
+    }
+
+    /// The same PR in a repo that forbids GitHub's auto-merge takes the
+    /// direct merge, on the same approval rule as the hold (crow#1817 review
+    /// round 2). A session whose label decides keeps `reviewDecision`.
+    @Test func anApprovedFullSendPRInARepoWithoutAutoMergeMergesDirectly() async throws {
+        let approved = Self.pr(reviewDecision: "", repoAutoMergeAllowed: false, latestReviewStates: ["APPROVED"])
+        let h = Self.harness(flagOn: true, autonomy: .send)
+        #expect(h.tracker.evaluateAutoMerge(session: h.session, byURL: [approved.url: approved]).dispatch == .directMerge)
+        // Approved, so not "green but unreviewed": no opt-in hint.
+        #expect(!AutoMergeController.isGreenButUnreviewed(
+            pr: approved, session: h.session, mergeWithoutReview: false, approval: .board))
+
+        let ticketed = Self.harness(flagOn: true, ticket: true)
+        let outcome = ticketed.tracker.evaluateAutoMerge(session: ticketed.session, byURL: [approved.url: approved])
+        #expect(outcome.dispatch == .none)
+        #expect(outcome.skip == "#42:\(AutoMergeController.AutoMergeSkipReason.repoDisallowsAutoMergePending.rawValue)")
+        try await Self.drain(h)
     }
 
     @Test func aGreenUnreviewedFullSendPRNamesTheOptIn() {
@@ -459,6 +488,32 @@ struct SessionAutonomyEngineTests {
         #expect(MergeGate.reviewReasons(report.facts, rules: report.rules) == [.noChecksRan])
     }
 
+    /// `crow merge-gate` gives the watcher's answer for a full-send PR that
+    /// GitHub left with an empty review decision after an approving review
+    /// (crow#1817 review round 2): the seed and the cascade point the agent at
+    /// the verb, and `queue.sh` reads its review half.
+    @Test func theMergeGateCountsAFullSendSessionsApprovalAsTheWatcherDoes() async throws {
+        let shell = ScriptedGitHub(labels: ["crow:merge"], latestReviewStates: ["APPROVED"])
+        let h = Self.harness(flagOn: true, autonomy: .send, shell: shell)
+        let report = try await h.tracker.mergeGate(prURL: Self.prURL)
+        #expect(report.verdict.pass)
+        #expect(report.rules.approval == .board)
+        let review = report.json["review"]?.objectValue
+        #expect(review?["pass"] == .bool(true))
+        #expect(review?["approval"] == .string("board"))
+        let watched = Self.pr(reviewDecision: "", latestReviewStates: ["APPROVED"])
+        #expect(h.tracker.evaluateAutoMerge(session: h.session, byURL: [watched.url: watched]).dispatch == .enable)
+        try await Self.drain(h)
+
+        // A session whose label decides keeps GitHub's review decision.
+        let ticketed = Self.harness(
+            flagOn: true, ticket: true,
+            shell: ScriptedGitHub(labels: ["crow:merge"], latestReviewStates: ["APPROVED"]))
+        let other = try await ticketed.tracker.mergeGate(prURL: Self.prURL)
+        #expect(other.verdict.reasons == [.notApproved])
+        #expect(other.json["review"]?.objectValue?["approval"] == .string("decision"))
+    }
+
     @Test func theMergeGateNamesAFullStopSession() async throws {
         let h = Self.harness(flagOn: true, shell: ScriptedGitHub(labels: ["crow:merge"]))
         let report = try await h.tracker.mergeGate(prURL: Self.prURL)
@@ -480,7 +535,32 @@ struct SessionAutonomyEngineTests {
             == .approvedOnly)
     }
 
+    /// The CI queue asks with `.decision` and Merge PR with `.board`; a
+    /// full-send session's PR gets `.board` from both, the rule its merge is
+    /// held on (crow#1817 review round 2).
+    @Test func theQueueCountsAFullSendSessionsApprovalAsTheWatcherDoes() {
+        let send = Self.harness(flagOn: true, autonomy: .send)
+        #expect(send.tracker.mergeGateRules(sessionID: send.session.id, repoSlug: "acme/tools", approval: .decision)
+            == MergeGateRules(approval: .board))
+        #expect(send.tracker.mergeGateRules(sessionID: send.session.id, repoSlug: "acme/tools", approval: .board)
+            == MergeGateRules(approval: .board))
+        let stop = Self.harness(flagOn: true, autonomy: .stop)
+        #expect(stop.tracker.mergeGateRules(sessionID: stop.session.id, repoSlug: "acme/tools", approval: .decision)
+            == .approvedOnly)
+        let ticketed = Self.harness(flagOn: true, ticket: true)
+        #expect(ticketed.tracker.mergeGateRules(
+            sessionID: ticketed.session.id, repoSlug: "acme/tools", approval: .decision) == .approvedOnly)
+        #expect(MergeGateApproval.forMode(nil, otherwise: .decision) == .decision)
+        #expect(MergeGateApproval.forMode(.stop, otherwise: .board) == .board)
+    }
+
     // MARK: - Helpers
+
+    /// Wait out the merge attempts a test dispatched. An attempt reads its
+    /// tracker after it suspends, so it must not outlive the harness.
+    static func drain(_ h: Harness) async throws {
+        try await waitFor { h.tracker.autoMerge.attemptsRunning.isEmpty }
+    }
 
     static func settle() async {
         for _ in 0..<20 { await Task.yield() }
