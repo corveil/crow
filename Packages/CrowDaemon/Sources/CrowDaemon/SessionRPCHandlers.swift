@@ -33,8 +33,7 @@ private func linkedOpenScratchBySession(_ items: [TodoItem]) -> [UUID: TodoItem]
 }
 
 /// Session CRUD, terminal/agent ops, host GUI launch, and session-local
-/// reads (`list-agents`, `list-artifacts`, `get-session-terminal-preview`,
-/// `list-session-terminal-snapshots`).
+/// reads (`list-agents`, `list-artifacts`, `get-session-terminal-preview`).
 ///
 /// Extracted from `makeCommandRouter`'s dictionary literal (CROW-1134).
 func makeSessionHandlers(
@@ -96,8 +95,15 @@ func makeSessionHandlers(
             let requestedAgentKind = params["agent_kind"]?.stringValue
                 .flatMap { $0.isEmpty ? nil : AgentKind(rawValue: $0) }
             let isExplore = params["explore"]?.boolValue == true
+            // The merge mode at creation (crow#1817): `send` or `stop`.
+            // Absent: none of its own, so `SessionAutonomy.resolve` derives it.
+            let autonomy = try parseAutonomyParam(params["autonomy"])
             // Read once, off the main actor, as `list-sessions` does.
-            let sdkRuntime = ConfigStore.loadConfig(devRoot: devRoot)?.sdkRuntime ?? SDKRuntimeSettings()
+            let config = ConfigStore.loadConfig(devRoot: devRoot)
+            let sdkRuntime = config?.sdkRuntime ?? SDKRuntimeSettings()
+            // The session `crow new-session` ran in (crow#1820): setup.sh's
+            // caller is the Manager whose agent ran /crow-workspace.
+            let caller = SessionLineage.callerID(params["from_session"]?.stringValue)
             return try await MainActor.run {
                 // Registry gate (CROW-593; #834), matching the app's new-session
                 // surface: honor the requested kind only if registered, else the
@@ -113,16 +119,27 @@ func makeSessionHandlers(
                 } catch {
                     throw DaemonRPCError.applicationError(error.localizedDescription)
                 }
+                let parent = SessionLineage.parent(
+                    of: caller, sessions: appState.sessions, config: config ?? AppConfig())
                 let session = Session(name: name, kind: .work, agentKind: agentKind,
-                                      agentRuntime: runtime, isExplore: isExplore)
+                                      agentRuntime: runtime, isExplore: isExplore, autonomy: autonomy,
+                                      parentSessionID: parent)
                 appState.sessions.append(session)
                 store.mutate { $0.sessions.append(session) }
-                return [
+                var body: [String: JSONValue] = [
                     "session_id": .string(session.id.uuidString),
                     "name": .string(session.name),
                     "agent_kind": .string(session.agentKind.rawValue),
                     "agent_runtime": .string(session.agentRuntime.rawValue),
                 ]
+                if let autonomy {
+                    body["autonomy"] = .string(autonomy.rawValue)
+                    // The mode's contract. crowd gives it to the session's agent
+                    // itself once the agent is up (`deliverAutonomySeeds`), so a
+                    // caller needn't pass it on.
+                    body["seed"] = .string(autonomy.seed)
+                }
+                return body
             }
         },
 
@@ -221,10 +238,18 @@ func makeSessionHandlers(
                         // the same array `get-session` returns.
                         "agent_conversations": AgentConversationRPC.conversationsJSON(session),
                     ]
+                    // The session that spawned it (crow#1820), whether or not
+                    // that session still exists; null when none was recorded.
+                    object["parent_session_id"] = session.parentSessionID.map { .string($0.uuidString) } ?? .null
                     // Gateway traffic + transcript upload. Base URL, key ids/names,
                     // org names and text only — `list-sessions` is remote-readable
                     // (see the ⚠️ REDACTION note on `RecordingStatusJSON`).
                     if let recording { object["recording"] = recording.row(for: session, appState: appState) }
+                    // The merge mode (crow#1817): the web session menu's
+                    // "Merge mode" items read these.
+                    object.merge(
+                        SessionAutonomyJSON.fields(for: session, appState: appState, config: config),
+                        uniquingKeysWith: { _, new in new })
                     if let worktree = appState.primaryWorktree(for: session.id) {
                         object["repo"] = .string(worktree.repoName)
                         object["branch"] = .string(worktree.branch)
@@ -284,6 +309,10 @@ func makeSessionHandlers(
                     object.merge(
                         AgentStateReport.fields(for: session, appState: appState, paneCommands: paneCommands),
                         uniquingKeysWith: { _, new in new })
+                    // When the session last came back to the operator: the
+                    // sidebar's inbox order (crow#1819). Every session kind.
+                    object["inbox_at"] = SessionInboxTime.field(
+                        SessionInboxTime.inboxAt(for: session, appState: appState))
                     return object
                 }
                 return (rows, contextSources)
@@ -299,7 +328,7 @@ func makeSessionHandlers(
                     id.flatMap { contexts[$0] }, largeThreshold: largeContext)
                 return .object(object)
             }
-            return ["sessions": .array(items)]
+            return ["sessions": .array(items), "flags": globalFlagsJSON(config)]
         },
 
         // Terminal-surface ops (rename / (re)launch agent / retry readiness /
@@ -323,6 +352,11 @@ func makeSessionHandlers(
             guard let tidStr = params["terminal_id"]?.stringValue, let tid = UUID(uuidString: tidStr) else {
                 throw DaemonRPCError.invalidParams("terminal_id required")
             }
+            // crow#1805: no agent launch into the locked primary's pane.
+            let owner = await MainActor.run {
+                appState.terminals.first { _, terminals in terminals.contains { $0.id == tid } }?.key
+            }
+            try lockRefusal("crow launch-agent on the primary Manager", owner, devRoot: devRoot)
             guard let sessionService else {
                 throw DaemonRPCError.applicationError("Launching an agent requires tmux on the daemon host")
             }
@@ -340,6 +374,8 @@ func makeSessionHandlers(
             return ["ok": .bool(true)]
         },
         "restart-manager": { params in
+            // crow#1805: a restart stops the locked primary's agent.
+            try lockRefusal("crow restart-manager", AppState.managerSessionID, devRoot: devRoot)
             guard let sessionService else {
                 throw DaemonRPCError.applicationError("Restarting the Manager requires tmux on the daemon host")
             }
@@ -356,6 +392,9 @@ func makeSessionHandlers(
             }
             let targetKind = AgentKind(rawValue: kindStr)
             let note = params["note"]?.stringValue
+            // crow#1805: a handoff replaces the locked primary's agent and
+            // types a handoff prompt into the new one.
+            try lockRefusal("crow handoff-agent on the primary Manager", id, devRoot: devRoot)
             guard let sessionService else {
                 throw DaemonRPCError.applicationError("Agent handoff requires tmux on the daemon host")
             }
@@ -904,36 +943,14 @@ func makeSessionHandlers(
             }
             return ["preview": .string(preview)]
         },
-        // Visible-pane ANSI snapshots for the session grid (CROW-1153). Batch
-        // so a 16-cell wall is one RPC, not sixteen; capped at the grid page
-        // size. Best-effort per id — a missing pane is `null`, not an error.
-        "list-session-terminal-snapshots": { params in
-            let rawIDs = params["session_ids"]?.arrayValue ?? []
-            let ids = rawIDs.compactMap { $0.stringValue.flatMap(UUID.init(uuidString:)) }
-                .prefix(16)
-            guard let cockpit else {
-                var empty: [String: JSONValue] = [:]
-                for id in ids { empty[id.uuidString] = .null }
-                return ["snapshots": .object(empty)]
-            }
-            var snapshots: [String: JSONValue] = [:]
-            for id in ids {
-                let windowIndex: Int? = await MainActor.run {
-                    appState.terminalWatchWindowIndex(for: id)
-                }
-                guard let index = windowIndex,
-                      let pane = cockpit.snapshotPane(windowIndex: index) else {
-                    snapshots[id.uuidString] = .null
-                    continue
-                }
-                snapshots[id.uuidString] = .object([
-                    "snapshot": .string(pane.snapshot),
-                    "cols": .int(pane.cols),
-                    "rows": .int(pane.rows),
-                ])
-            }
-            return ["snapshots": .object(snapshots)]
-        },
     ]
     return handlers
+}
+
+/// ``PrimaryManagerLock/refuse(_:sessionID:devRoot:)`` as the daemon's
+/// application error (crow#1805).
+private func lockRefusal(_ action: String, _ sessionID: UUID?, devRoot: String) throws {
+    if PrimaryManagerLock.applies(to: sessionID, devRoot: devRoot) {
+        throw DaemonRPCError.applicationError(PrimaryManagerLock.message(action))
+    }
 }

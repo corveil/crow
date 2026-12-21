@@ -174,6 +174,7 @@ public enum ParityLedger {
         "corveil-deselect-org",
         "corveil-detect-gateways",
         "corveil-link-gateway",
+        "machine-set-label",
         "notifications-add-sound",
         "skin-add",
         "page-register",
@@ -257,6 +258,14 @@ public enum ParityLedger {
         // latches on a stuck PR and re-evaluates it, under the same guards as
         // `set_session_status`. No agent runs.
         .write("retry-auto-merge", cli: "retry-auto-merge", mcp: .write(scope: .sessionsStatus)),
+        // crow#1817, behind the `session.autonomy` trial flag: the one merge
+        // gate the watcher, Merge PR and the CI queue share (read-only), the
+        // session's full-send / full-stop mode, and full-stop's pushback
+        // mechanics (the PR becomes a draft titled `WIP: …`). Not exported
+        // over MCP.
+        .read("merge-gate", cli: "merge-gate"),
+        .write("set-autonomy", cli: "set-autonomy"),
+        .write("mark-wip", cli: "mark-wip"),
 
         // Metadata & links
         .write("set-ticket", cli: "set-ticket"),
@@ -363,6 +372,9 @@ public enum ParityLedger {
         // Deterministic `/crow-workspace <url>` in crowd (crow#1803). Not on
         // MCP yet: #1802 routes `start_work` through it behind a flag.
         .write("start-work", cli: "start-work"),
+        // The deterministic dispatch log the locked primary Manager's view
+        // reads (crow#1805).
+        .read("list-dispatch-log", cli: "dispatch-log"),
         // `create-manager --runtime terminal|sdk` (crow#1634) is a param of
         // the same verb.
         .write("create-manager", cli: "create-manager", mcp: .write(scope: .sessionsSpawn)),
@@ -412,14 +424,6 @@ public enum ParityLedger {
                 Web session-switcher preview: best-effort tmux pane tail for the \
                 highlighted card (CROW-976). No CLI verb — the switcher is \
                 browser-only and fetches on demand.
-                """),
-        .read(
-            "list-session-terminal-snapshots",
-            noCLI: """
-                Web session-grid snapshots (CROW-1153): a batch of capture-pane \
-                visible frames for up to 16 cells. No CLI verb — the grid is a \
-                browser watch wall and polling a pane from a shell is `tmux \
-                capture-pane`.
                 """),
 
         // Settings
@@ -627,6 +631,14 @@ public enum ParityLedger {
         // key prefixes; the write authors a credential into the connection).
         .read("corveil-detect-gateways", cli: "corveil detect-gateways"),
         .write("corveil-link-gateway", cli: "corveil link-gateway"),
+
+        // crow#1821: this machine's identity. `machine-get` is un-gated on
+        // `/rpc` (no secret: destinations are named by base URL and
+        // workspaces), so Settings → Integrations shows it in any browser.
+        // `machine-set-label` is local-only, like the Corveil connection
+        // verbs. Neither is exported over MCP.
+        .read("machine-get", cli: "machine show"),
+        .write("machine-set-label", cli: "machine label"),
 
         // Jobs
         .read("job-list", cli: "job list"),
@@ -1157,6 +1169,7 @@ public enum ParityLedger {
         .field("workspaces[].excludeReviewRepos", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].mergeWithoutReviewRepos", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].selfReviewRepos", read: "workspace get", write: "workspace edit"),
+        .field("workspaces[].fullSendRepos", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].crossModelReview", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].customInstructions", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].reviewInstructions", read: "workspace get", write: "workspace edit"),

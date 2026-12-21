@@ -195,12 +195,19 @@ func makeEngineSessionHandlers(
                     // times only, no transcript text.
                     "context": SessionContextReport.json(contextHit, largeThreshold: largeThreshold),
                 ]
+                // The session that spawned this one (crow#1820), whether or not
+                // that session still exists; null when none was recorded.
+                result["parent_session_id"] = s.parentSessionID.map { .string($0.uuidString) } ?? .null
                 // Did the agent's traffic reach the gateway, and has its
                 // transcript reached Corveil? Base URL, key ids/names, org names
                 // and text only (the same redaction line as above).
                 if let recording {
                     result["recording"] = recording.row(for: s, appState: capturedAppState)
                 }
+                // The session's merge mode (crow#1817), as on `list-sessions`.
+                result.merge(
+                    SessionAutonomyJSON.fields(for: s, appState: capturedAppState, config: recConfig),
+                    uniquingKeysWith: { _, new in new })
                 // Can the agent take input, and when did it last accept a
                 // prompt (CROW-1475)? One tmux read for the pane command.
                 result.merge(

@@ -111,11 +111,11 @@ Each PR carries `number`, `title`, `session` (`{id, name, status}`), `ready`, `r
 
 Every queued PR carries `crow:merge` (see the policy above). It is **ready** when all of the following hold:
 - open, and not a draft
-- `reviewDecision == APPROVED`
+- its review passes the merge gate's review rule: `crow merge-gate --pr <url>`, its `review` half (crow#1817). That is `reviewDecision == APPROVED` while the `session.autonomy` trial flag is off; with it on for the PR's session, a repo on a workspace's merge-without-review list also passes unreviewed, on the same conditions as Crow's auto-merge watcher, and a full-send session's PR passes only on an approval of its head with no review request pending, even when GitHub's decision reads APPROVED. Don't restate the rule: ask the verb.
 - `mergeable != CONFLICTING`
 - not held
 
-Otherwise `reasons` says why, for example `draft`, `not approved yet`, `changes requested`, `merge conflict`, or `held by the operator`. Not-ready PRs are re-checked on every advance.
+Otherwise `reasons` says why, for example `draft`, `not approved yet`, `changes requested`, `merge conflict`, or `held by the operator`, or the merge gate's own words for its review half. Not-ready PRs are re-checked on every advance.
 
 `run.state`, for a PR that carries `ci:full`:
 
@@ -190,7 +190,7 @@ The waits in steps 3 and 5 are up to 90 seconds each, so give this Bash call `ti
 `attempts[]` records each PR that was skipped, and why:
 
 - `not_ready`: it changed since `status`.
-- `approval_lost`: the update dismissed the approval. Another repo's ruleset may dismiss stale reviews, even though `corveil/corveil`'s doesn't.
+- `approval_lost`: the update dismissed the approval. Another repo's ruleset may dismiss stale reviews, even though `corveil/corveil`'s doesn't. A full-send session's PR always needs a fresh approval after an update: the update is a new head, and the merge gate counts only an approval of the head.
 - `update_failed`: `update-branch` failed, or the PR was still behind after it. **Put that PR on hold** (see **Queue file**) and tell the operator why. Otherwise an idle watcher fires `READY` on it straight away.
 - `label_failed`, `read_failed`: a GitHub write or read failed. Report it.
 

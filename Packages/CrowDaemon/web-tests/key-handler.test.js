@@ -415,10 +415,9 @@ async function main() {
     T.disarmSwitcherPrefix();
   }
 
-  // CROW-1163: Escape must keep reaching the PTY. The back-to-grid handler
-  // is a document listener that no-ops while #terminal contains focus; this
-  // pins that handleTerminalKey does not swallow Escape on the way through.
-  console.log('Escape is forwarded to the PTY (CROW-1163 must not steal it):');
+  // CROW-1163: Escape must keep reaching the PTY; this pins that
+  // handleTerminalKey does not swallow it on the way through.
+  console.log('Escape is forwarded to the PTY (CROW-1163):');
   {
     setup();
     const e = key('Escape');

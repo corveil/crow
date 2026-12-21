@@ -95,6 +95,13 @@ func makeCommandRouter(
     // the URL entry points answer with an application error instead of
     // typing into the primary. Production passes `makeLiveDispatcher`'s.
     dispatcher: DeterministicDispatcher? = nil,
+    // The dispatch log the primary Manager's locked view reads (crow#1805).
+    // Nil, the default: `list-dispatch-log` answers with an application error.
+    // Production passes `.live`, the one the dispatcher records into.
+    dispatchLog: DispatchLog? = nil,
+    // The machine heartbeat (crow#1821). Nil, the default: `machine-get`
+    // reports the id and label with no destinations.
+    machineHeartbeat: MachineHeartbeatService? = nil,
     fallback: CommandRouter? = nil
 ) -> CommandRouter {
     // First-wins on a key collision. Groups are disjoint today; the uniquing
@@ -124,6 +131,10 @@ func makeCommandRouter(
             jobScheduler: jobScheduler, sharedJobs: sharedJobs, tracker: tracker, devRoot: devRoot)
     ) { existing, _ in existing }
     handlers.merge(makeSharedJobHandlers(sharedJobs: sharedJobs, devRoot: devRoot)) { existing, _ in existing }
+    // crow#1817: session merge modes and the shared merge gate.
+    handlers.merge(
+        makeAutonomyHandlers(appState: appState, sessionService: sessionService, tracker: tracker, devRoot: devRoot)
+    ) { existing, _ in existing }
     handlers.merge(
         makeTodoHandlers(
             appState: appState, store: store, sessionService: sessionService, devRoot: devRoot,
@@ -163,7 +174,9 @@ func makeCommandRouter(
     handlers.merge(makeAgentEventsHandlers(store: agentEventStore, appState: appState)) { existing, _ in existing }
     handlers.merge(makeCIQueueHandlers(controller: ciQueue, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeFlagHandlers(appState: appState, store: store, devRoot: devRoot)) { existing, _ in existing }
+    handlers.merge(makeMachineHandlers(heartbeat: machineHeartbeat, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeWebDiagHandlers(log: webDiag)) { existing, _ in existing }
     handlers.merge(makeStartWorkHandlers(devRoot: devRoot)) { existing, _ in existing }
+    handlers.merge(makeDispatchLogHandlers(log: dispatchLog, devRoot: devRoot)) { existing, _ in existing }
     return CommandRouter(handlers: handlers, fallback: fallback)
 }

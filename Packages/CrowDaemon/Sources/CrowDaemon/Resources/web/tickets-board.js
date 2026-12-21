@@ -241,6 +241,7 @@ function ticketCard(i) {
   }
 
   if (i.labels && i.labels.length) card.appendChild(labelPills(i.labels));
+  if (i.dispatch_error && !i.linked_session_id) card.appendChild(dispatchErrorNote(i.dispatch_error));
   const foot = el('div', 'card-foot');
   const statusPill = el('span', 'status-pill', i.project_status);
   statusPill.style.color = sc;
@@ -276,6 +277,26 @@ function ticketCard(i) {
   foot.appendChild(actions);
   card.appendChild(foot);
   return card;
+}
+
+// crow#1806: a deterministic dispatch of this ticket failed after its Start
+// Working click was answered. Says where setup stopped and, when crowd opened
+// a fallback Manager to finish it, links that Manager. Start Working stays
+// available below, so a retry is one click.
+function dispatchErrorNote(d) {
+  const note = el('div', 'card-dispatch-error');
+  note.appendChild(el('span', 'card-dispatch-error-text',
+    'Setup failed at ' + (d.step || '?') + ': ' + (d.message || '')));
+  if (d.fallback_manager_id) {
+    const go = el('button', 'action-btn', 'Go to ' + (d.fallback_manager_name || 'Manager'));
+    go.type = 'button';
+    go.title = 'Crow opened this Manager to finish the setup';
+    go.onclick = (e) => { e.stopPropagation(); selectSession(d.fallback_manager_id); };
+    note.appendChild(go);
+  } else if (d.no_fallback_reason) {
+    note.appendChild(el('span', 'card-dispatch-error-why', 'No session was created: ' + d.no_fallback_reason + '.'));
+  }
+  return note;
 }
 
 // #751: an anchor styled as an action button that opens a URL in a new tab

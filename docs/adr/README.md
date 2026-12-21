@@ -40,7 +40,7 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 | 0001 | [tmux as the sole terminal backend](./0001-tmux-only-terminal-backend.md) | Accepted (amended by 0035) | 2026-05-25 |
 | 0002 | [Unix-socket CLI ↔ app architecture](./0002-unix-socket-cli-architecture.md) | Accepted | 2026-05-25 |
 | 0003 | [Worktree-per-task model](./0003-worktree-per-task-model.md) | Accepted | 2026-05-25 |
-| 0004 | [Manager session launches in auto-permission mode by default](./0004-manager-auto-permission-mode.md) | Accepted | 2026-05-25 |
+| 0004 | [Manager session launches in auto-permission mode by default](./0004-manager-auto-permission-mode.md) | Accepted (premise amended by 0041) | 2026-05-25 |
 | 0005 | [TaskBackend and CodeBackend protocols](./0005-task-and-code-backend-protocols.md) | Accepted | 2026-06-07 |
 | 0006 | [xterm.js terminal renderer (Intel support)](./0006-universal-macos-binary.md) | Accepted | 2026-07-01 |
 | 0007 | [Swift CI runs on Linux, not macOS](./0007-linux-ci-swift.md) | Accepted | 2026-07-10 |
@@ -58,7 +58,7 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 | 0019 | [MCP is a third client, not a mirror of the RPC surface](./0019-read-only-mcp-server.md) | Accepted | 2026-08-13 |
 | 0020 | [Corveil is a first-class integration, not a manual gateway](./0020-first-class-corveil-integration.md) | Accepted | 2026-08-27 |
 | 0021 | [Signed + notarized macOS CLI releases](./0021-signed-notarized-macos-releases.md) | Accepted | 2026-08-28 |
-| 0022 | [Session grid cells are read-only capture-pane snapshots](./0022-session-grid-snapshots.md) | Accepted | 2026-08-28 |
+| 0022 | [Session grid cells are read-only capture-pane snapshots](./0022-session-grid-snapshots.md) | Superseded (grid retired, [crow#1857](https://github.com/corveil/crow/issues/1857)) | 2026-08-28 |
 | 0023 | [Managed / design-partner workspaces default gateway binding + log-sync on](./0023-managed-workspace-defaults.md) | Accepted | 2026-09-01 |
 | 0024 | [Crow.app ships crowd as a Tauri sidecar](./0024-tauri-sidecar-app.md) | Accepted | 2026-09-02 |
 | 0025 | [Auto-download the corveil CLI from corveil-releases](./0025-auto-download-corveil-cli.md) | Accepted | 2026-09-10 |
@@ -77,3 +77,4 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 | 0038 | [Decisions made on a decision page are recorded in Corveil](./0038-decisions-recorded-in-corveil.md) | Accepted | 2026-12-11 |
 | 0039 | [A thread needs no ticket, and a ticket still needs a diagnosis](./0039-a-thread-needs-no-ticket.md) | Accepted | 2026-12-20 |
 | 0040 | [Judgment in skills, mechanics in crowd](./0040-judgment-in-skills-mechanics-in-crowd.md) | Accepted | 2026-12-20 |
+| 0041 | [Deterministic dispatch: a ticket URL becomes a session in crowd, and the primary Manager is not a dispatch target](./0041-deterministic-dispatch-primary-manager-not-a-target.md) | Accepted (experimental) | 2026-12-20 |

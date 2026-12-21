@@ -84,15 +84,6 @@ function paintHeader(s, ifChanged) {
 
 function buildHeader(root, s) {
   const top = el('div', 'detail-top');
-  if (sessionCameFromGrid) {
-    const back = el('button', 'back-to-grid', '‹ Grid');
-    back.type = 'button';
-    // Don't teach Esc when the switcher's esc+tab prefix owns that key.
-    back.title = switcherOwnsEscapePrefix() ? 'Back to grid' : 'Back to grid (Esc)';
-    back.setAttribute('aria-label', 'Back to grid');
-    back.onclick = () => returnToGridFromSession();
-    top.appendChild(back);
-  }
   const nameEl = el('div', 'detail-name', s.name);
   nameEl.title = 'Double-click to rename';
   nameEl.ondblclick = () => renameSession(s.id, s.name);

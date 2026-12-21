@@ -28,7 +28,6 @@ function selectBoard(key) {
   document.getElementById('tabbar').innerHTML = '';
   renderSidebar();
   renderBoard();       // instant paint (may be stale/empty)…
-  if (key === 'grid') return;
   refreshBoard(key); // …then refresh from the app
 }
 
@@ -40,6 +39,7 @@ async function refreshBoard(key) {
   const method = key === 'tickets' ? 'list-tickets'
     : key === 'reviews' ? 'list-reviews'
     : key === 'scratch' ? 'todo-list'
+    : key === 'dispatch-log' ? 'list-dispatch-log'
     : 'get-scorecard';
   let data;
   try { data = await rpc(method); } catch (_) {
@@ -64,12 +64,6 @@ async function refreshBoard(key) {
 
 function renderBoard() {
   const root = document.getElementById('board');
-  if (selectedBoard === 'grid') {
-    renderSessionGrid(root);
-    return;
-  }
-  leaveGridView();
-  root.classList.remove('session-grid-board');
   // The Inbox keeps its cards across renders, so a half-typed answer
   // survives a poll (inbox.js).
   if (selectedBoard === 'inbox') { renderInboxBoard(root); return; }
@@ -78,6 +72,7 @@ function renderBoard() {
   else if (selectedBoard === 'reviews') renderReviewBoard(root);
   else if (selectedBoard === 'scorecard') renderScorecard(root);
   else if (selectedBoard === 'scratch') renderScratchBoard(root);
+  else if (selectedBoard === 'dispatch-log') renderDispatchLogBoard(root);
 }
 
 // -- shared card helpers --

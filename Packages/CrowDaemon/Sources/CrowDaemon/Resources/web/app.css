@@ -101,6 +101,21 @@ body {
   font-size: 10px; font-weight: 700; letter-spacing: 0.5px; cursor: pointer;
 }
 .divider-selall:hover { color: var(--accent); border-color: var(--accent); }
+/* The Working shelf's heading (crow#1819): the whole label folds the section.
+   It reads as the other dividers, with a chevron and a count. */
+.shelf-toggle {
+  flex: 1 1 auto; display: flex; align-items: center; gap: 6px; min-width: 0;
+  background: none; border: 0; padding: 0; margin: 0; cursor: pointer;
+  color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; text-align: left;
+}
+.shelf-toggle:hover { color: var(--accent); }
+.shelf-toggle:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.shelf-chevron { flex: 0 0 auto; width: 10px; }
+.shelf-toggle .divider-label { flex: 0 1 auto; }
+.shelf-count {
+  flex: 0 0 auto; font-variant-numeric: tabular-nums; letter-spacing: 0;
+  border: 1px solid var(--border-subtle); border-radius: 8px; padding: 0 6px;
+}
 .session-row.selecting { display: flex; align-items: flex-start; gap: 8px; }
 /* Circular multi-select checkboxes (sidebar) — native input kept for
    keyboard/a11y; appearance stripped so the control reads as a circle (CROW-614). */
@@ -229,7 +244,6 @@ body.mgr-reordering, body.mgr-reordering * { cursor: grabbing; }
 .agent { color: var(--accent); font-size: 12px; }
 .name { color: var(--text-primary); font-weight: 600; font-size: 13px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lock { font-size: 10px; opacity: 0.7; }
-.row-pin { color: var(--accent-muted); display: inline-flex; }
 .subtle { color: var(--text-secondary); font-size: 11px; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meta { color: var(--text-muted); font-size: 11px; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meta-agent:hover { color: var(--accent); }
@@ -353,25 +367,6 @@ body.mgr-reordering, body.mgr-reordering * { cursor: grabbing; }
 #detail-header:empty { display: none; }
 .detail-top { display: flex; align-items: baseline; gap: 12px; }
 .detail-name { color: var(--accent); font-size: 18px; font-weight: 700; letter-spacing: -0.03em; }
-/* CROW-1163: visible back-to-grid control when the session was opened from
-   a grid cell. Quiet chrome, not an action-btn — it sits next to the name. */
-.back-to-grid {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 0 auto;
-  margin: 0;
-  padding: 2px 8px 2px 6px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-  font-family: inherit;
-  line-height: 1.3;
-  cursor: pointer;
-}
-.back-to-grid:hover { color: var(--text-primary); border-color: var(--border-strong); }
 .status-badge {
   margin-left: auto;
   padding: 2px 10px;
@@ -899,6 +894,16 @@ body.update-banner-visible #back-to-sidebar {
 }
 .card-desc-toggle:hover { text-decoration: underline; }
 
+/* crow#1806: a failed deterministic dispatch on its ticket row. */
+.card-dispatch-error {
+  margin-top: 7px; padding: 6px 9px; border-radius: 6px; font-size: 12px; line-height: 1.4;
+  color: var(--red); border: 1px solid color-mix(in srgb, var(--red) 40%, transparent);
+  background: color-mix(in srgb, var(--red) 8%, var(--bg-card));
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+}
+.card-dispatch-error-text { overflow-wrap: anywhere; flex: 1 1 200px; }
+.card-dispatch-error-why { color: var(--text-secondary); flex-basis: 100%; }
+
 /* #751 right-aligned action cluster. Overrides the single-button margin rule
    (.card-foot .action-btn) so multiple buttons group together on the right. */
 .card-actions { margin-left: auto; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -1274,14 +1279,15 @@ button.scratch-link:hover { border-color: var(--blue); }
 .tk-dot { width: 7px; height: 7px; border-radius: 50%; }
 .tk-n { font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
-/* Left-column nav rows (CROW-917 / CROW-1237 / CROW-1241): Grid · Scorecard, then
-   Reviews · Scratch, then the full-width Manager pill. Each .nav-pills-row is
-   its own non-wrapping flex line so groups never reflow; the "+" and Select
-   buttons live in the right icon column. Four pills on one row ellipsized.
+/* Left-column nav rows (CROW-917 / CROW-1237 / CROW-1241 / crow#1857): two
+   pills a row, Scorecard · Reviews, Scratch · Inbox, then Manager; a lone last
+   pill spans its row. Each .nav-pills-row is its own non-wrapping flex line so
+   groups never reflow; the "+" and Select buttons live in the right icon
+   column. Four pills on one row ellipsized.
    Equal boxes: `flex: 1 1 0` shares leftover width (not content-sized `auto`,
-   which let Scorecard outgrow Grid and a Reviews/Scratch badge steal from its
-   neighbor). Shared `min-height` keeps both 2×2 rows the same height so a badge
-   sits inside without changing the box. */
+   which let Scorecard outgrow its neighbor and a Reviews/Scratch badge steal
+   from the pill beside it). Shared `min-height` keeps the rows the same height
+   so a badge sits inside without changing the box. */
 .nav-pills-row { display: flex; gap: 6px; }
 .nav-pills-row > .nav-pill { flex: 1 1 0; min-width: 0; min-height: 32px; }
 .nav-pill {
@@ -2150,93 +2156,6 @@ select.text-prompt-input { cursor: pointer; }
 .score-empty-title { font-size: 16px; font-weight: 600; color: var(--text-primary); }
 .score-empty-msg { font-size: 13px; max-width: 460px; line-height: 1.5; }
 
-/* ---- Session grid (CROW-1153) ---- */
-#app.board-active #board.session-grid-board {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  padding: 10px 12px 12px;
-}
-.session-grid-board .board-head { flex: 0 0 auto; margin-bottom: 8px; }
-.grid-meta { color: var(--text-secondary); font-size: 12px; }
-.grid-pager { display: flex; align-items: center; gap: 8px; }
-.grid-page-label { color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
-.session-grid {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: grid;
-  gap: 8px;
-  grid-template-columns: repeat(var(--grid-cols, 2), minmax(0, 1fr));
-  grid-template-rows: repeat(var(--grid-rows, 2), minmax(0, 1fr));
-}
-.grid-cell {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  background: var(--bg-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  overflow: hidden;
-}
-.grid-cell.pinned { border-color: var(--accent-line); }
-.grid-cell-head {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  background: var(--bg-surface);
-  border-bottom: 1px solid var(--border-subtle);
-  min-width: 0;
-}
-.grid-cell-dot {
-  width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto;
-}
-.grid-cell-dot.pulse { animation: crow-pulse 1.5s ease-in-out infinite; }
-.grid-cell-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  background: none; border: 0; padding: 0;
-  color: var(--accent);
-  font: inherit; font-weight: 700; font-size: 12px;
-  text-align: left; cursor: pointer;
-}
-.grid-cell-name:hover { color: var(--text-primary); }
-.grid-cell-badge {
-  flex: 0 0 auto;
-  font-size: 10px; font-weight: 700;
-  text-transform: uppercase; letter-spacing: 0.4px;
-}
-.grid-cell-actions { display: flex; align-items: center; gap: 2px; flex: 0 0 auto; }
-.grid-cell-btn {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 22px; height: 22px; padding: 0;
-  border-radius: 5px; cursor: pointer;
-  background: transparent; border: 1px solid transparent;
-  color: var(--text-secondary);
-}
-.grid-cell-btn:hover { color: var(--accent); border-color: var(--border-subtle); }
-.grid-cell-btn.on { color: var(--accent); }
-.grid-term {
-  flex: 1 1 auto;
-  min-height: 0;
-  position: relative;
-  overflow: hidden;
-  background: var(--term-bg);
-  cursor: pointer;
-}
-.grid-term-host {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  overflow: hidden;
-}
-.grid-term-host .xterm { pointer-events: none; }
-
 /* ---- Chat view (chat.js) ----
    Replaces #tabbar + #terminal-wrap while active. #chat-log is a plain
    overflow container, so scrolling is the browser's own (momentum, no
@@ -2729,3 +2648,25 @@ select.text-prompt-input { cursor: pointer; }
 .chat-meter.open .chat-meter-detail { display: block; }
 @media (hover: hover) { .chat-meter:hover .chat-meter-detail { display: block; } }
 @media (prefers-reduced-motion: reduce) { .chat-meter-ring .fill { transition: none; } }
+
+/* The locked primary Manager's dispatch log (crow#1805, dispatch-log.js). */
+.dispatch-log { display: flex; flex-direction: column; gap: 8px; }
+.dispatch-entry {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--green);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+  min-width: 0;
+}
+.dispatch-entry.error { border-left-color: var(--red); }
+.dispatch-entry-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.dispatch-status { font-weight: 700; flex: 0 0 auto; }
+.dispatch-entry.ok .dispatch-status { color: var(--green); }
+.dispatch-entry.error .dispatch-status { color: var(--red); }
+.dispatch-url { color: var(--text-secondary); overflow-wrap: anywhere; min-width: 0; }
+.dispatch-entry-meta { display: flex; gap: 10px; color: var(--text-muted); font-size: 12px; margin-top: 2px; }
+.dispatch-entry-detail { margin-top: 4px; color: var(--text-secondary); }
+.dispatch-message { color: var(--text-muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+.dispatch-session-link { color: var(--accent); }

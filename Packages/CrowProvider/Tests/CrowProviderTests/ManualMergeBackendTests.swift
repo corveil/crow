@@ -65,6 +65,40 @@ final class ManualMergeBackendTests: XCTestCase {
         XCTAssertTrue(GitHubCodeBackend.mergeSnapshotQuery.contains("latestReviews(first: 20) { nodes { state } }"))
     }
 
+    /// crow#1817 review round 4: the commit each approval was given on, so a
+    /// full-send merge counts only an approval of the head. Other states and
+    /// nodes without a commit add nothing.
+    func testParseMergeSnapshotReadsTheCommitEachApprovalWasGivenOn() throws {
+        let json = """
+        {"data":{"repository":{"squashMergeAllowed":true,
+          "pullRequest":{"number":7,"state":"OPEN","headRefOid":"def5678def5678",
+            "latestReviews":{"nodes":[{"state":"APPROVED"},{"state":"CHANGES_REQUESTED"}]},
+            "reviewAuthors":{"nodes":[
+              {"author":{"login":"ada"},"state":"APPROVED","commit":{"oid":"abc1234abc1234"}},
+              {"author":{"login":"bob"},"state":"CHANGES_REQUESTED","commit":{"oid":"def5678def5678"}},
+              {"author":{"login":"cy"},"state":"APPROVED","commit":null}
+            ]}}}}}
+        """
+        XCTAssertEqual(try GitHubCodeBackend.parseMergeSnapshot(json).approvedCommitOids, ["abc1234abc1234"])
+        XCTAssertTrue(GitHubCodeBackend.mergeSnapshotQuery.contains(
+            "reviewAuthors: latestReviews(first: 20) { nodes { author { login } state commit { oid } } }"))
+    }
+
+    func testTheViewerQueryReadsTheCommitEachReviewWasGivenOn() {
+        XCTAssertTrue(GitHubCodeBackend.monitoredViewerPRsQuery.contains(
+            "latestReviews(first: 20) { nodes { author { login } state submittedAt commit { oid } } }"))
+        let node: [String: Any] = [
+            "number": 1, "url": "https://github.com/a/b/pull/1", "state": "OPEN", "headRefOid": "def5678",
+            "repository": ["nameWithOwner": "a/b"],
+            "latestReviews": ["nodes": [
+                ["author": ["login": "ada"], "state": "APPROVED", "commit": ["oid": "abc1234"]],
+                ["author": ["login": "bob"], "state": "APPROVED", "commit": ["oid": "def5678"]],
+                ["author": ["login": "cy"], "state": "COMMENTED", "commit": ["oid": "0000000"]],
+            ]],
+        ]
+        XCTAssertEqual(GitHubCodeBackend.parsePRNode(node)?.approvedCommitOids, ["abc1234", "def5678"])
+    }
+
     func testHeadMatchesFullOrAbbreviatedPrefixOnly() {
         let snap = PRMergeSnapshot(number: 7, url: "u", state: "OPEN", headRefOid: "abc1234def5678")
         XCTAssertTrue(snap.headMatches("abc1234def5678"))

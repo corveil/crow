@@ -210,7 +210,7 @@ Working on the desktop shell or the web UI? See [docs/development.md](docs/devel
 The left rail groups your work:
 
 - **Tickets** — Assigned issues grouped by project board status (Backlog, Ready, In Progress, In Review, Done in last 24h). Click a status to filter.
-- **Manager** — A persistent Claude Code terminal for orchestrating work. Use `/crow-workspace` here to create new sessions. Launches in `--permission-mode auto` by default so orchestration commands (`crow`, `gh`, `git`) skip per-call approval (recent Claude Code versions can still prompt once for a file read outside your dev root); opt out via Settings → Automation → Manager Terminal.
+- **Manager** — A persistent Claude Code terminal for orchestrating work. Use `/crow-workspace` here to create new sessions; for one ticket URL it calls `crow start-work`, which sets the session up in `crowd` with no LLM. With the experimental [deterministic dispatch](docs/automation.md#deterministic-dispatch-experimental) on, the board, Scratch, MCP and `crow:auto` dispatches skip the Manager entirely, and a failed one opens its own workspace-tagged Manager ([ADR 0041](docs/adr/0041-deterministic-dispatch-primary-manager-not-a-target.md)). Launches in `--permission-mode auto` by default so orchestration commands (`crow`, `gh`, `git`) skip per-call approval (recent Claude Code versions can still prompt once for a file read outside your dev root); opt out via Settings → Automation → Manager Terminal.
 - **Active Sessions** — One per work context. Shows repo, branch, issue/PR badges with pipeline and review status.
 - **Completed Sessions** — Sessions whose PRs have been merged or issues closed.
 
@@ -230,7 +230,7 @@ Or use natural language:
 /crow-workspace "add authentication to the acme-api API"
 ```
 
-This will:
+A single ticket URL runs `crow start-work` and reports the session it made. Natural language, or a `start-work` that fails, goes through the skill's full flow. Either way it will:
 
 1. Create a git worktree with a feature branch
 2. Create a session with ticket metadata

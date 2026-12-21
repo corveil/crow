@@ -284,6 +284,8 @@ public struct TodoExplore: ParsableCommand {
         var params: [String: JSONValue] = ["todo_id": .string(id)]
         if let agent { params["agent_kind"] = .string(agent) }
         if let workspace { params["workspace"] = .string(workspace) }
+        // The Manager it opens records this session as its parent (crow#1820).
+        if let caller = callerSession(ProcessInfo.processInfo.environment) { params["from_session"] = caller }
         printJSON(try rpc("todo-explore", params: params, timeoutSeconds: 90))
     }
 }
@@ -316,6 +318,8 @@ public struct TodoTicket: ParsableCommand {
         var params: [String: JSONValue] = ["todo_id": .string(id)]
         if let agent { params["agent_kind"] = .string(agent) }
         if let workspace { params["workspace"] = .string(workspace) }
+        // The Manager it opens records this session as its parent (crow#1820).
+        if let caller = callerSession(ProcessInfo.processInfo.environment) { params["from_session"] = caller }
         printJSON(try rpc("todo-ticket", params: params, timeoutSeconds: 90))
     }
 }

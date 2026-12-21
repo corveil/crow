@@ -420,9 +420,10 @@ final class PRStatusController {
     /// gates, because the agent never had a chance to run.
     private func isManagedTerminalIdle(sessionID: UUID) -> Bool {
         // An SDK session's agent runs in a detached runner, not a pane: a
-        // live runner is its launched agent (#1621).
+        // live runner is its launched agent (#1621), and so is a parked one
+        // (crow#1818), which the prompt starts again.
         if let sdk = sdkRuntimeState(sessionID: sessionID) {
-            guard case .published(let runtime) = sdk, runtime.runnerIsLive else { return false }
+            guard case .published(let runtime) = sdk, runtime.agentTakesInput else { return false }
             return runtime.activity == .idle || runtime.activity == .done
         }
         guard let managedTerminal = appState.terminals(for: sessionID).first(where: { $0.isManaged }) else {

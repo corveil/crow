@@ -265,6 +265,8 @@ final class FakeStartWorkIO: @unchecked Sendable {
     var gitAnswers: [String: Result<String, StartWorkIOError>] = [:]
 
     private(set) var setupCalls: [[String]] = []
+    /// The environment each setup.sh run got over crowd's (crow#1820).
+    private(set) var setupEnvs: [[String: String]] = []
     private(set) var gitCalls: [(args: [String], cwd: String)] = []
     private(set) var fetchedWithComments: [Bool] = []
     private(set) var fetchedHosts: [String] = []
@@ -272,6 +274,7 @@ final class FakeStartWorkIO: @unchecked Sendable {
 
     /// The `n`th setup.sh argv, or [] when there was none.
     func call(_ n: Int) -> [String] { with { setupCalls.indices.contains(n) ? setupCalls[n] : [] } }
+    func env(_ n: Int) -> [String: String] { with { setupEnvs.indices.contains(n) ? setupEnvs[n] : [:] } }
 
     func with<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
 
@@ -298,9 +301,10 @@ final class FakeStartWorkIO: @unchecked Sendable {
                     return self.gitAnswers[args.joined(separator: " ")] ?? .failure(StartWorkIOError("no answer"))
                 }
             },
-            runSetup: { _, args, _ in
+            runSetup: { _, args, env, _ in
                 self.with {
                     self.setupCalls.append(args)
+                    self.setupEnvs.append(env)
                     let out = self.setupResults.isEmpty ? "" : self.setupResults.removeFirst()
                     return StartWorkSetupRun(exitCode: out.contains("\"ok\"") ? 0 : 1, stdout: out, stderr: "[setup.sh] log")
                 }
@@ -359,6 +363,22 @@ struct StartWorkRunnerTests {
         #expect(prompt.contains("OUTSIDER TEXT"))  // attended: every comment
         #expect(prompt.contains("## Custom Instructions\n\nAsk dana to review."))
         #expect(fake.viewerReads == 0)
+    }
+
+    /// crow#1820: setup.sh's `crow new-session` sends `$CROW_SESSION_ID` as
+    /// the new session's caller. crowd sets it every time: to the session that
+    /// ran `crow start-work`, or blank, so a variable crowd inherited can't
+    /// leak in as a parent.
+    @Test func setupRunsWithTheCallerAsItsSession() async {
+        let caller = UUID()
+        let inside = FakeStartWorkIO()
+        inside.setupResults = [Self.ok]
+        _ = await runner(inside).run(StartWorkRequest(url: Self.url, callerSessionID: caller))
+        #expect(inside.env(0) == ["CROW_SESSION_ID": caller.uuidString])
+        let dispatched = FakeStartWorkIO()
+        dispatched.setupResults = [Self.ok]
+        _ = await runner(dispatched).run(StartWorkRequest(url: Self.url))
+        #expect(dispatched.env(0) == ["CROW_SESSION_ID": ""])
     }
 
     @Test func unattendedFiltersCommentsInTheWrittenPrompt() async {
@@ -475,7 +495,8 @@ struct StartWorkRunnerTests {
         let result = await runner(fake).run(StartWorkRequest(url: Self.url))
         #expect(result["status"] == .string("error"))
         #expect(result["step"] == .string("git_worktree_add"))
-        #expect(result["partial"] == .object([:]))
+        // Past step 2, `partial` names the workspace (crow#1806).
+        #expect(result["partial"] == .object(["workspace": .string("Corveil")]))
         #expect(fake.setupCalls.count == 1)
         #expect(!fake.gitCalls.contains { $0.args == ["switch", "--detach"] })
     }
@@ -502,7 +523,7 @@ struct StartWorkRunnerTests {
         let result = await runner(fake).run(StartWorkRequest(url: Self.url))
         #expect(result["status"] == .string("error"))
         #expect(result["step"] == .string("add_worktree"))
-        #expect(result["partial"] == .object(["session_id": .string("S9")]))
+        #expect(result["partial"] == .object(["session_id": .string("S9"), "workspace": .string("Corveil")]))
         #expect(result["retries"] == .array([.string("partial-session")]))
         #expect(fake.setupCalls.count == 2)
         #expect(Self.value(fake.call(1), "--session-id") == "S9")
@@ -517,7 +538,7 @@ struct StartWorkRunnerTests {
         #expect(result == [
             "status": .string("error"), "step": .string("launch_agent"),
             "message": .string("claude binary not found at PATH or known locations"),
-            "partial": .object(["session_id": .string("S2")]), "retries": .array([]),
+            "partial": .object(["session_id": .string("S2"), "workspace": .string("Corveil")]), "retries": .array([]),
         ])
         #expect(fake.setupCalls.count == 1)
     }
@@ -604,6 +625,37 @@ struct StartWorkRunnerTests {
         fake.clones = [:]
         let result = await runner(fake).run(StartWorkRequest(url: Self.url))
         #expect(result["step"] == .string("resolve_workspace"))
+    }
+
+    /// crow#1861: the clone found through the workspace's worktrees is the
+    /// `--repo-path`; the new worktree still goes in the workspace folder.
+    @Test func aCloneFoundThroughWorktreesIsTheRepoPath() async {
+        let fake = FakeStartWorkIO()
+        fake.clones = ["/dev/Corveil": [StartWorkClone(
+            name: "acme-api", path: "/dev/elsewhere/acme-api",
+            remote: StartWorkRemote(host: "github.com", slug: "acme/api"),
+            found: .throughWorktrees(["/dev/Corveil/acme-api-12-old"]))]]
+        fake.setupResults = [Self.ok]
+        let result = await runner(fake).run(StartWorkRequest(url: Self.url))
+        #expect(result["status"] == .string("ok"))
+        let args = fake.call(0)
+        #expect(Self.value(args, "--workspace") == "Corveil")
+        #expect(Self.value(args, "--repo") == "acme-api")
+        #expect(Self.value(args, "--repo-path") == "/dev/elsewhere/acme-api")
+        #expect(Self.value(args, "--worktree-path") == "/dev/Corveil/acme-api-45-fix-tab-url-hash")
+    }
+
+    /// Review of #1862: a clone outside devRoot stops before setup.sh, which
+    /// would add a worktree that `crow add-worktree` then refuses.
+    @Test func aCloneOutsideDevRootStopsBeforeSetup() async {
+        let fake = FakeStartWorkIO()
+        fake.clones = ["/dev/Corveil": [StartWorkClone(
+            name: "acme-api", path: "/elsewhere/acme-api",
+            remote: StartWorkRemote(host: "github.com", slug: "acme/api"),
+            found: .throughWorktrees(["/dev/Corveil/acme-api-12-old"]))]]
+        let result = await runner(fake).run(StartWorkRequest(url: Self.url))
+        #expect(result["step"] == .string("resolve_workspace"))
+        #expect(fake.setupCalls.isEmpty)
     }
 
     @Test func aBadRuntimeIsRefused() async {

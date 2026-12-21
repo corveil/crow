@@ -200,6 +200,42 @@ public struct Session: Identifiable, Codable, Sendable {
     // written before it existed, and a wrong-typed value reads as nil.
     public var experimentOverrides: [String: Bool]?
 
+    // The session's merge mode (crow#1817): full-send or full-stop, set by
+    // `crow set-autonomy`, `new-session --autonomy` or the web menu. Read only
+    // through `SessionAutonomy.resolve`, which applies it while the
+    // `session.autonomy` trial flag is on and derives a default for a
+    // ticketless session that has none. Nil on every row written before it
+    // existed; a wrong-typed or unknown value reads as nil.
+    public var autonomy: SessionAutonomy?
+
+    // The mode whose contract (its seed) crowd last gave this session's agent
+    // (crow#1817). crowd delivers the seed when the resolved mode first
+    // applies or no longer matches this, so the agent hears each mode once,
+    // however the mode came about: `set-autonomy`, the web menu, or a
+    // ticketless session's default. Nil on every row written before it
+    // existed; a wrong-typed or unknown value reads as nil.
+    public var autonomySeeded: SessionAutonomy?
+
+    // When crowd parked this SDK session's idle runner (crow#1818, the
+    // `threads.idlePark` trial): it stopped the runner and its `claude` to
+    // free their memory, and the next input that must reach the agent starts
+    // a new runner on the same conversation. Kept here so a parked session
+    // still reads as parked after a crowd restart; cleared once a runner
+    // starts. Read it through ``isAgentParked``. Nil on every row written
+    // before it existed, and a wrong-typed value reads as nil.
+    public var agentParkedAt: Date?
+
+    // The session whose agent created this one (crow#1820): the Manager whose
+    // `/crow-workspace` made a work session, the session that ran `crow
+    // create-manager` or `crow start-review`, a stdio MCP caller's session.
+    // Set once at creation, only while the `threads.lineage` trial flag is on
+    // and only when the caller names a session that exists then
+    // (`SessionLineage.parent`); never changed afterwards. Nil for sessions
+    // the operator, the web UI or crowd's automations made, for every row
+    // written before it existed, and for any read as a wrong type. Deleting
+    // the parent leaves it in place: readers treat a parent that no longer
+    // exists as none.
+    public let parentSessionID: UUID?
     /// Most conversations `harnessConversationHistory` keeps. Older entries
     /// drop off the front; a Manager that clears this often has long since
     /// shipped (or given up on) the early ones.
@@ -223,6 +259,16 @@ public struct Session: Identifiable, Codable, Sendable {
     /// Whether this session is a Manager (orchestration) session. Managers run
     /// Claude Code in the devRoot and are excluded from PR/issue tracking.
     public var isManager: Bool { kind == .manager }
+
+    /// Whether crowd parked this SDK session's idle runner (crow#1818) and the
+    /// session is still open: it reads as idle, not exited, and any input that
+    /// must reach its agent, Crow's own prompts included, starts a new runner
+    /// on the same conversation. A completed or archived session keeps the
+    /// rules it had before parking existed, whatever ``agentParkedAt`` says,
+    /// and so does one moved back to the terminal runtime.
+    public var isAgentParked: Bool {
+        agentParkedAt != nil && agentRuntime == .sdk && status != .completed && status != .archived
+    }
 
     /// Short label for the session's ticket badge/chip, or `nil` when no ticket
     /// is attached. Jira tickets have no standalone numeric id, so prefer the
@@ -419,7 +465,11 @@ public struct Session: Identifiable, Codable, Sendable {
         workspaceID: UUID? = nil,
         harnessConversationHistory: [HarnessConversationRef] = [],
         launchedGateway: LaunchedGateway? = nil,
-        experimentOverrides: [String: Bool]? = nil
+        experimentOverrides: [String: Bool]? = nil,
+        autonomy: SessionAutonomy? = nil,
+        autonomySeeded: SessionAutonomy? = nil,
+        agentParkedAt: Date? = nil,
+        parentSessionID: UUID? = nil
     ) {
         self.id = id
         self.name = name
@@ -459,6 +509,10 @@ public struct Session: Identifiable, Codable, Sendable {
         self.harnessConversationHistory = harnessConversationHistory
         self.launchedGateway = launchedGateway
         self.experimentOverrides = experimentOverrides
+        self.autonomy = autonomy
+        self.autonomySeeded = autonomySeeded
+        self.agentParkedAt = agentParkedAt
+        self.parentSessionID = parentSessionID
     }
 
     /// Parse a GitHub PR URL (`https://github.com/<owner>/<repo>/pull/<number>`)
@@ -521,6 +575,11 @@ public struct Session: Identifiable, Codable, Sendable {
             [HarnessConversationRef].self, forKey: .harnessConversationHistory) ?? []
         launchedGateway = try container.decodeIfPresent(LaunchedGateway.self, forKey: .launchedGateway)
         experimentOverrides = (try? container.decodeIfPresent([String: Bool].self, forKey: .experimentOverrides)) ?? nil
+        autonomy = (try? container.decodeIfPresent(SessionAutonomy.self, forKey: .autonomy)) ?? nil
+        autonomySeeded = (try? container.decodeIfPresent(SessionAutonomy.self, forKey: .autonomySeeded)) ?? nil
+        agentParkedAt = (try? container.decodeIfPresent(Date.self, forKey: .agentParkedAt)) ?? nil
+        // Tolerant: absent or a wrong type reads as no parent (crow#1820).
+        parentSessionID = (try? container.decodeIfPresent(UUID.self, forKey: .parentSessionID)) ?? nil
         mcpWritesBlocked = try container.decodeIfPresent(Bool.self, forKey: .mcpWritesBlocked) ?? false
         // CROW-573 renamed `pinned` → `locked`. Prefer the new key, but fall
         // back to the legacy `pinned` key so sessions locked under CROW-569

@@ -776,6 +776,8 @@ public enum MCPToolCatalog {
         "ticket_title", "ticket_url", "ticket_state", "provider", "review_author",
         "org_goal", "repo", "branch", "worktree_path", "activity", "attention",
         "attention_since", "is_explore",
+        // The session that spawned it (crow#1820); null when none was recorded.
+        "parent_session_id",
         // Readiness for input (CROW-1475).
         "agent_state", "last_prompt_at", "agent_terminal_id",
         // Context size and cache state (CROW-1493).
@@ -784,6 +786,8 @@ public enum MCPToolCatalog {
         // sessions' rows don't, and `pick` copies only what a row has.
         "pending_request", "doing_now", "running_subagents", "background_tasks", "last_error_class",
         "working_since", "latest_run_completed_at", "unseen_completion",
+        // When crowd parked the session's idle runner (crow#1818).
+        "parked_at",
     ]
 
     /// Every `list-tickets` field except `body`.

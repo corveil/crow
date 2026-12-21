@@ -1,5 +1,6 @@
 import Foundation
 import CrowCore
+import CrowPersistence
 import CrowCodex
 import CrowGrok
 import CrowCursor
@@ -24,19 +25,29 @@ struct BackfillService: Sendable {
     /// Resolves an `op://…` reference to a secret (defaults to 1Password).
     let resolveSecret: @Sendable (String) -> String?
     let now: @Sendable () -> Date
+    /// The `machine_id` an upload carries (crow#1821): this machine's while
+    /// `machines.identity` is on, read from config at each upload; nil
+    /// otherwise. A transcript on this machine's disk ran here.
+    let machineID: @Sendable () -> String?
 
     init(
         devRoot: String,
         uploader: TranscriptUploader = TranscriptUploader(),
         validator: TicketValidator = TicketValidator(),
         resolveSecret: @escaping @Sendable (String) -> String? = { GatewayResolver.opRead($0) },
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        machineID: (@Sendable () -> String?)? = nil
     ) {
         self.devRoot = devRoot
         self.uploader = uploader
         self.validator = validator
         self.resolveSecret = resolveSecret
         self.now = now
+        self.machineID = machineID ?? {
+            guard let config = ConfigStore.loadConfig(devRoot: devRoot),
+                  ExperimentFlags.isOn(.machinesIdentity, in: config) else { return nil }
+            return MachineIdentityStore.shared.current().machineID
+        }
     }
 
     // MARK: - Scan
@@ -145,7 +156,8 @@ struct BackfillService: Sendable {
         let result = await uploader.upload(
             baseURL: upload.baseURL, apiKey: upload.apiKey,
             sessionUID: uid, harness: harness, kind: .sessionTranscript, format: format.artifactStamp,
-            transcript: transcript, metadata: metadata, agentSessionID: uid)
+            transcript: transcript, metadata: metadata, agentSessionID: uid,
+            machineID: machineID())
 
         let sha = LogSyncCollector.sha256Hex(transcript.data)
         let entry = LogSyncCollector.ledgerEntry(

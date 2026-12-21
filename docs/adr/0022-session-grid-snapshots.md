@@ -1,6 +1,6 @@
 # 0022 — Session grid cells are read-only capture-pane snapshots
 
-- **Status:** Accepted
+- **Status:** Superseded: the session grid was retired in [crow#1857](https://github.com/corveil/crow/issues/1857), and no ADR replaces it. The `#/grid` board, its pins and the `list-session-terminal-snapshots` RPC are gone; the session switcher's `get-session-terminal-preview` still captures a pane this way. Kept for history.
 - **Date:** 2026-08-28
 - **Deciders:** @danny, Cursor
 

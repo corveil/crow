@@ -179,21 +179,7 @@ extension StartWorkIO {
                     }
                 }
             },
-            listClones: { dir in
-                let fm = FileManager.default
-                guard let names = try? fm.contentsOfDirectory(atPath: dir) else { return [] }
-                return names.sorted().compactMap { name -> StartWorkClone? in
-                    guard !name.hasPrefix(".") else { return nil }
-                    let path = "\(dir)/\(name)"
-                    var isDir: ObjCBool = false
-                    // A main clone has a `.git` directory; a linked worktree a `.git` file.
-                    guard fm.fileExists(atPath: "\(path)/.git", isDirectory: &isDir), isDir.boolValue else { return nil }
-                    let origin = (try? String(contentsOfFile: "\(path)/.git/config", encoding: .utf8))
-                        .flatMap(StartWorkRemote.originURL(fromGitConfig:))
-                        .flatMap(StartWorkRemote.parse)
-                    return StartWorkClone(name: name, path: path, remote: origin)
-                }
-            },
+            listClones: { dir in StartWorkCloneScan.scan(dir) },
             readFile: { path in try? String(contentsOfFile: path, encoding: .utf8) },
             fileExists: { path in FileManager.default.fileExists(atPath: path) },
             writeFile: { path, contents in
@@ -204,8 +190,8 @@ extension StartWorkIO {
             git: { args, cwd in
                 await StartWorkProcess.output(["git", "-C", cwd] + args, cwd: cwd)
             },
-            runSetup: { script, args, cwd in
-                await StartWorkProcess.run(["bash", script] + args, cwd: cwd)
+            runSetup: { script, args, env, cwd in
+                await StartWorkProcess.run(["bash", script] + args, env: env, cwd: cwd)
             }
         )
     }

@@ -153,6 +153,22 @@ final class AutoMergeController {
     /// second retry of the same PR is refused while the first one runs.
     var retriesRunning: Set<String> = []
 
+    /// Full-send PRs crowd has labeled `crow:merge` (or found labeled) since
+    /// they were last a draft (crow#1817). Once per ready phase: if a person
+    /// takes the label off, crowd doesn't put it back until the PR has been a
+    /// draft again. In memory, so a restart may label it once more.
+    var fullSendLabeled: Set<String> = []
+    /// Consecutive failed full-send label adds per PR URL. Past
+    /// ``maxFullSendLabelFailures`` crowd stops trying until the PR is a
+    /// draft again.
+    var fullSendLabelFailures: [String: Int] = [:]
+    /// Full-stop sessions whose PR crowd is disarming right now (crow#1817).
+    var fullStopDisarming: Set<UUID> = []
+    /// Consecutive failed full-stop disarms per PR URL. Past
+    /// ``maxFullStopDisarmFailures`` crowd stops retrying until the
+    /// session's mode changes.
+    var fullStopDisarmFailures: [String: Int] = [:]
+
     /// How a targeted evaluation fetches its one PR. Tests replace it so a
     /// retry or `add-merge-label` pass can see a chosen PR without a provider.
     lazy var targetedPRFetch: @MainActor (String) async -> BoardPoller.StalePRFetchResult = { [unowned self] url in
@@ -173,6 +189,12 @@ final class AutoMergeController {
     /// rather than paying for a whole board poll.
     func applyAutoMerge(viewerPRs: [ViewerPR]) {
         let byURL = Dictionary(viewerPRs.map { ($0.url, $0) }, uniquingKeysWith: IssueTracker.mergePRRecords)
+
+        // A full-stop session's PR loses every path to an automated merge
+        // (crow#1817), however the session got to full-stop and whether or not
+        // the watcher is on: GitHub auto-merge Crow armed earlier would merge
+        // it with the watcher off too.
+        applyFullStopDisarms(byURL: byURL)
 
         guard owner.autoMergeWatcherEnabledProvider() else {
             // Durable, not silent: this exact early return is how the tmux-gated
@@ -204,6 +226,10 @@ final class AutoMergeController {
         autoUpdateBranchFailureCounts = autoUpdateBranchFailureCounts.filter {
             liveHeadKeys.contains($0.key)
         }
+
+        // Full-send sessions' ready PRs get `crow:merge` from crowd
+        // (crow#1817); the evaluation below merges them once the gate passes.
+        applyFullSendLabels(byURL: byURL)
 
         var enabledCount = 0
         var updateBranchCount = 0
@@ -275,6 +301,24 @@ final class AutoMergeController {
             appState.autoMergeState.removeValue(forKey: session.id)
             return AutoMergeOutcome()
         }
+        // The session's merge mode (crow#1817), nil unless `session.autonomy`
+        // is on for it. Full-stop is checked before everything else, latches
+        // included: whatever state the PR is in, Crow doesn't merge it.
+        let autonomy = owner.autonomy(for: session)
+        if autonomy?.mode == .stop {
+            if let pr = byURL[prLink.url], Self.hasAutoMergeLabel(pr: pr) {
+                publishAutoMergeVerdict(.fullStop, session: session, pr: pr)
+            } else {
+                appState.autoMergeState.removeValue(forKey: session.id)
+            }
+            let ref = byURL[prLink.url].map { "#\($0.number)" } ?? prLink.url
+            return AutoMergeOutcome(skip: "\(ref):\(AutoMergeSkipReason.fullStop.rawValue)")
+        }
+        let fullSend = autonomy?.mode == .send
+        // What counts as an approval, the same everywhere this PR's gate is
+        // asked: a full-send session's merge is held on the unattended rule
+        // (crow#1817), so its direct merge and its pending hint use it too.
+        let approval = MergeGateApproval.forMode(autonomy?.mode, otherwise: .decision)
         guard !autoMergeInFlight.contains(prLink.url) else {
             // A permanent outcome keeps its marker set on purpose — report
             // the reason it stopped, not the bare marker (review #787).
@@ -321,23 +365,29 @@ final class AutoMergeController {
         // else (CROW-1763, CROW-1767). With auto-merge allowed, `--auto` hands
         // the gates to GitHub, so `crow/review` holds those merges only if
         // branch protection requires it.
-        let mergeConfig = pr.repoAutoMergeAllowed == false ? owner.mergeWithoutReviewConfigProvider() : nil
+        //
+        // A full-send session (crow#1817) reads them whatever the repo allows:
+        // its merge is held on the whole merge gate, review rule included,
+        // before Crow arms anything.
+        let mergeConfig = pr.repoAutoMergeAllowed == false || fullSend
+            ? owner.mergeWithoutReviewConfigProvider() : nil
         let mergeWithoutReview = mergeConfig?.mergesWithoutReview(repoSlug: pr.repoNameWithOwner) ?? false
         let selfReview = mergeConfig?.selfReviews(repoSlug: pr.repoNameWithOwner) ?? false
         if Self.shouldDirectMerge(
-            pr: pr, session: session, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview) {
+            pr: pr, session: session, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview,
+            approval: approval) {
             // The repo forbids GitHub's auto-merge queue, so `--auto` can
             // never succeed here — but the PR is green and approved (or its
             // repo opted in to merging without review), which is exactly the
             // case that used to sit labeled forever (#888, CROW-1763).
-            if mergeWithoutReview && pr.reviewDecision != "APPROVED" {
+            if mergeWithoutReview && !Self.reviewGatePasses(pr: pr, mergeWithoutReview: false, approval: approval) {
                 CrowLog.automation(
                     "auto-merge: #\(pr.number) \(pr.repoNameWithOwner) is on a merge-without-review "
                     + "list — direct-merging without an approval"
                     + (selfReview ? " (crow/review passed on \(pr.headRefOid))" : ""))
             }
             autoMergeInFlight.insert(prLink.url)
-            runAttempt(prURL: prLink.url) { await $0.attemptDirectMerge(session: session, pr: pr) }
+            runAttempt(prURL: prLink.url) { await $0.attemptDirectMerge(session: session, pr: pr, pinHead: fullSend) }
             return AutoMergeOutcome(dispatch: .directMerge)
         }
         if Self.shouldUpdateBranchBeforeMerge(pr: pr, session: session) {
@@ -367,18 +417,59 @@ final class AutoMergeController {
             // PR before it ever had a chance to qualify for the fallback,
             // which is the case #888 exists to fix. Re-evaluated every poll.
             let optInCommand = Self.isGreenButUnreviewed(
-                pr: pr, session: session, mergeWithoutReview: mergeWithoutReview)
+                pr: pr, session: session, mergeWithoutReview: mergeWithoutReview, approval: approval)
                 ? Self.mergeWithoutReviewOptInCommand(repo: pr.repoNameWithOwner, config: mergeConfig)
                 : nil
             publishAutoMergeVerdict(
                 .repoDisallowsAutoMergePending, session: session, pr: pr,
                 mergesWithoutReview: mergeWithoutReview, optInCommand: optInCommand,
                 selfReviewHold: Self.pendingSelfReviewHold(
-                    pr: pr, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview))
+                    pr: pr, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview, approval: approval))
             return AutoMergeOutcome(
                 skip: "#\(pr.number):\(AutoMergeSkipReason.repoDisallowsAutoMergePending.rawValue)")
         }
+        if fullSend {
+            // Full-send merges only when the merge gate passes (crow#1817):
+            // `--auto` would hand the gates to GitHub, which in a repo with no
+            // required review merges as soon as checks pass. Not latched, so
+            // the next poll re-checks.
+            //
+            // Approval is the unattended rule (`approval` above): the board's
+            // rule, since in a repo whose branch protection requires no review
+            // GitHub leaves the review decision empty even after an approving
+            // review, but counting only an approval of the head with no review
+            // request pending. The merge below is pinned to that head.
+            let facts = MergeGateFacts(pr)
+            let verdict = MergeGate.evaluate(
+                facts,
+                rules: MergeGateRules(
+                    approval: approval, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview))
+            if !verdict.pass {
+                // Only the missing review holds a green PR: name the opt-in,
+                // as the repo-disallows path does.
+                let optInCommand: String? = verdict.reasons == [.notApproved]
+                    && Self.isGreenButUnreviewed(
+                        pr: pr, session: session, mergeWithoutReview: mergeWithoutReview, approval: approval)
+                    ? Self.mergeWithoutReviewOptInCommand(repo: pr.repoNameWithOwner, config: mergeConfig)
+                    : nil
+                publishAutoMergeVerdict(
+                    .mergeGateHold, session: session, pr: pr, optInCommand: optInCommand,
+                    gateReasons: verdict.reasons.map { $0.sentence(facts) }.joined(separator: "; "))
+                return AutoMergeOutcome(
+                    skip: "#\(pr.number):\(AutoMergeSkipReason.mergeGateHold.rawValue)("
+                        + verdict.reasons.map(\.rawValue).joined(separator: ",") + ")")
+            }
+        }
         autoMergeInFlight.insert(prLink.url)
+        if fullSend {
+            // Full-send merges the head the gate just checked, pinned as Merge
+            // PR pins it, and never arms GitHub auto-merge: the gate passed
+            // only on a `CLEAN` head, so there is nothing for auto-merge to
+            // wait on, and an armed PR would merge whatever head it has when
+            // GitHub's own rules pass, after Crow stopped checking.
+            runAttempt(prURL: prLink.url) { await $0.attemptDirectMerge(session: session, pr: pr, pinHead: true) }
+            return AutoMergeOutcome(dispatch: .directMerge)
+        }
         runAttempt(prURL: prLink.url) { await $0.attemptEnableAutoMerge(session: session, pr: pr) }
         return AutoMergeOutcome(dispatch: .enable)
     }
@@ -514,12 +605,12 @@ final class AutoMergeController {
     func publishAutoMergeVerdict(
         _ reason: AutoMergeSkipReason, session: Session, pr: ViewerPR?,
         mergesWithoutReview: Bool = false, optInCommand: String? = nil,
-        selfReviewHold: SelfReviewState? = nil
+        selfReviewHold: SelfReviewState? = nil, gateReasons: String? = nil
     ) {
         let repo = pr?.repoNameWithOwner ?? ""
         guard let state = reason.state(
             repo: repo, mergesWithoutReview: mergesWithoutReview, optInCommand: optInCommand,
-            selfReviewHold: selfReviewHold) else {
+            selfReviewHold: selfReviewHold, gateReasons: gateReasons) else {
             appState.autoMergeState.removeValue(forKey: session.id)
             clearAutoMergeBlockNotifications(prURL: pr?.url)
             return

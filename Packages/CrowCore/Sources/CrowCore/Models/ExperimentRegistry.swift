@@ -53,6 +53,67 @@ public struct ExperimentSpec: Sendable, Equatable, Hashable, Identifiable {
     }
 }
 
+extension ExperimentSpec {
+    /// Full-send / full-stop session merge modes, enforced by crowd against
+    /// one shared merge gate (crow#1817). See ``SessionAutonomy`` and
+    /// `MergeGate`.
+    public static let sessionAutonomy = ExperimentSpec(
+        key: "session.autonomy",
+        summary: "Give each session a full-send or full-stop merge mode, enforced by crowd against one "
+            + "shared merge gate; Merge PR and the CI queue follow the watcher's merge-without-review rule.",
+        owner: "dgershman",
+        metric: "Full-send PRs that merged without the operator reopening the session or reverting, and "
+            + "full-stop sessions with no automated merge (target: all of them).",
+        scope: .perSession,
+        issue: 1817)
+
+    /// The web sidebar's Working shelf and inbox order (crow#1819). A running
+    /// session moves to a Working section and comes back to the top of its
+    /// own section when it finishes, fails or needs you; Active, In Review
+    /// and Reviews sort by `inbox_at`; and the status pills read Needs you,
+    /// Plan ready, Failed, Unread and Working. Global: the sidebar is one
+    /// view of every session, so a per-session override would split it.
+    public static let threadsInbox = ExperimentSpec(
+        key: "threads.inbox",
+        summary: "The sidebar shelves running sessions under Working and brings each back to the top "
+            + "of its section when it finishes, fails or needs you.",
+        owner: "dhilgaertner",
+        metric: "Operator response time to a \"needs you\" request: average minutes from an SDK "
+            + "approval or question opening to its answer, before and during the trial",
+        scope: .global,
+        issue: 1819)
+
+    /// Park an idle SDK session's runner (crow#1818). Each live runner keeps a
+    /// Node process and a `claude` process, about 350 MB together, for as
+    /// long as its session is open. With this on, crowd stops the runner of
+    /// an open SDK session that has been idle for 10 minutes, records the
+    /// park on the session, and starts a new runner on the same conversation
+    /// for the next input that must reach the agent. Read by crowd's runner
+    /// supervisor; a park already made wakes the same way with the flag off.
+    public static let threadsIdlePark = ExperimentSpec(
+        key: "threads.idlePark",
+        summary: "Park an open SDK session's runner once it has been idle for 10 minutes, and resume its "
+            + "conversation on the next message or Crow prompt.",
+        owner: "dgershman",
+        metric: "Resident memory of the SDK runners and their claude processes, against the number of open "
+            + "SDK sessions (baseline: about 8.9 GB for 27 sessions, 2026-12-18), weighed against what a wake "
+            + "costs: how long the runner takes to start (crowd's log) and the uncached input tokens of the "
+            + "first turn after it",
+        scope: .global,
+        issue: 1818)
+
+    /// Record which session spawned each session, and send it with session
+    /// logs to Corveil (crow#1820). Global: the switch is whether crowd
+    /// records a parent at all, not a choice any one session makes.
+    public static let threadsLineage = ExperimentSpec(
+        key: "threads.lineage",
+        summary: "Record which session spawned each new session (parent_session_id) and send it with session logs.",
+        owner: "dhilgaertner",
+        metric: "Share of sessions created from inside another session that record a parent",
+        scope: .global,
+        issue: 1820)
+}
+
 /// Every trial flag this build of Crow knows (crow#1810).
 ///
 /// `crow flag list`, Settings → Experimental → Trials and the control room
@@ -61,7 +122,9 @@ public struct ExperimentSpec: Sendable, Equatable, Hashable, Identifiable {
 /// untouched and is ignored.
 public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
-    public static let all: [ExperimentSpec] = []
+    public static let all: [ExperimentSpec] = [
+        .threadsInbox, .threadsIdlePark, .threadsLineage, .machinesIdentity, .sessionAutonomy,
+    ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it
     /// on. Tests pass it (or ``testSpecs``) wherever a registry is injected.
@@ -129,4 +192,22 @@ public enum ExperimentRegistry {
             return part.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
         }
     }
+}
+
+extension ExperimentSpec {
+    /// crow#1821: register this machine with Corveil and tag uploads with it.
+    ///
+    /// While on, crowd sends a heartbeat every 30 s to each Corveil destination
+    /// of the workspaces that upload session logs, and each transcript upload
+    /// carries `machine_id`. The id itself (`machine.json`) exists either way.
+    /// The `machines.*` flags that follow (sending a session to another
+    /// machine, live session state, host resources) need this one on: they
+    /// build on the registration it keeps alive.
+    public static let machinesIdentity = ExperimentSpec(
+        key: "machines.identity",
+        summary: "Register this machine with Corveil (a heartbeat every 30 s) and tag uploaded session logs with its machine id.",
+        owner: "dhilgaertner",
+        metric: "Of the session-log uploads that carry a machine_id, the share Corveil links to a registered machine; and heartbeat failures per day.",
+        scope: .global,
+        issue: 1821)
 }

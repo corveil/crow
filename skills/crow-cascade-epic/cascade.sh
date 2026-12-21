@@ -240,7 +240,9 @@ def classify($issue; $prs; $error):
   elif ($prs | length) > 0 then "pr_closed"
   else "no_pr" end;
 
-def drift($gate; $reviewer; $prs):
+# $autonomy is the merge mode of the ticket session (`crow list-sessions`, crow#1817),
+# null when the session.autonomy flag is off or the label decides.
+def drift($gate; $reviewer; $prs; $autonomy):
   [$prs[] | select(.state == "OPEN")] as $open
   | [$prs[] | select(.merged)] as $merged
   | [ # Who clicked merge proves nothing: the Crow auto-merge runs as the PR
@@ -261,7 +263,9 @@ def drift($gate; $reviewer; $prs):
         | (if ($p.approved_by | any(. == $p.author)) then "PR #\($p.number) is approved by its own author" else empty end),
           (if ([$p.requested[], $p.reviewed_by[]] | any(. == $reviewer)) then empty
            else "PR #\($p.number) has no review request for @\($reviewer)" end),
-          (if $gate == "human" and ($p.labels | any(. == "crow:merge"))
+          # On a full-stop session the label merges nothing: crowd skips the
+          # session and refuses add-merge-label, so there is nothing to undo.
+          (if $gate == "human" and $autonomy != "stop" and ($p.labels | any(. == "crow:merge"))
                 and ([$p.approved_by[] | select(. != $p.author)] | length) == 0
              then "PR #\($p.number) carries crow:merge before any human approval (human gate)"
            else empty end),
@@ -273,7 +277,8 @@ def drift($gate; $reviewer; $prs):
 def session_for($url; $explore):
   [$sessions[] | select(.kind == "work" and .ticket_url == $url and ((.is_explore // false) == $explore))]
   | sort_by(if .status == "completed" or .status == "archived" then 1 else 0 end)
-  | (.[0] // null) | if . == null then null else {id, name, status} end;
+  | (.[0] // null) | if . == null then null
+    else {id, name, status} + (if .autonomy then {autonomy} else {} end) end;
 
 . as $plan
 | ($raw | map({key: .id, value: .}) | from_entries) as $facts
@@ -283,6 +288,7 @@ def session_for($url; $explore):
     | ($facts[$t.id] // {issue: null, prs: [], error: "not queried"}) as $f
     | [$f.prs[] | pr] as $prs
     | classify($f.issue; $prs; $f.error) as $state
+    | session_for($t.url; false) as $session
     | {
         id, "label": ."label", title, url, wave,
         external: (.external // false),
@@ -290,9 +296,10 @@ def session_for($url; $explore):
         satisfied: ($state == "merged" or $state == "closed"),
         blocked: ($state == "closed_not_planned"),
         prs: [$prs[] | {number, url, state, draft, labels}],
-        session: session_for($t.url; false),
+        session: $session,
         explore_session: session_for($t.url; true),
-        drift: (if (.external // false) then [] else drift($plan.gate; $plan.reviewer; $prs) end),
+        drift: (if (.external // false) then []
+                else drift($plan.gate; $plan.reviewer; $prs; ($session.autonomy // null)) end),
         error: $f.error
       }
   ] as $tickets

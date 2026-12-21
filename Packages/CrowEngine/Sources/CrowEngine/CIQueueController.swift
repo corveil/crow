@@ -156,6 +156,13 @@ public final class CIQueueController {
     public var enabledProvider: @MainActor () -> Bool
     /// `AppConfig.autoMergeWatcherEnabled`: without it no holder merges.
     public var autoMergeWatcherEnabledProvider: @MainActor () -> Bool = { false }
+    /// The merge gate's review rule for a queued PR, by its session and repo
+    /// (crow#1817). `reviewDecision == APPROVED` unless crowd wires the
+    /// repo's merge-without-review rule while `session.autonomy` is on for
+    /// the session.
+    public var mergeGateRulesProvider: @MainActor (_ sessionID: UUID, _ repo: String) -> MergeGateRules = { _, _ in
+        .approvedOnly
+    }
     /// `autoRespond.respondToFailedChecks`: who fixes a failed holder.
     public var respondToFailedChecksProvider: @MainActor () -> Bool = { false }
     /// Asks a session's agent to fix its failed checks, when
@@ -326,7 +333,11 @@ public final class CIQueueController {
         var entries: [CIQueueEntry] = []
         for t in tracked.sorted(by: { $0.number < $1.number }) {
             switch await io.readPR(repo, t.number) {
-            case .success(let pr): entries.append(CIQueueEntry(tracked: t, facts: pr))
+            case .success(var pr):
+                // The review rule for this PR (crow#1817): approved, unless
+                // `session.autonomy` is on for its session.
+                pr.gate = mergeGateRulesProvider(t.session.id, repo)
+                entries.append(CIQueueEntry(tracked: t, facts: pr))
             case .failure(let e): entries.append(CIQueueEntry(tracked: t, facts: nil, error: e.message))
             }
         }
@@ -629,7 +640,7 @@ public final class CIQueueController {
 
     private func waitForRunThenLabel(_ repo: String, _ rt: inout Runtime, pr: CIQueuePR, now: Date) async {
         guard let adv = rt.advancing else { return }
-        guard pr.review == "APPROVED", pr.mergeable != "CONFLICTING" else {
+        guard pr.reviewReasons.isEmpty, pr.mergeable != "CONFLICTING" else {
             note(&rt, now, "stopped advancing #\(pr.number): \(pr.reasons.joined(separator: ", ")) after the update")
             rt.advancing = nil
             return

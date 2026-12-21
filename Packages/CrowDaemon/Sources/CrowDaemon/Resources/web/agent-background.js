@@ -34,7 +34,7 @@
 // as a task.
 const AGENT_TASK_KINDS = {
   subagent: { icon: 'bot', name: 'Subagent', one: 'subagent', many: 'subagents' },
-  workflow: { icon: 'grid', name: 'Workflow', one: 'workflow', many: 'workflows' },
+  workflow: { icon: 'tiles', name: 'Workflow', one: 'workflow', many: 'workflows' },
   shell: { icon: 'terminal', name: 'Command', one: 'command', many: 'commands' },
   monitor: { icon: 'eye', name: 'Monitor', one: 'Monitor', many: 'Monitors' },
   other: { icon: 'bolt', name: 'Task', one: 'task', many: 'tasks' },

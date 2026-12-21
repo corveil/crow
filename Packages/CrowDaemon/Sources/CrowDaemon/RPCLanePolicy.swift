@@ -68,6 +68,12 @@ enum RPCLanePolicy {
         "mark-issue-done": .on("session_id"),
         "add-merge-label": .on("session_id"),
         "retry-auto-merge": .on("session_id"),
+        // crow#1817: the merge mode, then (turning full-stop) provider calls
+        // that take the PR's label and auto-merge off; and full-stop's
+        // draft-and-retitle. A second write to the same session waits, so a
+        // `set-autonomy send` can't land between a `stop` and its disarm.
+        "set-autonomy": .on("session_id"),
+        "mark-wip": .on("session_id"),
 
         // MARK: Web diagnostics
         // One locked append to a capped file (crow#1801); batches from two
@@ -225,6 +231,10 @@ enum RPCLanePolicy {
         // it shares the config lane. `corveil-detect-gateways` is a read and takes
         // no lane.
         "corveil-link-gateway": .fixed(.config),
+        // crow#1821: writes `machine.json` in Application Support, not
+        // config.json, under the identity store's own lock. Two label writes
+        // need no order beyond that: the last one wins either way.
+        "machine-set-label": .concurrent,
         "job-add": .fixed(.config),
         "job-edit": .fixed(.config),
         "job-enable": .fixed(.config),

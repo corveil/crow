@@ -117,10 +117,10 @@ private let prURL = "https://github.com/corveil/crow/pull/842"
 /// nothing is sent and the daemon uses the review default.
 @Test func startReviewSendsTheRuntime() throws {
     let plain = try StartReview.parse(["--url", prURL])
-    #expect(plain.sentParams() == ["url": .string(prURL)])
+    #expect(plain.sentParams(environment: [:]) == ["url": .string(prURL)])
     for runtime in ["terminal", "sdk"] {
         let cmd = try StartReview.parse(["--url", prURL, "--runtime", runtime])
-        #expect(cmd.sentParams() == ["url": .string(prURL), "runtime": .string(runtime)])
+        #expect(cmd.sentParams(environment: [:]) == ["url": .string(prURL), "runtime": .string(runtime)])
     }
     #expect(throws: (any Error).self) { _ = try StartReview.parse(["--url", prURL, "--runtime", "tmux"]) }
 }
@@ -137,16 +137,34 @@ private let prURL = "https://github.com/corveil/crow/pull/842"
 
 @Test func startWorkSendsDefaults() throws {
     let cmd = try StartWork.parse(["--url", " \(issueURL)\n"])
-    #expect(cmd.sentParams() == [
+    #expect(cmd.sentParams(environment: [:]) == [
         "url": .string(issueURL), "explore": .bool(false), "unattended": .bool(false),
     ])
 }
 
 @Test func startWorkSendsEveryFlag() throws {
     let cmd = try StartWork.parse(["--url", issueURL, "--explore", "--unattended", "--runtime", "sdk"])
-    #expect(cmd.sentParams() == [
+    #expect(cmd.sentParams(environment: [:]) == [
         "url": .string(issueURL), "explore": .bool(true), "unattended": .bool(true), "runtime": .string("sdk"),
     ])
+}
+
+// MARK: Lineage (crow#1820)
+
+/// Run inside a Crow session, the spawn verbs name it as `from_session`, which
+/// crowd records as the new session's parent. Outside one, or with a
+/// `$CROW_SESSION_ID` that isn't a UUID, they send none and still work.
+@Test func spawnVerbsSendTheCallingSession() throws {
+    let caller = "6F9619FF-8B86-D011-B42D-00C04FC964FF"
+    let inside = ["CROW_SESSION_ID": caller]
+    let review = try StartReview.parse(["--url", prURL])
+    #expect(review.sentParams(environment: inside) == ["url": .string(prURL), "from_session": .string(caller)])
+    let work = try StartWork.parse(["--url", issueURL])
+    #expect(work.sentParams(environment: inside)["from_session"] == .string(caller))
+    for outside in [[:], ["CROW_SESSION_ID": ""], ["CROW_SESSION_ID": "not-a-uuid"]] {
+        #expect(review.sentParams(environment: outside)["from_session"] == nil)
+        #expect(work.sentParams(environment: outside)["from_session"] == nil)
+    }
 }
 
 @Test func startWorkRejectsBadInput() {

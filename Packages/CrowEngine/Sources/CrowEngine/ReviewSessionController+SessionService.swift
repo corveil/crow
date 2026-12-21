@@ -10,10 +10,11 @@ extension SessionService {
     @discardableResult
     public func createReviewSession(
         prURL: String, selectAfterCreate: Bool = false, runtime: AgentRuntime? = nil,
-        origin: ReviewKickoffOrigin = .operator
+        origin: ReviewKickoffOrigin = .operator, parentSessionID: UUID? = nil
     ) async -> UUID? {
         await review.createReviewSession(
-            prURL: prURL, selectAfterCreate: selectAfterCreate, runtime: runtime, origin: origin)
+            prURL: prURL, selectAfterCreate: selectAfterCreate, runtime: runtime, origin: origin,
+            parentSessionID: parentSessionID)
     }
 
     /// Whether an automatic review kickoff of `prURL` can be dropped without

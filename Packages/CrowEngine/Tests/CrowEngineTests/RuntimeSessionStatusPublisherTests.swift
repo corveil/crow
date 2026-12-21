@@ -233,6 +233,44 @@ struct RuntimeSessionStatusPublisherTests {
         #expect(hook.activityState == .idle)
     }
 
+    @Test("a parked session with no runner reads idle, never exited; completed or archived it is exited again (crow#1818)")
+    func parkedReadsIdle() {
+        final class Phase: @unchecked Sendable { var value = RuntimeRunnerPhase.live }
+        let phase = Phase()
+        let w = Self.world(runnerPhase: { _ in phase.value })
+        var state = AgentProjectionState(sessionID: w.session.id)
+        Self.project(w.session.id, [
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "turn:1", status: .running)),
+            .turnCompleted(AgentRuntimeTurnCompleted(
+                turnID: "turn:1", status: .completed,
+                usage: AgentRuntimeTurnUsage(totalInputTokens: 1, outputTokens: 1), durationMs: 10)),
+        ], into: &state)
+        Self.feed(w, state)
+        let hook = w.appState.hookState(for: w.session.id)
+
+        // The reaper marks the park, then stops the runner.
+        w.appState.sessions[0].agentParkedAt = w.clock.now
+        phase.value = .gone
+        w.publisher.refresh(sessionID: w.session.id)
+        #expect(hook.runtimeStatus?.runner == .parked)
+        #expect(hook.runtimeStatus?.agentState == .idle)
+        #expect(hook.runtimeStatus?.runnerIsLive == false)
+        #expect(hook.runtimeStatus?.agentTakesInput == true)
+
+        // A runner starting for the next message reads as its own phase.
+        phase.value = .starting
+        w.publisher.refresh(sessionID: w.session.id)
+        #expect(hook.runtimeStatus?.agentState == .starting)
+
+        for status in [SessionStatus.completed, .archived] {
+            w.appState.sessions[0].status = status
+            phase.value = .gone
+            w.publisher.refresh(sessionID: w.session.id)
+            #expect(hook.runtimeStatus?.agentState == .exited, "\(status)")
+        }
+        #expect(RuntimeSessionStatusPublisher.phase(.live, session: w.appState.sessions[0]) == .live)
+    }
+
     @Test("a session that fell back to the terminal gets idle once, then hooks drive it")
     func fallbackRetires() {
         let w = Self.world()

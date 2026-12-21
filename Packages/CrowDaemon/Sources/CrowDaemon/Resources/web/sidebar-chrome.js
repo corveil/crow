@@ -1,5 +1,5 @@
 'use strict';
-// Crow web UI — Tickets card, Scratch/Grid/Reviews nav pills, status bar, icon column,
+// Crow web UI — Tickets card, Scratch/Reviews nav pills, status bar, icon column,
 // New Manager, notification panel. Extracted from sidebar.js (CROW-1238).
 
 function scratchPill() {
@@ -166,15 +166,15 @@ function renderStatusBar() {
   syncDisconnectCover();
   const bar = document.getElementById('statusbar');
   if (bar) paintStatusBar(bar);
-  // renderSidebar() rebuilds this footer on every repaint (it clears #sidebar);
-  // between repaints a connect/disconnect lands here.
+  // renderSidebar() keeps this footer across repaints (crow#1858) and builds
+  // it again only on a forced rebuild; a connect/disconnect lands here.
   const foot = document.getElementById('sidebar-status');
   if (foot) paintStatusBar(foot);
 }
 
 // The sidebar's copy of the status bar (CROW-1584), appended last by
-// renderSidebar(). Built fresh each repaint and painted from shared state,
-// never moved: renderSidebar() does `root.innerHTML = ''`.
+// renderSidebar(). Built once and kept (a forced rebuild builds it again),
+// painted from shared state by renderStatusBar().
 function sidebarStatusFooter() {
   const foot = el('div', 'statusbar sidebar-status');
   foot.id = 'sidebar-status';
@@ -281,49 +281,41 @@ function sidebarIconColumn() {
   return col;
 }
 
-// Left sidebar-top stack (CROW-917 / CROW-1237 / CROW-1241): the Tickets card over three
-// nav-pill rows — Grid · Scorecard, Reviews · Scratch, then Inbox · Manager
-// (crow#1714), either of which may be absent. Four pills on one row ellipsize
-// at the default sidebar width.
-// Equal-size 2×2 is CSS (`.nav-pills-row > .nav-pill`); badges append here without
-// a layout branch.
+// Left sidebar-top stack (CROW-917 / CROW-1237 / CROW-1241): the Tickets card over
+// the nav pills, two to a row: Scorecard · Reviews, Scratch · Inbox, then
+// Manager (crow#1857). The Inbox and the Manager may be
+// absent, and the pills after them close up, so Scorecard never sits alone on a
+// row. Four pills on one row ellipsize at the default sidebar width.
+// Equal-size rows are CSS (`.nav-pills-row > .nav-pill`); badges append here
+// without a layout branch.
 function sidebarLeftStack() {
   const wrap = el('div', 'sidebar-left');
   wrap.appendChild(ticketsCard());
 
-  // Row 1: Grid · Scorecard (each .nav-pills-row is its own non-wrapping flex line).
-  const row1 = el('div', 'nav-pills-row');
-  row1.appendChild(navPill('Grid', selectedBoard === 'grid', () => selectBoard('grid')));
-  row1.appendChild(navPill('Scorecard', selectedBoard === 'scorecard', () => selectBoard('scorecard')));
-  wrap.appendChild(row1);
-
-  // Row 2: Reviews · Scratch. Open-count badge stays on Scratch — two labels
-  // still fit the left column where four did not (CROW-1237).
-  const row2 = el('div', 'nav-pills-row');
+  const pills = [];
+  pills.push(navPill('Scorecard', selectedBoard === 'scorecard', () => selectBoard('scorecard')));
+  // Open-count badge stays on Scratch, unseen count on Reviews (CROW-1237).
   const rev = navPill('Reviews', selectedBoard === 'reviews', () => selectBoard('reviews'));
   const unseen = (boardData.reviews && boardData.reviews.unseen) || 0;
   if (unseen) rev.appendChild(el('span', 'pill-badge', String(unseen)));
-  row2.appendChild(rev);
-  row2.appendChild(scratchPill());
-  wrap.appendChild(row2);
+  pills.push(rev);
+  pills.push(scratchPill());
 
-  // Row 3: the Inbox (crow#1714), with its count of open questions and
-  // approvals, beside the primary Manager pill. The Inbox shows only where the
-  // SDK runtime is (inboxOffered) and the Manager only when a primary Manager
-  // exists; either alone spans the row. With neither the row is left out — an
-  // empty .nav-pills-row still consumes a flex-gap slot, so appending one would
-  // leave a stray 6px gap below row 2. (The right icon column no longer divides
-  // the left column's height — its buttons are a fixed-size centered stack
-  // since CROW-922 — so a Manager-less render can't shrink them below the WCAG
-  // floor.)
-  // The pill is the primary Manager (`is_primary_manager` / the well-known
-  // id), not whichever Manager happens to be first in the array. A sidebar
-  // reorder of the extra rows must not move this pill (CROW-1294).
-  const row3 = el('div', 'nav-pills-row');
-  if (inboxOffered()) row3.appendChild(inboxPill());
+  // The Inbox (crow#1714), with its count of open questions and approvals,
+  // shows only where the SDK runtime is (inboxOffered).
+  if (inboxOffered()) pills.push(inboxPill());
+
+  // The primary Manager pill shows only when a primary Manager exists. It is
+  // the primary Manager (`is_primary_manager` / the well-known id), not
+  // whichever Manager happens to be first in the array. A sidebar reorder of
+  // the extra rows must not move this pill (CROW-1294).
   const primaryManager = sessions.find(isPrimaryManager);
   if (primaryManager) {
-    const mgr = navPill('Manager', selectedId === primaryManager.id, () => selectSession(primaryManager.id));
+    // While deterministic dispatch locks it (crow#1805), the pill opens the
+    // dispatch log (selectSession sends it there) and is active on it.
+    const mgr = navPill('Manager',
+      selectedId === primaryManager.id || selectedBoard === 'dispatch-log',
+      () => selectSession(primaryManager.id));
     mgr.dataset.sessionId = primaryManager.id;
     const ind = activityIndicator(primaryManager);
     const dot = el('span', 'pill-dot' + (ind.pulse ? ' pulse' : ''));
@@ -334,9 +326,17 @@ function sidebarLeftStack() {
     // gateway glyph is worth the pill's space.
     const recG = recordingGlyphs(primaryManager, { gatewayOnly: true });
     if (recG) mgr.appendChild(recG);
-    row3.appendChild(mgr);
+    pills.push(mgr);
   }
-  if (row3.firstChild) wrap.appendChild(row3);
+
+  // Two per row; a lone last pill spans its row. Each .nav-pills-row is its
+  // own non-wrapping flex line, and no row is ever empty: an empty one would
+  // still take a flex-gap slot and leave a stray 6px gap.
+  for (let i = 0; i < pills.length; i += 2) {
+    const row = el('div', 'nav-pills-row');
+    pills.slice(i, i + 2).forEach((p) => row.appendChild(p));
+    wrap.appendChild(row);
+  }
 
   return wrap;
 }

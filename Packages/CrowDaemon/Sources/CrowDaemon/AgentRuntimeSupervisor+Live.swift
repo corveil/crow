@@ -14,7 +14,10 @@ extension AgentRuntimeSupervisor.Sessions {
         sessionService: SessionService?,
         telemetryPort: UInt16?,
         devRoot: String,
-        eventHub: EventHub
+        eventHub: EventHub,
+        autoRespond: AutoRespondCoordinator? = nil,
+        agentEvents: AgentEventHub? = nil,
+        agentEventStore: AgentEventStore? = nil
     ) -> Self {
         Self(
             session: { id in await MainActor.run { appState.sessions.first { $0.id == id } } },
@@ -156,6 +159,34 @@ extension AgentRuntimeSupervisor.Sessions {
                 guard let sessionService else { return }
                 await sessionService.agentRunnerStatusChanged(sessionID: id)
                 await sessionService.agentQueue?.pump(id)
+            },
+            idlePark: { session in
+                // Read afresh per reap, like the runtime flag (crow#1818).
+                let root = ConfigStore.loadDevRoot() ?? devRoot
+                guard let config = ConfigStore.loadConfig(devRoot: root) else { return false }
+                return ExperimentFlags.isOn(.threadsIdlePark, session: session, in: config)
+            },
+            autoRespondKeepsRunner: { id in
+                await MainActor.run { autoRespond?.keepsRunnerUp(sessionID: id) ?? false }
+            },
+            viewers: { id in await agentEvents?.subscriberCount(session: id) ?? 0 },
+            setParked: { id, at in
+                await MainActor.run {
+                    guard let idx = appState.sessions.firstIndex(where: { $0.id == id }),
+                          appState.sessions[idx].agentParkedAt != at else { return }
+                    appState.sessions[idx].agentParkedAt = at
+                    store.mutate { data in
+                        if let i = data.sessions.firstIndex(where: { $0.id == id }) {
+                            data.sessions[i].agentParkedAt = at
+                        }
+                    }
+                }
+            },
+            scheduleCalls: { id in
+                guard let agentEventStore else { return [] }
+                let items = (try? await agentEventStore.toolCalls(
+                    session: id, named: AgentArmedSchedules.toolNames)) ?? []
+                return items.compactMap(AgentArmedSchedules.Call.init(item:))
             })
     }
 }

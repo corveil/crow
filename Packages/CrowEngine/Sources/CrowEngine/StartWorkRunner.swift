@@ -60,7 +60,8 @@ public struct StartWorkIO: Sendable {
     public var openPRs: @Sendable (_ code: StartWorkCodeRepo, _ search: String) async -> Result<[StartWorkPR], StartWorkIOError>
     /// A PR's title, body and author, with its comments and reviews when asked.
     public var fetchPR: @Sendable (_ code: StartWorkCodeRepo, _ number: Int, _ comments: Bool) async -> Result<StartWorkIssue, StartWorkIOError>
-    /// The main clones in a workspace folder.
+    /// The main clones a workspace folder leads to, in it or through its
+    /// linked worktrees (`StartWorkCloneScan.scan`, crow#1861).
     public var listClones: @Sendable (_ workspaceDir: String) -> [StartWorkClone]
     public var readFile: @Sendable (_ path: String) -> String?
     public var fileExists: @Sendable (_ path: String) -> Bool
@@ -68,8 +69,11 @@ public struct StartWorkIO: Sendable {
     public var writeFile: @Sendable (_ path: String, _ contents: String) throws -> Void
     /// `git <args>` in `cwd`; stdout on success.
     public var git: @Sendable (_ args: [String], _ cwd: String) async -> Result<String, StartWorkIOError>
-    /// `bash <script> <args>` in `cwd`.
-    public var runSetup: @Sendable (_ script: String, _ args: [String], _ cwd: String) async -> StartWorkSetupRun
+    /// `bash <script> <args>` in `cwd`, with `env` set over crowd's own
+    /// environment.
+    public var runSetup: @Sendable (
+        _ script: String, _ args: [String], _ env: [String: String], _ cwd: String
+    ) async -> StartWorkSetupRun
 
     public init(
         fetchIssue: @escaping @Sendable (StartWorkTicket, Bool) async -> Result<StartWorkIssue, StartWorkIOError>,
@@ -82,7 +86,7 @@ public struct StartWorkIO: Sendable {
         fileExists: @escaping @Sendable (String) -> Bool,
         writeFile: @escaping @Sendable (String, String) throws -> Void,
         git: @escaping @Sendable ([String], String) async -> Result<String, StartWorkIOError>,
-        runSetup: @escaping @Sendable (String, [String], String) async -> StartWorkSetupRun
+        runSetup: @escaping @Sendable (String, [String], [String: String], String) async -> StartWorkSetupRun
     ) {
         self.fetchIssue = fetchIssue
         self.signedInLogin = signedInLogin
@@ -131,12 +135,20 @@ public struct StartWorkRequest: Equatable, Sendable {
     public var unattended: Bool
     /// `terminal`, `sdk`, or nil for the configured default.
     public var runtime: String?
+    /// The session that asked (crow#1820): `crow start-work`'s
+    /// `$CROW_SESSION_ID`. Nil for crowd's own dispatches (the board,
+    /// Scratch, MCP, the label watchers), which record no parent.
+    public var callerSessionID: UUID?
 
-    public init(url: String, explore: Bool = false, unattended: Bool = false, runtime: String? = nil) {
+    public init(
+        url: String, explore: Bool = false, unattended: Bool = false, runtime: String? = nil,
+        callerSessionID: UUID? = nil
+    ) {
         self.url = url
         self.explore = explore
         self.unattended = unattended
         self.runtime = runtime
+        self.callerSessionID = callerSessionID
     }
 }
 
@@ -184,7 +196,12 @@ public struct StartWorkRunner: Sendable {
         do {
             let plan = try await prepare(request)
             defer { claims.release(plan.names.worktreePath) }
-            return try await setUp(plan, request: request, retries: &retries)
+            do {
+                return try await setUp(plan, request: request, retries: &retries)
+            } catch var failure as StartWorkFailure {
+                failure.workspace = failure.workspace ?? plan.placement.workspace.name
+                throw failure
+            }
         } catch let failure as StartWorkFailure {
             return Self.errorJSON(failure, retries: retries)
         } catch {
@@ -219,6 +236,19 @@ public struct StartWorkRunner: Sendable {
         }
         let placement = try StartWorkPlacement.resolve(
             ticket: parsed, config: config, devRoot: devRoot, clones: clones)
+        do {
+            return try await prepare(request, placement: placement, clones: clones)
+        } catch var failure as StartWorkFailure {
+            // Past step 2, every failure names its workspace (crow#1806).
+            failure.workspace = failure.workspace ?? placement.workspace.name
+            throw failure
+        }
+    }
+
+    /// Steps 3–7, once the workspace and clone are known.
+    private func prepare(
+        _ request: StartWorkRequest, placement: StartWorkPlacement, clones: [UUID: [StartWorkClone]]
+    ) async throws -> Plan {
         let ticket = placement.ticket
         let code = placement.code
 
@@ -390,10 +420,21 @@ public struct StartWorkRunner: Sendable {
         return args
     }
 
+    /// What `setup.sh` runs with over crowd's environment (crow#1820). Its
+    /// `crow new-session` sends `$CROW_SESSION_ID` as the new session's
+    /// caller, so it is always set here: to the session that ran `crow
+    /// start-work`, or blank. Blank, a variable crowd itself inherited (a dev
+    /// build started from inside a Crow session) can never become a parent.
+    static func setupEnvironment(_ request: StartWorkRequest) -> [String: String] {
+        ["CROW_SESSION_ID": request.callerSessionID?.uuidString ?? ""]
+    }
+
     func setUp(_ plan: Plan, request: StartWorkRequest, retries: inout [Retry]) async throws -> [String: JSONValue] {
         var sessionID: String?
         while true {
-            let run = await io.runSetup(scriptPath, setupArgs(plan, request: request, sessionID: sessionID), devRoot)
+            let run = await io.runSetup(
+                scriptPath, setupArgs(plan, request: request, sessionID: sessionID),
+                Self.setupEnvironment(request), devRoot)
             guard let result = Self.parseSetupResult(run.stdout) else {
                 let log = run.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
                 throw StartWorkFailure(
@@ -482,6 +523,7 @@ public struct StartWorkRunner: Sendable {
     static func errorJSON(_ failure: StartWorkFailure, retries: [Retry]) -> [String: JSONValue] {
         var partial: [String: JSONValue] = [:]
         if let id = failure.sessionID { partial["session_id"] = .string(id) }
+        if let workspace = failure.workspace { partial["workspace"] = .string(workspace) }
         return [
             "status": .string("error"),
             "step": .string(failure.step),

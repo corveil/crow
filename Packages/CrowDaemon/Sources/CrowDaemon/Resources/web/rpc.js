@@ -61,8 +61,6 @@ const RPC_TIMEOUTS_MS = {
   // A task stop waits for its task's end (about 5 s), and crowd holds it
   // behind a runner start in flight (crow#1697). CLI: 90s.
   'stop-agent-task': 90000,
-  // 16 capture-pane snapshots for the session grid (CROW-1153).
-  'list-session-terminal-snapshots': 45000,
 };
 function rpcTimeoutFor(method) {
   const ms = RPC_TIMEOUTS_MS[method];
@@ -442,7 +440,11 @@ const uiConfig = { hideSessionDetails: false, brandmarkColor: 'gold', notificati
   sdkPromptSuggestions: null,
   // Debug mode (Settings → About, `crow ui set --debug-mode`): gates
   // diagnostic features such as the sidebar recording indicator.
-  debugMode: false };
+  debugMode: false,
+  // Deterministic dispatch (crow#1804, `crow automation set
+  // --deterministic-dispatch`): while on, the primary Manager is locked and
+  // its pill opens the dispatch log, not its terminal (crow#1805).
+  deterministicDispatch: false };
 async function loadUIConfig() {
   try {
     const res = await rpc('get-config');
@@ -462,6 +464,13 @@ async function loadUIConfig() {
       window.CrowSettingsTabs.syncSdkRuntime(cfg.sdkRuntime);
     }
     uiConfig.debugMode = !!(cfg.debugMode && cfg.debugMode.enabled);
+    uiConfig.deterministicDispatch = !!(cfg.deterministicDispatch && cfg.deterministicDispatch.enabled === true);
+    // The flag turned on while the primary's terminal is open: lock it now
+    // (crow#1805). Turned off on the locked view: the next click opens it.
+    if (typeof primaryManagerLocked === 'function' && typeof selectedId !== 'undefined'
+        && primaryManagerLocked(selectedId) && typeof selectBoard === 'function') {
+      selectBoard('dispatch-log');
+    }
     const sw = cfg.switcher || {};
     uiConfig.switcherEnabled = sw.enabled !== false;
     uiConfig.switcherBinding = (sw.binding && String(sw.binding)) || 'cmd+/';

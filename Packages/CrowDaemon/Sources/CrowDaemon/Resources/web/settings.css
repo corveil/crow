@@ -430,6 +430,15 @@
 .st-corveil-dot.on { background: var(--green); }
 .st-corveil-status-text { color: var(--text-primary); }
 
+/* Integrations — This machine (crow#1821): the label input and its two buttons
+   share a row. Each destination row reuses .st-row and the Corveil status dot. */
+.st-machine-label-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.st-machine-label-row .st-input { flex: 1 1 200px; width: 100%; min-width: 0; }
+.st-machine-label-row .action-btn { flex: 0 0 auto; }
+@media (max-width: 720px) {
+  .st-machine-label-row .st-input { flex-basis: 100%; font-size: 16px; }
+}
+
 /* Manual-gateway fallback under the org picker (corveil/crow#1123). */
 .st-advanced-gateway { margin-top: 10px; border-top: 1px solid var(--border-subtle); padding-top: 8px; }
 .st-advanced-summary {

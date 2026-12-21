@@ -15,6 +15,14 @@
 // existing /rpc socket; while it is down they wait (oldest dropped past the
 // cap, and counted), and nothing here opens a socket of its own.
 //
+// Context losses are storm-proof (crow#1845): a canvas that loses its context
+// over and over (a lose → restore loop ran 3,350 times in 20 s on an iPad)
+// would otherwise push every other event out of the buffer and out of crowd's
+// capped log. Per canvas (source and host) only the first loss is logged in
+// full; later losses and restores are counted, reported per canvas in each
+// periodic snapshot (`context_losses_by_host`), and a canvas that passes
+// STORM_LOSSES in STORM_WINDOW_MS logs one `webgl_context_storm`.
+//
 // Sampling starts FIRST_SNAPSHOT_MS after the first /rpc open, not at load:
 // there is nothing to send before then, and the boot path (or a web test whose
 // fake socket never opens) sees no rAF loop and no RPC from this file.
@@ -27,6 +35,10 @@ window.crowDiag = (() => {
   const MAX_BUFFER = 300;
   const MAX_BATCH = 50;
   const UA_MAX = 512;
+  const STORM_LOSSES = 20;
+  const STORM_WINDOW_MS = 1000;
+  // Distinct canvases tracked; past it, new ones share one overflow entry.
+  const MAX_CANVASES = 20;
 
   function newClientId() {
     try {
@@ -51,12 +63,18 @@ window.crowDiag = (() => {
   let startTimer = 0;
   // Totals since load, and per-snapshot deltas (reset by each periodic one).
   const totals = { context_losses: 0, ws_opens: 0, ws_drops: 0 };
-  let counts = { sidebar_renders: 0, chat_pages: 0, chat_resets: 0, chat_events: 0 };
+  let counts = { sidebar_renders: 0, sidebar_rows_rebuilt: 0, chat_pages: 0, chat_resets: 0, chat_events: 0 };
   let agentRendersAtLast = 0;
   let stallCount = 0;
   let stallMax = 0;
   let rafId = 0;
   let lastFrame = 0;
+  // Per canvas, keyed `source` or `source host`: { lost, restored, storm,
+  // windowStart, windowLosses }. Totals since load.
+  const canvases = new Map();
+  // The last periodic snapshot, carried by each canvas's first loss as
+  // `before`: what the page looked like up to a minute ahead of it.
+  let lastSnapshot = null;
 
   const msSinceLoad = () => Math.round(typeof performance !== 'undefined' && performance.now ? performance.now() : 0);
 
@@ -104,6 +122,7 @@ window.crowDiag = (() => {
       canvases: d.getElementsByTagName('canvas').length,
       brand_marks: window.crowBrand && typeof window.crowBrand.liveMarks === 'function' ? window.crowBrand.liveMarks() : null,
       sidebar_renders: counts.sidebar_renders,
+      sidebar_rows_rebuilt: counts.sidebar_rows_rebuilt,
       chat_pages: counts.chat_pages,
       chat_resets: counts.chat_resets,
       chat_events: counts.chat_events,
@@ -111,6 +130,7 @@ window.crowDiag = (() => {
       stalls: stallCount,
       stall_max_ms: Math.round(stallMax),
       context_losses: totals.context_losses,
+      context_losses_by_host: lossesByHost(),
       ws: typeof wsConnected === 'boolean' ? wsConnected : null,
       ws_opens: totals.ws_opens,
       ws_drops: totals.ws_drops,
@@ -126,7 +146,7 @@ window.crowDiag = (() => {
       buffer_dropped: dropped,
     };
     if (reset) {
-      counts = { sidebar_renders: 0, chat_pages: 0, chat_resets: 0, chat_events: 0 };
+      counts = { sidebar_renders: 0, sidebar_rows_rebuilt: 0, chat_pages: 0, chat_resets: 0, chat_events: 0 };
       agentRendersAtLast = agentRenders;
       stallCount = 0;
       stallMax = 0;
@@ -156,7 +176,7 @@ window.crowDiag = (() => {
   }
 
   function takeSnapshot() {
-    record('snapshot', snapshot(true));
+    lastSnapshot = record('snapshot', snapshot(true));
     flush();
   }
 
@@ -201,18 +221,67 @@ window.crowDiag = (() => {
     startFrames();
   }
 
+  function canvasEntry(source, host) {
+    let key = host ? source + ' ' + host : String(source);
+    if (!canvases.has(key) && canvases.size >= MAX_CANVASES) key = 'other';
+    let c = canvases.get(key);
+    if (!c) {
+      c = { lost: 0, restored: 0, storm: false, windowStart: 0, windowLosses: 0 };
+      canvases.set(key, c);
+    }
+    return c;
+  }
+
+  // { "brand .brand-mark.chat-working-mark": { lost, restored, storm } }, or
+  // null before any canvas has lost its context.
+  function lossesByHost() {
+    if (!canvases.size) return null;
+    const out = {};
+    for (const [key, c] of canvases) out[key] = { lost: c.lost, restored: c.restored, storm: c.storm };
+    return out;
+  }
+
   // A WebGL context went away: `source` is 'brand' (a particle mark, by its
-  // host) or 'xterm' (the terminal's WebGL renderer). Sent at once with a
-  // snapshot of the moment.
+  // host) or 'xterm' (the terminal's WebGL renderer). A canvas's first loss
+  // goes out at once with a snapshot of the moment and the last periodic one
+  // (`before`); later losses are only counted, plus one `webgl_context_storm`
+  // once they come STORM_LOSSES within STORM_WINDOW_MS.
   function contextLost(source, host) {
     totals.context_losses += 1;
-    record('webgl_context_lost', {
-      source,
-      host: host || null,
-      visibility: document.visibilityState || null,
-      snapshot: snapshot(false),
-    });
-    flush();
+    const c = canvasEntry(source, host);
+    c.lost += 1;
+    const now = msSinceLoad();
+    if (!c.windowLosses || now - c.windowStart > STORM_WINDOW_MS) { c.windowStart = now; c.windowLosses = 0; }
+    c.windowLosses += 1;
+    if (c.lost === 1) {
+      record('webgl_context_lost', {
+        source,
+        host: host || null,
+        visibility: document.visibilityState || null,
+        snapshot: snapshot(false),
+        before: lastSnapshot,
+      });
+      flush();
+    } else if (!c.storm && c.windowLosses >= STORM_LOSSES) {
+      c.storm = true;
+      record('webgl_context_storm', {
+        source,
+        host: host || null,
+        losses: c.lost,
+        restores: c.restored,
+        window_losses: c.windowLosses,
+        window_ms: now - c.windowStart,
+      });
+      flush();
+    }
+  }
+
+  // A lost context came back. Only the first restore per canvas is logged;
+  // the rest are counted with the losses.
+  function contextRestored(source, host) {
+    const c = canvasEntry(source, host);
+    c.restored += 1;
+    if (c.restored === 1) record('webgl_context_restored', { source, host: host || null, losses: c.lost });
   }
 
   // rpc.js: the /rpc socket opened or dropped (what the Disconnected cover
@@ -269,6 +338,7 @@ window.crowDiag = (() => {
     record,
     count,
     contextLost,
+    contextRestored,
     wsChanged,
     coverChanged,
     snapshot,

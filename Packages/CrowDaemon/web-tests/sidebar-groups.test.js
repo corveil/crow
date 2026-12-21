@@ -8,7 +8,7 @@ const { loadClientSource } = require('./load-client');
 // helper behind renderSidebar. Same loader shape as row.test.js / board.test.js.
 const epilogue = `
 ;globalThis.__t = {
-  groupSessions(list){ return groupSessions(list); },
+  groupSessions(list, now){ return groupSessions(list, now); },
   // crow#1813: drive the real renderSidebar for the "No sessions" and
   // select-all checks.
   render(list, { selecting = false } = {}){
@@ -16,6 +16,17 @@ const epilogue = `
     selectedSessionIDs.clear(); lastSidebarSig = null; renderSidebar();
   },
   get selectedSessionIDs(){ return selectedSessionIDs; },
+  // crow#1819: the Working shelf behind the threads.inbox trial flag.
+  set inbox(v){ threadsInboxOn = v; },
+  get inbox(){ return threadsInboxOn; },
+  track(list, now){ trackWorkingShelf(list, now); },
+  setNow(ms){ Date.now = () => ms; },
+  // Re-render with the sessions as they are, as a poll would.
+  repaint(list){ sessions = list; renderSidebar(); },
+  setRpc(fn){ rpc = fn; },
+  refreshSessions(){ return refreshSessions(); },
+  get workingCollapsed(){ return workingCollapsed; },
+  WORKING_COLLAPSED_KEY,
 };
 `;
 const appjs = loadClientSource() + epilogue;
@@ -32,7 +43,11 @@ window.WebSocket = function () {
     set onopen(v) {}, set onmessage(v) {}, set onclose(v) {}, set onerror(v) {} };
 };
 window.setInterval = () => 0;
-window.setTimeout = () => 0;
+// Recorded, never fired on their own: the Working shelf's repaint when a
+// terminal row's hold ends (crow#1819) is fired by hand.
+const timeouts = [];
+window.setTimeout = (fn, ms) => { timeouts.push({ fn, ms }); return timeouts.length; };
+window.clearTimeout = () => {};
 window.requestAnimationFrame = () => 0;
 const realGet = window.document.getElementById.bind(window.document);
 window.document.getElementById = (id) => realGet(id) || window.document.createElement('div');
@@ -283,5 +298,281 @@ console.log('\ncrow#1813 paused sessions:');
   check('an empty list still says "No sessions"', !!sidebar.querySelector('.empty'));
 }
 
-console.log(`\n${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+// ---------------------------------------------------------------------------
+// crow#1819: the Working shelf and inbox order, behind `threads.inbox`.
+// ---------------------------------------------------------------------------
+const T0 = Date.parse('2026-12-20T15:00:00Z');
+const at = (sec) => new Date(T0 + sec * 1000).toISOString();
+const term = (id, over) => Object.assign({ id, name: id, kind: 'work', status: 'active', agent_kind: 'claude-code',
+  agent_runtime: 'terminal', activity: 'idle', agent_state: 'idle', inbox_at: at(0) }, over);
+const sdk = (id, over) => term(id, Object.assign({ agent_runtime: 'sdk', pending_request: null }, over));
+const WORKING_TERM = { activity: 'working', agent_state: 'working' };
+const WORKING_SDK = { activity: 'working', agent_state: 'working', working_since: at(0) };
+const titlesOf = (list, now) => T.groupSessions(list, now).map((g) => g.title).join(',');
+const groupsAt = (list, now) => {
+  const out = {};
+  for (const g of T.groupSessions(list, now)) out[g.title] = g.rows.map((s) => s.id);
+  return out;
+};
+
+(async () => {
+  console.log('\ncrow#1819 flag off: the sidebar is unchanged');
+  {
+    T.inbox = false;
+    const list = [
+      term('old', { inbox_at: at(1) }),
+      term('busy', Object.assign({ inbox_at: at(9) }, WORKING_TERM)),
+      sdk('sdkBusy', Object.assign({ inbox_at: at(5) }, WORKING_SDK)),
+      term('new', { inbox_at: at(7) }),
+    ];
+    const g = groupsAt(list);
+    check('no Working section', !('Working' in g));
+    check('working rows stay in Active, in store order',
+      (g.Active || []).join(' ') === 'old busy sdkBusy new');
+    T.track([term('t', WORKING_TERM)], T0);
+    T.track([term('t')], T0 + 100);
+    check('…and nothing is held while it is off', !('Working' in groupsAt([term('t')], T0 + 200)));
+  }
+
+  console.log('\ncrow#1819 a running session moves to Working');
+  {
+    T.inbox = true;
+    const list = [
+      term('idle'),
+      term('busy', WORKING_TERM),
+      sdk('sdkBusy', WORKING_SDK),
+      sdk('sdkIdle'),
+      { id: 'rev', name: 'rev', kind: 'review', status: 'active', activity: 'working', agent_state: 'working' },
+      term('inrev', Object.assign({ status: 'inReview' }, WORKING_TERM)),
+      { id: 'job', name: 'job', kind: 'job', status: 'active', activity: 'working', agent_state: 'working' },
+    ];
+    const g = groupsAt(list, T0);
+    check('a working terminal row is in Working, not Active',
+      (g.Working || []).includes('busy') && !(g.Active || []).includes('busy'));
+    check('a working SDK row is in Working', (g.Working || []).includes('sdkBusy'));
+    check('a working review leaves Reviews', (g.Working || []).includes('rev') && !('Reviews' in g));
+    check('a working session in review leaves In Review', (g.Working || []).includes('inrev') && !('In Review' in g));
+    check('idle rows stay in Active', (g.Active || []).join(' ') === 'idle sdkIdle');
+    check('a working job keeps its Jobs section', (g.Jobs || []).includes('job') && !(g.Working || []).includes('job'));
+    check('Working sits right below Active', titlesOf(list, T0) === 'Jobs,Active,Working');
+    const all = T.groupSessions(list, T0).find((x) => x.title === 'Working');
+    check('Working\'s select-all ids are its rows', all.allIds.length === 4);
+    const extra = { id: 'mgr', name: 'm', kind: 'manager', status: 'active', activity: 'working' };
+    check('a Manager is still in no section', !T.groupSessions([extra], T0).length);
+    check('a paused session stays in Paused',
+      (groupsAt([term('p', Object.assign({ status: 'paused' }, WORKING_TERM))], T0).Paused || []).includes('p'));
+  }
+
+  console.log('\ncrow#1819 a session that needs you is never Working');
+  {
+    T.inbox = true;
+    const list = [
+      term('perm', Object.assign({ attention: 'permission_prompt' }, WORKING_TERM)),
+      term('ask', Object.assign({ attention: 'question' }, WORKING_TERM)),
+      sdk('approve', Object.assign({ pending_request: { id: 'r1', kind: 'command', tool_name: 'Bash' } }, WORKING_SDK)),
+      sdk('plan', Object.assign({ pending_request: { id: 'r2', kind: 'plan', tool_name: 'ExitPlanMode' } }, WORKING_SDK)),
+      sdk('question', Object.assign({ pending_request: { id: 'r3', kind: 'user_input', tool_name: 'AskUserQuestion' } }, WORKING_SDK)),
+      term('exited', Object.assign({ agent_state: 'exited' }, { activity: 'working' })),
+      term('limited', Object.assign({ usage_limit: { since: at(0) } }, WORKING_TERM)),
+    ];
+    const g = groupsAt(list, T0);
+    check('no row with a request, an exited agent or a usage limit is in Working', !('Working' in g));
+    check('all of them stay in Active', (g.Active || []).length === list.length);
+    // An SDK turn that ended with background work running: at its prompt.
+    const background = sdk('bg', { activity: 'working', agent_state: 'idle', background_tasks: [{ task_id: 't1' }] });
+    check('an SDK row with only background work comes back to Active',
+      (groupsAt([background], T0).Active || []).includes('bg'));
+  }
+
+  console.log('\ncrow#1819 inbox order: newest inbox_at first');
+  {
+    T.inbox = true;
+    const list = [
+      term('a', { inbox_at: at(10) }),
+      term('none1', { inbox_at: undefined }),
+      term('c', { inbox_at: at(30) }),
+      term('b', { inbox_at: at(20) }),
+      term('none2', { inbox_at: 'not a date' }),
+      term('ir1', { status: 'inReview', inbox_at: at(5) }),
+      term('ir2', { status: 'inReview', inbox_at: at(50) }),
+      { id: 'rv1', kind: 'review', status: 'active', inbox_at: at(1) },
+      { id: 'rv2', kind: 'review', status: 'active', inbox_at: at(2) },
+      term('done1', { status: 'completed', inbox_at: at(1) }),
+      term('done2', { status: 'completed', inbox_at: at(99) }),
+    ];
+    const g = groupsAt(list, T0);
+    check('Active sorts newest first; rows with no inbox_at follow in store order',
+      (g.Active || []).join(' ') === 'c b a none1 none2');
+    check('In Review sorts too', (g['In Review'] || []).join(' ') === 'ir2 ir1');
+    check('Reviews sorts too', (g.Reviews || []).join(' ') === 'rv2 rv1');
+    check('Completed keeps store order', (g.Completed || []).join(' ') === 'done1 done2');
+  }
+
+  console.log('\ncrow#1819 a session that stops working returns to the top');
+  {
+    T.inbox = true;
+    // An SDK session: crowd holds `working` for 2 s itself, so the row
+    // comes back on the first payload that isn't working.
+    const before = [sdk('a', { inbox_at: at(10) }), sdk('b', { inbox_at: at(20) }),
+      sdk('c', Object.assign({ inbox_at: at(30) }, WORKING_SDK))];
+    let g = groupsAt(before, T0);
+    check('while it works: Active is the rest, newest first', (g.Active || []).join(' ') === 'b a'
+      && (g.Working || []).join(' ') === 'c');
+    const after = [before[0], before[1],
+      sdk('c', { activity: 'done', agent_state: 'idle', inbox_at: at(40), unseen_completion: true })];
+    T.track(before, T0);
+    T.track(after, T0 + 1000);
+    g = groupsAt(after, T0 + 1000);
+    check('when its run ends it is back in Active, at the top, at once',
+      (g.Active || []).join(' ') === 'c b a' && !('Working' in g));
+    const failed = [before[0], before[1], sdk('c', { activity: 'waiting', agent_state: 'idle',
+      last_error_class: 'provider_error', inbox_at: at(41) })];
+    check('a failed run comes back to the top', (groupsAt(failed, T0).Active || [])[0] === 'c');
+    const asks = [before[0], before[1], sdk('c', { activity: 'waiting', agent_state: 'waiting_permission',
+      attention: 'question', pending_request: { id: 'q', kind: 'user_input' }, inbox_at: at(42) })];
+    check('a question brings it to the top', (groupsAt(asks, T0).Active || [])[0] === 'c');
+  }
+
+  console.log('\ncrow#1819 a terminal row is held on Working for 2 s');
+  {
+    T.inbox = true;
+    const working = [term('old', { inbox_at: at(5) }), term('t', Object.assign({ inbox_at: at(10) }, WORKING_TERM))];
+    const doneRows = [working[0], term('t', { activity: 'done', inbox_at: at(20) })];
+    T.track(working, T0);
+    T.track(doneRows, T0 + 100);
+    check('just after its turn ends it is still in Working', (groupsAt(doneRows, T0 + 100).Working || []).includes('t'));
+    check('…at 1.9 s too', (groupsAt(doneRows, T0 + 2099).Working || []).includes('t'));
+    check('…and after 2 s it is back in Active, at the top',
+      (groupsAt(doneRows, T0 + 2101).Active || []).join(' ') === 't old');
+    T.track(doneRows, T0 + 300);
+    check('seeing it idle again does not restart the hold',
+      (groupsAt(doneRows, T0 + 2101).Active || [])[0] === 't');
+
+    // A chained turn: it works again inside the grace, and stays put.
+    T.track(working, T0 + 3000);
+    T.track(doneRows, T0 + 3100);
+    T.track(working, T0 + 3500);
+    check('a turn that starts again within the grace keeps it in Working',
+      (groupsAt(working, T0 + 6000).Working || []).includes('t'));
+
+    // Needing you is never held.
+    const asking = [working[0], term('t', { activity: 'waiting', attention: 'permission_prompt', inbox_at: at(30) })];
+    T.track(working, T0 + 7000);
+    T.track(asking, T0 + 7100);
+    check('a turn that ends in a permission prompt comes back at once',
+      (groupsAt(asking, T0 + 7100).Active || [])[0] === 't' && !('Working' in groupsAt(asking, T0 + 7100)));
+    const exited = [working[0], term('t', { activity: 'working', agent_state: 'exited', inbox_at: at(31) })];
+    T.track(working, T0 + 8000);
+    T.track(exited, T0 + 8100);
+    check('an agent that exited comes back at once', (groupsAt(exited, T0 + 8100).Active || [])[0] === 't');
+
+    // An SDK row gets no hold from the browser: crowd's is the only one.
+    const sdkWorking = [sdk('s', WORKING_SDK)];
+    const sdkDone = [sdk('s', { activity: 'done', agent_state: 'idle' })];
+    T.track(sdkWorking, T0 + 9000);
+    T.track(sdkDone, T0 + 9100);
+    check('an SDK row is not held a second time', (groupsAt(sdkDone, T0 + 9100).Active || []).includes('s'));
+  }
+
+  console.log('\ncrow#1819 the real sidebar: the hold ends with a repaint');
+  {
+    T.inbox = true;
+    const sidebar = window.document.getElementById('sidebar');
+    const namesUnder = (title) => {
+      const out = [];
+      let on = false;
+      for (const n of sidebar.children) {
+        if (n.classList.contains('divider')) { on = n.querySelector('.divider-label')
+          ? n.querySelector('.divider-label').textContent === title : n.textContent === title; continue; }
+        if (on && n.classList.contains('session-row')) out.push(n.querySelector('.name').textContent);
+      }
+      return out;
+    };
+    const working = [term('old', { inbox_at: at(5) }), term('t', Object.assign({ inbox_at: at(10) }, WORKING_TERM))];
+    const doneRows = [working[0], term('t', { activity: 'done', inbox_at: at(20) })];
+    T.setNow(T0 + 20000);
+    T.render(working);
+    check('the row renders under Working', namesUnder('Working').join(' ') === 't');
+    timeouts.length = 0;
+    T.setNow(T0 + 20100);
+    T.repaint(doneRows);
+    check('its turn ended: still under Working for the grace', namesUnder('Working').join(' ') === 't');
+    const repaint = timeouts.find((x) => x.ms >= 2000);
+    check('…and a repaint is scheduled for when the hold ends', !!repaint && repaint.ms <= 2100);
+    T.setNow(T0 + 22200);
+    if (repaint) repaint.fn();
+    check('when it fires the row is back at the top of Active, with no new poll',
+      namesUnder('Active').join(' ') === 't old' && !namesUnder('Working').length);
+  }
+
+  console.log('\ncrow#1819 Working folds, and remembers it');
+  {
+    T.inbox = true;
+    window.localStorage.removeItem(T.WORKING_COLLAPSED_KEY);
+    const sidebar = window.document.getElementById('sidebar');
+    const list = [term('idle'), term('w1', WORKING_TERM), term('w2', WORKING_TERM)];
+    T.setNow(T0 + 30000);
+    T.render(list);
+    let head = sidebar.querySelector('.divider-shelf');
+    const toggle = head && head.querySelector('.shelf-toggle');
+    check('Working has a toggle heading with its count',
+      !!toggle && toggle.querySelector('.divider-label').textContent === 'Working'
+      && toggle.querySelector('.shelf-count').textContent === '2' && toggle.getAttribute('aria-expanded') === 'true');
+    check('…and its rows', sidebar.querySelectorAll('.session-row').length === 3);
+    toggle.onclick({ stopPropagation() {} });
+    head = sidebar.querySelector('.divider-shelf');
+    check('a click folds it to the heading', sidebar.querySelectorAll('.session-row').length === 1
+      && head.querySelector('.shelf-toggle').getAttribute('aria-expanded') === 'false'
+      && head.querySelector('.shelf-count').textContent === '2');
+    check('…and this browser remembers it', window.localStorage.getItem(T.WORKING_COLLAPSED_KEY) === '1');
+    T.render(list);
+    check('the next render keeps it folded', sidebar.querySelectorAll('.session-row').length === 1);
+    T.render([term('w1', WORKING_TERM)]);
+    check('a folded shelf with every session on it is not "No sessions"',
+      !sidebar.querySelector('.empty') && !!sidebar.querySelector('.divider-shelf'));
+    T.render(list, { selecting: true });
+    const sel = sidebar.querySelector('.divider-shelf .divider-selall');
+    check('selection mode gives Working a select-all', !!sel);
+    if (sel) sel.onclick({ stopPropagation() {} });
+    check('…that selects the working rows, folded or not',
+      T.selectedSessionIDs.has('w1') && T.selectedSessionIDs.has('w2') && !T.selectedSessionIDs.has('idle'));
+    T.render(list);
+    sidebar.querySelector('.shelf-toggle').onclick({ stopPropagation() {} });
+    check('a second click unfolds it', sidebar.querySelectorAll('.session-row').length === 3
+      && window.localStorage.getItem(T.WORKING_COLLAPSED_KEY) === null);
+  }
+
+  console.log('\ncrow#1819 the flag comes from list-sessions');
+  {
+    T.inbox = false;
+    const sidebar = window.document.getElementById('sidebar');
+    const list = [term('idle'), term('w', WORKING_TERM)];
+    let flags = { 'threads.inbox': true };
+    T.setRpc(async (method) => (method === 'list-sessions' ? { sessions: list, flags } : {}));
+    T.setNow(T0 + 40000);
+    await T.refreshSessions();
+    check('flags["threads.inbox"] true turns the shelf on', T.inbox === true && !!sidebar.querySelector('.divider-shelf'));
+    flags = { 'threads.inbox': false };
+    await T.refreshSessions();
+    check('false turns it off at the next poll', T.inbox === false && !sidebar.querySelector('.divider-shelf'));
+    flags = undefined;
+    await T.refreshSessions();
+    check('an older crowd with no flags reads as off', T.inbox === false);
+  }
+
+  console.log('\ncrow#1819 an idle poll still does not rebuild (crow#1799)');
+  {
+    T.inbox = true;
+    const sidebar = window.document.getElementById('sidebar');
+    const ctxOf = (idle) => ({ tokens: 1000, last_request_at: at(0), idle_seconds: idle });
+    T.setNow(T0 + 50000);
+    T.render([term('a', { context: ctxOf(10) }), term('w', Object.assign({ context: ctxOf(10) }, WORKING_TERM))]);
+    const rowNode = sidebar.querySelector('.session-row');
+    T.repaint([term('a', { context: ctxOf(20) }), term('w', Object.assign({ context: ctxOf(20) }, WORKING_TERM))]);
+    check('the same rows are kept when only idle_seconds moved', sidebar.querySelector('.session-row') === rowNode);
+  }
+
+  T.inbox = false;
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})();

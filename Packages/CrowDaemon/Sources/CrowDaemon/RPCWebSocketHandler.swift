@@ -437,6 +437,13 @@ enum RPCWebSocketHandler {
             // connection verbs above. Both are gated so the whole migration surface
             // stays part of the one local-only Corveil connection surface.
             return "Corveil gateway migration is local-only"
+        case "machine-set-label":
+            // What this machine calls itself in Corveil (crow#1821). Gated
+            // with the Corveil connection verbs: a remote peer doesn't rename
+            // the machine it reaches. `machine-get` carries no secret (no
+            // key, only base URLs and workspace names) and stays un-gated, so
+            // Settings → Integrations shows the id to any browser.
+            return "setting the machine label is local-only"
         case "notifications-add-sound":
             // Copies a file from a path on the daemon host into the sound library
             // (CROW-1147). A remote `/rpc` peer must not read arbitrary host

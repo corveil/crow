@@ -198,21 +198,40 @@ exited agent left open; an idle row with no pill and a plain green dot; an
 interrupted run after a failure, and a completion already seen, showing no
 pill; the row's accent and tint following the pill; `formatElapsed`; one 1 s
 ticker shared by every Working row, rewriting the `[data-since]` text in place
-so `sidebarSignature` doesn't change and the row node survives the next
-render, stopping while the page is hidden and once no row is working; the bot
+so the row's signature (`sessionRowSignature`) doesn't change and the row
+node survives the next render, stopping while the page is hidden and once no row is working; the bot
 badge and its "N subagents running" label; no browser-side hold (the next
 payload after crowd's held Working shows at once, and drawing schedules no
 timeout); terminal rows still drawing through `activityIndicator`; and the
 `app.css` rules (the existing pulse, none under `prefers-reduced-motion`, a
 badge line that wraps rather than truncates).
 
-`context.idle_seconds` (crow#1799), which `list-sessions` recomputes on every
-call: two payloads differing only in it give the same `sidebarSignature`, in
-and out of debug mode, while a `doing_now` change or the cache going cold
-still changes it; `refreshSessions` doesn't count an idle-only poll as a
+The row signature holds only what the row draws (crow#1799, crow#1858): in
+and out of debug mode, payloads differing only in `context.idle_seconds`,
+`doing_now`, `context.tokens` with `last_request_at`, or `usage.used_tokens`
+give the same `sessionRowSignature`, while the cache going cold or the rounded
+token count moving changes it in debug mode only; `refreshSessions` doesn't count an idle-only poll as a
 change, so it doesn't rewrite the sidebar cache; and the debug-mode context
 badge works its idle and cache-warm text out from `last_request_at`, again
 whenever the tooltip is read.
+
+## `sidebar-reconcile.test.js` — the sidebar reconciles rows in place (crow#1858)
+
+Drives the real `renderSidebar` and asserts on DOM node identity. Coverage:
+with three SDK agents working, a change to one session's `doing_now`,
+`context.tokens`, `usage.used_tokens` or `agent_runner.live_tasks` keeps every
+row node, the brand mark and the top stack, counts no `sidebar_renders`, and
+sets the kept pill's tooltip to the new `doing_now`; thirty such polls render
+nothing; a `recording.transcripts.detail`-only change rebuilds nothing outside
+debug mode, and in debug mode only a drawn recording field rebuilds its one
+row; a real change (a rename) rebuilds only that row; a reorder moves nodes
+without rebuilding them; a removed row leaves while the rest stay; a section
+change lands the row in its new section; the Working shelf (crow#1819) keeps
+its rows on a tick and rebuilds only the row that leaves it and the shelf
+header; selection mode rebuilds only the rows whose selection changed; a
+forced rebuild rebuilds every row, keeps the one brand mark and counts one
+render; and the skeleton cold start gives way to rows on load, keeping the
+brand mark and the one footer as the last child.
 
 ## `rpc-timeout.test.js` — JSON-RPC deadlines + late responses (#931)
 
@@ -271,8 +290,8 @@ below the setup wizard; `body.app-covered` lifting `#statusbar`); boot treating
 showing the cover; a sustained drop covering the app (`#app` inert) and the
 reconnect clearing it and re-fetching sessions and boards; a plain disconnect
 leaving localStorage alone; and session expiry showing the scrim, not the
-cover, and emptying `sessions`, `boardData`, the session xterm, the grid
-xterms and the content DOM. The shipped markup carries the particle crow host
+cover, and emptying `sessions`, `boardData`, the session xterm and the
+content DOM. The shipped markup carries the particle crow host
 (`#conn-cover-brand`, CROW-1471) with its `/brand.svg` fallback above the
 "Disconnected" title, and none on the session-expired scrim.
 
@@ -679,11 +698,11 @@ submits), a named question left unanswered; a field being typed in survives
 a poll. A restarted runner's question goes through `send` as "Header: answer"
 or is dismissed, and is put away for the session view too. A session whose
 read failed stands in with what its row knows and Open session. The count:
-the sidebar's rows read Grid · Scorecard, Reviews · Scratch, Inbox · Manager
-(Inbox alone without a primary Manager), the Inbox pill's badge and title,
+the sidebar's rows read Scorecard · Reviews, Scratch · Inbox, Manager
+(Scratch · Inbox and no third row without a primary Manager), the Inbox pill's badge and title,
 and the phone's ☰ badge and label, both dropping as requests are answered.
 The SDK runtime flag: with it off and every session in a terminal there is no
-Inbox pill (the Manager alone on row 3, or no row 3 at all), and the board,
+Inbox pill (the Manager beside Scratch, or Scratch alone on row 2), and the board,
 reached at `#/inbox`, says it lists SDK sessions rather than that nothing
 waits; a config reload that turns the flag on repaints the sidebar with the
 pill, and a session still on the SDK (not an archived one) keeps it with the
@@ -701,22 +720,6 @@ genuinely hides the flex banner, behind/up-to-date toggling, SHA dismiss
 surviving a poll, a new SHA re-showing, the `setItem`-throws path with stale
 storage, no-SHA session dismiss resetting when a SHA arrives, `getItem` throws
 not blocking render or in-memory dismiss, and RPC failure hiding the banner.
-
-## `grid.test.js` — Session grid (CROW-1153)
-
-Drives `gridRoster` / pin helpers / `renderSessionGrid` against mock sessions.
-Coverage: column count (1 / 2×2 / 3×3 / 4×4), pinned-first roster with
-active auto-fill and activity sort, pin persist + reorder in `localStorage`,
-the Grid nav pill, Pin/Unpin on the session menu, `#/grid` routing, empty
-state copy, and cell DOM (pinned class, name, column count). CROW-1162: poll
-interval is 1500 ms, `leaveGridView` defers xterm dispose off the live-attach
-turn, and `scaleGridTerm` skips an unchanged CSS scale. CROW-1163:
-grid-cell clicks pass `{ fromGrid: true }`, `selectSession` sets/clears
-`sessionCameFromGrid`, the `‹ Grid` header control renders only then, and
-Escape returns to `#/grid` from app chrome — never while the xterm textarea
-has focus, while a lightbox is open, in place of closing a context menu, or
-when the session switcher is bound to an Escape prefix (`esc+tab`).
-Snapshot painting is skipped — jsdom has no xterm.js, matching a failed asset fetch.
 
 ## `tui-trace.test.js` — TUI form-factor sampler (CROW-1255)
 

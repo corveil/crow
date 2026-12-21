@@ -101,6 +101,20 @@ struct ManagerSDKRuntimeTests {
 
     // MARK: - Which runtime a new Manager gets
 
+    /// crow#1820: the parent crowd resolved is stored on the new Manager, in
+    /// memory and in the store, and a Manager made with none has none.
+    @Test func aNewManagerRecordsTheParentItWasGiven() {
+        let f = fixture()
+        defer { cleanUp(f) }
+        let parent = UUID()
+        let child = f.service.createManagerSession(
+            name: "child", cwd: f.devRoot, agentKind: .claudeCode, parentSessionID: parent)
+        #expect(f.session(child)?.parentSessionID == parent)
+        #expect(f.store.data.sessions.first { $0.id == child }?.parentSessionID == parent)
+        let plain = f.service.createManagerSession(name: "plain", cwd: f.devRoot, agentKind: .claudeCode)
+        #expect(f.session(plain)?.parentSessionID == nil)
+    }
+
     @Test func aNewManagerTakesTheManagerRuntimeForClaudeCodeOnly() {
         let f = fixture()
         defer { cleanUp(f) }
@@ -188,6 +202,23 @@ struct ManagerSDKRuntimeTests {
         #expect(f.runtime.starts.count == 2)
         #expect(Set(f.runtime.starts) == [AppState.managerSessionID, extra.id])
         #expect(!f.runtime.starts.contains(done.id))
+    }
+
+    @Test func crowdStartLeavesAParkedManagerParkedUntilItsNextInput() async throws {
+        let f = fixture()
+        defer { cleanUp(f) }
+        var parked = Session(name: "triage", kind: .manager, agentKind: .claudeCode, agentRuntime: .sdk)
+        parked.harnessConversationID = "conv-parked"
+        parked.agentParkedAt = Date(timeIntervalSince1970: 1_000)
+        f.appState.sessions = [parked]
+
+        f.service.ensureManagerSession(devRoot: f.devRoot)
+        _ = await f.service.awaitManagerLaunch(sessionID: AppState.managerSessionID)
+        #expect(f.runtime.starts == [AppState.managerSessionID], "the parked Manager's runner stays stopped")
+
+        _ = try await f.service.deliverToSDKManager(sessionID: parked.id, text: "next issue", origin: .workOnIssue)
+        #expect(f.runtime.starts.last == parked.id)
+        #expect(f.runtime.sent.map(\.text) == ["next issue"])
     }
 
     @Test func nothingStartsBeforeCrowdHasReattachedThePreviousRunners() async throws {

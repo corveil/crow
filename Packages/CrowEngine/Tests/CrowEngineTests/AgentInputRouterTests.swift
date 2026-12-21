@@ -310,6 +310,79 @@ struct AgentInputRouterTests {
         #expect(f.runtime.sent.isEmpty)
     }
 
+    // MARK: - Parked sessions (crow#1818)
+
+    static func park(_ f: Fixture, at date: Date? = Date(timeIntervalSince1970: 1_000)) {
+        if let i = f.appState.sessions.firstIndex(where: { $0.id == f.sdk.id }) {
+            f.appState.sessions[i].agentParkedAt = date
+        }
+    }
+
+    @Test("A parked session's runner is started for every origin's message, which goes once under its command id",
+          arguments: AgentInputOrigin.allCases)
+    func parkedSessionWakes(origin: AgentInputOrigin) async throws {
+        let f = Self.fixture()
+        Self.park(f)
+        f.runtime.attachOnStart = true
+        let id = UUID()
+        let receipt = try await f.router.deliver(
+            sessionID: f.sdk.id, text: "CI failed\n", mode: .queue, origin: origin, commandID: id)
+        #expect(f.runtime.starts == [f.sdk.id], "one start, resuming the conversation")
+        #expect(f.runtime.sent.map(\.text) == ["CI failed"])
+        #expect(f.runtime.sent.map(\.commandID) == [id])
+        #expect(receipt.commandID == id)
+        #expect(f.appState.sessions.first { $0.id == f.sdk.id }?.status == .active, "parking leaves the status alone")
+    }
+
+    @Test("A runner parked between the check and the send is started again for Crow's prompt, under the same id")
+    func parkedMidSendIsResent() async throws {
+        let f = Self.fixture()
+        f.runtime.attach(f.sdk.id)
+        f.runtime.attachOnStart = true
+        // The reaper marks the park before it stops the runner.
+        Self.park(f)
+        f.runtime.stopBeforeNextSends(1)
+        let receipt = try await f.router.deliver(sessionID: f.sdk.id, text: "hi", mode: .queue, origin: .autoRespond)
+        #expect(f.runtime.starts == [f.sdk.id])
+        #expect(f.runtime.attempts.count == 2)
+        #expect(Set(f.runtime.attempts) == [try #require(receipt.commandID)])
+        #expect(f.runtime.sent.count == 1)
+    }
+
+    @Test("Crow's prompts don't wait on a parked runner; a reconnecting one, a completed or archived session still do")
+    func parkedHolds() {
+        let f = Self.fixture()
+        #expect(f.router.runtimeHold(sessionID: f.sdk.id) == .runnerDetached)
+        #expect(!f.router.isParked(f.sdk.id))
+        Self.park(f)
+        #expect(f.router.isParked(f.sdk.id))
+        #expect(f.router.runtimeHold(sessionID: f.sdk.id) == nil, "its delivery starts the runner")
+        #expect(!f.router.canDeliver(sessionID: f.sdk.id), "a read starts nothing: no runner is attached")
+        #expect(f.runtime.starts.isEmpty)
+
+        f.runtime.detach(f.sdk.id)
+        #expect(!f.router.isParked(f.sdk.id), "a reconnecting runner comes back on its own")
+        #expect(f.router.runtimeHold(sessionID: f.sdk.id) == .runnerDetached)
+        f.runtime.detach(f.sdk.id, state: .stopped)
+
+        for status in [SessionStatus.completed, .archived] {
+            setStatus(f, status)
+            #expect(!f.router.isParked(f.sdk.id), "\(status) keeps its own rule")
+            #expect(f.router.runtimeHold(sessionID: f.sdk.id) == .runnerDetached)
+        }
+    }
+
+    @Test("A parked session's start that fails says why, and sends nothing")
+    func parkedStartFailure() async {
+        let f = Self.fixture()
+        Self.park(f)
+        f.runtime.startError = AgentRuntimeError.refused("The SDK runtime is off.")
+        await #expect(throws: AgentInputError.runnerNotStarted(name: "sdk-work", why: "The SDK runtime is off.")) {
+            try await f.router.deliver(sessionID: f.sdk.id, text: "hi", mode: .queue, origin: .mergeNotice)
+        }
+        #expect(f.runtime.sent.isEmpty)
+    }
+
     // MARK: - Holds
 
     @Test("Crow's prompts wait for a detached runner, an open request and the runner's usage limit, in that order")
@@ -804,6 +877,91 @@ struct AgentInputRouterAutoRespondTests {
             sessionID: g.sdk.id, prNumber: 7, prURL: "https://github.com/corveil/crow/pull/7", branch: "feature/x"),
                 "held, not sent")
         #expect(g.coordinator.held[g.sdk.id]?.count == 1)
+    }
+
+    // MARK: Parked sessions (crow#1818)
+
+    private func parked() -> Fixture {
+        let f = Self.fixture()
+        AgentInputRouterTests.park(f.base)
+        f.runtime.attachOnStart = true
+        return f
+    }
+
+    @Test("A parked session's CI failure, change request and failed self-review start its runner once and each go once")
+    func parkedAutoRespondWakes() async {
+        let f = parked()
+        f.coordinator.handle([
+            f.transition(.checksFailing, pr: 1), f.transition(.changesRequested, pr: 2),
+            f.transition(.selfReviewFailed, pr: 3),
+        ])
+        await settle(f) { f.runtime.sent.count == 3 && f.coordinator.inFlight[f.sdk.id] == nil }
+        #expect(f.runtime.starts == [f.sdk.id])
+        #expect(f.runtime.sent.map { $0.text.contains("pull/1") } == [true, false, false], "oldest first")
+        #expect(f.runtime.sent.last?.text.contains("self-review") == true)
+        #expect(Set(f.runtime.sent.map(\.commandID)).count == 3)
+        #expect(f.coordinator.held[f.sdk.id] == nil)
+    }
+
+    @Test("A prompt held before the session parked goes on the next release, starting the runner")
+    func parkedReleasesHeld() async {
+        let f = Self.fixture()
+        f.coordinator.handle([f.transition(.checksFailing, pr: 4)])
+        await settled(f)
+        #expect(f.coordinator.held[f.sdk.id]?.map(\.reason) == [.runnerDetached])
+        let id = f.coordinator.held[f.sdk.id]?.first?.commandID
+
+        AgentInputRouterTests.park(f.base)
+        f.runtime.attachOnStart = true
+        f.coordinator.releaseRuntimeHolds()
+        await settle(f) { f.runtime.sent.count == 1 && f.coordinator.inFlight[f.sdk.id] == nil }
+        #expect(f.runtime.starts == [f.sdk.id])
+        #expect(f.runtime.sent.map(\.commandID) == [id].compactMap { $0 }, "under the id it was held with")
+        #expect(f.coordinator.held[f.sdk.id] == nil)
+    }
+
+    @Test("A quick action and the merge notice to a parked session go now, starting its runner")
+    func parkedQuickActionAndMergeNotice() async {
+        let f = parked()
+        f.linkPR()
+        #expect(f.coordinator.dispatchManual(action: .fixChecks, sessionID: f.sdk.id) == .sent)
+        await settled(f)
+        #expect(f.runtime.starts == [f.sdk.id])
+        #expect(f.runtime.sent.count == 1)
+
+        let g = parked()
+        #expect(g.coordinator.notifyAgentOfMerge(
+            sessionID: g.sdk.id, prNumber: 7, prURL: "https://github.com/corveil/crow/pull/7", branch: "feature/x"))
+        await settled(g)
+        #expect(g.runtime.starts == [g.sdk.id])
+        #expect(g.runtime.sent.first?.text.contains("feature/x") == true)
+    }
+
+    @Test("Auto-respond keeps a runner up while a prompt is in flight or held for anything but the runner")
+    func keepsRunnerUp() async {
+        let f = Self.fixture()
+        #expect(!f.coordinator.keepsRunnerUp(sessionID: f.sdk.id))
+        f.coordinator.handle([f.transition(.checksFailing, pr: 5)])
+        await settled(f)
+        #expect(f.coordinator.held[f.sdk.id]?.first?.reason == .runnerDetached)
+        #expect(!f.coordinator.keepsRunnerUp(sessionID: f.sdk.id), "held only for the runner")
+
+        let g = Self.fixture()
+        g.runtime.attach(g.sdk.id, pending: ["request:claude:q"])
+        g.coordinator.handle([g.transition(.checksFailing, pr: 6)])
+        await settled(g)
+        #expect(g.coordinator.held[g.sdk.id]?.first?.reason == .requestPending)
+        #expect(g.coordinator.keepsRunnerUp(sessionID: g.sdk.id))
+
+        let h = Self.fixture()
+        h.runtime.attach(h.sdk.id)
+        // The send runs on a task of its own: until it is answered, the
+        // prompt is in flight.
+        h.coordinator.handle([h.transition(.checksFailing, pr: 7)])
+        #expect(h.coordinator.inFlight[h.sdk.id] != nil)
+        #expect(h.coordinator.keepsRunnerUp(sessionID: h.sdk.id), "in flight")
+        await settled(h)
+        #expect(!h.coordinator.keepsRunnerUp(sessionID: h.sdk.id))
     }
 
     @Test("Terminal sessions keep their managed-terminal delivery through the same Delivery")

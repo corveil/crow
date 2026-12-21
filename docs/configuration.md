@@ -9,6 +9,7 @@ All persistent state lives under `~/Library/Application Support/crow/` (see `Pac
 | Path                                                                  | Purpose                                                       |
 | --------------------------------------------------------------------- | ------------------------------------------------------------- |
 | `~/Library/Application Support/crow/devroot`                          | Pointer file containing the development root path            |
+| `~/Library/Application Support/crow/machine.json`                     | This install's machine id, hardware hash and label, mode 0600 ([machine identity](#machine-identity)) |
 | `~/Library/Application Support/crow/bin/corveil/<version>/corveil` | Managed `corveil` CLI downloads (CROW-1210; only when auto-update is on) |
 | `~/.local/share/crow/crow.sock`                                       | Unix socket for CLI ↔ server IPC (owned by `crowd` by default) |
 | `{devRoot}/.claude/config.json`                                       | Workspace configuration (see below)                          |
@@ -391,6 +392,14 @@ crow corveil link-gateway --manager --org org1        # …or the Manager gatewa
 - **`detect-gateways`** scans the Manager and every workspace gateway for the `x-citadel-api-key` header and classifies each: **`managed`** (already equals the connection's derived gateway for a provisioned org), **`linkable`** (a plaintext key on the connection's base URL — adopt it), or **`manual`** (not linkable yet, with a `reason`: no connection, an `op://` value, or a base URL that doesn't match the connection). Key material is never printed — only a redacted prefix.
 - **`link-gateway`** *adopts* the target's existing plaintext key as the named org's key in the connection. It is **non-disruptive** (the running key is unchanged) and **offline** — because the Corveil backend has no key→org lookup, you supply the org. The adopted key is stored with **no key id** (it was entered by hand, not minted by Crow), which is also the upgrade path: a later `crow corveil select-org --org <id>` mints a real, revocable managed key in its place. Only a gateway on the **connection's own base URL** is adopted (`op://` references are not); and if the org already has a *provisioned* key, `link-gateway` refuses rather than orphan it — retire it with `crow corveil deselect-org --org <id>` first (that revokes it on Corveil), then link.
 
+## Machine identity
+
+Each install of Crow has a stable **machine id** (crow#1821), minted once and kept in `~/Library/Application Support/crow/machine.json` (mode 0600) as `{machine_id, hw, label}`. `hw` is the SHA-256 of the platform UUID (`IOPlatformUUID` on macOS, `/etc/machine-id` on Linux): the raw platform UUID is never stored or sent. On every start crowd checks `hw` against this machine, so a copied Application Support folder or a Mac migration gets a new id instead of sharing one. The id is not in `config.json`, so copying a config doesn't copy it.
+
+- **Label.** The short host name until `crow machine label "<name>"` sets one; `crow machine label --clear` goes back. Local-only.
+- **Heartbeat and upload tag.** Only while the `machines.identity` [trial flag](trial-flags.md) is on (off by default): every 30 s crowd registers the machine with each Corveil destination of the workspaces that have `uploadSessionLogs` on, and each session-log upload carries `machine_id`. What the heartbeat sends, its backoff and the `feature_disabled` pause are in the [session-log collector](session-log-collector.md#machine-identity-and-heartbeat-crow1821) doc.
+- **Read it** with `crow machine show` or Settings → Integrations → This machine.
+
 ## Jira MCP
 
 For workspaces with `taskProvider: "jira"`, Crow drives the **agent-side** Jira flow (create-with-assignee, assign/reassign, transition, fetch, comment) through the **`jira` MCP server** (`sooperset/mcp-atlassian`, Docker stdio) using the `jira_*` tools instead of `acli`. `acli` cannot set an assignee at create time, so every ticket it filed landed unassigned; the MCP `jira_create_issue` tool sets the assignee in one step. (Crow's in-app issue-board polling and auto-complete still use `acli` — only the agent flow moved.)
@@ -530,7 +539,7 @@ Three top-level blocks in `{devRoot}/.claude/config.json`, editable from **Setti
 | --------- | ------- | ------- | --------------------------------------------------------------------------- |
 | `enabled` | `false` | boolean | Runs the queue. Off: no queue reads or writes; every PR is left as it is     |
 
-**`deterministicDispatch`** — experimental [deterministic dispatch](automation.md#deterministic-dispatch-experimental) (crow#1804): `{"enabled": true}` sends ticket URL dispatches (the board, Scratch Work, MCP `start_work`, the `crow:auto` / `crow:explore` watcher) through `crowd`'s `start-work` instead of typing `/crow-workspace` into the primary Manager. Off by default, and a malformed block reads as off. Written with `crow automation set --deterministic-dispatch true|false` or Settings → Automation. Read fresh on every dispatch; no restart.
+**`deterministicDispatch`** — experimental [deterministic dispatch](automation.md#deterministic-dispatch-experimental) (crow#1804): `{"enabled": true}` sends ticket URL dispatches (the board, Scratch Work, MCP `start_work`, the `crow:auto` / `crow:explore` watcher) through `crowd`'s `start-work` instead of typing `/crow-workspace` into the primary Manager. Off by default, and a malformed block reads as off. Written with `crow automation set --deterministic-dispatch true|false` or Settings → Experimental. Read fresh on every dispatch; no restart. A dispatch that fails opens a fallback Manager tagged with the ticket's workspace, or `defaults.managerWorkspace` when no workspace claims the repo (crow#1806).
 
 | Key       | Default | Range   | Description                                                                 |
 | --------- | ------- | ------- | --------------------------------------------------------------------------- |

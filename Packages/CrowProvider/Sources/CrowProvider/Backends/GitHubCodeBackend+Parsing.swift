@@ -152,7 +152,7 @@ extension GitHubCodeBackend {
                 }
               }
             }
-            latestReviews(first: 20) { nodes { author { login } state submittedAt } }
+            latestReviews(first: 20) { nodes { author { login } state submittedAt commit { oid } } }
             reviewRequests(first: 20) {
               totalCount
               nodes { requestedReviewer { __typename ... on User { login } } }
@@ -504,6 +504,18 @@ extension GitHubCodeBackend {
         return allPassed ? "SUCCESS" : rollupState
     }
 
+    /// The commit each APPROVED node of a `latestReviews` connection was
+    /// given on (`commit { oid }`), for the full-send merge gate (crow#1817):
+    /// a repo that requires no review keeps an approval through later pushes,
+    /// so the gate counts only an approval of the head. Shared with crowd's CI
+    /// queue, which reads the same connection.
+    public static func approvedCommitOids(_ latestReviewNodes: [[String: Any]]) -> [String] {
+        latestReviewNodes
+            .filter { ($0["state"] as? String) == "APPROVED" }
+            .compactMap { ($0["commit"] as? [String: Any])?["oid"] as? String }
+            .filter { !$0.isEmpty }
+    }
+
     /// `effectiveChecksState` straight from a `statusCheckRollup` object, for
     /// a reader that needs only the state. `""` when there's no rollup.
     static func effectiveChecksState(rollup: [String: Any]?) -> String {
@@ -748,6 +760,7 @@ extension GitHubCodeBackend {
             checksState: checksState,
             failedCheckNames: failedCheckNames,
             latestReviewStates: reviewStates,
+            approvedCommitOids: Self.approvedCommitOids(latestReviewNodes),
             lastChangesRequestedAt: lastChangesRequestedAt,
             lastSubstantiveCommitAt: lastSubstantiveCommitAt,
             changesRequestedReviewerLogins: changesRequestedReviewerLogins,
@@ -1125,10 +1138,11 @@ extension GitHubCodeBackend {
     static let mergeSnapshotQuery = """
     query($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) {
-        squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed
+        squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed autoMergeAllowed nameWithOwner
         pullRequest(number: $number) {
-          number url state isDraft mergeable mergeStateStatus reviewDecision
+          number url title state isDraft mergeable mergeStateStatus reviewDecision
           headRefName headRefOid
+          labels(first: 50) { nodes { name } }
           statusCheckRollup {
             state
             contexts(first: \(rollupContextsPageSize)) {
@@ -1140,6 +1154,11 @@ extension GitHubCodeBackend {
             }
           }
           latestReviews(first: 20) { nodes { state } }
+          reviewAuthors: latestReviews(first: 20) { nodes { author { login } state commit { oid } } }
+          reviewRequests(first: 20) {
+            totalCount
+            nodes { requestedReviewer { __typename ... on User { login } } }
+          }
         }
       }
     }
@@ -1159,6 +1178,26 @@ extension GitHubCodeBackend {
         if repo["squashMergeAllowed"] as? Bool == true { allowed.insert(.squash) }
         if repo["mergeCommitAllowed"] as? Bool == true { allowed.insert(.merge) }
         if repo["rebaseMergeAllowed"] as? Bool == true { allowed.insert(.rebase) }
+        // The per-reviewer reads the merge gate's merge-without-review path
+        // needs (crow#1817), parsed as the board poll parses them
+        // (`parsePRNode`): standing change requests, pending requests, and
+        // whether both connections came back at all.
+        // `reviewAuthors` is `latestReviews` again with each author, under an
+        // alias so the plain `latestReviews` read stays as it was.
+        let latestReviewNodes = LenientJSON.nodes(pr, "reviewAuthors")
+        var seenLogins: Set<String> = []
+        let changesRequestedReviewerLogins = latestReviewNodes
+            .filter { ($0["state"] as? String) == "CHANGES_REQUESTED" }
+            .compactMap { ($0["author"] as? [String: Any])?["login"] as? String }
+            .filter { !$0.isEmpty && seenLogins.insert($0).inserted }
+        let reviewRequestsObj = pr["reviewRequests"] as? [String: Any]
+        let pendingReviewerLogins = LenientJSON.nodes(pr, "reviewRequests")
+            .compactMap { ($0["requestedReviewer"] as? [String: Any])?["login"] as? String }
+            .filter { !$0.isEmpty }
+        let rollup = pr["statusCheckRollup"] as? [String: Any]
+        let selfReviewNode = latestRunPerCheck(LenientJSON.nodes(rollup, "contexts")).last {
+            ($0["context"] as? String) == ReviewBodyPost.selfReviewContext
+        }
         return PRMergeSnapshot(
             number: (pr["number"] as? Int) ?? 0,
             url: (pr["url"] as? String) ?? "",
@@ -1168,12 +1207,23 @@ extension GitHubCodeBackend {
             mergeStateStatus: (pr["mergeStateStatus"] as? String) ?? "UNKNOWN",
             reviewDecision: (pr["reviewDecision"] as? String) ?? "",
             latestReviewStates: LenientJSON.nodes(pr, "latestReviews").compactMap { $0["state"] as? String },
+            approvedCommitOids: approvedCommitOids(latestReviewNodes),
             // Latest run per check, like the board's read (CROW-1675): a stale
             // superseded red must not refuse a merge GitHub would accept.
             checksState: effectiveChecksState(rollup: pr["statusCheckRollup"] as? [String: Any]),
             headRefOid: (pr["headRefOid"] as? String) ?? "",
             headRefName: (pr["headRefName"] as? String) ?? "",
-            allowedMergeMethods: allowed
+            allowedMergeMethods: allowed,
+            title: (pr["title"] as? String) ?? "",
+            repoNameWithOwner: (repo["nameWithOwner"] as? String) ?? "",
+            labels: LenientJSON.nodes(pr, "labels").compactMap { $0["name"] as? String },
+            changesRequestedReviewerLogins: changesRequestedReviewerLogins,
+            pendingReviewerLogins: pendingReviewerLogins,
+            hasPendingReviewRequest: ((reviewRequestsObj?["totalCount"] as? Int) ?? 0) > 0,
+            reviewsFetched: pr["latestReviews"] is [String: Any] && pr["reviewAuthors"] is [String: Any]
+                && reviewRequestsObj != nil,
+            selfReviewState: SelfReviewState.from(statusState: selfReviewNode?["state"] as? String),
+            repoAutoMergeAllowed: repo["autoMergeAllowed"] as? Bool
         )
     }
 }

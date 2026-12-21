@@ -192,7 +192,6 @@ const SESSION = { id: 'sess-1', name: 'crow-936', status: 'active', kind: 'work'
     eq('reviews', T.parseRoute('#/reviews'), { view: 'board', board: 'reviews' });
     // The ticket named only tickets/reviews; the client has four boards.
     eq('scorecard', T.parseRoute('#/scorecard'), { view: 'board', board: 'scorecard' });
-    eq('grid', T.parseRoute('#/grid'), { view: 'board', board: 'grid' });
     eq('settings tab', T.parseRoute('#/settings/jobs'), { view: 'settings', tab: 'jobs' });
     eq('experimental settings tab (crow#1786)', T.parseRoute('#/settings/experimental'),
       { view: 'settings', tab: 'experimental' });
@@ -212,6 +211,7 @@ const SESSION = { id: 'sess-1', name: 'crow-936', status: 'active', kind: 'work'
 
     check('unknown top-level is null', T.parseRoute('#/nope') === null);
     check('retired allowlist route is null', T.parseRoute('#/allowlist') === null);
+    check('retired grid route is null (crow#1857)', T.parseRoute('#/grid') === null);
     check('sessions with no id is null', T.parseRoute('#/sessions') === null);
     check('malformed terminal segment is null', T.parseRoute('#/sessions/a/x/y') === null);
     check('a thread with no id is null', T.parseRoute('#/sessions/a/thread') === null);
@@ -528,6 +528,19 @@ const SESSION = { id: 'sess-1', name: 'crow-936', status: 'active', kind: 'work'
     T.window.location.hash = '#/nonsense';
     await T.applyRoute(T.currentRoute());
     eq('rewritten to home', T.window.location.hash, '#/');
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nAn old #/grid bookmark lands home (crow#1857):');
+  {
+    const T = load('http://localhost/#/grid');
+    const before = T.window.history.length;
+    let threw = null;
+    try { await T.applyRoute(T.currentRoute()); } catch (e) { threw = e; }
+    check('no exception', threw === null);
+    eq('rewritten to home', T.window.location.hash, '#/');
+    check('replaced, not pushed', T.window.history.length === before);
+    check('no board selected', !T.selectedBoard);
   }
 
   // -------------------------------------------------------------------------

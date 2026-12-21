@@ -207,5 +207,43 @@ struct DeterministicDispatchRoutingTests {
         let outcome = try #require(await d.dispatch(DispatchRequest(url: "https://github.com/acme/api/issues/45", origin: .board)))
         #expect(!outcome.ok)
         #expect(outcome.result["step"] == .string("resolve_workspace"))
+        // crow#1806: the default workspace resolves, but with no SessionService
+        // (no tmux) no Manager can be made, and the primary is never used instead.
+        #expect(outcome.fallbackManager == nil)
+        #expect(outcome.noFallbackReason == "the Manager for workspace corveil could not be created")
+        #expect(await d.failureNote(for: "https://github.com/acme/api/issues/45")?.step == "resolve_workspace")
+    }
+
+    /// crow#1806: a failed dispatch shows on its Ticket board row, and only
+    /// while no session is linked to the ticket.
+    @Test @MainActor func listTicketsCarriesTheDispatchError() async throws {
+        let url = "https://github.com/acme/api/issues/7"
+        let appState = AppState()
+        appState.assignedIssues = [
+            AssignedIssue(
+                id: "github:acme/api#7", number: 7, title: "Fix login", state: "open", url: url, repo: "acme/api",
+                provider: .github, projectStatus: .backlog),
+        ]
+        let d = DeterministicDispatcher(io: .init(
+            run: { _ in
+                [
+                    "status": .string("error"), "step": .string("git_worktree_add"),
+                    "message": .string("fatal: unexpected"), "partial": .object([:]), "retries": .array([]),
+                ]
+            },
+            sessionName: { _ in nil }, notify: { _, _, _ in }, log: { _ in }))
+        _ = await d.dispatch(DispatchRequest(url: url, origin: .board))
+        let tracker = IssueTracker(appState: appState, providerManager: ProviderManager(), store: .temporary())
+        let router = makeCommandRouter(
+            appState: appState, store: JSONStore.temporary(), git: GitManager(),
+            devRoot: NSTemporaryDirectory(), cockpit: nil, tracker: tracker, dispatcher: d)
+
+        let resp = await call(router, "list-tickets")
+        let row = try #require(resp.result?["issues"]?.arrayValue?.first?.objectValue)
+        let error = try #require(row["dispatch_error"]?.objectValue)
+        #expect(error["step"] == .string("git_worktree_add"))
+        #expect(error["message"] == .string("fatal: unexpected"))
+        #expect(error["fallback_manager_id"] == .null)
+        #expect(error["no_fallback_reason"]?.stringValue?.isEmpty == false)
     }
 }

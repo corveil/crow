@@ -96,8 +96,8 @@ function recordingGlyphs(s, opts) {
     tm.setAttribute('aria-label', tText.replaceAll('\n', '. '));
     wrap.appendChild(tm);
   }
-  // The detail text ("last seen 3m ago") is left out of the sidebar signature
-  // so it doesn't force a repaint every minute (recordingSignatureView), so
+  // The detail text ("last seen 3m ago") is left out of the row's signature
+  // so it doesn't force a repaint every minute (recordingRowView), so
   // the tooltip is refreshed from the latest poll when it is about to show.
   const refresh = () => {
     const now = (typeof sessions !== 'undefined' && sessions.find((x) => x.id === s.id)) || s;
@@ -122,19 +122,18 @@ function recordingGlyphs(s, opts) {
   return wrap;
 }
 
-// What of `recording` the sidebar signature watches: states and counts for
-// every row, full text only for expanded rows. Keeps the "Nm ago" in the
-// detail from repainting the whole sidebar once a minute.
-function recordingSignatureView(list) {
+// What of one row's `recording` its signature watches (crow#1858): states and
+// counts, and the full text only while the row is expanded. Keeps the "Nm ago"
+// in the detail from rebuilding the row once a minute. Null outside debug
+// mode, where no row draws it: crowd may still send it.
+function recordingRowView(s) {
   if (!uiConfig.debugMode) return null;
-  return (list || []).map((s) => {
-    const r = s.recording;
-    if (!r) return null;
-    if (recordingExpanded.has(s.id)) return [s.id, r];
-    const g = r.gateway || {};
-    const tr = r.transcripts || {};
-    return [s.id, g.state, g.traffic && g.traffic.state, tr.state, tr.uploaded, tr.total];
-  });
+  const r = s && s.recording;
+  if (!r) return null;
+  if (recordingExpanded.has(s.id)) return [s.id, r];
+  const g = r.gateway || {};
+  const tr = r.transcripts || {};
+  return [s.id, g.state, g.traffic && g.traffic.state, tr.state, tr.uploaded, tr.total];
 }
 
 // The tap-to-expand detail block under a row (both indicators, full text).

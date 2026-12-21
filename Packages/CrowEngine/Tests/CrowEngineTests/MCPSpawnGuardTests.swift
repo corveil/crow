@@ -227,6 +227,37 @@ struct MCPSpawnGuardTests {
         }
     }
 
+    // MARK: - Lineage (crow#1820)
+
+    @Test("A spawn's parent is the stdio caller's session over MCP, none for a grant, from_session only outside MCP")
+    func lineageCaller() {
+        let session = UUID()
+        let forged: [String: JSONValue] = ["from_session": .string(UUID().uuidString)]
+        // Over stdio, the session `crow mcp serve` runs in; a from_session
+        // param is never read in MCP mode.
+        let stdio = Self.parsedOrigin("create_manager", caller: .stdio(session: session))
+        #expect(EngineMCPGuard.lineageCaller(origin: stdio, params: forged) == session)
+        // A stdio client outside a Crow session, and any token or OAuth grant,
+        // names none, whatever the params say.
+        #expect(EngineMCPGuard.lineageCaller(origin: Self.parsedOrigin("create_manager", caller: .stdio), params: forged) == nil)
+        #expect(EngineMCPGuard.lineageCaller(origin: Self.parsedOrigin("start_review"), params: forged) == nil)
+        // The CLI: its $CROW_SESSION_ID as from_session, and a stale value is none.
+        #expect(EngineMCPGuard.lineageCaller(origin: nil, params: ["from_session": .string(session.uuidString)]) == session)
+        #expect(EngineMCPGuard.lineageCaller(origin: nil, params: ["from_session": .string("stale")]) == nil)
+        #expect(EngineMCPGuard.lineageCaller(origin: nil, params: [:]) == nil)
+    }
+
+    @Test("A stdio create_manager still drops the caller's session from the params it creates with")
+    func createManagerKeepsTheCallerOutOfTheParams() async throws {
+        let created = Created()
+        let origin = Self.parsedOrigin("create_manager", caller: .stdio(session: UUID()))
+        _ = try await EngineMCPGuard.createManager(
+            origin: origin, params: ["prompt": .string("hi"), "mcp_origin": origin.json], limiter: MCPRateLimiter()
+        ) { params in created.add(params); return [:] }
+        // Only the fixed keys: no from_session, so no workspace tag comes from it.
+        #expect(Set(try #require(created.params.first).keys) == ["prompt"])
+    }
+
     // MARK: - Rate limit (3c)
 
     @Test("The three tools share 3 starts an hour per grant; refused calls count; stdio is unlimited")

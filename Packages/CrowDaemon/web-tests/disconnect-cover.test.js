@@ -18,7 +18,6 @@ const epilogue = `
   get sessions() { return sessions; },
   set sessions(v) { sessions = v; },
   boardData,
-  gridTerms,
   setTerm(t) { term = t; },
   uiConfig,
   DISCONNECT_COVER_GRACE_MS,
@@ -198,8 +197,6 @@ const GRACE = T.DISCONNECT_COVER_GRACE_MS;
   T.boardData.reviews = { reviews: [] };
   let resets = 0;
   T.setTerm({ reset() { resets++; } });
-  let disposed = 0;
-  T.gridTerms.set('a', { term: { dispose() { disposed++; } } });
   $('sidebar').textContent = 'secret-session';
   $('board').textContent = 'secret ticket';
   authStatus = 401;
@@ -214,7 +211,6 @@ const GRACE = T.DISCONNECT_COVER_GRACE_MS;
   check('sessions emptied', Array.isArray(T.sessions) && T.sessions.length === 0);
   check('boardData emptied', Object.keys(T.boardData).every((k) => T.boardData[k] === null));
   check('session xterm buffer reset', resets === 1);
-  check('grid xterms disposed', disposed === 1 && T.gridTerms.size === 0);
   check('sidebar DOM blanked', $('sidebar').textContent === '');
   check('board DOM blanked', $('board').textContent === '');
   check('localStorage purged (existing CROW-909 behavior)', window.localStorage.getItem('crow.sidebar.cache') === null);

@@ -30,6 +30,16 @@ struct ExperimentFlagsTests {
         #expect(ExperimentRegistry.testGlobalSample.scope == .global)
     }
 
+    /// crow#1819: the sidebar's Working shelf ships as a global flag, off.
+    @Test func threadsInboxIsRegisteredGlobalAndOff() {
+        let spec = ExperimentSpec.threadsInbox
+        #expect(ExperimentRegistry.spec("threads.inbox") == spec)
+        #expect(spec.scope == .global)
+        #expect(spec.issue == 1819)
+        #expect(spec.owner == "dhilgaertner")
+        #expect(!ExperimentFlags.isOn(spec, in: AppConfig()), "it ships off")
+    }
+
     @Test func problemsCatchAnIncompleteOrDuplicateSpec() {
         let blank = ExperimentSpec(key: "a.b", summary: " ", owner: "", metric: "", scope: .global, issue: 0)
         let badKey = ExperimentSpec(key: "nodots", summary: "s", owner: "@me", metric: "m", scope: .global, issue: 1)

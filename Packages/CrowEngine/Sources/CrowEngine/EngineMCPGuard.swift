@@ -131,7 +131,10 @@ public enum EngineMCPGuard {
         limiter: MCPRateLimiter,
         paneCommands: @MainActor () -> [UUID: String]?,
         deliverText: @MainActor (SessionTerminal, String) throws -> Void,
-        router: AgentInputRouter
+        router: AgentInputRouter,
+        // crow#1805: the primary is locked by deterministic dispatch, so its
+        // refusal names the flag.
+        primaryLocked: Bool = false
     ) async throws -> [String: JSONValue] {
         let sessionID = (params["session_id"]?.stringValue).flatMap(UUID.init(uuidString:))
         // The tool layer already normalized it; a caller that reached `send`'s
@@ -148,7 +151,9 @@ public enum EngineMCPGuard {
             // 3e: the primary Manager is the shared one the operator,
             // work-on-issue and auto-respond all type into.
             if sessionID == AppState.managerSessionID {
-                throw Refusal(message: "send_prompt can't target the primary Manager.")
+                throw Refusal(message: primaryLocked
+                    ? PrimaryManagerLock.message("send_prompt to the primary Manager")
+                    : "send_prompt can't target the primary Manager.")
             }
             let session = try admit(
                 origin: origin, scope: .sessionsPrompt, sessionID: sessionID,
@@ -206,11 +211,13 @@ public enum EngineMCPGuard {
     /// Why an MCP write can't reach this SDK session's agent now: no runner is
     /// attached, or, for a new message (`answering` false), it waits on an
     /// approval or a question, which the operator or `answer_question` /
-    /// `approve_request` answer first, or it is at its usage limit.
+    /// `approve_request` answer first, or it is at its usage limit. A new
+    /// message to a parked session (crow#1818) goes: its delivery starts the
+    /// runner. An answer doesn't: a parked runner holds no request.
     static func runtimeRefusal(
         session: Session, router: AgentInputRouter, tool: String, answering: Bool = false
     ) throws {
-        guard router.runnerAttached(session.id) else {
+        guard router.runnerAttached(session.id) || (!answering && router.isParked(session.id)) else {
             throw Refusal(message:
                 "\(tool) can't reach session \(session.name): its SDK runner isn't attached. Try again once it is running.")
         }

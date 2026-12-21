@@ -365,6 +365,27 @@ extension MCPSendPromptTests {
         await expectSDKRefused(f, containing: "usage limit")
     }
 
+    @Test("send_prompt to a parked SDK session starts its runner and delivers once (crow#1818)")
+    func sdkParkedSessionWakes() async throws {
+        let f = try runtimeFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        f.appState.sessions[0].agentParkedAt = Date(timeIntervalSince1970: 1_000)
+        f.runtime.attachOnStart = true
+        let result = try await sendSDK(f, "check the logs")
+        #expect(result["sent"] == .bool(true))
+        #expect(f.runtime.starts == [f.session.id])
+        #expect(f.runtime.sent.map(\.text) == ["[via MCP: Claude 1a2b3c4d] check the logs"])
+
+        // Parked but completed: completed keeps its own rule, and is refused.
+        let g = try runtimeFixture()
+        defer { try? FileManager.default.removeItem(at: g.root) }
+        g.appState.sessions[0].agentParkedAt = Date(timeIntervalSince1970: 1_000)
+        g.appState.sessions[0].status = .completed
+        g.runtime.attachOnStart = true
+        await expectSDKRefused(g, containing: "completed")
+        #expect(g.runtime.starts.isEmpty)
+    }
+
     @Test("An SDK session keeps the other guards: blocked and closed sessions are refused")
     func sdkKeepsGuards() async throws {
         let f = try runtimeFixture()
