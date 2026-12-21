@@ -444,6 +444,16 @@ enum RPCWebSocketHandler {
             // key, only base URLs and workspace names) and stays un-gated, so
             // Settings → Integrations shows the id to any browser.
             return "setting the machine label is local-only"
+        case "machine-dispatch-set":
+            // Whether this machine takes sessions sent from Corveil, and which
+            // (crow#1824). A remote peer doesn't open the machine it reaches
+            // to work queued elsewhere. Approving one run from the Inbox stays
+            // open to a signed-in browser.
+            return "turning dispatch on or off is local-only"
+        case "dispatch-send":
+            // Queues a session in Corveil with this machine's Corveil key
+            // (crow#1824): a remote peer doesn't spend the key.
+            return "sending a session to another machine is local-only"
         case "notifications-add-sound":
             // Copies a file from a path on the daemon host into the sound library
             // (CROW-1147). A remote `/rpc` peer must not read arbitrary host

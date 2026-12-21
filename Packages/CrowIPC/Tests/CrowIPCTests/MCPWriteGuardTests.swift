@@ -172,6 +172,25 @@ struct MCPWriteGuardTests {
         #expect(refused.contains("credential=-"))
     }
 
+    // MARK: - Corveil dispatch (crow#1824)
+
+    @Test func aDispatchRunIsMarkedWithItsWholeRunIDAndSkipsTheGrantLimit() throws {
+        let run = UUID(uuidString: "0B5C6A52-5F0E-4A43-9A51-6F1F0C2D9E10")!
+        let caller = MCPCaller.dispatch(runID: run)
+        #expect(MCPRemoteMarker.prefix(for: caller) == "[via Corveil dispatch: 0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10] ")
+        // The origin survives the trip through an RPC's params.
+        let params: [String: JSONValue] = [MCPWriteOrigin.paramKey: MCPWriteOrigin(caller: caller, tool: "dispatch_work").json]
+        let origin = try #require(try MCPWriteOrigin.from(params: params))
+        #expect(origin.caller.kind == .dispatch)
+        #expect(origin.caller.credentialID == run)
+        // The dispatch opt-in's own hourly budget binds it instead.
+        let limiter = MCPRateLimiter()
+        for _ in 0..<10 {
+            #expect(limiter.admit(caller: caller, scope: .sessionsSpawn, sessionID: nil) == nil)
+        }
+        #expect(limiter.bucketCount == 0)
+    }
+
     // MARK: - Rate limits (3c)
 
     @Test("sessions:status has no rate limit (CROW-1564)")

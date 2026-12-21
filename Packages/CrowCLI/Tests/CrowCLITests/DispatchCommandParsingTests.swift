@@ -1,0 +1,61 @@
+import ArgumentParser
+import CrowIPC
+import Testing
+@testable import CrowCLILib
+
+// crow#1824: `crow machine dispatch …`, `crow machines list`, `crow dispatch`
+// and `crow dispatch-status` parse into the params their RPCs take.
+
+@Test func machineDispatchGroupRoutesToSubcommands() throws {
+    #expect(try Machine.parseAsRoot(["dispatch", "show"]) is MachineDispatchShow)
+    #expect(try Machine.parseAsRoot(["dispatch", "enable", "--workspaces", "Acme"]) is MachineDispatchEnable)
+    #expect(try Machine.parseAsRoot(["dispatch", "disable"]) is MachineDispatchDisable)
+    #expect(try Machine.parseAsRoot(["dispatch", "approve", "0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10"])
+        is MachineDispatchApprove)
+    #expect(try Machine.parseAsRoot(["dispatch", "decline", "0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10"])
+        is MachineDispatchDecline)
+    #expect(try Machines.parseAsRoot(["list"]) is MachinesList)
+}
+
+@Test func enableSendsOnlyWhatWasGiven() throws {
+    let all = try MachineDispatchEnable.parse([
+        "--workspaces", "Acme, Corveil", "--kinds", "work,review", "--agents", "codex",
+        "--max-concurrent", "3", "--per-hour", "4", "--require-approval",
+    ]).params()
+    #expect(all == [
+        "enabled": .bool(true),
+        "workspaces": .array([.string("Acme"), .string("Corveil")]),
+        "kinds": .array([.string("work"), .string("review")]),
+        "agents": .array([.string("codex")]),
+        "max_concurrent": .int(3), "per_hour": .int(4), "require_approval": .bool(true),
+    ])
+    // A flag left out keeps crowd's current value.
+    #expect(try MachineDispatchEnable.parse(["--per-hour", "2"]).params() == ["enabled": .bool(true), "per_hour": .int(2)])
+    #expect(try MachineDispatchEnable.parse(["--no-require-approval"]).params()
+        == ["enabled": .bool(true), "require_approval": .bool(false)])
+}
+
+@Test func dispatchSendsTheRequest() throws {
+    let params = try DispatchSend.parse([
+        "--host", "Mac mini", "--workspace", "Acme", "--url", "https://github.com/acme/widgets/issues/1",
+        "--mode", "Explore", "--autonomy", "full-stop", "--expires-in", "2h",
+    ]).params()
+    #expect(params == [
+        "host": .string("Mac mini"), "workspace": .string("Acme"),
+        "url": .string("https://github.com/acme/widgets/issues/1"), "mode": .string("explore"),
+        "autonomy": .string("full-stop"), "expires_in": .string("2h"),
+    ])
+    #expect(try DispatchSend.parse(["--workspace", "Acme", "--prompt", "hi"]).params()["host"] == .string("auto"))
+    #expect(try DispatchStatus.parse(["0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10"]).runID
+        == "0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10")
+}
+
+@Test(arguments: [
+    ["--workspace", "Acme"],
+    ["--workspace", "Acme", "--url", "https://github.com/a/b/issues/1", "--prompt", "both"],
+    ["--workspace", "Acme", "--prompt", "x", "--mode", "deploy"],
+    ["--url", "https://github.com/a/b/issues/1"],
+])
+func dispatchRefusesBadArguments(args: [String]) {
+    #expect(throws: (any Error).self) { try DispatchSend.parse(args) }
+}

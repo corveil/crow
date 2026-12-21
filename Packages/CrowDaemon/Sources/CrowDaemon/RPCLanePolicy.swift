@@ -240,6 +240,13 @@ enum RPCLanePolicy {
         // config.json, under the identity store's own lock. Two label writes
         // need no order beyond that: the last one wins either way.
         "machine-set-label": .concurrent,
+        // crow#1824: the opt-in lives in `machine.json` too. Approve and
+        // decline are keyed on the run, so a double click claims it once;
+        // `dispatch-send` queues a run in Corveil and touches nothing here.
+        "machine-dispatch-set": .concurrent,
+        "machine-dispatch-approve": .on("run_id"),
+        "machine-dispatch-decline": .on("run_id"),
+        "dispatch-send": .concurrent,
         "job-add": .fixed(.config),
         "job-edit": .fixed(.config),
         "job-enable": .fixed(.config),

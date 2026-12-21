@@ -399,6 +399,7 @@ Each install of Crow has a stable **machine id** (crow#1821), minted once and ke
 - **Label.** The short host name until `crow machine label "<name>"` sets one; `crow machine label --clear` goes back. Local-only.
 - **Heartbeat and upload tag.** Only while the `machines.identity` [trial flag](trial-flags.md) is on (off by default): every 30 s crowd registers the machine with each Corveil destination of the workspaces that have `uploadSessionLogs` on, and each session-log upload carries `machine_id`. What the heartbeat sends, its backoff and the `feature_disabled` pause are in the [session-log collector](session-log-collector.md#machine-identity-and-heartbeat-crow1821) doc.
 - **Read it** with `crow machine show` or Settings → Integrations → This machine.
+- **Dispatch opt-in.** `crow machine dispatch enable` (crow#1824) stores this machine's dispatch allowlists in `machine.json` too, as `dispatch: {enabled, workspaces, kinds, agents, max_concurrent, per_hour, require_approval}`, so they never travel with a copied `config.json`. A file copied to other hardware gets a new id and loses them. The runs it claimed are kept in `dispatch-runs.json` beside it. See [Dispatch](dispatch.md).
 
 ## Jira MCP
 

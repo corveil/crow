@@ -198,6 +198,10 @@ func makeEngineSessionHandlers(
                 // The session that spawned this one (crow#1820), whether or not
                 // that session still exists; null when none was recorded.
                 result["parent_session_id"] = s.parentSessionID.map { .string($0.uuidString) } ?? .null
+                // The Corveil dispatch run that started it and who asked
+                // (crow#1824); null for every session no run started.
+                result["dispatch_run_id"] = s.dispatchRunID.map { .string($0) } ?? .null
+                result["dispatch_requested_by"] = s.dispatchRequestedBy.map { .string($0) } ?? .null
                 // Did the agent's traffic reach the gateway, and has its
                 // transcript reached Corveil? Base URL, key ids/names, org names
                 // and text only (the same redaction line as above).

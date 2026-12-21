@@ -1813,6 +1813,70 @@ crow machine label --clear        # back to the host name
 
 - At most 200 bytes, no control characters. Returns the same JSON as `crow machine show`.
 
+#### `crow machine dispatch`
+
+Whether this machine takes sessions your other machines send through Corveil (crow#1824), behind the `machines.dispatch` trial flag. Off by default; `enable` and `disable` are local-only. See [Dispatch](dispatch.md).
+
+```bash
+crow machine dispatch enable --workspaces Acme,Corveil --kinds work,review,manager \
+  --max-concurrent 2 --per-hour 6            # --agents codex,claude-code  --require-approval
+crow machine dispatch show | jq '{enabled, active, idle_reason, pending_approvals, recent}'
+crow machine dispatch approve 0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10
+crow machine dispatch decline 0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10
+crow machine dispatch disable                # keeps the lists for the next enable
+```
+
+```json
+{"machine_id": "6F1C2A3B-0D4E-4F50-8A61-7B82C93D0E1F", "label": "Mac-mini",
+ "flag": {"key": "machines.dispatch", "on": true}, "identity_flag_on": true,
+ "enabled": true,
+ "settings": {"enabled": true, "workspaces": ["Acme"], "kinds": ["work", "review"], "agents": [],
+              "max_concurrent": 2, "per_hour": 6, "require_approval": false, "updated_at": "2026-12-21T10:00:00Z"},
+ "active": true, "idle_reason": null,
+ "destinations": [{"base_url": "https://corveil.example", "workspaces": ["Acme"], "last_poll_at": "…",
+                   "last_ok_at": "…", "next_poll_at": "…", "last_error": null, "paused": null}],
+ "pending_approvals": [{"run_id": "0b5c6a52-…", "requested_by": "user_123", "source": "decision",
+                        "workspace": "Acme", "mode": "work", "url": "https://github.com/acme/widgets/issues/42"}],
+ "in_flight": [], "recent": [{"run_id": "…", "state": "completed", "session_id": "…"}]}
+```
+
+- `enable` takes allowlists: a run for another workspace, mode or agent is refused. A flag left out keeps its value; a workspace must exist on this machine. With a flag off, `enable` saves the settings and answers with a `warning` naming the flag to turn on.
+- `idle_reason` says why nothing is polled: a flag off, or dispatch not enabled.
+- `approve` claims a waiting run and starts it; `decline` fails it with "declined by the operator". The Inbox's Dispatch card does the same.
+
+### Your machines and dispatch (`crow machines`, `crow dispatch`)
+
+#### `crow machines list`
+
+```bash
+crow machines list | jq '.machines[] | {label, machine_uid, online, workspaces, dispatch, this_machine}'
+```
+
+- Asks each Corveil destination for your registered machines. `dispatch` is null when Corveil doesn't report it. A destination that fails is listed in `errors`.
+
+#### `crow dispatch`
+
+Queue a session for one of your machines in Corveil, then wait for it to start. Local-only: it spends the workspace gateway's Corveil key.
+
+```bash
+crow dispatch --host "Mac mini" --workspace Acme --url https://github.com/acme/widgets/issues/42
+crow dispatch --host auto --workspace Acme --url https://github.com/acme/widgets/pull/7 --no-wait
+crow dispatch --host 6F1C2A3B-0D4E-4F50-8A61-7B82C93D0E1F --workspace Acme --mode manager \
+  --prompt "Find out why the nightly build is slow" --agent codex
+crow dispatch --workspace Acme --url https://github.com/acme/widgets/issues/43 --autonomy full-stop
+```
+
+- `--host` is a machine id, a label from `crow machines list`, or `auto` (any of your machines with the workspace). `--mode` defaults from the URL (`/pull/` → review, else work); `--prompt` alone is a manager run.
+- Prints Corveil's answer (`run_id`, `status`, `target`, `required_caps`, `expires_at`), then waits up to `--wait-seconds` (900) and adds `final`, the run as `crow dispatch-status` shows it. A run that fails exits 1.
+
+#### `crow dispatch-status`
+
+```bash
+crow dispatch-status 0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10 | jq '{status, output, error}'
+```
+
+- `output` carries `session_id`, `machine_uid` and `session_name` once the machine started it; `error` says why it didn't (a refusal names its check).
+
 ## Automation Commands
 
 Settings → Automation: which sessions launch in auto permission mode, whether Crow watches for `crow:auto` / `crow:explore` / `crow:merge` labels, and whether it responds to changes-requested reviews and failed checks on your behalf.

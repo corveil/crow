@@ -1,0 +1,672 @@
+import CrowCore
+import CrowEngine
+import CrowIPC
+import CrowPersistence
+import Foundation
+import Testing
+@testable import CrowDaemon
+
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// crow#1824: the dispatch poller against a fake Corveil (routed by path), an
+/// in-memory config, a temp `machine.json` and ledger, and a clock the test
+/// moves. Starts go to a recording `invoke`, never to a real RPC. Nothing
+/// reaches the network.
+@Suite("Machine dispatch (crow#1824)")
+struct MachineDispatchServiceTests {
+    static let key = "sk-citadel-TESTTESTTEST-A"
+    static let base = "https://corveil.example"
+    static let user = "user-owner"
+    static let t0 = Date(timeIntervalSince1970: 1_797_000_000)
+    /// As `MachineIdentityStore` mints it: `UUID().uuidString`.
+    static let machineID = "6F2C1A4E-0D3B-4C5A-9E8F-1A2B3C4D5E6F"
+
+    final class Box<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _value: T
+        init(_ value: T) { _value = value }
+        var value: T {
+            get { lock.withLock { _value } }
+            set { lock.withLock { _value = newValue } }
+        }
+    }
+
+    /// Corveil's worker-run API, in memory: `runs` are the queued runs (with
+    /// their input), a claimed one leaves the listing, and each claim and
+    /// completion is recorded.
+    final class FakeCorveil: MachineHeartbeatTransport, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _requests: [URLRequest] = []
+        var runs: [String: [String: Any]] = [:]
+        var claimed: Set<String> = []
+        var completions: [String: [String: Any]] = [:]
+        /// An answer for the claim of one run, in place of 200.
+        var claimAnswer: [String: (Int, String)] = [:]
+        var whoamiUser = MachineDispatchServiceTests.user
+
+        var requests: [URLRequest] { lock.withLock { _requests } }
+        func paths(_ method: String) -> [String] {
+            requests.filter { $0.httpMethod == method }.compactMap { $0.url?.path }
+        }
+        func claims() -> [String] { paths("POST").filter { $0.hasSuffix("/claim") } }
+
+        func perform(_ request: URLRequest) async throws -> (status: Int, body: Data) {
+            lock.withLock { respond(request) }
+        }
+
+        private func respond(_ request: URLRequest) -> (status: Int, body: Data) {
+            _requests.append(request)
+            let path = request.url?.path ?? ""
+            func json(_ o: Any) -> Data { (try? JSONSerialization.data(withJSONObject: o)) ?? Data() }
+            if path == "/api/auth/whoami" { return (200, json(["user_id": whoamiUser, "org_id": "org-1"])) }
+            if path == "/api/worker-runs", request.httpMethod == "GET" {
+                let rows = runs.filter { !claimed.contains($0.key) }.values.map { run -> [String: Any] in
+                    var row = run
+                    row.removeValue(forKey: "input")
+                    return row
+                }
+                return (200, json(["runs": rows]))
+            }
+            let parts = path.split(separator: "/").map(String.init)  // api, worker-runs, id, [verb]
+            guard parts.count >= 3, parts[1] == "worker-runs" else { return (404, Data()) }
+            let id = parts[2]
+            guard let run = runs[id] else { return (404, Data()) }
+            if parts.count == 3 { return (200, json(run)) }
+            let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+            switch parts[3] {
+            case "claim":
+                if let (status, text) = claimAnswer[id] { return (status, Data(text.utf8)) }
+                if claimed.contains(id) { return (409, Data(#"{"error":{"type":"conflict","message":"claimed"}}"#.utf8)) }
+                claimed.insert(id)
+                return (200, json(["run_token": "crv_run_TEST", "status": "running"]))
+            case "complete":
+                completions[id] = body
+                return (200, json(["status": body["error"] == nil ? "succeeded" : "failed"]))
+            case "heartbeat":
+                return (200, json([:]))
+            default:
+                return (404, Data())
+            }
+        }
+    }
+
+    /// What the service did to crowd.
+    final class Recorder: @unchecked Sendable {
+        let calls = Box<[(String, [String: JSONValue])]>([])
+        let marked = Box<[UUID: String]>([:])
+        /// What `findWorkSession` answers.
+        let workSession = Box<(id: UUID, name: String)?>(nil)
+        let findCalls = Box(0)
+        /// Results by RPC method.
+        let results = Box<[String: [String: JSONValue]]>([:])
+        /// RPCs that throw.
+        let failures = Box<[String: String]>([:])
+        /// Held until opened, when set.
+        let gate = Box<Gate?>(nil)
+
+        func methods() -> [String] { calls.value.map(\.0) }
+        func params(_ method: String) -> [String: JSONValue]? { calls.value.first { $0.0 == method }?.1 }
+
+        var effects: MachineDispatchService.Effects {
+            .init(
+                invoke: { method, params in
+                    self.calls.value.append((method, params))
+                    if let gate = self.gate.value, method != "set-autonomy" { await gate.wait() }
+                    if let message = self.failures.value[method] { throw DispatchRPCFailure(message: message) }
+                    return self.results.value[method] ?? ["ok": .bool(true)]
+                },
+                findWorkSession: { _, _ in
+                    self.findCalls.value += 1
+                    return self.workSession.value
+                },
+                sessionName: { id in "session-\(id.uuidString.prefix(4))" },
+                sessionForRun: { runID in
+                    self.marked.value.first { $0.value == runID }.map { ($0.key, "already") }
+                },
+                mark: { id, runID, _ in self.marked.value[id] = runID })
+        }
+    }
+
+    actor Gate {
+        private var open = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        func wait() async {
+            if open { return }
+            await withCheckedContinuation { waiters.append($0) }
+        }
+        func release() {
+            open = true
+            waiters.forEach { $0.resume() }
+            waiters = []
+        }
+    }
+
+    struct Fixture {
+        let corveil: FakeCorveil
+        let recorder: Recorder
+        let identity: MachineIdentityStore
+        let ledgerURL: URL
+        let config: Box<AppConfig>
+        let clock: Box<Date>
+        let logs: Box<[String]>
+        let service: MachineDispatchService
+
+        func advance(_ seconds: TimeInterval) { clock.value = clock.value.addingTimeInterval(seconds) }
+
+        /// A fresh service on the same ledger, config and Corveil: crowd restarted.
+        func restarted() -> MachineDispatchService {
+            MachineDispatchServiceTests.makeService(
+                corveil: corveil, recorder: recorder, identity: identity, ledgerURL: ledgerURL, config: config,
+                clock: clock, logs: logs)
+        }
+    }
+
+    static func makeService(
+        corveil: FakeCorveil, recorder: Recorder, identity: MachineIdentityStore, ledgerURL: URL,
+        config: Box<AppConfig>, clock: Box<Date>, logs: Box<[String]>
+    ) -> MachineDispatchService {
+        MachineDispatchService(
+            devRoot: "/nonexistent", identity: identity, ledger: DispatchLedger(url: ledgerURL), transport: corveil,
+            loadConfig: { _ in config.value }, resolveSecret: { _ in nil }, now: { clock.value },
+            sleep: { seconds in clock.value = clock.value.addingTimeInterval(seconds) },
+            agentKinds: { ["claude-code", "codex"] }, log: { logs.value.append($0) },
+            effects: recorder.effects)
+    }
+
+    static func workspaces() -> [WorkspaceInfo] {
+        let gateway = WorkspaceGateway(baseURL: base, customHeaders: ["x-citadel-api-key": "Bearer \(key)"])
+        return [
+            WorkspaceInfo(name: "Acme", alwaysInclude: ["acme/widgets"], uploadSessionLogs: true, gateway: gateway),
+            WorkspaceInfo(name: "Other", alwaysInclude: ["acme/secret"], uploadSessionLogs: true, gateway: gateway),
+        ]
+    }
+
+    func fixture(
+        dispatchFlag: Bool = true, identityFlag: Bool = true,
+        settings: MachineDispatchSettings? = MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme"], kinds: [.work, .explore, .review, .manager])
+    ) throws -> Fixture {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("machine-dispatch-\(UUID().uuidString)")
+        let identity = MachineIdentityStore(
+            url: dir.appendingPathComponent("machine.json"), platformUUID: { "TEST-PLATFORM-UUID" },
+            mint: { UUID(uuidString: Self.machineID)! }, log: { _ in })
+        if let settings { try identity.setDispatch(settings) }
+        var config = AppConfig()
+        config.workspaces = Self.workspaces()
+        if dispatchFlag { try ExperimentFlags.startTrial(.machinesDispatch, now: Self.t0, in: &config) }
+        if identityFlag { try ExperimentFlags.startTrial(.machinesIdentity, now: Self.t0, in: &config) }
+        let box = Box(config)
+        let clock = Box(Self.t0)
+        let logs = Box<[String]>([])
+        let corveil = FakeCorveil()
+        let recorder = Recorder()
+        let ledgerURL = dir.appendingPathComponent("dispatch-runs.json")
+        let service = Self.makeService(
+            corveil: corveil, recorder: recorder, identity: identity, ledgerURL: ledgerURL, config: box,
+            clock: clock, logs: logs)
+        return Fixture(corveil: corveil, recorder: recorder, identity: identity, ledgerURL: ledgerURL, config: box,
+                       clock: clock, logs: logs, service: service)
+    }
+
+    /// A queued run with its input. Pinned to this machine unless `routed`.
+    static func run(
+        _ id: String = UUID().uuidString.lowercased(), routed: Bool = false, workspace: String = "Acme",
+        mode: String = "work", ticketURL: String? = "https://github.com/acme/widgets/issues/7",
+        prURL: String? = nil, prompt: String? = nil, agent: String? = nil, autonomy: Any? = nil,
+        requestedBy: String = user, source: String = "interactive"
+    ) -> [String: Any] {
+        var input: [String: Any] = [
+            "workspace": workspace, "mode": mode, "requested_by": requestedBy, "source": source,
+            "target": routed ? "auto" : machineID,
+        ]
+        if let ticketURL { input["ticket_url"] = ticketURL }
+        if let prURL { input["pr_url"] = prURL }
+        if let prompt { input["prompt"] = prompt }
+        if let agent { input["agent"] = agent }
+        if let autonomy { input["autonomy"] = autonomy }
+        var caps = ["crow", routed ? "ws:\(workspace)" : "host:\(machineID)"]
+        if let agent { caps.append("agent:\(agent)") }
+        return [
+            "id": id, "kind": "crow-session", "status": "queued", "attempts": 0, "required_caps": caps,
+            "created_at": "2026-12-21T10:00:00Z", "input": input,
+        ]
+    }
+
+    @discardableResult
+    func queue(_ f: Fixture, _ run: [String: Any]) -> String {
+        let id = run["id"] as! String
+        f.corveil.runs[id] = run
+        return id
+    }
+
+    func pass(_ f: Fixture) async {
+        await f.service.tick()
+        await f.service.drain()
+    }
+
+    // MARK: - Off
+
+    @Test(arguments: [(false, true, true), (true, false, true), (true, true, false)])
+    func aMachineThatIsntOptedInListsAndClaimsNothing(dispatchFlag: Bool, identityFlag: Bool, enabled: Bool) async throws {
+        let f = try fixture(
+            dispatchFlag: dispatchFlag, identityFlag: identityFlag,
+            settings: MachineDispatchSettings(enabled: enabled, workspaces: ["Acme"], kinds: [.work]))
+        queue(f, Self.run())
+        await pass(f)
+        f.advance(60)
+        await pass(f)
+        #expect(f.corveil.requests.isEmpty)
+        #expect(f.recorder.calls.value.isEmpty)
+        let status = await f.service.status()
+        #expect(status["active"] == .bool(false))
+    }
+
+    @Test func noOptInAtAllSendsNothing() async throws {
+        let f = try fixture(settings: nil)
+        queue(f, Self.run())
+        await pass(f)
+        #expect(f.corveil.requests.isEmpty)
+    }
+
+    // MARK: - Listing
+
+    @Test func listsWithThisMachinesCapsAndTheOwnersKey() async throws {
+        let f = try fixture()
+        await pass(f)
+        let list = try #require(f.corveil.requests.first { $0.url?.path == "/api/worker-runs" })
+        let query = try #require(list.url?.query)
+        #expect(query.contains("claimable=true"))
+        #expect(query.contains("kind=crow-session"))
+        // The allowed workspace only, not Other; every installed agent.
+        #expect(query.contains("caps=crow,host:\(Self.machineID),ws:Acme,agent:claude-code,agent:codex"))
+        #expect(list.value(forHTTPHeaderField: "Authorization") == "Bearer \(Self.key)")
+        #expect(f.corveil.paths("GET").first == "/api/auth/whoami")
+    }
+
+    // MARK: - Starting each mode
+
+    @Test func aWorkRunStartsThroughWorkOnIssueAndCompletesWithTheSession() async throws {
+        let f = try fixture()
+        let session = UUID()
+        f.recorder.workSession.value = (session, "acme-7-fix")
+        let id = queue(f, Self.run(ticketURL: "https://github.com/acme/widgets/issues/7?x=1", autonomy: "full-stop"))
+        await pass(f)
+
+        #expect(f.corveil.claims() == ["/api/worker-runs/\(id)/claim"])
+        #expect(f.recorder.methods() == ["work-on-issue", "set-autonomy"])
+        let params = try #require(f.recorder.params("work-on-issue"))
+        // Rebuilt from its parts: the query is gone.
+        #expect(params["url"] == .string("https://github.com/acme/widgets/issues/7"))
+        #expect(params["explore"] == .bool(false))
+        let origin = try #require(try MCPWriteOrigin.from(params: params))
+        #expect(origin.caller.kind == .dispatch)
+        #expect(origin.caller.credentialID == UUID(uuidString: id))
+        #expect(f.recorder.params("set-autonomy")?["autonomy"] == .string("stop"))
+        #expect(f.recorder.params("set-autonomy")?["session_id"] == .string(session.uuidString))
+        #expect(f.recorder.marked.value[session] == id)
+
+        let done = try #require(f.corveil.completions[id])
+        let output = try #require(done["output"] as? [String: String])
+        #expect(output == ["session_id": session.uuidString, "machine_uid": Self.machineID, "session_name": "acme-7-fix"])
+        #expect(done["error"] == nil)
+        #expect(done["worker_id"] as? String == "crow:\(Self.machineID)")
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.state == .completed)
+        #expect(f.logs.value.contains { $0.hasPrefix("[dispatch] claimed run \(id)") })
+        #expect(f.logs.value.contains { $0.hasPrefix("[dispatch] started run \(id) through work-on-issue") })
+    }
+
+    @Test func anExploreRunAsksForExploration() async throws {
+        let f = try fixture()
+        f.recorder.workSession.value = (UUID(), "explore")
+        queue(f, Self.run(mode: "explore"))
+        await pass(f)
+        #expect(f.recorder.params("work-on-issue")?["explore"] == .bool(true))
+    }
+
+    @Test func aReviewRunStartsThroughStartReview() async throws {
+        let f = try fixture()
+        let session = UUID()
+        f.recorder.results.value["start-review"] = ["session_id": .string(session.uuidString)]
+        let id = queue(f, Self.run(mode: "review", ticketURL: nil, prURL: "https://github.com/acme/widgets/pull/9/files"))
+        await pass(f)
+        #expect(f.recorder.methods() == ["start-review"])
+        #expect(f.recorder.params("start-review")?["url"] == .string("https://github.com/acme/widgets/pull/9"))
+        #expect((f.corveil.completions[id]?["output"] as? [String: String])?["session_id"] == session.uuidString)
+        #expect(f.recorder.findCalls.value == 0)
+    }
+
+    @Test func aManagerRunStartsThroughCreateManagerWithItsAgent() async throws {
+        let f = try fixture()
+        let session = UUID()
+        f.recorder.results.value["create-manager"] = ["session_id": .string(session.uuidString), "name": .string("mgr")]
+        let id = queue(f, Self.run(mode: "manager", ticketURL: nil, prompt: "Look into the flaky test", agent: "codex"))
+        await pass(f)
+        let params = try #require(f.recorder.params("create-manager"))
+        #expect(params["prompt"] == .string("Look into the flaky test"))
+        #expect(params["workspace"] == .string("Acme"))
+        #expect(params["agent_kind"] == .string("codex"))
+        // create-manager's MCP mode puts the marker on: the origin names the run.
+        let origin = try #require(try MCPWriteOrigin.from(params: params))
+        #expect(MCPRemoteMarker.prefix(for: origin.caller) == "[via Corveil dispatch: \(id)] ")
+        #expect(f.recorder.marked.value[session] == id)
+    }
+
+    @Test func aStartTheRPCRefusesFailsTheRun() async throws {
+        let f = try fixture()
+        f.recorder.failures.value["work-on-issue"] = "The operator has blocked MCP writes to the primary Manager"
+        let id = queue(f, Self.run())
+        await pass(f)
+        let error = try #require(f.corveil.completions[id]?["error"] as? String)
+        #expect(error.contains("blocked MCP writes"))
+        #expect(f.corveil.completions[id]?["retryable"] as? Bool == false)
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.state == .failed)
+    }
+
+    // MARK: - Refusals
+
+    /// Each local check, as a run that fails it.
+    static var refusals: [(check: String, run: [String: Any])] { [
+        ("workspace", run(workspace: "Other", ticketURL: "https://github.com/acme/secret/issues/1")),
+        ("mode", run(mode: "launch")),
+        ("requester", run(requestedBy: "user-someone-else")),
+        ("url", run(ticketURL: "https://github.com/acme/secret/issues/1")),
+        ("url", run(ticketURL: "https://someone@github.com/acme/widgets/issues/1")),
+        ("prompt", run(mode: "manager", ticketURL: nil, prompt: String(repeating: "x", count: 70_000))),
+        ("ticketless", run(ticketURL: nil, prompt: "Fix the build")),
+        ("agent", run(agent: "cursor")),
+        ("agent", run(agent: "codex")),
+    ] }
+
+    @Test(arguments: 0..<refusals.count)
+    func aPinnedRunThatFailsACheckIsClaimedAndFailedNamingIt(index: Int) async throws {
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme"], kinds: [.work, .manager]))
+        let (check, run) = Self.refusals[index]
+        let id = queue(f, run)
+        await pass(f)
+        #expect(f.recorder.calls.value.isEmpty)
+        #expect(f.corveil.claims() == ["/api/worker-runs/\(id)/claim"])
+        let error = try #require(f.corveil.completions[id]?["error"] as? String)
+        #expect(error.hasPrefix("refused by this machine (\(check)): "))
+        #expect(f.corveil.completions[id]?["retryable"] as? Bool == false)
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.state == .refused)
+        #expect(f.logs.value.contains { $0.hasPrefix("[dispatch] refused run \(id) (\(check))") })
+    }
+
+    @Test(arguments: 0..<refusals.count)
+    func aRoutedRunThatFailsACheckIsLeftInTheQueue(index: Int) async throws {
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme"], kinds: [.work, .manager]))
+        var run = Self.refusals[index].run
+        var caps = (run["required_caps"] as? [String] ?? []).filter { !$0.hasPrefix("host:") }
+        caps.append("ws:\((run["input"] as? [String: Any])?["workspace"] as? String ?? "Acme")")
+        run["required_caps"] = caps
+        let id = queue(f, run)
+        await pass(f)
+        #expect(f.recorder.calls.value.isEmpty)
+        #expect(f.corveil.claims().isEmpty)
+        #expect(f.corveil.completions.isEmpty)
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id) == nil)
+        let logged = f.logs.value.filter { $0.contains("run \(id)") }
+        #expect(logged.count == 1)
+        // Looked at once: a later poll neither reads it again nor logs it again.
+        let reads = f.corveil.paths("GET").filter { $0.hasSuffix(id) }.count
+        f.advance(15)
+        await pass(f)
+        #expect(f.corveil.paths("GET").filter { $0.hasSuffix(id) }.count == reads)
+        #expect(f.logs.value.filter { $0.contains("run \(id)") }.count == 1)
+    }
+
+    @Test func theHourlyBudgetRefusesAPinnedRunAndHoldsARoutedOne() async throws {
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme"], kinds: [.work], perHour: 1))
+        f.recorder.workSession.value = (UUID(), "first")
+        queue(f, Self.run())
+        await pass(f)
+        #expect(f.recorder.methods() == ["work-on-issue"])
+
+        f.recorder.workSession.value = nil
+        let routed = queue(f, Self.run(routed: true, ticketURL: "https://github.com/acme/widgets/issues/8"))
+        let pinned = queue(f, Self.run(ticketURL: "https://github.com/acme/widgets/issues/9"))
+        f.advance(15)
+        await pass(f)
+        #expect(f.recorder.methods() == ["work-on-issue"])
+        #expect((f.corveil.completions[pinned]?["error"] as? String)?.hasPrefix("refused by this machine (hourly-budget)") == true)
+        #expect(f.corveil.completions[routed] == nil)
+        #expect(!f.corveil.claimed.contains(routed))
+
+        // An hour on, the routed one starts.
+        f.recorder.workSession.value = (UUID(), "later")
+        f.advance(3600)
+        await pass(f)
+        #expect(f.corveil.claimed.contains(routed))
+        #expect(f.recorder.methods() == ["work-on-issue", "work-on-issue"])
+    }
+
+    @Test func theConcurrencyCapHoldsARunForALaterPoll() async throws {
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme"], kinds: [.work], maxConcurrent: 1))
+        let gate = Gate()
+        f.recorder.gate.value = gate
+        f.recorder.workSession.value = (UUID(), "s")
+        let first = queue(f, Self.run(ticketURL: "https://github.com/acme/widgets/issues/1"))
+        await f.service.tick()
+        // Pinned this time: over the cap it still waits rather than failing.
+        let second = queue(f, Self.run(ticketURL: "https://github.com/acme/widgets/issues/2"))
+        f.advance(15)
+        await f.service.tick()
+        #expect(f.corveil.claimed == [first])
+        #expect(f.corveil.completions[second] == nil)
+        await gate.release()
+        await f.service.drain()
+        f.advance(15)
+        await pass(f)
+        #expect(f.corveil.claimed == [first, second])
+    }
+
+    // MARK: - Approval
+
+    @Test func aRunFromAnotherSourceWaitsForApprovalThenStarts() async throws {
+        let f = try fixture()
+        let session = UUID()
+        f.recorder.workSession.value = (session, "approved")
+        let id = queue(f, Self.run(source: "decision"))
+        await pass(f)
+        #expect(f.corveil.claims().isEmpty)
+        let status = await f.service.status()
+        guard case .array(let pending)? = status["pending_approvals"], case .object(let card)? = pending.first else {
+            Issue.record("no pending approval")
+            return
+        }
+        #expect(card["run_id"] == .string(id))
+        #expect(card["requested_by"] == .string(Self.user))
+        #expect(card["source"] == .string("decision"))
+        #expect(card["url"] == .string("https://github.com/acme/widgets/issues/7"))
+
+        // A later poll holds it, and logs nothing more.
+        f.advance(15)
+        await pass(f)
+        #expect(f.corveil.claims().isEmpty)
+
+        let answer = try await f.service.approve(runID: id)
+        #expect(answer["status"] == .string("starting"))
+        await f.service.drain()
+        #expect(f.recorder.methods() == ["work-on-issue"])
+        #expect((f.corveil.completions[id]?["output"] as? [String: String])?["session_id"] == session.uuidString)
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.approvedBy == "operator")
+        #expect(f.logs.value.contains("[dispatch] operator approved run \(id)"))
+    }
+
+    @Test func requireApprovalHoldsEvenTheOwnersOwnRuns() async throws {
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme"], kinds: [.work], requireApproval: true))
+        queue(f, Self.run(source: "interactive"))
+        await pass(f)
+        #expect(f.corveil.claims().isEmpty)
+        let status = await f.service.status()
+        if case .array(let pending)? = status["pending_approvals"] { #expect(pending.count == 1) } else {
+            Issue.record("no pending approvals")
+        }
+    }
+
+    @Test func declineFailsTheRunWithTheOperatorsReason() async throws {
+        let f = try fixture()
+        let id = queue(f, Self.run(mode: "manager", ticketURL: nil, prompt: "do it", source: "decision"))
+        await pass(f)
+        _ = try await f.service.decline(runID: id)
+        #expect(f.recorder.calls.value.isEmpty)
+        #expect(f.corveil.completions[id]?["error"] as? String == "declined by the operator")
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.state == .declined)
+        await #expect(throws: MachineDispatchService.ApprovalError.self) {
+            _ = try await f.service.approve(runID: id)
+        }
+    }
+
+    @Test func approvingARunThatLeftTheQueueIsRefused() async throws {
+        let f = try fixture()
+        let id = queue(f, Self.run(source: "decision"))
+        await pass(f)
+        f.corveil.runs[id] = nil  // expired or withdrawn
+        f.advance(15)
+        await pass(f)
+        await #expect(throws: MachineDispatchService.ApprovalError.self) {
+            _ = try await f.service.approve(runID: id)
+        }
+        #expect(f.corveil.claims().isEmpty)
+    }
+
+    // MARK: - Idempotency and completion
+
+    @Test func aRedeliveredRunDoesntStartTwice() async throws {
+        let f = try fixture()
+        f.recorder.workSession.value = (UUID(), "once")
+        let id = queue(f, Self.run())
+        await pass(f)
+        #expect(f.recorder.methods() == ["work-on-issue"])
+
+        // Corveil lists it again (a retry on its side): nothing new happens.
+        f.corveil.claimed.remove(id)
+        f.advance(15)
+        await pass(f)
+        // And after a restart, from the ledger on disk.
+        let again = f.restarted()
+        await again.tick()
+        await again.drain()
+        #expect(f.recorder.methods() == ["work-on-issue"])
+        #expect(f.corveil.claims().count == 1)
+    }
+
+    @Test func aWorkSessionThatNeverAppearsFailsAfterFifteenMinutes() async throws {
+        let f = try fixture()
+        let id = queue(f, Self.run())
+        await pass(f)
+        let error = try #require(f.corveil.completions[id]?["error"] as? String)
+        #expect(error == "the session didn't appear within 15 minutes")
+        // On the injected clock: 15 minutes of 5 s looks, and no more.
+        #expect(f.clock.value.timeIntervalSince(Self.t0) >= 15 * 60)
+        #expect(f.clock.value.timeIntervalSince(Self.t0) < 15 * 60 + 10)
+        #expect(f.recorder.findCalls.value == 180)
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.state == .failed)
+    }
+
+    @Test func aRunCrowdWasStartingWhenItStoppedFinishesWithoutStartingAgain() async throws {
+        let f = try fixture()
+        let id = UUID().uuidString.lowercased()
+        let session = UUID()
+        f.recorder.marked.value[session] = id  // the session exists, the run wasn't completed
+        f.corveil.runs[id] = Self.run(id)
+        f.corveil.claimed.insert(id)
+        let destination = MachineHeartbeatService.destinations(in: f.config.value, resolveSecret: { _ in nil }).0[0]
+        try DispatchLedger(url: f.ledgerURL).upsert(DispatchLedgerEntry(
+            runID: id, state: .started, mode: "work", workspace: "Acme",
+            url: "https://github.com/acme/widgets/issues/7", requestedBy: Self.user, source: "interactive",
+            destinationID: destination.id, claimedAt: Self.t0, startedAt: Self.t0))
+        await pass(f)
+        #expect(f.recorder.calls.value.isEmpty)
+        #expect((f.corveil.completions[id]?["output"] as? [String: String])?["session_id"] == session.uuidString)
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.state == .completed)
+    }
+
+    @Test func aClaimCorveilRefusesStartsNothing() async throws {
+        let f = try fixture()
+        let id = queue(f, Self.run())
+        f.corveil.claimAnswer[id] = (403, #"{"error":{"type":"not_your_machine","message":"not yours"}}"#)
+        await pass(f)
+        #expect(f.recorder.calls.value.isEmpty)
+        #expect(f.corveil.completions.isEmpty)
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id) == nil)
+    }
+
+    @Test func noLogLineHoldsTheKey() async throws {
+        let f = try fixture()
+        queue(f, Self.run(requestedBy: "someone"))
+        await pass(f)
+        #expect(!f.logs.value.isEmpty)
+        #expect(f.logs.value.allSatisfy { !$0.contains(Self.key) })
+    }
+
+    // MARK: - Through the real guard
+
+    @Test func createManagersGuardedModeMarksADispatchedPromptAndTheDispatchBudgetStandsIn() async throws {
+        let id = UUID()
+        let plan = DispatchPlan(mode: .manager, workspace: "Acme", url: nil, prompt: "hello", agent: "codex",
+                                autonomy: nil, needsApproval: false)
+        let params = MachineDispatchService.startParams(plan, runID: id.uuidString)
+        let origin = try #require(try MCPWriteOrigin.from(params: params))
+        let seen = Box<[String: JSONValue]>([:])
+        let limiter = MCPRateLimiter()
+        // More than MCP's 3 spawns an hour: the dispatch opt-in's budget binds instead.
+        for _ in 0..<5 {
+            let result = try await EngineMCPGuard.createManager(origin: origin, params: params, limiter: limiter) { guarded in
+                seen.value = guarded
+                return ["session_id": .string(UUID().uuidString)]
+            }
+            #expect(result["marked_as"] == .string("[via Corveil dispatch: \(id.uuidString.lowercased())]"))
+        }
+        #expect(seen.value["prompt"] == .string("[via Corveil dispatch: \(id.uuidString.lowercased())] hello"))
+        #expect(seen.value["workspace"] == .string("Acme"))
+        #expect(seen.value["agent_kind"] == .string("codex"))
+    }
+
+    // MARK: - The policy on its own
+
+    @Test func aURLMustBeTrackedByTheRunsOwnWorkspace() throws {
+        var config = AppConfig()
+        config.workspaces = Self.workspaces()
+        // acme/secret is tracked, but by Other, not by Acme.
+        let refused = MachineDispatchPolicy.trackedURL(
+            "https://github.com/acme/secret/issues/1", kind: .issue, workspace: "Acme", config: config)
+        guard case .failure(let problem) = refused else {
+            Issue.record("expected a refusal")
+            return
+        }
+        #expect(problem.message.contains("isn't tracked by workspace \"Acme\""))
+        let ok = MachineDispatchPolicy.trackedURL(
+            "http://github.com/acme/widgets/issues/1#top", kind: .issue, workspace: "Acme", config: config)
+        #expect(ok == .success("https://github.com/acme/widgets/issues/1"))
+    }
+
+    @Test func aRunPinnedToAnotherMachineOrAlreadyTriedIsSkipped() throws {
+        var config = AppConfig()
+        config.workspaces = Self.workspaces()
+        let context = DispatchPolicyContext(
+            machineID: Self.machineID,
+            settings: MachineDispatchSettings(enabled: true, workspaces: ["Acme"], kinds: [.work]),
+            userID: Self.user, config: config, installedAgents: ["claude-code"], startsLastHour: 0)
+        var other = try #require(CrowSessionRun.parse(Self.run()))
+        other.requiredCaps = ["crow", "host:\(UUID().uuidString)"]
+        #expect(MachineDispatchPolicy.decide(other, context: context) == .skip)
+        var retried = try #require(CrowSessionRun.parse(Self.run()))
+        retried.attempts = 1
+        #expect(MachineDispatchPolicy.decide(retried, context: context) == .skip)
+        let fine = try #require(CrowSessionRun.parse(Self.run()))
+        guard case .start(let plan) = MachineDispatchPolicy.decide(fine, context: context) else {
+            Issue.record("expected a start")
+            return
+        }
+        #expect(plan.rpc == "work-on-issue")
+        #expect(!plan.needsApproval)
+    }
+}

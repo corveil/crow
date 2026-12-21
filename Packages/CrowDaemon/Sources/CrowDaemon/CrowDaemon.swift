@@ -715,6 +715,15 @@ public enum CrowDaemon {
         let machineHeartbeat = MachineHeartbeatService(devRoot: options.devRoot)
         _ = machineHeartbeat.start()
 
+        // Dispatch (crow#1824). Idle until `machines.dispatch` and
+        // `machines.identity` are on and `crow machine dispatch enable` opted
+        // this machine in; then it takes the sessions Corveil queued for it,
+        // starting each through the router's guarded spawn RPCs.
+        let dispatchRouter = DispatchRouterBox()
+        let machineDispatch = MachineDispatchService(
+            devRoot: options.devRoot,
+            effects: .live(appState: appState, store: store, router: dispatchRouter))
+
         // Gateway-traffic verification for the debug-mode recording indicator
         // (CROW-1423). Reads no Corveil request log unless debug mode is on.
         startGatewayTrafficPoll(appState: appState, devRoot: options.devRoot)
@@ -932,7 +941,10 @@ public enum CrowDaemon {
             dispatcher: dispatcher,
             dispatchLog: dispatchLog,
             machineHeartbeat: machineHeartbeat,
+            machineDispatch: machineDispatch,
             fallback: engineFallback)
+        dispatchRouter.router = commandRouter
+        _ = machineDispatch.start()
 
         // Unix socket — lets the existing `crow` CLI talk to the daemon. By
         // default this IS the app's well-known `crow.sock` (the daemon owns it in

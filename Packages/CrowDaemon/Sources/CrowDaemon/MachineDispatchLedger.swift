@@ -1,0 +1,141 @@
+import CrowCore
+import CrowPersistence
+import Foundation
+
+/// One Corveil dispatch run this machine claimed (crow#1824), as
+/// `dispatch-runs.json` keeps it.
+///
+/// The entry is written as soon as the claim succeeds, before anything
+/// starts, and again with the session's id before the run is completed. So a
+/// run Corveil delivers again, or one crowd was starting when it stopped, is
+/// found here and never starts a second session.
+struct DispatchLedgerEntry: Codable, Sendable, Equatable {
+    enum State: String, Codable, Sendable {
+        /// Claimed; the RPC that starts it hasn't answered yet.
+        case starting
+        /// The RPC answered; waiting for the session to exist.
+        case started
+        /// Completed with the session's id.
+        case completed
+        /// Completed with an error after the claim: the start failed or the
+        /// session never appeared.
+        case failed
+        /// A local check failed: claimed and completed with the reason.
+        case refused
+        /// The operator declined it in the Inbox.
+        case declined
+
+        var finished: Bool { self != .starting && self != .started }
+    }
+
+    var runID: String
+    var state: State
+    var mode: String?
+    var workspace: String?
+    var url: String?
+    var requestedBy: String?
+    var source: String?
+    /// The destination (a hash of its base URL and key), so a restarted crowd
+    /// can complete the run with the same key.
+    var destinationID: String
+    var claimedAt: Date
+    /// When the RPC that starts it answered: what the hourly budget counts.
+    var startedAt: Date?
+    var finishedAt: Date?
+    var sessionID: String?
+    var sessionName: String?
+    /// Why it was refused or failed.
+    var error: String?
+    /// Who let it through: `operator` when approved in the Inbox.
+    var approvedBy: String?
+
+    enum CodingKeys: String, CodingKey {
+        case runID = "run_id", state, mode, workspace, url
+        case requestedBy = "requested_by", source
+        case destinationID = "destination_id"
+        case claimedAt = "claimed_at", startedAt = "started_at", finishedAt = "finished_at"
+        case sessionID = "session_id", sessionName = "session_name", error
+        case approvedBy = "approved_by"
+    }
+}
+
+/// `dispatch-runs.json` in Application Support: the dispatch runs this
+/// machine claimed, newest last. Finished entries past ``keep`` drop off the
+/// front; an unfinished one is never dropped. Written with mode 0600,
+/// atomically. Thread-safe.
+final class DispatchLedger: @unchecked Sendable {
+    static let fileName = "dispatch-runs.json"
+    static let keep = 500
+
+    /// `~/Library/Application Support/crow/dispatch-runs.json`, or a
+    /// per-process scratch file under a test runner (ADR 0012).
+    static var defaultURL: URL {
+        if TestProcess.isRunning {
+            return TestProcess.scratchDirectory("appsupport").appendingPathComponent(fileName)
+        }
+        return AppSupportDirectory.url.appendingPathComponent(fileName)
+    }
+
+    let url: URL
+    private let lock = NSLock()
+    private var cached: [DispatchLedgerEntry]?
+
+    init(url: URL = DispatchLedger.defaultURL) {
+        self.url = url
+    }
+
+    func entries() -> [DispatchLedgerEntry] {
+        lock.lock(); defer { lock.unlock() }
+        return loadLocked()
+    }
+
+    func entry(_ runID: String) -> DispatchLedgerEntry? {
+        let id = runID.lowercased()
+        return entries().last { $0.runID == id }
+    }
+
+    /// Dispatched sessions started at or after `since`.
+    func startedCount(since: Date) -> Int {
+        entries().filter { ($0.startedAt ?? .distantPast) >= since }.count
+    }
+
+    /// Insert or replace the entry for `entry.runID`, and write the file.
+    func upsert(_ entry: DispatchLedgerEntry) throws {
+        lock.lock(); defer { lock.unlock() }
+        var all = loadLocked()
+        if let idx = all.firstIndex(where: { $0.runID == entry.runID }) {
+            all[idx] = entry
+        } else {
+            all.append(entry)
+        }
+        let finished = all.filter { $0.state.finished }
+        if finished.count > Self.keep {
+            let drop = Set(finished.prefix(finished.count - Self.keep).map(\.runID))
+            all.removeAll { drop.contains($0.runID) }
+        }
+        try write(all)
+        cached = all
+    }
+
+    private func loadLocked() -> [DispatchLedgerEntry] {
+        if let cached { return cached }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let loaded = (try? Data(contentsOf: url)).flatMap {
+            try? decoder.decode([DispatchLedgerEntry].self, from: $0)
+        } ?? []
+        cached = loaded
+        return loaded
+    }
+
+    private func write(_ all: [DispatchLedgerEntry]) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(all)
+        try data.write(to: url, options: .atomic)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+}

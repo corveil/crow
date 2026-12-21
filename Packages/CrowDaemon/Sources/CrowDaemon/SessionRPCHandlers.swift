@@ -241,6 +241,10 @@ func makeSessionHandlers(
                     // The session that spawned it (crow#1820), whether or not
                     // that session still exists; null when none was recorded.
                     object["parent_session_id"] = session.parentSessionID.map { .string($0.uuidString) } ?? .null
+                    // The Corveil dispatch run that started it and who asked
+                    // (crow#1824), for the session header; null otherwise.
+                    object["dispatch_run_id"] = session.dispatchRunID.map { .string($0) } ?? .null
+                    object["dispatch_requested_by"] = session.dispatchRequestedBy.map { .string($0) } ?? .null
                     // Gateway traffic + transcript upload. Base URL, key ids/names,
                     // org names and text only — `list-sessions` is remote-readable
                     // (see the ⚠️ REDACTION note on `RecordingStatusJSON`).

@@ -184,8 +184,10 @@ actor MachineHeartbeatService {
             let facts = hostFacts()
             let kinds = agentKinds()
             let version = crowVersion()
+            let dispatchOn = ExperimentFlags.isOn(.machinesDispatch, in: config)
             for destination in due {
-                await beat(destination, record: record, facts: facts, kinds: kinds, version: version)
+                await beat(destination, record: record, facts: facts, kinds: kinds, version: version,
+                           dispatch: dispatchOn ? Self.dispatchAdvert(record.dispatch, destination: destination) : nil)
             }
         }
         return nextWait()
@@ -304,15 +306,28 @@ actor MachineHeartbeatService {
 
     // MARK: - One heartbeat
 
+    /// What a heartbeat to `destination` says about dispatch (crow#1824),
+    /// sent only while `machines.dispatch` is on: off, or on for the opted-in
+    /// workspaces this destination serves. A workspace on another org's
+    /// gateway isn't named to this one.
+    static func dispatchAdvert(
+        _ settings: MachineDispatchSettings?, destination: Destination
+    ) -> MachineHeartbeatBody.Capabilities.Dispatch {
+        guard let settings, settings.enabled else { return .init(enabled: false, workspaces: [], kinds: []) }
+        var advert = settings.advert
+        advert.workspaces = advert.workspaces.filter(destination.workspaces.contains)
+        return advert
+    }
+
     private func beat(
         _ destination: Destination, record: MachineIdentityRecord, facts: MachineHostFacts,
-        kinds: [String], version: String
+        kinds: [String], version: String, dispatch: MachineHeartbeatBody.Capabilities.Dispatch? = nil
     ) async {
         let at = now()
         let body = MachineHeartbeatBody(
             label: MachineIdentity.effectiveLabel(record, defaultLabel: facts.defaultLabel),
             os: facts.os, arch: facts.arch, crowVersion: version, alwaysOn: facts.alwaysOn,
-            capabilities: .init(workspaces: destination.workspaces, agentKinds: kinds))
+            capabilities: .init(workspaces: destination.workspaces, agentKinds: kinds, dispatch: dispatch))
         noteTooLong(body, for: destination)
         let result: MachineHeartbeatResult
         if let request = MachineHeartbeat.makeRequest(

@@ -417,6 +417,8 @@ line in crowd's log). The `machines.*` flags that follow need this one on.
 
 ## See also
 
+- [dispatch.md](dispatch.md) — sending a session to another of your
+  machines through the same Corveil destinations (crow#1824).
 - [harness-transcript-locations.md](harness-transcript-locations.md) — the
   verified **on-disk transcript location** per harness (CROW-1090): the input this
   collector's `logSources` overrides are built from, including the leads and

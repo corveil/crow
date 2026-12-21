@@ -688,6 +688,123 @@ struct MachineHeartbeatServiceTests {
         }
     }
 
+    // MARK: Dispatch (crow#1824)
+
+    @Test func theHeartbeatSaysWhetherThisMachineTakesDispatchOnlyWhileItsFlagIsOn() async throws {
+        let f = try fixture()
+        try f.identity.setDispatch(MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme", "RadiusMethod"], kinds: [.review, .work]))
+        await f.service.tick()
+        // machines.dispatch off: no dispatch block at all.
+        for body in try f.bodies() {
+            #expect((body["capabilities"] as? [String: Any])?["dispatch"] == nil)
+        }
+
+        var config = f.config.value
+        try ExperimentFlags.startTrial(.machinesDispatch, now: f.clock.value, in: &config)
+        f.config.value = config
+        f.advance(MachineHeartbeat.interval)
+        let before = f.transport.requests.count
+        await f.service.tick()
+        let bodies = try Array(f.bodies().dropFirst(before))
+        #expect(bodies.count == 2)
+        let adverts = bodies.compactMap { ($0["capabilities"] as? [String: Any])?["dispatch"] as? [String: Any] }
+        #expect(adverts.count == 2)
+        // Each destination hears only about its own opted-in workspaces.
+        let workspaces = Set(adverts.map { ($0["workspaces"] as? [String]) ?? [] })
+        #expect(workspaces == [["RadiusMethod"], ["Acme"]])
+        #expect(adverts.allSatisfy { $0["enabled"] as? Bool == true && $0["kinds"] as? [String] == ["review", "work"] })
+
+        // Disabled: the block says so and names nothing.
+        try f.identity.setDispatch(MachineDispatchSettings(enabled: false, workspaces: ["Acme"], kinds: [.work]))
+        f.advance(MachineHeartbeat.interval)
+        let mark = f.transport.requests.count
+        await f.service.tick()
+        for body in try f.bodies().dropFirst(mark) {
+            let advert = try #require((body["capabilities"] as? [String: Any])?["dispatch"] as? [String: Any])
+            #expect(advert["enabled"] as? Bool == false)
+            #expect(advert["workspaces"] as? [String] == [])
+        }
+    }
+
+    @Test func dispatchSetEnablesValidatesAndDisables() async throws {
+        let f = try fixture(flagOn: false)
+        let config = f.config
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value }, resolveSecret: { _ in nil }, defaultLabel: { "studio" })
+        var out = try await handlers["machine-dispatch-get"]!([:])
+        #expect(out["enabled"] == .bool(false))
+        #expect(out["settings"] == .null)
+        #expect(out["active"] == .bool(false))
+        #expect(out["idle_reason"] == .string("machines.dispatch is off"))
+
+        out = try await handlers["machine-dispatch-set"]!([
+            "enabled": .bool(true), "workspaces": .string("Acme, Corveil"), "kinds": .array([.string("review")]),
+            "per_hour": .int(3),
+        ])
+        #expect(out["enabled"] == .bool(true))
+        let settings = try #require(f.identity.current().dispatch)
+        #expect(settings.workspaces == ["Acme", "Corveil"])
+        #expect(settings.kinds == [.review])
+        #expect(settings.perHour == 3)
+        #expect(settings.maxConcurrent == MachineDispatchSettings.defaultMaxConcurrent)
+        // The flags are off: enabling says so.
+        #expect(out["warning"]?.stringValue?.contains("crow flag on machines.dispatch") == true)
+
+        // A workspace this machine doesn't have, or an unknown kind, is refused.
+        await #expect(throws: (any Error).self) {
+            _ = try await handlers["machine-dispatch-set"]!([
+                "enabled": .bool(true), "workspaces": .string("Nope"), "kinds": .string("work"),
+            ])
+        }
+        await #expect(throws: (any Error).self) {
+            _ = try await handlers["machine-dispatch-set"]!([
+                "enabled": .bool(true), "workspaces": .string("Acme"), "kinds": .string("deploy"),
+            ])
+        }
+        #expect(f.identity.current().dispatch == settings)
+
+        // Disable keeps the lists for the next enable.
+        out = try await handlers["machine-dispatch-set"]!(["enabled": .bool(false)])
+        #expect(out["enabled"] == .bool(false))
+        #expect(f.identity.current().dispatch?.workspaces == ["Acme", "Corveil"])
+        out = try await handlers["machine-dispatch-set"]!(["enabled": .bool(true)])
+        #expect(f.identity.current().dispatch?.enabled == true)
+        #expect(f.identity.current().dispatch?.kinds == [.review])
+        #expect(!"\(out)".contains("TESTTESTTEST"))
+    }
+
+    @Test func dispatchSendQueuesARunForAMachineByLabel() async throws {
+        let f = try fixture(flagOn: false, answers: [
+            .status(200, #"{"machines":[{"id":"m1","machine_uid":"AAAA0000-0000-4000-8000-000000000001","label":"Studio","online":true,"capabilities":{"workspaces":["Acme"],"agent_kinds":["codex"]}}]}"#),
+            .status(201, #"{"run_id":"0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10","status":"queued","target":"AAAA0000-0000-4000-8000-000000000001"}"#),
+        ])
+        let config = f.config
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value }, resolveSecret: { _ in nil })
+        let out = try await handlers["dispatch-send"]!([
+            "workspace": .string("Acme"), "host": .string("studio"),
+            "url": .string("https://github.com/acme/widgets/pull/3"), "autonomy": .string("full-stop"),
+        ])
+        #expect(out["run_id"] == .string("0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10"))
+        let requests = f.transport.requests
+        #expect(requests.map { $0.url?.path } == ["/api/crow/machines", "/api/crow/dispatch"])
+        // Acme's own key, the label resolved to the machine id, the URL as a PR.
+        #expect(requests[1].value(forHTTPHeaderField: "Authorization") == "Bearer \(Self.keyB)")
+        let body = try #require(try JSONSerialization.jsonObject(with: requests[1].httpBody ?? Data()) as? [String: Any])
+        #expect(body["target"] as? String == "AAAA0000-0000-4000-8000-000000000001")
+        #expect(body["mode"] as? String == "review")
+        #expect(body["pr_url"] as? String == "https://github.com/acme/widgets/pull/3")
+        #expect(body["ticket_url"] == nil)
+        #expect(body["autonomy"] as? String == "full-stop")
+
+        await #expect(throws: (any Error).self) {
+            _ = try await handlers["dispatch-send"]!(["workspace": .string("Acme")])
+        }
+    }
+
     // MARK: Uploads
 
     @Test func uploadsCarryTheMachineIDOnlyWhileTheFlagIsOn() throws {

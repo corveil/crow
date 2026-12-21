@@ -139,7 +139,7 @@ extension ExperimentSpec {
 public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
     public static let all: [ExperimentSpec] = [
-        .threadsInbox, .threadsIdlePark, .threadsLineage, .machinesIdentity, .sessionAutonomy, .threadsSettle,
+        .threadsInbox, .threadsIdlePark, .threadsLineage, .machinesIdentity, .sessionAutonomy, .threadsSettle, .machinesDispatch,
     ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it
