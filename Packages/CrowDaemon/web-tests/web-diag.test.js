@@ -12,7 +12,11 @@ const { loadClientSource } = require('./load-client');
 //   chat pages) and its deltas resetting per snapshot;
 // - batching (at most 50 events a call, the rest after the reply), a failed
 //   batch going back to the front, and the buffer cap;
-// - a WebGL context loss on the sidebar mark is logged at once with a snapshot;
+// - a WebGL context loss on the sidebar mark is logged at once with a snapshot,
+//   and the mark doesn't call preventDefault() (crow#1845: that asked the
+//   browser for a restore the mark never uses and drove a lose/restore loop);
+// - a burst of losses on one canvas is one detailed event, one storm event and
+//   a per-canvas count in the next snapshot, and leaves other events alone;
 // - the rAF stall check, and that a hidden page's gap is not a stall;
 // - lifecycle events (visibility, pagehide/pageshow, online/offline);
 // - no payload content: a chat message's text never reaches a batch.
@@ -282,11 +286,79 @@ const settle = () => new Promise((r) => setImmediate(r));
       !!lost && lost.visibility === 'visible' && lost.snapshot && lost.snapshot.dom > 0 && lost.snapshot.context_losses === 1);
     check('…in which the lost mark no longer draws',
       !!lost && Array.isArray(lost.snapshot.brand_marks) && !lost.snapshot.brand_marks.includes('#brand-img'));
-    check('the mark still falls back to the static crow', ev.defaultPrevented && !host.classList.contains('live'));
+    check('the mark does not ask for a restore (no preventDefault)', !ev.defaultPrevented);
+    check('the mark still falls back to the static crow', !host.classList.contains('live'));
+    check('…and leaves the live marks', !b.window.crowBrand.liveMarks().includes('#brand-img'));
     b.diag.contextLost('xterm', null);
     await settle();
     check('the xterm renderer reports as source xterm',
       b.diagEvents().some((e) => e.type === 'webgl_context_lost' && e.source === 'xterm'));
+  }
+
+  console.log('\nA lose/restore storm on one canvas is one detailed event plus counts (crow#1845):');
+  {
+    const b = boot();
+    b.T.renderSidebar();
+    b.open();
+    await settle();
+    b.fireTimersAt(0);
+    await settle();
+    b.fireTimersAt(5000); // the first periodic snapshot
+    await settle();
+    const host = b.window.document.getElementById('brand-img');
+    const canvas = host && host.querySelector('canvas');
+    check('the sidebar mark mounted a canvas', !!canvas);
+    b.diag.record('marker-before', {});
+    let prevented = 0;
+    for (let i = 0; i < 100; i++) {
+      const lost = new b.window.Event('webglcontextlost', { cancelable: true });
+      canvas.dispatchEvent(lost);
+      if (lost.defaultPrevented) prevented += 1;
+      canvas.dispatchEvent(new b.window.Event('webglcontextrestored'));
+    }
+    b.diag.record('marker-after', {});
+    b.diag.flush();
+    for (let i = 0; i < 6; i++) await settle();
+    check('no loss in the burst was preventDefault()ed', prevented === 0);
+    const evs = b.diagEvents().concat(b.diag.pending());
+    const lost = evs.filter((e) => e.type === 'webgl_context_lost');
+    const restored = evs.filter((e) => e.type === 'webgl_context_restored');
+    const storms = evs.filter((e) => e.type === 'webgl_context_storm');
+    check('100 losses log one detailed webgl_context_lost', lost.length === 1);
+    check('…which carries the last periodic snapshot as `before`',
+      !!lost[0] && lost[0].before && lost[0].before.type === 'snapshot' && lost[0].before.dom > 0);
+    check('100 restores log one webgl_context_restored', restored.length === 1);
+    check('one webgl_context_storm naming the canvas',
+      storms.length === 1 && storms[0].source === 'brand' && storms[0].host === '#brand-img'
+      && storms[0].window_losses >= 20);
+    check('events around the burst are kept',
+      evs.some((e) => e.type === 'marker-before') && evs.some((e) => e.type === 'marker-after'));
+    check('nothing was dropped from the buffer', b.diag.snapshot(false).buffer_dropped === 0);
+    b.intervals.find((i) => i.ms === 60000).fn();
+    await settle();
+    const snap = b.diagEvents().filter((e) => e.type === 'snapshot').pop();
+    const row = snap && snap.context_losses_by_host && snap.context_losses_by_host['brand #brand-img'];
+    check('the next snapshot counts the canvas losses and restores',
+      !!row && row.lost === 100 && row.restored === 100 && row.storm === true);
+    check('…and the page total', snap.context_losses === 100);
+  }
+
+  console.log('\nPer canvas: each canvas gets its own first detailed loss:');
+  {
+    const b = boot();
+    b.diag.contextLost('brand', '.brand-mark.chat-working-mark');
+    b.diag.contextLost('brand', '.brand-mark.chat-working-mark');
+    b.diag.contextLost('brand', '#brand-img');
+    b.diag.contextLost('xterm', null);
+    b.diag.contextLost('xterm', null);
+    const lost = b.diag.pending().filter((e) => e.type === 'webgl_context_lost');
+    check('one detailed loss per canvas', lost.length === 3);
+    check('…with no `before` until a periodic snapshot ran', lost.every((e) => e.before === null));
+    check('a few losses are not a storm', !b.diag.pending().some((e) => e.type === 'webgl_context_storm'));
+    const by = b.diag.snapshot(false).context_losses_by_host;
+    check('the counts are per canvas',
+      by['brand .brand-mark.chat-working-mark'].lost === 2 && by['brand #brand-img'].lost === 1 && by.xterm.lost === 2);
+    check('no losses → context_losses_by_host is null', boot().diag.snapshot(false).context_losses_by_host === null);
   }
 
   console.log('\nThe rAF stall check:');

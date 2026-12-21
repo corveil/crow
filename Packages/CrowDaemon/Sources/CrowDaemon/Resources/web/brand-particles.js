@@ -207,14 +207,19 @@
       if (host.getAttribute('data-brand-mode') === 'pulse') this.holdSphere(0);
       this.visible = !('IntersectionObserver' in window); // assume on screen without IO
       this.sized = false;
-      cv.addEventListener('webglcontextlost', (e) => {
-        e.preventDefault();
+      // crow#1845: no preventDefault(). On a context loss that call tells the
+      // browser the page will restore the context, so the browser tries to.
+      // The mark never does (lose() drops it for the static crow for good), and
+      // on iPad WebKit asking for every restore drove a lose → restore → lose
+      // loop thousands of times a second that flickered the whole UI.
+      cv.addEventListener('webglcontextlost', () => {
         this.lose();
         // crow#1801: the moment the crow freezes, with a snapshot of the page.
         if (window.crowDiag) window.crowDiag.contextLost('brand', hostLabel(host));
       });
+      // Not expected without preventDefault(); counted if a browser sends one.
       cv.addEventListener('webglcontextrestored', () => {
-        if (window.crowDiag) window.crowDiag.record('webgl_context_restored', { source: 'brand', host: hostLabel(host) });
+        if (window.crowDiag) window.crowDiag.contextRestored('brand', hostLabel(host));
       });
       // `.live` (canvas shown, img hidden) waits for the first drawn frame, so
       // the correct /brand.svg stays up while the mark holds for its color.
@@ -233,6 +238,7 @@
     }
 
     // Context gone: back to the static img for good, and out of the loop.
+    // Idempotent: a second loss event finds nothing left to drop.
     lose() {
       this.gl = null;
       this.host.classList.remove('live');
