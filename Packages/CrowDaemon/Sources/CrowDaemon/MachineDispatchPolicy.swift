@@ -189,7 +189,7 @@ enum MachineDispatchPolicy {
 
     /// `raw` parsed, rebuilt from its parts, and tracked by `workspace`
     /// itself, not just by some workspace (ADR 0019 3g, the rule MCP spawns
-    /// follow).
+    /// follow). And `workspace` must be the one the session will open in.
     static func trackedURL(
         _ raw: String, kind: MCPSpawnURL.Kind, workspace: String, config: AppConfig
     ) -> Result<String, URLProblem> {
@@ -201,12 +201,27 @@ enum MachineDispatchPolicy {
         } catch {
             return .failure(URLProblem(message: "url isn't one Crow can open"))
         }
+        let what = url.provider == .jira ? "Jira project \(url.repo)" : url.repo
         var only = config
         only.workspaces = config.workspaces.filter { $0.name == workspace }
         guard url.trackingWorkspace(in: only) != nil else {
-            let what = url.provider == .jira ? "Jira project \(url.repo)" : url.repo
             return .failure(URLProblem(message:
                 "\(what) on \(url.host) isn't tracked by workspace \(clip(workspace)) on this machine"))
+        }
+        // `work-on-issue` and `start-review` take no workspace: the session
+        // finds its own again from the URL, the way the review gateway and
+        // work placement do. For a repo that is `workspace(forRepoSlug:)`
+        // (a workspace naming it exactly beats a glob, then config order);
+        // for a Jira issue, the first workspace tracking its project. If that
+        // isn't the run's workspace, a run approved for one workspace (and
+        // its org's gateway) would open in another, so it is refused. The
+        // other workspace isn't named: the reason goes back to the run's org.
+        let owner = url.provider == .jira
+            ? url.trackingWorkspace(in: config) : config.workspace(forRepoSlug: url.repo)
+        guard owner?.name == workspace else {
+            return .failure(URLProblem(message:
+                "\(what) on \(url.host) opens in another workspace on this machine (one that names it exactly, "
+                    + "or comes earlier in the config), not in \(clip(workspace))"))
         }
         return .success(url.canonical)
     }

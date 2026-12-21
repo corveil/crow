@@ -104,6 +104,8 @@ struct MachineDispatchServiceTests {
         /// What `findWorkSession` answers.
         let workSession = Box<(id: UUID, name: String)?>(nil)
         let findCalls = Box(0)
+        /// The workspace each `findWorkSession` asked for.
+        let askedWorkspaces = Box<[String]>([])
         /// Results by RPC method.
         let results = Box<[String: [String: JSONValue]]>([:])
         /// RPCs that throw.
@@ -122,8 +124,9 @@ struct MachineDispatchServiceTests {
                     if let message = self.failures.value[method] { throw DispatchRPCFailure(message: message) }
                     return self.results.value[method] ?? ["ok": .bool(true)]
                 },
-                findWorkSession: { _, _ in
+                findWorkSession: { _, _, workspace in
                     self.findCalls.value += 1
+                    self.askedWorkspaces.value.append(workspace)
                     return self.workSession.value
                 },
                 sessionName: { id in "session-\(id.uuidString.prefix(4))" },
@@ -536,6 +539,90 @@ struct MachineDispatchServiceTests {
         #expect(f.corveil.completions[fromB]?["error"] == nil)
     }
 
+    @Test func aRunWhoseRepoAnotherOrgsWorkspaceOwnsIsRefused() async throws {
+        // Acme (gateway A) takes acme/* by glob; Beta (gateway B, another
+        // org's) names acme/api exactly, so a session on acme/api opens in
+        // Beta, on B's gateway: work-on-issue and start-review take no
+        // workspace and find it again from the repo. A run queued on A for
+        // Acme naming acme/api passes the gateway check for Acme and Acme's
+        // glob tracks it, but it must not start.
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme", "Beta"], kinds: [.work, .review]))
+        f.config.value.workspaces[0].alwaysInclude = ["acme/*"]
+        let gatewayB = WorkspaceGateway(
+            baseURL: "https://corveil-b.example", customHeaders: ["x-citadel-api-key": "Bearer \(Self.keyB)"])
+        f.config.value.workspaces.append(WorkspaceInfo(
+            name: "Beta", alwaysInclude: ["acme/api"], uploadSessionLogs: true, gateway: gatewayB))
+        let review = queue(f, Self.run(mode: "review", ticketURL: nil, prURL: "https://github.com/acme/api/pull/3"))
+        let work = queue(f, Self.run(ticketURL: "https://github.com/acme/api/issues/4"))
+        f.corveil.onlyAt[review] = "corveil.example"
+        f.corveil.onlyAt[work] = "corveil.example"
+        await pass(f)
+        #expect(f.recorder.calls.value.isEmpty)
+        for id in [review, work] {
+            let error = f.corveil.completions[id]?["error"] as? String
+            #expect(error?.hasPrefix("refused by this machine (url)") == true, "\(id)")
+            #expect(error?.contains("opens in another workspace on this machine") == true, "\(id)")
+            // The other org's workspace isn't named to this one.
+            #expect(error?.contains("Beta") == false, "\(id)")
+        }
+
+        // A repo Acme owns still starts, and its session is looked for in Acme.
+        let fine = queue(f, Self.run(ticketURL: "https://github.com/acme/widgets/issues/5"))
+        f.corveil.onlyAt[fine] = "corveil.example"
+        f.recorder.workSession.value = (UUID(), "acme-session")
+        f.advance(15)
+        await pass(f)
+        #expect(f.recorder.methods() == ["work-on-issue"])
+        #expect(f.recorder.askedWorkspaces.value == ["Acme"])
+        #expect(f.corveil.completions[fine]?["error"] == nil)
+    }
+
+    @Test func aRepoTwoWorkspacesMatchByGlobOpensInTheEarlierOne() throws {
+        // Both glob acme/*: the one earlier in the config owns acme/api.
+        let a = WorkspaceGateway(baseURL: Self.base, customHeaders: ["x-citadel-api-key": "Bearer \(Self.key)"])
+        let b = WorkspaceGateway(
+            baseURL: "https://corveil-b.example", customHeaders: ["x-citadel-api-key": "Bearer \(Self.keyB)"])
+        let acme = WorkspaceInfo(name: "Acme", alwaysInclude: ["acme/*"], uploadSessionLogs: true, gateway: a)
+        let beta = WorkspaceInfo(name: "Beta", alwaysInclude: ["acme/*"], uploadSessionLogs: true, gateway: b)
+        var config = AppConfig()
+        config.workspaces = [beta, acme]
+        let pr = "https://github.com/acme/api/pull/3"
+        guard case .failure(let problem) = MachineDispatchPolicy.trackedURL(
+            pr, kind: .pullRequest, workspace: "Acme", config: config) else {
+            Issue.record("Beta comes first, so acme/api isn't Acme's")
+            return
+        }
+        #expect(problem.message.contains("opens in another workspace on this machine"))
+        config.workspaces = [acme, beta]
+        #expect(MachineDispatchPolicy.trackedURL(pr, kind: .pullRequest, workspace: "Acme", config: config)
+            == .success("https://github.com/acme/api/pull/3"))
+    }
+
+    @Test func aWorkSessionCountsOnlyInTheRunsWorkspaceFolder() {
+        let devRoot = "/dev-root"
+        let url = "https://github.com/acme/widgets/issues/7"
+        func session(_ name: String, after seconds: TimeInterval) -> Session {
+            Session(id: UUID(), name: name, kind: .work, ticketURL: url, createdAt: Self.t0.addingTimeInterval(seconds))
+        }
+        func tree(_ s: Session, in folder: String) -> SessionWorktree {
+            SessionWorktree(
+                sessionID: s.id, repoName: "widgets", repoPath: "\(devRoot)/\(folder)/widgets",
+                worktreePath: "\(devRoot)/\(folder)/widgets-7-fix", branch: "feature/7", isPrimary: true)
+        }
+        let here = session("acme", after: 5)
+        let elsewhere = session("beta", after: 10)  // newer, but another workspace's
+        let bare = session("bare", after: 20)       // no worktree registered yet
+        let worktrees = [here.id: [tree(here, in: "acme")], elsewhere.id: [tree(elsewhere, in: "Beta")]]
+        let found = MachineDispatchService.workSession(
+            for: url, since: Self.t0, workspace: "Acme", devRoot: devRoot, in: [here, elsewhere, bare],
+            worktrees: worktrees)
+        #expect(found?.id == here.id)
+        #expect(MachineDispatchService.workSession(
+            for: url, since: Self.t0, workspace: "Acme", devRoot: devRoot, in: [elsewhere, bare],
+            worktrees: worktrees) == nil)
+    }
+
     // MARK: - Approval
 
     @Test func aRunFromAnotherSourceWaitsForApprovalThenStarts() async throws {
@@ -594,6 +681,27 @@ struct MachineDispatchServiceTests {
         }
     }
 
+    @Test(arguments: ["disabled", "machines.dispatch", "machines.identity"])
+    func approveFailsClosedOnceDispatchIsOff(_ what: String) async throws {
+        let f = try fixture()
+        let id = queue(f, Self.run(source: "decision"))
+        await pass(f)
+        switch what {
+        case "disabled":
+            try f.identity.setDispatch(MachineDispatchSettings(enabled: false, workspaces: ["Acme"], kinds: [.work]))
+        case "machines.dispatch":
+            ExperimentFlags.turnOff(.machinesDispatch, in: &f.config.value)
+        default:
+            ExperimentFlags.turnOff(.machinesIdentity, in: &f.config.value)
+        }
+        // The card is still up: the next poll hasn't cleared it yet.
+        await #expect(throws: MachineDispatchService.ApprovalError.self) {
+            _ = try await f.service.approve(runID: id)
+        }
+        #expect(f.corveil.claims().isEmpty)
+        #expect(f.recorder.calls.value.isEmpty)
+    }
+
     @Test func approvingARunThatLeftTheQueueIsRefused() async throws {
         let f = try fixture()
         let id = queue(f, Self.run(source: "decision"))
@@ -605,6 +713,53 @@ struct MachineDispatchServiceTests {
             _ = try await f.service.approve(runID: id)
         }
         #expect(f.corveil.claims().isEmpty)
+    }
+
+    // MARK: - The ledger file
+
+    static func ledgerEntry(_ id: String = UUID().uuidString.lowercased()) -> DispatchLedgerEntry {
+        DispatchLedgerEntry(
+            runID: id, state: .starting, mode: "work", workspace: "Acme", url: nil, requestedBy: user,
+            source: "interactive", destinationID: "d", claimedAt: t0)
+    }
+
+    static func ledgerDirectory() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dispatch-ledger-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @Test func theLedgerIsWrittenOwnerOnlyWithNoTempFileLeft() throws {
+        let dir = try Self.ledgerDirectory()
+        let url = dir.appendingPathComponent(DispatchLedger.fileName)
+        let ledger = DispatchLedger(url: url, log: { _ in })
+        try ledger.upsert(Self.ledgerEntry())
+        try ledger.upsert(Self.ledgerEntry())
+        let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber
+        #expect(mode?.intValue == 0o600)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == [DispatchLedger.fileName])
+        #expect(DispatchLedger(url: url, log: { _ in }).entries().count == 2)
+    }
+
+    @Test func aLedgerThatCantBeReadIsLoggedAndKeptAside() throws {
+        let dir = try Self.ledgerDirectory()
+        let url = dir.appendingPathComponent(DispatchLedger.fileName)
+        try Data("not json".utf8).write(to: url)
+        let logs = Box<[String]>([])
+        let ledger = DispatchLedger(url: url, log: { logs.value.append($0) })
+        #expect(ledger.entries().isEmpty)
+        #expect(logs.value.count == 1)
+        #expect(logs.value.first?.contains("couldn't be read") == true)
+        #expect(logs.value.first?.contains("dispatch budget starts over") == true)
+        #expect(logs.value.first?.contains(ledger.corruptURL.lastPathComponent) == true)
+        #expect(try String(contentsOf: ledger.corruptURL, encoding: .utf8) == "not json")
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        // It carries on with a new file, and says so only once.
+        let id = UUID().uuidString.lowercased()
+        try ledger.upsert(Self.ledgerEntry(id))
+        #expect(ledger.entries().count == 1)
+        #expect(logs.value.count == 1)
+        #expect(DispatchLedger(url: url, log: { _ in }).entry(id) != nil)
     }
 
     // MARK: - Idempotency and completion

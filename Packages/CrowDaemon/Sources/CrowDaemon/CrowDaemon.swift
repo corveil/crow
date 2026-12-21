@@ -726,7 +726,7 @@ public enum CrowDaemon {
         let dispatchRouter = DispatchRouterBox()
         let machineDispatch = MachineDispatchService(
             devRoot: options.devRoot,
-            effects: .live(appState: appState, store: store, router: dispatchRouter))
+            effects: .live(appState: appState, store: store, router: dispatchRouter, devRoot: options.devRoot))
 
         // Gateway-traffic verification for the debug-mode recording indicator
         // (CROW-1423). Reads no Corveil request log unless debug mode is on.

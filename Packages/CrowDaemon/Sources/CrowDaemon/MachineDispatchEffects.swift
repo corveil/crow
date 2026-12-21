@@ -20,7 +20,7 @@ final class DispatchRouterBox: @unchecked Sendable {
 extension MachineDispatchService.Effects {
     /// crowd's own: RPCs through its router, sessions from `appState`, and
     /// the run recorded on the session in memory and in the one shared store.
-    static func live(appState: AppState, store: JSONStore, router: DispatchRouterBox) -> Self {
+    static func live(appState: AppState, store: JSONStore, router: DispatchRouterBox, devRoot: String) -> Self {
         Self(
             invoke: { method, params in
                 guard let router = router.router else {
@@ -30,9 +30,11 @@ extension MachineDispatchService.Effects {
                 if let error = response.error { throw DispatchRPCFailure(message: error.message) }
                 return response.result ?? [:]
             },
-            findWorkSession: { url, since in
+            findWorkSession: { url, since, workspace in
                 await MainActor.run {
-                    MachineDispatchService.workSession(for: url, since: since, in: appState.sessions)
+                    MachineDispatchService.workSession(
+                        for: url, since: since, workspace: workspace, devRoot: devRoot,
+                        in: appState.sessions, worktrees: appState.worktrees)
                 }
             },
             sessionName: { id in
@@ -62,16 +64,36 @@ extension MachineDispatchService.Effects {
 
 extension MachineDispatchService {
     /// The newest unmarked work session on issue `url` created at or after
-    /// `since`: the one `work-on-issue` set up for a dispatched run. URLs are
-    /// compared in their canonical form.
-    static func workSession(for url: String, since: Date, in sessions: [Session]) -> (id: UUID, name: String)? {
+    /// `since`, whose primary worktree is in `workspace`'s folder: the one
+    /// `work-on-issue` set up for a dispatched run. URLs are compared in their
+    /// canonical form.
+    ///
+    /// The folder is what decides a work session's workspace, and so its
+    /// gateway. A session on the issue that opened in another workspace
+    /// (whose gateway may be another org's) is never taken, so its id never
+    /// goes back to the run's org; the run fails at the timeout instead. One
+    /// with no worktree registered yet is looked at again on the next poll.
+    static func workSession(
+        for url: String, since: Date, workspace: String, devRoot: String,
+        in sessions: [Session], worktrees: [UUID: [SessionWorktree]]
+    ) -> (id: UUID, name: String)? {
         sessions
             .filter { session in
                 session.kind == .work && session.dispatchRunID == nil && session.createdAt >= since
                     && session.ticketURL.map { canonicalIssueURL($0) == url } == true
+                    && opened(in: workspace, worktrees: worktrees[session.id] ?? [], devRoot: devRoot)
             }
             .max { $0.createdAt < $1.createdAt }
             .map { ($0.id, $0.name) }
+    }
+
+    /// Whether a session's primary worktree (else its first) lies in
+    /// `workspace`'s folder under `devRoot`. Case-insensitive, as APFS is.
+    static func opened(in workspace: String, worktrees: [SessionWorktree], devRoot: String) -> Bool {
+        guard let tree = worktrees.first(where: \.isPrimary) ?? worktrees.first,
+              let folder = SessionService.workspaceName(forWorktreePath: tree.worktreePath, devRoot: devRoot)
+        else { return false }
+        return folder.lowercased() == workspace.lowercased()
     }
 
     static func canonicalIssueURL(_ raw: String) -> String {

@@ -62,8 +62,10 @@ struct DispatchLedgerEntry: Codable, Sendable, Equatable {
 
 /// `dispatch-runs.json` in Application Support: the dispatch runs this
 /// machine claimed, newest last. Finished entries past ``keep`` drop off the
-/// front; an unfinished one is never dropped. Written with mode 0600,
-/// atomically. Thread-safe.
+/// front; an unfinished one is never dropped. Written atomically through a
+/// temp file created 0600, so the file is never readable by others, even for
+/// a moment. One that can't be decoded is logged and moved aside to
+/// `dispatch-runs.json.corrupt`, not silently read as empty. Thread-safe.
 final class DispatchLedger: @unchecked Sendable {
     static let fileName = "dispatch-runs.json"
     static let keep = 500
@@ -78,12 +80,17 @@ final class DispatchLedger: @unchecked Sendable {
     }
 
     let url: URL
+    private let log: @Sendable (String) -> Void
     private let lock = NSLock()
     private var cached: [DispatchLedgerEntry]?
 
-    init(url: URL = DispatchLedger.defaultURL) {
+    init(url: URL = DispatchLedger.defaultURL, log: @escaping @Sendable (String) -> Void = { CrowLog.info($0) }) {
         self.url = url
+        self.log = log
     }
+
+    /// Where a ledger that couldn't be decoded is kept.
+    var corruptURL: URL { url.appendingPathExtension("corrupt") }
 
     func entries() -> [DispatchLedgerEntry] {
         lock.lock(); defer { lock.unlock() }
@@ -126,11 +133,28 @@ final class DispatchLedger: @unchecked Sendable {
         if let cached { return cached }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let loaded = (try? Data(contentsOf: url)).flatMap {
-            try? decoder.decode([DispatchLedgerEntry].self, from: $0)
-        } ?? []
-        cached = loaded
-        return loaded
+        guard let data = try? Data(contentsOf: url) else {
+            cached = []
+            return []
+        }
+        do {
+            let loaded = try decoder.decode([DispatchLedgerEntry].self, from: data)
+            cached = loaded
+            return loaded
+        } catch {
+            // Starting over loses the hour's starts (so the budget resets)
+            // and any run in flight (so it isn't resumed; Corveil fails it
+            // when its lease lapses). Redelivery stays safe: only a queued,
+            // never-tried run is claimed. Say so, and keep the file.
+            let fm = FileManager.default
+            try? fm.removeItem(at: corruptURL)
+            let kept = (try? fm.moveItem(at: url, to: corruptURL)) != nil
+            log("[dispatch] \(Self.fileName) couldn't be read (\(error.localizedDescription)); starting a new one, "
+                + "so this hour's dispatch budget starts over and runs in flight aren't resumed"
+                + (kept ? ". The old file is kept as \(corruptURL.lastPathComponent)" : ""))
+            cached = []
+            return []
+        }
     }
 
     private func write(_ all: [DispatchLedgerEntry]) throws {
@@ -140,7 +164,26 @@ final class DispatchLedger: @unchecked Sendable {
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(all)
-        try data.write(to: url, options: .atomic)
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        // A temp file opened 0600 by open(2) itself, so it is never at the
+        // umask's mode, then renamed over the ledger: atomic, and the ledger
+        // keeps the temp file's mode.
+        let temp = url.deletingLastPathComponent().appendingPathComponent(
+            ".\(Self.fileName).\(ProcessInfo.processInfo.processIdentifier).tmp")
+        try? fm.removeItem(at: temp)
+        let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            try handle.write(contentsOf: data)
+            try handle.close()
+        } catch {
+            try? fm.removeItem(at: temp)
+            throw error
+        }
+        guard rename(temp.path, url.path) == 0 else {
+            let code = errno
+            try? fm.removeItem(at: temp)
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
     }
 }

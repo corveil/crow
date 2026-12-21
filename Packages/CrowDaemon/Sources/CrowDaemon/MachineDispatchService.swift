@@ -49,8 +49,9 @@ actor MachineDispatchService {
         /// Run one RPC in-process, through the daemon's router.
         var invoke: @Sendable (_ method: String, _ params: [String: JSONValue]) async throws -> [String: JSONValue]
         /// The newest work session on `url` created at or after `since` that
-        /// no dispatch run has marked yet.
-        var findWorkSession: @Sendable (_ url: String, _ since: Date) async -> (id: UUID, name: String)?
+        /// no dispatch run has marked yet, and that opened in `workspace`.
+        var findWorkSession: @Sendable (_ url: String, _ since: Date, _ workspace: String) async
+            -> (id: UUID, name: String)?
         /// A session's name, or nil when it doesn't exist.
         var sessionName: @Sendable (UUID) async -> String?
         /// The session a run already started, by the run id on it.
@@ -468,7 +469,7 @@ actor MachineDispatchService {
             let name = await effects.sessionName(id) ?? result["name"]?.stringValue ?? ""
             session = (id, name)
         } else if let url = plan.url {
-            session = await waitForWorkSession(url: url, since: entry.claimedAt)
+            session = await waitForWorkSession(url: url, workspace: plan.workspace, since: entry.claimedAt)
         } else {
             session = nil
         }
@@ -491,13 +492,18 @@ actor MachineDispatchService {
         await finish(&entry, session: session, destination: d, machineID: machineID, token: token)
     }
 
-    /// Look for the work session `work-on-issue` sets up, until
-    /// ``sessionTimeout`` after the claim.
-    private func waitForWorkSession(url: String, since: Date) async -> (id: UUID, name: String)? {
+    /// Look for the work session `work-on-issue` sets up in `workspace`,
+    /// until ``sessionTimeout`` after the claim. One that opened in another
+    /// workspace is never taken, so its id never goes back to the run's org.
+    private func waitForWorkSession(
+        url: String, workspace: String, since: Date
+    ) async -> (id: UUID, name: String)? {
         let deadline = since.addingTimeInterval(Self.sessionTimeout)
         while now() < deadline {
             if Task.isCancelled { return nil }
-            if let found = await effects.findWorkSession(url, since.addingTimeInterval(-5)) { return found }
+            if let found = await effects.findWorkSession(url, since.addingTimeInterval(-5), workspace) {
+                return found
+            }
             await sleep(Self.sessionPoll)
         }
         return nil
@@ -627,7 +633,8 @@ actor MachineDispatchService {
         let mode = entry.mode.flatMap(MachineDispatchMode.init(rawValue:))
         if entry.state == .started, mode == .work || mode == .explore, let url = entry.url,
            let canonical = try? MCPSpawnURL.parse(url, expecting: .issue).canonical,
-           let session = await waitForWorkSession(url: canonical, since: entry.claimedAt) {
+           let workspace = entry.workspace,
+           let session = await waitForWorkSession(url: canonical, workspace: workspace, since: entry.claimedAt) {
             await effects.mark(session.id, entry.runID, entry.requestedBy)
             await finish(&entry, session: session, destination: d, machineID: machineID, token: nil)
             return
@@ -656,9 +663,21 @@ actor MachineDispatchService {
             throw ApprovalError(message: "run \(runID)'s Corveil destination is gone from the config")
         }
         let record = identity.current()
+        // Fail closed: nothing starts unless dispatch is on right now, not
+        // just at the last poll (the card can outlive a disable by a poll).
+        guard let config = loadConfig(devRoot) else {
+            throw ApprovalError(message: "this machine's config can't be read right now, so run \(runID) wasn't "
+                + "started; try again")
+        }
+        if let off = Self.idleReason(config: config, settings: record.dispatch) {
+            pending[runID] = nil
+            throw ApprovalError(message: "run \(runID) wasn't started: \(off)")
+        }
+        guard let settings = record.dispatch else {
+            throw ApprovalError(message: "run \(runID) wasn't started: dispatch isn't enabled on this machine")
+        }
         // The allowlist may have changed since the card went up.
-        if let config = loadConfig(devRoot), let settings = record.dispatch, settings.enabled,
-           case .refuse(let check, let reason) = MachineDispatchPolicy.decide(waiting.run, context: .init(
+        if case .refuse(let check, let reason) = MachineDispatchPolicy.decide(waiting.run, context: .init(
                 machineID: record.machineID, settings: settings, userID: states[d.id]?.userID,
                 destinationWorkspaces: d.workspaces, config: config,
                 installedAgents: agentKinds(), startsLastHour: 0)) {

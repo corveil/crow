@@ -77,7 +77,7 @@ Before claiming, crowd checks every run against this machine's own settings:
 | `agent` | It names an agent that isn't installed or allowlisted, or names one for a work or review run (those start the agent this machine is configured for). |
 | `request` | The request doesn't fit the mode: work and explore need a `ticket_url`, review a `pr_url`, manager a `prompt`. |
 | `ticketless` | A work run with a prompt and no issue: ticketless sessions (crow#1823) aren't supported yet. |
-| `url` | The URL doesn't parse, or its repository isn't tracked by the run's own workspace. The URL is rebuilt from its validated parts, as for MCP spawns ([ADR 0019](adr/0019-read-only-mcp-server.md)). |
+| `url` | The URL doesn't parse, its repository isn't tracked by the run's own workspace, or the session would open in another workspace. `work-on-issue` and `start-review` take no workspace: the session finds its own from the repo (a workspace naming the repo exactly beats one matching it by a glob, then the earlier in the config wins; for a Jira issue, the first workspace tracking its project). If that isn't the run's workspace, the session would run on that workspace's gateway, perhaps another org's, so the run is refused. The URL is rebuilt from its validated parts, as for MCP spawns ([ADR 0019](adr/0019-read-only-mcp-server.md)). |
 | `prompt` | The prompt is too large or carries control characters. |
 | `hourly-budget` | This machine already started, or is starting, its `--per-hour` dispatched sessions in the last hour. A run claimed and still starting counts, so one poll can't start more than the budget allows. |
 
@@ -100,6 +100,8 @@ marker the session would get. **Approve** claims it and starts it; budget and
 concurrency don't hold back a run you approved, but it counts toward both.
 **Decline** claims it and fails it with "declined by the operator". From a
 terminal: `crow machine dispatch approve <run id>` and `decline <run id>`.
+Approve fails closed: it starts nothing unless dispatch is enabled and both
+flags are on at that moment, even while the card is still up.
 
 Your own `interactive` runs start without asking, and Corveil marks as
 `interactive` everything sent as you, including runs from an MCP client you
@@ -122,9 +124,12 @@ audit line, URL rules, the primary Manager's opt-out and its agent-pane check:
 
 `work-on-issue` returns before the session exists: it asks the primary
 Manager to set it up. So crowd waits up to 15 minutes for it and takes the
-newest work session created since the start whose ticket URL is the run's
-and that no other run claimed. If you open the same issue yourself on that
-machine in those minutes, your session can be the one marked with the run.
+newest work session created since the start whose ticket URL is the run's,
+whose worktree is in the run's workspace folder, and that no other run
+claimed. A session that opened in another workspace is never taken, so its id
+never goes back to the run's org; the run fails at the timeout instead. If you
+open the same issue yourself in that workspace in those minutes, your session
+can be the one marked with the run.
 
 `autonomy` (crow#1817) is passed through: once a work session exists, crowd
 sets its merge mode with `set-autonomy`. The dispatch opt-in's own hourly
@@ -132,7 +137,8 @@ budget stands in for the MCP spawn rate limit.
 
 ## Records
 
-- **The ledger**, `dispatch-runs.json` in Application Support (mode 0600):
+- **The ledger**, `dispatch-runs.json` in Application Support (mode 0600,
+  written through a temp file created 0600, so never readable by others):
   every run this machine claimed, its state (`starting`, `started`,
   `completed`, `failed`, `refused`, `declined`), its session and its error.
   It is written when the claim succeeds and again with the session before the
@@ -141,6 +147,10 @@ budget stands in for the MCP spawn rate limit.
   started twice. An unfinished run whose Corveil destination has left the config
   (so there's no key to complete it with) is closed as failed here once its
   lease has lapsed, 20 minutes after the claim; Corveil fails it on its own.
+  A ledger that can't be read is logged and kept as
+  `dispatch-runs.json.corrupt`; crowd starts a new one, so that hour's budget
+  starts over and runs in flight aren't resumed (Corveil fails them when
+  their leases lapse).
 - **The session** carries `dispatch_run_id` and `dispatch_requested_by`
   (`get-session`, `list-sessions`), and its header in the web UI says it was
   sent through Corveil dispatch.
