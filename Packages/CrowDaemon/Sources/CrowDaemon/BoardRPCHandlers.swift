@@ -231,12 +231,21 @@ func makeBoardHandlers(
             guard let url = params["url"]?.stringValue, !url.isEmpty else {
                 throw DaemonRPCError.invalidParams("url required")
             }
+            // The serializer hands back only the id, so the reason a kickoff
+            // started nothing rides beside it (crow#1863).
+            let failure = KickoffFailureBox()
             let task = await reviewSerializer.enqueue(url: url) {
-                await sessionService.createReviewSession(
-                    prURL: url, selectAfterCreate: false, runtime: runtime, parentSessionID: parent)
+                switch await sessionService.startReviewSession(
+                    prURL: url, selectAfterCreate: false, runtime: runtime, parentSessionID: parent) {
+                case .success(let id): return id
+                case .failure(let reason):
+                    failure.set(reason)
+                    return nil
+                }
             }
             guard let id = await task.value else {
-                throw DaemonRPCError.applicationError("Could not start a review for \(url)")
+                throw DaemonRPCError.applicationError(
+                    ReviewKickoffFailure.message(prURL: url, failure: failure.value))
             }
             return ["session_id": .string(id.uuidString)]
         },
@@ -420,5 +429,23 @@ func sendToPrimaryManager(
         }
         TerminalRouter.send(managerTerminal, text: text)
         return ["ok": .bool(true), "route": .string("terminal")]
+    }
+}
+
+/// The reason a serialized review kickoff started nothing (crow#1863). Set by
+/// the kickoff, read once its task has finished. Nil when the kickoff timed
+/// out, which `ReviewKickoffSerializer` logs itself.
+private final class KickoffFailureBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: ReviewKickoffFailure?
+
+    var value: ReviewKickoffFailure? {
+        lock.lock(); defer { lock.unlock() }
+        return stored
+    }
+
+    func set(_ failure: ReviewKickoffFailure) {
+        lock.lock(); defer { lock.unlock() }
+        stored = failure
     }
 }
