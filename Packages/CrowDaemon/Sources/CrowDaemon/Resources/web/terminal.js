@@ -465,6 +465,11 @@ function ensureTerminal() {
   if (!skipWebgl) {
     try {
       const webglAddon = new WebglAddon.WebglAddon();
+      // crow#1845: unlike the brand mark, this can't loop. The addon's own
+      // webglcontextlost listener does call preventDefault(), but it uses the
+      // restored context (rebuilds its GL state on webglcontextrestored), and
+      // it fires onContextLoss only after 3 s with no restore. Then the addon
+      // is disposed here, so this fires at most once per terminal.
       webglAddon.onContextLoss(() => {
         // crow#1801: logged with a snapshot before the addon falls back.
         if (window.crowDiag) window.crowDiag.contextLost('xterm', null);
