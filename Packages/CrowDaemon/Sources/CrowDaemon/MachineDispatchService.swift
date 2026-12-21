@@ -43,6 +43,17 @@ actor MachineDispatchService {
     /// How long a `whoami` answer is trusted.
     static let whoamiTTL: TimeInterval = 60 * 60
     static let unreadableConfigRetry: TimeInterval = 5
+    /// How many times one completion is sent before the run's task gives it
+    /// back to the poll, and the first wait between tries (doubled, capped
+    /// at a minute). The tries fit inside one lease, which the run's task
+    /// keeps renewing meanwhile.
+    static let completionAttempts = 6
+    static let completionRetry: TimeInterval = 5
+    /// How often the poll sends a completion Corveil hasn't accepted yet.
+    static let completionRepoll: TimeInterval = 5 * 60
+    /// How long after its claim a completion is still sent. Past it, the
+    /// entry is closed here: Corveil failed the run when its lease lapsed.
+    static let completionGiveUp: TimeInterval = 24 * 60 * 60
 
     /// What the service does to the rest of crowd, injected for tests.
     struct Effects: Sendable {
@@ -92,6 +103,7 @@ actor MachineDispatchService {
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (TimeInterval) async -> Void
     private let agentKinds: @Sendable () -> [String]
+    private let placement: @Sendable (_ devRoot: String, _ config: AppConfig) -> DispatchPlacement
     private let log: @Sendable (String) -> Void
     private let effects: Effects
 
@@ -100,14 +112,25 @@ actor MachineDispatchService {
     private var states: [String: DestinationState] = [:]
     private var signature: String?
     private var rereadKeys = false
+    /// An opted-in workspace's Corveil key is an `op://` reference that
+    /// didn't resolve at ``resolvedAt``: re-read every
+    /// ``MachineHeartbeatService/unresolvedRetry``, as the heartbeat does.
+    private var anyUnresolved = false
+    private var resolvedAt: Date?
     private var pending: [String: PendingApproval] = [:]
     /// Runs routed by workspace that a check left in the queue, by id, with
-    /// the check: each is logged once, and looked at again only while the
-    /// check is one that can pass later (budget, concurrency).
-    private var leftInQueue: [String: String] = [:]
+    /// the check and the destination that listed it: each is logged once,
+    /// and looked at again only while the check is one that can pass later
+    /// (budget, concurrency). Dropped when its own destination stops listing
+    /// it, never because another destination's listing lacks it.
+    private var leftInQueue: [String: (check: String, destinationID: String)] = [:]
     /// Starts running now, by run id.
     private var running: [String: Task<Void, Never>] = [:]
-    private var resumed = false
+    /// Destinations whose unfinished runs were picked up again after a
+    /// restart. A destination whose key resolves late is picked up then.
+    private var resumedDestinations: Set<String> = []
+    /// When the poll last sent each completion Corveil hadn't accepted.
+    private var completionTriedAt: [String: Date] = [:]
 
     init(
         devRoot: String,
@@ -121,6 +144,9 @@ actor MachineDispatchService {
         agentKinds: @escaping @Sendable () -> [String] = {
             AgentRegistry.shared.allKnownAgents().filter(\.available).map(\.agent.kind.rawValue)
         },
+        placement: @escaping @Sendable (_ devRoot: String, _ config: AppConfig) -> DispatchPlacement = {
+            DispatchPlacement.live(devRoot: $0, config: $1)
+        },
         log: @escaping @Sendable (String) -> Void = { CrowLog.info($0) },
         effects: Effects
     ) {
@@ -133,6 +159,7 @@ actor MachineDispatchService {
         self.now = now
         self.sleep = sleep
         self.agentKinds = agentKinds
+        self.placement = placement
         self.log = log
         self.effects = effects
     }
@@ -193,10 +220,8 @@ actor MachineDispatchService {
         }
         idleReason = nil
         await refreshDestinations(config)
-        if !resumed {
-            resumed = true
-            resumeUnfinished(machineID: record.machineID)
-        }
+        resumeUnfinished(machineID: record.machineID)
+        retryCompletions(machineID: record.machineID)
         closeOrphans()
         let at = now()
         for destination in destinations {
@@ -206,21 +231,35 @@ actor MachineDispatchService {
         // Approvals for a destination that went away go with it.
         let live = Set(destinations.map(\.id))
         pending = pending.filter { live.contains($0.value.destinationID) }
+        leftInQueue = leftInQueue.filter { live.contains($0.value.destinationID) }
         return nextWait()
     }
 
+    /// Re-resolve the destinations when the config changed, when a
+    /// destination answered 401, or when an `op://` key didn't resolve and
+    /// ``MachineHeartbeatService/unresolvedRetry`` has passed (1Password was
+    /// locked, say): the heartbeat's rule, so the poller doesn't sit idle
+    /// while the heartbeat advertises this machine as taking dispatch.
     private func refreshDestinations(_ config: AppConfig) async {
         let sig = MachineHeartbeatService.signature(config)
-        guard sig != signature || rereadKeys else { return }
+        let retry = anyUnresolved
+            && (resolvedAt.map { now().timeIntervalSince($0) >= MachineHeartbeatService.unresolvedRetry } ?? true)
+        guard sig != signature || rereadKeys || retry else { return }
         rereadKeys = false
         let resolveSecret = self.resolveSecret
-        let (resolved, _) = await withCheckedContinuation { continuation in
+        let (resolved, unresolved) = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 continuation.resume(
                     returning: MachineHeartbeatService.destinations(in: config, resolveSecret: resolveSecret))
             }
         }
+        if unresolved && !anyUnresolved {
+            log("[dispatch] an opted-in workspace's Corveil key (op://) didn't resolve; tried again every "
+                + "\(Int(MachineHeartbeatService.unresolvedRetry / 60)) minutes")
+        }
         signature = sig
+        anyUnresolved = unresolved
+        resolvedAt = now()
         destinations = resolved
         var next: [String: DestinationState] = [:]
         for d in resolved {
@@ -266,11 +305,11 @@ actor MachineDispatchService {
         let listedIDs = Set(listed.map(\.id))
         // A run no longer listed was claimed, expired or withdrawn.
         pending = pending.filter { $0.value.destinationID != d.id || listedIDs.contains($0.key) }
-        leftInQueue = leftInQueue.filter { listedIDs.contains($0.key) }
+        leftInQueue = leftInQueue.filter { $0.value.destinationID != d.id || listedIDs.contains($0.key) }
 
         for row in listed {
             if ledger.entry(row.id) != nil || running[row.id] != nil || pending[row.id] != nil { continue }
-            if let check = leftInQueue[row.id], !Self.passesLater(check) { continue }
+            if let left = leftInQueue[row.id], !Self.passesLater(left.check) { continue }
             guard let fetched = await send(
                 CorveilDispatchAPI.getRun(baseURL: d.baseURL, apiKey: d.apiKey, runID: row.id), d) else { return }
             if fetched.status == 404 { continue }
@@ -295,7 +334,7 @@ actor MachineDispatchService {
     ) async {
         let context = DispatchPolicyContext(
             machineID: machineID, settings: settings, userID: states[d.id]?.userID,
-            destinationWorkspaces: d.workspaces, config: config,
+            destinationWorkspaces: d.workspaces, config: config, placement: placement(devRoot, config),
             installedAgents: installed, startsLastHour: ledger.budgetCount(since: now().addingTimeInterval(-3600)))
         switch MachineDispatchPolicy.decide(run, context: context) {
         case .skip:
@@ -304,7 +343,7 @@ actor MachineDispatchService {
             if run.isPinned(to: machineID) {
                 await claimAndRefuse(run, destination: d, machineID: machineID, check: check, reason: reason)
             } else {
-                leaveInQueue(run, check: check, reason: reason)
+                leaveInQueue(run, destinationID: d.id, check: check, reason: reason)
             }
         case .approve(let plan):
             pending[run.id] = PendingApproval(run: run, plan: plan, destinationID: d.id, baseURL: d.baseURL,
@@ -314,7 +353,7 @@ actor MachineDispatchService {
         case .start(let plan):
             let inFlight = running.count
             if inFlight >= settings.maxConcurrent {
-                leaveInQueue(run, check: "concurrency", reason:
+                leaveInQueue(run, destinationID: d.id, check: "concurrency", reason:
                     "\(inFlight) dispatched session(s) are already starting (the limit is \(settings.maxConcurrent))")
                 return
             }
@@ -323,9 +362,9 @@ actor MachineDispatchService {
         }
     }
 
-    private func leaveInQueue(_ run: CrowSessionRun, check: String, reason: String) {
-        guard leftInQueue[run.id] != check else { return }
-        leftInQueue[run.id] = check
+    private func leaveInQueue(_ run: CrowSessionRun, destinationID: String, check: String, reason: String) {
+        guard leftInQueue[run.id]?.check != check else { return }
+        leftInQueue[run.id] = (check, destinationID)
         let verb = Self.passesLater(check) ? "waits" : "left in the queue for another machine"
         log("[dispatch] run \(run.id) \(verb) (\(check)): \(reason)")
     }
@@ -363,7 +402,17 @@ actor MachineDispatchService {
         let text = "refused by this machine (\(check)): \(reason)"
         record(run, destinationID: d.id, state: .refused, error: text, finished: true)
         log("[dispatch] refused run \(run.id) (\(check)): \(reason)")
-        await complete(run.id, destination: d, machineID: machineID, token: claimed.token, error: text)
+        let outcome = await complete(run.id, destination: d, machineID: machineID, token: claimed.token, error: text)
+        if outcome != .accepted { logUncompleted(run.id, outcome) }
+    }
+
+    private func logUncompleted(_ runID: String, _ outcome: CompletionOutcome) {
+        let text: String
+        switch outcome {
+        case .accepted: return
+        case .refused(let t), .unreachable(let t): text = t
+        }
+        log("[dispatch] couldn't complete run \(runID) with Corveil (\(text)); its lease will lapse and fail it")
     }
 
     /// Claim `run` and start it in the background. Returns the error text when
@@ -423,9 +472,18 @@ actor MachineDispatchService {
             MCPWriteOrigin.paramKey: MCPWriteOrigin(caller: caller, tool: "dispatch_\(plan.mode.rawValue)").json,
         ]
         switch plan.mode {
+        case .work where plan.ticketless:
+            // `spawn-child` with no parent: a top-level ticketless session in
+            // the run's workspace, on a new branch of the repo (crow#1823).
+            params["workspace"] = .string(plan.workspace)
+            params["repo"] = .string(plan.repo ?? "")
+            params["task"] = .string(plan.prompt ?? "")
         case .work, .explore:
             params["url"] = .string(plan.url ?? "")
             params["explore"] = .bool(plan.mode == .explore)
+            // The workspace the run was approved for: `start-work` refuses
+            // to set the issue up anywhere else.
+            params["workspace"] = .string(plan.workspace)
         case .review:
             params["url"] = .string(plan.url ?? "")
         case .manager:
@@ -479,17 +537,23 @@ actor MachineDispatchService {
             return
         }
         await effects.mark(session.id, run.id, run.requestedBy)
+        var autonomyError: String?
         if let autonomy = plan.autonomy {
             do {
                 _ = try await effects.invoke("set-autonomy", [
                     "session_id": .string(session.id.uuidString), "autonomy": .string(autonomy.rawValue),
                 ])
             } catch {
-                log("[dispatch] run \(run.id): couldn't set \(autonomy.displayName) on session "
-                    + "\(session.id.uuidString): \(Self.message(error))")
+                // The session exists, so the run still completes with it, but
+                // the sender learns the mode it asked for isn't in force.
+                let text = "couldn't set \(autonomy.displayName) on the session: \(Self.message(error))"
+                autonomyError = text
+                entry.error = text
+                log("[dispatch] run \(run.id): \(text) (session \(session.id.uuidString))")
             }
         }
-        await finish(&entry, session: session, destination: d, machineID: machineID, token: token)
+        await finish(&entry, session: session, destination: d, machineID: machineID, token: token,
+                     autonomyError: autonomyError)
     }
 
     /// Look for the work session `work-on-issue` sets up in `workspace`,
@@ -509,24 +573,54 @@ actor MachineDispatchService {
         return nil
     }
 
-    /// Store the session on the run, then complete it with the session.
+    /// The prefix of a started entry's `error` while Corveil hasn't accepted
+    /// its completion.
+    static let completionPending = "Corveil hasn't accepted the completion yet"
+
+    /// Store the session on the run, then complete it with the session. The
+    /// entry is `completed` only once Corveil accepts that: a completion that
+    /// can't be delivered is tried again while the lease holds, then by the
+    /// poll every ``completionRepoll``, and the entry stays in flight.
     private func finish(
         _ entry: inout DispatchLedgerEntry, session: (id: UUID, name: String),
-        destination d: MachineHeartbeatService.Destination, machineID: String, token: String?
+        destination d: MachineHeartbeatService.Destination, machineID: String, token: String?,
+        autonomyError: String? = nil
     ) async {
         entry.sessionID = session.id.uuidString
         entry.sessionName = session.name
         if entry.startedAt == nil { entry.startedAt = now() }
         entry.state = .started
         save(entry)  // before completing: a redelivery finds it
-        await complete(entry.runID, destination: d, machineID: machineID, token: token, output: [
-            "session_id": session.id.uuidString, "machine_uid": machineID, "session_name": session.name,
-        ])
-        entry.state = .completed
-        entry.finishedAt = now()
-        save(entry)
+        var output = ["session_id": session.id.uuidString, "machine_uid": machineID, "session_name": session.name]
+        // A failed set-autonomy goes to the sender with the session.
+        if let autonomyError = autonomyError ?? entry.autonomyError { output["autonomy_error"] = autonomyError }
+        entry.autonomyError = output["autonomy_error"]
+        let outcome = await deliverCompletion(
+            entry.runID, destination: d, machineID: machineID, token: token, output: output, sessionID: session.id)
         running[entry.runID] = nil
-        log("[dispatch] run \(entry.runID) completed: session \(session.id.uuidString)")
+        switch outcome {
+        case .accepted:
+            entry.state = .completed
+            entry.finishedAt = now()
+            entry.error = entry.autonomyError
+            completionTriedAt[entry.runID] = nil
+            save(entry)
+            log("[dispatch] run \(entry.runID) completed: session \(session.id.uuidString)")
+        case .refused(let text):
+            entry.state = .failed
+            entry.finishedAt = now()
+            entry.error = "Corveil didn't accept the completion (\(text)); session \(session.id.uuidString) keeps "
+                + "running here"
+            completionTriedAt[entry.runID] = nil
+            save(entry)
+            log("[dispatch] run \(entry.runID): \(entry.error ?? "")")
+        case .unreachable(let text):
+            entry.error = "\(Self.completionPending) (\(text)); sent again every "
+                + "\(Int(Self.completionRepoll / 60)) minutes"
+            completionTriedAt[entry.runID] = now()
+            save(entry)
+            log("[dispatch] run \(entry.runID): \(entry.error ?? "")")
+        }
     }
 
     private func fail(
@@ -539,19 +633,116 @@ actor MachineDispatchService {
         save(entry)
         running[entry.runID] = nil
         log("[dispatch] run \(entry.runID) failed: \(reason)")
-        await complete(entry.runID, destination: d, machineID: machineID, token: token, error: reason)
+        if case .unreachable = await deliverCompletion(
+            entry.runID, destination: d, machineID: machineID, token: token, error: reason) {
+            log("[dispatch] couldn't fail run \(entry.runID) with Corveil; its lease will lapse and fail it")
+        }
+    }
+
+    /// What Corveil said to a completion.
+    enum CompletionOutcome: Equatable {
+        case accepted
+        /// A final no (the run was already failed, say): sending it again
+        /// won't change it.
+        case refused(String)
+        /// Not delivered, or a 408, 429 or 5xx: worth sending again.
+        case unreachable(String)
+    }
+
+    /// Send one completion, up to ``completionAttempts`` times while it is
+    /// unreachable. A success that meets a final no after an earlier try
+    /// was lost is checked against the run: if Corveil shows it completed
+    /// with this session, the earlier try landed.
+    private func deliverCompletion(
+        _ runID: String, destination d: MachineHeartbeatService.Destination, machineID: String, token: String?,
+        output: [String: String]? = nil, error: String? = nil, sessionID: UUID? = nil
+    ) async -> CompletionOutcome {
+        var wait = Self.completionRetry
+        var lost = false
+        for attempt in 1...Self.completionAttempts {
+            let outcome = await complete(
+                runID, destination: d, machineID: machineID, token: token, output: output, error: error)
+            switch outcome {
+            case .accepted:
+                return outcome
+            case .refused:
+                if lost, let sessionID, await completedWith(runID, sessionID: sessionID, destination: d) {
+                    return .accepted
+                }
+                return outcome
+            case .unreachable:
+                lost = true
+                if attempt == Self.completionAttempts { return outcome }
+                await sleep(wait)
+                wait = min(wait * 2, 60)
+            }
+        }
+        return .unreachable("no attempt was made")
     }
 
     private func complete(
         _ runID: String, destination d: MachineHeartbeatService.Destination, machineID: String, token: String?,
         output: [String: String]? = nil, error: String? = nil
-    ) async {
+    ) async -> CompletionOutcome {
         let request = CorveilDispatchAPI.complete(
             baseURL: d.baseURL, credential: token ?? d.apiKey, runID: runID,
             workerID: CorveilDispatchAPI.workerID(machineID: machineID), output: output, error: error)
-        guard let reply = await send(request, d), reply.ok else {
-            log("[dispatch] couldn't complete run \(runID) with Corveil; its lease will lapse and fail it")
-            return
+        guard let request else { return .refused("the gateway's base URL is not an http(s) URL") }
+        let reply: CorveilReply
+        do {
+            let (status, body) = try await transport.perform(request)
+            reply = CorveilReply(status: status, body: body)
+        } catch {
+            return .unreachable(redacted(MachineHeartbeatService.describe(error), d))
+        }
+        if reply.ok { return .accepted }
+        let text = redacted(reply.errorText, d)
+        if reply.status == 408 || reply.status == 429 || reply.status >= 500 { return .unreachable(text) }
+        return .refused(text)
+    }
+
+    /// Whether Corveil shows `runID` completed with `sessionID`.
+    private func completedWith(
+        _ runID: String, sessionID: UUID, destination d: MachineHeartbeatService.Destination
+    ) async -> Bool {
+        guard let request = CorveilDispatchAPI.getRun(baseURL: d.baseURL, apiKey: d.apiKey, runID: runID),
+              let (status, body) = try? await transport.perform(request), (200..<300).contains(status),
+              let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let state = object["status"] as? String, ["completed", "succeeded"].contains(state)
+        else { return false }
+        let output = object["output"] as? [String: Any]
+        return (output?["session_id"] as? String)?.lowercased() == sessionID.uuidString.lowercased()
+    }
+
+    /// Send again the completions Corveil hasn't accepted: a started entry
+    /// with its session, that no task owns, whose destination is here, once
+    /// every ``completionRepoll``. One claimed longer ago than
+    /// ``completionGiveUp`` is closed here instead: its lease lapsed long
+    /// since, so Corveil has failed it.
+    private func retryCompletions(machineID: String) {
+        let at = now()
+        for var entry in ledger.entries()
+        where !entry.state.finished && entry.state == .started && entry.sessionID != nil
+            && running[entry.runID] == nil {
+            guard let d = destinations.first(where: { $0.id == entry.destinationID }) else { continue }
+            if at.timeIntervalSince(entry.claimedAt) >= Self.completionGiveUp {
+                entry.state = .failed
+                entry.finishedAt = at
+                entry.error = "Corveil never accepted the completion; it failed the run when its lease lapsed"
+                completionTriedAt[entry.runID] = nil
+                save(entry)
+                log("[dispatch] run \(entry.runID): \(entry.error ?? "")")
+                continue
+            }
+            guard let tried = completionTriedAt[entry.runID] ?? (entry.error?.hasPrefix(Self.completionPending) == true
+                ? .distantPast : nil),
+                at.timeIntervalSince(tried) >= Self.completionRepoll else { continue }
+            completionTriedAt[entry.runID] = at
+            let snapshot = entry
+            running[entry.runID] = Task { [weak self] in
+                guard let self else { return }
+                await self.resume(snapshot, destination: d, machineID: machineID)
+            }
         }
     }
 
@@ -581,9 +772,16 @@ actor MachineDispatchService {
     /// already marked completes the run; a work run's session is looked for
     /// until its timeout; anything else fails, since starting it now could
     /// start it twice.
+    ///
+    /// Runs once per destination, the first pass it is available: one whose
+    /// `op://` key resolves late is picked up then, not skipped for good.
     private func resumeUnfinished(machineID: String) {
-        for entry in ledger.entries() where !entry.state.finished {
-            guard let d = destinations.first(where: { $0.id == entry.destinationID }) else { continue }
+        let fresh = destinations.filter { !resumedDestinations.contains($0.id) }
+        guard !fresh.isEmpty else { return }
+        resumedDestinations.formUnion(fresh.map(\.id))
+        for entry in ledger.entries() where !entry.state.finished && running[entry.runID] == nil {
+            guard let d = fresh.first(where: { $0.id == entry.destinationID }) else { continue }
+            if entry.error?.hasPrefix(Self.completionPending) == true { completionTriedAt[entry.runID] = now() }
             let task = Task { [weak self] in
                 guard let self else { return }
                 await self.resume(entry, destination: d, machineID: machineID)
@@ -593,11 +791,12 @@ actor MachineDispatchService {
     }
 
     /// The error an orphaned entry is closed with.
-    static let orphanError = "its Corveil destination left this machine's config before the run finished"
+    static let orphanError = "its Corveil destination isn't available on this machine (it left the config, or its "
+        + "op:// key doesn't resolve) and the run's lease has lapsed"
 
     /// Close unfinished entries nothing will finish: no task owns them, their
-    /// destination left the config (so ``resumeUnfinished(machineID:)``
-    /// skipped them, and there is no key to complete them with), and they
+    /// destination isn't available (it left the config, or its `op://` key
+    /// doesn't resolve, so there is no key to complete them with), and they
     /// were claimed longer ago than the session timeout plus a lease, by
     /// which time Corveil has failed the run when its lease lapsed. Without
     /// this they would stay in flight in `dispatch-get` forever, and a
@@ -612,14 +811,15 @@ actor MachineDispatchService {
             entry.error = Self.orphanError
             entry.finishedAt = now()
             save(entry)
-            log("[dispatch] run \(entry.runID) closed here: \(Self.orphanError); "
-                + "Corveil failed it when its lease lapsed")
+            log("[dispatch] run \(entry.runID) closed here: \(Self.orphanError), so Corveil has failed it")
         }
     }
 
     private func resume(
         _ start: DispatchLedgerEntry, destination d: MachineHeartbeatService.Destination, machineID: String
     ) async {
+        let lease = keepLease(start.runID, destination: d, machineID: machineID, token: nil)
+        defer { lease.cancel() }
         var entry = start
         if let id = entry.sessionID.flatMap(UUID.init(uuidString:)) {
             let name = await effects.sessionName(id) ?? entry.sessionName ?? ""
@@ -679,7 +879,7 @@ actor MachineDispatchService {
         // The allowlist may have changed since the card went up.
         if case .refuse(let check, let reason) = MachineDispatchPolicy.decide(waiting.run, context: .init(
                 machineID: record.machineID, settings: settings, userID: states[d.id]?.userID,
-                destinationWorkspaces: d.workspaces, config: config,
+                destinationWorkspaces: d.workspaces, config: config, placement: placement(devRoot, config),
                 installedAgents: agentKinds(), startsLastHour: 0)) {
             throw ApprovalError(message: "run \(runID) no longer passes this machine's checks (\(check)): \(reason)")
         }
@@ -711,7 +911,8 @@ actor MachineDispatchService {
         let text = "declined by the operator"
         record(waiting.run, destinationID: d.id, state: .declined, error: text, finished: true)
         log("[dispatch] operator declined run \(runID)")
-        await complete(runID, destination: d, machineID: machineID, token: claimed.token, error: text)
+        let outcome = await complete(runID, destination: d, machineID: machineID, token: claimed.token, error: text)
+        if outcome != .accepted { logUncompleted(runID, outcome) }
         return ["ok": .bool(true), "run_id": .string(runID), "status": .string("declined")]
     }
 
@@ -722,6 +923,8 @@ actor MachineDispatchService {
         var body: [String: JSONValue] = [
             "active": .bool(idleReason == nil),
             "idle_reason": idleReason.map(JSONValue.string) ?? .null,
+            "unresolved_keys": .bool(idleReason == nil && anyUnresolved),
+            "not_polling": notPollingReason().map(JSONValue.string) ?? .null,
         ]
         body["destinations"] = .array(states.values.sorted { $0.baseURL < $1.baseURL }.map { s in
             .object([
@@ -739,6 +942,17 @@ actor MachineDispatchService {
         body["in_flight"] = .array(entries.filter { !$0.state.finished }.map(Self.entryJSON))
         body["recent"] = .array(entries.suffix(20).reversed().map(Self.entryJSON))
         return body
+    }
+
+    /// Why an active poller asks no destination at all, or nil.
+    private func notPollingReason() -> String? {
+        guard idleReason == nil, destinations.isEmpty else { return nil }
+        if anyUnresolved {
+            return "an opted-in workspace's Corveil key is an op:// reference that didn't resolve; "
+                + "tried again every \(Int(MachineHeartbeatService.unresolvedRetry / 60)) minutes"
+        }
+        if signature == nil { return "not polled yet" }
+        return "no workspace uploads session logs to a Corveil gateway, so there is no Corveil key to poll with"
     }
 
     static func approvalJSON(_ p: PendingApproval) -> JSONValue {
@@ -779,6 +993,7 @@ actor MachineDispatchService {
             "session_name": e.sessionName.map(JSONValue.string) ?? .null,
             "error": e.error.map(JSONValue.string) ?? .null,
             "approved_by": e.approvedBy.map(JSONValue.string) ?? .null,
+            "autonomy_error": e.autonomyError.map(JSONValue.string) ?? .null,
         ])
     }
 
@@ -865,6 +1080,7 @@ actor MachineDispatchService {
     static func describe(_ plan: DispatchPlan) -> String {
         var text = "\(plan.mode.rawValue) in workspace \(plan.workspace)"
         if let url = plan.url { text += " (\(url))" }
+        if let repo = plan.repo { text += " (ticketless, on \(repo))" }
         if let agent = plan.agent { text += " with \(agent)" }
         return text
     }

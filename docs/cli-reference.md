@@ -1941,9 +1941,11 @@ crow dispatch --host auto --workspace Acme --url https://github.com/acme/widgets
 crow dispatch --host 6F1C2A3B-0D4E-4F50-8A61-7B82C93D0E1F --workspace Acme --mode manager \
   --prompt "Find out why the nightly build is slow" --agent codex
 crow dispatch --workspace Acme --url https://github.com/acme/widgets/issues/43 --autonomy full-stop
+crow dispatch --workspace Acme --repo acme/widgets --prompt "Make the upload test deterministic"
 ```
 
-- `--host` is a machine id, a label from `crow machines list`, or `auto` (any of your machines with the workspace). `--mode` defaults from the URL (`/pull/` → review, else work); `--prompt` alone is a manager run.
+- `--host` is a machine id, a label from `crow machines list`, or `auto` (any of your machines with the workspace). `--mode` defaults from the URL (`/pull/` → review, else work); `--prompt` with `--repo` is ticketless work (the receiving machine needs `threads.children` on), and `--prompt` alone a manager run.
+- `--autonomy` is `full-send` or `full-stop`, for work and explore runs only. A mode the machine couldn't set comes back as `final.output.autonomy_error`, and as a `warning`.
 - Prints Corveil's answer (`run_id`, `status`, `target`, `required_caps`, `expires_at`), then waits up to `--wait-seconds` (900) and adds `final`, the run as `crow dispatch-status` shows it. A run that fails exits 1.
 
 #### `crow dispatch-status`

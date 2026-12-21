@@ -1,4 +1,5 @@
 import CrowCore
+import CrowEngine
 import CrowIPC
 import Foundation
 
@@ -9,7 +10,7 @@ struct DispatchPlan: Sendable, Equatable {
     var workspace: String
     /// The issue or pull request URL, rebuilt from its validated parts.
     var url: String?
-    /// A manager run's prompt.
+    /// A manager run's prompt, or a ticketless work run's task.
     var prompt: String?
     /// The agent a manager run named. Work and review runs use this
     /// machine's configured agent.
@@ -18,10 +19,17 @@ struct DispatchPlan: Sendable, Equatable {
     var autonomy: SessionAutonomy?
     /// Whether the operator must approve it in the Inbox first.
     var needsApproval: Bool
+    /// A ticketless work run's repo (`owner/repo`), which `spawn-child`
+    /// starts a session on in ``workspace`` (crow#1823).
+    var repo: String? = nil
+
+    /// A work run with a task and a repo instead of an issue.
+    var ticketless: Bool { mode == .work && repo != nil }
 
     /// The RPC that starts it, in its guarded mode.
     var rpc: String {
         switch mode {
+        case .work where ticketless: return "spawn-child"
         case .work, .explore: return "work-on-issue"
         case .review: return "start-review"
         case .manager: return "create-manager"
@@ -30,7 +38,43 @@ struct DispatchPlan: Sendable, Equatable {
 
     /// Whether the session's id comes back from the RPC. `work-on-issue`
     /// returns before the session exists, so crowd watches for it.
-    var sessionIDFromRPC: Bool { mode == .review || mode == .manager }
+    var sessionIDFromRPC: Bool { mode == .review || mode == .manager || ticketless }
+}
+
+/// Where a session would land on this machine, read from the workspace
+/// folders: injected, so the policy stays a function of its context.
+struct DispatchPlacement: Sendable {
+    /// The workspace `start-work` places the issue at `url` in, by
+    /// ``StartWorkPlacement/resolve(ticket:config:devRoot:clones:)``: the
+    /// one `work-on-issue` opens it in. Nil when it can't place it at all.
+    var workspaceForIssue: @Sendable (_ url: String) -> String?
+    /// Whether `workspace`'s folder holds a clone `spawn-child` takes for
+    /// `repo` (`owner/repo`): one in a folder named after the repo, or one
+    /// whose `origin` is that repo.
+    var hasClone: @Sendable (_ workspace: String, _ repo: String) -> Bool
+
+    /// The workspace folders under `devRoot`, as `start-work` and
+    /// `spawn-child` scan them.
+    static func live(devRoot: String, config: AppConfig) -> DispatchPlacement {
+        DispatchPlacement(
+            workspaceForIssue: { url in
+                let gitLabHosts = Set(config.workspaces.compactMap { $0.host?.lowercased() }.filter { !$0.isEmpty })
+                guard let ticket = try? StartWork.parseTicketURL(url, gitLabHosts: gitLabHosts) else { return nil }
+                var clones: [UUID: [StartWorkClone]] = [:]
+                for workspace in config.workspaces {
+                    clones[workspace.id] = StartWorkCloneScan.scan("\(devRoot)/\(workspace.name)")
+                }
+                return (try? StartWorkPlacement.resolve(
+                    ticket: ticket, config: config, devRoot: devRoot, clones: clones))?.workspace.name
+            },
+            hasClone: { workspace, repo in
+                let folder = (repo as NSString).lastPathComponent.lowercased()
+                return StartWorkCloneScan.scan("\(devRoot)/\(workspace)").contains { clone in
+                    guard clone.isUsable else { return false }
+                    return clone.name.lowercased() == folder || clone.remote?.slug == repo.lowercased()
+                }
+            })
+    }
 }
 
 /// What to do with one listed run.
@@ -60,6 +104,8 @@ struct DispatchPolicyContext: Sendable {
     /// another org's gateway. Required, so no caller can leave it out.
     var destinationWorkspaces: [String]
     var config: AppConfig
+    /// Where `work-on-issue` and `spawn-child` would put the session.
+    var placement: DispatchPlacement
     /// The agent kinds installed here.
     var installedAgents: [String]
     /// Dispatched sessions this machine started in the last hour, plus those
@@ -117,6 +163,8 @@ enum MachineDispatchPolicy {
         var plan = DispatchPlan(
             mode: mode, workspace: workspace, url: nil, prompt: nil, agent: nil, autonomy: nil,
             needsApproval: run.source != interactiveSource || settings.requireApproval)
+        // A work run with a prompt in place of an issue is ticketless.
+        let ticketless = mode == .work && run.prompt != nil
 
         if let agent = run.agent {
             guard context.installedAgents.contains(agent) else {
@@ -129,21 +177,51 @@ enum MachineDispatchPolicy {
                 plan.agent = agent
             } else {
                 // `work-on-issue` and `start-review` start the agent the
-                // machine is configured for; a run can't pick another.
-                let configured = context.config.agentKind(for: mode == .review ? .review : .work).rawValue
+                // machine is configured for, and `spawn-child` starts Claude
+                // Code; a run can't pick another.
+                let configured = ticketless
+                    ? AgentKind.claudeCode.rawValue
+                    : context.config.agentKind(for: mode == .review ? .review : .work).rawValue
                 guard agent == configured else {
                     return .refuse(check: "agent", reason:
-                        "this machine starts \(mode.rawValue) sessions with \(configured); only a manager run can name its agent")
+                        "this machine starts \(ticketless ? "ticketless " : "")\(mode.rawValue) sessions with "
+                            + "\(configured); only a manager run can name its agent")
                 }
             }
         }
 
+        // The merge mode is set on a work session once it exists. One this
+        // machine can't read or set is refused, never dropped: the sender
+        // asked for it and would get a session without it.
+        if run.autonomyJSON != nil {
+            guard mode == .work || mode == .explore else {
+                return .refuse(check: "autonomy", reason: "autonomy applies to work sessions, not \(mode.rawValue) runs")
+            }
+            guard let word = run.autonomyMode, let autonomy = SessionAutonomy(argument: word) else {
+                return .refuse(check: "autonomy", reason:
+                    "it asks for an autonomy this machine doesn't know (\(clip(run.autonomyMode ?? run.autonomyJSON ?? ""))): "
+                        + "full-send or full-stop")
+            }
+            plan.autonomy = autonomy
+        }
+
         switch mode {
+        case .work where ticketless:
+            guard let prompt = run.prompt, run.ticketURL == nil, run.prURL == nil else {
+                return .refuse(check: "request", reason: "a work run takes a ticket_url, or a prompt with a repo, not both")
+            }
+            switch ticketlessRepo(run.repo, workspace: workspace, context: context) {
+            case .success(let repo): plan.repo = repo
+            case .failure(let refusal): return .refuse(check: refusal.check, reason: refusal.message)
+            }
+            if let problem = MCPSpawnGuard.promptProblem(prompt) {
+                return .refuse(check: "prompt", reason: problem)
+            }
+            plan.prompt = prompt
         case .work, .explore:
             if run.prompt != nil {
-                return .refuse(check: "ticketless", reason:
-                    "a \(mode.rawValue) run with a prompt and no issue needs ticketless sessions (crow#1823), "
-                        + "which this build of Crow doesn't have; send an issue URL")
+                return .refuse(check: "request", reason:
+                    "an explore run needs an issue (ticket_url); only a work run can be ticketless")
             }
             guard let raw = run.ticketURL, run.prURL == nil else {
                 return .refuse(check: "request", reason: "a \(mode.rawValue) run needs a ticket_url")
@@ -152,7 +230,16 @@ enum MachineDispatchPolicy {
             case .success(let url): plan.url = url
             case .failure(let refusal): return .refuse(check: "url", reason: refusal.message)
             }
-            if let word = run.autonomyMode { plan.autonomy = SessionAutonomy(argument: word) }
+            // `work-on-issue` takes the issue to the workspace that claims
+            // its repo only when that workspace's folder holds a clone of
+            // it; otherwise to the one workspace that does, whichever org's
+            // gateway it is on. So the run's workspace must be where
+            // `start-work` places it now. The other workspace isn't named.
+            guard let url = plan.url, context.placement.workspaceForIssue(url) == workspace else {
+                return .refuse(check: "workspace", reason:
+                    "this issue wouldn't open in workspace \(clip(workspace)) on this machine: Crow opens an issue "
+                        + "in the workspace that claims its repo only when that workspace's folder holds a clone of it")
+            }
         case .review:
             guard let raw = run.prURL, run.ticketURL == nil, run.prompt == nil else {
                 return .refuse(check: "request", reason: "a review run needs a pr_url")
@@ -180,6 +267,58 @@ enum MachineDispatchPolicy {
                     + "(its limit is \(settings.perHour))")
         }
         return plan.needsApproval ? .approve(plan) : .start(plan)
+    }
+
+    /// Why a check failed, for a helper that returns one of several checks.
+    struct CheckFailure: Error, Equatable {
+        let check: String
+        let message: String
+    }
+
+    /// A ticketless work run's repo (crow#1823), when this machine can start
+    /// one: the `threads.children` trial and the SDK runtime for work
+    /// sessions on (`spawn-child` needs both), the repo an `owner/repo`
+    /// tracked by the run's own workspace, and a clone of it in that
+    /// workspace's folder. `spawn-child` is told the workspace, so the
+    /// session opens in it and nowhere else.
+    static func ticketlessRepo(
+        _ raw: String?, workspace: String, context: DispatchPolicyContext
+    ) -> Result<String, CheckFailure> {
+        let config = context.config
+        guard ExperimentFlags.isOn(.threadsChildren, in: config) else {
+            return .failure(CheckFailure(check: "ticketless", message:
+                "a work run with a prompt and no issue starts a ticketless session, which needs the "
+                    + "threads.children trial on this machine (crow flag on threads.children)"))
+        }
+        guard config.sdkRuntime.runtime(for: .work) == .sdk else {
+            return .failure(CheckFailure(check: "ticketless", message:
+                "a ticketless session runs Claude Code on the SDK runtime, which is off for work sessions on this machine"))
+        }
+        guard let repo = raw?.trimmingCharacters(in: .whitespaces), !repo.isEmpty else {
+            return .failure(CheckFailure(check: "request", message: "a ticketless work run needs a repo (owner/repo)"))
+        }
+        let parts = repo.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 2, parts.allSatisfy(isSlugPart) else {
+            return .failure(CheckFailure(check: "request", message: "repo must be owner/repo, not \(clip(repo))"))
+        }
+        var only = config
+        only.workspaces = config.workspaces.filter { $0.name == workspace }
+        guard only.workspace(forRepoSlug: repo) != nil else {
+            return .failure(CheckFailure(check: "repo", message:
+                "\(clip(repo)) isn't tracked by workspace \(clip(workspace)) on this machine"))
+        }
+        guard context.placement.hasClone(workspace, repo) else {
+            return .failure(CheckFailure(check: "repo", message:
+                "\(clip(repo)) isn't cloned in workspace \(clip(workspace))'s folder on this machine"))
+        }
+        return .success(repo)
+    }
+
+    /// One `/`-separated part of a repo slug: letters, digits, `.`, `_`, `-`,
+    /// and not `.` or `..`.
+    static func isSlugPart(_ part: String) -> Bool {
+        guard !part.isEmpty, part != ".", part != ".." else { return false }
+        return part.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "._-".unicodeScalars.contains($0)) }
     }
 
     /// Why a run's URL can't be opened here.

@@ -369,10 +369,15 @@ func dispatchWorkOnIssue(
 ) async throws -> [String: JSONValue] {
     if let origin = try daemonMCPOrigin(params) {
         let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
+        // A Corveil dispatch run names the workspace it was approved for
+        // (crow#1824): `start-work` sets the ticket up there or nowhere.
+        let pinned = params["workspace"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
         return try await EngineMCPGuard.startWorkDispatched(
             origin: origin, params: params, config: config, appState: appState, limiter: .shared
         ) { url, explore in
-            await dispatcher.start([DispatchRequest(url: url, explore: explore, origin: .mcp)]).first ?? .dispatched
+            await dispatcher.start([
+                DispatchRequest(url: url, explore: explore, origin: .mcp, workspace: pinned),
+            ]).first ?? .dispatched
         }
     }
     guard let url = params["url"]?.stringValue, !url.isEmpty else {

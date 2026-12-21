@@ -55,7 +55,21 @@ import Testing
     ["--workspace", "Acme", "--url", "https://github.com/a/b/issues/1", "--prompt", "both"],
     ["--workspace", "Acme", "--prompt", "x", "--mode", "deploy"],
     ["--url", "https://github.com/a/b/issues/1"],
+    // An autonomy the receiver doesn't know, or one for a session that isn't work.
+    ["--workspace", "Acme", "--url", "https://github.com/a/b/issues/1", "--autonomy", "fullstop"],
+    ["--workspace", "Acme", "--url", "https://github.com/a/b/pull/1", "--autonomy", "full-stop"],
+    ["--workspace", "Acme", "--prompt", "x", "--autonomy", "full-send"],
+    // A repo goes with a prompt.
+    ["--workspace", "Acme", "--url", "https://github.com/a/b/issues/1", "--repo", "a/b"],
 ])
 func dispatchRefusesBadArguments(args: [String]) {
     #expect(throws: (any Error).self) { try DispatchSend.parse(args) }
+}
+
+@Test func aPromptWithARepoIsTicketlessWorkAndTakesAnAutonomy() throws {
+    let params = try DispatchSend.parse([
+        "--workspace", "Acme", "--prompt", "Fix the flaky test", "--repo", "acme/widgets", "--autonomy", "full-send",
+    ]).params()
+    #expect(params["repo"] == .string("acme/widgets"))
+    #expect(params["autonomy"] == .string("full-send"))
 }

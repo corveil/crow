@@ -49,6 +49,9 @@ struct DispatchLedgerEntry: Codable, Sendable, Equatable {
     var error: String?
     /// Who let it through: `operator` when approved in the Inbox.
     var approvedBy: String?
+    /// Why the run's autonomy couldn't be set on its session. Sent with the
+    /// completion, so the sender learns the mode isn't in force.
+    var autonomyError: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case runID = "run_id", state, mode, workspace, url
@@ -56,7 +59,7 @@ struct DispatchLedgerEntry: Codable, Sendable, Equatable {
         case destinationID = "destination_id"
         case claimedAt = "claimed_at", startedAt = "started_at", finishedAt = "finished_at"
         case sessionID = "session_id", sessionName = "session_name", error
-        case approvedBy = "approved_by"
+        case approvedBy = "approved_by", autonomyError = "autonomy_error"
     }
 }
 

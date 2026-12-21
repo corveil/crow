@@ -1381,7 +1381,7 @@ Send a session to another of your machines through Corveil.
 crow dispatch [--host <host>] --workspace <workspace> [--url <url>] [--prompt <prompt>] [--repo <repo>] [--mode <mode>] [--agent <agent>] [--autonomy <autonomy>] [--expires-in <expires-in>] [--no-wait] [--wait-seconds <wait-seconds>]
 ```
 
-Queues a crow-session run in Corveil for the machine --host names (its machine id or label, or auto for any of your machines that has the workspace and is online), then waits for that machine to start it and prints the session id. --url takes an issue (work, explore) or a pull request (review); --prompt starts a Manager, or with --repo a ticketless session once the receiving Crow supports one. --mode defaults from the URL. The receiving machine checks the run against its own allowlist (crow machine dispatch enable). Local-only.
+Queues a crow-session run in Corveil for the machine --host names (its machine id or label, or auto for any of your machines that has the workspace and is online), then waits for that machine to start it and prints the session id. --url takes an issue (work, explore) or a pull request (review); --prompt starts a Manager, or with --repo a ticketless work session on that repo (the receiving machine needs the threads.children trial on). --mode defaults from the URL. --autonomy (full-send or full-stop) is for work sessions; a mode the machine couldn't set comes back as output.autonomy_error. The receiving machine checks the run against its own allowlist (crow machine dispatch enable). Local-only.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

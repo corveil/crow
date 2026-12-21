@@ -786,7 +786,7 @@ struct MachineHeartbeatServiceTests {
             loadConfig: { _ in config.value }, resolveSecret: { _ in nil })
         let out = try await handlers["dispatch-send"]!([
             "workspace": .string("Acme"), "host": .string("studio"),
-            "url": .string("https://github.com/acme/widgets/pull/3"), "autonomy": .string("full-stop"),
+            "url": .string("https://github.com/acme/widgets/pull/3"),
         ])
         #expect(out["run_id"] == .string("0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10"))
         let requests = f.transport.requests
@@ -798,11 +798,75 @@ struct MachineHeartbeatServiceTests {
         #expect(body["mode"] as? String == "review")
         #expect(body["pr_url"] as? String == "https://github.com/acme/widgets/pull/3")
         #expect(body["ticket_url"] == nil)
-        #expect(body["autonomy"] as? String == "full-stop")
+        #expect(body["autonomy"] == nil)
 
         await #expect(throws: (any Error).self) {
             _ = try await handlers["dispatch-send"]!(["workspace": .string("Acme")])
         }
+    }
+
+    @Test func dispatchSendRefusesAnAutonomyItCantSendAndTakesAPromptWithARepoAsWork() async throws {
+        let f = try fixture(flagOn: false, answers: [
+            .status(201, #"{"run_id":"0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10","status":"queued","target":"auto"}"#),
+        ])
+        let config = f.config
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value }, resolveSecret: { _ in nil })
+        let refused: [[String: JSONValue]] = [
+            // Not a mode the receiver knows.
+            ["url": .string("https://github.com/acme/widgets/issues/3"), "autonomy": .string("fullstop")],
+            // Not a work session.
+            ["url": .string("https://github.com/acme/widgets/pull/3"), "autonomy": .string("full-stop")],
+            ["prompt": .string("Say hello."), "autonomy": .string("full-send")],
+            // A repo without a prompt.
+            ["url": .string("https://github.com/acme/widgets/issues/3"), "repo": .string("acme/widgets")],
+        ]
+        for extra in refused {
+            await #expect(throws: (any Error).self) {
+                _ = try await handlers["dispatch-send"]!(extra.merging(["workspace": .string("Acme")]) { $1 })
+            }
+        }
+        #expect(f.transport.requests.isEmpty)
+
+        _ = try await handlers["dispatch-send"]!([
+            "workspace": .string("Acme"), "prompt": .string("Fix the flaky test"), "repo": .string("acme/widgets"),
+            "autonomy": .string("full-send"),
+        ])
+        let body = try #require(
+            try JSONSerialization.jsonObject(with: f.transport.requests.last?.httpBody ?? Data()) as? [String: Any])
+        #expect(body["mode"] as? String == "work")
+        #expect(body["repo"] as? String == "acme/widgets")
+        #expect(body["autonomy"] as? String == "full-send")
+    }
+
+    @Test func dispatchGetAsksTheNextGatewayWhenOneDoesntAnswer() async throws {
+        // Two destinations (keys A and B). Whichever is asked first, one
+        // that doesn't answer must not hide the run the other holds.
+        let run = #"{"id":"0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10","status":"succeeded","output":{"session_id":"S1"}}"#
+        for (down, up) in [(Self.keyA, Self.keyB), (Self.keyB, Self.keyA)] {
+            let f = try fixture(flagOn: false)
+            f.transport.answer(key: down, with: .failure(.timedOut))
+            f.transport.answer(key: up, with: .status(200, run))
+            let config = f.config
+            let handlers = makeMachineDispatchHandlers(
+                identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+                loadConfig: { _ in config.value }, resolveSecret: { _ in nil })
+            let out = try await handlers["dispatch-get"]!(["run_id": .string("0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10")])
+            #expect(out["status"] == .string("succeeded"))
+            #expect(f.transport.requests(key: up).count == 1)
+        }
+
+        // Every gateway down: the error says so.
+        let f = try fixture(flagOn: false, answers: [.failure(.timedOut)])
+        let config = f.config
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value }, resolveSecret: { _ in nil })
+        await #expect(throws: (any Error).self) {
+            _ = try await handlers["dispatch-get"]!(["run_id": .string("0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10")])
+        }
+        #expect(f.transport.requests.count == 2)
     }
 
     // MARK: Uploads

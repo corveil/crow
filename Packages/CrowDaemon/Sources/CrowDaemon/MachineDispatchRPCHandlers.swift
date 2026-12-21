@@ -234,11 +234,28 @@ func makeMachineDispatchHandlers(
                 guard (url == nil) != (prompt == nil) else {
                     throw RPCError.invalidParams("give exactly one of url or prompt")
                 }
+                let repo = params["repo"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+                if repo != nil, prompt == nil {
+                    throw RPCError.invalidParams("repo goes with prompt: a ticketless work session on that repo")
+                }
                 var mode = params["mode"]?.stringValue?.lowercased()
                 if let mode, MachineDispatchMode(rawValue: mode) == nil {
                     throw RPCError.invalidParams("mode must be work, explore, review or manager")
                 }
-                if mode == nil { mode = url.map { $0.contains("/pull/") ? "review" : "work" } ?? "manager" }
+                // A prompt with a repo is ticketless work (crow#1823); a
+                // prompt alone starts a Manager.
+                if mode == nil {
+                    mode = url.map { $0.contains("/pull/") ? "review" : "work" } ?? (repo != nil ? "work" : "manager")
+                }
+                let autonomy = params["autonomy"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+                if let autonomy {
+                    guard SessionAutonomy(argument: autonomy) != nil else {
+                        throw RPCError.invalidParams("autonomy must be full-send or full-stop")
+                    }
+                    guard mode == "work" || mode == "explore" else {
+                        throw RPCError.invalidParams("autonomy applies to work sessions only")
+                    }
+                }
                 let all = try destinations()
                 guard let d = all.first(where: { $0.workspaces.contains(workspace) })
                     ?? (all.count == 1 ? all[0] : nil) else {
@@ -266,8 +283,8 @@ func makeMachineDispatchHandlers(
                 let body = CorveilDispatchAPI.EnqueueBody(
                     workspace: workspace, mode: mode,
                     ticketURL: mode == "review" ? nil : url, prURL: mode == "review" ? url : nil,
-                    prompt: prompt, repo: params["repo"]?.stringValue,
-                    agent: params["agent"]?.stringValue, autonomy: params["autonomy"]?.stringValue,
+                    prompt: prompt, repo: repo,
+                    agent: params["agent"]?.stringValue, autonomy: autonomy,
                     target: target, expiresIn: params["expires_in"]?.stringValue)
                 let reply = try await perform(
                     CorveilDispatchAPI.enqueue(baseURL: d.baseURL, apiKey: d.apiKey, body: body), d)
@@ -286,10 +303,19 @@ func makeMachineDispatchHandlers(
                 guard let runID = params["run_id"]?.stringValue, UUID(uuidString: runID) != nil else {
                     throw RPCError.invalidParams("run_id is required (a UUID)")
                 }
+                // Every destination is asked until one knows the run: a
+                // gateway that doesn't answer is remembered, not the end, so
+                // one org's outage can't hide a run another org holds.
                 var lastError: RPCError?
                 for d in try destinations() {
-                    let reply = try await perform(
-                        CorveilDispatchAPI.getRun(baseURL: d.baseURL, apiKey: d.apiKey, runID: runID), d)
+                    let reply: CorveilReply
+                    do {
+                        reply = try await perform(
+                            CorveilDispatchAPI.getRun(baseURL: d.baseURL, apiKey: d.apiKey, runID: runID), d)
+                    } catch let error as RPCError {
+                        lastError = error
+                        continue
+                    }
                     if reply.status == 404 { continue }
                     guard reply.ok, let object = try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any]
                     else {

@@ -1,4 +1,5 @@
 import ArgumentParser
+import CrowCore
 import CrowIPC
 import Foundation
 
@@ -195,9 +196,12 @@ public struct DispatchSend: ParsableCommand {
         workspace and is online), then waits for that machine to start it and \
         prints the session id. --url takes an issue (work, explore) or a pull \
         request (review); --prompt starts a Manager, or with --repo a \
-        ticketless session once the receiving Crow supports one. --mode \
-        defaults from the URL. The receiving machine checks the run against \
-        its own allowlist (crow machine dispatch enable). Local-only.
+        ticketless work session on that repo (the receiving machine needs the \
+        threads.children trial on). --mode defaults from the URL. --autonomy \
+        (full-send or full-stop) is for work sessions; a mode the machine \
+        couldn't set comes back as output.autonomy_error. The receiving \
+        machine checks the run against its own allowlist (crow machine \
+        dispatch enable). Local-only.
         """
     )
 
@@ -243,6 +247,19 @@ public struct DispatchSend: ParsableCommand {
         if let mode, !["work", "explore", "review", "manager"].contains(mode.lowercased()) {
             throw ValidationError("--mode must be work, explore, review or manager.")
         }
+        if repo != nil, prompt == nil {
+            throw ValidationError("--repo goes with --prompt: a ticketless work session on that repo.")
+        }
+        if let autonomy {
+            guard SessionAutonomy(argument: autonomy) != nil else {
+                throw ValidationError("--autonomy must be full-send or full-stop.")
+            }
+            let effective = mode?.lowercased()
+                ?? (url.map { $0.contains("/pull/") ? "review" : "work" } ?? (repo != nil ? "work" : "manager"))
+            guard effective == "work" || effective == "explore" else {
+                throw ValidationError("--autonomy applies to work sessions only.")
+            }
+        }
     }
 
     func params() -> [String: JSONValue] {
@@ -271,6 +288,9 @@ public struct DispatchSend: ParsableCommand {
             if ["completed", "succeeded", "failed", "expired", "cancelled"].contains(status) {
                 var out = queued
                 out["final"] = .object(state)
+                if let problem = state["output"]?.objectValue?["autonomy_error"]?.stringValue {
+                    out["warning"] = .string("the session started without the autonomy you asked for: \(problem)")
+                }
                 printJSON(out)
                 if status != "completed" && status != "succeeded" { throw ExitCode(1) }
                 return

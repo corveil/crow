@@ -592,11 +592,11 @@ crow machine dispatch approve <run-id>          → {ok, run_id, status: startin
 crow machine dispatch decline <run-id>          → {ok, run_id, status: declined}: fails it with "declined by the operator"
 crow machines list                              → {machines:[{id, machine_uid, label, online, last_seen_at, workspaces, agent_kinds, dispatch, this_machine, base_url}], errors}
 crow dispatch --host <id|label|auto> --workspace <ws> (--url <issue|pr> | --prompt "…" [--repo o/r]) [--mode work|explore|review|manager] [--agent K] [--autonomy full-send|full-stop] [--no-wait]
-                                                → {run_id, status, target, …, final:{status, output:{session_id, machine_uid, session_name}, error}}
+                                                → {run_id, status, target, …, final:{status, output:{session_id, machine_uid, session_name, autonomy_error?}, error}, warning?}
 crow dispatch-status <run-id>                   → {run_id, status, output, error, worker_id, expires_at, base_url}
 ```
 
-- A pinned run that fails a check is failed with the check's name (`workspace`, `mode`, `requester`, `url`, `agent`, `prompt`, `hourly-budget`, `ticketless`, `request`); a `--host auto` run is left for another machine. A session that hasn't appeared 15 minutes after the claim fails the run.
+- A pinned run that fails a check is failed with the check's name (`workspace`, `mode`, `requester`, `url`, `agent`, `autonomy`, `prompt`, `hourly-budget`, `ticketless`, `repo`, `request`); a `--host auto` run is left for another machine. A session that hasn't appeared 15 minutes after the claim fails the run. `--prompt` with `--repo` is ticketless work, started with `spawn-child` (the receiving machine needs `threads.children` on).
 
 ## Session Backfill
 

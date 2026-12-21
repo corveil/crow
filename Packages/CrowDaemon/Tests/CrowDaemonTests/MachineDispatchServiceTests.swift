@@ -48,6 +48,12 @@ struct MachineDispatchServiceTests {
         var whoamiUser = MachineDispatchServiceTests.user
         /// Runs queued on one gateway only, by host. Others are on every one.
         var onlyAt: [String: String] = [:]
+        /// This many completions time out before one is answered.
+        var completeTimeouts = 0
+        /// This many completions land, then their answer is lost.
+        var lostCompleteReplies = 0
+        /// A completion of a run already completed answers 409.
+        var repeatCompletionConflicts = false
 
         var requests: [URLRequest] { lock.withLock { _requests } }
         func paths(_ method: String) -> [String] {
@@ -56,10 +62,10 @@ struct MachineDispatchServiceTests {
         func claims() -> [String] { paths("POST").filter { $0.hasSuffix("/claim") } }
 
         func perform(_ request: URLRequest) async throws -> (status: Int, body: Data) {
-            lock.withLock { respond(request) }
+            try lock.withLock { try respond(request) }
         }
 
-        private func respond(_ request: URLRequest) -> (status: Int, body: Data) {
+        private func respond(_ request: URLRequest) throws -> (status: Int, body: Data) {
             _requests.append(request)
             let path = request.url?.path ?? ""
             let host = request.url?.host ?? ""
@@ -87,7 +93,20 @@ struct MachineDispatchServiceTests {
                 claimed.insert(id)
                 return (200, json(["run_token": "crv_run_TEST", "status": "running"]))
             case "complete":
+                if completeTimeouts > 0 {
+                    completeTimeouts -= 1
+                    throw URLError(.timedOut)
+                }
+                if repeatCompletionConflicts, completions[id] != nil {
+                    return (409, Data(#"{"error":{"type":"conflict","message":"run is not running"}}"#.utf8))
+                }
                 completions[id] = body
+                if lostCompleteReplies > 0 {
+                    lostCompleteReplies -= 1
+                    runs[id]?["status"] = body["error"] == nil ? "succeeded" : "failed"
+                    runs[id]?["output"] = body["output"]
+                    throw URLError(.networkConnectionLost)
+                }
                 return (200, json(["status": body["error"] == nil ? "succeeded" : "failed"]))
             case "heartbeat":
                 return (200, json([:]))
@@ -137,6 +156,25 @@ struct MachineDispatchServiceTests {
         }
     }
 
+    /// Where sessions land, in place of the workspace folders: an issue goes
+    /// to the workspace that claims its repo unless ``issue`` says otherwise,
+    /// and every workspace holds a clone of every repo but ``noClone``'s.
+    final class PlacementFake: @unchecked Sendable {
+        let issue = Box<[String: String]>([:])
+        /// `workspace|owner/repo` pairs with no clone.
+        let noClone = Box<Set<String>>([])
+
+        func make(_ config: AppConfig) -> DispatchPlacement {
+            DispatchPlacement(
+                workspaceForIssue: { url in
+                    if let placed = self.issue.value[url] { return placed }
+                    guard let parsed = try? MCPSpawnURL.parse(url, expecting: .issue) else { return nil }
+                    return config.workspace(forRepoSlug: parsed.repo)?.name
+                },
+                hasClone: { workspace, repo in !self.noClone.value.contains("\(workspace)|\(repo)") })
+        }
+    }
+
     actor Gate {
         private var open = false
         private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -159,6 +197,9 @@ struct MachineDispatchServiceTests {
         let config: Box<AppConfig>
         let clock: Box<Date>
         let logs: Box<[String]>
+        let placement: PlacementFake
+        /// What an `op://` key reference resolves to: nil, unresolved.
+        let secret: Box<String?>
         let service: MachineDispatchService
 
         func advance(_ seconds: TimeInterval) { clock.value = clock.value.addingTimeInterval(seconds) }
@@ -167,20 +208,22 @@ struct MachineDispatchServiceTests {
         func restarted() -> MachineDispatchService {
             MachineDispatchServiceTests.makeService(
                 corveil: corveil, recorder: recorder, identity: identity, ledgerURL: ledgerURL, config: config,
-                clock: clock, logs: logs)
+                clock: clock, logs: logs, placement: placement, secret: secret)
         }
     }
 
     static func makeService(
         corveil: FakeCorveil, recorder: Recorder, identity: MachineIdentityStore, ledgerURL: URL,
-        config: Box<AppConfig>, clock: Box<Date>, logs: Box<[String]>
+        config: Box<AppConfig>, clock: Box<Date>, logs: Box<[String]>, placement: PlacementFake,
+        secret: Box<String?>
     ) -> MachineDispatchService {
         MachineDispatchService(
             devRoot: "/nonexistent", identity: identity, ledger: DispatchLedger(url: ledgerURL), transport: corveil,
-            loadConfig: { _ in config.value }, resolveSecret: { _ in nil }, now: { clock.value },
+            loadConfig: { _ in config.value },
+            resolveSecret: { ref in ref.hasPrefix("op://") ? secret.value : nil }, now: { clock.value },
             sleep: { seconds in clock.value = clock.value.addingTimeInterval(seconds) },
-            agentKinds: { ["claude-code", "codex"] }, log: { logs.value.append($0) },
-            effects: recorder.effects)
+            agentKinds: { ["claude-code", "codex"] }, placement: { _, config in placement.make(config) },
+            log: { logs.value.append($0) }, effects: recorder.effects)
     }
 
     static func workspaces() -> [WorkspaceInfo] {
@@ -211,18 +254,20 @@ struct MachineDispatchServiceTests {
         let corveil = FakeCorveil()
         let recorder = Recorder()
         let ledgerURL = dir.appendingPathComponent("dispatch-runs.json")
+        let placement = PlacementFake()
+        let secret = Box<String?>(nil)
         let service = Self.makeService(
             corveil: corveil, recorder: recorder, identity: identity, ledgerURL: ledgerURL, config: box,
-            clock: clock, logs: logs)
+            clock: clock, logs: logs, placement: placement, secret: secret)
         return Fixture(corveil: corveil, recorder: recorder, identity: identity, ledgerURL: ledgerURL, config: box,
-                       clock: clock, logs: logs, service: service)
+                       clock: clock, logs: logs, placement: placement, secret: secret, service: service)
     }
 
     /// A queued run with its input. Pinned to this machine unless `routed`.
     static func run(
         _ id: String = UUID().uuidString.lowercased(), routed: Bool = false, workspace: String = "Acme",
         mode: String = "work", ticketURL: String? = "https://github.com/acme/widgets/issues/7",
-        prURL: String? = nil, prompt: String? = nil, agent: String? = nil, autonomy: Any? = nil,
+        prURL: String? = nil, prompt: String? = nil, repo: String? = nil, agent: String? = nil, autonomy: Any? = nil,
         requestedBy: String = user, source: String = "interactive"
     ) -> [String: Any] {
         var input: [String: Any] = [
@@ -232,6 +277,7 @@ struct MachineDispatchServiceTests {
         if let ticketURL { input["ticket_url"] = ticketURL }
         if let prURL { input["pr_url"] = prURL }
         if let prompt { input["prompt"] = prompt }
+        if let repo { input["repo"] = repo }
         if let agent { input["agent"] = agent }
         if let autonomy { input["autonomy"] = autonomy }
         var caps = ["crow", routed ? "ws:\(workspace)" : "host:\(machineID)"]
@@ -308,6 +354,8 @@ struct MachineDispatchServiceTests {
         // Rebuilt from its parts: the query is gone.
         #expect(params["url"] == .string("https://github.com/acme/widgets/issues/7"))
         #expect(params["explore"] == .bool(false))
+        // start-work sets it up in the run's workspace or nowhere.
+        #expect(params["workspace"] == .string("Acme"))
         let origin = try #require(try MCPWriteOrigin.from(params: params))
         #expect(origin.caller.kind == .dispatch)
         #expect(origin.caller.credentialID == UUID(uuidString: id))
@@ -382,9 +430,12 @@ struct MachineDispatchServiceTests {
         ("url", run(ticketURL: "https://github.com/acme/secret/issues/1")),
         ("url", run(ticketURL: "https://someone@github.com/acme/widgets/issues/1")),
         ("prompt", run(mode: "manager", ticketURL: nil, prompt: String(repeating: "x", count: 70_000))),
-        ("ticketless", run(ticketURL: nil, prompt: "Fix the build")),
+        ("ticketless", run(ticketURL: nil, prompt: "Fix the build", repo: "acme/widgets")),
         ("agent", run(agent: "cursor")),
         ("agent", run(agent: "codex")),
+        ("autonomy", run(autonomy: "fullstop")),
+        ("autonomy", run(autonomy: ["mode": 3])),
+        ("autonomy", run(mode: "manager", ticketURL: nil, prompt: "Say hello.", autonomy: "full-stop")),
     ] }
 
     @Test(arguments: 0..<refusals.count)
@@ -890,6 +941,298 @@ struct MachineDispatchServiceTests {
         #expect(seen.value["agent_kind"] == .string("codex"))
     }
 
+    @Test func aWorkRunWhoseWorkspaceHoldsNoCloneIsRefusedWhenAnotherOrgsWorkspaceWouldGetIt() async throws {
+        // Acme (gateway A) claims acme/* but holds no clone of acme/api. Beta
+        // (gateway B, another org's) doesn't list it but holds the only
+        // clone, so start-work would set the issue up in Beta, on B's key.
+        // The run passes every naming check for Acme, and must still not start.
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme", "Beta"], kinds: [.work, .explore]))
+        f.config.value.workspaces[0].alwaysInclude = ["acme/*"]
+        let gatewayB = WorkspaceGateway(
+            baseURL: "https://corveil-b.example", customHeaders: ["x-citadel-api-key": "Bearer \(Self.keyB)"])
+        f.config.value.workspaces.append(WorkspaceInfo(
+            name: "Beta", alwaysInclude: [], uploadSessionLogs: true, gateway: gatewayB))
+        f.placement.issue.value["https://github.com/acme/api/issues/4"] = "Beta"
+        f.placement.issue.value["https://github.com/acme/api/issues/5"] = "Beta"
+        let pinned = queue(f, Self.run(ticketURL: "https://github.com/acme/api/issues/4"))
+        let routed = queue(f, Self.run(routed: true, mode: "explore", ticketURL: "https://github.com/acme/api/issues/5"))
+        f.corveil.onlyAt[pinned] = "corveil.example"
+        f.corveil.onlyAt[routed] = "corveil.example"
+        await pass(f)
+        #expect(f.recorder.calls.value.isEmpty)
+        let error = try #require(f.corveil.completions[pinned]?["error"] as? String)
+        #expect(error.hasPrefix("refused by this machine (workspace): "))
+        #expect(error.contains("holds a clone"))
+        // The other workspace isn't named to the run's org.
+        #expect(!error.contains("Beta"))
+        #expect(!f.corveil.claimed.contains(routed))
+
+        // With a clone in Acme, start-work places it there: it starts, and
+        // work-on-issue is told the workspace, so start-work refuses any other.
+        f.placement.issue.value = [:]
+        f.recorder.workSession.value = (UUID(), "acme-api-6")
+        let fine = queue(f, Self.run(ticketURL: "https://github.com/acme/api/issues/6"))
+        f.corveil.onlyAt[fine] = "corveil.example"
+        f.advance(15)
+        await pass(f)
+        #expect(f.recorder.methods() == ["work-on-issue"])
+        #expect(f.recorder.params("work-on-issue")?["workspace"] == .string("Acme"))
+        #expect(f.corveil.completions[fine]?["error"] == nil)
+        // The routed run stays left in the queue: gateway B's listing, which
+        // lacks it, doesn't make this machine look at it, or log it, again.
+        #expect(!f.corveil.claimed.contains(routed))
+        #expect(f.logs.value.filter { $0.contains("run \(routed) left in the queue") }.count == 1)
+    }
+
+    @Test func livePlacementFollowsStartWorkToTheWorkspaceWhoseFolderHoldsTheClone() throws {
+        // The reviewer's case on real folders: the policy reads placement the
+        // way start-work does (StartWorkPlacement.resolve over the scans).
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dispatch-placement-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        func clone(_ workspace: String, _ folder: String, origin: String) throws {
+            let git = root.appendingPathComponent("\(workspace)/\(folder)/.git")
+            try FileManager.default.createDirectory(at: git, withIntermediateDirectories: true)
+            try "[remote \"origin\"]\n\turl = \(origin)\n"
+                .write(to: git.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+        }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Acme"), withIntermediateDirectories: true)
+        try clone("Beta", "api", origin: "https://github.com/acme/api.git")
+        var config = AppConfig()
+        config.workspaces = [
+            WorkspaceInfo(name: "Acme", alwaysInclude: ["acme/*"]),
+            WorkspaceInfo(name: "Beta", alwaysInclude: []),
+        ]
+        let url = "https://github.com/acme/api/issues/4"
+        let before = DispatchPlacement.live(devRoot: root.path, config: config)
+        #expect(before.workspaceForIssue(url) == "Beta")
+        #expect(!before.hasClone("Acme", "acme/api"))
+        #expect(before.hasClone("Beta", "acme/api"))
+
+        func decide(_ placement: DispatchPlacement) throws -> DispatchDecision {
+            let context = DispatchPolicyContext(
+                machineID: Self.machineID,
+                settings: MachineDispatchSettings(enabled: true, workspaces: ["Acme"], kinds: [.work]),
+                userID: Self.user, destinationWorkspaces: ["Acme"], config: config, placement: placement,
+                installedAgents: ["claude-code"], startsLastHour: 0)
+            return MachineDispatchPolicy.decide(try #require(CrowSessionRun.parse(Self.run(ticketURL: url))), context: context)
+        }
+        guard case .refuse(let check, let reason) = try decide(before) else {
+            Issue.record("expected a refusal while only Beta holds a clone")
+            return
+        }
+        #expect(check == "workspace")
+        #expect(!reason.contains("Beta"))
+
+        try clone("Acme", "api", origin: "git@github.com:acme/api.git")
+        let after = DispatchPlacement.live(devRoot: root.path, config: config)
+        #expect(after.workspaceForIssue(url) == "Acme")
+        guard case .start(let plan) = try decide(after) else {
+            Issue.record("expected a start once Acme holds a clone")
+            return
+        }
+        #expect(plan.workspace == "Acme")
+    }
+
+    // MARK: - Ticketless work (crow#1823)
+
+    func ticketlessFixture() throws -> Fixture {
+        let f = try fixture()
+        try ExperimentFlags.startTrial(.threadsChildren, now: Self.t0, in: &f.config.value)
+        f.config.value.sdkRuntime = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk])
+        return f
+    }
+
+    @Test func aTicketlessWorkRunStartsATopLevelChildSessionInItsOwnWorkspace() async throws {
+        let f = try ticketlessFixture()
+        let session = UUID()
+        f.recorder.results.value["spawn-child"] = [
+            "session_id": .string(session.uuidString), "name": .string("widgets-fix-flaky-test"),
+        ]
+        let id = queue(f, Self.run(ticketURL: nil, prompt: "Fix the flaky test", repo: "acme/widgets",
+                                   autonomy: "full-send"))
+        await pass(f)
+        #expect(f.recorder.methods() == ["spawn-child", "set-autonomy"])
+        let params = try #require(f.recorder.params("spawn-child"))
+        #expect(params["workspace"] == .string("Acme"))
+        #expect(params["repo"] == .string("acme/widgets"))
+        #expect(params["task"] == .string("Fix the flaky test"))
+        // No parent: a top-level ticketless session.
+        #expect(params["parent_session_id"] == nil)
+        #expect(params["url"] == nil)
+        let origin = try #require(try MCPWriteOrigin.from(params: params))
+        #expect(origin.caller.kind == .dispatch)
+        #expect(origin.caller.sessionID == nil)
+        #expect(f.recorder.params("set-autonomy")?["autonomy"] == .string("send"))
+        // Its id comes back from the RPC: nothing is looked for.
+        #expect(f.recorder.findCalls.value == 0)
+        let output = try #require(f.corveil.completions[id]?["output"] as? [String: String])
+        #expect(output["session_id"] == session.uuidString)
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.state == .completed)
+    }
+
+    /// Each ticketless check, as the run that fails it and how the machine is set up.
+    static var ticketlessRefusals: [(check: String, flag: Bool, sdk: Bool, run: [String: Any])] { [
+        ("ticketless", false, true, run(ticketURL: nil, prompt: "Fix it", repo: "acme/widgets")),
+        ("ticketless", true, false, run(ticketURL: nil, prompt: "Fix it", repo: "acme/widgets")),
+        ("request", true, true, run(ticketURL: nil, prompt: "Fix it")),
+        ("request", true, true, run(ticketURL: nil, prompt: "Fix it", repo: "../widgets")),
+        ("request", true, true, run(mode: "explore", ticketURL: nil, prompt: "Look around", repo: "acme/widgets")),
+        ("request", true, true, run(prompt: "Fix it", repo: "acme/widgets")),
+        ("repo", true, true, run(ticketURL: nil, prompt: "Fix it", repo: "acme/secret")),
+        ("repo", true, true, run(ticketURL: nil, prompt: "Fix it", repo: "acme/uncloned")),
+        ("agent", true, true, run(ticketURL: nil, prompt: "Fix it", repo: "acme/widgets", agent: "codex")),
+        ("prompt", true, true, run(ticketURL: nil, prompt: String(repeating: "x", count: 70_000), repo: "acme/widgets")),
+    ] }
+
+    @Test(arguments: 0..<ticketlessRefusals.count)
+    func aTicketlessRunThatFailsACheckIsRefusedNamingIt(index: Int) throws {
+        let (check, flag, sdk, raw) = Self.ticketlessRefusals[index]
+        var config = AppConfig()
+        config.workspaces = Self.workspaces()
+        config.workspaces[0].alwaysInclude = ["acme/widgets", "acme/uncloned"]
+        if flag { try ExperimentFlags.startTrial(.threadsChildren, now: Self.t0, in: &config) }
+        if sdk { config.sdkRuntime = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk]) }
+        let placement = PlacementFake()
+        placement.noClone.value = ["Acme|acme/uncloned"]
+        let context = DispatchPolicyContext(
+            machineID: Self.machineID,
+            settings: MachineDispatchSettings(enabled: true, workspaces: ["Acme"], kinds: [.work, .explore]),
+            userID: Self.user, destinationWorkspaces: ["Acme"], config: config, placement: placement.make(config),
+            installedAgents: ["claude-code", "codex"], startsLastHour: 0)
+        let decision = MachineDispatchPolicy.decide(try #require(CrowSessionRun.parse(raw)), context: context)
+        guard case .refuse(let got, _) = decision else {
+            Issue.record("expected a refusal (\(check)), got \(decision)")
+            return
+        }
+        #expect(got == check)
+    }
+
+    // MARK: - Autonomy
+
+    @Test func anAutonomyThatCouldntBeSetReachesTheSender() async throws {
+        let f = try fixture()
+        let session = UUID()
+        f.recorder.workSession.value = (session, "acme-7")
+        f.recorder.failures.value["set-autonomy"] = "the session is gone"
+        let id = queue(f, Self.run(autonomy: "full-stop"))
+        await pass(f)
+        let done = try #require(f.corveil.completions[id])
+        let output = try #require(done["output"] as? [String: String])
+        #expect(output["session_id"] == session.uuidString)
+        #expect(output["autonomy_error"] == "couldn't set full-stop on the session: the session is gone")
+        let entry = try #require(DispatchLedger(url: f.ledgerURL).entry(id))
+        #expect(entry.state == .completed)
+        #expect(entry.autonomyError?.contains("the session is gone") == true)
+    }
+
+    // MARK: - Completing
+
+    @Test func aCompletionThatTimesOutIsSentAgainWhileTheLeaseHolds() async throws {
+        let f = try fixture()
+        f.recorder.workSession.value = (UUID(), "acme-7")
+        f.corveil.completeTimeouts = 2
+        let id = queue(f, Self.run())
+        await pass(f)
+        let sent = f.corveil.requests.filter { $0.url?.path.hasSuffix("/\(id)/complete") == true }
+        #expect(sent.count == 3)
+        #expect(f.corveil.completions[id]?["error"] == nil)
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.state == .completed)
+    }
+
+    @Test func aCompletionCorveilNeverAcceptedStaysInFlightAndThePollSendsItAgain() async throws {
+        let f = try fixture()
+        let session = UUID()
+        f.recorder.workSession.value = (session, "acme-7")
+        f.corveil.completeTimeouts = 1_000
+        let id = queue(f, Self.run())
+        await pass(f)
+        var entry = try #require(DispatchLedger(url: f.ledgerURL).entry(id))
+        // Not recorded as a success Corveil never heard about.
+        #expect(entry.state == .started)
+        #expect(entry.sessionID == session.uuidString)
+        #expect(entry.error?.hasPrefix(MachineDispatchService.completionPending) == true)
+        let attempts = f.corveil.requests.filter { $0.url?.path.hasSuffix("/\(id)/complete") == true }.count
+        #expect(attempts == MachineDispatchService.completionAttempts)
+        let status = await f.service.status()
+        #expect(status["in_flight"]?.arrayValue?.count == 1)
+
+        // Corveil answers again: a later poll sends it, once it is due.
+        f.corveil.completeTimeouts = 0
+        f.advance(60)
+        await pass(f)
+        #expect(f.corveil.completions[id] == nil)
+        f.advance(MachineDispatchService.completionRepoll)
+        await pass(f)
+        let output = try #require(f.corveil.completions[id]?["output"] as? [String: String])
+        #expect(output["session_id"] == session.uuidString)
+        entry = try #require(DispatchLedger(url: f.ledgerURL).entry(id))
+        #expect(entry.state == .completed)
+        #expect(entry.error == nil)
+    }
+
+    @Test func aCompletionWhoseAnswerWasLostIsConfirmedFromTheRun() async throws {
+        let f = try fixture()
+        let session = UUID()
+        f.recorder.workSession.value = (session, "acme-7")
+        f.corveil.lostCompleteReplies = 1
+        f.corveil.repeatCompletionConflicts = true
+        let id = queue(f, Self.run())
+        await pass(f)
+        // The first try landed; the second met "not running", and the run
+        // itself shows the session.
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.state == .completed)
+    }
+
+    // MARK: - Keys that resolve late
+
+    @Test func anOpKeyThatResolvesLateIsPolledAndItsInFlightRunsResumed() async throws {
+        let f = try fixture()
+        let reference = WorkspaceGateway(
+            baseURL: Self.base, customHeaders: ["x-citadel-api-key": "op://Private/corveil/key"])
+        for i in f.config.value.workspaces.indices { f.config.value.workspaces[i].gateway = reference }
+        // What a previous crowd left: a started run with its session.
+        var resolved = f.config.value
+        for i in resolved.workspaces.indices {
+            resolved.workspaces[i].gateway = WorkspaceGateway(
+                baseURL: Self.base, customHeaders: ["x-citadel-api-key": "Bearer \(Self.key)"])
+        }
+        let destination = try #require(
+            MachineHeartbeatService.destinations(in: resolved, resolveSecret: { _ in nil }).0.first)
+        let id = UUID().uuidString.lowercased()
+        let session = UUID()
+        f.corveil.runs[id] = Self.run(id)
+        f.corveil.claimed.insert(id)
+        try DispatchLedger(url: f.ledgerURL).upsert(DispatchLedgerEntry(
+            runID: id, state: .started, mode: "work", workspace: "Acme", url: nil, requestedBy: Self.user,
+            source: "interactive", destinationID: destination.id, claimedAt: Self.t0, startedAt: Self.t0,
+            finishedAt: nil, sessionID: session.uuidString, sessionName: "acme-7", error: nil, approvedBy: nil))
+
+        await pass(f)
+        #expect(f.corveil.requests.isEmpty)
+        var status = await f.service.status()
+        #expect(status["active"] == .bool(true))
+        #expect(status["unresolved_keys"] == .bool(true))
+        #expect(status["not_polling"]?.stringValue?.contains("op://") == true)
+
+        // 1Password unlocked: read again at the heartbeat's interval, not before.
+        f.secret.value = Self.key
+        f.advance(60)
+        await pass(f)
+        #expect(f.corveil.requests.isEmpty)
+        f.advance(MachineHeartbeatService.unresolvedRetry)
+        await pass(f)
+        #expect(f.corveil.paths("GET").contains("/api/worker-runs"))
+        let output = try #require(f.corveil.completions[id]?["output"] as? [String: String])
+        #expect(output["session_id"] == session.uuidString)
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.state == .completed)
+        status = await f.service.status()
+        #expect(status["unresolved_keys"] == .bool(false))
+        #expect(status["not_polling"] == .null)
+        #expect(f.logs.value.filter { $0.contains("didn't resolve") }.count == 1)
+    }
+
     // MARK: - The policy on its own
 
     @Test func aURLMustBeTrackedByTheRunsOwnWorkspace() throws {
@@ -915,7 +1258,7 @@ struct MachineDispatchServiceTests {
             machineID: Self.machineID,
             settings: MachineDispatchSettings(enabled: true, workspaces: ["Acme"], kinds: [.work]),
             userID: Self.user, destinationWorkspaces: ["Acme", "Other"], config: config,
-            installedAgents: ["claude-code"], startsLastHour: 0)
+            placement: PlacementFake().make(config), installedAgents: ["claude-code"], startsLastHour: 0)
         var other = try #require(CrowSessionRun.parse(Self.run()))
         other.requiredCaps = ["crow", "host:\(UUID().uuidString)"]
         #expect(MachineDispatchPolicy.decide(other, context: context) == .skip)
