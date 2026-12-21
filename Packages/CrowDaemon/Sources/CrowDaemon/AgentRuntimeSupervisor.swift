@@ -129,6 +129,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// Whether the `threads.idlePark` trial (crow#1818) is on for the
         /// session, read afresh at each reap: its runner is parked once idle.
         var idlePark: @Sendable (Session) async -> Bool = { _ in false }
+        /// Whether the session is snoozed with the `threads.snooze` trial on
+        /// (crow#1828): its runner parks as soon as the park guards allow,
+        /// without waiting out the idle window, whatever `idlePark` says.
+        var snoozed: @Sendable (Session) async -> Bool = { _ in false }
         /// Whether auto-respond has a prompt in flight for the session, or
         /// holds one for a reason other than its runner
         /// (`AutoRespondCoordinator.keepsRunnerUp`): a park would only delay it.
@@ -618,11 +622,14 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             // An open session's runner could only be parked once it is idle
             // and nothing holds it, so the trial, read from disk, isn't read
             // for a busy or held one (crow#1818). `retireIdle` checks again in
-            // order. A settled one (crow#1827) needs no idle window.
+            // order. A settled one (crow#1827) needs no idle window, and nor
+            // does a snoozed one (crow#1828).
+            var window = timing.completedIdle
             if Self.retirement(session) == nil {
                 guard let session else { continue }
                 let settled = session.settledAt != nil
-                guard idleLongEnough(slot, for: settled ? 0 : timing.completedIdle),
+                window = await parkWindow(session)
+                guard idleLongEnough(slot, for: settled ? 0 : window),
                       await parkHold(session, slot, settled: settled) == nil else { continue }
             }
             switch await retirement(of: session) {
@@ -632,7 +639,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             case .whenIdle?, .park?:
                 // The shortest idle window: what holds a park is read in
                 // `retireIdle`.
-                guard idleLongEnough(slot, for: timing.completedIdle) else { continue }
+                guard idleLongEnough(slot, for: window) else { continue }
                 // Checked again in the session's order, so a message sent
                 // since keeps it.
                 let token = slot.token
@@ -671,8 +678,12 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
     /// When a session's runner must go, nil when it may stay. `idlePark`:
     /// the `threads.idlePark` trial is on for the session. `settled`: the
-    /// session is settled and the `threads.settle` trial is on.
-    static func retirement(_ session: Session?, idlePark: Bool = false, settled: Bool = false) -> Retirement? {
+    /// session is settled and the `threads.settle` trial is on. `snoozed`:
+    /// the session is snoozed with the `threads.snooze` trial on (crow#1828),
+    /// which parks it whether or not `idlePark` is on.
+    static func retirement(
+        _ session: Session?, idlePark: Bool = false, settled: Bool = false, snoozed: Bool = false
+    ) -> Retirement? {
         guard let session else { return .now("the session was deleted") }
         if session.status == .archived { return .now("the session is archived") }
         if session.agentRuntime != .sdk { return .now("the session is on the terminal runtime") }
@@ -681,13 +692,13 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         // and its "Manager process exited" flag follows its runner: never parked.
         guard session.id != AppState.managerSessionID else { return nil }
         if settled, session.isSettled { return .settled }
-        if idlePark { return .park }
+        if idlePark || snoozed { return .park }
         return nil
     }
 
-    /// ``retirement(_:idlePark:settled:)`` with the trials read for the
-    /// session, only when it could park: `threads.settle` only for a settled
-    /// one.
+    /// ``retirement(_:idlePark:settled:snoozed:)`` with the trials read for
+    /// the session, only when it could park: `threads.settle` only for a
+    /// settled one, and `threads.snooze` only for a snoozed one.
     private func retirement(of session: Session?) async -> Retirement? {
         guard let session, Self.retirement(session) == nil, session.id != AppState.managerSessionID else {
             return Self.retirement(session)
@@ -695,7 +706,15 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         if session.isSettled, await sessions.settlePark(session) {
             return Self.retirement(session, settled: true)
         }
+        if await sessions.snoozed(session) { return Self.retirement(session, snoozed: true) }
         return Self.retirement(session, idlePark: await sessions.idlePark(session))
+    }
+
+    /// How long an open session's runner must sit idle before it parks: not
+    /// at all for a snoozed session (crow#1828), whose runner parks as soon
+    /// as the guards allow, else ``Timing/completedIdle``.
+    private func parkWindow(_ session: Session) async -> TimeInterval {
+        await sessions.snoozed(session) ? 0 : timing.completedIdle
     }
 
     /// No turn runs, nothing waits on the operator, no Stop is in progress,
@@ -747,15 +766,26 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private func retireIdle(_ id: UUID, token: UUID) async {
         let session = await sessions.session(id)
         let retirement = await retirement(of: session)
-        let why: String
+        var why: String
+        var window = timing.completedIdle
+        var trial = "threads.idlePark"
         switch retirement {
         case .whenIdle(let reason)?: why = reason
-        case .park?: why = "the session is open and idle"
-        case .settled?: why = "the session is settled"
+        case .park?:
+            why = "the session is open and idle"
+            // A snoozed session parks without waiting out the window (crow#1828).
+            if let session, await sessions.snoozed(session) {
+                why = "the session is snoozed"
+                window = 0
+                trial = "threads.snooze"
+            }
+        case .settled?:
+            why = "the session is settled"
+            window = 0
+            trial = "threads.settle"
         case .now?, nil: return
         }
         let settled = retirement == .settled
-        let window = settled ? 0 : timing.completedIdle
         // Nothing suspends from this check to the stop's `stopping` state.
         func stillIdle() -> Bool {
             guard let slot = slots[id], slot.token == token, [.running, .reconnecting].contains(slot.state) else {
@@ -775,8 +805,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
                 return
             }
             log("agent runner for \(id.uuidString): \(why), its agent idle for "
-                + "\(Int(now().timeIntervalSince(slot.lastActivity) / 60)) minutes; parking it ("
-                + (settled ? "threads.settle" : "threads.idlePark") + ")")
+                + "\(Int(now().timeIntervalSince(slot.lastActivity) / 60)) minutes; parking it (\(trial))")
         } else {
             log("agent runner for \(id.uuidString): \(why) and its agent has been idle for "
                 + "\(Int(timing.completedIdle / 60)) minutes; stopping it")

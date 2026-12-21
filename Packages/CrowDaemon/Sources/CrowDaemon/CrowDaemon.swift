@@ -642,12 +642,13 @@ public enum CrowDaemon {
             // The SDK sessions' message queue (crow#1631): the RPCs and the
             // supervisor's turn-ended callback reach it through SessionService.
             // Its router counts what it sends in the session's attention
-            // record (crow#1812), as the queuing sender's.
+            // record (crow#1812), as the queuing sender's, and an operator's
+            // queued message wakes a snoozed session when it goes (crow#1828).
             sessionService?.agentQueue = AgentMessageQueue(
                 appState: appState, store: store,
                 router: AgentInputRouter(
                     appState: appState, runtime: agentRuntimeSupervisor, requests: agentRequests,
-                    attention: sessionService?.attention))
+                    attention: sessionService?.attention, snooze: sessionService?.snooze))
             guard let autoRespond else { return }
             autoRespond.delivery = .init(router: AgentInputRouter(
                 appState: appState, runtime: agentRuntimeSupervisor, requests: agentRequests,
@@ -690,6 +691,24 @@ public enum CrowDaemon {
         if sessionService != nil {
             await MainActor.run {
                 UsageLimitMonitor(appState: appState, autoRespond: autoRespond).start()
+            }
+        }
+
+        // Session snoozes (crow#1828): the `threads.snooze` trial, read afresh
+        // at each use; a push, so open browsers move a row the moment it is
+        // snoozed or wakes; and the 30 s check, so a snooze ends on time, or on
+        // a wake event, with every browser closed.
+        if let sessionService {
+            let snoozeDevRoot = options.devRoot
+            await MainActor.run {
+                let snooze = sessionService.snooze
+                snooze.isEnabled = {
+                    let root = ConfigStore.loadDevRoot() ?? snoozeDevRoot
+                    guard let config = ConfigStore.loadConfig(devRoot: root) else { return false }
+                    return ExperimentFlags.isOn(.threadsSnooze, in: config)
+                }
+                snooze.onChange = { Task { await eventHub.broadcast() } }
+                snooze.start()
             }
         }
 

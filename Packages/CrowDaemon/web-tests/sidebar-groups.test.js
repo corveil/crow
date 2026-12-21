@@ -40,6 +40,16 @@ const epilogue = `
   // crow#1827's Settled section, which groups draw inside too.
   set settle(v){ threadsSettleOn = v; },
   settledExpanded(v){ setSettledExpanded(v); },
+  // crow#1828: the Snoozed section behind the threads.snooze trial flag.
+  set snooze(v){ threadsSnoozeOn = v; },
+  get snooze(){ return threadsSnoozeOn; },
+  get snoozedExpanded(){ return snoozedExpanded; },
+  setSnoozedExpanded(v){ setSnoozedExpanded(v); },
+  SNOOZED_EXPANDED_KEY,
+  snoozeBadgeView(s, now){ return snoozeBadgeView(s, now); },
+  snoozeTimeLabel(until, now){ return snoozeTimeLabel(until, now); },
+  set selected(id){ selectedId = id; },
+  markOpenSessionSeen(){ markOpenSessionSeen(); },
 };
 `;
 const appjs = loadClientSource() + epilogue;
@@ -866,6 +876,191 @@ const groupsAt = (list, now) => {
     check('no Group… with the flag off', !sidebarEl.querySelector('.bulk-group'));
   }
 
+  // crow#1828: the Snoozed section, behind `threads.snooze`.
+  // -------------------------------------------------------------------------
+  const INDEFINITE = '9999-12-31T23:59:59.000Z';
+  const sidebar = window.document.getElementById('sidebar');
+  const rowsUnder = (title) => {
+    const out = [];
+    let on = false;
+    for (const n of sidebar.children) {
+      if (n.classList.contains('divider')) {
+        const label = n.querySelector('.divider-label');
+        on = (label ? label.textContent : n.textContent) === title;
+        continue;
+      }
+      if (on && n.classList.contains('session-row')) out.push(n);
+    }
+    return out;
+  };
+  const namesOf = (rows) => rows.map((r) => r.querySelector('.name').textContent).join(' ');
+
+  console.log('\ncrow#1828 flag off: a snoozed session stays where it was');
+  {
+    T.inbox = false;
+    T.snooze = false;
+    const list = [term('a'), term('z', { snoozed_until: at(3600), snoozed_at: at(0) })];
+    const g = groupsAt(list, T0);
+    check('no Snoozed section', !('Snoozed' in g));
+    check('the snoozed row is in Active as before', (g.Active || []).join(' ') === 'a z');
+    T.setNow(T0);
+    T.render(list);
+    check('no Snoozed heading in the sidebar', !sidebar.querySelector('.divider-snoozed'));
+    check('no snooze badge', !sidebar.querySelector('.snooze-badge'));
+    T.render([term('w', { snooze_woke: true, last_snooze_wake_reason: 'timer' })]);
+    check('no Woke pill', !sidebar.querySelector('.snooze-woke-badge'));
+  }
+
+  console.log('\ncrow#1828 a snoozed session moves to Snoozed, soonest wake first');
+  {
+    T.snooze = true;
+    const list = [
+      term('a'),
+      term('later', { snoozed_until: at(7200) }),
+      term('forever', { snoozed_until: INDEFINITE }),
+      term('soon', { snoozed_until: at(600) }),
+      term('p', { status: 'paused', snoozed_until: at(900) }),
+      { id: 'rv', name: 'rv', kind: 'review', status: 'active', snoozed_until: at(1200) },
+      term('done', { status: 'completed' }),
+    ];
+    const g = groupsAt(list, T0);
+    check('snoozed rows leave Active, Paused and Reviews',
+      (g.Active || []).join(' ') === 'a' && !('Paused' in g) && !('Reviews' in g));
+    check('Snoozed sorts soonest wake first, indefinitely last',
+      (g.Snoozed || []).join(' ') === 'soon p rv later forever');
+    check('Snoozed sits just above Completed', titlesOf(list, T0) === 'Active,Snoozed,Completed');
+
+    T.inbox = true;
+    check('with threads.inbox on too, a snoozed working row is Snoozed, not Working',
+      (groupsAt([term('w', Object.assign({ snoozed_until: at(60) }, WORKING_TERM))], T0).Snoozed || []).join() === 'w');
+    T.inbox = false;
+
+    const extra = { id: 'mgr2', name: 'Manager 2', kind: 'manager', status: 'active', snoozed_until: at(60) };
+    check('a snoozed extra Manager is under Snoozed', (groupsAt([extra], T0).Snoozed || []).join() === 'mgr2');
+    const primary = { id: '00000000-0000-0000-0000-000000000000', name: 'Manager', kind: 'manager',
+      status: 'active', snoozed_until: at(60) };
+    check('the primary Manager is never in Snoozed', !('Snoozed' in groupsAt([primary], T0)));
+  }
+
+  console.log('\ncrow#1828 with threads.settle on too (crow#1827)');
+  {
+    T.snooze = true;
+    T.settle = true;
+    const list = [
+      term('a'),
+      term('settled', { settled_at: at(0) }),
+      term('both', { settled_at: at(0), snoozed_until: at(600) }),
+      term('z', { snoozed_until: at(1200) }),
+      term('done', { status: 'completed' }),
+    ];
+    const g = groupsAt(list, T0);
+    check('Snoozed sits above Settled, which sits above Completed',
+      titlesOf(list, T0) === 'Active,Snoozed,Settled,Completed');
+    check('a settled session that is snoozed is under Snoozed, not Settled',
+      (g.Snoozed || []).join(' ') === 'both z' && (g.Settled || []).join(' ') === 'settled');
+    T.settle = false;
+    T.snooze = false;
+  }
+
+  console.log('\ncrow#1828 Snoozed is folded by default, with a count, and remembers an unfold');
+  {
+    T.snooze = true;
+    window.localStorage.removeItem(T.SNOOZED_EXPANDED_KEY);
+    T.setSnoozedExpanded(false);
+    const list = [term('a'), term('z1', { snoozed_until: at(3600) }), term('z2', { snoozed_until: INDEFINITE }),
+      { id: 'mgr2', name: 'Manager 2', kind: 'manager', status: 'active', snoozed_until: at(60) }];
+    T.setNow(T0);
+    T.render(list);
+    let head = sidebar.querySelector('.divider-snoozed');
+    const toggle = head && head.querySelector('.shelf-toggle');
+    check('a Snoozed heading with its count', !!toggle
+      && toggle.querySelector('.divider-label').textContent === 'Snoozed'
+      && toggle.querySelector('.shelf-count').textContent === '3');
+    check('folded by default: no snoozed rows', toggle && toggle.getAttribute('aria-expanded') === 'false'
+      && rowsUnder('Snoozed').length === 0 && namesOf([...sidebar.querySelectorAll('.session-row')]) === 'a');
+    check('the snoozed extra Manager is not drawn with the Managers',
+      ![...sidebar.querySelectorAll('.session-row .name')].some((n) => n.textContent === 'Manager 2'));
+    toggle.onclick({ stopPropagation() {} });
+    head = sidebar.querySelector('.divider-snoozed');
+    check('a click unfolds it', head.querySelector('.shelf-toggle').getAttribute('aria-expanded') === 'true'
+      && namesOf(rowsUnder('Snoozed')) === 'Manager 2 z1 z2');
+    check('…and this browser remembers it', window.localStorage.getItem(T.SNOOZED_EXPANDED_KEY) === '1');
+    const badges = rowsUnder('Snoozed').map((r) => (r.querySelector('.snooze-badge') || {}).textContent);
+    check('each row says when it wakes', badges[1] && badges[1].startsWith('Until ') && badges[2] === 'Snoozed');
+    const z1 = rowsUnder('Snoozed')[1].querySelector('.snooze-badge');
+    check('…and its tooltip says what else wakes it',
+      /Snoozed until/.test(z1.title) && /an approval, a question, a failed run or your message/.test(z1.title));
+    T.render(list, { selecting: true });
+    const sel = sidebar.querySelector('.divider-snoozed .divider-selall');
+    if (sel) sel.onclick({ stopPropagation() {} });
+    check('selection mode gives Snoozed a select-all',
+      !!sel && T.selectedSessionIDs.has('z1') && T.selectedSessionIDs.has('z2') && !T.selectedSessionIDs.has('a'));
+    T.render(list);
+    sidebar.querySelector('.divider-snoozed .shelf-toggle').onclick({ stopPropagation() {} });
+    check('a second click folds it again', rowsUnder('Snoozed').length === 0
+      && window.localStorage.getItem(T.SNOOZED_EXPANDED_KEY) === null);
+    T.render([term('z1', { snoozed_until: at(3600) })]);
+    check('a folded Snoozed with every session in it is not "No sessions"',
+      !sidebar.querySelector('.empty') && !!sidebar.querySelector('.divider-snoozed'));
+  }
+
+  console.log('\ncrow#1828 the wake time reads in this browser\'s day');
+  {
+    const now = new Date(2026, 11, 21, 15, 0);
+    const label = (d) => T.snoozeTimeLabel(d.toISOString(), now);
+    const time = (d) => d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    const evening = new Date(2026, 11, 21, 18, 0);
+    const tomorrow = new Date(2026, 11, 22, 9, 0);
+    const friday = new Date(2026, 11, 25, 9, 0);
+    const later = new Date(2027, 0, 4, 9, 0);
+    check('today: the time', label(evening) === time(evening));
+    check('tomorrow', label(tomorrow) === 'Tomorrow ' + time(tomorrow));
+    check('within the week: the weekday', label(friday).startsWith(friday.toLocaleDateString([], { weekday: 'short' })));
+    check('next year: with the year', label(later).includes('2027'));
+    check('indefinitely', T.snoozeTimeLabel(INDEFINITE, now) === 'Indefinitely');
+    const view = T.snoozeBadgeView({ id: 'x', snoozed_until: tomorrow.toISOString(), snooze_wake_on: ['review', 'closed'] }, now);
+    check('picked PR events are in the tooltip', /a change request or a merge or close\.$/.test(view.title));
+  }
+
+  console.log('\ncrow#1828 a woken session shows Woke until it is opened');
+  {
+    T.snooze = true;
+    T.setNow(T0);
+    T.render([term('w', { snooze_woke: true, last_snooze_wake_reason: 'failed_run', last_snooze_wake_at: at(0) })]);
+    const pill = sidebar.querySelector('.snooze-woke-badge');
+    check('a Woke pill on its row, back in its own section', !!pill && pill.textContent === 'Woke'
+      && namesOf(rowsUnder('Active')) === 'w');
+    check('…naming why it woke', pill && pill.dataset.reason === 'failed_run' && /a run failed/.test(pill.title));
+    T.render([term('w', { snooze_woke: false, last_snooze_wake_reason: 'failed_run' })]);
+    check('gone once crowd says it was seen', !sidebar.querySelector('.snooze-woke-badge'));
+
+    const calls = [];
+    T.setRpc(async (method, params) => { calls.push([method, params && params.session_id]); return {}; });
+    T.repaint([term('w', { snooze_woke: true })]);
+    T.selected = 'w';
+    T.markOpenSessionSeen();
+    await new Promise((r) => setImmediate(r));
+    check('a terminal session open when it woke is marked visited',
+      calls.some(([m, id]) => m === 'mark-session-visited' && id === 'w'));
+    T.selected = null;
+  }
+
+  console.log('\ncrow#1828 the flag comes from list-sessions');
+  {
+    T.snooze = false;
+    let flags = { 'threads.snooze': true };
+    const list = [term('a'), term('z', { snoozed_until: at(3600) })];
+    T.setRpc(async (method) => (method === 'list-sessions' ? { sessions: list, flags } : {}));
+    T.setNow(T0);
+    await T.refreshSessions();
+    check('flags["threads.snooze"] true turns Snoozed on', T.snooze === true && !!sidebar.querySelector('.divider-snoozed'));
+    flags = {};
+    await T.refreshSessions();
+    check('off at the next poll, and the row is back in Active', T.snooze === false
+      && !sidebar.querySelector('.divider-snoozed') && namesOf(rowsUnder('Active')) === 'a z');
+  }
+
+  T.snooze = false;
   T.inbox = false;
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

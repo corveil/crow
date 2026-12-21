@@ -273,6 +273,11 @@ public enum ParityLedger {
         .write("settle-session", cli: "settle-session"),
         .write("unsettle-session", cli: "unsettle-session"),
         .write("set-auto-settle", cli: "set-auto-settle"),
+        // crow#1828, behind the `threads.snooze` trial flag: hide a session
+        // until a time, or until something newer than the snooze needs the
+        // operator, and end a snooze early. Not exported over MCP.
+        .write("snooze-session", cli: "snooze-session"),
+        .write("unsnooze-session", cli: "unsnooze-session"),
 
         // Metadata & links
         .write("set-ticket", cli: "set-ticket"),

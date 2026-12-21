@@ -276,6 +276,10 @@ public final class AgentInputRouter {
     /// counts nothing (the app, and the routers that only carry Crow's own
     /// prompts).
     public var attention: SessionAttentionRecorder?
+    /// Where the operator's own messages wake a snoozed session (crow#1828).
+    /// Nil wakes nothing (the app, and the routers that only carry Crow's
+    /// own prompts).
+    public var snooze: SessionSnoozeController?
     private let newCommandID: @Sendable () -> UUID
     private let now: @Sendable () -> Date
 
@@ -285,6 +289,7 @@ public final class AgentInputRouter {
         requests: (any AgentRuntimeRequestSource)? = nil,
         terminal: TerminalIO = .live,
         attention: SessionAttentionRecorder? = nil,
+        snooze: SessionSnoozeController? = nil,
         newCommandID: @escaping @Sendable () -> UUID = { UUID() },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
@@ -293,6 +298,7 @@ public final class AgentInputRouter {
         self.requests = requests
         self.terminal = terminal
         self.attention = attention
+        self.snooze = snooze
         self.newCommandID = newCommandID
         self.now = now
     }
@@ -424,13 +430,23 @@ public final class AgentInputRouter {
                 throw AgentInputError.notDelivered("The text did not reach the terminal: \(error)")
             }
             CrowLog.info("[AgentInput] \(origin.rawValue) → terminal \(managed.id.uuidString) of session \(sessionID.uuidString) (\(text.count) chars)")
+            noteDelivered(sessionID: sessionID, origin: origin)
             return AgentInputReceipt(route: "terminal")
         case .runtime:
             let sent = try await sendToRuntime(
                 sessionID: sessionID, text: text, mode: mode, origin: origin, commandID: commandID ?? newCommandID(),
                 attachments: attachments)
+            noteDelivered(sessionID: sessionID, origin: origin)
             return AgentInputReceipt(route: "sdk", mode: mode, commandID: sent)
         }
+    }
+
+    /// A message reached the session's agent. The operator's own wakes a
+    /// snoozed session (crow#1828); another session's send, an MCP client's
+    /// and Crow's own prompts don't.
+    private func noteDelivered(sessionID: UUID, origin: AgentInputOrigin) {
+        guard origin == .operatorSend else { return }
+        snooze?.noteOperatorMessage(sessionID: sessionID)
     }
 
     /// The SDK leg of ``deliver``. Returns the message's command id.

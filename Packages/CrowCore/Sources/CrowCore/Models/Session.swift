@@ -247,6 +247,21 @@ public struct Session: Identifiable, Codable, Sendable {
     // can still be settled by hand. False on every row written before it
     // existed, and a wrong-typed value reads as false.
     public var autoSettleDisabled: Bool
+    // The session's snooze (crow#1828, the `threads.snooze` trial): hidden
+    // from the sidebar's sections until `snoozedUntil`, or until something
+    // that needs the operator happens after `snoozedAt` (an approval, a
+    // question, a failed run, their own message, or a PR event named in
+    // `snoozeWakeOn`). "Indefinitely" is `SessionSnooze.indefiniteUntil`.
+    // When a snooze ends on its own, `snoozedUntil` clears and
+    // `lastSnoozeWakeAt` / `lastSnoozeWakeReason` record it; an operator's
+    // unsnooze records neither. Read through ``isSnoozed``. All nil (and
+    // `snoozeWakeOn` empty) on every row written before they existed; a
+    // wrong-typed value reads as unset, and an unknown wake event is dropped.
+    public var snoozedUntil: Date?
+    public var snoozedAt: Date?
+    public var snoozeWakeOn: [SnoozePRWake]
+    public var lastSnoozeWakeAt: Date?
+    public var lastSnoozeWakeReason: SnoozeWakeReason?
 
     // The session whose agent created this one (crow#1820): the Manager whose
     // `/crow-workspace` made a work session, the session that ran `crow
@@ -300,6 +315,18 @@ public struct Session: Identifiable, Codable, Sendable {
     public var isSettled: Bool {
         settledAt != nil && (status == .active || status == .paused || status == .inReview)
             && id != AppState.managerSessionID
+    }
+
+    /// Whether the session is snoozed (crow#1828): hidden until
+    /// ``snoozedUntil`` or a wake event. Read with the `threads.snooze` trial
+    /// on; crowd ends every snooze when it is off.
+    public var isSnoozed: Bool { snoozedUntil != nil }
+
+    /// Whether a snooze ended on its own (``lastSnoozeWakeAt``) after the
+    /// operator last opened the session: the sidebar's Woke pill (crow#1828).
+    public var snoozeWokeUnseen: Bool {
+        guard !isSnoozed, let woke = lastSnoozeWakeAt else { return false }
+        return woke > (lastVisitedAt ?? .distantPast)
     }
 
     /// Short label for the session's ticket badge/chip, or `nil` when no ticket
@@ -504,6 +531,11 @@ public struct Session: Identifiable, Codable, Sendable {
         settledAt: Date? = nil,
         unsettledAt: Date? = nil,
         autoSettleDisabled: Bool = false,
+        snoozedUntil: Date? = nil,
+        snoozedAt: Date? = nil,
+        snoozeWakeOn: [SnoozePRWake] = [],
+        lastSnoozeWakeAt: Date? = nil,
+        lastSnoozeWakeReason: SnoozeWakeReason? = nil,
         parentSessionID: UUID? = nil
     ) {
         self.id = id
@@ -550,6 +582,11 @@ public struct Session: Identifiable, Codable, Sendable {
         self.settledAt = settledAt
         self.unsettledAt = unsettledAt
         self.autoSettleDisabled = autoSettleDisabled
+        self.snoozedUntil = snoozedUntil
+        self.snoozedAt = snoozedAt
+        self.snoozeWakeOn = snoozeWakeOn
+        self.lastSnoozeWakeAt = lastSnoozeWakeAt
+        self.lastSnoozeWakeReason = lastSnoozeWakeReason
         self.parentSessionID = parentSessionID
     }
 
@@ -620,6 +657,15 @@ public struct Session: Identifiable, Codable, Sendable {
         settledAt = (try? container.decodeIfPresent(Date.self, forKey: .settledAt)) ?? nil
         unsettledAt = (try? container.decodeIfPresent(Date.self, forKey: .unsettledAt)) ?? nil
         autoSettleDisabled = (try? container.decodeIfPresent(Bool.self, forKey: .autoSettleDisabled)) ?? nil ?? false
+        // Tolerant (crow#1828): a wrong type reads as unset, and an unknown
+        // wake event (one a later build added) is dropped.
+        snoozedUntil = (try? container.decodeIfPresent(Date.self, forKey: .snoozedUntil)) ?? nil
+        snoozedAt = (try? container.decodeIfPresent(Date.self, forKey: .snoozedAt)) ?? nil
+        snoozeWakeOn = ((try? container.decodeIfPresent([String].self, forKey: .snoozeWakeOn)) ?? nil ?? [])
+            .compactMap(SnoozePRWake.init(rawValue:))
+        lastSnoozeWakeAt = (try? container.decodeIfPresent(Date.self, forKey: .lastSnoozeWakeAt)) ?? nil
+        lastSnoozeWakeReason = ((try? container.decodeIfPresent(String.self, forKey: .lastSnoozeWakeReason)) ?? nil)
+            .flatMap(SnoozeWakeReason.init(rawValue:))
         // Tolerant: absent or a wrong type reads as no parent (crow#1820).
         parentSessionID = (try? container.decodeIfPresent(UUID.self, forKey: .parentSessionID)) ?? nil
         mcpWritesBlocked = try container.decodeIfPresent(Bool.self, forKey: .mcpWritesBlocked) ?? false

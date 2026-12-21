@@ -251,6 +251,9 @@ function sessionMenuItems(s) {
   if (s.ticket_url) items.push({ label: 'Copy issue link', action: () => copyToClipboard(s.ticket_url) });
   if (prUrl) items.push({ label: 'Copy PR link', action: () => copyToClipboard(prUrl) });
   if (s.ticket_url || prUrl) items.push({ sep: true });
+  // Snooze or unsnooze it (crow#1828), behind the threads.snooze trial flag.
+  const snooze = typeof snoozeMenuItems === 'function' ? snoozeMenuItems(s) : [];
+  if (snooze.length) items.push(...snooze, { sep: true });
   // Org-goal tagging (#723) — any non-manager session can ladder its work up to
   // an org KPI/goal. Managers are excluded from PR/issue tracking, so no goal.
   if (s.kind !== 'manager') {

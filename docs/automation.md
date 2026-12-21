@@ -495,6 +495,30 @@ The web sidebar can group sessions under collapsible headings, by parent, by epi
 
 The groups live in `store.json` (`sessionGroups`); `list-sessions` rows carry `group_id`. The trial's metric is how many sidebar rows are on screen with groups folded, against the number of open sessions.
 
+## Snooze (trial)
+
+You can snooze a session until a time, so it stays out of your way until then. It wakes early only when it needs you (crow#1828). Snoozing runs as the `threads.snooze` [trial flag](trial-flags.md), off by default: `crow flag on threads.snooze` starts a week's trial. With the flag off, `crow snooze-session` and `crow unsnooze-session` refuse, naming the flag, and the sidebar is unchanged. Turning the flag off ends every snooze still running on crowd's next check.
+
+- **Snoozing.** Pick **Snooze…** in a session's menu (right-click the row, or its ⋯), or run [`crow snooze-session`](cli-reference.md#snooze-crow-snooze-session-crow-unsnooze-session). The dialog's presets are worked out in your browser's time zone and sent to crowd in UTC: in 1 hour, in 3 hours, this evening at 18:00 (tomorrow's once it is past 18:00), tomorrow at 9:00, Monday at 9:00 (a week out on a Monday), indefinitely, or a date and time you pick. Any open session can be snoozed, extra Managers included, except the primary Manager. A session that is completed or archived while snoozed leaves its snooze, with no wake. While its agent waits on an approval, a snooze is refused, because it would block the agent out of sight. With a question open, it is allowed: the question stays open and doesn't wake it.
+- **While it sleeps.** It leaves its section for **Snoozed**, just above Settled and Completed. A session that is settled and snoozed shows under Snoozed, since it says when it comes back. That section is folded to its heading and count until you open it, and each browser remembers whether it is open. Each row says when it wakes, and its tooltip says what else wakes it. An SDK session's runner parks as soon as nothing holds it ([parked sessions](agent-runtime.md)), with no 10-minute idle wait and whether or not `threads.idlePark` is on. Snoozing the session you have open takes you home, so its view lets go of the runner. The session keeps working: Crow's own prompts, such as a failing check or a change request, still reach its agent, starting a parked runner, and they don't end the snooze.
+- **Waking.** crowd checks every snoozed session every 30 s, with or without a browser open. The snooze ends at its time, or earlier on the first of these that happens **after** it was snoozed:
+
+  | Wakes it | |
+  |---|---|
+  | Its time comes | `timer` |
+  | The agent asks for an approval | `approval` |
+  | The agent asks a question | `question` |
+  | A run fails | `failed_run` |
+  | You send it a message (the web composer, or `crow send` from outside a Crow session) | `operator_message` |
+  | With `--wake-on review` (or the dialog's box): a reviewer requests changes, or its self-review asks for changes | `review` |
+  | With `--wake-on checks`: a check on its PR newly fails | `checks` |
+  | With `--wake-on closed`: its PR is merged or closed | `closed` |
+
+  A finished run never wakes it, and neither does a message from another session, an MCP client or Crow itself. A terminal session wakes for a permission prompt or question newer than the snooze. A check that was already failing when you snoozed, or a PR already closed, wakes nothing.
+- **After it wakes.** It goes back to its own section with a **Woke** pill, which stays until you open the session. Waking doesn't start a parked runner. `get-session`, `list-sessions` and MCP `list_sessions` carry `snoozed_until`, `snoozed_at`, `snooze_wake_on`, `last_snooze_wake_at`, `last_snooze_wake_reason` and `snooze_woke`. **Unsnooze** in the menu, or `crow unsnooze-session`, ends a snooze as your own choice, which is not a wake: it shows no Woke pill.
+
+Each snooze, wake and unsnooze is one `[Snooze]` line in crowd's log. A wake line names its reason, and a snooze line made within 10 minutes of a wake is marked as a noise wake. The trial's metrics come from those lines: snoozes a day, early wakes by reason, and noise wakes (the session snoozed again within 10 minutes of waking).
+
 ## Automation notifications
 
 Every automation above acts without you asking, so each one announces itself. Alongside the
@@ -596,6 +620,7 @@ Claude Code's OpenTelemetry exporter is wired up so each session emits standard 
 | Direct-merge fallback            | `Packages/CrowEngine/Sources/CrowEngine/AutoMergePolicy.swift` (`shouldDirectMerge`, `directMergeGatesPass`, `reviewGatePasses`), `AutoMergeController+Attempts.swift` (`performDirectMerge`) + `CodeBackend.mergeNow`; per-repo opt-in `WorkspaceInfo.mergeWithoutReviewRepos` |
 | Automation notification push     | `Packages/CrowDaemon/Sources/CrowDaemon/CrowDaemon.swift` (`wireTrackerAutomations`) + `EventHub.notifyFrame`             |
 | Notification events + defaults   | `Packages/CrowCore/Sources/CrowCore/Models/NotificationEvent.swift`                                                       |
+| Snooze (crow#1828)               | `Packages/CrowCore/Sources/CrowCore/Models/SessionSnooze.swift` (the rules) + `Packages/CrowEngine/Sources/CrowEngine/SessionSnoozeController.swift` (the 30 s check) + `Packages/CrowDaemon/Sources/CrowDaemon/SnoozeRPCHandlers.swift` + `.../web/session-snooze.js` |
 | Chime / browser notification     | `Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/notifications.js` (`onServerNotify`, `emitEvent`)                             |
 
 ## See also

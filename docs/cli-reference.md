@@ -457,6 +457,42 @@ crow list-sessions | jq '.sessions[] | select(.settled_at != null) | .name'
 
 With the flag on, auto-settle settles an active, paused or in-review session idle for 7 days (since the latest of its creation, last prompt, latest run's end and `unsettled_at`), unless an approval or question is open, a turn or background task runs, Crow holds a prompt for it, its PR is open, or it is the primary Manager or a job.
 
+### Snooze: `crow snooze-session`, `crow unsnooze-session`
+
+Snoozing hides a session until a time. It wakes early only when it needs you (crow#1828, behind the `threads.snooze` trial flag: `crow flag on threads.snooze`). With the flag off, both verbs exit non-zero and name the flag. [Snooze](automation.md#snooze-trial) covers the sidebar's Snoozed section, the parked runner and the Woke pill.
+
+```bash
+crow snooze-session --session <uuid> --until 2026-12-22T09:00          # local time
+crow snooze-session --session <uuid> --until 2026-12-22T15:00:00Z
+crow snooze-session --session <uuid> --for 3h --wake-on review,checks
+crow snooze-session --session <uuid> --indefinitely --wake-on closed
+crow unsnooze-session --session <uuid>
+```
+
+Give exactly one of `--until` (ISO 8601: with no zone it is this machine's local time, sent to crowd in UTC), `--for` (`90m`, `3h`, `1h30m`, `2d`, `1w`) or `--indefinitely` (stored as `9999-12-31T23:59:59Z`). `--wake-on` adds PR events that end the snooze early: `review` (a reviewer requests changes, or the self-review asks for changes), `checks` (a check newly fails) and `closed` (merged or closed). Snoozing a snoozed session starts a new snooze from now.
+
+crowd checks every snoozed session every 30 s and ends the snooze at its time, or on the first of these that happens after it was snoozed: an approval, a question, a failed run, a message you send it (from the web composer, or `crow send` run outside a Crow session), or a `--wake-on` event. A finished run never wakes it, and Crow's own prompts reach the agent without ending the snooze. Any open session can be snoozed except the primary Manager; a session completed or archived while snoozed leaves the snooze, with no wake. A snooze is refused while the agent waits on an approval. A question may be open: it stays open and doesn't wake the session.
+
+```json
+{"ok": true, "session_id": "3f2a…", "name": "feature/retries", "indefinitely": false,
+ "snoozed_until": "2026-12-22T15:00:00.000Z", "snoozed_at": "2026-12-21T16:02:11.418Z",
+ "snooze_wake_on": ["review", "checks"], "last_snooze_wake_at": null, "last_snooze_wake_reason": null,
+ "snooze_woke": false}
+```
+
+`unsnooze-session` ends the snooze as your own choice. That isn't a wake, so `last_snooze_wake_at` stays as it was. It answers `was_snoozed: false`, and changes nothing, for a session that isn't snoozed.
+
+`get-session`, `list-sessions` and MCP `list_sessions` carry the same fields on every session, of every kind:
+
+| Field | Meaning |
+| ----- | ------- |
+| `snoozed_until` | ISO 8601: when the snooze ends (`9999-12-31T23:59:59.000Z` for indefinitely), or `null` when it isn't snoozed |
+| `snoozed_at` | ISO 8601: when it was snoozed. Only events after this wake it |
+| `snooze_wake_on` | The PR events that also wake it: `review`, `checks`, `closed`; empty when none |
+| `last_snooze_wake_at` | ISO 8601: when a snooze last ended on its own, or `null` |
+| `last_snooze_wake_reason` | Why: `timer`, `approval`, `question`, `failed_run`, `operator_message`, `review`, `checks` or `closed`, or `null` |
+| `snooze_woke` | `true` while it shows the Woke pill: it woke after you last opened it ([`crow mark-session-visited`](#crow-mark-session-visited) clears it) |
+
 ### `crow handoff-agent`
 
 Switch a session to a different coding agent mid-flight (e.g. when credits run out). Preserves session identity, worktree, branch, and ticket context. Tears down the managed agent terminal and launches the target agent with a handoff prompt. Conversation history does **not** transfer across agents — see [ADR 0009](adr/0009-agent-handoff-preserves-session-not-chat.md).
