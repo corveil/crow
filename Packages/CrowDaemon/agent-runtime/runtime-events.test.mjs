@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import {
-  CONTRACT_VERSION, CLAUDE_CAPABILITIES, COALESCE_MS, MAX_BUFFERED_FRAMES, MAX_BUFFERED_PARENTS,
+  CONTRACT_VERSION, CAPABILITIES, CLAUDE_CAPABILITIES, CODEX_CAPABILITIES, COALESCE_MS, HARNESSES, MAX_BUFFERED_FRAMES, MAX_BUFFERED_PARENTS,
   apiRetryUsageLimit, capToolInput, capOutputText, classifyResult, normalizeTurnUsage, usageResponseRateLimits, toolKind, requestKind, ids, utf8Prefix, oneLine,
   structuredToolResult, commandResultRepeats, wireBytes, MAX_TOOL_RESULT_BYTES, MAX_TOOL_ITEM_BYTES,
   TASK_END_GRACE_MS, WAKE_WINDOW_MS, taskKind, commandProgram, MAX_SUGGESTION_CHARS,
@@ -31,7 +31,7 @@ test('every golden scenario of #1613 has an SDK input fixture', () => {
   // A transcript's earlier turns have one in fixtures/transcripts/ instead (runtime-history.test.mjs).
   const fromTranscripts = readdirSync(TRANSCRIPT_FIXTURES).filter((f) => f.endsWith('.jsonl')).map((f) => `${f.replace(/\.jsonl$/, '')}.json`);
   const goldens = readdirSync(new URL('../../CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/', import.meta.url))
-    .filter((f) => f.endsWith('.json') && !['schema.json', 'capabilities-claude.json', 'status-row.json', 'unknown-event.json'].includes(f))
+    .filter((f) => f.endsWith('.json') && !['schema.json', 'capabilities-claude.json', 'capabilities-codex.json', 'status-row.json', 'unknown-event.json'].includes(f))
     .filter((f) => !fromTranscripts.includes(f))
     .map((f) => f.replace(/\.json$/, '')).sort();
   assert.deepEqual(SCENARIOS, goldens);
@@ -95,6 +95,27 @@ test('the schema check is not vacuous', () => {
 test('the capabilities and the contract version are #1613\'s', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(CLAUDE_CAPABILITIES)), readContractFixture('capabilities-claude.json'));
   assert.equal(CONTRACT_VERSION, PROTOCOL_VERSION);
+});
+
+// crow#1868: Codex is a known harness, with its own set, on the same contract.
+test('codex is a known harness, and its capabilities are the golden set', () => {
+  assert.deepEqual(JSON.parse(JSON.stringify(CODEX_CAPABILITIES)), readContractFixture('capabilities-codex.json'));
+  assert.deepEqual(HARNESSES, readContractFixture('schema.json').$defs.harness.enum);
+  // One set per known harness, and each one valid where the schema puts it.
+  assert.deepEqual(Object.keys(CAPABILITIES), [...HARNESSES]);
+  for (const harness of HARNESSES) {
+    const started = {
+      v: CONTRACT_VERSION, session_id: '5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21', at: '2026-12-08T19:00:00.000Z',
+      type: 'session.started', payload: { conversation_id: 'c', harness, capabilities: CAPABILITIES[harness] },
+    };
+    assert.equal(schemaErrors(started), null, harness);
+  }
+  // A harness the schema doesn't name is refused: producers are strict.
+  const unknown = {
+    v: CONTRACT_VERSION, session_id: '5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21', at: '2026-12-08T19:00:00.000Z',
+    type: 'session.started', payload: { conversation_id: 'c', harness: 'opencode', capabilities: CLAUDE_CAPABILITIES },
+  };
+  assert.notEqual(schemaErrors(unknown), null);
 });
 
 test('ids are derived, so two bridges fed the same SDK messages name everything the same', async () => {

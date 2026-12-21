@@ -11,9 +11,14 @@
 //
 //   crowd → runner
 //     hello      {protocol, crowd_version, ack_through}   first, on every connection
-//     start      {command_id, options:{cwd, claude, resume?, permission_mode?, model?, effort?,
-//                 setting_sources?, settings?, additional_directories?, chrome?, import_history?,
-//                 prompt_suggestions?}}
+//     start      {command_id, options:{cwd, harness?, binary?, claude?, resume?, permission_mode?,
+//                 model?, effort?, setting_sources?, settings?, additional_directories?, chrome?,
+//                 import_history?, prompt_suggestions?}}
+//                → result {harness, setting_sources}
+//                (harness: one the welcome lists, `claude` when absent; binary: the
+//                harness's executable. `claude` is the older name for a Claude start's
+//                binary and is still read; crow#1868. Only the harness started is loaded:
+//                the Agent SDK is Claude's.)
 //                (prompt_suggestions: false turns off the suggested next message,
 //                on when absent; crow#1734)
 //                (import_history with resume: the conversation's earlier turns, read
@@ -36,10 +41,11 @@
 //     shutdown   {reason, when: now|idle, command_id?}
 //
 //   runner → crowd
-//     welcome    {runner_id, session_id, protocol, versions, pid, sdk_session_id,
+//     welcome    {runner_id, session_id, protocol, versions, harnesses, pid, sdk_session_id,
 //                 turn_state, pending_requests, live_tasks, last_seq, started, closing}
 //                (live_tasks: the ids of the tasks still running that aren't
-//                ambient, crow#1696; an older crowd ignores it)
+//                ambient, crow#1696; harnesses: the harnesses this runner build can
+//                start, crow#1868; an older crowd ignores both)
 //     event      {runner_seq, event_id, event}   `event`: the runtime event
 //                contract's envelope (ADR 0035), from bridge.mjs's canonical bridge
 //     result     {command_id, ok, error?, …}
@@ -63,6 +69,9 @@ import { TRANSCRIPT_FORMAT_CODE, importHistory } from './runtime-history.mjs';
  *  speaks (`AgentRuntimeSupervisor.runnerProtocols`); a Swift test keeps the
  *  two equal. Bump only for a change an older crowd would misread. */
 export const RUNNER_PROTOCOL_VERSION = 1;
+
+/** The harness a `start` that names none runs: every crowd before crow#1868 meant Claude. */
+export const DEFAULT_HARNESS = 'claude';
 
 /** The permission modes a session may run in. `bypassPermissions` is not one:
  *  Crow never launches Claude Code that way. */
@@ -195,7 +204,12 @@ export function settingSourcesProblem(value) {
  * @param {object} deps.versions      {bundle, node, sdk, claude} for the welcome.
  * @param {object} deps.journal       `createJournal(...)`.
  * @param {Function} deps.createBridge  bridge.mjs `createCanonicalBridge`.
- * @param {Function} deps.query       The SDK's `query`.
+ * @param {object} [deps.harnesses]   `{[harness]: async () => ({query, components})}`: the
+ *                                    harnesses this runner build can start, each loaded only
+ *                                    when a `start` names it (crow#1868). The welcome lists
+ *                                    them. Without it, Claude alone, from `query` and
+ *                                    `components`.
+ * @param {Function} [deps.query]     The SDK's `query`, when `harnesses` isn't given.
  * @param {Function} deps.spawnClaude `spawnClaudeGroup`.
  * @param {Function} [deps.createTracker]  `(pid, marker) => tracker`.
  * @param {Function} deps.killGroup   `(pid, signal) => bool`.
@@ -205,7 +219,8 @@ export function settingSourcesProblem(value) {
  *                                    {events, turnsShown, turnsTotal}`: a conversation's
  *                                    earlier turns (runtime-history.mjs `importHistory`).
  * @param {object} [deps.components]  `{createServer}` (components.mjs `componentServerFactory`):
- *                                    the `show_component` tool on every query (crow#1638).
+ *                                    the `show_component` tool on every query (crow#1638),
+ *                                    when `harnesses` isn't given.
  * @param {Function} deps.cleanupFiles  `({keepJournal}) => void`: socket and record.
  * @param {Function} deps.closeServer
  * @param {Function} deps.exit
@@ -221,11 +236,15 @@ export function createRunner(deps) {
     cleanupFiles = () => {}, closeServer = () => {}, exit = (code) => process.exit(code),
   } = deps;
   const timeouts = Object.assign({}, DEFAULT_TIMEOUTS, deps.timeouts || {});
+  /** The harnesses this runner can start, each loaded only when started. */
+  const harnesses = deps.harnesses || { [DEFAULT_HARNESS]: async () => ({ query, components }) };
 
   let conn = null;
   let lastSeen = now();
   let lastSeq = 0;
   let bridge = null;
+  /** A start loading its harness: a second start waits for it. */
+  let starting = null;
   let queryOptions = null;
   let sdkSessionId = null;
   /** How the last turn ended: `idle`, or `interrupted`. */
@@ -507,11 +526,39 @@ export function createRunner(deps) {
   const ok = (extra) => Object.assign({ ok: true }, extra);
   const fail = (error) => ({ ok: false, error });
 
+  /**
+   * Start the session's harness (crow#1868). `harness` is one the welcome
+   * lists, Claude when absent; `binary` is its executable, and `claude`,
+   * the name an older crowd sends, is read as Claude's. Only the harness
+   * started is loaded: a runner that never starts Claude never loads the
+   * Agent SDK. A second start while the first loads gets its answer.
+   */
   function start(frame) {
     if (bridge) return ok({ already_started: true });
+    if (starting) return starting.then((r) => (r.ok ? ok({ already_started: true }) : r));
+    const pending = startHarness(frame);
+    starting = pending;
+    pending.finally(() => { if (starting === pending) starting = null; }).catch(() => {});
+    return pending;
+  }
+
+  async function startHarness(frame) {
     const o = frame.options && typeof frame.options === 'object' ? frame.options : {};
-    if (typeof o.cwd !== 'string' || !o.cwd || typeof o.claude !== 'string' || !o.claude) {
-      return fail('options.cwd and options.claude are required');
+    const harness = o.harness == null ? DEFAULT_HARNESS : o.harness;
+    if (typeof harness !== 'string' || !harness) return fail('options.harness must name a harness');
+    if (!Object.hasOwn(harnesses, harness)) {
+      return fail(`this runner can't start ${harness}: it runs ${Object.keys(harnesses).join(', ')}`);
+    }
+    for (const key of ['binary', 'claude']) {
+      if (o[key] != null && (typeof o[key] !== 'string' || !o[key])) return fail(`options.${key} must be a path`);
+    }
+    if (o.claude != null && harness !== 'claude') return fail(`options.claude is Claude Code's path; ${harness} takes options.binary`);
+    if (o.binary != null && o.claude != null && o.binary !== o.claude) {
+      return fail('options.binary and options.claude name different executables');
+    }
+    const binary = o.binary ?? o.claude;
+    if (typeof o.cwd !== 'string' || !o.cwd || !binary) {
+      return fail('options.cwd and options.binary are required');
     }
     if (o.permission_mode != null && !PERMISSION_MODES.includes(o.permission_mode)) {
       return fail('unknown permission_mode ' + o.permission_mode);
@@ -533,12 +580,22 @@ export function createRunner(deps) {
     if (o.prompt_suggestions != null && typeof o.prompt_suggestions !== 'boolean') {
       return fail('options.prompt_suggestions must be true or false');
     }
+    let sdk;
+    try {
+      sdk = await harnesses[harness]();
+    } catch (e) {
+      const why = oneLine(String((e && e.message) || e), 300);
+      log(`couldn't load ${harness}: ${why}`);
+      return fail(`couldn't load the ${harness} harness: ${why}`);
+    }
+    // A shutdown that came while it loaded wins.
+    if (closing) return fail('the runner is shutting down');
     // Claude in Chrome: crowd's choice when it makes one (a review is always
     // off), else what the operator's terminal `claude` does, the global
     // config's "Enabled by default".
     const chrome = typeof o.chrome === 'boolean' ? o.chrome : chromeDefault();
     queryOptions = runnerQueryOptions({
-      cwd: o.cwd, claude: o.claude, resume: typeof o.resume === 'string' ? o.resume : null,
+      cwd: o.cwd, claude: binary, resume: typeof o.resume === 'string' ? o.resume : null,
       permissionMode: o.permission_mode, model: typeof o.model === 'string' && o.model ? o.model : null,
       effort: o.effort || null, additionalDirectories: extra || null, env, spawnClaudeCodeProcess,
       settingSources: o.setting_sources == null ? null : o.setting_sources,
@@ -549,20 +606,20 @@ export function createRunner(deps) {
     });
     reportedMode = queryOptions.permissionMode;
     bridge = createBridge({
-      query, emit: onBridgeEvent, sessionId, options: queryOptions, sdkVersion: versions.sdk || null,
+      query: sdk.query, emit: onBridgeEvent, sessionId, options: queryOptions, sdkVersion: versions.sdk || null,
       clock: { now, setTimeout: setTimer, clearTimeout: clearTimer },
       onPermissionMode: () => reportMode(),
-      components,
+      components: sdk.components || null,
     });
     if (o.resume) sdkSessionId = o.resume;
     // The sources only, never `settings`: it names the session's hooks.
     const sources = o.setting_sources == null ? '' : ', settings from ' + (o.setting_sources.join(' ') || 'nowhere');
-    log(`started in ${o.cwd} (${queryOptions.permissionMode}${o.resume ? ', resuming ' + o.resume : ''}${sources}`
+    log(`started ${harness} in ${o.cwd} (${queryOptions.permissionMode}${o.resume ? ', resuming ' + o.resume : ''}${sources}`
       + `${chrome ? ', Claude in Chrome on' : ''})`);
     if (o.import_history === true && typeof o.resume === 'string' && o.resume) importEarlierTurns(o.cwd, o.resume);
     // The sources the query loads, so crowd can tell a runner that applies a
     // review's from an older one that would ignore them (crow#1635).
-    return ok({ setting_sources: queryOptions.settingSources });
+    return ok({ harness, setting_sources: queryOptions.settingSources });
   }
 
   /**
@@ -831,6 +888,7 @@ export function createRunner(deps) {
       session_id: sessionId,
       protocol: RUNNER_PROTOCOL_VERSION,
       versions: Object.assign({ events: CONTRACT_VERSION }, versions),
+      harnesses: Object.keys(harnesses),
       pid,
       sdk_session_id: sdkSessionId,
       turn_state: turnState(),

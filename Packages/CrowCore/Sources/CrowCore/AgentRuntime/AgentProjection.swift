@@ -290,10 +290,13 @@ public enum AgentProjection {
             // The latest wins. One that comes while a turn is open is already
             // stale: the operator sent something after it was made.
             if state.status.activeTurnID == nil { setSuggestion(suggestion, in: &state) }
-        case .sessionStarted:
+        case .sessionStarted(let started):
             // A runner (re)starting the conversation, or a new conversation
             // (`/clear`): what came before may not be the latest any more.
             setSuggestion(nil, in: &state)
+            // What the harness can do, kept so a snapshot carries it to a
+            // reader that joins later (crow#1868). The latest start wins.
+            setHarness(started.harness, capabilities: started.capabilities, in: &state)
         case .sessionEnded:
             // Its tasks ran in the harness process that ended with it. A
             // runner that stops cleanly ends them itself first; this covers
@@ -574,6 +577,15 @@ public enum AgentProjection {
     private static func setSuggestion(_ suggestion: AgentRuntimeSuggestion?, in state: inout AgentProjectionState) {
         guard state.status.promptSuggestion != suggestion else { return }
         state.status.promptSuggestion = suggestion
+        state.changes.status = true
+    }
+
+    private static func setHarness(
+        _ harness: AgentRuntimeHarness, capabilities: AgentRuntimeCapabilities, in state: inout AgentProjectionState
+    ) {
+        guard state.status.harness != harness || state.status.capabilities != capabilities else { return }
+        state.status.harness = harness
+        state.status.capabilities = capabilities
         state.changes.status = true
     }
 

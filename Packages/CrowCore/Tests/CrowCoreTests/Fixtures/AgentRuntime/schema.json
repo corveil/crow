@@ -117,7 +117,11 @@
         "suggestion.updated"
       ]
     },
-    "harness": { "type": "string", "enum": ["claude"] },
+    "harness": {
+      "description": "The coding-agent harness behind a session. Every harness emits this contract; its capabilities say which parts it fills in, so a reader branches on those, never on this name. codex joined in crow#1868.",
+      "type": "string",
+      "enum": ["claude", "codex"]
+    },
     "session_end_reason": { "type": "string", "enum": ["stopped", "crashed", "flipped"] },
     "notice_level": { "type": "string", "enum": ["info", "warning", "error"] },
     "rate_limit_status": { "type": "string", "enum": ["allowed", "warning", "rejected"] },
@@ -326,8 +330,15 @@
         "text": { "type": "string" },
         "delivery": { "$ref": "#/$defs/message_delivery" },
         "images": { "type": "array", "items": { "$ref": "#/$defs/image_ref" } },
-        "tool_name": { "type": "string", "minLength": 1 },
-        "tool_kind": { "$ref": "#/$defs/tool_kind" },
+        "tool_name": {
+          "description": "The tool's name as the harness gives it (Bash, Edit, mcp__server__tool, …). Each harness names its tools its own way: a reader shows it, and picks a row by tool_kind.",
+          "type": "string",
+          "minLength": 1
+        },
+        "tool_kind": {
+          "description": "What the tool does. Every harness sets it on a tool call, and it is the field readers key on (crow#1868).",
+          "$ref": "#/$defs/tool_kind"
+        },
         "input": {
           "description": "The tool's full input, any JSON, at most 1 MiB as compact UTF-8 JSON. Over the cap it keeps its shape: only string values are cut, each long string to the same largest UTF-8 prefix that makes the input fit (on a code point boundary), and input_truncated is true. If even its structure does not fit, input is left out. AgentRuntimeLimits.cappedToolInput is the reference."
         },
@@ -363,7 +374,7 @@
         },
         {
           "type": "object",
-          "description": "Edit, MultiEdit, Write: the change as unified-diff hunks. A created file can have no hunks; its text is the input's content. `staged`: held for review instead of written, so the file is unchanged and the hunks are the proposed change. `diff_unavailable`: the hunks don't describe the change (the diff timed out or the file was too large to diff); an update without it and without hunks changed nothing.",
+          "description": "Edit, MultiEdit, Write (or another harness's file change): one file's change as unified-diff hunks. A harness that changes several files in one call emits one file_change item per file. A created file can have no hunks; its text is the input's content. `staged`: held for review instead of written, so the file is unchanged and the hunks are the proposed change. `diff_unavailable`: the hunks don't describe the change (the diff timed out or the file was too large to diff); an update without it and without hunks changed nothing.",
           "required": ["type", "change", "file_path", "hunks"],
           "additionalProperties": false,
           "properties": {
@@ -808,6 +819,14 @@
         "prompt_suggestion": {
           "description": "The latest suggestion.updated, until a turn.started or session.started clears it (crow#1734).",
           "$ref": "#/$defs/suggestion"
+        },
+        "harness": {
+          "description": "From the latest session.started (crow#1868). Left out until a runner has started the conversation.",
+          "$ref": "#/$defs/harness"
+        },
+        "capabilities": {
+          "description": "From the same session.started, so a snapshot gives a reader that joins late what a live one gets. Left out with harness.",
+          "$ref": "#/$defs/capabilities"
         },
         "last_visited_at": { "$ref": "#/$defs/timestamp" }
       }

@@ -488,6 +488,54 @@ struct AgentEventHubTests {
         await temp.cleanUp()
     }
 
+    @Test("a snapshot carries the session's harness and capabilities, even once its session.started is pruned (crow#1868)")
+    @MainActor
+    func snapshotCarriesHarnessAndCapabilities() async throws {
+        let temp = try TempStore(
+            retention: AgentEventRetention(eventAge: 0, minimumEventsPerSession: 2, receiptAge: 3_600),
+            now: { Date().addingTimeInterval(60) })
+        let session = UUID()
+        let appState = AppState()
+        appState.sessions = [Session(id: session, name: "sdk", kind: .work, agentRuntime: .sdk)]
+        let get = try #require(makeAgentEventsHandlers(store: temp.store, appState: appState)["get-agent-snapshot"])
+        let key = JSONValue.string(session.uuidString)
+        func status(_ snapshot: [String: JSONValue]?) -> [String: JSONValue]? { snapshot?["status"]?.objectValue }
+
+        // Before any runner has started the conversation: neither.
+        try await Self.append(temp.store, session, [Self.notice("queued")])
+        #expect(status(try await get(["session_id": key]))?["harness"] == nil)
+        #expect(status(try await get(["session_id": key]))?["capabilities"] == nil)
+
+        try await Self.append(temp.store, session, [
+            .sessionStarted(AgentRuntimeSessionStarted(conversationID: "c1", harness: .claude, capabilities: .claude)),
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "t1", status: .running)),
+            Self.running("i1", "hello", status: .completed),
+        ])
+        _ = try await temp.store.prune()
+        #expect(try await temp.store.streamMarks(session: session).prunedThrough >= 2, "session.started is gone")
+
+        // A browser that joins now gets them from the subscribe snapshot …
+        let wire = Wire()
+        await Self.subscribe(AgentEventHub(store: temp.store), wire, connection: UUID(), session: session)
+        let subscribed = status(wire.result(id: 1)?["snapshot"]?.objectValue)
+        #expect(subscribed?["harness"]?.stringValue == "claude")
+        #expect(subscribed?["capabilities"] == AgentEventsRPC.json(AgentRuntimeCapabilities.claude))
+        // … and from get-agent-snapshot.
+        let read = status(try await get(["session_id": key]))
+        #expect(read?["harness"]?.stringValue == "claude")
+        #expect(read?["capabilities"] == AgentEventsRPC.json(AgentRuntimeCapabilities.claude))
+
+        // A later start's replace them.
+        try await Self.append(temp.store, session, [
+            .sessionStarted(AgentRuntimeSessionStarted(conversationID: "thr_1", harness: .codex, capabilities: .codex)),
+        ])
+        let codex = status(try await get(["session_id": key]))
+        #expect(codex?["harness"]?.stringValue == "codex")
+        #expect(codex?["capabilities"] == AgentEventsRPC.json(AgentRuntimeCapabilities.codex))
+        #expect(codex?["capabilities"]?.objectValue?["components"]?.objectValue?["supported"] == .bool(false))
+        await temp.cleanUp()
+    }
+
     @Test("a snapshot carries the live tasks and the ended ones its items launched, an ended one without its summary (crow#1698)")
     func snapshotCarriesTasks() async throws {
         let temp = try TempStore()
