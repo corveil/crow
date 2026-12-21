@@ -38,6 +38,8 @@ const epilogue = `
   setHighlightedId(id){ switcherState.highlightedId = id; },
   getIndex(){ return switcherState.index; },
   setSessions(v){ sessions = v; },
+  // crow#1826: session groups behind the threads.groups trial flag.
+  setGroups(on, list){ applySessionGroups(on, list); },
   // Commit calls selectSession(), which drags in routing, the WebSocket and the
   // DOM. Swap it for a recorder so these tests stay about the key handling.
   stubSelectSession(){
@@ -137,6 +139,35 @@ console.log('\ncrow#1813 sidebar order keeps paused sessions:');
   const mru = T.switcherMruOrdered(list, withJobs).map((s) => s.id);
   check('MRU order lists the same sessions as sidebar order',
     mru.slice().sort().join(',') === on.slice().sort().join(','));
+}
+
+// crow#1826: with threads.groups on, the sidebar draws each section's groups
+// (members clustered, group by group) above its ungrouped rows. Sidebar order
+// follows it.
+console.log('\ncrow#1826 sidebar order follows the session groups:');
+{
+  const groups = [{ id: 'g-1', name: 'Threads', origin: 'epic' }, { id: 'g-2', name: 'Release', origin: 'manual' }];
+  const list = [
+    { id: 'loose', kind: 'work', status: 'active' },
+    { id: 'a', kind: 'work', status: 'active', group_id: 'g-1' },
+    { id: 'b', kind: 'work', status: 'active', group_id: 'g-2' },
+    { id: 'c', kind: 'work', status: 'active', group_id: 'g-1' },
+    { id: 'p', kind: 'work', status: 'paused', group_id: 'g-1' },
+    { id: 'p-loose', kind: 'work', status: 'paused' },
+  ];
+  T.setGroups(false, groups);
+  check('flag off: each section in store order, as before',
+    T.switcherSidebarOrdered(list, DEFAULT_INCLUDE).map((s) => s.id).join(',') === 'loose,a,b,c,p,p-loose');
+  T.setGroups(true, groups);
+  const on = T.switcherSidebarOrdered(list, DEFAULT_INCLUDE).map((s) => s.id);
+  check('flag on: in each section, each group\'s members in first-member order, then the ungrouped rows',
+    on.join(',') === 'a,c,b,loose,p,p-loose');
+  check('a group split over two sections stays in each section',
+    on.indexOf('p') > on.indexOf('loose'));
+  T.setGroups(true, []);
+  check('a group_id the groups list doesn\'t name orders as ungrouped',
+    T.switcherSidebarOrdered(list, DEFAULT_INCLUDE).map((s) => s.id).join(',') === 'loose,a,b,c,p,p-loose');
+  T.setGroups(false, []);
 }
 
 // CROW-980: the default is a *sequence*, not a chord — Esc is a prefix key, so

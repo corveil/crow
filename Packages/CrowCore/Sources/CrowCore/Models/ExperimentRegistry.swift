@@ -102,6 +102,23 @@ extension ExperimentSpec {
         scope: .global,
         issue: 1818)
 
+    /// Group sessions in the web sidebar by parent, by epic or by hand, under
+    /// collapsible headings inside each status section (crow#1826). With it
+    /// on, crowd places a session in its parent's group or its ticket's
+    /// epic's group the first time it qualifies, and the sidebar draws the
+    /// headings. Off, the sidebar is as before, and the groups and their
+    /// members are kept for when it is on again. `crow group` works either
+    /// way. Global, like `threads.inbox`: the sidebar is one view of every
+    /// session.
+    public static let threadsGroups = ExperimentSpec(
+        key: "threads.groups",
+        summary: "The sidebar groups sessions by parent, by epic or by hand, under collapsible headings "
+            + "inside each section.",
+        owner: "dhilgaertner",
+        metric: "Sidebar rows on screen with groups collapsed, against open sessions",
+        scope: .global,
+        issue: 1826)
+
     /// Record which session spawned each session, and send it with session
     /// logs to Corveil (crow#1820). Global: the switch is whether crowd
     /// records a parent at all, not a choice any one session makes.
@@ -140,7 +157,7 @@ public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
     public static let all: [ExperimentSpec] = [
         .threadsInbox, .threadsIdlePark, .threadsLineage, .machinesIdentity, .machinesFleet, .sessionAutonomy,
-        .threadsSettle,
+        .threadsSettle, .threadsGroups,
     ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it

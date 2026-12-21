@@ -225,7 +225,9 @@ function switcherSidebarOrdered(list, include) {
   // extra Manager comes with the Settled section instead (crow#1827).
   for (const m of managersInSidebarOrder(eligible)) if (!isSettledRow(m)) out.push(m);
   for (const g of groupSessions(eligible)) {
-    for (const row of g.rows) out.push(row);
+    // Inside a section, the session groups' members come first, group by
+    // group, as the sidebar draws them (crow#1826).
+    for (const row of sectionRowsInGroupOrder(g.rows)) out.push(row);
   }
   return out;
 }

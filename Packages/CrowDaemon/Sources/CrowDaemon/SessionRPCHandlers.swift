@@ -159,7 +159,12 @@ func makeSessionHandlers(
             // `recording`.
             let recording = await RecordingStatusJSON.Context.load(devRoot: devRoot, config: config)
             let largeContext = (config?.contextCompaction ?? ContextCompactionSettings()).effectiveMinContextTokens
-            let (rows, contextSources): ([[String: JSONValue]], [SessionContextReport.Source]) = await MainActor.run {
+            let (rows, contextSources, groups): ([[String: JSONValue]], [SessionContextReport.Source], SessionGroupState) = await MainActor.run {
+                // The sidebar's session groups (crow#1826): place the sessions
+                // that qualify (while `threads.groups` is on) before reading
+                // each row's `group_id`, so a join shows on this poll. Writes
+                // only when something moved.
+                let groups = SessionGroupService(appState: appState, store: store).reconcile(config: config)
                 // One pass per poll. Newest open item wins when more than one
                 // Scratch points at the same Manager (Explore itself is 1:1;
                 // a later `todo link` is the one just attached).
@@ -241,6 +246,8 @@ func makeSessionHandlers(
                     // The session that spawned it (crow#1820), whether or not
                     // that session still exists; null when none was recorded.
                     object["parent_session_id"] = session.parentSessionID.map { .string($0.uuidString) } ?? .null
+                    // Its sidebar group (crow#1826), or null.
+                    object["group_id"] = SessionGroupRPC.rowField(session.id, in: groups)
                     // Gateway traffic + transcript upload. Base URL, key ids/names,
                     // org names and text only — `list-sessions` is remote-readable
                     // (see the ⚠️ REDACTION note on `RecordingStatusJSON`).
@@ -318,7 +325,7 @@ func makeSessionHandlers(
                         SessionInboxTime.inboxAt(for: session, appState: appState))
                     return object
                 }
-                return (rows, contextSources)
+                return (rows, contextSources, groups)
             }
             // Context size (CROW-1493), the same object `get-session` returns.
             // Read here, off the MainActor (#892); a session's transcript is
@@ -331,7 +338,10 @@ func makeSessionHandlers(
                     id.flatMap { contexts[$0] }, largeThreshold: largeContext)
                 return .object(object)
             }
-            return ["sessions": .array(items), "flags": globalFlagsJSON(config)]
+            return [
+                "sessions": .array(items), "flags": globalFlagsJSON(config),
+                "groups": SessionGroupRPC.sidebarJSON(groups),
+            ]
         },
 
         // Terminal-surface ops (rename / (re)launch agent / retry readiness /

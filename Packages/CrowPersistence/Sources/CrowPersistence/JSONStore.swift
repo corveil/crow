@@ -53,6 +53,13 @@ public struct StoreData: Codable, Sendable {
     /// removing every review session of somebody else's PR can't reset its
     /// round budget.
     public var reviewRounds: [String: ReviewRoundLedger]?
+    /// The web sidebar's session groups and where each session sits in them
+    /// (crow#1826). Optional for the same backward-compat reason as
+    /// `hookStates`, and decoded leniently inside (`SessionGroupState`), so a
+    /// bad entry drops that entry, never the store. Read and written through
+    /// `SessionGroupRepository`. A deleted session's membership is pruned by
+    /// the next reconcile (`SessionGroupRules.reconcile`).
+    public var sessionGroups: SessionGroupState?
 
     public init(
         sessions: [Session] = [],
@@ -65,7 +72,8 @@ public struct StoreData: Codable, Sendable {
         managerUsageWeekly: [String: ManagerWeeklyUsage]? = nil,
         attentionSnapshots: [String: SessionAttentionSnapshot]? = nil,
         todos: [TodoItem]? = nil,
-        reviewRounds: [String: ReviewRoundLedger]? = nil
+        reviewRounds: [String: ReviewRoundLedger]? = nil,
+        sessionGroups: SessionGroupState? = nil
     ) {
         self.sessions = sessions
         self.worktrees = worktrees
@@ -78,6 +86,7 @@ public struct StoreData: Codable, Sendable {
         self.attentionSnapshots = attentionSnapshots
         self.todos = todos
         self.reviewRounds = reviewRounds
+        self.sessionGroups = sessionGroups
     }
 }
 

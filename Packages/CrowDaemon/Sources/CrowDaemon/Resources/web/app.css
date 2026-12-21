@@ -166,6 +166,41 @@ body {
   border-radius: 6px; padding: 4px 9px; font-size: 11px; font-weight: 600;
 }
 .bulk-delete:hover { filter: brightness(1.08); }
+.bulk-group {
+  background: none; border: 1px solid var(--border-subtle); color: var(--text-secondary); cursor: pointer;
+  border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 600;
+}
+.bulk-group:hover { color: var(--accent); border-color: var(--accent); }
+
+/* Session groups (crow#1826): a heading inside a status section, over its
+   members, which sit indented under it. Quieter than the section dividers:
+   a name in sentence case, a count, and on a folded heading the most urgent
+   member's pill. */
+.group-heading {
+  display: flex; align-items: center; gap: 4px;
+  margin: 6px 2px 0; padding: 2px 2px 2px 4px; border-radius: 6px;
+  color: var(--text-secondary); font-size: 12px;
+}
+.group-heading:hover { background: var(--accent-soft); }
+.group-toggle {
+  flex: 1 1 auto; display: flex; align-items: center; gap: 6px; min-width: 0;
+  background: none; border: 0; padding: 2px 0; margin: 0; cursor: pointer;
+  color: inherit; font: inherit; text-align: left;
+}
+.group-toggle:hover { color: var(--text-primary); }
+.group-toggle:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.group-name { flex: 0 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-count {
+  flex: 0 0 auto; font-size: 10px; font-variant-numeric: tabular-nums;
+  border: 1px solid var(--border-subtle); border-radius: 8px; padding: 0 6px;
+}
+.group-heading .sdk-pill { flex: 0 1 auto; min-width: 0; font-size: 10px; }
+.group-more {
+  flex: 0 0 auto; background: none; border: 0; border-radius: 5px; padding: 0 6px;
+  color: var(--text-muted); font-size: 14px; line-height: 18px; cursor: pointer;
+}
+.group-more:hover { color: var(--accent); background: var(--accent-soft); }
+.session-row.in-group { margin-left: 12px; }
 
 .session-row {
   position: relative;

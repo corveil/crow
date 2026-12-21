@@ -118,10 +118,13 @@ Print all sessions. Each row includes `is_explore` (`true` when launched with St
 
 Each row also carries `inbox_at` (crow#1819): when the session last came back to you, as ISO 8601 with milliseconds. It is the latest of the session's creation, the last prompt it was sent (for an SDK session, the start of its current run), the end of its latest run and the opening of the request it waits on. The web sidebar sorts by it while the `threads.inbox` trial flag is on ([Working shelf and inbox order](automation.md#working-shelf-and-inbox-order-trial)). Beside `sessions`, `flags` maps each global [trial flag](trial-flags.md) to whether it is on, so the web UI follows `crow flag on|off` within one poll.
 
+Each row carries `group_id` (crow#1826): the [sidebar group](#crow-group-list--create--rename--delete--add--remove) the session is in, or null. Beside `sessions`, `groups` lists every group's `id`, `name` and `origin`, which the web sidebar draws its headings from. Each call first places the sessions that qualify while the `threads.groups` trial flag is on, so `group_id` here and `crow group list` always agree.
+
 ```bash
 crow list-sessions
 crow list-sessions | jq '.sessions | sort_by(.inbox_at) | reverse | .[].name'   # newest first
 crow list-sessions | jq '.flags["threads.inbox"]'
+crow list-sessions | jq '[.sessions[] | select(.group_id != null) | {id, group_id}]'
 ```
 
 ### `crow get-session`
@@ -2043,6 +2046,32 @@ Notes:
 - **`crow flag on`** on a flag that already ran starts a new trial, with a new `started_at` and no verdict. **`crow flag off`** ends the trial; to end it with a record, give the verdict first. Either way a verdict the replaced trial had moves to `earlier_verdicts` (oldest first, the last 20), so the control room still records it in Corveil even when the flag changed before its next run. Earlier verdicts never change whether the flag is on.
 - **`--by`** defaults to the connected Corveil user's name, else this machine's user, so `/crow-record-decisions` can link the Decision to their Person.
 - An unknown key is refused with the list of known keys. A Settings save never writes the `experiments` block.
+
+### `crow group list | create | rename | delete | add | remove`
+
+Sidebar session groups (crow#1826). Inside each status section of the web sidebar, a group draws as a collapsible heading above the section's ungrouped rows, its members under it; a group with members in two sections has a heading in each. A session is in at most one group, and Managers are never grouped. The sidebar draws groups only while the `threads.groups` [trial flag](trial-flags.md) is on (`crow flag on threads.groups`); these verbs work either way, and turning the flag off keeps every group and member for when it is on again.
+
+While the flag is on, crowd also places each session itself, once, the first time it qualifies:
+
+1. **Parent.** A session whose parent is recorded (`parent_session_id`, the `threads.lineage` flag) joins its parent's group: the group the parent is in, else the group already made for that parent, else a new one named after the parent. A work parent joins that new group too; a Manager parent keeps its place among the Managers. The primary Manager doesn't count as a parent, since most work starts there; its sessions go on to the epic rule.
+2. **Epic.** A session whose ticket has an epic (a GitHub sub-issue's parent or a Jira parent) joins that epic's group, made and named after the epic if needed. So a cascade's coders group under their epic even when no parent was recorded.
+
+A session you move out of a group (`remove`, or deleting its group) stays out: no rule places it again. crowd drops the `parent` and `epic` groups left with no members; a group you made stays until you delete it.
+
+```bash
+crow group list                                   # every group: id, name, origin, parent_session_id, epic_key, created_at, member_ids; enabled = the flag
+crow group create --name "Release 0.6"            # an empty group (origin manual)
+crow group add --group 0C0FFEE0-0000-4000-8000-000000000001 --session 6B1C1F6E-1C2B-4E54-9C61-0D7A0E4F1A11 9A0B7F2E-5D41-4C1A-8E2B-3F6D1C0A7B55
+crow group rename --group 0C0FFEE0-0000-4000-8000-000000000001 "Release 0.6.1"
+crow group remove --session 6B1C1F6E-1C2B-4E54-9C61-0D7A0E4F1A11   # out of its group, and kept out
+crow group delete --group 0C0FFEE0-0000-4000-8000-000000000001     # its sessions are ungrouped, and kept out
+```
+
+Notes:
+
+- **`add`** moves a session that is in another group. It is all or nothing: an unknown session, or a Manager, refuses the whole change. `--session` takes several ids (`--session A B` or `--session A --session B`).
+- **`rename`** works on any group. It keeps its origin, so a renamed epic group is still the one that epic's sessions join.
+- In the web sidebar, a row's menu has **Add to group…**, **Move to group…** and **Remove from group**; multi-select's **Group…** adds every ticked session; a heading's menu renames and deletes its group. Each browser remembers which headings are folded. A folded heading shows its member count and its most urgent member's status, and the session you have open stays visible under it. See [Session groups (trial)](automation.md#session-groups-trial).
 
 ### `crow web-diag tail`
 

@@ -22,7 +22,8 @@ enum StaticAssets {
     static let uiJavaScriptFiles = [
         "theme.js", "rpc.js", "web-diag.js", "notifications.js", "session-modals.js",
         "brand-points.js", "brand-particles.js", "sidebar.js", "sidebar-chrome.js",
-        "pr-glyphs.js", "recording-glyphs.js", "session-row.js", "session-menu.js", "switcher.js",
+        "pr-glyphs.js", "recording-glyphs.js", "session-row.js", "session-menu.js", "session-groups.js",
+        "switcher.js",
         "session.js", "session-header.js", "runtime-switch.js", "session-tabs.js", "boards.js", "scorecard-board.js",
         "tickets-board.js", "reviews-board.js", "scratch-board.js", "dispatch-log.js",
         "terminal.js", "message-copy.js", "composer-viewport.js", "chat.js", "agent-stream.js", "agent-timeline.js", "agent-view.js", "agent-history.js", "agent-requests.js", "agent-subagents.js", "agent-tools.js", "agent-background.js", "agent-composer.js", "agent-slash.js", "agent-suggestion.js",
