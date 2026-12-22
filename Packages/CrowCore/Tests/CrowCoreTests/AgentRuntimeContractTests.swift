@@ -37,9 +37,26 @@ import Testing
         // Background shells, Monitors and subagents as tasks, and the turn a
         // task's end wakes (crow#1695).
         "background-tasks",
+        // Codex's turns, from its runner transcripts (crow#1870).
+        "codex-plain-answer",
+        "codex-command",
+        "codex-multi-file-edit",
+        "codex-mcp-call",
+        "codex-web-search",
+        "codex-plan-update",
+        "codex-subagent",
+        "codex-usage-limit",
+        "codex-resume",
         // Claude Code's suggested next message after each turn (crow#1734).
+        // Last: the projection tests play every scenario in one session and
+        // want it to end on a completed turn.
         "prompt-suggestion",
     ]
+
+    /// The harness whose ids a scenario's events carry: `codex-*` are Codex's.
+    static func harness(of scenario: String) -> AgentRuntimeHarness {
+        scenario.hasPrefix("codex-") ? .codex : .claude
+    }
 
     static var fixtureDirectory: URL {
         get throws {
@@ -104,6 +121,8 @@ import Testing
     func scenarioIsAWellFormedStream(_ name: String) throws {
         let events = try Self.events(name)
         let session = try #require(events.first?.sessionID)
+        let harness = Self.harness(of: name).rawValue
+        let item = "item:\(harness):", turnPrefix = "turn:\(harness):", requestPrefix = "request:\(harness):"
         var lastRunnerSeq: Int64 = 0
         var lastAt = ""
         for event in events {
@@ -120,29 +139,29 @@ import Testing
                 lastRunnerSeq = runnerSeq
             }
             switch event.body {
-            case .itemUpserted(let item):
-                #expect(item.itemID.hasPrefix("item:claude:"))
-                #expect(item.turnID.hasPrefix("turn:claude:"))
-                if item.kind == .toolCall {
-                    #expect(item.toolName != nil && item.toolKind != nil && item.input != nil)
+            case .itemUpserted(let upserted):
+                #expect(upserted.itemID.hasPrefix(item))
+                #expect(upserted.turnID.hasPrefix(turnPrefix))
+                if upserted.kind == .toolCall {
+                    #expect(upserted.toolName != nil && upserted.toolKind != nil && upserted.input != nil)
                 }
             case .itemDelta(let delta):
-                #expect(delta.itemID.hasPrefix("item:claude:"))
+                #expect(delta.itemID.hasPrefix(item))
             case .requestOpened(let request), .requestResolved(let request):
-                #expect(request.requestID.hasPrefix("request:claude:"))
+                #expect(request.requestID.hasPrefix(requestPrefix))
             case .turnStarted(let turn):
-                #expect(turn.turnID.hasPrefix("turn:claude:"))
+                #expect(turn.turnID.hasPrefix(turnPrefix))
             case .turnCompleted(let turn):
                 #expect(turn.status.isTerminal)
                 #expect((turn.status == .failed) == (turn.failure != nil))
             case .taskUpdated(let task):
                 #expect(!task.taskID.isEmpty)
-                #expect(task.itemID.map { $0.hasPrefix("item:claude:") } ?? true)
+                #expect(task.itemID.map { $0.hasPrefix(item) } ?? true)
                 // A final snapshot says when the task ended; a live one doesn't.
                 #expect(task.status.isLive == (task.endedAt == nil))
             case .suggestionUpdated(let suggestion):
                 #expect(!suggestion.text.isEmpty && suggestion.text.count <= AgentRuntimeSuggestion.maxTextLength)
-                #expect(suggestion.turnID.map { $0.hasPrefix("turn:claude:") } ?? true)
+                #expect(suggestion.turnID.map { $0.hasPrefix(turnPrefix) } ?? true)
             default:
                 break
             }
@@ -383,6 +402,26 @@ import Testing
         #expect(AgentRuntimeID.item(native: toolUse, harness: .codex) != AgentRuntimeID.item(native: toolUse))
     }
 
+    @Test func codexIdsAreDeterministic() {
+        let thread = "019f3b2a-a001-7000-8000-00000000c0d1"
+        let turn = "019f3b2a-a101-7000-8000-0000000071c0"
+        typealias Codex = AgentRuntimeID.Codex
+
+        #expect(Codex.turn(turnID: turn) == "turn:codex:\(turn)")
+        #expect(Codex.item(threadID: thread, itemID: "call_1") == "item:codex:\(thread):call_1")
+        #expect(Codex.file(threadID: thread, itemID: "call_1", index: 0) == "item:codex:\(thread):call_1")
+        #expect(Codex.file(threadID: thread, itemID: "call_1", index: 2) == "item:codex:\(thread):call_1#2")
+        #expect(Codex.todoList(threadID: thread, turnID: turn) == "item:codex:\(thread):\(turn)#todo_list")
+        #expect(Codex.request(threadID: thread, itemID: "call_1") == "request:codex:\(thread):call_1")
+        #expect(Codex.request(threadID: thread, itemID: "call_1", approvalID: "ap_2") == "request:codex:\(thread):call_1#ap_2")
+        #expect(Codex.request(threadID: thread, itemID: "call_1", approvalID: "") == Codex.request(threadID: thread, itemID: "call_1"))
+
+        // The thread is part of an item's id: a subagent's thread never collides with its parent's.
+        #expect(Codex.item(threadID: thread, itemID: "msg_1") != Codex.item(threadID: "\(thread)-child", itemID: "msg_1"))
+        // Never one of Claude's.
+        #expect(Codex.turn(turnID: turn) != AgentRuntimeID.turn(userMessageUUID: turn))
+    }
+
     @Test func fixtureIdsAreTheDerivedIds() throws {
         // The approval scenario's ids are exactly what AgentRuntimeID builds.
         let events = try Self.events("approval-always-allow")
@@ -392,6 +431,42 @@ import Testing
         #expect(request.requestID == AgentRuntimeID.request(toolUseID: "toolu_01ApproveGit1"))
         #expect(request.itemID == AgentRuntimeID.item(native: "toolu_01ApproveGit1"))
         #expect(request.turnID == AgentRuntimeID.turn(userMessageUUID: "0a1b2c3d-5555-4a6b-8c7d-000000000006"))
+    }
+
+    @Test func codexFixtureIdsAreTheDerivedIds() throws {
+        typealias Codex = AgentRuntimeID.Codex
+        func items(_ name: String) throws -> [AgentRuntimeItem] {
+            try Self.events(name).compactMap { event in
+                if case .itemUpserted(let item) = event.body { return item } else { return nil }
+            }
+        }
+        /// The thread a recording ran on: the session's conversation id.
+        func thread(_ name: String) throws -> String {
+            let started = try Self.events(name).compactMap { event -> AgentRuntimeSessionStarted? in
+                if case .sessionStarted(let started) = event.body { return started } else { return nil }
+            }
+            return try #require(started.first?.conversationID)
+        }
+        // The plan scenario: a turn by Codex's id, the user's item by the
+        // command id crowd sent (the recorder's, scenario 6), the plan by its turn.
+        let planThread = try thread("codex-plan-update")
+        let plan = try items("codex-plan-update")
+        let turnID = try #require(plan.first?.turnID)
+        let turnPrefix = Codex.turn(turnID: "")
+        #expect(turnID.hasPrefix(turnPrefix))
+        let turn = String(turnID.dropFirst(turnPrefix.count))
+        #expect(!turn.isEmpty)
+        #expect(plan.first?.itemID == Codex.item(threadID: planThread, itemID: "0c0de000-1870-4000-8000-000000000060"))
+        #expect(plan.contains { $0.kind == .todoList && $0.itemID == Codex.todoList(threadID: planThread, turnID: turn) })
+        // The edit scenario: one call per file of one patch, the first with
+        // the item's own id, the others numbered.
+        let editThread = try thread("codex-multi-file-edit")
+        let edits = try items("codex-multi-file-edit").filter { $0.toolKind == .fileChange }
+        let first = try #require(edits.first?.itemID)
+        let itemPrefix = Codex.item(threadID: editThread, itemID: "")
+        #expect(first.hasPrefix(itemPrefix))
+        let patch = String(first.dropFirst(itemPrefix.count))
+        #expect(Set(edits.map(\.itemID)) == Set((0..<3).map { Codex.file(threadID: editThread, itemID: patch, index: $0) }))
     }
 
     // MARK: - Capabilities

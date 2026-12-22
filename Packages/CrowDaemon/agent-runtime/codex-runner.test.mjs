@@ -1,0 +1,769 @@
+// node --test — the Codex runner (crow#1870): codex-bridge.mjs drives one
+// `codex app-server` and codex-events.mjs turns what it says into the runtime
+// event contract. The runner transcripts in fixtures/codex/runner/ play
+// through the real bridge and client over the replay peer and must give the
+// `codex-*.json` goldens exactly; the rest runs the bridge over a fake client
+// the test answers by hand. No Codex, no network.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
+import {
+  BRIEF_ENTRY_MAX_BYTES, CODEX_MODE_POLICIES, GATEWAY_KEY_ENV, GATEWAY_SESSION_ENV, GATEWAY_VERSION_ENV, LOAD_TIMEOUT_MS,
+  briefEntries, codexSandboxPolicy, codexStartProblem, codexThreadConfig, codexUserInput, createCodexBridge, upstreamForAccount,
+} from './codex-bridge.mjs';
+import {
+  MAX_HELD_FRAMES, MAX_HELD_KEYS, classifyCodexError, codexIds, codexRateLimits, codexTodos, codexTurnUsage, commandLine,
+  createCodexTranslator, fileChangeOf, unifiedDiffHunks, usageDelta,
+} from './codex-events.mjs';
+import { RPC_ERRORS } from './codex-app-server.mjs';
+import { CODEX_QUESTION_BRIEF } from './question-brief.mjs';
+import { createRunner } from './runner-core.mjs';
+import { createJournal } from './runner-journal.mjs';
+import { CONTRACT_FIXTURES, SESSION_ID, fakeClock, readContractFixture, schemaErrors, uuid } from './fixtures/harness.mjs';
+import { RUNNER_SCENARIOS, playRunnerTranscript, readRunnerTranscript } from './fixtures/codex/runner-harness.mjs';
+import { transcriptSchemaErrors } from './fixtures/codex/schema.mjs';
+
+function assertValid(events) {
+  for (const e of events) {
+    const errors = schemaErrors(e);
+    assert.equal(errors, null, `${e.type} fails schema.json: ${JSON.stringify(errors)}\n${JSON.stringify(e)}`);
+  }
+}
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+async function flush() { for (let i = 0; i < 20; i += 1) await tick(); }
+
+// --- The goldens ---------------------------------------------------------------
+
+test('every runner transcript has a codex-* golden, and every codex-* golden a transcript', () => {
+  const goldens = readdirSync(CONTRACT_FIXTURES).filter((f) => /^codex-.*\.json$/.test(f))
+    .map((f) => f.replace(/^codex-/, '').replace(/\.json$/, '')).sort();
+  assert.deepEqual(RUNNER_SCENARIOS, goldens);
+  // The ticket's scenarios (crow#1870), each one recorded.
+  for (const name of ['plain-answer', 'command', 'multi-file-edit', 'mcp-call', 'web-search', 'plan-update', 'subagent', 'usage-limit', 'resume']) {
+    assert.ok(RUNNER_SCENARIOS.includes(name), name);
+  }
+});
+
+for (const name of RUNNER_SCENARIOS) {
+  test(`codex golden: ${name}`, async () => {
+    const transcript = readRunnerTranscript(name);
+    assert.deepEqual(transcriptSchemaErrors(transcript), [], 'the transcript is Codex\'s protocol');
+    const { events, fatal, player } = await playRunnerTranscript(name, { transcript });
+    assert.equal(player.failure, null);
+    assert.deepEqual(fatal, []);
+    assertValid(events);
+    assert.deepEqual(events, readContractFixture(`codex-${name}.json`));
+  });
+}
+
+test('a golden\'s ids come from the thread id and Codex\'s own ids', () => {
+  for (const name of RUNNER_SCENARIOS) {
+    const events = readContractFixture(`codex-${name}.json`);
+    const thread = events[0].payload.conversation_id;
+    for (const e of events) {
+      const p = e.payload;
+      if (p.turn_id) assert.match(p.turn_id, /^turn:codex:[^:]+$/, `${name}: ${p.turn_id}`);
+      if (p.item_id) assert.match(p.item_id, /^item:codex:[^:]+:[^:]+$/, `${name}: ${p.item_id}`);
+      if (e.type === 'item.upserted' && !p.parent_item_id) assert.ok(p.item_id.startsWith(`item:codex:${thread}:`), `${name}: ${p.item_id}`);
+    }
+    assert.equal(events[0].payload.harness, 'codex');
+    assert.equal(events.filter((e) => e.type === 'session.started').length, 1);
+    assert.equal('cost_usd' in (events.at(-1).payload.usage || {}), false, 'Codex reports no cost');
+  }
+});
+
+test('the usage-limit golden fails its turn as usage_limit with the reset time', () => {
+  const events = readContractFixture('codex-usage-limit.json');
+  const done = events.find((e) => e.type === 'turn.completed');
+  assert.equal(done.payload.status, 'failed');
+  assert.equal(done.payload.failure.class, 'usage_limit');
+  // The reset is the rejected window's, from the rate limits Codex sent with the 429.
+  const limits = events.find((e) => e.type === 'usage.updated' && e.payload.rate_limits).payload.rate_limits;
+  const rejected = limits.find((l) => l.status === 'rejected');
+  assert.equal(done.payload.failure.reset_at, rejected.resets_at);
+  assert.ok(Date.parse(done.payload.failure.reset_at) > Date.parse(done.at), 'the limit resets after the turn ends');
+  assert.ok(events.some((e) => e.type === 'notice' && e.payload.code === 'api_retry'), 'the retry is a notice, not a failure');
+});
+
+test('the subagent golden links its child\'s items to the task call', () => {
+  const events = readContractFixture('codex-subagent.json');
+  const task = events.find((e) => e.type === 'item.upserted' && e.payload.tool_kind === 'task');
+  const children = events.filter((e) => e.payload.parent_item_id === task.payload.item_id);
+  assert.ok(children.length >= 2);
+  assert.ok(children.every((e) => e.payload.turn_id === task.payload.turn_id), 'the child\'s items are the launching turn\'s');
+  const last = events.filter((e) => e.payload.item_id === task.payload.item_id).at(-1);
+  assert.equal(last.payload.status, 'completed');
+  // The task returns the subagent's last message.
+  const answer = children.filter((e) => e.payload.kind === 'assistant_message').at(-1);
+  assert.equal(last.payload.output_text, answer.payload.text);
+});
+
+// --- The translator's pieces ----------------------------------------------------
+
+test('classifyCodexError: usage limits, transport, permission, validation and provider failures', () => {
+  const cases = [
+    [{ message: 'limit', codexErrorInfo: 'usageLimitExceeded' }, 'usage_limit', false],
+    [{ message: 'slow down', codexErrorInfo: 'rateLimitExceeded' }, 'usage_limit', true],
+    [{ message: 'retries ran out', codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } }, 'usage_limit', false],
+    [{ message: 'no route', codexErrorInfo: { httpConnectionFailed: { httpStatusCode: null } } }, 'transport_error', true],
+    [{ message: 'dropped', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } } }, 'provider_error', true],
+    [{ message: 'who are you', codexErrorInfo: 'unauthorized' }, 'permission_error', false],
+    [{ message: 'forbidden', codexErrorInfo: { other: { httpStatusCode: 403 } } }, 'permission_error', false],
+    [{ message: 'too long', codexErrorInfo: 'contextWindowExceeded' }, 'validation_error', false],
+    [{ message: 'busy', codexErrorInfo: 'serverOverloaded' }, 'provider_error', true],
+    [{ message: 'what' }, 'unknown', undefined],
+  ];
+  for (const [error, cls, retryable] of cases) {
+    const failure = classifyCodexError(error, { resetAt: '2026-12-20T17:24:00.000Z' });
+    assert.equal(failure.class, cls, JSON.stringify(error));
+    assert.equal(failure.retryable, retryable, JSON.stringify(error));
+    assert.equal('reset_at' in failure, cls === 'usage_limit');
+  }
+  const detailed = classifyCodexError({ message: 'short', additionalDetails: 'the long story', codexErrorInfo: 'badRequest' });
+  assert.deepEqual(detailed, { class: 'validation_error', message: 'the long story', code: 'badRequest', retryable: false });
+  assert.equal(classifyCodexError(null).message, 'The turn failed.');
+});
+
+test('usageDelta counts each update once, and starts over when the total goes down', () => {
+  const update = (total, last) => ({ total: { inputTokens: total, cachedInputTokens: 0, outputTokens: total / 10, reasoningOutputTokens: 0, totalTokens: total * 1.1 },
+    last: { inputTokens: last, cachedInputTokens: 0, outputTokens: last / 10, reasoningOutputTokens: 0, totalTokens: last * 1.1 } });
+  const first = usageDelta(null, update(1000, 1000));
+  assert.equal(first.delta.input, 1000);
+  const again = usageDelta(first.total, update(1000, 1000));
+  assert.equal(again.delta.input, 0, 'the same update twice adds nothing');
+  const more = usageDelta(again.total, update(1500, 500));
+  assert.equal(more.delta.input, 500);
+  const restarted = usageDelta(more.total, update(300, 300));
+  assert.equal(restarted.delta.input, 300, 'a smaller total (a new process) takes the update\'s own last');
+  assert.deepEqual(codexTurnUsage({ input: 900, cached: 1200, cacheWrite: 0, output: 50, reasoning: 80 }),
+    { total_input_tokens: 900, output_tokens: 50, cache_read_input_tokens: 900, reasoning_output_tokens: 50 });
+  assert.deepEqual(codexTurnUsage(null), { total_input_tokens: 0, output_tokens: 0 });
+});
+
+test('a file change becomes a contract file_change: a unified diff\'s hunks, whole files for an add or a delete', () => {
+  const diff = ['diff --git a/x b/x', '--- a/x', '+++ b/x', '@@ -1,3 +1,3 @@', ' a', '-b', '+B', '', '\\ No newline at end of file', '@@ -10 +10,2 @@', ' j', '+k'].join('\n');
+  assert.deepEqual(unifiedDiffHunks(diff), [
+    { old_start: 1, old_lines: 3, new_start: 1, new_lines: 3, lines: [' a', '-b', '+B', ' '] },
+    { old_start: 10, old_lines: 1, new_start: 10, new_lines: 2, lines: [' j', '+k'] },
+  ]);
+  const added = fileChangeOf({ path: '/w/new.ts', kind: { type: 'add' }, diff: 'one\ntwo\n' });
+  assert.deepEqual(added.input, { file_path: '/w/new.ts', kind: 'add' });
+  assert.deepEqual(added.result, { type: 'file_change', change: 'create', file_path: '/w/new.ts',
+    hunks: [{ old_start: 0, old_lines: 0, new_start: 1, new_lines: 2, lines: ['+one', '+two'] }] });
+  const gone = fileChangeOf({ path: '/w/old.ts', kind: { type: 'delete' }, diff: 'x\n' });
+  assert.equal(gone.result.change, 'update');
+  assert.deepEqual(gone.result.hunks[0].lines, ['-x']);
+  const moved = fileChangeOf({ path: '/w/a.ts', kind: { type: 'update', move_path: '/w/b.ts' }, diff: '@@ -1 +1 @@\n-a\n+b\n' });
+  assert.deepEqual(moved.input, { file_path: '/w/b.ts', kind: 'update', moved_from: '/w/a.ts' });
+  assert.equal(moved.result.file_path, '/w/b.ts');
+  assert.equal(fileChangeOf({ path: '/w/c', kind: { type: 'update' }, diff: 'Binary files differ' }).result.diff_unavailable, true);
+});
+
+test('commandLine shows the command, not the shell that ran it', () => {
+  assert.equal(commandLine({ command: "/bin/zsh -lc 'git status'" }), 'git status');
+  assert.equal(commandLine({ command: "bash -c 'echo '\\''hi'\\'''" }), "echo 'hi'");
+  assert.equal(commandLine({ command: '/bin/zsh -lc ls', commandActions: [{ type: 'listFiles', command: 'ls -la' }] }), 'ls -la');
+  assert.equal(commandLine({ command: 'make test' }), 'make test');
+});
+
+test('codexRateLimits names windows by length and rejects at 100 %', () => {
+  assert.deepEqual(codexRateLimits({
+    limitId: 'codex', primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: 1797787440 },
+    secondary: { usedPercent: 41.5, windowDurationMins: 10080, resetsAt: null },
+  }), [
+    { window: 'five_hour', status: 'rejected', used_percent: 100, resets_at: '2026-12-20T17:24:00.000Z' },
+    { window: 'seven_day', status: 'allowed', used_percent: 41.5 },
+  ]);
+  assert.deepEqual(codexRateLimits({ limitId: 'gpt-x', primary: { usedPercent: 3, windowDurationMins: 60 } }),
+    [{ window: 'gpt-x:1_hour', status: 'allowed', used_percent: 3 }]);
+  assert.deepEqual(codexRateLimits(null), []);
+  assert.deepEqual(codexTodos([{ step: ' Read ', status: 'inProgress' }, { step: '', status: 'weird' }]),
+    [{ content: 'Read', status: 'in_progress' }, { content: 'Step 2', status: 'pending' }]);
+});
+
+function translatorFixture() {
+  const clock = fakeClock(Date.parse('2026-12-20T16:00:00.000Z'));
+  const events = [];
+  const t = createCodexTranslator({ sessionId: SESSION_ID, emit: (e) => events.push(e), clock });
+  return { t, clock, events };
+}
+
+const THREAD = '019f3b2a-0000-7000-8000-0000000000aa';
+const note = (t, method, params) => t.notification(method, { threadId: THREAD, ...params });
+
+test('frames that come before their turn is known are held, then go out in it', () => {
+  const { t, events } = translatorFixture();
+  note(t, 'turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  assert.equal(events.length, 0, 'nothing before session.started');
+  t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.171.0' });
+  const message = t.userMessage({ commandId: uuid(1), text: 'hi', images: [], delivery: 'start', wait: false });
+  t.expectTurn(message);
+  // An item of a turn the translator hasn't seen start yet.
+  note(t, 'item/started', { turnId: 'T2', item: { type: 'agentMessage', id: 'msg_1', text: '' } });
+  assert.equal(events.filter((e) => e.payload.item_id === codexIds.item(THREAD, 'msg_1')).length, 0);
+  note(t, 'item/completed', { turnId: 'T2', item: { type: 'agentMessage', id: 'msg_1', text: 'Hello.' } });
+  note(t, 'turn/started', { turn: { id: 'T2', status: 'inProgress' } });
+  const reply = events.filter((e) => e.payload.item_id === codexIds.item(THREAD, 'msg_1'));
+  assert.ok(reply.length >= 1, 'the held item went out once its turn started');
+  assert.equal(reply.at(-1).payload.turn_id, codexIds.turn('T2'));
+  assert.equal(reply.at(-1).payload.text, 'Hello.');
+  assertValid(events);
+});
+
+test('resending a native event upserts the same row', () => {
+  const { t, events } = translatorFixture();
+  t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.171.0' });
+  const message = t.userMessage({ commandId: uuid(2), text: 'go', images: [], delivery: 'start', wait: false });
+  t.expectTurn(message);
+  note(t, 'turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  const done = { turnId: 'T1', item: { type: 'commandExecution', id: 'call_1', command: 'ls', cwd: '/w', status: 'completed', aggregatedOutput: 'a\n', exitCode: 0, commandActions: [] } };
+  note(t, 'item/completed', done);
+  note(t, 'item/completed', done);
+  const rows = events.filter((e) => e.type === 'item.upserted' && e.payload.kind === 'tool_call');
+  assert.ok(rows.length >= 1);
+  assert.deepEqual(new Set(rows.map((e) => e.payload.item_id)), new Set([codexIds.item(THREAD, 'call_1')]));
+  assert.equal(rows.at(-1).payload.tool_name, 'shell');
+  assert.equal(rows.at(-1).payload.status, 'completed');
+  note(t, 'turn/completed', { turn: { id: 'T1', status: 'completed' } });
+  note(t, 'turn/completed', { turn: { id: 'T1', status: 'completed' } });
+  assert.equal(events.filter((e) => e.type === 'turn.completed').length, 1);
+  assertValid(events);
+});
+
+test('a subagent is one task call, from a spawnAgent call or its started activity', () => {
+  const { t, events } = translatorFixture();
+  t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.171.0' });
+  t.expectTurn(t.userMessage({ commandId: uuid(5), text: 'go', images: [], delivery: 'start', wait: false }));
+  note(t, 'turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  const CHILD = '019f3b2a-0000-7000-8000-0000000000bb';
+  // A child's frame before Codex names its thread: held for the task call.
+  t.notification('item/started', { threadId: CHILD, turnId: 'C1', item: { type: 'commandExecution', id: 'exec-1', command: 'ls', cwd: '/w', status: 'inProgress', commandActions: [] } });
+  const activity = (kind, id) => ({ turnId: 'T1', item: { type: 'subAgentActivity', id, kind, agentThreadId: CHILD, agentPath: '/root/lister', model: 'm' } });
+  // A Codex with both: the spawnAgent call and its activity share an id.
+  note(t, 'item/started', { turnId: 'T1', item: { type: 'collabAgentToolCall', id: 'call_spawn', tool: 'spawnAgent', status: 'inProgress', senderThreadId: THREAD, receiverThreadIds: [], prompt: 'List the files.', agentsStates: {} } });
+  note(t, 'item/started', activity('started', 'call_spawn'));
+  note(t, 'item/completed', activity('started', 'call_spawn'));
+  const taskId = codexIds.item(THREAD, 'call_spawn');
+  const tasks = events.filter((e) => e.type === 'item.upserted' && e.payload.tool_kind === 'task');
+  assert.deepEqual(new Set(tasks.map((e) => e.payload.item_id)), new Set([taskId]), 'one task call');
+  assert.equal(tasks.at(-1).payload.status, 'running', 'the started activity completing doesn\'t end the task');
+  assert.equal(tasks.at(-1).payload.input.prompt, 'List the files.', 'the spawnAgent call keeps its input');
+  const held = events.filter((e) => e.payload.item_id === codexIds.item(CHILD, 'exec-1'));
+  assert.equal(held.at(-1).payload.parent_item_id, taskId, 'the held child frame went out under the task');
+  t.notification('item/completed', { threadId: CHILD, turnId: 'C1', item: { type: 'agentMessage', id: 'msg_c', text: 'Two files.' } });
+  note(t, 'item/started', activity('completed', 'subagent-completed-1'));
+  const last = events.filter((e) => e.payload.item_id === taskId).at(-1);
+  assert.equal(last.payload.status, 'completed');
+  assert.equal(last.payload.output_text, 'Two files.', 'the task returns the subagent\'s last message');
+  assert.equal(events.filter((e) => e.payload.item_id === codexIds.item(THREAD, 'subagent-completed-1')).length, 0, 'a later activity makes no row');
+  assertValid(events);
+});
+
+test('an interrupted command says so in its result', () => {
+  const { t, events } = translatorFixture();
+  t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.171.0' });
+  t.expectTurn(t.userMessage({ commandId: uuid(3), text: 'go', images: [], delivery: 'start', wait: false }));
+  note(t, 'turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  note(t, 'item/started', { turnId: 'T1', item: { type: 'commandExecution', id: 'call_9', command: 'sleep 60', cwd: '/w', status: 'inProgress', commandActions: [] } });
+  note(t, 'item/commandExecution/outputDelta', { turnId: 'T1', itemId: 'call_9', delta: 'zzz' });
+  t.interruptRequested();
+  note(t, 'turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
+  const last = events.filter((e) => e.payload.item_id === codexIds.item(THREAD, 'call_9')).at(-1);
+  assert.equal(last.payload.status, 'interrupted');
+  assert.deepEqual(last.payload.result, { type: 'command', stdout: 'zzz', stderr: '', interrupted: true });
+  assert.equal(events.find((e) => e.type === 'turn.completed').payload.status, 'interrupted');
+  assertValid(events);
+});
+
+test('the held frames are bounded, per turn and in turns', () => {
+  const { t } = translatorFixture();
+  t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.171.0' });
+  for (let i = 0; i < MAX_HELD_FRAMES * 3; i += 1) {
+    note(t, 'item/agentMessage/delta', { turnId: 'T-never', itemId: `msg_${i}`, delta: 'x' });
+  }
+  assert.equal(t.held.heldFrames, MAX_HELD_FRAMES);
+  for (let i = 0; i < MAX_HELD_KEYS * 2; i += 1) {
+    note(t, 'item/agentMessage/delta', { turnId: `T-other-${i}`, itemId: 'msg', delta: 'x' });
+  }
+  assert.equal(t.held.heldKeys, MAX_HELD_KEYS);
+});
+
+// --- The bridge's own pieces ----------------------------------------------------
+
+test('the mode table and the turn\'s sandbox', () => {
+  assert.deepEqual(Object.keys(CODEX_MODE_POLICIES), ['plan', 'default', 'acceptEdits', 'auto', 'dontAsk']);
+  assert.equal(CODEX_MODE_POLICIES.auto.approvalsReviewer, 'auto_review');
+  assert.equal(CODEX_MODE_POLICIES.dontAsk.approvalPolicy, 'never');
+  assert.deepEqual(codexSandboxPolicy('plan', { writable_roots: ['/x'] }), { type: 'readOnly' });
+  assert.deepEqual(codexSandboxPolicy('default', {
+    writable_roots: ['/cache', 'relative/dir', 7], network_access: true, exclude_slash_tmp: true, exclude_tmpdir_env_var: 'yes',
+  }), { type: 'workspaceWrite', writableRoots: ['/cache'], networkAccess: true, excludeSlashTmp: true, excludeTmpdirEnvVar: false });
+  assert.deepEqual(codexSandboxPolicy('nonsense'), { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeSlashTmp: false, excludeTmpdirEnvVar: false });
+});
+
+test('the thread config hides the gateway key from commands and routes through the gateway', () => {
+  assert.deepEqual(codexThreadConfig({ exclude: ['AWS_*'] }), { 'shell_environment_policy.exclude': ['AWS_*', GATEWAY_KEY_ENV] });
+  assert.deepEqual(codexThreadConfig({ exclude: [GATEWAY_KEY_ENV] }), { 'shell_environment_policy.exclude': [GATEWAY_KEY_ENV] });
+  const config = codexThreadConfig({ gateway: { base_url: 'https://gw.example.test/v1' }, upstream: 'openai_api' });
+  assert.equal(config.model_provider, 'crow-corveil');
+  assert.deepEqual(config['model_providers.crow-corveil'], {
+    name: 'Corveil', base_url: 'https://gw.example.test/v1', wire_api: 'responses', requires_openai_auth: true,
+    http_headers: { 'X-Corveil-Upstream': 'openai_api' },
+    env_http_headers: { 'X-Corveil-Key': GATEWAY_KEY_ENV, 'X-Crow-Version': GATEWAY_VERSION_ENV, 'X-Crow-Session': GATEWAY_SESSION_ENV },
+  });
+  // Crow's MCP servers ride the same map, as config.toml tables.
+  const linear = { command: '/usr/local/bin/linear-mcp', args: ['--stdio'], env: { LINEAR_WORKSPACE: 'acme' } };
+  assert.deepEqual(codexThreadConfig({ mcpServers: { linear, junk: 'nope' } }), {
+    'shell_environment_policy.exclude': [GATEWAY_KEY_ENV], 'mcp_servers.linear': linear,
+  });
+  assert.equal(upstreamForAccount({ account: { type: 'apiKey' } }), 'openai_api');
+  assert.equal(upstreamForAccount({ account: { type: 'chatgpt' } }), 'chatgpt_codex');
+  assert.equal(upstreamForAccount({ account: null }), 'chatgpt_codex');
+});
+
+test('codexStartProblem checks the effort, the model and the gateway, and refuses Claude Code\'s options', () => {
+  const env = { [GATEWAY_KEY_ENV]: 'sk-citadel-TESTTESTTEST' };
+  assert.equal(codexStartProblem({ effort: 'xhigh', model: 'gpt-x' }, {}), null);
+  assert.match(codexStartProblem({ effort: 'Very High' }, {}), /unknown effort/);
+  assert.match(codexStartProblem({ model: '' }, {}), /options.model/);
+  assert.equal(codexStartProblem({ gateway: { base_url: 'https://gw.example.test/v1', upstream: 'auto' } }, env), null);
+  assert.match(codexStartProblem({ gateway: { base_url: 'https://gw.example.test/v1' } }, {}), /key isn't in the runner's environment/);
+  assert.match(codexStartProblem({ gateway: { base_url: 'ftp://gw' } }, env), /base_url/);
+  assert.match(codexStartProblem({ gateway: { base_url: 'https://gw', upstream: 'anthropic' } }, env), /upstream must be one of/);
+  assert.match(codexStartProblem({ setting_sources: ['user'] }, {}), /Claude Code's; Codex doesn't take it/);
+  assert.equal(codexStartProblem({ mcp_servers: { crow: { command: '/bin/crow-mcp' }, docs: { url: 'https://mcp.example.test' } } }, {}), null);
+  assert.match(codexStartProblem({ mcp_servers: ['crow'] }, {}), /must map a name/);
+  assert.match(codexStartProblem({ mcp_servers: { 'a.b': { command: 'x' } } }, {}), /isn't a server name/);
+  assert.match(codexStartProblem({ mcp_servers: { crow: {} } }, {}), /needs a command or a url/);
+});
+
+test('briefEntries splits under the cap at a paragraph and loses nothing', () => {
+  const para = `${'word '.repeat(150).trim()}\n\n`;
+  const text = para.repeat(12) + 'é'.repeat(3000);
+  const entries = briefEntries(text);
+  const values = Object.values(entries);
+  assert.ok(values.length > 2);
+  assert.deepEqual(Object.keys(entries).slice(0, 2), ['crow_brief_01', 'crow_brief_02']);
+  for (const v of values) {
+    assert.equal(v.kind, 'application');
+    assert.ok(Buffer.byteLength(v.value, 'utf8') <= BRIEF_ENTRY_MAX_BYTES);
+  }
+  assert.equal(values.map((v) => v.value).join(''), text);
+  assert.ok(values[0].value.endsWith('\n\n'), 'cut at a paragraph');
+  assert.deepEqual(briefEntries(''), {});
+});
+
+test('a message\'s images go to Codex as data URLs', () => {
+  assert.deepEqual(codexUserInput([
+    { type: 'text', text: 'look' },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } },
+  ]), [
+    { type: 'text', text: 'look', text_elements: [] },
+    { type: 'image', url: 'data:image/png;base64,iVBORw0KGgo=' },
+  ]);
+});
+
+// --- The bridge over a fake app-server -----------------------------------------
+
+/**
+ * Stand-ins for codex-app-server.mjs clients: each records what it was sent
+ * and answers from `answers` (`method → (params, client) => result`, which may
+ * throw or return a promise). `notify` and `ask` play Codex's side, `die`
+ * ends it as a crash would.
+ */
+function fakeCodex(answers = {}) {
+  const clients = [];
+  let turns = 0;
+  const defaults = {
+    'config/read': () => ({ config: {} }),
+    'account/read': () => ({ account: { type: 'chatgpt' }, requiresOpenaiAuth: true }),
+    'thread/start': (p) => ({ thread: { id: THREAD }, model: 'gpt-test', reasoningEffort: 'medium', cwd: p.cwd, modelProvider: 'openai' }),
+    'thread/resume': (p) => ({ thread: { id: p.threadId }, model: 'gpt-test', reasoningEffort: 'medium', cwd: p.cwd, modelProvider: 'openai' }),
+    'turn/start': () => { turns += 1; return { turn: { id: `T${turns}`, status: 'inProgress', items: [] } }; },
+    'turn/interrupt': () => ({}),
+  };
+  function spawn(opts) {
+    const terminated = [];
+    let onNote = null;
+    let onRequest = null;
+    const c = {
+      opts, sent: [], retired: null, closed: false, version: '0.171.0',
+      initialize() {
+        c.sent.push(['initialize', null]);
+        if (answers.initialize) return answers.initialize(c);
+        return Promise.resolve({ codexVersion: c.version });
+      },
+      request(method, params) {
+        c.sent.push([method, params]);
+        try {
+          const answer = (answers[method] || defaults[method] || (() => { throw new Error(`no answer for ${method}`); }))(params, c);
+          return Promise.resolve(answer);
+        } catch (e) {
+          return Promise.reject(e);
+        }
+      },
+      onNotification(_m, fn) { onNote = fn; },
+      handleRequest(_m, fn) { onRequest = fn; },
+      onTerminated(fn) { terminated.push(fn); },
+      retire(reason) { c.retired = reason; for (const fn of terminated.splice(0)) fn(Object.assign(new Error(`retired: ${reason}`), { kind: 'retired' })); },
+      close() { c.closed = true; for (const fn of terminated.splice(0)) fn(null); return Promise.resolve(); },
+      notify(method, params) { onNote({ threadId: THREAD, ...params }, { method, params }); },
+      ask(method, params) { return onRequest(params, { id: 1, method }); },
+      die(message) { for (const fn of terminated.splice(0)) fn(Object.assign(new Error(message), { kind: 'exited' })); },
+      params(method) { return c.sent.filter(([m]) => m === method).map(([, p]) => p); },
+      methods() { return c.sent.map(([m]) => m); },
+    };
+    clients.push(c);
+    return c;
+  }
+  return { spawn, clients, get last() { return clients.at(-1); } };
+}
+
+function makeBridge({ answers, options = {}, env = {} } = {}) {
+  const codex = fakeCodex(answers);
+  const clock = fakeClock(Date.parse('2026-12-20T16:00:00.000Z'));
+  const events = [];
+  const fatal = [];
+  const bridge = createCodexBridge({
+    sessionId: SESSION_ID, emit: (e) => events.push(e), spawnAppServer: codex.spawn, env, clock,
+    onFatal: (why) => fatal.push(why), crowVersion: '1.2.3',
+    options: { cwd: '/work/acme', binary: '/opt/codex/bin/codex', resume: null, permissionMode: 'default', model: null, effort: null, gateway: null, ...options },
+  });
+  const turnOf = (n) => events.filter((e) => e.type.startsWith('turn.') && e.payload.turn_id === codexIds.turn(`T${n}`));
+  return { bridge, codex, clock, events, fatal, turnOf };
+}
+
+const message = (bridge, n, text = `message ${n}`) => bridge.handle({ op: 'message', command_id: uuid(n), text });
+const runTurn = (codex, n) => {
+  codex.last.notify('turn/started', { turn: { id: `T${n}`, status: 'inProgress' } });
+  codex.last.notify('turn/completed', { turn: { id: `T${n}`, status: 'completed' } });
+};
+
+test('a start loads the thread read-only, and each turn carries the mode\'s policy, the model, the effort and the brief', async () => {
+  const { bridge, codex, events } = makeBridge({ answers: {
+    'config/read': () => ({ config: {
+      sandbox_workspace_write: { writable_roots: ['/home/u/.cache/acme'], network_access: true },
+      shell_environment_policy: { inherit: 'all', exclude: ['AWS_*'] },
+    } }),
+  } });
+  await bridge.load();
+  const c = codex.last;
+  assert.equal(c.opts.codexPath, '/opt/codex/bin/codex');
+  assert.equal(c.opts.cwd, '/work/acme');
+  assert.deepEqual(c.methods(), ['initialize', 'config/read', 'thread/start']);
+  assert.deepEqual(c.params('config/read')[0], { cwd: '/work/acme', includeLayers: false });
+  assert.deepEqual(c.params('thread/start')[0], {
+    cwd: '/work/acme', approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: 'read-only',
+    config: { 'shell_environment_policy.exclude': ['AWS_*', GATEWAY_KEY_ENV] },
+  });
+  const started = events.find((e) => e.type === 'session.started');
+  assert.equal(started.payload.harness, 'codex');
+  assert.equal(started.payload.conversation_id, THREAD);
+  assert.equal(started.payload.harness_version, '0.171.0');
+  assert.equal(started.payload.model, 'gpt-test');
+  assert.equal(bridge.conversationId, THREAD);
+
+  assert.equal(message(bridge, 1), null);
+  await flush();
+  const [first] = c.params('turn/start');
+  assert.equal(first.threadId, THREAD);
+  assert.equal(first.clientUserMessageId, uuid(1));
+  assert.deepEqual(first.input, [{ type: 'text', text: 'message 1', text_elements: [] }]);
+  assert.equal(first.approvalPolicy, 'on-request');
+  assert.equal(first.approvalsReviewer, 'user');
+  assert.deepEqual(first.sandboxPolicy, { type: 'workspaceWrite', writableRoots: ['/home/u/.cache/acme'], networkAccess: true, excludeSlashTmp: false, excludeTmpdirEnvVar: false });
+  assert.equal(first.model, 'gpt-test', 'an explicit model, the one the thread loaded with');
+  assert.equal(first.effort, 'medium');
+  const brief = Object.values(first.additionalContext);
+  assert.ok(brief.length >= 1);
+  for (const entry of brief) {
+    assert.equal(entry.kind, 'application');
+    assert.ok(Buffer.byteLength(entry.value, 'utf8') <= BRIEF_ENTRY_MAX_BYTES);
+  }
+  const briefText = brief.map((e) => e.value).join('');
+  assert.ok(briefText.startsWith(CODEX_QUESTION_BRIEF));
+  assert.match(briefText, /Permission mode/);
+  runTurn(codex, 1);
+
+  // The same brief isn't sent again.
+  message(bridge, 2);
+  await flush();
+  assert.equal('additionalContext' in c.params('turn/start')[1], false);
+  runTurn(codex, 2);
+
+  // A new mode is a new policy, and a new brief.
+  bridge.setOptions({ permission_mode: 'plan', model: 'gpt-other', effort: 'high' });
+  message(bridge, 3);
+  await flush();
+  const third = c.params('turn/start')[2];
+  assert.equal(third.approvalPolicy, 'untrusted');
+  assert.deepEqual(third.sandboxPolicy, { type: 'readOnly' });
+  assert.equal(third.model, 'gpt-other');
+  assert.equal(third.effort, 'high');
+  assert.ok(third.additionalContext);
+  assert.notEqual(Object.values(third.additionalContext).map((e) => e.value).join(''), briefText);
+  runTurn(codex, 3);
+  assertValid(events);
+  await bridge.close();
+  assert.equal(c.closed, true);
+});
+
+test('a gateway session routes through crow-corveil: the upstream from the account, the key only in the environment', async () => {
+  const env = { PATH: '/bin', [GATEWAY_KEY_ENV]: 'sk-citadel-TESTTESTTEST', CROW_SESSION_ID: 'another-session' };
+  const { bridge, codex } = makeBridge({
+    env, options: { gateway: { base_url: 'https://gw.example.test/v1', upstream: 'auto' } },
+    answers: { 'account/read': () => ({ account: { type: 'apiKey' }, requiresOpenaiAuth: true }) },
+  });
+  await bridge.load();
+  const c = codex.last;
+  assert.deepEqual(c.methods(), ['initialize', 'config/read', 'account/read', 'thread/start']);
+  assert.deepEqual(c.params('account/read')[0], { refreshToken: false });
+  const { config } = c.params('thread/start')[0];
+  assert.equal(config.model_provider, 'crow-corveil');
+  assert.equal(config['model_providers.crow-corveil'].http_headers['X-Corveil-Upstream'], 'openai_api');
+  assert.equal(c.opts.env[GATEWAY_KEY_ENV], 'sk-citadel-TESTTESTTEST', 'Codex reads the key from its environment');
+  assert.equal(c.opts.env[GATEWAY_SESSION_ENV], SESSION_ID);
+  assert.equal(c.opts.env[GATEWAY_VERSION_ENV], '1.2.3');
+  assert.equal(JSON.stringify(c.sent).includes('sk-citadel'), false, 'the key is never in what Crow sends Codex');
+  await bridge.close();
+
+  // A fixed upstream needs no account.
+  const fixed = makeBridge({ env, options: { gateway: { base_url: 'https://gw.example.test/v1', upstream: 'chatgpt_codex' } } });
+  await fixed.bridge.load();
+  assert.deepEqual(fixed.codex.last.methods(), ['initialize', 'config/read', 'thread/start']);
+  assert.equal(fixed.codex.last.params('thread/start')[0].config['model_providers.crow-corveil'].http_headers['X-Corveil-Upstream'], 'chatgpt_codex');
+  await fixed.bridge.close();
+});
+
+test('a resume loads the stored thread without its turns, and fails loudly rather than start a new one', async () => {
+  const { bridge, codex } = makeBridge({ options: { resume: THREAD, model: 'gpt-pinned' } });
+  await bridge.load();
+  assert.deepEqual(codex.last.params('thread/resume')[0], {
+    threadId: THREAD, cwd: '/work/acme', approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: 'read-only',
+    config: { 'shell_environment_policy.exclude': [GATEWAY_KEY_ENV] }, model: 'gpt-pinned', excludeTurns: true,
+  });
+  await bridge.close();
+
+  const lost = makeBridge({ options: { resume: THREAD }, answers: { 'thread/resume': () => { throw new Error('no rollout found for thread id'); } } });
+  await assert.rejects(lost.bridge.load(), new RegExp(`Codex couldn't resume conversation ${THREAD}: no rollout found`));
+  assert.equal(lost.codex.last.params('thread/start').length, 0, 'never a new thread in its place');
+  assert.ok(lost.codex.last.retired);
+  assert.equal(lost.events.length, 0);
+});
+
+test('a load that hangs gives up inside crowd\'s command wait', async () => {
+  const { bridge, codex, clock } = makeBridge({ answers: { initialize: () => new Promise(() => {}) } });
+  const loading = bridge.load();
+  await flush();
+  clock.advance(LOAD_TIMEOUT_MS);
+  await assert.rejects(loading, /didn't load the conversation in 25 s/);
+  assert.ok(codex.last.retired);
+  assert.ok(LOAD_TIMEOUT_MS < 30_000);
+});
+
+test('a turn/start Codex refuses fails the message\'s own turn', async () => {
+  const { bridge, events } = makeBridge({ answers: { 'turn/start': () => { throw new Error('model gpt-nope does not exist'); } } });
+  await bridge.load();
+  message(bridge, 1);
+  await flush();
+  const done = events.find((e) => e.type === 'turn.completed');
+  assert.equal(done.payload.status, 'failed');
+  assert.equal(done.payload.failure.code, 'turn_start_failed');
+  assert.match(done.payload.failure.message, /gpt-nope/);
+  const user = events.filter((e) => e.payload.item_id === codexIds.item(THREAD, uuid(1)));
+  assert.equal(user[0].payload.kind, 'user_message');
+  assert.equal(bridge.translator.openTurnId, null);
+  assertValid(events);
+});
+
+test('messages sent while a turn runs wait, shown queued, and run in order', async () => {
+  const { bridge, codex, events } = makeBridge();
+  await bridge.load();
+  message(bridge, 1);
+  await flush();
+  codex.last.notify('turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  message(bridge, 2);
+  await flush();
+  assert.equal(codex.last.params('turn/start').length, 1);
+  const queued = events.find((e) => e.payload.item_id === codexIds.item(THREAD, uuid(2)));
+  assert.equal(queued.payload.status, 'pending');
+  assert.equal(queued.payload.delivery, 'queue');
+  assert.equal(bridge.waitingMessages, 1);
+  codex.last.notify('turn/completed', { turn: { id: 'T1', status: 'completed' } });
+  await flush();
+  assert.equal(codex.last.params('turn/start').length, 2);
+  assert.equal(codex.last.params('turn/start')[1].clientUserMessageId, uuid(2));
+  runTurn(codex, 2);
+  assertValid(events);
+});
+
+test('an app-server that dies mid-turn fails the turn naming its stderr, and the session ends', async () => {
+  const { bridge, codex, events, fatal } = makeBridge();
+  await bridge.load();
+  message(bridge, 1);
+  await flush();
+  codex.last.notify('turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  codex.last.notify('item/started', { turnId: 'T1', item: { type: 'commandExecution', id: 'call_1', command: 'make', cwd: '/work/acme', status: 'inProgress', commandActions: [] } });
+  message(bridge, 2);
+  await flush();
+  const why = "Codex app-server exited with code 101: thread 'main' panicked at core/src/codex.rs:88";
+  codex.last.die(why);
+  const done = events.find((e) => e.type === 'turn.completed');
+  assert.equal(done.payload.status, 'failed');
+  assert.equal(done.payload.failure.class, 'transport_error');
+  assert.match(done.payload.failure.message, /panicked at core\/src\/codex\.rs/);
+  const command = events.filter((e) => e.payload.item_id === codexIds.item(THREAD, 'call_1')).at(-1);
+  assert.equal(command.payload.status, 'interrupted');
+  const waiting = events.filter((e) => e.payload.item_id === codexIds.item(THREAD, uuid(2))).at(-1);
+  assert.equal(waiting.payload.status, 'cancelled');
+  const exited = events.find((e) => e.type === 'notice' && e.payload.code === 'codex_exited');
+  assert.equal(exited.payload.level, 'error');
+  assert.match(exited.payload.text, /panicked/);
+  assert.deepEqual(fatal, [why]);
+  assert.equal(message(bridge, 3), 'Codex stopped unexpectedly');
+  assertValid(events);
+});
+
+test('a force stop interrupts the turn, and the next message resumes the thread on a new app-server', async () => {
+  const { bridge, codex, events, fatal } = makeBridge();
+  await bridge.load();
+  message(bridge, 1);
+  await flush();
+  codex.last.notify('turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  assert.equal(bridge.forceStop(), true);
+  assert.equal(codex.clients[0].retired, 'force stopped');
+  assert.equal(events.find((e) => e.type === 'turn.completed').payload.status, 'interrupted');
+  assert.deepEqual(fatal, [], 'a force stop is no crash');
+  assert.equal(bridge.running, false);
+
+  message(bridge, 2);
+  await flush();
+  assert.equal(codex.clients.length, 2);
+  const again = codex.clients[1];
+  assert.deepEqual(again.methods(), ['initialize', 'config/read', 'thread/resume', 'turn/start']);
+  assert.equal(again.params('thread/resume')[0].threadId, THREAD);
+  assert.equal(again.params('thread/resume')[0].excludeTurns, true);
+  assert.equal(events.filter((e) => e.type === 'session.started').length, 1, 'the same thread says nothing new');
+  runTurn(codex, 2);
+  assertValid(events);
+});
+
+test('Codex\'s approvals are declined with a notice, and other requests refused, until crow#1871', async () => {
+  const { bridge, codex, events } = makeBridge();
+  await bridge.load();
+  const answer = await codex.last.ask('item/commandExecution/requestApproval', { threadId: THREAD, turnId: 'T1', itemId: 'call_1', command: 'rm -rf build' });
+  assert.deepEqual(answer, { decision: 'decline' });
+  const declined = events.find((e) => e.payload.code === 'approval_declined');
+  assert.match(declined.payload.text, /rm -rf build/);
+  await assert.rejects(async () => codex.last.ask('item/tool/requestUserInput', { threadId: THREAD }), (e) => e.code === RPC_ERRORS.METHOD_NOT_FOUND);
+  assert.ok(events.some((e) => e.payload.code === 'request_unsupported'));
+  assertValid(events);
+});
+
+test('bridge commands: a respond has nothing to answer, and a bad message is refused', async () => {
+  const { bridge } = makeBridge();
+  await bridge.load();
+  assert.match(bridge.handle({ op: 'respond', request_id: 'r1' }), /no pending request r1/);
+  assert.equal(bridge.handle({ op: 'message', command_id: 'nope', text: 'x' }), 'command_id must be a UUID');
+  assert.equal(bridge.handle({ op: 'message', command_id: uuid(9), text: 'x', mode: 'later' }), 'mode must be start, steer or queue');
+  assert.equal(bridge.handle({ op: 'interrupt' }), null);
+  await bridge.close();
+  assert.equal(bridge.handle({ op: 'message', command_id: uuid(10), text: 'x' }), 'the runner is stopping');
+});
+
+// --- The runner with the codex harness -----------------------------------------
+
+function codexRunner({ answers, env = { PATH: '/bin' } } = {}) {
+  const codex = fakeCodex(answers);
+  const clock = fakeClock(Date.parse('2026-12-20T16:00:00.000Z'));
+  const exits = [];
+  const frames = [];
+  const runner = createRunner({
+    sessionId: SESSION_ID, runnerId: 'R1', versions: { bundle: 'b1', node: 'v22' },
+    journal: createJournal({ path: null }),
+    harnesses: {
+      claude: async () => { throw new Error('no claude in this test'); },
+      codex: async () => ({ startProblem: codexStartProblem, createBridge: (deps) => createCodexBridge({ ...deps, spawnAppServer: codex.spawn }) }),
+    },
+    spawnClaude: () => { throw new Error('no claude in this test'); },
+    killGroup: () => true,
+    now: clock.now, setTimer: clock.setTimeout, clearTimer: clock.clearTimeout,
+    cleanupFiles: () => {}, closeServer: () => {}, exit: (code) => exits.push(code),
+    env, pid: 4242,
+    chromeDefault: () => false,
+    loadHistory: () => { throw new Error('no transcript in this test'); },
+  });
+  const conn = {
+    send(f) { frames.push(JSON.parse(JSON.stringify(f))); }, close() {},
+  };
+  const events = () => frames.filter((f) => f.type === 'event').map((f) => f.event);
+  const result = (id) => frames.find((f) => f.type === 'result' && f.command_id === id);
+  return { runner, codex, clock, exits, frames, conn, events, result };
+}
+
+async function command(r, cmd) {
+  r.runner.handleFrame(r.conn, cmd);
+  for (let i = 0; i < 200 && !r.result(cmd.command_id); i += 1) await tick();
+  return r.result(cmd.command_id);
+}
+
+test('the runner starts codex: session.started names it, and set_options and options are Codex\'s', async () => {
+  const r = codexRunner();
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  const start = await command(r, { type: 'start', command_id: 's1', options: { cwd: '/work/acme', harness: 'codex', binary: '/opt/codex/bin/codex', effort: 'xhigh' } });
+  assert.equal(start.ok, true, start.error);
+  assert.equal(start.harness, 'codex');
+  const started = r.events().find((e) => e.type === 'session.started');
+  assert.equal(started.payload.harness, 'codex');
+  assert.equal(started.payload.conversation_id, THREAD);
+  assert.equal(r.codex.last.opts.codexPath, '/opt/codex/bin/codex');
+
+  const set = await command(r, { type: 'set_options', command_id: 's2', options: { permission_mode: 'auto', effort: 'low' } });
+  assert.equal(set.ok, true, set.error);
+  const bad = await command(r, { type: 'set_options', command_id: 's3', options: { effort: 'Turbo Mode' } });
+  assert.equal(bad.ok, false);
+  const options = await command(r, { type: 'options', command_id: 's4' });
+  assert.equal(options.ok, true, options.error);
+  assert.equal(options.permission_mode, 'auto');
+  assert.equal(options.effort, 'low');
+
+  await command(r, { type: 'message', command_id: uuid(1), text: 'go' });
+  await flush();
+  const turn = r.codex.last.params('turn/start')[0];
+  assert.equal(turn.approvalsReviewer, 'auto_review');
+  assert.equal(turn.effort, 'low');
+  assertValid(r.events());
+});
+
+test('a codex start that can\'t load fails, naming why', async () => {
+  const r = codexRunner({ answers: { 'thread/start': () => { throw new Error('model provider crow-corveil not found'); } } });
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  const start = await command(r, { type: 'start', command_id: 's1', options: { cwd: '/work/acme', harness: 'codex', binary: '/opt/codex/bin/codex' } });
+  assert.equal(start.ok, false);
+  assert.match(start.error, /^Codex didn't start: model provider crow-corveil not found/);
+  const refused = await command(r, { type: 'start', command_id: 's2', options: { cwd: '/w', harness: 'codex', binary: '/c', gateway: { base_url: 'https://gw' } } });
+  assert.match(refused.error, /gateway's key isn't in the runner's environment/);
+});
+
+test('when Codex dies on its own the runner ends the session as crashed and exits non-zero', async () => {
+  const r = codexRunner();
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  await command(r, { type: 'start', command_id: 's1', options: { cwd: '/work/acme', harness: 'codex', binary: '/opt/codex/bin/codex' } });
+  await command(r, { type: 'message', command_id: uuid(1), text: 'go' });
+  await flush();
+  r.codex.last.notify('turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  r.codex.last.die('Codex app-server exited with signal SIGSEGV');
+  await flush();
+  r.clock.advance(10_000);
+  await flush();
+  const events = r.events();
+  assert.equal(events.find((e) => e.type === 'turn.completed').payload.status, 'failed');
+  const ended = events.find((e) => e.type === 'session.ended');
+  assert.equal(ended.payload.reason, 'crashed');
+  assert.deepEqual(r.exits, [1]);
+  assertValid(events);
+});

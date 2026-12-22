@@ -1,0 +1,218 @@
+[
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 1,
+    "at": "2026-12-22T03:46:04.292Z",
+    "type": "session.started",
+    "payload": {
+      "conversation_id": "01a29bdb-3587-7871-9077-4fab8b6ee28b",
+      "harness": "codex",
+      "capabilities": {
+        "turns": {
+          "supports_interrupt": true,
+          "supports_active_steering": true,
+          "supports_queued_messages": true,
+          "terminal_status_quality": "strong"
+        },
+        "streaming": {
+          "streams_assistant_text": true,
+          "streams_reasoning": true
+        },
+        "tools": {
+          "exposes_tool_item_ids": true,
+          "emits_tool_started": true,
+          "emits_tool_completed": true,
+          "emits_tool_output": true
+        },
+        "approvals": {
+          "supports_command_approval": true,
+          "supports_file_read_approval": false,
+          "supports_file_change_approval": true,
+          "approval_callbacks_are_live_only": true
+        },
+        "planning": {
+          "emits_todo_list": true,
+          "supports_structured_questions": true,
+          "emits_proposed_plan": false
+        },
+        "subagents": {
+          "supports_subagents": true,
+          "emits_subagent_lifecycle": true
+        },
+        "input": {
+          "images_as_content_blocks": true
+        },
+        "checkpointing": {
+          "supported": false
+        },
+        "components": {
+          "supported": false
+        }
+      },
+      "model": "gpt-6.2-astra",
+      "permission_mode": "default",
+      "cwd": "/home/replay-user/work/acme-api",
+      "harness_version": "0.171.0"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 2,
+    "at": "2026-12-22T03:46:04.413Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-3587-7871-9077-4fab8b6ee28b:0c0de000-1870-4000-8000-000000000050",
+      "turn_id": "turn:codex:01a29bdb-35c6-7150-985c-509e82ef2e21",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-22T03:46:04.292Z",
+      "text": "Is there a newer Node LTS than 24?",
+      "completed_at": "2026-12-22T03:46:04.413Z",
+      "delivery": "start"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
+    "at": "2026-12-22T03:46:04.413Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:codex:01a29bdb-35c6-7150-985c-509e82ef2e21",
+      "status": "running",
+      "user_item_id": "item:codex:01a29bdb-3587-7871-9077-4fab8b6ee28b:0c0de000-1870-4000-8000-000000000050"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 4,
+    "at": "2026-12-22T03:46:04.476Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-3587-7871-9077-4fab8b6ee28b:ws_web_lts",
+      "turn_id": "turn:codex:01a29bdb-35c6-7150-985c-509e82ef2e21",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-22T03:46:04.476Z",
+      "tool_name": "web_search",
+      "tool_kind": "web",
+      "input": {}
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 5,
+    "at": "2026-12-22T03:46:04.884Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-3587-7871-9077-4fab8b6ee28b:ws_web_lts",
+      "turn_id": "turn:codex:01a29bdb-35c6-7150-985c-509e82ef2e21",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-22T03:46:04.476Z",
+      "tool_name": "web_search",
+      "tool_kind": "web",
+      "input": {
+        "query": "Node.js LTS release schedule"
+      },
+      "is_error": false,
+      "completed_at": "2026-12-22T03:46:04.877Z",
+      "result": {
+        "type": "web_search",
+        "query": "Node.js LTS release schedule",
+        "links": []
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
+    "at": "2026-12-22T03:46:04.969Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-3587-7871-9077-4fab8b6ee28b:msg_web_done",
+      "turn_id": "turn:codex:01a29bdb-35c6-7150-985c-509e82ef2e21",
+      "stream": "text",
+      "text": "Yes: Node 26 entered LTS in October 2026. "
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 7,
+    "at": "2026-12-22T03:46:05.027Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-3587-7871-9077-4fab8b6ee28b:msg_web_done",
+      "turn_id": "turn:codex:01a29bdb-35c6-7150-985c-509e82ef2e21",
+      "stream": "text",
+      "text": "Node 24 stays in maintenance until April 2"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 8,
+    "at": "2026-12-22T03:46:05.040Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-3587-7871-9077-4fab8b6ee28b:msg_web_done",
+      "turn_id": "turn:codex:01a29bdb-35c6-7150-985c-509e82ef2e21",
+      "stream": "text",
+      "text": "028."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 9,
+    "at": "2026-12-22T03:46:05.040Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-3587-7871-9077-4fab8b6ee28b:msg_web_done",
+      "turn_id": "turn:codex:01a29bdb-35c6-7150-985c-509e82ef2e21",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-22T03:46:04.900Z",
+      "text": "Yes: Node 26 entered LTS in October 2026. Node 24 stays in maintenance until April 2028.",
+      "completed_at": "2026-12-22T03:46:05.036Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 10,
+    "at": "2026-12-22T03:46:05.053Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 6250,
+        "window_tokens": 258400
+      },
+      "turn_id": "turn:codex:01a29bdb-35c6-7150-985c-509e82ef2e21"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 11,
+    "at": "2026-12-22T03:46:05.058Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:codex:01a29bdb-35c6-7150-985c-509e82ef2e21",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 6100,
+        "output_tokens": 150,
+        "cache_read_input_tokens": 2048,
+        "reasoning_output_tokens": 40
+      },
+      "duration_ms": 693
+    }
+  }
+]

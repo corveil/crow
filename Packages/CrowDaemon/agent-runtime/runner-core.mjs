@@ -13,12 +13,20 @@
 //     hello      {protocol, crowd_version, ack_through}   first, on every connection
 //     start      {command_id, options:{cwd, harness?, binary?, claude?, resume?, permission_mode?,
 //                 model?, effort?, setting_sources?, settings?, additional_directories?, chrome?,
-//                 import_history?, prompt_suggestions?}}
-//                → result {harness, setting_sources}
+//                 import_history?, prompt_suggestions?, gateway?, mcp_servers?}}
+//                → result {harness, setting_sources} (Claude), {harness} (Codex)
 //                (harness: one the welcome lists, `claude` when absent; binary: the
 //                harness's executable. `claude` is the older name for a Claude start's
 //                binary and is still read; crow#1868. Only the harness started is loaded:
 //                the Agent SDK is Claude's.)
+//                (codex, crow#1870: resume is the Codex thread id; effort is a Codex
+//                effort (`low`, `xhigh`, …); gateway {base_url, upstream: auto |
+//                chatgpt_codex | openai_api} routes it through Corveil, with the key in
+//                the runner's environment as CROW_CORVEIL_GATEWAY_KEY, never here. The
+//                Claude-only options are refused. mcp_servers {name: {command, args?, env?}
+//                | {url, …}} go in as the thread's `mcp_servers.<name>`, beside the user's
+//                own from config.toml; Claude refuses both. The start answers once Codex has
+//                loaded the thread, so one that can't start or resume fails it.)
 //                (prompt_suggestions: false turns off the suggested next message,
 //                on when absent; crow#1734)
 //                (import_history with resume: the conversation's earlier turns, read
@@ -34,9 +42,11 @@
 //                `all` {all, stopped, tasks: [those]}: one task stopped, or
 //                every live non-ambient one, without stopping the session (crow#1697)
 //     set_options {command_id, options:{permission_mode?, model?, effort?}}
-//                (model or effort null: back to Claude Code's default)
+//                (model or effort null: back to Claude Code's default. Codex takes
+//                them on its next turn: every `turn/start` carries them)
 //     options    {command_id}   → result {models, model, effort, permission_mode}
-//                (only while Claude Code runs: a read never starts it)
+//                (only while Claude Code runs: a read never starts it. Codex lists
+//                no models yet: crow#1871)
 //     ack        {through}
 //     shutdown   {reason, when: now|idle, command_id?}
 //
@@ -72,6 +82,9 @@ export const RUNNER_PROTOCOL_VERSION = 1;
 
 /** The harness a `start` that names none runs: every crowd before crow#1868 meant Claude. */
 export const DEFAULT_HARNESS = 'claude';
+
+/** What the notices call each harness. */
+const HARNESS_NAMES = { claude: 'Claude Code', codex: 'Codex' };
 
 /** The permission modes a session may run in. `bypassPermissions` is not one:
  *  Crow never launches Claude Code that way. */
@@ -208,7 +221,9 @@ export function settingSourcesProblem(value) {
  *                                    harnesses this runner build can start, each loaded only
  *                                    when a `start` names it (crow#1868). The welcome lists
  *                                    them. Without it, Claude alone, from `query` and
- *                                    `components`.
+ *                                    `components`. A harness that drives its own process
+ *                                    (Codex, crow#1870) loads `{createBridge, startProblem}`
+ *                                    instead: codex-bridge.mjs.
  * @param {Function} [deps.query]     The SDK's `query`, when `harnesses` isn't given.
  * @param {Function} deps.spawnClaude `spawnClaudeGroup`.
  * @param {Function} [deps.createTracker]  `(pid, marker) => tracker`.
@@ -273,6 +288,11 @@ export function createRunner(deps) {
   let reportedMode = null;
   /** The mode Claude Code reported last (init and status frames). */
   let seenMode = null;
+  /**
+   * The started harness's own bridge, when it brings one (Codex, crow#1870):
+   * `{name, startProblem}`. Null for Claude, whose bridge is the canonical one.
+   */
+  let own = null;
 
   // The canonical bridge's translator owns the turn: it opens one when Claude
   // Code runs a message (a steer it runs as the next turn included) and
@@ -563,7 +583,6 @@ export function createRunner(deps) {
     if (o.permission_mode != null && !PERMISSION_MODES.includes(o.permission_mode)) {
       return fail('unknown permission_mode ' + o.permission_mode);
     }
-    if (o.effort != null && !EFFORT_LEVELS.includes(o.effort)) return fail('unknown effort ' + o.effort);
     const sourcesProblem = settingSourcesProblem(o.setting_sources);
     if (sourcesProblem) return fail(sourcesProblem);
     if (o.settings != null && (typeof o.settings !== 'object' || Array.isArray(o.settings))) {
@@ -590,6 +609,10 @@ export function createRunner(deps) {
     }
     // A shutdown that came while it loaded wins.
     if (closing) return fail('the runner is shutting down');
+    if (sdk && typeof sdk.createBridge === 'function') return startOwnBridge(harness, o, binary, sdk);
+    if (o.effort != null && !EFFORT_LEVELS.includes(o.effort)) return fail('unknown effort ' + o.effort);
+    if (o.gateway != null) return fail(`options.gateway is Codex's; ${harness} takes its gateway from its settings`);
+    if (o.mcp_servers != null) return fail(`options.mcp_servers is Codex's; ${harness} takes its MCP servers from its settings`);
     // Claude in Chrome: crowd's choice when it makes one (a review is always
     // off), else what the operator's terminal `claude` does, the global
     // config's "Enabled by default".
@@ -620,6 +643,63 @@ export function createRunner(deps) {
     // The sources the query loads, so crowd can tell a runner that applies a
     // review's from an older one that would ignore them (crow#1635).
     return ok({ harness, setting_sources: queryOptions.settingSources });
+  }
+
+  /**
+   * Start a harness that drives its own process (Codex, crow#1870). It checks
+   * its own options; the start answers once the harness has loaded the
+   * conversation, so one that can't start or resume fails the start with its
+   * reason, and crowd stops the runner. Its process dying on its own later
+   * ends the session as crashed (`crashed`).
+   */
+  async function startOwnBridge(harness, o, binary, sdk) {
+    const startProblem = typeof sdk.startProblem === 'function' ? sdk.startProblem : () => null;
+    const problem = startProblem(o, env);
+    if (problem) return fail(problem);
+    const name = HARNESS_NAMES[harness] || harness;
+    const b = sdk.createBridge({
+      sessionId, emit: onBridgeEvent, env, log,
+      clock: { now, setTimeout: setTimer, clearTimeout: clearTimer },
+      crowVersion: versions.bundle || null,
+      options: {
+        cwd: o.cwd, binary, resume: typeof o.resume === 'string' && o.resume ? o.resume : null,
+        permissionMode: o.permission_mode || 'default',
+        model: typeof o.model === 'string' && o.model ? o.model : null, effort: o.effort || null,
+        gateway: o.gateway || null,
+      },
+      onFatal: (why) => crashed(name, why),
+    });
+    try {
+      await b.load();
+    } catch (e) {
+      const why = oneLine(String((e && e.message) || e), 1000);
+      log(`couldn't start ${harness}: ${why}`);
+      b.close();
+      return fail(`${name} didn't start: ${why}`);
+    }
+    if (closing) {
+      b.close();
+      return fail('the runner is shutting down');
+    }
+    bridge = b;
+    own = { name, startProblem };
+    reportedMode = b.permissionMode;
+    if (o.resume) sdkSessionId = o.resume;
+    log(`started ${harness} in ${o.cwd} (${b.permissionMode}${o.resume ? ', resuming ' + o.resume : ''}`
+      + `${o.gateway ? ', through the gateway' : ''})`);
+    return ok({ harness });
+  }
+
+  /**
+   * The harness's own process died, or stopped answering, with nobody asking
+   * it to (its bridge has failed the open turn, naming why). The session ends
+   * as crashed and the runner exits non-zero, so crowd's crash handling
+   * applies: the crash-loop count, and restart recovery.
+   */
+  function crashed(name, why) {
+    if (closing) return;
+    log(`${name} crashed: ${why}`);
+    shutdown('crashed', 'now');
   }
 
   /**
@@ -697,6 +777,13 @@ export function createRunner(deps) {
    * the next message, which waits for that end and resumes by id.
    */
   function forceStop() {
+    if (own) {
+      // Its bridge kills the process now and ends the turn; the next message starts another.
+      const killed = bridge.forceStop();
+      notice('warning', 'force_stopped',
+        `Force stopped: ${own.name} was killed and its open requests were cancelled. The next message resumes the conversation.`);
+      return ok({ killed });
+    }
     const rec = claude;
     if (bridge) {
       bridge.translator.interruptRequested();
@@ -747,6 +834,7 @@ export function createRunner(deps) {
     if (o.permission_mode != null && !PERMISSION_MODES.includes(o.permission_mode)) {
       return fail('unknown permission_mode ' + o.permission_mode);
     }
+    if (own) return setOwnOptions(o);
     if (o.effort != null && !EFFORT_LEVELS.includes(o.effort)) return fail('unknown effort ' + o.effort);
     const change = {};
     if (o.permission_mode) change.permission_mode = o.permission_mode;
@@ -768,6 +856,23 @@ export function createRunner(deps) {
       return ok({ applied: 'after_turn' });
     }
     return applyLive(change);
+  }
+
+  /**
+   * A harness with its own bridge takes a change on its next turn: Codex's
+   * every `turn/start` carries the mode, model and effort (ADR 0042), so a
+   * running turn keeps what it started with.
+   */
+  function setOwnOptions(o) {
+    const problem = own.startProblem({ effort: o.effort == null ? undefined : o.effort, model: o.model == null ? undefined : o.model }, env);
+    if (problem) return fail(problem);
+    const change = {};
+    if (o.permission_mode) change.permission_mode = o.permission_mode;
+    if (o.model === null || (typeof o.model === 'string' && o.model)) change.model = o.model;
+    if (o.effort === null || o.effort) change.effort = o.effort;
+    bridge.setOptions(change);
+    if (change.permission_mode) reportedMode = change.permission_mode;
+    return ok({ applied: busy() ? 'after_turn' : 'now' });
   }
 
   /** Apply a change to the live query: model first (it decides the effort levels and auto mode), then effort, then mode. */
@@ -820,6 +925,12 @@ export function createRunner(deps) {
    */
   async function options() {
     if (!bridge) return fail('the runner has not been started');
+    if (own) {
+      return ok({
+        models: [], model: bridge.model || null, effort: bridge.effort || null,
+        permission_mode: reportedMode || bridge.permissionMode,
+      });
+    }
     let init;
     try {
       init = await new Promise((resolve, reject) => {
@@ -981,7 +1092,7 @@ export function createRunner(deps) {
       killGroup(rec.pid, 'SIGTERM');
       if (!(await orCut(waitFor(() => rec.exited, timeouts.shutdownKill)))) killGroup(rec.pid, 'SIGKILL');
     }
-    const ended = reason === 'flipped' ? 'flipped' : 'stopped';
+    const ended = reason === 'flipped' || reason === 'crashed' ? reason : 'stopped';
     if (bridge) bridge.translator.sessionEnded(ended);
     else publish(runnerEvent('session.ended', { reason: ended }));
     if (conn) await orCut(waitFor(() => journal.pending === 0 || !conn, timeouts.finalAck));
@@ -992,7 +1103,8 @@ export function createRunner(deps) {
     else journal.close();
     log(allAcked ? 'stopped' : `stopped with ${journal.pending} unacked event(s) left in the journal`);
     if (conn) { try { conn.close(); } catch (_) { /* gone */ } }
-    exit(0);
+    // A crash exits non-zero: crowd reads the exit as unexpected (crashed).
+    exit(reason === 'crashed' ? 1 : 0);
   }
 
   /**

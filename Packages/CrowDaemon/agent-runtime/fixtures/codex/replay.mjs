@@ -10,7 +10,7 @@
 // A transcript is ndjson. The first line is the header:
 //
 //   {"type":"transcript_start","provider":"codex","protocol":"codex.app-server",
-//    "version":"0.166.0","scenario":"simple-turn","metadata":{"source":…}}
+//    "version":"0.171.0","scenario":"simple-turn","metadata":{"source":…}}
 //
 // `metadata.source` says where it came from: `record-codex-app-server` (a real
 // Codex, by scripts/record-codex-app-server.mjs) or `hand-written`. Then one

@@ -1,0 +1,174 @@
+[
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 1,
+    "at": "2026-12-22T03:46:10.749Z",
+    "type": "session.started",
+    "payload": {
+      "conversation_id": "01a29bdb-4bb1-7d23-8aa9-42f73879b6b6",
+      "harness": "codex",
+      "capabilities": {
+        "turns": {
+          "supports_interrupt": true,
+          "supports_active_steering": true,
+          "supports_queued_messages": true,
+          "terminal_status_quality": "strong"
+        },
+        "streaming": {
+          "streams_assistant_text": true,
+          "streams_reasoning": true
+        },
+        "tools": {
+          "exposes_tool_item_ids": true,
+          "emits_tool_started": true,
+          "emits_tool_completed": true,
+          "emits_tool_output": true
+        },
+        "approvals": {
+          "supports_command_approval": true,
+          "supports_file_read_approval": false,
+          "supports_file_change_approval": true,
+          "approval_callbacks_are_live_only": true
+        },
+        "planning": {
+          "emits_todo_list": true,
+          "supports_structured_questions": true,
+          "emits_proposed_plan": false
+        },
+        "subagents": {
+          "supports_subagents": true,
+          "emits_subagent_lifecycle": true
+        },
+        "input": {
+          "images_as_content_blocks": true
+        },
+        "checkpointing": {
+          "supported": false
+        },
+        "components": {
+          "supported": false
+        }
+      },
+      "model": "gpt-6.2-astra",
+      "permission_mode": "default",
+      "cwd": "/home/replay-user/work/acme-api",
+      "harness_version": "0.171.0"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 2,
+    "at": "2026-12-22T03:46:10.783Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-4bb1-7d23-8aa9-42f73879b6b6:0c0de000-1870-4000-8000-000000000090",
+      "turn_id": "turn:codex:01a29bdb-4ebe-75b2-991e-328bab654c4e",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-22T03:46:10.749Z",
+      "text": "Pick up where we left off: what was the last failing test?",
+      "completed_at": "2026-12-22T03:46:10.783Z",
+      "delivery": "start"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
+    "at": "2026-12-22T03:46:10.783Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:codex:01a29bdb-4ebe-75b2-991e-328bab654c4e",
+      "status": "running",
+      "user_item_id": "item:codex:01a29bdb-4bb1-7d23-8aa9-42f73879b6b6:0c0de000-1870-4000-8000-000000000090"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 4,
+    "at": "2026-12-22T03:46:10.917Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-4bb1-7d23-8aa9-42f73879b6b6:msg_resume_done",
+      "turn_id": "turn:codex:01a29bdb-4ebe-75b2-991e-328bab654c4e",
+      "stream": "text",
+      "text": "The last failing test was `test/routes.tes"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 5,
+    "at": "2026-12-22T03:46:10.972Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-4bb1-7d23-8aa9-42f73879b6b6:msg_resume_done",
+      "turn_id": "turn:codex:01a29bdb-4ebe-75b2-991e-328bab654c4e",
+      "stream": "text",
+      "text": "t.mjs` > \"redirects to /p/:slug\": the redi"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
+    "at": "2026-12-22T03:46:11.013Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-4bb1-7d23-8aa9-42f73879b6b6:msg_resume_done",
+      "turn_id": "turn:codex:01a29bdb-4ebe-75b2-991e-328bab654c4e",
+      "stream": "text",
+      "text": "rect still uses `/s/`."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 7,
+    "at": "2026-12-22T03:46:11.013Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-4bb1-7d23-8aa9-42f73879b6b6:msg_resume_done",
+      "turn_id": "turn:codex:01a29bdb-4ebe-75b2-991e-328bab654c4e",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-22T03:46:10.847Z",
+      "text": "The last failing test was `test/routes.test.mjs` > \"redirects to /p/:slug\": the redirect still uses `/s/`.",
+      "completed_at": "2026-12-22T03:46:11.001Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 8,
+    "at": "2026-12-22T03:46:11.036Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 15260,
+        "window_tokens": 258400
+      },
+      "turn_id": "turn:codex:01a29bdb-4ebe-75b2-991e-328bab654c4e"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 9,
+    "at": "2026-12-22T03:46:11.052Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:codex:01a29bdb-4ebe-75b2-991e-328bab654c4e",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 15200,
+        "output_tokens": 60,
+        "cache_read_input_tokens": 14336
+      },
+      "duration_ms": 258
+    }
+  }
+]

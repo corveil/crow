@@ -1,0 +1,423 @@
+[
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 1,
+    "at": "2026-12-22T03:46:01.574Z",
+    "type": "session.started",
+    "payload": {
+      "conversation_id": "01a29bdb-2aea-74f0-912c-120f1a2ab5ab",
+      "harness": "codex",
+      "capabilities": {
+        "turns": {
+          "supports_interrupt": true,
+          "supports_active_steering": true,
+          "supports_queued_messages": true,
+          "terminal_status_quality": "strong"
+        },
+        "streaming": {
+          "streams_assistant_text": true,
+          "streams_reasoning": true
+        },
+        "tools": {
+          "exposes_tool_item_ids": true,
+          "emits_tool_started": true,
+          "emits_tool_completed": true,
+          "emits_tool_output": true
+        },
+        "approvals": {
+          "supports_command_approval": true,
+          "supports_file_read_approval": false,
+          "supports_file_change_approval": true,
+          "approval_callbacks_are_live_only": true
+        },
+        "planning": {
+          "emits_todo_list": true,
+          "supports_structured_questions": true,
+          "emits_proposed_plan": false
+        },
+        "subagents": {
+          "supports_subagents": true,
+          "emits_subagent_lifecycle": true
+        },
+        "input": {
+          "images_as_content_blocks": true
+        },
+        "checkpointing": {
+          "supported": false
+        },
+        "components": {
+          "supported": false
+        }
+      },
+      "model": "gpt-6.2-astra",
+      "permission_mode": "default",
+      "cwd": "/home/replay-user/work/acme-api",
+      "harness_version": "0.171.0"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 2,
+    "at": "2026-12-22T03:46:01.682Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-2aea-74f0-912c-120f1a2ab5ab:0c0de000-1870-4000-8000-000000000030",
+      "turn_id": "turn:codex:01a29bdb-2b1c-7d71-84a8-41448f0e5184",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-22T03:46:01.574Z",
+      "text": "Move the slug helper into its own module and drop the old notes file.",
+      "completed_at": "2026-12-22T03:46:01.682Z",
+      "delivery": "start"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
+    "at": "2026-12-22T03:46:01.682Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:codex:01a29bdb-2b1c-7d71-84a8-41448f0e5184",
+      "status": "running",
+      "user_item_id": "item:codex:01a29bdb-2aea-74f0-912c-120f1a2ab5ab:0c0de000-1870-4000-8000-000000000030"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 4,
+    "at": "2026-12-22T03:46:01.816Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-2aea-74f0-912c-120f1a2ab5ab:exec-fac8e722-1e8f-47d7-87f5-9e36baedc452",
+      "turn_id": "turn:codex:01a29bdb-2b1c-7d71-84a8-41448f0e5184",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-22T03:46:01.816Z",
+      "tool_name": "apply_patch",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/home/replay-user/work/acme-api/NOTES.old",
+        "kind": "delete"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/home/replay-user/work/acme-api/NOTES.old",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 2,
+            "new_start": 0,
+            "new_lines": 0,
+            "lines": [
+              "-Old notes.",
+              "-Nothing here."
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 5,
+    "at": "2026-12-22T03:46:01.816Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-2aea-74f0-912c-120f1a2ab5ab:exec-fac8e722-1e8f-47d7-87f5-9e36baedc452#1",
+      "turn_id": "turn:codex:01a29bdb-2b1c-7d71-84a8-41448f0e5184",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-22T03:46:01.816Z",
+      "tool_name": "apply_patch",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/home/replay-user/work/acme-api/src/routes.ts",
+        "kind": "update"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/home/replay-user/work/acme-api/src/routes.ts",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 4,
+            "new_start": 1,
+            "new_lines": 3,
+            "lines": [
+              " import { Router } from 'express';",
+              "-",
+              "-const slug = (s: string) => s.toLowerCase().replace(/\\s+/g, '-');",
+              "+import { slug } from './slug.js';",
+              " "
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
+    "at": "2026-12-22T03:46:01.816Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-2aea-74f0-912c-120f1a2ab5ab:exec-fac8e722-1e8f-47d7-87f5-9e36baedc452#2",
+      "turn_id": "turn:codex:01a29bdb-2b1c-7d71-84a8-41448f0e5184",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-22T03:46:01.816Z",
+      "tool_name": "apply_patch",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/home/replay-user/work/acme-api/src/slug.ts",
+        "kind": "add"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "create",
+        "file_path": "/home/replay-user/work/acme-api/src/slug.ts",
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_lines": 0,
+            "new_start": 1,
+            "new_lines": 2,
+            "lines": [
+              "+export const slug = (s: string) =>",
+              "+  s.toLowerCase().replace(/\\s+/g, '-');"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 7,
+    "at": "2026-12-22T03:46:01.973Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-2aea-74f0-912c-120f1a2ab5ab:exec-fac8e722-1e8f-47d7-87f5-9e36baedc452",
+      "turn_id": "turn:codex:01a29bdb-2b1c-7d71-84a8-41448f0e5184",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-22T03:46:01.816Z",
+      "tool_name": "apply_patch",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/home/replay-user/work/acme-api/NOTES.old",
+        "kind": "delete"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/home/replay-user/work/acme-api/NOTES.old",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 2,
+            "new_start": 0,
+            "new_lines": 0,
+            "lines": [
+              "-Old notes.",
+              "-Nothing here."
+            ]
+          }
+        ]
+      },
+      "is_error": false,
+      "completed_at": "2026-12-22T03:46:01.969Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 8,
+    "at": "2026-12-22T03:46:01.973Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-2aea-74f0-912c-120f1a2ab5ab:exec-fac8e722-1e8f-47d7-87f5-9e36baedc452#1",
+      "turn_id": "turn:codex:01a29bdb-2b1c-7d71-84a8-41448f0e5184",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-22T03:46:01.816Z",
+      "tool_name": "apply_patch",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/home/replay-user/work/acme-api/src/routes.ts",
+        "kind": "update"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/home/replay-user/work/acme-api/src/routes.ts",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 4,
+            "new_start": 1,
+            "new_lines": 3,
+            "lines": [
+              " import { Router } from 'express';",
+              "-",
+              "-const slug = (s: string) => s.toLowerCase().replace(/\\s+/g, '-');",
+              "+import { slug } from './slug.js';",
+              " "
+            ]
+          }
+        ]
+      },
+      "is_error": false,
+      "completed_at": "2026-12-22T03:46:01.969Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 9,
+    "at": "2026-12-22T03:46:01.973Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-2aea-74f0-912c-120f1a2ab5ab:exec-fac8e722-1e8f-47d7-87f5-9e36baedc452#2",
+      "turn_id": "turn:codex:01a29bdb-2b1c-7d71-84a8-41448f0e5184",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-22T03:46:01.816Z",
+      "tool_name": "apply_patch",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/home/replay-user/work/acme-api/src/slug.ts",
+        "kind": "add"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "create",
+        "file_path": "/home/replay-user/work/acme-api/src/slug.ts",
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_lines": 0,
+            "new_start": 1,
+            "new_lines": 2,
+            "lines": [
+              "+export const slug = (s: string) =>",
+              "+  s.toLowerCase().replace(/\\s+/g, '-');"
+            ]
+          }
+        ]
+      },
+      "is_error": false,
+      "completed_at": "2026-12-22T03:46:01.969Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 10,
+    "at": "2026-12-22T03:46:01.982Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 6110,
+        "window_tokens": 258400
+      },
+      "turn_id": "turn:codex:01a29bdb-2b1c-7d71-84a8-41448f0e5184"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 11,
+    "at": "2026-12-22T03:46:02.083Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-2aea-74f0-912c-120f1a2ab5ab:msg_edit_done",
+      "turn_id": "turn:codex:01a29bdb-2b1c-7d71-84a8-41448f0e5184",
+      "stream": "text",
+      "text": "Moved `slug` to `src/slug.ts`, imported it"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 12,
+    "at": "2026-12-22T03:46:02.142Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-2aea-74f0-912c-120f1a2ab5ab:msg_edit_done",
+      "turn_id": "turn:codex:01a29bdb-2b1c-7d71-84a8-41448f0e5184",
+      "stream": "text",
+      "text": " in `src/routes.ts`, and deleted `NOTES.ol"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 13,
+    "at": "2026-12-22T03:46:02.161Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-2aea-74f0-912c-120f1a2ab5ab:msg_edit_done",
+      "turn_id": "turn:codex:01a29bdb-2b1c-7d71-84a8-41448f0e5184",
+      "stream": "text",
+      "text": "d`."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 14,
+    "at": "2026-12-22T03:46:02.161Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-2aea-74f0-912c-120f1a2ab5ab:msg_edit_done",
+      "turn_id": "turn:codex:01a29bdb-2b1c-7d71-84a8-41448f0e5184",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-22T03:46:02.013Z",
+      "text": "Moved `slug` to `src/slug.ts`, imported it in `src/routes.ts`, and deleted `NOTES.old`.",
+      "completed_at": "2026-12-22T03:46:02.156Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 15,
+    "at": "2026-12-22T03:46:02.176Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 6640,
+        "window_tokens": 258400
+      },
+      "turn_id": "turn:codex:01a29bdb-2b1c-7d71-84a8-41448f0e5184"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 16,
+    "at": "2026-12-22T03:46:02.184Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:codex:01a29bdb-2b1c-7d71-84a8-41448f0e5184",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 12500,
+        "output_tokens": 250,
+        "cache_read_input_tokens": 9216,
+        "reasoning_output_tokens": 40
+      },
+      "duration_ms": 546
+    }
+  }
+]

@@ -40,7 +40,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_OUT = path.join(HERE, '..', 'vendor', 'codex-app-server-protocol');
 /** The tag vendored when none is named: the floor the client refuses below (CODEX_VERSION_FLOOR). */
-export const DEFAULT_TAG = 'rust-v0.166.0';
+export const DEFAULT_TAG = 'rust-v0.171.0';
 const RAW = 'https://raw.githubusercontent.com/openai/codex';
 const BUNDLE_PATH = 'codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.schemas.json';
 

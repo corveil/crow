@@ -1,0 +1,433 @@
+[
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 1,
+    "at": "2026-12-22T03:46:05.813Z",
+    "type": "session.started",
+    "payload": {
+      "conversation_id": "01a29bdb-3b78-7172-bbb3-48d80785fcd0",
+      "harness": "codex",
+      "capabilities": {
+        "turns": {
+          "supports_interrupt": true,
+          "supports_active_steering": true,
+          "supports_queued_messages": true,
+          "terminal_status_quality": "strong"
+        },
+        "streaming": {
+          "streams_assistant_text": true,
+          "streams_reasoning": true
+        },
+        "tools": {
+          "exposes_tool_item_ids": true,
+          "emits_tool_started": true,
+          "emits_tool_completed": true,
+          "emits_tool_output": true
+        },
+        "approvals": {
+          "supports_command_approval": true,
+          "supports_file_read_approval": false,
+          "supports_file_change_approval": true,
+          "approval_callbacks_are_live_only": true
+        },
+        "planning": {
+          "emits_todo_list": true,
+          "supports_structured_questions": true,
+          "emits_proposed_plan": false
+        },
+        "subagents": {
+          "supports_subagents": true,
+          "emits_subagent_lifecycle": true
+        },
+        "input": {
+          "images_as_content_blocks": true
+        },
+        "checkpointing": {
+          "supported": false
+        },
+        "components": {
+          "supported": false
+        }
+      },
+      "model": "gpt-6.2-astra",
+      "permission_mode": "default",
+      "cwd": "/home/replay-user/work/acme-api",
+      "harness_version": "0.171.0"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 2,
+    "at": "2026-12-22T03:46:05.928Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-3b78-7172-bbb3-48d80785fcd0:0c0de000-1870-4000-8000-000000000060",
+      "turn_id": "turn:codex:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-22T03:46:05.813Z",
+      "text": "Add a --json flag to the CLI.",
+      "completed_at": "2026-12-22T03:46:05.928Z",
+      "delivery": "start"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
+    "at": "2026-12-22T03:46:05.928Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:codex:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28",
+      "status": "running",
+      "user_item_id": "item:codex:01a29bdb-3b78-7172-bbb3-48d80785fcd0:0c0de000-1870-4000-8000-000000000060"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 4,
+    "at": "2026-12-22T03:46:06.065Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-3b78-7172-bbb3-48d80785fcd0:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28#todo_list",
+      "turn_id": "turn:codex:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28",
+      "kind": "todo_list",
+      "status": "running",
+      "started_at": "2026-12-22T03:46:06.065Z",
+      "todos": [
+        {
+          "content": "Read the CLI's argument parser",
+          "status": "in_progress"
+        },
+        {
+          "content": "Add --json and print the result as JSON",
+          "status": "pending"
+        }
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 5,
+    "at": "2026-12-22T03:46:06.072Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 5550,
+        "window_tokens": 258400
+      },
+      "turn_id": "turn:codex:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
+    "at": "2026-12-22T03:46:06.180Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-3b78-7172-bbb3-48d80785fcd0:exec-e7847b98-b92d-45d8-81e2-287588b10fdc",
+      "turn_id": "turn:codex:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-22T03:46:06.179Z",
+      "tool_name": "shell",
+      "tool_kind": "command",
+      "input": {
+        "command": "sed -n '1,40p' src/cli.ts",
+        "cwd": "/home/replay-user/work/acme-api"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 7,
+    "at": "2026-12-22T03:46:06.182Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-3b78-7172-bbb3-48d80785fcd0:exec-e7847b98-b92d-45d8-81e2-287588b10fdc",
+      "turn_id": "turn:codex:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-22T03:46:06.179Z",
+      "tool_name": "shell",
+      "tool_kind": "command",
+      "input": {
+        "command": "sed -n '1,40p' src/cli.ts",
+        "cwd": "/home/replay-user/work/acme-api"
+      },
+      "output_text": "import { parseArgs } from 'node:util';\n\n// TODO: --verbose\nconst { values } = parseArgs({ options: { name: { type: 'string' } } });\nconsole.log(`shortened ${values.name}`);\n// TODO: exit codes\n",
+      "is_error": false,
+      "completed_at": "2026-12-22T03:46:06.179Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 8,
+    "at": "2026-12-22T03:46:06.190Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 5730,
+        "window_tokens": 258400
+      },
+      "turn_id": "turn:codex:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 9,
+    "at": "2026-12-22T03:46:06.236Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-3b78-7172-bbb3-48d80785fcd0:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28#todo_list",
+      "turn_id": "turn:codex:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28",
+      "kind": "todo_list",
+      "status": "running",
+      "started_at": "2026-12-22T03:46:06.065Z",
+      "todos": [
+        {
+          "content": "Read the CLI's argument parser",
+          "status": "completed"
+        },
+        {
+          "content": "Add --json and print the result as JSON",
+          "status": "in_progress"
+        }
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 10,
+    "at": "2026-12-22T03:46:06.253Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 6050,
+        "window_tokens": 258400
+      },
+      "turn_id": "turn:codex:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 11,
+    "at": "2026-12-22T03:46:06.301Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-3b78-7172-bbb3-48d80785fcd0:exec-f40cf7e1-dbf5-4d6f-95fc-0b23542c17ce",
+      "turn_id": "turn:codex:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-22T03:46:06.300Z",
+      "tool_name": "apply_patch",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/home/replay-user/work/acme-api/src/cli.ts",
+        "kind": "update"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/home/replay-user/work/acme-api/src/cli.ts",
+        "hunks": [
+          {
+            "old_start": 3,
+            "old_lines": 4,
+            "new_start": 3,
+            "new_lines": 5,
+            "lines": [
+              " // TODO: --verbose",
+              "-const { values } = parseArgs({ options: { name: { type: 'string' } } });",
+              "-console.log(`shortened ${values.name}`);",
+              "+const { values } = parseArgs({ options: { name: { type: 'string' }, json: { type: 'boolean' } } });",
+              "+const result = { shortened: values.name };",
+              "+console.log(values.json ? JSON.stringify(result) : `shortened ${values.name}`);",
+              " // TODO: exit codes"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 12,
+    "at": "2026-12-22T03:46:06.352Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-3b78-7172-bbb3-48d80785fcd0:exec-f40cf7e1-dbf5-4d6f-95fc-0b23542c17ce",
+      "turn_id": "turn:codex:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-22T03:46:06.300Z",
+      "tool_name": "apply_patch",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/home/replay-user/work/acme-api/src/cli.ts",
+        "kind": "update"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/home/replay-user/work/acme-api/src/cli.ts",
+        "hunks": [
+          {
+            "old_start": 3,
+            "old_lines": 4,
+            "new_start": 3,
+            "new_lines": 5,
+            "lines": [
+              " // TODO: --verbose",
+              "-const { values } = parseArgs({ options: { name: { type: 'string' } } });",
+              "-console.log(`shortened ${values.name}`);",
+              "+const { values } = parseArgs({ options: { name: { type: 'string' }, json: { type: 'boolean' } } });",
+              "+const result = { shortened: values.name };",
+              "+console.log(values.json ? JSON.stringify(result) : `shortened ${values.name}`);",
+              " // TODO: exit codes"
+            ]
+          }
+        ]
+      },
+      "is_error": false,
+      "completed_at": "2026-12-22T03:46:06.349Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 13,
+    "at": "2026-12-22T03:46:06.360Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 6320,
+        "window_tokens": 258400
+      },
+      "turn_id": "turn:codex:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 14,
+    "at": "2026-12-22T03:46:06.406Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-3b78-7172-bbb3-48d80785fcd0:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28#todo_list",
+      "turn_id": "turn:codex:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28",
+      "kind": "todo_list",
+      "status": "completed",
+      "started_at": "2026-12-22T03:46:06.065Z",
+      "todos": [
+        {
+          "content": "Read the CLI's argument parser",
+          "status": "completed"
+        },
+        {
+          "content": "Add --json and print the result as JSON",
+          "status": "completed"
+        }
+      ],
+      "completed_at": "2026-12-22T03:46:06.406Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 15,
+    "at": "2026-12-22T03:46:06.419Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 6550,
+        "window_tokens": 258400
+      },
+      "turn_id": "turn:codex:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 16,
+    "at": "2026-12-22T03:46:06.519Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-3b78-7172-bbb3-48d80785fcd0:msg_plan_done",
+      "turn_id": "turn:codex:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28",
+      "stream": "text",
+      "text": "Added `--json`: the CLI now prints its res"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 17,
+    "at": "2026-12-22T03:46:06.555Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-3b78-7172-bbb3-48d80785fcd0:msg_plan_done",
+      "turn_id": "turn:codex:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28",
+      "stream": "text",
+      "text": "ult as one JSON object."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 18,
+    "at": "2026-12-22T03:46:06.555Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-3b78-7172-bbb3-48d80785fcd0:msg_plan_done",
+      "turn_id": "turn:codex:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-22T03:46:06.449Z",
+      "text": "Added `--json`: the CLI now prints its result as one JSON object.",
+      "completed_at": "2026-12-22T03:46:06.552Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 19,
+    "at": "2026-12-22T03:46:06.569Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 6730,
+        "window_tokens": 258400
+      },
+      "turn_id": "turn:codex:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 20,
+    "at": "2026-12-22T03:46:06.573Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:codex:01a29bdb-3bb2-7ba0-9cb3-6356f22a8a28",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 36600,
+        "output_tokens": 330,
+        "cache_read_input_tokens": 31744
+      },
+      "duration_ms": 693
+    }
+  }
+]

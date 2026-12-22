@@ -1,0 +1,230 @@
+[
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 1,
+    "at": "2026-12-22T03:45:58.625Z",
+    "type": "session.started",
+    "payload": {
+      "conversation_id": "01a29bdb-1f66-74d3-813b-3b6abf778bb3",
+      "harness": "codex",
+      "capabilities": {
+        "turns": {
+          "supports_interrupt": true,
+          "supports_active_steering": true,
+          "supports_queued_messages": true,
+          "terminal_status_quality": "strong"
+        },
+        "streaming": {
+          "streams_assistant_text": true,
+          "streams_reasoning": true
+        },
+        "tools": {
+          "exposes_tool_item_ids": true,
+          "emits_tool_started": true,
+          "emits_tool_completed": true,
+          "emits_tool_output": true
+        },
+        "approvals": {
+          "supports_command_approval": true,
+          "supports_file_read_approval": false,
+          "supports_file_change_approval": true,
+          "approval_callbacks_are_live_only": true
+        },
+        "planning": {
+          "emits_todo_list": true,
+          "supports_structured_questions": true,
+          "emits_proposed_plan": false
+        },
+        "subagents": {
+          "supports_subagents": true,
+          "emits_subagent_lifecycle": true
+        },
+        "input": {
+          "images_as_content_blocks": true
+        },
+        "checkpointing": {
+          "supported": false
+        },
+        "components": {
+          "supported": false
+        }
+      },
+      "model": "gpt-6.2-astra",
+      "permission_mode": "default",
+      "cwd": "/home/replay-user/work/acme-api",
+      "harness_version": "0.171.0"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 2,
+    "at": "2026-12-22T03:45:58.741Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-1f66-74d3-813b-3b6abf778bb3:0c0de000-1870-4000-8000-000000000010",
+      "turn_id": "turn:codex:01a29bdb-1f9f-7631-babd-5958c9560572",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-22T03:45:58.625Z",
+      "text": "What does the slug helper in src/routes.ts do?",
+      "completed_at": "2026-12-22T03:45:58.741Z",
+      "delivery": "start"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
+    "at": "2026-12-22T03:45:58.741Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:codex:01a29bdb-1f9f-7631-babd-5958c9560572",
+      "status": "running",
+      "user_item_id": "item:codex:01a29bdb-1f66-74d3-813b-3b6abf778bb3:0c0de000-1870-4000-8000-000000000010"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 4,
+    "at": "2026-12-22T03:45:58.877Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-1f66-74d3-813b-3b6abf778bb3:rs_plain_1",
+      "turn_id": "turn:codex:01a29bdb-1f9f-7631-babd-5958c9560572",
+      "stream": "thinking",
+      "text": "The helper is a one-liner in src/routes.ts; explain what it does to a na"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 5,
+    "at": "2026-12-22T03:45:58.903Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-1f66-74d3-813b-3b6abf778bb3:rs_plain_1",
+      "turn_id": "turn:codex:01a29bdb-1f9f-7631-babd-5958c9560572",
+      "stream": "thinking",
+      "text": "me."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
+    "at": "2026-12-22T03:45:58.903Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-1f66-74d3-813b-3b6abf778bb3:rs_plain_1",
+      "turn_id": "turn:codex:01a29bdb-1f9f-7631-babd-5958c9560572",
+      "kind": "reasoning",
+      "status": "completed",
+      "started_at": "2026-12-22T03:45:58.804Z",
+      "text": "The helper is a one-liner in src/routes.ts; explain what it does to a name.",
+      "completed_at": "2026-12-22T03:45:58.897Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 7,
+    "at": "2026-12-22T03:45:58.988Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-1f66-74d3-813b-3b6abf778bb3:msg_plain_1",
+      "turn_id": "turn:codex:01a29bdb-1f9f-7631-babd-5958c9560572",
+      "stream": "text",
+      "text": "It turns a name into a URL slug: lowercase"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 8,
+    "at": "2026-12-22T03:45:59.046Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-1f66-74d3-813b-3b6abf778bb3:msg_plain_1",
+      "turn_id": "turn:codex:01a29bdb-1f9f-7631-babd-5958c9560572",
+      "stream": "text",
+      "text": ", with each run of whitespace replaced by "
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 9,
+    "at": "2026-12-22T03:45:59.107Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-1f66-74d3-813b-3b6abf778bb3:msg_plain_1",
+      "turn_id": "turn:codex:01a29bdb-1f9f-7631-babd-5958c9560572",
+      "stream": "text",
+      "text": "one hyphen. `/s/My Page` redirects to `/s/"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 10,
+    "at": "2026-12-22T03:45:59.127Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-1f66-74d3-813b-3b6abf778bb3:msg_plain_1",
+      "turn_id": "turn:codex:01a29bdb-1f9f-7631-babd-5958c9560572",
+      "stream": "text",
+      "text": "my-page`."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 11,
+    "at": "2026-12-22T03:45:59.127Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-1f66-74d3-813b-3b6abf778bb3:msg_plain_1",
+      "turn_id": "turn:codex:01a29bdb-1f9f-7631-babd-5958c9560572",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-22T03:45:58.919Z",
+      "text": "It turns a name into a URL slug: lowercase, with each run of whitespace replaced by one hyphen. `/s/My Page` redirects to `/s/my-page`.",
+      "completed_at": "2026-12-22T03:45:59.120Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 12,
+    "at": "2026-12-22T03:45:59.143Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 5306,
+        "window_tokens": 258400
+      },
+      "turn_id": "turn:codex:01a29bdb-1f9f-7631-babd-5958c9560572"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 13,
+    "at": "2026-12-22T03:45:59.150Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:codex:01a29bdb-1f9f-7631-babd-5958c9560572",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 5210,
+        "output_tokens": 96,
+        "cache_read_input_tokens": 4096,
+        "reasoning_output_tokens": 32
+      },
+      "duration_ms": 455
+    }
+  }
+]
