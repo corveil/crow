@@ -161,18 +161,66 @@ export function fileChangeOf(change) {
 // --- Commands ---------------------------------------------------------------------
 
 /**
- * The command a commandExecution ran, as the operator would type it. Codex
- * reports the shell invocation (`/bin/zsh -lc 'git status'`); a single
- * command action carries the command inside it, which is what a row shows.
+ * The command a commandExecution ran, whole. Codex reports the shell
+ * invocation (`/bin/zsh -lc 'git status'`): a row shows the script inside it.
+ * Never its `commandActions`: they are Codex's summary of the script, which
+ * drops `cd`, `|| true` and helpers such as `tee` (`parse_command.rs`), so
+ * `cat .env | tee out.txt` would read as `cat .env`.
  */
 export function commandLine(item) {
   const raw = str(item && item.command);
-  const actions = item && Array.isArray(item.commandActions) ? item.commandActions : [];
-  if (actions.length === 1 && isRecord(actions[0]) && typeof actions[0].command === 'string' && actions[0].command) {
-    return actions[0].command;
+  const words = shellWords(raw);
+  if (words && words.length === 3 && /^(?:\S*\/)?(?:ba|z|da|k)?sh$/.test(words[0]) && /^-l?c$/.test(words[1])) return words[2];
+  return raw;
+}
+
+/**
+ * `line` split into words as a POSIX shell does (single and double quotes,
+ * backslashes), or null when it doesn't split cleanly: an open quote, or an
+ * unquoted operator or expansion, which makes it more than a list of words.
+ */
+function shellWords(line) {
+  const words = [];
+  let word = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === ' ' || ch === '\t' || ch === '\n') {
+      if (word !== null) words.push(word);
+      word = null;
+      continue;
+    }
+    if (word === null) word = '';
+    if (ch === "'") {
+      const end = line.indexOf("'", i + 1);
+      if (end < 0) return null;
+      word += line.slice(i + 1, end);
+      i = end;
+    } else if (ch === '"') {
+      let j = i + 1;
+      for (; j < line.length && line[j] !== '"'; j += 1) {
+        if (line[j] === '\\' && j + 1 < line.length && '$`"\\\n'.includes(line[j + 1])) {
+          j += 1;
+          if (line[j] !== '\n') word += line[j];
+        } else if (line[j] === '$' || line[j] === '`') {
+          return null;
+        } else {
+          word += line[j];
+        }
+      }
+      if (j >= line.length) return null;
+      i = j;
+    } else if (ch === '\\') {
+      if (i + 1 >= line.length) return null;
+      i += 1;
+      if (line[i] !== '\n') word += line[i];
+    } else if ('|&;<>()$`'.includes(ch)) {
+      return null;
+    } else {
+      word += ch;
+    }
   }
-  const m = /^\S*\/?(?:ba|z)?sh\s+-l?c\s+'((?:[^']|'\\'')*)'$/s.exec(raw);
-  return m ? m[1].replace(/'\\''/g, "'") : raw;
+  if (word !== null) words.push(word);
+  return words;
 }
 
 // --- Failures, usage and rate limits -----------------------------------------------
@@ -672,9 +720,10 @@ export function createCodexTranslator(deps) {
       // A message queued behind this turn waits for its own; a plan stays as Codex left it.
       if (kind === 'user_message' || kind === 'todo_list') continue;
       // A subagent still at work, and what it is doing, outlive the turn
-      // that launched it, unless the turn was cut short.
-      const child = children.get(rec.meta.childThread) || children.get(rec.meta.thread);
-      if (status === 'completed' && child && (child.active || rec.meta.childThread)) continue;
+      // that launched it, unless the turn was cut short; so does a command
+      // still running (outlivesTurn).
+      const child = children.get(rec.meta.thread);
+      if (status === 'completed' && (outlivesTurn(rec) || (child && child.active))) continue;
       // Text or thinking that never had a word: nothing was shown, so nothing to end.
       if ((kind === 'assistant_message' || kind === 'reasoning') && !rec.snap.text) continue;
       finish(rec, status === 'completed' ? 'completed' : 'interrupted', at);
@@ -764,13 +813,28 @@ export function createCodexTranslator(deps) {
     }
   }
 
+  /** A subagent's turn ended: its items end too, but what outlives a turn (outlivesTurn) when it completed. */
   function finishChildItems(thread, status) {
     const at = nowIso();
     for (const rec of Array.from(items.values())) {
       if (rec.meta.thread !== thread) continue;
+      if (status === 'completed' && outlivesTurn(rec)) continue;
       if (!FINAL_ITEM.has(rec.snap.status) && rec.snap.kind !== 'todo_list') finish(rec, status, at);
       settle(rec);
     }
+  }
+
+  /**
+   * What goes on after the turn that started it completes, main or a
+   * subagent's: the task call of a subagent it launched (whose own turns end
+   * it), and a command still running. Codex's unified exec keeps a command's
+   * process and completes its item when the process exits, turn or no turn.
+   * Both count as background work (liveSubagents, liveCommands).
+   */
+  function outlivesTurn(rec) {
+    if (FINAL_ITEM.has(rec.snap.status)) return false;
+    if (rec.snap.tool_kind === 'command') return true;
+    return !!rec.meta.childThread && children.has(rec.meta.childThread);
   }
 
   /** An item that has ended outside the open turn: nothing will change it again. */
@@ -996,6 +1060,8 @@ export function createCodexTranslator(deps) {
     // except to say the command was cut short (the contract's rule).
     if (status === 'interrupted') withResult(rec, changes, { type: 'command', stdout: out.text, stderr: '', interrupted: true });
     put(rec, changes);
+    // One that ended after its turn: nothing will change it again.
+    settle(rec);
   }
 
   function onCommandOutput(params) {
@@ -1549,6 +1615,12 @@ export function createCodexTranslator(deps) {
         const rec = items.get(child.taskItemId);
         if (rec && !FINAL_ITEM.has(rec.snap.status)) n += 1;
       }
+      return n;
+    },
+    /** Commands still running, after their turn too (outlivesTurn): an idle stop waits for them, as for Claude's background commands. */
+    get liveCommands() {
+      let n = 0;
+      for (const rec of items.values()) if (rec.snap.tool_kind === 'command' && !FINAL_ITEM.has(rec.snap.status)) n += 1;
       return n;
     },
     get waitingMessages() { return 0; },

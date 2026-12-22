@@ -859,8 +859,8 @@ export function createCodexBridge(deps) {
     get pendingRequestIds() { return []; },
     /** Messages not yet running: queued, and one whose turn hasn't started. */
     get waitingMessages() { return queue.length + (inFlight && !inFlight.turnId ? 1 : 0); },
-    /** Subagents still at work after their turn: an idle stop waits for them. */
-    get backgroundWork() { return translator.liveSubagents; },
+    /** Work that outlives its turn (subagents, commands still running): an idle stop waits for it. */
+    get backgroundWork() { return translator.liveSubagents + translator.liveCommands; },
     get conversationId() { return threadId; },
     get model() { return model; },
     get effort() { return effort; },

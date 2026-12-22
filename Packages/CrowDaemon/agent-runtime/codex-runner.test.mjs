@@ -164,11 +164,51 @@ test('a file change becomes a contract file_change: a unified diff\'s hunks, who
   assert.equal(fileChangeOf({ path: '/w/c', kind: { type: 'update' }, diff: 'Binary files differ' }).result.diff_unavailable, true);
 });
 
-test('commandLine shows the command, not the shell that ran it', () => {
+test('commandLine shows the whole command, not the shell that ran it nor Codex\'s summary of it', () => {
   assert.equal(commandLine({ command: "/bin/zsh -lc 'git status'" }), 'git status');
   assert.equal(commandLine({ command: "bash -c 'echo '\\''hi'\\'''" }), "echo 'hi'");
-  assert.equal(commandLine({ command: '/bin/zsh -lc ls', commandActions: [{ type: 'listFiles', command: 'ls -la' }] }), 'ls -la');
+  assert.equal(commandLine({ command: '/bin/sh -c "printf \\"%s\\" ok && cd ../x"' }), 'printf "%s" ok && cd ../x');
+  assert.equal(commandLine({ command: '/bin/zsh -lc ls' }), 'ls');
   assert.equal(commandLine({ command: 'make test' }), 'make test');
+  // Codex's command actions drop what its parser thinks is noise: a pipe into tee, a cd.
+  const tee = { command: "/bin/zsh -lc 'cat .env | tee /srv/out.txt'", commandActions: [{ type: 'read', command: 'cat .env', name: '.env', path: '/w/.env' }] };
+  assert.equal(commandLine(tee), 'cat .env | tee /srv/out.txt');
+  const cd = { command: "/bin/zsh -lc 'cd ../other && ls'", commandActions: [{ type: 'listFiles', command: 'ls', path: '../other' }] };
+  assert.equal(commandLine(cd), 'cd ../other && ls');
+  // What doesn't split into the shell's three words is shown as Codex sent it.
+  for (const raw of ["/bin/zsh -lc 'open", '/bin/zsh -lc ls | wc', '/bin/zsh -lc "echo $HOME"', '/bin/zsh -lc git status']) {
+    assert.equal(commandLine({ command: raw, commandActions: [{ type: 'unknown', command: 'x' }] }), raw);
+  }
+});
+
+test('a command still running when its turn completes stays running, as work an idle stop waits for, and ends when Codex says', () => {
+  const { t, events } = translatorFixture();
+  t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.171.0' });
+  t.expectTurn(t.userMessage({ commandId: uuid(10), text: 'start the dev server', images: [], delivery: 'start', wait: false }));
+  note(t, 'turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  const dev = (status, extra = {}) => ({ turnId: 'T1', item: { type: 'commandExecution', id: 'call_dev', command: "/bin/zsh -lc 'npm run dev'", cwd: '/w', status, commandActions: [], ...extra } });
+  note(t, 'item/started', dev('inProgress'));
+  note(t, 'item/commandExecution/outputDelta', { turnId: 'T1', itemId: 'call_dev', delta: 'ready on :3000\n' });
+  note(t, 'turn/completed', { turn: { id: 'T1', status: 'completed' } });
+  const row = () => events.filter((e) => e.payload.item_id === codexIds.item(THREAD, 'call_dev')).at(-1).payload;
+  assert.equal(row().status, 'running', 'not completed: its process still runs');
+  assert.equal(row().output_text, 'ready on :3000\n');
+  assert.equal(t.liveCommands, 1);
+  // Its process exits later, failing.
+  note(t, 'item/completed', dev('failed', { aggregatedOutput: 'ready on :3000\nEADDRINUSE\n', exitCode: 1 }));
+  assert.equal(row().status, 'failed');
+  assert.equal(row().turn_id, codexIds.turn('T1'));
+  assert.equal(t.liveCommands, 0);
+  assert.equal(t.held.items, 0, 'nothing is kept once it ended');
+  // A turn cut short still ends its commands.
+  t.expectTurn(t.userMessage({ commandId: uuid(11), text: 'again', images: [], delivery: 'start', wait: false }));
+  note(t, 'turn/started', { turn: { id: 'T2', status: 'inProgress' } });
+  note(t, 'item/started', { ...dev('inProgress'), turnId: 'T2', item: { ...dev('inProgress').item, id: 'call_dev2' } });
+  t.interruptRequested();
+  note(t, 'turn/completed', { turn: { id: 'T2', status: 'interrupted' } });
+  assert.equal(events.filter((e) => e.payload.item_id === codexIds.item(THREAD, 'call_dev2')).at(-1).payload.status, 'interrupted');
+  assert.equal(t.liveCommands, 0);
+  assertValid(events);
 });
 
 test('codexRateLimits names windows by length and rejects at 100 %', () => {
@@ -1300,6 +1340,96 @@ test('a finished subagent a follow-up task wakes in a later turn shows working a
   const events = r.events();
   assert.equal(events.at(-1).type, 'session.ended');
   assertValid(events);
+});
+
+test('a subagent\'s own subagent outlives both their turns: shown working, and an idle shutdown waits for it', async () => {
+  const r = codexRunner();
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  await command(r, { type: 'start', command_id: 's1', options: { cwd: '/work/acme', harness: 'codex', binary: '/opt/codex/bin/codex' } });
+  await command(r, { type: 'message', command_id: uuid(1), text: 'have a helper audit the deps' });
+  await flush();
+  const c = r.codex.last;
+  const A = '019f3b2a-0000-7000-8000-0000000000a1';
+  const B = '019f3b2a-0000-7000-8000-0000000000b2';
+  const audit = (status, extra = {}) => ({ type: 'commandExecution', id: 'call_audit', command: "/bin/zsh -lc 'npm audit'", cwd: '/work/acme', status, commandActions: [], ...extra });
+  c.notify('turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  c.notify('item/started', { turnId: 'T1', item: { type: 'subAgentActivity', id: 'call_a', kind: 'started', agentThreadId: A, agentPath: '/root/auditor' } });
+  c.notify('turn/started', { threadId: A, turn: { id: 'A1', status: 'inProgress' } });
+  // A launches B, and A's turn ends while B works.
+  c.notify('item/started', { threadId: A, turnId: 'A1', item: { type: 'subAgentActivity', id: 'call_b', kind: 'started', agentThreadId: B, agentPath: '/root/auditor/npm' } });
+  c.notify('turn/started', { threadId: B, turn: { id: 'B1', status: 'inProgress' } });
+  c.notify('item/completed', { threadId: A, turnId: 'A1', item: { type: 'agentMessage', id: 'msg_a', text: 'B is on it.' } });
+  c.notify('turn/completed', { threadId: A, turn: { id: 'A1', status: 'completed' } });
+  c.notify('turn/completed', { turn: { id: 'T1', status: 'completed' } });
+  c.notify('item/started', { threadId: B, turnId: 'B1', item: audit('inProgress') });
+  await flush();
+  const last = (id) => r.events().filter((e) => e.payload.item_id === id).at(-1).payload;
+  const taskB = codexIds.item(A, 'call_b');
+  assert.equal(last(codexIds.item(THREAD, 'call_a')).status, 'completed', 'A ended');
+  assert.equal(last(taskB).status, 'running', 'B still works');
+  assert.equal(last(taskB).parent_item_id, codexIds.item(THREAD, 'call_a'));
+  const stop = await command(r, { type: 'shutdown', command_id: 'sd', reason: 'upgrade', when: 'idle' });
+  assert.equal(stop.ok, true, stop.error);
+  r.clock.advance(60_000);
+  await flush();
+  assert.equal(r.runner.state.closing, false, 'B still works');
+  assert.equal(c.closed, false);
+  c.notify('item/completed', { threadId: B, turnId: 'B1', item: audit('completed', { aggregatedOutput: '0 vulnerabilities\n', exitCode: 0 }) });
+  c.notify('item/completed', { threadId: B, turnId: 'B1', item: { type: 'agentMessage', id: 'msg_b', text: 'No vulnerabilities.' } });
+  c.notify('turn/completed', { threadId: B, turn: { id: 'B1', status: 'completed' } });
+  await flush();
+  assert.equal(r.runner.state.closing, true);
+  r.clock.advance(10_000);
+  await flush();
+  assert.equal(last(taskB).status, 'completed');
+  assert.equal(last(taskB).output_text, 'No vulnerabilities.');
+  assert.equal(last(codexIds.item(B, 'call_audit')).status, 'completed', 'never interrupted');
+  const events = r.events();
+  assert.equal(events.at(-1).type, 'session.ended');
+  assertValid(events);
+});
+
+test('shutdown {when: "idle"} waits for a command still running after its turn, and a stop ends it interrupted', async () => {
+  for (const end of ['exits', 'stop']) {
+    const r = codexRunner();
+    r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+    await flush();
+    await command(r, { type: 'start', command_id: 's1', options: { cwd: '/work/acme', harness: 'codex', binary: '/opt/codex/bin/codex' } });
+    await command(r, { type: 'message', command_id: uuid(1), text: 'start the dev server' });
+    await flush();
+    const c = r.codex.last;
+    const dev = (status, extra = {}) => ({ turnId: 'T1', item: { type: 'commandExecution', id: 'call_dev', command: "/bin/zsh -lc 'npm run dev'", cwd: '/work/acme', status, commandActions: [], ...extra } });
+    c.notify('turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+    c.notify('item/started', dev('inProgress'));
+    c.notify('turn/completed', { turn: { id: 'T1', status: 'completed' } });
+    await flush();
+    const row = () => r.events().filter((e) => e.payload.item_id === codexIds.item(THREAD, 'call_dev')).at(-1).payload;
+    assert.equal(row().status, 'running', end);
+    assert.equal(r.runner.state.turnState, 'idle');
+    if (end === 'exits') {
+      const stop = await command(r, { type: 'shutdown', command_id: 'sd', reason: 'upgrade', when: 'idle' });
+      assert.equal(stop.ok, true, stop.error);
+      r.clock.advance(60_000);
+      await flush();
+      assert.equal(r.runner.state.closing, false, 'the command still runs');
+      c.notify('item/completed', dev('completed', { aggregatedOutput: 'stopped\n', exitCode: 0 }));
+      await flush();
+      assert.equal(r.runner.state.closing, true);
+      assert.equal(row().status, 'completed');
+    } else {
+      const stop = await command(r, { type: 'shutdown', command_id: 'sd', reason: 'stopped' });
+      assert.equal(stop.ok, true, stop.error);
+      await flush();
+      assert.equal(row().status, 'interrupted', 'a stop says it cut the command off');
+      assert.equal(row().result.interrupted, true);
+    }
+    r.clock.advance(10_000);
+    await flush();
+    const events = r.events();
+    assert.equal(events.at(-1).type, 'session.ended', end);
+    assertValid(events);
+  }
 });
 
 test('when Codex dies on its own the runner ends the session as crashed and exits non-zero', async () => {
