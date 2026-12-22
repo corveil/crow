@@ -247,6 +247,81 @@ test('a command still running when its turn ends, however it ended, stays runnin
   assertValid(events);
 });
 
+test('a command Codex\'s reviewer still holds when its turn ends never ran: it ends cancelled, and is no task', () => {
+  const { t, events } = translatorFixture();
+  t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'auto', cwd: '/w', harnessVersion: '0.171.0' });
+  let turnN = 0;
+  const startTurn = () => {
+    turnN += 1;
+    t.expectTurn(t.userMessage({ commandId: uuid(40 + turnN), text: `turn ${turnN}`, images: [], delivery: 'start', wait: false }));
+    note(t, 'turn/started', { turn: { id: `T${turnN}`, status: 'inProgress' } });
+    return `T${turnN}`;
+  };
+  // Codex's frames as a real 0.171.0 sends them: the item from the review's start (no process), then the review.
+  const touch = (turnId, id, status) => ({ turnId, item: { type: 'commandExecution', id, command: 'touch /tmp/outside', cwd: '/w', processId: null, status, commandActions: [{ type: 'unknown', command: 'touch /tmp/outside' }] } });
+  const review = (turnId, id, status, type = 'command') => ({
+    turnId, reviewId: `rev-${id}`, targetItemId: id, startedAtMs: 1_766_000_000_000, completedAtMs: 1_766_000_001_000,
+    decisionSource: 'agent', review: { status, riskLevel: null, userAuthorization: null, rationale: null },
+    action: type === 'command' ? { type: 'command', command: 'touch /tmp/outside', cwd: '/w', source: 'shell' }
+      : { type: 'execve', program: '/usr/bin/touch', argv: ['touch', '/tmp/outside'], cwd: '/w', source: 'shell' },
+  });
+  const row = (id) => events.filter((e) => e.type === 'item.upserted' && e.payload.item_id === codexIds.item(THREAD, id)).at(-1).payload;
+  const tasks = () => events.filter((e) => e.type === 'task.updated');
+
+  // The operator stops the turn while the reviewer looks at the command.
+  let turnId = startTurn();
+  note(t, 'item/started', touch(turnId, 'call_r1', 'inProgress'));
+  note(t, 'item/autoApprovalReview/started', review(turnId, 'call_r1', 'inProgress'));
+  t.interruptRequested();
+  note(t, 'turn/completed', { turn: { id: turnId, status: 'interrupted' } });
+  note(t, 'item/autoApprovalReview/completed', review(turnId, 'call_r1', 'aborted'));
+  assert.equal(row('call_r1').status, 'cancelled', 'it never ran');
+  assert.equal(row('call_r1').is_error, true);
+  assert.equal(row('call_r1').result, undefined, 'no output cut short: there was none');
+  assert.equal(tasks().length, 0, 'no live task holds the runner');
+  assert.equal(t.liveTasks.length, 0);
+  assert.equal(t.held.items, 0);
+
+  // A review that doesn't approve ends it at once, as Codex means to: denied or aborted declined, timed out failed.
+  for (const [status, end] of [['denied', 'cancelled'], ['timedOut', 'failed'], ['aborted', 'cancelled']]) {
+    turnId = startTurn();
+    const id = `call_${status}`;
+    note(t, 'item/started', touch(turnId, id, 'inProgress'));
+    note(t, 'item/autoApprovalReview/started', review(turnId, id, 'inProgress'));
+    note(t, 'item/autoApprovalReview/completed', review(turnId, id, status));
+    assert.equal(row(id).status, end, status);
+    assert.equal(row(id).is_error, true);
+    // Codex's own end, when it comes, changes nothing.
+    note(t, 'item/completed', touch(turnId, id, status === 'timedOut' ? 'failed' : 'declined'));
+    assert.equal(row(id).status, end, status);
+    note(t, 'turn/completed', { turn: { id: turnId, status: 'completed' } });
+  }
+  assert.equal(tasks().length, 0);
+
+  // Approved, it runs: then it is a process, and outlives an interrupted turn as any command does.
+  turnId = startTurn();
+  note(t, 'item/started', touch(turnId, 'call_ok', 'inProgress'));
+  note(t, 'item/autoApprovalReview/started', review(turnId, 'call_ok', 'inProgress'));
+  note(t, 'item/autoApprovalReview/completed', review(turnId, 'call_ok', 'approved'));
+  t.interruptRequested();
+  note(t, 'turn/completed', { turn: { id: turnId, status: 'interrupted' } });
+  assert.equal(row('call_ok').status, 'running');
+  assert.deepEqual(t.liveTasks.map((x) => x.task_id), [codexIds.item(THREAD, 'call_ok')]);
+  note(t, 'item/completed', touch(turnId, 'call_ok', 'completed'));
+  assert.equal(t.liveTasks.length, 0);
+
+  // An execve review is of a process already running: it changes nothing.
+  turnId = startTurn();
+  note(t, 'item/started', touch(turnId, 'call_zsh', 'inProgress'));
+  note(t, 'item/autoApprovalReview/started', review(turnId, 'call_zsh', 'inProgress', 'execve'));
+  t.interruptRequested();
+  note(t, 'turn/completed', { turn: { id: turnId, status: 'interrupted' } });
+  assert.equal(row('call_zsh').status, 'running');
+  note(t, 'item/completed', touch(turnId, 'call_zsh', 'completed'));
+  assert.equal(t.liveTasks.length, 0);
+  assertValid(events);
+});
+
 test('a command that outlives more turns than are remembered as closed still ends when Codex says', () => {
   const { t, events } = translatorFixture();
   t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.171.0' });
@@ -1925,6 +2000,41 @@ test('a turn that fails or is interrupted leaves its command and its subagent ru
     assert.equal(events.at(-1).type, 'session.ended', end);
     assertValid(events);
   }
+});
+
+test('Stop while Codex\'s reviewer looks at a command leaves nothing running: an idle shutdown goes ahead', async () => {
+  const r = codexRunner();
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  await command(r, { type: 'start', command_id: 's1', options: { cwd: '/work/acme', harness: 'codex', binary: '/opt/codex/bin/codex', permission_mode: 'auto' } });
+  await command(r, { type: 'message', command_id: uuid(1), text: 'touch a file outside the workspace' });
+  await flush();
+  const c = r.codex.last;
+  const item = { type: 'commandExecution', id: 'call_touch', command: 'touch /tmp/outside', cwd: '/work/acme', processId: null, status: 'inProgress', commandActions: [] };
+  const review = (status) => ({
+    turnId: 'T1', reviewId: 'rev-1', targetItemId: 'call_touch', startedAtMs: 1_766_000_000_000, completedAtMs: 1_766_000_001_000,
+    decisionSource: 'agent', review: { status, riskLevel: null, userAuthorization: null, rationale: null },
+    action: { type: 'command', command: 'touch /tmp/outside', cwd: '/work/acme', source: 'shell' },
+  });
+  c.notify('turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  c.notify('item/started', { turnId: 'T1', item });
+  c.notify('item/autoApprovalReview/started', review('inProgress'));
+  const stop = await command(r, { type: 'interrupt', command_id: 'i1' });
+  assert.equal(stop.ok, true, stop.error);
+  c.notify('turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
+  c.notify('item/autoApprovalReview/completed', review('aborted'));
+  await flush();
+  assert.deepEqual(crowdLiveTasks(r.events()), []);
+  assert.equal(r.events().filter((e) => e.type === 'item.upserted' && e.payload.item_id === codexIds.item(THREAD, 'call_touch')).at(-1).payload.status, 'cancelled');
+  const idle = await command(r, { type: 'shutdown', command_id: 'sd', reason: 'upgrade', when: 'idle' });
+  assert.equal(idle.ok, true, idle.error);
+  r.clock.advance(1_000);
+  await flush();
+  assert.equal(r.runner.state.closing, true, 'nothing holds the runner');
+  r.clock.advance(10_000);
+  await flush();
+  assert.equal(r.events().at(-1).type, 'session.ended');
+  assertValid(r.events());
 });
 
 test('when Codex dies on its own the runner ends the session as crashed and exits non-zero', async () => {

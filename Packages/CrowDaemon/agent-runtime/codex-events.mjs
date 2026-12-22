@@ -425,6 +425,8 @@ const AGENT_STATUS = {
  * nothing: a follow-up wakes it, and its own `turn/started` says so, which a
  * message to an idle subagent doesn't.
  */
+/** How a command Codex's reviewer didn't approve ends: Codex's own `declined` or `failed` (onReview). */
+const REVIEW_END = { denied: 'cancelled', aborted: 'cancelled', timedOut: 'failed' };
 const ACTIVITY_STATUS = { interrupted: 'interrupted', completed: 'completed' };
 const CALL_STATUS = { inProgress: 'running', completed: 'completed', failed: 'failed', declined: 'cancelled', interrupted: 'interrupted' };
 /** A row's status as the task it became (`task_status`): only `running` is live. */
@@ -550,7 +552,10 @@ export function createCodexTranslator(deps) {
   function finish(rec, status, at = nowIso()) {
     flushItem(rec.snap.item_id);
     flushOutput(rec.snap.item_id);
+    // A command Codex's reviewer still held never ran: it ends as Codex's `declined` (onReview).
+    if (rec.meta.reviewing) status = 'cancelled';
     const changes = { status, completed_at: rec.snap.completed_at || at };
+    if (rec.snap.tool_kind === 'command' && (status === 'cancelled' || status === 'failed')) changes.is_error = true;
     // A command cut short says so (commandItem's rule, for one Codex never finished).
     if (status === 'interrupted' && rec.snap.tool_kind === 'command' && !rec.snap.result) {
       withResult(rec, changes, { type: 'command', stdout: rec.snap.output_text || '', stderr: '', interrupted: true });
@@ -887,7 +892,8 @@ export function createCodexTranslator(deps) {
    */
   function outlivesTurn(rec) {
     if (FINAL_ITEM.has(rec.snap.status)) return false;
-    if (rec.snap.tool_kind === 'command') return true;
+    // One Codex's reviewer still holds has no process yet (onReview).
+    if (rec.snap.tool_kind === 'command') return !rec.meta.reviewing;
     return !!rec.meta.childThread && children.has(rec.meta.childThread);
   }
 
@@ -1165,6 +1171,43 @@ export function createCodexTranslator(deps) {
     if (status === 'interrupted') withResult(rec, changes, { type: 'command', stdout: out.text, stderr: '', interrupted: true });
     put(rec, changes);
     // One that ended after its turn: nothing will change it again.
+    settle(rec);
+  }
+
+  /**
+   * Codex's auto-review of a command (`auto` mode, one that leaves the
+   * sandbox). Codex shows the command's item as the review starts, before
+   * anything runs, so until the reviewer approves it is no process and
+   * doesn't outlive its turn (outlivesTurn): a turn that ends first ends it
+   * `cancelled`. A review that doesn't approve ends it as Codex means to
+   * (`complete_command_execution_item`, bespoke_event_handling.rs at
+   * rust-v0.171.0): denied or aborted is `declined` (`cancelled`), timed
+   * out `failed`. Codex sends that end only while the turn still holds the
+   * command's start, so after an interrupt it never comes. Only a `command`
+   * review counts: an `execve` or `writeStdin` one is about a process
+   * already running.
+   */
+  function onReview(method, params) {
+    const action = isRecord(params.action) ? params.action : {};
+    const target = str(params.targetItemId);
+    if (action.type !== 'command' || !target) return;
+    const ctx = route(method, params);
+    if (!ctx) return;
+    const rec = items.get(codexIds.item(ctx.thread, target));
+    if (!rec || rec.snap.tool_kind !== 'command' || FINAL_ITEM.has(rec.snap.status)) return;
+    if (method === 'item/autoApprovalReview/started') {
+      rec.meta.reviewing = true;
+      return;
+    }
+    const status = isRecord(params.review) ? str(params.review.status) : '';
+    if (status === 'approved') {
+      rec.meta.reviewing = false;
+      return;
+    }
+    const end = REVIEW_END[status];
+    if (!end) return;
+    rec.meta.reviewing = false;
+    finish(rec, end, isoFromMs(params.completedAtMs) || nowIso());
     settle(rec);
   }
 
@@ -1516,6 +1559,7 @@ export function createCodexTranslator(deps) {
       case 'item/agentMessage/delta': case 'item/plan/delta': return onTextDelta(p);
       case 'item/reasoning/summaryTextDelta': case 'item/reasoning/textDelta': return onReasoningDelta(method, p);
       case 'item/commandExecution/outputDelta': return onCommandOutput(p);
+      case 'item/autoApprovalReview/started': case 'item/autoApprovalReview/completed': return onReview(method, p);
       case 'item/fileChange/patchUpdated': return onPatchUpdated(p);
       case 'turn/plan/updated': return onPlan(p);
       case 'thread/tokenUsage/updated': return onTokenUsage(p);
