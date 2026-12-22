@@ -114,10 +114,19 @@ function agentRequestTakesFeedback(req) {
   return !(cap && cap.supports_feedback === false);
 }
 
-// The decisions to offer. Left out, a request offers accept and decline.
+// The decisions to offer. Left out, a request offers accept and decline. A
+// form with fields is also accepted with its answers, though one that needs
+// them offers no one-click accept (codex-requests.mjs, crow#1873).
 function agentOfferedDecisions(req) {
   const offered = req && Array.isArray(req.offered_decisions) ? req.offered_decisions : ['accept', 'decline'];
-  return offered.filter((d) => ['accept', 'accept_for_session', 'decline', 'cancel'].includes(d));
+  const out = offered.filter((d) => ['accept', 'accept_for_session', 'decline', 'cancel'].includes(d));
+  if (agentRequestIsForm(req) && !out.includes('accept')) out.push('accept');
+  return out;
+}
+
+// An MCP server's form: an elicitation that asks questions (its fields).
+function agentRequestIsForm(req) {
+  return !!req && req.kind === 'mcp_elicitation' && Array.isArray(req.questions) && req.questions.length > 0;
 }
 
 // How a settled request reads: "Approved", "Always allowed", "Declined",
@@ -553,7 +562,9 @@ function agentRequestDetailsByKind(body, req, item, harness, lookup, leftOut) {
     case 'mcp_elicitation': {
       const server = agentRequestServer(req, item);
       if (server) body.appendChild(agentRequestField('Server', server, true));
-      agentRequestQuestionList(body, req);
+      // An open form is filled in here; a settled one lists what was sent.
+      if (agentRequestIsForm(req) && (req.status || 'pending') === 'pending' && agentRequestLive(req)) agentRequestForm(body, req);
+      else agentRequestQuestionList(body, req);
       return;
     }
     default:
@@ -594,26 +605,105 @@ function agentRequestServer(req, item) {
 }
 
 // What an MCP server's request asks (its `questions`), each with its
-// choices, so the operator reads what they answer before they do.
+// choices, or with what was sent once it is settled (`answers`).
 function agentRequestQuestionList(body, req) {
   const questions = req && Array.isArray(req.questions) ? req.questions : [];
+  const sent = req && req.answers && typeof req.answers === 'object' ? req.answers : null;
   for (const q of questions) {
     if (!q || typeof q !== 'object') continue;
     const options = (Array.isArray(q.options) ? q.options : [])
       .map((o) => (o && typeof o.label === 'string' ? o.label : '')).filter(Boolean);
     const label = agentStr(q.header) || agentStr(q.question) || 'Question';
-    const row = agentRequestField(label, options.length ? options.join(', ') : agentStr(q.question));
+    const answer = sent && Array.isArray(sent[q.id]) ? sent[q.id].join(', ') : '';
+    const row = agentRequestField(label, answer || (options.length ? options.join(', ') : agentStr(q.question)));
     row.classList.add('agent-request-question');
     body.appendChild(row);
   }
+}
+
+// What the operator filled in, by request id: question id → the chosen
+// labels, or the text typed. Kept across redraws; Approve sends it.
+const agentFormDrafts = new Map();
+// Each drawing's radio buttons get their own name: the same form can be
+// open in the session and in the Inbox at once.
+let agentFormSeq = 0;
+
+function agentFormDraft(req) {
+  let d = agentFormDrafts.get(req.request_id);
+  if (!d) { d = {}; agentFormDrafts.set(req.request_id, d); }
+  return d;
+}
+
+// The form's answers for `approve`: only the fields filled in, so the rest
+// get their defaults.
+function agentFormAnswers(req) {
+  const d = agentFormDrafts.get(req && req.request_id) || {};
+  const out = {};
+  for (const q of (req && req.questions) || []) {
+    const picked = (d[q.id] || []).map((v) => String(v).trim()).filter(Boolean);
+    if (picked.length) out[q.id] = picked;
+  }
+  return out;
+}
+
+// An MCP server's form (crow#1873): a field per question, its choices as
+// radio buttons (check boxes when it takes several), else a text box. The
+// reason above says what a field left empty gets.
+function agentRequestForm(body, req) {
+  const draft = agentFormDraft(req);
+  const form = el('div', 'agent-request-form');
+  form.dataset.request = req.request_id;
+  const seq = ++agentFormSeq;
+  req.questions.forEach((q, qi) => {
+    if (!q || typeof q !== 'object' || !agentStr(q.id)) return;
+    const field = el('fieldset', 'agent-request-form-field');
+    field.dataset.question = q.id;
+    const title = agentStr(q.header) || agentStr(q.question) || q.id;
+    field.appendChild(el('legend', 'agent-request-label', title));
+    if (agentStr(q.header) && agentStr(q.question) && q.question !== q.header) {
+      field.appendChild(el('div', 'agent-request-desc', q.question));
+    }
+    const options = (Array.isArray(q.options) ? q.options : []).filter((o) => o && agentStr(o.label));
+    const picked = draft[q.id] || [];
+    if (!options.length) {
+      const input = el('input', 'agent-request-form-input');
+      input.type = 'text';
+      input.value = picked[0] || '';
+      input.setAttribute('aria-label', title);
+      input.addEventListener('input', () => { draft[q.id] = input.value.trim() ? [input.value] : []; });
+      field.appendChild(input);
+    } else {
+      const name = 'agent-form-' + seq + '-' + qi;
+      for (const o of options) {
+        const choice = el('label', 'agent-request-form-choice');
+        const input = el('input');
+        input.type = q.multi_select ? 'checkbox' : 'radio';
+        input.name = name;
+        input.value = o.label;
+        input.checked = picked.includes(o.label);
+        input.addEventListener('change', () => {
+          const now = draft[q.id] || [];
+          if (!q.multi_select) draft[q.id] = input.checked ? [o.label] : [];
+          else draft[q.id] = input.checked ? now.filter((l) => l !== o.label).concat([o.label]) : now.filter((l) => l !== o.label);
+        });
+        choice.appendChild(input);
+        choice.appendChild(el('span', 'agent-request-form-label', o.label));
+        if (agentStr(o.description)) choice.appendChild(el('span', 'agent-request-desc', o.description));
+        field.appendChild(choice);
+      }
+    }
+    form.appendChild(field);
+  });
+  body.appendChild(form);
 }
 
 // ---------------------------------------------------------------------------
 // Buttons
 // ---------------------------------------------------------------------------
 
-// `respond(requestId, decision)` sends the click: the open session's
-// `respondToAgentRequest`, or the Inbox's own (inbox.js, crow#1714).
+// `respond(requestId, decision, feedback, answers)` sends the click: the open
+// session's `respondToAgentRequest`, or the Inbox's own (inbox.js,
+// crow#1714). `answers` fill in a form.
 function agentDecisionButton(req, decision, label, className, respond) {
   const b = el('button', 'agent-request-btn ' + className, label);
   b.type = 'button';
@@ -622,7 +712,9 @@ function agentDecisionButton(req, decision, label, className, respond) {
   b.onclick = (e) => {
     e.preventDefault();
     agentCloseRequestMenus();
-    (respond || respondToAgentRequest)(req.request_id, decision);
+    // Accepting a form sends what was filled in (crow#1873).
+    const answers = decision === 'accept' && agentRequestIsForm(req) ? agentFormAnswers(req) : undefined;
+    (respond || respondToAgentRequest)(req.request_id, decision, undefined, answers);
   };
   return b;
 }
@@ -1123,7 +1215,7 @@ function agentSettleLocally(view, req, patch) {
 
 // One click: a fresh command id through `approve`. Ignored while an answer
 // to this request is in flight or when it isn't live.
-async function respondToAgentRequest(requestId, decision, feedback) {
+async function respondToAgentRequest(requestId, decision, feedback, answers) {
   const view = agentView;
   if (!view) return false;
   const req = view.requests.get(requestId);
@@ -1136,6 +1228,8 @@ async function respondToAgentRequest(requestId, decision, feedback) {
   agentRequestRender(view);
   const params = { session_id: view.sessionId, request_id: requestId, decision, command_id: commandId };
   if (feedback) params.feedback = feedback;
+  const filled = answers && Object.keys(answers).length ? answers : null;
+  if (filled) params.answers = filled;
   let ok = false;
   try {
     await rpc('approve', params);
@@ -1145,7 +1239,10 @@ async function respondToAgentRequest(requestId, decision, feedback) {
   } finally {
     agentResponding.delete(requestId);
   }
-  if (ok) agentSettleLocally(view, req, { decision, feedback: feedback || undefined });
+  if (ok) {
+    agentSettleLocally(view, req, { decision, feedback: feedback || undefined, answers: filled || undefined });
+    agentFormDrafts.delete(requestId);
+  }
   agentRequestRender(view);
   return ok;
 }

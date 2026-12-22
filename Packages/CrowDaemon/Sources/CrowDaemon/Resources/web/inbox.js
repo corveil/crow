@@ -551,7 +551,7 @@ function inboxApprovalBody(card, s, req, item, harness, items, leftOut) {
   }
   card.appendChild(inboxError(req.request_id));
   const actions = agentRequestLive(req)
-    ? agentApprovalActions(req, (id, decision) => respondFromInbox(s.id, id, decision), harness)
+    ? agentApprovalActions(req, (id, decision, feedback, answers) => respondFromInbox(s.id, id, decision, answers), harness)
     : el('div', 'agent-request-actions');
   actions.insertBefore(inboxOpenButton(s.id), actions.firstChild);
   const busy = agentResponding.has(req.request_id);
@@ -745,8 +745,8 @@ async function submitInboxQuestion(sessionId, requestId) {
 }
 
 // An approval's button: a fresh command id through `approve`, as the session
-// view sends it.
-async function respondFromInbox(sessionId, requestId, decision) {
+// view sends it, with a form's `answers` (crow#1873).
+async function respondFromInbox(sessionId, requestId, decision, answers) {
   const req = inboxRequest(sessionId, requestId);
   if (!req || !agentRequestLive(req) || agentResponding.has(requestId)) return false;
   if (decision !== 'decline' && decision !== 'accept'
@@ -757,14 +757,16 @@ async function respondFromInbox(sessionId, requestId, decision) {
   inboxChanged();
   let ok = false;
   try {
-    await rpc('approve', { session_id: sessionId, request_id: requestId, decision, command_id: commandId });
+    const params = { session_id: sessionId, request_id: requestId, decision, command_id: commandId };
+    if (answers && Object.keys(answers).length) params.answers = answers;
+    await rpc('approve', params);
     ok = true;
   } catch (e) {
     agentRequestErrors.set(requestId, 'Couldn’t send: ' + ((e && e.message) || String(e)));
   } finally {
     agentResponding.delete(requestId);
   }
-  if (ok) inboxSettled.set(requestId, sessionId);
+  if (ok) { inboxSettled.set(requestId, sessionId); agentFormDrafts.delete(requestId); }
   inboxChanged();
   return ok;
 }

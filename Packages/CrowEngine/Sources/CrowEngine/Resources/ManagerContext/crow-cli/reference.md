@@ -324,6 +324,8 @@ crow answer-question --session <uuid> --answers '[{"selected":[1]},{"other":"tex
 crow answer-question --session <uuid> --request <request_id> --answers '[...]'             → or --tool-id <tool_use_id>
 crow approve --session <uuid> --decision accept|always|decline|cancel [--request <request_id>] [--feedback "why"]
                                                 → {session_id, request_id, decision}
+crow approve --session <uuid> --request <request_id> --decision accept --answer team=Web [--answer labels=bug ...]
+                                                → fills in an MCP server's form (Codex): one --answer per field or choice
 crow interrupt --session <uuid> [--force] [--with-children]
                                                 → {session_id, outcome: idle|interrupt_requested|force_stopped, ..., children?: [{session_id, name, outcome: interrupt_requested|force_stopped|idle|skipped|error, error?}]}
 crow stop-agent-task --session <uuid> --task <task_id> | --all

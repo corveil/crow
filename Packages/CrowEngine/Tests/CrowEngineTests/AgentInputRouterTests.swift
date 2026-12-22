@@ -1101,6 +1101,50 @@ struct AgentInputRouterRPCTests {
                           containing: "command_id must be a UUID")
     }
 
+    @Test("approve fills in an MCP server's form: answers by question id, with accept only (crow#1873)")
+    func approveFillsAForm() async throws {
+        let f = Self.fixture()
+        // A form that needs answers offers no one-click accept; accept with them is taken.
+        var form = RuntimeFixtures.approval(
+            "request:codex:th:call_m#elicitation-1", kind: .mcpElicitation, offered: [.decline, .cancel])
+        form.questions = [
+            AgentRuntimeQuestion(id: "team", question: "Which team?", multiSelect: false,
+                                 options: [AgentRuntimeQuestionOption(label: "Platform"), AgentRuntimeQuestionOption(label: "Web")]),
+            AgentRuntimeQuestion(id: "count", question: "How many", multiSelect: false, options: []),
+            AgentRuntimeQuestion(id: "labels", question: "labels", multiSelect: true,
+                                 options: [AgentRuntimeQuestionOption(label: "bug"), AgentRuntimeQuestionOption(label: "chore")]),
+        ]
+        let plain = RuntimeFixtures.approval("request:claude:plain")
+        f.requests.set(f.sdk.id, [form, plain])
+        f.runtime.attach(f.sdk.id, turn: "running", pending: [form.requestID, plain.requestID])
+        // A string or a list of strings, trimmed; a blank one is left out.
+        _ = try await call(f, "approve", [
+            "request_id": .string(form.requestID), "decision": .string("accept"),
+            "answers": .object([
+                "team": .string(" Web "), "count": .array([.string("2")]),
+                "labels": .array([.string("bug"), .string("chore")]), "skip": .string("  "),
+            ]),
+        ])
+        #expect(f.runtime.responded.last?.response == AgentRuntimeResponse(
+            decision: .accept, answers: ["team": ["Web"], "count": ["2"], "labels": ["bug", "chore"]]))
+
+        await expectError(f, "approve", [
+            "request_id": .string(form.requestID), "decision": .string("decline"), "answers": .object(["team": .string("Web")]),
+        ], containing: "answers go only with decision accept")
+        await expectError(f, "approve", [
+            "request_id": .string(form.requestID), "decision": .string("accept"), "answers": .object(["owner": .string("me")]),
+        ], containing: "has no question owner. Its questions: team, count, labels.")
+        await expectError(f, "approve", [
+            "request_id": .string(plain.requestID), "decision": .string("accept"), "answers": .object(["team": .string("Web")]),
+        ], containing: "has no form to fill in")
+        for bad: JSONValue in [.string("Web"), .object(["team": .int(2)]), .object(["team": .array([.bool(true)])])] {
+            await expectError(f, "approve", [
+                "request_id": .string(form.requestID), "decision": .string("accept"), "answers": bad,
+            ], containing: "answers maps each question id to a string or a list of strings")
+        }
+        #expect(f.runtime.responded.count == 1)
+    }
+
     @Test("approve refuses none, several, a question, a terminal session, a dead request and an unoffered Always allow")
     func approveRefusals() async throws {
         let f = Self.fixture()

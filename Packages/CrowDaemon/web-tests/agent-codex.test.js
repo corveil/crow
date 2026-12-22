@@ -23,7 +23,8 @@ const { loadClientSource, WEB } = require('./load-client');
 //     -interrupt-approval): a command with its directory and why, a
 //     subcommand's or stdin approval leading with the command the request
 //     names, a file change with its diff, an MCP server request with its
-//     server and what it asks, Codex's question panel, a cancelled request;
+//     server and its form, filled in and sent with Approve (one that needs
+//     answers too), Codex's question panel, a cancelled request;
 //     a permission as JSON and no plan card (no golden asks those); no
 //     decline-with-feedback when the request takes none;
 //   - capabilities: Steer hidden (Queue) without active steering, no Send
@@ -247,6 +248,9 @@ function withCapabilities(events, patch) {
   });
 }
 
+// A request's body as the view draws it now (settled or open).
+const T2body = (T, req) => T.agentRequestDetails(T.agentView.resolved.get(req.request_id) || T.agentView.requests.get(req.request_id)
+  || req, null, 'codex');
 // A golden's requests, as each first opened.
 const requestsOf = (events) => events.filter((e) => e.type === 'request.opened').map((e) => e.payload);
 // A golden up to and with its `n`th request.opened: that request still open.
@@ -483,12 +487,30 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     const T = await open(upToRequest(events, 0));
     const card = T.$('#agent-log .agent-approval[data-request="' + form.request_id + '"]');
     eq('an MCP elicitation is an MCP server request', text(card.querySelector('.agent-request-title')), 'MCP server request');
-    eq('it names its server, and lists what it asks', [...card.querySelectorAll('.agent-request-field')].map(reqField),
-      [['Server', 'linear'], ['Team', 'Platform, Web, Mobile']]);
+    eq('it names its server', [...card.querySelectorAll('.agent-request-field')].map(reqField), [['Server', 'linear']]);
+    const choices = (node) => [...node.querySelectorAll('.agent-request-form-choice')]
+      .map((c) => [c.querySelector('input').type, text(c.querySelector('.agent-request-form-label')), c.querySelector('input').checked]);
+    eq('and its form: the field with its choices (crow#1873)', [text(card.querySelector('.agent-request-form legend')), choices(card)],
+      ['Team', [['radio', 'Platform', false], ['radio', 'Web', false], ['radio', 'Mobile', false]]]);
     eq('with the server\'s message and what Approve sends, as lines', card.querySelector('.agent-request-reason').textContent,
       'Which team should own the new issue?\nApprove sends team = "Platform".');
     eq('the bar reads the message', text(T.$('#agent-request-bar .agent-request-summary')),
       'Which team should own the new issue? Approve sends team = "Platform".');
+    // Pick Web and approve: crowd gets the answer, as the recorded run sent it.
+    const web = [...card.querySelectorAll('.agent-request-form-choice input')].find((i) => i.value === 'Web');
+    web.checked = true;
+    web.dispatchEvent(new T.window.Event('change', { bubbles: true }));
+    T.click(card.querySelector('[data-decision="accept"]'));
+    await settle();
+    const sent = T.called('approve').pop();
+    eq('Approve sends the form\'s answer', [sent.params.request_id, sent.params.decision, sent.params.answers],
+      [form.request_id, 'accept', { team: ['Web'] }]);
+    // The run goes on as recorded: the settled request lists what was sent.
+    replay(T.stream(), events.slice(upToRequest(events, 0).length, events.findIndex((e) => e.type === 'request.resolved') + 1));
+    T.flushFrames();
+    const done = T2body(T, form);
+    eq('the settled request lists the answer sent', [...done.querySelectorAll('.agent-request-field')].map(reqField),
+      [['Server', 'linear'], ['Team', 'Web']]);
     const T2 = await open(upToRequest(events, 1));
     const toolCard = T2.$('#agent-log .agent-approval[data-request="' + tool.request_id + '"]');
     eq('an MCP tool\'s approval names its server', reqField(toolCard.querySelector('.agent-request-field')), ['Server', 'linear']);
@@ -496,6 +518,67 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     // One that names no tool comes as `mcp__<server>`.
     const bare = T2.agentRequestDetails(Object.assign({}, form, { tool_name: 'mcp__linear' }), null, 'codex');
     eq('a server\'s request that names no tool still reads its server', reqField(bare.querySelector('.agent-request-field')), ['Server', 'linear']);
+  }
+
+  {
+    // A form that needs answers (as codex-requests.mjs sends one: no
+    // one-click accept): Approve is there, the fields are filled on the card
+    // and in the Inbox, and crowd's refusal shows on the card.
+    const events = golden('codex-elicitation');
+    const s = events[0].session_id;
+    const base = requestsOf(events)[0];
+    const req = Object.assign({}, base, { request_id: base.request_id + '-needs', offered_decisions: ['decline', 'cancel'],
+      reason: 'Pick a team.\nA field you leave unanswered gets its default: urgent = false.',
+      questions: [
+        { id: 'team', header: 'Team', question: 'Which team?', multi_select: false, options: [{ label: 'Platform' }, { label: 'Web' }] },
+        { id: 'count', question: 'How many', multi_select: false, options: [] },
+        { id: 'labels', question: 'labels', multi_select: true, options: [{ label: 'bug' }, { label: 'chore' }] },
+      ] });
+    const T = await open(upToRequest(events, 0).filter((e) => e.type !== 'request.opened'));
+    live(T.stream(), ev(s, 'request.opened', req));
+    T.flushFrames();
+    const card = () => T.$('#agent-log .agent-approval[data-request="' + req.request_id + '"]');
+    eq('a form that needs answers still offers Approve', [...card().querySelectorAll('[data-decision]')].map((b) => b.dataset.decision),
+      ['menu', 'cancel', 'decline', 'accept']);
+    eq('each field: a header and its question, a text box, check boxes for several',
+      [...card().querySelectorAll('.agent-request-form-field')].map((f) => [text(f.querySelector('legend')),
+        text(f.querySelector('.agent-request-desc')), [...f.querySelectorAll('input')].map((i) => i.type)]),
+      [['Team', 'Which team?', ['radio', 'radio']], ['How many', null, ['text']], ['labels', null, ['checkbox', 'checkbox']]]);
+    const fill = (node, q, value) => {
+      const f = node.querySelector('.agent-request-form-field[data-question="' + q + '"]');
+      const input = value === undefined ? f.querySelector('input[type="text"]') : [...f.querySelectorAll('input')].find((i) => i.value === value);
+      if (input.type === 'text') { input.value = '2'; input.dispatchEvent(new T.window.Event('input', { bubbles: true })); return; }
+      input.checked = !input.checked;
+      input.dispatchEvent(new T.window.Event('change', { bubbles: true }));
+    };
+    fill(card(), 'team', 'Web');
+    // crowd refuses a form missing a field it needs: the card says so, and keeps what was filled.
+    T.server.approve = () => { throw new Error('The SDK runtime didn\'t take the answer: answer count: the form needs it'); };
+    T.click(card().querySelector('[data-decision="accept"]'));
+    await settle();
+    T.flushFrames();
+    eq('a refused form says why', text(card().querySelector('.agent-request-error')),
+      'Couldn’t send: The SDK runtime didn\'t take the answer: answer count: the form needs it');
+    eq('what was sent', T.called('approve').pop().params.answers, { team: ['Web'] });
+    // Drawn again (the Inbox's card; inbox.test.js sends from it), the form
+    // keeps what was filled, and what is filled there is the card's too.
+    const inbox = T.doc.createElement('div');
+    T.inboxApprovalBody(inbox, T.sessions[0], req, null, 'codex', new Map());
+    eq('the Inbox card shows the same form, filled in as far as it goes', inbox.querySelector('input[value="Web"]').checked, true);
+    fill(inbox, 'count');
+    fill(inbox, 'labels', 'bug');
+    fill(inbox, 'labels', 'chore');
+    T.server.approve = (p) => ({ session_id: p.session_id, request_id: p.request_id, decision: p.decision });
+    T.click(card().querySelector('[data-decision="accept"]'));
+    await settle();
+    const sent = T.called('approve').pop().params;
+    eq('Approve sends every field filled in', [sent.session_id, sent.decision, sent.answers],
+      [s, 'accept', { team: ['Web'], count: ['2'], labels: ['bug', 'chore'] }]);
+    T.flushFrames();
+    check('and the card settles', !T.$('#agent-log .agent-approval[data-request="' + req.request_id + '"]'));
+    // Decline sends no answers.
+    const declined = T.agentRequestDetails(Object.assign({}, req, { request_id: req.request_id + '-2' }), null, 'codex');
+    check('a fresh form starts empty', ![...declined.querySelectorAll('input')].some((i) => i.checked || i.value === '2'));
   }
 
   {

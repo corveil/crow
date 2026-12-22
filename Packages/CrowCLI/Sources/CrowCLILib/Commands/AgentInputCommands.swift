@@ -102,8 +102,11 @@ public struct Approve: ParsableCommand {
             it (pending_request.id in get-session, or any id in \
             agent_runner.pending_requests); without it, it answers the session's one open \
             approval, and fails when there is none or several (listing their ids). \
-            Refused for terminal sessions and for a request that is no longer pending or \
-            live. Prints {session_id, request_id, decision}.
+            An MCP server's form is filled in with --answer <question id>=<answer> and \
+            --decision accept: a choice by its label, anything else as typed, and the \
+            flag again for another field or another choice of a multi-select one; a \
+            field left out gets its default. Refused for terminal sessions and for a \
+            request that is no longer pending or live. Prints {session_id, request_id, decision}.
             """)
     @Option(name: .long, help: "Session UUID") var session: String
     @Option(name: .customLong("request"), help: "The approval's request id (pending_request.id in get-session)")
@@ -113,6 +116,9 @@ public struct Approve: ParsableCommand {
     @Option(name: [.customLong("feedback"), .customLong("message")],
             help: "With --decision decline: what the agent should do instead (--message is the same)")
     var feedback: String?
+    @Option(name: .customLong("answer"),
+            help: "With --decision accept: <question id>=<answer> for an MCP server's form; repeat it for more")
+    var answers: [String] = []
 
     public init() {}
 
@@ -127,6 +133,20 @@ public struct Approve: ParsableCommand {
         if feedback != nil, canonicalDecision != "decline" {
             throw ValidationError("--feedback goes only with --decision decline.")
         }
+        if !answers.isEmpty, canonicalDecision != "accept" {
+            throw ValidationError("--answer goes only with --decision accept: it fills in the form it approves.")
+        }
+        for answer in answers where Self.splitAnswer(answer) == nil {
+            throw ValidationError("--answer takes <question id>=<answer> (got \(answer)).")
+        }
+    }
+
+    /// `id=answer` as its question id and answer, or nil without an id or `=`.
+    static func splitAnswer(_ raw: String) -> (id: String, answer: String)? {
+        guard let eq = raw.firstIndex(of: "=") else { return nil }
+        let id = raw[..<eq].trimmingCharacters(in: .whitespaces)
+        guard !id.isEmpty else { return nil }
+        return (id, String(raw[raw.index(after: eq)...]))
     }
 
     var params: [String: JSONValue] {
@@ -136,6 +156,10 @@ public struct Approve: ParsableCommand {
         ]
         if let requestID { params["request_id"] = .string(requestID) }
         if let feedback { params["message"] = .string(feedback) }
+        // Each question's answers in the order given: a multi-select's choices.
+        var byID: [String: [JSONValue]] = [:]
+        for case let (id, answer)? in answers.map(Self.splitAnswer) { byID[id, default: []].append(.string(answer)) }
+        if !byID.isEmpty { params["answers"] = .object(byID.mapValues { .array($0) }) }
         return params
     }
 

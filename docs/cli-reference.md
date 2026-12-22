@@ -2470,6 +2470,9 @@ crow approve --session <uuid> --decision accept
 crow approve --session <uuid> --decision always
 # → {"decision": "accept_for_session", "request_id": "request:claude:toolu_01…", "session_id": "<uuid>"}
 crow approve --session <uuid> --request request:claude:toolu_01… --decision decline --feedback "Use rg instead of grep -r."
+# An MCP server's form (Codex): one --answer per field, again for each choice of a multi-select field
+crow approve --session <uuid> --request "request:codex:019b…:call_m#elicitation-1" --decision accept --answer team=Web --answer count=2
+# → {"decision": "accept", "request_id": "request:codex:019b…:call_m#elicitation-1", "session_id": "<uuid>"}
 ```
 
 | Decision  | Effect |
@@ -2479,9 +2482,9 @@ crow approve --session <uuid> --request request:claude:toolu_01… --decision de
 | `decline` | Refuse it and the turn goes on; `--feedback` tells the agent what to do instead |
 | `cancel`  | Refuse it and stop the turn |
 
-Without `--request` it answers the session's one open approval and errors, listing the ids, when there are several or none. A question is answered with `crow answer-question`, not here. A request that isn't pending, or that the runner no longer holds, is refused. Terminal sessions are refused: their agent asks for approval in its own terminal.
+Without `--request` it answers the session's one open approval and errors, listing the ids, when there are several or none. A question is answered with `crow answer-question`, not here. An MCP server's form (a Codex `mcp_elicitation` request with `questions`, one per field) is filled in here, with `--decision accept` and `--answer <question id>=<answer>`: a choice by its label, anything else as typed, and `--answer` again for another field or another choice of a multi-select field. A field left out gets its default. A form that needs an answer offers no one-click accept, but accept with its answers is taken; the runner refuses an answer the form can't take ("count: \"2.5\" isn't an integer") or a missing field it needs ("answer count: the form needs it"). crowd refuses `--answer` for a request that has no form, or a question id the form doesn't have. A request that isn't pending, or that the runner no longer holds, is refused. Terminal sessions are refused: their agent asks for approval in its own terminal.
 
-The SDK session view in the web UI answers through the same `approve` RPC, with a fresh `command_id` (a UUID) for each click. crowd and the runner apply a `command_id` once, so a repeat gets the first answer back and changes nothing. The RPC also takes `feedback` as another name for `message`.
+The SDK session view in the web UI answers through the same `approve` RPC, with a fresh `command_id` (a UUID) for each click. crowd and the runner apply a `command_id` once, so a repeat gets the first answer back and changes nothing. The RPC also takes `feedback` as another name for `message`, and a form's answers as `answers`: question id → a string or a list of strings.
 
 | Arg / Flag    | Required | Description |
 | ------------- | -------- | ----------- |
@@ -2489,6 +2492,7 @@ The SDK session view in the web UI answers through the same `approve` RPC, with 
 | `--decision`  | yes      | `accept`, `always`, `decline` or `cancel` (`accept-for-session` is `always`) |
 | `--request`   | no       | The approval's request id |
 | `--feedback`  | no       | With `decline` only: what the agent should do instead. `--message` is the same flag |
+| `--answer`    | no       | With `accept` only: `<question id>=<answer>` for an MCP server's form. Repeat it for more |
 
 ### `crow interrupt`
 

@@ -304,6 +304,23 @@ private func sdkSession(state: String?, turn: String?, lastPrompt: String? = nil
     #expect(throws: (any Error).self) { _ = try Approve.parse(["--session", sessionUUID]) }
 }
 
+@Test func approveFillsInAFormWithAnswers() throws {
+    // crow#1873: --answer id=answer, repeated for another field or another choice.
+    let cmd = try Approve.parse([
+        "--session", sessionUUID, "--decision", "accept",
+        "--answer", "team=Web", "--answer", "labels=bug", "--answer", "labels=chore", "--answer", "note=a=b",
+    ])
+    #expect(cmd.params["answers"] == .object([
+        "team": .array([.string("Web")]), "labels": .array([.string("bug"), .string("chore")]),
+        "note": .array([.string("a=b")]),
+    ]))
+    #expect(try Approve.parse(["--session", sessionUUID, "--decision", "accept"]).params["answers"] == nil)
+    for bad in [["--decision", "decline", "--answer", "team=Web"], ["--decision", "accept", "--answer", "team"],
+                ["--decision", "accept", "--answer", "=Web"]] {
+        #expect(throws: (any Error).self, "\(bad)") { _ = try Approve.parse(["--session", sessionUUID] + bad) }
+    }
+}
+
 @Test func answerQuestionParsesTheAnswersArray() throws {
     let cmd = try AnswerQuestion.parse([
         "--session", sessionUUID, "--request", "request:claude:toolu_q",
