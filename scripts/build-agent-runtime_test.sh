@@ -156,7 +156,7 @@ printf '%s\n' 'if (process.argv[2] !== "--check") process.exit(9);
 console.log(JSON.stringify({type: "hello", harnesses: ["claude", "codex"]}));' > "$TMP/harnesses/two/agent-runner.mjs"
 printf '%s\n' 'console.log(JSON.stringify({type: "hello"}));' > "$TMP/harnesses/none/agent-runner.mjs"
 printf '%s\n' 'process.exit(3);' > "$TMP/harnesses/fails/agent-runner.mjs"
-printf '%s\n' 'console.log(JSON.stringify({type: "hello", harnesses: ["claude", "$(id)"]}));' > "$TMP/harnesses/bad/agent-runner.mjs"
+printf '%s\n' 'console.log(JSON.stringify({type: "hello", harnesses: ["claude", "../codex"]}));' > "$TMP/harnesses/bad/agent-runner.mjs"
 check "the list --check gives, as JSON" '["claude","codex"]' "$(agent_runtime_runner_harnesses "$TMP/harnesses/two")"
 check "a runner that names none: nothing" "" "$(agent_runtime_runner_harnesses "$TMP/harnesses/none")"
 check "a runner that fails: nothing" "" "$(agent_runtime_runner_harnesses "$TMP/harnesses/fails")"
