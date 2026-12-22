@@ -36,7 +36,12 @@ func makeMachineDispatchHandlers(
     now: @escaping @Sendable () -> Date = { Date() },
     // The machine picker (crow#1832), shared with the `create-manager` host
     // route. Nil: one built from the parameters above.
-    picker: MachineHostPicker? = nil
+    picker: MachineHostPicker? = nil,
+    // Where a session would land here, for asking this machine's policy
+    // about a run before `--host auto` pins it here (crow#1832).
+    placement: @escaping @Sendable (_ devRoot: String, _ config: AppConfig) -> DispatchPlacement = {
+        DispatchPlacement.live(devRoot: $0, config: $1)
+    }
 ) -> [String: CommandRouter.Handler] {
     let picker = picker ?? MachineHostPicker(
         devRoot: devRoot, identity: identity, transport: transport, loadConfig: loadConfig,
@@ -282,7 +287,7 @@ func makeMachineDispatchHandlers(
                 let pickRequest = MachinePickRequest(
                     workspace: workspaceName, agent: params["agent"]?.stringValue,
                     mode: mode.flatMap(MachineDispatchMode.init(rawValue:)), hasPrompt: prompt != nil,
-                    promptBytes: prompt?.utf8.count, ticketless: mode == "work" && prompt != nil)
+                    promptBytes: prompt?.utf8.count)
                 var pickRows: [[String: Any]]?
                 var picked: MachineHostPicker.Resolution?
                 // The best machine was passed over only because Corveil
@@ -294,7 +299,24 @@ func makeMachineDispatchHandlers(
                 if pickerOn, host.isEmpty || host.lowercased() == "auto" {
                     let rows = try await machines(d)
                     pickRows = rows
-                    let candidates = dispatchCandidates(picker: picker, rows: rows, config: config)
+                    // This machine is asked as the run would meet it here, so
+                    // a run its own policy refuses isn't pinned to it.
+                    var here = picker.thisMachine(route: .dispatch, config: config)
+                    let record = picker.identity.current()
+                    if let settings = record.dispatch, settings.enabled {
+                        let run = CrowSessionRun(
+                            id: UUID().uuidString, workspace: workspaceName, mode: mode,
+                            ticketURL: mode == "review" ? nil : url, prURL: mode == "review" ? url : nil,
+                            prompt: prompt, repo: repo, agent: params["agent"]?.stringValue,
+                            autonomyJSON: autonomy.flatMap(jsonText))
+                        here.dispatchRefusal = policyRefusalHere(
+                            run, settings: settings, machineID: record.machineID, destination: d, config: config,
+                            placement: placement(devRoot, config), installedAgents: picker.agentKinds(),
+                            startsLastHour: service?.ledger.budgetCount(
+                                since: now().addingTimeInterval(-DispatchLedger.budgetWindow),
+                                destinationID: d.id) ?? 0)
+                    }
+                    let candidates = dispatchCandidates(picker: picker, rows: rows, config: config, here: here)
                     let pick = MachinePicker.pick(candidates, for: pickRequest, now: picker.now())
                     if pick.leftToCorveil {
                         leftToCorveil = pick
@@ -639,6 +661,33 @@ final class DispatchSecretCache: @unchecked Sendable {
         lock.withLock { reads[reference] = (value, at) }
         return value
     }
+}
+
+/// Why this machine's own dispatch policy would refuse `run`, the run `crow
+/// dispatch` is about to send, or nil (crow#1832). The policy is asked
+/// itself, with the facts it reads when a run arrives, so `--host auto`
+/// never pins a run here that this machine would claim and fail. The sender
+/// is the owner, as for any run it sends; the run is its own request.
+func policyRefusalHere(
+    _ run: CrowSessionRun, settings: MachineDispatchSettings, machineID: String,
+    destination d: MachineHeartbeatService.Destination, config: AppConfig, placement: DispatchPlacement,
+    installedAgents: [String], startsLastHour: Int
+) -> String? {
+    var asSent = run
+    asSent.hasInput = true
+    asSent.requestedBy = "sender"
+    asSent.source = MachineDispatchPolicy.interactiveSource
+    let context = DispatchPolicyContext(
+        machineID: machineID, settings: settings, userID: "sender", destinationWorkspaces: d.workspaces,
+        config: config, placement: placement, installedAgents: installedAgents, startsLastHour: startsLastHour)
+    if case .refuse(_, let reason) = MachineDispatchPolicy.decide(asSent, context: context) { return reason }
+    return nil
+}
+
+/// A value as compact JSON text, as Corveil passes a run's `autonomy` on.
+private func jsonText(_ value: String) -> String? {
+    (try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]))
+        .flatMap { String(data: $0, encoding: .utf8) }
 }
 
 /// The machines `crow dispatch` may send to (crow#1832): every machine the

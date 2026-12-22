@@ -201,28 +201,11 @@ enum MachineDispatchPolicy {
             guard context.installedAgents.contains(agent) else {
                 return .refuse(check: "agent", reason: "agent \(clip(agent)) isn't installed on this machine")
             }
-            // The same rule the picker applies to this machine (crow#1832).
-            let rule = MachineDispatchAgents(
-                allowed: settings.agents, workAgent: context.config.agentKind(for: .work).rawValue)
-            switch rule.refusal(agent: agent, mode: mode, ticketless: ticketless) {
-            case .notAllowed?:
-                return .refuse(check: "agent", reason: "this machine doesn't take dispatched sessions for agent \(clip(agent))")
-            case .reviewNamesAgent?:
-                // `start-review` picks the review's agent itself: the
-                // machine's review agent, or with cross-model review the
-                // other model family from the pull request's work session,
-                // whichever workspace that session is in. So a review run
-                // can't name one. The refusal reads no workspace's settings,
-                // so no org's config refuses another org's run or shows in
-                // its reason.
-                return .refuse(check: "agent", reason: Self.reviewAgentReason)
-            case .notStartedHere(let configured)?:
-                return .refuse(check: "agent", reason:
-                    "this machine starts \(ticketless ? "ticketless " : "")\(mode.rawValue) sessions with "
-                        + "\(configured); only a manager run can name its agent")
-            case nil:
-                if mode == .manager { plan.agent = agent }
+            if let reason = agentRefusal(
+                agent, mode: mode, ticketless: ticketless, settings: settings, config: context.config) {
+                return .refuse(check: "agent", reason: reason)
             }
+            if mode == .manager { plan.agent = agent }
         }
 
         // The merge mode is set on a work session once it exists. One this
@@ -312,6 +295,37 @@ enum MachineDispatchPolicy {
                     + "gateway in the last hour (its limit is \(settings.perHour) per gateway)")
         }
         return plan.needsApproval ? .approve(plan) : .start(plan)
+    }
+
+    /// Why a run of `mode` naming `agent` is refused here, or nil. Whether
+    /// the agent is installed is checked apart. `crow machines list --agent`
+    /// checks this machine against it too (crow#1832).
+    static func agentRefusal(
+        _ agent: String, mode: MachineDispatchMode, ticketless: Bool, settings: MachineDispatchSettings,
+        config: AppConfig
+    ) -> String? {
+        guard settings.agents.isEmpty || settings.agents.contains(agent) else {
+            return "this machine doesn't take dispatched sessions for agent \(clip(agent))"
+        }
+        switch mode {
+        case .manager:
+            return nil
+        case .review:
+            // `start-review` picks the review's agent itself: the machine's
+            // review agent, or with cross-model review the other model
+            // family from the pull request's work session, whichever
+            // workspace that session is in. So a review run can't name one.
+            // The refusal reads no workspace's settings, so no org's config
+            // refuses another org's run or shows in its reason.
+            return reviewAgentReason
+        case .work, .explore:
+            // `work-on-issue` starts the agent the machine is configured for,
+            // and `spawn-child` starts Claude Code; a run can't pick another.
+            let configured = ticketless ? AgentKind.claudeCode.rawValue : config.agentKind(for: .work).rawValue
+            guard agent != configured else { return nil }
+            return "this machine starts \(ticketless ? "ticketless " : "")\(mode.rawValue) sessions with "
+                + "\(configured); only a manager run can name its agent"
+        }
     }
 
     /// Why a check failed, for a helper that returns one of several checks.

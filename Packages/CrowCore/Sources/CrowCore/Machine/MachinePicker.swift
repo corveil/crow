@@ -223,10 +223,10 @@ public struct MachineCandidate: Sendable, Equatable {
     /// to it would wait unclaimed: Automatic passes over an unknown one
     /// (``MachineSkip/dispatchUnconfirmed``), and you can still pick it.
     public var dispatch: MachineHeartbeatBody.Capabilities.Dispatch?
-    /// The agent rule its dispatch applies to a run (``MachineDispatchAgents``).
-    /// Only this machine knows its own: the heartbeat leaves the agent list
-    /// out. Nil: not known here, checked where the run lands.
-    public var dispatchAgents: MachineDispatchAgents?
+    /// Why its own dispatch policy would refuse the session, when crowd asked
+    /// it (``MachineSkip/refusedHere``). Only this machine's can be asked:
+    /// another machine's policy runs where the run lands.
+    public var dispatchRefusal: String?
     /// When Corveil last heard from it, by Corveil's clock. A sample can't be
     /// newer than the heartbeat that carried it, so this bounds a sample
     /// stamped by a clock that runs ahead. Nil for this machine.
@@ -237,7 +237,7 @@ public struct MachineCandidate: Sendable, Equatable {
         online: Bool = true, alwaysOn: Bool = false, weight: MachineWeight = .normal,
         resources: HostResources? = nil, workspaces: [String] = [], agentKinds: [String] = [],
         dispatch: MachineHeartbeatBody.Capabilities.Dispatch? = nil,
-        dispatchAgents: MachineDispatchAgents? = nil, lastSeenAt: Date? = nil
+        dispatchRefusal: String? = nil, lastSeenAt: Date? = nil
     ) {
         self.machineUID = machineUID
         self.label = label
@@ -250,7 +250,7 @@ public struct MachineCandidate: Sendable, Equatable {
         self.workspaces = workspaces
         self.agentKinds = agentKinds
         self.dispatch = dispatch
-        self.dispatchAgents = dispatchAgents
+        self.dispatchRefusal = dispatchRefusal
         self.lastSeenAt = lastSeenAt
     }
 }
@@ -270,19 +270,16 @@ public struct MachinePickRequest: Sendable, Equatable {
     /// The first message's size in UTF-8 bytes, when known. Corveil's
     /// dispatch takes up to ``MachinePicker/dispatchPromptMaxBytes``.
     public var promptBytes: Int?
-    /// A work session from a prompt, with no issue: Claude Code starts it.
-    public var ticketless: Bool
 
     public init(
         workspace: String? = nil, agent: String? = nil, mode: MachineDispatchMode? = nil, hasPrompt: Bool = true,
-        promptBytes: Int? = nil, ticketless: Bool = false
+        promptBytes: Int? = nil
     ) {
         self.workspace = workspace
         self.agent = agent
         self.mode = mode
         self.hasPrompt = hasPrompt
         self.promptBytes = promptBytes
-        self.ticketless = ticketless
     }
 }
 
@@ -292,10 +289,10 @@ public enum MachineSkip: String, Sendable, Equatable, CaseIterable {
     case workspaceMissing = "workspace_missing"
     case agentMissing = "agent_missing"
     case dispatchOff = "dispatch_off"
-    /// Its dispatch refuses the run's agent: not on its `--agents` list, or
-    /// not the agent it starts for the mode (``MachineDispatchAgents``). Only
-    /// this machine's own rule is known.
-    case agentRefused = "agent_refused"
+    /// This machine's own dispatch policy would refuse the run
+    /// (``MachineCandidate/dispatchRefusal`` says why), so a run pinned here
+    /// would be claimed and failed.
+    case refusedHere = "refused_here"
     case needsPrompt = "needs_prompt"
     /// A first message over Corveil's dispatch limit.
     case promptTooLong = "prompt_too_long"
@@ -322,7 +319,7 @@ public enum MachineSkip: String, Sendable, Equatable, CaseIterable {
     /// doesn't report is still yours to pick.
     public var blocksManualPick: Bool {
         switch self {
-        case .offline, .workspaceMissing, .agentMissing, .dispatchOff, .agentRefused, .needsPrompt, .promptTooLong,
+        case .offline, .workspaceMissing, .agentMissing, .dispatchOff, .refusedHere, .needsPrompt, .promptTooLong,
              .busy, .lowMemory:
             return true
         case .manualOnly, .dispatchUnconfirmed, .noSample, .staleSample, .futureSample: return false
@@ -336,7 +333,7 @@ public enum MachineSkip: String, Sendable, Equatable, CaseIterable {
         case .workspaceMissing: return "workspace missing"
         case .agentMissing: return "agent not installed"
         case .dispatchOff: return "dispatch off"
-        case .agentRefused: return "dispatch refuses this agent"
+        case .refusedHere: return "its dispatch would refuse it"
         case .needsPrompt: return "needs a first message"
         case .promptTooLong: return "first message over 16 KB"
         case .busy: return "over 95% CPU"
@@ -364,6 +361,12 @@ public struct MachineEvaluation: Sendable, Equatable {
     /// Whether it may be picked by hand. This machine, starting the session
     /// itself, always may: its load is shown, not held against you.
     public var pickable: Bool { candidate.route == .local || skip?.blocksManualPick != true }
+
+    /// Why it was skipped, in full: the policy's own words for
+    /// ``MachineSkip/refusedHere``, else the skip's phrase.
+    public var reason: String? {
+        skip == .refusedHere ? candidate.dispatchRefusal ?? skip?.text : skip?.text
+    }
 
     /// Reached through dispatch with an opt-in Corveil doesn't report,
     /// whatever reason is shown: a machine with no load sample shows that
@@ -401,7 +404,7 @@ public struct MachinePick: Sendable, Equatable {
 
     /// "No machine can take it: studio (offline), mini (over 95% CPU)".
     public var noFitMessage: String {
-        let reasons = evaluations.map { e in "\(e.candidate.label) (\(e.skip?.text ?? "not chosen"))" }
+        let reasons = evaluations.map { e in "\(e.candidate.label) (\(e.reason ?? "not chosen"))" }
         return "No machine can take it: " + (reasons.isEmpty ? "none registered" : reasons.joined(separator: ", "))
     }
 
@@ -471,13 +474,10 @@ public enum MachinePicker {
             if !d.enabled { return .dispatchOff }
             if let ws = request.workspace, !contains(d.workspaces, ws) { return .dispatchOff }
             if let mode = request.mode, !contains(d.kinds, mode.rawValue) { return .dispatchOff }
-            if let agent = request.agent, let mode = request.mode, let rule = c.dispatchAgents,
-               rule.refusal(agent: agent, mode: mode, ticketless: request.ticketless) != nil {
-                return .agentRefused
-            }
         }
         if request.mode == .manager, !request.hasPrompt { return .needsPrompt }
         if let bytes = request.promptBytes, bytes > dispatchPromptMaxBytes { return .promptTooLong }
+        if c.dispatchRefusal != nil { return .refusedHere }
         return nil
     }
 

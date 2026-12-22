@@ -75,6 +75,9 @@ struct MachinePickerDaemonTests {
         let created: Box<[[String: JSONValue]]>
         let createManager: CommandRouter.Handler
         let handlers: [String: CommandRouter.Handler]
+        /// Where a dispatched issue would open here, and which repos are
+        /// cloned: Acme and every repo unless a test says otherwise.
+        let placement: Box<DispatchPlacement>
 
         var me: String { identity.current().machineID }
 
@@ -107,7 +110,12 @@ struct MachinePickerDaemonTests {
             url: root.appendingPathComponent("machine.json"), platformUUID: { "TEST-PLATFORM-UUID" }, log: { _ in })
         var config = AppConfig()
         config.workspaces = MachineHeartbeatServiceTests.workspaces()
+        // Acme tracks the repo the tests' issues are in.
+        if let i = config.workspaces.firstIndex(where: { $0.name == "Acme" }) {
+            config.workspaces[i].alwaysInclude = ["acme/widgets"]
+        }
         let box = Box(config)
+        let placement = Box(DispatchPlacement(workspaceForIssue: { _ in "Acme" }, hasClone: { _, _ in true }))
         let clock = Box(Self.t0)
         let transport = Transport(answers)
         let load = Load(clock: clock, cpu: cpu)
@@ -124,11 +132,11 @@ struct MachinePickerDaemonTests {
         let handlers = makeMachineDispatchHandlers(
             identity: identity, service: nil, devRoot: root.path, transport: transport,
             loadConfig: { _ in box.value }, resolveSecret: { _ in nil }, defaultLabel: { "laptop" },
-            now: { clock.value }, picker: picker)
+            now: { clock.value }, picker: picker, placement: { _, _ in placement.value })
             .merging(makeMachinePickerHandlers(picker: picker)) { a, _ in a }
         let f = Fixture(
             root: root, config: box, clock: clock, transport: transport, identity: identity, load: load,
-            picker: picker, created: created, createManager: route, handlers: handlers)
+            picker: picker, created: created, createManager: route, handlers: handlers, placement: placement)
         if pickerOn { f.setPicker(on: true) }
         return f
     }
@@ -835,8 +843,8 @@ struct MachinePickerDaemonTests {
             "workspace": .string("Acme"), "mode": .string("work"), "agent": .string("codex"),
         ])
         let here = (list["machines"]?.arrayValue ?? []).compactMap(\.objectValue).first { $0["this_machine"] == .bool(true) }
-        #expect(here?["skip"] == .string("agent_refused"))
-        #expect(here?["skip_text"] == .string("dispatch refuses this agent"))
+        #expect(here?["skip"] == .string("refused_here"))
+        #expect(here?["refusal"] == .string("this machine doesn't take dispatched sessions for agent \"codex\""))
         #expect(list["auto"]?.objectValue?["label"] == .string("Mini"))
 
         f.transport.script([.status(200, rows), .status(201, Self.queued)])
@@ -845,12 +853,88 @@ struct MachinePickerDaemonTests {
         ])
         #expect(try f.body(f.transport.requests.last)["target"] as? String == Self.miniUID)
         #expect(out["host"]?.objectValue?["label"] == .string("Mini"))
-        #expect(f.picks().last?.candidates.first { $0.thisMachine }?.skip == "agent_refused")
+        #expect(f.picks().last?.candidates.first { $0.thisMachine }?.skip == "refused_here")
 
         // Claude Code, which this machine takes, still goes to the idle one.
         f.transport.script([.status(200, rows), .status(201, Self.queued)])
         _ = try await f.handlers["dispatch-send"]!([
             "workspace": .string("Acme"), "prompt": .string("Triage the inbox"), "agent": .string("claude-code"),
+        ])
+        #expect(try f.body(f.transport.requests.last)["target"] as? String == f.me)
+    }
+
+    @Test func theListingChecksThisMachinesAgentAsThePolicyDoes() throws {
+        let any = MachineDispatchSettings(enabled: true, workspaces: ["Acme"], kinds: [.manager, .work, .explore, .review])
+        var onlyClaude = any
+        onlyClaude.agents = ["claude-code"]
+        var config = AppConfig()
+        func refusal(_ agent: String, _ mode: MachineDispatchMode, ticketless: Bool = false,
+                     _ settings: MachineDispatchSettings) -> String? {
+            MachineDispatchPolicy.agentRefusal(agent, mode: mode, ticketless: ticketless, settings: settings, config: config)
+        }
+        // A manager run may name any agent the list lets in.
+        #expect(refusal("codex", .manager, any) == nil)
+        #expect(refusal("codex", .manager, onlyClaude) == "this machine doesn't take dispatched sessions for agent \"codex\"")
+        // start-review picks a review's agent itself.
+        #expect(refusal("claude-code", .review, any) == MachineDispatchPolicy.reviewAgentReason)
+        // Work and explore take only the agent started here; ticketless work, Claude Code.
+        #expect(refusal("claude-code", .work, any) == nil)
+        #expect(refusal("codex", .explore, any)
+            == "this machine starts explore sessions with claude-code; only a manager run can name its agent")
+        config.agentsByKind[SessionKind.work.rawValue] = AgentKind(rawValue: "codex")
+        #expect(refusal("codex", .work, any) == nil)
+        #expect(refusal("codex", .work, ticketless: true, any)
+            == "this machine starts ticketless work sessions with claude-code; only a manager run can name its agent")
+    }
+
+    @Test(arguments: [
+        ("autonomy", ["url": "https://github.com/acme/widgets/issues/9", "autonomy": "full-send"],
+         "the session.autonomy trial is off on this machine"),
+        ("ticketless", ["prompt": "Fix the flaky test", "repo": "acme/widgets"], "threads.children trial"),
+        ("untracked repo", ["url": "https://github.com/other/thing/issues/1"], "isn't tracked by workspace \"Acme\""),
+        ("not cloned here", ["url": "https://github.com/acme/widgets/issues/9"], "wouldn't open in workspace \"Acme\""),
+    ])
+    func dispatchAutoAsksThisMachinesOwnPolicyBeforePinningARunHere(
+        _ name: String, _ params: [String: String], _ refusal: String
+    ) async throws {
+        // This machine is opted in and idle; the confirmed Mini is at 60% CPU.
+        let f = try fixture(cpu: 0.0)
+        try optIn(f)
+        if name == "not cloned here" {
+            // The issue's repo is cloned in no workspace here (it may be on the Mini).
+            f.placement.value = DispatchPlacement(workspaceForIssue: { _ in nil }, hasClone: { _, _ in false })
+        }
+        let rows = Self.machines([Self.row(f.me, label: "laptop", cpu: 0.0), Self.row(cpu: 0.6)])
+        var send: [String: JSONValue] = ["workspace": .string("Acme")]
+        for (key, value) in params { send[key] = .string(value) }
+
+        f.transport.script([.status(200, rows), .status(201, Self.queued)])
+        let out = try await f.handlers["dispatch-send"]!(send)
+        #expect(try f.body(f.transport.requests.last)["target"] as? String == Self.miniUID, "\(name)")
+        #expect(out["host"]?.objectValue?["label"] == .string("Mini"))
+        let here = try #require(f.picks().last?.candidates.first { $0.thisMachine })
+        #expect(here.skip == "refused_here")
+
+        // With nowhere else to go, nothing is sent, and the error says why in the policy's words.
+        f.transport.script([.status(200, Self.machines([Self.row(f.me, label: "laptop", cpu: 0.0),
+                                                       Self.row(online: false)]))])
+        do {
+            _ = try await f.handlers["dispatch-send"]!(send)
+            Issue.record("\(name): sent")
+        } catch {
+            let message = error.localizedDescription
+            #expect(message.contains("laptop (") && message.contains(refusal), "\(message)")
+            #expect(message.contains("Nothing was sent"), "\(message)")
+        }
+    }
+
+    @Test func aRunThisMachinesPolicyTakesIsStillPinnedHere() async throws {
+        let f = try fixture(cpu: 0.0)
+        try optIn(f)
+        let rows = Self.machines([Self.row(f.me, label: "laptop", cpu: 0.0), Self.row(cpu: 0.6)])
+        f.transport.script([.status(200, rows), .status(201, Self.queued)])
+        _ = try await f.handlers["dispatch-send"]!([
+            "workspace": .string("Acme"), "url": .string("https://github.com/acme/widgets/issues/9"),
         ])
         #expect(try f.body(f.transport.requests.last)["target"] as? String == f.me)
     }

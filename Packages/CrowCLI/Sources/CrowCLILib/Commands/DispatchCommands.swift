@@ -314,7 +314,8 @@ public struct DispatchSend: ParsableCommand {
         prints the session id. With the machines.picker trial on, auto runs \
         the picker (crow machines list --workspace --mode work shows the \
         scores): the run is pinned to the best machine that can take it and \
-        has confirmed it takes dispatch. When the best one is a machine \
+        has confirmed it takes dispatch (this one only if its own dispatch \
+        policy would take the run as sent). When the best one is a machine \
         whose opt-in Corveil doesn't report, or such a machine sends no load \
         sample and so might be the best, the run isn't pinned: it is \
         left to Corveil's routing, as with the trial off (routing: corveil, \

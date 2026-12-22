@@ -337,12 +337,15 @@ machine stays up: by default one with no battery does, and `crow machine set
 **How it scores.** The candidates are this machine, scored from a sample
 taken there and then, and each machine the workspace's gateway lists that is
 online, advertises the workspace (and the agent, when one is named), and
-hasn't turned dispatch off. When `crow dispatch` would send the run to this
-machine, it is checked against the same agent rule the run meets when it
-arrives (`agent_refused`): an agent outside its `--agents` list, a review
-run that names an agent, or a work run naming another agent than the one
-this machine starts. Another machine's agent list isn't reported, so it is
-checked where the run lands. A machine is passed over when its sample is more
+hasn't turned dispatch off. Before `crow dispatch --host auto` pins a run to
+this machine, it asks this machine's own dispatch policy, the checks the run
+meets when it arrives, about the run as it would be sent: the agent, the
+issue's repo tracked and cloned so it opens in the workspace, a ticketless
+run's trial and clone, `--autonomy`'s trial, and the hourly budget. A run it
+would refuse isn't pinned here (`refused_here`, with the policy's words in
+`refusal`), since a pinned run that fails a check is claimed and failed.
+`crow machines list` is told only the agent, so it checks that alone.
+Another machine's policy runs where the run lands. A machine is passed over when its sample is more
 than 90 s old or more than 5 s in the future, its CPU is 95% or more, 5% or
 less of its memory is free, or its weight is Manual only. A sample's age
 counts from the earlier of its own stamp and Corveil's receipt of its

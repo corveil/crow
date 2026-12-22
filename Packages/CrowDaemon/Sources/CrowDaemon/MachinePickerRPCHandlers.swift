@@ -93,7 +93,7 @@ final class MachineHostPicker: @unchecked Sendable {
     private let sampler: HostResourceSampler?
     let defaultLabel: @Sendable () -> String
     private let defaultAlwaysOn: @Sendable () -> Bool
-    private let agentKinds: @Sendable () -> [String]
+    let agentKinds: @Sendable () -> [String]
     let now: @Sendable () -> Date
 
     init(
@@ -228,15 +228,10 @@ final class MachineHostPicker: @unchecked Sendable {
     func thisMachine(route: MachineCandidate.Route, config: AppConfig) -> MachineCandidate {
         let record = identity.current()
         var dispatch: MachineHeartbeatBody.Capabilities.Dispatch?
-        var agents: MachineDispatchAgents?
         if route == .dispatch {
             let idle = MachineDispatchService.idleReason(config: config, settings: record.dispatch) != nil
             dispatch = idle ? .init(enabled: false, workspaces: [], kinds: [])
                 : (record.dispatch?.advert ?? .init(enabled: false, workspaces: [], kinds: []))
-            // The advert leaves the agents out, but they are this machine's
-            // own: the scorer applies the rule the policy will (crow#1832).
-            agents = MachineDispatchAgents(
-                allowed: record.dispatch?.agents ?? [], workAgent: config.agentKind(for: .work).rawValue)
         }
         return MachineCandidate(
             machineUID: record.machineID,
@@ -245,8 +240,7 @@ final class MachineHostPicker: @unchecked Sendable {
             alwaysOn: record.alwaysOn ?? defaultAlwaysOn(),
             weight: record.weight(for: record.machineID),
             resources: sampler?.sample(),
-            workspaces: config.workspaces.map(\.name), agentKinds: agentKinds(), dispatch: dispatch,
-            dispatchAgents: agents)
+            workspaces: config.workspaces.map(\.name), agentKinds: agentKinds(), dispatch: dispatch)
     }
 
     /// Another machine, from its `GET /api/crow/machines` row. Nil without a
@@ -382,6 +376,8 @@ final class MachineHostPicker: @unchecked Sendable {
         row["skip"] = e.skip.map { .string($0.rawValue) } ?? .null
         row["skip_text"] = e.skip.map { .string($0.text) } ?? .null
         row["pickable"] = .bool(e.pickable)
+        // `refused_here`: the policy's own words.
+        if let refusal = e.candidate.dispatchRefusal { row["refusal"] = .string(refusal) }
         // False for a machine reached through dispatch whose opt-in Corveil
         // doesn't report, whatever skip is shown (no sample goes first).
         row["dispatch_confirmed"] = .bool(!e.dispatchUnconfirmed)
@@ -546,7 +542,14 @@ func machinesListWithScores(
         workspace: workspace, agent: agent, mode: mode, hasPrompt: params["has_prompt"]?.boolValue ?? true,
         promptBytes: promptBytes)
     let viaDispatch = mode != nil && mode != .manager
-    let here = picker.thisMachine(route: viaDispatch ? .dispatch : .local, config: config)
+    var here = picker.thisMachine(route: viaDispatch ? .dispatch : .local, config: config)
+    // Of what this machine's own policy checks on arrival, the listing is
+    // told only the agent (`crow dispatch` asks the policy about the whole
+    // run).
+    if viaDispatch, let agent, let mode, let settings = record.dispatch {
+        here.dispatchRefusal = MachineDispatchPolicy.agentRefusal(
+            agent, mode: mode, ticketless: false, settings: settings, config: config)
+    }
     let now = picker.now()
 
     var rows: [(baseURL: String?, machine: [String: Any])] = []

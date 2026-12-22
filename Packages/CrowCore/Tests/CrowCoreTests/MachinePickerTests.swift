@@ -236,57 +236,30 @@ struct MachinePickerTests {
         #expect(MachinePicker.evaluate(manual, for: request, now: now).skip == .manualOnly)
     }
 
-    @Test func dispatchsAgentRuleIsTheOnePlaceItIsDecided() {
-        let any = MachineDispatchAgents(allowed: [], workAgent: "claude-code")
-        let onlyClaude = MachineDispatchAgents(allowed: ["claude-code"], workAgent: "claude-code")
-        // A manager run may name any agent the list lets in.
-        #expect(any.refusal(agent: "codex", mode: .manager, ticketless: false) == nil)
-        #expect(onlyClaude.refusal(agent: "codex", mode: .manager, ticketless: false) == .notAllowed)
-        #expect(onlyClaude.refusal(agent: "claude-code", mode: .manager, ticketless: false) == nil)
-        // start-review picks a review's agent itself.
-        #expect(any.refusal(agent: "claude-code", mode: .review, ticketless: false) == .reviewNamesAgent)
-        // Work and explore take only the agent started here for them.
-        #expect(any.refusal(agent: "claude-code", mode: .work, ticketless: false) == nil)
-        #expect(any.refusal(agent: "codex", mode: .explore, ticketless: false) == .notStartedHere("claude-code"))
-        let codexWork = MachineDispatchAgents(allowed: [], workAgent: "codex")
-        #expect(codexWork.refusal(agent: "codex", mode: .work, ticketless: false) == nil)
-        // Ticketless work is Claude Code's, whatever the work agent.
-        #expect(codexWork.refusal(agent: "codex", mode: .work, ticketless: true) == .notStartedHere("claude-code"))
-        #expect(codexWork.refusal(agent: "claude-code", mode: .work, ticketless: true) == nil)
-        // The list comes first.
-        #expect(MachineDispatchAgents(allowed: ["codex"], workAgent: "claude-code")
-            .refusal(agent: "claude-code", mode: .work, ticketless: false) == .notAllowed)
-    }
-
-    @Test func thisMachineIsntPickedForARunItsOwnDispatchRefusesByAgent() {
-        // This machine is idle and takes dispatch, but only for Claude Code;
-        // the Mini is busier and has Codex.
+    @Test func thisMachineIsntPickedForARunItsOwnPolicyWouldRefuse() {
+        // This machine is idle and takes dispatch, but its policy would refuse
+        // the run (crowd asks it: here, the session.autonomy trial is off).
         var here = remote("laptop", resources: sample(cpu: 0.0))
         here.isThisMachine = true
-        here.agentKinds = ["claude-code", "codex"]
-        here.dispatchAgents = MachineDispatchAgents(allowed: ["claude-code"], workAgent: "claude-code")
-        var mini = remote(resources: sample(cpu: 0.6))
-        mini.agentKinds = ["codex"]
-        let codex = MachinePickRequest(workspace: "Crow", agent: "codex", mode: .manager)
-        let p = pick([here, mini], codex)
-        #expect(p.evaluations[0].skip == .agentRefused)
+        let reason = "it asks for Full send, but the session.autonomy trial is off on this machine"
+        here.dispatchRefusal = reason
+        let mini = remote(resources: sample(cpu: 0.6))
+        let request = MachinePickRequest(workspace: "Crow", mode: .work)
+        let p = pick([here, mini], request)
+        #expect(p.evaluations[0].skip == .refusedHere)
         #expect(!p.evaluations[0].pickable)
+        #expect(p.evaluations[0].reason == reason)
         #expect(p.chosen?.candidate.label == "mini")
-        // Allowed, it wins on load as before.
-        #expect(pick([here, mini], .init(workspace: "Crow", agent: "claude-code", mode: .manager))
-            .chosen?.candidate.label == "laptop")
-        // Work names only the agent started here; ticketless work, Claude Code.
-        here.dispatchAgents = MachineDispatchAgents(allowed: [], workAgent: "codex")
-        #expect(MachinePicker.evaluate(here, for: .init(workspace: "Crow", agent: "codex", mode: .work), now: now)
-            .skip == nil)
-        #expect(MachinePicker.evaluate(
-            here, for: .init(workspace: "Crow", agent: "codex", mode: .work, ticketless: true), now: now)
-            .skip == .agentRefused)
-        // No agent named: nothing to refuse. A rule not known here: not checked.
-        #expect(MachinePicker.evaluate(here, for: .init(workspace: "Crow", mode: .review), now: now).skip == nil)
-        here.dispatchAgents = nil
-        #expect(MachinePicker.evaluate(here, for: .init(workspace: "Crow", agent: "codex", mode: .review), now: now)
-            .skip == nil)
+        // Nowhere else to go: the message gives the policy's own words.
+        let alone = pick([here], request)
+        #expect(alone.chosen == nil)
+        #expect(alone.noFitMessage == "No machine can take it: laptop (\(reason))")
+        // A blocking reason it can see itself still shows first.
+        #expect(MachinePicker.evaluate(here, for: .init(workspace: "Other", mode: .work), now: now).skip
+            == .workspaceMissing)
+        // Without a refusal, it wins on load as before.
+        here.dispatchRefusal = nil
+        #expect(pick([here, mini], request).chosen?.candidate.label == "laptop")
     }
 
     @Test func anUnconfirmedMachineWithNoSampleMightRankFirst() {

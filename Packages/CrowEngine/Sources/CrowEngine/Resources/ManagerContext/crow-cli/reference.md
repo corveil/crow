@@ -615,7 +615,7 @@ crow dispatch-status <run-id>                   → {run_id, status, output, err
 
 ## Picking the Machine
 
-Pick which machine a new Manager runs on, or let Crow pick the least-loaded one (crow#1832), behind the `machines.picker` trial flag. Heartbeats then carry each machine's cores, one-minute CPU and memory. Score = weight × cores × (1 − CPU) × free memory; Automatic skips a machine that is offline, lacks the workspace or agent (or, this machine, whose own dispatch refuses the agent: `agent_refused`), is over 95% CPU, has ≤5% memory free, is Manual only, whose sample is over 90 s old, or whose dispatch opt-in Corveil doesn't report (`dispatch_unconfirmed`: today every other machine's). A machine that stays up beats one that doesn't; a tie goes to this machine.
+Pick which machine a new Manager runs on, or let Crow pick the least-loaded one (crow#1832), behind the `machines.picker` trial flag. Heartbeats then carry each machine's cores, one-minute CPU and memory. Score = weight × cores × (1 − CPU) × free memory; Automatic skips a machine that is offline, lacks the workspace or agent (or, this machine, whose own dispatch policy would refuse the run: `refused_here`), is over 95% CPU, has ≤5% memory free, is Manual only, whose sample is over 90 s old, or whose dispatch opt-in Corveil doesn't report (`dispatch_unconfirmed`: today every other machine's). A machine that stays up beats one that doesn't; a tie goes to this machine.
 
 ```
 crow create-manager --workspace NAME --host this|<id|label>|auto [--prompt "…" | --prompt-file PATH]
