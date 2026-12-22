@@ -31,7 +31,8 @@ const { loadClientSource } = require('./load-client');
 //     until their own session arrives, told apart by the name crowd gives
 //     it (`{repo}-{slug}`, the slug from fixtures/task-slugs.json's rule);
 //     a lost start that made no session keeps its row and its prompt when
-//     another start's session arrives;
+//     another start's session arrives, even one named alike (prompts that
+//     begin with the same words) while that start is open;
 //   - before crowd's first answer, "+" follows the flag the sidebar cache
 //     kept, and with none it asks crowd first (again, when a newer refresh
 //     overtakes its answer): it never makes a Manager on a guess;
@@ -638,6 +639,59 @@ async function closeDialog() {
     doc.querySelector('.modal-dialog-backdrop .text-prompt-btn.primary').click();
     await drain();
     check('A\'s prompt can still be put back', ta().value === 'Rotate the signing keys' && !lost());
+    type('');
+
+    // The same, with prompts that begin alike: crowd's name for both is
+    // widgets-rotate-signing-keys-production, so B's session could be A's.
+    const promptA = 'Rotate the signing keys in production, and tell ops';
+    const promptB = 'Rotate the signing keys in production docs page';
+    const base = 'widgets-' + T.slug(promptA);
+    check('the two prompts get one name', base === 'widgets-' + T.slug(promptB));
+    const sendLost = async (prompt) => {
+      const r = deferred();
+      server['spawn-child'] = () => r.promise;
+      type(prompt);
+      key(ta());
+      await drain();
+      r.reject(new Error('rpc: connection closed'));
+      await drain();
+    };
+    const sendBackground = async (prompt) => {
+      const r = deferred();
+      server['spawn-child'] = () => r.promise;
+      type(prompt);
+      key(ta(), { metaKey: true });
+      await drain();
+      return r;
+    };
+    await sendLost(promptA);
+    const b2 = await sendBackground(promptB);
+    currentSessions = currentSessions.concat([row('s-b2', { name: base, repo: 'widgets' })]);
+    await T.refreshSessions();
+    check('B\'s session, named as A\'s would be, doesn\'t settle A while B is open',
+      !!lost() && lost().textContent.includes(promptA.slice(0, 40)) && rowIds().includes('s-b2'));
+    b2.resolve({ session_id: 's-b2', name: base, agent_started: true });
+    await drain();
+    check('nor once B is answered: A keeps its row and its prompt',
+      !!lost() && T.pending.length === 1 && T.pending[0].prompt === promptA);
+    lost().click();
+    await drain();
+    doc.querySelector('.modal-dialog-backdrop .text-prompt-btn.primary').click();
+    await drain();
+    check('and A\'s prompt can be put back', ta().value === promptA && !lost());
+    type('');
+
+    // When A did make its session, it still settles, once B is answered.
+    await sendLost(promptA);
+    const b3 = await sendBackground(promptB);
+    currentSessions = currentSessions.concat([row('s-a3', { name: base + '-2', repo: 'widgets' })]);
+    await T.refreshSessions();
+    check('A\'s own session, while B is open, settles nothing', !!lost() && T.pending.length === 2);
+    currentSessions = currentSessions.concat([row('s-b3', { name: base + '-3', repo: 'widgets' })]);
+    b3.resolve({ session_id: 's-b3', name: base + '-3', agent_started: true });
+    await drain();
+    check('once B is answered, A\'s session settles it', !lost() && T.pending.length === 0
+      && rowIds().includes('s-a3') && rowIds().includes('s-b3') && startingRows().length === 0);
     type('');
   }
 

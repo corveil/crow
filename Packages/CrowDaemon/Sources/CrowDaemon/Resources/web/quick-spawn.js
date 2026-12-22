@@ -622,11 +622,20 @@ function quickSpawnRefused(pending, message) {
 // one start's row, a lost one's above all, from being taken by another
 // start's session in the same repo: a lost start that made no session keeps
 // its row, and its prompt, until you dismiss it.
+//
+// The name holds only the prompt's first four words, so two starts can share
+// it. A lost start that shares it with another start still open here claims
+// nothing: no session can be told to be its own, so it keeps its row and its
+// prompt until the other is answered (that one's session is then owned, and
+// out of reach). A session of that name made elsewhere (another tab, the CLI,
+// MCP) can't be told apart from its own; only an id sent with the start could.
 function quickSpawnClaims(list) {
   const taken = new Set();
   const claims = new Map();
+  const shared = (p) => quickSpawnPending.some((q) => q !== p && q.state !== 'failed'
+    && quickSpawnSameName(q.repo, p.repo) && q.nameBase === p.nameBase);
   for (const p of quickSpawnPending) {
-    if (p.state === 'failed') continue;
+    if (p.state === 'failed' || (p.state === 'unknown' && shared(p))) continue;
     const mine = (list || []).find((s) => !taken.has(s.id) && !quickSpawnOwned.has(s.id) && !p.knownIds.has(s.id)
       && s.kind === 'work' && !s.ticket_url && !s.parent_session_id
       && String(s.repo || '').toLowerCase() === p.repo.toLowerCase()
