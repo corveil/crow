@@ -118,11 +118,14 @@ Print all sessions. Each row includes `is_explore` (`true` when launched with St
 
 Each row also carries `inbox_at` (crow#1819): when the session last came back to you, as ISO 8601 with milliseconds. It is the latest of the session's creation, the last prompt it was sent (for an SDK session, the start of its current run), the end of its latest run and the opening of the request it waits on. The web sidebar sorts by it while the `threads.inbox` trial flag is on ([Working shelf and inbox order](automation.md#working-shelf-and-inbox-order-trial)). Beside `sessions`, `flags` maps each global [trial flag](trial-flags.md) to whether it is on, so the web UI follows `crow flag on|off` within one poll.
 
+While the `threads.children` trial flag is on (crow#1830), a parent's row carries `children`, oldest first: one entry per session whose `parent_session_id` is that row's `id` (the primary Manager excepted), with its `id`, `name`, `status`, `pill` and `pr`. `pill` is the kind of status pill the child's own row draws, in the web's order: `approval`, `question`, `working`, `exited`, `usage_limit`, `failed`, `completed`, or null. `pr` is null with no PR link, else its `label` and `url` and, once Crow has read the PR, the state its badge draws: `state` (`open`, `merged` or `closed`), `checks`, `review`, `merge`, `ready_to_merge`, `has_blockers` and `failed_checks` (`state` is null until then). A session with no children has no `children` key, and with the flag off no row does. See [Child sessions](automation.md#child-sessions).
+
 Each row carries `group_id` (crow#1826): the [sidebar group](#crow-group-list--create--rename--delete--add--remove) the session is in, or null. Beside `sessions`, `groups` lists every group's `id`, `name` and `origin`, which the web sidebar draws its headings from. Each call first places the sessions that qualify while the `threads.groups` trial flag is on, so `group_id` here and `crow group list` always agree.
 
 ```bash
 crow list-sessions
 crow list-sessions | jq '.sessions | sort_by(.inbox_at) | reverse | .[].name'   # newest first
+crow list-sessions | jq '[.sessions[] | select(.children) | {name, children: [.children[] | {name, status, pill, pr: .pr.label}]}]'
 crow list-sessions | jq '.flags["threads.inbox"]'
 crow list-sessions | jq '[.sessions[] | select(.group_id != null) | {id, group_id}]'
 ```
@@ -264,6 +267,12 @@ With the `threads.children` [trial flag](trial-flags.md) on, archiving a session
 ```json
 {"session_id": "…", "status": "archived", "live_children": 2, "warning": "Session api-work is archived, and its 2 children still run: api-retry-backoff (…), infra-terraform (…). Also archive its 2 children? Run: crow set-status --session … archived --with-children"}
 {"session_id": "…", "status": "archived", "children": [{"session_id": "…", "name": "api-retry-backoff", "status": "archived"}, {"session_id": "…", "name": "infra-terraform", "status": "archived"}]}
+```
+
+Prints `{session_id, status}`. While the `threads.children` trial flag is on (crow#1830), completing a session also prints `live_children`: how many of its children are still live (not completed or archived). They keep running; auto-complete would have waited for them ([Child sessions](automation.md#child-sessions)).
+
+```bash
+crow set-status --session <uuid> completed | jq .live_children
 ```
 
 ### `crow set-locked`

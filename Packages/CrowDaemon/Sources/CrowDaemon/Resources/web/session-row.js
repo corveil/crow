@@ -124,6 +124,12 @@ function sdkStatusPill(s, now) {
     return { kind: 'failed', label: 'Failed', color: 'var(--red)',
       title: 'The last run failed (' + String(s.last_error_class).replace(/_/g, ' ') + ')' };
   }
+  // A finished turn with live child work is not done (crow#1830): while a
+  // child is live, a parent whose own run ended waits on it, in place of
+  // Completed or an idle row. Its unseen completion shows once the last child
+  // finishes. With `threads.children` off there are no `children`.
+  const waiting = liveChildCount(s);
+  if (waiting > 0) return waitingOnChildrenPill(s, waiting);
   // The latest run completed after the session was last opened. Opening it
   // (`mark-session-visited`) clears the flag on the server.
   if (s.unseen_completion === true) {
@@ -160,6 +166,197 @@ function terminalStatusPill(s) {
 // flag on. Managers keep their dot alone, as they keep no activity badge.
 function usesTerminalPill(s) {
   return threadsInboxOn && s.agent_runtime !== 'sdk' && s.status === 'active' && s.kind !== 'manager';
+}
+
+// ---------------------------------------------------------------------------
+// A parent's children (crow#1830, trial flag `threads.children`)
+// ---------------------------------------------------------------------------
+// With the flag on, a parent's `list-sessions` row carries `children`, oldest
+// first: each session it started, with its id, name, status, `pill` (the kind
+// its own row's pill is, or null) and `pr` (its PR link and the state its own
+// badge draws, or null). The row and the session header draw one chip per
+// child after the parent's own PR badge, and an SDK parent whose own run
+// ended reads Waiting on N while any child is live (sdkStatusPill). With the
+// flag off there is no key, and nothing here draws.
+
+// Chips drawn before the rest fold into "+N".
+const CHILD_CHIP_LIMIT = 4;
+
+function sessionChildren(s) {
+  return s && Array.isArray(s.children) ? s.children.filter((c) => c && typeof c.id === 'string') : [];
+}
+
+// Not completed and not archived: crowd's `ChildSpawn.isLive`, which the
+// spawn cap and the completion hold count by.
+function childIsLive(c) {
+  return c.status !== 'completed' && c.status !== 'archived';
+}
+
+function liveChildCount(s) {
+  return sessionChildren(s).filter(childIsLive).length;
+}
+
+// The pill a child's `pill` kind names, labeled and colored as its own row's
+// (sdkStatusPill), or null.
+function childPillView(kind) {
+  const inbox = threadsInboxOn;
+  switch (kind) {
+    case 'approval': return { label: inbox ? 'Needs you' : 'Pending approval', color: 'var(--orange)', pulse: true };
+    case 'question':
+      return inbox ? { label: 'Needs you', color: 'var(--orange)', pulse: true }
+        : { label: 'Awaiting input', color: 'var(--blue)', pulse: true };
+    case 'working': return { label: 'Working', color: 'var(--green)', pulse: true };
+    case 'exited': return { label: 'Agent exited', color: 'var(--red)' };
+    case 'usage_limit': return { label: 'Usage limit', color: 'var(--red)' };
+    case 'failed': return { label: 'Failed', color: 'var(--red)' };
+    case 'completed': return { label: inbox ? 'Unread' : 'Completed', color: 'var(--accent)' };
+    default: return null;
+  }
+}
+
+// A child's status in words, for one with no pill.
+const CHILD_STATUS_LABEL = {
+  active: 'Idle', paused: 'Paused', inReview: 'In review', completed: 'Completed', archived: 'Archived',
+};
+
+function childStateLabel(c) {
+  const pill = childPillView(c.pill);
+  return pill ? pill.label : (CHILD_STATUS_LABEL[c.status] || c.status || '');
+}
+
+// A child's `pr` in the shape the badge helpers read (`list-sessions-live`'s
+// `pr`), or null before Crow has read the PR.
+function childPrStatus(pr) {
+  if (!pr || !pr.state) return null;
+  return {
+    has_pr: true, is_open: pr.state === 'open', is_merged: pr.state === 'merged',
+    checks: pr.checks, review: pr.review, merge: pr.merge,
+    ready_to_merge: pr.ready_to_merge === true, has_blockers: pr.has_blockers === true,
+    failed_checks: Array.isArray(pr.failed_checks) ? pr.failed_checks : [],
+  };
+}
+
+// What one child's chip draws, as data, so a row's signature can hold it. A
+// child with a PR: the PR's label, colored and glyphed as the child's own
+// badge. One with none yet: a plain chip with its pill.
+function childChipView(c) {
+  const state = childStateLabel(c);
+  if (c.pr && c.pr.label) {
+    const pr = childPrStatus(c.pr);
+    const parts = prBadgeParts(pr);
+    const desc = [c.pr.label]
+      .concat(c.pr.state === 'closed' ? ['Closed'] : [], parts.map((p) => p.a11yLabel || p.label))
+      .join(', ');
+    return {
+      id: c.id, pr: true, text: c.pr.label, color: prBadgeColor(pr),
+      parts: parts.map((p) => [p.icon || null, p.glyph, p.color]),
+      title: c.name + '\n' + desc + (state ? '\n' + state : ''),
+    };
+  }
+  const pill = childPillView(c.pill);
+  return {
+    id: c.id, pr: false, text: pill ? pill.label : (childIsLive(c) ? 'No PR yet' : state),
+    color: pill ? pill.color : 'var(--text-secondary)', pulse: !!(pill && pill.pulse),
+    title: c.name + '\nNo PR yet' + (state ? ' · ' + state : ''),
+  };
+}
+
+// A row's chips as data: the first CHILD_CHIP_LIMIT children's, and the rest
+// as [id, name, state] for "+N". Null with no children.
+function childChipsView(s) {
+  const kids = sessionChildren(s);
+  if (!kids.length) return null;
+  return {
+    shown: kids.slice(0, CHILD_CHIP_LIMIT).map(childChipView),
+    rest: kids.slice(CHILD_CHIP_LIMIT).map((c) => [c.id, c.name, childStateLabel(c)]),
+  };
+}
+
+// The chips for `s`, or null: one per child, then "+N" for the rest. A chip
+// opens its child; "+N" lists the rest in a menu. A row node outlives the
+// payload it was built from (updateSessionRow), so the click reads the ids
+// off the node it lands on, never the session it was built with.
+function childChips(s) {
+  const view = childChipsView(s);
+  if (!view) return null;
+  const wrap = el('span', 'child-chips');
+  for (const v of view.shown) wrap.appendChild(childChip(v));
+  if (view.rest.length) {
+    const more = el('button', 'child-chips-more', '+' + view.rest.length);
+    more.type = 'button';
+    more.dataset.parentId = s.id;
+    const list = view.rest.map((r) => r[1] + (r[2] ? ' (' + r[2] + ')' : '')).join(', ');
+    more.title = view.rest.length + ' more: ' + list;
+    more.setAttribute('aria-label', view.rest.length + ' more child sessions: ' + list);
+    more.onclick = onChildChipClick;
+    wrap.appendChild(more);
+  }
+  return wrap;
+}
+
+function childChip(v) {
+  const chip = el('button', 'child-chip ' + (v.pr ? 'child-chip-pr' : 'child-chip-plain')
+    + (v.pulse ? ' pulse' : ''));
+  chip.type = 'button';
+  chip.dataset.childId = v.id;
+  chip.style.color = v.color;
+  if (v.pr) {
+    chip.style.borderColor = v.color;
+    chip.appendChild(el('span', 'child-chip-label', v.text));
+    for (const [name, glyph, color] of v.parts) {
+      const ico = name ? icon(name, 10) : el('span', 'pr-ico', glyph);
+      ico.style.color = color;
+      chip.appendChild(ico);
+    }
+  } else {
+    chip.appendChild(el('span', 'sdk-pill-dot'));
+    chip.appendChild(el('span', 'child-chip-label', v.text));
+  }
+  chip.title = v.title;
+  chip.setAttribute('aria-label', 'Open ' + v.title.replace(/\n/g, ', '));
+  chip.onclick = onChildChipClick;
+  return chip;
+}
+
+// One handler for every chip and "+N", so a node the row keeps across polls
+// does what it now shows. In the sidebar's select mode the click is the
+// row's: it ticks the parent.
+function onChildChipClick(e) {
+  const node = e.currentTarget;
+  if (selectionMode && node.closest('.session-row')) return;
+  e.stopPropagation();
+  if (node.dataset.childId) { selectSession(node.dataset.childId); return; }
+  if (node.dataset.parentId) showChildrenMenu(node);
+}
+
+// "+N": the children past the chips, each opening its child.
+function showChildrenMenu(anchor) {
+  const parent = latestSession({ id: anchor.dataset.parentId });
+  const rest = sessionChildren(parent).slice(CHILD_CHIP_LIMIT);
+  if (!rest.length) return;
+  closeContextMenu();
+  const menu = el('div', 'ctx-menu child-chips-menu');
+  for (const c of rest) {
+    const state = childStateLabel(c);
+    const item = el('div', 'ctx-item', c.name + (c.pr && c.pr.label ? ' · ' + c.pr.label : '')
+      + (state ? ' · ' + state : ''));
+    item.onclick = (ev) => { ev.stopPropagation(); closeContextMenu(); selectSession(c.id); };
+    menu.appendChild(item);
+  }
+  const r = anchor.getBoundingClientRect();
+  placeContextMenu(menu, r.left, r.bottom + 2);
+}
+
+// The Waiting on N pill: the live children, each with its state, in the
+// tooltip.
+function waitingOnChildrenPill(s, n) {
+  const live = sessionChildren(s).filter(childIsLive);
+  const lines = live.map((c) => c.name + ': ' + (childStateLabel(c) || c.status));
+  return {
+    kind: 'waiting_children', label: 'Waiting on ' + n, color: 'var(--text-secondary)',
+    title: 'Its run ended, and ' + (n === 1 ? '1 child session is' : n + ' child sessions are')
+      + ' still going:\n' + lines.join('\n'),
+  };
 }
 
 // `45s`, `1m 05s`, `2h 03m`: how long a run has been working.
@@ -453,6 +650,8 @@ function sessionRowSignature(s) {
     !!s.is_explore, s.org_goal || null,
     prLink ? [prLink.label || 'PR',
       prBadgeView(live.pr, live.auto_merge_state, s.auto_merge, live.auto_rebase_state)] : null,
+    // The children's chips (crow#1830).
+    childChipsView(s),
     background.length
       ? [background.length, typeof agentTaskCountPhrase === 'function' ? agentTaskCountPhrase(background) : null]
       : 0,
@@ -682,6 +881,9 @@ function sessionRow(s) {
     const reviewing = pr && reviewingBadge(pr.reviewing_by);
     if (reviewing) badges.appendChild(reviewing);
   }
+  // Its children's chips, after its own PR badge (crow#1830).
+  const kids = childChips(s);
+  if (kids) badges.appendChild(kids);
   // Activity badge (Working/Waiting/Done/…) is redundant on managers — they
   // already show the trailing status dot, and the badge forces a second line.
   // At a usage limit the indicator's label is the usage-limit badge's text, so

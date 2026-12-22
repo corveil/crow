@@ -695,7 +695,8 @@ public final class IssueTracker {
             openIssues: allIssues.filter { $0.state == "open" },
             closedIssueURLs: Set(ghResult.closedIssues.map(\.url)),
             viewerPRs: allKnownPRs,
-            prDataComplete: staleFetch.complete
+            prDataComplete: staleFetch.complete,
+            config: config
         )
         completion.autoCompleteFinishedReviews(
             openReviewPRURLs: Set(reviews.map(\.url)),
@@ -732,7 +733,8 @@ public final class IssueTracker {
             openIssues: allIssues.filter { $0.state == "open" },
             closedIssueURLs: Set(ghResult.closedIssues.map(\.url)),
             viewerPRs: knownPRs,
-            prDataComplete: staleFetch.complete
+            prDataComplete: staleFetch.complete,
+            config: config
         )
         // Review rounds: the previous requested queue stands in for this
         // cycle's, so a PR still awaiting review is never read as done.

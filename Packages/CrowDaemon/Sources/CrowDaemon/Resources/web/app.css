@@ -371,6 +371,23 @@ body.mgr-reordering, body.mgr-reordering * { cursor: grabbing; }
 .sdk-pill-label { min-width: 0; }
 /* Equal-width digits, so the ticking time doesn't jiggle the row. */
 .sdk-elapsed { font-variant-numeric: tabular-nums; }
+/* A parent's children (crow#1830): one chip per child after the parent's own
+   PR badge. A child's PR chip is colored and glyphed as the child's own badge,
+   with a dashed border so it doesn't read as the parent's PR; a child with no
+   PR yet is a plain chip with its pill. Each opens its child. */
+.child-chips { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; max-width: 100%; }
+.child-chip, .child-chips-more {
+  display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: 10px;
+  font: inherit; font-size: 10px; font-weight: 600; line-height: 1.5; cursor: pointer;
+  background: var(--bg-surface); border: 1px dashed currentColor; max-width: 100%;
+}
+.child-chip .pr-ico { font-size: 9px; line-height: 1; }
+.child-chip-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.child-chip-plain { border-color: transparent; background: color-mix(in srgb, currentColor 14%, transparent); }
+.child-chip-plain.pulse .sdk-pill-dot { animation: crow-pulse 1.5s ease-in-out infinite; }
+.child-chips-more { color: var(--text-secondary); border-style: solid; border-color: var(--border-subtle); }
+.child-chip:hover, .child-chips-more:hover { filter: brightness(1.15); }
+.child-chip:focus-visible, .child-chips-more:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 .subagent-badge {
   display: inline-flex; align-items: center; gap: 3px;
   color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 14%, transparent);

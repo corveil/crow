@@ -59,6 +59,17 @@ public final class SessionCompletionController {
     struct CompletionResult: Equatable {
         let completions: [CompletionDecision]
         let floorGuardTriggered: Bool
+        /// Sessions whose own evidence would complete them but that still
+        /// have live children (crow#1830). Not completed this cycle.
+        var held: [HeldCompletion] = []
+    }
+
+    /// A completion held back for live children (crow#1830): what would have
+    /// completed the session, and how many of its children are still live.
+    struct HeldCompletion: Equatable {
+        let sessionID: UUID
+        let reason: String
+        let liveChildren: Int
     }
 
     /// Decide which candidate sessions should be auto-completed based on
@@ -86,13 +97,23 @@ public final class SessionCompletionController {
     /// ticketed completions. An empty open-issue set says nothing about PR
     /// data, so PR-only sessions neither trip it nor wait on it; `prDataComplete`
     /// is their integrity check.
+    ///
+    /// `childrenByParentID` holds each session's children (crow#1830), as
+    /// ``SessionChildren/byParent(_:)`` reads them while `threads.children` is
+    /// on; empty (the default) while it is off. A session that would complete
+    /// but has a live child (``ChildSpawn/isLive(_:)``: not completed, not
+    /// archived) goes to `held` instead: a finished parent with live child
+    /// work is not done. Nothing about the hold is stored, so the first cycle
+    /// after its last child completes or is archived completes it, as long as
+    /// its own evidence still holds then.
     nonisolated static func decideSessionCompletions(
         candidateSessions: [Session],
         linksBySessionID: [UUID: [SessionLink]],
         openIssueURLs: Set<String>,
         closedIssueURLs: Set<String>,
         prsByURL: [String: ViewerPR],
-        prDataComplete: Bool
+        prDataComplete: Bool,
+        childrenByParentID: [UUID: [Session]] = [:]
     ) -> CompletionResult {
         func ticketURL(for session: Session) -> String? {
             session.effectiveTicketURL(from: linksBySessionID[session.id] ?? [])
@@ -146,7 +167,21 @@ public final class SessionCompletionController {
                 }
             }
         }
-        return CompletionResult(completions: decisions, floorGuardTriggered: floorGuardTriggered)
+
+        // The children hold (crow#1830): a decision for a session with a live
+        // child waits for that child.
+        var completions: [CompletionDecision] = []
+        var held: [HeldCompletion] = []
+        for decision in decisions {
+            let live = (childrenByParentID[decision.sessionID] ?? [])
+                .filter { $0.id != decision.sessionID && ChildSpawn.isLive($0) }.count
+            if live > 0 {
+                held.append(HeldCompletion(sessionID: decision.sessionID, reason: decision.reason, liveChildren: live))
+            } else {
+                completions.append(decision)
+            }
+        }
+        return CompletionResult(completions: completions, floorGuardTriggered: floorGuardTriggered, held: held)
     }
 
     /// The reviewer-side auto-kickoff decision for a single review request,
@@ -336,15 +371,23 @@ public final class SessionCompletionController {
         return selfReviews(repo)
     }
 
+    /// The sessions held for live children on the last cycle (crow#1830), so
+    /// a hold is logged when it starts, not on every poll it lasts.
+    private var heldForChildren: Set<UUID> = []
+
     /// Complete active sessions whose ticket closed or whose PR merged or
     /// closed (a session with no ticket goes by its PR alone, #1815).
     /// Delegates to `decideSessionCompletions` so the decision logic is
     /// covered by unit tests without a shell/Process abstraction.
+    ///
+    /// With `threads.children` on in `config` (crow#1830), a session with a
+    /// live child is held until its last child completes or is archived.
     func autoCompleteFinishedSessions(
         openIssues: [AssignedIssue],
         closedIssueURLs: Set<String>,
         viewerPRs: [ViewerPR],
-        prDataComplete: Bool
+        prDataComplete: Bool,
+        config: AppConfig = AppConfig()
     ) {
         let openIssueURLs = Set(openIssues.map(\.url))
         let prsByURL = Dictionary(viewerPRs.map { ($0.url, $0) }, uniquingKeysWith: IssueTracker.mergePRRecords)
@@ -364,8 +407,17 @@ public final class SessionCompletionController {
             openIssueURLs: openIssueURLs,
             closedIssueURLs: closedIssueURLs,
             prsByURL: prsByURL,
-            prDataComplete: prDataComplete
+            prDataComplete: prDataComplete,
+            childrenByParentID: SessionChildren.isOn(config) ? SessionChildren.byParent(appState.sessions) : [:]
         )
+
+        let sessionNames = Dictionary(appState.sessions.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        for hold in result.held where !heldForChildren.contains(hold.sessionID) {
+            let name = sessionNames[hold.sessionID] ?? hold.sessionID.uuidString
+            let children = hold.liveChildren == 1 ? "1 live child" : "\(hold.liveChildren) live children"
+            print("[IssueTracker] Session '\(name)' — \(hold.reason), not completing it: it has \(children)")
+        }
+        heldForChildren = Set(result.held.map(\.sessionID))
 
         // Only ticketed completions are held back; PR-only ones (#1815) in
         // `result.completions` still go through.
@@ -552,7 +604,8 @@ extension IssueTracker {
         openIssueURLs: Set<String>,
         closedIssueURLs: Set<String>,
         prsByURL: [String: ViewerPR],
-        prDataComplete: Bool
+        prDataComplete: Bool,
+        childrenByParentID: [UUID: [Session]] = [:]
     ) -> SessionCompletionController.CompletionResult {
         SessionCompletionController.decideSessionCompletions(
             candidateSessions: candidateSessions,
@@ -560,7 +613,8 @@ extension IssueTracker {
             openIssueURLs: openIssueURLs,
             closedIssueURLs: closedIssueURLs,
             prsByURL: prsByURL,
-            prDataComplete: prDataComplete)
+            prDataComplete: prDataComplete,
+            childrenByParentID: childrenByParentID)
     }
 
     nonisolated static func decideReviewCompletions(

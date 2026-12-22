@@ -1,0 +1,153 @@
+import CrowCore
+import CrowIPC
+import Foundation
+
+/// A parent session's children on its `list-sessions` row, and what they
+/// hold back (crow#1830, behind the `threads.children` trial flag).
+///
+/// A child is any session whose `parentSessionID` names the parent (crow#1820,
+/// crow#1823): a ticketless child from `crow spawn-child`, or a session the
+/// parent's agent started with lineage on. With the flag on:
+///
+/// - the parent's `list-sessions` row carries `children` (``attach(to:appState:)``),
+///   which the web sidebar row and session header draw as chips, and from which
+///   an SDK parent whose own run ended draws **Waiting on N**;
+/// - auto-complete holds a parent while any child is live
+///   (``SessionCompletionController/decideSessionCompletions(candidateSessions:linksBySessionID:openIssueURLs:closedIssueURLs:prsByURL:prDataComplete:childrenByParentID:)``);
+/// - `crow set-status <id> completed` says how many children are still live.
+///
+/// "Live" is ``ChildSpawn/isLive(_:)``, the same rule the spawn cap counts.
+/// With the flag off nothing here runs, and rows, headers and completion are
+/// as they were.
+public enum SessionChildren {
+    /// Whether the trial is on.
+    public static func isOn(_ config: AppConfig?) -> Bool {
+        ExperimentFlags.isOn(.threadsChildren, in: config ?? AppConfig())
+    }
+
+    /// Every parent's children, oldest first, keyed by the parent's id. The
+    /// primary Manager is no one's parent here, as it is no group's
+    /// (crow#1826): most work starts there, and every session it ever set up
+    /// would be its child.
+    public static func byParent(_ sessions: [Session]) -> [UUID: [Session]] {
+        var out: [UUID: [Session]] = [:]
+        for session in sessions {
+            guard let parent = session.parentSessionID, parent != AppState.managerSessionID,
+                  parent != session.id else { continue }
+            out[parent, default: []].append(session)
+        }
+        for key in out.keys {
+            out[key]?.sort { ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString) }
+        }
+        return out
+    }
+
+    /// How many of `parent`'s children are live.
+    public static func liveCount(of parent: UUID, in sessions: [Session]) -> Int {
+        guard parent != AppState.managerSessionID else { return 0 }
+        return sessions.filter { $0.parentSessionID == parent && $0.id != parent && ChildSpawn.isLive($0) }.count
+    }
+
+    // MARK: - The `children` field
+
+    /// The kind of pill a session's row draws, read from its finished
+    /// `list-sessions` row, or nil for none. The web's `sdkStatusPill` order
+    /// for an SDK session (approval, question, working, exited, usage_limit,
+    /// failed, completed), and its group heading's order for a terminal one
+    /// (`groupMemberPill`: exited, approval or question, usage_limit,
+    /// working). Only an active session draws one, and a terminal Manager
+    /// never does. A plan waiting for approval is `approval`: `plan` is a
+    /// label the web chooses under `threads.inbox`.
+    public static func pillKind(row: [String: JSONValue]) -> String? {
+        guard row["status"]?.stringValue == SessionStatus.active.rawValue else { return nil }
+        let activity = row["activity"]?.stringValue
+        let usageLimited = isPresent(row["usage_limit"])
+        let exited = row["agent_state"]?.stringValue == AgentReadinessState.exited.rawValue && !isPresent(row["parked_at"])
+        if row["agent_runtime"]?.stringValue == AgentRuntime.sdk.rawValue {
+            if !exited, let pending = row["pending_request"]?.objectValue {
+                return pending["kind"]?.stringValue == "user_input" ? "question" : "approval"
+            }
+            if !exited && activity == "working" { return "working" }
+            if exited { return "exited" }
+            if usageLimited { return "usage_limit" }
+            if isPresent(row["last_error_class"]) && activity == "waiting" { return "failed" }
+            if row["unseen_completion"]?.boolValue == true { return "completed" }
+            return nil
+        }
+        guard row["kind"]?.stringValue != SessionKind.manager.rawValue else { return nil }
+        if exited { return "exited" }
+        if let attention = row["attention"]?.stringValue {
+            return attention == "question" ? "question" : "approval"
+        }
+        if usageLimited { return "usage_limit" }
+        if activity == "working" { return "working" }
+        return nil
+    }
+
+    /// A child's `pr`: its primary `pr` link's `label` and `url`, and, once
+    /// Crow has read the PR, the state its own sidebar badge draws: `state`
+    /// (`open`, `merged` or `closed`), `checks`, `review`, `merge`,
+    /// `ready_to_merge`, `has_blockers` and `failed_checks`, in the values
+    /// `list-sessions-live`'s `pr` uses. Null with no `pr` link.
+    public static func prJSON(link: SessionLink?, status: PRStatus?) -> JSONValue {
+        guard let link else { return .null }
+        var pr: [String: JSONValue] = [
+            "label": .string(link.label),
+            "url": .string(link.url),
+        ]
+        if let status {
+            pr["state"] = .string(status.isMerged ? "merged" : (status.isOpen ? "open" : "closed"))
+            pr["checks"] = .string(status.checksPass.rawValue)
+            pr["review"] = .string(status.reviewStatus.rawValue)
+            pr["merge"] = .string(status.mergeable.rawValue)
+            pr["ready_to_merge"] = .bool(status.isReadyToMerge)
+            pr["has_blockers"] = .bool(status.hasBlockers)
+            pr["failed_checks"] = .array(status.failedCheckNames.map { .string($0) })
+        } else {
+            pr["state"] = .null
+        }
+        return .object(pr)
+    }
+
+    /// One `children` entry: `id`, `name`, `status`, `pill` (``pillKind(row:)``,
+    /// or null) and `pr` (``prJSON(link:status:)``).
+    public static func entry(child: Session, row: [String: JSONValue]?, pr: JSONValue) -> JSONValue {
+        .object([
+            "id": .string(child.id.uuidString),
+            "name": .string(child.name),
+            "status": .string(child.status.rawValue),
+            "pill": (row.flatMap(pillKind(row:))).map { .string($0) } ?? .null,
+            "pr": pr,
+        ])
+    }
+
+    /// Give each parent's finished `list-sessions` row its `children`, read
+    /// from its children's own rows (so a child's `pill` is what its own row
+    /// draws) and from the PR state its badge draws. A session with no
+    /// children gets no key. Call only while the flag is on.
+    @MainActor
+    public static func attach(to rows: inout [[String: JSONValue]], appState: AppState) {
+        let children = byParent(appState.sessions)
+        guard !children.isEmpty else { return }
+        var rowIndex: [String: Int] = [:]
+        for (index, row) in rows.enumerated() {
+            if let id = row["id"]?.stringValue { rowIndex[id] = index }
+        }
+        for (parent, kids) in children {
+            guard let parentIndex = rowIndex[parent.uuidString] else { continue }
+            rows[parentIndex]["children"] = .array(kids.map { child in
+                let link = appState.links(for: child.id).first { $0.linkType == .pr }
+                return entry(
+                    child: child,
+                    row: rowIndex[child.id.uuidString].map { rows[$0] },
+                    pr: prJSON(link: link, status: appState.prStatus[child.id]))
+            })
+        }
+    }
+
+    private static func isPresent(_ value: JSONValue?) -> Bool {
+        guard let value else { return false }
+        if case .null = value { return false }
+        return true
+    }
+}

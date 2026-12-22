@@ -35,6 +35,12 @@ const epilogue = `
   // crow#1819: the threads.inbox trial flag's pill labels.
   set inbox(v){ threadsInboxOn = v; },
   terminalStatusPill(s){ return terminalStatusPill(s); },
+  // crow#1830: a parent's children, behind the threads.children trial flag.
+  renderHeader(s){ return renderHeader(s); },
+  childChipsView(s){ return childChipsView(s); },
+  set selectionMode(v){ selectionMode = v; },
+  CHILD_CHIP_LIMIT,
+  __doc(){ return document; },
 };
 `;
 const appjs = loadClientSource() + epilogue;
@@ -42,6 +48,7 @@ const appjs = loadClientSource() + epilogue;
 const dom = new JSDOM(
   `<!doctype html><html><body>
      <div id="sidebar"></div><div id="board"></div><div id="header"></div>
+     <header id="detail-header"></header>
    </body></html>`,
   { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/' }
 );
@@ -815,6 +822,149 @@ console.log('\nPR rounds badge (crow#1911):');
     pills(sdkRow(STATES[5][3]))[0].textContent === 'Completed' && pills(sdkRow(STATES[1][3]))[0].textContent === 'Awaiting input');
 }
 
+
+// crow#1830: with the threads.children trial flag on, a parent's row carries
+// `children`. The row and the session header draw one chip per child after the
+// parent's own PR badge, and an SDK parent whose own run ended reads Waiting on
+// N while a child is live. With the flag off there is no key.
+{
+  console.log('\nchildren chips (crow#1830)');
+  const NOW = new Date('2026-12-08T20:00:00Z');
+  const childPR = (n, state, over) => ({ label: 'PR #' + n, url: 'https://github.com/corveil/crow/pull/' + n,
+    state, checks: 'passing', review: 'approved', merge: 'mergeable', ready_to_merge: state === 'open',
+    has_blockers: false, failed_checks: [], ...(over || {}) });
+  const MERGED = { id: 'c-merged', name: 'child-merged', status: 'completed', pill: null,
+    pr: childPR(901, 'merged', { merge: 'merged', ready_to_merge: false }) };
+  const FAILING = { id: 'c-failing', name: 'child-failing', status: 'active', pill: 'working',
+    pr: childPR(902, 'open', { checks: 'failing', review: 'reviewRequired', ready_to_merge: false,
+      has_blockers: true, failed_checks: ['lint'] }) };
+  const NO_PR = { id: 'c-nopr', name: 'child-no-pr', status: 'active', pill: 'working', pr: null };
+  const UNREAD = { id: 'c-unread', name: 'child-unread', status: 'active', pill: null, pr: childPR(903, null) };
+  const PARENT = { ...SESSION, id: 'parent-1', name: 'parent',
+    links: [{ label: '#800', url: 'https://github.com/corveil/crow/pull/800', type: 'pr' }],
+    children: [MERGED, FAILING, NO_PR] };
+  T.live = { 'parent-1': { pr: { has_pr: true, checks: 'passing', review: 'approved', merge: 'mergeable',
+    is_merged: false, has_blockers: false, ready_to_merge: true, failed_checks: [] } } };
+  const chipsOf = (root) => [...root.querySelectorAll('.child-chip')];
+  const row = T.sessionRow(PARENT);
+  const chips = chipsOf(row);
+  check('one chip per child, oldest first as listed', chips.length === 3
+    && chips.map((c) => c.dataset.childId).join(' ') === 'c-merged c-failing c-nopr');
+  const badges = [...row.querySelector('.row-badges').children];
+  check('the chips come after the parent\'s own PR badge', badges.indexOf(row.querySelector('.pr-badge'))
+    < badges.indexOf(row.querySelector('.child-chips')));
+  check('a merged child\'s chip is its badge: purple, one check', chips[0].textContent === 'PR #901'
+    && chips[0].style.color === 'var(--purple)' && chips[0].querySelectorAll('.ico, .pr-ico').length === 1);
+  check('a failing child\'s chip is red with its checks and review glyphs', chips[1].style.color === 'var(--red)'
+    && chips[1].style.borderColor === 'var(--red)' && chips[1].querySelectorAll('.ico, .pr-ico').length === 2);
+  check('a PR chip\'s tooltip names the child and says what its badge says',
+    /^child-failing\nPR #902, 1 failing, Needs review\nWorking$/.test(chips[1].title));
+  check('a PR chip is set apart from the parent\'s own badge', chips[1].classList.contains('child-chip-pr')
+    && !chips[1].classList.contains('pr-badge'));
+  check('a child with no PR yet is a plain chip with its pill', chips[2].classList.contains('child-chip-plain')
+    && chips[2].textContent === 'Working' && chips[2].style.color === 'var(--green)'
+    && chips[2].classList.contains('pulse') && !!chips[2].querySelector('.sdk-pill-dot')
+    && /^child-no-pr\nNo PR yet · Working$/.test(chips[2].title));
+  check('a chip has a spelled-out label for a screen reader',
+    chips[2].getAttribute('aria-label') === 'Open child-no-pr, No PR yet · Working');
+  const unread = chipsOf(T.sessionRow({ ...PARENT, children: [UNREAD] }))[0];
+  check('a PR Crow hasn\'t read yet is a plain-colored PR chip', unread.textContent === 'PR #903'
+    && unread.style.color === 'var(--accent)' && !unread.querySelector('.ico, .pr-ico'));
+  const paused = chipsOf(T.sessionRow({ ...PARENT, children: [{ ...NO_PR, status: 'paused', pill: null }] }))[0];
+  check('a child with no PR and no pill says its status', paused.textContent === 'No PR yet'
+    && /Paused$/.test(paused.title));
+
+  // A click opens the child, not the parent.
+  let opened = [];
+  T.stub({ selectSession: (id) => { opened.push(id); } });
+  chips[1].click();
+  check('clicking a chip opens its child, and only its child', opened.join(' ') === 'c-failing');
+  opened = [];
+  T.selectionMode = true;
+  const selecting = T.sessionRow(PARENT);
+  chipsOf(selecting)[1].click();
+  T.selectionMode = false;
+  check('in select mode a chip click is the row\'s, not the child\'s', !opened.includes('c-failing'));
+
+  // Past four, the rest fold into "+N", whose menu lists them.
+  const many = [1, 2, 3, 4, 5, 6].map((i) => ({ id: 'k' + i, name: 'kid-' + i, status: 'active',
+    pill: i === 6 ? 'question' : null, pr: i % 2 ? childPR(910 + i, 'open') : null }));
+  // The menu reads the parent from the latest poll, as a kept row's handlers do.
+  T.sessions = [{ ...PARENT, children: many }];
+  const big = T.sessionRow({ ...PARENT, children: many });
+  const more = big.querySelector('.child-chips-more');
+  check('past four children, four chips and a "+N"', chipsOf(big).length === T.CHILD_CHIP_LIMIT
+    && !!more && more.textContent === '+2');
+  check('"+N" names the folded children and their states', more.title === '2 more: kid-5 (Idle), kid-6 (Awaiting input)');
+  opened = [];
+  more.click();
+  const menu = [...T.__doc().querySelectorAll('.child-chips-menu .ctx-item')];
+  check('"+N" opens a menu of the rest', menu.map((n) => n.textContent).join(' | ')
+    === 'kid-5 · PR #915 · Idle | kid-6 · Awaiting input');
+  menu[1] && menu[1].click();
+  check('picking one opens that child', opened.join(' ') === 'k6');
+  T.restoreStubs();
+
+  check('no children key, no chips', !T.sessionRow(SESSION).querySelector('.child-chips')
+    && T.childChipsView(SESSION) === null);
+  check('an empty list draws nothing', !T.sessionRow({ ...SESSION, children: [] }).querySelector('.child-chips'));
+  check('a child\'s change is in the parent row\'s signature',
+    T.rowSig(PARENT) !== T.rowSig({ ...PARENT, children: [MERGED, { ...FAILING, pill: 'question' }, NO_PR] }));
+
+  console.log('\nWaiting on N (crow#1830)');
+  const SDK_PARENT = { ...PARENT, agent_runtime: 'sdk', activity: 'idle', agent_state: 'idle',
+    pending_request: null, last_error_class: null, unseen_completion: false };
+  const pillOf = (over) => T.sdkStatusPill({ ...SDK_PARENT, ...over }, NOW);
+  const idle = pillOf({});
+  check('an idle SDK parent with live children reads Waiting on N (the completed one doesn\'t count)',
+    idle && idle.kind === 'waiting_children' && idle.label === 'Waiting on 2' && !idle.pulse);
+  check('its tooltip lists the live children and their states',
+    /2 child sessions are still going:\nchild-failing: Working\nchild-no-pr: Working$/.test(idle.title));
+  const sidebarRow = T.sessionRow({ ...SDK_PARENT });
+  check('the row draws it as its pill, the dot taking its color',
+    sidebarRow.querySelector('.sdk-pill').textContent === 'Waiting on 2'
+    && sidebarRow.querySelector('.row-trail .dot').style.background === idle.color);
+  check('it stands in for an unseen completion', pillOf({ activity: 'done', unseen_completion: true }).label === 'Waiting on 2');
+  check('once the last child finishes, the unseen completion shows',
+    pillOf({ activity: 'done', unseen_completion: true,
+      children: [MERGED, { ...FAILING, status: 'completed' }, { ...NO_PR, status: 'archived' }] }).label === 'Completed');
+  check('and an idle parent with no live child is idle', pillOf({ children: [MERGED] }) === null);
+  check('one live child reads Waiting on 1', pillOf({ children: [NO_PR] }).label === 'Waiting on 1'
+    && /1 child session is still going/.test(pillOf({ children: [NO_PR] }).title));
+  check('a paused or in-review child is live', pillOf({ children: [{ ...NO_PR, status: 'paused' },
+    { ...FAILING, status: 'inReview' }] }).label === 'Waiting on 2');
+  check('its own Working wins', pillOf({ activity: 'working', agent_state: 'working' }).kind === 'working');
+  check('its own approval and question win', pillOf({ activity: 'waiting',
+    pending_request: { id: 'r', kind: 'command', tool_name: 'Bash' } }).kind === 'approval'
+    && pillOf({ activity: 'waiting', pending_request: { id: 'r', kind: 'user_input' } }).kind === 'question');
+  check('a failed run wins', pillOf({ activity: 'waiting', last_error_class: 'provider_error' }).kind === 'failed');
+  check('flag off (no children key): Completed as before',
+    T.sdkStatusPill({ ...SDK_PARENT, children: undefined, activity: 'done', unseen_completion: true }, NOW).label === 'Completed');
+  check('a terminal parent keeps its row as it was', !T.sessionRow({ ...PARENT, activity: 'idle' })
+    .querySelector('.sdk-pill'));
+
+  console.log('\nsession header chips (crow#1830)');
+  T.sessions = [PARENT];
+  T.renderHeader(PARENT);
+  const header = T.__doc().getElementById('detail-header');
+  const hchips = chipsOf(header);
+  check('the header shows the same chips', hchips.length === 3
+    && hchips.map((c) => c.textContent).join(' | ') === 'PR #901 | PR #902 | Working');
+  const headerRow = header.querySelector('.header-row');
+  const hkids = [...headerRow.children];
+  check('after the parent\'s own PR status', headerRow.querySelector('.pr-inline')
+    ? hkids.indexOf(headerRow.querySelector('.pr-inline')) < hkids.indexOf(headerRow.querySelector('.child-chips'))
+    : hkids.indexOf(headerRow.querySelector('.link-pr')) < hkids.indexOf(headerRow.querySelector('.child-chips')));
+  opened = [];
+  T.stub({ selectSession: (id) => { opened.push(id); } });
+  hchips[2].click();
+  T.restoreStubs();
+  check('a header chip opens its child', opened.join(' ') === 'c-nopr');
+  T.renderHeader(SESSION);
+  check('a session with no children has none in its header',
+    !T.__doc().getElementById('detail-header').querySelector('.child-chips'));
+  T.live = {};
+}
 
 // …and refreshSessions doesn't count an idle-only poll as a change, so it
 // doesn't rewrite the sidebar cache every 10 s.

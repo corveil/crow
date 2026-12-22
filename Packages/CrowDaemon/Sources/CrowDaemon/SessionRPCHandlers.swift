@@ -184,7 +184,7 @@ func makeSessionHandlers(
                 let contextSources = appState.sessions.compactMap {
                     SessionContextReport.source(for: $0, appState: appState)
                 }
-                let rows = appState.sessions.map { session -> [String: JSONValue] in
+                var rows = appState.sessions.map { session -> [String: JSONValue] in
                     // Board issue linked to this session (exact ticket URL, plus
                     // the Jira-key fallback). Also backs `labels` below.
                     let issue = appState.assignedIssue(for: session)
@@ -343,6 +343,12 @@ func makeSessionHandlers(
                     object["inbox_at"] = SessionInboxTime.field(
                         SessionInboxTime.inboxAt(for: session, appState: appState))
                     return object
+                }
+                // A parent's children (crow#1830, `threads.children`): read
+                // from the children's finished rows, so each child's `pill` is
+                // what its own row draws. Off, no row carries the key.
+                if SessionChildren.isOn(config) {
+                    SessionChildren.attach(to: &rows, appState: appState)
                 }
                 return (rows, contextSources, groups)
             }
@@ -577,6 +583,10 @@ func makeSessionHandlers(
         // running, so its side effects run and its newer state isn't clobbered;
         // handled locally only when the app is off (daemon owns the store then).
         "set-status": { params in
+            // A parent completed by hand (crow#1830, `threads.children`) says
+            // how many of its children are still live. Read once, off the
+            // main actor, as `list-sessions` does.
+            let childrenOn = SessionChildren.isOn(ConfigStore.loadConfig(devRoot: devRoot))
             @Sendable func write(_ id: UUID, _ status: SessionStatus) async throws -> [String: JSONValue] {
                 try await MainActor.run {
                     guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else {
@@ -595,7 +605,15 @@ func makeSessionHandlers(
                     if status == .completed || status == .archived {
                         sessionService?.attention.snapshot(sessionID: id)
                     }
-                    return ["session_id": .string(id.uuidString), "status": .string(status.rawValue)]
+                    var result: [String: JSONValue] = [
+                        "session_id": .string(id.uuidString), "status": .string(status.rawValue),
+                    ]
+                    // Completing it is the operator's call: the children
+                    // keep running, and the answer says how many there are.
+                    if childrenOn && status == .completed {
+                        result["live_children"] = .int(SessionChildren.liveCount(of: id, in: appState.sessions))
+                    }
+                    return result
                 }
             }
             // MCP `set_session_status` (CROW-1564): the same write, behind the

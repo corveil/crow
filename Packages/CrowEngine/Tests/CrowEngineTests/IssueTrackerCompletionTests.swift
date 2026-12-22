@@ -515,6 +515,186 @@ struct IssueTrackerCompletionTests {
         #expect(completed.ids == [prOnly.id])
     }
 
+    // MARK: - Live children hold a parent open (crow#1830)
+
+    // A parent whose own evidence would complete it stays open while any of
+    // its children is live (not completed, not archived), and completes on
+    // the first cycle after its last child finishes.
+
+    private func makeChild(of parent: Session, status: SessionStatus, name: String = "child") -> Session {
+        Session(name: name, status: status, kind: .work, provider: .github, parentSessionID: parent.id)
+    }
+
+    private func decideParent(
+        children: [Session]?,
+        ticketURL: String? = nil,
+        prState: String? = "MERGED",
+        closedIssueURLs: Set<String> = []
+    ) -> (parent: Session, result: SessionCompletionController.CompletionResult) {
+        let parent = makeSession(name: "parent", ticketURL: ticketURL)
+        let prURL = "https://github.com/foo/bar/pull/2"
+        let links = prState == nil ? [] : [prLink(sessionID: parent.id, url: prURL)]
+        let result = IssueTracker.decideSessionCompletions(
+            candidateSessions: [parent],
+            linksBySessionID: [parent.id: links],
+            openIssueURLs: ["https://github.com/foo/bar/issues/other"],
+            closedIssueURLs: closedIssueURLs,
+            prsByURL: prState.map { [prURL: makeViewerPR(url: prURL, state: $0)] } ?? [:],
+            prDataComplete: true,
+            childrenByParentID: children.map { [parent.id: $0] } ?? [:]
+        )
+        return (parent, result)
+    }
+
+    @Test
+    func mergedParentWithOpenChildIsHeld() {
+        let child = Session(name: "child", status: .active, kind: .work)
+        let (parent, result) = decideParent(children: [child])
+        #expect(result.completions.isEmpty)
+        #expect(result.held == [
+            SessionCompletionController.HeldCompletion(sessionID: parent.id, reason: "PR merged", liveChildren: 1)
+        ])
+    }
+
+    @Test
+    func mergedParentCompletesOnceItsChildCompletes() {
+        let child = Session(name: "child", status: .completed, kind: .work)
+        let (parent, result) = decideParent(children: [child])
+        #expect(result.completions == [
+            IssueTracker.CompletionDecision(sessionID: parent.id, reason: "PR merged")
+        ])
+        #expect(result.held.isEmpty)
+    }
+
+    @Test
+    func archivedChildReleasesTheHold() {
+        let children = [
+            Session(name: "done", status: .completed, kind: .work),
+            Session(name: "shelved", status: .archived, kind: .work),
+        ]
+        let (parent, result) = decideParent(children: children)
+        #expect(result.completions.map(\.sessionID) == [parent.id])
+    }
+
+    @Test
+    func parentWithNoChildrenIsUnchanged() {
+        // No entry (the flag off, or a session with no children) and an empty
+        // list both complete it as before.
+        for children in [nil, [Session]()] {
+            let (parent, result) = decideParent(children: children)
+            #expect(result.completions == [
+                IssueTracker.CompletionDecision(sessionID: parent.id, reason: "PR merged")
+            ])
+            #expect(result.held.isEmpty)
+        }
+    }
+
+    @Test
+    func pausedAndInReviewChildrenAreLive() {
+        let children = [
+            Session(name: "paused", status: .paused, kind: .work),
+            Session(name: "in-review", status: .inReview, kind: .work),
+            Session(name: "done", status: .completed, kind: .work),
+        ]
+        let (_, result) = decideParent(children: children)
+        #expect(result.completions.isEmpty)
+        #expect(result.held.map(\.liveChildren) == [2])
+    }
+
+    @Test
+    func closedPRParentIsHeld() {
+        let (parent, result) = decideParent(
+            children: [Session(name: "child", status: .active, kind: .work)], prState: "CLOSED")
+        #expect(result.completions.isEmpty)
+        #expect(result.held.map(\.sessionID) == [parent.id])
+        #expect(result.held.map(\.reason) == ["PR closed"])
+    }
+
+    @Test
+    func closedTicketParentIsHeld() {
+        let ticket = "https://github.com/foo/bar/issues/1"
+        let live = decideParent(
+            children: [Session(name: "child", status: .active, kind: .work)],
+            ticketURL: ticket, prState: nil, closedIssueURLs: [ticket])
+        #expect(live.result.completions.isEmpty)
+        #expect(live.result.held.map(\.reason) == ["issue closed"])
+        let finished = decideParent(
+            children: [Session(name: "child", status: .completed, kind: .work)],
+            ticketURL: ticket, prState: nil, closedIssueURLs: [ticket])
+        #expect(finished.result.completions.map(\.reason) == ["issue closed"])
+    }
+
+    @Test
+    func openParentWithLiveChildIsNeitherHeldNorCompleted() {
+        // The hold only ever stands between evidence and a completion.
+        let (_, result) = decideParent(
+            children: [Session(name: "child", status: .active, kind: .work)], prState: "OPEN")
+        #expect(result.completions.isEmpty)
+        #expect(result.held.isEmpty)
+    }
+
+    @Test
+    func aChildStillCompletesOnItsOwnPRWhileItsParentIsLive() {
+        let parent = makeSession(name: "parent", ticketURL: nil)
+        let child = makeChild(of: parent, status: .active)
+        let prURL = "https://github.com/foo/bar/pull/7"
+        let result = IssueTracker.decideSessionCompletions(
+            candidateSessions: [parent, child],
+            linksBySessionID: [child.id: [prLink(sessionID: child.id, url: prURL)]],
+            openIssueURLs: [],
+            closedIssueURLs: [],
+            prsByURL: [prURL: makeViewerPR(url: prURL, state: "MERGED")],
+            prDataComplete: true,
+            childrenByParentID: SessionChildren.byParent([parent, child])
+        )
+        #expect(result.completions == [IssueTracker.CompletionDecision(sessionID: child.id, reason: "PR merged")])
+        #expect(result.held.isEmpty)
+    }
+
+    @Test @MainActor
+    func adapterHoldsAParentOnlyWithThreadsChildrenOn() throws {
+        let state = AppState()
+        let parent = makeSession(name: "parent", ticketURL: nil)
+        let child = makeChild(of: parent, status: .active)
+        let prURL = "https://github.com/foo/bar/pull/3"
+        state.sessions = [parent, child]
+        state.links[parent.id] = [prLink(sessionID: parent.id, url: prURL)]
+        final class Completed { var ids: [UUID] = [] }
+        let completed = Completed()
+        state.onCompleteSession = { completed.ids.append($0) }
+        let tracker = IssueTracker(
+            appState: state,
+            providerManager: ProviderManager(),
+            store: JSONStore(directory: URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("crow-children-hold-\(UUID().uuidString)")))
+        var flagOn = AppConfig()
+        try ExperimentFlags.startTrial(.threadsChildren, now: Date(), in: &flagOn)
+        func poll(_ config: AppConfig) {
+            tracker.completion.autoCompleteFinishedSessions(
+                openIssues: [],
+                closedIssueURLs: [],
+                viewerPRs: [makeViewerPR(url: prURL, state: "MERGED")],
+                prDataComplete: true,
+                config: config)
+        }
+
+        poll(flagOn)
+        #expect(completed.ids.isEmpty, "held while its child is live")
+        poll(flagOn)
+        #expect(completed.ids.isEmpty, "and on the next poll")
+
+        // The child completes: the next poll completes the parent.
+        state.sessions[1].status = .completed
+        poll(flagOn)
+        #expect(completed.ids == [parent.id])
+
+        // With the flag off, a live child holds nothing.
+        completed.ids = []
+        state.sessions[1].status = .active
+        poll(AppConfig())
+        #expect(completed.ids == [parent.id])
+    }
+
     // MARK: - Review completion
 
     @Test
