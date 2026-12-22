@@ -10,22 +10,28 @@ import Foundation
 /// poll's completion of a child whose PR merged or closed
 /// (``notePRFinished(childID:merged:prNumber:)``). Only a child
 /// `spawn-child` started with notices on (``Session/notifiesParent``) has
-/// news.
+/// news. A question or an approval stops being news once its request is no
+/// longer open: a closed request's entry goes when its event comes in, and
+/// again at delivery against the child's event store, so a line never says
+/// the child waits on something already answered.
 ///
 /// Each parent has at most one notice waiting: its children's news, one
 /// entry per child, kept here until the parent can take it. It goes through
 /// ``AgentInputRouter/deliver`` in `queue` mode as
 /// ``AgentInputOrigin/childNotice``, once nothing holds the parent:
 ///
-/// - an SDK parent: no turn running, no approval or question open, no usage
-///   limit in force, and a runner attached or none at all. A runner that is
-///   stopped or parked is started on the same conversation by the delivery
-///   itself, since `childNotice` starts a stopped runner. News that comes in
-///   while the parent works joins the waiting notice instead of queueing a
-///   second one behind its turn.
+/// - an SDK parent: not stopped since the last message from someone
+///   (``AppState/agentStoppedAt``: a Stop sticks), no turn running, no
+///   approval or question open, no usage limit in force, and a runner
+///   attached or none at all. A runner that is stopped or parked is started
+///   on the same conversation by the delivery itself, since `childNotice`
+///   starts a stopped runner. News that comes in while the parent works joins
+///   the waiting notice instead of queueing a second one behind its turn.
 /// - a terminal parent: as auto-respond types its prompts, once its
 ///   terminal can take text, its agent hasn't exited to a shell, no
 ///   permission prompt or question is open, and no usage limit holds it.
+///   Crow can't tell a terminal agent's turn from its prompt, so this one
+///   doesn't wait for a turn to end; the agent reads the text when it does.
 ///
 /// A child with a line in the last `defaults.childNoticeMinutes` waits for a
 /// later notice. An archived or deleted parent gets nothing: its news is
@@ -107,27 +113,42 @@ public final class ChildNoticeController {
     /// A child's committed runtime events. `requestOpen`: a request is still
     /// open after them, so a run that completed says nothing.
     public func noteRuntimeEvents(childID: UUID, events: [AgentRuntimeEvent], requestOpen: Bool) {
-        for (entry, requestID) in ChildNotice.events(from: events, requestOpen: requestOpen) {
-            note(entry, childID: childID, requestID: requestID)
+        for entry in ChildNotice.events(from: events, requestOpen: requestOpen) {
+            note(entry, childID: childID)
         }
+        // After the openings: a request opened and closed in one batch is no news.
+        let closed = Set(ChildNotice.closedRequests(from: events))
+        if !closed.isEmpty { dropRequests(childID: childID, closed.contains) }
     }
 
     /// A child's PR merged or closed: the board poll completed it for that.
     public func notePRFinished(childID: UUID, merged: Bool, prNumber: Int?) {
         note(ChildNews.Entry(event: merged ? .prMerged : .prClosed, detail: prNumber.map(String.init)),
-             childID: childID, requestID: nil)
+             childID: childID)
+    }
+
+    /// Take a child's questions and approvals whose requests are closed out
+    /// of its waiting news; a child with nothing left goes from the notice.
+    private func dropRequests(childID: UUID, _ closed: (String) -> Bool) {
+        for (parentID, list) in waiting {
+            guard let index = list.firstIndex(where: { $0.childID == childID }) else { continue }
+            var news = list
+            guard news[index].dropRequests(where: closed) else { continue }
+            if news[index].entries.isEmpty { news.remove(at: index) }
+            waiting[parentID] = news.isEmpty ? nil : news
+        }
     }
 
     /// Add one event to the child's parent's waiting notice. Returns whether
     /// it did: the trial is on, the child sends notices, its parent exists
     /// and isn't archived, and a request is news the first time only.
     @discardableResult
-    func note(_ entry: ChildNews.Entry, childID: UUID, requestID: String?) -> Bool {
+    func note(_ entry: ChildNews.Entry, childID: UUID) -> Bool {
         // The flag last: crowd reads it from config.json, and most sessions
         // aren't children.
         guard let child = session(childID), child.notifiesParent,
               let parentID = child.parentSessionID, isEnabled() else { return false }
-        if let requestID {
+        if let requestID = entry.requestID {
             var told = toldRequests[childID] ?? []
             guard !told.contains(requestID) else { return false }
             told.append(requestID)
@@ -166,6 +187,11 @@ public final class ChildNoticeController {
         case .unavailable(let why):
             return .hold(why)
         case .runtime:
+            // The operator stopped it: a notice mustn't start the next turn.
+            // Their next message (or another session's, or MCP's) ends that.
+            if appState.agentStoppedAt[parentID] != nil {
+                return .hold("it was stopped; the notice waits for its next message")
+            }
             let info = router.runnerInfo(parentID)
             // Stopped or parked: the delivery starts it on the same conversation.
             if AgentInputRouter.restartable(info.state) { return .ready }
@@ -193,21 +219,29 @@ public final class ChildNoticeController {
     /// side, and return once each has gone or waits. With the trial off, the
     /// waiting news is dropped.
     public func deliverWaiting() async {
+        for task in startDeliveries() { await task.value }
+    }
+
+    /// Start a delivery for each parent with news waiting and none on its
+    /// way, and return without waiting for them: the loop's pass, so a parent
+    /// whose runner is slow to start holds up neither the others nor the
+    /// next pass. Spawned tasks rather than a task group: a group's child
+    /// tasks on the main actor trip the isolation checker.
+    @discardableResult
+    func startDeliveries() -> [Task<Void, Never>] {
         // Nothing waiting reads nothing, not even the flag (crowd reads it
         // from config.json).
-        guard !waiting.isEmpty else { return }
+        guard !waiting.isEmpty else { return [] }
         guard isEnabled() else {
             for (parentID, news) in waiting where !news.isEmpty {
                 logDrop(parentID, news, why: "the threads.children trial is off")
             }
             waiting = [:]
-            return
+            return []
         }
-        // Spawned tasks rather than a task group: a group's child tasks on the
-        // main actor trip the isolation checker. A parent whose runner is slow
-        // to start doesn't hold up the others.
-        let tasks = waiting.keys.map { parentID in Task { await self.deliver(parentID: parentID) } }
-        for task in tasks { await task.value }
+        return waiting.keys.filter { sending[$0] == nil }.map { parentID in
+            Task { await self.deliver(parentID: parentID) }
+        }
     }
 
     /// Send the parent's waiting notice if it can go now: the children whose
@@ -216,11 +250,17 @@ public final class ChildNoticeController {
         guard sending[parentID] == nil, let news = waiting[parentID], !news.isEmpty else { return }
         let at = now()
         if let retry = retryAt[parentID], at < retry { return }
+        // The cheap checks first: a gone or archived parent, then the cap. A
+        // terminal parent's pane is read only when a line could go.
+        if case .drop(let why) = Self.lifecycle(session(parentID)) {
+            drop(parentID, news, why: why)
+            return
+        }
+        let capped = ChildNotice.ready(news, lastLine: lastLine, interval: interval, now: at)
+        guard !capped.isEmpty else { return }
         switch readiness(parentID: parentID) {
         case .drop(let why):
-            waiting[parentID] = nil
-            forget(parentID)
-            logDrop(parentID, news, why: why)
+            drop(parentID, news, why: why)
             return
         case .hold(let why):
             noteHeld(parentID, why)
@@ -228,12 +268,24 @@ public final class ChildNoticeController {
         case .ready:
             heldLogged[parentID] = nil
         }
-        let ready = ChildNotice.ready(news, lastLine: lastLine, interval: interval, now: at)
-        guard !ready.isEmpty else { return }
-        let readyIDs = Set(ready.map(\.childID))
+        let readyIDs = Set(capped.map(\.childID))
         let rest = news.filter { !readyIDs.contains($0.childID) }
         waiting[parentID] = rest.isEmpty ? nil : rest
-        sending[parentID] = ready
+        sending[parentID] = capped
+
+        // A question or approval answered since its event: not news now.
+        let ready = await stillOpen(capped)
+        guard !ready.isEmpty else {
+            sending[parentID] = nil
+            return
+        }
+        // Stopped, or otherwise held, while the store was read: wait again.
+        if case .hold(let why) = readiness(parentID: parentID) {
+            sending[parentID] = nil
+            requeue(parentID, ready)
+            noteHeld(parentID, why)
+            return
+        }
 
         let text = ChildNotice.text(ready)
         let commandID = lastAttempt[parentID].flatMap { $0.text == text ? $0.commandID : nil } ?? newCommandID()
@@ -252,6 +304,30 @@ public final class ChildNoticeController {
         let sentAt = now()
         for child in ready { lastLine[child.childID] = sentAt }
         log(ChildNotice.logLine(parent: parentID, news: ready))
+    }
+
+    /// The children's news without the questions and approvals whose
+    /// requests the child's event store no longer has open; a child with
+    /// nothing left is left out. With no store to ask, or one that can't
+    /// answer, the news stays as it is.
+    private func stillOpen(_ news: [ChildNews]) async -> [ChildNews] {
+        guard let requests = router.requests else { return news }
+        var out: [ChildNews] = []
+        for var child in news {
+            if child.entries.contains(where: { $0.requestID != nil }),
+               let open = try? await requests.pendingRequests(session: child.childID) {
+                let openIDs = Set(open.map(\.requestID))
+                child.dropRequests { !openIDs.contains($0) }
+            }
+            if !child.entries.isEmpty { out.append(child) }
+        }
+        return out
+    }
+
+    private func drop(_ parentID: UUID, _ news: [ChildNews], why: String) {
+        waiting[parentID] = nil
+        forget(parentID)
+        logDrop(parentID, news, why: why)
     }
 
     /// A delivery that didn't go: the news waits again, ahead of anything
@@ -338,15 +414,15 @@ public final class ChildNoticeController {
 
     private var loop: Task<Void, Never>?
 
-    /// Run ``deliverWaiting()`` every `interval` seconds until ``stop()``.
-    /// crowd starts it.
+    /// Start the waiting deliveries every `interval` seconds until ``stop()``,
+    /// without waiting for one to finish. crowd starts it.
     public func start(every interval: TimeInterval = 2) {
         loop?.cancel()
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
                 guard !Task.isCancelled, let self else { return }
-                await self.deliverWaiting()
+                self.startDeliveries()
             }
         }
     }
@@ -358,13 +434,13 @@ public final class ChildNoticeController {
 
     // MARK: - Following the store
 
-    /// Feed every committed batch that ends a turn or opens a request to
-    /// `controller`. Runs for crowd's life.
+    /// Feed every committed batch that ends a turn, or opens or closes a
+    /// request, to `controller`. Runs for crowd's life.
     public nonisolated static func follow(_ store: AgentEventStore, controller: ChildNoticeController) async {
         for await batch in await store.committedBatches() {
             let events = batch.events.map(\.event).filter {
                 switch $0.body {
-                case .turnCompleted, .requestOpened: true
+                case .turnCompleted, .requestOpened, .requestResolved: true
                 default: false
                 }
             }

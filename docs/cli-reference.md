@@ -114,7 +114,7 @@ crow mark-session-visited --session <uuid>
 
 ### `crow list-sessions`
 
-Print all sessions. Each row includes `is_explore` (`true` when launched with Start Exploring / `crow:explore`), `agent_runtime` (`terminal` or `sdk`), `agent_runner`, `agent_conversations`, `context` and `parent_session_id`, the same values `crow get-session` returns.
+Print all sessions. Each row includes `is_explore` (`true` when launched with Start Exploring / `crow:explore`), `agent_runtime` (`terminal` or `sdk`), `agent_runner`, `agent_conversations`, `context`, `parent_session_id` and `notify_parent`, the same values `crow get-session` returns.
 
 Each row also carries `inbox_at` (crow#1819): when the session last came back to you, as ISO 8601 with milliseconds. It is the latest of the session's creation, the last prompt it was sent (for an SDK session, the start of its current run), the end of its latest run and the opening of the request it waits on. The web sidebar sorts by it while the `threads.inbox` trial flag is on ([Working shelf and inbox order](automation.md#working-shelf-and-inbox-order-trial)). Beside `sessions`, `flags` maps each global [trial flag](trial-flags.md) to whether it is on, so the web UI follows `crow flag on|off` within one poll.
 
@@ -202,7 +202,7 @@ These are the **redacted** subset — a set flag and the non-secret base URL, ne
 
 `context` is how much context the agent carries and whether its prompt cache has likely expired (CROW-1493), read from the latest model call in its transcript: `{"tokens":512004,"max_tokens":1000000,"model":"claude-opus-5-5","last_request_at":"…","idle_seconds":4210,"cache_ttl_seconds":3600,"cache_expired":true,"large":true,"compacted_at":null}`. `cache_expired: true` means the next message will likely re-write the whole context at the cache-write price. `large` compares `tokens` with `contextCompaction.minContextTokens`. It is `null` for a harness other than Claude Code or Codex, and until the agent's first hook reports its conversation id. Every field is described in [Context size and compaction](context-compaction.md).
 
-`parent_session_id` is the session that spawned this one, or `null` (crow#1820). See [Session lineage](#session-lineage).
+`parent_session_id` is the session that spawned this one, or `null` (crow#1820). See [Session lineage](#session-lineage). `notify_parent` is `true` or `false` for a child [`crow spawn-child`](#crow-spawn-child) started (whether its parent gets [child notices](automation.md#child-notices) from it), and `null` for every other session (crow#1831).
 
 #### Session lineage
 
@@ -259,7 +259,7 @@ crow set-status --session <uuid> archived --with-children
 | *(positional)* `STATUS`   | yes      | `active`, `paused`, `inReview`, `completed`, `archived` |
 | `--with-children`         | no       | With `archived`: archive the session's live children too (`threads.children` trial) |
 
-With the `threads.children` [trial flag](trial-flags.md) on, archiving a session that still has live children (sessions [`crow spawn-child`](#crow-spawn-child) started from it, not completed or archived) archives the session alone and asks about them: the answer carries `live_children` and a `warning`, printed on stderr, that names them and gives the command that archives them too. `--with-children` is that command: it archives the session and each live child, and lists them under `children` (`session_id`, `name`, and `status`, or `error` for one that couldn't be archived). It goes with `archived` only, and is refused with the trial off. Archiving a child never touches its parent ([crow#1831](https://github.com/corveil/crow/issues/1831)).
+With the `threads.children` [trial flag](trial-flags.md) on, archiving a session that still has live children (sessions [`crow spawn-child`](#crow-spawn-child) started from it, not completed or archived; not a session that only records it as parent under `threads.lineage`, nor a child spawned before child notices) archives the session alone and asks about them: the answer carries `live_children` and a `warning`, printed on stderr, that names them and gives the command that archives them too. `--with-children` is that command: it archives the session and each live child, and lists them under `children` (`session_id`, `name`, and `status`, or `error` for one that couldn't be archived). It goes with `archived` only, and is refused with the trial off. Archiving a child never touches its parent ([crow#1831](https://github.com/corveil/crow/issues/1831)).
 
 ```json
 {"session_id": "…", "status": "archived", "live_children": 2, "warning": "Session api-work is archived, and its 2 children still run: api-retry-backoff (…), infra-terraform (…). Also archive its 2 children? Run: crow set-status --session … archived --with-children"}
@@ -2507,7 +2507,7 @@ It stops the turn only: background commands, Monitors and subagents keep running
 | `--force`    | no       | Kill the agent instead of asking it to stop |
 | `--with-children` | no  | Also stop the running turn of each of the session's live children (`threads.children` trial) |
 
-`--with-children` ([crow#1831](https://github.com/corveil/crow/issues/1831), behind the `threads.children` [trial flag](trial-flags.md)) also stops each live child the session started with [`crow spawn-child`](#crow-spawn-child), as the web's **Stop all** does. Each gets a row under `children` with its `outcome`: `interrupt_requested` (or `force_stopped` with `--force`), `idle` for a child with no turn running, which is left alone even with `--force`, `skipped` for a child that runs in a terminal, or `error` with the reason. The command waits for the session's own turn only. Without the flag only the session stops, and the children run on. MCP's `interrupt_session` refuses it: stopping a session's children stays with the operator.
+`--with-children` ([crow#1831](https://github.com/corveil/crow/issues/1831), behind the `threads.children` [trial flag](trial-flags.md)) also stops each live child the session started with [`crow spawn-child`](#crow-spawn-child), as the web's **Stop all** does (a session that only records it as parent under `threads.lineage` is left alone). Each gets a row under `children` with its `outcome`: `interrupt_requested` (or `force_stopped` with `--force`), `idle` for a child with no turn running, which is left alone even with `--force`, `skipped` for a child that runs in a terminal, or `error` with the reason. The command waits for the session's own turn only. Without the flag only the session stops, and the children run on. MCP's `interrupt_session` refuses it: stopping a session's children stays with the operator. A stopped session's [child notices](automation.md#child-notices) wait for its next message, so a notice doesn't start the turn you stopped.
 
 ```bash
 crow interrupt --session <uuid> --with-children

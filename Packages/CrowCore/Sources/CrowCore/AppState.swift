@@ -417,6 +417,14 @@ public final class AppState {
     /// or a new launch is typed.
     public var agentExitedTerminals: [UUID: AgentExitMark] = [:]
 
+    /// SDK sessions whose turn was stopped (Stop or Force stop, by
+    /// `AgentInputRouter.interrupt`), each with when, until the next message
+    /// from the operator, another session or MCP reaches the session's agent
+    /// (crow#1831). A child notice waits on it, so a Stop isn't undone by
+    /// Crow's own prompt starting the next turn. In memory: a `crowd` restart
+    /// forgets it, and the waiting notices with it.
+    public var agentStoppedAt: [UUID: Date] = [:]
+
     /// Terminal IDs eligible for auto-launch of `claude --continue`.
     /// Only restored (hydrated) and recovered orphan terminals are added here,
     /// not brand-new terminals created via the `new-terminal` RPC.

@@ -96,6 +96,13 @@ extension ChildSpawn {
         sessions.filter { $0.parentSessionID == parent && isLive($0) }.sorted { $0.createdAt < $1.createdAt }
     }
 
+    /// The parent's live children `spawn-child` started
+    /// (``Session/isSpawnedChild``), oldest first: the ones `--with-children`
+    /// stops or archives with it (crow#1831), and the web's Stop asks about.
+    public static func spawnedLiveChildren(of parent: UUID, in sessions: [Session]) -> [Session] {
+        liveChildren(of: parent, in: sessions).filter(\.isSpawnedChild)
+    }
+
     /// The refusal for a parent at its cap, listing the live children, or nil.
     public static func capRefusal(parent: Session, sessions: [Session], cap: Int) -> ChildSpawnRefusal? {
         let live = liveChildren(of: parent.id, in: sessions)

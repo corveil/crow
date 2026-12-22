@@ -94,6 +94,11 @@ public enum AgentInputOrigin: String, Sendable, CaseIterable {
     /// runner would wait until someone typed into the parent.
     public var startsStoppedRunner: Bool { self == .operatorSend || self == .session || self == .childNotice }
 
+    /// Whether a message from here ends a Stop (``AppState/agentStoppedAt``,
+    /// crow#1831): one from the operator, another session or MCP. Crow's
+    /// own prompts don't, so a child notice waits for one of those.
+    public var endsStop: Bool { self == .operatorSend || self == .session || self == .mcp }
+
     /// How the session's attention record counts an input from here
     /// (crow#1812): the operator's own and an MCP client's are touches,
     /// another session's is tallied apart, Crow's own prompts are not counted.
@@ -513,6 +518,7 @@ public final class AgentInputRouter {
             throw AgentInputError.notDelivered(why)
         }
         CrowLog.info("[AgentInput] \(origin.rawValue) → SDK session \(sessionID.uuidString) accepted (\(mode.rawValue), \(message.count) chars, \(attachments.count) attachment(s), command \(commandID.uuidString.lowercased()))")
+        if origin.endsStop { appState.agentStoppedAt[sessionID] = nil }
         attention?.noteInput(
             sessionID: sessionID, .message(Self.delivery(mode: mode, turnRunning: info.turnState == "running")),
             origin: origin)
@@ -708,6 +714,9 @@ public final class AgentInputRouter {
         }
         CrowLog.info("[AgentInput] \(origin.rawValue) \(force ? "force-stopped" : "interrupted") SDK session \(sessionID.uuidString)")
         attention?.noteInput(sessionID: sessionID, .stop, origin: origin)
+        // The Stop sticks until the next message from someone (crow#1831):
+        // a child notice doesn't start the next turn on its own.
+        appState.agentStoppedAt[sessionID] = now()
         return force ? .forceStopped : .interruptRequested
     }
 

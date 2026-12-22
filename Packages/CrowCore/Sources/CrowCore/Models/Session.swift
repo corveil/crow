@@ -324,6 +324,13 @@ public struct Session: Identifiable, Codable, Sendable {
     /// child `spawn-child` started with a parent, and without `--no-notify`.
     public var notifiesParent: Bool { parentSessionID != nil && notifyParent == true }
 
+    /// Whether `spawn-child` started this session under a parent (crow#1831):
+    /// it stored `notifyParent`, true or false. Stopping or archiving a parent
+    /// `--with-children` reaches these only, not a session `threads.lineage`
+    /// alone recorded a parent for (`start-work`, `new-session`,
+    /// `create-manager` …), nor a child spawned before notices existed.
+    public var isSpawnedChild: Bool { parentSessionID != nil && notifyParent != nil }
+
     /// Whether this session is a Manager (orchestration) session. Managers run
     /// Claude Code in the devRoot and are excluded from PR/issue tracking.
     public var isManager: Bool { kind == .manager }

@@ -40,6 +40,19 @@ struct ChildSpawnTests {
         #expect(throws: ChildSpawnRefusal.self) { _ = try ChildSpawn.request(from: quiet) }
     }
 
+    // Review of #1906: `--with-children` reaches spawn-child children only.
+    @Test func onlySpawnChildChildrenAreReachedWithTheParent() {
+        let parent = UUID()
+        let spawned = Session(name: "a", parentSessionID: parent, notifyParent: true)
+        let quiet = Session(name: "b", parentSessionID: parent, notifyParent: false)
+        let lineage = Session(name: "c", parentSessionID: parent)
+        let archived = Session(name: "d", status: .archived, parentSessionID: parent, notifyParent: true)
+        let all = [spawned, quiet, lineage, archived]
+        #expect(spawned.isSpawnedChild && quiet.isSpawnedChild && !lineage.isSpawnedChild)
+        #expect(ChildSpawn.spawnedLiveChildren(of: parent, in: all).map(\.id) == [spawned.id, quiet.id])
+        #expect(ChildSpawn.liveChildren(of: parent, in: all).count == 3, "the spawn cap still counts every live child")
+    }
+
     @Test func withChildrenAndTheArchiveQuestion() throws {
         #expect(try !ChildSpawn.withChildren([:]))
         #expect(try ChildSpawn.withChildren(["with_children": .bool(true)]))

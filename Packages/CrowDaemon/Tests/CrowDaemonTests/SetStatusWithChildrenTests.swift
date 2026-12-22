@@ -10,8 +10,11 @@ import CrowProvider
 
 /// `set-status <uuid> archived --with-children` (crow#1831, behind the
 /// `threads.children` trial): archiving a parent archives its live children
-/// too; without the flag the answer asks about them in a `warning`. Archiving
-/// a child never touches its parent. A temp dev root and store, no agent.
+/// too; without the flag the answer asks about them in a `warning`. Only
+/// children `spawn-child` started (they store `notifyParent`) count: a session
+/// that only records its parent (`threads.lineage`) is never touched.
+/// Archiving a child never touches its parent. A temp dev root and store, no
+/// agent.
 @Suite("set-status archived --with-children (crow#1831)")
 struct SetStatusWithChildrenTests {
 
@@ -27,6 +30,7 @@ struct SetStatusWithChildrenTests {
         let live: [Session]
         let done: Session
         let stranger: Session
+        let lineageOnly: Session
     }
 
     @MainActor
@@ -40,12 +44,13 @@ struct SetStatusWithChildrenTests {
 
         let parent = Session(name: "parent")
         let live = [
-            Session(name: "api-retry-backoff", parentSessionID: parent.id),
-            Session(name: "infra-terraform", status: .paused, parentSessionID: parent.id),
+            Session(name: "api-retry-backoff", parentSessionID: parent.id, notifyParent: true),
+            Session(name: "infra-terraform", status: .paused, parentSessionID: parent.id, notifyParent: false),
         ]
-        let done = Session(name: "done", status: .completed, parentSessionID: parent.id)
+        let done = Session(name: "done", status: .completed, parentSessionID: parent.id, notifyParent: true)
         let stranger = Session(name: "stranger")
-        let sessions = [parent] + live + [done, stranger]
+        let lineageOnly = Session(name: "started-by-start-work", parentSessionID: parent.id)
+        let sessions = [parent] + live + [done, stranger, lineageOnly]
         let appState = AppState()
         let store = JSONStore(directory: root.appendingPathComponent("store"))
         appState.sessions = sessions
@@ -55,7 +60,7 @@ struct SetStatusWithChildrenTests {
         let router = makeCommandRouter(
             appState: appState, store: store, git: GitManager(), devRoot: root.path, cockpit: nil, tracker: tracker)
         return Fixture(root: root, router: router, appState: appState, parent: parent, live: live, done: done,
-                       stranger: stranger)
+                       stranger: stranger, lineageOnly: lineageOnly)
     }
 
     @MainActor
@@ -81,6 +86,7 @@ struct SetStatusWithChildrenTests {
         for child in f.live { #expect(status(f, child) == .archived, "\(child.name)") }
         #expect(status(f, f.done) == .completed, "a finished child keeps its status")
         #expect(status(f, f.stranger) == .active)
+        #expect(status(f, f.lineageOnly) == .active, "a session that only records the parent is left alone")
         let rows = try #require(resp.result?["children"]?.arrayValue).compactMap(\.objectValue)
         #expect(Set(rows.compactMap { $0["session_id"]?.stringValue }) == Set(f.live.map(\.id.uuidString)))
         #expect(rows.allSatisfy { $0["status"] == .string("archived") })
@@ -96,7 +102,8 @@ struct SetStatusWithChildrenTests {
         for child in f.live { #expect(status(f, child) != .archived, "\(child.name)") }
         #expect(resp.result?["live_children"] == .int(2))
         let warning = try #require(resp.result?["warning"]?.stringValue)
-        #expect(warning.contains("Also archive its 2 children?"))
+        #expect(warning.contains("Also archive its 2 children?"), "the lineage-only session isn't counted")
+        #expect(!warning.contains("started-by-start-work"))
         #expect(warning.contains("crow set-status --session \(f.parent.id.uuidString) archived --with-children"))
         #expect(resp.result?["children"] == nil)
     }

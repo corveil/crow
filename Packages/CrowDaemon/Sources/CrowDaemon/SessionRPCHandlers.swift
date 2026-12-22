@@ -253,6 +253,11 @@ func makeSessionHandlers(
                     // The session that spawned it (crow#1820), whether or not
                     // that session still exists; null when none was recorded.
                     object["parent_session_id"] = session.parentSessionID.map { .string($0.uuidString) } ?? .null
+                    // Whether its parent gets child notices from it: true or
+                    // false for a child `spawn-child` started, null for every
+                    // other session (crow#1831). The web's Stop asks about the
+                    // first kind only.
+                    object["notify_parent"] = session.isSpawnedChild ? .bool(session.notifiesParent) : .null
                     // The Corveil dispatch run that started it and who asked
                     // (crow#1824), for the session header; null otherwise.
                     object["dispatch_run_id"] = session.dispatchRunID.map { .string($0) } ?? .null
@@ -610,8 +615,10 @@ func makeSessionHandlers(
                 throw DaemonRPCError.invalidParams("session_id and status required")
             }
             // crow#1831, behind the threads.children trial flag: archiving a
-            // parent with `with_children` archives its live children too;
-            // without it, the answer asks about them in a `warning`.
+            // parent with `with_children` archives the live children
+            // `spawn-child` started from it too; without it, the answer asks
+            // about them in a `warning`. Sessions that only record the parent
+            // (threads.lineage) are never touched.
             let withChildren: Bool
             do { withChildren = try ChildSpawn.withChildren(params) } catch let refusal as ChildSpawnRefusal {
                 throw DaemonRPCError.invalidParams(refusal.message)
@@ -628,7 +635,8 @@ func makeSessionHandlers(
             var result = try await write(id, status)
             guard status == .archived, childrenOn else { return result }
             let (parent, children) = await MainActor.run {
-                (appState.sessions.first(where: { $0.id == id }), ChildSpawn.liveChildren(of: id, in: appState.sessions))
+                (appState.sessions.first(where: { $0.id == id }),
+                 ChildSpawn.spawnedLiveChildren(of: id, in: appState.sessions))
             }
             guard let parent, !children.isEmpty else { return result }
             guard withChildren else {

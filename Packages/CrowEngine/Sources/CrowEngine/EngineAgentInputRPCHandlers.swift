@@ -457,7 +457,8 @@ private func stopTurn(
 }
 
 /// `with_children` (crow#1831): stop the running turn of each of the
-/// parent's live children (``ChildSpawn/liveChildren(of:in:)``) on the SDK
+/// parent's live children `spawn-child` started
+/// (``ChildSpawn/spawnedLiveChildren(of:in:)``) on the SDK
 /// runtime, as the operator's own Stop would. A child with no turn running
 /// is left alone (`idle`), even with `force`; a terminal child is `skipped`.
 /// One child's failure doesn't stop the others: each gets `{session_id,
@@ -465,7 +466,7 @@ private func stopTurn(
 private func interruptChildren(
     of parentID: UUID, force: Bool, appState: AppState, router: AgentInputRouter, queue: AgentMessageQueue?
 ) async -> [JSONValue] {
-    let children = await MainActor.run { ChildSpawn.liveChildren(of: parentID, in: appState.sessions) }
+    let children = await MainActor.run { ChildSpawn.spawnedLiveChildren(of: parentID, in: appState.sessions) }
     var out: [JSONValue] = []
     for child in children {
         var row: [String: JSONValue] = ["session_id": .string(child.id.uuidString), "name": .string(child.name)]

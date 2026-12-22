@@ -42,7 +42,8 @@ const { loadClientSource, WEB } = require('./load-client');
 //     `threads.children` trial): the parent stops at once, then "Also stop
 //     its N children?" with Stop all (the same interrupt again with
 //     `with_children`) and Only this one (nothing more); no question with the
-//     trial off, with no child working, or on a repeat Stop;
+//     trial off, with no child working, on a repeat Stop, or for a session
+//     that only records its parent (`notify_parent` null);
 //   - isolation: agent-composer.js and agent-slash.js call none of chat.js's
 //     functions.
 const epilogue = `
@@ -293,7 +294,7 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
   console.log('\nStop on a parent with working children (crow#1831):');
   {
     const child = (id, name, extra) => Object.assign({ id, name, status: 'active', kind: 'work',
-      agent_kind: 'claude-code', agent_runtime: 'sdk', parent_session_id: SDK_ID,
+      agent_kind: 'claude-code', agent_runtime: 'sdk', parent_session_id: SDK_ID, notify_parent: true,
       agent_runner: { state: 'running', connected: true, runner_id: 'r-' + id, turn_state: 'running', pending_requests: [] },
       agent_queue: { paused: false, pause_reason: null, entries: [] } }, extra || {});
     const family = () => [
@@ -303,6 +304,10 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
       child('c4', 'done-one', { status: 'completed' }),
       child('c5', 'in-a-terminal', { agent_runtime: 'terminal', agent_runner: null }),
       child('c6', 'not-mine', { parent_session_id: 'someone-else' }),
+      // A session that only records its parent (threads.lineage): not a spawn-child child.
+      child('c7', 'lineage-only', { notify_parent: null }),
+      // A spawn-child child with notices off still counts.
+      child('c8', 'quiet-child', { notify_parent: false }),
     ];
     const dialog = (T) => T.doc.querySelector('.modal-dialog-backdrop');
     const button = (T, label) => [...T.doc.querySelectorAll('.modal-dialog-backdrop button')]
@@ -324,9 +329,10 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
       check('as a plain Stop', first.session_id === SDK_ID && !first.with_children && !first.force);
       const d = dialog(T);
       check('then it asks', !!d);
-      eq('"Also stop its 2 children?": the SDK children whose turn runs, nobody else\'s',
-        d && d.querySelector('.text-prompt-title').textContent, 'Also stop its 2 children?');
-      check('naming them', !!d && d.textContent.includes('Still working: api-retry-backoff, infra-terraform.'));
+      eq('"Also stop its 3 children?": the spawn-child SDK children whose turn runs, nobody else\'s',
+        d && d.querySelector('.text-prompt-title').textContent, 'Also stop its 3 children?');
+      check('naming them, and not a lineage-only session',
+        !!d && d.textContent.includes('Still working: api-retry-backoff, infra-terraform, quiet-child.'));
       check('with Stop all and Only this one', !!button(T, 'Stop all') && !!button(T, 'Only this one'));
       T.server.interrupt = () => ({ outcome: 'interrupted', children: [
         { session_id: 'c1', name: 'api-retry-backoff', outcome: 'interrupted' },
@@ -360,7 +366,7 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     }
     {
       const T = load();
-      T.server.sessions.push(child('c7', 'only-child'));
+      T.server.sessions.push(child('c9', 'only-child'));
       T.threadsChildrenOn = true;
       await open(T, [started('turn:a', 0)]);
       click(T, T.$('agent-stop'));
@@ -370,12 +376,21 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     }
     {
       const T = load();
-      T.server.sessions.push(child('c8', 'resting', { agent_runner: { state: 'stopped', connected: false, turn_state: 'idle', pending_requests: [] } }));
+      T.server.sessions.push(child('c10', 'resting', { agent_runner: { state: 'stopped', connected: false, turn_state: 'idle', pending_requests: [] } }));
       T.threadsChildrenOn = true;
       await open(T, [started('turn:a', 0)]);
       click(T, T.$('agent-stop'));
       await settle();
       check('no child working: no question', !dialog(T) && T.called('interrupt').length === 1);
+    }
+    {
+      const T = load();
+      T.server.sessions.push(child('c11', 'started-by-start-work', { notify_parent: null }));
+      T.threadsChildrenOn = true;
+      await open(T, [started('turn:a', 0)]);
+      click(T, T.$('agent-stop'));
+      await settle();
+      check('only a lineage-only session working: no question', !dialog(T) && T.called('interrupt').length === 1);
     }
   }
 

@@ -40,10 +40,14 @@ public struct ChildNews: Sendable, Equatable {
         /// What the line says with it: the PR's number, or the tool an
         /// approval is for.
         public var detail: String?
+        /// The request a question or an approval is: once it is no longer
+        /// open, the entry goes, since the child no longer waits on it.
+        public var requestID: String?
 
-        public init(event: ChildNoticeEvent, detail: String? = nil) {
+        public init(event: ChildNoticeEvent, detail: String? = nil, requestID: String? = nil) {
             self.event = event
             self.detail = detail
+            self.requestID = requestID
         }
     }
 
@@ -75,6 +79,15 @@ public struct ChildNews: Sendable, Equatable {
     /// Merge `later` (the same child's newer news) into this one.
     public mutating func merge(_ later: ChildNews) {
         for entry in later.entries { add(entry, childName: later.childName) }
+    }
+
+    /// Drop the entries for requests that are no longer open. Returns
+    /// whether any went.
+    @discardableResult
+    public mutating func dropRequests(where closed: (String) -> Bool) -> Bool {
+        let before = entries.count
+        entries.removeAll { $0.requestID.map(closed) ?? false }
+        return entries.count != before
     }
 }
 
@@ -144,47 +157,43 @@ public enum ChildNotice {
         }
     }
 
-    /// When the first of `news` held back by the cap may go, nil when none is.
-    public static func nextReady(
-        _ news: [ChildNews], lastLine: [UUID: Date], interval: TimeInterval, now: Date
-    ) -> Date? {
-        news.compactMap { news -> Date? in
-            guard let last = lastLine[news.childID] else { return nil }
-            let at = last.addingTimeInterval(interval)
-            return at > now ? at : nil
-        }.min()
-    }
-
     /// What one committed batch of a child's runtime events tells its parent:
     /// a run that completed (only when no request is open after it, `requestOpen`)
     /// or failed, and each request that opened pending, with its id. A turn
     /// read back from the transcript, an interrupted or cancelled run, and a
     /// request that opened already answered say nothing.
-    public static func events(
-        from runtime: [AgentRuntimeEvent], requestOpen: Bool
-    ) -> [(entry: ChildNews.Entry, requestID: String?)] {
-        var out: [(ChildNews.Entry, String?)] = []
+    public static func events(from runtime: [AgentRuntimeEvent], requestOpen: Bool) -> [ChildNews.Entry] {
+        var out: [ChildNews.Entry] = []
         for event in runtime {
             switch event.body {
             case .turnCompleted(let turn) where turn.imported != true:
                 switch turn.status {
                 case .completed where !requestOpen:
-                    out.append((ChildNews.Entry(event: .runEnded), nil))
+                    out.append(ChildNews.Entry(event: .runEnded))
                 case .failed:
-                    out.append((ChildNews.Entry(event: .runFailed), nil))
+                    out.append(ChildNews.Entry(event: .runFailed))
                 default:
                     break
                 }
             case .requestOpened(let request) where request.status == .pending:
                 if request.kind == .userInput {
-                    out.append((ChildNews.Entry(event: .question), request.requestID))
+                    out.append(ChildNews.Entry(event: .question, requestID: request.requestID))
                 } else {
-                    out.append((ChildNews.Entry(event: .approval, detail: request.toolName), request.requestID))
+                    out.append(ChildNews.Entry(event: .approval, detail: request.toolName, requestID: request.requestID))
                 }
             default:
                 continue
             }
         }
         return out
+    }
+
+    /// The requests a batch closed: answered, expired or cancelled. Their
+    /// questions and approvals are no longer news.
+    public static func closedRequests(from runtime: [AgentRuntimeEvent]) -> [String] {
+        runtime.compactMap { event in
+            if case .requestResolved(let request) = event.body { return request.requestID }
+            return nil
+        }
     }
 }

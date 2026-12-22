@@ -21,6 +21,8 @@ struct ChildNoticeTests {
         var typed: [(UUID, String)] = []
         var canSend = true
         var command: String? = "claude"
+        /// How many times the pane's command was read (a tmux call in crowd).
+        var reads = 0
     }
 
     final class Flag: @unchecked Sendable { var on = true }
@@ -35,6 +37,8 @@ struct ChildNoticeTests {
         let parent: Session
         let child: Session
         let logs: Logs
+        let requests: FakeRequestSource?
+        @MainActor var router: AgentInputRouter { controller.router }
     }
 
     final class Logs: @unchecked Sendable {
@@ -48,7 +52,7 @@ struct ChildNoticeTests {
                 parentSessionID: parent, notifyParent: notify)
     }
 
-    static func fixture(parentRuntime: AgentRuntime = .sdk) -> Fixture {
+    static func fixture(parentRuntime: AgentRuntime = .sdk, requests: Bool = false) -> Fixture {
         let appState = AppState()
         let parent = Session(name: "parent", kind: .work, agentKind: .claudeCode, agentRuntime: parentRuntime)
         let child = Self.child("api-retry-backoff", parent: parent.id)
@@ -63,12 +67,16 @@ struct ChildNoticeTests {
         runtime.attachOnStart = true
         let clock = Clock()
         let flag = Flag()
+        let source = requests ? FakeRequestSource() : nil
         let router = AgentInputRouter(
-            appState: appState, runtime: runtime,
+            appState: appState, runtime: runtime, requests: source,
             terminal: .init(
                 canSend: { _ in pane.canSend },
                 deliver: { terminal, text in pane.typed.append((terminal.id, text)) },
-                paneCommand: { _ in pane.command }),
+                paneCommand: { _ in
+                    pane.reads += 1
+                    return pane.command
+                }),
             now: { clock.now })
         let controller = ChildNoticeController(
             appState: appState, router: router, isEnabled: { flag.on }, now: { clock.now })
@@ -76,7 +84,7 @@ struct ChildNoticeTests {
         controller.log = { logs.lines.append($0) }
         return Fixture(
             appState: appState, runtime: runtime, pane: pane, clock: clock, flag: flag, controller: controller,
-            parent: parent, child: child, logs: logs)
+            parent: parent, child: child, logs: logs, requests: source)
     }
 
     static func event(_ session: UUID, _ body: AgentRuntimeEventBody) -> AgentRuntimeEvent {
@@ -92,13 +100,23 @@ struct ChildNoticeTests {
             imported: imported)))
     }
 
+    static func request(
+        _ id: String, kind: AgentRequestKind = .command, status: AgentRequestStatus = .pending, tool: String? = "Bash"
+    ) -> AgentRuntimeRequest {
+        AgentRuntimeRequest(
+            requestID: id, turnID: "t1", kind: kind, status: status,
+            responseCapability: .live(supportsFeedback: true), createdAt: "2027-01-15T08:00:00Z", toolName: tool)
+    }
+
     static func requestOpened(
         _ session: UUID, id: String, kind: AgentRequestKind = .command, status: AgentRequestStatus = .pending,
         tool: String? = "Bash"
     ) -> AgentRuntimeEvent {
-        event(session, .requestOpened(AgentRuntimeRequest(
-            requestID: id, turnID: "t1", kind: kind, status: status,
-            responseCapability: .live(supportsFeedback: true), createdAt: "2027-01-15T08:00:00Z", toolName: tool)))
+        event(session, .requestOpened(request(id, kind: kind, status: status, tool: tool)))
+    }
+
+    static func requestResolved(_ session: UUID, id: String, kind: AgentRequestKind = .command) -> AgentRuntimeEvent {
+        event(session, .requestResolved(request(id, kind: kind, status: .resolved)))
     }
 
     // MARK: - Rules
@@ -132,10 +150,12 @@ struct ChildNoticeTests {
             Self.requestOpened(id, id: "q1", kind: .userInput, tool: "AskUserQuestion"),
             Self.requestOpened(id, id: "a1"),
             Self.requestOpened(id, id: "a2", status: .resolved),
+            Self.requestResolved(id, id: "q1"),
         ], requestOpen: false)
-        #expect(said.map(\.entry.event) == [.runEnded, .runFailed, .question, .approval])
+        #expect(said.map(\.event) == [.runEnded, .runFailed, .question, .approval])
         #expect(said.map(\.requestID) == [nil, nil, "q1", "a1"])
-        #expect(said.last?.entry.detail == "Bash")
+        #expect(said.last?.detail == "Bash")
+        #expect(ChildNotice.closedRequests(from: [Self.requestResolved(id, id: "q1"), Self.turnEnded(id)]) == ["q1"])
 
         let withRequest = ChildNotice.events(from: [Self.turnEnded(id)], requestOpen: true)
         #expect(withRequest.isEmpty, "a run that ends with a request open says nothing; the request does")
@@ -388,6 +408,189 @@ struct ChildNoticeTests {
         #expect(sent.text.contains("run ended, then PR #12 merged"))
         #expect(f.runtime.attempts.count == 2)
         #expect(f.runtime.attempts[0] != f.runtime.attempts[1], "a refused id isn't reused")
+    }
+
+    // MARK: - A Stop sticks (review of #1906)
+
+    @Test("After a Stop, news doesn't start the parent's next turn; its next message ends the hold")
+    func stopSticks() async throws {
+        let f = Self.fixture()
+        f.runtime.attach(f.parent.id, turn: "running")
+        f.controller.noteRuntimeEvents(childID: f.child.id, events: [Self.turnEnded(f.child.id)], requestOpen: false)
+        await f.controller.deliverWaiting()
+        #expect(f.runtime.sent.isEmpty, "held behind the running turn")
+
+        let outcome = try await f.router.interrupt(sessionID: f.parent.id, force: false, origin: .operatorSend)
+        #expect(outcome == .interruptRequested)
+        #expect(f.appState.agentStoppedAt[f.parent.id] == f.clock.now)
+        f.runtime.attach(f.parent.id)  // the Stop ended the turn
+        await f.controller.deliverWaiting()
+        #expect(f.runtime.sent.isEmpty, "an interrupted turn isn't a finished one: the notice waits")
+        #expect(f.logs.lines.contains { $0.contains("it was stopped") })
+
+        // News after the Stop (say, after Only this one) waits too.
+        f.controller.notePRFinished(childID: f.child.id, merged: true, prNumber: 12)
+        f.clock.advance(minutes: 30)
+        await f.controller.deliverWaiting()
+        #expect(f.runtime.sent.isEmpty)
+
+        // Crow's own prompts don't end it; the operator's next message does.
+        _ = try await f.router.deliver(sessionID: f.parent.id, text: "CI failed\n", mode: .queue, origin: .autoRespond)
+        #expect(f.appState.agentStoppedAt[f.parent.id] != nil)
+        _ = try await f.router.deliver(sessionID: f.parent.id, text: "carry on\n", mode: .steer, origin: .operatorSend)
+        #expect(f.appState.agentStoppedAt[f.parent.id] == nil)
+        f.runtime.attach(f.parent.id, turn: "running")
+        await f.controller.deliverWaiting()
+        #expect(f.runtime.sent.count == 2, "the message's turn runs: the notice waits for it")
+        f.runtime.attach(f.parent.id)
+        await f.controller.deliverWaiting()
+        let notice = try #require(f.runtime.sent.last)
+        #expect(f.runtime.sent.count == 3)
+        #expect(notice.text.contains("run ended, then PR #12 merged"))
+    }
+
+    @Test("After a Force stop that left no runner, news doesn't start one")
+    func forceStopLeavesNoRunner() async throws {
+        let f = Self.fixture()
+        f.runtime.attach(f.parent.id, turn: "running")
+        _ = try await f.router.interrupt(sessionID: f.parent.id, force: true, origin: .operatorSend)
+        f.runtime.detach(f.parent.id, state: .stopped)
+        f.controller.notePRFinished(childID: f.child.id, merged: true, prNumber: 12)
+        await f.controller.deliverWaiting()
+        #expect(f.runtime.starts.isEmpty)
+        #expect(f.runtime.sent.isEmpty)
+        #expect(f.controller.waiting[f.parent.id]?.count == 1, "the news still waits")
+        #expect(AgentInputOrigin.operatorSend.endsStop && AgentInputOrigin.session.endsStop && AgentInputOrigin.mcp.endsStop)
+        #expect(!AgentInputOrigin.childNotice.endsStop && !AgentInputOrigin.autoRespond.endsStop)
+    }
+
+    // MARK: - Answered requests (review of #1906)
+
+    @Test("A question answered before the parent takes the notice isn't announced")
+    func answeredQuestionDropped() async throws {
+        let f = Self.fixture()
+        f.runtime.attach(f.parent.id, turn: "running")
+        f.controller.noteRuntimeEvents(
+            childID: f.child.id, events: [Self.requestOpened(f.child.id, id: "q1", kind: .userInput)], requestOpen: true)
+        #expect(f.controller.waiting[f.parent.id]?.first?.events == [.question])
+        f.controller.noteRuntimeEvents(
+            childID: f.child.id, events: [Self.requestResolved(f.child.id, id: "q1", kind: .userInput)],
+            requestOpen: false)
+        #expect(f.controller.waiting.isEmpty, "nothing else to say: no notice")
+
+        // Its other news stays, without the answered request.
+        f.controller.noteRuntimeEvents(
+            childID: f.child.id, events: [Self.requestOpened(f.child.id, id: "a1")], requestOpen: true)
+        f.controller.noteRuntimeEvents(
+            childID: f.child.id, events: [Self.requestResolved(f.child.id, id: "a1"), Self.turnEnded(f.child.id)],
+            requestOpen: false)
+        f.runtime.attach(f.parent.id)
+        await f.controller.deliverWaiting()
+        let sent = try #require(f.runtime.sent.first)
+        #expect(sent.text == "[crow] Child `api-retry-backoff` (\(f.child.id.uuidString)): run ended. "
+            + "`crow get-session --session \(f.child.id.uuidString)`")
+    }
+
+    @Test("A request opened and closed in one batch is no news")
+    func openedAndClosedInOneBatch() {
+        let f = Self.fixture()
+        f.controller.noteRuntimeEvents(
+            childID: f.child.id,
+            events: [Self.requestOpened(f.child.id, id: "a1"), Self.requestResolved(f.child.id, id: "a1")],
+            requestOpen: false)
+        #expect(f.controller.waiting.isEmpty)
+    }
+
+    @Test("At delivery, a request the child's store no longer has open is left out")
+    func storeCheckedAtDelivery() async throws {
+        let f = Self.fixture(requests: true)
+        let store = try #require(f.requests)
+        f.runtime.attach(f.parent.id)
+        // Its close never reached the controller: the store still says so.
+        f.controller.noteRuntimeEvents(
+            childID: f.child.id, events: [Self.requestOpened(f.child.id, id: "q1", kind: .userInput)], requestOpen: true)
+        store.set(f.child.id, [])
+        await f.controller.deliverWaiting()
+        #expect(f.runtime.sent.isEmpty, "nothing else to say: nothing sent, and no runner started")
+        #expect(f.controller.waiting.isEmpty)
+        #expect(f.controller.sending.isEmpty)
+
+        // One still open is announced; one closed beside other news is left out.
+        f.controller.noteRuntimeEvents(
+            childID: f.child.id, events: [Self.requestOpened(f.child.id, id: "a1")], requestOpen: true)
+        store.set(f.child.id, [Self.request("a1")])
+        await f.controller.deliverWaiting()
+        #expect(f.runtime.sent.last?.text.contains("waits on an approval from the operator (Bash)") == true)
+
+        f.clock.advance(minutes: 11)
+        f.controller.noteRuntimeEvents(
+            childID: f.child.id, events: [Self.requestOpened(f.child.id, id: "a2")], requestOpen: true)
+        f.controller.notePRFinished(childID: f.child.id, merged: true, prNumber: 12)
+        store.set(f.child.id, [])
+        await f.controller.deliverWaiting()
+        let last = try #require(f.runtime.sent.last)
+        #expect(f.runtime.sent.count == 2)
+        #expect(last.text.contains(": PR #12 merged."))
+        #expect(!last.text.contains("approval"))
+    }
+
+    // MARK: - Delivery passes (review of #1906)
+
+    @Test("The cap is checked before a terminal parent's pane is read")
+    func capBeforePaneRead() async {
+        let f = Self.fixture(parentRuntime: .terminal)
+        f.controller.notePRFinished(childID: f.child.id, merged: true, prNumber: 12)
+        await f.controller.deliverWaiting()
+        #expect(f.pane.typed.count == 1)
+        f.pane.reads = 0
+        f.clock.advance(minutes: 1)
+        f.controller.noteRuntimeEvents(childID: f.child.id, events: [Self.turnEnded(f.child.id)], requestOpen: false)
+        for _ in 0..<3 { await f.controller.deliverWaiting() }
+        #expect(f.pane.reads == 0, "only capped news waits: no tmux read")
+        #expect(f.pane.typed.count == 1)
+    }
+
+    actor Gate {
+        private var open = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        func wait() async {
+            if open { return }
+            await withCheckedContinuation { waiters.append($0) }
+        }
+        func release() {
+            open = true
+            for waiter in waiters { waiter.resume() }
+            waiters = []
+        }
+    }
+
+    @Test("A slow delivery to one parent holds up neither another parent nor the next pass, and isn't started twice")
+    func slowParentDoesNotBlock() async throws {
+        let f = Self.fixture()
+        let other = Session(name: "other-parent", kind: .work, agentKind: .claudeCode, agentRuntime: .sdk)
+        let otherChild = Self.child("other-child", parent: other.id)
+        f.appState.sessions += [other, otherChild]
+        f.runtime.attach(f.parent.id)
+        f.runtime.attach(other.id)
+        let gate = Gate()
+        let slow = f.parent.id
+        f.runtime.onSend = { session in if session == slow { await gate.wait() } }
+        f.controller.notePRFinished(childID: f.child.id, merged: true, prNumber: 1)
+        f.controller.notePRFinished(childID: otherChild.id, merged: true, prNumber: 2)
+
+        let first = f.controller.startDeliveries()
+        #expect(first.count == 2)
+        for _ in 0..<200 where !f.runtime.sent.contains(where: { $0.session == other.id }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(f.runtime.sent.map(\.session) == [other.id], "the other parent's notice went")
+        #expect(f.controller.sending[slow] != nil)
+        #expect(f.controller.startDeliveries().isEmpty, "the next pass doesn't start the slow one again")
+
+        await gate.release()
+        for task in first { await task.value }
+        #expect(Set(f.runtime.sent.map(\.session)) == [slow, other.id])
+        #expect(f.runtime.sent.count == 2)
     }
 
     // MARK: - Who sends news

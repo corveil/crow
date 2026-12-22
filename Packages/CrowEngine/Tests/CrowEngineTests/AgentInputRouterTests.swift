@@ -1236,6 +1236,7 @@ struct AgentInputRouterRPCTests {
         let terminal: Session
         let done: Session
         let stranger: Session
+        let lineageOnly: Session
         var parent: Session { base.sdk }
         var runtime: FakeAgentRuntime { base.runtime }
     }
@@ -1245,29 +1246,34 @@ struct AgentInputRouterRPCTests {
         let handlers = makeEngineAgentInputHandlers(
             inputRouter: base.router, mcpRateLimiter: MCPRateLimiter(), childrenEnabled: { trial })
         let parent = base.sdk.id
-        let working = Session(name: "working", agentRuntime: .sdk, parentSessionID: parent)
-        let idle = Session(name: "resting", agentRuntime: .sdk, parentSessionID: parent)
-        let terminal = Session(name: "in-a-terminal", agentRuntime: .terminal, parentSessionID: parent)
-        let done = Session(name: "done", status: .completed, agentRuntime: .sdk, parentSessionID: parent)
+        // `spawn-child` children store notifyParent, true or false.
+        let working = Session(name: "working", agentRuntime: .sdk, parentSessionID: parent, notifyParent: true)
+        let idle = Session(name: "resting", agentRuntime: .sdk, parentSessionID: parent, notifyParent: false)
+        let terminal = Session(name: "in-a-terminal", agentRuntime: .terminal, parentSessionID: parent, notifyParent: true)
+        let done = Session(name: "done", status: .completed, agentRuntime: .sdk, parentSessionID: parent, notifyParent: true)
         let stranger = Session(name: "stranger", agentRuntime: .sdk)
-        base.appState.sessions += [working, idle, terminal, done, stranger]
+        // threads.lineage alone recorded its parent: not a spawn-child child.
+        let lineageOnly = Session(name: "started-by-start-work", agentRuntime: .sdk, parentSessionID: parent)
+        base.appState.sessions += [working, idle, terminal, done, stranger, lineageOnly]
         base.runtime.attach(parent, turn: "running")
         base.runtime.attach(working.id, turn: "running")
         base.runtime.attach(idle.id, turn: "idle")
         base.runtime.attach(done.id, turn: "running")
         base.runtime.attach(stranger.id, turn: "running")
+        base.runtime.attach(lineageOnly.id, turn: "running")
         return Family(base: base, handlers: handlers, working: working, idle: idle, terminal: terminal, done: done,
-                      stranger: stranger)
+                      stranger: stranger, lineageOnly: lineageOnly)
     }
 
-    @Test("interrupt --with-children stops the parent and each live child whose turn runs, and says so per child")
+    @Test("interrupt --with-children stops the parent and each live spawn-child child whose turn runs, and says so per child")
     func interruptWithChildren() async throws {
         let f = Self.family()
         let result = try await f.handlers["interrupt"]!([
             "session_id": .string(f.parent.id.uuidString), "with_children": .bool(true),
         ])
         #expect(result["outcome"] == .string("interrupt_requested"))
-        #expect(Set(f.runtime.interrupts) == [f.parent.id, f.working.id], "nobody else's turn, and no finished child's")
+        #expect(Set(f.runtime.interrupts) == [f.parent.id, f.working.id],
+                "nobody else's turn, no finished child's, and no session that only records the parent")
         let rows = try #require(result["children"]?.arrayValue).compactMap(\.objectValue)
         func outcome(_ s: Session) -> String? {
             rows.first { $0["session_id"]?.stringValue == s.id.uuidString }?["outcome"]?.stringValue
@@ -1278,6 +1284,7 @@ struct AgentInputRouterRPCTests {
         #expect(outcome(f.terminal) == "skipped")
         #expect(outcome(f.done) == nil)
         #expect(outcome(f.stranger) == nil)
+        #expect(outcome(f.lineageOnly) == nil)
     }
 
     @Test("Without --with-children, interrupt stops the parent alone")
