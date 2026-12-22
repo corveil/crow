@@ -12,7 +12,8 @@ import FoundationNetworking
 /// opted this machine in (`crow machine dispatch enable`), every 15 s it asks
 /// each Corveil destination (the heartbeat's: a gateway an uploading
 /// workspace sends to) for claimable `crow-session` runs, reads each one, and
-/// runs ``MachineDispatchPolicy`` on it:
+/// runs ``MachineDispatchPolicy`` on it. Each destination is polled by its
+/// own task, so one gateway's queue or slow answers never delay another's:
 ///
 /// - **start**: claim it, then start the session through the RPC's guarded
 ///   mode (`work-on-issue`, `start-review`, `create-manager` with
@@ -80,6 +81,12 @@ actor MachineDispatchService {
         var sessionForRun: @Sendable (String) async -> (id: UUID, name: String)?
         /// Record the run (and who asked) on the session, in memory and on disk.
         var mark: @Sendable (_ sessionID: UUID, _ runID: String, _ requestedBy: String?) async -> Void
+        /// A `start-work` on issue `url` (explore or not) that failed at or
+        /// after `since` and was handed to no fallback Manager (the issue
+        /// already has a worktree here, say): nothing will set the issue up,
+        /// so no session will appear. Its step and message, or nil.
+        var setupFailure: @Sendable (_ url: String, _ since: Date, _ explore: Bool) async
+            -> (step: String, message: String?)? = { _, _, _ in nil }
     }
 
     /// A run waiting in the Inbox for the operator.
@@ -141,7 +148,8 @@ actor MachineDispatchService {
     /// check, its reason, the destination that listed it, what the decision
     /// was made on (``inputs(config:settings:installed:)``) and when. Each
     /// reason is logged once. A check that can pass later (budget,
-    /// concurrency) is looked at again on every poll; any other when the
+    /// concurrency) is looked at again on the first poll that finds the
+    /// gateway's count below its limit, or the inputs changed; any other when the
     /// config, the opt-in or the installed agents change (the operator fixed
     /// the cause), and every ``leftRecheck`` for what they don't cover (a
     /// clone made since). Dropped when its own destination stops listing it,
@@ -178,6 +186,12 @@ actor MachineDispatchService {
     private var failedSincePoll: Set<String> = []
     /// Starts running now, by run id.
     private var running: [String: Task<Void, Never>] = [:]
+    /// Each destination's poll in flight, by destination id. A destination
+    /// is polled by its own task, which `tick` starts and doesn't wait for:
+    /// a gateway with a long queue, or slow answers, delays its own runs
+    /// only, never another gateway's. A destination still polling isn't
+    /// polled again until it's done.
+    private var polling: [String: Task<Void, Never>] = [:]
     /// Destinations whose unfinished runs were picked up again after a
     /// restart. A destination whose key resolves late is picked up then.
     private var resumedDestinations: Set<String> = []
@@ -220,17 +234,27 @@ actor MachineDispatchService {
     nonisolated func start() -> Task<Void, Never> {
         Task {
             while !Task.isCancelled {
-                let wait = await self.tick()
+                let wait = await self.tick(waitForPolls: false)
                 await self.sleep(wait)
             }
         }
     }
 
-    /// Wait for every start in flight to finish. For tests.
+    /// How many destinations are being polled right now. For tests.
+    func pollsInFlight() -> Int { polling.count }
+
+    /// Wait for every poll and start in flight to finish. For tests.
     func drain() async {
-        while let first = running.first {
-            await first.value.value
-            running[first.key] = nil
+        while true {
+            if let (id, task) = polling.first {
+                await task.value
+                if polling[id] == task { polling[id] = nil }
+            } else if let (id, task) = running.first {
+                await task.value
+                running[id] = nil
+            } else {
+                return
+            }
         }
     }
 
@@ -248,10 +272,13 @@ actor MachineDispatchService {
         return nil
     }
 
-    /// One pass: poll every destination that is due, and return the seconds
-    /// until the next pass.
+    /// One pass: start the poll of every destination that is due and isn't
+    /// still polling, and return the seconds until the next pass. Each poll
+    /// runs in its own task. crowd's loop doesn't wait for them
+    /// (`waitForPolls: false`); a test that does sees a pass end once every
+    /// poll it started has, the starts aside.
     @discardableResult
-    func tick() async -> TimeInterval {
+    func tick(waitForPolls: Bool = true) async -> TimeInterval {
         guard let config = loadConfig(devRoot) else { return Self.unreadableConfigRetry }
         let record = identity.current()
         if let reason = Self.idleReason(config: config, settings: record.dispatch) {
@@ -282,10 +309,21 @@ actor MachineDispatchService {
         let at = now()
         let installed = agentKinds()
         let inputs = Self.inputs(config: config, settings: settings, installed: installed)
-        for destination in destinations {
+        var started: [Task<Void, Never>] = []
+        for destination in destinations where polling[destination.id] == nil {
             guard let state = states[destination.id], (state.nextPollAt ?? .distantPast) <= at else { continue }
-            await poll(destination, machineID: record.machineID, settings: settings, installed: installed,
-                       inputs: inputs)
+            let machineID = record.machineID
+            let task = Task { [weak self] in
+                guard let self else { return }
+                await self.poll(destination, machineID: machineID, settings: settings, installed: installed,
+                                inputs: inputs)
+                await self.pollDone(destination.id)
+            }
+            polling[destination.id] = task
+            started.append(task)
+        }
+        if waitForPolls {
+            for task in started { await task.value }
         }
         // Approvals for a destination that went away go with it.
         let live = Set(destinations.map(\.id))
@@ -396,8 +434,10 @@ actor MachineDispatchService {
         for row in listed {
             if ledger.entry(row.id) != nil || running[row.id] != nil || pending[row.id] != nil
                 || passedOver[row.id] != nil { continue }
-            if let left = leftInQueue[row.id], !Self.passesLater(left.check), left.inputs == inputs,
-               now().timeIntervalSince(left.at) < Self.leftRecheck { continue }
+            if let left = leftInQueue[row.id], left.inputs == inputs,
+               Self.passesLater(left.check)
+                ? stillWaits(left.check, destinationID: d.id, settings: settings)
+                : now().timeIntervalSince(left.at) < Self.leftRecheck { continue }
             if let refused = claimRefused[row.id], now() < refused.retryAt { continue }
             guard let fetched = await send(
                 CorveilDispatchAPI.getRun(baseURL: d.baseURL, apiKey: d.apiKey, runID: row.id), d) else { return }
@@ -442,6 +482,22 @@ actor MachineDispatchService {
     /// A check a later poll can pass without anyone changing anything.
     static func passesLater(_ check: String) -> Bool {
         check == "hourly-budget" || check == "concurrency"
+    }
+
+    /// Whether a run left waiting by `check` would wait again: the gateway's
+    /// hourly budget is still spent, or its concurrency cap still reached.
+    /// Such a run isn't read again until it could pass, so a queue longer
+    /// than the budget costs no request a run on every poll.
+    private func stillWaits(_ check: String, destinationID: String, settings: MachineDispatchSettings) -> Bool {
+        switch check {
+        case "hourly-budget":
+            return ledger.budgetCount(since: now().addingTimeInterval(-DispatchLedger.budgetWindow),
+                                      destinationID: destinationID) >= settings.perHour
+        case "concurrency":
+            return inFlightCount(destinationID: destinationID) >= settings.maxConcurrent
+        default:
+            return false
+        }
     }
 
     /// How often a run left in the queue by any other check is looked at
@@ -727,7 +783,19 @@ actor MachineDispatchService {
             let name = await effects.sessionName(id) ?? result["name"]?.stringValue ?? ""
             session = (id, name)
         } else if let url = plan.url {
-            session = await waitForWorkSession(url: url, workspace: plan.workspace, since: entry.claimedAt)
+            switch await waitForWorkSession(
+                url: url, workspace: plan.workspace, explore: plan.mode == .explore, since: entry.claimedAt) {
+            case .found(let found):
+                session = found
+            case .setupFailed(let step, let message):
+                // The message can name local paths: it stays here.
+                await fail(&entry, Self.setupFailed(step: step, message: message),
+                           toSender: Self.setupFailedForSender,
+                           destination: d, machineID: machineID, token: token)
+                return
+            case .timedOut:
+                session = nil
+            }
         } else {
             session = nil
         }
@@ -747,6 +815,19 @@ actor MachineDispatchService {
     static func startFailedForSender(rpc: String) -> String {
         "the session didn't start: \(rpc) failed on that machine; `crow machine dispatch show` there has the reason"
     }
+
+    /// Why a run failed when `start-work` failed and nothing will finish
+    /// the setup, kept here: the message can name local paths.
+    static func setupFailed(step: String, message: String?) -> String {
+        "the session didn't start: start-work failed at \(step)" + (message.map { ": \($0)" } ?? "")
+            + ", and no Manager was opened to finish it"
+    }
+
+    /// What the sender is told when `start-work` failed and nothing will
+    /// finish the setup. Fixed text, as for a failed start.
+    static let setupFailedForSender = "the session didn't start: setting the issue up failed on that machine and "
+        + "nothing will finish it (the issue may already have a worktree there); `crow machine dispatch show` "
+        + "there has the reason"
 
     /// Why a run's merge mode isn't in force on its session: what the
     /// sender is told (fixed text, as `autonomy_error`), and the reason here
@@ -832,21 +913,32 @@ actor MachineDispatchService {
             + "`crow machine dispatch show` on that machine has the reason and how to start it"
     }
 
+    private enum WorkSessionWait {
+        case found((id: UUID, name: String))
+        case setupFailed(step: String, message: String?)
+        case timedOut
+    }
+
     /// Look for the work session `work-on-issue` sets up in `workspace`,
     /// until ``sessionTimeout`` after the claim. One that opened in another
     /// workspace is never taken, so its id never goes back to the run's org.
+    /// Stops early when `start-work` failed and handed the failure to no
+    /// Manager: then no session is coming. A failure a Manager took over is
+    /// waited out, since the Manager may still set the issue up.
     private func waitForWorkSession(
-        url: String, workspace: String, since: Date
-    ) async -> (id: UUID, name: String)? {
+        url: String, workspace: String, explore: Bool, since: Date
+    ) async -> WorkSessionWait {
         let deadline = since.addingTimeInterval(Self.sessionTimeout)
+        let from = since.addingTimeInterval(-5)
         while now() < deadline {
-            if Task.isCancelled { return nil }
-            if let found = await effects.findWorkSession(url, since.addingTimeInterval(-5), workspace) {
-                return found
+            if Task.isCancelled { return .timedOut }
+            if let found = await effects.findWorkSession(url, from, workspace) { return .found(found) }
+            if let failure = await effects.setupFailure(url, from, explore) {
+                return .setupFailed(step: failure.step, message: failure.message)
             }
             await sleep(Self.sessionPoll)
         }
-        return nil
+        return .timedOut
     }
 
     /// The prefix of a started entry's `error` while Corveil hasn't accepted
@@ -1132,13 +1224,22 @@ actor MachineDispatchService {
         let mode = entry.mode.flatMap(MachineDispatchMode.init(rawValue:))
         if entry.state == .started, mode == .work || mode == .explore, let url = entry.url,
            let canonical = try? MCPSpawnURL.parse(url, expecting: .issue).canonical,
-           let workspace = entry.workspace,
-           let session = await waitForWorkSession(url: canonical, workspace: workspace, since: entry.claimedAt) {
-            await effects.mark(session.id, entry.runID, entry.requestedBy)
-            let problem = await applyAutonomy(autonomy, to: session.id, runID: entry.runID)
-            await finish(&entry, session: session, destination: d, machineID: machineID, token: token,
-                         autonomy: problem)
-            return
+           let workspace = entry.workspace {
+            switch await waitForWorkSession(
+                url: canonical, workspace: workspace, explore: mode == .explore, since: entry.claimedAt) {
+            case .found(let session):
+                await effects.mark(session.id, entry.runID, entry.requestedBy)
+                let problem = await applyAutonomy(autonomy, to: session.id, runID: entry.runID)
+                await finish(&entry, session: session, destination: d, machineID: machineID, token: token,
+                             autonomy: problem)
+                return
+            case .setupFailed(let step, let message):
+                await fail(&entry, Self.setupFailed(step: step, message: message),
+                           toSender: Self.setupFailedForSender, destination: d, machineID: machineID, token: token)
+                return
+            case .timedOut:
+                break
+            }
         }
         await fail(&entry, "crowd restarted before the session was confirmed", destination: d,
                    machineID: machineID, token: token)
@@ -1446,10 +1547,18 @@ actor MachineDispatchService {
         states[d.id] = state
     }
 
+    /// The seconds until the next destination is due. One still polling
+    /// isn't due: its poll sets its next time when it ends.
     private func nextWait() -> TimeInterval {
         let at = now()
-        guard let soonest = states.values.compactMap(\.nextPollAt).min() else { return Self.pollInterval }
+        guard let soonest = states.filter({ polling[$0.key] == nil }).values.compactMap(\.nextPollAt).min() else {
+            return Self.pollInterval
+        }
         return min(Self.pollInterval, max(1, soonest.timeIntervalSince(at)))
+    }
+
+    private func pollDone(_ destinationID: String) {
+        polling[destinationID] = nil
     }
 
     private func redacted(_ text: String, _ d: MachineHeartbeatService.Destination) -> String {

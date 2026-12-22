@@ -32,10 +32,13 @@ and an opt-in on each machine. Both are off by default.
    still found. A run this machine passes over for good (pinned to another
    machine, or tried before) isn't read again. Errors back off from 15 s to
    5 minutes: a listing, read, claim or completion that gets no answer, or a
-   claim answered 429, 502, 503 or 504, ends that destination's poll there.
-   So a gateway that stops answering delays the destinations polled after it
-   by one 15 s timeout on a pass that tries it, however many runs it lists,
-   and is tried less often as it backs off.
+   claim answered 429, 502, 503 or 504, ends that destination's poll there,
+   and it's tried less often as it backs off. Each destination is polled by
+   its own task, and one isn't polled again while its last poll runs: a
+   gateway with a long queue, slow answers or none at all delays its own
+   runs only, never another gateway's. A run waiting on the hourly budget or
+   the concurrency cap isn't read again until that gateway's count is below
+   its limit.
    `feature_disabled` (Corveil's dispatch is off for that org) is checked
    once an hour. A destination whose Corveil key is an `op://` reference
    that didn't resolve (1Password locked, say) is read again every
@@ -59,7 +62,11 @@ and an opt-in on each machine. Both are off by default.
    machine_uid, session_name}`, plus `autonomy_error` when the run's merge
    mode isn't in force and `start_warning` when the session's agent didn't
    start or a Manager opened without its prompt. A session that hasn't
-   appeared 15 minutes after the claim fails the run. Everything the
+   appeared 15 minutes after the claim fails the run. With deterministic
+   dispatch on, a `start-work` that failed and was handed to no Manager (the
+   issue already has a worktree here, say) fails the run as soon as crowd
+   sees it, since nothing will set the issue up; one a Manager took over is
+   waited for, since the Manager may still do it. Everything the
    completion carries is fixed text or the run's own values: an RPC's error
    or warning can name local paths, or another workspace's folder, so it
    stays in the ledger and crowd.log, and the sender is told where to look. A completion Corveil doesn't answer (a timeout, a
@@ -131,7 +138,7 @@ at it again as soon as its config, its opt-in or its installed agents change
 (you fixed the cause, say with `crow machine dispatch enable`), and every 5
 minutes otherwise, for a cause they don't cover (a clone made since). Over the
 hourly budget or the concurrency cap, a routed run waits and is looked at
-again on every poll. Over the
+again once that gateway's count is below its limit. Over the
 concurrency cap (`--max-concurrent` sessions from its gateway still
 starting), a pinned run
 waits too, since a start finishes within minutes; over the hourly budget

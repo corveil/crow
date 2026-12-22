@@ -69,6 +69,9 @@ struct MachineDispatchServiceTests {
         var onRequest: ((URLRequest) -> Void)?
         /// Hosts whose claims get no answer (they time out).
         var claimTimeoutHosts: Set<String> = []
+        /// A gate a request waits on before it is answered: a gateway that
+        /// answers as slowly as the test likes.
+        var hold: ((URLRequest) -> Gate?)?
 
         var requests: [URLRequest] { lock.withLock { _requests } }
         func paths(_ method: String) -> [String] {
@@ -77,7 +80,8 @@ struct MachineDispatchServiceTests {
         func claims() -> [String] { paths("POST").filter { $0.hasSuffix("/claim") } }
 
         func perform(_ request: URLRequest) async throws -> (status: Int, body: Data) {
-            try lock.withLock { try respond(request) }
+            if let gate = hold?(request) { await gate.wait() }
+            return try lock.withLock { try respond(request) }
         }
 
         private func respond(_ request: URLRequest) throws -> (status: Int, body: Data) {
@@ -164,6 +168,9 @@ struct MachineDispatchServiceTests {
         let failures = Box<[String: String]>([:])
         /// Held until opened, when set.
         let gate = Box<Gate?>(nil)
+        /// What `setupFailure` answers: a `start-work` that failed with no
+        /// Manager to finish it.
+        let setupFailure = Box<(step: String, message: String?)?>(nil)
 
         func methods() -> [String] { calls.value.map(\.0) }
         func params(_ method: String) -> [String: JSONValue]? { calls.value.first { $0.0 == method }?.1 }
@@ -191,7 +198,8 @@ struct MachineDispatchServiceTests {
                 sessionForRun: { runID in
                     self.marked.value.first { $0.value == runID }.map { ($0.key, "already") }
                 },
-                mark: { id, runID, _ in self.marked.value[id] = runID })
+                mark: { id, runID, _ in self.marked.value[id] = runID },
+                setupFailure: { _, _, _ in self.setupFailure.value })
         }
     }
 
@@ -342,6 +350,15 @@ struct MachineDispatchServiceTests {
     func pass(_ f: Fixture) async {
         await f.service.tick()
         await f.service.drain()
+    }
+
+    /// Whether `condition` comes true within about ten seconds.
+    func eventually(_ condition: () async -> Bool) async -> Bool {
+        for _ in 0..<1000 {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return await condition()
     }
 
     // MARK: - Off
@@ -844,6 +861,84 @@ struct MachineDispatchServiceTests {
         f.advance(30)
         await pass(f)
         #expect(claimsAtB() == 2)
+    }
+
+    @Test(arguments: [1, 25])
+    func aGatewayThatAnswersSlowlyHoldsUpNoOtherGateway(queued: Int) async throws {
+        // Gateway B, polled first, answers its run reads only once the test
+        // lets it: as slowly as it likes, with `queued` runs. Gateway A's runs
+        // are claimed meanwhile, on A's own 15 s schedule, and B isn't polled
+        // a second time while its first poll waits.
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme", "Beta"], kinds: [.work], maxConcurrent: 50, perHour: 100))
+        addBeta(f)
+        let slow = Gate()
+        f.corveil.hold = { request in
+            request.url?.host == "corveil-b.example" && request.httpMethod == "GET"
+                && request.url?.path.hasPrefix("/api/worker-runs/") == true ? slow : nil
+        }
+        for i in 0..<queued {
+            let id = queue(f, Self.run(workspace: "Beta", ticketURL: "https://github.com/beta/app/issues/\(i + 1)"))
+            f.corveil.onlyAt[id] = "corveil-b.example"
+        }
+        f.recorder.workSession.value = (UUID(), "acme")
+        let first = queue(f, Self.run(ticketURL: "https://github.com/acme/widgets/issues/1"))
+        f.corveil.onlyAt[first] = "corveil.example"
+        let pass1 = Task { await f.service.tick(waitForPolls: false) }
+        #expect(await eventually { f.corveil.claimed.contains(first) })
+        // A's poll is over; B's still waits.
+        #expect(await eventually { await f.service.pollsInFlight() == 1 })
+
+        let second = queue(f, Self.run(ticketURL: "https://github.com/acme/widgets/issues/2"))
+        f.corveil.onlyAt[second] = "corveil.example"
+        f.advance(15)
+        let pass2 = Task { await f.service.tick(waitForPolls: false) }
+        #expect(await eventually { f.corveil.claimed.contains(second) })
+        let toB = f.corveil.requests.filter { $0.url?.host == "corveil-b.example" }
+        #expect(toB.filter { $0.url?.path == "/api/worker-runs" }.count == 1)
+
+        // Once B answers, its own runs are claimed. (Released before either
+        // pass is awaited: a pass that waited on B would never end otherwise.)
+        await slow.release()
+        await pass1.value
+        await pass2.value
+        await f.service.drain()
+        let claimsAtB = f.corveil.requests.filter {
+            $0.url?.host == "corveil-b.example" && $0.url?.path.hasSuffix("/claim") == true
+        }
+        #expect(claimsAtB.count == queued)
+    }
+
+    @Test func aRunWaitingOnASpentBudgetIsntReadAgainUntilItCouldStart() async throws {
+        // One start an hour, spent; five routed runs wait. Each is read once,
+        // not again on every poll while the budget stays spent. An hour on,
+        // the first is read again and starts, which spends the budget: the
+        // other four aren't read.
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme"], kinds: [.work], perHour: 1))
+        f.recorder.workSession.value = (UUID(), "first")
+        queue(f, Self.run())
+        await pass(f)
+        let waiting = (2...6).map {
+            queue(f, Self.run(routed: true, ticketURL: "https://github.com/acme/widgets/issues/\($0)"))
+        }
+        func reads() -> Int {
+            f.corveil.paths("GET").filter { path in waiting.contains { path == "/api/worker-runs/\($0)" } }.count
+        }
+        f.advance(15)
+        await pass(f)
+        #expect(reads() == 5)
+        for _ in 0..<3 {
+            f.advance(15)
+            await pass(f)
+        }
+        #expect(reads() == 5)
+
+        f.recorder.workSession.value = (UUID(), "later")
+        f.advance(3600)
+        await pass(f)
+        #expect(f.corveil.claimed.intersection(waiting).count == 1)
+        #expect(reads() == 6)
     }
 
     @Test func aClaimAnsweredBusyBacksTheGatewayOffNotJustTheRun() async throws {
@@ -1559,6 +1654,52 @@ struct MachineDispatchServiceTests {
         #expect(f.clock.value.timeIntervalSince(Self.t0) < 15 * 60 + 10)
         #expect(f.recorder.findCalls.value == 180)
         #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.state == .failed)
+    }
+
+    @Test func aStartWorkFailureNothingWillFinishFailsTheRunAtOnce() async throws {
+        // start-work found the issue's worktree already here and opened no
+        // Manager: no session is coming, so the run fails on the first look,
+        // not after 15 minutes, with fixed text for the sender.
+        let f = try fixture()
+        f.recorder.setupFailure.value = (
+            "resolve_names", "/Users/someone/Dev/Acme/widgets-7-fix already exists: another session may already work this ticket")
+        let id = queue(f, Self.run())
+        await pass(f)
+        let error = try #require(f.corveil.completions[id]?["error"] as? String)
+        #expect(error == MachineDispatchService.setupFailedForSender)
+        #expect(!error.contains("/Users/"))
+        #expect(f.clock.value.timeIntervalSince(Self.t0) < 60)
+        let entry = try #require(DispatchLedger(url: f.ledgerURL).entry(id))
+        #expect(entry.state == .failed)
+        #expect(entry.error?.contains("start-work failed at resolve_names: /Users/someone/Dev/Acme/widgets-7-fix") == true)
+    }
+
+    @Test func onlyAFailureHandedToNoManagerCountsAsOneNothingWillFinish() {
+        let url = "https://github.com/acme/widgets/issues/7"
+        let since = Self.t0
+        func entry(
+            at: Date = Self.t0.addingTimeInterval(30), url: String = url, origin: String = "mcp",
+            explore: Bool = false, status: String = "error", step: String? = "resolve_names",
+            fallback: Bool = false
+        ) -> DispatchLogEntry {
+            DispatchLogEntry(
+                at: at, url: url, origin: origin, explore: explore, status: status, step: step, message: "why",
+                fallbackSessionID: fallback ? UUID() : nil, fallbackSessionName: fallback ? "setup widgets-7" : nil,
+                noFallbackReason: fallback ? nil : "the ticket already has a worktree")
+        }
+        func failure(_ entries: [DispatchLogEntry], explore: Bool = false) -> String? {
+            MachineDispatchService.setupFailure(in: entries, url: url, since: since, explore: explore)?.step
+        }
+        #expect(failure([entry()]) == "resolve_names")
+        #expect(failure([entry(url: url + "?x=1")]) == "resolve_names")  // compared in canonical form
+        // A Manager took it over: it may still set the issue up.
+        #expect(failure([entry(fallback: true)]) == nil)
+        #expect(failure([entry(at: since.addingTimeInterval(-1))]) == nil)
+        #expect(failure([entry(url: "https://github.com/acme/widgets/issues/8")]) == nil)
+        #expect(failure([entry(origin: "board")]) == nil)
+        #expect(failure([entry(explore: true)]) == nil)
+        #expect(failure([entry(explore: true)], explore: true) == "resolve_names")
+        #expect(failure([entry(status: "ok", step: nil)]) == nil)
     }
 
     @Test func aRunCrowdWasStartingWhenItStoppedFinishesWithoutStartingAgain() async throws {

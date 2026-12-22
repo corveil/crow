@@ -18,9 +18,12 @@ final class DispatchRouterBox: @unchecked Sendable {
 }
 
 extension MachineDispatchService.Effects {
-    /// crowd's own: RPCs through its router, sessions from `appState`, and
-    /// the run recorded on the session in memory and in the one shared store.
-    static func live(appState: AppState, store: JSONStore, router: DispatchRouterBox, devRoot: String) -> Self {
+    /// crowd's own: RPCs through its router, sessions from `appState`, the
+    /// run recorded on the session in memory and in the one shared store,
+    /// and `start-work`'s outcomes from deterministic dispatch's log.
+    static func live(
+        appState: AppState, store: JSONStore, router: DispatchRouterBox, devRoot: String, dispatchLog: DispatchLog
+    ) -> Self {
         Self(
             invoke: { method, params in
                 guard let router = router.router else {
@@ -58,6 +61,9 @@ extension MachineDispatchService.Effects {
                         }
                     }
                 }
+            },
+            setupFailure: { url, since, explore in
+                MachineDispatchService.setupFailure(in: dispatchLog.entries(), url: url, since: since, explore: explore)
             })
     }
 }
@@ -94,6 +100,21 @@ extension MachineDispatchService {
               let folder = SessionService.workspaceName(forWorktreePath: tree.worktreePath, devRoot: devRoot)
         else { return false }
         return folder.lowercased() == workspace.lowercased()
+    }
+
+    /// The newest `start-work` failure in `entries` on issue `url` (explore
+    /// or not) at or after `since` that a dispatched run started (MCP) and
+    /// that went to no fallback Manager: its step and message.
+    static func setupFailure(
+        in entries: [DispatchLogEntry], url: String, since: Date, explore: Bool
+    ) -> (step: String, message: String?)? {
+        entries
+            .first { entry in
+                entry.at >= since && entry.status != "ok" && entry.noFallbackReason != nil
+                    && entry.explore == explore && entry.origin == DispatchOrigin.mcp.rawValue
+                    && canonicalIssueURL(entry.url) == url
+            }
+            .map { ($0.step ?? "start-work", $0.message) }
     }
 
     static func canonicalIssueURL(_ raw: String) -> String {
