@@ -453,9 +453,10 @@ extension CrowDaemon {
         // otherwise its nil kickoff would clear the fingerprint and fetch the
         // PR again on every poll, only to stop again.
         let kickoffs = AutoReviewKickoffQueue(serializer: reviewSerializer)
-        /// The review round budgets for a PR URL's repo (crow#1885).
-        func roundLimits(_ cfg: AppConfig?, _ prURL: String) -> ReviewRoundBudget.Limits {
-            guard let cfg, let parsed = Session.parseReviewPR(url: prURL) else { return .default }
+        /// The review round budgets for a PR URL's repo (crow#1885), nil when
+        /// its budget is off (crow#1894).
+        func roundLimits(_ cfg: AppConfig?, _ prURL: String) -> ReviewRoundBudget.Limits? {
+            guard let cfg, let parsed = Session.parseReviewPR(url: prURL) else { return nil }
             return cfg.reviewRoundLimits(forRepoSlug: "\(parsed.owner)/\(parsed.repo)")
         }
         // Each PR is held against its own workspace's budgets (crow#1885),

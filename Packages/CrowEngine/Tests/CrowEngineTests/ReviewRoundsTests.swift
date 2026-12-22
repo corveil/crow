@@ -440,6 +440,87 @@ struct ReviewRoundsTests {
         withExtendedLifetime(svc) {}
     }
 
+    // MARK: - The budget is off (crow#1894)
+
+    /// With no limits (the workspace has the budget off, or none claims the
+    /// repo), every origin starts a round past 3, and past 5 on a high-risk
+    /// PR, with no hold, label or comment.
+    @Test(arguments: [ReviewKickoffOrigin.requested, .selfReview, .mcp])
+    func withTheBudgetOffEveryRoundStarts(origin: ReviewKickoffOrigin) async {
+        let config = AppConfig(workspaces: [
+            WorkspaceInfo(name: "Acme", alwaysInclude: ["acme/app"], reviewRoundBudget: 2),
+        ])
+        for (slug, labels, started) in [
+            ("acme/app", [], 3), ("acme/app", ["crow:high-risk"], 5), ("nobody/claims", [], 3),
+        ] as [(String, [String], Int)] {
+            let appState = AppState()
+            addWorkSession(appState, agent: .claudeCode, prURL: prURL)
+            let svc = service(appState)
+            for round in 1...started {
+                svc.review.recordReviewRoundStarted(prURL: prURL, round: round, budgeted: false)
+            }
+            let limits = config.reviewRoundLimits(forRepoSlug: slug)
+            let backend = RecordingBudgetBackend()
+            #expect(!svc.automaticReviewHeld(prURL: prURL, labels: labels, limits: limits))
+            let opened = await svc.review.openReviewRound(
+                prURL: prURL, repoSlug: slug, labels: labels, origin: origin, limits: limits,
+                backend: backend, retireStaleRound: {})
+            #expect(opened?.round == started + 1)
+            #expect(opened != nil && opened?.budget == nil)
+            #expect(backend.log.calls.isEmpty)
+            withExtendedLifetime(svc) {}
+        }
+    }
+
+    /// Rounds count while the budget is off, so turning it on refuses the
+    /// next automatic round of a PR that has already used it.
+    @Test func turningTheBudgetOnCountsTheRoundsAPRHasHad() async {
+        let appState = AppState()
+        addWorkSession(appState, agent: .claudeCode, prURL: prURL)
+        let svc = service(appState)
+        for round in 1...4 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round, budgeted: false) }
+        let on = WorkspaceInfo(name: "Acme", reviewRoundBudgetEnabled: true).reviewRoundLimits
+        let backend = RecordingBudgetBackend()
+        let opened = await svc.review.openReviewRound(
+            prURL: prURL, repoSlug: "acme/app", labels: [], origin: .requested, limits: on,
+            backend: backend, retireStaleRound: {})
+        #expect(opened == nil)
+        #expect(backend.log.comments.count == 1)
+        #expect(backend.log.calls.contains("add crow:needs-human"))
+        withExtendedLifetime(svc) {}
+    }
+
+    /// Turning it off frees a PR held as spent. If it comes back on after more
+    /// rounds, Crow says the budget is spent again instead of stopping in
+    /// silence.
+    @Test func turningTheBudgetOffFreesAHeldPR() async {
+        let appState = AppState()
+        addWorkSession(appState, agent: .claudeCode, prURL: prURL)
+        let svc = service(appState)
+        for round in 1...3 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round) }
+        let backend = RecordingBudgetBackend()
+        await svc.review.announceReviewBudgetSpent(
+            prURL: prURL, repoSlug: "acme/app", started: 3, budget: 3, backend: backend)
+        #expect(svc.automaticReviewHeld(prURL: prURL, labels: [], limits: .default))
+
+        #expect(!svc.automaticReviewHeld(prURL: prURL, labels: [], limits: nil))
+        let opened = await svc.review.openReviewRound(
+            prURL: prURL, repoSlug: "acme/app", labels: [], origin: .requested, limits: nil,
+            backend: backend, retireStaleRound: {})
+        #expect(opened?.round == 4)
+        #expect(backend.log.comments.count == 1)
+        svc.review.recordReviewRoundStarted(prURL: prURL, round: 4, budgeted: false)
+
+        #expect(!svc.automaticReviewHeld(prURL: prURL, labels: [], limits: .default))
+        let refused = await svc.review.openReviewRound(
+            prURL: prURL, repoSlug: "acme/app", labels: [], origin: .requested, limits: .default,
+            backend: backend, retireStaleRound: {})
+        #expect(refused == nil)
+        #expect(backend.log.comments.count == 2)
+        #expect(backend.log.comments.last?.contains("has started 4 review rounds") == true)
+        withExtendedLifetime(svc) {}
+    }
+
     // MARK: - Reaching the budget
 
     /// An automatic review that reaches the budget starts nothing.

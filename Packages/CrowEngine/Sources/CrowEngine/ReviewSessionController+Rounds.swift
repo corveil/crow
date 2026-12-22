@@ -84,9 +84,10 @@ extension ReviewSessionController {
 
     /// Whether a kickoff may start another round on `prURL`, given the PR's
     /// label names, who asked, and the budgets of the workspace that claims
-    /// its repo (crow#1885; Crow's defaults when none does).
+    /// its repo (crow#1885; nil, so every round starts, when its budget is off
+    /// or none does, crow#1894).
     func reviewRoundGate(
-        prURL: String, labels: [String], origin: ReviewKickoffOrigin, limits: ReviewRoundBudget.Limits = .default
+        prURL: String, labels: [String], origin: ReviewKickoffOrigin, limits: ReviewRoundBudget.Limits? = .default
     ) -> ReviewRoundBudget.Gate {
         ReviewRoundBudget.gate(
             started: reviewRoundLedger(forPRURL: prURL)?.started ?? 0, labels: labels, origin: origin,
@@ -99,11 +100,13 @@ extension ReviewSessionController {
     /// (``ReviewRoundBudget/isHeld(ledger:labels:noticeRetryAfter:now:)``).
     /// The auto-review and self-review watchers ask it each poll, with the
     /// labels they already hold and the limits of the PR's workspace
-    /// (crow#1885), so a PR at its limit costs no `gh` call.
+    /// (crow#1885), so a PR at its limit costs no `gh` call. Never held with
+    /// nil `limits`: the budget is off (crow#1894).
     func automaticReviewHeld(
-        prURL: String, labels: [String], limits: ReviewRoundBudget.Limits = .default, now: Date = Date()
+        prURL: String, labels: [String], limits: ReviewRoundBudget.Limits? = .default, now: Date = Date()
     ) -> Bool {
-        let key = Self.spentNoticeKey(prURL: prURL, budget: ReviewRoundBudget.budget(labels: labels, limits: limits))
+        guard let budget = ReviewRoundBudget.budget(labels: labels, limits: limits) else { return false }
+        let key = Self.spentNoticeKey(prURL: prURL, budget: budget)
         return ReviewRoundBudget.isHeld(
             ledger: reviewRoundLedger(forPRURL: prURL), labels: labels, limits: limits,
             noticeRetryAfter: spentNoticeRetryAfter[key], now: now)
@@ -119,23 +122,31 @@ extension ReviewSessionController {
     /// ``ReviewRoundArguments/replacesBaseline``). Call it once the review
     /// session and its `.pr` link exist, so a kickoff that fails before then
     /// doesn't use up a round.
+    ///
+    /// Rounds count whether or not the budget is on, so turning it on applies
+    /// to the ones a PR has had. A round started with the budget off
+    /// (`budgeted` false) also forgets an earlier "budget spent" notice: the
+    /// loop moved on, so if the budget comes back on and stops it, Crow says
+    /// so again instead of stopping in silence (crow#1894).
     func recordReviewRoundStarted(
         prURL: String, round: Int, baseline: ReviewDiffBaseline? = nil, replacingBaseline: Bool = false,
-        now: Date = Date()
+        budgeted: Bool = true, now: Date = Date()
     ) {
         updateReviewRounds(forPRURL: prURL, now: now) { ledger in
             ledger.started = max(ledger.started, round)
             if ledger.baseline == nil || (replacingBaseline && baseline != nil) { ledger.baseline = baseline }
+            if !budgeted { ledger.spentNoticeBudget = nil }
         }
     }
 
-    /// What round `round` of `budget` on `prURL` is told about itself: the
+    /// What round `round` of `budget` (nil when the budget is off) on `prURL`
+    /// is told about itself: the
     /// diff size now (`diffLines`, from the PR fetch the kickoff makes
     /// anyway), the baseline the growth stop measures from, and whether it
     /// fired. crowd decides all of it from its own ledger and who asked
     /// (`origin`), never from text in the PR.
     func reviewRoundArguments(
-        prURL: String, round: Int, budget: Int, diffLines: Int?, origin: ReviewKickoffOrigin
+        prURL: String, round: Int, budget: Int?, diffLines: Int?, origin: ReviewKickoffOrigin
     ) -> ReviewRoundArguments {
         ReviewRoundArguments(
             round: round, budget: budget, diffLines: diffLines, ledger: reviewRoundLedger(forPRURL: prURL),
@@ -180,25 +191,26 @@ extension ReviewSessionController {
     /// (``announceReviewBudgetSpent(prURL:repoSlug:started:budget:highRiskBudget:backend:now:)``)
     /// and returns nil without calling `retireStaleRound`: a refused kickoff
     /// must not end the round that is there. Otherwise it retires the stale
-    /// round, then returns the round to start and its budget.
+    /// round, then returns the round to start and its budget, nil when off.
     ///
     /// `limits` are the budgets of the workspace that claims `repoSlug`
-    /// (crow#1885), resolved by the caller from the config it sampled.
+    /// (crow#1885), resolved by the caller from the config it sampled. Nil
+    /// means the budget is off (crow#1894): every round starts.
     ///
     /// `createReviewSession` calls it after its duplicate-round guard, so
     /// reusing a live round never reaches here and counts nothing.
     func openReviewRound(
         prURL: String, repoSlug: String, labels: [String], origin: ReviewKickoffOrigin,
-        limits: ReviewRoundBudget.Limits = .default,
+        limits: ReviewRoundBudget.Limits? = .default,
         backend: CodeBackend?, now: Date = Date(), retireStaleRound: () -> Void
-    ) async -> (round: Int, budget: Int)? {
+    ) async -> (round: Int, budget: Int?)? {
         switch reviewRoundGate(prURL: prURL, labels: labels, origin: origin, limits: limits) {
         case .spent(let started, let budget):
             Self.logKickoff(
                 "budgetSpent", "\(prURL) \(started) of \(budget) rounds started; \(origin.rawValue) round not started")
             await announceReviewBudgetSpent(
                 prURL: prURL, repoSlug: repoSlug, started: started, budget: budget,
-                highRiskBudget: limits.highRisk, backend: backend, now: now)
+                highRiskBudget: limits?.highRisk ?? budget, backend: backend, now: now)
             return nil
         case .start(let round, let budget):
             retireStaleRound()
