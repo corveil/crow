@@ -186,9 +186,10 @@ public struct MachinesList: ParsableCommand {
         inputs (cores, cpu, free_memory, sampled_at, weight, always_on) and \
         its score, or skip with the reason the picker passes it over \
         (offline, busy, low_memory, stale_sample, manual_only, \
-        dispatch_unconfirmed, …) and pickable (whether you can still pick it \
-        by hand). Automatic never picks a machine whose dispatch opt-in \
-        Corveil doesn't report (dispatch_unconfirmed); you still can. This \
+        dispatch_unconfirmed, …), pickable (whether you can still pick it \
+        by hand) and dispatch_confirmed. Automatic never picks a machine \
+        whose dispatch opt-in Corveil doesn't report (dispatch_confirmed \
+        false); you still can. This \
         machine is listed from its own sample, even when no gateway answers. \
         --workspace asks only that workspace's gateway, scores each machine \
         for a session there (--agent and --mode narrow it), and adds auto: \
@@ -311,7 +312,8 @@ public struct DispatchSend: ParsableCommand {
         the picker (crow machines list --workspace --mode work shows the \
         scores): the run is pinned to the best machine that can take it and \
         has confirmed it takes dispatch. When the best one is a machine \
-        whose opt-in Corveil doesn't report, the run isn't pinned: it is \
+        whose opt-in Corveil doesn't report, or such a machine sends no load \
+        sample and so might be the best, the run isn't pinned: it is \
         left to Corveil's routing, as with the trial off (routing: corveil, \
         best_unconfirmed and a warning name the machine passed over). When \
         none fits, the error says why each was skipped and nothing is sent. \

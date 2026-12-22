@@ -236,6 +236,49 @@ struct MachinePickerTests {
         #expect(MachinePicker.evaluate(manual, for: request, now: now).skip == .manualOnly)
     }
 
+    @Test func anUnconfirmedMachineWithNoSampleMightRankFirst() {
+        // Its own machines.picker is off (or it runs an older Crow), so it
+        // sends no load; Corveil doesn't report its opt-in either.
+        var here = machine("laptop", resources: sample(cpu: 0.9))
+        here.isThisMachine = true
+        let request = MachinePickRequest(workspace: "Crow", mode: .work)
+        var silent = remote(alwaysOn: true, dispatch: nil)
+        silent.resources = nil
+        let p = MachinePicker.pick([here, silent], for: request, now: now)
+        #expect(p.chosen?.candidate.label == "laptop")
+        // The missing sample is what's shown; the unknown opt-in is still known.
+        #expect(p.evaluations[1].skip == .noSample)
+        #expect(p.evaluations[1].dispatchUnconfirmed)
+        #expect(p.evaluations[1].pickable)
+        // Its rank can't be known, so dispatch mustn't pin the run past it.
+        #expect(p.unconfirmedBest?.candidate.label == "mini")
+        #expect(p.leftToCorveil)
+        // Nothing else fits: still left to Corveil, not refused.
+        var busy = here
+        busy.resources = sample(cpu: 0.99)
+        #expect(MachinePicker.pick([busy, silent], for: request, now: now).leftToCorveil)
+        // A stale sample is the same.
+        var stale = silent
+        stale.resources = sample(age: 600)
+        let old = MachinePicker.pick([here, stale], for: request, now: now)
+        #expect(old.evaluations[1].skip == .staleSample)
+        #expect(old.leftToCorveil)
+
+        // An always-on pick beats one that isn't, whatever its score.
+        var stays = here
+        stays.alwaysOn = true
+        silent.alwaysOn = false
+        #expect(!MachinePicker.pick([stays, silent], for: request, now: now).leftToCorveil)
+        // Manual only, or confirmed, it isn't in question.
+        var manual = silent
+        manual.weight = .manual
+        #expect(!MachinePicker.pick([here, manual], for: request, now: now).leftToCorveil)
+        var confirmed = silent
+        confirmed.dispatch = Self.takesAll
+        #expect(!MachinePicker.pick([here, confirmed], for: request, now: now).leftToCorveil)
+        #expect(!MachinePicker.evaluate(confirmed, for: request, now: now).dispatchUnconfirmed)
+    }
+
     @Test func anotherMachinesClockRunningAheadIsReadByCorveilsReceipt() {
         // Its sample is stamped a minute ahead; Corveil got it 10 s ago.
         let ahead = sample(age: -60)

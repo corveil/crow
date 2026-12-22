@@ -378,12 +378,12 @@ func makeMachineDispatchHandlers(
                     out["host"] = MachineHostPicker.hostJSON(picked.chosen.candidate, automatic: true)
                 } else if let pick = leftToCorveil, let best = pick.unconfirmedBest {
                     out["routing"] = .string("corveil")
-                    out["best_unconfirmed"] = MachineHostPicker.hostJSON(best.candidate, automatic: true)
+                    out["best_unconfirmed"] = MachineHostPicker.unconfirmedJSON(best)
                     let next = pick.chosen.map {
                         ", \($0.candidate.label)\($0.candidate.isThisMachine ? " (this machine)" : "") included"
                     } ?? ""
-                    out["warning"] = .string("\(best.candidate.label) ranks best, but Corveil doesn't report "
-                        + "whether it takes dispatch, so the run isn't pinned: Corveil routes it to the first "
+                    out["warning"] = .string(MachineHostPicker.unconfirmedPhrase(best)
+                        + ", so the run isn't pinned: Corveil routes it to the first "
                         + "opted-in machine to poll\(next). crow dispatch-status shows which, or that none has")
                 }
                 out["base_url"] = .string(d.baseURL)

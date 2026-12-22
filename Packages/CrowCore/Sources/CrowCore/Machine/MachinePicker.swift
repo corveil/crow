@@ -350,6 +350,21 @@ public struct MachineEvaluation: Sendable, Equatable {
     /// Whether it may be picked by hand. This machine, starting the session
     /// itself, always may: its load is shown, not held against you.
     public var pickable: Bool { candidate.route == .local || skip?.blocksManualPick != true }
+
+    /// Reached through dispatch with an opt-in Corveil doesn't report,
+    /// whatever reason is shown: a machine with no load sample shows that
+    /// first, since it explains more.
+    public var dispatchUnconfirmed: Bool { candidate.route == .dispatch && candidate.dispatch == nil }
+
+    /// Passed over only for reasons that leave its rank unknown, not
+    /// ruled out: an unknown opt-in, and no fresh sample to score.
+    var couldStillRankFirst: Bool {
+        guard dispatchUnconfirmed else { return false }
+        switch skip {
+        case .dispatchUnconfirmed?, .noSample?, .staleSample?, .futureSample?: return true
+        default: return false
+        }
+    }
 }
 
 /// The picker's answer: what it chose (nil when no machine fits) and every
@@ -357,10 +372,11 @@ public struct MachineEvaluation: Sendable, Equatable {
 public struct MachinePick: Sendable, Equatable {
     public var chosen: MachineEvaluation?
     public var evaluations: [MachineEvaluation]
-    /// The machine that would have been chosen if every unknown dispatch
-    /// opt-in were a yes, when that machine is one whose opt-in is unknown:
-    /// the pick passed it over for that alone. Nil when the pick stands
-    /// either way.
+    /// A machine whose opt-in is unknown that would, or might, have been
+    /// chosen if that opt-in were a yes: one that scores best, or one with
+    /// no fresh sample (its own `machines.picker` off, or an older Crow), so
+    /// its rank can't be known, unless an always-on pick beats it anyway.
+    /// Nil when the pick stands either way.
     public var unconfirmedBest: MachineEvaluation?
 
     public init(chosen: MachineEvaluation?, evaluations: [MachineEvaluation], unconfirmedBest: MachineEvaluation? = nil) {
@@ -407,9 +423,10 @@ public enum MachinePicker {
     /// The reasons are checked in this order, so the one shown is the most
     /// useful: what the machine can't do at all (offline, workspace, agent,
     /// dispatch, first message), then a fresh sample's CPU and memory, then
-    /// Manual only, then an unconfirmed dispatch opt-in, then a sample that is
-    /// missing, stale or future-dated. Every reason before Manual only also
-    /// rules out a pick by hand, so none of those is hidden behind one that
+    /// Manual only, then a sample that is missing, stale or future-dated, then
+    /// an unconfirmed dispatch opt-in (``MachineEvaluation/dispatchUnconfirmed``
+    /// says so whatever is shown). Every reason before Manual only also rules
+    /// out a pick by hand, so none of those is hidden behind one that
     /// doesn't.
     ///
     /// A sample's time is the earlier of its own stamp and Corveil's receipt
@@ -447,14 +464,16 @@ public enum MachinePicker {
         if let cpu = e.cpu, cpu >= busyCPU { return .busy }
         if let free = e.freeMemory, free <= lowMemory { return .lowMemory }
         if c.weight.value <= 0 { return .manualOnly }
-        if c.route == .dispatch, c.dispatch == nil { return .dispatchUnconfirmed }
-        if e.score != nil { return nil }
-        guard let r = c.resources else { return .noSample }
-        if let at = sampleTime(r, c) {
-            if now.timeIntervalSince(at) > freshFor { return .staleSample }
-            if at.timeIntervalSince(now) > futureSlack { return .futureSample }
+        if e.score == nil {
+            guard let r = c.resources else { return .noSample }
+            if let at = sampleTime(r, c) {
+                if now.timeIntervalSince(at) > freshFor { return .staleSample }
+                if at.timeIntervalSince(now) > futureSlack { return .futureSample }
+            }
+            return .noSample
         }
-        return .noSample
+        if c.route == .dispatch, c.dispatch == nil { return .dispatchUnconfirmed }
+        return nil
     }
 
     /// When the sample was taken, as best this machine can tell: its stamp,
@@ -472,14 +491,23 @@ public enum MachinePicker {
     ///
     /// It also works out the pick as if every unknown dispatch opt-in were a
     /// yes; when that one is a machine whose opt-in is unknown, it is
-    /// ``MachinePick/unconfirmedBest``.
+    /// ``MachinePick/unconfirmedBest``. So is such a machine with no fresh
+    /// sample, whose rank can't be known, unless the pick is always-on and
+    /// it isn't (an always-on machine wins whatever the scores); an always-on
+    /// one goes first.
     public static func pick(_ candidates: [MachineCandidate], for request: MachinePickRequest, now: Date) -> MachinePick {
         let evaluations = candidates.map { evaluate($0, for: request, now: now) }
         let chosen = best(evaluations) { $0.skip == nil }
         let ifConfirmed = best(evaluations) { $0.skip == nil || $0.skip == .dispatchUnconfirmed }
-        return MachinePick(
-            chosen: chosen, evaluations: evaluations,
-            unconfirmedBest: ifConfirmed?.skip == .dispatchUnconfirmed ? ifConfirmed : nil)
+        var unconfirmedBest = ifConfirmed?.skip == .dispatchUnconfirmed ? ifConfirmed : nil
+        if unconfirmedBest == nil {
+            let leaderStays = ifConfirmed?.candidate.alwaysOn == true
+            let unknown = evaluations.filter {
+                $0.couldStillRankFirst && $0.score == nil && (!leaderStays || $0.candidate.alwaysOn)
+            }
+            unconfirmedBest = unknown.first(where: \.candidate.alwaysOn) ?? unknown.first
+        }
+        return MachinePick(chosen: chosen, evaluations: evaluations, unconfirmedBest: unconfirmedBest)
     }
 
     /// The winner among the evaluations `eligible` lets in: always-on first,

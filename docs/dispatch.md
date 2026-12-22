@@ -355,8 +355,14 @@ machine; when one would rank first, it doesn't pin the run to the next best
 either, which would take that machine away from `auto`. The run goes to
 Corveil's routing, as with the trial off (the first opted-in machine to poll
 takes it, this one included), and the reply names the machine passed over.
-Once Corveil returns a machine's dispatch block, it is checked like this
-machine's. The rest score
+A machine whose opt-in isn't known and that sends no fresh load sample
+(`machines.picker` off there, or an older Crow) can't be scored, so it might
+rank first too: `crow dispatch --host auto` leaves the run to Corveil's
+routing for it as well, unless the best machine that can take the run stays
+up and it doesn't. Its reason is the sample's (`no load sample`), and
+`dispatch_confirmed: false` on its row in `crow machines list` says the
+opt-in is unknown. Once Corveil returns a machine's dispatch block, it is
+checked like this machine's. The rest score
 weight × cores × (1 − CPU) × free memory. A machine that stays up beats one
 that doesn't, whatever the score; among equals the higher score wins, and a
 tie goes to this machine. The weights are Prefer (100), Normal (50, the

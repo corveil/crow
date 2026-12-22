@@ -143,20 +143,22 @@ struct MachinePickerDaemonTests {
     static func row(
         _ uid: String = miniUID, label: String = "Mini", online: Bool = true, alwaysOn: Bool = false,
         workspaces: [String] = ["Acme"], agents: [String] = ["claude-code"], cpu: Double? = 0.1,
-        sampledAt: Date = t0, dispatch: [String: Any]? = takesAll
+        sampledAt: Date = t0, dispatch: [String: Any]? = takesAll, sends resources: Bool = true
     ) -> [String: Any] {
-        var resources: [String: Any] = [
+        var sample: [String: Any] = [
             "cores": 8, "memory_total_bytes": 64 * gib, "memory_available_bytes": 32 * gib,
             "sampled_at": MachinePicker.rfc3339(sampledAt),
         ]
-        if let cpu { resources["cpu_utilization"] = cpu }
+        if let cpu { sample["cpu_utilization"] = cpu }
         var capabilities: [String: Any] = ["workspaces": workspaces, "agent_kinds": agents]
         if let dispatch { capabilities["dispatch"] = dispatch }
-        return [
+        var row: [String: Any] = [
             "id": UUID().uuidString.lowercased(), "machine_uid": uid, "label": label, "online": online,
-            "always_on": alwaysOn, "capabilities": capabilities,
-            "resources": resources, "last_seen_at": MachinePicker.rfc3339(sampledAt),
+            "always_on": alwaysOn, "capabilities": capabilities, "last_seen_at": MachinePicker.rfc3339(sampledAt),
         ]
+        // A machine with machines.picker off, or an older Crow, sends none.
+        if resources { row["resources"] = sample }
+        return row
     }
 
     /// Opt this machine in to dispatch for every kind of session in Acme.
@@ -778,6 +780,41 @@ struct MachinePickerDaemonTests {
         #expect(pinned["routing"] == nil)
         #expect(pinned["warning"] == nil)
         #expect(pinned["best_unconfirmed"] == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func aMachineThatSendsNoLoadIsntLostToAutoEither(senderOptedIn: Bool) async throws {
+        // The Mini is online and always-on, but sends no load (its own
+        // machines.picker is off, or it runs an older Crow), and Corveil
+        // doesn't report its opt-in. With the trial off, `auto` could reach it.
+        let f = try fixture(cpu: 0.9)
+        if senderOptedIn { try optIn(f) }
+        let rows = Self.machines([
+            Self.row(f.me, label: "laptop", cpu: 0.9), Self.row(alwaysOn: true, dispatch: nil, sends: false),
+        ])
+        f.transport.script([.status(200, rows)])
+        let list = try await f.handlers["machines-list"]!(["workspace": .string("Acme"), "mode": .string("work")])
+        let mini = (list["machines"]?.arrayValue ?? []).compactMap(\.objectValue).first { $0["label"] == .string("Mini") }
+        // What the operator sees: no load sample, and the opt-in unknown.
+        #expect(mini?["skip"] == .string("no_sample"))
+        #expect(mini?["skip_text"] == .string("no load sample"))
+        #expect(mini?["dispatch_confirmed"] == .bool(false))
+        #expect(list["auto"] == .null)
+        #expect(list["auto_routing"] == .string("corveil"))
+        #expect(list["auto_error"] == nil)
+        let best = list["best_unconfirmed"]?.objectValue
+        #expect(best?["label"] == .string("Mini") && best?["sampled"] == .bool(false))
+
+        // Neither pinned to this machine nor refused: left to Corveil.
+        f.transport.script([.status(200, rows), .status(201, Self.queued)])
+        let out = try await f.handlers["dispatch-send"]!([
+            "workspace": .string("Acme"), "url": .string("https://github.com/acme/widgets/issues/8"),
+        ])
+        #expect(try f.body(f.transport.requests.last)["target"] as? String == "auto")
+        #expect(out["routing"] == .string("corveil"))
+        let warning = out["warning"]?.stringValue ?? ""
+        #expect(warning.contains("Mini may rank best (it sends no fresh load sample"), "\(warning)")
+        #expect(warning.contains("laptop (this machine) included") == senderOptedIn, "\(warning)")
     }
 
     // MARK: crow dispatch --host auto

@@ -29,6 +29,17 @@ function machinePromptBytes(text) {
   return n;
 }
 
+// The note for this machine, by why Automatic passes it over: a sentence each,
+// since the short skip text doesn't read after "This machine is".
+const MACHINE_HERE_NOTES = {
+  busy: 'This machine is over 95% CPU now.',
+  low_memory: 'This machine is low on memory now.',
+  manual_only: 'This machine is set to Manual only, so Automatic passes it over.',
+  no_sample: 'This machine has no load sample yet, so Automatic passes it over.',
+  stale_sample: 'This machine’s load sample is out of date, so Automatic passes it over.',
+  future_sample: 'This machine’s load sample is dated in the future, so Automatic passes it over.',
+};
+
 // Reasons the first message field fixes: such a machine stays selectable, and
 // Create says what to type (`problem()`), with the cursor in the message.
 const MACHINE_SKIPS_FIXED_HERE = new Set(['needs_prompt', 'prompt_too_long']);
@@ -53,7 +64,7 @@ function machineHostOptions(list, isLocal) {
   const hereNote = here && here.skip_text ? here.skip_text : null;
   out.push({
     value: 'this', label: 'This machine' + (here && here.label ? ' (' + here.label + ')' : ''),
-    disabled: false, reason: hereNote, title: hereNote || '',
+    disabled: false, reason: hereNote, title: hereNote || '', skip: here ? here.skip : null,
   });
   const seen = new Set();
   for (const m of rows) {
@@ -143,8 +154,12 @@ function machineHostField(context) {
         text += 'Automatic keeps it on this machine now';
         if (passed) {
           // It would have picked that one, but can't tell whether it takes dispatch.
-          text += ': ' + (passed.label || 'another machine') + ' would rank higher, but Corveil doesn’t say whether '
-            + 'it takes dispatch. Pick it by hand to send it there.';
+          const who = passed.label || 'another machine';
+          text += passed.sampled === false
+            ? ': ' + who + ' might rank higher, but it sends no load sample and Corveil doesn’t say whether it '
+              + 'takes dispatch. Pick it by hand to send it there.'
+            : ': ' + who + ' would rank higher, but Corveil doesn’t say whether it takes dispatch. '
+              + 'Pick it by hand to send it there.';
         } else text += waiting ? ': another machine needs a first message.' : '.';
       } else if (list && list.auto_error) {
         text += list.auto_error + '.';
@@ -153,11 +168,11 @@ function machineHostField(context) {
       }
     } else if (remote(o)) {
       text += o.label + ' gets it through Corveil dispatch and names and runs it by its own defaults.';
-      if (o.machine && o.machine.skip === 'dispatch_unconfirmed') {
+      if (o.machine && o.machine.dispatch_confirmed === false) {
         text += ' Corveil doesn’t say whether it takes dispatch: if it’s off there, nothing starts.';
       }
     } else if (o && o.reason) {
-      text += 'This machine is ' + o.reason + ' now.';
+      text += MACHINE_HERE_NOTES[o.skip] || ('This machine: ' + o.reason + '.');
     }
     if (!isLocal) text += (text ? ' ' : '') + 'Another machine is ' + MACHINE_HOST_LOCAL_ONLY + '.';
     note.textContent = text.trim();

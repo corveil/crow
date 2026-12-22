@@ -69,7 +69,7 @@ const BOX = 'DDDD0000-0000-4000-8000-0000000000D1';
 
 const row = (over) => Object.assign({
   online: true, weight: 'normal', weight_value: 50, always_on: false, cores: 8,
-  cpu: 0.1, free_memory: 0.5, score: 180, skip: null, skip_text: null, pickable: true,
+  cpu: 0.1, free_memory: 0.5, score: 180, skip: null, skip_text: null, pickable: true, dispatch_confirmed: true,
 }, over);
 
 // machines-list for a workspace: this machine, the Mini (Automatic's pick),
@@ -388,10 +388,12 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     const unconfirmed = () => Object.assign({}, LIST, {
       machines: [
         row({ machine_uid: ME, label: 'laptop', this_machine: true, cpu: 0.5, score: 100 }),
-        row({ machine_uid: MINI, label: 'Mini', always_on: true, skip: 'dispatch_unconfirmed', skip_text: 'dispatch not confirmed' }),
+        row({ machine_uid: MINI, label: 'Mini', always_on: true, skip: 'dispatch_unconfirmed', skip_text: 'dispatch not confirmed',
+          dispatch_confirmed: false }),
       ],
       auto: { machine_uid: ME, label: 'laptop', this_machine: true, automatic: true },
-      best_unconfirmed: { machine_uid: MINI, label: 'Mini', this_machine: false, automatic: true },
+      best_unconfirmed: { machine_uid: MINI, label: 'Mini', this_machine: false, automatic: true, sampled: true,
+        skip: 'dispatch_unconfirmed' },
     });
     const h = load({ list: unconfirmed, handler: (m) => (m === 'create-manager'
       ? Promise.resolve({ run_id: 'r3', status: 'queued', dispatched: true,
@@ -416,6 +418,59 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     check('the toast carries the warning and the run to check',
       !!toast && toast.textContent.startsWith('Sent to Mini: the Manager is queued there. Corveil doesn\'t say')
       && toast.textContent.includes('crow dispatch-status r3'));
+  }
+
+  console.log('A machine whose opt-in isn\'t reported and that sends no load sample:');
+  {
+    // machines.picker off on the Mini, or an older Crow: it sends no load, so it can't be ranked.
+    const unsampled = () => Object.assign({}, LIST, {
+      machines: [
+        row({ machine_uid: ME, label: 'laptop', this_machine: true, cpu: 0.5, score: 100 }),
+        row({ machine_uid: MINI, label: 'Mini', cpu: null, free_memory: null, score: null, skip: 'no_sample',
+          skip_text: 'no load sample', dispatch_confirmed: false }),
+      ],
+      auto: { machine_uid: ME, label: 'laptop', this_machine: true, automatic: true },
+      best_unconfirmed: { machine_uid: MINI, label: 'Mini', this_machine: false, automatic: true, sampled: false,
+        skip: 'no_sample' },
+    });
+    const h = load({ list: unsampled });
+    const card = await openDialog(h);
+    const mini = options(card).find((o) => o.value === MINI);
+    check('it can be picked by hand, saying it has no sample', !mini.disabled && mini.text === 'Mini — no load sample');
+    check('Automatic says it may rank higher, and why it can\'t tell',
+      card.querySelector('.machine-host-note').textContent === 'Automatic keeps it on this machine now: Mini might rank '
+        + 'higher, but it sends no load sample and Corveil doesn’t say whether it takes dispatch. Pick it by hand to '
+        + 'send it there.');
+    hostSelect(card).value = MINI;
+    hostSelect(card).onchange();
+    check('picked by hand, the note still warns that nothing may start',
+      card.querySelector('.machine-host-note').textContent.includes('Corveil doesn’t say whether it takes dispatch: if it’s off there, nothing starts.'));
+  }
+
+  console.log('This machine\'s note reads as a sentence for every reason:');
+  {
+    const here = (skip, skipText) => () => Object.assign({}, LIST, {
+      machines: [
+        row({ machine_uid: ME, label: 'laptop', this_machine: true, score: null, skip, skip_text: skipText }),
+        row({ machine_uid: MINI, label: 'Mini' }),
+      ],
+      auto: { machine_uid: MINI, label: 'Mini', this_machine: false, automatic: true },
+    });
+    const noteFor = async (skip, skipText) => {
+      const h = load({ list: here(skip, skipText) });
+      const card = await openDialog(h);
+      hostSelect(card).value = 'this';
+      hostSelect(card).onchange();
+      return card.querySelector('.machine-host-note').textContent;
+    };
+    check('no sample', (await noteFor('no_sample', 'no load sample'))
+      === 'This machine has no load sample yet, so Automatic passes it over.');
+    check('a stale sample', (await noteFor('stale_sample', 'load sample out of date'))
+      === 'This machine’s load sample is out of date, so Automatic passes it over.');
+    check('manual only', (await noteFor('manual_only', 'manual only'))
+      === 'This machine is set to Manual only, so Automatic passes it over.');
+    check('low memory', (await noteFor('low_memory', 'low memory')) === 'This machine is low on memory now.');
+    check('a reason it doesn\'t know yet', (await noteFor('something_new', 'something new')) === 'This machine: something new.');
   }
 
   console.log('Automatic with no fit is greyed out:');

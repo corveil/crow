@@ -376,7 +376,28 @@ final class MachineHostPicker: @unchecked Sendable {
         row["skip"] = e.skip.map { .string($0.rawValue) } ?? .null
         row["skip_text"] = e.skip.map { .string($0.text) } ?? .null
         row["pickable"] = .bool(e.pickable)
+        // False for a machine reached through dispatch whose opt-in Corveil
+        // doesn't report, whatever skip is shown (no sample goes first).
+        row["dispatch_confirmed"] = .bool(!e.dispatchUnconfirmed)
         return .object(row)
+    }
+
+    /// `best_unconfirmed`: the machine passed over for its unknown opt-in,
+    /// and whether it was scored (`sampled` false: no fresh load sample, so
+    /// it might have ranked first).
+    static func unconfirmedJSON(_ e: MachineEvaluation) -> JSONValue {
+        guard case .object(var o) = hostJSON(e.candidate, automatic: true) else { return .null }
+        o["sampled"] = .bool(e.score != nil)
+        o["skip"] = e.skip.map { .string($0.rawValue) } ?? .null
+        return .object(o)
+    }
+
+    /// Why `best` was passed over, for a reply's warning.
+    static func unconfirmedPhrase(_ best: MachineEvaluation) -> String {
+        best.score != nil
+            ? "\(best.candidate.label) ranks best, but Corveil doesn't report whether it takes dispatch"
+            : "\(best.candidate.label) may rank best (it sends no fresh load sample: machines.picker off there, "
+                + "or an older Crow), and Corveil doesn't report whether it takes dispatch"
     }
 
     /// The pick as a result's `host`: which machine, and whether Automatic chose it.
@@ -594,7 +615,7 @@ func machinesListWithScores(
     if workspace != nil {
         let pick = MachinePicker.pick(candidates, for: request, now: now)
         if let best = pick.unconfirmedBest {
-            out["best_unconfirmed"] = MachineHostPicker.hostJSON(best.candidate, automatic: true)
+            out["best_unconfirmed"] = MachineHostPicker.unconfirmedJSON(best)
         }
         if viaDispatch, pick.leftToCorveil {
             out["auto"] = .null
@@ -716,7 +737,7 @@ func makeCreateManagerHostRoute(
             out["workspace_name"] = .string(tag.workspaceName)
             out["host"] = MachineHostPicker.hostJSON(chosen, automatic: resolution.automatic)
             var warnings: [String] = []
-            if resolution.chosen.skip == .dispatchUnconfirmed {
+            if resolution.chosen.dispatchUnconfirmed {
                 // Only by hand: Automatic passes such a machine over.
                 warnings.append("Corveil doesn't say whether \(chosen.label) takes dispatch: if machines.dispatch "
                     + "is off there, nothing starts and the run expires unclaimed"
