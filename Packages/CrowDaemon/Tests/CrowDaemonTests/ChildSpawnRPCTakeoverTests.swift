@@ -168,4 +168,27 @@ final class ChildSpawnRPCTakeoverTests {
         #expect(notices.isEmpty)
         #expect(appState.prOffers.isEmpty)
     }
+
+    private func spawnOverMCP(callerSession: UUID?) async throws -> [String: JSONValue] {
+        try await handlers()["spawn-child"]!([
+            "parent_session_id": .string(parent.id.uuidString), "pr_url": .string(Self.prURL),
+            MCPWriteOrigin.paramKey: MCPWriteOrigin(caller: .stdio(session: callerSession), tool: "spawn_child").json,
+        ])
+    }
+
+    /// MCP `spawn_child` from another session (or a client that is no
+    /// session) for this parent's PR: its agent is told, as for the CLI.
+    @Test func anMCPSpawnForAnotherSessionTellsTheParentsAgent() async throws {
+        let result = try await spawnOverMCP(callerSession: other.id)
+        #expect(result["took_over_worktree"] == .bool(true))
+        #expect(result["parent_notice"] == .string("sent"))
+        #expect(notices.map(\.sessionID) == [parent.id])
+    }
+
+    @Test func anMCPSpawnByTheParentItselfSendsNoNotice() async throws {
+        let result = try await spawnOverMCP(callerSession: parent.id)
+        #expect(result["took_over_worktree"] == .bool(true))
+        #expect(result["parent_notice"] == nil)
+        #expect(notices.isEmpty)
+    }
 }

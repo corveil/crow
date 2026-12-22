@@ -55,10 +55,24 @@ func makeChildSpawnHandlers(
                         request, config: config, devRoot: devRoot, appState: appState, store: store,
                         agentRuntime: agentRuntime, sessionService: sessionService, io: io, launches: launches)
                 }
+                @Sendable func tellingTheParent(_ result: [String: JSONValue]) async -> [String: JSONValue] {
+                    await MainActor.run {
+                        var told = result
+                        tellParentOfTakeover(&told, notify: notifyAgent)
+                        return told
+                    }
+                }
                 if let origin {
-                    return try await EngineMCPGuard.spawnChild(
+                    let result = try await EngineMCPGuard.spawnChild(
                         origin: origin, params: params, config: config, appState: appState, limiter: .shared,
                         spawn: spawn)
+                    // crow#1833: an MCP caller that named another session as
+                    // the parent (a token or OAuth client is no session at
+                    // all): that session's agent never reads this answer, so
+                    // crowd tells it about a takeover, as for the CLI.
+                    let parent = result["parent_session_id"]?.stringValue.flatMap(UUID.init(uuidString:))
+                    guard let parent, parent != origin.caller.sessionID else { return result }
+                    return await tellingTheParent(result)
                 }
                 let request: ChildSpawnRequest
                 do {
@@ -68,11 +82,7 @@ func makeChildSpawnHandlers(
                 }
                 let result = try await spawn(request)
                 guard params["notify_parent"]?.boolValue == true else { return result }
-                return await MainActor.run {
-                    var told = result
-                    tellParentOfTakeover(&told, notify: notifyAgent)
-                    return told
-                }
+                return await tellingTheParent(result)
             }
         },
     ]

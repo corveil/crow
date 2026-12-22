@@ -314,6 +314,22 @@ struct IssueTrackerSecondPRPassTests {
         #expect(state.prOffers.isEmpty)
     }
 
+    /// A poll reads its config, then fetches; `crow flag off
+    /// threads.children` lands during the fetch and drops the offers. The
+    /// apply takes the flags as they are then, so it doesn't bring them back.
+    @Test func aTrialTurnedOffDuringTheFetchStaysOff() {
+        let (tracker, state, _) = Self.harness()
+        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true))
+        let polled = Self.config(on: true)
+        let now = Self.config(on: false)
+        SecondPROffers.dropUnlessTrialOn(now, appState: state)
+        #expect(state.prOffers.isEmpty)
+        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: IssueTracker.withCurrentFlags(polled, current: now))
+        #expect(state.prOffers.isEmpty)
+        // An unreadable config keeps the poll's own copy.
+        #expect(IssueTracker.withCurrentFlags(polled, current: nil) == polled)
+    }
+
     @Test func onceAChildHoldsThePRTheOfferGoes() {
         let (tracker, state, _) = Self.harness()
         tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true))
