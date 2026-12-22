@@ -166,6 +166,12 @@ struct AgentRuntimeStatusTests {
     static let versions = AgentRuntimeVersions(
         protocolVersion: 1, sdkVersion: "0.3.332", claudeCodeVersion: "2.1.332", nodeMin: "18.14.0")
     static let bundle = AgentRuntimeBundle(directory: URL(fileURLWithPath: "/crowd/agent-runtime"), versions: versions)
+    /// A bundle whose runner starts Codex too (crow#1872).
+    static let codexBundle = AgentRuntimeBundle(
+        directory: URL(fileURLWithPath: "/crowd/agent-runtime"),
+        versions: AgentRuntimeVersions(
+            protocolVersion: 1, sdkVersion: "0.3.332", claudeCodeVersion: "2.1.332", nodeMin: "18.14.0",
+            harnesses: ["claude", "codex"]))
 
     private func host(
         bundle: Result<AgentRuntimeBundle, AgentRuntimeBundle.LoadError> = .success(bundle),
@@ -254,12 +260,38 @@ struct AgentRuntimeStatusTests {
         #expect(older.codexFloor == AgentRuntimeHost.codexMinimum)
     }
 
+    /// crow#1872 review: the build writes the runner's `--check` list into
+    /// versions.json, and new-session and the host check read it from there.
+    @Test("versions.json's harnesses decode; a bundle that names none, or no bundle, runs Claude only")
+    func runnerHarnesses() throws {
+        let json = AgentRuntimeBundleTests.versionsJSON
+            .replacingOccurrences(of: "\"node_min\"", with: "\"harnesses\": [\"claude\", \"codex\"], \"node_min\"")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("crow-agent-runtime-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try "#!/usr/bin/env node\n".write(to: dir.appendingPathComponent("agent-runtime.mjs"), atomically: true, encoding: .utf8)
+        try json.write(to: dir.appendingPathComponent("versions.json"), atomically: true, encoding: .utf8)
+        let loaded = AgentRuntimeBundle.load(directory: dir)
+        #expect(try loaded.get().versions.harnesses == ["claude", "codex"])
+        #expect(AgentRuntimeBundle.runnerHarnesses(loaded) == ["claude", "codex"])
+        let status = AgentRuntimeBundle.status(loaded)
+        #expect(status.harnesses == ["claude", "codex"] && status.runs(.codex))
+
+        let older = AgentRuntimeBundle(directory: dir, versions: Self.versions)
+        #expect(older.versions.harnesses == nil)
+        #expect(AgentRuntimeBundle.runnerHarnesses(.success(older)) == ["claude"])
+        #expect(!AgentRuntimeBundle.status(.success(older)).runs(.codex))
+        #expect(AgentRuntimeBundle.runnerHarnesses(.failure(.missing)) == ["claude"])
+    }
+
     @Test("Codex beside Claude Code: checked within 20 s, reported in the log line and the payload")
     func codexBesideClaude() async throws {
         let calls = Calls()
         let lines = Lines()
         let service = AgentRuntimeStatusService(
-            host: host(codex: "/Users/op/.local/bin/codex", calls: calls), log: { lines.add($0) })
+            host: host(bundle: .success(Self.codexBundle), codex: "/Users/op/.local/bin/codex", calls: calls),
+            log: { lines.add($0) })
         let status = await service.status()
         #expect(status.ready && status.ready(for: .claude) && status.ready(for: .codex))
         #expect(status.codex.version == "0.171.0" && status.codex.ok)
@@ -281,7 +313,7 @@ struct AgentRuntimeStatusTests {
     func codexWithoutClaude() async {
         let lines = Lines()
         let status = await AgentRuntimeStatusService(
-            host: host(claude: nil, codex: "/opt/codex"), log: { lines.add($0) }).status()
+            host: host(bundle: .success(Self.codexBundle), claude: nil, codex: "/opt/codex"), log: { lines.add($0) }).status()
         #expect(status.ready)
         #expect(status.ready(for: .codex) && !status.ready(for: .claude))
         #expect(status.problems.isEmpty)
@@ -294,7 +326,8 @@ struct AgentRuntimeStatusTests {
     @Test("A Codex below the floor is found but can't run, and says so; Claude Code still runs")
     func codexTooOld() async {
         let status = await AgentRuntimeStatusService(
-            host: host(codex: "/opt/codex", codexVersion: "codex-cli 0.160.0\n"), log: { _ in }).status()
+            host: host(bundle: .success(Self.codexBundle), codex: "/opt/codex", codexVersion: "codex-cli 0.160.0\n"),
+            log: { _ in }).status()
         #expect(status.ready && !status.ready(for: .codex))
         #expect(status.codex.found && !status.codex.ok)
         #expect(status.codex.problem?.contains("0.160.0 is older than 0.171.0") == true)
@@ -302,10 +335,43 @@ struct AgentRuntimeStatusTests {
         // Found but unusable while Claude Code runs: a warning, not a problem.
         #expect(status.warnings.contains { $0.contains("0.160.0") })
 
-        let noCodex = await AgentRuntimeStatusService(host: host(), log: { _ in }).status()
+        let noCodex = await AgentRuntimeStatusService(host: host(bundle: .success(Self.codexBundle)), log: { _ in }).status()
         #expect(!noCodex.codex.found)
         #expect(noCodex.problems(for: .codex).contains { $0.contains("`codex`") })
         #expect(noCodex.warnings.isEmpty)
+    }
+
+    /// crow#1872 review: until the bundle's runner starts Codex (crow#1870),
+    /// a working `codex` on the host doesn't make Codex ready, and the status
+    /// says why instead of listing Codex as runnable.
+    @Test("A runner that starts Claude only: an installed Codex isn't ready, and the status says why")
+    func codexWithAClaudeOnlyRunner() async throws {
+        let lines = Lines()
+        let refusal = "This Crow's SDK runtime runner can't start codex (it runs claude)."
+        let status = await AgentRuntimeStatusService(
+            host: host(codex: "/opt/codex"), log: { lines.add($0) }).status()
+        #expect(status.ready && status.ready(for: .claude) && !status.ready(for: .codex))
+        #expect(status.codex.ok)
+        #expect(status.problems(for: .codex) == [refusal])
+        #expect(status.warnings == [refusal])
+        #expect(lines.all == [
+            "Agent SDK runtime ready: protocol 1, SDK 0.3.332, Node v22.11.0, Claude Code 2.1.332, Codex 0.171.0. "
+                + "Warning: " + refusal,
+        ])
+        let json = status.json
+        #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(false)]))
+        #expect(try #require(json["bundle"]?.objectValue)["harnesses"] == .null)
+
+        // Codex and no Claude Code: nothing can run.
+        let codexOnly = await AgentRuntimeStatusService(
+            host: host(claude: nil, codex: "/opt/codex"), log: { _ in }).status()
+        #expect(!codexOnly.ready)
+        #expect(codexOnly.problems.contains(refusal))
+
+        let listed = await AgentRuntimeStatusService(
+            host: host(bundle: .success(Self.codexBundle), codex: "/opt/codex"), log: { _ in }).status()
+        #expect(try #require(listed.json["bundle"]?.objectValue)["harnesses"]
+            == .array([.string("claude"), .string("codex")]))
     }
 
     @Test("Cached until refresh; concurrent asks share one check; the log repeats only on change")

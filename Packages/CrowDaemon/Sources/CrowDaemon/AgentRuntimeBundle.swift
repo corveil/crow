@@ -17,10 +17,13 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
     /// The oldest Codex its app-server client accepts (`CODEX_VERSION_FLOOR`
     /// in `codex-app-server.mjs`, crow#1872). Nil in a bundle built before it.
     var codexMin: String?
+    /// The harnesses its runner starts, as `agent-runner.mjs --check` lists
+    /// them (crow#1872). Nil in a bundle built before it: Claude only.
+    var harnesses: [String]?
 
     init(
         protocolVersion: Int, sdkVersion: String, claudeCodeVersion: String, nodeMin: String,
-        runnerProtocol: Int? = nil, codexMin: String? = nil
+        runnerProtocol: Int? = nil, codexMin: String? = nil, harnesses: [String]? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.sdkVersion = sdkVersion
@@ -28,6 +31,7 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
         self.nodeMin = nodeMin
         self.runnerProtocol = runnerProtocol
         self.codexMin = codexMin
+        self.harnesses = harnesses
     }
 
     enum CodingKeys: String, CodingKey {
@@ -37,6 +41,7 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
         case nodeMin = "node_min"
         case runnerProtocol = "runner_protocol"
         case codexMin = "codex_min"
+        case harnesses
     }
 
     /// The oldest Codex the host check accepts: ADR 0042's floor
@@ -127,6 +132,13 @@ struct AgentRuntimeBundle: Sendable, Equatable {
         load(directory: directory(env: env))
     }
 
+    /// The harnesses the runner of the bundle `loaded` starts (crow#1872),
+    /// for `new-session`'s runtime choice: its `versions.json` list, or what
+    /// every runner starts (Claude) when it names none or there is no bundle.
+    static func runnerHarnesses(_ loaded: Result<AgentRuntimeBundle, LoadError>) -> [String] {
+        AgentRuntimeHarness.runnerHarnesses(try? loaded.get().versions.harnesses)
+    }
+
     /// The bundle half of `agent-runtime-status`.
     static func status(_ loaded: Result<AgentRuntimeBundle, LoadError>) -> AgentRuntimeBundleStatus {
         switch loaded {
@@ -135,7 +147,7 @@ struct AgentRuntimeBundle: Sendable, Equatable {
             return AgentRuntimeBundleStatus(
                 present: true, protocolVersion: v.protocolVersion, sdkVersion: v.sdkVersion,
                 claudeCodeVersion: v.claudeCodeVersion, nodeMin: v.nodeMin, codexMin: v.codexMin,
-                problem: bundle.problem)
+                harnesses: v.harnesses, problem: bundle.problem)
         case .failure(let error):
             return AgentRuntimeBundleStatus(present: false, problem: error.description)
         }

@@ -45,7 +45,8 @@ func makeSessionHandlers(
     tracker: IssueTracker?,
     sessionService: SessionService?,
     autoRespond: AutoRespondCoordinator?,
-    agentRuntime: (any AgentRuntimeControl)? = nil
+    agentRuntime: (any AgentRuntimeControl)? = nil,
+    runnerHarnesses: @escaping @Sendable () -> [String] = { AgentRuntimeHarness.olderRunner }
 ) -> [String: CommandRouter.Handler] {
     // The explicit annotation is load-bearing, not decoration: a large
     // dictionary of closures without a contextual type blows Swift's
@@ -101,6 +102,9 @@ func makeSessionHandlers(
             // Read once, off the main actor, as `list-sessions` does.
             let config = ConfigStore.loadConfig(devRoot: devRoot)
             let sdkRuntime = config?.sdkRuntime ?? SDKRuntimeSettings()
+            // What this Crow's runner starts (crow#1872), so neither the
+            // default nor an explicit `sdk` makes a session no runner can run.
+            let harnesses = runnerHarnesses()
             // The session `crow new-session` ran in (crow#1820): setup.sh's
             // caller is the Manager whose agent ran /crow-workspace.
             let caller = SessionLineage.callerID(params["from_session"]?.stringValue)
@@ -115,7 +119,7 @@ func makeSessionHandlers(
                 let runtime: AgentRuntime
                 do {
                     runtime = try sdkRuntime.newSessionRuntime(
-                        requested: requestedRuntime, kind: .work, agent: agentKind)
+                        requested: requestedRuntime, kind: .work, agent: agentKind, runnerHarnesses: harnesses)
                 } catch {
                     throw DaemonRPCError.applicationError(error.localizedDescription)
                 }

@@ -46,13 +46,19 @@ struct SDKSessionLaunchTests {
     }
 
     @MainActor
-    private func harness(_ sdkRuntime: SDKRuntimeSettings?, defaultAgent: AgentKind = .claudeCode) throws -> Harness {
+    /// `runnerHarnesses`: what this Crow's bundled runner starts (crow#1872).
+    /// The default is a runner built before Codex: Claude only.
+    private func harness(
+        _ sdkRuntime: SDKRuntimeSettings?, defaultAgent: AgentKind = .claudeCode,
+        runnerHarnesses: [String] = AgentRuntimeHarness.olderRunner
+    ) throws -> Harness {
         AgentRegistry.shared.register(ClaudeCodeAgent())
         let appState = AppState()
         appState.defaultAgentKind = defaultAgent
         let store = JSONStore.temporary()
         let router = makeCommandRouter(
-            appState: appState, store: store, git: GitManager(), devRoot: try devRoot(sdkRuntime), cockpit: nil)
+            appState: appState, store: store, git: GitManager(), devRoot: try devRoot(sdkRuntime), cockpit: nil,
+            runnerHarnesses: { runnerHarnesses })
         return Harness(appState: appState, store: store, router: router)
     }
 
@@ -80,12 +86,21 @@ struct SDKSessionLaunchTests {
         let claude = try await harness(Self.on)
         #expect(await claude.create([:]).result?["agent_runtime"] == .string("sdk"))
 
-        // A Codex work session takes the default too (crow#1872).
-        let codex = try await harness(Self.on, defaultAgent: .codex)
+        // A Codex work session takes the default (crow#1872) once this Crow's
+        // runner starts Codex (crow#1870)...
+        let codex = try await harness(Self.on, defaultAgent: .codex, runnerHarnesses: ["claude", "codex"])
         let codexSession = await codex.create([:])
         #expect(codexSession.error == nil)
         #expect(codexSession.result?["agent_kind"] == .string("codex"))
         #expect(codexSession.result?["agent_runtime"] == .string("sdk"))
+
+        // ...and stays in a terminal until then: the default never moves a
+        // session to a runtime this build can't start (crow#1872 review).
+        let olderRunner = try await harness(Self.on, defaultAgent: .codex)
+        let kept = await olderRunner.create([:])
+        #expect(kept.error == nil)
+        #expect(kept.result?["agent_kind"] == .string("codex"))
+        #expect(kept.result?["agent_runtime"] == .string("terminal"))
 
         // Another agent falls back to the terminal instead of failing.
         let cursor = try await harness(Self.on, defaultAgent: .cursor)
@@ -123,7 +138,7 @@ struct SDKSessionLaunchTests {
     @Test("an explicit sdk with the Codex agent creates a Codex SDK work session")
     func explicitCodex() async throws {
         AgentRegistry.shared.register(OpenAICodexAgent())
-        let h = try await harness(SDKRuntimeSettings(enabled: true))
+        let h = try await harness(SDKRuntimeSettings(enabled: true), runnerHarnesses: ["claude", "codex"])
         let response = await h.create(["runtime": .string("sdk"), "agent_kind": .string("codex")])
         #expect(response.error == nil)
         #expect(response.result?["agent_kind"] == .string("codex"))
@@ -131,6 +146,24 @@ struct SDKSessionLaunchTests {
         let id = try #require(response.result?["session_id"]?.stringValue.flatMap(UUID.init(uuidString:)))
         let stored = try #require(h.stored.first { $0.id == id })
         #expect(stored.agentKind == .codex && stored.agentRuntime == .sdk)
+    }
+
+    /// crow#1872 review: with a runner that can't start Codex, an explicit
+    /// `--runtime sdk --agent codex` is refused before a session exists, so
+    /// setup.sh never leaves a session and worktree it can't start.
+    @Test("an explicit sdk with Codex is refused, and no session created, while the runner starts Claude only")
+    func explicitCodexRefusedByAnOlderRunner() async throws {
+        AgentRegistry.shared.register(OpenAICodexAgent())
+        let h = try await harness(SDKRuntimeSettings(enabled: true))
+        let response = await h.create(["runtime": .string("sdk"), "agent_kind": .string("codex")])
+        #expect(response.error?.code == RPCErrorCode.applicationError)
+        #expect(response.error?.message
+            == "This Crow's SDK runtime runner can't start codex (it runs claude). Create the session with --runtime terminal.")
+        #expect(await h.sessions.isEmpty)
+        #expect(h.stored.isEmpty)
+        // Claude Code is unaffected.
+        let claude = await h.create(["runtime": .string("sdk"), "agent_kind": .string("claude-code")])
+        #expect(claude.result?["agent_runtime"] == .string("sdk"))
     }
 
     // MARK: - start-review --runtime (crow#1635)

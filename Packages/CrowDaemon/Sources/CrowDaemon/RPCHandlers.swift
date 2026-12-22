@@ -68,6 +68,11 @@ func makeCommandRouter(
     // stopped runner for SDK sessions, and `start-agent` answers with an
     // application error.
     agentRuntime: (any AgentRuntimeControl)? = nil,
+    // The harnesses this Crow's runner bundle starts (crow#1872), which
+    // `new-session` reads per create. The default, Claude only, is what every
+    // runner starts and keeps a test router off the resource bundle;
+    // production reads versions.json (`AgentRuntimeBundle.runnerHarnesses`).
+    runnerHarnesses: @escaping @Sendable () -> [String] = { AgentRuntimeHarness.olderRunner },
     // The SDK runtime's event store (crow#1620): `get-agent-events` and
     // `get-agent-snapshot`. Nil: they answer with an application error.
     agentEventStore: AgentEventStore? = nil,
@@ -116,7 +121,7 @@ func makeCommandRouter(
         makeSessionHandlers(
             appState: appState, store: store, git: git, devRoot: devRoot,
             cockpit: cockpit, tracker: tracker, sessionService: sessionService,
-            autoRespond: autoRespond, agentRuntime: agentRuntime)
+            autoRespond: autoRespond, agentRuntime: agentRuntime, runnerHarnesses: runnerHarnesses)
     ) { existing, _ in existing }
     handlers.merge(
         makeBoardHandlers(

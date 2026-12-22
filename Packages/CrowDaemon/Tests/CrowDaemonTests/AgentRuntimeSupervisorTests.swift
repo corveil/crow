@@ -2830,7 +2830,9 @@ struct AgentRuntimeSupervisorTests {
         #expect(runner.frames("options").count == 1, "read once per runner")
         #expect(supervisor.cachedCatalog(session: session.id) == catalog)
         #expect(supervisor.cachedCatalog(session: other.id) == nil, "another workspace's Claude Code may offer other models")
-        #expect(supervisor.latestCatalog() == catalog, "what other sessions show until theirs is read")
+        #expect(supervisor.latestCatalog(agent: .claudeCode) == catalog, "what other sessions show until theirs is read")
+        // Only to sessions on the same agent: a Codex session never shows Claude Code's models (crow#1872).
+        #expect(supervisor.latestCatalog(agent: .codex) == nil)
     }
 
     @Test("A reset goes to the runner as null and leaves the session none; the kept list follows (crow#1631)")

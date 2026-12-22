@@ -298,10 +298,11 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         private var infos: [UUID: AgentRunnerInfo] = [:]
         private var observer: (@Sendable (UUID) -> Void)?
         /// The model catalogs read from runners (crow#1631), per session, and
-        /// the latest of any session's, which the pickers show until a
-        /// session's own is read.
+        /// the latest of any session's per agent, which the pickers show until
+        /// a session's own is read: a Codex session never shows Claude Code's
+        /// models, nor the reverse (crow#1872).
         private var catalogs: [UUID: AgentRuntimeCatalog] = [:]
-        private var latestCatalog: AgentRuntimeCatalog?
+        private var latestCatalogs: [AgentKind: AgentRuntimeCatalog] = [:]
 
         func catalog(_ id: UUID) -> AgentRuntimeCatalog? {
             lock.lock()
@@ -309,16 +310,16 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             return catalogs[id]
         }
 
-        func latest() -> AgentRuntimeCatalog? {
+        func latest(agent: AgentKind) -> AgentRuntimeCatalog? {
             lock.lock()
             defer { lock.unlock() }
-            return latestCatalog
+            return latestCatalogs[agent]
         }
 
-        func setCatalog(_ id: UUID, _ catalog: AgentRuntimeCatalog) {
+        func setCatalog(_ id: UUID, _ catalog: AgentRuntimeCatalog, agent: AgentKind) {
             lock.lock()
             catalogs[id] = catalog
-            latestCatalog = catalog
+            latestCatalogs[agent] = catalog
             lock.unlock()
         }
 
@@ -514,7 +515,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         try await inOrder(session) { try await self.catalogNow(session) }
     }
 
-    nonisolated func latestCatalog() -> AgentRuntimeCatalog? { board.latest() }
+    nonisolated func latestCatalog(agent: AgentKind) -> AgentRuntimeCatalog? { board.latest(agent: agent) }
 
     nonisolated func cachedCatalog(session: UUID) -> AgentRuntimeCatalog? {
         board.catalog(session)
@@ -1085,11 +1086,12 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     /// can (crow#1872). A runner older than crow#1868 lists no harnesses and
     /// starts Claude only.
     static func harnessRefusal(_ harness: AgentRuntimeHarness, welcome: RunnerWelcome) -> String? {
-        let listed = welcome.harnesses ?? [AgentRuntimeHarness.claude.rawValue]
+        let listed = AgentRuntimeHarness.runnerHarnesses(welcome.harnesses)
         guard !listed.contains(harness.rawValue) else { return nil }
-        let runs = listed.isEmpty ? "none" : listed.joined(separator: ", ")
-        return "This Crow's SDK runtime runner can't start \(harness.rawValue) (it runs \(runs)). "
-            + "Update Crow, or rebuild the runtime bundle (make daemon)."
+        // The host check passed, so the bundle's versions.json listed the
+        // harness: the runner that answered is another build than it says.
+        return AgentRuntimeHarness.runnerRefusal(harness, runs: listed)
+            + " Its bundle and versions.json disagree: rebuild the runtime bundle (make daemon), or reinstall Crow."
     }
 
     /// The `start` options for `session`'s runner.
@@ -1809,7 +1811,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             model: answer["model"]?.stringValue, effort: answer["effort"]?.stringValue,
             permissionMode: answer["permission_mode"]?.stringValue)
         if slots[id] === slot { slot.catalog = catalog }
-        board.setCatalog(id, catalog)
+        let agent = await sessions.session(id)?.agentKind ?? .claudeCode
+        board.setCatalog(id, catalog, agent: agent)
         return catalog
     }
 

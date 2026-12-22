@@ -217,9 +217,11 @@ extension AgentRuntimeSupervisor {
     ) async -> Result<Tools, AgentRuntimeError> {
         let status = await service.status()
         guard status.ready(for: harness) else {
-            let what = harness == .codex ? "Codex" : harness == .claude ? "Claude Code" : harness.rawValue
-            return .failure(.refused(
-                "The SDK runtime can't run \(what) on this host: " + status.problems(for: harness).joined(separator: " ")))
+            // Claude's refusal reads as before crow#1872; another harness's
+            // names it, and may be the runner's to start rather than the host's.
+            let lead = harness == .claude
+                ? "The SDK runtime can't run on this host: " : "The SDK runtime can't start \(harness.rawValue) here: "
+            return .failure(.refused(lead + status.problems(for: harness).joined(separator: " ")))
         }
         let bundle: AgentRuntimeBundle
         switch AgentRuntimeBundle.load() {

@@ -75,13 +75,13 @@ func makeEngineAgentComposerHandlers(
             }
             let info = runtime?.runnerInfo(session: sessionID) ?? .stopped
             // This session's own list ("live"), read from its runner when it
-            // runs; else the list another session's runner reported last
-            // ("cached"), to show until this one's is known.
+            // runs; else the list another runner of the same agent reported
+            // last ("cached"), to show until this one's is known.
             var source = "none"
             var catalog = await sessionAgentCatalog(sessionID, runtime: runtime)
             if catalog != nil {
                 source = "live"
-            } else if let shared = runtime?.latestCatalog() {
+            } else if let shared = runtime?.latestCatalog(agent: session.agentKind) {
                 // Its models only: the model and effort it names are another
                 // session's.
                 catalog = AgentRuntimeCatalog(models: shared.models)
@@ -156,7 +156,7 @@ func makeEngineAgentComposerHandlers(
                 "applied": .string(receipt.applied.rawValue),
                 "checked": .bool(!unchecked),
             ]
-            if unchecked { out["warning"] = .string(agentOptionsUncheckedWarning) }
+            if unchecked { out["warning"] = .string(agentOptionsUncheckedWarning(agent: updated.agentKind)) }
             if let note { out["note"] = .string(note) }
             return out
         },
@@ -164,9 +164,13 @@ func makeEngineAgentComposerHandlers(
     return handlers
 }
 
-/// What `set-agent-options` says when it couldn't check a change.
-let agentOptionsUncheckedWarning =
-    "Saved without checking: this session's Claude Code isn't running, so the models, effort levels and modes it offers aren't known yet."
+/// What `set-agent-options` says when it couldn't check a change, naming the
+/// session's own agent (crow#1872).
+func agentOptionsUncheckedWarning(agent: AgentKind) -> String {
+    let name = agent == .codex ? "Codex" : agent == .claudeCode ? "Claude Code" : agent.rawValue
+    return "Saved without checking: this session's \(name) isn't running, so the models, effort levels "
+        + "and modes it offers aren't known yet."
+}
 
 /// Why a model change put the session's effort back to the default.
 func agentEffortResetNote(effort: String, model: AgentModelInfo?) -> String {

@@ -149,7 +149,9 @@ struct AgentRuntimeHostTests {
 
     @Test("Each harness is ready on its own; a host with Codex and no Claude Code runs Codex (crow#1872)")
     func readyPerHarness() {
-        let bundle = AgentRuntimeBundleStatus(present: true, protocolVersion: 1, sdkVersion: "0.3.332")
+        // A runner that starts both.
+        let bundle = AgentRuntimeBundleStatus(
+            present: true, protocolVersion: 1, sdkVersion: "0.3.332", harnesses: ["claude", "codex"])
         let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
         let noClaude = AgentRuntimeComponentStatus(found: false, ok: false, problem: "no claude")
         let oldCodex = AgentRuntimeComponentStatus(found: true, version: "0.160.0", ok: false, problem: "old codex")
@@ -185,5 +187,36 @@ struct AgentRuntimeHostTests {
         #expect(noBundle.problems(for: .codex) == ["bundle missing"])
         #expect(!codexOnly.ready(for: .unknown("opencode")))
         #expect(codexOnly.problems(for: .unknown("opencode")) == ["The SDK runtime doesn't run opencode."])
+    }
+
+    /// crow#1872 review: a Codex on the host is no use while the bundle's
+    /// runner can't start it, so the status says Codex can't run, and why.
+    @Test("A runner that starts Claude only keeps Codex from being ready, whatever the host's codex")
+    func runnerHarnessesGateTheHost() {
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        let noClaude = AgentRuntimeComponentStatus(found: false, ok: false, problem: "no claude")
+        let refusal = "This Crow's SDK runtime runner can't start codex (it runs claude)."
+        #expect(AgentRuntimeHarness.runnerRefusal(.codex, runs: ["claude"]) == refusal)
+
+        // A bundle built before crow#1872 names none: claude only.
+        for listed in [nil, ["claude"]] as [[String]?] {
+            let bundle = AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: listed)
+            #expect(bundle.runnerHarnesses == ["claude"])
+            #expect(bundle.runs(.claude) && !bundle.runs(.codex))
+
+            let both = AgentRuntimeStatus(bundle: bundle, node: ok, claude: ok, codex: ok)
+            #expect(both.ready && both.ready(for: .claude) && !both.ready(for: .codex))
+            #expect(both.problems(for: .codex) == [refusal])
+            // An installed Codex that can't run yet is a warning beside Claude Code.
+            #expect(both.warnings == [refusal])
+
+            let codexOnly = AgentRuntimeStatus(bundle: bundle, node: ok, claude: noClaude, codex: ok)
+            #expect(!codexOnly.ready)
+            #expect(codexOnly.problems == ["no claude", refusal])
+        }
+        // A bundle that is missing says only that.
+        let missing = AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: false, problem: "bundle missing"), node: ok, claude: ok, codex: ok)
+        #expect(missing.problems(for: .codex) == ["bundle missing"])
     }
 }

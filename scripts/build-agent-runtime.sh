@@ -10,7 +10,8 @@
 #   agent-runner.mjs          runner.mjs, the detached runner (crow#1618), bundled
 #                             the same way
 #   versions.json             protocol, runner_protocol, sdk_version,
-#                             claude_code_version, node_min, codex_min
+#                             claude_code_version, node_min, codex_min, and
+#                             harnesses (what the built runner's --check lists)
 #   THIRD_PARTY_LICENSES/     the licence file of every third-party package in
 #                             the bundle, copied from node_modules
 #
@@ -120,6 +121,28 @@ agent_runtime_codex_min() {
     if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(m.CODEX_VERSION_FLOOR || "")) { console.error("codex-app-server.mjs exports no X.Y.Z CODEX_VERSION_FLOOR"); process.exit(1); }
     process.stdout.write(m.CODEX_VERSION_FLOOR);
   ' "$1/codex-app-server.mjs"
+}
+
+# The harnesses the built runner starts, as a JSON array, from what
+# `<stage>/agent-runner.mjs --check` says (crow#1872): crowd gives a session the
+# SDK runtime by default only when its harness is listed. Prints nothing when
+# the runner can't say (it fails, or names none, as one older than crow#1872
+# does); `versions.json` then has no `harnesses`, which crowd reads as claude.
+agent_runtime_runner_harnesses() {
+  node -e '
+    const { execFileSync } = require("child_process");
+    let out = "";
+    try {
+      out = execFileSync(process.execPath, [process.argv[1], "--check"],
+        { encoding: "utf8", timeout: 20000, stdio: ["ignore", "pipe", "ignore"] });
+    } catch (_) { process.exit(0); }
+    let hello = null;
+    try { hello = JSON.parse(out.split("\n")[0]); } catch (_) { process.exit(0); }
+    const list = hello && hello.harnesses;
+    if (Array.isArray(list) && list.length && list.every((h) => typeof h === "string" && /^[a-z][a-z0-9_-]*$/.test(h))) {
+      process.stdout.write(JSON.stringify(list));
+    }
+  ' "$1/agent-runner.mjs"
 }
 
 # One line per third-party package in the bundle: its directory under
@@ -250,7 +273,7 @@ agent_runtime_smoke() {
 agent_runtime_bundle() {
   local src=$1 stage=$2
   local sdk_json="$src/node_modules/$AGENT_RUNTIME_SDK/package.json"
-  local sdk_version claude_code_version node_min protocol runner_protocol codex_min entry out
+  local sdk_version claude_code_version node_min protocol runner_protocol codex_min harnesses entry out
   sdk_version="$(agent_runtime_package_field "$sdk_json" version)"
   claude_code_version="$(agent_runtime_package_field "$sdk_json" claudeCodeVersion)"
   node_min="$(agent_runtime_node_min "$src")"
@@ -273,13 +296,16 @@ agent_runtime_bundle() {
     rm -f "$stage/.metafile.json"
   done
 
+  harnesses="$(agent_runtime_runner_harnesses "$stage")"
   node -e '
-    const [protocol, runnerProtocol, sdk, claude, nodeMin, codexMin] = process.argv.slice(1);
+    const [protocol, runnerProtocol, sdk, claude, nodeMin, codexMin, harnesses] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({
       protocol: Number(protocol), runner_protocol: Number(runnerProtocol),
       sdk_version: sdk, claude_code_version: claude, node_min: nodeMin, codex_min: codexMin,
+      harnesses: harnesses ? JSON.parse(harnesses) : undefined,
     }, null, 2) + "\n");
-  ' "$protocol" "$runner_protocol" "$sdk_version" "$claude_code_version" "$node_min" "$codex_min" > "$stage/versions.json"
+  ' "$protocol" "$runner_protocol" "$sdk_version" "$claude_code_version" "$node_min" "$codex_min" "$harnesses" \
+    > "$stage/versions.json"
 
   agent_runtime_require_no_macho "$stage"
 

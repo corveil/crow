@@ -1703,4 +1703,6 @@ test('runner.mjs --check says hello and exits', async () => {
   assert.equal(hello.role, 'runner');
   assert.equal(hello.protocol, PROTOCOL_VERSION);
   assert.equal(hello.runner_protocol, RUNNER_PROTOCOL_VERSION);
+  // The harnesses it starts, which the build writes into versions.json (crow#1872).
+  assert.deepEqual(hello.harnesses, ['claude']);
 });

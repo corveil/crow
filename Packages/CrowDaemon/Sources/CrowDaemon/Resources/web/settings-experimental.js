@@ -214,19 +214,31 @@
       // Codex (crow#1872): a host needs Claude Code or Codex, not both.
       const x = (s && s.codex) || {};
       const ready = !!(s && s.ready);
-      const anyHarness = !!(c.ok || x.ok);
+      // What the bundle's runner starts (crow#1872 review): its list, or
+      // Claude only for a bundle that names none. A harness runs here when
+      // its binary passes and the runner starts it, as crowd judges it.
+      const runs = Array.isArray(b.harnesses) ? b.harnesses : ['claude'];
+      const harnesses = [[c, 'claude'], [x, 'codex']];
+      const usable = (h, name) => !!h.ok && runs.indexOf(name) >= 0;
+      const problemOf = (h, name) => h.problem || (b.present && runs.indexOf(name) < 0
+        ? "This Crow's SDK runtime runner can't start " + name
+          + ' (it runs ' + (runs.length ? runs.join(', ') : 'none') + ').'
+        : null);
+      const anyHarness = harnesses.some(([h, name]) => usable(h, name));
       // As crowd's own problems/warnings: a harness's problem blocks only
       // when neither runs, and Codex's only once it is found.
-      const harnessProblems = anyHarness ? [] : [c.problem, x.found ? x.problem : null];
+      const harnessProblems = anyHarness ? [] : [problemOf(c, 'claude'), x.found ? problemOf(x, 'codex') : null];
       const problems = [b.problem, n.problem].concat(harnessProblems).filter(Boolean);
       rtState.textContent = ready ? 'Ready' : 'Not ready' + (problems.length ? ': ' + problems.join(' ') : '.');
       rtState.className = 'st-runtime-state ' + (ready ? 'st-runtime-ready' : 'st-runtime-notready');
-      const unusable = anyHarness ? [c, x].filter((h) => h.found && !h.ok).map((h) => h.problem) : [];
+      const unusable = anyHarness
+        ? harnesses.filter(([h, name]) => h.found && !usable(h, name)).map(([h, name]) => problemOf(h, name))
+        : [];
       const warnings = [n.warning, c.warning, x.warning].concat(unusable).filter(Boolean);
       rtWarn.textContent = warnings.join(' ');
       rtWarn.hidden = warnings.length === 0;
       // Red only when it is found but can't run, or when no harness runs.
-      const harnessOk = (h) => (h.ok ? true : (h.found || !anyHarness ? false : null));
+      const harnessOk = (h, name) => (usable(h, name) ? true : (h.found || !anyHarness ? false : null));
 
       rtRows.textContent = '';
       rtRow('Bundle', b.present ? 'protocol ' + b.protocol : 'missing', !!b.present && !b.problem);
@@ -236,8 +248,8 @@
       }
       rtRow('Node', (n.version || (n.found ? 'no version' : 'not found'))
         + (b.node_min ? ' (needs ' + b.node_min + ' or newer)' : ''), !!n.ok);
-      rtRow('Claude Code', c.version || (c.found ? 'no version' : 'not found'), harnessOk(c));
-      rtRow('Codex', x.version || (x.found ? 'no version' : 'not found'), harnessOk(x));
+      rtRow('Claude Code', c.version || (c.found ? 'no version' : 'not found'), harnessOk(c, 'claude'));
+      rtRow('Codex', x.version || (x.found ? 'no version' : 'not found'), harnessOk(x, 'codex'));
     }
 
     function loadRuntime(refresh) {

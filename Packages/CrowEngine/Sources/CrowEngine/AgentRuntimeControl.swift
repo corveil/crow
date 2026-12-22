@@ -642,11 +642,12 @@ public protocol AgentRuntimeControl: AnyObject, Sendable {
     /// The catalog this session's runner reported, without asking it again.
     /// Nil until one has. Only this list may refuse an option.
     func cachedCatalog(session: UUID) -> AgentRuntimeCatalog?
-    /// The catalog any session's runner reported last: what the pickers
-    /// show until this session's own is known. Never used to refuse an
-    /// option, since another workspace's Claude Code (another account or
-    /// gateway) may offer other models.
-    func latestCatalog() -> AgentRuntimeCatalog?
+    /// The catalog the runner of any session on `agent` reported last: what
+    /// the pickers show until this session's own is known. Only the same
+    /// agent's, so a Codex session never offers Claude Code's models
+    /// (crow#1872). Never used to refuse an option, since another
+    /// workspace's agent (another account or gateway) may offer other models.
+    func latestCatalog(agent: AgentKind) -> AgentRuntimeCatalog?
     /// Stop the runner. When it returns, no process holds the conversation's
     /// transcript, so the session can resume it elsewhere.
     func stop(session: UUID, reason: String) async throws
@@ -671,7 +672,7 @@ extension AgentRuntimeControl {
     }
 
     /// No other session's catalog to show.
-    public func latestCatalog() -> AgentRuntimeCatalog? { nil }
+    public func latestCatalog(agent: AgentKind) -> AgentRuntimeCatalog? { nil }
 
     /// A runtime that can't stop a task.
     public func stopTask(session: UUID, taskID: String?, commandID: String) async throws -> [AgentTaskStopOutcome] {

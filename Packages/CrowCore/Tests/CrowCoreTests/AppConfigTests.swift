@@ -1798,6 +1798,32 @@ import Testing
     #expect(AgentRuntimeHarness(agent: .codex) == .codex)
 }
 
+/// crow#1872 review: a Codex work session takes the SDK default, or an
+/// explicit `sdk`, only when this Crow's runner starts Codex. Until then the
+/// default keeps it in a terminal, and an explicit `sdk` is refused before
+/// anything is created. Claude Code is never held back.
+@Test func sdkRuntimeWaitsForARunnerThatStartsTheAgent() throws {
+    let on = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk])
+    let claudeOnly = ["claude"], both = ["claude", "codex"]
+
+    #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: .codex, runnerHarnesses: claudeOnly) == .terminal)
+    #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: .codex, runnerHarnesses: both) == .sdk)
+    #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: .claudeCode, runnerHarnesses: claudeOnly) == .sdk)
+    #expect(throws: SDKRuntimeSettings.Refusal.runnerLacksHarness(.codex, runs: claudeOnly)) {
+        try on.newSessionRuntime(requested: .sdk, kind: .work, agent: .codex, runnerHarnesses: claudeOnly)
+    }
+    #expect(try on.newSessionRuntime(requested: .sdk, kind: .work, agent: .codex, runnerHarnesses: both) == .sdk)
+    #expect(try on.newSessionRuntime(requested: .terminal, kind: .work, agent: .codex, runnerHarnesses: claudeOnly) == .terminal)
+    // Nil: no runner check, for the callers that create Claude Code sessions only.
+    #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: .codex) == .sdk)
+    let message = SDKRuntimeSettings.Refusal.runnerLacksHarness(.codex, runs: claudeOnly).localizedDescription
+    #expect(message == "This Crow's SDK runtime runner can't start codex (it runs claude). Create the session with --runtime terminal.")
+    // The other refusals still come first.
+    #expect(throws: SDKRuntimeSettings.Refusal.flagOff) {
+        try SDKRuntimeSettings().newSessionRuntime(requested: .sdk, kind: .work, agent: .codex, runnerHarnesses: claudeOnly)
+    }
+}
+
 /// A review's runtime (#1635) resolves like a work session's, from
 /// `byKind.review`: an explicit choice wins, an explicit `sdk` the review
 /// can't use is refused, and the default never fails a kickoff.

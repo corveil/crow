@@ -80,12 +80,17 @@ public struct AgentRuntimeBundleStatus: Sendable, Equatable {
     /// The oldest Codex the bundle's app-server client accepts
     /// (`CODEX_VERSION_FLOOR`, crow#1872). Nil from a bundle built before it.
     public var codexMin: String?
+    /// The harnesses the bundle's runner starts, as its `--check` lists them
+    /// (crow#1872). Nil from a bundle built before it, whose runner starts
+    /// Claude only (``runs(_:)``).
+    public var harnesses: [String]?
     /// Why the bundle can't be used ("bundle missing", a protocol mismatch).
     public var problem: String?
 
     public init(
         present: Bool, protocolVersion: Int? = nil, sdkVersion: String? = nil,
-        claudeCodeVersion: String? = nil, nodeMin: String? = nil, codexMin: String? = nil, problem: String? = nil
+        claudeCodeVersion: String? = nil, nodeMin: String? = nil, codexMin: String? = nil,
+        harnesses: [String]? = nil, problem: String? = nil
     ) {
         self.present = present
         self.protocolVersion = protocolVersion
@@ -93,7 +98,32 @@ public struct AgentRuntimeBundleStatus: Sendable, Equatable {
         self.claudeCodeVersion = claudeCodeVersion
         self.nodeMin = nodeMin
         self.codexMin = codexMin
+        self.harnesses = harnesses
         self.problem = problem
+    }
+
+    /// The harnesses the bundle's runner starts: its list, or `claude` for a
+    /// runner built before it named them.
+    public var runnerHarnesses: [String] { AgentRuntimeHarness.runnerHarnesses(harnesses) }
+
+    /// Whether the bundle's runner starts `harness`.
+    public func runs(_ harness: AgentRuntimeHarness) -> Bool { runnerHarnesses.contains(harness.rawValue) }
+}
+
+extension AgentRuntimeHarness {
+    /// What a runner that names no harnesses starts (one built before
+    /// crow#1868 names none in its `welcome`, before crow#1872 none in
+    /// `--check`): Claude only.
+    public static let olderRunner: [String] = [AgentRuntimeHarness.claude.rawValue]
+
+    /// A runner's harness list, or ``olderRunner`` when it names none.
+    public static func runnerHarnesses(_ listed: [String]?) -> [String] { listed ?? olderRunner }
+
+    /// Why a runner that starts `runs` can't start `harness` (crow#1872):
+    /// the host check's problem, `new-session`'s refusal and the start's.
+    public static func runnerRefusal(_ harness: AgentRuntimeHarness, runs: [String]) -> String {
+        "This Crow's SDK runtime runner can't start \(harness.rawValue) "
+            + "(it runs \(runs.isEmpty ? "none" : runs.joined(separator: ", ")))."
     }
 }
 
@@ -124,13 +154,25 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
     /// The runtime runs at least one harness here: Claude Code, or Codex. A
     /// host with Codex and no Claude Code runs Codex SDK sessions.
     /// Warnings don't count against it.
-    public var ready: Bool { baseReady && (claude.ok || codex.ok) }
+    public var ready: Bool { AgentRuntimeHarness.knownCases.contains { ready(for: $0) } }
 
-    /// The runtime can start `harness` here (crow#1872). Whether the runner
-    /// build can start it is the runner's `welcome` to say.
+    /// The runtime can start `harness` here (crow#1872): the host's binary
+    /// passes, and the bundle's runner starts it. The runner a start spawns
+    /// says so again in its `welcome`.
     public func ready(for harness: AgentRuntimeHarness) -> Bool {
         guard baseReady, let component = component(for: harness) else { return false }
-        return component.ok
+        return component.ok && bundle.runs(harness)
+    }
+
+    /// Why `harness` can't start here, its binary's problem first, then the
+    /// runner's; nil when nothing about the harness itself stops it.
+    private func harnessProblem(_ harness: AgentRuntimeHarness) -> String? {
+        guard let component = component(for: harness) else {
+            return "The SDK runtime doesn't run \(harness.rawValue)."
+        }
+        if let problem = component.problem { return problem }
+        guard bundle.present, !bundle.runs(harness) else { return nil }
+        return AgentRuntimeHarness.runnerRefusal(harness, runs: bundle.runnerHarnesses)
     }
 
     /// `harness`'s part of the status, nil for one the runtime doesn't start.
@@ -148,15 +190,15 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
     /// Codex's only when a `codex` was found: most hosts have none, and
     /// Claude Code's problem says what they need.
     public var problems: [String] {
-        let harnesses = claude.ok || codex.ok ? [] : [claude.problem, codex.found ? codex.problem : nil]
+        let none = !AgentRuntimeHarness.knownCases.contains { component(for: $0)?.ok == true && bundle.runs($0) }
+        let harnesses = none ? [harnessProblem(.claude), codex.found ? harnessProblem(.codex) : nil] : []
         return ([bundle.problem, node.problem] + harnesses).compactMap { $0 }
     }
 
     /// Why the runtime can't start `harness` here, in bundle → node →
     /// harness order: what a start's refusal says (crow#1872).
     public func problems(for harness: AgentRuntimeHarness) -> [String] {
-        let own = component(for: harness).map { $0.problem } ?? "The SDK runtime doesn't run \(harness.rawValue)."
-        return [bundle.problem, node.problem, own].compactMap { $0 }
+        [bundle.problem, node.problem, harnessProblem(harness)].compactMap { $0 }
     }
 
     /// Warnings, and the problem of a harness that was found but can't run
@@ -165,8 +207,8 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
     public var warnings: [String] {
         var out = [node.warning, claude.warning, codex.warning].compactMap { $0 }
         if ready {
-            for part in [claude, codex] where part.found && !part.ok {
-                if let problem = part.problem { out.append(problem) }
+            for harness in AgentRuntimeHarness.knownCases where component(for: harness)?.found == true {
+                if !ready(for: harness), let problem = harnessProblem(harness) { out.append(problem) }
             }
         }
         return out

@@ -605,7 +605,7 @@ struct AgentComposerRPCTests {
         f.runtime.latestCatalogValue = AgentComposerTests.catalog
         let saved = try await call(f, "set-agent-options", ["model": .string("sonnet-x"), "effort": .string("max")])
         #expect(saved["checked"] == .bool(false))
-        #expect(saved["warning"] == .string(agentOptionsUncheckedWarning))
+        #expect(saved["warning"] == .string(agentOptionsUncheckedWarning(agent: .claudeCode)))
         #expect(saved["applied"] == .string("now"))
         // A mode other than Auto needs no list.
         let mode = try await call(f, "set-agent-options", ["permission_mode": .string("acceptEdits")])
@@ -707,6 +707,38 @@ struct AgentComposerRPCTests {
                           containing: "doesn't support effort max")
         await expectError(f, "set-agent-options", ["model": .string("default"), "permission_mode": .string("auto")],
                           containing: "doesn't support Auto")
+    }
+
+    /// crow#1872: the list another session reported is shown only to sessions
+    /// on the same agent, so a Codex session never offers Claude Code's
+    /// models (and its unchecked change says Codex, not Claude Code).
+    @Test("get-agent-options shows another session's list only to a session on the same agent")
+    func cachedListFollowsTheAgent() async throws {
+        let f = try Self.fixture()
+        let codex = Session(name: "codex", kind: .work, agentKind: .codex, agentRuntime: .sdk)
+        f.base.appState.sessions.append(codex)
+        f.runtime.latestCatalogValue = AgentComposerTests.catalog
+        let params: [String: JSONValue] = ["session_id": .string(codex.id.uuidString)]
+
+        let none = try await call(f, "get-agent-options", params)
+        #expect(none["catalog"] == .string("none"))
+        #expect(none["models"] == .array([]))
+        // The Claude Code session still gets it.
+        #expect(try await call(f, "get-agent-options")["catalog"] == .string("cached"))
+
+        let codexList = AgentRuntimeCatalog(models: [
+            AgentModelInfo(value: "gpt-5.5", displayName: "GPT-5.5", supportedEffortLevels: ["low", "high"]),
+        ])
+        f.runtime.setLatestCatalog(codexList, agent: .codex)
+        let cached = try await call(f, "get-agent-options", params)
+        #expect(cached["catalog"] == .string("cached"))
+        let values = (cached["models"]?.arrayValue ?? []).compactMap { $0.objectValue?["value"]?.stringValue }
+        #expect(values == ["gpt-5.5"])
+
+        let saved = try await call(f, "set-agent-options", params.merging(["model": .string("gpt-5.5")]) { a, _ in a })
+        #expect(saved["checked"] == .bool(false))
+        #expect(saved["warning"] == .string(agentOptionsUncheckedWarning(agent: .codex)))
+        #expect(agentOptionsUncheckedWarning(agent: .codex).contains("this session's Codex isn't running"))
     }
 
     @Test("get-agent-options: the effort list follows the model, and Auto shows only for a model that has it")

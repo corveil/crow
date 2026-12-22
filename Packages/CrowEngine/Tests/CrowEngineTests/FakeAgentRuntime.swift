@@ -37,7 +37,7 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     private var _optionsReceipt = AgentOptionsReceipt(applied: .now)
     private var _catalog: AgentRuntimeCatalog?
     private var _ownCatalog: [UUID: AgentRuntimeCatalog] = [:]
-    private var _latestCatalog: AgentRuntimeCatalog?
+    private var _latestCatalogs: [AgentKind: AgentRuntimeCatalog] = [:]
     private var _onInterrupt: (@Sendable (UUID) async -> Void)?
     private var _onSend: (@Sendable (UUID) async -> Void)?
     private var _onSetOptions: (@Sendable (UUID, AgentRuntimeOptionsChange) async -> Void)?
@@ -135,10 +135,15 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
         set { locked { _catalog = newValue } }
     }
 
-    /// Another session's catalog (`latestCatalog`).
+    /// Another Claude Code session's catalog (`latestCatalog(agent:)`).
     var latestCatalogValue: AgentRuntimeCatalog? {
-        get { locked { _latestCatalog } }
-        set { locked { _latestCatalog = newValue } }
+        get { locked { _latestCatalogs[.claudeCode] } }
+        set { locked { _latestCatalogs[.claudeCode] = newValue } }
+    }
+
+    /// Another session's catalog, per agent (crow#1872).
+    func setLatestCatalog(_ catalog: AgentRuntimeCatalog?, agent: AgentKind) {
+        locked { _latestCatalogs[agent] = catalog }
     }
 
     /// Forget every session's own catalog, as after a crowd restart.
@@ -315,7 +320,7 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
 
     func cachedCatalog(session: UUID) -> AgentRuntimeCatalog? { locked { _ownCatalog[session] } }
 
-    func latestCatalog() -> AgentRuntimeCatalog? { latestCatalogValue }
+    func latestCatalog(agent: AgentKind) -> AgentRuntimeCatalog? { locked { _latestCatalogs[agent] } }
 
     func stop(session: UUID, reason: String) async throws {
         let error = locked { () -> Error? in

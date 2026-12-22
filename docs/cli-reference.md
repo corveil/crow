@@ -81,7 +81,7 @@ crow new-session --name "docs-typo-sweep" --autonomy send
 
 Returns `{"session_id": "<uuid>", "name": "...", "agent_kind": "...", "agent_runtime": "terminal"|"sdk"}`. The `isExplore` tag is what the board/sidebar "Exploring" badge reads. `setup.sh --explore` passes this flag.
 
-**The runtime.** An explicit `--runtime` wins. Without one, a work session gets `sdk` only when the SDK runtime is on (`crow agents set --sdk-runtime true`), its work runtime is `sdk` (`--work-runtime sdk`) and the session's agent is `claude-code` or `codex` (crow#1872); otherwise `terminal`. So a configured default never fails a create: with another agent it falls back to `terminal`. An explicit `--runtime sdk` is refused, and no session is created, when the SDK runtime is off ("The SDK runtime is off: crow agents set --sdk-runtime true"), when the agent is neither Claude Code nor Codex ("The SDK runtime runs Claude Code and Codex only"), or for a Manager (`new-session` creates work sessions only; a Manager on the SDK comes from [`crow create-manager --runtime sdk`](#crow-create-manager)). Creating a session starts nothing: an SDK session's agent starts with [`crow start-agent`](#crow-start-agent), a terminal session's with a managed terminal (`setup.sh` does both).
+**The runtime.** An explicit `--runtime` wins. Without one, a work session gets `sdk` only when the SDK runtime is on (`crow agents set --sdk-runtime true`), its work runtime is `sdk` (`--work-runtime sdk`), the session's agent is `claude-code` or `codex` (crow#1872), and this Crow's runner starts that agent (`bundle.harnesses` in [`crow agents runtime-status`](#crow-agents-runtime-status)); otherwise `terminal`. So a configured default never fails a create, and never puts a session on a runtime that can't start it: with another agent, or with Codex while the runner starts Claude Code only (until [crow#1870](https://github.com/corveil/crow/issues/1870)), it falls back to `terminal`. An explicit `--runtime sdk` is refused, and no session is created, when the SDK runtime is off ("The SDK runtime is off: crow agents set --sdk-runtime true"), when the agent is neither Claude Code nor Codex ("The SDK runtime runs Claude Code and Codex only"), when the runner doesn't start the agent ("This Crow's SDK runtime runner can't start codex (it runs claude). Create the session with --runtime terminal."), or for a Manager (`new-session` creates work sessions only; a Manager on the SDK comes from [`crow create-manager --runtime sdk`](#crow-create-manager)). Creating a session starts nothing: an SDK session's agent starts with [`crow start-agent`](#crow-start-agent), a terminal session's with a managed terminal (`setup.sh` does both).
 
 **The parent** (crow#1820). Run inside a Crow session, `new-session` sends `$CROW_SESSION_ID` as `from_session`, and the new session records that session as its `parent_session_id` (see [Session lineage](#session-lineage)). `setup.sh` runs `new-session` with the `CROW_SESSION_ID` of the agent that ran `/crow-workspace`: its own shell's in the full flow, and the one `crow start-work` passes to the `setup.sh` crowd runs on the fast path. So a work session a Manager sets up records that Manager.
 
@@ -1492,13 +1492,14 @@ crow agents runtime-status | jq '.bundle'
     "claude_code_version": "2.1.348",
     "node_min": "18.14.0",
     "codex_min": "0.171.0",
+    "harnesses": ["claude"],
     "problem": null
   },
   "node": { "found": true, "version": "v22.11.0", "ok": true, "warning": null, "problem": null },
   "claude": { "found": true, "version": "2.1.348", "ok": true, "warning": null, "problem": null },
   "codex": { "found": true, "version": "0.171.0", "ok": true, "warning": null, "problem": null },
   "ready": true,
-  "harnesses": { "claude": true, "codex": true }
+  "harnesses": { "claude": true, "codex": false }
 }
 ```
 
@@ -1508,7 +1509,8 @@ Notes:
 - **`node`** is `CROW_AGENT_SDK_NODE`, else the first `node` on the login-shell `PATH`, run as `node --version` (5 s limit). It must be `node_min` (18.14.0) or newer. Crow does not ship Node.
 - **`claude`** is the Claude agent's own binary (so `defaults.binaries` applies), run as `claude --version` (20 s limit). Older than 2.1.327, the oldest that reads the runtime's settings over stdin, is a `problem` and `ok: false` (crow#1759). Older than `bundle.claude_code_version` only sets `warning` and leaves `ok: true`.
 - **`codex`** is the Codex agent's own binary (`defaults.binaries` applies), run as `codex --version` (20 s limit). Older than 0.171.0, or than `bundle.codex_min` when that is newer, is a `problem` and `ok: false` (crow#1872, [ADR 0042](adr/0042-codex-on-the-sdk-runtime.md)). `bundle.codex_min` is the floor of the runner's Codex client, null in a bundle built before it.
-- **`ready`** is true when the bundle is present and speaks this `crowd`'s protocol, `node` is `ok`, and `claude` or `codex` is. **`harnesses`** says which agent's sessions this host can start: a Codex session's start is refused while `harnesses.codex` is false, a Claude Code session's while `harnesses.claude` is. A harness found but not `ok` while the other one runs is a warning in the log line, not a problem.
+- **`bundle.harnesses`** is what the bundle's runner starts, as `agent-runner.mjs --check` listed it when the bundle was built (crow#1872). `null` from a bundle built before it, whose runner starts `claude` only. No release's runner starts `codex` until [crow#1870](https://github.com/corveil/crow/issues/1870), so the example's `codex` passes and `harnesses.codex` is still false.
+- **`ready`** is true when the bundle is present and speaks this `crowd`'s protocol, `node` is `ok`, and `claude` or `codex` is `ok` and in `bundle.harnesses`. **`harnesses`** says which agent's sessions this host can start: the binary is `ok` and the runner starts it. A Codex session's start is refused while `harnesses.codex` is false, a Claude Code session's while `harnesses.claude` is. A harness found but unable to run while the other one runs is a warning in the log line, not a problem.
 - Versions only, never paths, like `agents list`.
 - `crowd` checks at startup (off the startup path; it never blocks or fails it) and again when `config.json` changes, then answers from that cache. It logs one line per distinct result: "Agent SDK runtime ready: …" or "WARNING: Agent SDK runtime not ready: …".
 

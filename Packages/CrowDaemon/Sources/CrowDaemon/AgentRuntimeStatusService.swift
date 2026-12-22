@@ -148,14 +148,18 @@ extension AgentRuntimeStatus {
                 "claude_code_version": str(bundle.claudeCodeVersion),
                 "node_min": str(bundle.nodeMin),
                 "codex_min": str(bundle.codexMin),
+                // What the bundle's runner starts (crow#1872); null from a
+                // bundle built before it, whose runner starts claude only.
+                "harnesses": bundle.harnesses.map { .array($0.map { .string($0) }) } ?? .null,
                 "problem": str(bundle.problem),
             ]),
             "node": component(node),
             "claude": component(claude),
             "codex": component(codex),
             "ready": .bool(ready),
-            // Which harnesses this host can start (crow#1872). Whether the
-            // runner build can start one is its welcome's to say, at start.
+            // Which harnesses this host can start (crow#1872): the binary
+            // passes and the bundle's runner starts it. The runner a start
+            // spawns says so again in its welcome.
             "harnesses": .object([
                 AgentRuntimeHarness.claude.rawValue: .bool(ready(for: .claude)),
                 AgentRuntimeHarness.codex.rawValue: .bool(ready(for: .codex)),

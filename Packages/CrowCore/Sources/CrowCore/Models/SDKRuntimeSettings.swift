@@ -89,6 +89,9 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
         /// An agent the SDK runs, but not for this kind of session yet
         /// (crow#1872): a Codex review, job or Manager.
         case unsupportedAgentKind(AgentKind, SessionKind)
+        /// An agent this Crow's runner doesn't start (crow#1872): the runner
+        /// bundle's harness list, from `versions.json`, doesn't name it.
+        case runnerLacksHarness(AgentRuntimeHarness, runs: [String])
 
         public var errorDescription: String? {
             switch self {
@@ -100,6 +103,9 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
                 "The SDK runtime runs \(SDKRuntimeSettings.supportedAgentsDescription) only; this session's agent is \(agent.rawValue)."
             case .unsupportedAgentKind(let agent, let kind):
                 "The SDK runtime runs \(agent.rawValue) for \(Self.kinds(agent)) only in this release, not \(kind.rawValue) sessions."
+            case .runnerLacksHarness(let harness, let runs):
+                AgentRuntimeHarness.runnerRefusal(harness, runs: runs)
+                    + " Create the session with --runtime terminal."
             }
         }
 
@@ -125,18 +131,31 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     /// that kind (``supports(agent:kind:)``: Claude Code, or Codex for a work
     /// session, crow#1872): a config default never fails a create, so a
     /// session on any other agent gets `.terminal`.
+    ///
+    /// `runnerHarnesses`, the harnesses this Crow's runner bundle starts
+    /// (`versions.json`), holds the SDK back from an agent the runner can't
+    /// start yet, so a configured default never moves a session off a
+    /// terminal that works (crow#1872: Codex, until its runner lands). Nil
+    /// skips that check; a caller that creates only Claude Code sessions
+    /// passes none, since every runner starts Claude.
     public func newSessionRuntime(
-        requested: AgentRuntime?, kind: SessionKind, agent: AgentKind
+        requested: AgentRuntime?, kind: SessionKind, agent: AgentKind, runnerHarnesses: [String]? = nil
     ) throws -> AgentRuntime {
+        let runnerLacks: Refusal? = runnerHarnesses.flatMap { runs in
+            guard let harness = AgentRuntimeHarness(agent: agent), !runs.contains(harness.rawValue) else { return nil }
+            return .runnerLacksHarness(harness, runs: runs)
+        }
         switch requested {
         case .terminal:
             return .terminal
         case .sdk:
             guard enabled else { throw Refusal.flagOff }
             if let refusal = Self.refusal(agent: agent, kind: kind) { throw refusal }
+            if let runnerLacks { throw runnerLacks }
             return .sdk
         case nil:
-            return Self.supports(agent: agent, kind: kind) ? runtime(for: kind) : .terminal
+            guard Self.supports(agent: agent, kind: kind), runnerLacks == nil else { return .terminal }
+            return runtime(for: kind)
         }
     }
 
