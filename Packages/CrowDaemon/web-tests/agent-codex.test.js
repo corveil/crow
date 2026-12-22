@@ -600,8 +600,57 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     T.click(card2.querySelector('[data-decision="accept"]'));
     await settle();
     const sent2 = T.called('approve').pop().params.answers;
-    eq('an untouched field sends what it shows', sent2, { title: ['Sidebar bug'], labels: ['bug'], note: ['please triage'], urgent: ['No'] });
-    eq('which is its default', formContent(schema, sent2).content, formContent(schema, { title: 'Sidebar bug' }).content);
+    eq('a field that holds its default is left out, for the runner to send the server\'s own', sent2, { title: ['Sidebar bug'] });
+    eq('which is what the card showed', formContent(schema, sent2).content,
+      { title: 'Sidebar bug', labels: ['bug'], note: 'please triage', urgent: false });
+    eq('and the settled card lists it, before the runner\'s record arrives',
+      [...T2body(T, req2).querySelectorAll('.agent-request-question')].map(reqField),
+      [['Title', 'Sidebar bug'], ['labels', 'bug'], ['note', 'please triage'], ['urgent', 'No']]);
+
+    // A default no typed answer carries as it is (crow#1873 review): "" and
+    // "  - " are trimmed away as answers, and a line break needs a box that
+    // keeps it. Untouched, each goes out exactly as the server gave it, and a
+    // required field whose default is "" can be approved.
+    const odd = { type: 'object', required: ['note'], properties: {
+      note: { type: 'string', default: '' },
+      memo: { type: 'string', default: '' },
+      pad: { type: 'string', default: '  - ' },
+      body: { type: 'string', default: 'a\nb' },
+    } };
+    const exact = { note: '', memo: '', pad: '  - ', body: 'a\nb' };
+    const openOdd = (n, at) => {
+      const r = Object.assign({}, req, { request_id: base.request_id + '-odd-' + n, created_at: at, questions: formQuestions(odd) });
+      delete r.item_id;
+      live(T.stream(), ev(s, 'request.opened', r));
+      T.flushFrames();
+      return [r, T.$('#agent-log .agent-approval[data-request="' + r.request_id + '"]')];
+    };
+    const [, oddCard] = openOdd(1, '2026-12-22T03:47:11.000Z');
+    const box = (c, q) => c.querySelector('.agent-request-form-field[data-question="' + q + '"] .agent-request-form-input');
+    eq('each box starts from its default as given', ['note', 'memo', 'pad', 'body'].map((q) => box(oddCard, q).value), ['', '', '  - ', 'a\nb']);
+    eq('a default with a line break gets a box that keeps it', [box(oddCard, 'body').tagName, box(oddCard, 'note').tagName], ['TEXTAREA', 'INPUT']);
+    T.click(oddCard.querySelector('[data-decision="accept"]'));
+    await settle();
+    const oddSent = T.called('approve').pop().params.answers;
+    eq('untouched, Approve sends no answers', oddSent, undefined);
+    eq('so the runner sends every default exactly, the required "" too', formContent(odd, oddSent || {}), { content: exact,
+      contract: { note: [''], memo: [''], pad: ['  - '], body: ['a\nb'] } });
+    // Typed in and put back, a field holds its default again; an edit to
+    // the multi-line box keeps its line break.
+    const [, oddCard2] = openOdd(2, '2026-12-22T03:47:12.000Z');
+    const type = (q, v) => {
+      const b = box(oddCard2, q);
+      b.value = v;
+      b.dispatchEvent(new T.window.Event('input', { bubbles: true }));
+    };
+    type('note', 'x');
+    type('note', '');
+    type('body', 'a\nc');
+    T.click(oddCard2.querySelector('[data-decision="accept"]'));
+    await settle();
+    const oddSent2 = T.called('approve').pop().params.answers;
+    eq('a box put back to its default is left out, an edit keeps its line break', oddSent2, { body: ['a\nc'] });
+    eq('and the runner sends the rest as given', formContent(odd, oddSent2).content, Object.assign({}, exact, { body: 'a\nc' }));
   }
 
   {

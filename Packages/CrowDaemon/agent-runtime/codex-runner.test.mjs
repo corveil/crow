@@ -2859,4 +2859,12 @@ test('a form field\'s default is the answer that sends it, filled in only when i
   // One the form needs can't be emptied.
   assert.deepEqual(formContent({ ...schema, required: ['name'] }, { name: '  ' }), { error: 'answer name: the form needs it' });
   assert.equal(formContent({ ...schema, required: ['labels'] }, { labels: [] }).error, undefined, 'an empty list is still a list');
+  // A default no typed answer carries as it is ("" and "  - " are trimmed
+  // away, crow#1873 review): its question still names it, and with the field
+  // left out of the answers, as the card leaves a field that holds its
+  // default, it goes out exactly, a required "" too.
+  const blank = { type: 'object', required: ['note'], properties: {
+    note: { type: 'string', default: '' }, pad: { type: 'string', default: '  - ' }, body: { type: 'string', default: 'a\nb' } } };
+  assert.deepEqual(formQuestions(blank).map((q) => [q.id, q.default]), [['note', ['']], ['pad', ['  - ']], ['body', ['a\nb']]]);
+  assert.deepEqual(formContent(blank, {}).content, { note: '', pad: '  - ', body: 'a\nb' });
 });

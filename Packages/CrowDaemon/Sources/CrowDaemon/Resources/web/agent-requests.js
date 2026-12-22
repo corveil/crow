@@ -774,20 +774,46 @@ function agentFormTrackFocus(input, req, q) {
   });
 }
 
+// Whether a field holds its default as it started (a multi-select's picks
+// in any order).
+function agentFormHoldsDefault(q, held) {
+  if (!Array.isArray(q.default) || !q.default.length || !Array.isArray(held) || held.length !== q.default.length) return false;
+  const want = q.default.map(String);
+  const have = held.map(String);
+  if (q.multi_select) { want.sort(); have.sort(); }
+  return want.every((v, i) => v === have[i]);
+}
+
 // The form's answers for `approve`: what each field holds. A field that
-// started with its default and was emptied goes as `[]`, so it is sent
-// empty, not with that default (crow#1873 review); one with no default left
-// empty is left out, for a default the reason names or none.
+// still holds its default is left out, so the runner sends the server's
+// default as the server gave it: an answer is trimmed, and "" or "  - "
+// would not survive as one (crow#1873 review). A field that started with
+// its default and was emptied goes as `[]`, so it is sent empty, not with
+// that default; one with no default left empty is left out, for a default
+// the reason names or none.
 function agentFormAnswers(req) {
   const d = agentFormDraft(req);
   const out = {};
   for (const q of (req && req.questions) || []) {
     if (!q || !agentStr(q.id)) continue;
+    if (agentFormHoldsDefault(q, d[q.id])) continue;
     const picked = (d[q.id] || []).map((v) => String(v).trim()).filter(Boolean);
     if (picked.length) out[q.id] = picked;
     else if (Array.isArray(q.default) && q.default.length) out[q.id] = [];
   }
   return out;
+}
+
+// What a sent form's fields held, for its card to list until the runner's
+// record arrives: the answers sent, and the default of each field left out
+// because it held it.
+function agentFormSent(req, answers) {
+  const out = Object.assign({}, answers || {});
+  for (const q of (req && req.questions) || []) {
+    if (!q || !agentStr(q.id) || out[q.id] !== undefined) continue;
+    if (Array.isArray(q.default) && q.default.length) out[q.id] = q.default.map(String);
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 // An MCP server's form (crow#1873): a field per question, its choices as
@@ -814,11 +840,15 @@ function agentRequestForm(body, req) {
     const options = (Array.isArray(q.options) ? q.options : []).filter((o) => o && agentStr(o.label));
     const picked = draft[q.id] || [];
     if (!options.length) {
-      const input = el('input', 'agent-request-form-input');
-      input.type = 'text';
+      // A default with a line break gets a box that keeps line breaks.
+      const lines = Array.isArray(q.default) ? String(q.default[0] || '').split('\n').length : 1;
+      const input = el(lines > 1 ? 'textarea' : 'input', 'agent-request-form-input');
+      if (lines > 1) input.rows = Math.min(lines, 6);
+      else input.type = 'text';
       input.value = picked[0] || '';
       input.setAttribute('aria-label', title);
-      input.addEventListener('input', () => { draft[q.id] = input.value.trim() ? [input.value] : []; });
+      // As typed: a box put back to its default holds it again.
+      input.addEventListener('input', () => { draft[q.id] = [input.value]; });
       agentFormTrackFocus(input, req, q);
       field.appendChild(input);
     } else {
@@ -1405,7 +1435,9 @@ async function respondToAgentRequest(requestId, decision, feedback, answers) {
     agentResponding.delete(requestId);
   }
   if (ok) {
-    agentSettleLocally(view, req, { decision, feedback: feedback || undefined, answers: filled || undefined });
+    // A form's card lists every field's answer, its default when it held it.
+    const sent = decision === 'accept' && agentRequestIsForm(req) ? agentFormSent(req, filled) : filled;
+    agentSettleLocally(view, req, { decision, feedback: feedback || undefined, answers: sent || undefined });
     agentFormDrafts.delete(requestId);
   }
   agentRequestRender(view);

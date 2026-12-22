@@ -645,6 +645,8 @@ div.agent-row.agent-row-flat { padding: 0; }
   border: 1px solid var(--border-strong); border-radius: 6px; padding: 6px 8px; min-width: 0; max-width: 100%;
 }
 .agent-request-form-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* A default with a line break: a box that keeps them. */
+textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize: vertical; }
 /* Unpicks a field's radio button. */
 .agent-request-form-clear {
   align-self: flex-start; font: inherit; font-size: 12px; color: var(--text-secondary);
