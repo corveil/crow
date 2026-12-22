@@ -32,9 +32,10 @@ and an opt-in on each machine. Both are off by default.
    still found. A run this machine passes over for good (pinned to another
    machine, or tried before) isn't read again. Errors back off from 15 s to
    5 minutes: a listing, read, claim or completion that gets no answer, or a
-   claim answered 429, 502, 503 or 504, ends that destination's poll there,
-   so a gateway that stops answering costs one timeout a pass however many
-   runs it lists, and the destinations after it aren't held up.
+   claim answered 429, 502, 503 or 504, ends that destination's poll there.
+   So a gateway that stops answering delays the destinations polled after it
+   by one 15 s timeout on a pass that tries it, however many runs it lists,
+   and is tried less often as it backs off.
    `feature_disabled` (Corveil's dispatch is off for that org) is checked
    once an hour. A destination whose Corveil key is an `op://` reference
    that didn't resolve (1Password locked, say) is read again every
