@@ -82,13 +82,19 @@ struct DispatchLedgerEntry: Codable, Sendable, Equatable {
 
 /// `dispatch-runs.json` in Application Support: the dispatch runs this
 /// machine claimed, newest last. Finished entries past ``keep`` drop off the
-/// front; an unfinished one is never dropped. Written atomically through a
+/// front; an unfinished one is never dropped, nor one an hourly budget still
+/// counts (started within ``budgetWindow``), so refusals, however many and on
+/// whichever gateway, never push a recent start out and reset a budget. The
+/// file stays bounded: past ``keep`` it holds only the last hour's starts,
+/// which the budgets cap. Written atomically through a
 /// temp file created 0600, so the file is never readable by others, even for
 /// a moment. One that can't be decoded is logged and moved aside to
 /// `dispatch-runs.json.corrupt`, not silently read as empty. Thread-safe.
 final class DispatchLedger: @unchecked Sendable {
     static let fileName = "dispatch-runs.json"
     static let keep = 500
+    /// How far back an hourly budget counts starts.
+    static let budgetWindow: TimeInterval = 60 * 60
 
     /// `~/Library/Application Support/crow/dispatch-runs.json`, or a
     /// per-process scratch file under a test runner (ADR 0012).
@@ -104,8 +110,15 @@ final class DispatchLedger: @unchecked Sendable {
     private let lock = NSLock()
     private var cached: [DispatchLedgerEntry]?
 
-    init(url: URL = DispatchLedger.defaultURL, log: @escaping @Sendable (String) -> Void = { CrowLog.info($0) }) {
+    /// How many finished entries it keeps (``keep``; fewer in tests).
+    let finishedKept: Int
+
+    init(
+        url: URL = DispatchLedger.defaultURL, keep: Int = DispatchLedger.keep,
+        log: @escaping @Sendable (String) -> Void = { CrowLog.info($0) }
+    ) {
         self.url = url
+        self.finishedKept = keep
         self.log = log
     }
 
@@ -143,7 +156,11 @@ final class DispatchLedger: @unchecked Sendable {
     /// hourly budget, the concurrency cap and the redelivery check keep
     /// counting it while the disk refuses; the next write that succeeds
     /// stores it. The error is still thrown, for the caller to log.
-    func upsert(_ entry: DispatchLedgerEntry) throws {
+    ///
+    /// Past ``keep`` finished entries, the oldest drop, except one that
+    /// started within ``budgetWindow`` of `now`: ``budgetCount(since:destinationID:)``
+    /// still counts it.
+    func upsert(_ entry: DispatchLedgerEntry, now: Date = Date()) throws {
         lock.lock(); defer { lock.unlock() }
         var all = loadLocked()
         if let idx = all.firstIndex(where: { $0.runID == entry.runID }) {
@@ -152,8 +169,11 @@ final class DispatchLedger: @unchecked Sendable {
             all.append(entry)
         }
         let finished = all.filter { $0.state.finished }
-        if finished.count > Self.keep {
-            let drop = Set(finished.prefix(finished.count - Self.keep).map(\.runID))
+        if finished.count > finishedKept {
+            let counted = now.addingTimeInterval(-Self.budgetWindow)
+            let drop = Set(finished.prefix(finished.count - finishedKept)
+                .filter { ($0.startedAt ?? .distantPast) < counted }
+                .map(\.runID))
             all.removeAll { drop.contains($0.runID) }
         }
         cached = all

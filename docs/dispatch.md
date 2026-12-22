@@ -25,10 +25,19 @@ and an opt-in on each machine. Both are off by default.
    opted-in workspace that destination serves>` and `agent:<each installed
    agent>`, cut as the heartbeat cuts them (at most 64 workspaces and 16 agent
    kinds, sorted), since Corveil checks a claim against the last heartbeat.
-   Corveil lists only your own runs. Errors back off from 15 s to
-   5 minutes; `feature_disabled` (Corveil's dispatch is off for that org) is
-   checked once an hour. A destination whose Corveil key is an `op://`
-   reference that didn't resolve (1Password locked, say) is read again every
+   Corveil lists only your own runs, the oldest first. A listing asks for 25;
+   while one comes back full (older runs waiting for approval in the Inbox,
+   say, or left for another machine) the next asks for twice as many, up to
+   the 500 Corveil lists at once, so a newer run this machine can take is
+   still found. A run this machine passes over for good (pinned to another
+   machine, or tried before) isn't read again. Errors back off from 15 s to
+   5 minutes: a listing, read, claim or completion that gets no answer, or a
+   claim answered 429, 502, 503 or 504, ends that destination's poll there,
+   so a gateway that stops answering costs one timeout a pass however many
+   runs it lists, and the destinations after it aren't held up.
+   `feature_disabled` (Corveil's dispatch is off for that org) is checked
+   once an hour. A destination whose Corveil key is an `op://` reference
+   that didn't resolve (1Password locked, say) is read again every
    5 minutes, as the heartbeat does; `crow machine dispatch show` says so in
    `unresolved_keys` and `not_polling` meanwhile, and runs that were in flight
    for that destination before a restart are picked up once it resolves.
@@ -230,7 +239,9 @@ machine dispatch show`) and in crowd.log.
   A ledger that can't be read is logged and kept as
   `dispatch-runs.json.corrupt`; crowd starts a new one, so that hour's budget
   starts over and runs in flight aren't resumed (Corveil fails them when
-  their leases lapse).
+  their leases lapse). It keeps the last 500 finished runs, and past them
+  every run that started in the last hour, which the hourly budgets count: no
+  number of refusals, on any gateway, pushes a recent start out.
 - **The session** carries `dispatch_run_id` and `dispatch_requested_by`
   (`get-session`, `list-sessions`), and its header in the web UI says it was
   sent through Corveil dispatch.

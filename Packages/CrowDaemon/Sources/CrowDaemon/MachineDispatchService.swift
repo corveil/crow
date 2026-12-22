@@ -55,6 +55,13 @@ actor MachineDispatchService {
     /// with each refusal up to ``maxClaimRetry``.
     static let claimRetry: TimeInterval = 5 * 60
     static let maxClaimRetry: TimeInterval = 60 * 60
+    /// How many runs a listing asks for at first, and at most. Corveil lists
+    /// the oldest first, caps a page at 500 and takes no offset.
+    static let listLimit = 25
+    static let maxListLimit = 500
+    /// Answers that say the gateway itself is busy or down, not that one run
+    /// can't be claimed.
+    static let gatewayTrouble: Set<Int> = [429, 502, 503, 504]
     /// How long after its claim a completion is still sent. Past it, the
     /// entry is closed here: Corveil failed the run when its lease lapsed.
     static let completionGiveUp: TimeInterval = 24 * 60 * 60
@@ -99,6 +106,11 @@ actor MachineDispatchService {
         var nextPollAt: Date?
         /// `feature_disabled` while Corveil's dispatch is off for that org.
         var paused: String?
+        /// How many runs the next listing asks for
+        /// (``nextListLimit(listed:asked:)``).
+        var listLimit = MachineDispatchService.listLimit
+        /// The last listing came back full at ``maxListLimit``: logged once.
+        var fullAtMax = false
     }
 
     let devRoot: String
@@ -154,6 +166,16 @@ actor MachineDispatchService {
     /// Runs left to another key of the same org, logged once each: run id
     /// to the destination that left it. Dropped as `leftInQueue` is.
     private var notedElsewhere: [String: String] = [:]
+    /// Runs the policy passes over for good (pinned to another machine,
+    /// tried before, not a queued crow-session run): run id to the
+    /// destination that listed it, so the poll doesn't fetch them again.
+    /// Dropped as `leftInQueue` is.
+    private var passedOver: [String: String] = [:]
+    /// Destinations that failed since their poll began
+    /// (``failed(_:reply:message:)``). The poll stops there and keeps the
+    /// backoff: a gateway that stopped answering costs one timeout a pass,
+    /// not one per run it lists, and the gateways after it wait no longer.
+    private var failedSincePoll: Set<String> = []
     /// Starts running now, by run id.
     private var running: [String: Task<Void, Never>] = [:]
     /// Destinations whose unfinished runs were picked up again after a
@@ -241,6 +263,7 @@ actor MachineDispatchService {
             pending = [:]
             leftInQueue = [:]
             notedElsewhere = [:]
+            passedOver = [:]
             claimRefused = [:]
             unreadKeyWorkspaces = []
             return Self.pollInterval
@@ -269,6 +292,7 @@ actor MachineDispatchService {
         pending = pending.filter { live.contains($0.value.destinationID) }
         leftInQueue = leftInQueue.filter { live.contains($0.value.destinationID) }
         notedElsewhere = notedElsewhere.filter { live.contains($0.value) }
+        passedOver = passedOver.filter { live.contains($0.value) }
         claimRefused = claimRefused.filter { live.contains($0.value.destinationID) }
         return nextWait()
     }
@@ -322,6 +346,7 @@ actor MachineDispatchService {
     ) async {
         let at = now()
         states[d.id]?.lastPollAt = at
+        failedSincePoll.remove(d.id)
 
         // Whose key this is: a run's requester must be that user.
         if states[d.id]?.userID == nil
@@ -347,23 +372,30 @@ actor MachineDispatchService {
         let routable = mine.filter(advertised.contains)
         let caps = CorveilDispatchAPI.caps(
             machineID: machineID, workspaces: routable, agents: MachineHeartbeat.advertised(agentKinds: installed))
+        let limit = states[d.id]?.listLimit ?? Self.listLimit
         guard let reply = await send(
-            CorveilDispatchAPI.listClaimable(baseURL: d.baseURL, apiKey: d.apiKey, caps: caps), d) else { return }
+            CorveilDispatchAPI.listClaimable(baseURL: d.baseURL, apiKey: d.apiKey, caps: caps, limit: limit), d)
+        else { return }
         guard reply.ok else {
             failed(d, reply: reply)
             return
         }
         let listed = CrowSessionRun.parseList(reply.body)
             .sorted { ($0.createdAt ?? .distantPast, $0.id) < ($1.createdAt ?? .distantPast, $1.id) }
+        noteListed(listed.count, asked: limit, d)
         let listedIDs = Set(listed.map(\.id))
-        // A run no longer listed was claimed, expired or withdrawn.
+        // A run no longer listed was claimed, expired or withdrawn. A full
+        // page can leave out runs still queued: what it lists is all that's
+        // known, so the rest are fetched again if they come back.
         pending = pending.filter { $0.value.destinationID != d.id || listedIDs.contains($0.key) }
         leftInQueue = leftInQueue.filter { $0.value.destinationID != d.id || listedIDs.contains($0.key) }
         notedElsewhere = notedElsewhere.filter { $0.value != d.id || listedIDs.contains($0.key) }
+        passedOver = passedOver.filter { $0.value != d.id || listedIDs.contains($0.key) }
         claimRefused = claimRefused.filter { $0.value.destinationID != d.id || listedIDs.contains($0.key) }
 
         for row in listed {
-            if ledger.entry(row.id) != nil || running[row.id] != nil || pending[row.id] != nil { continue }
+            if ledger.entry(row.id) != nil || running[row.id] != nil || pending[row.id] != nil
+                || passedOver[row.id] != nil { continue }
             if let left = leftInQueue[row.id], !Self.passesLater(left.check), left.inputs == inputs,
                now().timeIntervalSince(left.at) < Self.leftRecheck { continue }
             if let refused = claimRefused[row.id], now() < refused.retryAt { continue }
@@ -375,8 +407,36 @@ actor MachineDispatchService {
                 return
             }
             await consider(run, destination: d, installed: installed)
+            // A claim or completion that timed out: the gateway backs off,
+            // and the rest of its runs wait for its next poll.
+            if failedSincePoll.contains(d.id) { return }
         }
+        guard !failedSincePoll.contains(d.id) else { return }
         succeeded(d)
+    }
+
+    /// The next listing's page size. Corveil lists the oldest runs first, so
+    /// a full page can be all runs this machine leaves queued (waiting for
+    /// approval in the Inbox, left for another machine), hiding every newer
+    /// one: the next listing asks for twice as many. A page that isn't full
+    /// listed every run waiting: the next asks for those plus ``listLimit``
+    /// new ones. Never more than ``maxListLimit``.
+    static func nextListLimit(listed: Int, asked: Int) -> Int {
+        if listed >= asked { return min(maxListLimit, asked * 2) }
+        return min(maxListLimit, max(listLimit, listed + listLimit))
+    }
+
+    private func noteListed(_ count: Int, asked: Int, _ d: MachineHeartbeatService.Destination) {
+        guard var state = states[d.id] else { return }
+        state.listLimit = Self.nextListLimit(listed: count, asked: asked)
+        let full = count >= Self.maxListLimit
+        if full && !state.fullAtMax {
+            log("[dispatch] \(redacted(d.baseURL, d)) lists \(count) runs waiting for this machine, as many as one "
+                + "listing holds: a newer run is seen once older ones leave the queue (approve or decline them in "
+                + "the Inbox, or cancel them in Corveil)")
+        }
+        state.fullAtMax = full
+        states[d.id] = state
     }
 
     /// A check a later poll can pass without anyone changing anything.
@@ -417,11 +477,17 @@ actor MachineDispatchService {
             destinationWorkspaces: d.workspaces, sameOrgWorkspaces: sameOrg, config: config,
             placement: placement(devRoot, config),
             installedAgents: installed,
-            startsLastHour: ledger.budgetCount(since: now().addingTimeInterval(-3600), destinationID: d.id))
+            startsLastHour: ledger.budgetCount(
+                since: now().addingTimeInterval(-DispatchLedger.budgetWindow), destinationID: d.id))
         switch MachineDispatchPolicy.decide(run, context: context) {
         case .skip:
-            if let workspace = run.workspace, !d.workspaces.contains(workspace), sameOrg.contains(workspace),
-               notedElsewhere.updateValue(d.id, forKey: run.id) == nil {
+            guard let workspace = run.workspace, !d.workspaces.contains(workspace), sameOrg.contains(workspace)
+            else {
+                // Passed over for good: the next poll doesn't fetch it again.
+                passedOver[run.id] = d.id
+                return
+            }
+            if notedElsewhere.updateValue(d.id, forKey: run.id) == nil {
                 log("[dispatch] run \(run.id) is for workspace \(workspace), which another key on this Corveil "
                     + "serves here (same org, or its org isn't known yet: its whoami hasn't answered or its "
                     + "op:// key isn't read); left for that key's poll")
@@ -480,7 +546,10 @@ actor MachineDispatchService {
     }
 
     /// Claim `run`. Nil when Corveil said no (already claimed, not this
-    /// machine's, Corveil's dispatch off), logged.
+    /// machine's, Corveil's dispatch off), logged. A claim that got no
+    /// answer, or one that says the gateway itself is busy or down (429,
+    /// 502, 503, 504), backs the whole gateway off, as a failed listing
+    /// does, and ends its poll.
     private func claim(
         _ run: CrowSessionRun, destination d: MachineHeartbeatService.Destination, machineID: String
     ) async -> Claim? {
@@ -488,6 +557,10 @@ actor MachineDispatchService {
             baseURL: d.baseURL, apiKey: d.apiKey, runID: run.id,
             workerID: CorveilDispatchAPI.workerID(machineID: machineID), leaseSeconds: Self.leaseSeconds), d)
         else { return nil }
+        if Self.gatewayTrouble.contains(reply.status) {
+            failed(d, reply: reply)
+            return nil
+        }
         guard reply.ok else {
             let text = redacted(reply.errorText, d)
             let previous = claimRefused[run.id]
@@ -516,6 +589,8 @@ actor MachineDispatchService {
         log("[dispatch] refused run \(run.id) (\(check)): \(reason)")
         let outcome = await complete(run.id, destination: d, machineID: machineID, token: claimed.token, error: text)
         if outcome != .accepted { logUncompleted(run.id, outcome) }
+        // No answer: the gateway backs off and the poll ends, as for a claim.
+        if case .unreachable(let why) = outcome { failed(d, reply: nil, message: why) }
     }
 
     private func logUncompleted(_ runID: String, _ outcome: CompletionOutcome) {
@@ -571,7 +646,7 @@ actor MachineDispatchService {
         var entry = entry
         if entry.state.finished { entry.runToken = nil }
         do {
-            try ledger.upsert(entry)
+            try ledger.upsert(entry, now: now())
         } catch {
             log("[dispatch] couldn't write \(DispatchLedger.fileName) for run \(entry.runID): "
                 + error.localizedDescription)
@@ -1344,6 +1419,7 @@ actor MachineDispatchService {
     }
 
     private func failed(_ d: MachineHeartbeatService.Destination, reply: CorveilReply?, message: String? = nil) {
+        failedSincePoll.insert(d.id)
         guard var state = states[d.id] else { return }
         let at = now()
         let text = redacted(reply?.errorText ?? message ?? "failed", d)

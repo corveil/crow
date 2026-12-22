@@ -67,6 +67,8 @@ struct MachineDispatchServiceTests {
         /// Called with each request as it arrives, before it is answered:
         /// something that changes while crowd waits on Corveil.
         var onRequest: ((URLRequest) -> Void)?
+        /// Hosts whose claims get no answer (they time out).
+        var claimTimeoutHosts: Set<String> = []
 
         var requests: [URLRequest] { lock.withLock { _requests } }
         func paths(_ method: String) -> [String] {
@@ -94,12 +96,18 @@ struct MachineDispatchServiceTests {
                 return (200, json(["user_id": whoamiUser, "org_id": orgByKey[key] ?? "org-1"]))
             }
             if path == "/api/worker-runs", request.httpMethod == "GET" {
-                let rows = runs.filter { !claimed.contains($0.key) && here($0.key) }.values.map { run -> [String: Any] in
-                    var row = run
-                    row.removeValue(forKey: "input")
-                    return row
-                }
-                return (200, json(["runs": rows]))
+                // The oldest first, cut to `limit`, as Corveil lists them.
+                let limit = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?
+                    .first { $0.name == "limit" }?.value.flatMap(Int.init) ?? 100
+                let rows = runs.filter { !claimed.contains($0.key) && here($0.key) }.values
+                    .sorted { ($0["created_at"] as! String, $0["id"] as! String) < ($1["created_at"] as! String, $1["id"] as! String) }
+                    .prefix(limit)
+                    .map { run -> [String: Any] in
+                        var row = run
+                        row.removeValue(forKey: "input")
+                        return row
+                    }
+                return (200, json(["runs": Array(rows)]))
             }
             let parts = path.split(separator: "/").map(String.init)  // api, worker-runs, id, [verb]
             guard parts.count >= 3, parts[1] == "worker-runs" else { return (404, Data()) }
@@ -112,6 +120,7 @@ struct MachineDispatchServiceTests {
             let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
             switch parts[3] {
             case "claim":
+                if claimTimeoutHosts.contains(host) { throw URLError(.timedOut) }
                 if let (status, text) = claimAnswer[id] { return (status, Data(text.utf8)) }
                 if claimed.contains(id) { return (409, Data(#"{"error":{"type":"conflict","message":"claimed"}}"#.utf8)) }
                 claimed.insert(id)
@@ -230,6 +239,7 @@ struct MachineDispatchServiceTests {
         let placement: PlacementFake
         /// What an `op://` key reference resolves to: nil, unresolved.
         let secret: Box<String?>
+        let ledgerKeep: Int
         let service: MachineDispatchService
 
         func advance(_ seconds: TimeInterval) { clock.value = clock.value.addingTimeInterval(seconds) }
@@ -238,17 +248,18 @@ struct MachineDispatchServiceTests {
         func restarted() -> MachineDispatchService {
             MachineDispatchServiceTests.makeService(
                 corveil: corveil, recorder: recorder, identity: identity, ledgerURL: ledgerURL, config: config,
-                clock: clock, logs: logs, placement: placement, secret: secret)
+                clock: clock, logs: logs, placement: placement, secret: secret, ledgerKeep: ledgerKeep)
         }
     }
 
     static func makeService(
         corveil: FakeCorveil, recorder: Recorder, identity: MachineIdentityStore, ledgerURL: URL,
         config: Box<AppConfig>, clock: Box<Date>, logs: Box<[String]>, placement: PlacementFake,
-        secret: Box<String?>
+        secret: Box<String?>, ledgerKeep: Int = DispatchLedger.keep
     ) -> MachineDispatchService {
         MachineDispatchService(
-            devRoot: "/nonexistent", identity: identity, ledger: DispatchLedger(url: ledgerURL), transport: corveil,
+            devRoot: "/nonexistent", identity: identity, ledger: DispatchLedger(url: ledgerURL, keep: ledgerKeep),
+            transport: corveil,
             loadConfig: { _ in config.value },
             resolveSecret: { ref in ref.hasPrefix("op://") ? secret.value : nil }, now: { clock.value },
             sleep: { seconds in clock.value = clock.value.addingTimeInterval(seconds) },
@@ -267,7 +278,8 @@ struct MachineDispatchServiceTests {
     func fixture(
         dispatchFlag: Bool = true, identityFlag: Bool = true, autonomyFlag: Bool = true,
         settings: MachineDispatchSettings? = MachineDispatchSettings(
-            enabled: true, workspaces: ["Acme"], kinds: [.work, .explore, .review, .manager])
+            enabled: true, workspaces: ["Acme"], kinds: [.work, .explore, .review, .manager]),
+        ledgerKeep: Int = DispatchLedger.keep
     ) throws -> Fixture {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("machine-dispatch-\(UUID().uuidString)")
         let identity = MachineIdentityStore(
@@ -289,9 +301,10 @@ struct MachineDispatchServiceTests {
         let secret = Box<String?>(nil)
         let service = Self.makeService(
             corveil: corveil, recorder: recorder, identity: identity, ledgerURL: ledgerURL, config: box,
-            clock: clock, logs: logs, placement: placement, secret: secret)
+            clock: clock, logs: logs, placement: placement, secret: secret, ledgerKeep: ledgerKeep)
         return Fixture(corveil: corveil, recorder: recorder, identity: identity, ledgerURL: ledgerURL, config: box,
-                       clock: clock, logs: logs, placement: placement, secret: secret, service: service)
+                       clock: clock, logs: logs, placement: placement, secret: secret, ledgerKeep: ledgerKeep,
+                       service: service)
     }
 
     /// A queued run with its input. Pinned to this machine unless `routed`.
@@ -366,8 +379,54 @@ struct MachineDispatchServiceTests {
         #expect(query.contains("kind=crow-session"))
         // The allowed workspace only, not Other; every installed agent.
         #expect(query.contains("caps=crow,host:\(Self.machineID),ws:Acme,agent:claude-code,agent:codex"))
+        #expect(query.contains("limit=25"))
         #expect(list.value(forHTTPHeaderField: "Authorization") == "Bearer \(Self.key)")
         #expect(f.corveil.paths("GET").first == "/api/auth/whoami")
+    }
+
+    @Test func aRunThisMachineCanTakeIsFoundHoweverManyOlderOnesWait() async throws {
+        // Forty older runs wait for approval in the Inbox (an automation
+        // sent them), more than one listing of 25 holds. A newer run the
+        // owner sent still starts, and each waiting run is fetched once.
+        let f = try fixture()
+        for i in 0..<40 {
+            var run = Self.run(ticketURL: "https://github.com/acme/widgets/issues/\(i + 100)", source: "automation")
+            run["created_at"] = "2026-12-21T09:00:00Z"
+            queue(f, run)
+        }
+        f.recorder.workSession.value = (UUID(), "newer")
+        let newer = queue(f, Self.run(ticketURL: "https://github.com/acme/widgets/issues/7"))
+        for _ in 0..<3 {
+            await pass(f)
+            f.advance(15)
+        }
+        #expect(f.corveil.claimed == [newer])
+        #expect(f.recorder.methods() == ["work-on-issue"])
+        #expect(f.corveil.paths("GET").filter { $0.hasPrefix("/api/worker-runs/") }.count == 41)
+    }
+
+    @Test func theListingAsksForMoreWhileItComesBackFull() {
+        typealias S = MachineDispatchService
+        #expect(S.nextListLimit(listed: 0, asked: 25) == 25)
+        #expect(S.nextListLimit(listed: 3, asked: 25) == 28)
+        #expect(S.nextListLimit(listed: 25, asked: 25) == 50)
+        #expect(S.nextListLimit(listed: 41, asked: 50) == 66)
+        #expect(S.nextListLimit(listed: 400, asked: 400) == 500)
+        #expect(S.nextListLimit(listed: 500, asked: 500) == 500)
+        #expect(S.nextListLimit(listed: 2, asked: 500) == 27)
+    }
+
+    @Test func aRunPassedOverForGoodIsntFetchedAgain() async throws {
+        // Tried before (attempts 1): never taken here, so fetched once.
+        let f = try fixture()
+        var retried = Self.run()
+        retried["attempts"] = 1
+        let id = queue(f, retried)
+        await pass(f)
+        f.advance(15)
+        await pass(f)
+        #expect(f.corveil.paths("GET").filter { $0 == "/api/worker-runs/\(id)" }.count == 1)
+        #expect(f.corveil.claims().isEmpty)
     }
 
     // MARK: - Starting each mode
@@ -705,6 +764,100 @@ struct MachineDispatchServiceTests {
         #expect(error == "refused by this machine (hourly-budget): this machine started or is starting 1 sessions "
             + "dispatched through this gateway in the last hour (its limit is 1 per gateway)")
         #expect(f.recorder.methods() == ["work-on-issue", "work-on-issue"])
+    }
+
+    @Test func aStartCountsTowardItsGatewaysBudgetHoweverManyRunsFinishAfterIt() async throws {
+        // One start an hour, and a ledger with room for three finished
+        // entries. Beta starts one run on gateway B, then gateway A refuses
+        // five: B's start is still in the ledger, so B's next run is refused.
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme", "Beta"], kinds: [.work], perHour: 1), ledgerKeep: 3)
+        addBeta(f)
+        f.recorder.workSession.value = (UUID(), "beta-1")
+        let fromB = queue(f, Self.run(workspace: "Beta", ticketURL: "https://github.com/beta/app/issues/1"))
+        f.corveil.onlyAt[fromB] = "corveil-b.example"
+        await pass(f)
+        #expect(f.corveil.completions[fromB]?["error"] == nil)
+
+        var refused: [String] = []
+        for _ in 0..<5 {
+            let id = queue(f, Self.run(mode: "bogus"))
+            f.corveil.onlyAt[id] = "corveil.example"
+            refused.append(id)
+        }
+        f.advance(15)
+        await pass(f)
+        #expect(refused.allSatisfy { (f.corveil.completions[$0]?["error"] as? String)?.contains("(mode)") == true })
+
+        let secondB = queue(f, Self.run(workspace: "Beta", ticketURL: "https://github.com/beta/app/issues/2"))
+        f.corveil.onlyAt[secondB] = "corveil-b.example"
+        f.advance(15)
+        await pass(f)
+        let error = try #require(f.corveil.completions[secondB]?["error"] as? String)
+        #expect(error.hasPrefix("refused by this machine (hourly-budget)"))
+        #expect(f.recorder.methods() == ["work-on-issue"])
+    }
+
+    @Test(arguments: [1, 25])
+    func aGatewayWhoseClaimsGetNoAnswerBacksOffAndHoldsUpNoOtherGateway(queued: Int) async throws {
+        // Gateway B, polled first, lists `queued` runs but its claims get no
+        // answer, each after 15 seconds. Gateway A's run is claimed one
+        // timeout into the pass however many B lists, and B is left alone
+        // while it backs off.
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme", "Beta"], kinds: [.work], maxConcurrent: 50, perHour: 100))
+        addBeta(f)
+        f.corveil.claimTimeoutHosts = ["corveil-b.example"]
+        let claimedAtA = Box<Date?>(nil)
+        let clock = f.clock
+        f.corveil.onRequest = { request in
+            guard request.url?.path.hasSuffix("/claim") == true else { return }
+            if request.url?.host == "corveil-b.example" {
+                clock.value = clock.value.addingTimeInterval(15)
+            } else if claimedAtA.value == nil {
+                claimedAtA.value = clock.value
+            }
+        }
+        for i in 0..<queued {
+            let id = queue(f, Self.run(workspace: "Beta", ticketURL: "https://github.com/beta/app/issues/\(i + 1)"))
+            f.corveil.onlyAt[id] = "corveil-b.example"
+        }
+        f.recorder.workSession.value = (UUID(), "acme-1")
+        let fromA = queue(f, Self.run())
+        f.corveil.onlyAt[fromA] = "corveil.example"
+        func toB() -> [URLRequest] { f.corveil.requests.filter { $0.url?.host == "corveil-b.example" } }
+        func claimsAtB() -> Int { toB().filter { $0.url?.path.hasSuffix("/claim") == true }.count }
+
+        let start = f.clock.value
+        await pass(f)
+        #expect(f.corveil.claimed == [fromA])
+        #expect(try #require(claimedAtA.value).timeIntervalSince(start) <= 15)
+        #expect(claimsAtB() == 1)
+
+        // Backing off: the next pass sends B nothing.
+        let sent = toB().count
+        f.advance(15)
+        await pass(f)
+        #expect(toB().count == sent)
+
+        // Once its wait is over, B gets one claim a pass, not one per run.
+        f.advance(30)
+        await pass(f)
+        #expect(claimsAtB() == 2)
+    }
+
+    @Test func aClaimAnsweredBusyBacksTheGatewayOffNotJustTheRun() async throws {
+        // 503 says the gateway is down, not that this run can't be claimed:
+        // one claim, then the gateway waits out its backoff.
+        let f = try fixture()
+        let ids = (1...3).map { queue(f, Self.run(ticketURL: "https://github.com/acme/widgets/issues/\($0)")) }
+        for id in ids { f.corveil.claimAnswer[id] = (503, #"{"error":{"type":"unavailable","message":"busy"}}"#) }
+        await pass(f)
+        #expect(f.corveil.claims().count == 1)
+        f.advance(15)
+        await pass(f)
+        #expect(f.corveil.claims().count == 1)
+        #expect(f.logs.value.contains { $0.contains("polling https://corveil.example failed (HTTP 503: busy)") })
     }
 
     @Test func oneOrgsStartingRunsDontHoldBackAnotherOrgs() async throws {
@@ -1320,6 +1473,37 @@ struct MachineDispatchServiceTests {
         #expect(throws: (any Error).self) { try ledger.upsert(entry) }
         #expect(ledger.entries() == [entry])
         #expect(ledger.budgetCount(since: Self.t0, destinationID: "d") == 1)
+    }
+
+    @Test func aStartFromTheLastHourOutlastsTheTrimHoweverManyRunsFinishAfterIt() throws {
+        // Ten refusals on gateway A after one start on gateway B, with room
+        // for three finished entries: B's start still counts toward its own
+        // budget, and the file stays bounded.
+        let dir = try Self.ledgerDirectory()
+        let ledger = DispatchLedger(url: dir.appendingPathComponent(DispatchLedger.fileName), keep: 3, log: { _ in })
+        var start = Self.ledgerEntry()
+        start.destinationID = "b"
+        start.state = .completed
+        start.startedAt = Self.t0
+        start.finishedAt = Self.t0
+        try ledger.upsert(start, now: Self.t0)
+        for i in 1...10 {
+            var refused = Self.ledgerEntry()
+            refused.destinationID = "a"
+            refused.state = .refused
+            refused.finishedAt = Self.t0.addingTimeInterval(TimeInterval(i))
+            try ledger.upsert(refused, now: Self.t0.addingTimeInterval(TimeInterval(i)))
+        }
+        #expect(ledger.budgetCount(since: Self.t0.addingTimeInterval(-60), destinationID: "b") == 1)
+        #expect(ledger.entries().count == 4)
+        #expect(ledger.entries().filter { $0.destinationID == "a" }.count == 3)
+
+        // Out of the window, the start drops at the next write like any other.
+        var later = Self.ledgerEntry()
+        later.state = .refused
+        try ledger.upsert(later, now: Self.t0.addingTimeInterval(DispatchLedger.budgetWindow + 1))
+        #expect(ledger.entry(start.runID) == nil)
+        #expect(ledger.entries().count == 3)
     }
 
     @Test func aLedgerThatCantBeReadIsLoggedAndKeptAside() throws {
