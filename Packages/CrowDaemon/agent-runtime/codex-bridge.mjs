@@ -613,10 +613,9 @@ export function createCodexBridge(deps) {
     // ADR 0042 records no rule that outlives the session: always is for the session.
     if (decision === 'accept_always') decision = 'accept_for_session';
     const { desc } = entry;
-    // Broader than the request allows is refused; a request answered `cancel` whatever is asked takes any.
-    const cancelOnly = !!desc.offered && desc.offered.length === 1 && desc.offered[0] === 'cancel';
-    if (decision === 'accept_for_session' && desc.offered && !desc.offered.includes('accept_for_session') && !cancelOnly) {
-      return 'accept_for_session is not offered for this request';
+    // What the request doesn't offer is refused. A form with fields also takes `accept` with the answers to them.
+    if (desc.offered && !desc.offered.includes(decision) && !(decision === 'accept' && desc.questions)) {
+      return `${decision} is not offered for this request`;
     }
     const given = typeof cmd.feedback === 'string' && cmd.feedback.trim() ? cmd.feedback.trim() : undefined;
     // Codex reads a decline's reason only on a legacy approval: elsewhere it would be lost, so it is refused.
@@ -626,13 +625,42 @@ export function createCodexBridge(deps) {
     const feedback = decision === 'decline' ? given : undefined;
     const out = desc.answer(decision, { feedback, answers: cmd.answers });
     if (out.error) return out.error;
+    // The turn that asked: the session's, or a subagent's.
+    const scope = translator.requestScope(requestId);
     pending.delete(requestId);
     translator.requestResolved(requestId, { status: 'resolved', decision: out.decision, feedback: out.feedback, answers: out.answers });
     entry.resolve(out.result);
-    // Codex's own `cancel` interrupts the turn; where it has none, the bridge does.
-    if (out.decision === 'cancel') translator.interruptRequested();
-    if (out.interrupt) onInterrupt();
+    if (out.codexInterrupts) codexInterrupts(scope);
+    if (out.interrupt) interruptTurnOf(scope);
     return null;
+  }
+
+  /**
+   * Codex's own answer (a command's or a file change's `cancel`) stops the
+   * turn that asked. When that is the session's open turn, it is being
+   * interrupted: a steer waits for the next turn. A subagent's is its own.
+   */
+  function codexInterrupts(scope) {
+    if (scope && scope.main && scope.turnId && scope.turnId === translator.openNativeTurnId) translator.interruptRequested();
+  }
+
+  /**
+   * Stop the turn that asked where Codex's answer doesn't (a permission
+   * request's, a question's or an MCP elicitation's `cancel`): the session's
+   * open turn as Stop does, a subagent's turn on its own, whether or not a
+   * turn of the session is open.
+   */
+  function interruptTurnOf(scope) {
+    if (!scope || !scope.turnId) return;
+    if (scope.main) {
+      if (scope.turnId === translator.openNativeTurnId) onInterrupt();
+      return;
+    }
+    const c = client;
+    if (!c) return;
+    c.request('turn/interrupt', { threadId: scope.threadId, turnId: scope.turnId }).catch((e) => {
+      log(`codex: turn/interrupt of ${scope.threadId}/${scope.turnId}: ${(e && e.message) || e}`);
+    });
   }
 
   // --- Turns -----------------------------------------------------------------

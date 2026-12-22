@@ -132,11 +132,19 @@ A Codex work session on the SDK runs `codex app-server` in a runner, one per ses
 - **A model and effort belong to the agent they were chosen for.** After `crow handoff-agent` moves the session to another agent, the new one starts on its own defaults, the pickers show them, and a child spawned from it takes none. Choosing a model or effort for the new agent replaces the old pair.
 - **Usage limits** come from the runner, as for Claude Code: Crow's terminal Codex usage-limit watcher skips SDK sessions.
 - **Approvals wait for you.** Codex asks before it runs a command, writes files, takes more permissions (a folder outside the sandbox, the network), or lets an MCP server ask you something. Each request is an approval in the view and the [Inbox](#the-inbox), and Codex waits until you answer it ([crow#1871](https://github.com/corveil/crow/issues/1871)).
-  - **Approve**, **Decline** and **Cancel** are Codex's own. Decline lets the turn go on without that action; Cancel also stops the turn.
+  - **Approve**, **Decline** and **Cancel** are Codex's own. Decline lets the turn go on without that action. Cancel also stops the turn that asked: the session's turn, or a subagent's turn when a subagent asked, which leaves the session's turn running. A decision the request doesn't offer is refused.
+  - **What you approve is in the request.** It names everything an approval grants:
+    - the command, as Codex will run it, and its working directory;
+    - any extra permissions the command asks for;
+    - the paths a permission request names, special ones such as the whole filesystem by name;
+    - the folder a file change asks to write under for the rest of the session.
+
+    Anything Crow can't describe, the request shows as Codex sent it, and says so.
   - **Always allow this session** shows only when Codex offers it, and it lasts for the session only. Crow writes nothing to your Codex config, and never accepts a rule Codex proposes for its exec policy.
   - A permission request is granted as asked: for the turn, or with **Always allow this session**, for the session.
   - Codex takes no reason with a decline. A message you type while one of its approvals is open is refused ("Codex takes no reason with this decline"), and your draft stays: decline the approval, then send the message.
-  - An MCP server's form is answered with your answers to its fields, or else its defaults. Its tool approval can be allowed for the session. A request to open a URL is cancelled, since Crow can't follow it.
+  - **MCP forms.** An MCP server's form can be approved when its defaults fill every field it needs, and Codex gets those defaults. Neither the view nor the CLI can fill in a form's fields yet ([crow#1873](https://github.com/corveil/crow/issues/1873)), so a form that needs your answers offers only **Decline** and **Cancel**. An MCP tool approval (a form with no fields) can be allowed for the session.
+  - **URLs.** A request to open a URL can't be followed from Crow, so it offers **Decline** and **Cancel**. Codex is told the request was cancelled either way, since a decline would block the site for the rest of the conversation. Only **Cancel** stops the turn.
   - Answers are live: they go back on the request Codex waits on. A runner restart, a crash or Force stop cancels the open requests rather than answering them.
 - **Questions.** Codex's questions (`request_user_input`) open the question panel, answered per question. A secret answer goes to Codex but isn't stored. Codex asks them in plan mode ([crow#1639](https://github.com/corveil/crow/issues/1639)) or with its `default_mode_request_user_input` feature on, which Codex marks as under development.
 - **Steer and queue.** While Codex works, **Send** steers: Crow sends the message into the running turn (`turn/steer`), and it is part of that turn once Codex echoes it. If Codex refuses it, or the turn ends before Codex takes it, it runs as the next turn, in the order you sent it. Queue waits for the turn to end, as for Claude Code.

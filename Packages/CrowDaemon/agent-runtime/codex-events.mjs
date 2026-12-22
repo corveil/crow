@@ -1891,9 +1891,11 @@ export function createCodexTranslator(deps) {
         held.push(id);
       }
     }
-    // A legacy approval names no turn: it belongs to the main thread's open one, and ends with it.
+    // One that names no turn (a legacy approval, an elicitation) belongs to its
+    // thread's running turn, the main thread's open one or a subagent's, and ends with it.
     const ctx = contextOf(thread);
-    const nativeTurnId = desc.nativeTurnId || (ctx && !ctx.child && turn ? turn.nativeId : null);
+    const nativeTurnId = desc.nativeTurnId
+      || (ctx && ctx.child ? ctx.child.nativeTurnId || null : ctx && turn ? turn.nativeId : null);
     requests.set(requestId, { req, thread, nativeTurnId, itemIds: held });
     emitEvent('request.opened', { ...req });
     return { ...req };
@@ -1956,6 +1958,14 @@ export function createCodexTranslator(deps) {
     request(requestId) {
       const entry = requests.get(requestId);
       return entry ? { ...entry.req } : null;
+    },
+    /**
+     * The turn a pending request came from, as `turn/interrupt` names it:
+     * `{threadId, turnId, main}` (`main`: the session's own thread), or null.
+     */
+    requestScope(requestId) {
+      const entry = requests.get(requestId);
+      return entry ? { threadId: entry.thread, turnId: entry.nativeTurnId, main: entry.thread === threadId } : null;
     },
     sessionEnded(reason, exitCode) {
       flushHeld();

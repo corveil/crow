@@ -12,10 +12,16 @@
 //
 // The decisions:
 //
-// - `accept`, `decline` and `cancel` are Codex's own (`decline` lets the
-//   turn go on without the action, `cancel` interrupts it). Where Codex has
-//   no `cancel` (a permission request, a question), `cancel` declines and the
-//   bridge interrupts the turn.
+// - `accept`, `decline` and `cancel` are Codex's own: `decline` lets the
+//   turn go on without the action, and `cancel` also stops the turn that
+//   asked (the session's, or a subagent's when a subagent asked). Codex's
+//   own `cancel` does that for a command and a file change (`answer` says
+//   `codexInterrupts`). A permission request and a question have no
+//   `cancel`, and an MCP elicitation's only skips that one request: there
+//   the answer declines or cancels the request, and the bridge interrupts
+//   the turn (`answer` says `interrupt`).
+// - A decision the request doesn't offer (`offered`) is refused by the
+//   bridge. A form with fields also takes `accept` with the answers to them.
 // - `accept_for_session` is Codex's `acceptForSession` (a permission
 //   request's `session` scope, an MCP tool approval's `persist: "session"`).
 //   `accept_always` is the same: ADR 0042 records no rule that outlives the
@@ -25,10 +31,17 @@
 //   reason: the legacy approvals' `denied.rejection`. `supports_feedback`
 //   says which.
 // - An MCP elicitation that sends the user to a URL, or asks for a device
-//   proof, is answered `cancel` whatever the decision: Crow can't follow it,
-//   and Codex's browser plugin keeps a `decline` as a thread-wide denial of
-//   the site. A form is accepted with the operator's answers to its fields,
-//   else with their defaults.
+//   proof, offers `decline` and `cancel`, and Codex gets `cancel` for both:
+//   Crow can't follow it, and Codex's browser plugin keeps a `decline` as a
+//   thread-wide denial of the site. Only the operator's `cancel` stops the
+//   turn. A form is accepted with the operator's answers to its fields, else
+//   with their defaults.
+// - Everything an accept grants is in the request: the command (as Codex
+//   sends it, which with an `approvalId` may be one of several under one
+//   item) and its working directory, the permissions a command or a
+//   permission request asks for (special paths by name), and the root a
+//   file change asks to write under for the session. What Crow can't
+//   describe, the request says it can't.
 // - A question (`request_user_input`) is answered per question id, as
 //   `{answers: [...]}`. A secret answer goes to Codex but not into the
 //   contract's `answers`.
@@ -36,12 +49,18 @@
 // No code is copied from T3 Code; its CodexAdapter.ts (92faad2271) is where
 // the URL elicitation's `cancel` and the legacy decision mapping were learned.
 
-import { oneLine } from './runtime-events.mjs';
+import { commandLine } from './codex-events.mjs';
+import { oneLine, redactSecrets } from './runtime-events.mjs';
 
 /** The decisions `respond` takes, as crowd and the contract name them. */
 export const CODEX_DECISIONS = Object.freeze(['accept', 'accept_for_session', 'accept_always', 'decline', 'cancel']);
 const ALL_OFFERED = Object.freeze(['accept', 'accept_for_session', 'decline', 'cancel']);
 const ONCE_OFFERED = Object.freeze(['accept', 'decline', 'cancel']);
+/** A request Crow can only turn down: Codex gets `cancel` either way. */
+const REFUSE_OFFERED = Object.freeze(['decline', 'cancel']);
+
+/** The most of a command a request shows: past this it says how much it left out. */
+export const REQUEST_COMMAND_MAX = 8000;
 
 /** What Codex reads when a legacy approval is declined without feedback. */
 export const LEGACY_DECLINE_REASON = 'The operator declined this.';
@@ -203,32 +222,136 @@ function fillsItself(schema) {
 
 // --- Descriptions ----------------------------------------------------------------
 
-/** What a permission request asks for, in a sentence. */
-function permissionsAsked(p) {
-  const fs = isRecord(p) && isRecord(p.fileSystem) ? p.fileSystem : {};
-  const parts = [];
-  const paths = (list) => (Array.isArray(list) ? list.filter((x) => typeof x === 'string' && x) : []);
-  if (paths(fs.write).length) parts.push(`write access to ${paths(fs.write).join(', ')}`);
-  if (paths(fs.read).length) parts.push(`read access to ${paths(fs.read).join(', ')}`);
-  for (const e of Array.isArray(fs.entries) ? fs.entries : []) {
-    if (!isRecord(e) || !isRecord(e.path)) continue;
-    const where = str(e.path.path) || str(e.path.pattern) || str(e.path.value);
-    if (where) parts.push(`${str(e.access) || 'access'} ${str(e.access) === 'deny' ? 'of' : 'access to'} ${where}`);
+/** A permission profile's keys Crow reads; any other is named as one it can't describe. */
+const PROFILE_KEYS = new Set(['fileSystem', 'network']);
+const FILE_SYSTEM_KEYS = new Set(['read', 'write', 'entries', 'globScanMaxDepth']);
+const ACCESS_MODES = new Set(['read', 'write', 'deny']);
+
+/** A special path (`FileSystemSpecialPath`) in words, or null for one Crow doesn't know. */
+function specialPathWords(v) {
+  if (!isRecord(v)) return null;
+  const sub = str(v.subpath);
+  switch (v.kind) {
+    case 'root': return 'the whole filesystem (/)';
+    case 'minimal': return 'the minimal system paths';
+    case 'project_roots': return sub ? `${sub} in each project root` : 'the project roots';
+    case 'tmpdir': return 'the temporary directory ($TMPDIR)';
+    case 'slash_tmp': return '/tmp';
+    default: return null;
   }
-  if (isRecord(p) && isRecord(p.network) && p.network.enabled === true) parts.push('network access');
-  return parts;
 }
 
+/** A `FileSystemPath` in words, or null for one Crow can't read. */
+function pathWords(path) {
+  if (!isRecord(path)) return null;
+  if (path.type === 'path') return str(path.path) || null;
+  if (path.type === 'glob_pattern') return str(path.pattern) ? `files matching ${path.pattern}` : null;
+  if (path.type === 'special') return specialPathWords(path.value);
+  return null;
+}
+
+/** What Crow can't describe, shown as it came. */
+function raw(v) {
+  let json = '';
+  try { json = JSON.stringify(v); } catch (_) { json = String(v); }
+  return oneLine(json, 300);
+}
+
+/**
+ * What a permission profile (a permission request's, or a command's
+ * `additionalPermissions`) grants: `{granted, unknown}`, each a list of
+ * phrases. `unknown` is what Crow can't describe, as it came.
+ */
+export function permissionsAsked(p) {
+  const granted = [];
+  const unknown = [];
+  if (!isRecord(p)) return { granted, unknown: p == null ? unknown : [raw(p)] };
+  for (const [key, v] of Object.entries(p)) {
+    if (v != null && !PROFILE_KEYS.has(key)) unknown.push(`${key}: ${raw(v)}`);
+  }
+  if (p.fileSystem != null && !isRecord(p.fileSystem)) unknown.push(`fileSystem: ${raw(p.fileSystem)}`);
+  const fs = isRecord(p.fileSystem) ? p.fileSystem : {};
+  for (const [key, v] of Object.entries(fs)) {
+    if (v != null && !FILE_SYSTEM_KEYS.has(key)) unknown.push(`fileSystem.${key}: ${raw(v)}`);
+  }
+  for (const mode of ['write', 'read']) {
+    const list = fs[mode];
+    if (list == null) continue;
+    const items = Array.isArray(list) ? list : [list];
+    const paths = items.filter((x) => typeof x === 'string' && x);
+    if (paths.length) granted.push(`${mode} access to ${paths.join(', ')}`);
+    if (paths.length !== items.length) unknown.push(`fileSystem.${mode}: ${raw(list)}`);
+  }
+  if (fs.entries != null && !Array.isArray(fs.entries)) unknown.push(`fileSystem.entries: ${raw(fs.entries)}`);
+  for (const e of Array.isArray(fs.entries) ? fs.entries : []) {
+    const where = isRecord(e) ? pathWords(e.path) : null;
+    const access = isRecord(e) ? str(e.access) : '';
+    if (!where || !ACCESS_MODES.has(access)) { unknown.push(raw(e)); continue; }
+    granted.push(access === 'deny' ? `no access to ${where}` : `${access} access to ${where}`);
+  }
+  if (p.network != null) {
+    if (!isRecord(p.network)) {
+      unknown.push(`network: ${raw(p.network)}`);
+    } else {
+      if (p.network.enabled === true) granted.push('network access');
+      for (const [key, v] of Object.entries(p.network)) {
+        if (v != null && key !== 'enabled') unknown.push(`network.${key}: ${raw(v)}`);
+      }
+    }
+  }
+  return { granted, unknown };
+}
+
+/** `permissionsAsked` as sentences: `lead` ("Codex asks for") names what is granted. */
+function permissionSentences(lead, p) {
+  const { granted, unknown } = permissionsAsked(p);
+  const out = [];
+  if (granted.length) out.push(`${lead} ${granted.join('; ')}.`);
+  if (unknown.length) {
+    out.push(`${granted.length ? 'It also asks for' : lead} what Crow can't describe, so read it before you approve: ${unknown.join('; ')}.`);
+  }
+  return out.join(' ');
+}
+
+/** The path a permission profile names first, for `blocked_path`: a write, else a read. */
 function firstPath(p) {
   const fs = isRecord(p) && isRecord(p.fileSystem) ? p.fileSystem : {};
   for (const list of [fs.write, fs.read]) {
     if (Array.isArray(list) && typeof list[0] === 'string' && list[0]) return list[0];
   }
+  for (const access of ['write', 'read']) {
+    for (const e of Array.isArray(fs.entries) ? fs.entries : []) {
+      if (!isRecord(e) || e.access !== access || !isRecord(e.path)) continue;
+      if (e.path.type === 'path' && str(e.path.path)) return e.path.path;
+      const kind = e.path.type === 'special' && isRecord(e.path.value) ? e.path.value.kind : '';
+      if (kind === 'root') return '/';
+      if (kind === 'slash_tmp') return '/tmp';
+    }
+  }
   return '';
 }
 
+/**
+ * The command a command approval is about, as Codex sent it (with an
+ * `approvalId` it may differ from its item's), the shell that runs it left
+ * out as on the item's row. Line breaks are kept.
+ */
+function commandShown(p) {
+  const command = str(p.command);
+  if (!command.trim()) return '';
+  const text = redactSecrets(commandLine({ command })).trim();
+  if (text.length <= REQUEST_COMMAND_MAX) return `Command: ${text}`;
+  return `Command (the first ${REQUEST_COMMAND_MAX} of its ${text.length} characters): ${text.slice(0, REQUEST_COMMAND_MAX)}`;
+}
+
+/** A request's reason: one line per part, each part already in words. */
+function lines(...parts) {
+  return parts.filter(Boolean).join('\n');
+}
+
+/** Parts of a reason as one line. Its cap is past anything a grant names in practice: a cut one ends in an ellipsis. */
 function sentence(...parts) {
-  return oneLine(parts.filter(Boolean).join(' '), 2000);
+  return oneLine(parts.filter(Boolean).join(' '), 16000);
 }
 
 /** The persistence an MCP elicitation's `_meta` allows: `session`, `always`. */
@@ -237,9 +360,14 @@ function persistOf(meta) {
   return new Set((typeof p === 'string' ? [p] : Array.isArray(p) ? p : []).filter((x) => typeof x === 'string'));
 }
 
-/** Answer a decision for a kind that has no `cancel`: decline, and the bridge interrupts the turn. */
+/** A `cancel` Codex's answer doesn't stop the turn for: the bridge interrupts the turn that asked. */
 function cancelInterrupts(decision) {
   return decision === 'cancel' ? { interrupt: true } : {};
+}
+
+/** A `cancel` Codex's own answer stops the turn for: the bridge only notes it. */
+function cancelByCodex(decision) {
+  return decision === 'cancel' ? { codexInterrupts: true } : {};
 }
 
 /**
@@ -249,8 +377,10 @@ function cancelInterrupts(decision) {
  * Returns `{method, kind, thread, nativeTurnId, nativeItemId, approvalId,
  * mcp, toolName, reason, blockedPath, offered, supportsFeedback, questions,
  * waitItem, answer(decision, {feedback, answers})}`. `answer` returns
- * `{result, decision, feedback, answers, interrupt}` (`result` is Codex's
- * response, the rest what the contract records) or `{error}`.
+ * `{result, decision, feedback, answers, interrupt, codexInterrupts}` or
+ * `{error}`: `result` is Codex's response, `decision`, `feedback` and
+ * `answers` what the contract records, `interrupt` that the bridge must stop
+ * the turn that asked, and `codexInterrupts` that Codex's answer stops it.
  */
 export function describeCodexRequest(method, params) {
   const p = isRecord(params) ? params : {};
@@ -265,25 +395,35 @@ export function describeCodexRequest(method, params) {
       const offered = offeredForCommand(p.availableDecisions, kind);
       return {
         ...base, kind: 'command', toolName: kind === 'writeStdin' ? 'write_stdin' : 'shell',
-        reason: sentence(str(p.reason), net && str(net.host) ? `Network access to ${net.host} (${str(net.protocol) || 'network'}).` : ''),
+        reason: lines(
+          sentence(str(p.reason), net && str(net.host) ? `Network access to ${net.host} (${str(net.protocol) || 'network'}).` : ''),
+          // What this command runs with, beyond the sandbox: an accept grants it too.
+          sentence(permissionSentences('It also asks for', p.additionalPermissions)),
+          commandShown(p),
+          str(p.cwd) ? `Working directory: ${oneLine(p.cwd, 1000)}` : '',
+        ),
+        blockedPath: firstPath(p.additionalPermissions),
         // A human checkpoint starts no item of its own.
         waitItem: kind !== 'humanCommand',
         offered,
-        answer: (decision) => ({ result: { decision: v2Decision(decision) }, decision }),
+        answer: (decision) => ({ result: { decision: v2Decision(decision) }, decision, ...cancelByCodex(decision) }),
       };
     }
     case 'item/fileChange/requestApproval':
       return {
-        ...base, kind: 'file_change', toolName: 'apply_patch', reason: sentence(str(p.reason)),
+        ...base, kind: 'file_change', toolName: 'apply_patch',
+        reason: lines(
+          sentence(str(p.reason)),
+          str(p.grantRoot) ? sentence(`It asks to write anywhere under ${p.grantRoot} for the rest of the session.`) : '',
+        ),
         blockedPath: str(p.grantRoot), offered: [...ALL_OFFERED],
-        answer: (decision) => ({ result: { decision: v2Decision(decision) }, decision }),
+        answer: (decision) => ({ result: { decision: v2Decision(decision) }, decision, ...cancelByCodex(decision) }),
       };
     case 'item/permissions/requestApproval': {
-      const asked = permissionsAsked(p.permissions);
       const permissions = isRecord(p.permissions) ? p.permissions : {};
       return {
         ...base, kind: 'permission', toolName: 'request_permissions',
-        reason: sentence(str(p.reason), asked.length ? `Codex asks for ${asked.join('; ')}.` : ''),
+        reason: sentence(str(p.reason), permissionSentences('Codex asks for', p.permissions)),
         blockedPath: firstPath(p.permissions), offered: [...ALL_OFFERED], waitItem: false,
         answer: (decision) => {
           if (decision === 'accept' || decision === 'accept_for_session') {
@@ -344,7 +484,7 @@ function legacyAnswer(decision, feedback) {
     case 'accept': return { result: { decision: 'approved' }, decision };
     case 'accept_for_session': return { result: { decision: 'approved_for_session' }, decision };
     case 'decline': return { result: { decision: { denied: { rejection: feedback || LEGACY_DECLINE_REASON } } }, decision, feedback };
-    default: return { result: { decision: 'abort' }, decision: 'cancel' };
+    default: return { result: { decision: 'abort' }, decision: 'cancel', codexInterrupts: true };
   }
 }
 
@@ -361,13 +501,15 @@ function elicitation(base, p) {
   };
   const schema = mode === 'form' || mode === 'openai/form' || mode === 'openaiForm' ? p.requestedSchema : null;
   if (!isRecord(schema) || !isRecord(schema.properties)) {
-    // A URL to open, a device proof, or a form Crow can't read: nothing Crow can do but cancel.
+    // A URL to open, a device proof, or a form Crow can't read: Crow can only
+    // turn it down, and Codex gets `cancel` (a `decline` would deny the site
+    // for the thread). The operator's `cancel` also stops the turn.
     const what = mode === 'url' ? sentence(str(p.message), str(p.url))
       : mode === 'openai/userVerification' ? sentence(str(p.title), str(p.description))
         : sentence(str(p.message));
     return {
-      ...out, reason: what, offered: ['cancel'],
-      answer: () => ({ result: { action: 'cancel' }, decision: 'cancel' }),
+      ...out, reason: what, offered: [...REFUSE_OFFERED],
+      answer: (decision) => ({ result: { action: 'cancel' }, decision: decision === 'decline' ? 'decline' : 'cancel', ...cancelInterrupts(decision) }),
     };
   }
   const questions = formQuestions(schema);
@@ -382,7 +524,8 @@ function elicitation(base, p) {
   return {
     ...out, reason: sentence(str(p.message)), offered, questions: questions.length ? questions : undefined,
     answer: (decision, { answers } = {}) => {
-      if (decision === 'decline' || decision === 'cancel') return { result: { action: decision }, decision };
+      // Codex's own `cancel` only skips this request: the bridge stops the turn.
+      if (decision === 'decline' || decision === 'cancel') return { result: { action: decision }, decision, ...cancelInterrupts(decision) };
       const filled = formContent(schema, answers);
       if (filled.error) return filled;
       const result = { action: 'accept', content: filled.content };
