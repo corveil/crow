@@ -134,7 +134,8 @@ struct SessionAttentionRecorderTests {
         try await f.router.deliver(sessionID: f.sdk.id, text: "y", mode: .queue, origin: origin)
         _ = try await f.router.interrupt(sessionID: f.sdk.id, force: false, origin: origin)
         try await f.router.respond(
-            sessionID: f.sdk.id, requestID: "r1", response: AgentRuntimeResponse(decision: .accept), origin: origin)
+            sessionID: f.sdk.id, requestID: "r1", response: AgentRuntimeResponse(decision: .accept), touch: .approval,
+            origin: origin)
         #expect(f.record == nil, "\(origin.rawValue) wrote a record")
     }
 
@@ -156,7 +157,8 @@ struct SessionAttentionRecorderTests {
         f.runtime.attach(f.sdk.id, turn: "running")
         try await f.router.deliver(sessionID: f.sdk.id, text: "from the phone", origin: .mcp)
         try await f.router.respond(
-            sessionID: f.sdk.id, requestID: "r1", response: AgentRuntimeResponse(decision: .accept), origin: .mcp)
+            sessionID: f.sdk.id, requestID: "r1", response: AgentRuntimeResponse(decision: .accept), touch: .approval,
+            origin: .mcp)
         try await f.router.deliver(sessionID: f.sdk.id, text: "from the browser", origin: .operatorSend)
         let record = try #require(f.record)
         #expect(record.touches == 3)
@@ -182,10 +184,10 @@ struct SessionAttentionRecorderTests {
         f.runtime.attach(f.sdk.id, turn: "running")
         try await f.router.respond(
             sessionID: f.sdk.id, requestID: "q1",
-            response: AgentRuntimeResponse(decision: .accept, answers: ["Size?": ["L"]]), origin: .operatorSend)
+            response: AgentRuntimeResponse(decision: .accept, answers: ["Size?": ["L"]]), touch: .answer, origin: .operatorSend)
         try await f.router.respond(
             sessionID: f.sdk.id, requestID: "a1", response: AgentRuntimeResponse(decision: .decline, feedback: "no"),
-            origin: .operatorSend)
+            touch: .approval, origin: .operatorSend)
         _ = try await f.router.interrupt(sessionID: f.sdk.id, force: false, origin: .operatorSend)
         _ = try await f.router.stopTask(sessionID: f.sdk.id, taskID: nil, origin: .operatorSend)
         f.runtime.taskStopOutcomes = [AgentTaskStopOutcome(taskID: "t1", stopped: true, status: "stopped")]
@@ -195,6 +197,28 @@ struct SessionAttentionRecorderTests {
         #expect(record.approvals == 1)
         #expect(record.stops == 2, "the interrupt, and the task stop that stopped something")
         #expect(record.touches == 4)
+    }
+
+    @Test("approve counts an approval, a form's answers and all; answer-question an answer (crow#1873 review)")
+    func approveWithAFormIsAnApproval() async throws {
+        let f = Self.fixture()
+        var form = RuntimeFixtures.approval(
+            "request:codex:th:call_m#elicitation-1", kind: .mcpElicitation, offered: [.accept, .decline, .cancel])
+        form.questions = [AgentRuntimeQuestion(
+            id: "team", question: "Which team?", multiSelect: false,
+            options: [AgentRuntimeQuestionOption(label: "Platform"), AgentRuntimeQuestionOption(label: "Web")])]
+        f.base.requests.set(f.sdk.id, [form])
+        f.runtime.attach(f.sdk.id, turn: "running", pending: [form.requestID])
+        let handlers = makeEngineAgentInputHandlers(inputRouter: f.router, mcpRateLimiter: MCPRateLimiter())
+        _ = try await handlers["approve"]!([
+            "session_id": .string(f.sdk.id.uuidString), "request_id": .string(form.requestID),
+            "decision": .string("accept"), "answers": .object(["team": .string("Web")]),
+        ])
+        #expect(f.runtime.responded.last?.response.answers == ["team": ["Web"]], "the form's answers went out")
+        let record = try #require(f.record)
+        #expect(record.approvals == 1, "a form's Approve is an approval")
+        #expect(record.answers == 0)
+        #expect(record.touches == 1)
     }
 
     @Test("A Stop with no turn running is no touch")

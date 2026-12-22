@@ -177,7 +177,7 @@ An SDK session's `attention` is how often it needed the operator (crow#1812). It
 | `measured` | `true` once Crow saw the session's kickoff (its first message). A session started before crow#1812 never is, and the Scorecard leaves it out |
 | `kickoff_at` | When the kickoff went in. The kickoff is never a touch, whoever sent it |
 | `touches` | Inputs from the operator after the kickoff: the web, `crow send` and `crow quick-action` outside a Crow session, and MCP |
-| `by_kind` | Touches by kind. `message` is a message (`messages` splits it into `start`, a new turn; `steer`, into a running turn; and `queue`, sent from the queue), `answer` a question's answer, `approval` an approval's decision, `stop` a Stop or a task stop, `quick_action` a PR quick action |
+| `by_kind` | Touches by kind. `message` is a message (`messages` splits it into `start`, a new turn; `steer`, into a running turn; and `queue`, sent from the queue), `answer` a question's answer, `approval` an approval's decision (an MCP server's form filled in and approved too), `stop` a Stop or a task stop, `quick_action` a PR quick action |
 | `via_mcp` | How many of the touches came in over MCP; they are in `touches` too |
 | `session` | Inputs from another Crow session (a Manager's `crow send`): not touches |
 | `asks` | The "needs you" asks (approvals and questions). `wait_total_s` and `wait_longest_s` count each resolved ask's wait, and an open ask's wait so far (`open_wait_s`) |

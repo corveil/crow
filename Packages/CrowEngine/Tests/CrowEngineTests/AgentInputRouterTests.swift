@@ -503,13 +503,13 @@ struct AgentInputRouterTests {
         f.runtime.attach(f.sdk.id)
         try await f.router.respond(
             sessionID: f.sdk.id, requestID: "request:claude:a",
-            response: AgentRuntimeResponse(decision: .decline, feedback: "not that"), origin: .operatorSend)
+            response: AgentRuntimeResponse(decision: .decline, feedback: "not that"), touch: .approval, origin: .operatorSend)
         #expect(f.runtime.responded == [FakeAgentRuntime.Responded(
             session: f.sdk.id, requestID: "request:claude:a",
             response: AgentRuntimeResponse(decision: .decline, feedback: "not that"))])
         await #expect(throws: AgentInputError.terminalSession(name: "term-work", verb: "answering a request")) {
             try await f.router.respond(
-                sessionID: f.term.id, requestID: "x", response: .init(decision: .accept), origin: .operatorSend)
+                sessionID: f.term.id, requestID: "x", response: .init(decision: .accept), touch: .approval, origin: .operatorSend)
         }
     }
 
@@ -521,7 +521,7 @@ struct AgentInputRouterTests {
             await #expect(throws: AgentInputError.unsupportedDecision(decision.rawValue)) {
                 try await f.router.respond(
                     sessionID: f.sdk.id, requestID: "request:claude:a", response: .init(decision: decision),
-                    origin: .operatorSend)
+                    touch: .approval, origin: .operatorSend)
             }
         }
         #expect(AgentInputError.unsupportedDecision("allow").localizedDescription
@@ -530,7 +530,7 @@ struct AgentInputRouterTests {
         for decision in AgentRequestDecision.runtimeDecisions {
             try await f.router.respond(
                 sessionID: f.sdk.id, requestID: "request:claude:a", response: .init(decision: decision),
-                origin: .operatorSend, commandID: "cmd-\(decision.rawValue)")
+                touch: .approval, origin: .operatorSend, commandID: "cmd-\(decision.rawValue)")
         }
         #expect(f.runtime.responded.map(\.response.decision) == AgentRequestDecision.runtimeDecisions)
         #expect(f.runtime.respondCommandIDs == ["cmd-accept", "cmd-accept_for_session", "cmd-decline", "cmd-cancel"])

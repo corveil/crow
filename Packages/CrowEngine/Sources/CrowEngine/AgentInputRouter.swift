@@ -614,13 +614,17 @@ public final class AgentInputRouter {
         return nil
     }
 
-    /// Answer an approval or question of an SDK session. `commandID` is the
-    /// caller's id for this answer (a browser mints one per click), which the
-    /// runner applies once; nil mints one. The decision must be one the
-    /// runtime carries out (``AgentRequestDecision/runtimeDecisions``).
+    /// Answer an approval or question of an SDK session. `touch` is what the
+    /// attention record counts it as: `.approval` for a decision on an
+    /// approval, a form's answers included, `.answer` for a question's
+    /// answer. The caller says which, since an approval can carry answers
+    /// too (crow#1873 review). `commandID` is the caller's id for this answer
+    /// (a browser mints one per click), which the runner applies once; nil
+    /// mints one. The decision must be one the runtime carries out
+    /// (``AgentRequestDecision/runtimeDecisions``).
     public func respond(
-        sessionID: UUID, requestID: String, response: AgentRuntimeResponse, origin: AgentInputOrigin,
-        commandID: String? = nil
+        sessionID: UUID, requestID: String, response: AgentRuntimeResponse, touch: AttentionInput,
+        origin: AgentInputOrigin, commandID: String? = nil
     ) async throws {
         guard let session = session(sessionID) else { throw AgentInputError.sessionNotFound }
         guard session.agentRuntime == .sdk else {
@@ -638,8 +642,7 @@ public final class AgentInputRouter {
             throw AgentInputError.notDelivered("The SDK runtime didn't take the answer: \(error.localizedDescription)")
         }
         CrowLog.info("[AgentInput] \(origin.rawValue) answered \(requestID) of SDK session \(sessionID.uuidString): \(response.decision.rawValue)")
-        // A question's answer carries `answers`; an approval's decision doesn't.
-        attention?.noteInput(sessionID: sessionID, response.answers != nil ? .answer : .approval, origin: origin)
+        attention?.noteInput(sessionID: sessionID, touch, origin: origin)
     }
 
     // MARK: - Answers by command id

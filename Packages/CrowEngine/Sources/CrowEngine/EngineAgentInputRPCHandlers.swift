@@ -203,7 +203,8 @@ private func applyApproval(
             try await router.respond(
                 sessionID: sessionID, requestID: request.requestID,
                 response: AgentRuntimeResponse(decision: decision, feedback: message, answers: answers),
-                origin: origin == nil ? .operatorSend : .mcp, commandID: commandID)
+                // A decision on an approval, a form's answers or not.
+                touch: .approval, origin: origin == nil ? .operatorSend : .mcp, commandID: commandID)
         } catch {
             throw RPCError.applicationError(error.localizedDescription)
         }
@@ -319,7 +320,7 @@ private func applyRuntimeAnswer(
             try await router.respond(
                 sessionID: sessionID, requestID: request.requestID,
                 response: AgentRuntimeResponse(decision: .accept, answers: keyed),
-                origin: origin == nil ? .operatorSend : .mcp, commandID: commandID)
+                touch: .answer, origin: origin == nil ? .operatorSend : .mcp, commandID: commandID)
         } catch {
             throw RPCError.applicationError(error.localizedDescription)
         }
