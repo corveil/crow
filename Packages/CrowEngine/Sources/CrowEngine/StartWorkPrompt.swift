@@ -295,6 +295,17 @@ public struct StartWorkPrompt: Sendable {
             view,
             "crow add-link --session \"$CROW_SESSION_ID\" --label \"PR #<number>\" --url \"<pr-url>\" --type pr",
             "```",
+            "",
+            // crow#1833: the skill's one-PR contract, word for word.
+            "One session, one PR: Crow watches only this session's first `.pr`. If the work needs another PR (a "
+                + "second repo, a separate change), give it its own session: `crow spawn-child --pr <url>` for a PR "
+                + "you already opened (`add-link --type pr` skips it with `\"reason\": \"session_has_pr\"`), or "
+                + "`crow spawn-child --repo <repo> --task \"<what it should do>\"` before you start it. Never link a "
+                + "second PR as `custom`: nothing watches a `custom` link. If its branch is checked out in your "
+                + "primary worktree, switch that worktree back to your own branch first: `spawn-child` can't take "
+                + "the worktree you work in. If `spawn-child` can't take it at all (the `threads.children` trial is "
+                + "off, or it is a GitLab merge request: `spawn-child` takes only GitHub PRs), link it as `custom` "
+                + "and say so in your final summary.",
         ]
     }
 

@@ -713,7 +713,7 @@ Everything applies within ~1 board poll (no `crowd` restart) — permission mode
 crow automation set --deterministic-dispatch true
 ```
 
-`--children-auto-adopt` (crow#1833, off by default, needs the `threads.children` trial flag) runs `spawn-child --pr` for each new second-PR offer (see `pr-offer`) instead of leaving it as an Inbox card, once per session and PR; a refusal is logged and the offer stays. `automation get` reports it as `children_auto_adopt`.
+`--children-auto-adopt` (crow#1833, off by default, needs the `threads.children` trial flag) runs `spawn-child --pr` for each new second-PR offer (see `pr-offer`) instead of leaving it as an Inbox card, once per session and PR in each run of crowd (a restart can try an offer still open again); a refusal is logged and the offer stays. `automation get` reports it as `children_auto_adopt`.
 
 ### Attribution footers
 
