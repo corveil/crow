@@ -48,6 +48,12 @@ struct MachineDispatchServiceTests {
         var whoamiUser = MachineDispatchServiceTests.user
         /// Runs queued on one gateway only, by host. Others are on every one.
         var onlyAt: [String: String] = [:]
+        /// Runs listed under one key only (its org's), by key. Others are
+        /// listed under every key, as Corveil lists a run under every key
+        /// of the requester's org.
+        var onlyKey: [String: String] = [:]
+        /// `whoami`'s `org_id` by key; `org-1` for any other.
+        var orgByKey: [String: String] = [:]
         /// This many completions time out before one is answered.
         var completeTimeouts = 0
         /// This many completions land, then their answer is lost.
@@ -69,9 +75,16 @@ struct MachineDispatchServiceTests {
             _requests.append(request)
             let path = request.url?.path ?? ""
             let host = request.url?.host ?? ""
-            func here(_ id: String) -> Bool { onlyAt[id].map { $0 == host } ?? true }
+            let key = (request.value(forHTTPHeaderField: "Authorization") ?? "").replacingOccurrences(of: "Bearer ", with: "")
+            // Heartbeat and complete carry the run token, not a key.
+            let runToken = key.hasPrefix("crv_run_")
+            func here(_ id: String) -> Bool {
+                (onlyAt[id].map { $0 == host } ?? true) && (runToken || (onlyKey[id].map { $0 == key } ?? true))
+            }
             func json(_ o: Any) -> Data { (try? JSONSerialization.data(withJSONObject: o)) ?? Data() }
-            if path == "/api/auth/whoami" { return (200, json(["user_id": whoamiUser, "org_id": "org-1"])) }
+            if path == "/api/auth/whoami" {
+                return (200, json(["user_id": whoamiUser, "org_id": orgByKey[key] ?? "org-1"]))
+            }
             if path == "/api/worker-runs", request.httpMethod == "GET" {
                 let rows = runs.filter { !claimed.contains($0.key) && here($0.key) }.values.map { run -> [String: Any] in
                     var row = run
@@ -712,6 +725,60 @@ struct MachineDispatchServiceTests {
         #expect(f.recorder.methods() == ["work-on-issue"])
         #expect(f.corveil.claimed.contains(fromB))
         #expect(f.corveil.completions[fromB]?["error"] == nil)
+    }
+
+    static let keyC = "sk-citadel-TESTTESTTEST-C"
+
+    /// The key a run was claimed with.
+    func claimKey(_ f: Fixture, _ id: String) -> String? {
+        f.corveil.requests.first { $0.url?.path == "/api/worker-runs/\(id)/claim" }?
+            .value(forHTTPHeaderField: "Authorization")?.replacingOccurrences(of: "Bearer ", with: "")
+    }
+
+    /// `Other` on Acme's Corveil with its own key: one of Acme's org
+    /// (`sameOrg`), where Corveil lists each run under both keys, or
+    /// another org's, where a run queued in Acme's org is listed under
+    /// Acme's key only. Destinations are polled in key-hash order, so
+    /// whichever key comes first must not fail the other's run.
+    @Test(arguments: [true, false])
+    func aPinnedRunStartsWithTheKeyThatServesItsWorkspace(sameOrg: Bool) async throws {
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme", "Other"], kinds: [.manager]))
+        f.config.value.workspaces[1].gateway = WorkspaceGateway(
+            baseURL: Self.base, customHeaders: ["x-citadel-api-key": "Bearer \(Self.keyC)"])
+        if !sameOrg { f.corveil.orgByKey[Self.keyC] = "org-2" }
+        f.recorder.results.value["create-manager"] = ["session_id": .string(UUID().uuidString), "name": .string("m")]
+        let forAcme = queue(f, Self.run(mode: "manager", ticketURL: nil, prompt: "Say hello."))
+        let forOther = queue(f, Self.run(workspace: "Other", mode: "manager", ticketURL: nil, prompt: "Say hello."))
+        if !sameOrg {
+            f.corveil.onlyKey[forAcme] = Self.key
+            f.corveil.onlyKey[forOther] = Self.key
+        }
+        // Two polls: until a key's whoami has answered, its org isn't
+        // known, and a run it might serve is left for it, not failed.
+        await pass(f)
+        f.advance(15)
+        await pass(f)
+
+        let acme = try #require(f.corveil.completions[forAcme])
+        #expect(acme["error"] == nil)
+        #expect(claimKey(f, forAcme) == Self.key)
+        if sameOrg {
+            let other = try #require(f.corveil.completions[forOther])
+            #expect(other["error"] == nil)
+            #expect(claimKey(f, forOther) == Self.keyC)
+            #expect(f.recorder.methods() == ["create-manager", "create-manager"])
+            #expect(f.logs.value.contains {
+                $0.contains("is for workspace Other, which another key on this Corveil serves here")
+                    || $0.contains("is for workspace Acme, which another key on this Corveil serves here")
+            })
+        } else {
+            // Queued in Acme's org for another org's workspace: still refused.
+            let error = try #require(f.corveil.completions[forOther]?["error"] as? String)
+            #expect(error.hasPrefix("refused by this machine (workspace)"))
+            #expect(claimKey(f, forOther) == Self.key)
+            #expect(f.recorder.methods() == ["create-manager"])
+        }
     }
 
     @Test func aRunWhoseRepoAnotherOrgsWorkspaceOwnsIsRefused() async throws {

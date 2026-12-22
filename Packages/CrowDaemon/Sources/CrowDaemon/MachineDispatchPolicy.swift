@@ -103,6 +103,12 @@ struct DispatchPolicyContext: Sendable {
     /// one of these, so a run queued in one org never starts a session on
     /// another org's gateway. Required, so no caller can leave it out.
     var destinationWorkspaces: [String]
+    /// The workspaces this machine's other destinations serve for the same
+    /// org: the same Corveil, and the same `org_id` by `whoami` (or one not
+    /// known yet). Corveil lists a run under every key the requester has in
+    /// its org, so a run for one of these is left to that destination's
+    /// poll rather than refused here. Empty by default: refuse.
+    var sameOrgWorkspaces: [String] = []
     var config: AppConfig
     /// Where `work-on-issue` and `spawn-child` would put the session.
     var placement: DispatchPlacement
@@ -158,6 +164,9 @@ enum MachineDispatchPolicy {
         // run pinned to this machine can name any workspace, and starting it
         // would run a session on another org's gateway under this org's run.
         guard context.destinationWorkspaces.contains(workspace) else {
+            // Another key of the same org serves it (workspaces with their
+            // own keys): that key's poll lists the run too and takes it.
+            if context.sameOrgWorkspaces.contains(workspace) { return .skip }
             return .refuse(check: "workspace", reason:
                 "workspace \(clip(workspace)) isn't served by the Corveil gateway this run was queued on")
         }

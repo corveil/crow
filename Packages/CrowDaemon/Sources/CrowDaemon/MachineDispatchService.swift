@@ -84,6 +84,9 @@ actor MachineDispatchService {
         var baseURL: String
         var workspaces: [String]
         var userID: String?
+        /// The org the key belongs to (`whoami`'s `org_id`), when Corveil
+        /// says.
+        var orgID: String?
         var whoamiAt: Date?
         var lastPollAt: Date?
         var lastOKAt: Date?
@@ -124,6 +127,9 @@ actor MachineDispatchService {
     /// (budget, concurrency). Dropped when its own destination stops listing
     /// it, never because another destination's listing lacks it.
     private var leftInQueue: [String: (check: String, destinationID: String)] = [:]
+    /// Runs left to another key of the same org, logged once each: run id
+    /// to the destination that left it. Dropped as `leftInQueue` is.
+    private var notedElsewhere: [String: String] = [:]
     /// Starts running now, by run id.
     private var running: [String: Task<Void, Never>] = [:]
     /// Destinations whose unfinished runs were picked up again after a
@@ -232,6 +238,7 @@ actor MachineDispatchService {
         let live = Set(destinations.map(\.id))
         pending = pending.filter { live.contains($0.value.destinationID) }
         leftInQueue = leftInQueue.filter { live.contains($0.value.destinationID) }
+        notedElsewhere = notedElsewhere.filter { live.contains($0.value) }
         return nextWait()
     }
 
@@ -288,6 +295,7 @@ actor MachineDispatchService {
                 return
             }
             states[d.id]?.userID = user
+            states[d.id]?.orgID = Self.orgID(reply.body)
             states[d.id]?.whoamiAt = at
         }
 
@@ -306,6 +314,7 @@ actor MachineDispatchService {
         // A run no longer listed was claimed, expired or withdrawn.
         pending = pending.filter { $0.value.destinationID != d.id || listedIDs.contains($0.key) }
         leftInQueue = leftInQueue.filter { $0.value.destinationID != d.id || listedIDs.contains($0.key) }
+        notedElsewhere = notedElsewhere.filter { $0.value != d.id || listedIDs.contains($0.key) }
 
         for row in listed {
             if ledger.entry(row.id) != nil || running[row.id] != nil || pending[row.id] != nil { continue }
@@ -332,13 +341,20 @@ actor MachineDispatchService {
         _ run: CrowSessionRun, destination d: MachineHeartbeatService.Destination, config: AppConfig,
         machineID: String, settings: MachineDispatchSettings, installed: [String]
     ) async {
+        let sameOrg = sameOrgWorkspaces(d)
         let context = DispatchPolicyContext(
             machineID: machineID, settings: settings, userID: states[d.id]?.userID,
-            destinationWorkspaces: d.workspaces, config: config, placement: placement(devRoot, config),
+            destinationWorkspaces: d.workspaces, sameOrgWorkspaces: sameOrg, config: config,
+            placement: placement(devRoot, config),
             installedAgents: installed,
             startsLastHour: ledger.budgetCount(since: now().addingTimeInterval(-3600), destinationID: d.id))
         switch MachineDispatchPolicy.decide(run, context: context) {
         case .skip:
+            if let workspace = run.workspace, !d.workspaces.contains(workspace), sameOrg.contains(workspace),
+               notedElsewhere.updateValue(d.id, forKey: run.id) == nil {
+                log("[dispatch] run \(run.id) is for workspace \(workspace), which another key on this Corveil "
+                    + "serves here (same org, or its org isn't known yet); left for that key's poll")
+            }
             return
         case .refuse(let check, let reason):
             if run.isPinned(to: machineID) {
@@ -988,8 +1004,8 @@ actor MachineDispatchService {
         // The allowlist may have changed since the card went up.
         if case .refuse(let check, let reason) = MachineDispatchPolicy.decide(waiting.run, context: .init(
                 machineID: record.machineID, settings: settings, userID: states[d.id]?.userID,
-                destinationWorkspaces: d.workspaces, config: config, placement: placement(devRoot, config),
-                installedAgents: agentKinds(), startsLastHour: 0)) {
+                destinationWorkspaces: d.workspaces, sameOrgWorkspaces: sameOrgWorkspaces(d), config: config,
+                placement: placement(devRoot, config), installedAgents: agentKinds(), startsLastHour: 0)) {
             throw ApprovalError(message: "run \(runID) no longer passes this machine's checks (\(check)): \(reason)")
         }
         pending[runID] = nil
@@ -1187,6 +1203,32 @@ actor MachineDispatchService {
         guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
               let id = object["user_id"] as? String, !id.isEmpty else { return nil }
         return id
+    }
+
+    static func orgID(_ body: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let id = object["org_id"] as? String, !id.isEmpty else { return nil }
+        return id
+    }
+
+    /// The workspaces this machine's other destinations serve for the same
+    /// org as `d`: on the same Corveil (base URL), with the same `org_id`
+    /// by `whoami`, or one not known yet (that destination's `whoami` hasn't
+    /// answered; deciding then would fail a run that key can start). Two
+    /// workspaces of one org can each carry their own key; Corveil lists a
+    /// run under every key of the requester's org, so the run is left to the
+    /// destination that serves its workspace. Another org's never count: a
+    /// run naming one of those is refused. A destination whose `whoami`
+    /// never answers (or a Corveil that sends no `org_id`) leaves such a run
+    /// queued, never started: only the destination serving a run's
+    /// workspace starts it.
+    func sameOrgWorkspaces(_ d: MachineHeartbeatService.Destination) -> [String] {
+        let org = states[d.id]?.orgID
+        return destinations.filter { other in
+            guard other.id != d.id, other.baseURL == d.baseURL else { return false }
+            let otherOrg = states[other.id]?.orgID
+            return org == nil || otherOrg == nil || org == otherOrg
+        }.flatMap(\.workspaces)
     }
 
     static func describe(_ plan: DispatchPlan) -> String {
