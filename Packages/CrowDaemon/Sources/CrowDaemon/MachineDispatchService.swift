@@ -216,6 +216,7 @@ actor MachineDispatchService {
             signature = nil
             pending = [:]
             leftInQueue = [:]
+            notedElsewhere = [:]
             return Self.pollInterval
         }
         guard let settings = record.dispatch else { return Self.pollInterval }
@@ -978,14 +979,15 @@ actor MachineDispatchService {
     /// The operator's Approve: claim the run and start it. Budget and
     /// concurrency don't hold an approved run back (the operator chose it),
     /// but it counts toward both.
+    ///
+    /// Everything is checked against the config as it is now: the card can
+    /// outlive a change by a poll. Only a run whose own gateway (the key that
+    /// listed it) serves its workspace in the current config starts; any
+    /// other answer starts nothing.
     func approve(runID raw: String) async throws -> [String: JSONValue] {
         let runID = raw.lowercased()
-        guard let waiting = pending[runID] else {
+        guard pending[runID] != nil else {
             throw ApprovalError(message: "no dispatch run \(runID) is waiting for approval on this machine")
-        }
-        guard let d = destinations.first(where: { $0.id == waiting.destinationID }) else {
-            pending[runID] = nil
-            throw ApprovalError(message: "run \(runID)'s Corveil destination is gone from the config")
         }
         let record = identity.current()
         // Fail closed: nothing starts unless dispatch is on right now, not
@@ -1001,12 +1003,40 @@ actor MachineDispatchService {
         guard let settings = record.dispatch else {
             throw ApprovalError(message: "run \(runID) wasn't started: dispatch isn't enabled on this machine")
         }
-        // The allowlist may have changed since the card went up.
-        if case .refuse(let check, let reason) = MachineDispatchPolicy.decide(waiting.run, context: .init(
-                machineID: record.machineID, settings: settings, userID: states[d.id]?.userID,
-                destinationWorkspaces: d.workspaces, sameOrgWorkspaces: sameOrgWorkspaces(d), config: config,
-                placement: placement(devRoot, config), installedAgents: agentKinds(), startsLastHour: 0)) {
+        // Which workspaces each key serves, from this config, not the last
+        // poll's: a workspace moved to another gateway since the card went
+        // up isn't this key's any more.
+        await refreshDestinations(config)
+        // Read again after the wait: a poll or another Approve may have
+        // taken the card meanwhile.
+        guard let waiting = pending[runID] else {
+            throw ApprovalError(message: "no dispatch run \(runID) is waiting for approval on this machine")
+        }
+        guard let d = destinations.first(where: { $0.id == waiting.destinationID }) else {
+            pending[runID] = nil
+            throw ApprovalError(message: "run \(runID)'s Corveil destination is gone from the config")
+        }
+        guard let workspace = waiting.run.workspace, d.workspaces.contains(workspace) else {
+            // The next poll decides again: the key that serves the workspace
+            // now (in the run's org) puts the card back up, and a run whose
+            // workspace is on another org's gateway is refused.
+            pending[runID] = nil
+            throw ApprovalError(message: "run \(runID) wasn't started: its workspace isn't served by the Corveil "
+                + "gateway it was queued on any more")
+        }
+        // The allowlist may have changed since the card went up. No other
+        // key's workspaces count here: this key starts the run or nothing.
+        switch MachineDispatchPolicy.decide(waiting.run, context: .init(
+            machineID: record.machineID, settings: settings, userID: states[d.id]?.userID,
+            destinationWorkspaces: d.workspaces, sameOrgWorkspaces: [], config: config,
+            placement: placement(devRoot, config), installedAgents: agentKinds(), startsLastHour: 0)) {
+        case .start, .approve:
+            break
+        case .refuse(let check, let reason):
             throw ApprovalError(message: "run \(runID) no longer passes this machine's checks (\(check)): \(reason)")
+        case .skip:
+            pending[runID] = nil
+            throw ApprovalError(message: "run \(runID) wasn't started: it isn't this machine's to start any more")
         }
         pending[runID] = nil
         log("[dispatch] operator approved run \(runID)")

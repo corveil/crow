@@ -124,7 +124,13 @@ concurrency don't hold back a run you approved, but it counts toward both.
 **Decline** claims it and fails it with "declined by the operator". From a
 terminal: `crow machine dispatch approve <run id>` and `decline <run id>`.
 Approve fails closed: it starts nothing unless dispatch is enabled and both
-flags are on at that moment, even while the card is still up.
+flags are on at that moment, even while the card is still up. It checks the run
+again against the config as it is then, not as the last poll saw it. The
+gateway the run was queued on must still serve its workspace. If the workspace
+moved to another gateway while the card was up, Approve starts nothing and takes
+the card down. The next poll then decides again: another key of the same org
+that serves the workspace now puts the card back up, and a workspace now on
+another org's gateway is refused.
 
 Your own `interactive` runs start without asking, and Corveil marks as
 `interactive` everything sent as you, including runs from an MCP client you

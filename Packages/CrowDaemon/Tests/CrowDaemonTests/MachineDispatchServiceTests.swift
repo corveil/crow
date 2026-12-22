@@ -957,7 +957,76 @@ struct MachineDispatchServiceTests {
         #expect(f.corveil.claims().isEmpty)
     }
 
-    // MARK: - Corveil's JSON
+    /// Where Acme's gateway moves while its run's card is up.
+    enum Move: String, CaseIterable, Sendable {
+        /// A key of another org on the same Corveil, whose `whoami` hasn't
+        /// answered when Approve is pressed.
+        case anotherOrgsKey
+        /// Another Corveil, before the next poll.
+        case anotherCorveil
+        /// Another key of the run's own org on the same Corveil.
+        case sameOrgsOtherKey
+    }
+
+    @Test(arguments: Move.allCases)
+    func approveStartsNothingOnceTheWorkspaceMovedToAnotherGateway(_ move: Move) async throws {
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme", "Other"], kinds: [.manager], requireApproval: true))
+        f.recorder.results.value["create-manager"] = ["session_id": .string(UUID().uuidString), "name": .string("m")]
+        let id = queue(f, Self.run(mode: "manager", ticketURL: nil, prompt: "Say hello."))
+        switch move {
+        case .anotherOrgsKey:
+            f.corveil.onlyKey[id] = Self.key  // queued in org 1
+            f.corveil.orgByKey[Self.keyC] = "org-2"
+        case .anotherCorveil:
+            f.corveil.onlyAt[id] = "corveil.example"
+        case .sameOrgsOtherKey:
+            break  // org 1's runs are listed under both keys
+        }
+        await pass(f)
+        #expect(f.corveil.claims().isEmpty)
+
+        // Acme moves; Other stays on the key that listed the run, so that
+        // destination and its card are still there.
+        f.config.value.workspaces[0].gateway = move == .anotherCorveil
+            ? WorkspaceGateway(baseURL: "https://corveil-b.example",
+                               customHeaders: ["x-citadel-api-key": "Bearer \(Self.keyB)"])
+            : WorkspaceGateway(baseURL: Self.base, customHeaders: ["x-citadel-api-key": "Bearer \(Self.keyC)"])
+        do {
+            _ = try await f.service.approve(runID: id)
+            Issue.record("approve started run \(id) through a gateway that no longer serves Acme")
+        } catch let error as MachineDispatchService.ApprovalError {
+            #expect(error.message == "run \(id) wasn't started: its workspace isn't served by the Corveil gateway "
+                + "it was queued on any more")
+        }
+        await f.service.drain()
+        #expect(f.corveil.claims().isEmpty)
+        #expect(f.recorder.calls.value.isEmpty)
+        let cards = await f.service.status()["pending_approvals"]
+        #expect(cards == .array([]))
+
+        // The next polls decide again, as for a run never shown.
+        f.advance(15)
+        await pass(f)
+        f.advance(15)
+        await pass(f)
+        switch move {
+        case .anotherOrgsKey, .anotherCorveil:
+            // Org 1's run for a workspace now on another org's gateway.
+            let error = try #require(f.corveil.completions[id]?["error"] as? String)
+            #expect(error.hasPrefix("refused by this machine (workspace)"))
+            #expect(claimKey(f, id) == Self.key)
+            #expect(f.recorder.calls.value.isEmpty)
+        case .sameOrgsOtherKey:
+            // The key that serves Acme now puts the card back up, and it starts.
+            #expect(f.corveil.claims().isEmpty)
+            _ = try await f.service.approve(runID: id)
+            await f.service.drain()
+            #expect(f.recorder.methods() == ["create-manager"])
+            #expect(claimKey(f, id) == Self.keyC)
+            #expect(f.corveil.completions[id]?["error"] == nil)
+        }
+    }
 
     @Test func corveilJSONKeepsBoolsApartFromNumbersOnEveryPlatform() throws {
         let text = #"{"on":true,"off":false,"one":1,"half":1.5,"name":"mini","none":null,"list":[false,2]}"#
