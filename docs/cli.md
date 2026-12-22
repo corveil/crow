@@ -287,6 +287,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow workspace get`](#crow-workspace-get) | Show one workspace's full configuration |
 | [`crow workspace list`](#crow-workspace-list) | List every configured workspace |
 | [`crow workspace remove`](#crow-workspace-remove) | Delete a workspace from the configuration |
+| [`crow workspace repos`](#crow-workspace-repos) | List the repos cloned in a workspace's folder |
 
 ---
 
@@ -3903,7 +3904,7 @@ One session, one PR: Crow's automation watches one PR per session. When the work
 
 --pr URL hands an open pull request to a child: the worktree {devRoot}/{workspace}/{repo}-pr-{number}-{slug} on the PR's branch, and the PR as the child's pr link from the start. If the branch is checked out in one of the parent's other worktrees, the child takes that worktree over. Refused for a fork, a closed PR, a PR another live session already holds, and a branch checked out anywhere else.
 
---parent defaults to $CROW_SESSION_ID, so a session's agent spawns its own child with no extra flags; --workspace defaults to the parent's. When --parent names a session other than the one this runs in (a Manager or the operator accepting a second-PR offer), crowd tells that session's agent when the child takes over one of its worktrees, and the output's parent_notice says whether it was told (sent, queued or not_sent). The child inherits the parent's model and effort, and never starts in auto permission mode unless the parent is in it. A parent may have defaults.maxLiveChildren live children (5; crow defaults set --max-live-children). Needs the trial on (crow flag on threads.children) and the SDK runtime on for work sessions.
+--parent defaults to $CROW_SESSION_ID, so a session's agent spawns its own child with no extra flags; --workspace defaults to the parent's. When --parent names a session other than the one this runs in (a Manager or the operator accepting a second-PR offer), crowd tells that session's agent when the child takes over one of its worktrees, and the output's parent_notice says whether it was told (sent, queued or not_sent). The child inherits the parent's model and effort, and never starts in auto permission mode unless the parent is in it. A parent may have defaults.maxLiveChildren live children (5; crow defaults set --max-live-children). Needs the trial on (crow flag on threads.children) and the SDK runtime on for work sessions. Run outside a session with no --parent, it starts a top-level ticketless session (name its --workspace), which threads.quickSpawn also allows.
 
 Crow tells the parent about the child with one "[crow] Child ..." line in a message when the child's run ends, its PR merges or closes, or it opens a question or an approval, at most one line per child every defaults.childNoticeMinutes (10). A parent that is working gets it after its turn; one whose runner is stopped is resumed for it. --no-notify turns that off for this child.
 
@@ -4772,14 +4773,14 @@ With `crow automation set --deterministic-dispatch true` (experimental), crowd r
 Manage workspaces (Settings → Workspaces).
 
 ```
-crow workspace <list|get|add|edit|remove>
+crow workspace <list|get|repos|add|edit|remove>
 ```
 
 A workspace maps to a folder under the dev root and decides which forge its repos live on, where its tickets come from, and what extra context its sessions get. --workspace accepts a name (case-insensitive) or a workspace UUID.
 
 `add` and `edit` take the same field flags. On `edit` only the flags you pass change; an optional scalar clears with an empty string (--host ""), and a list or map clears with its --clear-* flag.
 
-Subcommands: [`list`](#crow-workspace-list), [`get`](#crow-workspace-get), [`add`](#crow-workspace-add), [`edit`](#crow-workspace-edit), [`remove`](#crow-workspace-remove).
+Subcommands: [`list`](#crow-workspace-list), [`get`](#crow-workspace-get), [`repos`](#crow-workspace-repos), [`add`](#crow-workspace-add), [`edit`](#crow-workspace-edit), [`remove`](#crow-workspace-remove).
 
 ---
 
@@ -4937,6 +4938,22 @@ Refuses when sessions or jobs still reference the workspace; --force removes it 
 | --- | --- | --- | --- |
 | `--workspace` | `<workspace>` | yes | Workspace name or UUID |
 | `--force` | — | no | Remove even when sessions or jobs reference this workspace |
+
+---
+
+## `crow workspace repos`
+
+List the repos cloned in a workspace's folder.
+
+```
+crow workspace repos --workspace <workspace>
+```
+
+Lists each repository cloned directly in {devRoot}/{workspace}/, sorted by name, as {name, path}. Worktrees in the folder are not listed. These are the repos `crow spawn-child --repo` takes in that workspace.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--workspace` | `<workspace>` | yes | Workspace name or UUID |
 
 ---
 

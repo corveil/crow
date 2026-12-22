@@ -71,11 +71,15 @@ final class ChildSpawnRunnerTests {
     }
 
     private func config(
-        flag: Bool = true, sdk: Bool = true, autoWork: Bool = false, cap: Int = 5
+        flag: Bool = true, quickSpawn: Bool = false, sdk: Bool = true, autoWork: Bool = false, cap: Int = 5
     ) -> AppConfig {
         var config = AppConfig(workspaces: [WorkspaceInfo(name: "Corveil", alwaysInclude: ["acme/widgets"])])
         if flag {
             config.experiments[ExperimentSpec.threadsChildren.key] = ExperimentState(
+                enabled: true, startedAt: Date(), expiresAt: Date().addingTimeInterval(7 * 86_400))
+        }
+        if quickSpawn {
+            config.experiments[ExperimentSpec.threadsQuickSpawn.key] = ExperimentState(
                 enabled: true, startedAt: Date(), expiresAt: Date().addingTimeInterval(7 * 86_400))
         }
         config.sdkRuntime = SDKRuntimeSettings(enabled: sdk, byKind: ["work": .sdk])
@@ -137,6 +141,12 @@ final class ChildSpawnRunnerTests {
         }
     }
 
+    /// A task with no parent, as the web sidebar's new-session draft sends
+    /// it (crow#1834): the workspace named, since there is no parent's.
+    private func topLevelTask(_ text: String = "Split the settings migration") -> ChildSpawnRequest {
+        ChildSpawnRequest(parentSessionID: nil, workspace: "Corveil", work: .task(repo: "widgets", text: text))
+    }
+
     private func pr(_ number: Int, head: String, state: String = "OPEN", fork: Bool = false) -> ChildSpawnPR {
         ChildSpawnPR(
             number: number, state: state, title: "Fix the flaky upload", headRefName: head, isCrossRepository: fork,
@@ -153,6 +163,23 @@ final class ChildSpawnRunnerTests {
     @Test func theFlagOffRefusesNamingTheFlag() async {
         let parent = addParent()
         let refusal = await refusal(task(parent), config: config(flag: false))
+        #expect(refusal?.code == "flag_off")
+        #expect(refusal?.message.contains("threads.children") == true)
+        #expect(appState.sessions.count == 1)
+    }
+
+    /// crow#1834: a spawn with no parent passes on threads.quickSpawn too,
+    /// and with both flags off it is refused naming threads.quickSpawn.
+    @Test func aSpawnWithNoParentIsRefusedNamingQuickSpawnWhenBothFlagsAreOff() async {
+        let refusal = await refusal(topLevelTask(), config: config(flag: false))
+        #expect(refusal?.code == "flag_off")
+        #expect(refusal?.message.contains("crow flag on threads.quickSpawn") == true)
+        #expect(appState.sessions.isEmpty)
+    }
+
+    @Test func quickSpawnAloneDoesNotLetAParentSpawnAChild() async {
+        let parent = addParent()
+        let refusal = await refusal(task(parent), config: config(flag: false, quickSpawn: true))
         #expect(refusal?.code == "flag_off")
         #expect(refusal?.message.contains("threads.children") == true)
         #expect(appState.sessions.count == 1)
@@ -343,6 +370,25 @@ final class ChildSpawnRunnerTests {
         #expect(prompt == spawned.prompt)
     }
 
+    /// crow#1834: with only threads.quickSpawn on, a task with no parent is
+    /// a top-level ticketless session named after its worktree, briefed with
+    /// the prompt as typed and the one-PR rule.
+    @Test func quickSpawnAloneStartsATopLevelTicketlessSession() async throws {
+        let spawned = try await runner(config(flag: false, quickSpawn: true))
+            .run(topLevelTask("Fix the font on the login page"), appState: appState, store: store)
+
+        let slug = ChildSpawn.taskSlug("Fix the font on the login page")
+        #expect(spawned.result["worktree_path"] == .string("\(workspaceDir)/widgets-\(slug)"))
+        #expect(spawned.result["parent_session_id"] == .null)
+        #expect(spawned.result["name"] == .string("widgets-\(slug)"))
+        #expect(spawned.prompt.hasPrefix("Fix the font on the login page\n"))
+        #expect(spawned.prompt.contains("One session, one PR."))
+        let session = try #require(appState.sessions.first { $0.id == spawned.sessionID })
+        #expect(session.kind == .work)
+        #expect(session.ticketURL == nil)
+        #expect(session.parentSessionID == nil)
+        #expect(session.name == "widgets-\(slug)")
+    }
 
     // crow#1831: `--no-notify` (`notify: false`) is stored on the child, which then sends its parent no notices.
     @Test func noNotifyIsStoredOnTheChild() async throws {
@@ -355,6 +401,7 @@ final class ChildSpawnRunnerTests {
         #expect(child.notifyParent == false)
         #expect(!child.notifiesParent)
     }
+
     @Test func aTakenNameStepsToTheNextSuffix() async throws {
         let parent = addParent()
         let slug = ChildSpawn.taskSlug("Split the settings migration")

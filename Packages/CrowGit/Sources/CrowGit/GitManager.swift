@@ -35,30 +35,47 @@ public actor GitManager {
             guard !DevRootLayout.isReservedWorkspaceName(wsDir) else { continue }
 
             let wsConfig = config.workspaces[wsDir]
-            let provider = wsConfig?.provider ?? config.defaults.provider
-            let cli = wsConfig?.cli ?? config.defaults.cli
-            let host = wsConfig?.host
-
-            guard let repoDirs = try? fm.contentsOfDirectory(atPath: wsPath) else { continue }
-            for repoDir in repoDirs {
-                let repoPath = (wsPath as NSString).appendingPathComponent(repoDir)
-                let gitPath = (repoPath as NSString).appendingPathComponent(".git")
-                var gitIsDir: ObjCBool = false
-
-                // Only include actual repos (not worktrees — .git is a directory, not a file)
-                guard fm.fileExists(atPath: gitPath, isDirectory: &gitIsDir), gitIsDir.boolValue else { continue }
-
-                repos.append(RepoInfo(
-                    name: repoDir,
-                    path: repoPath,
-                    workspace: wsDir,
-                    provider: provider,
-                    cli: cli,
-                    host: host
-                ))
-            }
+            repos += Self.repos(
+                inWorkspaceFolder: wsPath, workspace: wsDir,
+                provider: wsConfig?.provider ?? config.defaults.provider,
+                cli: wsConfig?.cli ?? config.defaults.cli,
+                host: wsConfig?.host)
         }
         return repos
+    }
+
+    /// The repositories cloned directly in one workspace folder, sorted by
+    /// name: each child folder whose `.git` is a directory. A worktree (its
+    /// `.git` is a file) and anything else are skipped. ``discoverRepos()``
+    /// runs this for every workspace folder; `workspace-repos` (crow#1834)
+    /// for one. Empty when the folder can't be read.
+    public static func repos(
+        inWorkspaceFolder wsPath: String, workspace: String, provider: String, cli: String, host: String?
+    ) -> [RepoInfo] {
+        let fm = FileManager.default
+        guard let repoDirs = try? fm.contentsOfDirectory(atPath: wsPath) else { return [] }
+        var repos: [RepoInfo] = []
+        for repoDir in repoDirs {
+            let repoPath = (wsPath as NSString).appendingPathComponent(repoDir)
+            let gitPath = (repoPath as NSString).appendingPathComponent(".git")
+            var gitIsDir: ObjCBool = false
+
+            // Only include actual repos (not worktrees — .git is a directory, not a file)
+            guard fm.fileExists(atPath: gitPath, isDirectory: &gitIsDir), gitIsDir.boolValue else { continue }
+
+            repos.append(RepoInfo(
+                name: repoDir,
+                path: repoPath,
+                workspace: workspace,
+                provider: provider,
+                cli: cli,
+                host: host
+            ))
+        }
+        return repos.sorted {
+            let order = $0.name.localizedCaseInsensitiveCompare($1.name)
+            return order == .orderedSame ? $0.name < $1.name : order == .orderedAscending
+        }
     }
 
     /// Create a worktree for a repo.

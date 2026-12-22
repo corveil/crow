@@ -1,0 +1,407 @@
+const { JSDOM } = require('jsdom');
+const vm = require('vm');
+const { loadClientSource } = require('./load-client');
+
+// crow#1834: starting a coding session from the sidebar with no ticket and no
+// Manager turn, behind the threads.quickSpawn trial flag (quick-spawn.js).
+// Runs the real client scripts under jsdom against a stubbed rpc:
+//   - flag off, a plain "+" takes the New Manager fast path (create-manager)
+//     and opens no draft;
+//   - flag on, a plain "+" opens the new-session draft in the main pane
+//     (#/new-session) with the default workspace and that workspace's repos;
+//     ⌥-click, right-click and the draft's "Start a Manager instead" open the
+//     New Manager dialog;
+//   - Enter calls spawn-child once, with no parent and the workspace, repo
+//     and prompt as its task, and nothing else; the session shows under
+//     Starting at once and gives way to its own row; once crowd answers, the
+//     session opens;
+//   - ⌘/Ctrl+Enter does the same in the background and leaves a fresh draft
+//     with the same workspace and repo, which is also remembered for the
+//     next "+";
+//   - a refusal keeps the text and shows crowd's message, in the draft or on
+//     a Couldn't start row that puts it back;
+//   - in a session's composer, ⌘/Ctrl+Enter still queues.
+const epilogue = `
+;globalThis.__t = {
+  render(list){ sessions = list; sessionsLoaded = true; selectionMode = false; lastSidebarSig = null; renderSidebar(); },
+  set rpc(v){ rpc = v; },
+  set quick(v){ threadsQuickSpawnOn = v; lastSidebarSig = null; renderSidebar(); },
+  get board(){ return selectedBoard; },
+  get draft(){ return quickSpawnDraft; },
+  get pending(){ return quickSpawnPending; },
+  shown(list){ return quickSpawnShown(list); },
+  refreshSessions(){ return refreshSessions(); },
+  opened: [],
+  agentSends: [],
+  stub(){
+    const t = globalThis.__t;
+    selectSession = function (id) {
+      t.opened.push(id);
+      selectedBoard = null;
+      selectedId = id;
+      document.getElementById('board').innerHTML = '';
+    };
+    sendAgentMessage = function (o) { t.agentSends.push(o || {}); };
+  },
+  mountComposer(root, form, input, send){ agentComposerMount(root, form, input, send); },
+};
+`;
+
+const dom = new JSDOM(
+  `<!doctype html><html><body>
+     <div id="app"></div>
+     <div id="sidebar"></div>
+     <header id="detail-header"></header>
+     <div id="tabbar"></div>
+     <div id="board"></div>
+   </body></html>`,
+  { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/' }
+);
+const { window } = dom;
+window.WebSocket = function () {
+  return { send() {}, close() {},
+    set onopen(v) {}, set onmessage(v) {}, set onclose(v) {}, set onerror(v) {} };
+};
+window.setInterval = () => 0;
+window.setTimeout = () => 0;
+window.clearTimeout = () => {};
+window.requestAnimationFrame = () => 0;
+window.matchMedia = () => ({ matches: false, addListener() {}, addEventListener() {} });
+const realGet = window.document.getElementById.bind(window.document);
+window.document.getElementById = (id) => realGet(id) || window.document.createElement('div');
+
+const ctx = dom.getInternalVMContext();
+try { vm.runInContext(loadClientSource() + epilogue, ctx, { filename: 'app.js' }); }
+catch (e) { console.log('[load warn]', e.message); }
+const T = ctx.__t;
+if (!T) { console.log('FATAL: epilogue did not run'); process.exit(2); }
+T.stub();
+
+let failed = 0;
+function check(name, ok) {
+  if (ok) console.log('  ok  ' + name);
+  else { failed++; console.log('  FAIL ' + name); }
+}
+function flush() { return new Promise((resolve) => setImmediate(resolve)); }
+async function drain() { for (let i = 0; i < 20; i++) await flush(); }
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((a, b) => { resolve = a; reject = b; });
+  return { promise, resolve, reject };
+}
+
+// The fake crowd.
+const calls = [];
+let quickOn = false;
+function row(id, extra) {
+  return Object.assign({
+    id, name: id, status: 'active', kind: 'work', agent_kind: 'claude-code', agent_runtime: 'sdk',
+    ticket_url: null, parent_session_id: null,
+  }, extra || {});
+}
+let currentSessions = [row('old-1', { repo: 'widgets', ticket_url: 'https://github.com/acme/widgets/issues/1' })];
+const server = {
+  'workspace-list': () => ({ workspaces: [{ id: 'ws-1', name: 'Corveil' }, { id: 'ws-2', name: 'Lab' }] }),
+  'defaults-get': () => ({ defaults: { manager_workspace: 'Corveil' } }),
+  'workspace-repos': (p) => (p.workspace === 'Corveil'
+    ? { workspace: 'Corveil', path: '/dev/Corveil', repos: [
+      { name: 'api', path: '/dev/Corveil/api' }, { name: 'widgets', path: '/dev/Corveil/widgets' }] }
+    : { workspace: p.workspace, path: '/dev/' + p.workspace, repos: [] }),
+  'list-sessions': () => ({ sessions: currentSessions, flags: { 'threads.quickSpawn': quickOn } }),
+  'create-manager': () => ({ session_id: 'mgr-new', name: 'Manager 2' }),
+  'list-agents': () => ({ agents: [{ kind: 'claude-code', name: 'Claude Code', default: true, available: true }] }),
+  'agents-get': () => ({ agents: { effective: { manager: 'claude-code' } } }),
+};
+T.rpc = (method, params, opts) => {
+  calls.push({ method, params: params || {}, opts });
+  const handler = server[method];
+  if (!handler) return Promise.resolve({});
+  try {
+    const out = handler(params || {}, opts);
+    return out && typeof out.then === 'function' ? out : Promise.resolve(out);
+  } catch (e) { return Promise.reject(e); }
+};
+const called = (method) => calls.filter((c) => c.method === method);
+const NEVER = ['create-manager', 'work-on-issue', 'batch-work-on-issues', 'send', 'start-work', 'todo-add',
+  'todo-work', 'quick-action'];
+const neverCalled = () => !calls.some((c) => NEVER.includes(c.method));
+
+const doc = window.document;
+const sidebar = doc.getElementById('sidebar');
+const board = doc.getElementById('board');
+const plus = () => sidebar.querySelector('.nav-plus');
+const ta = () => board.querySelector('.qs-prompt');
+const wsSel = () => board.querySelector('.qs-workspace');
+const repoSel = () => board.querySelector('.qs-repo');
+const errorBox = () => board.querySelector('.qs-error');
+const rowIds = () => Array.from(sidebar.querySelectorAll('.session-row'))
+  .map((n) => n.dataset.sessionId).filter(Boolean);
+const startingRows = () => Array.from(sidebar.querySelectorAll('.quick-spawn-row'));
+function type(text) {
+  ta().value = text;
+  ta().dispatchEvent(new window.Event('input', { bubbles: true }));
+}
+function choose(select, value) {
+  select.value = value;
+  select.dispatchEvent(new window.Event('change', { bubbles: true }));
+}
+function key(target, opts) {
+  const e = new window.KeyboardEvent('keydown',
+    Object.assign({ key: 'Enter', bubbles: true, cancelable: true }, opts || {}));
+  target.dispatchEvent(e);
+  return e;
+}
+async function closeDialog() {
+  doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await drain();
+}
+
+(async () => {
+  console.log('crow#1834 flag off: "+" is the New Manager it was');
+  {
+    quickOn = false;
+    T.quick = false;
+    T.render(currentSessions);
+    check('"+" is labeled New Manager session', plus().getAttribute('aria-label') === 'New Manager session');
+    plus().click();
+    await drain();
+    check('a plain "+" takes the Manager fast path (create-manager)', called('create-manager').length === 1);
+    check('and opens no draft', T.board !== 'new-session' && !board.querySelector('.quick-spawn'));
+  }
+
+  console.log('\ncrow#1834 flag on: a plain "+" opens the new-session draft');
+  {
+    quickOn = true;
+    T.quick = true;
+    calls.length = 0;
+    check('"+" is labeled New session', plus().getAttribute('aria-label') === 'New session');
+    plus().click();
+    await drain();
+    check('the draft opens in the main pane', T.board === 'new-session' && !!board.querySelector('.quick-spawn'));
+    check('at #/new-session', window.location.hash === '#/new-session');
+    check('no Manager is created', called('create-manager').length === 0);
+    check('the workspace is defaults.managerWorkspace', wsSel().value === 'Corveil');
+    check('the repos are that workspace\'s clones, from workspace-repos',
+      called('workspace-repos').some((c) => c.params.workspace === 'Corveil')
+      && Array.from(repoSel().options).map((o) => o.value).join() === ',api,widgets');
+    check('with two repos and none used yet, the picker asks', repoSel().value === '');
+
+    plus().dispatchEvent(new window.MouseEvent('click', { altKey: true, bubbles: true, cancelable: true }));
+    await drain();
+    check('⌥-click opens the New Manager dialog', !!doc.querySelector('.new-manager-card'));
+    await closeDialog();
+    plus().dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    await drain();
+    check('right-click opens the New Manager dialog', !!doc.querySelector('.new-manager-card'));
+    await closeDialog();
+    board.querySelector('.qs-manager').click();
+    await drain();
+    check('the draft\'s "Start a Manager instead" opens it too', !!doc.querySelector('.new-manager-card'));
+    await closeDialog();
+    check('none of them created anything', called('create-manager').length === 0 && called('spawn-child').length === 0);
+    check('the draft is still open', T.board === 'new-session' && !!ta());
+  }
+
+  console.log('\nWhat the draft refuses before asking crowd');
+  {
+    calls.length = 0;
+    type('   ');
+    key(ta());
+    await drain();
+    check('a blank prompt starts nothing', called('spawn-child').length === 0);
+    type('Fix the font on the login page');
+    key(ta());
+    await drain();
+    check('no repo picked: it says so and starts nothing',
+      called('spawn-child').length === 0 && errorBox().textContent === 'Pick a repo first.' && !errorBox().hidden);
+    const shift = key(ta(), { shiftKey: true });
+    await drain();
+    check('Shift+Enter is a newline, not a start', !shift.defaultPrevented && called('spawn-child').length === 0);
+    choose(wsSel(), 'Lab');
+    await drain();
+    check('a workspace with no clones says so', /No repos are cloned in Lab/.test(board.querySelector('.qs-note').textContent)
+      && !board.querySelector('.qs-note').hidden);
+    check('and Start can\'t be pressed for want of a repo', repoSel().disabled);
+    choose(wsSel(), 'Corveil');
+    await drain();
+    choose(repoSel(), 'widgets');
+    check('picking a repo clears the message', errorBox().hidden);
+  }
+
+  console.log('\nEnter starts the session and opens it');
+  {
+    calls.length = 0;
+    const spawn = deferred();
+    server['spawn-child'] = () => spawn.promise;
+    const e = key(ta());
+    await drain();
+    check('Enter is the draft\'s', e.defaultPrevented);
+    const sent = called('spawn-child');
+    check('spawn-child is called once', sent.length === 1);
+    const p = (sent[0] || {}).params || {};
+    check('with no parent', !('parent_session_id' in p));
+    check('the workspace, the repo and the prompt as its task, and nothing more',
+      JSON.stringify(Object.keys(p).sort()) === '["repo","task","workspace"]'
+      && p.workspace === 'Corveil' && p.repo === 'widgets' && p.task === 'Fix the font on the login page');
+    check('nothing else is called: no Manager, no ticket, nothing typed', neverCalled());
+    check('the session shows in the sidebar at once, as starting',
+      startingRows().length === 1 && /Fix the font on the login page/.test(startingRows()[0].textContent)
+      && /Starting…/.test(startingRows()[0].textContent) && /Starting/.test(sidebar.textContent));
+    check('the draft holds the text while it starts', ta().value === 'Fix the font on the login page' && ta().readOnly);
+    check('Start reads Starting…', /Starting…/.test(board.querySelector('.qs-send').textContent));
+    key(ta());
+    await drain();
+    check('a second Enter while it starts does nothing', called('spawn-child').length === 1);
+
+    // crowd has made the session; its runner hasn't taken the prompt yet.
+    currentSessions = currentSessions.concat([row('new-1', { name: 'widgets-fix-font-login-page', repo: 'widgets' })]);
+    await T.refreshSessions();
+    check('the Starting row gives way to the session\'s own row',
+      startingRows().length === 0 && rowIds().includes('new-1'));
+    check('it doesn\'t open before its runner has the prompt', T.opened.length === 0);
+
+    spawn.resolve({ session_id: 'new-1', name: 'widgets-fix-font-login-page', agent_started: true,
+      parent_session_id: null });
+    await drain();
+    check('it opens once crowd answers', T.opened.join() === 'new-1');
+    check('the draft is fresh for the next "+"', T.draft.text === '' && !T.draft.busy);
+  }
+
+  console.log('\n⌘/Ctrl+Enter starts it in the background and opens a fresh draft');
+  {
+    calls.length = 0;
+    T.opened.length = 0;
+    plus().click();
+    await drain();
+    check('the repo used last is preselected', wsSel().value === 'Corveil' && repoSel().value === 'widgets');
+    type('Tidy the README');
+    const spawn = deferred();
+    server['spawn-child'] = () => spawn.promise;
+    const e = key(ta(), { metaKey: true });
+    await drain();
+    check('⌘+Enter is the draft\'s', e.defaultPrevented);
+    const sent = called('spawn-child');
+    check('spawn-child is called once, with no parent',
+      sent.length === 1 && !('parent_session_id' in sent[0].params) && sent[0].params.task === 'Tidy the README');
+    check('a fresh draft at once', T.board === 'new-session' && ta().value === '' && !ta().readOnly);
+    check('with the same workspace and repo', wsSel().value === 'Corveil' && repoSel().value === 'widgets');
+    check('the session shows in the sidebar at once, as starting',
+      startingRows().some((r) => /Tidy the README/.test(r.textContent)));
+    currentSessions = currentSessions.concat([row('new-2', { name: 'widgets-tidy-readme', repo: 'widgets' })]);
+    spawn.resolve({ session_id: 'new-2', name: 'widgets-tidy-readme', agent_started: true });
+    await drain();
+    check('it stays in the background: nothing opens', T.opened.length === 0 && T.board === 'new-session');
+    check('its own row replaces the Starting row', startingRows().length === 0 && rowIds().includes('new-2'));
+
+    type('Bump the lint rules');
+    server['spawn-child'] = () => ({ session_id: 'new-3', agent_started: true });
+    key(ta(), { ctrlKey: true });
+    await drain();
+    check('Ctrl+Enter does the same', called('spawn-child').length === 2 && ta().value === ''
+      && called('spawn-child')[1].params.task === 'Bump the lint rules' && T.opened.length === 0);
+    check('still nothing but spawn-child', neverCalled());
+  }
+
+  console.log('\nA refused spawn keeps the draft and its text');
+  {
+    calls.length = 0;
+    const notCloned = 'gadgets isn\'t cloned in workspace Corveil: there is no clone at /dev/Corveil/gadgets.';
+    type('Add a dark theme');
+    server['spawn-child'] = () => Promise.reject(new Error(notCloned));
+    key(ta());
+    await drain();
+    check('Enter: the text stays', ta().value === 'Add a dark theme' && !ta().readOnly);
+    check('and the RPC\'s message shows', errorBox().textContent === notCloned && !errorBox().hidden);
+    check('nothing opened, and no Couldn\'t start row while the draft shows it',
+      T.opened.length === 0 && !sidebar.querySelector('.qs-failed') && startingRows().length === 0);
+
+    const sdkOff = 'A child session runs Claude Code on the SDK runtime, which is off for work sessions.';
+    server['spawn-child'] = () => Promise.reject(new Error(sdkOff));
+    key(ta(), { metaKey: true });
+    await drain();
+    check('⌘+Enter: the fresh draft takes the text back with the message',
+      ta().value === 'Add a dark theme' && errorBox().textContent === sdkOff && !sidebar.querySelector('.qs-failed'));
+
+    const flagOff = 'Starting a session with no parent is behind the threads.quickSpawn trial flag.';
+    const late = deferred();
+    server['spawn-child'] = () => late.promise;
+    key(ta(), { metaKey: true });
+    await drain();
+    type('Something else entirely');
+    late.reject(new Error(flagOff));
+    await drain();
+    check('text typed since stays in the draft', ta().value === 'Something else entirely');
+    const failedRow = sidebar.querySelector('.qs-failed');
+    check('a Couldn\'t start row keeps the refused prompt with the message',
+      !!failedRow && /Add a dark theme/.test(failedRow.textContent) && /Couldn’t start/.test(failedRow.textContent)
+      && failedRow.textContent.includes(flagOff));
+    type('');
+    failedRow.click();
+    await drain();
+    check('clicking it puts the prompt back in the draft with the message',
+      ta().value === 'Add a dark theme' && errorBox().textContent === flagOff && !sidebar.querySelector('.qs-failed'));
+
+    const again = deferred();
+    server['spawn-child'] = () => again.promise;
+    key(ta(), { metaKey: true });
+    await drain();
+    type('Keep me');
+    again.reject(new Error(flagOff));
+    await drain();
+    sidebar.querySelector('.qs-failed .qs-dismiss').click();
+    await drain();
+    check('× dismisses a Couldn\'t start row', !sidebar.querySelector('.qs-failed') && ta().value === 'Keep me');
+  }
+
+  console.log('\nA Starting row gives way only to its own session');
+  {
+    const p = { id: 'qs-x', workspace: 'Corveil', repo: 'widgets', prompt: 'x', state: 'starting', error: '',
+      knownIds: new window.Set(['a']) };
+    const keep = T.pending.slice();
+    T.pending.length = 0;
+    T.pending.push(p);
+    check('not to a session it already knew', T.shown([row('a', { repo: 'widgets' })]).length === 1);
+    check('not to one in another repo', T.shown([row('b', { repo: 'api' })]).length === 1);
+    check('not to one with a ticket or a parent',
+      T.shown([row('c', { repo: 'widgets', ticket_url: 'https://x/1' }), row('d', { repo: 'widgets', parent_session_id: 'a' })])
+        .length === 1);
+    check('to a new ticketless top-level session in its repo', T.shown([row('e', { repo: 'Widgets' })]).length === 0);
+    T.pending.length = 0;
+    keep.forEach((q) => T.pending.push(q));
+  }
+
+  console.log('\nIn a session\'s composer, ⌘/Ctrl+Enter still queues');
+  {
+    calls.length = 0;
+    const root = doc.createElement('div');
+    const form = doc.createElement('form');
+    const input = doc.createElement('textarea');
+    const send = doc.createElement('button');
+    form.append(input, send);
+    root.append(form);
+    doc.body.append(root);
+    T.mountComposer(root, form, input, send);
+    input.value = 'and then the tests';
+    key(input, { metaKey: true });
+    key(input, { ctrlKey: true });
+    await drain();
+    check('⌘+Enter and Ctrl+Enter queue the message',
+      T.agentSends.length === 2 && T.agentSends.every((o) => o.queue === true));
+    check('and start no session', called('spawn-child').length === 0);
+  }
+
+  console.log('\nFlag off again: "+" is the New Manager');
+  {
+    quickOn = false;
+    await T.refreshSessions();
+    calls.length = 0;
+    plus().click();
+    await drain();
+    check('the flag rides list-sessions: "+" takes the Manager fast path', called('create-manager').length === 1);
+    check('and no spawn-child', called('spawn-child').length === 0);
+  }
+
+  console.log(failed ? `\n${failed} FAILED` : '\nall ok');
+  process.exit(failed ? 1 : 0);
+})();

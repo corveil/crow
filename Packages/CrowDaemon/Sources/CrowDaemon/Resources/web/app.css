@@ -2795,6 +2795,40 @@ select.text-prompt-input { cursor: pointer; }
 .dispatch-message { color: var(--text-muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
 .dispatch-session-link { color: var(--accent); }
 
+/* The new-session draft (crow#1834, quick-spawn.js): a workspace, a repo and
+   a prompt in the board pane, and its Starting rows in the sidebar. */
+.quick-spawn { max-width: 760px; display: flex; flex-direction: column; gap: 10px; }
+.quick-spawn .board-head { margin-bottom: 0; }
+.qs-hint { font-size: 12px; color: var(--text-secondary); line-height: 1.45; }
+.qs-pickers { display: flex; flex-wrap: wrap; gap: 10px; }
+.qs-field { flex: 1 1 200px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.qs-label { font-size: 11px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.08em; }
+.qs-note {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  font-size: 12px; color: var(--text-secondary); line-height: 1.45;
+  border: 1px dashed var(--border-strong); border-radius: 6px; padding: 8px 10px;
+}
+.qs-prompt { resize: vertical; min-height: 120px; line-height: 1.45; }
+.qs-error {
+  font-size: 12px; color: var(--red); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
+  border: 1px solid color-mix(in srgb, var(--red) 50%, transparent); border-radius: 6px; padding: 8px 10px;
+}
+.qs-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.qs-manager { margin-right: auto; font-size: 12px; color: var(--text-secondary); }
+.qs-manager:hover { color: var(--accent); }
+.qs-send { display: inline-flex; align-items: center; gap: 6px; }
+.quick-spawn .text-prompt-btn:disabled { opacity: 0.5; cursor: default; }
+.qs-note[hidden], .qs-error[hidden] { display: none; }
+.quick-spawn-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick-spawn-row:not(.qs-failed) { cursor: default; }
+.qs-row-status { font-size: 11px; color: var(--text-muted); margin-top: 2px; overflow-wrap: anywhere; }
+.qs-failed .qs-row-status { color: var(--red); }
+.qs-dismiss {
+  background: none; border: 0; border-radius: 5px; padding: 0 6px; cursor: pointer;
+  color: var(--text-muted); font-size: 15px; line-height: 18px;
+}
+.qs-dismiss:hover { color: var(--red); background: var(--accent-soft); }
+
 /* ---- No motion on touch devices, or when the OS asks for less (crow#1922) ----
    Keep this block last. On an iPad, running CSS animations made the whole UI
    flicker and drop text; turning them all off stopped it. `any-pointer` keeps

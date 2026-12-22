@@ -1,0 +1,559 @@
+'use strict';
+// Crow web UI — Starting a coding session from the sidebar with no ticket and
+// no Manager turn (crow#1834, trial flag `threads.quickSpawn`).
+//
+// With the flag on, a plain click on the sidebar's "+" opens a new-session
+// draft in the main pane: a workspace, a repo cloned in it, and a prompt.
+// Sending it calls `spawn-child` with no parent and the prompt as its task,
+// and nothing else: no Manager, no ticket. crowd names the session
+// `{repo}-{slug}` from the prompt, makes its worktree, and starts Claude Code
+// on the SDK runtime with the prompt and the one-PR rule as its first message.
+//
+//   - Enter (or Start) starts it and opens it once its runner has the prompt.
+//   - Cmd/Ctrl+Enter (or Cmd/Ctrl-click, or "Start & next") starts it in the
+//     background and opens a fresh draft with the same workspace and repo.
+//     In a session's own composer that key still queues (agent-composer.js):
+//     this binding is the draft's alone.
+//
+// Either way the session shows in the sidebar at once, under Starting, until
+// its own row arrives. A refused spawn keeps its text and shows crowd's
+// message: in the draft when the draft can take it back, else on a Couldn't
+// start row that puts it back in the draft when clicked.
+//
+// ⌥-click, right-click and a long press on "+" still open the New Manager
+// dialog, and the draft links to it. With the flag off, "+" is the New
+// Manager it was (sidebar-chrome.js). The flag's state rides `list-sessions`
+// (`threadsQuickSpawnOn`, sidebar.js).
+
+// Routed as a board, #/new-session, so it reuses the board pane.
+const QUICK_SPAWN_BOARD = 'new-session';
+// The workspace last started in, and the repo last started in per workspace.
+const QUICK_SPAWN_LAST_KEY = 'crow.quickSpawn.last';
+
+// The one draft. It lives here, not in the DOM, so text typed and left is
+// still there when "+" opens the draft again.
+const quickSpawnDraft = {
+  workspaces: null,       // [{ id, name }] from workspace-list; null until loaded
+  defaultWorkspace: null, // defaults.manager_workspace
+  workspace: null,        // the chosen workspace's name
+  repos: {},              // workspace name, lowercased → { repos, path } or { error }
+  repo: null,             // the chosen repo's name
+  text: '',
+  error: '',              // crowd's refusal, or what is missing
+  loadError: '',
+  busy: null,             // the id of a start in flight from Enter
+};
+// Spawns sent and not yet seen through, oldest first:
+// { id, workspace, repo, prompt, background, state: 'starting'|'failed', error, knownIds }.
+let quickSpawnPending = [];
+let quickSpawnSeq = 0;
+let quickSpawnLoadGen = 0;
+
+function quickSpawnOffered() {
+  return typeof threadsQuickSpawnOn !== 'undefined' && !!threadsQuickSpawnOn;
+}
+
+// ---------------------------------------------------------------------------
+// Remembered choices
+// ---------------------------------------------------------------------------
+
+function quickSpawnLast() {
+  try {
+    const v = JSON.parse(localStorage.getItem(QUICK_SPAWN_LAST_KEY) || 'null');
+    return v && typeof v === 'object' ? v : {};
+  } catch (_) { return {}; }
+}
+
+function quickSpawnRemember(workspace, repo) {
+  const last = quickSpawnLast();
+  const repos = Object.assign({}, last.repos && typeof last.repos === 'object' ? last.repos : {});
+  repos[String(workspace).toLowerCase()] = repo;
+  try {
+    localStorage.setItem(QUICK_SPAWN_LAST_KEY, JSON.stringify({ workspace, repos }));
+  } catch (_) { /* private mode: the choice holds for this page */ }
+}
+
+// The workspace the draft starts in: the one it has, else the last one used,
+// else `defaults.managerWorkspace`, else the first.
+function quickSpawnPickWorkspace(d) {
+  const list = d.workspaces || [];
+  const find = (name) => (name
+    ? list.find((w) => w.name.toLowerCase() === String(name).toLowerCase()) || null : null);
+  const keep = find(d.workspace) || find(quickSpawnLast().workspace)
+    || (typeof resolveDefaultWorkspace === 'function' ? resolveDefaultWorkspace(d.defaultWorkspace, list) : null)
+    || list[0] || null;
+  return keep ? keep.name : null;
+}
+
+// The repo preselected: the one the draft has, else the last one used in
+// this workspace, else the only one. With several and none used yet, none:
+// the picker asks.
+function quickSpawnPickRepo(d) {
+  const entry = d.workspace ? d.repos[d.workspace.toLowerCase()] : null;
+  const repos = (entry && entry.repos) || [];
+  const has = (name) => (name ? repos.find((r) => r.name.toLowerCase() === String(name).toLowerCase()) : null);
+  const lastRepos = quickSpawnLast().repos || {};
+  const keep = has(d.repo) || has(lastRepos[(d.workspace || '').toLowerCase()])
+    || (repos.length === 1 ? repos[0] : null);
+  return keep ? keep.name : null;
+}
+
+// ---------------------------------------------------------------------------
+// Opening and loading
+// ---------------------------------------------------------------------------
+
+// "+" with the flag on. `restore` puts a refused spawn back in the draft.
+function openQuickSpawnDraft(restore) {
+  if (typeof closeContextMenu === 'function') closeContextMenu();
+  if (restore) {
+    const d = quickSpawnDraft;
+    d.text = restore.prompt;
+    d.workspace = restore.workspace;
+    d.repo = restore.repo;
+    d.error = restore.error || '';
+  }
+  // A Couldn't start row whose prompt the draft now holds has done its job.
+  quickSpawnPending = quickSpawnPending.filter(
+    (p) => !(p.state === 'failed' && p.prompt === quickSpawnDraft.text));
+  selectBoard(QUICK_SPAWN_BOARD);
+  quickSpawnFocus();
+}
+
+function quickSpawnFocus() {
+  const ta = document.querySelector('#board .qs-prompt');
+  if (ta && !ta.readOnly) {
+    try { ta.focus(); } catch (_) {}
+  }
+}
+
+// Called by refreshBoard: the workspaces and the default on every open, then
+// the chosen workspace's repos.
+async function refreshQuickSpawnDraft() {
+  const d = quickSpawnDraft;
+  const gen = ++quickSpawnLoadGen;
+  try {
+    const [w, dflt] = await Promise.all([rpc('workspace-list'), rpc('defaults-get')]);
+    if (gen !== quickSpawnLoadGen) return;
+    d.workspaces = ((w && w.workspaces) || []).map((x) => ({ id: x.id, name: x.name }));
+    d.defaultWorkspace = dflt && dflt.defaults ? dflt.defaults.manager_workspace : null;
+    d.loadError = '';
+  } catch (e) {
+    if (gen !== quickSpawnLoadGen) return;
+    d.loadError = 'Could not load workspaces: ' + ((e && e.message) || e);
+    quickSpawnRerender();
+    return;
+  }
+  d.workspace = quickSpawnPickWorkspace(d);
+  quickSpawnRerender();
+  if (d.workspace) await quickSpawnLoadRepos(d.workspace, gen);
+}
+
+async function quickSpawnLoadRepos(workspace, gen) {
+  const d = quickSpawnDraft;
+  const key = workspace.toLowerCase();
+  // Read again on every open: a repo cloned since shows up.
+  try {
+    const res = await rpc('workspace-repos', { workspace });
+    if (gen !== quickSpawnLoadGen) return;
+    d.repos[key] = { repos: (res && res.repos) || [], path: (res && res.path) || '' };
+  } catch (e) {
+    if (gen !== quickSpawnLoadGen) return;
+    d.repos[key] = { error: 'Could not list the repos in ' + workspace + ': ' + ((e && e.message) || e) };
+  }
+  if (d.workspace && d.workspace.toLowerCase() === key) d.repo = quickSpawnPickRepo(d);
+  quickSpawnRerender();
+}
+
+function quickSpawnOnDraft() {
+  return typeof selectedBoard !== 'undefined' && selectedBoard === QUICK_SPAWN_BOARD;
+}
+
+function quickSpawnRerender() {
+  if (!quickSpawnOnDraft()) return;
+  const root = document.getElementById('board');
+  if (root) renderQuickSpawnDraft(root);
+}
+
+// ---------------------------------------------------------------------------
+// The draft
+// ---------------------------------------------------------------------------
+
+// Kept across renders (as the Inbox keeps its cards), so a poll never drops
+// what is being typed. Built again when the pane was cleared.
+function renderQuickSpawnDraft(root) {
+  let card = root.querySelector('.quick-spawn');
+  if (!card) {
+    root.innerHTML = '';
+    card = quickSpawnCard();
+    root.appendChild(card);
+  }
+  quickSpawnUpdate(card);
+}
+
+function quickSpawnCard() {
+  const d = quickSpawnDraft;
+  const card = el('div', 'quick-spawn');
+  const head = el('div', 'board-head');
+  head.appendChild(el('div', 'board-title', 'New session'));
+  card.appendChild(head);
+  card.appendChild(el('div', 'qs-hint',
+    'A work session in its own worktree and branch, with no ticket and no Manager turn. '
+    + 'Enter starts it and opens it; ⌘/Ctrl+Enter starts it in the background and opens another draft.'));
+
+  const pickers = el('div', 'qs-pickers');
+  const wsLabel = el('label', 'qs-field');
+  wsLabel.appendChild(el('span', 'qs-label', 'Workspace'));
+  const ws = el('select', 'text-prompt-input qs-workspace');
+  ws.setAttribute('aria-label', 'Workspace');
+  ws.onchange = () => {
+    d.workspace = ws.value || null;
+    d.repo = null;
+    d.error = '';
+    d.repo = quickSpawnPickRepo(d);
+    quickSpawnRerender();
+    if (d.workspace) quickSpawnLoadRepos(d.workspace, quickSpawnLoadGen);
+  };
+  wsLabel.appendChild(ws);
+  const repoLabel = el('label', 'qs-field');
+  repoLabel.appendChild(el('span', 'qs-label', 'Repo'));
+  const repo = el('select', 'text-prompt-input qs-repo');
+  repo.setAttribute('aria-label', 'Repo');
+  repo.onchange = () => {
+    d.repo = repo.value || null;
+    d.error = '';
+    quickSpawnRerender();
+  };
+  repoLabel.appendChild(repo);
+  pickers.append(wsLabel, repoLabel);
+  card.appendChild(pickers);
+  card.appendChild(el('div', 'qs-note'));
+
+  const ta = el('textarea', 'text-prompt-input qs-prompt');
+  ta.rows = 6;
+  ta.placeholder = 'What should it do? It becomes the session’s first message.';
+  ta.setAttribute('aria-label', 'Prompt');
+  ta.value = d.text;
+  ta.addEventListener('input', () => {
+    d.text = ta.value;
+    quickSpawnUpdateButtons(card);
+  });
+  ta.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    // ⌘/Ctrl+Enter: start in the background and open another draft. Only
+    // here: in a session's composer it queues the message.
+    if (e.metaKey || e.ctrlKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      quickSpawnSend({ background: true });
+      return;
+    }
+    // Enter sends and Shift+Enter is a newline, except with an on-screen
+    // keyboard (composer-viewport.js), as in the session composer.
+    const sends = typeof composerEnterSends === 'function' ? composerEnterSends(e) : !e.shiftKey;
+    if (sends) {
+      e.preventDefault();
+      quickSpawnSend({ background: false });
+    }
+  });
+  card.appendChild(ta);
+
+  const error = el('div', 'qs-error');
+  error.setAttribute('role', 'alert');
+  card.appendChild(error);
+
+  const actions = el('div', 'qs-actions');
+  const manager = el('a', 'qs-manager', 'Start a Manager instead');
+  manager.href = '#';
+  manager.onclick = (e) => {
+    e.preventDefault();
+    if (typeof openNewManagerDialog === 'function') openNewManagerDialog();
+  };
+  actions.appendChild(manager);
+  const next = el('button', 'text-prompt-btn qs-send-next', 'Start & next');
+  next.type = 'button';
+  next.title = 'Start it in the background and open another draft (⌘/Ctrl+Enter)';
+  next.onclick = (e) => { e.preventDefault(); quickSpawnSend({ background: true }); };
+  const send = el('button', 'text-prompt-btn primary qs-send', 'Start');
+  send.type = 'button';
+  send.title = 'Start it and open it (Enter). ⌘/Ctrl-click starts it in the background.';
+  send.onclick = (e) => {
+    e.preventDefault();
+    quickSpawnSend({ background: !!(e.metaKey || e.ctrlKey) });
+  };
+  actions.append(next, send);
+  card.appendChild(actions);
+  return card;
+}
+
+// Bring the kept card up to date with the draft, leaving what is being typed
+// alone (the box follows `d.text` only when the draft changed it).
+function quickSpawnUpdate(card) {
+  const d = quickSpawnDraft;
+  const busy = !!d.busy;
+
+  const ws = card.querySelector('.qs-workspace');
+  const wsNames = (d.workspaces || []).map((w) => w.name);
+  const wsSig = JSON.stringify(wsNames);
+  if (ws.__sig !== wsSig) {
+    ws.__sig = wsSig;
+    ws.innerHTML = '';
+    if (!d.workspaces) ws.appendChild(quickSpawnPlaceholder('Loading…'));
+    for (const name of wsNames) {
+      const opt = el('option', null, name);
+      opt.value = name;
+      ws.appendChild(opt);
+    }
+  }
+  if (d.workspace && ws.value !== d.workspace) ws.value = d.workspace;
+  ws.disabled = busy || !wsNames.length;
+
+  const entry = d.workspace ? d.repos[d.workspace.toLowerCase()] : null;
+  const repos = (entry && entry.repos) || [];
+  const repo = card.querySelector('.qs-repo');
+  const repoSig = JSON.stringify([d.workspace, entry ? repos.map((r) => r.name) : null, !d.repo]);
+  if (repo.__sig !== repoSig) {
+    repo.__sig = repoSig;
+    repo.innerHTML = '';
+    if (!entry) repo.appendChild(quickSpawnPlaceholder(d.workspace ? 'Loading…' : '—'));
+    else if (!d.repo && repos.length) repo.appendChild(quickSpawnPlaceholder('Choose a repo…'));
+    for (const r of repos) {
+      const opt = el('option', null, r.name);
+      opt.value = r.name;
+      opt.title = r.path || '';
+      repo.appendChild(opt);
+    }
+  }
+  repo.value = d.repo || '';
+  repo.disabled = busy || !repos.length;
+
+  // What stops a start before crowd is asked.
+  const note = card.querySelector('.qs-note');
+  let noteText = '';
+  let noteAction = null;
+  if (d.loadError) noteText = d.loadError;
+  else if (typeof sessionsLoaded !== 'undefined' && sessionsLoaded && !quickSpawnOffered()) {
+    noteText = 'Starting a session from the sidebar is a trial that is off: turn on threads.quickSpawn '
+      + '(crow flag on threads.quickSpawn, or Settings → Experimental → Trials).';
+  } else if (d.workspaces && !d.workspaces.length) {
+    noteText = 'No workspaces are configured. Add one in Settings → Workspaces, and clone a repo in its folder.';
+    noteAction = ['Open Settings → Workspaces', () => { if (window.openSettings) window.openSettings('workspaces'); }];
+  } else if (entry && entry.error) noteText = entry.error;
+  else if (entry && !repos.length) {
+    noteText = 'No repos are cloned in ' + d.workspace + (entry.path ? ' (' + entry.path + ')' : '')
+      + '. Clone one there, or pick another workspace.';
+  }
+  if (note.__text !== noteText) {
+    note.__text = noteText;
+    note.innerHTML = '';
+    if (noteText) note.appendChild(el('span', null, noteText));
+    if (noteAction) {
+      const b = el('button', 'text-prompt-btn', noteAction[0]);
+      b.type = 'button';
+      b.onclick = noteAction[1];
+      note.appendChild(b);
+    }
+  }
+  note.hidden = !noteText;
+
+  const ta = card.querySelector('.qs-prompt');
+  if (ta.value !== d.text) ta.value = d.text;
+  ta.readOnly = busy;
+
+  const error = card.querySelector('.qs-error');
+  if (error.textContent !== d.error) error.textContent = d.error;
+  error.hidden = !d.error;
+
+  quickSpawnUpdateButtons(card);
+}
+
+// An option that stands for no choice: its value is empty, so a picker with
+// nothing chosen shows it.
+function quickSpawnPlaceholder(text) {
+  const opt = el('option', null, text);
+  opt.value = '';
+  return opt;
+}
+
+function quickSpawnUpdateButtons(card) {
+  const d = quickSpawnDraft;
+  const busy = !!d.busy;
+  const send = card.querySelector('.qs-send');
+  const next = card.querySelector('.qs-send-next');
+  const blocked = busy || !d.workspace;
+  send.disabled = blocked;
+  next.disabled = blocked;
+  const label = busy ? 'Starting…' : 'Start';
+  if (send.__label !== label) {
+    send.__label = label;
+    send.textContent = label;
+    if (busy) send.insertBefore(el('span', 'action-spinner'), send.firstChild);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Sending
+// ---------------------------------------------------------------------------
+
+// `spawn-child` with no parent, the workspace, the repo and the prompt as its
+// task: nothing else is called and nothing is typed anywhere.
+async function quickSpawnSend(opts) {
+  const background = !!(opts && opts.background);
+  const d = quickSpawnDraft;
+  if (d.busy) return;
+  const ta = document.querySelector('#board .qs-prompt');
+  if (ta) d.text = ta.value;
+  const prompt = d.text;
+  if (!prompt.trim()) { quickSpawnFocus(); return; }
+  if (!d.workspace) { d.error = 'Pick a workspace first.'; quickSpawnRerender(); return; }
+  if (!d.repo) { d.error = 'Pick a repo first.'; quickSpawnRerender(); return; }
+
+  const pending = {
+    id: 'qs-' + (++quickSpawnSeq), workspace: d.workspace, repo: d.repo, prompt, background,
+    state: 'starting', error: '',
+    // Its row stands in until a session it didn't know of arrives (quickSpawnShown).
+    knownIds: new Set((typeof sessions !== 'undefined' ? sessions : []).map((s) => s.id)),
+  };
+  quickSpawnPending.push(pending);
+  quickSpawnRemember(d.workspace, d.repo);
+  d.error = '';
+  // In the background the draft is fresh at once, with the same workspace and
+  // repo; from Enter it holds the text until crowd answers.
+  if (background) d.text = '';
+  else d.busy = pending.id;
+  if (typeof renderSidebar === 'function') renderSidebar();
+  quickSpawnRerender();
+  if (background) quickSpawnFocus();
+
+  let result = null;
+  let failure = null;
+  try {
+    // A late answer (past the deadline) still lands: refresh to show it.
+    result = await rpc('spawn-child', { workspace: pending.workspace, repo: pending.repo, task: prompt }, {
+      onLate: () => { if (typeof refreshSessions === 'function') refreshSessions(); },
+    });
+  } catch (e) {
+    failure = (e && e.message) || String(e);
+  }
+  if (d.busy === pending.id) d.busy = null;
+  if (failure !== null) {
+    quickSpawnRefused(pending, failure);
+    return;
+  }
+  quickSpawnPending = quickSpawnPending.filter((p) => p !== pending);
+  // Sent: the next "+" opens a fresh draft.
+  if (!background && d.text === prompt) d.text = '';
+  // The new row is there before the pane moves to it.
+  if (typeof refreshSessions === 'function') await refreshSessions();
+  if (typeof renderSidebar === 'function') renderSidebar();
+  const id = result && result.session_id;
+  if (!background && id && quickSpawnOnDraft()) selectSession(id);
+  else quickSpawnRerender();
+  if (result && result.agent_started === false && result.warning) {
+    alertModal((result.name || 'The session') + ' was created, but its agent didn’t start. ' + result.warning,
+      { title: 'New session' });
+  }
+}
+
+// crowd refused (or the call failed): nothing was started. The text goes back
+// in the draft when the draft can take it, with crowd's message. Otherwise,
+// or when the draft isn't on screen, a Couldn't start row keeps it.
+function quickSpawnRefused(pending, message) {
+  const d = quickSpawnDraft;
+  const free = !d.busy && (!d.text.trim() || d.text === pending.prompt);
+  if (free) {
+    d.text = pending.prompt;
+    d.workspace = pending.workspace;
+    d.repo = pending.repo;
+    d.error = message;
+  }
+  if (free && quickSpawnOnDraft()) {
+    quickSpawnPending = quickSpawnPending.filter((p) => p !== pending);
+  } else {
+    pending.state = 'failed';
+    pending.error = message;
+  }
+  if (typeof renderSidebar === 'function') renderSidebar();
+  quickSpawnRerender();
+  if (free) quickSpawnFocus();
+}
+
+// ---------------------------------------------------------------------------
+// The sidebar's Starting rows
+// ---------------------------------------------------------------------------
+
+// The pending spawns the sidebar shows. A starting one gives way to the first
+// session that wasn't there when it was sent: a work session in its repo with
+// no ticket and no parent. That is its own row, so the two never show at once.
+function quickSpawnShown(list) {
+  const claimed = new Set();
+  const out = [];
+  for (const p of quickSpawnPending) {
+    if (p.state === 'starting') {
+      const mine = (list || []).find((s) => !claimed.has(s.id) && !p.knownIds.has(s.id)
+        && s.kind === 'work' && !s.ticket_url && !s.parent_session_id
+        && String(s.repo || '').toLowerCase() === p.repo.toLowerCase());
+      if (mine) { claimed.add(mine.id); continue; }
+    }
+    out.push(p);
+  }
+  return out;
+}
+
+function quickSpawnRowSignature(p) {
+  return JSON.stringify([p.state, p.error, p.repo, p.prompt.slice(0, 120), !!uiConfig.hideSessionDetails]);
+}
+
+function quickSpawnFirstLine(prompt) {
+  const line = String(prompt).trim().split('\n')[0].trim();
+  return line.length > 80 ? line.slice(0, 79) + '…' : line;
+}
+
+function quickSpawnRow(p) {
+  const failed = p.state === 'failed';
+  const row = el('div', 'session-row status-accent quick-spawn-row' + (failed ? ' qs-failed' : ''));
+  row.dataset.quickSpawnId = p.id;
+  row.style.borderLeftColor = failed ? 'var(--red)' : 'var(--accent)';
+  const top = el('div', 'row-top');
+  const lead = el('div', 'row-lead');
+  lead.appendChild(el('span', 'name', quickSpawnFirstLine(p.prompt)));
+  top.appendChild(lead);
+  const trail = el('div', 'row-trail');
+  if (failed) {
+    const x = el('button', 'qs-dismiss', '×');
+    x.type = 'button';
+    x.title = 'Dismiss';
+    x.setAttribute('aria-label', 'Dismiss');
+    x.onclick = (e) => {
+      e.stopPropagation();
+      quickSpawnPending = quickSpawnPending.filter((q) => q !== p);
+      renderSidebar();
+    };
+    trail.appendChild(x);
+  } else {
+    trail.appendChild(el('span', 'action-spinner'));
+  }
+  top.appendChild(trail);
+  row.appendChild(top);
+  if (!uiConfig.hideSessionDetails) row.appendChild(el('div', 'meta', p.repo + ' · ' + p.workspace));
+  const status = el('div', 'qs-row-status', failed ? 'Couldn’t start: ' + p.error : 'Starting…');
+  row.appendChild(status);
+  row.title = failed
+    ? 'Couldn’t start: ' + p.error + '\nClick to put it back in the draft.'
+    : 'Starting a session in ' + p.repo + ': ' + p.prompt;
+  row.onclick = failed ? () => quickSpawnReopen(p) : null;
+  return row;
+}
+
+// A Couldn't start row, clicked: the prompt back in the draft, with crowd's
+// message. Text already in the draft is replaced only when you say so.
+async function quickSpawnReopen(p) {
+  const d = quickSpawnDraft;
+  if (d.busy) { openQuickSpawnDraft(); return; }
+  if (d.text.trim() && d.text !== p.prompt) {
+    const ok = await confirmModal('Put the refused prompt back in the draft? This replaces the text in it now.',
+      { title: 'New session', okLabel: 'Replace' });
+    if (!ok) return;
+  }
+  quickSpawnPending = quickSpawnPending.filter((q) => q !== p);
+  openQuickSpawnDraft({ prompt: p.prompt, workspace: p.workspace, repo: p.repo, error: p.error });
+}

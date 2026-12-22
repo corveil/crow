@@ -81,6 +81,25 @@ public struct ChildSpawnRefusal: Error, LocalizedError, Equatable, Sendable {
         "flag_off",
         "spawn-child is behind the threads.children trial flag, which is off. "
             + "Turn it on with: crow flag on threads.children")
+
+    /// Both flags that let a spawn with no parent through are off
+    /// (crow#1834). Names them.
+    public static let topLevelFlagOff = ChildSpawnRefusal(
+        "flag_off",
+        "Starting a session with no parent is behind the threads.quickSpawn trial flag (or threads.children), "
+            + "and both are off. Turn it on with: crow flag on threads.quickSpawn")
+}
+
+extension ChildSpawn {
+    /// The trial refusal for `request`, or nil when it may go ahead. A spawn
+    /// under a parent needs `threads.children`. One with no parent, a session
+    /// started from nothing such as the web sidebar's new-session draft
+    /// (crow#1834), passes on `threads.quickSpawn` too.
+    public static func flagRefusal(_ request: ChildSpawnRequest, config: AppConfig) -> ChildSpawnRefusal? {
+        if ExperimentFlags.isOn(.threadsChildren, in: config) { return nil }
+        guard request.parentSessionID == nil else { return .flagOff }
+        return ExperimentFlags.isOn(.threadsQuickSpawn, in: config) ? nil : .topLevelFlagOff
+    }
 }
 
 // MARK: - Live children and held PRs

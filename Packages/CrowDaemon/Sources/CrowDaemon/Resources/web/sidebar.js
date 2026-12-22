@@ -20,7 +20,7 @@ let liveById = {};
 // Boards (Ticket Board / Reviews), mirroring the desktop's full-pane boards.
 // Served by `crowd` off its own IssueTracker (CROW-581 M-C), so they populate
 // whether or not the desktop app is running.
-let selectedBoard = null; // 'tickets' | 'reviews' | 'scorecard' | 'scratch' | 'inbox' | 'dispatch-log' | null
+let selectedBoard = null; // 'tickets' | 'reviews' | 'scorecard' | 'scratch' | 'inbox' | 'dispatch-log' | 'new-session' | null
 const boardData = { tickets: null, reviews: null, scorecard: null, scratch: null };
 
 // Last-known sidebar layout (sessions + ticket/review badge counts) so first
@@ -480,6 +480,11 @@ function setSettledExpanded(expanded) {
 // as it was.
 const SNOOZE_FLAG_KEY = 'threads.snooze';
 let threadsSnoozeOn = false;
+// `threads.quickSpawn` (crow#1834): "+" opens the new-session draft
+// (quick-spawn.js) instead of creating a Manager. Here, with the other flags,
+// so it exists before any render reads it.
+const QUICK_SPAWN_FLAG_KEY = 'threads.quickSpawn';
+let threadsQuickSpawnOn = false;
 // The `threads.children` trial (crow#1831): with it on, a Stop on a session
 // whose children are working asks whether they stop too (agent-composer.js).
 // It changes nothing in the sidebar.
@@ -614,11 +619,14 @@ async function refreshSessions() {
     // And `threads.settle`'s (crow#1827) and `threads.snooze`'s (crow#1828).
     const nextSettle = !!(res.flags && res.flags[SETTLE_FLAG_KEY] === true);
     const nextSnooze = !!(res.flags && res.flags[SNOOZE_FLAG_KEY] === true);
+    // And `threads.quickSpawn`'s, for "+" and the new-session draft (crow#1834).
+    const nextQuickSpawn = !!(res.flags && res.flags[QUICK_SPAWN_FLAG_KEY] === true);
+    const quickSpawnFlipped = nextQuickSpawn !== threadsQuickSpawnOn;
     // And the `threads.groups` flag with the groups themselves (crow#1826).
     const nextGroupsOn = !!(res.flags && res.flags[GROUPS_FLAG_KEY] === true);
     const nextGroups = Array.isArray(res.groups) ? res.groups : [];
     const changed = nextInbox !== threadsInboxOn || nextSettle !== threadsSettleOn
-      || nextSnooze !== threadsSnoozeOn
+      || nextSnooze !== threadsSnoozeOn || quickSpawnFlipped
       || nextGroupsOn !== threadsGroupsOn
       || JSON.stringify(nextGroups) !== JSON.stringify(sessionGroupList)
       || JSON.stringify(sessionsSignatureView(sessions)) !== JSON.stringify(sessionsSignatureView(next));
@@ -634,6 +642,9 @@ async function refreshSessions() {
     threadsInboxOn = nextInbox;
     threadsSettleOn = nextSettle;
     threadsSnoozeOn = nextSnooze;
+    threadsQuickSpawnOn = nextQuickSpawn;
+    // An open draft says whether the trial is on (quick-spawn.js).
+    if (quickSpawnFlipped && typeof quickSpawnRerender === 'function') quickSpawnRerender();
     // And `skills.catchUp` (crow#1829): the Catch up item and row button.
     // Each row's signature carries whether it offers the button, so a flip
     // redraws exactly the rows it changes.
@@ -793,6 +804,8 @@ function sidebarSignature() {
     ticketsRefreshing(),
     selectionMode,
     !!uiConfig.debugMode,
+    // "+" says what it starts (crow#1834).
+    threadsQuickSpawnOn,
   ]);
 }
 
@@ -857,6 +870,14 @@ function sidebarPlan(now) {
   const drag = !selectionMode && extras.length > 1;
   for (const m of extras) addRow(m, drag);
 
+  // Sessions the new-session draft is starting, until their own rows arrive,
+  // and the ones crowd refused (quick-spawn.js, crow#1834).
+  const starting = typeof quickSpawnShown === 'function' ? quickSpawnShown(sessions) : [];
+  if (starting.length) {
+    add('quick-spawn-divider', '', () => el('div', 'divider', 'Starting'));
+    for (const p of starting) add('quick-spawn:' + p.id, quickSpawnRowSignature(p), () => quickSpawnRow(p));
+  }
+
   // A section's rows. With `threads.groups` on (crow#1826), each group with
   // members here first, as a heading over its members (only the open session
   // while the heading is folded), then the ungrouped rows.
@@ -918,7 +939,7 @@ function sidebarPlan(now) {
     shown += rows.length;
   }
   const anyManager = extras.length > 0 || sessions.some(isPrimaryManager);
-  if ((sessionsLoaded || sidebarCacheHit) && !shown && !anyManager) {
+  if ((sessionsLoaded || sidebarCacheHit) && !shown && !anyManager && !starting.length) {
     add('empty', '', () => el('div', 'empty', 'No sessions'));
   }
   // Last child: the phone-width status bar (CROW-1584), hidden on desktop.

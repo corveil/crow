@@ -61,9 +61,9 @@ const RPC_TIMEOUTS_MS = {
   // A task stop waits for its task's end (about 5 s), and crowd holds it
   // behind a runner start in flight (crow#1697). CLI: 90s.
   'stop-agent-task': 90000,
-  // A child session for a PR (crow#1823): a git fetch, a worktree add and
-  // the SDK runner's start. The Inbox's Spawn a child sends it (crow#1833).
-  // CLI: 180s.
+  // A git fetch, a worktree add, and the SDK runner's start up to its first
+  // message (crow#1823). The new-session draft (crow#1834) and the Inbox's
+  // Spawn a child (crow#1833) send it. CLI: 180s.
   'spawn-child': 180000,
   // The host check runs `claude --version` and `codex --version` (20 s), then
   // Codex's sign-in probe (15 s, crow#1875). CLI: 60s.

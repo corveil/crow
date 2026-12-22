@@ -3240,6 +3240,35 @@ Returns:
 
 `task_provider` is the **effective** provider, so it falls back to `provider` when none is set; `task_provider_explicit` distinguishes "follow the code provider" from a task provider that happens to equal it. Unset optionals are explicit `null`s rather than missing keys. `gateway_set` and `gateway_base_url` are all a workspace payload ever reveals about its gateway — the auth header names and values are never included. Use `crow gateway get --workspace <name> --reveal` for those.
 
+### `crow workspace repos`
+
+List the repos cloned directly in a workspace's folder, `{devRoot}/{workspace}/` ([crow#1834](https://github.com/corveil/crow/issues/1834)). The web sidebar's new-session draft picks its repo from this list, and these are the repos `crow spawn-child --repo` takes in that workspace.
+
+```bash
+crow workspace repos --workspace Corveil
+crow workspace repos --workspace Corveil | jq -r '.repos[].name'
+```
+
+| Flag          | Required | Description            |
+| ------------- | -------- | ---------------------- |
+| `--workspace` | yes      | Workspace name or UUID |
+
+Returns:
+
+```json
+{
+  "workspace": "Corveil",
+  "workspace_id": "3f7c1a90-2b4e-4f18-9c33-5a1d0e6b8742",
+  "path": "/Users/jane/Dev/Corveil",
+  "repos": [
+    { "name": "api", "path": "/Users/jane/Dev/Corveil/api" },
+    { "name": "crow", "path": "/Users/jane/Dev/Corveil/crow" }
+  ]
+}
+```
+
+A repo is a folder whose `.git` is a directory, so worktrees (whose `.git` is a file) aren't listed. Sorted by name. A workspace whose folder doesn't exist yet lists none.
+
 ### `crow workspace add`
 
 Create a workspace. Only `--name` is required; every other field takes its documented default and can be set later with `edit`.
@@ -3599,6 +3628,8 @@ crow spawn-child --repo crow --task "Regenerate the fixtures" --no-notify
 **`--pr`** makes `{devRoot}/{workspace}/{repo}-pr-{number}-{slug}` on the PR's branch, tracking `origin`, and gives the child the PR as its `pr` link at creation (`pr_link_id`), with the URL as GitHub gives it, so `--pr` may be typed in any case and carry `/files` or a fragment. An existing local branch of that name is checked out as it is, never reset or deleted. Refused for a closed or merged PR, a PR from a fork, a PR in a repo no workspace clones, and a PR another live session already holds as its `pr` link. If the branch is checked out in one of the parent's worktrees other than its primary, the child **takes that worktree over**: the row moves to the child and the files stay where they are (`took_over_worktree: true`), and the answer's `warning` tells the parent to stop editing, committing or pushing there. When `--parent` names a session other than the one the command runs in (a Manager, or you accepting a [second-PR offer](#crow-pr-offer-list--crow-pr-offer-dismiss)), that session's agent never reads the answer, so the CLI sends `notify_takeover: true` and crowd tells the agent itself, as the Inbox's **Spawn a child** does (and as MCP `spawn_child` does for another session's parent); `parent_notice` says whether it was told. A branch checked out in the parent's primary worktree, or anywhere else, is refused, naming the path.
 
 The child is a work session with no ticket and the parent as its `parent_session_id`. It runs Claude Code on the [SDK runtime](agent-runtime.md), so the SDK runtime must be on for work sessions (`crow agents set --sdk-runtime true --work-runtime sdk`); otherwise it is refused, naming that setting. It takes the parent's model and effort when the parent runs Claude Code. Its permission mode is the work sessions' default, but never `auto` unless the parent is in `auto` (it gets `plan` instead). Its worktree gets what `/crow-workspace` writes: the `Crow-Session` commit trailer and hook, `CROW_SESSION_ID`, and, when its agent starts, the gateway env and the trust seed. The first message is the task, or, for a PR, that the child owns PR #N, keeps it green and answers its reviews; both end with the rule: one session, one PR, and `crow spawn-child` for the next one.
+
+**With no parent** (run outside a session, with no `--parent` and no `$CROW_SESSION_ID`), it starts a top-level ticketless session: name its `--workspace`. That passes on the `threads.quickSpawn` trial flag as well as on `threads.children`; it is what the web sidebar's new-session draft calls ([crow#1834](https://github.com/corveil/crow/issues/1834), [New sessions from the sidebar](automation.md#new-sessions-from-the-sidebar-trial)). With no parent there is no cap and no permission ceiling: it starts in the work sessions' mode.
 
 A parent may have `defaults.maxLiveChildren` live children (5; [`crow defaults set --max-live-children`](#crow-defaults-set)). A sixth is refused with the list of live ones; a completed or archived child doesn't count. A `--name` another session has is refused, and so is one that names the same prompt file (`.claude/prompts/crow-prompt-<name>.md`, with `/` and other characters as `-`, ignoring case), which the child's would overwrite. Every refusal is an error whose message says why, and means nothing was created. Most happen before anything is. The one that can't is the worktree's `.claude/settings.local.json`, written once the session exists (an existing file that isn't a JSON object, or a failed write): Crow then takes the session, its PR link and any taken-over worktree back, and the error names the file to fix.
 

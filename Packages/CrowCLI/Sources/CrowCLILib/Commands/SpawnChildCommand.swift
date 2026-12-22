@@ -39,7 +39,9 @@ public struct SpawnChild: ParsableCommand {
         auto permission mode unless the parent is in it. A parent may have \
         defaults.maxLiveChildren live children (5; crow defaults set \
         --max-live-children). Needs the trial on (crow flag on \
-        threads.children) and the SDK runtime on for work sessions.
+        threads.children) and the SDK runtime on for work sessions. Run \
+        outside a session with no --parent, it starts a top-level ticketless \
+        session (name its --workspace), which threads.quickSpawn also allows.
 
         Crow tells the parent about the child with one "[crow] Child ..." line \
         in a message when the child's run ends, its PR merges or closes, or it \

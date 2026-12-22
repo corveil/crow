@@ -254,15 +254,21 @@ function sidebarIconColumn() {
   col.appendChild(gear);
 
   const plus = el('button', 'nav-plus', '+');
-  plus.title = 'New Manager session';
-  plus.setAttribute('aria-label', 'New Manager session');
-  // Plain click creates straight away when a default workspace is set, and
-  // opens the Agent + Workspace dialog when not (CROW-1386). ⌥-click,
-  // right-click or a long press always opens the dialog (CROW-1382) — the long
-  // press because a phone has neither ⌥ nor a right button.
+  // With the `threads.quickSpawn` trial on (crow#1834), a plain click opens
+  // the new-session draft (quick-spawn.js): a coding session with no ticket
+  // and no Manager turn.
+  const quick = typeof quickSpawnOffered === 'function' && quickSpawnOffered();
+  plus.title = quick ? 'New session (⌥-click or right-click: New Manager)' : 'New Manager session';
+  plus.setAttribute('aria-label', quick ? 'New session' : 'New Manager session');
+  // Otherwise a plain click creates a Manager straight away when a default
+  // workspace is set, and opens the Agent + Workspace dialog when not
+  // (CROW-1386). ⌥-click, right-click or a long press always opens the dialog
+  // (CROW-1382) — the long press because a phone has neither ⌥ nor a right
+  // button.
   plus.onclick = (ev) => {
     if (plus.__longPressed) { plus.__longPressed = false; return; }
     if (ev.altKey) { openNewManagerDialog(); return; }
+    if (typeof quickSpawnOffered === 'function' && quickSpawnOffered()) { openQuickSpawnDraft(); return; }
     newManagerFastPath();
   };
   plus.oncontextmenu = (ev) => { ev.preventDefault(); openNewManagerDialog(); };

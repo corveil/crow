@@ -516,6 +516,9 @@ public enum ParityLedger {
         // the per-workspace gateway is excluded from them rather than gated.
         .read("workspace-list", cli: "workspace list"),
         .read("workspace-get", cli: "workspace get"),
+        // crow#1834: the repos cloned in one workspace, for the web
+        // new-session draft's repo picker.
+        .read("workspace-repos", cli: "workspace repos"),
         .write("workspace-add", cli: "workspace add"),
         .write("workspace-edit", cli: "workspace edit"),
         .write("workspace-remove", cli: "workspace remove"),

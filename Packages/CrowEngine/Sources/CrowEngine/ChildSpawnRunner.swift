@@ -280,7 +280,7 @@ public struct ChildSpawnRunner: Sendable {
     // MARK: Plan
 
     public func prepare(_ request: ChildSpawnRequest, snapshot: ChildSpawnSnapshot) async throws -> ChildSpawnPlan {
-        guard ExperimentFlags.isOn(.threadsChildren, in: config) else { throw ChildSpawnRefusal.flagOff }
+        if let refusal = ChildSpawn.flagRefusal(request, config: config) { throw refusal }
 
         var parent: Session?
         if let id = request.parentSessionID {
