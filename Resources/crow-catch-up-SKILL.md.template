@@ -2,8 +2,8 @@
 name: crow-catch-up
 description: >-
   Catch up on a Crow work session that has sat idle. Checks, against freshly
-  fetched origin and live GitHub, whether its work still matters: its PR merged
-  or closed, the problem already gone from main, a teammate's PR further along.
+  fetched origin and live GitHub, whether its work still matters: its PR and
+  ticket state, the problem already gone from main, a teammate's PR further along.
   Then it proposes DROP with the evidence and the exact clean-up, done only on
   the operator's yes, or prints a short CONTINUE summary. It reads another
   session without sending it anything, and lists every work session idle for
@@ -17,7 +17,7 @@ description: >-
 
 Arguments: `$ARGUMENTS`, as `[--session <uuid>]` or `--stale [days]`.
 
-Get the operator back into an old session with as little reading as possible, or clear it away when its work is no longer needed. Crow completes a work session only when its PR merges or closes, or its ticket closes. A session whose problem someone else fixed on main, or whose work a teammate's PR overtook, sees neither, so it stays in the sidebar until a person reads it end to end. This skill does that reading.
+Get the operator back into an old session with as little reading as possible, or clear it away when its work is no longer needed. Crow completes a work session by itself only on positive evidence that it is finished. With a ticket, the ticket must be closed, and its PR, if it has one, merged or closed. With no ticket, its PR must be merged or closed. A session whose problem someone else fixed on main, or whose work a teammate's PR overtook, sees none of that, so it stays in the sidebar until a person reads it end to end. So does a session whose PR merged or closed while its ticket stays open. Crow keeps that one open on purpose, because the ticket may still have work left. This skill does that reading.
 
 ## When this runs
 
@@ -90,6 +90,8 @@ Answer four questions. Keep the URL or commit behind each answer: a DROP must ci
 
    If the bug, the missing feature, or the code the work changes is gone from `origin/<base>`, find the commit that did it (`git -C <worktree> log -S'<snippet>' --oneline origin/<base>`) and cite it.
 
+   When the session's PR merged and its ticket is still open, check the ticket item by item against what merged. The ticket may ask for more than the PR did. When the PR was closed without merging, the work may have been closed so it could be redone, so look for a newer PR on the same ticket.
+
 3. **Is a teammate further along?** Look for another PR on the same problem, merged or open:
 
    ```
@@ -97,20 +99,23 @@ Answer four questions. Keep the URL or commit behind each answer: a DROP must ci
    gh pr list --repo <owner>/<repo> --state all --search "<the ticket number, or key words from its title>" --json number,url,title,state,author,mergedAt,updatedAt
    ```
 
-   A merged PR that fixes the problem counts. So does an open PR by someone else that does the same work and is further along: more of it done, reviewed, or passing. A PR the viewer authored is not a teammate's.
+   A merged PR counts when it fixes the whole problem, not part of it. So does an open PR by someone else that does the same work and is further along: more of it done, reviewed, or passing. A PR the viewer authored is not a teammate's.
 
-4. **Is it still worth the operator's attention?** It isn't when its ticket was closed (`stateReason` `COMPLETED` or `NOT_PLANNED`) or a maintainer decided against it on the ticket or the PR. Otherwise it is.
+4. **Is it still worth the operator's attention?** It isn't when its ticket was closed (`stateReason` `COMPLETED` or `NOT_PLANNED`), or a maintainer decided on the ticket that its work isn't wanted. With no ticket, a maintainer's decision on the PR counts. Otherwise it is.
 
 Also count how far the branch is behind: `git -C <worktree> rev-list --count HEAD..origin/<base>`.
 
 ## 3. Verdict
 
-**DROP** only on clear evidence, and cite it:
+**DROP** only on clear evidence, and cite it. When the session has a ticket, the evidence must be about the ticket's own work:
 
-- the session's PR merged, or was closed;
-- the problem is gone from `<base>` (the commit);
-- a teammate's merged PR fixed it, or their open PR does the same work and is further along (the PR);
-- its ticket was closed as completed or not planned (the ticket).
+- its ticket was closed as completed or not planned (the ticket);
+- the problem the ticket describes is gone from `<base>`, all of it (the commit);
+- a teammate's merged PR fixed the whole problem, or their open PR does the same work and is further along (the PR);
+- a maintainer decided on the ticket that its work isn't wanted (the comment);
+- with no ticket: the session's PR merged, or was closed (the PR).
+
+**A merged or closed PR is not enough while its ticket is open.** Crow keeps such a session open on purpose. It completes a ticketed session only once the ticket closes too. The PR may have delivered only part of the ticket, or been closed so the work could be redone. Check the ticket against what landed (step 2, question 2). If everything the ticket asks for is on `<base>`, cite that commit as the second kind of evidence above. If some of it is left, or you can't tell, the verdict is CONTINUE, and **What's left** names the remaining work.
 
 **CONTINUE** when the work is still needed, when the evidence is mixed, or when something that matters couldn't be checked. A borderline call is CONTINUE. A wrong DROP closes live work, while a wrong CONTINUE costs one more look.
 
@@ -121,7 +126,7 @@ The report's first line is `DROP: <reason>` or `CONTINUE: <reason>`. The trial c
 List the exact actions, each with its target and the command you will run. Keep only the ones these rules allow:
 
 1. **Close the session's own PR**, when it is open and its `author.login` is the viewer: `gh pr close <pr-url> --comment "<one-line reason, with the evidence link>"`. A PR someone else authored stays open, and the plan says so.
-2. **Close its ticket**, when it is open and its `author.login` is the viewer: `gh issue close <ticket-url> --reason completed --comment "<reason>"`, or `--reason "not planned"` when the work no longer applies rather than being done. Leave the ticket open when a teammate's **open** PR is what supersedes this work: their PR closes it when it merges.
+2. **Close its ticket**, when it is open, its `author.login` is the viewer, and the DROP rests on evidence that the ticket's own work is done or no longer wanted: the problem gone from `<base>`, a teammate's merged PR, or a maintainer's decision on the ticket. Never close a ticket because the session's PR merged or was closed. Run `gh issue close <ticket-url> --reason completed --comment "<reason>"`, or use `--reason "not planned"` when the work no longer applies rather than being done. Leave the ticket open when a teammate's **open** PR is what supersedes this work: their PR closes it when it merges.
 3. **Comment on the teammate's PR**, only when this work is dropped in favor of their **open** PR: `gh pr comment <their-pr-url> --body-file <file>`. Say that ours (link it) was closed in favor of theirs, and ask them to say so on this thread if theirs won't merge. A merged PR gets no comment.
 4. **Settle the session**, last: `crow settle-session --session <id>`. If `crow flag list` shows `threads.settle` off, the plan says Crow will refuse this step, so the session stays where it is in the sidebar.
 
@@ -136,7 +141,7 @@ Every comment ends with a blank line and the line that `crow attribution --kind 
 - **Yes:** run the actions in order. Stop at the first one that fails and report it with its error. Don't settle after a failure: an unsettled session stays in front of the operator, which is what a half-done DROP needs.
 - **No:** change nothing, and end with `DROP declined: nothing changed.` The trial counts a declined DROP as a wrong drop.
 
-**Settle** belongs to the `threads.settle` trial (crow#1827). It moves the session to the sidebar's Settled section and deletes nothing. Crow refuses it while `threads.settle` is off, while an approval or question is open in the session, and once the session is completed or archived. Crow completes a session by itself when its PR merges or closes, or its ticket closes, so after actions 1 and 2 the session may already be completed: that is done, not a failure, so say so and skip the settle. Report any other refusal as a blocker, with Crow's message. In the session itself (no `--session`), settle is your last tool call.
+**Settle** belongs to the `threads.settle` trial (crow#1827). It moves the session to the sidebar's Settled section and deletes nothing. Crow refuses it while `threads.settle` is off, while an approval or question is open in the session, and once the session is completed or archived. Crow completes a session by itself once its ticket is closed and its PR, if it has one, is merged or closed. With no ticket, it completes once its PR merges or closes. So after actions 1 and 2 the session may already be completed. That is done, not a failure: say so and skip the settle. Report any other refusal as a blocker, with Crow's message. In the session itself (no `--session`), settle is your last tool call.
 
 End with a short receipt: what was closed, what was commented on, and whether the session settled, each with its link.
 
@@ -168,7 +173,7 @@ A session with no `last_request_at` (one whose transcript Crow can't read) is le
 
 The last two columns say whether the session was already set aside: `settled_at` (settled by hand, by an earlier catch-up's DROP, or by auto-settle after 7 idle days) and `snoozed_until`. Such a session is still listed, since an auto-settled one is exactly what this sweep is for, but its line says it was set aside, so the operator doesn't judge it again as new.
 
-For each session, answer step 2's questions from what `gh` says alone: its PR's state, its ticket's state, and the PRs that cross-reference its ticket. Propose DROP only on clear evidence, as step 3 says; otherwise CONTINUE. Print one line per session:
+For each session, answer step 2's questions from what `gh` says alone: its PR's state, its ticket's state, and the PRs that cross-reference its ticket. Propose DROP only on clear evidence, as step 3 says; otherwise CONTINUE. The sweep reads states, not code, so it can't tell how much of an open ticket's work is done. While a session's ticket is open, propose CONTINUE whatever its PR's state, with a reason that says what `--session` should check, such as `PR merged, ticket still open`. The one exception is a teammate's open PR on the same ticket that is further along: that is a DROP, and step 4 leaves the ticket open. Print one line per session:
 
 ```
 <name> · idle <N>d · DROP|CONTINUE · <evidence link> · <a few words of reason>[ · settled | · snoozed until <time>]
