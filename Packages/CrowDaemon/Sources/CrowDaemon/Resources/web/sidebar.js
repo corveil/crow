@@ -112,7 +112,11 @@ function persistSidebarCache() {
       groups: threadsGroupsOn,
       sessionGroups: sessionGroupList,
       snooze: threadsSnoozeOn,
-      quickSpawn: threadsQuickSpawnOn,
+      // Only once crowd (or an earlier cache) has said: a board refresh can
+      // save the cache before the first list-sessions answer, and the
+      // default `false` saved then would read as a known "off" on the next
+      // load, so "+" would make a Manager without asking.
+      quickSpawn: quickSpawnFlagKnown ? threadsQuickSpawnOn : undefined,
       // Strip the runtime-only in-flight flag — a cache written mid-fetch must
       // not resurrect a spinner on the next boot (CROW-771).
       tickets: boardData.tickets && Object.assign({}, boardData.tickets, { loading: false }),

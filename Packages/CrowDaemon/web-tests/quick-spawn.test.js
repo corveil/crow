@@ -678,6 +678,16 @@ async function closeDialog() {
       T.board === 'new-session' && called('create-manager').length === 0);
     check('and the answer is cached for the next load', T.cached && T.cached.quickSpawn === true);
 
+    // A board refresh saves the cache before crowd's first answer: the
+    // unknown flag isn't saved as off, so the next load still asks.
+    T.clearCache();
+    T.reload();
+    check('an unknown flag is unknown', !T.flagKnown);
+    T.persist();
+    check('saving the cache then leaves the flag out', T.cached && !('quickSpawn' in T.cached));
+    T.reload();
+    check('so the next load doesn\'t read it as off', !T.flagKnown);
+
     // Crowd can't be reached: say so, make nothing.
     T.clearCache();
     T.reload();
