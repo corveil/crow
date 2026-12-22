@@ -560,6 +560,182 @@ struct MachineHeartbeatServiceTests {
             WorkspaceGateway(baseURL: " ", customHeaders: ["x-citadel-api-key": "op://v/i/f"])))
     }
 
+    /// Whether `condition` comes true within about ten seconds.
+    func eventually(_ condition: () async -> Bool) async -> Bool {
+        for _ in 0..<1000 {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return await condition()
+    }
+
+    /// Acme on gateway A with a plain key, Beta on gateway B with an `op://`
+    /// key, and a heartbeat over them with the given resolver.
+    static func twoGatewayService(
+        transport: Transport, clock: Box<Date>, resolveSecret: @escaping @Sendable (String) -> String?,
+        acmeKey: String = "Bearer \(keyA)", betaKey: String = "op://Private/beta/key"
+    ) throws -> MachineHeartbeatService {
+        var config = AppConfig()
+        config.workspaces = [
+            WorkspaceInfo(name: "Acme", uploadSessionLogs: true, gateway: WorkspaceGateway(
+                baseURL: "https://corveil.example", customHeaders: ["x-citadel-api-key": acmeKey])),
+            WorkspaceInfo(name: "Beta", uploadSessionLogs: true, gateway: WorkspaceGateway(
+                baseURL: "https://corveil-b.example", customHeaders: ["x-citadel-api-key": betaKey])),
+        ]
+        try ExperimentFlags.startTrial(.machinesIdentity, now: Self.t0, in: &config)
+        let frozen = config
+        return MachineHeartbeatService(
+            devRoot: "/nonexistent",
+            identity: MachineIdentityStore(
+                url: FileManager.default.temporaryDirectory.appendingPathComponent("machine-\(UUID().uuidString).json"),
+                platformUUID: { nil }, log: { _ in }),
+            transport: transport, loadConfig: { _ in frozen }, resolveSecret: resolveSecret,
+            now: { clock.value }, hostFacts: { MachineHostFacts(defaultLabel: "h", os: "o", arch: "a", alwaysOn: false) },
+            agentKinds: { [] }, crowVersion: { "v" }, log: { _ in })
+    }
+
+    @Test func oneGatewaysRejectedKeyLeavesAnotherGatewaysVaultedKeyAlone() async throws {
+        // B's `op://` key is read on the first pass. Then 1Password locks
+        // and A's plain key is revoked (401): B keeps the key it read and
+        // its heartbeat, and its reference isn't read again.
+        let reads = Box(0)
+        let locked = Box(false)
+        let clock = Box(Self.t0)
+        let transport = Transport([.status(200, "{}")])
+        let service = try Self.twoGatewayService(transport: transport, clock: clock) { _ in
+            reads.value += 1
+            return locked.value ? nil : Self.keyB
+        }
+        await service.tick()
+        #expect(transport.requests(key: Self.keyB).count == 1)
+        #expect(reads.value == 1)
+
+        locked.value = true
+        transport.answer(key: Self.keyA, with: .status(
+            401, #"{"error":{"message":"invalid key","type":"authentication_error"}}"#))
+        for pass in 1...4 {
+            clock.value = Self.t0.addingTimeInterval(MachineHeartbeat.interval * Double(pass))
+            await service.tick()
+        }
+        #expect(transport.requests(key: Self.keyB).count == 5)
+        #expect(reads.value == 1)
+    }
+
+    @Test func aKeyReadThatTakesLongHoldsUpNoHeartbeat() async throws {
+        // B's `op://` read doesn't return (1Password locked, `op read`
+        // waiting out its timeout); A, with a plain key, is sent meanwhile.
+        let slowRead = DispatchSemaphore(value: 0)
+        let clock = Box(Self.t0)
+        let transport = Transport([.status(200, "{}")])
+        let service = try Self.twoGatewayService(transport: transport, clock: clock) { _ in
+            slowRead.wait()
+            return nil
+        }
+        let first = Task { await service.tick(waitForKeys: false) }
+        #expect(await eventually { transport.requests(key: Self.keyA).count == 1 })
+        // Released before the pass is awaited: one that waited on the read
+        // would never end otherwise.
+        slowRead.signal()
+        await first.value
+    }
+
+    @Test func aRejectedKeyIsReadAgainAndNoOtherIs() {
+        // Two references read once. A 401 to one key has that reference
+        // read again, never the other. The rejected key is used until a read
+        // replaces it (its gateway keeps its backoff); a read that fails is
+        // tried again after the retry wait, and one that returns the same
+        // key isn't read again until the next 401.
+        let clock = Box(Self.t0)
+        let reads = Box<[String]>([])
+        let vault = Box<[String: String?]>([
+            "op://Private/acme/key": Self.keyA, "op://Private/beta/key": Self.keyB,
+        ])
+        let keys = GatewayKeys(resolve: { ref in
+            reads.value.append(ref)
+            return vault.value[ref] ?? nil
+        }, now: { clock.value })
+        var config = AppConfig()
+        config.workspaces = [
+            WorkspaceInfo(name: "Acme", uploadSessionLogs: true, gateway: WorkspaceGateway(
+                baseURL: "https://corveil.example", customHeaders: ["x-citadel-api-key": "op://Private/acme/key"])),
+            WorkspaceInfo(name: "Beta", uploadSessionLogs: true, gateway: WorkspaceGateway(
+                baseURL: "https://corveil-b.example", customHeaders: ["x-citadel-api-key": "op://Private/beta/key"])),
+        ]
+        var resolution = keys.destinations(in: config)
+        #expect(resolution.list.isEmpty)
+        #expect(!resolution.unresolved)
+        keys.read(resolution.toRead)
+        resolution = keys.destinations(in: config)
+        #expect(resolution.list.map(\.apiKey) == [Self.keyB, Self.keyA])
+        #expect(resolution.toRead.isEmpty)
+
+        // 1Password locks; A's key is rejected.
+        vault.value = [:]
+        keys.reject(Self.keyA)
+        resolution = keys.destinations(in: config)
+        #expect(resolution.toRead == ["op://Private/acme/key"])
+        reads.value = []
+        keys.read(resolution.toRead)
+        #expect(reads.value == ["op://Private/acme/key"])
+        resolution = keys.destinations(in: config)
+        #expect(resolution.list.map(\.apiKey) == [Self.keyB, Self.keyA])
+        #expect(!resolution.unresolved)
+        #expect(resolution.toRead.isEmpty)
+
+        // Read again once the retry wait is over; the same key back stops
+        // the reads until the next 401.
+        clock.value = Self.t0.addingTimeInterval(MachineHeartbeatService.unresolvedRetry)
+        vault.value = ["op://Private/acme/key": Self.keyA]
+        resolution = keys.destinations(in: config)
+        #expect(resolution.toRead == ["op://Private/acme/key"])
+        keys.read(resolution.toRead)
+        resolution = keys.destinations(in: config)
+        #expect(resolution.toRead.isEmpty)
+
+        // Rotated in the vault: the next 401 picks the new key up.
+        vault.value = ["op://Private/acme/key": "sk-citadel-TESTTESTTEST-new"]
+        keys.reject(Self.keyA)
+        keys.read(keys.destinations(in: config).toRead)
+        resolution = keys.destinations(in: config)
+        #expect(resolution.list.map(\.apiKey) == [Self.keyB, "sk-citadel-TESTTESTTEST-new"])
+        #expect(resolution.toRead.isEmpty)
+        #expect(!resolution.unresolved)
+
+        // A reference never read that fails counts as unresolved.
+        config.workspaces.append(WorkspaceInfo(
+            name: "Gamma", uploadSessionLogs: true, gateway: WorkspaceGateway(
+                baseURL: "https://corveil-c.example",
+                customHeaders: ["x-citadel-api-key": "op://Private/gamma/key"])))
+        keys.read(keys.destinations(in: config).toRead)
+        resolution = keys.destinations(in: config)
+        #expect(resolution.unresolved)
+        #expect(resolution.list.count == 2)
+    }
+
+    @Test func aRejectedKeyKeepsItsGatewaysBackoffWhileItIsReadAgain() async throws {
+        // As crowd's loop runs it, not waiting for reads: after a 401 the key
+        // is read again in the background and used meanwhile, so the gateway
+        // keeps its backoff. A vault that still holds the revoked key doesn't
+        // have the gateway sent to on the next pass as if it were new.
+        let calls = Box(0)
+        let clock = Box(Self.t0)
+        let transport = Transport([.status(401, #"{"error":{"message":"invalid key","type":"authentication_error"}}"#)])
+        let service = try Self.vaultedService(transport: transport, clock: clock) { _ in
+            calls.value += 1
+            return "sk-citadel-TESTTESTTEST-old"
+        }
+        await service.tick()
+        #expect(transport.requests.count == 1)
+
+        clock.value = Self.t0.addingTimeInterval(30)
+        _ = await service.tick(waitForKeys: false)
+        #expect(await eventually { calls.value == 2 })
+        _ = await service.tick(waitForKeys: false)
+        _ = await service.tick(waitForKeys: false)
+        #expect(transport.requests.count == 1)
+        #expect(calls.value == 2)
+    }
+
     @Test func a401ReadsTheKeyAgainSoARotatedKeyIsPickedUp() async throws {
         let calls = Box(0)
         let vault = Box("sk-citadel-TESTTESTTEST-old")

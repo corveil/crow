@@ -1,0 +1,96 @@
+import CrowCore
+import Foundation
+
+/// The Corveil keys the heartbeat or the dispatch poller read from `op://`
+/// references (crow#1821, crow#1824). Each service keeps its own.
+///
+/// A key is read once and kept until the gateway it serves answers 401 to
+/// it: then only its reference is read again, and the key is used until a
+/// read replaces it, so its gateway keeps its backoff (a vault that still
+/// holds the revoked key costs one read per 401, not a gateway polled anew).
+/// A read that fails (1Password locked, say) never drops a key read before,
+/// and a key is never read again because another gateway's was rejected. So
+/// one gateway's rejected key or unreadable reference leaves every other
+/// gateway's key, and what it sends, alone. A reference whose last read
+/// failed is read again every ``retry``.
+///
+/// ``destinations(in:)`` never reads: it builds the destinations from the
+/// keys read so far and names the references to read. ``read(_:)`` reads
+/// them, and blocks (`op read` can take seconds), so the services run it off
+/// their actor and their passes don't wait for it. In memory only, like the
+/// destinations that hold the keys. Thread-safe.
+final class GatewayKeys: @unchecked Sendable {
+    private let lock = NSLock()
+    /// The key last read for each reference.
+    private var known: [String: String] = [:]
+    /// Keys a gateway answered 401 to.
+    private var rejected: Set<String> = []
+    /// When each reference's last read failed.
+    private var failedAt: [String: Date] = [:]
+    private let resolve: @Sendable (String) -> String?
+    private let now: @Sendable () -> Date
+    let retry: TimeInterval
+
+    init(
+        resolve: @escaping @Sendable (String) -> String?, now: @escaping @Sendable () -> Date,
+        retry: TimeInterval = MachineHeartbeatService.unresolvedRetry
+    ) {
+        self.resolve = resolve
+        self.now = now
+        self.retry = retry
+    }
+
+    struct Resolution {
+        var list: [MachineHeartbeatService.Destination]
+        /// An opted-in workspace has no key because its `op://` read failed.
+        var unresolved: Bool
+        /// The references to read now: never read, or a rejected key's, and
+        /// not one whose last read failed less than ``retry`` ago.
+        var toRead: Set<String>
+    }
+
+    /// The destinations of `config` from the keys read so far. Reads nothing.
+    func destinations(in config: AppConfig) -> Resolution {
+        let at = now()
+        var toRead: Set<String> = []
+        var failed = false
+        let (list, _) = MachineHeartbeatService.destinations(in: config) { reference in
+            lock.withLock {
+                let due = failedAt[reference].map { at.timeIntervalSince($0) >= retry } ?? true
+                if let key = known[reference] {
+                    if rejected.contains(key), due { toRead.insert(reference) }
+                    return key
+                }
+                if failedAt[reference] != nil { failed = true }
+                if due { toRead.insert(reference) }
+                return nil
+            }
+        }
+        return Resolution(list: list, unresolved: failed, toRead: toRead)
+    }
+
+    /// Read `references`. Blocks: call it off the actor.
+    func read(_ references: Set<String>) {
+        for reference in references.sorted() {
+            let key = resolve(reference)
+            let at = now()
+            lock.withLock {
+                if let key {
+                    known[reference] = key
+                    rejected.remove(key)
+                    failedAt[reference] = nil
+                } else {
+                    failedAt[reference] = at
+                }
+            }
+        }
+    }
+
+    /// A gateway answered 401 to `apiKey`: the references it was read from
+    /// are read again, and no other. It's used until a read replaces it.
+    func reject(_ apiKey: String) {
+        lock.withLock {
+            if known.values.contains(apiKey) { _ = rejected.insert(apiKey) }
+        }
+    }
+}

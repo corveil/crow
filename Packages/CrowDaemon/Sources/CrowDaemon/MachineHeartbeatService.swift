@@ -86,7 +86,9 @@ actor MachineHeartbeatService {
     private let identity: MachineIdentityStore
     private let transport: any MachineHeartbeatTransport
     private let loadConfig: @Sendable (String) -> AppConfig?
-    private let resolveSecret: @Sendable (String) -> String?
+    /// The Corveil keys read so far: one gateway's rejected key or unreadable
+    /// reference never costs another gateway its key (crow#1824).
+    private let keys: GatewayKeys
     private let now: @Sendable () -> Date
     private let hostFacts: @Sendable () -> MachineHostFacts
     private let agentKinds: @Sendable () -> [String]
@@ -97,10 +99,10 @@ actor MachineHeartbeatService {
     private var destinations: [Destination] = []
     private var states: [String: DestinationStatus] = [:]
     private var signature: String?
-    private var resolvedAt: Date?
     private var anyUnresolved = false
-    /// A destination answered 401: read the keys again on the next pass.
-    private var rereadKeys = false
+    /// The `op://` reads in flight, off the heartbeat's path: a pass doesn't
+    /// wait for them.
+    private var keyReads: Task<Void, Never>?
     /// The over-long names last logged for each destination, so each set is
     /// logged once.
     private var loggedTooLong: [String: [String]] = [:]
@@ -123,7 +125,7 @@ actor MachineHeartbeatService {
         self.identity = identity
         self.transport = transport
         self.loadConfig = loadConfig
-        self.resolveSecret = resolveSecret
+        self.keys = GatewayKeys(resolve: resolveSecret, now: now)
         self.now = now
         self.hostFacts = hostFacts
         self.agentKinds = agentKinds
@@ -136,7 +138,7 @@ actor MachineHeartbeatService {
     nonisolated func start() -> Task<Void, Never> {
         Task {
             while !Task.isCancelled {
-                let wait = await self.tick()
+                let wait = await self.tick(waitForKeys: false)
                 try? await Task.sleep(for: .seconds(wait))
             }
         }
@@ -153,9 +155,10 @@ actor MachineHeartbeatService {
     }
 
     /// One pass: read config, send to every destination that is due, and
-    /// return the seconds until the next pass.
+    /// return the seconds until the next pass. crowd's loop doesn't wait for
+    /// `op://` reads (`waitForKeys: false`); a test's pass does.
     @discardableResult
-    func tick() async -> TimeInterval {
+    func tick(waitForKeys: Bool = true) async -> TimeInterval {
         // Unreadable is not off: dropping the state here would lift every
         // pause and backoff on a config caught mid-write.
         guard let config = loadConfig(devRoot) else { return Self.unreadableConfigRetry }
@@ -170,7 +173,7 @@ actor MachineHeartbeatService {
         }
         if !enabled { log("[machine] machines.identity is on: heartbeats start") }
         enabled = true
-        await refreshDestinations(config)
+        await refreshDestinations(config, waitForKeys: waitForKeys)
 
         let started = now()
         let due = destinations.filter { d in
@@ -195,33 +198,39 @@ actor MachineHeartbeatService {
 
     // MARK: - Destinations
 
-    /// Re-resolve the destinations when the relevant config changed, when an
-    /// `op://` key didn't resolve last time and ``unresolvedRetry`` has
-    /// passed, or when a destination answered 401 (its key may have been
-    /// rotated behind the same reference). A destination whose own inputs
-    /// changed (the flag's trial, or one of its workspaces' names or gateways)
-    /// gets its pause and backoff lifted: something the operator did may have
-    /// fixed it. A change to another org's workspace lifts nothing here.
-    private func refreshDestinations(_ config: AppConfig) async {
+    /// Build the destinations from the keys read so far (``GatewayKeys``),
+    /// and start reading the `op://` references that need it: never read, a
+    /// key a destination answered 401 to (it may have been rotated behind the
+    /// same reference; that destination's only), or one whose read failed
+    /// ``unresolvedRetry`` ago. The reads run in the background, so `op read`
+    /// (which can take seconds) never holds a pass up, and a later pass picks
+    /// up what they read. A destination whose own inputs changed (the flag's
+    /// trial, or one of its workspaces' names or gateways) gets its pause and
+    /// backoff lifted: something the operator did may have fixed it. A change
+    /// to another org's workspace lifts nothing here.
+    private func refreshDestinations(_ config: AppConfig, waitForKeys: Bool) async {
         let sig = Self.signature(config)
-        let changed = sig != signature
-        let retry = anyUnresolved && (resolvedAt.map { now().timeIntervalSince($0) >= Self.unresolvedRetry } ?? true)
-        guard changed || retry || rereadKeys else { return }
-        rereadKeys = false
-
-        // `op read` can take seconds: run it off the actor, so `machine-get`
-        // (`statuses()`) answers meanwhile. Only `tick()` changes the state,
-        // and its passes don't overlap.
-        let resolveSecret = self.resolveSecret
-        let (resolved, unresolved) = await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                continuation.resume(returning: Self.destinations(in: config, resolveSecret: resolveSecret))
+        var resolution = keys.destinations(in: config)
+        if !resolution.toRead.isEmpty, keyReads == nil {
+            let keys = self.keys, references = resolution.toRead
+            keyReads = Task { [weak self] in
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.global(qos: .utility).async {
+                        keys.read(references)
+                        continuation.resume()
+                    }
+                }
+                await self?.keyReadsDone()
             }
         }
+        if waitForKeys, let reads = keyReads {
+            await reads.value
+            resolution = keys.destinations(in: config)
+        }
+        let resolved = resolution.list, unresolved = resolution.unresolved
         let previousInputs = Dictionary(destinations.map { ($0.id, $0.inputs) }, uniquingKeysWith: { first, _ in first })
         destinations = resolved
         anyUnresolved = unresolved
-        resolvedAt = now()
         signature = sig
 
         var next: [String: DestinationStatus] = [:]
@@ -237,6 +246,10 @@ actor MachineHeartbeatService {
         }
         states = next
         loggedTooLong = loggedTooLong.filter { next[$0.key] != nil }
+    }
+
+    private func keyReadsDone() {
+        keyReads = nil
     }
 
     /// The opted-in workspaces' destinations, grouped. The second value is
@@ -384,7 +397,8 @@ actor MachineHeartbeatService {
             }
         } else {
             state.consecutiveFailures += 1
-            if case .rejected(status: 401, _) = result { rereadKeys = true }
+            // This destination's key only: no other destination's is read again.
+            if case .rejected(status: 401, _) = result { keys.reject(destination.apiKey) }
             // A paused destination's check that fails keeps the hourly pace.
             let wait = state.paused == nil
                 ? MachineHeartbeat.delay(afterFailures: state.consecutiveFailures)

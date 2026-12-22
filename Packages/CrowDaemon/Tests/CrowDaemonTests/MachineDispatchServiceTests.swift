@@ -72,6 +72,8 @@ struct MachineDispatchServiceTests {
         /// A gate a request waits on before it is answered: a gateway that
         /// answers as slowly as the test likes.
         var hold: ((URLRequest) -> Gate?)?
+        /// Keys every request answers 401 to: revoked.
+        var rejectedKeys: Set<String> = []
 
         var requests: [URLRequest] { lock.withLock { _requests } }
         func paths(_ method: String) -> [String] {
@@ -96,6 +98,9 @@ struct MachineDispatchServiceTests {
                 (onlyAt[id].map { $0 == host } ?? true) && (runToken || (onlyKey[id].map { $0 == key } ?? true))
             }
             func json(_ o: Any) -> Data { (try? JSONSerialization.data(withJSONObject: o)) ?? Data() }
+            if rejectedKeys.contains(key) {
+                return (401, Data(#"{"error":{"type":"authentication_error","message":"invalid key"}}"#.utf8))
+            }
             if path == "/api/auth/whoami" {
                 return (200, json(["user_id": whoamiUser, "org_id": orgByKey[key] ?? "org-1"]))
             }
@@ -247,6 +252,8 @@ struct MachineDispatchServiceTests {
         let placement: PlacementFake
         /// What an `op://` key reference resolves to: nil, unresolved.
         let secret: Box<String?>
+        /// Each `op://` read waits on this, when set: a slow `op read`.
+        let readHold: Box<DispatchSemaphore?>
         let ledgerKeep: Int
         let service: MachineDispatchService
 
@@ -256,20 +263,25 @@ struct MachineDispatchServiceTests {
         func restarted() -> MachineDispatchService {
             MachineDispatchServiceTests.makeService(
                 corveil: corveil, recorder: recorder, identity: identity, ledgerURL: ledgerURL, config: config,
-                clock: clock, logs: logs, placement: placement, secret: secret, ledgerKeep: ledgerKeep)
+                clock: clock, logs: logs, placement: placement, secret: secret, readHold: readHold,
+                ledgerKeep: ledgerKeep)
         }
     }
 
     static func makeService(
         corveil: FakeCorveil, recorder: Recorder, identity: MachineIdentityStore, ledgerURL: URL,
         config: Box<AppConfig>, clock: Box<Date>, logs: Box<[String]>, placement: PlacementFake,
-        secret: Box<String?>, ledgerKeep: Int = DispatchLedger.keep
+        secret: Box<String?>, readHold: Box<DispatchSemaphore?> = Box(nil), ledgerKeep: Int = DispatchLedger.keep
     ) -> MachineDispatchService {
         MachineDispatchService(
             devRoot: "/nonexistent", identity: identity, ledger: DispatchLedger(url: ledgerURL, keep: ledgerKeep),
             transport: corveil,
             loadConfig: { _ in config.value },
-            resolveSecret: { ref in ref.hasPrefix("op://") ? secret.value : nil }, now: { clock.value },
+            resolveSecret: { ref in
+                readHold.value?.wait()
+                return ref.hasPrefix("op://") ? secret.value : nil
+            },
+            now: { clock.value },
             sleep: { seconds in clock.value = clock.value.addingTimeInterval(seconds) },
             agentKinds: { ["claude-code", "codex"] }, placement: { _, config in placement.make(config) },
             log: { logs.value.append($0) }, effects: recorder.effects)
@@ -307,12 +319,14 @@ struct MachineDispatchServiceTests {
         let ledgerURL = dir.appendingPathComponent("dispatch-runs.json")
         let placement = PlacementFake()
         let secret = Box<String?>(nil)
+        let readHold = Box<DispatchSemaphore?>(nil)
         let service = Self.makeService(
             corveil: corveil, recorder: recorder, identity: identity, ledgerURL: ledgerURL, config: box,
-            clock: clock, logs: logs, placement: placement, secret: secret, ledgerKeep: ledgerKeep)
+            clock: clock, logs: logs, placement: placement, secret: secret, readHold: readHold,
+            ledgerKeep: ledgerKeep)
         return Fixture(corveil: corveil, recorder: recorder, identity: identity, ledgerURL: ledgerURL, config: box,
-                       clock: clock, logs: logs, placement: placement, secret: secret, ledgerKeep: ledgerKeep,
-                       service: service)
+                       clock: clock, logs: logs, placement: placement, secret: secret, readHold: readHold,
+                       ledgerKeep: ledgerKeep, service: service)
     }
 
     /// A queued run with its input. Pinned to this machine unless `routed`.
@@ -939,6 +953,68 @@ struct MachineDispatchServiceTests {
         await pass(f)
         #expect(f.corveil.claimed.intersection(waiting).count == 1)
         #expect(reads() == 6)
+    }
+
+    @Test func oneGatewaysRejectedKeyLeavesAnotherGatewaysVaultedKeyAndPollingAlone() async throws {
+        // Acme's gateway (A) has a plain key; Beta's (B) an `op://` key, read
+        // on the first pass. Then 1Password locks and A's key is revoked: A
+        // answers 401. B keeps the key it read, keeps being polled, and its
+        // next run is claimed.
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme", "Beta"], kinds: [.work]))
+        f.config.value.workspaces.append(WorkspaceInfo(
+            name: "Beta", alwaysInclude: ["beta/app"], uploadSessionLogs: true,
+            gateway: WorkspaceGateway(baseURL: "https://corveil-b.example",
+                                      customHeaders: ["x-citadel-api-key": "op://Private/beta/key"])))
+        f.secret.value = Self.keyB
+        await pass(f)
+        func listingsAtB() -> Int {
+            f.corveil.requests.filter { $0.url?.host == "corveil-b.example" && $0.url?.path == "/api/worker-runs" }
+                .count
+        }
+        #expect(listingsAtB() == 1)
+
+        f.secret.value = nil
+        f.corveil.rejectedKeys = [Self.key]
+        f.advance(15)
+        await pass(f)
+        #expect(f.logs.value.contains { $0.contains("polling https://corveil.example failed (HTTP 401") })
+
+        f.recorder.workSession.value = (UUID(), "beta-1")
+        let fromB = queue(f, Self.run(workspace: "Beta", ticketURL: "https://github.com/beta/app/issues/1"))
+        f.corveil.onlyAt[fromB] = "corveil-b.example"
+        f.advance(15)
+        await pass(f)
+        #expect(f.corveil.claimed.contains(fromB))
+        #expect(listingsAtB() == 3)
+        let status = await f.service.status()
+        #expect(status["unresolved_keys"] == .bool(false))
+    }
+
+    @Test func aKeyReadThatTakesLongHoldsUpNoGateway() async throws {
+        // Acme's key is an `op://` reference whose read doesn't return
+        // (1Password locked, `op read` waiting out its timeout). Beta's
+        // gateway has a plain key: its run is claimed meanwhile.
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme", "Beta"], kinds: [.work]))
+        addBeta(f)
+        for i in f.config.value.workspaces.indices where f.config.value.workspaces[i].name == "Acme" {
+            f.config.value.workspaces[i].gateway = WorkspaceGateway(
+                baseURL: Self.base, customHeaders: ["x-citadel-api-key": "op://Private/acme/key"])
+        }
+        let slowRead = DispatchSemaphore(value: 0)
+        f.readHold.value = slowRead
+        f.recorder.workSession.value = (UUID(), "beta-1")
+        let fromB = queue(f, Self.run(workspace: "Beta", ticketURL: "https://github.com/beta/app/issues/1"))
+        f.corveil.onlyAt[fromB] = "corveil-b.example"
+        let first = Task { await f.service.tick(waitForPolls: false) }
+        #expect(await eventually { f.corveil.claimed.contains(fromB) })
+        // Released before the pass is awaited: one that waited on the read
+        // would never end otherwise.
+        f.readHold.value = nil
+        slowRead.signal()
+        await first.value
+        await f.service.drain()
     }
 
     @Test func aClaimAnsweredBusyBacksTheGatewayOffNotJustTheRun() async throws {

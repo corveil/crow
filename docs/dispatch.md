@@ -40,11 +40,18 @@ and an opt-in on each machine. Both are off by default.
    the concurrency cap isn't read again until that gateway's count is below
    its limit.
    `feature_disabled` (Corveil's dispatch is off for that org) is checked
-   once an hour. A destination whose Corveil key is an `op://` reference
-   that didn't resolve (1Password locked, say) is read again every
-   5 minutes, as the heartbeat does; `crow machine dispatch show` says so in
-   `unresolved_keys` and `not_polling` meanwhile, and runs that were in flight
-   for that destination before a restart are picked up once it resolves.
+   once an hour. An `op://` Corveil key is read once and kept until the
+   gateway it serves answers 401 to it; then only that reference is read
+   again, never another gateway's, the old key is used until the read
+   replaces it (so that gateway keeps its backoff), and a read that fails
+   keeps the key read before. So one gateway's revoked key or a locked 1Password stops no other
+   gateway's polling. The reads run off the poller and no pass waits for
+   them: an `op read` that takes its full timeout delays no gateway's runs. A
+   destination whose `op://` reference didn't resolve (1Password locked, say)
+   is read again every 5 minutes, as the heartbeat does; `crow machine
+   dispatch show` says so in `unresolved_keys` and `not_polling` meanwhile,
+   and runs that were in flight for that destination before a restart are
+   picked up once it resolves.
 3. **Checked.** crowd reads the run and checks it, whatever Corveil already
    checked (below).
 4. **Claimed and started.** A run that passes is claimed as `crow:<machine

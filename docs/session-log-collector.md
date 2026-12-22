@@ -387,12 +387,18 @@ against every key crowd holds.
 - **Flag off** sends nothing and forgets the destinations. A `config.json` that
   can't be read (caught mid-write) is not off: that pass sends nothing, keeps
   every pause and backoff, and looks again in 5 s.
-- An `op://` key is read when the workspace config changes, not every 30 s. One
-  that fails to resolve is retried every 5 minutes (a gateway with no Corveil
-  key header isn't: it never will resolve), and a 401 has the keys read
-  again on the next pass, so a key rotated in the vault behind the same
-  reference is picked up without a restart. The read runs off the heartbeat's
-  actor, so `crow machine show` answers while it does.
+- An `op://` key is read once per reference, not every 30 s, and kept until
+  the gateway it serves answers 401 to it: then that reference is read again,
+  so a key rotated in the vault behind the same reference is picked up without
+  a restart, and the old key is used until the read replaces it, so the
+  gateway keeps its backoff. Only that one: another gateway's key is never read again because
+  of it, and a read that fails (1Password locked, say) never drops a key read
+  before, so one gateway's revoked key or locked vault leaves every other
+  gateway's heartbeat alone. A reference that fails to resolve is retried
+  every 5 minutes (a gateway with no Corveil key header isn't: it never will
+  resolve). The reads run off the heartbeat's actor and its pass doesn't wait
+  for them: `crow machine show` answers, and the other gateways' heartbeats go
+  out, while an `op read` waits out its timeout.
 
 **Uploads.** While the flag is on, each transcript upload (live, before a
 delete, and `crow backfill upload`) adds `machine_id=<id>` to its query. Corveil

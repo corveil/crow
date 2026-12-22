@@ -125,7 +125,9 @@ actor MachineDispatchService {
     let ledger: DispatchLedger
     private let transport: any MachineHeartbeatTransport
     private let loadConfig: @Sendable (String) -> AppConfig?
-    private let resolveSecret: @Sendable (String) -> String?
+    /// The Corveil keys read so far: one gateway's rejected key or unreadable
+    /// reference never costs another gateway its key.
+    private let keys: GatewayKeys
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (TimeInterval) async -> Void
     private let agentKinds: @Sendable () -> [String]
@@ -137,12 +139,13 @@ actor MachineDispatchService {
     private var destinations: [MachineHeartbeatService.Destination] = []
     private var states: [String: DestinationState] = [:]
     private var signature: String?
-    private var rereadKeys = false
-    /// An opted-in workspace's Corveil key is an `op://` reference that
-    /// didn't resolve at ``resolvedAt``: re-read every
-    /// ``MachineHeartbeatService/unresolvedRetry``, as the heartbeat does.
+    /// An opted-in workspace's Corveil key is an `op://` reference whose read
+    /// failed: read again every ``MachineHeartbeatService/unresolvedRetry``,
+    /// as the heartbeat does.
     private var anyUnresolved = false
-    private var resolvedAt: Date?
+    /// The `op://` reads in flight (``GatewayKeys/read(_:)``), off the poll
+    /// path: a pass doesn't wait for them.
+    private var keyReads: Task<Void, Never>?
     private var pending: [String: PendingApproval] = [:]
     /// Runs routed by workspace that a check left in the queue, by id: the
     /// check, its reason, the destination that listed it, what the decision
@@ -221,7 +224,7 @@ actor MachineDispatchService {
         self.ledger = ledger
         self.transport = transport
         self.loadConfig = loadConfig
-        self.resolveSecret = resolveSecret
+        self.keys = GatewayKeys(resolve: resolveSecret, now: now)
         self.now = now
         self.sleep = sleep
         self.agentKinds = agentKinds
@@ -243,10 +246,13 @@ actor MachineDispatchService {
     /// How many destinations are being polled right now. For tests.
     func pollsInFlight() -> Int { polling.count }
 
-    /// Wait for every poll and start in flight to finish. For tests.
+    /// Wait for every key read, poll and start in flight to finish. For tests.
     func drain() async {
         while true {
-            if let (id, task) = polling.first {
+            if let reads = keyReads {
+                await reads.value
+                if keyReads == reads { keyReads = nil }
+            } else if let (id, task) = polling.first {
                 await task.value
                 if polling[id] == task { polling[id] = nil }
             } else if let (id, task) = running.first {
@@ -302,7 +308,7 @@ actor MachineDispatchService {
                 + "\(settings.kinds.map(\.rawValue).joined(separator: ","))")
         }
         idleReason = nil
-        await refreshDestinations(config)
+        await refreshDestinations(config, waitForKeys: waitForPolls)
         resumeUnfinished(machineID: record.machineID)
         retryCompletions(machineID: record.machineID)
         closeOrphans()
@@ -335,31 +341,40 @@ actor MachineDispatchService {
         return nextWait()
     }
 
-    /// Re-resolve the destinations when the config changed, when a
-    /// destination answered 401, or when an `op://` key didn't resolve and
-    /// ``MachineHeartbeatService/unresolvedRetry`` has passed (1Password was
-    /// locked, say): the heartbeat's rule, so the poller doesn't sit idle
-    /// while the heartbeat advertises this machine as taking dispatch.
-    private func refreshDestinations(_ config: AppConfig) async {
+    /// Build the destinations of `config` from the keys read so far
+    /// (``GatewayKeys``), and start reading the `op://` references that need
+    /// it: never read, a key a gateway answered 401 to (that gateway's only),
+    /// or one whose read failed ``MachineHeartbeatService/unresolvedRetry``
+    /// ago (1Password was locked, say), the heartbeat's rule. The reads run
+    /// in the background; a later pass picks up what they read. So a key
+    /// that can't be read, or a gateway's rejected key, never holds up or
+    /// drops another gateway. A test's pass (`waitForKeys`) waits for them.
+    private func refreshDestinations(_ config: AppConfig, waitForKeys: Bool = false) async {
         let sig = MachineHeartbeatService.signature(config)
-        let retry = anyUnresolved
-            && (resolvedAt.map { now().timeIntervalSince($0) >= MachineHeartbeatService.unresolvedRetry } ?? true)
-        guard sig != signature || rereadKeys || retry else { return }
-        rereadKeys = false
-        let resolveSecret = self.resolveSecret
-        let (resolved, unresolved) = await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                continuation.resume(
-                    returning: MachineHeartbeatService.destinations(in: config, resolveSecret: resolveSecret))
+        var resolution = keys.destinations(in: config)
+        if !resolution.toRead.isEmpty, keyReads == nil {
+            let keys = self.keys, references = resolution.toRead
+            keyReads = Task { [weak self] in
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.global(qos: .utility).async {
+                        keys.read(references)
+                        continuation.resume()
+                    }
+                }
+                await self?.keyReadsDone()
             }
         }
+        if waitForKeys, let reads = keyReads {
+            await reads.value
+            resolution = keys.destinations(in: config)
+        }
+        let resolved = resolution.list, unresolved = resolution.unresolved
         if unresolved && !anyUnresolved {
             log("[dispatch] an opted-in workspace's Corveil key (op://) didn't resolve; tried again every "
                 + "\(Int(MachineHeartbeatService.unresolvedRetry / 60)) minutes")
         }
         signature = sig
         anyUnresolved = unresolved
-        resolvedAt = now()
         destinations = resolved
         let served = Set(resolved.flatMap(\.workspaces))
         unreadKeyWorkspaces = config.workspaces.compactMap { workspace in
@@ -376,6 +391,10 @@ actor MachineDispatchService {
             next[d.id] = state
         }
         states = next
+    }
+
+    private func keyReadsDone() {
+        keyReads = nil
     }
 
     private func poll(
@@ -626,7 +645,7 @@ actor MachineDispatchService {
                 log("[dispatch] couldn't claim run \(run.id): \(text); the poll tries again in "
                     + "\(Int(wait / 60)) minutes, then less often")
             }
-            if reply.status == 401 { rereadKeys = true }
+            if reply.status == 401 { keys.reject(d.apiKey) }
             return nil
         }
         claimRefused[run.id] = nil
@@ -1007,10 +1026,13 @@ actor MachineDispatchService {
         entry.error = reason
         entry.finishedAt = now()
         save(entry)
-        running[entry.runID] = nil
         log("[dispatch] run \(entry.runID) failed: \(reason)")
-        switch await deliverCompletion(
-            entry.runID, destination: d, machineID: machineID, token: token, error: toSender ?? reason) {
+        let outcome = await deliverCompletion(
+            entry.runID, destination: d, machineID: machineID, token: token, error: toSender ?? reason)
+        // Once the completion is sent, as `finish` does: until then the task
+        // still owns the run, and `drain` waits for it.
+        running[entry.runID] = nil
+        switch outcome {
         case .accepted:
             break
         case .unreachable:
@@ -1533,7 +1555,8 @@ actor MachineDispatchService {
             state.nextPollAt = at.addingTimeInterval(MachineHeartbeat.pausedRetry)
         } else {
             if reply?.status == 401 {
-                rereadKeys = true
+                // This gateway's key only: no other gateway's is read again.
+                keys.reject(d.apiKey)
                 state.userID = nil
             }
             state.failures += 1
