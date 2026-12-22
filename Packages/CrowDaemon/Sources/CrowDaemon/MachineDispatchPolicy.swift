@@ -89,6 +89,12 @@ enum DispatchDecision: Sendable, Equatable {
     /// Not a run this machine acts on at all (another kind, already claimed,
     /// pinned to another machine). Left alone, unlogged.
     case skip
+    /// Can't be decided yet: whose key this destination's is isn't known
+    /// (its `whoami` hasn't answered since the key was read or rejected, or
+    /// since dispatch was turned back on). Neither claimed nor left for
+    /// another machine: the next poll, which asks `whoami` first, decides it.
+    /// A run gets one attempt, so an owner's run is never failed for this.
+    case wait(reason: String)
 }
 
 /// The facts a decision reads, gathered fresh for each poll.
@@ -96,7 +102,8 @@ struct DispatchPolicyContext: Sendable {
     var machineID: String
     var settings: MachineDispatchSettings
     /// The Corveil user the destination's key belongs to (`whoami`). Nil
-    /// when it couldn't be read: every run is then refused as not the owner's.
+    /// when it isn't known: every run then waits (``DispatchDecision/wait(reason:)``),
+    /// neither started nor refused.
     var userID: String?
     /// The workspaces the destination this run was listed from serves: one
     /// org's gateway and key (ADR 0020). A run may only start a session in
@@ -135,16 +142,22 @@ enum MachineDispatchPolicy {
         + "the other model family from the pull request's work session), so a review run can't name one; "
         + "send it without an agent"
 
+    /// Why a run waits while its destination's key's owner isn't known.
+    static let ownerUnknownReason = "this machine doesn't know whose its Corveil key is right now: the gateway's "
+        + "whoami hasn't answered since the key was read or rejected, or since dispatch was turned back on"
+
     static func decide(_ run: CrowSessionRun, context: DispatchPolicyContext) -> DispatchDecision {
         guard run.kind == CrowSessionRun.kind, run.status == "queued", run.attempts == 0 else { return .skip }
         if let host = run.pinnedHost, host.lowercased() != context.machineID.lowercased() { return .skip }
+        // Whose key this is must be known before anything is decided: a run
+        // gets one attempt, so one refused now could never be sent again.
+        guard let user = context.userID?.lowercased() else { return .wait(reason: ownerUnknownReason) }
         guard run.hasInput else { return .refuse(check: "request", reason: "the run carries no request") }
         let settings = context.settings
 
         // The owner's own request, and nobody else's: Corveil stamps
         // `requested_by` from the credential that queued it.
-        guard let requester = run.requestedBy?.lowercased(), let user = context.userID?.lowercased(),
-              requester == user else {
+        guard let requester = run.requestedBy?.lowercased(), requester == user else {
             return .refuse(check: "requester", reason:
                 "it was requested by someone other than the person this machine is registered to")
         }

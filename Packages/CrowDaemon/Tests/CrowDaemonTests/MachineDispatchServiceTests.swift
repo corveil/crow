@@ -1375,6 +1375,36 @@ struct MachineDispatchServiceTests {
         #expect(f.recorder.calls.value.isEmpty)
     }
 
+    @Test func approveWhileTheKeysOwnerIsUnknownSaysSoAndKeepsTheCard() async throws {
+        // The card is up; then the gateway answers 401, which forgets whose
+        // key it is. Approve says why it can't start the run, not that
+        // someone else sent it, and claims nothing. Once the key works
+        // again, the next poll has the owner and Approve starts it.
+        let f = try fixture()
+        f.recorder.workSession.value = (UUID(), "s")
+        let id = queue(f, Self.run(source: "decision"))
+        await pass(f)
+        f.corveil.rejectedKeys = [Self.key]
+        f.advance(15)
+        await pass(f)
+        await #expect {
+            _ = try await f.service.approve(runID: id)
+        } throws: { error in
+            let message = (error as? MachineDispatchService.ApprovalError)?.message ?? ""
+            return message.contains(MachineDispatchPolicy.ownerUnknownReason) && !message.contains("someone other")
+        }
+        #expect(f.corveil.claims().isEmpty)
+        #expect(f.corveil.completions[id] == nil)
+
+        f.corveil.rejectedKeys = []
+        f.advance(MachineDispatchService.maxBackoff)
+        await pass(f)
+        _ = try await f.service.approve(runID: id)
+        await f.service.drain()
+        #expect(f.corveil.claimed.contains(id))
+        #expect(f.recorder.methods() == ["work-on-issue"])
+    }
+
     @Test func approvingARunThatLeftTheQueueIsRefused() async throws {
         let f = try fixture()
         let id = queue(f, Self.run(source: "decision"))
@@ -1514,6 +1544,45 @@ struct MachineDispatchServiceTests {
             #expect(claimKey(f, id) == Self.keyC)
             #expect(f.corveil.completions[id]?["error"] == nil)
         }
+    }
+
+    @Test func aRunReadWhileDispatchWasTurnedOffAndOnAgainIsNeitherStartedNorFailed() async throws {
+        // As crowd's loop runs it: the owner's run, pinned here, is being
+        // read when dispatch is turned off, a pass runs, and it's turned on
+        // again. The poll goes on with a destination whose `whoami` hasn't
+        // answered: the run isn't claimed and failed as someone else's, and
+        // the next poll starts it.
+        let f = try fixture()
+        f.recorder.workSession.value = (UUID(), "s")
+        let id = queue(f, Self.run())
+        let slow = Gate()
+        let reading = Box(false)
+        f.corveil.hold = { request in
+            guard request.httpMethod == "GET", request.url?.path.hasSuffix(id) == true else { return nil }
+            reading.value = true
+            return slow
+        }
+        let first = Task { await f.service.tick(waitForPolls: false) }
+        #expect(await eventually { reading.value })
+        let settings = try #require(f.identity.current().dispatch)
+        try f.identity.setDispatch(MachineDispatchSettings(enabled: false, workspaces: ["Acme"], kinds: [.work]))
+        await f.service.tick(waitForPolls: false)
+        try f.identity.setDispatch(settings)
+        await f.service.tick(waitForPolls: false)
+        f.corveil.hold = nil
+        await slow.release()
+        await first.value
+        await f.service.drain()
+        #expect(f.corveil.claims().isEmpty)
+        #expect(f.corveil.completions[id] == nil)
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id) == nil)
+        #expect(!f.logs.value.contains { $0.contains("(requester)") })
+
+        f.advance(15)
+        await pass(f)
+        #expect(f.corveil.claimed.contains(id))
+        #expect(f.recorder.methods() == ["work-on-issue"])
+        #expect(f.corveil.completions[id]?["error"] == nil)
     }
 
     @Test(arguments: ["disabled", "machines.dispatch", "machines.identity"])
@@ -2432,6 +2501,27 @@ struct MachineDispatchServiceTests {
         let ok = MachineDispatchPolicy.trackedURL(
             "http://github.com/acme/widgets/issues/1#top", kind: .issue, workspace: "Acme", config: config)
         #expect(ok == .success("https://github.com/acme/widgets/issues/1"))
+    }
+
+    @Test func nothingIsDecidedWhileTheKeysOwnerIsUnknown() throws {
+        // A run gets one attempt: with `whoami` not answered, the owner's
+        // run, a stranger's and one with no request all wait, and none is
+        // refused. A run pinned to another machine is still skipped.
+        var config = AppConfig()
+        config.workspaces = Self.workspaces()
+        let context = DispatchPolicyContext(
+            machineID: Self.machineID,
+            settings: MachineDispatchSettings(enabled: true, workspaces: ["Acme"], kinds: [.work]),
+            userID: nil, destinationWorkspaces: ["Acme", "Other"], config: config,
+            placement: PlacementFake().make(config), installedAgents: ["claude-code"], startsLastHour: 0)
+        let waits = DispatchDecision.wait(reason: MachineDispatchPolicy.ownerUnknownReason)
+        for raw in [Self.run(), Self.run(requestedBy: "user-someone-else"), Self.run(ticketURL: nil)] {
+            let run = try #require(CrowSessionRun.parse(raw))
+            #expect(MachineDispatchPolicy.decide(run, context: context) == waits)
+        }
+        var elsewhere = try #require(CrowSessionRun.parse(Self.run()))
+        elsewhere.requiredCaps = ["crow", "host:\(UUID().uuidString)"]
+        #expect(MachineDispatchPolicy.decide(elsewhere, context: context) == .skip)
     }
 
     @Test func aRunPinnedToAnotherMachineOrAlreadyTriedIsSkipped() throws {

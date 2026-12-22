@@ -582,6 +582,10 @@ actor MachineDispatchService {
                     + "op:// key isn't read); left for that key's poll")
             }
             return
+        case .wait:
+            // Neither claimed nor left: the next poll asks `whoami` first,
+            // then reads it again.
+            return
         case .refuse(let check, let reason):
             if run.isPinned(to: machineID) {
                 await claimAndRefuse(run, destination: d, machineID: machineID, check: check, reason: reason)
@@ -1402,6 +1406,11 @@ actor MachineDispatchService {
             break
         case .refuse(let check, let reason):
             throw ApprovalError(message: "run \(runID) no longer passes this machine's checks (\(check)): \(reason)")
+        case .wait(let reason):
+            // The card stays up: Approve works once the next poll has the
+            // key's owner.
+            throw ApprovalError(message: "run \(runID) wasn't started yet: \(reason). It's still waiting; approve it "
+                + "again after the next poll")
         case .skip:
             pending[runID] = nil
             throw ApprovalError(message: "run \(runID) wasn't started: it isn't this machine's to start any more")
