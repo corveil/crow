@@ -130,6 +130,10 @@ final class SessionDeletionController {
         // Scorecard rolls it up by the week its PR merged.
         owner.attention.snapshot(sessionID: id)
 
+        // So do its turns, under its PR (crow#1911): the event store drops
+        // them once the session is gone.
+        await owner.prRounds.recordTurns(sessionID: id)
+
         // Cleanup succeeded — destroy live terminal surfaces and tear down state.
         for terminal in terminals {
             TerminalRouter.destroy(terminal)

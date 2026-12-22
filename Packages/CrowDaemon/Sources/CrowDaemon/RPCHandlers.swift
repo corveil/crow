@@ -133,7 +133,7 @@ func makeCommandRouter(
     ) { existing, _ in existing }
     handlers.merge(
         makeSnapshotHandlers(
-            appState: appState, rebuildScorecard: rebuildScorecard, devRoot: devRoot)
+            appState: appState, store: store, rebuildScorecard: rebuildScorecard, devRoot: devRoot)
     ) { existing, _ in existing }
     handlers.merge(makeSecretsHandlers(devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(

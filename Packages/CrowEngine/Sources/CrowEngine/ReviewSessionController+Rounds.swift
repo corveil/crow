@@ -157,11 +157,14 @@ extension ReviewSessionController {
     /// per-PR map, in memory and in the shared store (#728), so every copy
     /// agrees and the count survives a `crowd` restart and the retention
     /// reaper. Stamps the ledger with `now`, and drops from the map every PR
-    /// Crow hasn't written for ``ReviewRoundLedger/retention``.
+    /// Crow hasn't written for ``ReviewRoundLedger/retention``. The PR's
+    /// history (``PRRoundHistory``, crow#1911) takes the change too, and the
+    /// count of any PR from before it existed, so the prune loses none.
     private func updateReviewRounds(
         forPRURL url: String, now: Date = Date(), _ change: (inout ReviewRoundLedger) -> Void
     ) {
         var ledger = reviewRoundLedger(forPRURL: url) ?? ReviewRoundLedger(started: 0)
+        let startedBefore = ledger.started
         change(&ledger)
         ledger.updatedAt = now
         var changedIDs: Set<UUID> = []
@@ -180,6 +183,12 @@ extension ReviewSessionController {
                 data.links[index].reviewRounds = ledger
             }
             var byPR = data.reviewRounds ?? [:]
+            var history = data.prRoundHistory ?? [:]
+            for (pr, old) in byPR where history[pr]?.reviewRounds == nil {
+                history[pr, default: PRRoundHistory()].reviewRounds = old.started
+            }
+            history[url, default: PRRoundHistory()].noteReviewRounds(before: startedBefore, after: ledger.started)
+            data.prRoundHistory = history
             byPR[url] = ledger
             data.reviewRounds = ReviewRoundLedger.pruned(byPR, now: now)
         }

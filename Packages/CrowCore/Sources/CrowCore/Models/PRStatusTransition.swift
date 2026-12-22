@@ -42,6 +42,8 @@ public struct PRStatusTransition: Sendable, Equatable {
     /// `AppDelegate.onPRStatusTransitions` skips `notifyPRTransition` when
     /// this flag is set. Always `false` for `.checksFailing`.
     public let isCooldownReFire: Bool
+    /// When the change request was submitted. Nil for the other kinds.
+    public let changesRequestedAt: Date?
 
     public init(
         kind: Kind,
@@ -50,7 +52,8 @@ public struct PRStatusTransition: Sendable, Equatable {
         prNumber: Int? = nil,
         headSha: String? = nil,
         failedCheckNames: [String] = [],
-        isCooldownReFire: Bool = false
+        isCooldownReFire: Bool = false,
+        changesRequestedAt: Date? = nil
     ) {
         self.kind = kind
         self.sessionID = sessionID
@@ -59,6 +62,17 @@ public struct PRStatusTransition: Sendable, Equatable {
         self.headSha = headSha
         self.failedCheckNames = failedCheckNames
         self.isCooldownReFire = isCooldownReFire
+        self.changesRequestedAt = changesRequestedAt
+    }
+
+    /// The verdict a prompt for this transition asks the session to fix
+    /// (crow#1911). Nil for failing checks, which are no review verdict.
+    public var fixVerdict: PRFixVerdict? {
+        switch kind {
+        case .changesRequested: changesRequestedAt.map { .changesRequested(at: $0) }
+        case .selfReviewFailed: headSha.flatMap { $0.isEmpty ? nil : .selfReviewFailed(headSha: $0) }
+        case .checksFailing: nil
+        }
     }
 }
 

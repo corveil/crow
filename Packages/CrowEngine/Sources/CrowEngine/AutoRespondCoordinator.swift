@@ -205,6 +205,12 @@ public final class AutoRespondCoordinator {
     /// again.
     public var onPromptDelivered: (@MainActor (UUID, String) -> Void)?
 
+    /// Called with the PR and the verdict when a session was given a prompt to
+    /// fix it, sent or held (crow#1911): on a change request or a failed
+    /// self-review, and on the "address changes" quick action. It fires again
+    /// for a verdict prompted again; the receiver counts each once.
+    public var onFixPrompted: (@MainActor (_ prURL: String, _ verdict: PRFixVerdict) -> Void)?
+
     /// Whether a prompt with `key` is still waiting for `sessionID`'s agent:
     /// held, or delivered and not yet settled. Held prompts live in memory, so
     /// after a restart this is false for all of them.
@@ -279,6 +285,7 @@ public final class AutoRespondCoordinator {
             sendOrHoldForRuntime(
                 HeldPrompt(key: "\(transition.kind.rawValue)|\(transition.prURL)", text: prompt, heldAt: Date()),
                 sessionID: transition.sessionID, origin: .autoRespond)
+            noteFixPrompted(transition)
             return
         case .terminal(let managed):
             terminal = managed
@@ -295,17 +302,20 @@ public final class AutoRespondCoordinator {
                 key: "\(transition.kind.rawValue)|\(transition.prURL)", text: prompt, heldAt: Date(),
                 reason: .agentExited),
                 sessionID: transition.sessionID)
+            noteFixPrompted(transition)
             return
         }
         if isUsageLimited(transition.sessionID) {
             hold(HeldPrompt(
                 key: "\(transition.kind.rawValue)|\(transition.prURL)", text: prompt, heldAt: Date()),
                 sessionID: transition.sessionID)
+            noteFixPrompted(transition)
             return
         }
         CrowLog.info("[AutoRespond] Sending \(transition.kind.rawValue) prompt to terminal \(terminal.id.uuidString) (\(prompt.count) chars)")
         do {
             try delivery.deliver(terminal, prompt)
+            noteFixPrompted(transition)
         } catch {
             // CROW-1539: the terminal's window is gone or now another
             // session's, and the resolver refused to deliver. Log and skip.
@@ -314,6 +324,11 @@ public final class AutoRespondCoordinator {
             // (or, before CROW-1539, succeeding) again.
             CrowLog.info("[AutoRespond] Refused \(transition.kind.rawValue) for session \(transition.sessionID.uuidString): prompt not delivered to terminal \(terminal.id.uuidString): \(error)")
         }
+    }
+
+    private func noteFixPrompted(_ transition: PRStatusTransition) {
+        guard let verdict = transition.fixVerdict else { return }
+        onFixPrompted?(transition.prURL, verdict)
     }
 
     /// Manually dispatch a quick action triggered by a session-card button click.
@@ -401,6 +416,10 @@ public final class AutoRespondCoordinator {
                 reReviewHeadSha: headSha?.isEmpty == false ? headSha : nil),
             sessionID: sessionID, terminal: terminal, origin: .quickAction,
             logTag: "[QuickAction]", label: action.rawValue)
+        if action == .addressChanges, result.isSent || result.isHeld,
+           let verdict = appState.prStatus[sessionID].flatMap(PRFixVerdict.init(status:)) {
+            onFixPrompted?(prLink.url, verdict)
+        }
         guard result == .sent, terminal != nil else { return result }
         // Advance the anchor only once the prompt is actually out, and only for
         // the in-place re-review — `lastReviewedHeadSha` stays where it is on

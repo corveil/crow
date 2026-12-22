@@ -422,6 +422,48 @@ console.log('\nRow signature holds only what the row draws (crow#1799, crow#1858
 }
 
 
+// crow#1911: how many rounds the row's PR took, debug mode only.
+console.log('\nPR rounds badge (crow#1911):');
+{
+  const full = { review_rounds: 3, fix_rounds: 2, review_turns: 14, work_turns: 1200 };
+  const setLive = (rounds) => { T.live = { 'sess-1': { pr: { has_pr: true }, pr_rounds: rounds } }; };
+  const badge = (rounds, kind) => {
+    setLive(rounds);
+    return T.sessionRow({ ...SESSION, kind: kind || 'work' }).querySelector('.rounds-badge');
+  };
+  T.debugMode = false;
+  check('debug mode off: no badge', !badge(full));
+  setLive(full);
+  const off = T.rowSig(SESSION);
+  setLive({ ...full, review_rounds: 9 });
+  check('debug mode off: the counts are not in the signature', T.rowSig(SESSION) === off);
+  T.debugMode = true;
+  for (const kind of ['work', 'review']) {
+    const b = badge(full, kind);
+    check('a ' + kind + ' row reads R3 · F2 on its top line', b && b.textContent === 'R3 · F2' && !!b.closest('.row-trail'));
+  }
+  let b = badge(full);
+  check('the tooltip spells out counts and turns', b.title.includes('started on this PR: 3') && b.title.includes('to fix): 2')
+    && b.title.includes('review sessions: 14') && b.title.includes('work sessions: 1,200') && !b.title.includes('not recorded'));
+  setLive({ ...full, work_turns: 1201 });
+  b.dispatchEvent(new window.Event('pointerenter'));
+  check('hovering a kept row reads the latest turns', b.title.includes('work sessions: 1,201'));
+  b = badge({ review_rounds: 4 });
+  check('an unknown count is left out, and "not recorded" in the tooltip', b && b.textContent === 'R4'
+    && b.title.split('not recorded').length === 4);
+  b = badge({ fix_rounds: 1 });
+  check('fix rounds alone', b && b.textContent === 'F1');
+  check('no badge without a count', !badge(undefined) && !badge({ work_turns: 5 }));
+  setLive(full);
+  const sig = T.rowSig(SESSION);
+  setLive({ ...full, review_turns: 15, work_turns: 1300 });
+  check('turns do not change the row signature', T.rowSig(SESSION) === sig);
+  setLive({ ...full, fix_rounds: 3 });
+  check('a new fix round does', T.rowSig(SESSION) !== sig);
+  T.debugMode = false;
+  T.live = {};
+}
+
 // CROW-1541: a session at its usage limit says so, and never reads as Done.
 {
   const local = (h, m, dayOffset) => {

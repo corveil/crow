@@ -12,6 +12,10 @@ import Foundation
 /// - **Sidebar context badge** (CROW-1515): the per-session context size
 ///   (e.g. `704k · cold`) from `list-sessions` `context`. Only the badge is
 ///   gated; the `context` field and `AutoCompactPolicy` work either way.
+/// - **Sidebar PR rounds badge** (crow#1911): on work and review rows, how many
+///   review rounds and fix rounds the row's PR took (e.g. `R3 · F2`), with each
+///   side's agent turns in the tooltip. Only the badge is gated; the counts
+///   (``PRRoundHistory``) are always recorded.
 ///
 /// A new debug feature reads `enabled` rather than adding its own top-level
 /// toggle, so the About screen stays the one place to turn them on.

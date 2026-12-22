@@ -443,6 +443,11 @@ public enum CrowDaemon {
                 // The modernize prompt names /crow-modernize's SKILL.md by its
                 // absolute path (crow#1811).
                 devRoot: options.devRoot)
+            // Each verdict the agent is prompted to fix is a fix round of its
+            // PR (crow#1911).
+            coordinator.onFixPrompted = { [prRounds = service.prRounds] prURL, verdict in
+                prRounds.recordFix(prURL: prURL, verdict: verdict)
+            }
             return (service, coordinator)
         }
 
@@ -574,6 +579,14 @@ public enum CrowDaemon {
         // "Needs you" asks and their waits (crow#1812), from the same batches.
         if let attention = await MainActor.run(body: { sessionService?.attention }) {
             Task.detached { await SessionAttentionRecorder.follow(runtimeEventStore, recorder: attention) }
+        }
+        // Each PR's agent turns per side (crow#1911), from the same batches,
+        // and once more when a session is deleted.
+        if let prRounds = await MainActor.run(body: { () -> PRRoundHistoryRecorder? in
+            sessionService?.prRounds.events = runtimeEventStore
+            return sessionService?.prRounds
+        }) {
+            Task.detached { await PRRoundHistoryRecorder.follow(runtimeEventStore, recorder: prRounds) }
         }
         // A settled SDK session comes back on a new turn or request
         // (crow#1827), from the same batches.
