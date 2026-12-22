@@ -126,6 +126,17 @@ import Testing
     #expect(try untouched.fields.paramsJSON()["cross_model_review"] == nil)
 }
 
+/// crow#1896: sent as a bool, alone too, and absent when not given.
+@Test func workspaceHoldMergeForSelfReviewSendsABool() throws {
+    for value in [true, false] {
+        let cmd = try WorkspaceEdit.parse(["--workspace", "rm", "--hold-merge-for-self-review", "\(value)"])
+        #expect(cmd.fields.hasAnyField)
+        #expect(try cmd.fields.paramsJSON()["hold_merge_for_self_review"] == .bool(value))
+    }
+    let untouched = try WorkspaceEdit.parse(["--workspace", "rm", "--self-review-repo", "a/b"])
+    #expect(try untouched.fields.paramsJSON()["hold_merge_for_self_review"] == nil)
+}
+
 @Test func workspaceMergeWithoutReviewFlagsMapToParams() throws {
     let cmd = try WorkspaceEdit.parse([
         "--workspace", "rm",

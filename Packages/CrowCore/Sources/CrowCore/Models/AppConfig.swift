@@ -235,6 +235,16 @@ public struct AppConfig: Codable, Sendable, Equatable {
             repoSlug: repoSlug, patterns: workspaces.flatMap(\.selfReviewRepos))
     }
 
+    /// Whether Crow holds a `crow:merge` PR whose **base** repo is `repoSlug`
+    /// on the merge gate itself, whatever GitHub's `autoMergeAllowed` says
+    /// (crow#1896): a workspace with ``WorkspaceInfo/holdMergeForSelfReview``
+    /// on lists the repo in its own ``WorkspaceInfo/selfReviewRepos``.
+    public func holdsMergeForSelfReview(repoSlug: String) -> Bool {
+        ReviewBodyPost.selfReviewOptedIn(
+            repoSlug: repoSlug,
+            patterns: workspaces.filter(\.holdMergeForSelfReview).flatMap(\.selfReviewRepos))
+    }
+
     /// Whether a ticketless session working in one of these repos defaults to
     /// full-send (crow#1817).
     ///

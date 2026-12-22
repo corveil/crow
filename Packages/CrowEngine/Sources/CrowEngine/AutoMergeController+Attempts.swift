@@ -99,17 +99,20 @@ extension AutoMergeController {
 
     /// Merge the PR outright, because its repo has GitHub's "Allow auto-merge"
     /// setting off and `enableAutoMerge` could therefore never succeed (#888),
-    /// or because its session is full-send (`pinHead`, crow#1817).
+    /// because its session is full-send (crow#1817), or because its workspace
+    /// holds merges in self-review repos (crow#1896).
     ///
-    /// Eligibility was decided by `shouldDirectMerge` or the full-send merge
-    /// gate before dispatch; this re-verifies Crow authorship, exactly like the
+    /// Eligibility was decided by `shouldDirectMerge` or the merge gate
+    /// before dispatch; this re-verifies Crow authorship, exactly like the
     /// auto-merge path, so a PR nobody's Crow session wrote is never merged by
     /// Crow.
     ///
-    /// `pinHead` merges only `pr.headRefOid`, the head the merge gate checked
-    /// (`--match-head-commit`, as Merge PR merges): a push after the check
+    /// Every cause but the first merges only `pr.headRefOid`, the head the
+    /// merge gate checked (`--match-head-commit`, as Merge PR merges): a push after the check
     /// makes GitHub refuse, and the next poll checks the gate on the new head.
-    func attemptDirectMerge(session: Session, pr: ViewerPR, pinHead: Bool = false) async {
+    func attemptDirectMerge(
+        session: Session, pr: ViewerPR, cause: DirectMergeCause = .repoDisallowsAutoMerge
+    ) async {
         guard let backend = codeBackend(for: session) else {
             autoMergeInFlight.remove(pr.url)
             return
@@ -121,12 +124,12 @@ extension AutoMergeController {
             publishAutoMergeVerdict(.noCrowSessionTrailer, session: session, pr: pr)
             return
         }
-        CrowLog.automation(pinHead
-            ? "auto-merge: #\(pr.number) is full-send and passed the merge gate on \(pr.headRefOid.prefix(7)) — "
-                + "merging that head (squash)"
+        CrowLog.automation(cause.pinsHead
+            ? "auto-merge: #\(pr.number) passed the merge gate on \(pr.headRefOid.prefix(7)) and "
+                + "\(cause.pinnedReason) — merging that head (squash)"
             : "auto-merge: #\(pr.number) \(pr.repoNameWithOwner) disallows auto-merge — "
                 + "falling back to a direct squash merge")
-        await performDirectMerge(session: session, pr: pr, backend: backend, pinHead: pinHead)
+        await performDirectMerge(session: session, pr: pr, backend: backend, cause: cause)
     }
 
     /// The direct merge itself. Split from `attemptDirectMerge` so the
@@ -149,14 +152,14 @@ extension AutoMergeController {
     /// in practice, the fix is bounded retries keyed on `headRefOid` (as
     /// `autoUpdateBranchAttempted` does), not a looser catch.
     ///
-    /// The exception is a pinned merge (`pinHead`, a full-send session,
-    /// crow#1817) that was refused because the head moved or the PR isn't
-    /// mergeable right now: nothing merged, and the next poll runs the merge
+    /// The exception is a pinned merge (``DirectMergeCause/pinsHead``) that
+    /// was refused because the head moved or the PR isn't mergeable right now: nothing merged, and the next poll runs the merge
     /// gate again on what GitHub reports then, so a retry can't merge on stale
     /// state. Any other failure latches, as above.
     private func performDirectMerge(
-        session: Session, pr: ViewerPR, backend: CodeBackend, pinHead: Bool = false
+        session: Session, pr: ViewerPR, backend: CodeBackend, cause: DirectMergeCause = .repoDisallowsAutoMerge
     ) async {
+        let pinHead = cause.pinsHead
         guard backend.capabilities.contains(.directMerge) else {
             autoMergePermanentSkips[pr.url] = AutoMergeSkipReason.backendLacksAutoMerge.rawValue
             CrowLog.automation("auto-merge: #\(pr.number) skipped — backend lacks the directMerge capability")
@@ -172,10 +175,10 @@ extension AutoMergeController {
             recordAutoMergeSuccess(
                 session: session, pr: pr, phase: .merged,
                 detail: pinHead
-                    ? "squash, direct — full-send, pinned to \(pr.headRefOid.prefix(7))"
+                    ? "squash, direct — \(cause.pinnedReason), pinned to \(pr.headRefOid.prefix(7))"
                     : "squash, direct — repo disallows auto-merge",
                 mergedMessage: pinHead
-                    ? "Crow merged this PR (squash): its session is full-send and the merge gate passed "
+                    ? "Crow merged this PR (squash): \(cause.pinnedReason) and the merge gate passed "
                         + "on its head commit."
                     : nil)
         } catch where pinHead && (ManualMergePolicy.isHeadMismatch(error) || Self.isNotMergeableNow(error)) {
@@ -185,11 +188,12 @@ extension AutoMergeController {
             CrowLog.automation(
                 "auto-merge: #\(pr.number) direct merge failed (will NOT retry): "
                 + error.localizedDescription)
-            publishAutoMergeVerdict(.directMergeFailed, session: session, pr: pr)
+            publishAutoMergeVerdict(
+                .directMergeFailed, session: session, pr: pr, holdsForSelfReview: cause == .selfReviewHold)
         }
     }
 
-    /// A full-send merge refused because the PR's head moved after the merge
+    /// A pinned merge refused because the PR's head moved after the merge
     /// gate checked it, or because GitHub no longer reports it mergeable
     /// (crow#1817): nothing merged. Clear the in-flight marker so the next
     /// poll runs the gate again.

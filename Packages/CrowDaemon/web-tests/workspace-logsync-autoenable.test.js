@@ -338,6 +338,25 @@ const check = (name, cond) => {
       numbers().every((i) => i.disabled) && numbers()[0].value === '2');
   }
 
+  console.log('\ncrow#1896: holding merges in self-review repos is a switch, off by default:');
+  {
+    const h = load({ config: connectedConfig() });
+    await openWorkspaceForm(h);
+    const doc = h.window.document;
+    const row = Array.from(doc.querySelectorAll('.st-switch-row')).find(
+      (r) => /^Hold merges in self-review repos$/.test(r.textContent));
+    const cb = row && row.querySelector('input');
+    check('the switch is off when the config has no key', !!cb && cb.checked === false);
+
+    const cfg = JSON.parse(connectedConfig());
+    cfg.workspaces[0].holdMergeForSelfReview = true;
+    const on = load({ config: JSON.stringify(cfg) });
+    await openWorkspaceForm(on);
+    const onRow = Array.from(on.window.document.querySelectorAll('.st-switch-row')).find(
+      (r) => /^Hold merges in self-review repos$/.test(r.textContent));
+    check('it shows a stored true', !!onRow && onRow.querySelector('input').checked === true);
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(2); });

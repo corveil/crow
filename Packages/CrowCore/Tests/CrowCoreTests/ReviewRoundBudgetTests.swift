@@ -292,6 +292,25 @@ struct ReviewRoundBudgetTests {
         #expect(config.workspaces[0].crossModelReview == false)
     }
 
+    /// crow#1896: off when missing or wrong-typed, and kept through a save.
+    @Test func workspaceHoldMergeForSelfReviewDecodesOffAndRoundTrips() throws {
+        for extra in ["", #", "holdMergeForSelfReview": "yes""#] {
+            let json = #"{"workspaces": [{"id": "00000000-0000-0000-0000-000000000001", "name": "rm", "#
+                + #""provider": "github", "cli": "gh", "selfReviewRepos": ["acme/app"]\#(extra)}]}"#
+            let config = try JSONDecoder().decode(AppConfig.self, from: Data(json.utf8))
+            #expect(config.workspaces[0].holdMergeForSelfReview == false)
+            #expect(!config.holdsMergeForSelfReview(repoSlug: "acme/app"))
+        }
+        let on = AppConfig(workspaces: [
+            WorkspaceInfo(name: "rm", selfReviewRepos: ["acme/*"], holdMergeForSelfReview: true),
+            WorkspaceInfo(name: "other", selfReviewRepos: ["beta/app"]),
+        ])
+        let decoded = try JSONDecoder().decode(AppConfig.self, from: JSONEncoder().encode(on))
+        #expect(decoded.holdsMergeForSelfReview(repoSlug: "Acme/app"))
+        #expect(!decoded.holdsMergeForSelfReview(repoSlug: "beta/app"))
+        #expect(!decoded.holdsMergeForSelfReview(repoSlug: ""))
+    }
+
     @Test func linkLedgerRoundTripsAndOlderLinksDecodeWithout() throws {
         let link = SessionLink(
             sessionID: UUID(), label: "PR #9", url: "https://github.com/acme/app/pull/9", linkType: .pr,
