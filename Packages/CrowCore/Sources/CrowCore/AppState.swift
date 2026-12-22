@@ -422,7 +422,8 @@ public final class AppState {
     /// from the operator, another session or MCP reaches the session's agent
     /// (crow#1831). A child notice waits on it, so a Stop isn't undone by
     /// Crow's own prompt starting the next turn. In memory: a `crowd` restart
-    /// forgets it, and the waiting notices with it.
+    /// forgets it, and the waiting notices with it, so news that arrives
+    /// after the restart can start the session's next turn.
     public var agentStoppedAt: [UUID: Date] = [:]
 
     /// Terminal IDs eligible for auto-launch of `claude --continue`.

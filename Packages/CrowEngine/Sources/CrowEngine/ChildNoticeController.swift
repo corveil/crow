@@ -43,7 +43,9 @@ import Foundation
 /// A child with a line in the last `defaults.childNoticeMinutes` waits for a
 /// later notice. An archived or deleted parent gets nothing: its news is
 /// dropped and the drop logged. Everything here is in memory: a crowd
-/// restart forgets news that hadn't gone yet.
+/// restart forgets news that hadn't gone yet, and the hold on a parent whose
+/// runner went away on a question (as it forgets a Stop), so news after the
+/// restart can start that parent's turn.
 @MainActor
 public final class ChildNoticeController {
     /// Why a parent's notice goes, waits, or is dropped now.
@@ -73,6 +75,7 @@ public final class ChildNoticeController {
     /// Sessions whose runner went away with a question open, which only a
     /// message can answer now, until their next turn starts: the answer is
     /// that message, and the event store never marks the question answered.
+    /// In memory: a crowd restart forgets it.
     private var awaitingAnswer: Set<UUID> = []
     /// The requests each child's notices already named, newest last, so a
     /// request the runner sends again doesn't make news twice.
