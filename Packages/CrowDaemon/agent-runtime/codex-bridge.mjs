@@ -725,13 +725,28 @@ export function createCodexBridge(deps) {
     }
   }
 
-  /** Stop: end the app-server (stdin's end, then SIGTERM, then SIGKILL). `done` settles once it exited. */
+  /**
+   * Stop: end the app-server (stdin's end, then SIGTERM, then SIGKILL).
+   * `done` settles once it exited. What it was doing ends here, before the
+   * runner's `session.ended`, as Claude's does when its query is closed: the
+   * open turn and its items end interrupted with their text flushed, a
+   * message whose turn hadn't started and the waiting ones are cancelled.
+   * Codex's later frames are dropped (`client` is cleared first).
+   */
   function close() {
     if (closing) return closing;
     stopping = true;
-    for (const m of queue.splice(0)) translator.messageCancelled(m);
     const c = client || loadingClient;
     client = null;
+    const stopped = inFlight;
+    inFlight = null;
+    translator.interruptRequested();
+    if (stopped && !stopped.turnId && !stopped.settled) {
+      stopped.settled = true;
+      translator.messageCancelled(stopped);
+    }
+    translator.appServerGone({ forced: true });
+    for (const m of queue.splice(0)) translator.messageCancelled(m);
     if (!c) {
       closing = Promise.resolve();
     } else {
@@ -759,6 +774,8 @@ export function createCodexBridge(deps) {
     get pendingRequestIds() { return []; },
     /** Messages not yet running: queued, and one whose turn hasn't started. */
     get waitingMessages() { return queue.length + (inFlight && !inFlight.turnId ? 1 : 0); },
+    /** Subagents still at work after their turn: an idle stop waits for them. */
+    get backgroundWork() { return translator.liveSubagents; },
     get conversationId() { return threadId; },
     get model() { return model; },
     get effort() { return effort; },

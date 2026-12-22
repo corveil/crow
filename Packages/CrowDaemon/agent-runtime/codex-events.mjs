@@ -1208,6 +1208,12 @@ export function createCodexTranslator(deps) {
     const { delta, total } = usageDelta(baselines.get(thread), tokenUsage);
     baselines.set(thread, total);
     const ownTurn = thread === threadId && turn && turn.nativeId === str(params.turnId);
+    // A subagent's tokens count in the turn open while it spends them. Once
+    // the turn that launched it has closed, they count in none: a turn's
+    // usage is final at turn.completed, and the contract carries usage
+    // outside a turn only as a background task's `task_usage`, which a
+    // Codex subagent (a task call) isn't. Claude's turn usage likewise sums
+    // only the results that come while the turn is open.
     const childTurn = thread !== threadId && children.has(thread) && turn;
     if (ownTurn || childTurn) {
       for (const key of Object.keys(NO_USAGE)) turn.usage[key] += Math.max(0, delta[key] || 0);
@@ -1346,8 +1352,11 @@ export function createCodexTranslator(deps) {
 
   /**
    * A message Crow sent. Its user item goes out when the turn that runs it
-   * starts; a message that waits behind a running turn shows at once as
-   * pending, in that turn, and moves to its own when it starts.
+   * starts. A message that waits shows at once as pending: in the running
+   * turn, or with none running (another message is loading Codex, or
+   * waiting for its turn to open) under the turn named by its command id,
+   * as Claude's waiting message is under its own. It moves to its own turn
+   * when that starts, so every accepted message is on the timeline.
    */
   function userMessage({ commandId, text, images, delivery, wait }) {
     const message = {
@@ -1356,14 +1365,16 @@ export function createCodexTranslator(deps) {
     };
     messages.set(commandId, message);
     if (messages.size > 512) messages.delete(messages.keys().next().value);
-    if (wait && turn) {
-      const rec = newItem({
-        item_id: message.itemId, turn_id: turn.id, kind: 'user_message', status: 'pending',
-        started_at: message.startedAt, text, images: images && images.length ? images : undefined, delivery,
-      });
-      put(rec);
-    }
+    if (wait) put(pendingItem(message, turn ? turn.id : codexIds.turn(commandId)));
     return message;
+  }
+
+  function pendingItem(message, turnId) {
+    return newItem({
+      item_id: message.itemId, turn_id: turnId, kind: 'user_message', status: 'pending',
+      started_at: message.startedAt, text: message.text,
+      images: message.images && message.images.length ? message.images : undefined, delivery: message.delivery,
+    });
   }
 
   /** The bridge sends `turn/start` for `message`: the next turn Codex starts is its. */
@@ -1404,11 +1415,18 @@ export function createCodexTranslator(deps) {
     forgetItem(rec);
   }
 
-  /** A waiting message withdrawn (the runner stopped): it never ran. */
+  /**
+   * A message withdrawn before it ran (the runner stopped, or Codex died):
+   * its item ends cancelled, shown now if it wasn't yet. One whose turn
+   * started ends with that turn.
+   */
   function messageCancelled(message) {
-    const rec = items.get(message.itemId);
-    if (rec) { put(rec, { status: 'cancelled', completed_at: nowIso() }); forgetItem(rec); }
     messages.delete(message.commandId);
+    if (expecting === message) expecting = null;
+    if (message.turnId) return;
+    const rec = items.get(message.itemId) || pendingItem(message, codexIds.turn(message.commandId));
+    put(rec, { status: 'cancelled', completed_at: nowIso() });
+    forgetItem(rec);
   }
 
   /** The operator asked to interrupt the open turn. */
@@ -1467,6 +1485,19 @@ export function createCodexTranslator(deps) {
     get hasStarted() { return sessionStarted; },
     /** Codex runs no background tasks the contract tracks: subagents are their task calls. */
     get liveTasks() { return []; },
+    /**
+     * Subagents still at work: their task calls aren't final. One can
+     * outlive the turn that launched it (closeTurn), so an idle stop waits
+     * for it, as it waits for Claude's live tasks.
+     */
+    get liveSubagents() {
+      let n = 0;
+      for (const child of children.values()) {
+        const rec = items.get(child.taskItemId);
+        if (rec && !FINAL_ITEM.has(rec.snap.status)) n += 1;
+      }
+      return n;
+    },
     get waitingMessages() { return 0; },
     /** What the translator still holds, for leak tests. */
     get held() {

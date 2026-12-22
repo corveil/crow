@@ -264,6 +264,31 @@ test('a subagent is one task call, from a spawnAgent call or its started activit
   assertValid(events);
 });
 
+test('a subagent\'s tokens count in the turn open while it spends them, and in none once its turn closed', () => {
+  const { t, events } = translatorFixture();
+  t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.171.0' });
+  t.expectTurn(t.userMessage({ commandId: uuid(6), text: 'go', images: [], delivery: 'start', wait: false }));
+  note(t, 'turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  const CHILD = '019f3b2a-0000-7000-8000-0000000000cc';
+  note(t, 'item/started', { turnId: 'T1', item: { type: 'subAgentActivity', id: 'call_spawn', kind: 'started', agentThreadId: CHILD, agentPath: '/root/helper' } });
+  const tokens = (thread, turnId, input) => t.notification('thread/tokenUsage/updated', { threadId: thread, turnId, tokenUsage: {
+    total: { inputTokens: input, cachedInputTokens: 0, outputTokens: 10, reasoningOutputTokens: 0, totalTokens: input + 10 },
+    last: { inputTokens: input, cachedInputTokens: 0, outputTokens: 10, reasoningOutputTokens: 0, totalTokens: input + 10 },
+  } });
+  tokens(THREAD, 'T1', 200);
+  tokens(CHILD, 'C1', 1000);
+  note(t, 'turn/completed', { turn: { id: 'T1', status: 'completed' } });
+  // The subagent goes on after its turn: these tokens belong to no turn.
+  tokens(CHILD, 'C1', 1500);
+  t.expectTurn(t.userMessage({ commandId: uuid(7), text: 'and?', images: [], delivery: 'start', wait: false }));
+  note(t, 'turn/started', { turn: { id: 'T2', status: 'inProgress' } });
+  tokens(THREAD, 'T2', 500);
+  note(t, 'turn/completed', { turn: { id: 'T2', status: 'completed' } });
+  const usage = events.filter((e) => e.type === 'turn.completed').map((e) => e.payload.usage.total_input_tokens);
+  assert.deepEqual(usage, [1200, 300], 'the first turn has its subagent\'s 1,000; the second, only its own 300');
+  assertValid(events);
+});
+
 test('an interrupted command says so in its result', () => {
   const { t, events } = translatorFixture();
   t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.171.0' });
@@ -800,6 +825,30 @@ test('Crow\'s MCP servers ride every load of the thread', async () => {
   assert.deepEqual(codex.last.params('thread/resume')[0].config['mcp_servers.crow'], crow);
 });
 
+test('a message waiting with no turn open shows at once, and a crash or a stop ends it visibly', async () => {
+  for (const end of ['crash', 'stop']) {
+    const { bridge, codex, events } = makeBridge({ answers: { 'turn/start': () => new Promise(() => {}) } });
+    await bridge.load();
+    message(bridge, 1);
+    await flush();
+    message(bridge, 2);
+    await flush();
+    // Message 1's turn hasn't opened: message 2 waits under the turn its command id names.
+    const waiting = events.filter((e) => e.payload.item_id === codexIds.item(THREAD, uuid(2)));
+    assert.equal(waiting.at(-1).payload.status, 'pending', end);
+    assert.equal(waiting.at(-1).payload.turn_id, codexIds.turn(uuid(2)));
+    if (end === 'crash') codex.last.die('Codex app-server exited with code 1');
+    else await bridge.close();
+    await flush();
+    const last = (n) => events.filter((e) => e.payload.item_id === codexIds.item(THREAD, uuid(n))).at(-1);
+    assert.equal(last(2).payload.status, 'cancelled', `${end}: the waiting message`);
+    // Message 1 never ran: a crash fails it; a stop withdraws it.
+    if (end === 'crash') assert.equal(events.find((e) => e.type === 'turn.completed').payload.status, 'failed');
+    else assert.equal(last(1).payload.status, 'cancelled');
+    assertValid(events);
+  }
+});
+
 test('Codex\'s approvals are declined with a notice, and other requests refused, until crow#1871', async () => {
   const { bridge, codex, events } = makeBridge();
   await bridge.load();
@@ -907,6 +956,80 @@ test('a codex start that can\'t load fails, naming why', async () => {
   assert.match(start.error, /^Codex didn't start: model provider crow-corveil not found/);
   const refused = await command(r, { type: 'start', command_id: 's2', options: { cwd: '/w', harness: 'codex', binary: '/c', gateway: { base_url: 'https://gw' } } });
   assert.match(refused.error, /gateway's key isn't in the runner's environment/);
+});
+
+test('a stop mid-turn ends the turn and its items interrupted, with their text, before session.ended', async () => {
+  const r = codexRunner();
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  await command(r, { type: 'start', command_id: 's1', options: { cwd: '/work/acme', harness: 'codex', binary: '/opt/codex/bin/codex' } });
+  await command(r, { type: 'message', command_id: uuid(1), text: 'run the tests' });
+  await flush();
+  const c = r.codex.last;
+  c.notify('turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  c.notify('item/started', { turnId: 'T1', item: { type: 'commandExecution', id: 'call_test', command: 'npm test', cwd: '/work/acme', status: 'inProgress', commandActions: [] } });
+  c.notify('item/started', { turnId: 'T1', item: { type: 'agentMessage', id: 'msg_1', text: '' } });
+  c.notify('item/agentMessage/delta', { turnId: 'T1', itemId: 'msg_1', delta: 'Running the tests now.' });
+  await command(r, { type: 'message', command_id: uuid(2), text: 'then push' });
+  const stop = await command(r, { type: 'shutdown', command_id: 'sd', reason: 'stopped', when: 'now' });
+  assert.equal(stop.ok, true, stop.error);
+  await flush();
+  r.clock.advance(10_000);
+  await flush();
+  const events = r.events();
+  const ended = events.findIndex((e) => e.type === 'session.ended');
+  assert.ok(ended > 0, 'the session ended');
+  assert.equal(ended, events.length - 1, 'nothing after session.ended');
+  const before = events.slice(0, ended);
+  assert.equal(before.find((e) => e.type === 'turn.completed').payload.status, 'interrupted');
+  const last = (id) => before.filter((e) => e.payload.item_id === codexIds.item(THREAD, id)).at(-1).payload;
+  assert.equal(last('call_test').status, 'interrupted');
+  assert.equal(last('call_test').result.interrupted, true);
+  assert.equal(last('msg_1').text, 'Running the tests now.');
+  assert.equal(last(uuid(2)).status, 'cancelled');
+  assert.equal(c.closed, true);
+  assert.deepEqual(r.exits, [0]);
+  assertValid(events);
+});
+
+test('shutdown {when: "idle"} waits for a subagent still at work after its turn', async () => {
+  const r = codexRunner();
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  await command(r, { type: 'start', command_id: 's1', options: { cwd: '/work/acme', harness: 'codex', binary: '/opt/codex/bin/codex' } });
+  await command(r, { type: 'message', command_id: uuid(1), text: 'have a helper count the TODOs' });
+  await flush();
+  const c = r.codex.last;
+  const CHILD = '019f3b2a-0000-7000-8000-0000000000dd';
+  c.notify('turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  c.notify('item/started', { turnId: 'T1', item: { type: 'subAgentActivity', id: 'call_spawn', kind: 'started', agentThreadId: CHILD, agentPath: '/root/todo_count' } });
+  c.notify('turn/started', { threadId: CHILD, turn: { id: 'C1', status: 'inProgress' } });
+  c.notify('item/started', { threadId: CHILD, turnId: 'C1', item: { type: 'commandExecution', id: 'call_grep', command: 'grep -rn TODO src/', cwd: '/work/acme', status: 'inProgress', commandActions: [] } });
+  // The main turn ends; the subagent goes on.
+  c.notify('turn/completed', { turn: { id: 'T1', status: 'completed' } });
+  await flush();
+  assert.equal(r.runner.state.turnState, 'idle');
+  const stop = await command(r, { type: 'shutdown', command_id: 'sd', reason: 'upgrade', when: 'idle' });
+  assert.equal(stop.ok, true, stop.error);
+  r.clock.advance(60_000);
+  await flush();
+  assert.equal(r.runner.state.closing, false, 'the subagent still works');
+  assert.equal(c.closed, false);
+  // It finishes: then the runner stops.
+  c.notify('item/completed', { threadId: CHILD, turnId: 'C1', item: { type: 'commandExecution', id: 'call_grep', command: 'grep -rn TODO src/', cwd: '/work/acme', status: 'completed', aggregatedOutput: 'src/a.ts:1: // TODO\n', exitCode: 0, commandActions: [] } });
+  c.notify('item/completed', { threadId: CHILD, turnId: 'C1', item: { type: 'agentMessage', id: 'msg_c', text: '1 TODO.' } });
+  c.notify('turn/completed', { threadId: CHILD, turn: { id: 'C1', status: 'completed' } });
+  await flush();
+  assert.equal(r.runner.state.closing, true);
+  r.clock.advance(10_000);
+  await flush();
+  const events = r.events();
+  const task = events.filter((e) => e.payload.item_id === codexIds.item(THREAD, 'call_spawn')).at(-1).payload;
+  assert.equal(task.status, 'completed', 'it ended on its own, never interrupted');
+  assert.equal(task.output_text, '1 TODO.');
+  assert.equal(events.filter((e) => e.payload.item_id === codexIds.item(CHILD, 'call_grep')).at(-1).payload.status, 'completed');
+  assert.equal(events.at(-1).type, 'session.ended');
+  assertValid(events);
 });
 
 test('when Codex dies on its own the runner ends the session as crashed and exits non-zero', async () => {

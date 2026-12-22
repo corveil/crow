@@ -310,8 +310,10 @@ export function createRunner(deps) {
    * Nothing running, asked or waiting to run: what `shutdown {when: "idle"}`
    * and the orphan exit wait for. A task still running keeps the runner, and
    * one that just ended keeps it a moment longer, for the turn that reads it.
+   * So does a harness's own background work (`backgroundWork`: Codex's
+   * subagents still at work after their turn).
    */
-  const idle = () => !busy() && !(bridge && (bridge.pendingCount || bridge.waitingMessages))
+  const idle = () => !busy() && !(bridge && (bridge.pendingCount || bridge.waitingMessages || bridge.backgroundWork))
     && liveTaskIds().length === 0 && wakeDueSince() == null;
   /** not_started | idle | running | interrupted */
   const turnState = () => (!bridge ? 'not_started' : busy() ? 'running' : lastTurnEnd);
