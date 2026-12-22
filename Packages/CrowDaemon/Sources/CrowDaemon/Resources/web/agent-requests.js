@@ -746,7 +746,8 @@ let agentFormSeq = 0;
 function agentFormDraft(req) {
   let d = agentFormDrafts.get(req.request_id);
   if (!d) {
-    d = {};
+    // No prototype: a field named `constructor` is the form's (crow#1873 review).
+    d = Object.create(null);
     for (const q of req.questions || []) {
       if (q && agentStr(q.id) && Array.isArray(q.default) && q.default.length) d[q.id] = q.default.map(String);
     }
@@ -812,7 +813,7 @@ function agentFormAnswers(req) {
 // record arrives: the answers sent, and the default of each field left out
 // because it held it.
 function agentFormSent(req, answers) {
-  const out = Object.assign({}, answers || {});
+  const out = Object.assign(Object.create(null), answers || {});
   for (const q of (req && req.questions) || []) {
     if (!q || !agentStr(q.id) || out[q.id] !== undefined) continue;
     if (Array.isArray(q.default) && q.default.length) out[q.id] = q.default.map(String);

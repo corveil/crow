@@ -679,6 +679,33 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     eq('Approve sends each line, and the picked label', listSent, { tags: ['a', 'b', 'c'], team: ['Web'] });
     eq('which the runner takes as the list and the choice', formContent(listy, listSent), { content: { tags: ['a', 'b', 'c'], team: 'Web ' },
       contract: { tags: ['a', 'b', 'c'], team: ['Web'] } });
+
+    // Two choices with one title read their values too, and Approve sends
+    // the one picked; fields named `constructor` and `toString` draw and
+    // send as any other (crow#1873 review).
+    const twins = { type: 'object', properties: {
+      p: { type: 'string', oneOf: [{ const: 'id1', title: 'Web' }, { const: 'id2', title: 'Web' }] },
+      constructor: { type: 'string', enum: ['a', 'b'], default: 'a' },
+      toString: { type: 'string' },
+    } };
+    const tr = Object.assign({}, req, { request_id: base.request_id + '-twins', created_at: '2026-12-22T03:47:14.000Z',
+      questions: formQuestions(twins) });
+    delete tr.item_id;
+    live(T.stream(), ev(s, 'request.opened', tr));
+    T.flushFrames();
+    const twinCard = T.$('#agent-log .agent-approval[data-request="' + tr.request_id + '"]');
+    const radios = (q) => [...twinCard.querySelectorAll('.agent-request-form-field[data-question="' + q + '"] input')];
+    eq('choices with one title read apart', radios('p').map((i) => i.value), ['Web (id1)', 'Web (id2)']);
+    eq('a field named constructor draws, its default picked', radios('constructor').map((i) => [i.value, i.checked]),
+      [['a', true], ['b', false]]);
+    check('and one named toString has its box', !!box(twinCard, 'toString') && box(twinCard, 'toString').value === '');
+    radios('p')[1].checked = true;
+    radios('p')[1].dispatchEvent(new T.window.Event('change', { bubbles: true }));
+    T.click(twinCard.querySelector('[data-decision="accept"]'));
+    await settle();
+    const twinSent = T.called('approve').pop().params.answers;
+    eq('Approve sends the one picked', twinSent, { p: ['Web (id2)'] });
+    eq('and Codex gets its value, and constructor its default', formContent(twins, twinSent).content, { p: 'id2', constructor: 'a' });
   }
 
   {

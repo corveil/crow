@@ -2874,4 +2874,24 @@ test('a form field\'s default is the answer that sends it, filled in only when i
   assert.deepEqual(formQuestions(spaced).map((q) => [q.id, q.default]), [['team', undefined], ['tags', ['a', 'b']]]);
   assert.deepEqual(formContent(spaced, { team: 'Web', tags: ['a', 'b', 'c'] }).content, { team: 'Web ', tags: ['a', 'b', 'c'] });
   assert.deepEqual(formContent(spaced, { team: ' Ops ' }).content, { team: 'Ops', tags: ['a', 'b'] });
+  // Two choices with one title read their values too, so the card tells
+  // them apart and an answer names the one picked (crow#1873 review).
+  const twins = { type: 'object', properties: { p: { type: 'string', oneOf: [
+    { const: 'id1', title: 'Web' }, { const: 'id2', title: 'Web' }, { const: 'id3', title: 'Ops' }], default: 'id2' } } };
+  assert.deepEqual(formQuestions(twins)[0].options.map((o) => o.label), ['Web (id1)', 'Web (id2)', 'Ops']);
+  assert.deepEqual(formQuestions(twins)[0].default, ['Web (id2)']);
+  assert.deepEqual(formContent(twins, { p: 'Web (id1)' }).content, { p: 'id1' });
+  assert.deepEqual(formContent(twins, { p: 'id1' }).content, { p: 'id1' }, 'a value names its choice too');
+  assert.deepEqual(formContent(twins, {}).content, { p: 'id2' });
+  assert.deepEqual(formContent(twins, { p: 'Web' }), { error: 'p: pick one of Web (id1), Web (id2), Ops' });
+  // Two that still read the same get their place.
+  const same = { type: 'object', properties: { q: { type: 'array', items: { enum: [1, '1'] } } } };
+  assert.deepEqual(formQuestions(same)[0].options.map((o) => o.label), ['1 (1) #1', '1 (1) #2']);
+  assert.deepEqual(formContent(same, { q: ['1 (1) #2'] }).content, { q: ['1'] });
+  // A field named `constructor` is the form's own: its default, and the
+  // check that a required one is answered.
+  const ctor = { type: 'object', required: ['constructor'], properties: { constructor: { type: 'string', default: 'x' } } };
+  assert.deepEqual(formContent(ctor, {}).content, { constructor: 'x' });
+  assert.deepEqual(formContent({ ...ctor, properties: { constructor: { type: 'string' } } }, {}),
+    { error: 'answer constructor: the form needs it' });
 });

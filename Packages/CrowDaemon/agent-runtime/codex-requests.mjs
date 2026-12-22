@@ -127,7 +127,7 @@ export function codexAnswers(questions, secret, answers) {
   const codex = {};
   const contract = {};
   for (const q of questions) {
-    const v = picked(answers[q.id] !== undefined ? answers[q.id] : answers[q.question]);
+    const v = picked(own(answers, q.id) !== undefined ? own(answers, q.id) : own(answers, q.question));
     if (!v.length) return { error: 'unanswered: ' + q.question };
     codex[q.id] = { answers: v };
     if (!secret.has(q.id)) contract[q.id] = v;
@@ -137,19 +137,43 @@ export function codexAnswers(questions, secret, answers) {
 
 // --- MCP elicitation forms ---------------------------------------------------------
 
-/** A form field's choices: `[{label, value}]`, or null for a free answer. */
+/** `o[key]` when `o` has it as its own, else undefined: a field named `constructor` isn't the object's. */
+function own(o, key) {
+  return Object.prototype.hasOwnProperty.call(o, key) ? o[key] : undefined;
+}
+
+/**
+ * A form field's choices: `[{label, value}]`, or null for a free answer.
+ * Each label is its own: an answer names a choice by it.
+ */
 function fieldChoices(field) {
   const items = field.type === 'array' && isRecord(field.items) ? field.items : field;
   if (Array.isArray(items.oneOf) || Array.isArray(items.anyOf)) {
-    return (items.oneOf || items.anyOf).filter((o) => isRecord(o) && o.const !== undefined)
-      .map((o) => ({ label: str(o.title) || String(o.const), value: o.const }));
+    return distinctLabels((items.oneOf || items.anyOf).filter((o) => isRecord(o) && o.const !== undefined)
+      .map((o) => ({ label: str(o.title) || String(o.const), value: o.const })));
   }
   if (Array.isArray(items.enum)) {
     const names = Array.isArray(items.enumNames) ? items.enumNames : [];
-    return items.enum.map((value, i) => ({ label: str(names[i]) || String(value), value }));
+    return distinctLabels(items.enum.map((value, i) => ({ label: str(names[i]) || String(value), value })));
   }
   if (field.type === 'boolean') return [{ label: 'Yes', value: true }, { label: 'No', value: false }];
   return null;
+}
+
+/**
+ * Choices whose labels read the same (a server's records that share a name,
+ * crow#1873 review) each get their value after the label, "Web (id1)", so
+ * the card tells them apart and an answer names the one picked; two that
+ * still read the same get their place.
+ */
+function distinctLabels(choices) {
+  const key = (c) => c.label.trim();
+  const counts = (list) => list.reduce((m, c) => m.set(key(c), (m.get(key(c)) || 0) + 1), new Map());
+  const first = counts(choices);
+  const named = choices.map((c) => (first.get(key(c)) > 1
+    ? { label: `${key(c)} (${typeof c.value === 'string' ? c.value : JSON.stringify(c.value)})`, value: c.value } : c));
+  const second = counts(named);
+  return named.map((c, i) => (second.get(key(c)) > 1 ? { label: `${key(c)} #${i + 1}`, value: c.value } : c));
 }
 
 /**
@@ -240,7 +264,7 @@ export function formContent(schema, answers) {
   const contract = {};
   for (const [key, field] of Object.entries(props)) {
     if (!isRecord(field)) continue;
-    const raw = given[key] !== undefined ? given[key] : given[str(field.description) || str(field.title) || key];
+    const raw = own(given, key) !== undefined ? own(given, key) : own(given, str(field.description) || str(field.title) || key);
     const answer = picked(raw);
     if (answer.length) {
       const v = fieldValue(key, field, answer);
@@ -258,7 +282,7 @@ export function formContent(schema, answers) {
       contract[key] = defaultWords(field);
     }
   }
-  const missing = required.filter((k) => typeof k === 'string' && !(k in content));
+  const missing = required.filter((k) => typeof k === 'string' && own(content, k) === undefined);
   if (missing.length) return { error: `answer ${missing.join(', ')}: the form needs ${missing.length === 1 ? 'it' : 'them'}` };
   return { content, contract };
 }
