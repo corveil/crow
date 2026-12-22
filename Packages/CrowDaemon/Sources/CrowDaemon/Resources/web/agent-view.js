@@ -822,16 +822,7 @@ function agentReconcile(container, rows, view, prefix, seen) {
     if (row.children && node.__agentBody) agentReconcile(node.__agentBody, row.children, view, key + '/', seen);
     nodes.push(node);
   }
-  let cursor = container.firstChild;
-  for (const node of nodes) {
-    if (node === cursor) { cursor = cursor.nextSibling; continue; }
-    container.insertBefore(node, cursor);
-  }
-  while (cursor) {
-    const next = cursor.nextSibling;
-    container.removeChild(cursor);
-    cursor = next;
-  }
+  domPlaceChildren(container, nodes);
 }
 
 // The folder that tool rows show paths relative to: the session's worktree,
@@ -881,18 +872,22 @@ function renderAgentStatus() {
   const sig = String(doing) + '|' + String(since);
   if (line.__sig === sig) return;
   line.__sig = sig;
-  line.textContent = '';
   line.classList.toggle('active', !!doing);
-  if (!doing) return;
-  line.appendChild(el('span', 'agent-working-dot'));
-  line.appendChild(el('span', 'agent-status-doing', doing));
-  if (since) {
-    line.appendChild(el('span', 'agent-status-sep', '·'));
-    const t = el('span', 'agent-timer', '');
-    t.dataset.since = since;
-    line.appendChild(t);
-    agentTickNow();
+  // Drawn into the line as it stands, so its dot keeps pulsing as `doing_now`
+  // moves (crow#1898).
+  const fresh = document.createDocumentFragment();
+  if (doing) {
+    fresh.appendChild(el('span', 'agent-working-dot'));
+    fresh.appendChild(el('span', 'agent-status-doing', doing));
+    if (since) {
+      fresh.appendChild(el('span', 'agent-status-sep', '·'));
+      const t = el('span', 'agent-timer', '');
+      t.dataset.since = since;
+      fresh.appendChild(t);
+    }
   }
+  domMorphChildren(line, fresh);
+  if (doing && since) agentTickNow();
 }
 
 // ---------------------------------------------------------------------------

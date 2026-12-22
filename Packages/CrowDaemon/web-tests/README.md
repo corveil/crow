@@ -223,15 +223,22 @@ with three SDK agents working, a change to one session's `doing_now`,
 row node, the brand mark and the top stack, counts no `sidebar_renders`, and
 sets the kept pill's tooltip to the new `doing_now`; thirty such polls render
 nothing; a `recording.transcripts.detail`-only change rebuilds nothing outside
-debug mode, and in debug mode only a drawn recording field rebuilds its one
-row; a real change (a rename) rebuilds only that row; a reorder moves nodes
+debug mode, and in debug mode a drawn recording field updates its one row; a
+real change (a rename) draws only that row; a reorder moves nodes
 without rebuilding them; a removed row leaves while the rest stay; a section
 change lands the row in its new section; the Working shelf (crow#1819) keeps
-its rows on a tick and rebuilds only the row that leaves it and the shelf
-header; selection mode rebuilds only the rows whose selection changed; a
+its rows on a tick and rebuilds only its header when a row leaves; selecting a
+row marks it in place, and leaving selection mode rebuilds the rows; a
 forced rebuild rebuilds every row, keeps the one brand mark and counts one
 render; and the skeleton cold start gives way to rows on load, keeping the
 brand mark and the one footer as the last child.
+
+A changed row is updated in the node it has (crow#1898, `dom-morph.js`):
+`pr.merge` going from `mergeable` to `unknown` renders nothing; a PR badge, a
+new ticket badge, a context line or the pill moving from Working to Pending
+approval keeps the row and its pulsing dots, which never leave the DOM; badges
+that go are removed, none turns into another, and the parts end in the order a
+fresh row has; and a Manager row keeps its drag grip.
 
 ## `rpc-timeout.test.js` — JSON-RPC deadlines + late responses (#931)
 
@@ -370,10 +377,11 @@ selection inside) on desktop only; while a reply streams, one Copy per code
 block at every delta (a finished block keeps its button), the message Copy
 hidden and right-click left to the browser, and once whole no Copy doubled by
 a redraw; an empty reply shows none. Thinking and Thought rows,
-the live Thinking row (still while an approval is pending), "Working for" at
+the live Thinking row (still while an approval is pending, and in its place
+but unseen while something is in progress, crow#1898), "Working for" at
 the end of the log moved without a render by the same one-second tick as the
-sidebar's Working pills, and skipped while the page is hidden; the status line shows `doing_now` and empties
-without it. Tool groups: a single call in place, the live group's header from
+sidebar's Working pills, and skipped while the page is hidden; the status line shows `doing_now`, keeping its
+dot's node as that changes, and empties without it. Tool groups: a single call in place, the live group's header from
 `doing_now`, a finished group naming its top two actions, a failed call marking
 its group, expanding listing each call's input and output, the open state
 surviving a redraw, new groups per turn, subagent launches never grouped.
@@ -435,7 +443,11 @@ Grep, Glob and LS rows that expand to the result. `mcp-tool` — "server ·
 tool", collapsed arguments as indented JSON, and `[image]`. `tool-result-flags` — a command whose stdout is an image reads `[image]` with no image data on the page; an edit held for review reads "Edit `path`" with a Held for review chip, no counts, and its proposal; an edit whose diff timed out is diffed from its input; a write over a file too large to diff says there is no diff rather than "No changes"; a write that changed nothing still reads "No changes"; and the group's counts and label leave out the held edit. Paths redraw relative to the working directory once it is known. Also: a diff over
 400 lines behind "Show all N lines", a declined Edit's proposed diff, a cut
 input left undiffed, tool data that never becomes markup, tools that keep the
-generic row, and the pure helpers.
+generic row, and the pure helpers. Rows update in place (crow#1898): a command
+that finishes keeps its `<details>`, open state, label and command; a redraw
+never reopens a row the reader closed; a group that gains a call keeps its node
+and its calls'; and "Show all" shows the latest output.
+
 ## `agent-requests.test.js` — approvals and questions in the SDK view (crow#1630)
 
 Drives the real `agent-requests.js` inside the SDK view with the same fake

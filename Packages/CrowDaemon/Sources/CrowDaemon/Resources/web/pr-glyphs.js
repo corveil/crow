@@ -10,6 +10,16 @@ function prBadgeColor(pr) {
   return 'var(--accent)';
 }
 
+// What a session row's PR pill draws, for its signature (crow#1898): its color,
+// its parts, and who is reviewing. Not the raw `live.pr`: GitHub reports
+// `merge` as `unknown` while it recomputes, which draws nothing different.
+function prBadgeView(pr, am, autoMergeEnabled, ar) {
+  return [prBadgeColor(pr),
+    prBadgeParts(pr, am, autoMergeEnabled, ar)
+      .map((p) => [p.icon || p.glyph, p.color, p.a11yLabel || p.label, p.detail || null]),
+    (pr && pr.reviewing_by) || null];
+}
+
 // ---------------------------------------------------------------------------
 // PR status glyphs — ONE vocabulary shared by the sidebar row pill
 // (`sessionRow`) and the detail header (`prStatusInline`), so the two can never

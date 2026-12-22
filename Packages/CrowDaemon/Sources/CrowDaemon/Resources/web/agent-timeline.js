@@ -712,9 +712,10 @@ function agentBuildTimeline(model) {
     if (wake) rows.push(wake);
     const busy = activeEntries.some((e) => AGENT_IN_PROGRESS.has(e.status)
       && e.kind !== 'user_message' && e.kind !== 'todo_list' && e.kind !== 'notice');
-    if (!busy) {
-      rows.push({ type: 'thinking-live', key: 'thinking-live', shimmer: !(model && model.approvalPending) });
-    }
+    // While something is in progress the row stands by: it keeps its place,
+    // unseen, so the log's end doesn't move as calls start and finish
+    // (crow#1898).
+    rows.push({ type: 'thinking-live', key: 'thinking-live', standby: busy, shimmer: !(model && model.approvalPending) });
     // Only a subagent's thread: its timer is the subagent's own, which the
     // status line doesn't show. The main thread's is the status line's.
     if (thread) rows.push({ type: 'working', key: 'working', since: (model && model.workingSince) || null });
@@ -769,7 +770,7 @@ function agentRowSig(row) {
       return [row.header, row.live, row.failed, row.items.map(agentStamp).join(',')].join('|');
     case 'fold': return row.label;
     case 'turn-error': return JSON.stringify(row.turn && row.turn.failure || null);
-    case 'thinking-live': return String(row.shimmer);
+    case 'thinking-live': return row.shimmer + '|' + !!row.standby;
     case 'working': return String(row.since);
     case 'assistant': return agentStamp(row.item) + '|' + row.streaming + '|' + agentMdGeneration;
     case 'user': return agentStamp(row.item) + '|' + (row.from || '');
@@ -804,8 +805,20 @@ function agentDetails(className, ctx) {
   const d = document.createElement('details');
   d.className = className;
   d.open = !!(ctx && ctx.isOpen && ctx.isOpen(ctx.key));
-  d.addEventListener('toggle', () => { if (ctx && ctx.setOpen) ctx.setOpen(ctx.key, d.open); });
+  d.addEventListener('toggle', () => { if (!d.__drawnInto && ctx && ctx.setOpen) ctx.setOpen(ctx.key, d.open); });
   return d;
+}
+
+// The row's node: the one it drew last time, updated to read as `fresh`, or
+// `fresh` itself for a first draw or another element (crow#1898, dom-morph.js).
+// So a tool row that finishes, or a group that gains a call, keeps its node,
+// its open state and the parts that didn't change.
+function agentRedraw(ctx, fresh) {
+  const held = ctx && ctx.previous;
+  if (!held || !domMorph(held, fresh)) return fresh;
+  // A <details> made open still fires `toggle` after it is dropped.
+  fresh.__drawnInto = held;
+  return held;
 }
 
 // A message's chip row: its time (#1738) and its Copy (crow#1739), as Chat's
@@ -922,7 +935,7 @@ agentRowRenderers.reasoning = (row, ctx) => {
   if (!text) {
     const node = el('div', 'agent-row agent-reasoning' + (row.live ? ' live' : ''));
     node.appendChild(el('span', 'agent-row-label', label));
-    return node;
+    return agentRedraw(ctx, node);
   }
   const d = agentDetails('agent-row agent-reasoning' + (row.live ? ' live' : ''), ctx);
   const sum = el('summary', 'agent-row-summary');
@@ -930,7 +943,7 @@ agentRowRenderers.reasoning = (row, ctx) => {
   sum.appendChild(el('span', 'agent-row-preview', agentFirstLine(text)));
   d.appendChild(sum);
   d.appendChild(el('div', 'agent-reasoning-text', text));
-  return d;
+  return agentRedraw(ctx, d);
 };
 
 function agentCallBody(item) {
@@ -964,11 +977,11 @@ agentRowRenderers.tool = (row, ctx) => {
   const body = el('div', 'agent-row-body');
   body.appendChild(agentCallBody(item));
   d.appendChild(body);
-  return d;
+  return agentRedraw(ctx, d);
 };
 
 // One call inside an open group: its name, input, state and output.
-agentRowRenderers.call = (row) => {
+agentRowRenderers.call = (row, ctx) => {
   const item = row.item;
   const node = el('div', 'agent-call state-' + agentToolState(item) + (row.live ? ' live' : ''));
   node.dataset.itemId = item.item_id;
@@ -979,20 +992,23 @@ agentRowRenderers.call = (row) => {
   if (chip) head.appendChild(chip);
   node.appendChild(head);
   node.appendChild(agentCallBody(item));
-  return node;
+  return agentRedraw(ctx, node);
 };
 
-agentRowRenderers['tool-group'] = (row, ctx) => {
+// `extra` is what agent-tools.js adds after the label. The group's calls draw
+// into its body (`__agentBody`), so a redraw leaves the body alone.
+agentRowRenderers['tool-group'] = (row, ctx, extra) => {
   const d = agentDetails('agent-row agent-group' + (row.live ? ' live' : '') + (row.failed ? ' failed' : ''), ctx);
   const sum = el('summary', 'agent-row-summary');
   sum.appendChild(el('span', 'agent-row-label', row.header));
+  if (extra) sum.appendChild(extra);
   sum.appendChild(el('span', 'agent-row-count', String(row.items.length)));
   if (row.failed) sum.appendChild(el('span', 'agent-chip agent-chip-failed', 'Failed'));
   d.appendChild(sum);
-  const body = el('div', 'agent-row-body agent-group-body');
+  const body = domMorphMark(el('div', 'agent-row-body agent-group-body'), 'children');
   d.appendChild(body);
   d.__agentBody = body;
-  return d;
+  return agentRedraw(ctx, d);
 };
 
 agentRowRenderers.fold = (row, ctx) => {
@@ -1016,10 +1032,10 @@ agentRowRenderers.notice = (row) => {
   return el('div', 'agent-notice' + (item.level ? ' level-' + item.level : ''), item.text || item.code || 'Notice');
 };
 
-agentRowRenderers['thinking-live'] = (row) => {
-  const node = el('div', 'agent-row agent-thinking-live' + (row.shimmer ? ' shimmer' : ''));
+agentRowRenderers['thinking-live'] = (row, ctx) => {
+  const node = el('div', 'agent-row agent-thinking-live' + (row.shimmer ? ' shimmer' : '') + (row.standby ? ' standby' : ''));
   node.appendChild(el('span', 'agent-row-label', 'Thinking'));
-  return node;
+  return agentRedraw(ctx, node);
 };
 
 // A subagent's thread's "Working for" row (the main thread's working

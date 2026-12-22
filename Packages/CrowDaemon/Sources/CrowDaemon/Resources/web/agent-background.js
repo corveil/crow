@@ -279,8 +279,11 @@ function agentBackgroundLine(view, line, bg) {
   const sig = JSON.stringify(['bg', bg.text, bg.detail, bg.since, open, bg.stopTarget, stop && stop.state]);
   if (line.__sig === sig) return;
   line.__sig = sig;
-  line.textContent = '';
   line.classList.add('active', 'background');
+  // Drawn into the line as it stands, so its dot keeps pulsing as the text
+  // moves (crow#1898). Its buttons keep their handlers, so those read the
+  // view and the button, never `bg`.
+  const fresh = document.createDocumentFragment();
   const main = el('span', 'agent-status-main');
   main.appendChild(el('span', 'agent-working-dot'));
   main.appendChild(el('span', 'agent-status-doing', bg.text));
@@ -294,8 +297,8 @@ function agentBackgroundLine(view, line, bg) {
     t.dataset.since = bg.since;
     main.appendChild(t);
   }
-  line.appendChild(main);
-  const details = el('button', 'agent-status-btn agent-background-toggle', 'Details');
+  fresh.appendChild(main);
+  const details = el('button', 'agent-background-toggle agent-status-btn', 'Details');
   details.type = 'button';
   details.setAttribute('aria-expanded', String(open));
   details.setAttribute('aria-controls', 'agent-background');
@@ -304,17 +307,19 @@ function agentBackgroundLine(view, line, bg) {
     agentView.backgroundOpen = !agentView.backgroundOpen;
     renderAgentStatus();
   };
-  line.appendChild(details);
+  fresh.appendChild(details);
   const stopping = !!stop && stop.state === 'stopping';
   const label = stopping ? 'Stopping…' : bg.stopTarget ? 'Stop' : 'Stop all';
-  const btn = el('button', 'agent-status-btn agent-background-stop', label);
+  const btn = el('button', 'agent-background-stop agent-status-btn', label);
   btn.type = 'button';
   btn.disabled = stopping;
   btn.setAttribute('aria-label', bg.stopTarget
     ? (stopping ? 'Stopping ' : 'Stop ') + agentTaskTitle(bg.top[0])
     : (stopping ? 'Stopping all background work' : 'Stop all background work'));
-  btn.onclick = () => agentStopBackground(agentView, bg.stopTarget);
-  line.appendChild(btn);
+  if (bg.stopTarget) btn.dataset.task = bg.stopTarget;
+  btn.onclick = (e) => agentStopBackground(agentView, e.currentTarget.dataset.task || null);
+  fresh.appendChild(btn);
+  domMorphChildren(line, fresh);
 }
 
 function agentBackgroundDetails(view, panel, bg) {

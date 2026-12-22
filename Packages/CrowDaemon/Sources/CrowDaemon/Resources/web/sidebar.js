@@ -710,8 +710,9 @@ function sidebarBrandmark() {
 // The sidebar is reconciled in place, not torn down (crow#1858). Each piece of
 // it (the brand mark, the top stack, the bulk bar, each divider, each session
 // row, the footer) is a keyed node with its own signature, built from only
-// what that piece draws. A render builds the pieces whose signature changed,
-// moves the ones whose place changed, removes the ones that left, and leaves
+// what that piece draws. A render draws the pieces whose signature changed (a
+// session row into the node it has, crow#1898; any other as a new node), moves
+// the ones whose place changed, removes the ones that left, and leaves
 // every other node alone, so a pulsing dot keeps its phase while another
 // agent's `doing_now` or token count ticks. Before this, any change to one
 // whole-sidebar signature rebuilt every row, and restarted every animation,
@@ -722,7 +723,7 @@ function sidebarBrandmark() {
 // node is dropped and built again (the manager drag, the recording toggle,
 // boot recovery).
 let lastSidebarSig = null;
-// key → { node, sig } for the nodes the last render placed.
+// key → { node, sig, shape } for the nodes the last render placed.
 let sidebarNodes = new Map();
 
 // `list-sessions` rows without `context.idle_seconds` (crow#1799). The daemon
@@ -772,18 +773,20 @@ function sidebarSignature() {
   ]);
 }
 
-// What the sidebar should hold, in order: `{ key, sig, build, patch }` per
-// node. `build` makes a fresh node; `patch`, when given, updates a kept one
-// with what its signature leaves out.
+// What the sidebar should hold, in order: `{ key, sig, build, patch, shape,
+// update }` per node. `build` makes a fresh node; `patch`, when given, updates
+// a kept one with what its signature leaves out. `update(node, fresh)`, when
+// given, draws a changed signature into the kept node, as long as `shape` is
+// the same.
 function sidebarPlan(now) {
   const plan = [];
   const keys = new Map();
-  const add = (key, sig, build, patch) => {
+  const add = (key, sig, build, patch, shape, update) => {
     // A key twice (a repeated title) gets a suffix, so neither steals the
     // other's node.
     const n = keys.get(key) || 0;
     keys.set(key, n + 1);
-    plan.push({ key: n ? key + '#' + n : key, sig, build, patch });
+    plan.push({ key: n ? key + '#' + n : key, sig, build, patch, shape, update });
   };
   // `inGroup` indents a row under its group's heading (crow#1826). It isn't in
   // the row's signature: a row that joins or leaves a group keeps its node.
@@ -795,7 +798,7 @@ function sidebarPlan(now) {
   }, (node) => {
     patchSessionRow(node, s);
     if (node.classList.contains('in-group') !== !!inGroup) node.classList.toggle('in-group', !!inGroup);
-  });
+  }, sessionRowShape(drag), updateSessionRow);
   const allSelected = (ids) => !!ids.length && ids.every((id) => selectedSessionIDs.has(id));
 
   add('brand', '', sidebarBrandmark);
@@ -927,24 +930,32 @@ function sidebarStayMask(positions) {
 }
 
 // Make `root` hold the plan's nodes in order, reusing every node whose
-// signature is unchanged. Returns how many nodes it built, moved and removed.
+// signature is unchanged, and updating a changed session row in its node.
+// Returns how many nodes it built, updated, moved and removed.
 function reconcileSidebar(root, plan) {
   const before = sidebarNodes;
   const after = new Map();
   let built = 0;
   let rowsBuilt = 0;
+  let updated = 0;
   const nodes = plan.map((item) => {
     const had = before.get(item.key);
+    const held = had && had.node.parentNode === root ? had : null;
     let node;
-    if (had && had.sig === item.sig && had.node.parentNode === root) {
-      node = had.node;
+    if (held && held.sig === item.sig) {
+      node = held.node;
       if (item.patch) item.patch(node);
     } else {
       node = item.build();
-      built++;
-      if (item.key.startsWith('row:')) rowsBuilt++;
+      if (held && item.update && held.shape === item.shape && item.update(held.node, node)) {
+        node = held.node;
+        updated++;
+      } else {
+        built++;
+        if (item.key.startsWith('row:')) rowsBuilt++;
+      }
     }
-    after.set(item.key, { node, sig: item.sig });
+    after.set(item.key, { node, sig: item.sig, shape: item.shape });
     return node;
   });
   const wanted = new Set(nodes);
@@ -964,7 +975,7 @@ function reconcileSidebar(root, plan) {
     anchor = nodes[i];
   }
   sidebarNodes = after;
-  return { built, rowsBuilt, moved, removed };
+  return { built, rowsBuilt, updated, moved, removed };
 }
 
 function renderSidebar() {
@@ -993,10 +1004,11 @@ function renderSidebar() {
     return;
   }
   lastSidebarSig = sig;
-  const { built, rowsBuilt, moved, removed } = reconcileSidebar(root, plan);
+  const { built, rowsBuilt, updated, moved, removed } = reconcileSidebar(root, plan);
   // crow#1801 / crow#1858: renders that changed the sidebar's DOM, and how
-  // many session rows they built, per diagnostic snapshot.
-  if (window.crowDiag && (built || moved || removed)) {
+  // many session rows they built as new nodes (one updated in place isn't
+  // counted, crow#1898), per diagnostic snapshot.
+  if (window.crowDiag && (built || updated || moved || removed)) {
     window.crowDiag.count('sidebar_renders');
     if (rowsBuilt) window.crowDiag.count('sidebar_rows_rebuilt', rowsBuilt);
   }

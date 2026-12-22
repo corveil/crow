@@ -573,15 +573,21 @@ async function openSDK(T, id) {
     const stream = await openSDK(T);
     replay(stream, [started('t1', 0), upsert(user('u1', 't1', 'Hi'))]);
     T.flushFrames();
-    check('a run with nothing in progress shows a live Thinking row', !!log(T).querySelector('.agent-thinking-live.shimmer'));
+    const thinking = log(T).querySelector('.agent-thinking-live.shimmer');
+    check('a run with nothing in progress shows a live Thinking row', !!thinking && T.window.getComputedStyle(thinking).visibility !== 'hidden');
     live(stream, upsert(thought('r1', 't1', 'Let me look\nat the code', 'running')));
     T.flushFrames();
     const r = log(T).querySelector('.agent-reasoning');
     check('a running reasoning item reads Thinking', !!r && r.querySelector('.agent-row-label').textContent === 'Thinking');
     check('with its first line as a preview', r.querySelector('.agent-row-preview').textContent === 'Let me look');
-    check('and the live row steps aside', !log(T).querySelector('.agent-thinking-live'));
+    const waiting = log(T).querySelector('.agent-thinking-live');
+    check('and the live row stands by: in its place, unseen (crow#1898)', waiting === thinking && log(T).lastElementChild === waiting
+      && T.window.getComputedStyle(waiting).visibility === 'hidden');
     live(stream, upsert(thought('r1', 't1', 'Let me look\nat the code', 'completed')));
     T.flushFrames();
+    check('done, the live row shows again, the same node', log(T).querySelector('.agent-thinking-live') === thinking
+      && !thinking.classList.contains('standby'));
+    check('and the reasoning row kept its node', log(T).querySelector('.agent-reasoning') === r);
     eq('done, it reads Thought', log(T).querySelector('.agent-reasoning .agent-row-label').textContent, 'Thought');
     live(stream, upsert(thought('r2', 't1', '', 'completed')));
     live(stream, upsert(reply('a1', 't1', 'ok', 'completed')));
@@ -597,7 +603,7 @@ async function openSDK(T, id) {
     live(stream, { type: 'request.resolved', session_seq: ++seq, payload: { request_id: 'q1' } });
     live(stream, upsert(reply('a2', 't1', 'Writ', 'running')));
     T.flushFrames();
-    check('a streaming reply hides the live Thinking row', !log(T).querySelector('.agent-thinking-live'));
+    check('a streaming reply hides the live Thinking row', log(T).querySelector('.agent-thinking-live').classList.contains('standby'));
   }
 
   // -------------------------------------------------------------------------
@@ -692,6 +698,18 @@ async function openSDK(T, id) {
     await T.refreshSessions();
     T.flushFrames();
     eq('then it shows doing_now', doing(), 'Thinking');
+    const pulse = status.querySelector('.agent-working-dot');
+    const watcher = new T.window.MutationObserver(() => {});
+    watcher.observe(status, { childList: true });
+    T.server.sessions = [Object.assign({}, SDK, { working_since: since, doing_now: 'Running make' }), SDK2, TERM];
+    await T.refreshSessions();
+    await settle();
+    eq('and follows it', doing(), 'Running make');
+    check('its dot is the same node, never taken out (crow#1898)', !!pulse && status.querySelector('.agent-working-dot') === pulse
+      && !watcher.takeRecords().some((m) => [...m.removedNodes].includes(pulse)));
+    T.server.sessions = [Object.assign({}, SDK, { working_since: since, doing_now: 'Thinking' }), SDK2, TERM];
+    await T.refreshSessions();
+    await settle();
     check('and the main log still has no "Working for" row', !log(T).querySelector('.agent-working'));
     // The turn ends before list-sessions catches up: not "Working" any more.
     live(stream, completed('t1', 2000, 'completed', 2000));
