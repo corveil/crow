@@ -330,9 +330,9 @@ struct MachinePickerDaemonTests {
         #expect(host["this_machine"] == .bool(true))
         #expect(host["automatic"] == .bool(false))
         #expect(host["label"] == .string("laptop"))
-        // Acme's own gateway was asked for the other machines, nothing sent.
-        #expect(f.paths() == ["/api/crow/machines"])
-        #expect(f.transport.requests.first?.value(forHTTPHeaderField: "Authorization") == "Bearer \(Self.keyB)")
+        // Picked by hand, this machine needs nothing from the gateway: a
+        // silent one can't hold up a start here.
+        #expect(f.paths().isEmpty)
 
         let pick = try #require(f.picks().last)
         #expect(f.picks().count == 1)
@@ -343,7 +343,7 @@ struct MachinePickerDaemonTests {
         #expect(pick.outcome == "started")
         #expect(pick.sessionID == "5E55105E-0000-4000-8000-000000000001")
         #expect(pick.chosen?.thisMachine == true)
-        #expect(pick.candidates.map(\.label) == ["laptop", "Mini"])
+        #expect(pick.candidates.map(\.label) == ["laptop"])
     }
 
     @Test func automaticSendsItToTheLeastLoadedMachinePinnedThroughDispatch() async throws {
@@ -355,6 +355,8 @@ struct MachinePickerDaemonTests {
         ])
         #expect(f.created.value.isEmpty)
         #expect(f.paths() == ["/api/crow/machines", "/api/crow/dispatch"])
+        // Both on Acme's own gateway, with its key.
+        #expect(f.transport.requests[0].value(forHTTPHeaderField: "Authorization") == "Bearer \(Self.keyB)")
         let send = f.transport.requests[1]
         #expect(send.value(forHTTPHeaderField: "Authorization") == "Bearer \(Self.keyB)")
         let body = try f.body(send)

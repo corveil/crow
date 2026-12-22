@@ -680,7 +680,16 @@ func makeCreateManagerHostRoute(
             let request = MachinePickRequest(
                 workspace: tag.workspaceName, agent: agent, mode: .manager, hasPrompt: prompt != nil,
                 promptBytes: prompt?.utf8.count)
-            let found = await picker.candidates(workspace: tag.workspaceName, config: config, thisRoute: .local)
+            // This machine by hand needs nothing from the gateway: no answer
+            // could change the choice, and a silent one would hold up a start
+            // here. The pick log then lists only this machine.
+            let found: (list: [MachineCandidate], destination: MachineHeartbeatService.Destination?, problem: String?)
+            if ["this", "local"].contains(host.lowercased()) {
+                found = ([picker.thisMachine(route: .local, config: config)], nil, nil)
+            } else {
+                let all = await picker.candidates(workspace: tag.workspaceName, config: config, thisRoute: .local)
+                found = (all.list, all.destination, all.problem)
+            }
 
             let resolution: MachineHostPicker.Resolution
             do {

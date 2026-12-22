@@ -374,7 +374,9 @@ that doesn't, whatever the score; among equals the higher score wins, and a
 tie goes to this machine. The weights are Prefer (100), Normal (50, the
 default), Less often (25) and Manual only (0). Each crowd keeps its own, in
 `machine.json`, and sets them in Settings → Integrations → Machines or with
-`crow machines weight`.
+`crow machines weight`. A run left to Corveil's routing isn't scored, so no
+weight applies to it: the first opted-in machine to poll takes it, even one
+set to Manual only or busy.
 
 **Picking by hand.** In the dialog, another machine that can't take the
 session is greyed out with the reason: offline, over 95% CPU, low memory,

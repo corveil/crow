@@ -237,7 +237,10 @@ public struct MachinesWeight: ParsableCommand {
         discussion: """
         prefer (100), normal (50, a machine with none set), less (25) or \
         manual (0: Automatic never picks it, but you still can). The \
-        picker's score is weight × cores × (1 − CPU) × free memory. The \
+        picker's score is weight × cores × (1 − CPU) × free memory. A run \
+        crow dispatch --host auto leaves to Corveil's routing (when the best \
+        machine's opt-in is unknown) isn't scored: the first opted-in \
+        machine to poll takes it, whatever its weight or load. The \
         weights are this crowd's own, kept in machine.json, so each of your \
         machines weighs the others its own way. <machine> is a machine id, a \
         label (looked up among your registered machines) or this. Prints \
