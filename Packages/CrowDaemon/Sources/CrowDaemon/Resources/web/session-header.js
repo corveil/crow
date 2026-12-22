@@ -342,16 +342,19 @@ function buildHeader(root, s) {
 // its tokens, from what all its turns used when there's no analytics (none
 // when the view can't tell the whole session's), and its context window, as
 // the composer's meter reads it (agent-view.js agentSessionUsage). Claude's
-// keeps the chip, whatever its turns carry.
+// keeps the chip, whatever its turns carry. The harness is known from the
+// session's agent kind before its view has synced, so the chip never shows
+// for a moment either (crow#1873 review).
 function renderSessionAnalyticsStrip(s, root) {
   const a = liveFor(s.id).analytics;
   const usage = typeof agentSessionUsage === 'function' ? agentSessionUsage(s.id) : null;
-  const noCost = !!usage && usage.noCost;
+  const noCost = (!!usage && usage.noCost) || (s.agent_runtime === 'sdk'
+    && typeof agentHarnessReportsNoCost === 'function' && agentHarnessReportsNoCost(s.id));
   if (!a && !noCost) return;
   const strip = el('div', 'analytics-strip');
   if (!a) {
-    if (typeof usage.tokens === 'number') strip.appendChild(statChipEl('Tokens', fmtCount(usage.tokens)));
-    appendContextChip(strip, usage.context);
+    if (usage && typeof usage.tokens === 'number') strip.appendChild(statChipEl('Tokens', fmtCount(usage.tokens)));
+    appendContextChip(strip, usage && usage.context);
     if (strip.children.length) root.appendChild(strip);
     return;
   }
@@ -364,7 +367,7 @@ function renderSessionAnalyticsStrip(s, root) {
   // An API-list-price estimate, not a bill (CROW-1440) — see COST_ESTIMATE_LABEL.
   if (!noCost) strip.appendChild(statChipEl(COST_ESTIMATE_LABEL, fmtCost(a.totalCost), COST_ESTIMATE_TOOLTIP));
   strip.appendChild(statChipEl('Tokens', fmtCount(a.totalTokens)));
-  if (noCost) appendContextChip(strip, usage.context);
+  if (noCost) appendContextChip(strip, usage && usage.context);
   strip.appendChild(statChipEl('Tools', String(a.toolCallCount)));
   strip.appendChild(statChipEl('Active', fmtTime(a.activeTimeSeconds)));
   if (a.wallClockDurationSeconds != null) {

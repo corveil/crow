@@ -1335,6 +1335,32 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     check('and from a snapshot', /Est\. cost\s*\$12\.34/.test(text(root2)));
   }
   {
+    // Opened, before its view has synced: the session row says Codex, so no
+    // Est. cost for a moment either; a Claude session keeps its chip
+    // (crow#1873 review).
+    const events = golden('codex-command');
+    const T = load(events[0].session_id);
+    await T.selectSession(events[0].session_id);
+    await settle();
+    const s = T.sessions[0];
+    check('the view hasn\'t synced yet', T.agentSessionUsage(s.id) === null);
+    T.live = { [s.id]: { analytics: { totalCost: 1.5, totalTokens: 20000, toolCallCount: 2, activeTimeSeconds: 30 } } };
+    const root = T.doc.createElement('div');
+    T.renderSessionAnalyticsStrip(s, root);
+    check('no Est. cost before sync either', !/Est\. cost/.test(text(root)) && /Tokens\s*20\.0K/.test(text(root)));
+    T.live = {};
+    const bare = T.doc.createElement('div');
+    T.renderSessionAnalyticsStrip(s, bare);
+    eq('with no analytics and nothing synced, no strip', bare.children.length, 0);
+    const C = load(events[0].session_id, { agent_kind: 'claude-code' });
+    await C.selectSession(events[0].session_id);
+    await settle();
+    C.live = { [s.id]: { analytics: { totalCost: 1.5, totalTokens: 20000, toolCallCount: 2, activeTimeSeconds: 30 } } };
+    const claude = C.doc.createElement('div');
+    C.renderSessionAnalyticsStrip(C.sessions[0], claude);
+    check('a Claude session keeps Est. cost before sync', /Est\. cost\s*\$1\.50/.test(text(claude)));
+  }
+  {
     // A Codex session in its first turn, before any turn ended: never a
     // cost chip, though analytics has a figure.
     const events = golden('codex-command');

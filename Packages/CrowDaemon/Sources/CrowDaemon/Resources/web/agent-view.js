@@ -222,6 +222,13 @@ function agentCan(view, group, flag) {
 // a missing cost says nothing about Claude.
 const AGENT_HARNESSES_WITHOUT_COST = new Set(['codex']);
 
+// Whether a session's harness reports no cost: its view's harness once that
+// knows it, else the session row's agent kind, so the header can tell before
+// the view has synced (crow#1873 review).
+function agentHarnessReportsNoCost(sessionId) {
+  return AGENT_HARNESSES_WITHOUT_COST.has(agentHarnessForSession(sessionId));
+}
+
 // The open SDK session's runtime usage, for the header (session-header.js):
 // { tokens, context: { used_tokens, window_tokens } | null, noCost }.
 // `noCost`: the session's harness reports no cost (by the harness, which the
@@ -253,7 +260,7 @@ function agentSessionUsage(sessionId) {
   const context = ctx && typeof ctx.used_tokens === 'number'
     ? { used_tokens: ctx.used_tokens, window_tokens: typeof ctx.window_tokens === 'number' ? ctx.window_tokens : null }
     : null;
-  return { tokens, context, noCost: AGENT_HARNESSES_WITHOUT_COST.has(agentHarnessForSession(sessionId)) };
+  return { tokens, context, noCost: agentHarnessReportsNoCost(sessionId) };
 }
 
 // What a turn used: its input and output tokens, 0 before it reports usage.
