@@ -139,8 +139,13 @@ function machineHostField(context) {
       } else if (auto) {
         const waiting = blank && list && Array.isArray(list.machines)
           && list.machines.some((m) => m.skip === 'needs_prompt');
-        text += 'Automatic keeps it on this machine now'
-          + (waiting ? ': another machine needs a first message.' : '.');
+        const passed = list && list.best_unconfirmed;
+        text += 'Automatic keeps it on this machine now';
+        if (passed) {
+          // It would have picked that one, but can't tell whether it takes dispatch.
+          text += ': ' + (passed.label || 'another machine') + ' would rank higher, but Corveil doesn’t say whether '
+            + 'it takes dispatch. Pick it by hand to send it there.';
+        } else text += waiting ? ': another machine needs a first message.' : '.';
       } else if (list && list.auto_error) {
         text += list.auto_error + '.';
       } else {

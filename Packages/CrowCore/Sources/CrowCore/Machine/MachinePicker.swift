@@ -125,14 +125,17 @@ public struct HostResources: Codable, Sendable, Equatable {
     /// `JSONSerialization`. Nil when it isn't an object.
     public static func parse(_ any: Any?) -> HostResources? {
         guard let o = any as? [String: Any] else { return nil }
-        func int64(_ key: String) -> Int64? {
-            if let n = o[key] as? NSNumber, !(o[key] is Bool) { return n.int64Value }
-            return nil
+        // A JSON true or false reads as an NSNumber too, and on Darwin a 0 or
+        // 1 casts to Bool, so `is Bool` would drop an idle machine's CPU of 0
+        // (Go writes it so), a full 1, or one core. Tell them apart by text.
+        func number(_ key: String) -> NSNumber? {
+            guard let n = o[key] as? NSNumber,
+                  let data = try? JSONSerialization.data(withJSONObject: n, options: [.fragmentsAllowed]),
+                  let text = String(data: data, encoding: .utf8), text != "true", text != "false" else { return nil }
+            return n
         }
-        func double(_ key: String) -> Double? {
-            if let n = o[key] as? NSNumber, !(o[key] is Bool) { return n.doubleValue }
-            return nil
-        }
+        func int64(_ key: String) -> Int64? { number(key)?.int64Value }
+        func double(_ key: String) -> Double? { number(key)?.doubleValue }
         return HostResources(
             cores: int64("cores").map { Int(clamping: $0) },
             cpuUtilization: double("cpu_utilization"),
@@ -354,10 +357,16 @@ public struct MachineEvaluation: Sendable, Equatable {
 public struct MachinePick: Sendable, Equatable {
     public var chosen: MachineEvaluation?
     public var evaluations: [MachineEvaluation]
+    /// The machine that would have been chosen if every unknown dispatch
+    /// opt-in were a yes, when that machine is one whose opt-in is unknown:
+    /// the pick passed it over for that alone. Nil when the pick stands
+    /// either way.
+    public var unconfirmedBest: MachineEvaluation?
 
-    public init(chosen: MachineEvaluation?, evaluations: [MachineEvaluation]) {
+    public init(chosen: MachineEvaluation?, evaluations: [MachineEvaluation], unconfirmedBest: MachineEvaluation? = nil) {
         self.chosen = chosen
         self.evaluations = evaluations
+        self.unconfirmedBest = unconfirmedBest
     }
 
     /// "No machine can take it: studio (offline), mini (over 95% CPU)".
@@ -366,13 +375,14 @@ public struct MachinePick: Sendable, Equatable {
         return "No machine can take it: " + (reasons.isEmpty ? "none registered" : reasons.joined(separator: ", "))
     }
 
-    /// Nothing was chosen, but a machine was passed over only because its
-    /// dispatch opt-in is unknown. `crow dispatch --host auto` then leaves the
-    /// run to Corveil's own routing (the first opted-in machine to poll takes
-    /// it), as it did before the picker, rather than pinning it anywhere.
-    public var leftToCorveil: Bool {
-        chosen == nil && evaluations.contains { $0.skip == .dispatchUnconfirmed }
-    }
+    /// The best machine was passed over only because its dispatch opt-in is
+    /// unknown (``unconfirmedBest``). `crow dispatch --host auto` then leaves
+    /// the run to Corveil's own routing (the first opted-in machine to poll
+    /// takes it), as it did before the picker, rather than pinning it to the
+    /// next best, so turning the trial on never takes away a machine `auto`
+    /// reached before. A Manager can't be left to Corveil: Automatic keeps
+    /// it to ``chosen``, and the dialog says which machine it passed over.
+    public var leftToCorveil: Bool { unconfirmedBest != nil }
 }
 
 // MARK: - The scorer
@@ -459,21 +469,37 @@ public enum MachinePicker {
     /// among the machines nothing skipped, except that an always-on machine
     /// beats any machine that isn't, whatever the scores. A tie goes to the
     /// first in `candidates` (callers put this machine first).
+    ///
+    /// It also works out the pick as if every unknown dispatch opt-in were a
+    /// yes; when that one is a machine whose opt-in is unknown, it is
+    /// ``MachinePick/unconfirmedBest``.
     public static func pick(_ candidates: [MachineCandidate], for request: MachinePickRequest, now: Date) -> MachinePick {
         let evaluations = candidates.map { evaluate($0, for: request, now: now) }
+        let chosen = best(evaluations) { $0.skip == nil }
+        let ifConfirmed = best(evaluations) { $0.skip == nil || $0.skip == .dispatchUnconfirmed }
+        return MachinePick(
+            chosen: chosen, evaluations: evaluations,
+            unconfirmedBest: ifConfirmed?.skip == .dispatchUnconfirmed ? ifConfirmed : nil)
+    }
+
+    /// The winner among the evaluations `eligible` lets in: always-on first,
+    /// then the highest score, the first on a tie.
+    private static func best(
+        _ evaluations: [MachineEvaluation], _ eligible: (MachineEvaluation) -> Bool
+    ) -> MachineEvaluation? {
         var chosen: MachineEvaluation?
-        var best = 0.0
+        var top = 0.0
         var chosenStays = false
-        for e in evaluations where e.skip == nil {
+        for e in evaluations where eligible(e) {
             guard let score = e.score else { continue }
             let stays = e.candidate.alwaysOn
-            if stays == chosenStays ? score > best : stays {
+            if stays == chosenStays ? score > top : stays {
                 chosen = e
-                best = score
+                top = score
                 chosenStays = stays
             }
         }
-        return MachinePick(chosen: chosen, evaluations: evaluations)
+        return chosen
     }
 
     /// Whether `list` names `value`, ignoring case: workspace names are

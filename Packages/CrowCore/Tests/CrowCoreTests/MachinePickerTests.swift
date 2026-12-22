@@ -206,7 +206,15 @@ struct MachinePickerTests {
         #expect(p.evaluations[1].score != nil)
         // Still yours to pick.
         #expect(p.evaluations[1].pickable)
-        #expect(!p.leftToCorveil)
+        // It was passed over for that alone: dispatch leaves such a run to
+        // Corveil rather than pinning it to the laptop.
+        #expect(p.unconfirmedBest?.candidate.label == "mini")
+        #expect(p.leftToCorveil)
+        // One that would lose anyway changes nothing.
+        let behind = MachinePicker.pick([here, remote(resources: sample(cpu: 0.9), dispatch: nil)], for: request, now: now)
+        #expect(behind.chosen?.candidate.label == "laptop")
+        #expect(behind.unconfirmedBest == nil)
+        #expect(!behind.leftToCorveil)
         // Confirmed, the always-on Mini wins as before.
         #expect(MachinePicker.pick([here, remote(alwaysOn: true, resources: sample(cpu: 0.9))], for: request, now: now)
             .chosen?.candidate.label == "mini")
@@ -363,6 +371,21 @@ struct MachinePickerTests {
             HostResources(cores: nil, cpuUtilization: nil, memoryTotalBytes: nil, memoryAvailableBytes: nil,
                           sampledAt: nil))
         #expect(HostResources.parse(NSNull()) == nil)
+    }
+
+    @Test func anIdleMachinesZeroAndASingleCoreReadAsNumbersNotBooleans() throws {
+        // As Corveil writes them: Go marshals a float64 0 as `0`.
+        let text = #"{"cores":1,"cpu_utilization":0,"memory_total_bytes":100,"memory_available_bytes":1,"#
+            + #""sampled_at":"2027-01-15T08:00:00Z"}"#
+        let r = try #require(HostResources.parse(try JSONSerialization.jsonObject(with: Data(text.utf8))))
+        #expect(r.cores == 1)
+        #expect(r.cpuUtilization == 0)
+        #expect(r.memoryAvailableBytes == 1)
+        let full = try JSONSerialization.jsonObject(with: Data(#"{"cpu_utilization":1}"#.utf8))
+        #expect(HostResources.parse(full)?.cpuUtilization == 1)
+        let flags = try JSONSerialization.jsonObject(with: Data(#"{"cores":true,"cpu_utilization":false}"#.utf8))
+        #expect(HostResources.parse(flags)?.cores == nil)
+        #expect(HostResources.parse(flags)?.cpuUtilization == nil)
     }
 
     // MARK: - The sampler

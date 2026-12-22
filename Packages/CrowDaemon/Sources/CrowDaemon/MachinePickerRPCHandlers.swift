@@ -490,7 +490,9 @@ func makeMachinePickerHandlers(picker: MachineHostPicker) -> [String: CommandRou
 /// opt-in, and only if Corveil lists it), and `auto` is what `crow dispatch
 /// --host auto` would do: a machine, or `auto_routing: corveil` when it would
 /// leave the run to Corveil. `manager` or none scores this machine as a
-/// Manager started here.
+/// Manager started here. `best_unconfirmed` names a machine that would have
+/// ranked best but was passed over because Corveil doesn't report its
+/// dispatch opt-in.
 func machinesListWithScores(
     picker: MachineHostPicker, params: [String: JSONValue], config: AppConfig
 ) async throws -> [String: JSONValue] {
@@ -591,11 +593,15 @@ func machinesListWithScores(
     ]
     if workspace != nil {
         let pick = MachinePicker.pick(candidates, for: request, now: now)
-        out["auto"] = pick.chosen.map { MachineHostPicker.hostJSON($0.candidate, automatic: true) } ?? .null
+        if let best = pick.unconfirmedBest {
+            out["best_unconfirmed"] = MachineHostPicker.hostJSON(best.candidate, automatic: true)
+        }
         if viaDispatch, pick.leftToCorveil {
+            out["auto"] = .null
             out["auto_routing"] = .string("corveil")
-        } else if pick.chosen == nil {
-            out["auto_error"] = .string(pick.noFitMessage)
+        } else {
+            out["auto"] = pick.chosen.map { MachineHostPicker.hostJSON($0.candidate, automatic: true) } ?? .null
+            if pick.chosen == nil { out["auto_error"] = .string(pick.noFitMessage) }
         }
     }
     if let warning { out["warning"] = .string(warning) }

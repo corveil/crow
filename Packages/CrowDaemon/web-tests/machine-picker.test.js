@@ -391,6 +391,7 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
         row({ machine_uid: MINI, label: 'Mini', always_on: true, skip: 'dispatch_unconfirmed', skip_text: 'dispatch not confirmed' }),
       ],
       auto: { machine_uid: ME, label: 'laptop', this_machine: true, automatic: true },
+      best_unconfirmed: { machine_uid: MINI, label: 'Mini', this_machine: false, automatic: true },
     });
     const h = load({ list: unconfirmed, handler: (m) => (m === 'create-manager'
       ? Promise.resolve({ run_id: 'r3', status: 'queued', dispatched: true,
@@ -401,7 +402,9 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     const card = await openDialog(h);
     const mini = options(card).find((o) => o.value === MINI);
     check('it can be picked by hand, saying so', !mini.disabled && mini.text === 'Mini — dispatch not confirmed');
-    check('Automatic keeps it here', card.querySelector('.machine-host-note').textContent === 'Automatic keeps it on this machine now.');
+    check('Automatic keeps it here, and says which machine it passed over and why',
+      card.querySelector('.machine-host-note').textContent === 'Automatic keeps it on this machine now: Mini would rank '
+        + 'higher, but Corveil doesn’t say whether it takes dispatch. Pick it by hand to send it there.');
     hostSelect(card).value = MINI;
     hostSelect(card).onchange();
     check('the note warns that nothing may start',

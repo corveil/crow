@@ -613,6 +613,8 @@ struct MachinePickerDaemonTests {
         f.transport.script([.status(200, unknown)])
         let list = try await f.handlers["machines-list"]!(["workspace": .string("Acme"), "mode": .string("manager")])
         #expect(list["auto"]?.objectValue?["this_machine"] == .bool(true))
+        // And which machine it passed over for that, so the dialog can say why.
+        #expect(list["best_unconfirmed"]?.objectValue?["label"] == .string("Mini"))
         let mini = (list["machines"]?.arrayValue ?? []).compactMap(\.objectValue).first { $0["label"] == .string("Mini") }
         #expect(mini?["skip"] == .string("dispatch_unconfirmed"))
         #expect(mini?["skip_text"] == .string("dispatch not confirmed"))
@@ -727,6 +729,7 @@ struct MachinePickerDaemonTests {
         #expect(try f.body(f.transport.requests.last)["target"] as? String == "auto")
         #expect(out["routing"] == .string("corveil"))
         #expect(out["host"] == nil)
+        #expect(out["best_unconfirmed"]?.objectValue?["label"] == .string("Mini"))
         #expect(out["warning"]?.stringValue?.contains("Corveil routes it") == true)
         let pick = try #require(f.picks().last)
         #expect(pick.outcome == "queued")
@@ -735,6 +738,46 @@ struct MachinePickerDaemonTests {
         let summary = try await f.handlers["machines-picks-get"]!([:])
         #expect(summary["corveil_routed"] == .int(1))
         #expect(summary["no_fit"] == .int(0))
+    }
+
+    @Test func anOptedInSenderDoesntKeepARunAnUnconfirmedMachineWouldWin() async throws {
+        // This machine takes dispatch but is at 90%; the always-on Mini is
+        // idle, its opt-in unreported, as every row from Corveil is today.
+        // Pinning to this machine would take the Mini away from `auto`.
+        let f = try fixture(cpu: 0.9)
+        try optIn(f)
+        let rows = Self.machines([
+            Self.row(f.me, label: "laptop", cpu: 0.9), Self.row(alwaysOn: true, cpu: 0.0, dispatch: nil),
+        ])
+        f.transport.script([.status(200, rows)])
+        let list = try await f.handlers["machines-list"]!(["workspace": .string("Acme"), "mode": .string("work")])
+        #expect(list["auto"] == .null)
+        #expect(list["auto_routing"] == .string("corveil"))
+        #expect(list["best_unconfirmed"]?.objectValue?["label"] == .string("Mini"))
+
+        f.transport.script([.status(200, rows), .status(201, Self.queued)])
+        let out = try await f.handlers["dispatch-send"]!([
+            "workspace": .string("Acme"), "url": .string("https://github.com/acme/widgets/issues/6"),
+        ])
+        #expect(try f.body(f.transport.requests.last)["target"] as? String == "auto")
+        #expect(out["routing"] == .string("corveil"))
+        let warning = out["warning"]?.stringValue ?? ""
+        #expect(warning.contains("Mini ranks best, but Corveil doesn't report whether it takes dispatch"), "\(warning)")
+        #expect(warning.contains("laptop (this machine) included"), "\(warning)")
+        #expect(f.picks().last?.outcome == "queued" && f.picks().last?.chosen == nil)
+
+        // When this machine would win anyway, the run is pinned to it, with nothing to say.
+        let idle = try fixture(cpu: 0.0)
+        try optIn(idle)
+        let behind = Self.machines([Self.row(idle.me, label: "laptop", cpu: 0.0), Self.row(cpu: 0.9, dispatch: nil)])
+        idle.transport.script([.status(200, behind), .status(201, Self.queued)])
+        let pinned = try await idle.handlers["dispatch-send"]!([
+            "workspace": .string("Acme"), "url": .string("https://github.com/acme/widgets/issues/7"),
+        ])
+        #expect(try idle.body(idle.transport.requests.last)["target"] as? String == idle.me)
+        #expect(pinned["routing"] == nil)
+        #expect(pinned["warning"] == nil)
+        #expect(pinned["best_unconfirmed"] == nil)
     }
 
     // MARK: crow dispatch --host auto

@@ -349,9 +349,13 @@ polls: a run pinned to it would wait, unclaimed, until it expires. So
 Automatic never picks such a machine (`dispatch not confirmed` in the dialog,
 `dispatch_unconfirmed` in `crow machines list`); you can still pick it by
 hand, and the reply's warning then names the run that `crow dispatch-status`
-follows. `crow dispatch --host auto` with only such machines to choose from
-leaves the run to Corveil's routing, as before the trial, and says so. Once
-Corveil returns a machine's dispatch block, it is checked like this
+follows. The New Manager dialog says when Automatic kept a Manager here
+because of it. `crow dispatch --host auto` never pins a run to such a
+machine; when one would rank first, it doesn't pin the run to the next best
+either, which would take that machine away from `auto`. The run goes to
+Corveil's routing, as with the trial off (the first opted-in machine to poll
+takes it, this one included), and the reply names the machine passed over.
+Once Corveil returns a machine's dispatch block, it is checked like this
 machine's. The rest score
 weight × cores × (1 − CPU) × free memory. A machine that stays up beats one
 that doesn't, whatever the score; among equals the higher score wins, and a

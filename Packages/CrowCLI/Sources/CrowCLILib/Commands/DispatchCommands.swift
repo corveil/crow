@@ -192,11 +192,12 @@ public struct MachinesList: ParsableCommand {
         machine is listed from its own sample, even when no gateway answers. \
         --workspace asks only that workspace's gateway, scores each machine \
         for a session there (--agent and --mode narrow it), and adds auto: \
-        the machine Automatic would pick now, or auto_error when none fits. \
-        --mode work, explore or review scores this machine as crow dispatch \
-        does, through its own opt-in, so auto is what crow dispatch --host \
-        auto picks; auto_routing corveil means it would leave the run to \
-        Corveil's routing.
+        the machine Automatic would pick now, or auto_error when none fits, \
+        and best_unconfirmed when it passed over a better machine whose \
+        opt-in is unknown. --mode work, explore or review scores this \
+        machine as crow dispatch does, through its own opt-in, so auto is \
+        what crow dispatch --host auto picks; auto_routing corveil means it \
+        would leave the run to Corveil's routing.
         """
     )
 
@@ -306,14 +307,15 @@ public struct DispatchSend: ParsableCommand {
         Queues a crow-session run in Corveil for the machine --host names (its \
         machine id or label, or auto for any of your machines that has the \
         workspace and is online), then waits for that machine to start it and \
-        prints the session id. With the machines.picker trial on, auto is \
-        the picker's choice, the least-loaded machine that can take the run \
-        (crow machines list --workspace --mode work shows the scores), and \
-        the run is pinned to it. A machine whose dispatch opt-in Corveil \
-        doesn't report isn't picked: when only such machines could take it, \
-        the run is left to Corveil's routing (routing: corveil, with a \
-        warning); when none fits, the error says why each was skipped and \
-        nothing is sent. --url takes an issue (work, explore) or a pull \
+        prints the session id. With the machines.picker trial on, auto runs \
+        the picker (crow machines list --workspace --mode work shows the \
+        scores): the run is pinned to the best machine that can take it and \
+        has confirmed it takes dispatch. When the best one is a machine \
+        whose opt-in Corveil doesn't report, the run isn't pinned: it is \
+        left to Corveil's routing, as with the trial off (routing: corveil, \
+        best_unconfirmed and a warning name the machine passed over). When \
+        none fits, the error says why each was skipped and nothing is sent. \
+        --url takes an issue (work, explore) or a pull \
         request (review); --prompt starts a Manager, or with --repo a \
         ticketless work session on that repo (the receiving machine needs the \
         threads.children trial on). --mode defaults from the URL. --autonomy \

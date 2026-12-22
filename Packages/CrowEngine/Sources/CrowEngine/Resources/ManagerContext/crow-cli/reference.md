@@ -625,7 +625,7 @@ crow machines list [--workspace NAME] [--agent K] [--mode work|explore|review|ma
 crow machines weight <id|label|this> prefer|normal|less|manual
                                                 → {machine_uid, label, weight, weight_value, weights}: 100/50/25/0, this crowd's own
 crow machines picks [--days 7]                  → {total, landed, automatic, manual, no_fit, corveil_routed, failed, landed_on_blocked, machines:[{label, picks, share, …}], log}
-crow dispatch --host auto …                     → with the trial on, pinned to the scorer's pick (reply adds host); only unconfirmed machines → routing: corveil + warning
+crow dispatch --host auto …                     → with the trial on, pinned to the scorer's pick (reply adds host); an unconfirmed machine ranking first → not pinned: routing: corveil, best_unconfirmed, warning
 ```
 
 - Another machine gets the Manager through dispatch: it must take dispatch for the workspace, and it needs `--prompt` of up to 16 KB (without one, another machine can't take it). `--name` and `--runtime` aren't sent. Picked by hand with its opt-in unknown, the reply's `warning` names the run for `crow dispatch-status`. Another machine or `auto` is local-only; `--host` is refused over MCP and with the trial off.
