@@ -702,6 +702,14 @@ public final class AgentInputRouter {
         if info.state == .stopped { return .idle }
         if !force, info.turnState != "running" { return .idle }
         let commandID = commandID ?? newCommandID().uuidString.lowercased()
+        // The Stop sticks until the next message from someone (crow#1831):
+        // a child notice doesn't start the next turn on its own. Marked
+        // before the runtime answers, as `stopTurn` holds the queue first:
+        // the turn can end while the stop is on its way. A stop the runtime
+        // didn't take gives the mark back.
+        let stoppedBefore = appState.agentStoppedAt[sessionID]
+        let stoppedAt = now()
+        appState.agentStoppedAt[sessionID] = stoppedAt
         do {
             if force {
                 try await runtime.forceStop(session: sessionID, commandID: commandID)
@@ -709,14 +717,13 @@ public final class AgentInputRouter {
                 try await runtime.interrupt(session: sessionID, commandID: commandID)
             }
         } catch {
+            // Unless a message ended the hold meanwhile.
+            if appState.agentStoppedAt[sessionID] == stoppedAt { appState.agentStoppedAt[sessionID] = stoppedBefore }
             throw AgentInputError.notDelivered(
                 "The SDK runtime didn't take the \(force ? "force stop" : "interrupt"): \(error.localizedDescription)")
         }
         CrowLog.info("[AgentInput] \(origin.rawValue) \(force ? "force-stopped" : "interrupted") SDK session \(sessionID.uuidString)")
         attention?.noteInput(sessionID: sessionID, .stop, origin: origin)
-        // The Stop sticks until the next message from someone (crow#1831):
-        // a child notice doesn't start the next turn on its own.
-        appState.agentStoppedAt[sessionID] = now()
         return force ? .forceStopped : .interruptRequested
     }
 

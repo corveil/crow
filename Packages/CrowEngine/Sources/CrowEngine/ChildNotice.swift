@@ -35,19 +35,33 @@ public enum ChildNoticeEvent: String, Sendable, Equatable, CaseIterable {
 /// One child's news since its last line in a notice: its events in the order
 /// they last happened (each kind once), and what each one says.
 public struct ChildNews: Sendable, Equatable {
+    /// One request a question or an approval stands for.
+    public struct Request: Sendable, Equatable {
+        public var id: String
+        /// The tool an approval is for.
+        public var detail: String?
+
+        public init(id: String, detail: String? = nil) {
+            self.id = id
+            self.detail = detail
+        }
+    }
+
     public struct Entry: Sendable, Equatable {
         public var event: ChildNoticeEvent
         /// What the line says with it: the PR's number, or the tool an
         /// approval is for.
         public var detail: String?
-        /// The request a question or an approval is: once it is no longer
-        /// open, the entry goes, since the child no longer waits on it.
-        public var requestID: String?
+        /// The open requests a question or an approval stands for, oldest
+        /// first. A child can have several open at once; the entry goes
+        /// only when the last of them closes, since until then the child
+        /// still waits.
+        public var requests: [Request]
 
         public init(event: ChildNoticeEvent, detail: String? = nil, requestID: String? = nil) {
             self.event = event
             self.detail = detail
-            self.requestID = requestID
+            self.requests = requestID.map { [Request(id: $0, detail: detail)] } ?? []
         }
     }
 
@@ -69,9 +83,16 @@ public struct ChildNews: Sendable, Equatable {
     public var events: [ChildNoticeEvent] { entries.map(\.event) }
 
     /// Add an event: one of a kind already here moves to the end with its
-    /// new detail, so the line ends with the child's latest state.
+    /// new detail, so the line ends with the child's latest state. A
+    /// question or an approval keeps the requests of its kind still open,
+    /// the new one last.
     public mutating func add(_ entry: Entry, childName: String) {
-        entries.removeAll { $0.event == entry.event }
+        var entry = entry
+        if let index = entries.firstIndex(where: { $0.event == entry.event }) {
+            let earlier = entries.remove(at: index)
+            let newIDs = Set(entry.requests.map(\.id))
+            entry.requests = earlier.requests.filter { !newIDs.contains($0.id) } + entry.requests
+        }
         entries.append(entry)
         self.childName = childName
     }
@@ -81,12 +102,30 @@ public struct ChildNews: Sendable, Equatable {
         for entry in later.entries { add(entry, childName: later.childName) }
     }
 
-    /// Drop the entries for requests that are no longer open. Returns
-    /// whether any went.
+    /// Take the requests that are no longer open out of its questions and
+    /// approvals; one with none left open goes. Returns whether anything
+    /// changed.
     @discardableResult
     public mutating func dropRequests(where closed: (String) -> Bool) -> Bool {
+        var changed = false
+        entries = entries.compactMap { entry in
+            guard !entry.requests.isEmpty else { return entry }
+            var entry = entry
+            let before = entry.requests.count
+            entry.requests.removeAll { closed($0.id) }
+            guard entry.requests.count != before else { return entry }
+            changed = true
+            return entry.requests.isEmpty ? nil : entry
+        }
+        return changed
+    }
+
+    /// Take out a run that ended or failed: the child works again, so it is
+    /// no longer its state. Returns whether anything changed.
+    @discardableResult
+    public mutating func dropRunEnds() -> Bool {
         let before = entries.count
-        entries.removeAll { $0.requestID.map(closed) ?? false }
+        entries.removeAll { $0.event == .runEnded || $0.event == .runFailed }
         return entries.count != before
     }
 }
@@ -107,9 +146,15 @@ public enum ChildNotice {
         case .prClosed:
             return (entry.detail.map { "PR #\($0)" } ?? "its PR") + " closed without merging"
         case .question:
-            return "waits on a question for the operator"
+            let count = entry.requests.count
+            return count > 1 ? "waits on \(count) questions for the operator" : "waits on a question for the operator"
         case .approval:
-            return "waits on an approval from the operator" + (entry.detail.map { " (\($0))" } ?? "")
+            let count = entry.requests.count
+            var tools: [String] = []
+            for tool in entry.requests.isEmpty ? [entry.detail].compactMap({ $0 }) : entry.requests.compactMap(\.detail)
+                where !tools.contains(tool) { tools.append(tool) }
+            return (count > 1 ? "waits on \(count) approvals from the operator" : "waits on an approval from the operator")
+                + (tools.isEmpty ? "" : " (\(tools.joined(separator: ", ")))")
         }
     }
 
@@ -186,6 +231,23 @@ public enum ChildNotice {
             }
         }
         return out
+    }
+
+    /// Whether a batch leaves the child working: the last turn in it started
+    /// and hasn't ended. A turn read back from the transcript doesn't count.
+    /// The child's "run ended" or "run failed" is then no longer its state.
+    public static func leavesTurnRunning(_ runtime: [AgentRuntimeEvent]) -> Bool {
+        for event in runtime.reversed() {
+            switch event.body {
+            case .turnStarted(let turn) where turn.imported != true:
+                return true
+            case .turnCompleted(let turn) where turn.imported != true:
+                return false
+            default:
+                continue
+            }
+        }
+        return false
     }
 
     /// The requests a batch closed: answered, expired or cancelled. Their

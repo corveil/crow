@@ -100,6 +100,12 @@ struct ChildNoticeTests {
             imported: imported)))
     }
 
+    static func turnStarted(_ session: UUID, imported: Bool? = nil) -> AgentRuntimeEvent {
+        event(session, .turnStarted(AgentRuntimeTurnStarted(
+            turnID: "t-\(UUID().uuidString.prefix(6))", status: imported == true ? .completed : .running,
+            imported: imported)))
+    }
+
     static func request(
         _ id: String, kind: AgentRequestKind = .command, status: AgentRequestStatus = .pending, tool: String? = "Bash"
     ) -> AgentRuntimeRequest {
@@ -153,8 +159,8 @@ struct ChildNoticeTests {
             Self.requestResolved(id, id: "q1"),
         ], requestOpen: false)
         #expect(said.map(\.event) == [.runEnded, .runFailed, .question, .approval])
-        #expect(said.map(\.requestID) == [nil, nil, "q1", "a1"])
-        #expect(said.last?.detail == "Bash")
+        #expect(said.map { $0.requests.map(\.id) } == [[], [], ["q1"], ["a1"]])
+        #expect(said.last?.requests.first?.detail == "Bash")
         #expect(ChildNotice.closedRequests(from: [Self.requestResolved(id, id: "q1"), Self.turnEnded(id)]) == ["q1"])
 
         let withRequest = ChildNotice.events(from: [Self.turnEnded(id)], requestOpen: true)
@@ -170,6 +176,46 @@ struct ChildNoticeTests {
         #expect(ChildNotice.logLine(parent: parent, news: [a, b])
             == "[ChildNotice] parent=\(parent.uuidString) children=\(a.childID.uuidString),\(b.childID.uuidString) "
             + "events=run_ended,question")
+    }
+
+    @Test("A question or an approval stands for every request of its kind still open")
+    func severalRequestsOneEntry() {
+        let id = UUID()
+        var news = ChildNews(childID: id, childName: "c", since: .now)
+        news.add(.init(event: .approval, detail: "Bash", requestID: "a1"), childName: "c")
+        news.add(.init(event: .runEnded), childName: "c")
+        news.add(.init(event: .approval, detail: "Edit", requestID: "a2"), childName: "c")
+        news.add(.init(event: .approval, detail: "Bash", requestID: "a1"), childName: "c")
+        #expect(news.events == [.runEnded, .approval])
+        #expect(news.entries.last?.requests.map(\.id) == ["a2", "a1"], "one entry, each request once, newest last")
+        #expect(ChildNotice.line(news).contains("run ended, then waits on 2 approvals from the operator (Edit, Bash)."))
+
+        let tookA1 = news.dropRequests { $0 == "a1" }
+        #expect(tookA1)
+        #expect(ChildNotice.line(news).contains("run ended, then waits on an approval from the operator (Edit)."),
+                "the other request still open: the child still waits")
+        let tookA1Again = news.dropRequests { $0 == "a1" }
+        #expect(!tookA1Again, "nothing left to take")
+        let tookA2 = news.dropRequests { $0 == "a2" }
+        #expect(tookA2)
+        #expect(news.events == [.runEnded], "none left open: the entry goes")
+
+        news.add(.init(event: .question, requestID: "q1"), childName: "c")
+        news.add(.init(event: .question, requestID: "q2"), childName: "c")
+        #expect(ChildNotice.line(news).contains("waits on 2 questions for the operator"))
+        let tookRunEnd = news.dropRunEnds()
+        #expect(tookRunEnd)
+        #expect(news.events == [.question])
+    }
+
+    @Test("A batch leaves the child working when its last live turn started and hasn't ended")
+    func leavesTurnRunning() {
+        let id = UUID()
+        #expect(ChildNotice.leavesTurnRunning([Self.turnEnded(id), Self.turnStarted(id)]))
+        #expect(!ChildNotice.leavesTurnRunning([Self.turnStarted(id), Self.turnEnded(id)]))
+        #expect(!ChildNotice.leavesTurnRunning([Self.turnStarted(id, imported: true)]), "read back from the transcript")
+        #expect(ChildNotice.leavesTurnRunning([Self.turnStarted(id), Self.turnEnded(id, imported: true)]))
+        #expect(!ChildNotice.leavesTurnRunning([Self.requestOpened(id, id: "a1")]))
     }
 
     // MARK: - Coalescing
@@ -464,6 +510,38 @@ struct ChildNoticeTests {
         #expect(!AgentInputOrigin.childNotice.endsStop && !AgentInputOrigin.autoRespond.endsStop)
     }
 
+    @Test("The Stop holds notices while the runtime takes it, and a stop it refused gives the hold back")
+    func stopMarkedFirst() async throws {
+        let f = Self.fixture()
+        f.runtime.attach(f.parent.id, turn: "running")
+        f.controller.notePRFinished(childID: f.child.id, merged: true, prNumber: 12)
+        final class Seen: @unchecked Sendable { var readiness: ChildNoticeController.Readiness? }
+        let seen = Seen()
+        let (runtime, controller, parent) = (f.runtime, f.controller, f.parent.id)
+        f.runtime.onInterrupt = { _ in
+            // The turn ends before the runtime answers, and a pass runs.
+            runtime.attach(parent)
+            await MainActor.run { seen.readiness = controller.readiness(parentID: parent) }
+            await controller.deliverWaiting()
+        }
+        _ = try await f.router.interrupt(sessionID: f.parent.id, force: false, origin: .operatorSend)
+        #expect(seen.readiness == .hold("it was stopped; the notice waits for its next message"))
+        #expect(f.runtime.sent.isEmpty)
+
+        // Refused: no Stop happened, so it holds nothing.
+        let g = Self.fixture()
+        g.runtime.attach(g.parent.id, turn: "running")
+        g.runtime.interruptError = AgentRuntimeError.runnerFailed("gone")
+        await #expect(throws: AgentInputError.self) {
+            _ = try await g.router.interrupt(sessionID: g.parent.id, force: false, origin: .operatorSend)
+        }
+        #expect(g.appState.agentStoppedAt[g.parent.id] == nil)
+        await #expect(throws: AgentInputError.self) {
+            _ = try await g.router.interrupt(sessionID: g.parent.id, force: true, origin: .operatorSend)
+        }
+        #expect(g.appState.agentStoppedAt[g.parent.id] == nil)
+    }
+
     // MARK: - Answered requests (review of #1906)
 
     @Test("A question answered before the parent takes the notice isn't announced")
@@ -534,6 +612,103 @@ struct ChildNoticeTests {
         #expect(!last.text.contains("approval"))
     }
 
+    @Test("Answering the newer of two open requests of one kind still announces the older",
+          arguments: [AgentRequestKind.command, .userInput])
+    func olderRequestStillAnnounced(kind: AgentRequestKind) async throws {
+        let f = Self.fixture(requests: true)
+        let store = try #require(f.requests)
+        f.runtime.attach(f.parent.id, turn: "running")
+        let tools: (String, String) = kind == .userInput ? ("AskUserQuestion", "AskUserQuestion") : ("Bash", "Edit")
+        f.controller.noteRuntimeEvents(
+            childID: f.child.id, events: [Self.requestOpened(f.child.id, id: "r1", kind: kind, tool: tools.0)],
+            requestOpen: true)
+        f.controller.noteRuntimeEvents(
+            childID: f.child.id, events: [Self.requestOpened(f.child.id, id: "r2", kind: kind, tool: tools.1)],
+            requestOpen: true)
+        f.controller.noteRuntimeEvents(
+            childID: f.child.id, events: [Self.requestResolved(f.child.id, id: "r2", kind: kind)], requestOpen: true)
+        store.set(f.child.id, [Self.request("r1", kind: kind, tool: tools.0)])
+        await f.controller.deliverWaiting()
+        #expect(f.runtime.sent.isEmpty, "the parent's turn is running")
+
+        f.runtime.attach(f.parent.id)
+        await f.controller.deliverWaiting()
+        let sent = try #require(f.runtime.sent.first)
+        let waits = kind == .userInput
+            ? "waits on a question for the operator." : "waits on an approval from the operator (Bash)."
+        #expect(sent.text.contains(": \(waits) `crow get-session"), "\(sent.text)")
+    }
+
+    @Test("At delivery, a request of two still open keeps the line; both open, the line counts them")
+    func twoOpenRequestsAtDelivery() async throws {
+        let f = Self.fixture(requests: true)
+        let store = try #require(f.requests)
+        f.runtime.attach(f.parent.id)
+        f.controller.noteRuntimeEvents(
+            childID: f.child.id,
+            events: [Self.requestOpened(f.child.id, id: "a1"), Self.requestOpened(f.child.id, id: "a2", tool: "Edit")],
+            requestOpen: true)
+        store.set(f.child.id, [Self.request("a1"), Self.request("a2", tool: "Edit")])
+        await f.controller.deliverWaiting()
+        #expect(f.runtime.sent.last?.text.contains("waits on 2 approvals from the operator (Bash, Edit).") == true)
+
+        // Two more; the store has only the older one open when the line goes.
+        f.clock.advance(minutes: 11)
+        f.controller.noteRuntimeEvents(
+            childID: f.child.id,
+            events: [Self.requestOpened(f.child.id, id: "a3"), Self.requestOpened(f.child.id, id: "a4", tool: "Edit")],
+            requestOpen: true)
+        store.set(f.child.id, [Self.request("a3")])
+        await f.controller.deliverWaiting()
+        #expect(f.runtime.sent.count == 2)
+        #expect(f.runtime.sent.last?.text.contains(": waits on an approval from the operator (Bash).") == true)
+    }
+
+    // MARK: - The child's latest state (review of #1906)
+
+    @Test("A run that ended is no news once the child starts another turn; that turn's end is")
+    func runEndedThenWorking() async throws {
+        let f = Self.fixture()
+        f.runtime.attach(f.parent.id, turn: "running")
+        f.controller.notePRFinished(childID: f.child.id, merged: true, prNumber: 12)
+        f.controller.noteRuntimeEvents(childID: f.child.id, events: [Self.turnEnded(f.child.id)], requestOpen: false)
+        f.controller.noteRuntimeEvents(childID: f.child.id, events: [Self.turnStarted(f.child.id)], requestOpen: false)
+        #expect(f.controller.waiting[f.parent.id]?.first?.events == [.prMerged], "the PR is still news")
+
+        // A failed run, then another turn in the same batch: no news.
+        let other = Self.child("other", parent: f.parent.id)
+        f.appState.sessions.append(other)
+        f.controller.noteRuntimeEvents(
+            childID: other.id, events: [Self.turnEnded(other.id, .failed), Self.turnStarted(other.id)],
+            requestOpen: false)
+        #expect(f.controller.waiting[f.parent.id]?.map(\.childID) == [f.child.id])
+
+        // That turn ends: news again.
+        f.controller.noteRuntimeEvents(childID: f.child.id, events: [Self.turnEnded(f.child.id)], requestOpen: false)
+        f.runtime.attach(f.parent.id)
+        await f.controller.deliverWaiting()
+        let sent = try #require(f.runtime.sent.first)
+        #expect(sent.text.contains(": PR #12 merged, then run ended."))
+    }
+
+    @Test("At delivery, a run that ended is left out if the child's runner is in a turn again")
+    func runEndedCheckedAtDelivery() async throws {
+        let f = Self.fixture()
+        f.runtime.attach(f.parent.id)
+        f.controller.noteRuntimeEvents(childID: f.child.id, events: [Self.turnEnded(f.child.id)], requestOpen: false)
+        // Its next turn's start never reached the controller: the runner says so.
+        f.runtime.attach(f.child.id, turn: "running")
+        await f.controller.deliverWaiting()
+        #expect(f.runtime.sent.isEmpty, "nothing else to say")
+        #expect(f.controller.waiting.isEmpty)
+
+        f.controller.noteRuntimeEvents(childID: f.child.id, events: [Self.turnEnded(f.child.id)], requestOpen: false)
+        f.controller.notePRFinished(childID: f.child.id, merged: true, prNumber: 12)
+        await f.controller.deliverWaiting()
+        let sent = try #require(f.runtime.sent.first)
+        #expect(sent.text.contains(": PR #12 merged. `crow get-session"), "\(sent.text)")
+    }
+
     // MARK: - Delivery passes (review of #1906)
 
     @Test("The cap is checked before a terminal parent's pane is read")
@@ -547,6 +722,24 @@ struct ChildNoticeTests {
         f.controller.noteRuntimeEvents(childID: f.child.id, events: [Self.turnEnded(f.child.id)], requestOpen: false)
         for _ in 0..<3 { await f.controller.deliverWaiting() }
         #expect(f.pane.reads == 0, "only capped news waits: no tmux read")
+        #expect(f.pane.typed.count == 1)
+    }
+
+    @Test("A terminal parent held by a usage limit or an open prompt isn't read through tmux")
+    func terminalHoldsBeforePaneRead() async {
+        let f = Self.fixture(parentRuntime: .terminal)
+        f.appState.hookState(for: f.parent.id).usageLimit = AgentUsageLimit(detectedAt: f.clock.now, source: .transcript)
+        f.controller.notePRFinished(childID: f.child.id, merged: true, prNumber: 12)
+        await f.controller.deliverWaiting()
+        f.appState.hookState(for: f.parent.id).usageLimit = nil
+        f.appState.hookState(for: f.parent.id).pendingNotification = HookNotification(
+            message: "Permission requested", notificationType: "permission_prompt")
+        await f.controller.deliverWaiting()
+        #expect(f.pane.reads == 0)
+        #expect(f.pane.typed.isEmpty)
+        f.appState.hookState(for: f.parent.id).pendingNotification = nil
+        await f.controller.deliverWaiting()
+        #expect(f.pane.reads > 0, "nothing else holds it: the pane is read")
         #expect(f.pane.typed.count == 1)
     }
 

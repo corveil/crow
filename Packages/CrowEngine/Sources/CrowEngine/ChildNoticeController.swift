@@ -10,10 +10,13 @@ import Foundation
 /// poll's completion of a child whose PR merged or closed
 /// (``notePRFinished(childID:merged:prNumber:)``). Only a child
 /// `spawn-child` started with notices on (``Session/notifiesParent``) has
-/// news. A question or an approval stops being news once its request is no
-/// longer open: a closed request's entry goes when its event comes in, and
-/// again at delivery against the child's event store, so a line never says
-/// the child waits on something already answered.
+/// news. A question or an approval stays news while any of its requests is
+/// open: a closed request comes out when its event comes in, and again at
+/// delivery against the child's event store, so a line never says the child
+/// waits on something already answered. A run that ended or failed stops
+/// being news once the child starts another turn, when that turn's start
+/// comes in and again at delivery against its runner, so a line never says
+/// the run ended while the child works.
 ///
 /// Each parent has at most one notice waiting: its children's news, one
 /// entry per child, kept here until the parent can take it. It goes through
@@ -118,7 +121,9 @@ public final class ChildNoticeController {
         }
         // After the openings: a request opened and closed in one batch is no news.
         let closed = Set(ChildNotice.closedRequests(from: events))
-        if !closed.isEmpty { dropRequests(childID: childID, closed.contains) }
+        if !closed.isEmpty { prune(childID: childID) { $0.dropRequests(where: closed.contains) } }
+        // After the ends: a run that ended before the batch's last turn started is old news.
+        if ChildNotice.leavesTurnRunning(events) { prune(childID: childID) { $0.dropRunEnds() } }
     }
 
     /// A child's PR merged or closed: the board poll completed it for that.
@@ -127,13 +132,14 @@ public final class ChildNoticeController {
              childID: childID)
     }
 
-    /// Take a child's questions and approvals whose requests are closed out
-    /// of its waiting news; a child with nothing left goes from the notice.
-    private func dropRequests(childID: UUID, _ closed: (String) -> Bool) {
+    /// Take what is no longer news out of a child's waiting news (`change`
+    /// returns whether it took anything); a child with nothing left goes
+    /// from the notice.
+    private func prune(childID: UUID, _ change: (inout ChildNews) -> Bool) {
         for (parentID, list) in waiting {
             guard let index = list.firstIndex(where: { $0.childID == childID }) else { continue }
             var news = list
-            guard news[index].dropRequests(where: closed) else { continue }
+            guard change(&news[index]) else { continue }
             if news[index].entries.isEmpty { news.remove(at: index) }
             waiting[parentID] = news.isEmpty ? nil : news
         }
@@ -143,15 +149,17 @@ public final class ChildNoticeController {
     /// it did: the trial is on, the child sends notices, its parent exists
     /// and isn't archived, and a request is news the first time only.
     @discardableResult
-    func note(_ entry: ChildNews.Entry, childID: UUID) -> Bool {
+    func note(_ event: ChildNews.Entry, childID: UUID) -> Bool {
         // The flag last: crowd reads it from config.json, and most sessions
         // aren't children.
         guard let child = session(childID), child.notifiesParent,
               let parentID = child.parentSessionID, isEnabled() else { return false }
-        if let requestID = entry.requestID {
+        var entry = event
+        if !entry.requests.isEmpty {
             var told = toldRequests[childID] ?? []
-            guard !told.contains(requestID) else { return false }
-            told.append(requestID)
+            entry.requests.removeAll { told.contains($0.id) }
+            guard !entry.requests.isEmpty else { return false }
+            told += entry.requests.map(\.id)
             if told.count > Self.rememberedRequests { told.removeFirst(told.count - Self.rememberedRequests) }
             toldRequests[childID] = told
         }
@@ -205,12 +213,13 @@ public final class ChildNoticeController {
         case .terminal(let managed):
             guard router.terminal.canSend(managed) else { return .hold("its terminal can't take text") }
             if appState.agentExitedTerminals[managed.id] != nil { return .hold("its agent isn't running") }
-            if let command = router.terminal.paneCommand(managed), AgentReadiness.paneIsShell(command) {
-                return .hold("its pane is at a shell")
-            }
             let hook = appState.existingHookState(for: parentID)
             if hook?.usageLimit != nil { return .hold("it is at its usage limit") }
             if hook?.pendingNotification != nil { return .hold("it waits on an approval or a question") }
+            // Last: reading the pane is a tmux call.
+            if let command = router.terminal.paneCommand(managed), AgentReadiness.paneIsShell(command) {
+                return .hold("its pane is at a shell")
+            }
             return .ready
         }
     }
@@ -273,8 +282,9 @@ public final class ChildNoticeController {
         waiting[parentID] = rest.isEmpty ? nil : rest
         sending[parentID] = capped
 
-        // A question or approval answered since its event: not news now.
-        let ready = await stillOpen(capped)
+        // A question or approval answered, or a run ended before the child
+        // started another turn, since its event: not news now.
+        let ready = await current(capped)
         guard !ready.isEmpty else {
             sending[parentID] = nil
             return
@@ -306,15 +316,17 @@ public final class ChildNoticeController {
         log(ChildNotice.logLine(parent: parentID, news: ready))
     }
 
-    /// The children's news without the questions and approvals whose
-    /// requests the child's event store no longer has open; a child with
-    /// nothing left is left out. With no store to ask, or one that can't
-    /// answer, the news stays as it is.
-    private func stillOpen(_ news: [ChildNews]) async -> [ChildNews] {
-        guard let requests = router.requests else { return news }
+    /// The children's news as it stands now: without the requests the
+    /// child's event store no longer has open (a question or an approval
+    /// with none left goes), and without a run that ended or failed if the
+    /// child's runner is in a turn again. A child with nothing left is left
+    /// out. With no store to ask, or one that can't answer, its requests
+    /// stay as they are.
+    private func current(_ news: [ChildNews]) async -> [ChildNews] {
         var out: [ChildNews] = []
         for var child in news {
-            if child.entries.contains(where: { $0.requestID != nil }),
+            if router.runnerInfo(child.childID).turnState == "running" { child.dropRunEnds() }
+            if let requests = router.requests, child.entries.contains(where: { !$0.requests.isEmpty }),
                let open = try? await requests.pendingRequests(session: child.childID) {
                 let openIDs = Set(open.map(\.requestID))
                 child.dropRequests { !openIDs.contains($0) }
@@ -434,13 +446,13 @@ public final class ChildNoticeController {
 
     // MARK: - Following the store
 
-    /// Feed every committed batch that ends a turn, or opens or closes a
-    /// request, to `controller`. Runs for crowd's life.
+    /// Feed every committed batch that starts or ends a turn, or opens or
+    /// closes a request, to `controller`. Runs for crowd's life.
     public nonisolated static func follow(_ store: AgentEventStore, controller: ChildNoticeController) async {
         for await batch in await store.committedBatches() {
             let events = batch.events.map(\.event).filter {
                 switch $0.body {
-                case .turnCompleted, .requestOpened, .requestResolved: true
+                case .turnStarted, .turnCompleted, .requestOpened, .requestResolved: true
                 default: false
                 }
             }
