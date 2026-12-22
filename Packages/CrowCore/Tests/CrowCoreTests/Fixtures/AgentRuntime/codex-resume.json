@@ -60,6 +60,19 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 2,
+    "at": "2026-12-22T03:46:10.749Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 6940,
+        "window_tokens": 258400
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
     "at": "2026-12-22T03:46:10.783Z",
     "type": "item.upserted",
     "payload": {
@@ -76,7 +89,7 @@
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 3,
+    "runner_seq": 4,
     "at": "2026-12-22T03:46:10.783Z",
     "type": "turn.started",
     "payload": {
@@ -88,7 +101,7 @@
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 4,
+    "runner_seq": 5,
     "at": "2026-12-22T03:46:10.917Z",
     "type": "item.delta",
     "payload": {
@@ -101,7 +114,7 @@
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 5,
+    "runner_seq": 6,
     "at": "2026-12-22T03:46:10.972Z",
     "type": "item.delta",
     "payload": {
@@ -114,7 +127,7 @@
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 6,
+    "runner_seq": 7,
     "at": "2026-12-22T03:46:11.013Z",
     "type": "item.delta",
     "payload": {
@@ -127,7 +140,7 @@
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 7,
+    "runner_seq": 8,
     "at": "2026-12-22T03:46:11.013Z",
     "type": "item.upserted",
     "payload": {
@@ -143,7 +156,7 @@
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 8,
+    "runner_seq": 9,
     "at": "2026-12-22T03:46:11.036Z",
     "type": "usage.updated",
     "payload": {
@@ -157,7 +170,7 @@
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 9,
+    "runner_seq": 10,
     "at": "2026-12-22T03:46:11.052Z",
     "type": "turn.completed",
     "payload": {

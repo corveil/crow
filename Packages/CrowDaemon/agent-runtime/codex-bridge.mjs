@@ -51,6 +51,10 @@ export const CLOSE_GRACE_MS = 2_000;
  * thread is still held.
  */
 export const RETIRED_EXIT_WAIT_MS = KILL_GRACE_MS + 2_000;
+/** Frames kept while a thread loads, to hand the translator once it ends. */
+const MAX_LOAD_FRAMES = 256;
+/** What Codex may say while a thread loads that the operator should see, even when the load fails. */
+const LOAD_WARNINGS = new Set(['configWarning', 'deprecationNotice', 'mcpServer/startupStatus/updated', 'warning']);
 /** Each `additionalContext` entry's cap, in UTF-8 bytes (ADR 0042, decision 5). */
 export const BRIEF_ENTRY_MAX_BYTES = 4000;
 
@@ -331,6 +335,9 @@ export function createCodexBridge(deps) {
   /** Settles once `close` has ended the app-server. */
   const done = new Promise((resolve) => { resolveDone = resolve; });
 
+  /** Load-time warnings already shown: Codex repeats its config's on every load. */
+  const shownLoadNotices = new Set();
+
   const translator = createCodexTranslator({
     sessionId, emit, clock, limits, log,
     onTurnClosed: (turnId) => {
@@ -403,8 +410,15 @@ export function createCodexBridge(deps) {
       }, loadTimeoutMs);
     });
     const step = (p) => Promise.race([p, deadline]);
+    /** What Codex says while it loads (config warnings come with `initialize`), kept for when the load ends. */
+    const early = [];
     c.onNotification('*', (params, message) => {
-      if (c === client) translator.notification(message && message.method, params);
+      const method = message && message.method;
+      if (c === client) translator.notification(method, params);
+      else if (c === loadingClient) {
+        if (early.length < MAX_LOAD_FRAMES) early.push([method, params]);
+        else log(`codex: dropped a ${method} frame sent while the thread loaded: ${MAX_LOAD_FRAMES} already wait`);
+      }
     });
     c.handleRequest('*', (params, { method }) => serverRequest(c, method, params));
     try {
@@ -463,13 +477,37 @@ export function createCodexBridge(deps) {
       translator.sessionStarted({
         threadId, model, permissionMode: mode, cwd: typeof result.cwd === 'string' ? result.cwd : cwd, harnessVersion,
       });
+      loadFrames(early, { warningsOnly: false });
       return c;
     } catch (e) {
       clock.clearTimeout(timer);
       if (loadingClient === c) loadingClient = null;
-      // One a force stop or close ended is retired already.
-      if (!expectedEnds.has(c)) retire(c, 'failed');
+      // One a force stop or close ended is retired already, and what it said is moot.
+      if (!expectedEnds.has(c)) {
+        retire(c, 'failed');
+        // Its warnings may say why it failed.
+        loadFrames(early, { warningsOnly: true });
+      }
       throw new Error(oneLine(String((e && e.message) || e), 1000));
+    }
+  }
+
+  /**
+   * Hand the translator what Codex said while the thread loaded: all of it
+   * once the thread is known, only its warnings when the load failed. A
+   * warning an earlier load showed isn't shown again.
+   */
+  function loadFrames(frames, { warningsOnly }) {
+    for (const [method, params] of frames) {
+      if (LOAD_WARNINGS.has(method)) {
+        const key = `${method} ${JSON.stringify(params)}`;
+        if (shownLoadNotices.has(key)) continue;
+        shownLoadNotices.add(key);
+        if (shownLoadNotices.size > MAX_LOAD_FRAMES) shownLoadNotices.delete(shownLoadNotices.values().next().value);
+      } else if (warningsOnly) {
+        continue;
+      }
+      translator.notification(method, params);
     }
   }
 
@@ -516,7 +554,8 @@ export function createCodexBridge(deps) {
     return codexBrief({ permissionMode: mode });
   }
 
-  function turnParams(message) {
+  /** `briefText` is the brief as it stands now: what the turn sends, if Codex doesn't have it. */
+  function turnParams(message, briefText) {
     const row = policy();
     const params = {
       threadId,
@@ -528,8 +567,7 @@ export function createCodexBridge(deps) {
     };
     if (model) params.model = model;
     if (effort) params.effort = effort;
-    const text = brief();
-    if (text !== sentBrief) params.additionalContext = briefEntries(text);
+    if (briefText !== sentBrief) params.additionalContext = briefEntries(briefText);
     return params;
   }
 
@@ -552,45 +590,60 @@ export function createCodexBridge(deps) {
    * Name the default model or effort where the operator chose it (`null`
    * in set_options): Codex would otherwise keep the last turn's. When Codex
    * can't say what its default is, the turn keeps the last one, and a notice
-   * says so.
+   * says so. Only the catalog is awaited, and what it gives is applied after,
+   * to what is still unchosen: a model or effort set_options named while
+   * `model/list` was answered stands.
    */
   async function resolveDefaults(c, lastModel, lastEffort) {
-    if (model && effort) return;
-    wantDefault.model = false;
-    wantDefault.effort = false;
     let entries = null;
-    const catalogEntries = async () => {
-      if (entries) return entries;
-      try {
-        entries = await modelCatalog(c);
-      } catch (e) {
-        log(`codex: model/list failed: ${(e && e.message) || e}`);
-        entries = [];
+    for (;;) {
+      if (model && effort) return;
+      const pick = pickDefaults(entries, lastModel);
+      if (pick.needsCatalog) {
+        try {
+          entries = await modelCatalog(c);
+        } catch (e) {
+          log(`codex: model/list failed: ${(e && e.message) || e}`);
+          entries = [];
+        }
+        continue;
       }
-      return entries;
-    };
-    if (!model) {
-      model = defaults.model || defaults.loadedModel;
       if (!model) {
-        const entry = (await catalogEntries()).find((m) => m.isDefault === true);
-        model = entry && typeof entry.model === 'string' && entry.model ? entry.model : null;
+        wantDefault.model = false;
+        model = pick.model;
+        if (!model && lastModel) {
+          model = lastModel;
+          translator.notice('warning', 'options_failed', `Codex didn't say which model is its default, so this turn stays on ${lastModel}.`);
+        }
       }
-      if (!model && lastModel) {
-        model = lastModel;
-        translator.notice('warning', 'options_failed', `Codex didn't say which model is its default, so this turn stays on ${lastModel}.`);
-      }
-    }
-    if (!effort) {
-      effort = defaults.effort || (model === defaults.loadedModel ? defaults.loadedEffort : null);
       if (!effort) {
-        const entry = (await catalogEntries()).find((m) => m.model === model || m.id === model);
-        effort = entry && typeof entry.defaultReasoningEffort === 'string' && entry.defaultReasoningEffort ? entry.defaultReasoningEffort : null;
+        wantDefault.effort = false;
+        effort = pick.effort;
+        if (!effort && lastEffort) {
+          effort = lastEffort;
+          translator.notice('warning', 'options_failed', `Codex didn't say what ${model || 'the model'}'s default effort is, so this turn stays on ${lastEffort}.`);
+        }
       }
-      if (!effort && lastEffort) {
-        effort = lastEffort;
-        translator.notice('warning', 'options_failed', `Codex didn't say what ${model || 'the model'}'s default effort is, so this turn stays on ${lastEffort}.`);
-      }
+      return;
     }
+  }
+
+  /**
+   * The defaults for what the operator left unchosen, from the config, the
+   * load, then the catalog (`entries`, null until read). `needsCatalog`
+   * says one of them needs the catalog, which isn't read yet. A model with
+   * no default known stays `lastModel`, whose default effort the turn takes.
+   */
+  function pickDefaults(entries, lastModel) {
+    const fromCatalog = (find, field) => {
+      const entry = (entries || []).find(find);
+      return entry && typeof entry[field] === 'string' && entry[field] ? entry[field] : null;
+    };
+    const m = model || defaults.model || defaults.loadedModel || fromCatalog((e) => e.isDefault === true, 'model');
+    const effortOf = m || lastModel || null;
+    const e = effort || defaults.effort || (effortOf === defaults.loadedModel ? defaults.loadedEffort : null)
+      || fromCatalog((x) => x.model === effortOf || x.id === effortOf, 'defaultReasoningEffort');
+    return { model: m, effort: e, needsCatalog: entries === null && (!m || !e) };
   }
 
   function startFailed(message, why) {
@@ -617,7 +670,8 @@ export function createCodexBridge(deps) {
       await resolveDefaults(c, sent.model, sent.effort);
       if (stopping || message.settled) return;
     }
-    const params = turnParams(message);
+    const briefText = brief();
+    const params = turnParams(message, briefText);
     translator.expectTurn(message);
     let result;
     try {
@@ -633,7 +687,8 @@ export function createCodexBridge(deps) {
     }
     sent.model = params.model || sent.model;
     sent.effort = params.effort || sent.effort;
-    if (params.additionalContext) sentBrief = brief();
+    // What this turn sent, not the brief now: the mode may have changed while Codex answered.
+    if (params.additionalContext) sentBrief = briefText;
     const turn = isRecord(result) && isRecord(result.turn) ? result.turn : null;
     if (turn && typeof turn.id === 'string' && turn.id) translator.turnStarted(turn.id, message);
   }

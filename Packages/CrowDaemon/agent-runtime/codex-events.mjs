@@ -52,6 +52,11 @@ export const OUTPUT_FLUSH_MS = 250;
 /** Frames held for a turn or a thread not yet known: this many keys, this many frames each. */
 export const MAX_HELD_KEYS = 64;
 export const MAX_HELD_FRAMES = 256;
+/**
+ * Finished subagents whose task call is kept, so a follow-up task can wake
+ * it: past this many, the oldest finished one is forgotten.
+ */
+export const MAX_KEPT_SUBAGENTS = 64;
 /** Turns remembered as closed, so a late frame updates its item instead of being held. */
 const MAX_CLOSED_TURNS = 256;
 
@@ -361,7 +366,13 @@ const AGENT_STATUS = {
   pendingInit: 'running', running: 'running', completed: 'completed', errored: 'failed',
   interrupted: 'interrupted', shutdown: 'completed', notFound: 'failed',
 };
-const ACTIVITY_STATUS = { started: 'running', interacted: 'running', interrupted: 'interrupted', completed: 'completed' };
+/**
+ * A subagent activity's end, as its task call's status. `started` makes the
+ * call; `interacted` (a message or a follow-up task sent to it) changes
+ * nothing: a follow-up wakes it, and its own `turn/started` says so, which a
+ * message to an idle subagent doesn't.
+ */
+const ACTIVITY_STATUS = { interrupted: 'interrupted', completed: 'completed' };
 const CALL_STATUS = { inProgress: 'running', completed: 'completed', failed: 'failed', declined: 'cancelled', interrupted: 'interrupted' };
 
 /** The first line of a prompt, short enough for a row: a subagent's description. */
@@ -409,8 +420,10 @@ export function createCodexTranslator(deps) {
   const messages = new Map();
   /** The message whose `turn/start` is on its way: the next turn Codex starts is its. */
   let expecting = null;
-  /** subagent thread id → {taskItemId, active} */
+  /** subagent thread id → {taskItemId, active, lastMessage} */
   const children = new Map();
+  /** The latest main turn opened: where a subagent's items go when nothing else says. */
+  let lastTurnId = null;
   /** native turn id | thread id → frames waiting for it: [[method, params]] */
   const held = new Map();
   /** thread id → last cumulative usage */
@@ -570,9 +583,12 @@ export function createCodexTranslator(deps) {
       if (turn && turn.nativeId === nativeTurnId) return turn.id;
       return codexIds.turn(nativeTurnId);
     }
+    // A subagent's own turn is no turn of the session's: its items go in the
+    // open turn, else its task call's, else the latest one.
     if (turn) return turn.id;
     const parent = items.get(ctx.parentItemId);
-    return parent ? parent.snap.turn_id : codexIds.turn(nativeTurnId);
+    if (parent) return parent.snap.turn_id;
+    return lastTurnId || codexIds.turn(nativeTurnId);
   }
 
   /**
@@ -626,6 +642,7 @@ export function createCodexTranslator(deps) {
       closeTurn('interrupted');
     }
     if (expecting && message === expecting) expecting = null;
+    lastTurnId = id;
     turn = {
       id, nativeId, startedMs: clock.now(), userItemId: message ? message.itemId : undefined, items: new Set(),
       usage: { ...NO_USAGE }, error: null, interruptRequested: false, compacted: false, userMatched: false,
@@ -670,10 +687,11 @@ export function createCodexTranslator(deps) {
     if (closedTurns.size > MAX_CLOSED_TURNS) closedTurns.delete(closedTurns.values().next().value);
     emitEvent('turn.completed', payload);
     // What can't change any more is forgotten: a subagent still at work keeps
-    // its call and items until it ends (settle), the plan until the next.
+    // its call and items until it ends (settle), the plan until the next,
+    // and a subagent's call is kept for a follow-up to wake it (keptTask).
     for (const id of t.items) {
       const rec = items.get(id);
-      if (!rec || rec.snap.kind === 'todo_list') continue;
+      if (!rec || rec.snap.kind === 'todo_list' || keptTask(rec)) continue;
       if (FINAL_ITEM.has(rec.snap.status) || (rec.snap.kind !== 'user_message' && !rec.snap.text && rec.emitted === null)) forgetItem(rec);
     }
     onTurnClosed(t.id, status);
@@ -708,6 +726,7 @@ export function createCodexTranslator(deps) {
     }
     const child = children.get(thread);
     if (!child) { hold(`thread:${thread}`, 'turn/started', params); return; }
+    // Its first run, or a follow-up task woke it: either way its call runs.
     child.active = true;
     setTaskStatus(child.taskItemId, 'running');
   }
@@ -756,16 +775,49 @@ export function createCodexTranslator(deps) {
 
   /** An item that has ended outside the open turn: nothing will change it again. */
   function settle(rec) {
-    if (!FINAL_ITEM.has(rec.snap.status) || (turn && turn.items.has(rec.snap.item_id))) return;
+    if (!FINAL_ITEM.has(rec.snap.status) || (turn && turn.items.has(rec.snap.item_id)) || keptTask(rec)) return;
     forgetItem(rec);
+  }
+
+  /**
+   * A subagent's task call, kept while the subagent is known: Codex's
+   * `followup_task` can wake a finished subagent in a later turn, and its
+   * call runs again (setTaskStatus), its items under it.
+   */
+  function keptTask(rec) {
+    const child = rec.meta.childThread ? children.get(rec.meta.childThread) : null;
+    return !!child && child.taskItemId === rec.snap.item_id;
+  }
+
+  /** A subagent Codex named: past MAX_KEPT_SUBAGENTS, the oldest finished one is forgotten. */
+  function addChild(thread, child) {
+    children.set(thread, child);
+    for (const [t, c] of children) {
+      if (children.size <= MAX_KEPT_SUBAGENTS) return;
+      const rec = items.get(c.taskItemId);
+      if (c.active || (rec && !FINAL_ITEM.has(rec.snap.status))) continue;
+      children.delete(t);
+      if (rec) settle(rec);
+    }
   }
 
   function setTaskStatus(taskItemId, status, extra = {}) {
     const rec = items.get(taskItemId);
     if (!rec) return;
     const changes = { status, ...extra };
-    changes.completed_at = FINAL_ITEM.has(status) ? (rec.snap.completed_at || nowIso()) : undefined;
-    if (FINAL_ITEM.has(status) && changes.is_error === undefined) changes.is_error = status === 'failed';
+    if (FINAL_ITEM.has(status)) {
+      changes.completed_at = rec.snap.completed_at || nowIso();
+      if (changes.is_error === undefined) changes.is_error = status === 'failed';
+    } else {
+      changes.completed_at = undefined;
+      if (FINAL_ITEM.has(rec.snap.status)) {
+        // At work again (a follow-up task woke it): its last result is
+        // history now, and its next one is the call's.
+        Object.assign(changes, { is_error: undefined, output_text: undefined, output_truncated: undefined });
+        const child = children.get(rec.meta.childThread);
+        if (child) child.lastMessage = null;
+      }
+    }
     put(rec, changes);
     settle(rec);
   }
@@ -1097,8 +1149,8 @@ export function createCodexTranslator(deps) {
     const callStatus = CALL_STATUS[item.status] || (done ? 'completed' : 'running');
     for (const t of receivers) {
       if (!children.has(t)) {
-        children.set(t, { taskItemId: itemId, active: false });
         rec.meta.childThread = t;
+        addChild(t, { taskItemId: itemId, active: false });
       }
     }
     const state = receivers.length && isRecord(states[receivers[0]]) ? states[receivers[0]] : null;
@@ -1157,14 +1209,14 @@ export function createCodexTranslator(deps) {
       // A `spawnAgent` call that already holds this id keeps its name and input.
       put(rec, rec.snap.tool_name ? { status: 'running' } : { ...toolChanges(rec, 'spawn_agent', 'task', input), status: 'running' });
       child = { taskItemId: itemId, active: false };
-      children.set(thread, child);
       rec.meta.childThread = thread;
+      addChild(thread, child);
       release(`thread:${thread}`);
       return;
     }
     if (!child) return;
     const status = ACTIVITY_STATUS[item.kind];
-    if (!status || item.kind === 'started') return;
+    if (!status) return;
     setTaskStatus(child.taskItemId, status, childResult(child, status));
   }
 
@@ -1309,7 +1361,8 @@ export function createCodexTranslator(deps) {
         return notice('info', 'model_rerouted', `Codex moved this turn from ${str(p.fromModel)} to ${str(p.toModel)}.`,
           { data: { from: str(p.fromModel), to: str(p.toModel), reason: str(p.reason) } });
       case 'warning':
-        if (p.threadId && p.threadId !== threadId) return undefined;
+        // Before a thread is known (a load's warning), it is the session's.
+        if (p.threadId && threadId && p.threadId !== threadId) return undefined;
         return notice('warning', 'codex_warning', str(p.message) || 'Codex reported a warning.');
       case 'configWarning':
         return notice('warning', 'config_warning', [str(p.summary), str(p.details)].filter(Boolean).join(': ') || 'Codex reported a problem with its config.',

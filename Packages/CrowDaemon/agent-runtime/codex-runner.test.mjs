@@ -12,11 +12,11 @@ import {
   briefEntries, codexSandboxPolicy, codexStartProblem, codexThreadConfig, codexUserInput, createCodexBridge, upstreamForAccount,
 } from './codex-bridge.mjs';
 import {
-  MAX_HELD_FRAMES, MAX_HELD_KEYS, classifyCodexError, codexIds, codexRateLimits, codexTodos, codexTurnUsage, commandLine,
+  MAX_HELD_FRAMES, MAX_HELD_KEYS, MAX_KEPT_SUBAGENTS, classifyCodexError, codexIds, codexRateLimits, codexTodos, codexTurnUsage, commandLine,
   createCodexTranslator, fileChangeOf, unifiedDiffHunks, usageDelta,
 } from './codex-events.mjs';
 import { RPC_ERRORS } from './codex-app-server.mjs';
-import { CODEX_QUESTION_BRIEF } from './question-brief.mjs';
+import { CODEX_QUESTION_BRIEF, codexBrief } from './question-brief.mjs';
 import { createRunner } from './runner-core.mjs';
 import { createJournal } from './runner-journal.mjs';
 import { CONTRACT_FIXTURES, SESSION_ID, fakeClock, readContractFixture, schemaErrors, uuid } from './fixtures/harness.mjs';
@@ -286,6 +286,56 @@ test('a subagent\'s tokens count in the turn open while it spends them, and in n
   note(t, 'turn/completed', { turn: { id: 'T2', status: 'completed' } });
   const usage = events.filter((e) => e.type === 'turn.completed').map((e) => e.payload.usage.total_input_tokens);
   assert.deepEqual(usage, [1200, 300], 'the first turn has its subagent\'s 1,000; the second, only its own 300');
+  assertValid(events);
+});
+
+test('a subagent that goes on after its turn was interrupted puts its items in that turn, never one of its own', () => {
+  const { t, events } = translatorFixture();
+  t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.171.0' });
+  t.expectTurn(t.userMessage({ commandId: uuid(8), text: 'go', images: [], delivery: 'start', wait: false }));
+  note(t, 'turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  const CHILD = '019f3b2a-0000-7000-8000-0000000000ee';
+  note(t, 'item/started', { turnId: 'T1', item: { type: 'subAgentActivity', id: 'call_spawn', kind: 'started', agentThreadId: CHILD, agentPath: '/root/helper' } });
+  t.notification('turn/started', { threadId: CHILD, turn: { id: 'C1', status: 'inProgress' } });
+  t.interruptRequested();
+  note(t, 'turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
+  // Codex's subagent goes on.
+  t.notification('item/started', { threadId: CHILD, turnId: 'C1', item: { type: 'commandExecution', id: 'exec-2', command: 'ls', cwd: '/w', status: 'inProgress', commandActions: [] } });
+  t.notification('item/completed', { threadId: CHILD, turnId: 'C1', item: { type: 'agentMessage', id: 'msg_c', text: 'Done anyway.' } });
+  t.notification('turn/completed', { threadId: CHILD, turn: { id: 'C1', status: 'completed' } });
+  const turns = events.filter((e) => e.type === 'turn.started').map((e) => e.payload.turn_id);
+  assert.deepEqual(turns, [codexIds.turn('T1')]);
+  for (const id of [codexIds.item(CHILD, 'exec-2'), codexIds.item(CHILD, 'msg_c')]) {
+    const rows = events.filter((e) => e.payload.item_id === id);
+    assert.ok(rows.length, id);
+    for (const row of rows) assert.equal(row.payload.turn_id, codexIds.turn('T1'), `${id} is in the turn that launched it`);
+  }
+  const task = events.filter((e) => e.payload.item_id === codexIds.item(THREAD, 'call_spawn')).map((e) => e.payload);
+  assert.deepEqual(task.map((p) => p.status), ['running', 'interrupted', 'completed'], 'its call says how it really ended');
+  assert.equal(task.at(-1).output_text, 'Done anyway.');
+  assertValid(events);
+});
+
+test('finished subagents keep their task call for a follow-up, up to a bound', () => {
+  const { t, events } = translatorFixture();
+  t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.171.0' });
+  t.expectTurn(t.userMessage({ commandId: uuid(9), text: 'go', images: [], delivery: 'start', wait: false }));
+  note(t, 'turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  const child = (n) => `019f3b2a-0000-7000-8000-${String(n).padStart(12, '0')}`;
+  const total = MAX_KEPT_SUBAGENTS + 8;
+  for (let n = 1; n <= total; n += 1) {
+    note(t, 'item/started', { turnId: 'T1', item: { type: 'subAgentActivity', id: `call_${n}`, kind: 'started', agentThreadId: child(n), agentPath: `/root/h${n}` } });
+    t.notification('turn/started', { threadId: child(n), turn: { id: `C${n}`, status: 'inProgress' } });
+    t.notification('turn/completed', { threadId: child(n), turn: { id: `C${n}`, status: 'completed' } });
+  }
+  note(t, 'turn/completed', { turn: { id: 'T1', status: 'completed' } });
+  assert.equal(t.held.items, MAX_KEPT_SUBAGENTS, 'the newest finished ones');
+  // The newest can still be woken; the oldest is forgotten, and its frames wait for a call that never comes.
+  t.notification('turn/started', { threadId: child(total), turn: { id: 'C-again', status: 'inProgress' } });
+  assert.equal(events.filter((e) => e.payload.item_id === codexIds.item(THREAD, `call_${total}`)).at(-1).payload.status, 'running');
+  assert.equal(t.liveSubagents, 1);
+  t.notification('turn/started', { threadId: child(1), turn: { id: 'C-old', status: 'inProgress' } });
+  assert.equal(events.filter((e) => e.payload.item_id === codexIds.item(THREAD, 'call_1')).at(-1).payload.status, 'completed');
   assertValid(events);
 });
 
@@ -837,6 +887,123 @@ test('going back to the default model or effort names the default on the next tu
   }
 });
 
+/** A `turn/start` answer the test gives when it chooses: `answers['turn/start']` and its `release(n)`. */
+function heldTurnStarts(held = [1]) {
+  const waiting = new Map();
+  let turns = 0;
+  return {
+    'turn/start': () => {
+      turns += 1;
+      const answer = { turn: { id: `T${turns}`, status: 'inProgress', items: [] } };
+      if (!held.includes(turns)) return answer;
+      return new Promise((resolve) => { waiting.set(turns, () => resolve(answer)); });
+    },
+    release(n) { waiting.get(n)(); },
+  };
+}
+
+test('the brief Codex is taken to have is the one the turn sent, though the mode changed while Codex answered', async () => {
+  const held = heldTurnStarts([1]);
+  const { bridge, codex, events } = makeBridge({ answers: held });
+  await bridge.load();
+  message(bridge, 1);
+  await flush();
+  const briefOf = (p) => Object.values(p.additionalContext || {}).map((e) => e.value).join('');
+  assert.equal(briefOf(codex.last.params('turn/start')[0]), codexBrief({ permissionMode: 'default' }));
+  // Plan mode, while Codex hasn't answered turn 1's turn/start.
+  bridge.setOptions({ permission_mode: 'plan' });
+  held.release(1);
+  await flush();
+  runTurn(codex, 1);
+  message(bridge, 2);
+  await flush();
+  const second = codex.last.params('turn/start')[1];
+  assert.equal(second.approvalPolicy, 'untrusted');
+  assert.equal(briefOf(second), codexBrief({ permissionMode: 'plan' }), 'turn 2 tells Codex it is in plan mode');
+  runTurn(codex, 2);
+  message(bridge, 3);
+  await flush();
+  assert.equal('additionalContext' in codex.last.params('turn/start')[2], false, 'and only once');
+  assertValid(events);
+});
+
+test('a model set_options names while Codex lists its models wins over the default being looked up', async () => {
+  const catalog = { data: [
+    { id: 'gpt-b', model: 'gpt-b', isDefault: true, defaultReasoningEffort: 'high' },
+    { id: 'gpt-chosen', model: 'gpt-chosen', isDefault: false, defaultReasoningEffort: 'minimal' },
+  ], nextCursor: null };
+  let listed;
+  const { bridge, codex, events } = makeBridge({
+    options: { resume: THREAD, model: 'gpt-a', effort: 'low' },
+    answers: { 'model/list': () => new Promise((resolve) => { listed = () => resolve(catalog); }) },
+  });
+  await bridge.load();
+  message(bridge, 1); await flush(); runTurn(codex, 1);
+  bridge.setOptions({ model: null });
+  message(bridge, 2);
+  await flush();
+  assert.equal(codex.last.params('model/list').length, 1, 'the default model is looked up');
+  assert.equal(codex.last.params('turn/start').length, 1);
+  bridge.setOptions({ model: 'gpt-chosen' });
+  listed();
+  await flush();
+  const second = codex.last.params('turn/start')[1];
+  assert.equal(second.model, 'gpt-chosen');
+  assert.equal(second.effort, 'low', 'the effort the operator kept');
+  assert.equal(bridge.model, 'gpt-chosen');
+  runTurn(codex, 2);
+  // Back to both defaults: the catalog, read once, names them.
+  bridge.setOptions({ model: null, effort: null });
+  message(bridge, 3);
+  await flush();
+  assert.equal(codex.last.params('turn/start')[2].model, 'gpt-b');
+  assert.equal(codex.last.params('model/list').length, 1);
+  assert.equal(codex.last.params('turn/start')[2].effort, 'high');
+  assertValid(events);
+});
+
+test('what Codex says while the thread loads is shown: after session.started, or as the failed load\'s warnings', async () => {
+  const configWarning = { summary: 'Unknown key `modle` in config.toml', details: 'did you mean `model`?', path: '/home/u/.codex/config.toml' };
+  const mcpFailed = { name: 'linear', status: 'failed', error: 'spawn linear-mcp ENOENT' };
+  const resumed = (p) => ({ thread: { id: p.threadId }, model: 'gpt-test', reasoningEffort: 'medium', cwd: p.cwd });
+  let failResume = false;
+  const { bridge, codex, events } = makeBridge({
+    options: { resume: THREAD },
+    answers: {
+      initialize: (c) => { c.notify('configWarning', configWarning); return Promise.resolve({ codexVersion: '0.171.0' }); },
+      'thread/resume': (p, c) => {
+        c.notify('mcpServer/startupStatus/updated', mcpFailed);
+        c.notify('thread/tokenUsage/updated', { turnId: 'T0', tokenUsage: { total: { inputTokens: 900, outputTokens: 100, totalTokens: 1000 }, last: { inputTokens: 450, outputTokens: 50, totalTokens: 500 }, modelContextWindow: 200000 } });
+        if (failResume) throw new Error('thread is locked by another writer');
+        return resumed(p);
+      },
+    },
+  });
+  await bridge.load();
+  const types = events.map((e) => e.type === 'notice' ? `notice:${e.payload.code}` : e.type);
+  assert.deepEqual(types, ['session.started', 'notice:config_warning', 'notice:mcp_server_failed', 'usage.updated']);
+  const config = events.find((e) => e.payload.code === 'config_warning');
+  assert.match(config.payload.text, /Unknown key `modle`.*did you mean/);
+  assert.deepEqual(config.payload.data, { path: '/home/u/.codex/config.toml' });
+  assert.match(events.find((e) => e.payload.code === 'mcp_server_failed').payload.text, /linear didn't start: spawn linear-mcp ENOENT/);
+  assert.deepEqual(events.at(-1).payload, { context: { used_tokens: 500, window_tokens: 200000 } }, 'the resumed thread\'s context');
+
+  // A reload says the same again: it isn't shown twice. One that fails still shows what Codex said, and only that.
+  bridge.forceStop();
+  events.length = 0;
+  failResume = true;
+  configWarning.details = 'did you mean `model`? (and `effort`?)';
+  message(bridge, 1);
+  await flush();
+  assert.equal(codex.clients.length, 2);
+  assert.deepEqual(events.filter((e) => e.type === 'notice').map((e) => e.payload.code), ['config_warning'], 'only what is new');
+  assert.match(events.find((e) => e.type === 'notice').payload.text, /and `effort`/);
+  assert.equal(events.some((e) => e.type === 'usage.updated'), false, 'a failed load\'s frames are not the session\'s');
+  const failed = events.find((e) => e.type === 'turn.completed');
+  assert.match(failed.payload.failure.message, /locked by another writer/);
+  assertValid(events);
+});
+
 test('Crow\'s MCP servers ride every load of the thread', async () => {
   const crow = { command: '/bin/crow-mcp', args: ['--stdio'] };
   const { bridge, codex } = makeBridge({ options: { mcpServers: { crow } } });
@@ -1071,6 +1238,66 @@ test('shutdown {when: "idle"} waits for a subagent still at work after its turn'
   assert.equal(task.status, 'completed', 'it ended on its own, never interrupted');
   assert.equal(task.output_text, '1 TODO.');
   assert.equal(events.filter((e) => e.payload.item_id === codexIds.item(CHILD, 'call_grep')).at(-1).payload.status, 'completed');
+  assert.equal(events.at(-1).type, 'session.ended');
+  assertValid(events);
+});
+
+test('a finished subagent a follow-up task wakes in a later turn shows working again, and an idle shutdown waits for it', async () => {
+  const r = codexRunner();
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  await command(r, { type: 'start', command_id: 's1', options: { cwd: '/work/acme', harness: 'codex', binary: '/opt/codex/bin/codex' } });
+  await command(r, { type: 'message', command_id: uuid(1), text: 'have a helper count the TODOs' });
+  await flush();
+  const c = r.codex.last;
+  const CHILD = '019f3b2a-0000-7000-8000-0000000000ff';
+  const fixCmd = (status) => ({ type: 'commandExecution', id: 'call_fix', command: 'sed -i s/TODO/DONE/ src/a.ts', cwd: '/work/acme', status, commandActions: [] });
+  // Turn 1: the subagent runs, and finishes before the turn does.
+  c.notify('turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  c.notify('item/started', { turnId: 'T1', item: { type: 'subAgentActivity', id: 'call_spawn', kind: 'started', agentThreadId: CHILD, agentPath: '/root/todo_count' } });
+  c.notify('turn/started', { threadId: CHILD, turn: { id: 'C1', status: 'inProgress' } });
+  c.notify('item/completed', { threadId: CHILD, turnId: 'C1', item: { type: 'agentMessage', id: 'msg_c1', text: '3 TODOs.' } });
+  c.notify('turn/completed', { threadId: CHILD, turn: { id: 'C1', status: 'completed' } });
+  c.notify('turn/completed', { turn: { id: 'T1', status: 'completed' } });
+  await flush();
+  // Turn 2: followup_task wakes it, and the main turn ends while it works.
+  await command(r, { type: 'message', command_id: uuid(2), text: 'have it fix them' });
+  await flush();
+  const followup = { type: 'subAgentActivity', id: 'call_followup', kind: 'interacted', agentThreadId: CHILD, agentPath: '/root/todo_count' };
+  c.notify('turn/started', { turn: { id: 'T2', status: 'inProgress' } });
+  c.notify('item/started', { turnId: 'T2', item: followup });
+  c.notify('item/completed', { turnId: 'T2', item: followup });
+  c.notify('turn/started', { threadId: CHILD, turn: { id: 'C2', status: 'inProgress' } });
+  c.notify('turn/completed', { turn: { id: 'T2', status: 'completed' } });
+  c.notify('item/started', { threadId: CHILD, turnId: 'C2', item: fixCmd('inProgress') });
+  await flush();
+  const taskId = codexIds.item(THREAD, 'call_spawn');
+  const task = () => r.events().filter((e) => e.payload.item_id === taskId).map((e) => e.payload);
+  assert.equal(task().at(-1).status, 'running', 'at work again');
+  assert.equal(task().at(-1).output_text, undefined, 'its first result is history');
+  const known = new Set(r.events().filter((e) => e.type === 'turn.started').map((e) => e.payload.turn_id));
+  const fix = () => r.events().filter((e) => e.payload.item_id === codexIds.item(CHILD, 'call_fix')).at(-1).payload;
+  assert.ok(known.has(fix().turn_id), `${fix().turn_id} is a turn the timeline knows`);
+  assert.equal(fix().parent_item_id, taskId);
+  assert.equal(r.runner.state.turnState, 'idle');
+  const stop = await command(r, { type: 'shutdown', command_id: 'sd', reason: 'upgrade', when: 'idle' });
+  assert.equal(stop.ok, true, stop.error);
+  r.clock.advance(60_000);
+  await flush();
+  assert.equal(r.runner.state.closing, false, 'the subagent still works');
+  assert.equal(c.closed, false);
+  c.notify('item/completed', { threadId: CHILD, turnId: 'C2', item: { ...fixCmd('completed'), aggregatedOutput: '', exitCode: 0 } });
+  c.notify('item/completed', { threadId: CHILD, turnId: 'C2', item: { type: 'agentMessage', id: 'msg_c2', text: 'Fixed all 3.' } });
+  c.notify('turn/completed', { threadId: CHILD, turn: { id: 'C2', status: 'completed' } });
+  await flush();
+  assert.equal(r.runner.state.closing, true);
+  r.clock.advance(10_000);
+  await flush();
+  const statuses = task().map((p) => p.status).filter((s, i, all) => s !== all[i - 1]);
+  assert.deepEqual(statuses, ['running', 'completed', 'running', 'completed']);
+  assert.equal(task().at(-1).output_text, 'Fixed all 3.');
+  assert.equal(fix().status, 'completed', 'never interrupted');
+  const events = r.events();
   assert.equal(events.at(-1).type, 'session.ended');
   assertValid(events);
 });
