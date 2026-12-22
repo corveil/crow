@@ -24,6 +24,8 @@ const epilogue = `
   set selecting(v){ selectionMode = v; if (!v) selectedSessionIDs.clear(); },
   select(id){ selectedSessionIDs.add(id); },
   set selectedId(v){ selectedId = v; },
+  set live(v){ liveById = v; },
+  signature: (s) => sessionRowSignature(s),
   setNow(ms){ Date.now = () => ms; },
   diag: [],
 };
@@ -133,7 +135,7 @@ console.log('crow#1858 recording detail outside debug mode rebuilds nothing:');
   check('rows unchanged', [...before].every(([id, n]) => rowMap().get(id) === n));
 }
 
-console.log('crow#1858 in debug mode only the drawn recording state rebuilds a row:');
+console.log('crow#1858 in debug mode only the drawn recording state updates a row:');
 {
   T.debug = true;
   let list = fleet();
@@ -150,9 +152,8 @@ console.log('crow#1858 in debug mode only the drawn recording state rebuilds a r
   const rb0 = rowsRebuilt();
   T.repaint(list);
   const after = rowMap();
-  check('an uploaded count change rebuilds that row', after.get('w1') !== before.get('w1'));
-  check('...and only that row', rowsRebuilt() - rb0 === 1
-    && [...before].filter(([id]) => id !== 'w1').every(([id, n]) => after.get(id) === n));
+  check('an uploaded count change renders once, into the rows there are', renders() - r0 === 1 && rowsRebuilt() === rb0
+    && [...before].every(([id, n]) => after.get(id) === n));
   T.debug = false;
 }
 
@@ -177,7 +178,7 @@ console.log('crow#1858 three agents working for many polls render nothing:');
   check('...and every row node is still the first one', [...before].every(([id, n]) => rowMap().get(id) === n));
 }
 
-console.log('crow#1858 a real change rebuilds only its row:');
+console.log('crow#1858 a real change draws only its row:');
 {
   let list = fleet();
   T.render(list);
@@ -187,10 +188,10 @@ console.log('crow#1858 a real change rebuilds only its row:');
   list[3].name = 'term-renamed';
   T.repaint(list);
   const after = rowMap();
-  check('the renamed row is new and shows the name', after.get('t1') !== before.get('t1')
+  check('the renamed row keeps its node and shows the name', after.get('t1') === before.get('t1')
     && after.get('t1').textContent.includes('term-renamed'));
   check('every other row is kept', [...before].filter(([id]) => id !== 't1').every(([id, n]) => after.get(id) === n));
-  check('one row rebuilt', rowsRebuilt() - rb0 === 1);
+  check('no row rebuilt', rowsRebuilt() === rb0);
   check('brand mark and top stack kept', brand() === b && top() === tp);
 }
 
@@ -212,7 +213,7 @@ console.log('crow#1858 order and section changes move nodes:');
   const gone = rowMap();
   check('a removed row leaves the DOM', !gone.has('w2') && !before.get('w2').parentNode);
   check('the rest keep their nodes', ['w1', 'w3', 't1', 'p1'].every((id) => gone.get(id) === before.get(id)));
-  // A paused row resumes: it moves to Active and rebuilds (its status shows).
+  // A paused row resumes: it moves to Active (its status shows).
   list = clone(list);
   list.find((s) => s.id === 'p1').status = 'active';
   T.repaint(list);
@@ -240,7 +241,8 @@ console.log('crow#1858 the Working shelf (crow#1819):');
   Object.assign(list[1], { activity: 'waiting', agent_state: 'waiting', pending_request: { kind: 'user_input' } });
   T.repaint(list);
   const left = rowMap();
-  check('the agent that left the shelf is rebuilt', left.get('w2') !== before.get('w2'));
+  check('the agent that left the shelf keeps its node and reads Needs you', left.get('w2') === before.get('w2')
+    && left.get('w2').textContent.includes('Needs you'));
   check('the other rows keep their nodes', ['w1', 'w3', 't1', 'p1'].every((id) => left.get(id) === before.get(id)));
   check('the shelf header is rebuilt for its new count', shelf() !== sh && /2/.test(shelf().textContent));
   T.inbox = false;
@@ -258,12 +260,107 @@ console.log('crow#1858 selection mode:');
   T.select('w1');
   T.repaint(list);
   const after = rowMap();
-  check('selecting one row rebuilds it as multi-selected', after.get('w1') !== before.get('w1')
-    && after.get('w1').classList.contains('multi-selected'));
+  check('selecting one row marks it in place, its box checked', after.get('w1') === before.get('w1')
+    && after.get('w1').classList.contains('multi-selected') && after.get('w1').querySelector('.row-check').checked);
+  after.get('w1').querySelector('.row-check').click();
+  T.repaint(list);
+  check('a click on the box clears it', rowMap().get('w1') === before.get('w1')
+    && !rowMap().get('w1').classList.contains('multi-selected') && !rowMap().get('w1').querySelector('.row-check').checked);
   check('the unselected rows keep their nodes', ['w2', 'w3', 't1', 'p1'].every((id) => after.get(id) === before.get(id)));
   T.selecting = false;
   T.repaint(list);
-  check('leaving selection mode rebuilds the rows plain', rows().every((r) => !r.classList.contains('selecting')));
+  check('leaving selection mode rebuilds the rows plain', rows().every((r) => !r.classList.contains('selecting')
+    && r !== before.get(r.dataset.sessionId) && !r.querySelector('.row-check')));
+}
+
+console.log('crow#1898 a changed row is updated in place:');
+{
+  const pr = (over) => Object.assign({ has_pr: true, checks: 'passing', review: 'approved', merge: 'mergeable',
+    is_merged: false, has_blockers: false, ready_to_merge: false }, over);
+  const live = (over) => ({ w1: { pr_link: { label: 'PR #7' }, pr: pr(over) } });
+  T.live = live();
+  let list = fleet();
+  T.render(list);
+  const row = rowMap().get('w1');
+  const dot = row.querySelector('.dot'), pillDot = row.querySelector('.sdk-pill-dot');
+  const badge = row.querySelector('.pr-badge');
+  const kept = () => rowMap().get('w1') === row && row.querySelector('.dot') === dot
+    && row.querySelector('.sdk-pill-dot') === pillDot && dot.classList.contains('pulse');
+  check('a working row pulses', dot.classList.contains('pulse') && !!pillDot);
+
+  // Which nodes left the row, even for an instant: re-inserting one restarts
+  // its animation too.
+  const watcher = new window.MutationObserver(() => {});
+  watcher.observe(row, { childList: true, subtree: true });
+  const pulled = () => watcher.takeRecords().flatMap((r) => [...r.removedNodes])
+    .some((n) => n === dot || n === pillDot || n.contains(dot) || n.contains(pillDot));
+
+  const sig = T.signature(list[0]), r0 = renders(), rb0 = rowsRebuilt();
+  T.live = live({ merge: 'unknown' });
+  check('merge going from mergeable to unknown signs the same', T.signature(list[0]) === sig);
+  T.repaint(list);
+  check('...and renders nothing', renders() === r0 && kept());
+
+  T.live = live({ checks: 'failing', has_blockers: true, merge: 'conflicting', reviewing_by: 'pat' });
+  T.repaint(list);
+  check('a PR badge change keeps the row and its dots', kept() && !pulled());
+  check('...and shows on the same badge', row.querySelector('.pr-badge') === badge
+    && /Checks failing.*Conflicts/.test(badge.title) && badge.style.color === 'var(--red)'
+    && row.textContent.includes('being reviewed by @pat'));
+
+  list = clone(list);
+  Object.assign(list[0], { ticket_badge: 'Issue #42', ticket_title: 'A title', repo: 'acme/api', branch: 'b', running_subagents: 2 });
+  T.repaint(list);
+  check('new badges and context lines go in around the kept dots', kept() && !pulled()
+    && ['Issue #42', 'A title', 'acme/api · b'].every((t) => row.textContent.includes(t)) && !!row.querySelector('.subagent-badge'));
+  const order = [...row.children].map((n) => n.className);
+  check('...in the order a fresh row has', JSON.stringify(order)
+    === JSON.stringify((T.force(), [...rowMap().get('w1').children].map((n) => n.className))));
+
+  // From here on, the row the forced rebuild made.
+  const row2 = rowMap().get('w1'), dot2 = row2.querySelector('.dot'), pill2 = row2.querySelector('.sdk-pill-dot');
+  list = clone(list);
+  Object.assign(list[0], { activity: 'waiting', agent_state: 'waiting', pending_request: { kind: 'command', tool_name: 'Bash' } });
+  T.repaint(list);
+  check('Working to Pending approval keeps both dots, now orange', rowMap().get('w1') === row2
+    && row2.querySelector('.dot') === dot2 && row2.querySelector('.sdk-pill-dot') === pill2
+    && dot2.style.background === 'var(--orange)' && dot2.classList.contains('pulse')
+    && row2.textContent.includes('Pending approval') && !row2.querySelector('.sdk-elapsed'));
+  list = clone(list);
+  Object.assign(list[0], { activity: 'idle', agent_state: 'idle', pending_request: null, ticket_badge: null, running_subagents: 0 });
+  T.repaint(list);
+  check('idle: the pill and ticket badge go, the dot stops pulsing', rowMap().get('w1') === row2
+    && !row2.querySelector('.sdk-pill') && !row2.textContent.includes('Issue #42') && !dot2.classList.contains('pulse'));
+
+  list = clone(list);
+  Object.assign(list[3], { ticket_badge: 'Issue #9', ticket_state: 'closed' });
+  T.repaint(list);
+  const tb = rowMap().get('t1').querySelector('.badge');
+  check('a closed ticket is purple', tb.classList.contains('badge-closed') && tb.title === 'Issue closed');
+  list = clone(list);
+  list[3].ticket_state = 'open';
+  T.repaint(list);
+  check('...and reopened, the same badge is plain', rowMap().get('t1').querySelector('.badge') === tb
+    && !tb.classList.contains('badge-closed') && !tb.hasAttribute('title') && !tb.hasAttribute('aria-label'));
+  check('no row was rebuilt but the forced ones', rowsRebuilt() - rb0 === 5);
+  T.live = {};
+}
+
+console.log('crow#1898 a Manager row keeps its drag grip and menu:');
+{
+  const mgr = (id, name) => ({ id, name, kind: 'manager', is_primary_manager: false, status: 'active', agent_kind: 'claude', activity: 'working' });
+  let list = [mgr('m1', 'Manager 2'), mgr('m2', 'Manager 3')];
+  T.render(list);
+  const row = rowMap().get('m1'), grip = row.querySelector('.mgr-grip'), dot = row.querySelector('.dot');
+  list = clone(list);
+  Object.assign(list[0], { name: 'renamed', manager_workspace_id: 'ws', manager_workspace_name: 'Acme' });
+  T.repaint(list);
+  check('a change keeps the row, its grip and its dot', !!grip && rowMap().get('m1') === row
+    && row.querySelector('.mgr-grip') === grip && row.querySelector('.dot') === dot && row.dataset.extraManager === '1'
+    && row.textContent.includes('renamed') && row.textContent.includes('Acme'));
+  T.repaint([list[0]]);
+  check('one Manager left: its row has no grip', !rowMap().get('m1').querySelector('.mgr-grip')
+    && rowMap().get('m1').dataset.extraManager === undefined);
 }
 
 console.log('crow#1858 a forced rebuild:');

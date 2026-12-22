@@ -512,7 +512,7 @@ const tool = (id, name, input, extra) => Object.assign({ item_id: 'item:claude:'
     T.flushFrames();
     check('the Read row is still its own row', !!row(T, 'rel1') && !row(T, 'rel1').closest('.agent-group'));
     eq('once the working directory is known, a drawn row redraws relative to it', text(summary(row(T, 'rel1'))), 'Read docs/a.md');
-    check('(it is a new node)', row(T, 'rel1') !== before);
+    check('(in the node it has)', row(T, 'rel1') === before);
   }
 
   console.log('\nLimits, safety and the generic row:');
@@ -562,6 +562,70 @@ const tool = (id, name, input, extra) => Object.assign({ item_id: 'item:claude:'
     eq('an unknown tool keeps the generic row', text(row(T, 'g1').querySelector('.agent-call-label')), 'Used SomeNewTool');
     check('and is not typed', !row(T, 'g1').classList.contains('agent-typed'));
     eq('kinds left to other tickets', ['g2', 'g3'].map((id) => T.agentTypedToolKind(tool(id, id === 'g2' ? 'Agent' : 'AskUserQuestion', {}))), [null, null]);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nRows update in place (crow#1898):');
+  {
+    const T = await open([]);
+    const stream = T.stream();
+    const send = (item) => { live(stream, upsert(item)); T.flushFrames(); };
+    const run = (id, status, output) => tool(id, 'Bash', { command: 'make ' + id }, { status, output_text: output,
+      started_at: '2026-12-08T12:00:00Z', result: output ? { type: 'command', stdout: output, stderr: '' } : undefined });
+    const opened = (node) => { node.open = true; node.dispatchEvent(new T.window.Event('toggle')); };
+
+    send(run('c1', 'running'));
+    const one = row(T, 'c1');
+    const label = one.querySelector('.agent-row-label'), cmd = one.querySelector('.agent-cmd');
+    check('a running command is an expandable row', one.tagName === 'DETAILS' && /Running/.test(text(summary(one))));
+    opened(one);
+    send(run('c1', 'completed', 'built'));
+    check('finished, it is the same row, still open', row(T, 'c1') === one && one.open);
+    check('its label and command keep their nodes', one.querySelector('.agent-row-label') === label
+      && one.querySelector('.agent-cmd') === cmd);
+    check('the chip went and the output came', !one.querySelector('.agent-chip') && text(one.querySelector('.agent-output')) === 'built');
+    check('its classes follow the state', one.classList.contains('state-done') && !one.classList.contains('state-in_progress'));
+
+    // The reader closed it while the `toggle` event is still to come.
+    one.open = false;
+    send(run('c1', 'failed', 'built'));
+    check('a redraw never reopens a row the reader closed', row(T, 'c1') === one && !one.open);
+
+    send(run('c2', 'running'));
+    const group = log(T).querySelector('.agent-group');
+    opened(group);
+    const first = row(T, 'c1'), second = row(T, 'c2');
+    const sum = group.querySelector('.agent-row-label'), count = group.querySelector('.agent-row-count');
+    const moved = new T.window.MutationObserver(() => {});
+    moved.observe(log(T), { childList: true, subtree: true });
+    send(run('c3', 'running'));
+    check('a group that gains a call keeps its node, open', log(T).querySelector('.agent-group') === group && group.open);
+    check('and its label, count and calls', group.querySelector('.agent-row-label') === sum
+      && group.querySelector('.agent-row-count') === count && text(count) === '3'
+      && row(T, 'c1') === first && row(T, 'c2') === second && !!row(T, 'c3'));
+    send(run('c2', 'completed', 'ok'));
+    check('a call that finishes inside it keeps its node', row(T, 'c2') === second && text(second.querySelector('.agent-output')) === 'ok');
+    const out = moved.takeRecords().flatMap((r) => [...r.removedNodes]);
+    check('none of them left the log meanwhile', ![group, first, second, sum, count].some((n) => out.includes(n)));
+
+    // Two edits: the group's own counts.
+    send({ item_id: 'item:claude:say', turn_id: 'turn:x', kind: 'assistant_message', status: 'completed', text: 'Next.' });
+    const change = (id, status) => tool(id, 'Edit', { file_path: ROOT + '/a.js', old_string: 'a', new_string: 'b' }, { status });
+    send(change('e1', 'completed'));
+    send(change('e2', 'running'));
+    const edits = [...log(T).querySelectorAll('.agent-group')].pop();
+    eq('a group counts its finished edits', text(edits.querySelector('.agent-diffstat')), '+1 −1');
+    send(change('e2', 'completed'));
+    check('and again, in the same group', [...log(T).querySelectorAll('.agent-group')].pop() === edits
+      && edits.querySelectorAll('.agent-diffstat').length >= 1 && text(edits.querySelector('summary .agent-diffstat')) === '+2 −2');
+
+    // Long output: "Show all" always shows the row's own text.
+    const long = (tail) => Array.from({ length: 300 }, (_, i) => 'line ' + i).join('\n') + '\n' + tail;
+    send({ item_id: 'item:claude:say2', turn_id: 'turn:x', kind: 'assistant_message', status: 'completed', text: 'Then.' });
+    send(run('l1', 'completed', long('old')));
+    send(run('l1', 'completed', long('new')));
+    row(T, 'l1').querySelector('.agent-show-all').click();
+    check('Show all shows the latest output', /new$/.test(row(T, 'l1').querySelector('.agent-output').textContent));
   }
 
   // -------------------------------------------------------------------------

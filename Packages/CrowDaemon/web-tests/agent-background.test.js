@@ -255,8 +255,14 @@ const AFTER_TURN = {
     check('no command line on the line', noCommandLine(l.textContent));
 
     // The subagent's progress (task_progress) is the detail.
+    const pulse = l.querySelector('.agent-working-dot');
+    const toggle = l.querySelector('.agent-background-toggle');
+    const subagentDot = log(T).querySelector('.agent-subagent-dot');
     live(stream, at(16));
     T.flushFrames();
+    check('progress keeps the line\'s dot and its Details button (crow#1898)', !!pulse
+      && l.querySelector('.agent-working-dot') === pulse && l.querySelector('.agent-background-toggle') === toggle);
+    check('and the subagent row\'s dot', !!subagentDot && log(T).querySelector('.agent-subagent-dot') === subagentDot);
     eq('the newest subagent progress is the detail', text(l.querySelector('.agent-status-detail')), 'Listing open PRs');
     // Ticks move the time without a redraw.
     const before = T.agentRenderCount;

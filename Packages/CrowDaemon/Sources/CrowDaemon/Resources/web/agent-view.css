@@ -247,6 +247,8 @@
 
 /* The live "Thinking" row shimmers, except while an approval is pending. */
 .agent-thinking-live .agent-row-label { color: var(--text-muted); }
+/* Something is in progress: the row keeps its place, unseen (crow#1898). */
+.agent-thinking-live.standby { visibility: hidden; }
 .agent-thinking-live.shimmer .agent-row-label {
   background: linear-gradient(90deg, var(--text-muted) 0%, var(--text-primary) 50%, var(--text-muted) 100%);
   background-size: 200% 100%;

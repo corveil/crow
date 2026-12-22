@@ -238,20 +238,14 @@ function agentSubagentTime(since, text) {
 }
 
 // The whole row is one button, "Open {title}", that opens the thread. A
-// redraw (its progress moved on) fills the same button, so keyboard focus
-// stays on it.
+// redraw (its progress moved on) updates the same button, so keyboard focus
+// stays on it and its dot keeps pulsing.
 agentRowRenderers.subagent = (row, ctx) => {
-  const held = ctx && ctx.previous;
-  let b = held && held.tagName === 'BUTTON' && held.classList.contains('agent-subagent') ? held : null;
-  if (!b) {
-    b = el('button');
-    b.type = 'button';
-    b.addEventListener('click', () => agentOpenThread(b.dataset.itemId));
-  }
-  b.className = 'agent-subagent status-' + row.status;
+  const b = el('button', 'agent-subagent status-' + row.status);
+  b.type = 'button';
+  b.addEventListener('click', () => agentOpenThread(b.dataset.itemId));
   b.dataset.itemId = row.item.item_id;
   b.setAttribute('aria-label', 'Open ' + row.title);
-  b.textContent = '';
   const state = el('span', 'agent-subagent-state');
   state.appendChild(agentSubagentDot(row.status));
   state.appendChild(el('span', 'agent-subagent-label', AGENT_SUBAGENT_LABEL[row.status] || row.status));
@@ -264,25 +258,17 @@ agentRowRenderers.subagent = (row, ctx) => {
   const chevron = el('span', 'agent-subagent-chevron', '›');
   chevron.setAttribute('aria-hidden', 'true');
   b.appendChild(chevron);
-  return b;
+  return agentRedraw(ctx, b);
 };
 
 // The group's toggle is redrawn in place too; its rows draw into its body.
 agentRowRenderers['subagent-group'] = (row, ctx) => {
-  const held = ctx && ctx.previous;
-  let d = held && held.tagName === 'DETAILS' && held.__agentBody ? held : null;
-  let sum;
-  if (d) {
-    sum = d.firstChild;
-    sum.textContent = '';
-  } else {
-    d = agentDetails('agent-subagent-group', ctx);
-    sum = el('summary', 'agent-subagent-group-head');
-    d.appendChild(sum);
-    const body = el('div', 'agent-subagent-group-body');
-    d.appendChild(body);
-    d.__agentBody = body;
-  }
+  const d = agentDetails('agent-subagent-group', ctx);
+  const sum = el('summary', 'agent-subagent-group-head');
+  d.appendChild(sum);
+  const body = domMorphMark(el('div', 'agent-subagent-group-body'), 'children');
+  d.appendChild(body);
+  d.__agentBody = body;
   const dots = el('span', 'agent-subagent-dots');
   dots.setAttribute('aria-hidden', 'true');
   row.statuses.slice(0, 3).forEach((s) => dots.appendChild(agentSubagentDot(s)));
@@ -291,7 +277,7 @@ agentRowRenderers['subagent-group'] = (row, ctx) => {
   sum.appendChild(el('span', 'agent-subagent-group-count', row.statuses.length + ' subagents'));
   sum.appendChild(el('span', 'agent-subagent-group-summary', row.summary));
   if (row.since || row.elapsed) sum.appendChild(agentSubagentTime(row.since, row.elapsed));
-  return d;
+  return agentRedraw(ctx, d);
 };
 
 // The top of a subagent's thread: what the main agent asked it.

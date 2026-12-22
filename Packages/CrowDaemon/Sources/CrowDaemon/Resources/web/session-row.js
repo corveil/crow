@@ -373,11 +373,11 @@ function sessionRowPill(s) {
 }
 
 // Everything sessionRow draws for `s`, and nothing it doesn't (crow#1858).
-// renderSidebar rebuilds a row only when this changes, so it is a whitelist:
+// renderSidebar updates a row only when this changes, so it is a whitelist:
 // `list-sessions` rows carry fields that move on every poll while an agent
 // works (`doing_now`, `context.tokens` and `last_request_at`, `usage`,
 // `agent_runner.live_tasks`, `recording` detail text, `inbox_at`…), and naming
-// one here rebuilds the row, and restarts its pulsing dot, on that beat.
+// one here draws the row again on that beat.
 //
 // Left out on purpose:
 //   - the pill's tooltip (`doing_now` for a working SDK row), which
@@ -407,8 +407,8 @@ function sessionRowSignature(s) {
     s.ticket_badge || null, s.ticket_state || null,
     s.manager_workspace_id || null, s.manager_workspace_name || null,
     !!s.is_explore, s.org_goal || null,
-    prLink ? [prLink.label || 'PR', live.pr || null, live.auto_merge_state || null,
-      s.auto_merge === undefined ? null : s.auto_merge, live.auto_rebase_state || null] : null,
+    prLink ? [prLink.label || 'PR',
+      prBadgeView(live.pr, live.auto_merge_state, s.auto_merge, live.auto_rebase_state)] : null,
     background.length
       ? [background.length, typeof agentTaskCountPhrase === 'function' ? agentTaskCountPhrase(background) : null]
       : 0,
@@ -422,6 +422,21 @@ function sessionRowSignature(s) {
     // (crow#1828).
     snoozeBadgeView(s), snoozeWokeView(s),
   ]);
+}
+
+// What a row's click handlers and leading controls depend on. A row whose shape
+// is unchanged is updated in place (updateSessionRow); another shape is a new
+// node.
+function sessionRowShape(drag) {
+  return (selectionMode ? 'select' : 'open') + (drag ? '|drag' : '');
+}
+
+// Draw a changed session into the row it already has (crow#1898): the row, and
+// every part of it that still shows, keeps its node, so a pulsing dot keeps its
+// phase when only a badge changed. The handlers stay the ones the row was built
+// with, so in sessionRow they go by the session's id and `latestSession`.
+function updateSessionRow(row, fresh) {
+  return domMorph(row, fresh);
 }
 
 // Bring a kept row node up to date with what its signature leaves out: the
@@ -667,7 +682,7 @@ function sessionRow(s) {
     kebab.setAttribute('aria-label', 'Session actions');
     kebab.onclick = (e) => {
       e.stopPropagation();
-      const r = kebab.getBoundingClientRect();
+      const r = e.currentTarget.getBoundingClientRect();
       showSessionMenu({ preventDefault() {}, clientX: r.right, clientY: r.bottom }, latestSession(s));
     };
     row.appendChild(kebab);

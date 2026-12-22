@@ -333,7 +333,8 @@ function agentDiffNode(diff, ctx) {
     return box;
   }
   draw(AGENT_DIFF_LINES);
-  const wrap = el('div', 'agent-diff-wrap');
+  // "Show all" draws this diff's own lines: another diff is another node.
+  const wrap = domMorphMark(el('div', 'agent-diff-wrap'), 'replace', JSON.stringify(hunks));
   wrap.appendChild(box);
   const more = el('button', 'agent-show-all', 'Show all ' + agentCount(total) + ' lines');
   more.type = 'button';
@@ -358,7 +359,8 @@ const AGENT_OUTPUT_CHARS = 20000;
 function agentOutputNode(text, ctx, opts) {
   const o = opts || {};
   const clean = agentCleanOutput(text);
-  const wrap = el('div', 'agent-output-wrap');
+  // "Show all" shows this text: other text is another node.
+  const wrap = domMorphMark(el('div', 'agent-output-wrap'), 'replace', clean);
   const pre = el('pre', 'agent-output' + (o.error ? ' error' : ''));
   wrap.appendChild(pre);
   const lines = clean.split('\n');
@@ -731,7 +733,7 @@ function agentTypedToolRow(renderer, kind, row, ctx) {
   }
   node.dataset.itemId = item.item_id;
   node.dataset.tool = kind;
-  return node;
+  return agentRedraw(ctx, node);
 }
 
 // The timeline's two tool rows draw a typed row when the tool has a renderer.
@@ -774,14 +776,12 @@ function agentGroupDiffStat(items) {
 
 const agentGenericGroupRow = agentRowRenderers['tool-group'];
 agentRowRenderers['tool-group'] = (row, ctx) => {
-  const node = agentGenericGroupRow(row, ctx);
   const stat = agentGroupDiffStat(row.items);
-  const label = stat && node.querySelector('summary > .agent-row-label');
-  if (label) {
-    label.after(agentDiffStatNode(stat.added, stat.removed));
-    label.after(document.createTextNode(' '));
-  }
-  return node;
+  if (!stat) return agentGenericGroupRow(row, ctx);
+  const extra = document.createDocumentFragment();
+  extra.appendChild(document.createTextNode(' '));
+  extra.appendChild(agentDiffStatNode(stat.added, stat.removed));
+  return agentGenericGroupRow(row, ctx, extra);
 };
 
 // ---------------------------------------------------------------------------
