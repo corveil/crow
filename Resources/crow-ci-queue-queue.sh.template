@@ -274,11 +274,11 @@ fetch_pr() { # fetch_pr <owner/name> <number> → facts (exit 0), or {"error": �
 # The review rule is the merge gate's (crow#1817): `crow merge-gate --pr <url>`
 # answers it for the watcher, Merge PR and crowd's own CI queue alike, and its
 # `review` is the half that applies here (a PR waiting for ci:full can't be
-# green yet). The rule above, `reviewDecision == APPROVED`, is what the gate
-# answers while the session.autonomy trial flag is off. With it on for the PR's
-# session, the gate's review answer replaces it, so a repo on a workspace's
-# merge-without-review list is ready without an approval, as crowd's watcher
-# and queue controller treat it. A crowd without the verb, or one we can't
+# green yet). Its answer replaces the rule above, `reviewDecision == APPROVED`,
+# so a PR in a repo on a workspace's merge-without-review list is ready without
+# an approval (in a self-review repo, once crow/review passes on its head),
+# with the session.autonomy trial flag on or off (crow#1909), as crowd's
+# watcher and queue controller treat it. A crowd without the verb, or one we can't
 # reach, leaves the facts as they are.
 #
 # A full-send session's PR is asked even when GitHub's decision is APPROVED:
@@ -293,7 +293,7 @@ gate_review() { # gate_review <facts> → facts
   if jq_true --argjson fs "$FULL_SEND_PRS" \
        '.state == "OPEN" and (.review != "APPROVED" or ((.url | ascii_downcase) as $u | any($fs[]; . == $u)))' <<< "$facts" \
      && gate=$("$CROW_BIN" merge-gate --pr "$(jq -r .url <<< "$facts")" 2>/dev/null) \
-     && jq_true '.autonomy_enabled == true and (.review.pass | type == "boolean")
+     && jq_true '(.review.pass | type == "boolean")
                  and (.review.reasons | type == "array")' <<< "$gate"; then
     # shellcheck disable=SC2016
     jq -c --argjson g "$gate" '

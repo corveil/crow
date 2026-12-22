@@ -661,7 +661,7 @@ struct SessionAutonomyEngineTests {
 
     // MARK: - Rules for Merge PR and the CI queue
 
-    @Test func mergePRAndTheQueueFollowTheRepoListsOnlyWithTheFlagOn() {
+    @Test func theQueueAlwaysFollowsTheRepoListsAndMergePROnlyWithTheFlagOn() {
         let lists = [WorkspaceInfo(name: "Acme", mergeWithoutReviewRepos: ["acme/tools"], selfReviewRepos: ["acme/tools"])]
         let on = Self.harness(flagOn: true, workspaces: lists)
         #expect(on.tracker.mergeGateRules(sessionID: on.session.id, repoSlug: "acme/tools", approval: .board)
@@ -670,7 +670,25 @@ struct SessionAutonomyEngineTests {
         #expect(off.tracker.mergeGateRules(sessionID: off.session.id, repoSlug: "acme/tools", approval: .board)
             == MergeGateRules(approval: .board))
         #expect(off.tracker.mergeGateRules(sessionID: off.session.id, repoSlug: "acme/tools", approval: .decision)
+            == MergeGateRules(approval: .decision, mergeWithoutReview: true, selfReview: true))
+        #expect(off.tracker.mergeGateRules(sessionID: off.session.id, repoSlug: "acme/other", approval: .decision)
             == .approvedOnly)
+    }
+
+    /// `crow merge-gate` and the queue apply one review rule with the flag
+    /// off (crow#1909), a stored full-send mode included.
+    @Test func theMergeGateVerbReportsTheQueuesRuleWithTheFlagOff() async throws {
+        let listed = [WorkspaceInfo(name: "Acme", mergeWithoutReviewRepos: ["acme/tools"], selfReviewRepos: ["acme/tools"])]
+        for (workspaces, rule) in [(listed, "merge-without-review+self-review"), ([], "approved")] {
+            let h = Self.harness(
+                flagOn: false, autonomy: .send, workspaces: workspaces,
+                shell: ScriptedGitHub(labels: ["crow:merge"]))
+            let report = try await h.tracker.mergeGate(prURL: Self.prURL)
+            #expect(report.rules
+                == h.tracker.mergeGateRules(sessionID: h.session.id, repoSlug: "acme/tools", approval: .decision))
+            #expect(report.json["review"]?.objectValue?["rule"] == .string(rule))
+            #expect(report.json["review"]?.objectValue?["approval"] == .string("decision"))
+        }
     }
 
     /// The CI queue asks with `.decision` and Merge PR with `.board`. A

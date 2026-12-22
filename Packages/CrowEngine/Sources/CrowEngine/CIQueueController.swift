@@ -157,9 +157,8 @@ public final class CIQueueController {
     /// `AppConfig.autoMergeWatcherEnabled`: without it no holder merges.
     public var autoMergeWatcherEnabledProvider: @MainActor () -> Bool = { false }
     /// The merge gate's review rule for a queued PR, by its session and repo
-    /// (crow#1817). `reviewDecision == APPROVED` unless crowd wires the
-    /// repo's merge-without-review rule while `session.autonomy` is on for
-    /// the session.
+    /// (crow#1817). `reviewDecision == APPROVED` until crowd wires in the
+    /// repo's merge-without-review and self-review lists (crow#1909).
     public var mergeGateRulesProvider: @MainActor (_ sessionID: UUID, _ repo: String) -> MergeGateRules = { _, _ in
         .approvedOnly
     }
@@ -334,8 +333,8 @@ public final class CIQueueController {
         for t in tracked.sorted(by: { $0.number < $1.number }) {
             switch await io.readPR(repo, t.number) {
             case .success(var pr):
-                // The review rule for this PR (crow#1817): approved, unless
-                // `session.autonomy` is on for its session.
+                // The review rule for this PR (crow#1817): approved, or what
+                // its repo's lists accept instead.
                 pr.gate = mergeGateRulesProvider(t.session.id, repo)
                 entries.append(CIQueueEntry(tracked: t, facts: pr))
             case .failure(let e): entries.append(CIQueueEntry(tracked: t, facts: nil, error: e.message))

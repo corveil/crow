@@ -2723,7 +2723,7 @@ Say whether Crow's automation may merge a PR now, and if not, why.
 crow merge-gate --pr <pr>
 ```
 
-Reads the PR fresh and writes nothing. This is the gate the auto-merge watcher, Merge PR and the CI queue share (crow#1817): open, not a draft, crow:merge, MERGEABLE, checks passing, CLEAN, and the review rule. The review rule is an approval, or, in a repo on a merge-without-review list (and with the session.autonomy flag on, or the repo's GitHub auto-merge off), an empty review decision with at least one check, no standing change request and, in a self-review repo, a passing crow/review. A PR whose session is full-stop never passes.
+Reads the PR fresh and writes nothing. This is the gate the auto-merge watcher, Merge PR and the CI queue share (crow#1817): open, not a draft, crow:merge, MERGEABLE, checks passing, CLEAN, and the review rule. The review rule is an approval, or, in a repo on a merge-without-review list, an empty review decision with at least one check, no standing change request and, in a self-review repo, a passing crow/review. A PR whose session is full-stop never passes.
 
 Prints {pass, reasons, codes, review: {pass, rule, reasons}} plus the PR, its session and that session's merge mode (autonomy, autonomy_source).
 

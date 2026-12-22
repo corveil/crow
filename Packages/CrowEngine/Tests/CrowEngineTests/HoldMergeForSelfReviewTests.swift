@@ -190,13 +190,15 @@ struct HoldMergeForSelfReviewTests {
         #expect(h.state.autoMergeState[h.session.id]?.reason == "merge-gate-hold")
     }
 
-    @Test func theMergeGateVerbReportsTheHeldRules() async throws {
+    /// With the hold or without it (crow#1909): the CI queue reads the
+    /// repo's lists either way, and the verb gives its answer.
+    @Test func theMergeGateVerbReportsTheReposRules() async throws {
         for hold in [true, false] {
             let h = Base.harness(
                 flagOn: false, workspaces: [Self.workspace(hold: hold)],
                 shell: Base.ScriptedGitHub(labels: ["crow:merge"]))
             let report = try await h.tracker.mergeGate(prURL: Base.prURL)
-            #expect(report.verdict.reasons == [hold ? .selfReviewMissing : .notApproved])
+            #expect(report.verdict.reasons == [.selfReviewMissing])
         }
     }
 }
