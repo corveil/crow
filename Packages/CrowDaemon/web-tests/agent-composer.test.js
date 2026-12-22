@@ -545,6 +545,28 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     eq('Claude Code\'s default row is the only Default', labels3(T3), ['Default (recommended)', 'Opus']);
     eq('and is chosen', T3.$('agent-model').value, 'default');
     eq('the default effort is chosen', T3.$('agent-effort').value, '');
+
+    // Codex's Auto is its own reviewer (crow#1872): crowd says it doesn't
+    // follow the model, so a model without supports_auto_mode keeps it.
+    const T4 = load();
+    T4.server['get-agent-options'] = () => ({
+      session_id: SDK_ID, model: 'gpt-5.5', model_display_name: 'GPT-5.5', effort: null, effort_default: true,
+      effort_levels: ['low', 'high'], permission_mode: 'default', permission_mode_label: 'Supervised',
+      permission_modes: modes, auto_per_model: false, catalog: 'live',
+      models: [
+        { value: 'gpt-5.5', display_name: 'GPT-5.5', supported_effort_levels: ['low', 'high'], supports_auto_mode: false },
+        { value: 'gpt-5.5-mini', display_name: 'GPT-5.5 mini', supported_effort_levels: ['low'], supports_auto_mode: false },
+      ],
+    });
+    T4.server['set-agent-options'] = (p) => ({ session_id: SDK_ID, model: p.model || 'gpt-5.5', effort: null,
+      permission_mode: p.permission_mode || 'default', applied: 'now' });
+    await open(T4, []);
+    const modes4 = () => [...(T4.$('agent-mode') ? T4.$('agent-mode').options : [])].map((o) => o.value);
+    eq('Codex: Auto is offered on a model without supports_auto_mode', modes4(), ['default', 'acceptEdits', 'auto']);
+    T4.$('agent-model').value = 'gpt-5.5-mini';
+    T4.$('agent-model').dispatchEvent(new T4.window.Event('change'));
+    await settle();
+    eq('Codex: a new model keeps Auto', modes4(), ['default', 'acceptEdits', 'auto']);
   }
 
   // -------------------------------------------------------------------------

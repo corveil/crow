@@ -105,7 +105,9 @@ public struct GetAgentOptions: ParsableCommand {
             starts it. Until this session's list is known, another session's is shown \
             ("cached"); with neither the list is empty ("none"). "model_default" and \
             "effort_default" are true when none was chosen (Claude Code's default model, the \
-            model's default effort). "context_window" is the current model's window in tokens.
+            model's default effort). "auto_per_model" is false when Auto doesn't depend on \
+            the model (Codex, whose Auto is its own reviewer). "context_window" is the current \
+            model's window in tokens.
             """)
     @Option(name: .long, help: "Session UUID") var session: String
 
@@ -132,7 +134,7 @@ public struct SetAgentOptions: ParsableCommand {
             runner uses it. The running agent gets it now when no turn runs ("applied": \
             "now"), or when the running turn ends ("after_turn"); with no runner it applies \
             at the next start ("next_start"). --permission-mode is default (Supervised), \
-            acceptEdits (Auto-accept edits) or auto (Auto, on models that have it). A model \
+            acceptEdits (Auto-accept edits) or auto (Auto; on Claude Code, on models that have it). A model \
             this session's Claude Code doesn't offer, an effort level the model doesn't \
             support, or Auto on a model without it, is refused. When that list isn't known \
             (the session's Claude Code isn't running and hasn't reported it), the change is \

@@ -110,7 +110,10 @@ func makeEngineAgentComposerHandlers(
             let catalog = await sessionAgentCatalog(sessionID, runtime: runtime)
             let setsModel = change.model.map { !$0.isEmpty } ?? false
             let setsEffort = change.effort.map { !$0.isEmpty } ?? false
-            let unchecked = catalog == nil && (setsModel || setsEffort || change.permissionMode == "auto")
+            // Auto needs the list only where it depends on the model.
+            let autoPerModel = AgentComposerOptions.autoModePerModel(for: session.agentKind)
+            let setsAuto = change.permissionMode == "auto" && autoPerModel
+            let unchecked = catalog == nil && (setsModel || setsEffort || setsAuto)
             // The model the session ends on: the one given, Claude Code's
             // default (its `default` row, when the list has one), or its own.
             let model: String? = change.model.map { $0.isEmpty ? AgentComposerOptions.defaultChoice : $0 }
@@ -121,7 +124,7 @@ func makeEngineAgentComposerHandlers(
             }
             if let why = AgentComposerOptions.refusal(
                 model: model, effort: setsEffort ? change.effort : nil, permissionMode: change.permissionMode,
-                catalog: catalog) {
+                catalog: catalog, agent: session.agentKind) {
                 throw RPCError.invalidParams(why)
             }
             // A new model keeps the session's effort only when this session's
@@ -345,15 +348,14 @@ func agentOptionsJSON(
     let mode = session.agentPermissionMode
         ?? AgentRuntimePermissionMode.initial(
             for: session.kind, coderViewAutoPermissionMode: coderAuto, managerAutoPermissionMode: managerAuto)
-    // A Codex session has no model list yet: its harness's levels, and every
-    // mode, since Codex's `auto` is its own reviewer (ADR 0042), whatever the
-    // model (crow#1872).
-    let codex = session.agentKind == .codex
+    // A Codex session with no model list yet: its harness's levels (crow#1872).
     let effortLevels = chosen?.supportedEffortLevels
-        ?? (codex ? AgentComposerOptions.effortLevels(for: .codex) : [])
-    // Auto shows only for a model that has it (unknown: not offered).
+        ?? (session.agentKind == .codex ? AgentComposerOptions.effortLevels(for: .codex) : [])
+    // Claude Code's Auto shows only for a model that has it (unknown: not
+    // offered); Codex's, whatever the model, as set-agent-options takes it.
+    let autoPerModel = AgentComposerOptions.autoModePerModel(for: session.agentKind)
     let modes = AgentComposerOptions.pickerModes(for: session.agentKind).filter {
-        $0 != "auto" || codex || chosen?.supportsAutoMode == true || mode == "auto"
+        $0 != "auto" || !autoPerModel || chosen?.supportsAutoMode == true || mode == "auto"
     }
     let window = ChatContextWindow.maxTokens(model: info.model ?? chosen?.resolvedModel ?? model)
     return [
@@ -367,6 +369,8 @@ func agentOptionsJSON(
         "effort_levels": .array(effortLevels.map { .string($0) }),
         "permission_mode": .string(mode),
         "permission_mode_label": .string(AgentComposerOptions.label(forMode: mode)),
+        // False: Auto stays offered when the model changes (the web picker).
+        "auto_per_model": .bool(autoPerModel),
         "permission_modes": .array(modes.map { value in
             .object([
                 "value": .string(value),

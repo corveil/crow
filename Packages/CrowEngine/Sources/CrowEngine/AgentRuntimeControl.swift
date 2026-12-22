@@ -230,6 +230,15 @@ public enum AgentComposerOptions {
         let modes = AgentRuntimePermissionMode.modes(for: agent)
         return pickerModes.filter(modes.contains)
     }
+
+    /// Whether `agent`'s Auto mode depends on the model: Claude Code's runs
+    /// only on a model that `supportsAutoMode`. Codex's is its own reviewer
+    /// (ADR 0042), so every Codex model takes it (crow#1872). Offering and
+    /// setting Auto both follow this, so neither refuses what the other offers.
+    public static func autoModePerModel(for agent: AgentKind) -> Bool {
+        agent != .codex
+    }
+
     /// What `--model` and `--effort` take to go back to Claude Code's
     /// default. Claude Code's model list may also name its default model
     /// with a `default` row.
@@ -258,10 +267,12 @@ public enum AgentComposerOptions {
     }
 
     /// Why `change` doesn't fit the model it ends on, nil when it does: an
-    /// effort level the model lacks, or auto mode on a model without it.
+    /// effort level the model lacks, or auto mode on a model without it
+    /// when `agent`'s Auto depends on the model (``autoModePerModel(for:)``).
     /// Unknown models (or an empty catalog) aren't checked.
     public static func refusal(
-        model: String?, effort: String?, permissionMode: String?, catalog: AgentRuntimeCatalog?
+        model: String?, effort: String?, permissionMode: String?, catalog: AgentRuntimeCatalog?,
+        agent: AgentKind = .claudeCode
     ) -> String? {
         guard let catalog, let info = catalog.model(model) else { return nil }
         if let effort {
@@ -273,7 +284,7 @@ public enum AgentComposerOptions {
                     + info.supportedEffortLevels.joined(separator: ", ") + "."
             }
         }
-        if permissionMode == "auto", !info.supportsAutoMode {
+        if permissionMode == "auto", autoModePerModel(for: agent), !info.supportsAutoMode {
             return "\(info.displayName) doesn't support Auto mode. Use default or acceptEdits."
         }
         return nil

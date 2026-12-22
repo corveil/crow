@@ -776,6 +776,49 @@ struct AgentComposerRPCTests {
         #expect(agentOptionsUncheckedWarning(agent: .codex).contains("this session's Codex isn't running"))
     }
 
+    /// crow#1872 review: Codex's Auto is its own reviewer (ADR 0042), so a
+    /// Codex session is offered Auto on every model and can set it, even when
+    /// its model list doesn't say `supports_auto_mode`.
+    @Test("A Codex session can set the Auto mode get-agent-options offers it, whatever the model")
+    func codexAutoOfferedAndTaken() async throws {
+        let f = try Self.fixture()
+        let codex = Session(name: "codex", kind: .work, agentKind: .codex, agentRuntime: .sdk)
+        f.base.appState.sessions.append(codex)
+        f.runtime.catalogValue = AgentRuntimeCatalog(models: [
+            AgentModelInfo(value: "gpt-5.5", displayName: "GPT-5.5", supportedEffortLevels: ["low", "high"]),
+            AgentModelInfo(value: "gpt-5.5-mini", displayName: "GPT-5.5 mini", supportedEffortLevels: ["low"]),
+        ], model: "gpt-5.5")
+        f.runtime.attach(codex.id, turn: "idle")
+        let id = JSONValue.string(codex.id.uuidString)
+
+        let shown = try await call(f, "get-agent-options", ["session_id": id])
+        #expect(shown["catalog"] == .string("live"))
+        let modes = (shown["permission_modes"]?.arrayValue ?? []).compactMap { $0.objectValue?["value"]?.stringValue }
+        #expect(modes == ["default", "acceptEdits", "auto"])
+        #expect(shown["auto_per_model"] == .bool(false))
+
+        let auto = try await call(f, "set-agent-options", ["session_id": id, "permission_mode": .string("auto")])
+        #expect(auto["checked"] == .bool(true))
+        #expect(f.runtime.options.last == AgentRuntimeOptionsChange(permissionMode: "auto"))
+        _ = try await call(f, "set-agent-options", [
+            "session_id": id, "model": .string("gpt-5.5-mini"), "permission_mode": .string("auto"),
+        ])
+        // The model still decides the effort.
+        await expectError(f, "set-agent-options",
+                          ["session_id": id, "model": .string("gpt-5.5-mini"), "effort": .string("high")],
+                          containing: "doesn't support effort high")
+
+        // With no list, Auto needs none to be checked.
+        f.runtime.forgetCatalogs()
+        f.runtime.catalogValue = nil
+        let blind = try await call(f, "set-agent-options", ["session_id": id, "permission_mode": .string("auto")])
+        #expect(blind["checked"] == .bool(true))
+        #expect(blind["warning"] == nil)
+
+        // Claude Code's Auto still follows the model.
+        #expect(try await call(f, "get-agent-options")["auto_per_model"] == .bool(true))
+    }
+
     @Test("get-agent-options: the effort list follows the model, and Auto shows only for a model that has it")
     func getOptions() async throws {
         let f = try Self.fixture()
@@ -876,6 +919,21 @@ struct AgentComposerHarnessTests {
         #expect(throws: RPCError.self) {
             try parseAgentOptionsChange(["permission_mode": .string("acceptEdits")], agent: .cursor)
         }
+    }
+
+    @Test("Auto depends on the model for Claude Code, not for Codex; effort does for both")
+    func autoRefusalPerHarness() {
+        let list = AgentRuntimeCatalog(models: [
+            AgentModelInfo(value: "m", displayName: "M", supportedEffortLevels: ["low"], supportsAutoMode: false),
+        ])
+        #expect(AgentComposerOptions.autoModePerModel(for: .claudeCode))
+        #expect(!AgentComposerOptions.autoModePerModel(for: .codex))
+        #expect(AgentComposerOptions.refusal(model: "m", effort: nil, permissionMode: "auto", catalog: list,
+                                             agent: .claudeCode) == "M doesn't support Auto mode. Use default or acceptEdits.")
+        #expect(AgentComposerOptions.refusal(model: "m", effort: nil, permissionMode: "auto", catalog: list,
+                                             agent: .codex) == nil)
+        #expect(AgentComposerOptions.refusal(model: "m", effort: "high", permissionMode: "auto", catalog: list,
+                                             agent: .codex)?.contains("doesn't support effort high") == true)
     }
 
     @Test("get-agent-options offers a Codex session Codex's levels and Auto, with no model list")
