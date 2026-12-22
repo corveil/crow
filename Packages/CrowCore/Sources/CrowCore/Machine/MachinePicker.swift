@@ -391,13 +391,16 @@ public struct MachinePick: Sendable, Equatable {
         return "No machine can take it: " + (reasons.isEmpty ? "none registered" : reasons.joined(separator: ", "))
     }
 
-    /// The best machine was passed over only because its dispatch opt-in is
-    /// unknown (``unconfirmedBest``). `crow dispatch --host auto` then leaves
-    /// the run to Corveil's own routing (the first opted-in machine to poll
-    /// takes it), as it did before the picker, rather than pinning it to the
-    /// next best, so turning the trial on never takes away a machine `auto`
-    /// reached before. A Manager can't be left to Corveil: Automatic keeps
-    /// it to ``chosen``, and the dialog says which machine it passed over.
+    /// The best machine, or one with no fresh sample that might be, was
+    /// passed over only because its dispatch opt-in is unknown
+    /// (``unconfirmedBest``). `crow dispatch --host auto` then leaves the run
+    /// to Corveil's own routing (the first opted-in machine to poll takes
+    /// it), as it did before the picker, rather than pinning it to the next
+    /// best. So turning the trial on takes a run away from a machine `auto`
+    /// reached before only when the picker rules that machine out (busy, low
+    /// memory, Manual only) or ranks a machine that can take the run above
+    /// it. A Manager can't be left to Corveil: Automatic keeps it to
+    /// ``chosen``, and the dialog says which machine it passed over.
     public var leftToCorveil: Bool { unconfirmedBest != nil }
 }
 
