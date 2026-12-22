@@ -386,6 +386,8 @@ function agentResultHunk(h) {
   };
 }
 
+// item → Map(reader → its diff): the same item reads differently by harness
+// (an item the Inbox draws for one session, the view for another).
 const agentDiffCache = new WeakMap();
 
 // A file change's diff: { path, change: create | update | write | delete,
@@ -400,9 +402,15 @@ const agentDiffCache = new WeakMap();
 // for agentToolReader.
 function agentFileDiff(item, harness) {
   if (!item || typeof item !== 'object') return null;
-  if (agentDiffCache.has(item)) return agentDiffCache.get(item);
-  const diff = agentBuildFileDiff(item, agentToolReader(harness));
-  agentDiffCache.set(item, diff);
+  const reader = agentToolReader(harness);
+  let byReader = agentDiffCache.get(item);
+  if (!byReader) {
+    byReader = new Map();
+    agentDiffCache.set(item, byReader);
+  }
+  if (byReader.has(reader)) return byReader.get(reader);
+  const diff = agentBuildFileDiff(item, reader);
+  byReader.set(reader, diff);
   return diff;
 }
 

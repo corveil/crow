@@ -156,7 +156,10 @@ enum AgentEventsRPC {
     /// never in the main thread's page, and the view reads the call's input
     /// and its subagent from them. Room for them is kept whether or not the
     /// page holds them, up to a quarter of the frame, a request's own call
-    /// before the calls above it.
+    /// before the calls above it. `usage_total` is what every turn of the
+    /// session used (crow#1873), on the newest page only: the SDK view's
+    /// header shows the session's tokens, and whether its harness reports a
+    /// cost, whatever page is loaded.
     static func fit(_ snapshot: AgentSessionSnapshot, frameBytes: Int, keepOne: Bool) -> [String: JSONValue] {
         let items = snapshot.items.map(json)
         let sizes = items.map { encodedSize($0) + 1 }
@@ -180,6 +183,7 @@ enum AgentEventsRPC {
             "tasks": .array(snapshot.tasks.map(taskJSON)),
             "thread_id": snapshot.threadID.map { .string($0) } ?? .null,
             "request_items": .array([]),
+            "usage_total": snapshot.usageTotal.map(usageJSON) ?? .null,
         ]
         // Counted in the envelope below, unless it alone would crowd out the
         // items.
@@ -225,6 +229,15 @@ enum AgentEventsRPC {
             shape["before_ordinal"] = .int(Int(next))
         }
         return shape
+    }
+
+    /// A session's usage total: `{tokens, cost_reported, cost_missing}`.
+    static func usageJSON(_ usage: AgentSessionUsageTotal) -> JSONValue {
+        .object([
+            "tokens": .int(Int(usage.tokens)),
+            "cost_reported": .bool(usage.costReported),
+            "cost_missing": .bool(usage.costMissing),
+        ])
     }
 
     /// Any contract value as JSON.

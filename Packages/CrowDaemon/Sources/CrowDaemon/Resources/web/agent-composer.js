@@ -361,7 +361,11 @@ function agentComposerRenderQueue(state, s) {
   const entries = (q && Array.isArray(q.entries)) ? q.entries : [];
   // An empty queue shows nothing, paused or not: there's nothing to send.
   const paused = !!(q && q.paused) && entries.length > 0;
-  const sig = JSON.stringify([paused, entries.map((e) => [e.id, e.text, e.attachments])]);
+  // crowd's Send now steers an entry into a running turn (AgentMessageQueue
+  // `sendNow`): a harness that can't steer (crow#1873) gets it only between
+  // turns, when it starts one.
+  const sendNow = !agentComposerTurnRunning(agentView, s) || agentCan(agentView, 'turns', 'supports_active_steering');
+  const sig = JSON.stringify([paused, sendNow, entries.map((e) => [e.id, e.text, e.attachments])]);
   if (state.sigs.queue === sig) return;
   state.sigs.queue = sig;
   box.textContent = '';
@@ -370,10 +374,12 @@ function agentComposerRenderQueue(state, s) {
   if (paused) {
     const head = el('div', 'agent-queue-paused');
     head.appendChild(el('span', 'agent-queue-paused-label', 'Queue paused'));
-    const next = el('button', 'agent-queue-btn agent-queue-send-next', 'Send next');
-    next.type = 'button';
-    next.onclick = () => agentComposerQueueAction('queue-send-now', null);
-    head.appendChild(next);
+    if (sendNow) {
+      const next = el('button', 'agent-queue-btn agent-queue-send-next', 'Send next');
+      next.type = 'button';
+      next.onclick = () => agentComposerQueueAction('queue-send-now', null);
+      head.appendChild(next);
+    }
     box.appendChild(head);
   }
   entries.forEach((entry, i) => {
@@ -391,7 +397,7 @@ function agentComposerRenderQueue(state, s) {
       b.onclick = fn;
       actions.appendChild(b);
     };
-    btn('Send now', 'agent-queue-send-now', () => agentComposerQueueAction('queue-send-now', entry.id));
+    if (sendNow) btn('Send now', 'agent-queue-send-now', () => agentComposerQueueAction('queue-send-now', entry.id));
     btn('Edit in the composer', 'agent-queue-edit', () => agentComposerQueueEdit(entry.id));
     btn('Remove from queue', 'agent-queue-remove', () => agentComposerQueueAction('queue-remove', entry.id));
     row.appendChild(actions);
@@ -1071,9 +1077,13 @@ function agentComposerRemoveAttachment(sessionId, key) {
 }
 
 // Upload each file to the session's artifact folder, showing it at once.
+// Every route that attaches comes here (the picker, a paste or a drop on the
+// composer, a paste anywhere on the page, composer-focus.js), so a harness
+// that takes no images as content (crow#1873) gets none by any of them.
 async function agentComposerAddFiles(files) {
   const state = agentComposerOpenState;
   if (!state) return;
+  if (!agentComposerTakesFiles(agentView)) return;
   const sessionId = state.sessionId;
   const held = agentComposerFor(sessionId);
   const failures = [];

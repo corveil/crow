@@ -338,8 +338,9 @@ function buildHeader(root, s) {
 // strip a `This week` label so it isn't read as a lifetime total (CROW-1439).
 //
 // An SDK session whose harness reports no cost (Codex's turns carry usage but
-// no `cost_usd`, crow#1873) shows no "Est. cost": its tokens, from its turns
-// when there's no analytics, and its context window, as the composer's meter
+// no `cost_usd`, crow#1873) shows no "Est. cost": its tokens, from what all
+// its turns used when there's no analytics (none when the view can't tell
+// the whole session's), and its context window, as the composer's meter
 // reads it (agent-view.js agentSessionUsage).
 function renderSessionAnalyticsStrip(s, root) {
   const a = liveFor(s.id).analytics;
@@ -348,9 +349,9 @@ function renderSessionAnalyticsStrip(s, root) {
   if (!a && !noCost) return;
   const strip = el('div', 'analytics-strip');
   if (!a) {
-    strip.appendChild(statChipEl('Tokens', fmtCount(usage.tokens)));
+    if (typeof usage.tokens === 'number') strip.appendChild(statChipEl('Tokens', fmtCount(usage.tokens)));
     appendContextChip(strip, usage.context);
-    root.appendChild(strip);
+    if (strip.children.length) root.appendChild(strip);
     return;
   }
   if (a.weekStartMillis != null) {

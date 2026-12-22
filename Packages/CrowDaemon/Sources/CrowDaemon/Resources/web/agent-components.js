@@ -17,7 +17,9 @@
 //     `send`, with a command id. Idle, it starts a turn. While a turn runs it
 //     queues, the default (crow#1638): a card can be several steps old, so a
 //     plain click never cuts into the agent's work. ⌘/Ctrl-click steers it
-//     in instead, unless a request is open. That is the reverse of the
+//     in instead, unless a request is open. A harness that can't steer, or
+//     has no queue, gets the mode it has, and one with neither gets nothing
+//     until the turn ends (crow#1873). That is the reverse of the
 //     composer, whose Send steers and ⌘/Ctrl-Send queues: on both the
 //     modifier picks the control's other mode, so it means opposite things on
 //     the two, and each button's hint says what its own does. The button
@@ -126,14 +128,21 @@ function agentComponentCollapse(rows) {
   return rows.filter((r, i) => !(r.superseded && keyOf(r) != null && keyOf(rows[i + 1]) === keyOf(r)));
 }
 
-// What a click does now: 'start' a turn, 'queue' (⌘/Ctrl-click steers), or
-// 'queue-only' while a request is open.
+// What a click does now: 'start' a turn; while one runs, 'queue' (⌘/Ctrl-
+// click steers), 'queue-only' while a request is open, 'queue-no-steer' when
+// the harness can't steer, 'steer-only' when it has no queue, or 'wait' when
+// it can do neither (crow#1873): the button waits for the turn to end. The
+// composer's rule decides (agent-composer.js `agentComposerRunningMode`).
 function agentComponentMode() {
   const view = typeof agentView !== 'undefined' ? agentView : null;
   if (!view || typeof agentComposerTurnRunning !== 'function') return 'start';
   const s = agentComposerRow(view.sessionId);
   if (!agentComposerTurnRunning(view, s)) return 'start';
-  return agentComposerRequestPending(view, s) ? 'queue-only' : 'queue';
+  const plain = agentComposerRunningMode(view, s, true);
+  if (!plain) return 'wait';
+  if (plain === 'steer') return 'steer-only';
+  if (agentComposerRunningMode(view, s, false) === 'steer') return 'queue';
+  return agentComposerRequestPending(view, s) ? 'queue-only' : 'queue-no-steer';
 }
 
 function agentComponentClickKey(item, slot) {
@@ -223,6 +232,12 @@ function agentComponentButton(row, button, slot) {
   let hint = '';
   if (mode === 'queue') hint = 'Queues until the agent is free; ' + mod + '-click to steer it in now';
   else if (mode === 'queue-only') hint = 'Queues until the turn ends: the agent waits on a request';
+  else if (mode === 'queue-no-steer') hint = 'Queues until the turn ends: this agent can\'t take a message mid-turn';
+  else if (mode === 'steer-only') hint = 'Steers it into the agent\'s work now';
+  else if (mode === 'wait') {
+    hint = 'Can be sent once the turn ends: this agent can\'t take a message mid-turn';
+    b.disabled = true;
+  }
   b.title = hint ? message + '\n\n' + hint : message;
   b.addEventListener('click', (ev) => agentComponentClick(row.item, message, slot, b, ev));
   return b;
@@ -255,19 +270,22 @@ async function agentComponentClick(item, message, slot, node, ev) {
   if (!view || !message.trim()) return;
   const key = agentComponentClickKey(item, slot);
   if (agentComponentClicks.has(key) || node.disabled) return;
-  agentComponentSetClick(key, 'sending');
-  node.disabled = true;
-  node.textContent = AGENT_COMPONENT_STATE_LABELS.sending;
-  scheduleAgentRender();
   const s = agentComposerRow(view.sessionId);
   const params = { session_id: view.sessionId, text: message, raw: true, command_id: agentComposerNewId() };
   if (agentComposerTurnRunning(view, s)) {
     // Queue is the default; ⌘/Ctrl picks the other mode, steer, while the
     // agent is free to take it. (The composer's Send is the other way round:
-    // steer by default, ⌘/Ctrl to queue.)
-    const steer = !!(ev && (ev.metaKey || ev.ctrlKey)) && !agentComposerRequestPending(view, s);
-    params.mode = steer ? 'steer' : 'queue';
+    // steer by default, ⌘/Ctrl to queue.) The composer's rule decides, so a
+    // harness that can't steer, or has no queue, gets the one it has, and
+    // one with neither gets nothing until the turn ends (crow#1873).
+    const mode = agentComposerRunningMode(view, s, !(ev && (ev.metaKey || ev.ctrlKey)));
+    if (!mode) return;
+    params.mode = mode;
   }
+  agentComponentSetClick(key, 'sending');
+  node.disabled = true;
+  node.textContent = AGENT_COMPONENT_STATE_LABELS.sending;
+  scheduleAgentRender();
   let result = null;
   try {
     result = await rpc('send', params);

@@ -24,8 +24,13 @@ const { loadClientSource, WEB } = require('./load-client');
 //     a permission as JSON, no plan card, and no decline-with-feedback when
 //     the request takes none;
 //   - capabilities: Steer hidden (Queue) without active steering, no Send
-//     mid-turn with neither, no attach button without images;
+//     mid-turn with neither, no attach button without images; and every
+//     other route the same: a paste anywhere on the page, the attach sink,
+//     Send now and Send next, a component's buttons;
 //   - the header: Tokens and Context, never "Est. cost", without `cost_usd`;
+//     Tokens is the session's total (`usage_total`), whatever page is
+//     loaded, and no partial sum without one;
+//   - one item read for two harnesses keeps a diff for each;
 //   - the runtime pill follows crowd's `runtime_switchable`.
 const epilogue = `
 ;globalThis.__t = {
@@ -35,6 +40,8 @@ const epilogue = `
   agentRequestTitle: (r, i, h) => agentRequestTitle(r, i, h),
   agentRequestDetails: (r, i, h) => agentRequestDetails(r, i, h),
   agentTypedToolKind: (i, h) => agentTypedToolKind(i, h),
+  agentFileDiff: (i, h) => agentFileDiff(i, h),
+  agentComposerAddFiles: (f) => agentComposerAddFiles(f),
   agentSessionUsage: (id) => agentSessionUsage(id),
   renderSessionAnalyticsStrip: (s, root) => renderSessionAnalyticsStrip(s, root),
   runtimeSwitchOffered: (s) => runtimeSwitchOffered(s),
@@ -120,12 +127,19 @@ function load(sessionId, rowPatch) {
   window.matchMedia = () => ({ matches: false, addListener() {}, addEventListener() {} });
   window.HTMLElement.prototype.scrollIntoView = function () {};
   Object.defineProperty(window.navigator, 'platform', { value: 'MacIntel', configurable: true });
+  // An attachment's upload: recorded, and stored under its own name.
+  const uploads = [];
+  window.fetch = async (url, init) => {
+    if (String(url).startsWith('/artifacts/')) uploads.push(url);
+    return { ok: true, status: 200, json: async () => ({ name: decodeURIComponent(init.headers['X-Filename']) }) };
+  };
   const ctx = dom.getInternalVMContext();
   try { vm.runInContext(loadClientSource() + epilogue, ctx, { filename: 'client.js' }); }
   catch (e) { console.log('[load warn]', e.message); }
   const T = ctx.__t;
   if (!T) { console.log('FATAL: epilogue did not run'); process.exit(2); }
   T.stub();
+  T.uploads = uploads;
   T.window = window;
   T.doc = window.document;
   T.flushFrames = () => { while (frames.length) frames.shift()(); };
@@ -180,6 +194,12 @@ function live(stream, e) {
   stream.awaiting = false;
   if (e.type === 'item.upserted') stream.items.set(e.payload.item_id, e.payload);
   stream.handlers.onEvent(e, stream);
+}
+function snapshot(stream, snap) {
+  stream.awaiting = true;
+  stream.handlers.onSnapshot(snap, stream);
+  stream.awaiting = false;
+  stream.handlers.onSync(stream);
 }
 
 // Opens a session on `events` (a golden, or part of one).
@@ -282,6 +302,15 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     live(T.stream(), ev(events[0].session_id, 'item.upserted', moved));
     T.flushFrames();
     eq('a move reads Moved from to', text(summary(rowOf(T, 'item:codex:t:moved'))), 'Moved src/routes.ts to src/paths.ts +1 −2');
+
+    // One item read for two harnesses (the Inbox draws a card for a session
+    // the view isn't on): each reads it its own way, whichever came first.
+    // Codex's `kind: delete` is a deletion; Claude's reader has no such
+    // input, so the same item is an update there.
+    const both = Object.assign({}, gone);
+    eq('Claude\'s reader reads the deletion as an update', T.agentFileDiff(both, 'claude').change, 'update');
+    eq('Codex\'s, on the same item, as a deletion', T.agentFileDiff(both, 'codex').change, 'delete');
+    eq('and Claude\'s still reads its own', T.agentFileDiff(both, 'claude').change, 'update');
   }
 
   // -------------------------------------------------------------------------
@@ -447,6 +476,84 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     await settle();
     check('and a pasted image isn\'t taken', !paste.defaultPrevented && T2.$('#agent-attachments').hidden);
   }
+  {
+    // Every other route follows the capabilities too (crow#1873 review): a
+    // paste anywhere on the page, the attach sink itself, the queue's Send
+    // now, and a component's buttons.
+    const events = golden('codex-command');
+    const upto = events.findIndex((e) => e.type === 'turn.started');
+    const pasteOnPage = (T) => {
+      if (T.doc.activeElement && T.doc.activeElement.blur) T.doc.activeElement.blur();
+      const file = new T.window.File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shot.png', { type: 'image/png' });
+      const paste = new T.window.Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(paste, 'clipboardData', { value: { files: [file], items: [], types: ['Files'], getData: () => '' } });
+      T.doc.body.dispatchEvent(paste);
+      return { paste, file };
+    };
+    const T = await open(withCapabilities(events.slice(0, upto + 1), { input: { images_as_content_blocks: false } }));
+    const page = pasteOnPage(T);
+    await settle();
+    check('a paste on the page attaches nothing without images',
+      !page.paste.defaultPrevented && T.$('#agent-attachments').hidden && T.uploads.length === 0);
+    await T.agentComposerAddFiles([page.file]);
+    T.agentComposerRender();
+    check('nor does the attach sink, whatever calls it', T.$('#agent-attachments').hidden && T.uploads.length === 0);
+    const T2 = await open(events.slice(0, upto + 1));
+    const page2 = pasteOnPage(T2);
+    await settle();
+    T2.agentComposerRender();
+    check('with images, the same paste uploads and attaches',
+      page2.paste.defaultPrevented && T2.uploads.length === 1 && !T2.$('#agent-attachments').hidden);
+  }
+  {
+    const events = golden('codex-command');
+    const upto = events.findIndex((e) => e.type === 'turn.started');
+    const s = events[0].session_id;
+    const turn = events[upto].payload.turn_id;
+    const component = ev(s, 'item.upserted', { item_id: 'item:codex:t:card#component', turn_id: turn, kind: 'component',
+      status: 'completed', component: { key: 'lint', title: 'Lint', buttons: [
+        { label: 'Fix', message: 'Fix the lint errors.' }, { label: 'Skip', message: 'Skip the lint errors.' }] } });
+    const button = (T, label) => T.$$('#agent-log .agent-component-btn').find((b) => b.textContent === label);
+    const queued = { paused: false, pause_reason: null, entries: [{ id: 'q1', text: 'also run the tests', attachments: [] }] };
+    const withQueue = (T, q) => { T.sessions[0].agent_queue = q; T.agentComposerRender(); };
+
+    const T = await open(withCapabilities(events.slice(0, upto + 1), { turns: { supports_active_steering: false } }));
+    withQueue(T, queued);
+    check('without active steering, no Send now mid-turn', !T.$('#agent-queue .agent-queue-send-now') && !!T.$('#agent-queue .agent-queue-edit'));
+    withQueue(T, Object.assign({}, queued, { paused: true, pause_reason: 'stopped' }));
+    check('nor Send next on a paused queue', !T.$('#agent-queue .agent-queue-send-next'));
+    live(T.stream(), component);
+    T.flushFrames();
+    check('a component\'s hint offers no steer', /can't take a message mid-turn/.test(button(T, 'Fix').title) && !/to steer/.test(button(T, 'Fix').title));
+    T.click(button(T, 'Fix'), { metaKey: true });
+    await settle();
+    eq('and ⌘-click queues', T.called('send').map((c) => c.params.mode), ['queue']);
+    live(T.stream(), ev(s, 'turn.completed', { turn_id: turn, status: 'completed', duration_ms: 900,
+      usage: { total_input_tokens: 10, output_tokens: 1 } }));
+    T.agentComposerRender();
+    check('between turns, Send next and Send now are back', !!T.$('#agent-queue .agent-queue-send-next')
+      && (withQueue(T, queued), !!T.$('#agent-queue .agent-queue-send-now')));
+
+    const T2 = await open(withCapabilities(events.slice(0, upto + 1),
+      { turns: { supports_active_steering: false, supports_queued_messages: false } }));
+    live(T2.stream(), component);
+    T2.flushFrames();
+    check('with neither, a component\'s buttons wait for the turn to end', button(T2, 'Fix').disabled
+      && /once the turn ends/.test(button(T2, 'Fix').title));
+    T2.click(button(T2, 'Skip'));
+    await settle();
+    eq('and a click sends nothing', T2.called('send').length, 0);
+
+    const T3 = await open(events.slice(0, upto + 1));
+    withQueue(T3, queued);
+    check('with Codex\'s own capabilities, Send now shows mid-turn', !!T3.$('#agent-queue .agent-queue-send-now'));
+    live(T3.stream(), component);
+    T3.flushFrames();
+    T3.click(button(T3, 'Fix'), { metaKey: true });
+    T3.click(button(T3, 'Skip'));
+    await settle();
+    eq('and ⌘-click steers, a plain click queues', T3.called('send').map((c) => c.params.mode), ['steer', 'queue']);
+  }
 
   // -------------------------------------------------------------------------
   console.log('\nThe header: tokens and context, no cost chip:');
@@ -482,6 +589,58 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     T.renderSessionAnalyticsStrip(s, root);
     check('Claude\'s turns carry cost_usd, so Est. cost stays', /Est\. cost/.test(text(root)));
     eq('and its view knows its harness', T.agentView.harness, 'claude');
+  }
+  {
+    // A long session opens on its newest page: Tokens is the session's
+    // total, whatever page is loaded (crow#1873 review).
+    const id = 'C0DEC0DE-0000-4000-8000-000000001873';
+    const turnRow = (n, input, output) => ({ turn_id: 'turn:codex:' + n, status: 'completed', ordinal: n,
+      user_item_id: null, usage: { total_input_tokens: input, output_tokens: output }, duration_ms: 900 });
+    const itemRow = (n) => ({ item: { item_id: 'item:codex:' + n, turn_id: 'turn:codex:' + n, kind: 'assistant_message',
+      status: 'completed', text: 'Reply ' + n }, ordinal: n, updated_session_seq: n });
+    const newest = (total) => Object.assign({ items: [itemRow(3)], turns: [turnRow(3, 3000, 300)], open_requests: [], tasks: [],
+      has_more_before: true, before_ordinal: 3, snapshot_session_seq: 30, thread_id: 'main', status: { harness: 'codex' } },
+    total ? { usage_total: total } : {});
+    const older = { items: [itemRow(1), itemRow(2)], turns: [turnRow(1, 1000, 100), turnRow(2, 2000, 200)], open_requests: [],
+      tasks: [], has_more_before: false, before_ordinal: null, snapshot_session_seq: 31, thread_id: 'main' };
+    const tokensChip = (T) => {
+      const root = T.doc.createElement('div');
+      T.renderSessionAnalyticsStrip(T.sessions[0], root);
+      const chip = [...root.querySelectorAll('.score-chip')].find((c) => /Tokens/.test(c.textContent));
+      return chip ? text(chip.querySelector('.score-chip-value')) : null;
+    };
+
+    const T = load(id);
+    T.server['get-agent-snapshot'] = () => older;
+    await T.selectSession(id);
+    await settle();
+    snapshot(T.stream(), newest({ tokens: 6600, cost_reported: false, cost_missing: true }));
+    eq('a page of the newest turn reads the session\'s total', T.agentSessionUsage(id).tokens, 6600);
+    eq('and the header shows it', tokensChip(T), '6.6K');
+    live(T.stream(), ev(id, 'turn.started', { turn_id: 'turn:codex:4', status: 'running' }));
+    live(T.stream(), ev(id, 'turn.completed', { turn_id: 'turn:codex:4', status: 'completed', duration_ms: 800,
+      usage: { total_input_tokens: 4000, output_tokens: 400 } }));
+    eq('a turn that completes live adds what it used', T.agentSessionUsage(id).tokens, 11000);
+    T.flushFrames();
+    await settle();
+    eq('paging back fetched the older turns', T.called('get-agent-snapshot').length, 1);
+    check('and holds them', T.agentView.turns.has('turn:codex:1'));
+    eq('which the total already counts', T.agentSessionUsage(id).tokens, 11000);
+    snapshot(T.stream(), Object.assign(newest({ tokens: 11000, cost_reported: false, cost_missing: true }),
+      { items: [itemRow(4)], turns: [turnRow(4, 4000, 400)], snapshot_session_seq: 40 }));
+    eq('a later snapshot\'s total replaces it', T.agentSessionUsage(id).tokens, 11000);
+
+    // A crowd that sends no total: the turns held are part of the session,
+    // so no Tokens chip, until the whole conversation is loaded.
+    const T2 = load(id);
+    T2.server['get-agent-snapshot'] = () => older;
+    await T2.selectSession(id);
+    await settle();
+    snapshot(T2.stream(), newest(null));
+    eq('without a total, a page\'s sum isn\'t presented as one', [T2.agentSessionUsage(id).tokens, tokensChip(T2)], [null, null]);
+    T2.flushFrames();
+    await settle();
+    eq('once every page is loaded, it is the sum', [T2.agentSessionUsage(id).tokens, tokensChip(T2)], [6600, '6.6K']);
   }
 
   // -------------------------------------------------------------------------

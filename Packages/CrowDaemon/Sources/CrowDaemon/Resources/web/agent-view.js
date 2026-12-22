@@ -163,6 +163,11 @@ function newAgentViewState(sessionId) {
     // a runner has started the conversation.
     harness: null,
     capabilities: null,
+    // The snapshot's `usage_total` ({ tokens, costReported, costMissing }),
+    // and turn_id → the tokens it counted that turn at (crow#1873,
+    // `agentSessionUsage`). Null from a crowd that sends none.
+    usageTotal: null,
+    usageCounted: new Map(),
   };
 }
 
@@ -212,19 +217,30 @@ function agentCan(view, group, flag) {
 // turn completed with usage and no `cost_usd`, as Codex's do (one stopped or
 // failed can lack it from Claude too, so only `completed` counts). Null
 // unless the view is open on the session and synced.
+//
+// `tokens` is the whole session's, whatever page of turns is loaded: the
+// snapshot's `usage_total`, read by crowd from every turn, plus what each
+// turn held has used since (`agentUsageDelta`). Without that total (a crowd
+// older than crow#1873, or a stream that only replayed), the turns held are
+// summed when they are the whole conversation; else `tokens` is null, and
+// the header leaves it out rather than show part of it as the total.
 function agentSessionUsage(sessionId) {
   const view = agentView;
   if (!view || view.sessionId !== sessionId || !view.synced) return null;
-  let tokens = 0;
-  let costReported = false;
-  let costMissing = false;
-  for (const t of view.turns.values()) {
-    const u = t && t.usage;
-    if (u && typeof u === 'object') {
-      tokens += (Number(u.total_input_tokens) || 0) + (Number(u.output_tokens) || 0);
-    }
+  const base = view.usageTotal;
+  let tokens = base ? base.tokens : 0;
+  let costReported = !!(base && base.costReported);
+  let costMissing = !!(base && base.costMissing);
+  for (const [id, t] of view.turns) {
+    tokens += base ? agentUsageDelta(view, id, t) : agentTurnTokens(t);
     if (typeof t.cost_usd === 'number') costReported = true;
-    else if (u && !t.imported && t.status === 'completed') costMissing = true;
+    else if (t.usage && !t.imported && t.status === 'completed') costMissing = true;
+  }
+  if (!base) {
+    // No snapshot means the stream replayed from the session's start; a
+    // snapshot's page with older items left means part of it.
+    const main = view.pages && view.pages.get('main');
+    if (main && main.more) tokens = null;
   }
   const s = sessions.find((x) => x.id === sessionId) || {};
   const held = typeof agentComposerOpenState !== 'undefined' && agentComposerOpenState
@@ -234,6 +250,31 @@ function agentSessionUsage(sessionId) {
     ? { used_tokens: ctx.used_tokens, window_tokens: typeof ctx.window_tokens === 'number' ? ctx.window_tokens : null }
     : null;
   return { tokens, context, costReported, costMissing };
+}
+
+// What a turn used: its input and output tokens, 0 before it reports usage.
+function agentTurnTokens(t) {
+  const u = t && t.usage;
+  if (!u || typeof u !== 'object') return 0;
+  return (Number(u.total_input_tokens) || 0) + (Number(u.output_tokens) || 0);
+}
+
+// What a turn used beyond what the snapshot's total already counts. Every
+// turn held when the snapshot came, and every one a page adds, counts in it
+// as it stood (`view.usageCounted`); a turn started since counts in full.
+function agentUsageDelta(view, id, t) {
+  const counted = view.usageCounted.get(id);
+  return agentTurnTokens(t) - (typeof counted === 'number' ? counted : 0);
+}
+
+// Takes a snapshot's `usage_total` (crow#1873): what every turn of the
+// session used up to it. The turns held now are all in it, as they stand.
+function agentTakeUsageTotal(view, total) {
+  view.usageTotal = total && typeof total === 'object' && typeof total.tokens === 'number'
+    ? { tokens: total.tokens, costReported: total.cost_reported === true, costMissing: total.cost_missing === true }
+    : null;
+  view.usageCounted = new Map();
+  for (const [id, t] of view.turns) view.usageCounted.set(id, agentTurnTokens(t));
 }
 
 function agentViewOpen() {
@@ -531,6 +572,8 @@ function agentOnSnapshot(view, snapshot) {
   for (const t of snap.turns || []) {
     if (t && t.turn_id) view.turns.set(t.turn_id, agentTurnFromRow(t));
   }
+  // What every turn used, the ones the page leaves out too (crow#1873).
+  agentTakeUsageTotal(view, snap.usage_total);
   for (const r of snap.open_requests || []) {
     const req = r && r.request ? r.request : r;
     if (req && req.request_id) view.requests.set(req.request_id, req);

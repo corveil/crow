@@ -837,6 +837,71 @@ import Testing
         #expect(!rest.hasMoreBefore)
     }
 
+    /// Turns, each a prompt and a reply: `(status, usage, cost, imported)`
+    /// as the turn's `turn.completed` reports them, or no usage for a turn
+    /// still running.
+    static func usageTurns(
+        _ session: UUID, _ turns: [(AgentRunStatus, (Int, Int)?, Double?, Bool)]
+    ) -> [AgentEventInput] {
+        let at = "2026-12-22T18:00:00.000Z"
+        var events: [AgentRuntimeEvent] = []
+        for (index, turn) in turns.enumerated() {
+            let id = "turn:\(index + 1)"
+            let imported: Bool? = turn.3 ? true : nil
+            events.append(AgentRuntimeEvent(sessionID: session, at: at, body: .turnStarted(
+                AgentRuntimeTurnStarted(turnID: id, status: .running, userItemID: "user:\(index + 1)", imported: imported))))
+            for (item, kind) in [("user", AgentItemKind.userMessage), ("reply", .assistantMessage)] {
+                events.append(AgentRuntimeEvent(sessionID: session, at: at, body: .itemUpserted(AgentRuntimeItem(
+                    itemID: "\(item):\(index + 1)", turnID: id, kind: kind, status: .completed, text: item))))
+            }
+            guard let usage = turn.1 else { continue }
+            events.append(AgentRuntimeEvent(sessionID: session, at: at, body: .turnCompleted(AgentRuntimeTurnCompleted(
+                turnID: id, status: turn.0, usage: AgentRuntimeTurnUsage(totalInputTokens: usage.0, outputTokens: usage.1),
+                durationMs: 1_000, costUSD: turn.2, imported: imported))))
+        }
+        return events.enumerated().map { AgentEventInput(eventID: "crowd:usage:\($0.offset)", event: $0.element) }
+    }
+
+    /// crow#1873: the newest page carries what every turn used, not just the
+    /// page's turns, so the SDK view's header shows the session's tokens
+    /// whatever page is loaded. An older page leaves it out.
+    @Test func theNewestPageCarriesEveryTurnsUsage() async throws {
+        let store = try AgentEventStore.inMemory()
+        try await store.append(session: Self.session, events: Self.usageTurns(Self.session, [
+            (.completed, (1_000, 100), 0.02, false),
+            (.completed, (2_000, 200), nil, false),
+            (.completed, (3_000, 300), nil, false),
+        ]))
+        let newest = try await store.snapshot(session: Self.session, itemLimit: 2)
+        #expect(newest.hasMoreBefore)
+        #expect(newest.turns.map(\.turnID) == ["turn:3"])
+        #expect(newest.usageTotal == AgentSessionUsageTotal(tokens: 6_600, costReported: true, costMissing: true))
+        let older = try await store.snapshot(session: Self.session, itemLimit: 2, beforeOrdinal: newest.items[0].ordinal)
+        #expect(older.usageTotal == nil)
+        // A subagent's thread's newest page carries it too: turns are the
+        // session's.
+        #expect(try await store.snapshot(session: Self.session, thread: nil, itemLimit: 1).usageTotal?.tokens == 6_600)
+    }
+
+    /// crow#1873: only a completed turn of this session's own with usage and
+    /// no cost says the harness reports none. One read back from the
+    /// transcript, one stopped or failed (Claude's can lack a cost), and one
+    /// still running don't.
+    @Test func aTurnWithoutACostCountsAsMissingOnlyWhenItCompletedHere() async throws {
+        let store = try AgentEventStore.inMemory()
+        try await store.append(session: Self.session, events: Self.usageTurns(Self.session, [
+            (.completed, (1_000, 100), nil, true),
+            (.interrupted, (2_000, 200), nil, false),
+            (.failed, (3_000, 300), nil, false),
+            (.running, nil, nil, false),
+        ]))
+        let snapshot = try await store.snapshot(session: Self.session)
+        #expect(snapshot.usageTotal == AgentSessionUsageTotal(tokens: 6_600, costReported: false, costMissing: false))
+
+        let empty = try await store.snapshot(session: UUID())
+        #expect(empty.usageTotal == AgentSessionUsageTotal(tokens: 0, costReported: false, costMissing: false))
+    }
+
     /// crow#1732: a subagent's thread pages back on its own, newest first,
     /// until its start.
     @Test func aSubagentsThreadPagesBackUntilItsStart() async throws {

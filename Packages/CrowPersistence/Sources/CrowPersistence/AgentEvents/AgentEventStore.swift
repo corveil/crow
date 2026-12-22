@@ -553,7 +553,8 @@ public actor AgentEventStore {
                     sessionID: session, status: status, openRequests: open.map(\.request), items: items,
                     turns: turns, hasMoreBefore: hasMore, snapshotSessionSeq: marks.highWater,
                     prunedThrough: marks.prunedThrough, taskList: taskList, tasks: tasks, threadID: thread,
-                    requestItems: requestItems)
+                    requestItems: requestItems,
+                    usageTotal: beforeOrdinal == nil ? try readUsageTotal(db, session) : nil)
             }
         }
     }
@@ -1086,6 +1087,20 @@ public actor AgentEventStore {
         try db.first(
             "SELECT payload_json FROM agent_turns WHERE session_id = ? AND turn_id = ?",
             [.text(session.uuidString), .text(turnID)]) { try decode(AgentTurnProjection.self, $0.text(0)) }
+    }
+
+    /// What every turn of the session used (crow#1873), from the columns
+    /// `turn.completed`'s usage and cost fill.
+    private func readUsageTotal(_ db: SQLiteConnection, _ session: UUID) throws -> AgentSessionUsageTotal {
+        try db.first("""
+            SELECT COALESCE(SUM(COALESCE(total_input_tokens, 0) + COALESCE(output_tokens, 0)), 0),
+                   COALESCE(MAX(cost_usd IS NOT NULL), 0),
+                   COALESCE(MAX(cost_usd IS NULL AND total_input_tokens IS NOT NULL AND status = ?
+                       AND COALESCE(json_extract(payload_json, '$.imported'), 0) = 0), 0)
+            FROM agent_turns WHERE session_id = ?
+            """, [.text(AgentRunStatus.completed.rawValue), .text(session.uuidString)]) { row in
+            AgentSessionUsageTotal(tokens: row.int(0), costReported: row.int(1) != 0, costMissing: row.int(2) != 0)
+        } ?? AgentSessionUsageTotal(tokens: 0, costReported: false, costMissing: false)
     }
 
     private func readStatus(_ db: SQLiteConnection, _ session: UUID) throws -> StatusRow? {

@@ -208,6 +208,30 @@ public struct AgentSessionSnapshot: Sendable, Equatable {
     /// `beforeOrdinal`). Their turns are in `turns`, and the tasks they
     /// launched in `tasks`.
     public var requestItems: [AgentItemProjection] = []
+    /// What every turn of the session used, read from all its turns, not
+    /// just the page's (crow#1873): the SDK view's header shows the session's
+    /// tokens without paging back to its first turn. Only on the newest page
+    /// (no `beforeOrdinal`).
+    public var usageTotal: AgentSessionUsageTotal? = nil
+}
+
+/// What every turn of a session used (crow#1873), as `turn.completed`
+/// reported it.
+public struct AgentSessionUsageTotal: Sendable, Equatable {
+    /// Each turn's `total_input_tokens` plus its `output_tokens`.
+    public var tokens: Int64
+    /// A turn carried `cost_usd`.
+    public var costReported: Bool
+    /// A turn completed with usage and no `cost_usd`, as Codex's do. A turn
+    /// read back from the transcript, or one stopped or failed, can lack it
+    /// from Claude too, so those don't count.
+    public var costMissing: Bool
+
+    public init(tokens: Int64, costReported: Bool, costMissing: Bool) {
+        self.tokens = tokens
+        self.costReported = costReported
+        self.costMissing = costMissing
+    }
 }
 
 /// What restart recovery (crow#1625) reads about one session, in one read

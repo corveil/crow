@@ -432,6 +432,46 @@ struct AgentEventHubTests {
         await temp.cleanUp()
     }
 
+    @Test("a snapshot carries what every turn used, even the turns it leaves out to fit (crow#1873)")
+    @MainActor
+    func snapshotCarriesTheSessionsUsage() async throws {
+        let temp = try TempStore()
+        let session = UUID()
+        let big = String(repeating: "y", count: 3_000)
+        var bodies: [AgentRuntimeEventBody] = []
+        for n in 1...4 {
+            bodies.append(.turnStarted(AgentRuntimeTurnStarted(turnID: "t\(n)", status: .running)))
+            bodies.append(.itemUpserted(AgentRuntimeItem(
+                itemID: "i\(n)", turnID: "t\(n)", kind: .assistantMessage, status: .completed, text: big)))
+            bodies.append(.turnCompleted(AgentRuntimeTurnCompleted(
+                turnID: "t\(n)", status: .completed,
+                usage: AgentRuntimeTurnUsage(totalInputTokens: 1_000 * n, outputTokens: 10 * n), durationMs: 500)))
+        }
+        try await Self.append(temp.store, session, bodies)
+        var limits = AgentEventHub.Limits()
+        limits.frameBytes = 10_000
+        let hub = AgentEventHub(store: temp.store, limits: limits)
+        let wire = Wire()
+        await Self.subscribe(hub, wire, connection: UUID(), session: session)
+        let snapshot = try #require(wire.result(id: 1)?["snapshot"]?.objectValue)
+        #expect(snapshot["has_more_before"]?.boolValue == true)
+        let turns = (snapshot["turns"]?.arrayValue ?? []).compactMap { $0.objectValue?["turn_id"]?.stringValue }
+        #expect(!turns.contains("t1"), "the page leaves the first turn out")
+        let usage = try #require(snapshot["usage_total"]?.objectValue)
+        #expect(usage["tokens"]?.intValue == 10_100)
+        #expect(usage["cost_reported"]?.boolValue == false)
+        #expect(usage["cost_missing"]?.boolValue == true)
+
+        // get-agent-snapshot: on the newest page, not an older one.
+        let appState = AppState()
+        appState.sessions = [Session(id: session, name: "sdk", kind: .work, agentRuntime: .sdk)]
+        let get = try #require(makeAgentEventsHandlers(store: temp.store, appState: appState)["get-agent-snapshot"])
+        let key = JSONValue.string(session.uuidString)
+        #expect(try await get(["session_id": key, "limit": .int(1)])["usage_total"]?.objectValue?["tokens"]?.intValue == 10_100)
+        #expect(try await get(["session_id": key, "before_ordinal": .int(2)])["usage_total"] == .null)
+        await temp.cleanUp()
+    }
+
     @Test("a snapshot carries each open request's call and the calls above it, wherever they sit (crow#1732)")
     @MainActor
     func snapshotCarriesTheOpenRequestsCalls() async throws {
