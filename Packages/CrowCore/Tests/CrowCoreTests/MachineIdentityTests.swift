@@ -165,6 +165,17 @@ struct MachineHeartbeatTests {
         #expect(out.capabilities.agentKinds.count == MachineHeartbeat.maxAgentKinds)
     }
 
+    @Test func theDispatchPollerAdvertisesWhatTheHeartbeatSends() {
+        // Corveil checks a dispatch claim against the last heartbeat, so the
+        // poller's caps must be the same lists, cut the same way.
+        let long = String(repeating: "a", count: MachineHeartbeat.maxWorkspaceNameBytes + 1)
+        let many = (0..<100).map { "ws\($0)" } + [long, " ws1 ", "ws1"]
+        let kinds = (0..<30).map { "agent\($0)" } + ["agent1"]
+        let out = MachineHeartbeat.normalized(body(workspaces: many, agents: kinds))
+        #expect(MachineHeartbeat.advertised(workspaces: many) == out.capabilities.workspaces)
+        #expect(MachineHeartbeat.advertised(agentKinds: kinds) == out.capabilities.agentKinds)
+    }
+
     @Test func anEntryOverCorveilsByteLimitIsLeftOutNotCut() throws {
         // Corveil 400s the whole heartbeat for one entry past its limit, which
         // counts UTF-8 bytes: 43 three-byte characters are 129.

@@ -194,9 +194,6 @@ public enum MachineHeartbeat {
     /// heartbeats instead of drawing a 400. An entry over its byte limit is
     /// left out, not shortened: a cut name would name no workspace.
     public static func normalized(_ body: MachineHeartbeatBody) -> MachineHeartbeatBody {
-        func list(_ values: [String], max: Int, maxBytes: Int) -> [String] {
-            Array(Set(trimmed(values).filter { $0.utf8.count <= maxBytes }).sorted().prefix(max))
-        }
         var out = body
         out.capabilities = .init(
             workspaces: list(body.capabilities.workspaces, max: maxWorkspaces, maxBytes: maxWorkspaceNameBytes),
@@ -207,6 +204,23 @@ public enum MachineHeartbeat {
                       kinds: list(d.kinds, max: MachineDispatchMode.allCases.count, maxBytes: maxAgentKindBytes))
             })
         return out
+    }
+
+    /// The workspaces a heartbeat names, as ``normalized(_:)`` cuts them.
+    /// Corveil checks a dispatch claim against the last heartbeat, so the
+    /// dispatch poller lists with these too: a run it lists is one the claim
+    /// can take.
+    public static func advertised(workspaces: [String]) -> [String] {
+        list(workspaces, max: maxWorkspaces, maxBytes: maxWorkspaceNameBytes)
+    }
+
+    /// The agent kinds a heartbeat names, as ``normalized(_:)`` cuts them.
+    public static func advertised(agentKinds: [String]) -> [String] {
+        list(agentKinds, max: maxAgentKinds, maxBytes: maxAgentKindBytes)
+    }
+
+    private static func list(_ values: [String], max: Int, maxBytes: Int) -> [String] {
+        Array(Set(trimmed(values).filter { $0.utf8.count <= maxBytes }).sorted().prefix(max))
     }
 
     /// The entries ``normalized(_:)`` leaves out for being too long, sorted,

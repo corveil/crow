@@ -23,7 +23,9 @@ and an opt-in on each machine. Both are off by default.
    [machine identity](session-log-collector.md#machine-identity-and-heartbeat-crow1821))
    for claimable runs matching its caps: `crow`, `host:<its id>`, `ws:<each
    opted-in workspace that destination serves>` and `agent:<each installed
-   agent>`. Corveil lists only your own runs. Errors back off from 15 s to
+   agent>`, cut as the heartbeat cuts them (at most 64 workspaces and 16 agent
+   kinds, sorted), since Corveil checks a claim against the last heartbeat.
+   Corveil lists only your own runs. Errors back off from 15 s to
    5 minutes; `feature_disabled` (Corveil's dispatch is off for that org) is
    checked once an hour. A destination whose Corveil key is an `op://`
    reference that didn't resolve (1Password locked, say) is read again every
@@ -34,7 +36,14 @@ and an opt-in on each machine. Both are off by default.
    checked (below).
 4. **Claimed and started.** A run that passes is claimed as `crow:<machine
    id>` and started through its RPC's guarded mode. One that came from
-   anywhere but your own `crow dispatch` waits in the Inbox first.
+   anywhere but your own `crow dispatch` waits in the Inbox first. The
+   decision that leads to a claim reads the config and the opt-in again, as
+   they are at that moment, not as they were when the poll began: a poll waits
+   on Corveil (whoami, the listing, a read per run), and a workspace moved to
+   another gateway, or dispatch turned off, during those waits starts nothing.
+   A claim Corveil refuses is logged once and tried again by the poll after 5
+   minutes, then after twice as long each time, up to an hour, so a refusal
+   that repeats doesn't fill the org's audit log.
 5. **Completed.** Once the session exists, crowd writes its id into the run
    ledger and onto the session, then completes the run with `{session_id,
    machine_uid, session_name}`, plus `autonomy_error` when the run's merge
@@ -86,7 +95,8 @@ While the flag is on, the heartbeat also carries `capabilities.dispatch:
 
 ## The checks
 
-Before claiming, crowd checks every run against this machine's own settings:
+Before claiming, crowd checks every run against this machine's own settings,
+read as they are at that moment:
 
 | Check | A run fails it when |
 |---|---|

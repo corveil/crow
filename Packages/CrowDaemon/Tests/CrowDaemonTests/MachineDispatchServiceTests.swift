@@ -60,6 +60,9 @@ struct MachineDispatchServiceTests {
         var lostCompleteReplies = 0
         /// A completion of a run already completed answers 409.
         var repeatCompletionConflicts = false
+        /// Called with each request as it arrives, before it is answered:
+        /// something that changes while crowd waits on Corveil.
+        var onRequest: ((URLRequest) -> Void)?
 
         var requests: [URLRequest] { lock.withLock { _requests } }
         func paths(_ method: String) -> [String] {
@@ -73,6 +76,7 @@ struct MachineDispatchServiceTests {
 
         private func respond(_ request: URLRequest) throws -> (status: Int, body: Data) {
             _requests.append(request)
+            onRequest?(request)
             let path = request.url?.path ?? ""
             let host = request.url?.host ?? ""
             let key = (request.value(forHTTPHeaderField: "Authorization") ?? "").replacingOccurrences(of: "Bearer ", with: "")
@@ -1026,6 +1030,155 @@ struct MachineDispatchServiceTests {
             #expect(claimKey(f, id) == Self.keyC)
             #expect(f.corveil.completions[id]?["error"] == nil)
         }
+    }
+
+    // MARK: - A change while a poll waits on Corveil
+
+    /// The gateway `move` sends Acme to.
+    static func gateway(_ move: Move) -> WorkspaceGateway {
+        move == .anotherCorveil
+            ? WorkspaceGateway(baseURL: "https://corveil-b.example",
+                               customHeaders: ["x-citadel-api-key": "Bearer \(keyB)"])
+            : WorkspaceGateway(baseURL: base, customHeaders: ["x-citadel-api-key": "Bearer \(keyC)"])
+    }
+
+    @Test(arguments: Move.allCases)
+    func aPollStartsNothingThroughAGatewayTheWorkspaceLeftWhileItWaited(_ move: Move) async throws {
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme", "Other"], kinds: [.manager]))
+        f.recorder.results.value["create-manager"] = ["session_id": .string(UUID().uuidString), "name": .string("m")]
+        let id = queue(f, Self.run(mode: "manager", ticketURL: nil, prompt: "Say hello."))
+        switch move {
+        case .anotherOrgsKey:
+            f.corveil.onlyKey[id] = Self.key  // queued in org 1
+            f.corveil.orgByKey[Self.keyC] = "org-2"
+        case .anotherCorveil:
+            f.corveil.onlyAt[id] = "corveil.example"
+        case .sameOrgsOtherKey:
+            break  // org 1's runs are listed under both keys
+        }
+        // Acme moves while the poll reads the run, after the listing; Other
+        // stays on the key that listed it.
+        let config = f.config
+        let moved = Self.gateway(move)
+        f.corveil.onRequest = { request in
+            if request.httpMethod == "GET", request.url?.path == "/api/worker-runs/\(id)" {
+                config.value.workspaces[0].gateway = moved
+            }
+        }
+        await pass(f)
+        // Nothing starts through the key that no longer serves Acme.
+        #expect(f.recorder.calls.value.isEmpty)
+        #expect(f.corveil.claims().isEmpty || f.corveil.completions[id]?["error"] != nil)
+
+        // Later polls decide as for any run.
+        f.advance(15)
+        await pass(f)
+        f.advance(15)
+        await pass(f)
+        switch move {
+        case .anotherOrgsKey, .anotherCorveil:
+            let error = try #require(f.corveil.completions[id]?["error"] as? String)
+            #expect(error.hasPrefix("refused by this machine (workspace)"))
+            #expect(claimKey(f, id) == Self.key)
+            #expect(f.recorder.calls.value.isEmpty)
+        case .sameOrgsOtherKey:
+            #expect(f.recorder.methods() == ["create-manager"])
+            #expect(claimKey(f, id) == Self.keyC)
+            #expect(f.corveil.completions[id]?["error"] == nil)
+        }
+    }
+
+    @Test(arguments: ["disabled", "machines.dispatch", "machines.identity"])
+    func aPollStartsNothingOnceDispatchWasTurnedOffWhileItWaited(_ what: String) async throws {
+        let f = try fixture()
+        f.recorder.workSession.value = (UUID(), "s")
+        let id = queue(f, Self.run())
+        let pinnedAndRefused = queue(f, Self.run(mode: "review", ticketURL: nil,
+                                                 prURL: "https://github.com/acme/widgets/pull/9", agent: "codex"))
+        let identity = f.identity, config = f.config
+        f.corveil.onRequest = { request in
+            guard request.httpMethod == "GET", request.url?.path.hasPrefix("/api/worker-runs/") == true else { return }
+            switch what {
+            case "disabled":
+                try? identity.setDispatch(MachineDispatchSettings(enabled: false, workspaces: ["Acme"], kinds: [.work]))
+            case "machines.dispatch":
+                ExperimentFlags.turnOff(.machinesDispatch, in: &config.value)
+            default:
+                ExperimentFlags.turnOff(.machinesIdentity, in: &config.value)
+            }
+        }
+        await pass(f)
+        // Neither the run that would start nor the one that would be
+        // refused is claimed: this machine stopped taking dispatched runs.
+        #expect(f.corveil.claims().isEmpty)
+        #expect(f.recorder.calls.value.isEmpty)
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id) == nil)
+        #expect(DispatchLedger(url: f.ledgerURL).entry(pinnedAndRefused) == nil)
+    }
+
+    // MARK: - A claim Corveil refuses
+
+    @Test func aRefusedClaimIsTriedAgainLessOftenAndItsAnswerLoggedOnce() async throws {
+        let f = try fixture()
+        f.recorder.workSession.value = (UUID(), "s")
+        let id = queue(f, Self.run())
+        f.corveil.claimAnswer[id] = (403, #"{"error":{"type":"not_your_machine","message":"not yours"}}"#)
+        func lines() -> Int { f.logs.value.filter { $0.contains("couldn't claim run \(id)") }.count }
+
+        // Twenty polls in the first five minutes: one claim, one line.
+        for _ in 0..<20 {
+            await pass(f)
+            f.advance(15)
+        }
+        #expect(f.corveil.claims().count == 1)
+        #expect(lines() == 1)
+        #expect(f.logs.value.contains { $0.contains("the poll tries again in 5 minutes, then less often") })
+
+        // Five minutes on: tried again, and the same answer isn't logged again.
+        await pass(f)
+        #expect(f.corveil.claims().count == 2)
+        #expect(lines() == 1)
+
+        // Then ten minutes.
+        for _ in 0..<39 {
+            f.advance(15)
+            await pass(f)
+        }
+        #expect(f.corveil.claims().count == 2)
+        f.advance(15)
+        await pass(f)
+        #expect(f.corveil.claims().count == 3)
+        #expect(lines() == 1)
+        #expect(f.recorder.calls.value.isEmpty)
+
+        // Once Corveil takes the claim, the run starts.
+        f.corveil.claimAnswer[id] = nil
+        f.advance(20 * 60)
+        await pass(f)
+        #expect(f.corveil.claims().count == 4)
+        #expect(f.recorder.methods() == ["work-on-issue"])
+    }
+
+    @Test func listsOnlyTheWorkspacesTheHeartbeatNames() async throws {
+        // Corveil checks a claim against the last heartbeat, which names at
+        // most 64 workspaces: a run listed for a 65th would be refused at
+        // every claim.
+        let names = ["Acme", "Other"] + (0..<68).map { String(format: "W%02d", $0) }
+        let f = try fixture(settings: MachineDispatchSettings(enabled: true, workspaces: names, kinds: [.work]))
+        let gateway = f.config.value.workspaces[0].gateway
+        for name in names.dropFirst(2) {
+            f.config.value.workspaces.append(WorkspaceInfo(
+                name: name, alwaysInclude: [], uploadSessionLogs: true, gateway: gateway))
+        }
+        await pass(f)
+        let list = try #require(f.corveil.requests.first { $0.url?.path == "/api/worker-runs" })
+        let query = try #require(list.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) })
+        let caps = try #require(query.queryItems?.first { $0.name == "caps" }?.value).split(separator: ",")
+        let ws = caps.filter { $0.hasPrefix("ws:") }.map { String($0.dropFirst(3)) }
+        #expect(ws == MachineHeartbeat.advertised(workspaces: names))
+        #expect(ws.count == MachineHeartbeat.maxWorkspaces)
+        #expect(ws.last == "W61")
     }
 
     @Test func corveilJSONKeepsBoolsApartFromNumbersOnEveryPlatform() throws {

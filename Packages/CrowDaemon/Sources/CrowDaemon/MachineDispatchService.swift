@@ -51,6 +51,10 @@ actor MachineDispatchService {
     static let completionRetry: TimeInterval = 5
     /// How often the poll sends a completion Corveil hasn't accepted yet.
     static let completionRepoll: TimeInterval = 5 * 60
+    /// The wait before a claim Corveil refused is tried again; it doubles
+    /// with each refusal up to ``maxClaimRetry``.
+    static let claimRetry: TimeInterval = 5 * 60
+    static let maxClaimRetry: TimeInterval = 60 * 60
     /// How long after its claim a completion is still sent. Past it, the
     /// entry is closed here: Corveil failed the run when its lease lapsed.
     static let completionGiveUp: TimeInterval = 24 * 60 * 60
@@ -127,6 +131,12 @@ actor MachineDispatchService {
     /// (budget, concurrency). Dropped when its own destination stops listing
     /// it, never because another destination's listing lacks it.
     private var leftInQueue: [String: (check: String, destinationID: String)] = [:]
+    /// Claims Corveil refused, by run id: the destination, when the poll may
+    /// try again, the wait after that, and Corveil's answer. Such a refusal
+    /// usually repeats (Corveil checks a claim against the last heartbeat),
+    /// and Corveil audits each one, so the poll tries again at a slower pace
+    /// and logs an answer once. Dropped as `leftInQueue` is.
+    private var claimRefused: [String: (destinationID: String, retryAt: Date, wait: TimeInterval, text: String)] = [:]
     /// Runs left to another key of the same org, logged once each: run id
     /// to the destination that left it. Dropped as `leftInQueue` is.
     private var notedElsewhere: [String: String] = [:]
@@ -217,6 +227,7 @@ actor MachineDispatchService {
             pending = [:]
             leftInQueue = [:]
             notedElsewhere = [:]
+            claimRefused = [:]
             return Self.pollInterval
         }
         guard let settings = record.dispatch else { return Self.pollInterval }
@@ -233,13 +244,14 @@ actor MachineDispatchService {
         let at = now()
         for destination in destinations {
             guard let state = states[destination.id], (state.nextPollAt ?? .distantPast) <= at else { continue }
-            await poll(destination, config: config, machineID: record.machineID, settings: settings)
+            await poll(destination, machineID: record.machineID, settings: settings)
         }
         // Approvals for a destination that went away go with it.
         let live = Set(destinations.map(\.id))
         pending = pending.filter { live.contains($0.value.destinationID) }
         leftInQueue = leftInQueue.filter { live.contains($0.value.destinationID) }
         notedElsewhere = notedElsewhere.filter { live.contains($0.value) }
+        claimRefused = claimRefused.filter { live.contains($0.value.destinationID) }
         return nextWait()
     }
 
@@ -279,7 +291,7 @@ actor MachineDispatchService {
     }
 
     private func poll(
-        _ d: MachineHeartbeatService.Destination, config: AppConfig, machineID: String,
+        _ d: MachineHeartbeatService.Destination, machineID: String,
         settings: MachineDispatchSettings
     ) async {
         let at = now()
@@ -301,8 +313,15 @@ actor MachineDispatchService {
         }
 
         let installed = agentKinds()
-        let routable = settings.workspaces.filter(d.workspaces.contains)
-        let caps = CorveilDispatchAPI.caps(machineID: machineID, workspaces: routable, agents: installed)
+        // The heartbeat's lists, cut to Corveil's limits the same way: Corveil
+        // checks a claim against the last heartbeat, so a run listed for a
+        // workspace or agent past those limits would be refused at every claim.
+        let mine = settings.workspaces.filter(d.workspaces.contains)
+        let advertised = Set(MachineHeartbeat.advertised(workspaces: d.workspaces))
+            .intersection(MachineHeartbeat.advertised(workspaces: mine))
+        let routable = mine.filter(advertised.contains)
+        let caps = CorveilDispatchAPI.caps(
+            machineID: machineID, workspaces: routable, agents: MachineHeartbeat.advertised(agentKinds: installed))
         guard let reply = await send(
             CorveilDispatchAPI.listClaimable(baseURL: d.baseURL, apiKey: d.apiKey, caps: caps), d) else { return }
         guard reply.ok else {
@@ -316,10 +335,12 @@ actor MachineDispatchService {
         pending = pending.filter { $0.value.destinationID != d.id || listedIDs.contains($0.key) }
         leftInQueue = leftInQueue.filter { $0.value.destinationID != d.id || listedIDs.contains($0.key) }
         notedElsewhere = notedElsewhere.filter { $0.value != d.id || listedIDs.contains($0.key) }
+        claimRefused = claimRefused.filter { $0.value.destinationID != d.id || listedIDs.contains($0.key) }
 
         for row in listed {
             if ledger.entry(row.id) != nil || running[row.id] != nil || pending[row.id] != nil { continue }
             if let left = leftInQueue[row.id], !Self.passesLater(left.check) { continue }
+            if let refused = claimRefused[row.id], now() < refused.retryAt { continue }
             guard let fetched = await send(
                 CorveilDispatchAPI.getRun(baseURL: d.baseURL, apiKey: d.apiKey, runID: row.id), d) else { return }
             if fetched.status == 404 { continue }
@@ -327,8 +348,7 @@ actor MachineDispatchService {
                 failed(d, reply: fetched)
                 return
             }
-            await consider(run, destination: d, config: config, machineID: machineID, settings: settings,
-                           installed: installed)
+            await consider(run, destination: d, installed: installed)
         }
         succeeded(d)
     }
@@ -339,9 +359,15 @@ actor MachineDispatchService {
     }
 
     private func consider(
-        _ run: CrowSessionRun, destination d: MachineHeartbeatService.Destination, config: AppConfig,
-        machineID: String, settings: MachineDispatchSettings, installed: [String]
+        _ run: CrowSessionRun, destination polled: MachineHeartbeatService.Destination, installed: [String]
     ) async {
+        // Decide from the config, opt-in and destinations as they are now,
+        // not as `tick` read them before this poll's waits on Corveil: a
+        // workspace moved to another gateway, or dispatch turned off, while
+        // the poll waited starts nothing. The next poll decides again.
+        guard case .success(let current) = await currentState(polled.id) else { return }
+        let d = current.destination, config = current.config, settings = current.settings
+        let machineID = current.record.machineID
         let sameOrg = sameOrgWorkspaces(d)
         let context = DispatchPolicyContext(
             machineID: machineID, settings: settings, userID: states[d.id]?.userID,
@@ -411,10 +437,18 @@ actor MachineDispatchService {
             workerID: CorveilDispatchAPI.workerID(machineID: machineID), leaseSeconds: Self.leaseSeconds), d)
         else { return nil }
         guard reply.ok else {
-            log("[dispatch] couldn't claim run \(run.id): \(redacted(reply.errorText, d))")
+            let text = redacted(reply.errorText, d)
+            let previous = claimRefused[run.id]
+            let wait = previous.map { min($0.wait * 2, Self.maxClaimRetry) } ?? Self.claimRetry
+            claimRefused[run.id] = (d.id, now().addingTimeInterval(wait), wait, text)
+            if previous?.text != text {
+                log("[dispatch] couldn't claim run \(run.id): \(text); the poll tries again in "
+                    + "\(Int(wait / 60)) minutes, then less often")
+            }
             if reply.status == 401 { rereadKeys = true }
             return nil
         }
+        claimRefused[run.id] = nil
         let object = try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any]
         let token = (object?["run_token"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         return Claim(token: token)
@@ -969,6 +1003,59 @@ actor MachineDispatchService {
                    machineID: machineID, token: nil)
     }
 
+    // MARK: - The state a claim is decided on
+
+    /// The config, opt-in and one destination as they are at this moment.
+    struct CurrentState {
+        let config: AppConfig
+        let record: MachineIdentityRecord
+        let settings: MachineDispatchSettings
+        let destination: MachineHeartbeatService.Destination
+    }
+
+    enum CurrentStateProblem: Error {
+        /// The config can't be read.
+        case unreadable
+        /// The config changed while the destinations were being rebuilt.
+        case changing
+        /// Dispatch is off: the opt-in or a flag.
+        case off(String)
+        /// The destination left the config, or its key changed.
+        case gone
+    }
+
+    /// What a claim is decided on, read when it is decided. A poll waits on
+    /// Corveil (whoami, the listing, a GET per run) after `tick` read the
+    /// config, and an Inbox card waits on the operator, so both the poll's
+    /// starts and Approve read the config and the opt-in again here. The
+    /// destinations are rebuilt from that config first, and the config is
+    /// read once more after that wait and must match it, so the decision that
+    /// follows (with no wait before its claim) sees which key serves which
+    /// workspace now. Dispatch off is checked before anything is resolved.
+    func currentState(_ destinationID: String) async -> Result<CurrentState, CurrentStateProblem> {
+        func read() -> Result<(AppConfig, MachineIdentityRecord, MachineDispatchSettings), CurrentStateProblem> {
+            guard let config = loadConfig(devRoot) else { return .failure(.unreadable) }
+            let record = identity.current()
+            if let off = Self.idleReason(config: config, settings: record.dispatch) { return .failure(.off(off)) }
+            guard let settings = record.dispatch else {
+                return .failure(.off("dispatch isn't enabled on this machine (crow machine dispatch enable)"))
+            }
+            return .success((config, record, settings))
+        }
+        switch read() {
+        case .failure(let problem): return .failure(problem)
+        case .success(let (first, _, _)): await refreshDestinations(first)
+        }
+        switch read() {
+        case .failure(let problem):
+            return .failure(problem)
+        case .success(let (config, record, settings)):
+            guard MachineHeartbeatService.signature(config) == signature else { return .failure(.changing) }
+            guard let d = destinations.first(where: { $0.id == destinationID }) else { return .failure(.gone) }
+            return .success(CurrentState(config: config, record: record, settings: settings, destination: d))
+        }
+    }
+
     // MARK: - Approval
 
     struct ApprovalError: Error, LocalizedError {
@@ -986,36 +1073,34 @@ actor MachineDispatchService {
     /// other answer starts nothing.
     func approve(runID raw: String) async throws -> [String: JSONValue] {
         let runID = raw.lowercased()
-        guard pending[runID] != nil else {
-            throw ApprovalError(message: "no dispatch run \(runID) is waiting for approval on this machine")
-        }
-        let record = identity.current()
+        let notWaiting = ApprovalError(message: "no dispatch run \(runID) is waiting for approval on this machine")
+        guard let shown = pending[runID] else { throw notWaiting }
         // Fail closed: nothing starts unless dispatch is on right now, not
-        // just at the last poll (the card can outlive a disable by a poll).
-        guard let config = loadConfig(devRoot) else {
+        // just at the last poll (the card can outlive a disable by a poll),
+        // and which workspaces each key serves comes from this config, not
+        // the last poll's.
+        let current: CurrentState
+        switch await currentState(shown.destinationID) {
+        case .success(let state):
+            current = state
+        case .failure(.unreadable):
             throw ApprovalError(message: "this machine's config can't be read right now, so run \(runID) wasn't "
                 + "started; try again")
-        }
-        if let off = Self.idleReason(config: config, settings: record.dispatch) {
+        case .failure(.changing):
+            throw ApprovalError(message: "this machine's config changed while run \(runID) was being checked, so "
+                + "it wasn't started; try again")
+        case .failure(.off(let off)):
             pending[runID] = nil
             throw ApprovalError(message: "run \(runID) wasn't started: \(off)")
-        }
-        guard let settings = record.dispatch else {
-            throw ApprovalError(message: "run \(runID) wasn't started: dispatch isn't enabled on this machine")
-        }
-        // Which workspaces each key serves, from this config, not the last
-        // poll's: a workspace moved to another gateway since the card went
-        // up isn't this key's any more.
-        await refreshDestinations(config)
-        // Read again after the wait: a poll or another Approve may have
-        // taken the card meanwhile.
-        guard let waiting = pending[runID] else {
-            throw ApprovalError(message: "no dispatch run \(runID) is waiting for approval on this machine")
-        }
-        guard let d = destinations.first(where: { $0.id == waiting.destinationID }) else {
+        case .failure(.gone):
             pending[runID] = nil
             throw ApprovalError(message: "run \(runID)'s Corveil destination is gone from the config")
         }
+        // Read again after the wait: a poll or another Approve may have
+        // taken the card meanwhile.
+        guard let waiting = pending[runID], waiting.destinationID == shown.destinationID else { throw notWaiting }
+        let d = current.destination, config = current.config, settings = current.settings
+        let record = current.record
         guard let workspace = waiting.run.workspace, d.workspaces.contains(workspace) else {
             // The next poll decides again: the key that serves the workspace
             // now (in the run's org) puts the card back up, and a run whose
