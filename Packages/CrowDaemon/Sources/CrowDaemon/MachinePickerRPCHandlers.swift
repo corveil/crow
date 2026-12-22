@@ -259,7 +259,8 @@ final class MachineHostPicker: @unchecked Sendable {
             machineUID: uid, label: label, isThisMachine: false, route: .dispatch,
             online: jsonBool(m["online"]) ?? false, alwaysOn: jsonBool(m["always_on"]) ?? false,
             weight: record.weight(for: uid), resources: HostResources.parse(m["resources"]),
-            workspaces: strings(caps?["workspaces"]), agentKinds: strings(caps?["agent_kinds"]), dispatch: dispatch)
+            workspaces: strings(caps?["workspaces"]), agentKinds: strings(caps?["agent_kinds"]), dispatch: dispatch,
+            lastSeenAt: (m["last_seen_at"] as? String).flatMap(MachinePicker.parseDate))
     }
 
     /// The candidates for a session in `workspace`: this machine first (so it
@@ -461,7 +462,7 @@ func makeMachinePickerHandlers(picker: MachineHostPicker) -> [String: CommandRou
                     "since": .string(MachinePicker.rfc3339(s.since)),
                     "total": .int(s.total), "landed": .int(s.landed),
                     "automatic": .int(s.automatic), "manual": .int(s.manual),
-                    "no_fit": .int(s.noFit), "failed": .int(s.failed),
+                    "no_fit": .int(s.noFit), "corveil_routed": .int(s.corveilRouted), "failed": .int(s.failed),
                     "landed_on_blocked": .int(s.landedOnBlocked),
                     "machines": .array(s.machines.map { m in
                         .object([
@@ -479,10 +480,17 @@ func makeMachinePickerHandlers(picker: MachineHostPicker) -> [String: CommandRou
 
 /// `machines-list` with `machines.picker` on (crow#1832). With `workspace`,
 /// only that workspace's gateway is asked, each machine is scored for a
-/// session there (`agent`, `mode` and `has_prompt` narrow it), and `auto` is
-/// the machine Automatic would pick now. Without, every gateway is asked and
-/// only load and weight are scored. This machine is always listed, from its
-/// own sample, even when no gateway answers.
+/// session there (`agent`, `mode`, `has_prompt` and `prompt_bytes` narrow
+/// it), and `auto` is the machine Automatic would pick now. Without, every
+/// gateway is asked and only load and weight are scored. This machine is
+/// always listed, from its own sample, even when no gateway answers.
+///
+/// `mode` `work`, `explore` or `review` is a session only `crow dispatch` can
+/// send, so this machine is scored as dispatch scores it (through its own
+/// opt-in, and only if Corveil lists it), and `auto` is what `crow dispatch
+/// --host auto` would do: a machine, or `auto_routing: corveil` when it would
+/// leave the run to Corveil. `manager` or none scores this machine as a
+/// Manager started here.
 func machinesListWithScores(
     picker: MachineHostPicker, params: [String: JSONValue], config: AppConfig
 ) async throws -> [String: JSONValue] {
@@ -498,16 +506,25 @@ func machinesListWithScores(
         }
         mode = m
     }
+    var promptBytes: Int?
+    if let value = params["prompt_bytes"], value != .null {
+        guard let n = value.intValue, n >= 0 else {
+            throw RPCError.invalidParams("prompt_bytes must be a whole number of bytes")
+        }
+        promptBytes = n
+    }
     let request = MachinePickRequest(
-        workspace: workspace, agent: agent, mode: mode, hasPrompt: params["has_prompt"]?.boolValue ?? true)
-    let here = picker.thisMachine(route: .local, config: config)
+        workspace: workspace, agent: agent, mode: mode, hasPrompt: params["has_prompt"]?.boolValue ?? true,
+        promptBytes: promptBytes)
+    let viaDispatch = mode != nil && mode != .manager
+    let here = picker.thisMachine(route: viaDispatch ? .dispatch : .local, config: config)
     let now = picker.now()
 
     var rows: [(baseURL: String?, machine: [String: Any])] = []
     var errors: [JSONValue] = []
     var warning: String?
     if let workspace {
-        let found = await picker.candidates(workspace: workspace, config: config, thisRoute: .local)
+        let found = await picker.candidates(workspace: workspace, config: config, thisRoute: here.route)
         let base = found.destination?.baseURL
         rows = found.rows.map { (machine: [String: Any]) -> (baseURL: String?, machine: [String: Any]) in
             (base, machine)
@@ -530,28 +547,43 @@ func machinesListWithScores(
         }
     }
 
+    // The candidates Automatic chooses among: for dispatch, exactly the ones
+    // `dispatch-send` builds from these rows; for a Manager, this machine
+    // first, then every other machine listed.
+    let candidates: [MachineCandidate]
+    if viaDispatch {
+        candidates = dispatchCandidates(picker: picker, rows: rows.map(\.machine), config: config, here: here)
+    } else {
+        candidates = [here] + rows.compactMap { (_, m) -> MachineCandidate? in
+            (m["machine_uid"] as? String)?.lowercased() == me ? nil : picker.candidate(fromRow: m, record: record)
+        }
+    }
+    let thisCandidate = candidates.first(where: \.isThisMachine) ?? here
+
     var listed: [JSONValue] = []
-    var candidates: [MachineCandidate] = [here]
     var sawThis = false
     for (baseURL, m) in rows {
         let base = machineRowJSON(m, baseURL: baseURL ?? "", thisMachineID: me)
         guard case .object(var fields) = base else { continue }
         if baseURL == nil { fields["base_url"] = .null }
         let isThis = (m["machine_uid"] as? String)?.lowercased() == me
-        guard let candidate = isThis ? here : picker.candidate(fromRow: m, record: record) else { continue }
-        if isThis { sawThis = true } else { candidates.append(candidate) }
+        guard let candidate = isThis ? thisCandidate : picker.candidate(fromRow: m, record: record) else { continue }
+        if isThis { sawThis = true }
         listed.append(picker.rowJSON(MachinePicker.evaluate(candidate, for: request, now: now), base: fields))
     }
     if !sawThis {
         // Not registered yet (machines.identity off, or no heartbeat answered):
-        // listed from what this machine knows about itself.
+        // listed from what this machine knows about itself. Dispatch can't
+        // reach a machine Corveil doesn't list, so for dispatch it is offline.
+        var unlisted = here
+        if viaDispatch { unlisted.online = false }
         let fields: [String: JSONValue] = [
             "machine_uid": .string(here.machineUID), "label": .string(here.label), "online": .bool(true),
             "this_machine": .bool(true), "registered": .bool(false), "base_url": .null,
             "workspaces": .array(here.workspaces.map(JSONValue.string)),
             "agent_kinds": .array(here.agentKinds.map(JSONValue.string)),
         ]
-        listed.insert(picker.rowJSON(MachinePicker.evaluate(here, for: request, now: now), base: fields), at: 0)
+        listed.insert(picker.rowJSON(MachinePicker.evaluate(unlisted, for: request, now: now), base: fields), at: 0)
     }
     var out: [String: JSONValue] = [
         "machines": .array(listed), "errors": .array(errors),
@@ -560,7 +592,11 @@ func machinesListWithScores(
     if workspace != nil {
         let pick = MachinePicker.pick(candidates, for: request, now: now)
         out["auto"] = pick.chosen.map { MachineHostPicker.hostJSON($0.candidate, automatic: true) } ?? .null
-        if pick.chosen == nil { out["auto_error"] = .string(pick.noFitMessage) }
+        if viaDispatch, pick.leftToCorveil {
+            out["auto_routing"] = .string("corveil")
+        } else if pick.chosen == nil {
+            out["auto_error"] = .string(pick.noFitMessage)
+        }
     }
     if let warning { out["warning"] = .string(warning) }
     return out
@@ -609,7 +645,8 @@ func makeCreateManagerHostRoute(
             }
             let agent = (params["agent_kind"]?.stringValue).flatMap { $0.isEmpty ? nil : $0 }
             let request = MachinePickRequest(
-                workspace: tag.workspaceName, agent: agent, mode: .manager, hasPrompt: prompt != nil)
+                workspace: tag.workspaceName, agent: agent, mode: .manager, hasPrompt: prompt != nil,
+                promptBytes: prompt?.utf8.count)
             let found = await picker.candidates(workspace: tag.workspaceName, config: config, thisRoute: .local)
 
             let resolution: MachineHostPicker.Resolution
@@ -672,11 +709,19 @@ func makeCreateManagerHostRoute(
             out["base_url"] = .string(d.baseURL)
             out["workspace_name"] = .string(tag.workspaceName)
             out["host"] = MachineHostPicker.hostJSON(chosen, automatic: resolution.automatic)
+            var warnings: [String] = []
+            if resolution.chosen.skip == .dispatchUnconfirmed {
+                // Only by hand: Automatic passes such a machine over.
+                warnings.append("Corveil doesn't say whether \(chosen.label) takes dispatch: if machines.dispatch "
+                    + "is off there, nothing starts and the run expires unclaimed"
+                    + (runID.map { " (crow dispatch-status \($0) shows whether it was taken)" } ?? ""))
+            }
             let dropped = ["name", "runtime"].filter { params[$0] != nil && params[$0] != .null }
             if !dropped.isEmpty {
-                out["warning"] = .string("\(chosen.label) names and runs the Manager by its own defaults: "
+                warnings.append("\(chosen.label) names and runs the Manager by its own defaults: "
                     + dropped.joined(separator: " and ") + " weren't sent")
             }
+            if !warnings.isEmpty { out["warning"] = .string(warnings.joined(separator: ". ")) }
             return out
         }
     }

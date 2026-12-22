@@ -185,12 +185,18 @@ public struct MachinesList: ParsableCommand {
         With the machines.picker trial on, each machine also has its score \
         inputs (cores, cpu, free_memory, sampled_at, weight, always_on) and \
         its score, or skip with the reason the picker passes it over \
-        (offline, busy, low_memory, stale_sample, manual_only, …) and \
-        pickable (whether you can still pick it by hand). This machine is \
-        listed from its own sample, even when no gateway answers. \
+        (offline, busy, low_memory, stale_sample, manual_only, \
+        dispatch_unconfirmed, …) and pickable (whether you can still pick it \
+        by hand). Automatic never picks a machine whose dispatch opt-in \
+        Corveil doesn't report (dispatch_unconfirmed); you still can. This \
+        machine is listed from its own sample, even when no gateway answers. \
         --workspace asks only that workspace's gateway, scores each machine \
         for a session there (--agent and --mode narrow it), and adds auto: \
-        the machine Automatic would pick now.
+        the machine Automatic would pick now, or auto_error when none fits. \
+        --mode work, explore or review scores this machine as crow dispatch \
+        does, through its own opt-in, so auto is what crow dispatch --host \
+        auto picks; auto_routing corveil means it would leave the run to \
+        Corveil's routing.
         """
     )
 
@@ -268,11 +274,13 @@ public struct MachinesPicks: ParsableCommand {
         crow dispatch with machines.picker on): when, manual or automatic, \
         the machine chosen and every candidate's score or skip reason. \
         Prints {days, since, total, landed, automatic, manual, no_fit, \
-        failed, landed_on_blocked, machines: [{machine_uid, label, \
-        this_machine, picks, automatic, manual, share}], log}. share is each \
-        machine's part of the landed picks; landed_on_blocked counts picks \
-        that went to a machine offline, over 95% CPU or low on memory at \
-        that moment (the trial's target is 0).
+        corveil_routed, failed, landed_on_blocked, machines: [{machine_uid, \
+        label, this_machine, picks, automatic, manual, share}], log}. share \
+        is each machine's part of the landed picks; corveil_routed counts \
+        crow dispatch --host auto runs left to Corveil's routing; \
+        landed_on_blocked counts automatic picks that went to a machine \
+        offline, over 95% CPU or low on memory at that moment (the trial's \
+        target is 0). A Manager started without a host isn't a pick.
         """
     )
 
@@ -300,9 +308,12 @@ public struct DispatchSend: ParsableCommand {
         workspace and is online), then waits for that machine to start it and \
         prints the session id. With the machines.picker trial on, auto is \
         the picker's choice, the least-loaded machine that can take the run \
-        (crow machines list --workspace shows the scores), and the run is \
-        pinned to it; when none fits, the error says why each was skipped \
-        and nothing is sent. --url takes an issue (work, explore) or a pull \
+        (crow machines list --workspace --mode work shows the scores), and \
+        the run is pinned to it. A machine whose dispatch opt-in Corveil \
+        doesn't report isn't picked: when only such machines could take it, \
+        the run is left to Corveil's routing (routing: corveil, with a \
+        warning); when none fits, the error says why each was skipped and \
+        nothing is sent. --url takes an issue (work, explore) or a pull \
         request (review); --prompt starts a Manager, or with --repo a \
         ticketless work session on that repo (the receiving machine needs the \
         threads.children trial on). --mode defaults from the URL. --autonomy \

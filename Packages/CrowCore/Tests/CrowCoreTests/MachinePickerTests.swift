@@ -146,19 +146,27 @@ struct MachinePickerTests {
 
     // MARK: - What the session needs
 
+    /// A dispatch block that takes every kind of session in Crow.
+    private static let takesAll = MachineHeartbeatBody.Capabilities.Dispatch(
+        enabled: true, workspaces: ["Crow"], kinds: ["manager", "work", "explore", "review"])
+
+    /// Another machine. `dispatch: nil` is one whose opt-in Corveil doesn't report.
     private func remote(
-        _ label: String = "mini", online: Bool = true,
-        dispatch: MachineHeartbeatBody.Capabilities.Dispatch? = nil
+        _ label: String = "mini", online: Bool = true, alwaysOn: Bool = false, resources: HostResources? = nil,
+        dispatch: MachineHeartbeatBody.Capabilities.Dispatch? = MachinePickerTests.takesAll,
+        lastSeenAt: Date? = nil
     ) -> MachineCandidate {
         MachineCandidate(
-            machineUID: "uid-\(label)", label: label, route: .dispatch, online: online, resources: sample(),
-            workspaces: ["Crow"], agentKinds: ["claude-code"], dispatch: dispatch)
+            machineUID: "uid-\(label)", label: label, route: .dispatch, online: online, alwaysOn: alwaysOn,
+            resources: resources ?? sample(), workspaces: ["Crow"], agentKinds: ["claude-code"], dispatch: dispatch,
+            lastSeenAt: lastSeenAt)
     }
 
     @Test func aMachineThatCantRunTheSessionIsSkippedAndCantBePickedByHand() {
         let request = MachinePickRequest(workspace: "crow", agent: "claude-code", mode: .manager, hasPrompt: true)
         // Workspace names match without case.
         #expect(MachinePicker.evaluate(remote(), for: request, now: now).skip == nil)
+        let limit = MachinePicker.dispatchPromptMaxBytes
         let cases: [(MachineCandidate, MachinePickRequest, MachineSkip)] = [
             (remote(online: false), request, .offline),
             (remote(), .init(workspace: "Other", mode: .manager), .workspaceMissing),
@@ -167,19 +175,71 @@ struct MachinePickerTests {
             (remote(dispatch: .init(enabled: true, workspaces: ["Other"], kinds: ["manager"])), request, .dispatchOff),
             (remote(dispatch: .init(enabled: true, workspaces: ["Crow"], kinds: ["review"])), request, .dispatchOff),
             (remote(), .init(workspace: "Crow", mode: .manager, hasPrompt: false), .needsPrompt),
+            // Corveil queues a first message of up to 16 KB.
+            (remote(), .init(workspace: "Crow", mode: .manager, promptBytes: limit + 1), .promptTooLong),
+            // A blocking reason shows before an unknown opt-in, so it isn't hidden.
+            (remote(dispatch: nil), .init(workspace: "Crow", mode: .manager, hasPrompt: false), .needsPrompt),
         ]
         for (candidate, req, expected) in cases {
             let e = MachinePicker.evaluate(candidate, for: req, now: now)
             #expect(e.skip == expected)
             #expect(!e.pickable)
         }
-        // A dispatch block that takes it passes; an unknown one (Corveil
-        // doesn't keep it) isn't held against the machine.
-        let takes = remote(dispatch: .init(enabled: true, workspaces: ["Crow"], kinds: ["manager"]))
-        #expect(MachinePicker.evaluate(takes, for: request, now: now).skip == nil)
+        #expect(MachinePicker.evaluate(remote(), for: .init(workspace: "Crow", mode: .manager, promptBytes: limit),
+                                       now: now).skip == nil)
         // A work session needs no first message.
         #expect(MachinePicker.evaluate(remote(), for: .init(workspace: "Crow", mode: .work, hasPrompt: false),
                                        now: now).skip == nil)
+    }
+
+    @Test func aMachineWhoseDispatchOptInIsUnknownIsLeftForAPickByHand() {
+        // Corveil doesn't report another machine's opt-in. One that isn't
+        // opted in never polls, so a run pinned to it would wait unclaimed:
+        // Automatic doesn't choose it, however always-on, and keeps it here.
+        var here = machine("laptop", resources: sample(cpu: 0.1))
+        here.isThisMachine = true
+        let request = MachinePickRequest(workspace: "Crow", mode: .manager, hasPrompt: true)
+        let mini = remote(alwaysOn: true, resources: sample(cpu: 0.9), dispatch: nil)
+        let p = MachinePicker.pick([here, mini], for: request, now: now)
+        #expect(p.chosen?.candidate.label == "laptop")
+        #expect(p.evaluations[1].skip == .dispatchUnconfirmed)
+        #expect(p.evaluations[1].score != nil)
+        // Still yours to pick.
+        #expect(p.evaluations[1].pickable)
+        #expect(!p.leftToCorveil)
+        // Confirmed, the always-on Mini wins as before.
+        #expect(MachinePicker.pick([here, remote(alwaysOn: true, resources: sample(cpu: 0.9))], for: request, now: now)
+            .chosen?.candidate.label == "mini")
+
+        // With only unconfirmed machines left, nothing is chosen, and dispatch
+        // leaves the run to Corveil's routing rather than pinning it.
+        var busyHere = here
+        busyHere.resources = sample(cpu: 0.99)
+        let none = MachinePicker.pick([busyHere, mini], for: request, now: now)
+        #expect(none.chosen == nil)
+        #expect(none.leftToCorveil)
+        #expect(none.noFitMessage == "No machine can take it: laptop (over 95% CPU), mini (dispatch not confirmed)")
+        // Not when every machine has a reason of its own.
+        #expect(!MachinePicker.pick([busyHere, remote(online: false, dispatch: nil)], for: request, now: now)
+            .leftToCorveil)
+        // Manual only is shown before an unknown opt-in: it is yours.
+        var manual = mini
+        manual.weight = .manual
+        #expect(MachinePicker.evaluate(manual, for: request, now: now).skip == .manualOnly)
+    }
+
+    @Test func anotherMachinesClockRunningAheadIsReadByCorveilsReceipt() {
+        // Its sample is stamped a minute ahead; Corveil got it 10 s ago.
+        let ahead = sample(age: -60)
+        #expect(MachinePicker.evaluate(remote(resources: ahead), for: .init(), now: now).skip == .futureSample)
+        let read = MachinePicker.evaluate(
+            remote(resources: ahead, lastSeenAt: now.addingTimeInterval(-10)), for: .init(), now: now)
+        #expect(read.skip == nil)
+        #expect(read.score != nil)
+        // An old sample stays old, however recent the heartbeat.
+        let stale = MachinePicker.evaluate(
+            remote(resources: sample(age: 200), lastSeenAt: now.addingTimeInterval(-10)), for: .init(), now: now)
+        #expect(stale.skip == .staleSample)
     }
 
     @Test func thisMachineStartingLocallyIsCheckedOnlyForLoadAndWeight() {
@@ -198,8 +258,8 @@ struct MachinePickerTests {
         #expect(!MachinePicker.evaluate(here, for: .init(), now: now).pickable)
     }
 
-    @Test func onlyTheSampleAndWeightReasonsLeaveAMachinePickableByHand() {
-        let byHand: Set<MachineSkip> = [.manualOnly, .noSample, .staleSample, .futureSample]
+    @Test func onlyTheSampleWeightAndOptInReasonsLeaveAMachinePickableByHand() {
+        let byHand: Set<MachineSkip> = [.manualOnly, .dispatchUnconfirmed, .noSample, .staleSample, .futureSample]
         for skip in MachineSkip.allCases {
             #expect(skip.blocksManualPick == !byHand.contains(skip))
             #expect(!skip.text.isEmpty)
@@ -388,6 +448,23 @@ struct MachinePickerTests {
         #expect(script.pauses.isEmpty)
     }
 
+    @Test func aSampleLongAfterTheLastAveragesSinceItWithoutPausing() {
+        // No heartbeat (machines.identity off): sampled only when the picker
+        // scores this machine, minutes apart.
+        let script = Script(now)
+        let sampler = script.sampler()
+        sampler.prime()
+        script.busyRate = script.rate  // flat out for 30 s
+        script.advance(30)
+        _ = sampler.sample()
+        script.busyRate = 0  // then idle for ten minutes
+        script.advance(600)
+        // Both older readings are past `keep`; the newer one is kept as the
+        // base, so the average is over the idle ten minutes, with no pause.
+        #expect(sampler.sample().cpuUtilization == 0)
+        #expect(script.pauses.isEmpty)
+    }
+
     @Test func unreadableCountersGiveASampleWithNoCPU() {
         let sampler = HostResourceSampler(cores: { 4 }, ticks: { nil }, memory: { nil }, now: { self.now },
                                           pause: { _ in })
@@ -438,19 +515,24 @@ struct MachinePickerTests {
             entry(-2000, automatic: false, chosen: "laptop", outcome: "started"),
             entry(-1000, chosen: nil, outcome: "failed"),
             entry(-500, chosen: "mini", outcome: "failed"),
+            // Picked by hand while busy: yours to do, so not counted as blocked.
             entry(-100, automatic: false, chosen: "mini", candidates: [busy]),
+            entry(-50, chosen: "mini", candidates: [busy]),
+            // crow dispatch --host auto with no machine confirmed: Corveil routed it.
+            entry(-20, chosen: nil, outcome: "queued"),
         ]
         let s = MachinePickSummary.summarize(entries, since: now.addingTimeInterval(-7 * 86_400))
-        #expect(s.total == 6)
-        #expect(s.landed == 4)
-        #expect(s.automatic == 4)
+        #expect(s.total == 8)
+        #expect(s.landed == 5)
+        #expect(s.automatic == 6)
         #expect(s.manual == 2)
         #expect(s.noFit == 1)
+        #expect(s.corveilRouted == 1)
         #expect(s.failed == 1)
         #expect(s.landedOnBlocked == 1)
         #expect(s.machines.map(\.label) == ["mini", "laptop"])
-        #expect(s.machines[0].picks == 3 && s.machines[0].automatic == 2 && s.machines[0].manual == 1)
-        #expect(s.machines[0].share == 0.75)
+        #expect(s.machines[0].picks == 4 && s.machines[0].automatic == 3 && s.machines[0].manual == 1)
+        #expect(s.machines[0].share == 0.8)
         #expect(s.machines[1].thisMachine)
         #expect(MachinePickSummary.summarize([], since: now).machines.isEmpty)
     }

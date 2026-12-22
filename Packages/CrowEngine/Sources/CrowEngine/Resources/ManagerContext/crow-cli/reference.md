@@ -615,20 +615,20 @@ crow dispatch-status <run-id>                   → {run_id, status, output, err
 
 ## Picking the Machine
 
-Pick which machine a new Manager runs on, or let Crow pick the least-loaded one (crow#1832), behind the `machines.picker` trial flag. Heartbeats then carry each machine's cores, one-minute CPU and memory. Score = weight × cores × (1 − CPU) × free memory; Automatic skips a machine that is offline, lacks the workspace or agent, is over 95% CPU, has ≤5% memory free, is Manual only, or whose sample is over 90 s old. A machine that stays up beats one that doesn't; a tie goes to this machine.
+Pick which machine a new Manager runs on, or let Crow pick the least-loaded one (crow#1832), behind the `machines.picker` trial flag. Heartbeats then carry each machine's cores, one-minute CPU and memory. Score = weight × cores × (1 − CPU) × free memory; Automatic skips a machine that is offline, lacks the workspace or agent, is over 95% CPU, has ≤5% memory free, is Manual only, whose sample is over 90 s old, or whose dispatch opt-in Corveil doesn't report (`dispatch_unconfirmed`: today every other machine's). A machine that stays up beats one that doesn't; a tie goes to this machine.
 
 ```
 crow create-manager --workspace NAME --host this|<id|label>|auto [--prompt "…" | --prompt-file PATH]
                                                 → here: the usual reply + host:{machine_uid, label, this_machine, automatic}; another machine: {run_id, status, dispatched: true, base_url, workspace_name, host, warning?}
 crow machines list [--workspace NAME] [--agent K] [--mode work|explore|review|manager]
-                                                → each machine adds {cores, cpu, free_memory, sampled_at, weight, weight_value, always_on, score, skip, skip_text, pickable}; --workspace adds auto (Automatic's pick) or auto_error
+                                                → each machine adds {cores, cpu, free_memory, sampled_at, weight, weight_value, always_on, score, skip, skip_text, pickable}; --workspace adds auto (Automatic's pick) or auto_error; --mode work|explore|review scores as dispatch does (auto_routing: corveil = left to Corveil)
 crow machines weight <id|label|this> prefer|normal|less|manual
                                                 → {machine_uid, label, weight, weight_value, weights}: 100/50/25/0, this crowd's own
-crow machines picks [--days 7]                  → {total, landed, automatic, manual, no_fit, failed, landed_on_blocked, machines:[{label, picks, share, …}], log}
-crow dispatch --host auto …                     → with the trial on, pinned to the scorer's pick; the reply adds host
+crow machines picks [--days 7]                  → {total, landed, automatic, manual, no_fit, corveil_routed, failed, landed_on_blocked, machines:[{label, picks, share, …}], log}
+crow dispatch --host auto …                     → with the trial on, pinned to the scorer's pick (reply adds host); only unconfirmed machines → routing: corveil + warning
 ```
 
-- Another machine gets the Manager through dispatch: it must take dispatch for the workspace, and it needs `--prompt` (no prompt keeps Automatic here). `--name` and `--runtime` aren't sent. Another machine or `auto` is local-only; `--host` is refused over MCP and with the trial off.
+- Another machine gets the Manager through dispatch: it must take dispatch for the workspace, and it needs `--prompt` of up to 16 KB (without one, another machine can't take it). `--name` and `--runtime` aren't sent. Picked by hand with its opt-in unknown, the reply's `warning` names the run for `crow dispatch-status`. Another machine or `auto` is local-only; `--host` is refused over MCP and with the trial off.
 - Another machine named by hand that can't take it is refused with the reason; Manual only, a missing sample, and this machine's own load don't block a pick by hand. No fit: the error lists each machine's skip reason and nothing starts. Every pick is logged to `{devRoot}/.claude/machine-picks.jsonl`.
 
 ## Session Backfill

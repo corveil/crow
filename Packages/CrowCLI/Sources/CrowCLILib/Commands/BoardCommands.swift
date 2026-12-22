@@ -352,11 +352,13 @@ public struct CreateManager: ParsableCommand {
         or auto for the least-loaded one that can take it (crow machines \
         list --workspace shows the scores). Another machine gets it through \
         Corveil dispatch, pinned to it, and must have taken dispatch for the \
-        workspace (crow machine dispatch enable there); it needs --prompt, \
-        which becomes its first message, and it names and runs the Manager \
-        by its own defaults. The reply then has dispatched, run_id and host \
-        (crow dispatch-status <run_id> follows it). Every pick is logged \
-        (crow machines picks). Local-only for another machine or auto.
+        workspace (crow machine dispatch enable there); it needs --prompt \
+        (up to 16 KB), which becomes its first message, and it names and \
+        runs the Manager by its own defaults. Automatic never picks a \
+        machine whose opt-in Corveil doesn't report; picked by hand, the \
+        reply's warning says so. The reply then has dispatched, run_id and \
+        host (crow dispatch-status <run_id> follows it). Every pick is \
+        logged (crow machines picks). Local-only for another machine or auto.
         """
     )
 

@@ -27,9 +27,10 @@ extension ExperimentSpec {
         summary: "Pick which machine a new Manager runs on (New Manager's Host, crow create-manager --host), "
             + "or let Crow pick the least-loaded one; heartbeats carry each machine's CPU and memory.",
         owner: "dhilgaertner",
-        metric: "The always-on Mac mini's share of new sessions, from the pick log (crow machines picks "
-            + "--days 7 on the MacBook; before the trial every Manager started on the MacBook); and picks that "
-            + "landed on a machine offline or over 95% CPU (target 0).",
+        metric: "The always-on Mac mini's share of the sessions the picker placed: Managers started with a Host "
+            + "and crow dispatch runs, from the pick log (crow machines picks --days 7 on the MacBook; before the "
+            + "trial every Manager started on the MacBook, and one started without a Host isn't a pick); and "
+            + "automatic picks that landed on a machine offline or over 95% CPU (target 0).",
         scope: .global,
         issue: 1832)
 }
@@ -215,14 +216,20 @@ public struct MachineCandidate: Sendable, Equatable {
     public var agentKinds: [String]
     /// What it said it takes from dispatch. Nil when unknown: Corveil doesn't
     /// keep the heartbeat's dispatch block today, so a remote machine's is
-    /// usually unknown, and the machine itself refuses what it doesn't take.
+    /// unknown. A machine that isn't polling refuses nothing, so a run pinned
+    /// to it would wait unclaimed: Automatic passes over an unknown one
+    /// (``MachineSkip/dispatchUnconfirmed``), and you can still pick it.
     public var dispatch: MachineHeartbeatBody.Capabilities.Dispatch?
+    /// When Corveil last heard from it, by Corveil's clock. A sample can't be
+    /// newer than the heartbeat that carried it, so this bounds a sample
+    /// stamped by a clock that runs ahead. Nil for this machine.
+    public var lastSeenAt: Date?
 
     public init(
         machineUID: String, label: String, isThisMachine: Bool = false, route: Route = .dispatch,
         online: Bool = true, alwaysOn: Bool = false, weight: MachineWeight = .normal,
         resources: HostResources? = nil, workspaces: [String] = [], agentKinds: [String] = [],
-        dispatch: MachineHeartbeatBody.Capabilities.Dispatch? = nil
+        dispatch: MachineHeartbeatBody.Capabilities.Dispatch? = nil, lastSeenAt: Date? = nil
     ) {
         self.machineUID = machineUID
         self.label = label
@@ -235,6 +242,7 @@ public struct MachineCandidate: Sendable, Equatable {
         self.workspaces = workspaces
         self.agentKinds = agentKinds
         self.dispatch = dispatch
+        self.lastSeenAt = lastSeenAt
     }
 }
 
@@ -250,12 +258,19 @@ public struct MachinePickRequest: Sendable, Equatable {
     /// Whether it has a first message. Corveil queues a Manager for another
     /// machine only with one, so without it only this machine can take it.
     public var hasPrompt: Bool
+    /// The first message's size in UTF-8 bytes, when known. Corveil's
+    /// dispatch takes up to ``MachinePicker/dispatchPromptMaxBytes``.
+    public var promptBytes: Int?
 
-    public init(workspace: String? = nil, agent: String? = nil, mode: MachineDispatchMode? = nil, hasPrompt: Bool = true) {
+    public init(
+        workspace: String? = nil, agent: String? = nil, mode: MachineDispatchMode? = nil, hasPrompt: Bool = true,
+        promptBytes: Int? = nil
+    ) {
         self.workspace = workspace
         self.agent = agent
         self.mode = mode
         self.hasPrompt = hasPrompt
+        self.promptBytes = promptBytes
     }
 }
 
@@ -266,12 +281,18 @@ public enum MachineSkip: String, Sendable, Equatable, CaseIterable {
     case agentMissing = "agent_missing"
     case dispatchOff = "dispatch_off"
     case needsPrompt = "needs_prompt"
+    /// A first message over Corveil's dispatch limit.
+    case promptTooLong = "prompt_too_long"
     /// A fresh sample at 95% CPU or more.
     case busy
     /// A fresh sample with 5% of memory free or less.
     case lowMemory = "low_memory"
     /// Weight 0: picked only by hand.
     case manualOnly = "manual_only"
+    /// Reached through dispatch, but whether it takes dispatch is unknown
+    /// (Corveil doesn't report another machine's opt-in). A machine that
+    /// isn't opted in never polls, so Automatic doesn't send it anything.
+    case dispatchUnconfirmed = "dispatch_unconfirmed"
     /// No sample, or one missing its cores, CPU or memory.
     case noSample = "no_sample"
     /// Sampled more than ``MachinePicker/freshFor`` ago.
@@ -279,13 +300,16 @@ public enum MachineSkip: String, Sendable, Equatable, CaseIterable {
     /// Sampled more than ``MachinePicker/futureSlack`` in the future.
     case futureSample = "future_sample"
 
-    /// Whether it also rules out picking the machine by hand. The sample and
-    /// weight reasons only keep Automatic away: a machine with no sample yet,
-    /// or one you set to Manual only, is still yours to pick.
+    /// Whether it also rules out picking the machine by hand. The sample,
+    /// weight and opt-in reasons only keep Automatic away: a machine with no
+    /// sample yet, one you set to Manual only, or one whose opt-in Corveil
+    /// doesn't report is still yours to pick.
     public var blocksManualPick: Bool {
         switch self {
-        case .offline, .workspaceMissing, .agentMissing, .dispatchOff, .needsPrompt, .busy, .lowMemory: return true
-        case .manualOnly, .noSample, .staleSample, .futureSample: return false
+        case .offline, .workspaceMissing, .agentMissing, .dispatchOff, .needsPrompt, .promptTooLong, .busy,
+             .lowMemory:
+            return true
+        case .manualOnly, .dispatchUnconfirmed, .noSample, .staleSample, .futureSample: return false
         }
     }
 
@@ -297,9 +321,11 @@ public enum MachineSkip: String, Sendable, Equatable, CaseIterable {
         case .agentMissing: return "agent not installed"
         case .dispatchOff: return "dispatch off"
         case .needsPrompt: return "needs a first message"
+        case .promptTooLong: return "first message over 16 KB"
         case .busy: return "over 95% CPU"
         case .lowMemory: return "low memory"
         case .manualOnly: return "manual only"
+        case .dispatchUnconfirmed: return "dispatch not confirmed"
         case .noSample: return "no load sample"
         case .staleSample: return "load sample out of date"
         case .futureSample: return "load sample from the future (clock skew)"
@@ -329,10 +355,23 @@ public struct MachinePick: Sendable, Equatable {
     public var chosen: MachineEvaluation?
     public var evaluations: [MachineEvaluation]
 
+    public init(chosen: MachineEvaluation?, evaluations: [MachineEvaluation]) {
+        self.chosen = chosen
+        self.evaluations = evaluations
+    }
+
     /// "No machine can take it: studio (offline), mini (over 95% CPU)".
     public var noFitMessage: String {
         let reasons = evaluations.map { e in "\(e.candidate.label) (\(e.skip?.text ?? "not chosen"))" }
         return "No machine can take it: " + (reasons.isEmpty ? "none registered" : reasons.joined(separator: ", "))
+    }
+
+    /// Nothing was chosen, but a machine was passed over only because its
+    /// dispatch opt-in is unknown. `crow dispatch --host auto` then leaves the
+    /// run to Corveil's own routing (the first opted-in machine to poll takes
+    /// it), as it did before the picker, rather than pinning it anywhere.
+    public var leftToCorveil: Bool {
+        chosen == nil && evaluations.contains { $0.skip == .dispatchUnconfirmed }
     }
 }
 
@@ -350,16 +389,25 @@ public enum MachinePicker {
     public static let busyCPU = 0.95
     /// A machine with this share of memory free or less is skipped.
     public static let lowMemory = 0.05
+    /// The longest first message Corveil's dispatch queues, in bytes.
+    public static let dispatchPromptMaxBytes = 16 * 1024
 
     /// Score one machine for `request` at `now`.
     ///
     /// The reasons are checked in this order, so the one shown is the most
     /// useful: what the machine can't do at all (offline, workspace, agent,
     /// dispatch, first message), then a fresh sample's CPU and memory, then
-    /// Manual only, then a sample that is missing, stale or future-dated.
+    /// Manual only, then an unconfirmed dispatch opt-in, then a sample that is
+    /// missing, stale or future-dated. Every reason before Manual only also
+    /// rules out a pick by hand, so none of those is hidden behind one that
+    /// doesn't.
+    ///
+    /// A sample's time is the earlier of its own stamp and Corveil's receipt
+    /// of the heartbeat that carried it, so another machine's clock running
+    /// ahead doesn't make its sample look as if it came from the future.
     public static func evaluate(_ c: MachineCandidate, for request: MachinePickRequest, now: Date) -> MachineEvaluation {
         var e = MachineEvaluation(candidate: c)
-        if let r = c.resources, let at = r.sampledAt, let cores = r.cores, let cpu = r.cpuUtilization,
+        if let r = c.resources, let at = sampleTime(r, c), let cores = r.cores, let cpu = r.cpuUtilization,
            let free = r.freeMemoryFraction, cores > 0, cpu.isFinite,
            now.timeIntervalSince(at) <= freshFor, at.timeIntervalSince(now) <= futureSlack {
             e.cpu = cpu
@@ -381,6 +429,7 @@ public enum MachinePicker {
             if let mode = request.mode, !contains(d.kinds, mode.rawValue) { return .dispatchOff }
         }
         if request.mode == .manager, !request.hasPrompt { return .needsPrompt }
+        if let bytes = request.promptBytes, bytes > dispatchPromptMaxBytes { return .promptTooLong }
         return nil
     }
 
@@ -388,13 +437,22 @@ public enum MachinePicker {
         if let cpu = e.cpu, cpu >= busyCPU { return .busy }
         if let free = e.freeMemory, free <= lowMemory { return .lowMemory }
         if c.weight.value <= 0 { return .manualOnly }
+        if c.route == .dispatch, c.dispatch == nil { return .dispatchUnconfirmed }
         if e.score != nil { return nil }
         guard let r = c.resources else { return .noSample }
-        if let at = r.sampledAt {
+        if let at = sampleTime(r, c) {
             if now.timeIntervalSince(at) > freshFor { return .staleSample }
             if at.timeIntervalSince(now) > futureSlack { return .futureSample }
         }
         return .noSample
+    }
+
+    /// When the sample was taken, as best this machine can tell: its stamp,
+    /// or Corveil's receipt of it if that is earlier.
+    private static func sampleTime(_ r: HostResources, _ c: MachineCandidate) -> Date? {
+        guard let at = r.sampledAt else { return nil }
+        guard let seen = c.lastSeenAt else { return at }
+        return min(at, seen)
     }
 
     /// Choose among `candidates` for `request`, T3's way: the highest score

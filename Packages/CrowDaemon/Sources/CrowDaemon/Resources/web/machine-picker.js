@@ -16,12 +16,29 @@ function machinePickerOnFlags(flags) {
 // Sending a Manager to another machine spends the workspace gateway's Corveil
 // key, so crowd takes it only from a browser on the machine itself.
 const MACHINE_HOST_LOCAL_ONLY = 'only from a browser on this machine';
+// The longest first message Corveil's dispatch queues (crowd checks it too).
+const MACHINE_DISPATCH_PROMPT_MAX_BYTES = 16 * 1024;
+
+// A string's size in UTF-8 bytes, as Corveil counts it.
+function machinePromptBytes(text) {
+  let n = 0;
+  for (const ch of String(text || '')) {
+    const c = ch.codePointAt(0);
+    n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+  }
+  return n;
+}
+
+// Reasons the first message field fixes: such a machine stays selectable, and
+// Create says what to type (`problem()`), with the cursor in the message.
+const MACHINE_SKIPS_FIXED_HERE = new Set(['needs_prompt', 'prompt_too_long']);
 
 // The Host select's options from a `machines-list` answer: Automatic, this
 // machine, then each other machine once. `list` null (not asked yet, or it
 // failed) leaves Automatic and this machine. A machine that can't take the
-// session is disabled with its reason. This machine never is: it starts the
-// session itself, so its load is shown, not held against you.
+// session is disabled with its reason, unless the first message is what it
+// lacks. This machine never is: it starts the session itself, so its load is
+// shown, not held against you.
 function machineHostOptions(list, isLocal) {
   const rows = (list && Array.isArray(list.machines)) ? list.machines : [];
   const here = rows.find((m) => m.this_machine) || null;
@@ -46,9 +63,10 @@ function machineHostOptions(list, isLocal) {
     seen.add(key);
     let reason = null;
     let disabled = false;
-    if (m.pickable === false) { reason = m.skip_text || m.skip || 'can’t take it'; disabled = true; }
-    else if (!isLocal) { reason = MACHINE_HOST_LOCAL_ONLY; disabled = true; }
-    else if (m.skip_text) reason = m.skip_text;  // Manual only, no sample: still yours to pick
+    if (m.pickable === false && !MACHINE_SKIPS_FIXED_HERE.has(m.skip)) {
+      reason = m.skip_text || m.skip || 'can’t take it'; disabled = true;
+    } else if (!isLocal) { reason = MACHINE_HOST_LOCAL_ONLY; disabled = true; }
+    else if (m.skip_text) reason = m.skip_text;  // Manual only, no sample, a first message: still yours to pick
     out.push({ value: uid, label: m.label || uid, disabled, reason, title: reason || '', machine: m });
   }
   return out;
@@ -56,7 +74,10 @@ function machineHostOptions(list, isLocal) {
 
 // The Host field for the New Manager dialog: the select, a note under it, and
 // the first message another machine needs. `context()` gives the dialog's
-// {workspace, agent}; `refresh()` re-reads the machines for them.
+// {workspace, agent}; `refresh()` re-reads the machines for them and for the
+// first message as typed (none, up to 16 KB, or longer), so the note, the
+// greyed-out machines and Automatic match what Create will do. Typing that
+// moves the message across one of those lines asks again.
 function machineHostField(context) {
   const isLocal = typeof uiConfig !== 'undefined' && !!(uiConfig && uiConfig.isLocal);
   const select = el('select', 'text-prompt-input machine-host-select');
@@ -69,6 +90,16 @@ function machineHostField(context) {
   let listError = null;
   let options = machineHostOptions(null, isLocal);
   let seq = 0;
+  let asked = null;     // the message's state last asked for
+  let answered = null;  // the message's state `list` answers for
+  let userPicked = false;  // a host chosen by hand stays chosen
+
+  // What the server needs to know about the first message.
+  function messageState() {
+    const text = prompt.value.trim();
+    if (!text) return 'none';
+    return machinePromptBytes(text) > MACHINE_DISPATCH_PROMPT_MAX_BYTES ? 'long' : 'ok';
+  }
 
   function selected() { return options.find((o) => o.value === select.value) || null; }
   function remote(o) { return !!o && o.value !== 'auto' && o.value !== 'this'; }
@@ -85,7 +116,9 @@ function machineHostField(context) {
     }
     const still = options.find((o) => o.value === keep && !o.disabled);
     const auto = options.find((o) => o.value === 'auto' && !o.disabled);
-    select.value = still ? still.value : (auto ? 'auto' : 'this');
+    // Automatic is the default: back to it once it can take the Manager
+    // again, unless a host was chosen by hand.
+    select.value = still && (userPicked || !auto) ? still.value : (auto ? 'auto' : 'this');
     sayNote();
   }
 
@@ -98,11 +131,16 @@ function machineHostField(context) {
     if (listError) text = 'Couldn’t list your other machines: ' + listError + '. ';
     if (o && o.value === 'auto') {
       const auto = list && list.auto;
-      if (auto && !auto.this_machine) {
-        text += 'Automatic picks ' + auto.label + ' now'
-          + (blank ? '; without a first message it keeps the Manager here.' : ', through Corveil dispatch.');
+      if (answered !== null && answered !== messageState()) {
+        // Asked again; until it answers, say nothing that may not hold.
+        text += 'Automatic picks the least-loaded machine that can take it when you create it.';
+      } else if (auto && !auto.this_machine) {
+        text += 'Automatic picks ' + auto.label + ' now, through Corveil dispatch.';
       } else if (auto) {
-        text += 'Automatic keeps it on this machine now.';
+        const waiting = blank && list && Array.isArray(list.machines)
+          && list.machines.some((m) => m.skip === 'needs_prompt');
+        text += 'Automatic keeps it on this machine now'
+          + (waiting ? ': another machine needs a first message.' : '.');
       } else if (list && list.auto_error) {
         text += list.auto_error + '.';
       } else {
@@ -110,6 +148,9 @@ function machineHostField(context) {
       }
     } else if (remote(o)) {
       text += o.label + ' gets it through Corveil dispatch and names and runs it by its own defaults.';
+      if (o.machine && o.machine.skip === 'dispatch_unconfirmed') {
+        text += ' Corveil doesn’t say whether it takes dispatch: if it’s off there, nothing starts.';
+      }
     } else if (o && o.reason) {
       text += 'This machine is ' + o.reason + ' now.';
     }
@@ -121,18 +162,22 @@ function machineHostField(context) {
     const ctx = (context && context()) || {};
     const mine = ++seq;
     if (!ctx.workspace) {
-      list = null; listError = null;
+      list = null; listError = null; asked = null; answered = null;
       options = machineHostOptions(null, isLocal);
       paint();
       return;
     }
-    const params = { workspace: ctx.workspace, mode: 'manager' };
+    const state = messageState();
+    asked = state;
+    const params = { workspace: ctx.workspace, mode: 'manager', has_prompt: state !== 'none' };
+    if (state !== 'none') params.prompt_bytes = machinePromptBytes(prompt.value.trim());
     if (ctx.agent) params.agent = ctx.agent;
     let res = null;
     let err = null;
     try { res = await rpc('machines-list', params); }
     catch (e) { err = (e && e.message) || String(e); }
-    if (mine !== seq) return;  // a later workspace or agent asked again
+    if (mine !== seq) return;  // a later workspace, agent or message asked again
+    answered = state;
     list = res;
     listError = err;
     options = machineHostOptions(res, isLocal);
@@ -145,6 +190,7 @@ function machineHostField(context) {
     if (!usable.length) return;
     const at = usable.findIndex((o) => o.value === select.value);
     select.value = usable[(at + 1) % usable.length].value;
+    userPicked = true;
     sayNote();
   }
 
@@ -155,6 +201,9 @@ function machineHostField(context) {
     if (o.disabled) return o.label + ' can’t take it: ' + (o.reason || 'unavailable') + '.';
     if (remote(o) && !prompt.value.trim()) {
       return o.label + ' needs a first message: Corveil sends the Manager with one.';
+    }
+    if (remote(o) && messageState() === 'long') {
+      return o.label + ' takes a first message of up to 16 KB: Corveil’s dispatch limit.';
     }
     return null;
   }
@@ -167,8 +216,13 @@ function machineHostField(context) {
     return out;
   }
 
-  select.onchange = () => sayNote();
-  prompt.oninput = () => sayNote();
+  select.onchange = () => { userPicked = true; sayNote(); };
+  prompt.oninput = () => {
+    // Across blank or 16 KB since the last ask: ask again (not asked at all
+    // yet means there is no workspace to ask for).
+    if (asked !== null && asked !== messageState()) refresh();
+    sayNote();
+  };
   paint();
   return {
     select, note, prompt, refresh, cycle, problem, params,
@@ -176,14 +230,16 @@ function machineHostField(context) {
     showProblem(text) {
       sayNote(text);
       const o = selected();
-      (remote(o) && !o.disabled && !prompt.value.trim() ? prompt : select).focus();
+      (remote(o) && !o.disabled && messageState() !== 'ok' ? prompt : select).focus();
     },
     get options() { return options; },
   };
 }
 
 // The toast after a Manager went where the Host said: which machine, and
-// whether Automatic chose it. Nothing for a Manager you started here yourself.
+// whether Automatic chose it, and the warning crowd gave (a machine whose
+// dispatch opt-in Corveil doesn't report names the run to check with `crow
+// dispatch-status`). Nothing for a Manager you started here yourself.
 function machinePickToastText(result) {
   const host = result && result.host;
   if (!host) return null;
@@ -196,6 +252,8 @@ function machinePickToastText(result) {
 }
 
 const MACHINE_PICK_TOAST_MS = 6000;
+// Long enough to read a warning and the run id it names.
+const MACHINE_PICK_TOAST_WARNING_MS = 20000;
 let machinePickToast = null;  // { node, timer }
 
 function dismissMachinePickToast() {
@@ -215,5 +273,6 @@ function showMachinePickToast(result) {
   node.title = text;
   node.onclick = dismissMachinePickToast;
   document.body.appendChild(node);
-  machinePickToast = { node, timer: setTimeout(dismissMachinePickToast, MACHINE_PICK_TOAST_MS) };
+  const ms = result.warning ? MACHINE_PICK_TOAST_WARNING_MS : MACHINE_PICK_TOAST_MS;
+  machinePickToast = { node, timer: setTimeout(dismissMachinePickToast, ms) };
 }

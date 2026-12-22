@@ -281,9 +281,14 @@ func makeMachineDispatchHandlers(
                 let pickerOn = picker.isOn(config)
                 let pickRequest = MachinePickRequest(
                     workspace: workspaceName, agent: params["agent"]?.stringValue,
-                    mode: mode.flatMap(MachineDispatchMode.init(rawValue:)), hasPrompt: prompt != nil)
+                    mode: mode.flatMap(MachineDispatchMode.init(rawValue:)), hasPrompt: prompt != nil,
+                    promptBytes: prompt?.utf8.count)
                 var pickRows: [[String: Any]]?
                 var picked: MachineHostPicker.Resolution?
+                // Automatic found no machine it could confirm, only ones
+                // whose opt-in Corveil doesn't report: the run goes to
+                // Corveil's routing, as before the picker, not pinned.
+                var leftToCorveil: [MachineEvaluation]?
                 let target: String
                 if pickerOn, host.isEmpty || host.lowercased() == "auto" {
                     let rows = try await machines(d)
@@ -293,9 +298,14 @@ func makeMachineDispatchHandlers(
                         picked = try picker.resolve(host: "auto", request: pickRequest, candidates: candidates,
                                                     problem: nil)
                     } catch let failure as MachineHostPicker.PickFailure {
-                        picker.record(via: "dispatch", automatic: true, request: pickRequest, chosen: nil,
-                                      evaluations: failure.evaluations, outcome: "failed", error: failure.message)
-                        throw RPCError.applicationError(failure.message + ". Nothing was sent.")
+                        let pick = MachinePick(chosen: nil, evaluations: failure.evaluations)
+                        if pick.leftToCorveil {
+                            leftToCorveil = failure.evaluations
+                        } else {
+                            picker.record(via: "dispatch", automatic: true, request: pickRequest, chosen: nil,
+                                          evaluations: failure.evaluations, outcome: "failed", error: failure.message)
+                            throw RPCError.applicationError(failure.message + ". Nothing was sent.")
+                        }
                     }
                     target = picked?.chosen.candidate.machineUID ?? "auto"
                 } else if host.isEmpty || host.lowercased() == "auto" {
@@ -335,6 +345,11 @@ func makeMachineDispatchHandlers(
                 // hand, scored for the record but never refused here.
                 func recordPick(_ outcome: String, error: String? = nil, runID: String? = nil) {
                     guard pickerOn, let rows = pickRows else { return }
+                    if let leftToCorveil {
+                        picker.record(via: "dispatch", automatic: true, request: pickRequest, chosen: nil,
+                                      evaluations: leftToCorveil, outcome: outcome, error: error, runID: runID)
+                        return
+                    }
                     let candidates = dispatchCandidates(picker: picker, rows: rows, config: config)
                     let evaluations = picked?.evaluations
                         ?? candidates.map { MachinePicker.evaluate($0, for: pickRequest, now: picker.now()) }
@@ -362,6 +377,11 @@ func makeMachineDispatchHandlers(
                 recordPick("queued", runID: out["run_id"]?.stringValue)
                 if let picked {
                     out["host"] = MachineHostPicker.hostJSON(picked.chosen.candidate, automatic: true)
+                } else if leftToCorveil != nil {
+                    out["routing"] = .string("corveil")
+                    out["warning"] = .string("No machine has confirmed it takes this (Corveil doesn't report "
+                        + "another machine's dispatch opt-in), so Corveil routes it: the first opted-in machine "
+                        + "to poll takes it. crow dispatch-status shows which, or that none has")
                 }
                 out["base_url"] = .string(d.baseURL)
                 CrowLog.info("[dispatch] queued run \(out["run_id"]?.stringValue ?? "?") for \(target): "
@@ -621,8 +641,11 @@ final class DispatchSecretCache: @unchecked Sendable {
 /// The machines `crow dispatch` may send to (crow#1832): every machine the
 /// workspace's gateway lists, all reached through Corveil. This machine is
 /// one of them only as far as its own opt-in takes the run, and is scored
-/// from a sample taken now.
-func dispatchCandidates(picker: MachineHostPicker, rows: [[String: Any]], config: AppConfig) -> [MachineCandidate] {
+/// from a sample taken now (or `here`, built by the caller with route
+/// `.dispatch`, so `crow machines list --mode work` scores what dispatch does).
+func dispatchCandidates(
+    picker: MachineHostPicker, rows: [[String: Any]], config: AppConfig, here prebuilt: MachineCandidate? = nil
+) -> [MachineCandidate] {
     let record = picker.identity.current()
     let me = record.machineID.lowercased()
     var list: [MachineCandidate] = []
@@ -631,7 +654,7 @@ func dispatchCandidates(picker: MachineHostPicker, rows: [[String: Any]], config
         if (row["machine_uid"] as? String)?.lowercased() == me {
             guard !sawThis else { continue }
             sawThis = true
-            var here = picker.thisMachine(route: .dispatch, config: config)
+            var here = prebuilt ?? picker.thisMachine(route: .dispatch, config: config)
             // As Corveil registered it: the run is addressed to that id.
             if let uid = row["machine_uid"] as? String { here.machineUID = uid }
             here.online = jsonBool(row["online"]) ?? false

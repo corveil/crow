@@ -133,22 +133,40 @@ struct MachinePickerDaemonTests {
         return f
     }
 
-    /// One machine as `GET /api/crow/machines` lists it.
+    /// A dispatch block that takes every kind of session in Acme.
+    static var takesAll: [String: Any] {
+        ["enabled": true, "workspaces": ["Acme"], "kinds": ["manager", "work", "explore", "review"]]
+    }
+
+    /// One machine as `GET /api/crow/machines` lists it. `dispatch: nil` is a
+    /// row with no dispatch block, as Corveil returns every row today.
     static func row(
         _ uid: String = miniUID, label: String = "Mini", online: Bool = true, alwaysOn: Bool = false,
         workspaces: [String] = ["Acme"], agents: [String] = ["claude-code"], cpu: Double? = 0.1,
-        sampledAt: Date = t0
+        sampledAt: Date = t0, dispatch: [String: Any]? = takesAll
     ) -> [String: Any] {
         var resources: [String: Any] = [
             "cores": 8, "memory_total_bytes": 64 * gib, "memory_available_bytes": 32 * gib,
             "sampled_at": MachinePicker.rfc3339(sampledAt),
         ]
         if let cpu { resources["cpu_utilization"] = cpu }
+        var capabilities: [String: Any] = ["workspaces": workspaces, "agent_kinds": agents]
+        if let dispatch { capabilities["dispatch"] = dispatch }
         return [
             "id": UUID().uuidString.lowercased(), "machine_uid": uid, "label": label, "online": online,
-            "always_on": alwaysOn, "capabilities": ["workspaces": workspaces, "agent_kinds": agents],
+            "always_on": alwaysOn, "capabilities": capabilities,
             "resources": resources, "last_seen_at": MachinePicker.rfc3339(sampledAt),
         ]
+    }
+
+    /// Opt this machine in to dispatch for every kind of session in Acme.
+    func optIn(_ f: Fixture) throws {
+        var config = f.config.value
+        try ExperimentFlags.startTrial(.machinesDispatch, now: Date(), in: &config)
+        try ExperimentFlags.startTrial(.machinesIdentity, now: Date(), in: &config)
+        f.config.value = config
+        _ = try f.identity.setDispatch(MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme"], kinds: [.manager, .work, .explore, .review]))
     }
 
     static func machines(_ rows: [[String: Any]]) -> String {
@@ -574,6 +592,149 @@ struct MachinePickerDaemonTests {
                 _ = try await f.handlers["machines-picks-get"]!(["days": .int(days)])
             }
         }
+    }
+
+    // MARK: Matching what Create and dispatch will do
+
+    @Test func automaticDoesntSendAManagerToAMachineWhoseOptInIsUnknown() async throws {
+        // The always-on Mini would win every time, but Corveil doesn't say
+        // whether it takes dispatch: if not, it never polls and nothing starts.
+        let unknown = Self.machines([Self.row(alwaysOn: true, cpu: 0.9, dispatch: nil)])
+        let f = try fixture(cpu: 0.1, answers: [.status(200, unknown)])
+        let out = try await f.createManager([
+            "workspace": .string("Acme"), "host": .string("auto"), "prompt": .string("Hello"),
+        ])
+        #expect(out["host"]?.objectValue?["this_machine"] == .bool(true))
+        #expect(f.created.value.count == 1)
+        #expect(f.paths() == ["/api/crow/machines"])
+        #expect(f.picks().last?.candidates.first { $0.label == "Mini" }?.skip == "dispatch_unconfirmed")
+
+        // The listing the dialog reads says the same.
+        f.transport.script([.status(200, unknown)])
+        let list = try await f.handlers["machines-list"]!(["workspace": .string("Acme"), "mode": .string("manager")])
+        #expect(list["auto"]?.objectValue?["this_machine"] == .bool(true))
+        let mini = (list["machines"]?.arrayValue ?? []).compactMap(\.objectValue).first { $0["label"] == .string("Mini") }
+        #expect(mini?["skip"] == .string("dispatch_unconfirmed"))
+        #expect(mini?["skip_text"] == .string("dispatch not confirmed"))
+        #expect(mini?["pickable"] == .bool(true))
+
+        // Picked by hand it goes, and the reply says how to see whether it was taken.
+        f.transport.script([.status(200, unknown), .status(201, Self.queued)])
+        let sent = try await f.createManager([
+            "workspace": .string("Acme"), "host": .string("Mini"), "prompt": .string("Hello"),
+        ])
+        #expect(sent["dispatched"] == .bool(true))
+        let warning = sent["warning"]?.stringValue ?? ""
+        #expect(warning.contains("Corveil doesn't say whether Mini takes dispatch"), "\(warning)")
+        #expect(warning.contains("crow dispatch-status 0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10"), "\(warning)")
+    }
+
+    @Test func withoutAFirstMessageTheListingSaysWhatCreateWillDo() async throws {
+        // This machine is busy; the Mini is free but needs a first message.
+        let rows = Self.machines([Self.row()])
+        let f = try fixture(cpu: 0.97, answers: [.status(200, rows)])
+        let bare = try await f.handlers["machines-list"]!([
+            "workspace": .string("Acme"), "mode": .string("manager"), "has_prompt": .bool(false),
+        ])
+        #expect(bare["auto"] == .null)
+        let says = try #require(bare["auto_error"]?.stringValue)
+        #expect(says.contains("laptop (over 95% CPU)") && says.contains("Mini (needs a first message)"), "\(says)")
+
+        // Create with no first message fails for the same reason.
+        f.transport.script([.status(200, rows)])
+        do {
+            _ = try await f.createManager(["workspace": .string("Acme"), "host": .string("auto")])
+            Issue.record("no machine should have fit")
+        } catch {
+            #expect(error.localizedDescription.contains(says), "\(error.localizedDescription)")
+        }
+
+        // A first message over Corveil's 16 KB can't go to the Mini either.
+        f.transport.script([.status(200, rows)])
+        let long = try await f.handlers["machines-list"]!([
+            "workspace": .string("Acme"), "mode": .string("manager"), "has_prompt": .bool(true),
+            "prompt_bytes": .int(MachinePicker.dispatchPromptMaxBytes + 1),
+        ])
+        let mini = (long["machines"]?.arrayValue ?? []).compactMap(\.objectValue).first { $0["label"] == .string("Mini") }
+        #expect(mini?["skip"] == .string("prompt_too_long"))
+        #expect(mini?["pickable"] == .bool(false))
+        f.transport.script([.status(200, rows)])
+        let tooLong = String(repeating: "x", count: MachinePicker.dispatchPromptMaxBytes + 1)
+        do {
+            _ = try await f.createManager([
+                "workspace": .string("Acme"), "host": .string("Mini"), "prompt": .string(tooLong),
+            ])
+            Issue.record("the Mini can't take a first message over 16 KB")
+        } catch {
+            #expect(error.localizedDescription.contains("Mini can't take it: first message over 16 KB"))
+        }
+        #expect(f.paths().allSatisfy { $0 == "/api/crow/machines" })
+        await #expect(throws: (any Error).self) {
+            _ = try await f.handlers["machines-list"]!(["workspace": .string("Acme"), "prompt_bytes": .int(-1)])
+        }
+    }
+
+    @Test func machinesListForADispatchModeNamesWhatDispatchPicks() async throws {
+        // This machine is idle but not opted in to dispatch; the Mini at 60% is.
+        let f = try fixture(cpu: 0.0)
+        let rows = Self.machines([Self.row(f.me, label: "laptop", cpu: 0.0), Self.row(cpu: 0.6)])
+        f.transport.script([.status(200, rows)])
+        let list = try await f.handlers["machines-list"]!(["workspace": .string("Acme"), "mode": .string("work")])
+        let here = (list["machines"]?.arrayValue ?? []).compactMap(\.objectValue).first { $0["this_machine"] == .bool(true) }
+        #expect(here?["skip"] == .string("dispatch_off"))
+        #expect(here?["pickable"] == .bool(false))
+        #expect(list["auto"]?.objectValue?["label"] == .string("Mini"))
+
+        f.transport.script([.status(200, rows), .status(201, Self.queued)])
+        _ = try await f.handlers["dispatch-send"]!([
+            "workspace": .string("Acme"), "url": .string("https://github.com/acme/widgets/issues/3"),
+        ])
+        #expect(try f.body(f.transport.requests.last)["target"] as? String == Self.miniUID)
+
+        // Opted in, this machine wins both.
+        try optIn(f)
+        f.transport.script([.status(200, rows)])
+        let opted = try await f.handlers["machines-list"]!(["workspace": .string("Acme"), "mode": .string("work")])
+        #expect(opted["auto"]?.objectValue?["this_machine"] == .bool(true))
+        f.transport.script([.status(200, rows), .status(201, Self.queued)])
+        _ = try await f.handlers["dispatch-send"]!([
+            "workspace": .string("Acme"), "url": .string("https://github.com/acme/widgets/issues/4"),
+        ])
+        #expect(try f.body(f.transport.requests.last)["target"] as? String == f.me)
+
+        // A Manager starts here without dispatch: there the opt-in doesn't count.
+        try f.identity.setDispatch(nil)
+        f.transport.script([.status(200, rows)])
+        let manager = try await f.handlers["machines-list"]!(["workspace": .string("Acme"), "mode": .string("manager")])
+        #expect(manager["auto"]?.objectValue?["this_machine"] == .bool(true))
+    }
+
+    @Test func dispatchAutoLeavesARunNoMachineIsConfirmedForToCorveil() async throws {
+        // This machine isn't opted in; the Mini's opt-in is unknown.
+        let f = try fixture(cpu: 0.0)
+        let rows = Self.machines([Self.row(f.me, label: "laptop", cpu: 0.0), Self.row(cpu: 0.2, dispatch: nil)])
+        f.transport.script([.status(200, rows)])
+        let list = try await f.handlers["machines-list"]!(["workspace": .string("Acme"), "mode": .string("work")])
+        #expect(list["auto"] == .null)
+        #expect(list["auto_routing"] == .string("corveil"))
+        #expect(list["auto_error"] == nil)
+
+        // Not pinned to the Mini: Corveil's own routing, as before the picker.
+        f.transport.script([.status(200, rows), .status(201, Self.queued)])
+        let out = try await f.handlers["dispatch-send"]!([
+            "workspace": .string("Acme"), "url": .string("https://github.com/acme/widgets/issues/5"),
+        ])
+        #expect(try f.body(f.transport.requests.last)["target"] as? String == "auto")
+        #expect(out["routing"] == .string("corveil"))
+        #expect(out["host"] == nil)
+        #expect(out["warning"]?.stringValue?.contains("Corveil routes it") == true)
+        let pick = try #require(f.picks().last)
+        #expect(pick.outcome == "queued")
+        #expect(pick.chosen == nil)
+        #expect(pick.runID == "0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10")
+        let summary = try await f.handlers["machines-picks-get"]!([:])
+        #expect(summary["corveil_routed"] == .int(1))
+        #expect(summary["no_fit"] == .int(0))
     }
 
     // MARK: crow dispatch --host auto

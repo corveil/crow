@@ -82,13 +82,16 @@ public enum HostResourceParsing {
 /// readings are about 30 s apart and a sample averages over the newest one at
 /// least ``window`` old. Until one is that old, it averages over the oldest it
 /// has; with none at least a second old, it reads twice, ``shortWait`` apart.
-/// ``prime()`` takes a first reading at start.
+/// ``prime()`` takes a first reading at start, and the newest reading older
+/// than ``keep`` is kept, so with no heartbeat (`machines.identity` off) a
+/// sample averages over the time since the last one rather than pausing for
+/// a fresh pair: the pause is left for a sample within a second of start.
 ///
 /// Thread-safe: the heartbeat and the RPCs share one.
 public final class HostResourceSampler: @unchecked Sendable {
     /// The CPU average's span.
     public static let window: TimeInterval = 60
-    /// Readings older than this are dropped.
+    /// Readings older than this are dropped, all but the newest of them.
     static let keep: TimeInterval = 2 * window
     /// The shortest span a CPU average is taken over.
     static let minimumSpan: TimeInterval = 1
@@ -154,10 +157,14 @@ public final class HostResourceSampler: @unchecked Sendable {
     }
 
     /// Read the CPU counters, keep the reading, and drop the ones too old to
-    /// matter. Nil when the counters can't be read.
+    /// matter (all but the newest of them: a base to average from). Nil when
+    /// the counters can't be read.
     private func record() -> Reading? {
         let at = now()
-        readings.removeAll { at.timeIntervalSince($0.at) > Self.keep || $0.at > at }
+        readings.removeAll { $0.at > at }
+        if let newestOld = readings.lastIndex(where: { at.timeIntervalSince($0.at) > Self.keep }), newestOld > 0 {
+            readings.removeFirst(newestOld)
+        }
         guard let t = ticks() else { return nil }
         let reading = Reading(ticks: t, at: at)
         readings.append(reading)

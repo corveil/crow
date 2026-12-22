@@ -79,7 +79,8 @@ public struct MachinePickLogEntry: Codable, Sendable, Equatable {
     /// `manager`, `work`, `explore` or `review`.
     public var kind: String?
     public var agent: String?
-    /// Nil when no machine could take it.
+    /// Nil when no machine could take it, or when `crow dispatch --host auto`
+    /// left the run to Corveil's routing (outcome `queued`).
     public var chosen: Chosen?
     public var candidates: [Candidate]
     /// `started` (here), `queued` (sent to another machine) or `failed`.
@@ -191,10 +192,15 @@ public struct MachinePickSummary: Sendable, Equatable {
     public var manual: Int
     /// Picks where no machine could take the session.
     public var noFit: Int
+    /// `crow dispatch --host auto` runs that no machine was confirmed for,
+    /// left to Corveil's routing: whichever opted-in machine polls first.
+    public var corveilRouted: Int
     /// Picks that failed after a machine was chosen.
     public var failed: Int
-    /// Landed picks whose chosen machine was, at that moment, offline or over
-    /// the CPU or memory limit. The trial's target is 0.
+    /// Automatic picks that landed on a machine that was, at that moment,
+    /// offline or over the CPU or memory limit. The trial's target is 0. A
+    /// machine you picked by hand isn't counted: starting a Manager on this
+    /// machine while it is busy is yours to do.
     public var landedOnBlocked: Int
     /// By picks, most first, then by label.
     public var machines: [Machine]
@@ -216,7 +222,7 @@ public struct MachinePickSummary: Sendable, Equatable {
             m.label = chosen.label
             byID[key] = m
             let seen = entry.candidates.first { $0.machineUID.lowercased() == key }
-            if let skip = seen?.skip.flatMap(MachineSkip.init(rawValue:)),
+            if entry.automatic, let skip = seen?.skip.flatMap(MachineSkip.init(rawValue:)),
                [.offline, .busy, .lowMemory].contains(skip) {
                 blocked += 1
             }
@@ -229,7 +235,8 @@ public struct MachinePickSummary: Sendable, Equatable {
         return MachinePickSummary(
             since: since, total: window.count, landed: landed.count,
             automatic: window.filter(\.automatic).count, manual: window.filter { !$0.automatic }.count,
-            noFit: window.filter { $0.chosen == nil }.count,
+            noFit: window.filter { $0.chosen == nil && $0.outcome != "queued" }.count,
+            corveilRouted: window.filter { $0.chosen == nil && $0.outcome == "queued" }.count,
             failed: window.filter { $0.chosen != nil && $0.outcome == "failed" }.count,
             landedOnBlocked: blocked, machines: machines)
     }

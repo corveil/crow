@@ -12,9 +12,15 @@ const { loadClientSource, loadSettingsSource } = require('./load-client');
 //     machine once, greys out one that can't take it with its reason, and
 //     re-reads the machines when the workspace changes;
 //   - ⌘⇧H cycles the machines that can take it;
-//   - another machine needs a first message; then create-manager goes with
-//     host and prompt, and a toast names the machine;
-//   - a create-manager error (no machine fits) shows its reasons;
+//   - machines-list is asked for the first message as typed (none, its
+//     size), again when it crosses blank or 16 KB, so the note, the greyed
+//     machines and Automatic say what Create will do;
+//   - another machine needs a first message (of up to 16 KB); then
+//     create-manager goes with host and prompt, and a toast names the machine;
+//   - a machine whose dispatch opt-in Corveil doesn't report can be picked by
+//     hand, with a warning in the note and the toast;
+//   - a create-manager error (no machine fits) shows its reasons in the
+//     dialog, which stays open with the first message kept;
 //   - a remote browser gets this machine only;
 //   - Settings → Integrations → Machines sets a weight through
 //     machines-weight-set, only with the flag on;
@@ -30,6 +36,7 @@ const epilogue = `
   options(list, local) { return machineHostOptions(list, local); },
   onFlags(flags) { machinePickerOnFlags(flags); },
   toastText(result) { return machinePickToastText(result); },
+  promptBytes(text) { return machinePromptBytes(text); },
   openSettings: (tab) => window.openSettings(tab),
 };
 `;
@@ -81,11 +88,31 @@ const LIST = {
   flag: { key: 'machines.picker', on: true },
 };
 
+// The answer for a first message crowd can't send the Mini: none (Corveil
+// queues a Manager only with one), or one over 16 KB. Automatic keeps it here.
+const withMini = (over) => Object.assign({}, LIST, {
+  machines: LIST.machines.map((m) => (m.label === 'Mini' ? Object.assign({}, m, over) : m)),
+  auto: { machine_uid: ME, label: 'laptop', this_machine: true, automatic: true },
+});
+
+// machines-list as crowd answers it for the message as typed.
+function listFor(params) {
+  if (params.has_prompt === false) {
+    return withMini({ skip: 'needs_prompt', skip_text: 'needs a first message', pickable: false });
+  }
+  if (params.prompt_bytes > 16 * 1024) {
+    return withMini({ skip: 'prompt_too_long', skip_text: 'first message over 16 KB', pickable: false });
+  }
+  return LIST;
+}
+
 const WORKSPACES = [{ id: 'w1', name: 'Acme' }, { id: 'w2', name: 'Corveil' }];
 
-// `handler(method, params)` answers what the defaults below don't; `calls`
-// records every rpc.
-function load({ local = true, picker = true, handler = () => Promise.reject(new Error('not stubbed')) } = {}) {
+// `handler(method, params)` answers what the defaults below don't; `list`
+// answers machines-list; `calls` records every rpc.
+function load({
+  local = true, picker = true, list = listFor, handler = () => Promise.reject(new Error('not stubbed')),
+} = {}) {
   const dom = new JSDOM(MARKUP, { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/' });
   const { window } = dom;
   window.WebSocket = function () {
@@ -122,7 +149,7 @@ function load({ local = true, picker = true, handler = () => Promise.reject(new 
     if (method === 'workspace-list') return Promise.resolve({ workspaces: WORKSPACES });
     if (method === 'agents-get') return Promise.resolve({ agents: { effective: { manager: 'claude-code' } } });
     if (method === 'defaults-get') return Promise.resolve({ defaults: { manager_workspace: 'Acme' } });
-    if (method === 'machines-list') return Promise.resolve(LIST);
+    if (method === 'machines-list') return Promise.resolve(list(params || {}));
     return handler(method, params);
   });
   T.local = local;
@@ -167,9 +194,10 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     const sel = hostSelect(card);
     check('a Host select', !!sel);
     const ask = h.calls.filter((c) => c.method === 'machines-list');
-    check('machines-list asked for the workspace and a Manager',
+    check('machines-list asked for the workspace and a Manager, with no first message yet',
       ask.length === 1 && ask[0].params.workspace === 'Acme' && ask[0].params.mode === 'manager'
-      && ask[0].params.agent === 'claude-code');
+      && ask[0].params.agent === 'claude-code' && ask[0].params.has_prompt === false
+      && ask[0].params.prompt_bytes === undefined);
     const opts = options(card);
     check('Automatic, this machine, then each other machine once',
       opts.map((o) => o.value).join(',') === ['auto', 'this', MINI, TOWER, BOX].join(','));
@@ -179,9 +207,37 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     check('a busy machine is greyed out with its reason', tower.disabled && tower.text === 'Tower — over 95% CPU');
     const box = opts.find((o) => o.value === BOX);
     check('an offline machine is greyed out with its reason', box.disabled && box.text === 'Box — offline');
-    check('the Mini can be picked', !opts.find((o) => o.value === MINI).disabled);
-    const note = card.querySelector('.machine-host-note').textContent;
-    check('the note names Automatic\'s pick and the first message', note.includes('Automatic picks Mini now; without a first message it keeps the Manager here.'));
+    // The first message is what the Mini lacks, so it can still be picked.
+    const mini = opts.find((o) => o.value === MINI);
+    check('the Mini can be picked, saying it needs a first message',
+      !mini.disabled && mini.text === 'Mini — needs a first message');
+    let note = card.querySelector('.machine-host-note').textContent;
+    check('the note says Automatic keeps it here, as Create would',
+      note === 'Automatic keeps it on this machine now: another machine needs a first message.');
+
+    // A first message: asked again, and now Automatic sends it to the Mini.
+    const prompt = card.querySelector('.machine-host-prompt');
+    prompt.value = 'Hello';
+    prompt.oninput();
+    check('until it answers, the note claims no pick',
+      card.querySelector('.machine-host-note').textContent
+        === 'Automatic picks the least-loaded machine that can take it when you create it.');
+    await settle();
+    let asks = h.calls.filter((c) => c.method === 'machines-list');
+    check('a first message asks again, with its size',
+      asks.length === 2 && asks[1].params.has_prompt === true && asks[1].params.prompt_bytes === 5);
+    note = card.querySelector('.machine-host-note').textContent;
+    check('the note names Automatic\'s pick', note === 'Automatic picks Mini now, through Corveil dispatch.');
+    prompt.value = 'Hello there, é';
+    prompt.oninput();
+    await settle();
+    asks = h.calls.filter((c) => c.method === 'machines-list');
+    check('more of a first message doesn\'t ask again', asks.length === 2);
+    prompt.value = '   ';
+    prompt.oninput();
+    await settle();
+    asks = h.calls.filter((c) => c.method === 'machines-list');
+    check('clearing it asks again', asks.length === 3 && asks[2].params.has_prompt === false);
 
     // Another workspace: the machines are read again for it.
     const ws = Array.from(card.querySelectorAll('select')).find((s) => Array.from(s.options).some((o) => o.value === 'Corveil'));
@@ -189,7 +245,7 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     ws.onchange();
     await settle();
     const again = h.calls.filter((c) => c.method === 'machines-list');
-    check('a new workspace asks again', again.length === 2 && again[1].params.workspace === 'Corveil');
+    check('a new workspace asks again', again.length === 4 && again[3].params.workspace === 'Corveil');
 
     // ⌘⇧H: Automatic → this machine → Mini → Automatic, past the greyed ones.
     const seen = [sel.value];
@@ -253,16 +309,110 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     check('no host in the answer, no toast', h.T.toastText({ session_id: 's' }) === null);
   }
 
-  console.log('No machine fits: the error lists why:');
+  console.log('No machine fits: the dialog stays open, says why and keeps the message:');
   {
     const message = 'No machine can take it: laptop (over 95% CPU), Mini (offline)';
     const h = load({ handler: (m) => (m === 'create-manager' ? Promise.reject(new Error(message)) : Promise.reject(new Error(m))) });
     const card = await openDialog(h);
+    card.querySelector('.machine-host-prompt').value = 'Triage the inbox';
     buttonByText(card, 'Create').click();
     await settle();
-    const body = Array.from(h.doc.querySelectorAll('.text-prompt-body')).map((b) => b.textContent).join('\n');
-    check('the alert shows each machine and its reason', body.includes('New manager failed: ' + message));
+    check('the dialog stays open', h.doc.querySelector('.new-manager-card') === card);
+    const note = card.querySelector('.machine-host-note');
+    check('the note shows each machine and its reason, in red',
+      note.textContent === 'New manager failed: ' + message && note.classList.contains('machine-host-problem'));
+    check('the first message is kept', card.querySelector('.machine-host-prompt').value === 'Triage the inbox');
+    check('no alert over it', h.doc.querySelectorAll('.text-prompt-body').length === 0);
+    check('Create can be pressed again', !buttonByText(card, 'Create').disabled);
     check('no toast', h.doc.querySelector('.machine-pick-toast') === null);
+  }
+
+  console.log('This machine busy and no first message: the dialog says what Create will do:');
+  {
+    // Automatic has nowhere to go until there is a first message for the Mini.
+    const busy = (params) => (params.has_prompt === false
+      ? Object.assign({}, listFor(params), {
+        machines: [
+          row({ machine_uid: ME, label: 'laptop', this_machine: true, cpu: 0.97, score: null, skip: 'busy', skip_text: 'over 95% CPU' }),
+          row({ machine_uid: MINI, label: 'Mini', skip: 'needs_prompt', skip_text: 'needs a first message', pickable: false }),
+        ],
+        auto: null,
+        auto_error: 'No machine can take it: laptop (over 95% CPU), Mini (needs a first message)',
+      })
+      : Object.assign({}, LIST, {
+        machines: [
+          row({ machine_uid: ME, label: 'laptop', this_machine: true, cpu: 0.97, score: null, skip: 'busy', skip_text: 'over 95% CPU' }),
+          row({ machine_uid: MINI, label: 'Mini' }),
+        ],
+      }));
+    const h = load({ list: busy });
+    const card = await openDialog(h);
+    let opts = options(card);
+    check('Automatic is greyed out: no machine fits', opts[0].disabled && opts[0].text === 'Automatic — no machine fits');
+    check('this machine is picked instead', hostSelect(card).value === 'this');
+    check('the note says this machine is busy',
+      card.querySelector('.machine-host-note').textContent === 'This machine is over 95% CPU now.');
+    const prompt = card.querySelector('.machine-host-prompt');
+    prompt.value = 'Hello';
+    prompt.oninput();
+    await settle();
+    opts = options(card);
+    check('with a first message Automatic is back, and picked again', !opts[0].disabled && hostSelect(card).value === 'auto');
+    check('the note names the Mini', card.querySelector('.machine-host-note').textContent === 'Automatic picks Mini now, through Corveil dispatch.');
+  }
+
+  console.log('A first message over 16 KB can\'t go to another machine:');
+  {
+    const h = load();
+    const card = await openDialog(h);
+    const prompt = card.querySelector('.machine-host-prompt');
+    prompt.value = 'x'.repeat(16 * 1024 + 1);
+    prompt.oninput();
+    await settle();
+    const ask = h.calls.filter((c) => c.method === 'machines-list').pop();
+    check('asked with its size', ask.params.prompt_bytes === 16 * 1024 + 1);
+    const mini = options(card).find((o) => o.value === MINI);
+    check('the Mini says so and can still be chosen', !mini.disabled && mini.text === 'Mini — first message over 16 KB');
+    hostSelect(card).value = MINI;
+    hostSelect(card).onchange();
+    buttonByText(card, 'Create').click();
+    await settle();
+    check('nothing is created', !h.calls.some((c) => c.method === 'create-manager'));
+    check('the note says why', card.querySelector('.machine-host-note').textContent
+      === 'Mini takes a first message of up to 16 KB: Corveil’s dispatch limit.');
+    check('bytes, as Corveil counts them', h.T.promptBytes('aé€😀') === 1 + 2 + 3 + 4);
+  }
+
+  console.log('A machine whose dispatch opt-in Corveil doesn\'t report:');
+  {
+    const unconfirmed = () => Object.assign({}, LIST, {
+      machines: [
+        row({ machine_uid: ME, label: 'laptop', this_machine: true, cpu: 0.5, score: 100 }),
+        row({ machine_uid: MINI, label: 'Mini', always_on: true, skip: 'dispatch_unconfirmed', skip_text: 'dispatch not confirmed' }),
+      ],
+      auto: { machine_uid: ME, label: 'laptop', this_machine: true, automatic: true },
+    });
+    const h = load({ list: unconfirmed, handler: (m) => (m === 'create-manager'
+      ? Promise.resolve({ run_id: 'r3', status: 'queued', dispatched: true,
+        host: { machine_uid: MINI, label: 'Mini', this_machine: false, automatic: false },
+        warning: 'Corveil doesn\'t say whether Mini takes dispatch: if machines.dispatch is off there, nothing starts '
+          + 'and the run expires unclaimed (crow dispatch-status r3 shows whether it was taken)' })
+      : Promise.reject(new Error(m))) });
+    const card = await openDialog(h);
+    const mini = options(card).find((o) => o.value === MINI);
+    check('it can be picked by hand, saying so', !mini.disabled && mini.text === 'Mini — dispatch not confirmed');
+    check('Automatic keeps it here', card.querySelector('.machine-host-note').textContent === 'Automatic keeps it on this machine now.');
+    hostSelect(card).value = MINI;
+    hostSelect(card).onchange();
+    check('the note warns that nothing may start',
+      card.querySelector('.machine-host-note').textContent.includes('Corveil doesn’t say whether it takes dispatch: if it’s off there, nothing starts.'));
+    card.querySelector('.machine-host-prompt').value = 'Hello';
+    buttonByText(card, 'Create').click();
+    await settle();
+    const toast = h.doc.querySelector('.machine-pick-toast');
+    check('the toast carries the warning and the run to check',
+      !!toast && toast.textContent.startsWith('Sent to Mini: the Manager is queued there. Corveil doesn\'t say')
+      && toast.textContent.includes('crow dispatch-status r3'));
   }
 
   console.log('Automatic with no fit is greyed out:');
