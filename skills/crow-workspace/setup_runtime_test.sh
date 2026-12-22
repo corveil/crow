@@ -69,15 +69,16 @@ case "$1" in
   new-session)
     # The caller `crow new-session` names as from_session (crow#1820).
     printf '%s\n' "${CROW_SESSION_ID-<unset>}" > "${CROW_LOG:?}.caller"
-    printf '{\n  "agent_kind" : "claude-code",\n  "agent_runtime" : "%s",\n  "name" : "x",\n  "session_id" : "%s"\n}\n' \
-      "${CROW_FAKE_RUNTIME:-terminal}" "$CROW_FAKE_SID"
+    printf '{\n  "agent_kind" : "%s",\n  "agent_runtime" : "%s",\n  "name" : "x",\n  "session_id" : "%s"\n}\n' \
+      "${CROW_FAKE_AGENT_KIND:-claude-code}" "${CROW_FAKE_RUNTIME:-terminal}" "$CROW_FAKE_SID"
     ;;
   get-session)
     if [[ "${CROW_FAKE_GET_SESSION:-ok}" == fail ]]; then
       echo "daemon unreachable" >&2
       exit 1
     fi
-    printf '{\n  "agent_runtime" : "%s",\n  "id" : "%s"\n}\n' "${CROW_FAKE_RUNTIME:-terminal}" "$CROW_FAKE_SID"
+    printf '{\n  "agent_kind" : "%s",\n  "agent_runtime" : "%s",\n  "id" : "%s"\n}\n' \
+      "${CROW_FAKE_AGENT_KIND:-claude-code}" "${CROW_FAKE_RUNTIME:-terminal}" "$CROW_FAKE_SID"
     ;;
   start-agent)
     if [[ "${CROW_FAKE_START_AGENT:-ok}" == fail ]]; then
@@ -123,9 +124,10 @@ reset_run() {
   SESSION_NAME=""; PROVIDER=""; CLI_TOOL=""; PROMPT_CONTENT=""; CLAUDE_BINARY=""; AGENT_BINARY=""
   AGENT_KIND=""; SESSION_ID=""; PRIMARY=false; SKIP_LAUNCH=false; EXPLORE=false
   RUNTIME=""; SESSION_RUNTIME=""; TERMINAL_ID=""; TICKET_URL=""; PR_URL=""; PR_NUMBER=""
+  SDK_AGENT_KIND=""; SESSION_AGENT_KIND=""
   WS_GATEWAY_RESOLVED=false; WS_HAS_GATEWAY=false
-  CROW_FAKE_RUNTIME=terminal; CROW_FAKE_START_AGENT=ok; CROW_FAKE_GET_SESSION=ok
-  export CROW_FAKE_RUNTIME CROW_FAKE_START_AGENT CROW_FAKE_GET_SESSION
+  CROW_FAKE_RUNTIME=terminal; CROW_FAKE_START_AGENT=ok; CROW_FAKE_GET_SESSION=ok; CROW_FAKE_AGENT_KIND=claude-code
+  export CROW_FAKE_RUNTIME CROW_FAKE_START_AGENT CROW_FAKE_GET_SESSION CROW_FAKE_AGENT_KIND
   rm -f "$DEV/.claude/config.json" "$DEV/.claude/prompts/crow-prompt-crow-1622-test.md"
   parse_args "${REQUIRED[@]}" "$@"
   CROW_BIN="$FAKE_CROW"
@@ -185,8 +187,56 @@ noprompt_status=$?
 check "launch_agent succeeds" "0" "$noprompt_status"
 check "start-agent argv" "start-agent --session $SID" "$(grep '^start-agent' "$CROW_LOG")"
 
+echo "== --runtime sdk with Codex (crow#1872): new-session asks for sdk + codex, start-agent, no terminal =="
+reset_run --runtime sdk --agent-kind codex
+CROW_FAKE_RUNTIME=sdk; CROW_FAKE_AGENT_KIND=codex
+create_session >/dev/null 2>&1
+check "new-session argv" "new-session --name crow-1622-test --runtime sdk --agent codex" "$(new_session_line)"
+check "session agent read from new-session" "codex" "$SESSION_AGENT_KIND"
+write_test_prompt
+codex_out=$( (launch_agent) 2>&1 )
+codex_status=$?
+check "launch_agent succeeds" "0" "$codex_status"
+contains "start-agent called with the prompt file" "$(cat "$CROW_LOG")" "start-agent --session $SID --prompt-file $(prompt_dest)"
+not_contains "no new-terminal" "$(cat "$CROW_LOG")" "new-terminal"
+contains "the log names Codex" "$codex_out" "Starting OpenAI Codex on the SDK runtime"
+contains "result says sdk" "$(emit_result 2>/dev/null)" '"runtime":"sdk"'
+
+echo "== --runtime sdk with the config's work agent codex =="
+mkdir -p "$DEV/.claude"
+reset_run
+printf '{"agentsByKind":{"work":"codex"}}\n' > "$DEV/.claude/config.json"
+parse_args "${REQUIRED[@]}" --runtime sdk >/dev/null 2>&1
+check "the SDK agent comes from the config" "codex" "$SDK_AGENT_KIND"
+CROW_BIN="$FAKE_CROW"; CROW_FAKE_RUNTIME=sdk; CROW_FAKE_AGENT_KIND=codex
+create_session >/dev/null 2>&1
+check "new-session argv" "new-session --name crow-1622-test --runtime sdk --agent codex" "$(new_session_line)"
+rm -f "$DEV/.claude/config.json"
+
+echo "== Codex by the configured default (no --runtime): the SDK path =="
+reset_run --agent-kind codex
+CROW_FAKE_RUNTIME=sdk; CROW_FAKE_AGENT_KIND=codex
+create_session >/dev/null 2>&1
+check "new-session argv as before" "new-session --name crow-1622-test --agent codex" "$(new_session_line)"
+write_test_prompt
+default_codex_out=$( (launch_agent) 2>&1 )
+check "launch_agent succeeds" "0" "$?"
+contains "start-agent called" "$(cat "$CROW_LOG")" "start-agent --session $SID --prompt-file $(prompt_dest)"
+not_contains "no new-terminal" "$(cat "$CROW_LOG")" "new-terminal"
+contains "the log names Codex" "$default_codex_out" "OpenAI Codex started on the SDK runtime"
+
+echo "== an existing Codex SDK session (--session-id): the agent comes from get-session =="
+reset_run --session-id "$SID"
+CROW_FAKE_RUNTIME=sdk; CROW_FAKE_AGENT_KIND=codex
+SESSION_ID="$SID"
+existing_out=$( (launch_agent) 2>&1 )
+check "launch_agent succeeds" "0" "$?"
+contains "the log names Codex" "$existing_out" "Starting OpenAI Codex on the SDK runtime"
+
 echo "== --runtime sdk refusals at parse_args, before new-session =="
-expect_parse_death "--agent-kind codex" "runs Claude Code only" --runtime sdk --agent-kind codex
+expect_parse_death "--agent-kind cursor" "runs Claude Code and Codex only; the agent kind is cursor" --runtime sdk --agent-kind cursor
+expect_parse_death "--agent-kind grok" "runs Claude Code and Codex only" --runtime sdk --agent-kind grok
+expect_parse_death "--agent-kind codex with --agent-binary" "no --agent-binary" --runtime sdk --agent-kind codex --agent-binary /opt/codex
 mkdir -p "$DEV/.claude"
 printf '{"agentsByKind":{"work":"cursor"}}\n' > "$DEV/.claude/config.json"
 expect_parse_death "config's work agent is cursor" "the agent kind is cursor" --runtime sdk

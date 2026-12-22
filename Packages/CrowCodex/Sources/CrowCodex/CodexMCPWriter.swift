@@ -22,19 +22,22 @@ import Foundation
 /// - Only **root-level** `mcpServers` are mirrored. Claude's project-scoped
 ///   `projects.<path>.mcpServers` are not (they'd need per-worktree Codex
 ///   config, which the per-worktree-hooks deferral already parks).
-/// - Mirroring runs only at daemon boot (from `LaunchScaffold`). A server added
-///   to `~/.claude.json` mid-session doesn't reach Codex until the next daemon
-///   restart.
+/// - Mirroring runs at daemon boot (from `LaunchScaffold`), and again before
+///   each SDK Codex session's runner starts (`CodexSharedSetup`, crow#1872). A
+///   server added to `~/.claude.json` mid-session reaches a terminal Codex at
+///   the next daemon restart, and an SDK Codex session at its next start.
 /// - HTTP servers carrying `headers` (auth) are skipped, and `env` values are
 ///   copied verbatim (Codex doesn't expand `${VAR}`) — see `translate`.
 ///
 /// **Concurrency.** `config.toml` is read-modify-written here, in
 /// `CodexHookConfigWriter.installGlobalTomlConfig`, and in `CodexTrustSeeder`
-/// with no shared lock. In practice the mirror and the toml-config install both
-/// run once, synchronously, from `LaunchScaffold` at boot — before any session
-/// launch's `seedTrust` — so they don't interleave today. A future caller that
-/// seeds trust concurrently with a boot mirror could lose one write (re-run on
-/// the next boot fixes it); worth knowing before adding an out-of-band writer.
+/// with no shared lock. The boot mirror and the toml-config install run once,
+/// synchronously, from `LaunchScaffold` at boot, before any session launch's
+/// `seedTrust`. An SDK Codex launch (crow#1872) runs all three, one after the
+/// other, on the main actor, where every terminal launch seeds trust too, so
+/// launches don't interleave either. A writer off the main actor that runs
+/// beside a launch could lose one write (the next launch, or boot, writes it
+/// again); worth knowing before adding one.
 public enum CodexMCPWriter {
 
     /// A translated MCP server ready to serialize as a Codex `[mcp_servers.*]`

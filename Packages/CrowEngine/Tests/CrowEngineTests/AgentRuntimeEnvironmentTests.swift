@@ -1,5 +1,8 @@
 import CrowClaude
+import CrowCodex
 import CrowCore
+import CrowIPC
+import CrowPersistence
 import Foundation
 import Testing
 
@@ -363,5 +366,136 @@ struct AgentRuntimeEnvironmentTests {
         let worker = AgentRuntimeEnvironment.account(
             for: .work, match: match, workspaces: config.workspaces, loginEnv: [:], home: "/Users/op")
         #expect(worker.configDir == "/Users/op/.claude-work")
+    }
+
+    // MARK: - A Codex runner (crow#1872)
+
+    @Test("A Codex runner gets the Crow session variables and none of Claude's, whatever its workspace")
+    func codexRunnerEnvironment() throws {
+        let config = Self.accountConfig()
+        let session = Session(name: "c", kind: .work, agentKind: .codex)
+        let match = try #require(SessionService.gatewayMatch(
+            worktreePath: "\(Self.devRoot)/Work/app-12-fix", prLinks: [], devRoot: Self.devRoot, config: config))
+        var base = Self.parent.merging(Self.parentSession) { $1 }
+        base["CMUX_SURFACE_ID"] = "surface-1"
+        base["CODEX_HOME"] = "/Users/op/.codex-work"
+        base[CodexGatewayArgs.keyEnvVar] = "sk-citadel-TESTTESTTEST"
+        base[CodexGatewayArgs.crowSessionEnvVar] = "someone-else"
+        let env = AgentRuntimeEnvironment.build(
+            session: session, match: match, workspaces: config.workspaces, telemetryPort: 4318, base: base,
+            home: "/Users/op", readFile: Self.none)
+        #expect(env["CROW_SESSION_ID"] == session.id.uuidString)
+        #expect(env["CROW_ARTIFACTS_DIR"] == ArtifactPaths.dir(sessionID: session.id).path)
+        #expect(env["PATH"] == "/opt/homebrew/bin:/usr/bin")
+        // crowd's own Codex home (crow#1872 review): the folder launch prep
+        // writes to, resolved from the same base, is the one the runner reads.
+        #expect(env["CODEX_HOME"] == "/Users/op/.codex-work")
+        #expect(CodexHome.path(environment: env) == CodexHome.path(environment: base))
+        // No OTEL, no entrypoint, no Claude account, no Anthropic gateway.
+        for key in Self.otelKeys + ["CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_AUTO_MODE_SERVER"] {
+            #expect(env[key] == nil, "\(key)")
+        }
+        for key in AgentRuntimeEnvironment.gatewayVariables { #expect(env[key] == nil, "\(key)") }
+        for key in AgentRuntimeEnvironment.parentSessionVariables { #expect(env[key] == nil, "\(key)") }
+        // A login shell's Codex gateway values never carry over: crowd sets them per session.
+        for key in AgentRuntimeEnvironment.codexGatewayVariables { #expect(env[key] == nil, "\(key)") }
+        #expect(env.keys.filter { $0.hasPrefix("CMUX_") }.isEmpty)
+    }
+
+    @Test("A routed Codex runner carries its key and Crow headers in env; unrouted, none of them")
+    func codexGatewayVariables() {
+        var env: [String: String] = ["PATH": "/usr/bin"]
+        AgentRuntimeEnvironment.applyCodexGateway(
+            &env, key: "sk-citadel-TESTTESTTEST", sessionID: Self.session, crowVersion: "9.9.9")
+        #expect(env[CodexGatewayArgs.keyEnvVar] == "sk-citadel-TESTTESTTEST")
+        #expect(env[CodexGatewayArgs.crowVersionEnvVar] == "9.9.9")
+        #expect(env[CodexGatewayArgs.crowSessionEnvVar] == CrowSessionHeader.value(for: Self.session))
+        #expect(Set(env.keys).subtracting(["PATH"]) == Set(AgentRuntimeEnvironment.codexGatewayVariables))
+        // Every secret it sets is one the runner keeps out of Codex's shell commands.
+        let secrets = env.filter { $0.value == "sk-citadel-TESTTESTTEST" }.map(\.key)
+        #expect(Set(secrets).isSubset(of: Set(AgentRuntimeEnvironment.codexSecretVariables)))
+        #expect(AgentRuntimeEnvironment.codexSecretVariables == [CodexGatewayArgs.keyEnvVar])
+
+        // A key that could break a header goes in empty, as on the terminal.
+        AgentRuntimeEnvironment.applyCodexGateway(&env, key: "bad\nkey", sessionID: Self.session, crowVersion: "9.9.9")
+        #expect(env[CodexGatewayArgs.keyEnvVar] == "")
+
+        AgentRuntimeEnvironment.applyCodexGateway(&env, key: nil, sessionID: Self.session)
+        #expect(env == ["PATH": "/usr/bin"])
+    }
+
+    @Test("A Codex runner's start options: exclude_env always, gateway only when its gateway routes Codex")
+    func codexStartOptions() throws {
+        let routed = WorkspaceGateway(
+            baseURL: "https://corveil.io", customHeaders: ["x-citadel-api-key": "sk-citadel-TESTTESTTEST"],
+            codexUpstream: .openaiAPI)
+        let options = AgentRuntimeEnvironment.codexStartOptions(gateway: routed)
+        #expect(options["exclude_env"] == .array([.string("CROW_CORVEIL_GATEWAY_KEY")]))
+        let gateway = try #require(options["gateway"]?.objectValue)
+        #expect(gateway["base_url"] == .string("https://corveil.io/v1"))
+        #expect(gateway["upstream"] == .string("openai_api"))
+        let text = String(decoding: try JSONEncoder().encode(JSONValue.object(options)), as: UTF8.self)
+        #expect(!text.contains("TESTTESTTEST"))
+
+        // No gateway, one not opted in, or one that isn't Corveil: no route.
+        let unrouted: [WorkspaceGateway?] = [
+            nil,
+            WorkspaceGateway(baseURL: "https://corveil.io", customHeaders: ["x-citadel-api-key": "k"]),
+            WorkspaceGateway(baseURL: "https://gw.example.test", customHeaders: ["Authorization": "Bearer x"],
+                             codexUpstream: .auto),
+        ]
+        for g in unrouted {
+            #expect(AgentRuntimeEnvironment.codexStartOptions(gateway: g)
+                == ["exclude_env": .array([.string("CROW_CORVEIL_GATEWAY_KEY")])])
+        }
+    }
+
+    @Test("The gateway start option names the provider and env variables, never the key")
+    func codexGatewayOption() throws {
+        let route = CodexGatewayArgs.RuntimeRoute(baseURL: "https://corveil.io/v1", upstream: .auto)
+        let option = AgentRuntimeEnvironment.codexGatewayOption(route)
+        let object = try #require(option.objectValue)
+        #expect(object["provider"] == .string("crow-corveil"))
+        #expect(object["base_url"] == .string("https://corveil.io/v1"))
+        #expect(object["wire_api"] == .string("responses"))
+        #expect(object["requires_openai_auth"] == .bool(true))
+        // `auto` goes as configured: the runner resolves it with account/read.
+        #expect(object["upstream"] == .string("auto"))
+        #expect(object["env_http_headers"] == .object([
+            "X-Corveil-Key": .string("CROW_CORVEIL_GATEWAY_KEY"),
+            "X-Crow-Version": .string("CROW_GATEWAY_CROW_VERSION"),
+            "X-Crow-Session": .string("CROW_GATEWAY_CROW_SESSION"),
+        ]))
+        let text = String(decoding: try JSONEncoder().encode(option), as: UTF8.self)
+        #expect(!text.contains("sk-"))
+    }
+}
+
+/// crow#1872: an SDK Codex session's launch preparation runs Codex's, never
+/// Claude Code's. The live preparer writes `$CODEX_HOME`, so it is replaced.
+@Suite("Codex runner launch preparation (crow#1872)")
+@MainActor
+struct CodexRuntimeLaunchTests {
+    @Test("A Codex work session is prepared by Codex's preparer in its worktree, and nothing of Claude's is written")
+    func codexPreparer() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("crow-1872-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let session = Session(name: "c", kind: .work, agentKind: .codex, agentRuntime: .sdk)
+        let appState = AppState()
+        appState.sessions = [session]
+        appState.worktrees[session.id] = [SessionWorktree(
+            sessionID: session.id, repoName: "repo", repoPath: folder.path, worktreePath: folder.path,
+            branch: "feature/x")]
+        let store = JSONStore(directory: folder.appendingPathComponent("store", isDirectory: true))
+        let service = SessionService(store: store, appState: appState)
+        var prepared: [(UUID, String)] = []
+        service.codexRuntimeLaunchPreparer = { prepared.append(($0.id, $1)) }
+
+        #expect(service.prepareAgentRuntimeLaunch(sessionID: session.id) == folder.path)
+        #expect(prepared.map(\.0) == [session.id])
+        #expect(prepared.map(\.1) == [folder.path])
+        // Claude's launch writes .claude/settings.local.json; Codex's doesn't here.
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent(".claude").path))
     }
 }

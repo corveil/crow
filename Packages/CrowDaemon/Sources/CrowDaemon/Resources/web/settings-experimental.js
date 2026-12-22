@@ -94,7 +94,7 @@
       'Off by default. While off, every session runs its agent in a terminal. Turn it on to pick a runtime per session kind below. Separate from the Chat view. CLI: crow agents set --sdk-runtime true|false.');
     const select = S.selectField('New coding sessions run in', rt.byKind, 'work', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to new coding sessions while the toggle above is on. CLI: crow agents set --work-runtime terminal|sdk.' });
+    ], { help: 'Applies to new coding sessions by Claude Code or Codex while the toggle above is on; another agent runs in a terminal. CLI: crow agents set --work-runtime terminal|sdk.' });
     const reviewSelect = S.selectField('New reviews run in', rt.byKind, 'review', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
     ], { help: 'Applies to new PR reviews by Claude Code while the toggle above is on. On the Agent SDK, the review loads none of the pull request\'s own .claude/ settings, CLAUDE.md or .mcp.json. CLI: crow agents set --review-runtime terminal|sdk.' });
@@ -211,13 +211,34 @@
       const b = (s && s.bundle) || {};
       const n = (s && s.node) || {};
       const c = (s && s.claude) || {};
+      // Codex (crow#1872): a host needs Claude Code or Codex, not both.
+      const x = (s && s.codex) || {};
       const ready = !!(s && s.ready);
-      const problems = [b.problem, n.problem, c.problem].filter(Boolean);
+      // What the bundle's runner starts (crow#1872 review): its list, or
+      // Claude only for a bundle that names none. A harness runs here when
+      // its binary passes and the runner starts it, as crowd judges it.
+      const runs = Array.isArray(b.harnesses) ? b.harnesses : ['claude'];
+      const harnesses = [[c, 'claude'], [x, 'codex']];
+      const usable = (h, name) => !!h.ok && runs.indexOf(name) >= 0;
+      const problemOf = (h, name) => h.problem || (b.present && runs.indexOf(name) < 0
+        ? "This Crow's SDK runtime runner can't start " + name
+          + ' (it runs ' + (runs.length ? runs.join(', ') : 'none') + ').'
+        : null);
+      const anyHarness = harnesses.some(([h, name]) => usable(h, name));
+      // As crowd's own problems/warnings: a harness's problem blocks only
+      // when neither runs, and Codex's only once it is found.
+      const harnessProblems = anyHarness ? [] : [problemOf(c, 'claude'), x.found ? problemOf(x, 'codex') : null];
+      const problems = [b.problem, n.problem].concat(harnessProblems).filter(Boolean);
       rtState.textContent = ready ? 'Ready' : 'Not ready' + (problems.length ? ': ' + problems.join(' ') : '.');
       rtState.className = 'st-runtime-state ' + (ready ? 'st-runtime-ready' : 'st-runtime-notready');
-      const warnings = [n.warning, c.warning].filter(Boolean);
+      const unusable = anyHarness
+        ? harnesses.filter(([h, name]) => h.found && !usable(h, name)).map(([h, name]) => problemOf(h, name))
+        : [];
+      const warnings = [n.warning, c.warning, x.warning].concat(unusable).filter(Boolean);
       rtWarn.textContent = warnings.join(' ');
       rtWarn.hidden = warnings.length === 0;
+      // Red only when it is found but can't run, or when no harness runs.
+      const harnessOk = (h, name) => (usable(h, name) ? true : (h.found || !anyHarness ? false : null));
 
       rtRows.textContent = '';
       rtRow('Bundle', b.present ? 'protocol ' + b.protocol : 'missing', !!b.present && !b.problem);
@@ -227,7 +248,8 @@
       }
       rtRow('Node', (n.version || (n.found ? 'no version' : 'not found'))
         + (b.node_min ? ' (needs ' + b.node_min + ' or newer)' : ''), !!n.ok);
-      rtRow('Claude Code', c.version || (c.found ? 'no version' : 'not found'), !!c.ok);
+      rtRow('Claude Code', c.version || (c.found ? 'no version' : 'not found'), harnessOk(c, 'claude'));
+      rtRow('Codex', x.version || (x.found ? 'no version' : 'not found'), harnessOk(x, 'codex'));
     }
 
     function loadRuntime(refresh) {

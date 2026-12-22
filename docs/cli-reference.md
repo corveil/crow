@@ -81,7 +81,7 @@ crow new-session --name "docs-typo-sweep" --autonomy send
 
 Returns `{"session_id": "<uuid>", "name": "...", "agent_kind": "...", "agent_runtime": "terminal"|"sdk"}`. The `isExplore` tag is what the board/sidebar "Exploring" badge reads. `setup.sh --explore` passes this flag.
 
-**The runtime.** An explicit `--runtime` wins. Without one, a work session gets `sdk` only when the SDK runtime is on (`crow agents set --sdk-runtime true`), its work runtime is `sdk` (`--work-runtime sdk`) and the session's agent is `claude-code`; otherwise `terminal`. So a configured default never fails a create: with another agent it falls back to `terminal`. An explicit `--runtime sdk` is refused, and no session is created, when the SDK runtime is off ("The SDK runtime is off: crow agents set --sdk-runtime true"), when the agent is not Claude Code ("The SDK runtime runs Claude Code only"), or for a Manager (`new-session` creates work sessions only; a Manager on the SDK comes from [`crow create-manager --runtime sdk`](#crow-create-manager)). Creating a session starts nothing: an SDK session's agent starts with [`crow start-agent`](#crow-start-agent), a terminal session's with a managed terminal (`setup.sh` does both).
+**The runtime.** An explicit `--runtime` wins. Without one, a work session gets `sdk` only when the SDK runtime is on (`crow agents set --sdk-runtime true`), its work runtime is `sdk` (`--work-runtime sdk`), the session's agent is `claude-code` or `codex` (crow#1872), and, for Codex, this host can start it on the SDK (`harnesses.codex` in [`crow agents runtime-status`](#crow-agents-runtime-status): the runner starts Codex and the host's `codex` passes); otherwise `terminal`. So a configured default never fails a create, and never puts a Codex session, which can't switch runtimes yet (crow#1874), on a runtime that can't start it: with another agent, or with Codex while the runner starts Claude Code only (until [crow#1870](https://github.com/corveil/crow/issues/1870)) or the host's `codex` is missing or too old, it falls back to `terminal`. A Claude Code session isn't held back by the host check: its start says what the host lacks. An explicit `--runtime sdk` is refused, and no session is created, when the SDK runtime is off ("The SDK runtime is off: crow agents set --sdk-runtime true"), when the agent is neither Claude Code nor Codex ("The SDK runtime runs Claude Code and Codex only"), for Codex when `harnesses.codex` is false, with the host check's reason ("The SDK runtime can't start codex here: This Crow's SDK runtime runner can't start codex (it runs claude). Create the session with --runtime terminal."), or for a Manager (`new-session` creates work sessions only; a Manager on the SDK comes from [`crow create-manager --runtime sdk`](#crow-create-manager)). Creating a session starts nothing: an SDK session's agent starts with [`crow start-agent`](#crow-start-agent), a terminal session's with a managed terminal (`setup.sh` does both).
 
 **The parent** (crow#1820). Run inside a Crow session, `new-session` sends `$CROW_SESSION_ID` as `from_session`, and the new session records that session as its `parent_session_id` (see [Session lineage](#session-lineage)). `setup.sh` runs `new-session` with the `CROW_SESSION_ID` of the agent that ran `/crow-workspace`: its own shell's in the full flow, and the one `crow start-work` passes to the `setup.sh` crowd runs on the fast path. So a work session a Manager sets up records that Manager.
 
@@ -515,7 +515,7 @@ On a session running on the SDK runtime, `handoff-agent` first moves it to the t
 
 ### `crow start-agent`
 
-Start an SDK session's agent and give it its first prompt. This is the SDK runtime's launch, as a managed terminal running `claude` is the terminal runtime's; `setup.sh --runtime sdk` calls it.
+Start an SDK session's agent and give it its first prompt. This is the SDK runtime's launch, as a managed terminal running `claude` or `codex` is the terminal runtime's; `setup.sh --runtime sdk` calls it.
 
 ```bash
 crow start-agent --session <uuid> --prompt-file "$DEV_ROOT/.claude/prompts/crow-prompt-my-session.md"
@@ -532,13 +532,13 @@ crow start-agent --session <uuid>
 
 The CLI reads the file and sends its text, so `crowd` never opens a path a caller names. The agent runs in the session's primary worktree, in `plan` mode, or `auto` when Settings → Automation launches new coder views in auto (`coderViewAutoPermissionMode`), the same mode the terminal launch uses. A session that already has a conversation resumes it by id instead of starting another; with a prompt, that prompt is the next message in it. With no prompt the runner starts and waits for one.
 
-Refused for a session on the `terminal` runtime, a session with no worktree, and a session whose agent is already running; the SDK runtime's own checks (the flag, Claude Code, a ready host, no agent in the session's terminal) apply too. It returns once the runner reports ready and, with a prompt, has accepted it:
+Refused for a session on the `terminal` runtime, a session with no worktree, and a session whose agent is already running; the SDK runtime's own checks (the flag, an agent it runs, a host ready for that agent, a runner that can start it, no agent in the session's terminal) apply too. A Codex session's runner starts `codex app-server` and resumes its Codex thread ([SDK runtime: Codex](agent-runtime.md#codex)). It returns once the runner reports ready and, with a prompt, has accepted it:
 
 ```json
 {"session_id": "<uuid>", "agent_runtime": "sdk", "conversation_id": "<id>"}
 ```
 
-`conversation_id` is the conversation being resumed, or `null` for a new one until Claude Code reports its id, shortly after the first message (`crow get-session` shows `agent_conversations` then). After 60 s it fails with an error that names the step that didn't finish (the runner becoming ready, or the first message). The prompt is never logged.
+`conversation_id` is the conversation being resumed (a Codex session's thread id), or `null` for a new one until the agent reports its id, shortly after the first message (`crow get-session` shows `agent_conversations` then). After 60 s it fails with an error that names the step that didn't finish (the runner becoming ready, or the first message). The prompt is never logged.
 
 **Retrying a failed launch.** A launch can fail between its steps: the runner is up, or comes up after the deadline, without its first message. Running `crow start-agent` again finishes that launch rather than being refused as already running: it waits for the runner and sends the prompt. While the first message's outcome is unknown (the deadline, or the runner not answering in time), the retry resends it under the same command id, which the runner applies once, so a message that lands late isn't delivered twice. That holds only for the runner it went to: each runner remembers command ids for itself. If that runner has stopped since and the new one resumes the session's conversation, the message may already be in it, so the retry starts the runner, sends nothing, and fails saying so: check the conversation (`crow get-session` lists it under `agent_conversations`) before sending the prompt another way. With no conversation to resume, the new runner holds a new conversation and gets the prompt. If the runner refused the message, the retry sends it under a new id. Once a launch has finished, `start-agent` is refused for that runner. `crowd` keeps unfinished launches in memory, so after a `crowd` restart a running runner counts as launched.
 
@@ -1470,11 +1470,12 @@ Notes:
 
 ### `crow agents runtime-status`
 
-Whether this host can run the Agent SDK runtime ([#1615](https://github.com/corveil/crow/issues/1615)): the bundle `crowd` ships, and the host's Node and Claude Code. Read-only.
+Whether this host can run the Agent SDK runtime ([#1615](https://github.com/corveil/crow/issues/1615)): the bundle `crowd` ships, and the host's Node, Claude Code and Codex. Read-only.
 
 ```bash
 crow agents runtime-status
-crow agents runtime-status --refresh | jq '{node: .node.ok, claude: .claude.ok, ready}'
+crow agents runtime-status --refresh | jq '{node: .node.ok, claude: .claude.ok, codex: .codex.ok, ready}'
+crow agents runtime-status | jq '.harnesses'
 crow agents runtime-status | jq '.bundle'
 ```
 
@@ -1490,11 +1491,15 @@ crow agents runtime-status | jq '.bundle'
     "sdk_version": "0.3.348",
     "claude_code_version": "2.1.348",
     "node_min": "18.14.0",
+    "codex_min": "0.171.0",
+    "harnesses": ["claude"],
     "problem": null
   },
   "node": { "found": true, "version": "v22.11.0", "ok": true, "warning": null, "problem": null },
   "claude": { "found": true, "version": "2.1.348", "ok": true, "warning": null, "problem": null },
-  "ready": true
+  "codex": { "found": true, "version": "0.171.0", "ok": true, "warning": null, "problem": null },
+  "ready": true,
+  "harnesses": { "claude": true, "codex": false }
 }
 ```
 
@@ -1503,7 +1508,9 @@ Notes:
 - **`bundle`** is `Resources/agent-runtime/` in `crowd`'s resource bundle: `agent-runtime.mjs` (the sidecar and the SDK in one file) and its `versions.json`. A `crowd` built without npm has none, and reports `present: false` with "bundle missing". `CROW_AGENT_RUNTIME_DIR` points a development `crowd` at another folder.
 - **`node`** is `CROW_AGENT_SDK_NODE`, else the first `node` on the login-shell `PATH`, run as `node --version` (5 s limit). It must be `node_min` (18.14.0) or newer. Crow does not ship Node.
 - **`claude`** is the Claude agent's own binary (so `defaults.binaries` applies), run as `claude --version` (20 s limit). Older than 2.1.327, the oldest that reads the runtime's settings over stdin, is a `problem` and `ok: false` (crow#1759). Older than `bundle.claude_code_version` only sets `warning` and leaves `ok: true`.
-- **`ready`** is true when the bundle is present and speaks this `crowd`'s protocol, and `node` and `claude` are both `ok`.
+- **`codex`** is the Codex agent's own binary (`defaults.binaries` applies), run as `codex --version` (20 s limit). Older than 0.171.0, or than `bundle.codex_min` when that is newer, is a `problem` and `ok: false` (crow#1872, [ADR 0042](adr/0042-codex-on-the-sdk-runtime.md)). `bundle.codex_min` is the floor of the runner's Codex client, null in a bundle built before it.
+- **`bundle.harnesses`** is what the bundle's runner starts, as `agent-runner.mjs --check` listed it when the bundle was built (crow#1872). `null` from a bundle built before it, whose runner starts `claude` only. No release's runner starts `codex` until [crow#1870](https://github.com/corveil/crow/issues/1870), so the example's `codex` passes and `harnesses.codex` is still false.
+- **`ready`** is true when the bundle is present and speaks this `crowd`'s protocol, `node` is `ok`, and `claude` or `codex` is `ok` and in `bundle.harnesses`. **`harnesses`** says which agent's sessions this host can start: the binary is `ok` and the runner starts it. A Codex session's start is refused while `harnesses.codex` is false, a Claude Code session's while `harnesses.claude` is. A harness found but unable to run while the other one runs is a warning in the log line, not a problem.
 - Versions only, never paths, like `agents list`.
 - `crowd` checks at startup (off the startup path; it never blocks or fails it) and again when `config.json` changes, then answers from that cache. It logs one line per distinct result: "Agent SDK runtime ready: …" or "WARNING: Agent SDK runtime not ready: …".
 
@@ -2562,10 +2569,10 @@ Show the model, effort and permission mode an SDK session runs with, and what ea
 
 ```bash
 crow get-agent-options --session <uuid>
-# → {"catalog": "live", "context_window": 1000000, "effort": "high", "effort_default": false, "effort_levels": ["low", "medium", "high", "max"], "model": "opus", "model_default": false, "model_display_name": "Opus", "models": [...], "permission_mode": "default", "permission_mode_label": "Supervised", "permission_modes": [{"description": "Ask before commands and file changes.", "label": "Supervised", "value": "default"}, ...], "session_id": "<uuid>"}
+# → {"auto_per_model": true, "catalog": "live", "context_window": 1000000, "effort": "high", "effort_default": false, "effort_levels": ["low", "medium", "high", "max"], "model": "opus", "model_default": false, "model_display_name": "Opus", "models": [...], "permission_mode": "default", "permission_mode_label": "Supervised", "permission_modes": [{"description": "Ask before commands and file changes.", "label": "Supervised", "value": "default"}, ...], "session_id": "<uuid>"}
 ```
 
-`models` lists what this session's Claude Code offers, each with its `supported_effort_levels` and `supports_auto_mode` (`catalog: "live"`). crowd reads it from the session's runner once Claude Code runs (a read never starts Claude Code, so opening a session runs none of its hooks or MCP servers) and keeps it. Until this session's list is known, the list another session's Claude Code reported last is shown (`cached`): a workspace on another account or gateway may offer other models, so it is never used to refuse a change. With neither it is empty (`none`). `effort_levels` are the current model's; empty when it takes none. `permission_modes` offers `default` (Supervised), `acceptEdits` (Auto-accept edits) and, on a model that has it, `auto` (Auto). `context_window` is the current model's window in tokens. `model_default` and `effort_default` are true when the session chose none: it runs Claude Code's default model, or the model's default effort (a null `effort` means the same).
+`models` lists what this session's Claude Code offers, each with its `supported_effort_levels` and `supports_auto_mode` (`catalog: "live"`). crowd reads it from the session's runner once Claude Code runs (a read never starts Claude Code, so opening a session runs none of its hooks or MCP servers) and keeps it. Until this session's list is known, the list another session's Claude Code reported last is shown (`cached`): a workspace on another account or gateway may offer other models, so it is never used to refuse a change. With neither it is empty (`none`). `effort_levels` are the current model's; empty when it takes none. `permission_modes` offers `default` (Supervised), `acceptEdits` (Auto-accept edits) and, on a model that has it, `auto` (Auto). `auto_per_model` is false for a Codex session: Codex's Auto is its own reviewer, so it is offered, and taken by `set-agent-options`, on every model (crow#1872). `context_window` is the current model's window in tokens. `model_default` and `effort_default` are true when the session chose none: it runs Claude Code's default model, or the model's default effort (a null `effort` means the same).
 
 | Arg / Flag   | Required | Description |
 | ------------ | -------- | ----------- |
@@ -2584,13 +2591,13 @@ crow set-agent-options --session <uuid> --model haiku
 crow set-agent-options --session <uuid> --model default --effort default
 ```
 
-The running agent gets the change now when no turn runs (`applied: now`), or when the running turn ends (`after_turn`); with no runner it applies at the next start (`next_start`). `permission_mode` in the output is the mode Claude Code reports, which can differ from the one asked (a model without Auto mode, say). A model this session's Claude Code doesn't offer, an effort level the model doesn't support, Auto on a model without it, and any other mode (`plan`, `bypassPermissions`) are refused. The model, the effort and Auto are checked against this session's own list, read from its runner when it runs. When that list isn't known (Claude Code hasn't run since crowd started), the change is saved unchecked: `checked` is false and `warning` says so. A new model keeps the session's effort only when that list shows the model offers it; otherwise the effort goes back to the model's default (`effort` null) and `note` says why, so no later start runs a model with an effort it lacks. `default` goes back to Claude Code's default model (`--model default`) or the model's default effort (`--effort default`), and the session keeps none. Terminal sessions are refused.
+The running agent gets the change now when no turn runs (`applied: now`), or when the running turn ends (`after_turn`); with no runner it applies at the next start (`next_start`). `permission_mode` in the output is the mode Claude Code reports, which can differ from the one asked (a model without Auto mode, say). A model this session's Claude Code doesn't offer, an effort level the model doesn't support, Claude Code's Auto on a model without it (Codex's takes any model), and any other mode (`plan`, `bypassPermissions`) are refused. The model, the effort and Auto are checked against this session's own list, read from its runner when it runs. When that list isn't known (Claude Code hasn't run since crowd started), the change is saved unchecked: `checked` is false and `warning` says so. A new model keeps the session's effort only when that list shows the model offers it; otherwise the effort goes back to the model's default (`effort` null) and `note` says why, so no later start runs a model with an effort it lacks. `default` goes back to Claude Code's default model (`--model default`) or the model's default effort (`--effort default`), and the session keeps none. Terminal sessions are refused.
 
 | Arg / Flag          | Required | Description |
 | ------------------- | -------- | ----------- |
 | `--session`         | yes      | Session UUID |
 | `--model`           | no       | Model id, from `get-agent-options`, or `default` |
-| `--effort`          | no       | `low`, `medium`, `high`, `xhigh`, `max`, or `default` |
+| `--effort`          | no       | The session's agent's level, or `default`. Claude Code: `low`, `medium`, `high`, `xhigh`, `max`. Codex: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`. `crowd` checks it against the session's agent. |
 | `--permission-mode` | no       | `default`, `acceptEdits` or `auto` |
 
 At least one of `--model`, `--effort` and `--permission-mode` is needed.

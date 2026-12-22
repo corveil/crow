@@ -75,13 +75,13 @@ func makeEngineAgentComposerHandlers(
             }
             let info = runtime?.runnerInfo(session: sessionID) ?? .stopped
             // This session's own list ("live"), read from its runner when it
-            // runs; else the list another session's runner reported last
-            // ("cached"), to show until this one's is known.
+            // runs; else the list another runner of the same agent reported
+            // last ("cached"), to show until this one's is known.
             var source = "none"
             var catalog = await sessionAgentCatalog(sessionID, runtime: runtime)
             if catalog != nil {
                 source = "live"
-            } else if let shared = runtime?.latestCatalog() {
+            } else if let shared = runtime?.latestCatalog(agent: session.agentKind) {
                 // Its models only: the model and effort it names are another
                 // session's.
                 catalog = AgentRuntimeCatalog(models: shared.models)
@@ -97,38 +97,42 @@ func makeEngineAgentComposerHandlers(
 
         "set-agent-options": { @Sendable params in
             let sessionID = try parseComposerSession(params)
-            var change = try parseAgentOptionsChange(params)
             let commandID = (params["command_id"]?.stringValue).flatMap { $0.isEmpty ? nil : $0 }
                 ?? "options-\(UUID().uuidString.lowercased())"
             let session = try await MainActor.run {
                 try sdkSessionForComposer(sessionID, appState: appState, verb: "agent options")
             }
+            // Checked against the session's harness (crow#1872).
+            var change = try parseAgentOptionsChange(params, agent: session.agentKind)
             // Checked against the models this session's Claude Code offers,
             // read from its runner when it runs. Another session's list never
             // refuses: its Claude Code may offer other models.
             let catalog = await sessionAgentCatalog(sessionID, runtime: runtime)
             let setsModel = change.model.map { !$0.isEmpty } ?? false
             let setsEffort = change.effort.map { !$0.isEmpty } ?? false
-            let unchecked = catalog == nil && (setsModel || setsEffort || change.permissionMode == "auto")
+            // Auto needs the list only where it depends on the model.
+            let autoPerModel = AgentComposerOptions.autoModePerModel(for: session.agentKind)
+            let setsAuto = change.permissionMode == "auto" && autoPerModel
+            let unchecked = catalog == nil && (setsModel || setsEffort || setsAuto)
             // The model the session ends on: the one given, Claude Code's
             // default (its `default` row, when the list has one), or its own.
             let model: String? = change.model.map { $0.isEmpty ? AgentComposerOptions.defaultChoice : $0 }
-                ?? session.agentModel ?? catalog?.model
+                ?? session.currentAgentModel ?? catalog?.model
             if let id = change.model, !id.isEmpty, let catalog, !catalog.models.isEmpty, catalog.model(id) == nil {
                 throw RPCError.invalidParams(
                     "Unknown model \(id). Use one of: \(catalog.models.map(\.value).joined(separator: ", ")), or default.")
             }
             if let why = AgentComposerOptions.refusal(
                 model: model, effort: setsEffort ? change.effort : nil, permissionMode: change.permissionMode,
-                catalog: catalog) {
+                catalog: catalog, agent: session.agentKind) {
                 throw RPCError.invalidParams(why)
             }
             // A new model keeps the session's effort only when this session's
             // list shows it offers that level; else the effort goes back to the
             // model's default, so no start runs a model with a level it lacks.
             var note: String?
-            let modelChanges = change.model.map { ($0.isEmpty ? nil : $0) != session.agentModel } ?? false
-            if modelChanges, change.effort == nil, let effort = session.agentEffort {
+            let modelChanges = change.model.map { ($0.isEmpty ? nil : $0) != session.currentAgentModel } ?? false
+            if modelChanges, change.effort == nil, let effort = session.currentAgentEffort {
                 let info = catalog?.model(model)
                 if info?.supportedEffortLevels.contains(effort) != true {
                     change.effort = ""
@@ -149,13 +153,13 @@ func makeEngineAgentComposerHandlers(
             let updated = await MainActor.run { appState.sessions.first { $0.id == sessionID } } ?? session
             var out: [String: JSONValue] = [
                 "session_id": .string(sessionID.uuidString),
-                "model": updated.agentModel.map { .string($0) } ?? .null,
-                "effort": updated.agentEffort.map { .string($0) } ?? .null,
+                "model": updated.currentAgentModel.map { .string($0) } ?? .null,
+                "effort": updated.currentAgentEffort.map { .string($0) } ?? .null,
                 "permission_mode": (receipt.permissionMode ?? updated.agentPermissionMode).map { .string($0) } ?? .null,
                 "applied": .string(receipt.applied.rawValue),
                 "checked": .bool(!unchecked),
             ]
-            if unchecked { out["warning"] = .string(agentOptionsUncheckedWarning) }
+            if unchecked { out["warning"] = .string(agentOptionsUncheckedWarning(agent: updated.agentKind)) }
             if let note { out["note"] = .string(note) }
             return out
         },
@@ -163,9 +167,13 @@ func makeEngineAgentComposerHandlers(
     return handlers
 }
 
-/// What `set-agent-options` says when it couldn't check a change.
-let agentOptionsUncheckedWarning =
-    "Saved without checking: this session's Claude Code isn't running, so the models, effort levels and modes it offers aren't known yet."
+/// What `set-agent-options` says when it couldn't check a change, naming the
+/// session's own agent (crow#1872).
+func agentOptionsUncheckedWarning(agent: AgentKind) -> String {
+    let name = agent == .codex ? "Codex" : agent == .claudeCode ? "Claude Code" : agent.rawValue
+    return "Saved without checking: this session's \(name) isn't running, so the models, effort levels "
+        + "and modes it offers aren't known yet."
+}
 
 /// Why a model change put the session's effort back to the default.
 func agentEffortResetNote(effort: String, model: AgentModelInfo?) -> String {
@@ -244,8 +252,11 @@ func parseAgentCommandID(_ raw: JSONValue?) throws -> UUID? {
     return id
 }
 
-/// `model`, `effort` and `permission_mode` on `set-agent-options`.
-func parseAgentOptionsChange(_ params: [String: JSONValue]) throws -> AgentRuntimeOptionsChange {
+/// `model`, `effort` and `permission_mode` on `set-agent-options`, the mode
+/// and effort checked against `agent`'s (crow#1872).
+func parseAgentOptionsChange(
+    _ params: [String: JSONValue], agent: AgentKind = .claudeCode
+) throws -> AgentRuntimeOptionsChange {
     func field(_ key: String) throws -> String? {
         guard let raw = params[key], raw != .null else { return nil }
         guard let s = raw.stringValue?.trimmingCharacters(in: .whitespaces), !s.isEmpty else {
@@ -264,13 +275,13 @@ func parseAgentOptionsChange(_ params: [String: JSONValue]) throws -> AgentRunti
     if change.isEmpty {
         throw RPCError.invalidParams("Give at least one of model, effort or permission_mode.")
     }
-    if let mode = change.permissionMode, !AgentComposerOptions.pickerModes.contains(mode) {
-        throw RPCError.invalidParams(
-            "permission_mode must be one of: \(AgentComposerOptions.pickerModes.joined(separator: ", ")).")
+    let modes = AgentComposerOptions.pickerModes(for: agent)
+    if let mode = change.permissionMode, !modes.contains(mode) {
+        throw RPCError.invalidParams("permission_mode must be one of: \(modes.joined(separator: ", ")).")
     }
-    if let effort = change.effort, !effort.isEmpty, !AgentComposerOptions.effortLevels.contains(effort) {
-        throw RPCError.invalidParams(
-            "effort must be one of: \(AgentComposerOptions.effortLevels.joined(separator: ", ")), or default.")
+    let efforts = AgentComposerOptions.effortLevels(for: agent)
+    if let effort = change.effort, !effort.isEmpty, !efforts.contains(effort) {
+        throw RPCError.invalidParams("effort must be one of: \(efforts.joined(separator: ", ")), or default.")
     }
     return change
 }
@@ -311,14 +322,16 @@ private func persistAgentOptions(
     _ id: UUID, _ change: AgentRuntimeOptionsChange, appState: AppState, store: JSONStore
 ) {
     guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else { return }
-    if let model = change.model { appState.sessions[idx].agentModel = model.isEmpty ? nil : model }
-    if let effort = change.effort { appState.sessions[idx].agentEffort = effort.isEmpty ? nil : effort }
+    if change.model != nil || change.effort != nil {
+        appState.sessions[idx].chooseAgentOptions(model: change.model, effort: change.effort)
+    }
     if let mode = change.permissionMode { appState.sessions[idx].agentPermissionMode = mode }
     let updated = appState.sessions[idx]
     store.mutate { data in
         guard let i = data.sessions.firstIndex(where: { $0.id == id }) else { return }
         data.sessions[i].agentModel = updated.agentModel
         data.sessions[i].agentEffort = updated.agentEffort
+        data.sessions[i].agentOptionsAgentKind = updated.agentOptionsAgentKind
         data.sessions[i].agentPermissionMode = updated.agentPermissionMode
     }
 }
@@ -329,28 +342,35 @@ func agentOptionsJSON(
     session: Session, info: AgentRunnerInfo, catalog: AgentRuntimeCatalog?, source: String, coderAuto: Bool,
     managerAuto: Bool = true
 ) -> [String: JSONValue] {
-    let model = session.agentModel ?? catalog?.model
+    // Only what was chosen for this session's agent (crow#1872).
+    let model = session.currentAgentModel ?? catalog?.model
     let chosen = catalog?.model(model)
     let mode = session.agentPermissionMode
         ?? AgentRuntimePermissionMode.initial(
             for: session.kind, coderViewAutoPermissionMode: coderAuto, managerAutoPermissionMode: managerAuto)
-    let effortLevels = chosen?.supportedEffortLevels ?? []
-    // Auto shows only for a model that has it (unknown: not offered).
-    let modes = AgentComposerOptions.pickerModes.filter {
-        $0 != "auto" || chosen?.supportsAutoMode == true || mode == "auto"
+    // A Codex session with no model list yet: its harness's levels (crow#1872).
+    let effortLevels = chosen?.supportedEffortLevels
+        ?? (session.agentKind == .codex ? AgentComposerOptions.effortLevels(for: .codex) : [])
+    // Claude Code's Auto shows only for a model that has it (unknown: not
+    // offered); Codex's, whatever the model, as set-agent-options takes it.
+    let autoPerModel = AgentComposerOptions.autoModePerModel(for: session.agentKind)
+    let modes = AgentComposerOptions.pickerModes(for: session.agentKind).filter {
+        $0 != "auto" || !autoPerModel || chosen?.supportsAutoMode == true || mode == "auto"
     }
     let window = ChatContextWindow.maxTokens(model: info.model ?? chosen?.resolvedModel ?? model)
     return [
         "session_id": .string(session.id.uuidString),
         "model": model.map { .string($0) } ?? .null,
         "model_display_name": chosen.map { .string($0.displayName) } ?? .null,
-        "effort": session.agentEffort.map { .string($0) } ?? .null,
+        "effort": session.currentAgentEffort.map { .string($0) } ?? .null,
         // None chosen: Claude Code's default model, the model's default effort.
-        "model_default": .bool(session.agentModel == nil),
-        "effort_default": .bool(session.agentEffort == nil),
+        "model_default": .bool(session.currentAgentModel == nil),
+        "effort_default": .bool(session.currentAgentEffort == nil),
         "effort_levels": .array(effortLevels.map { .string($0) }),
         "permission_mode": .string(mode),
         "permission_mode_label": .string(AgentComposerOptions.label(forMode: mode)),
+        // False: Auto stays offered when the model changes (the web picker).
+        "auto_per_model": .bool(autoPerModel),
         "permission_modes": .array(modes.map { value in
             .object([
                 "value": .string(value),

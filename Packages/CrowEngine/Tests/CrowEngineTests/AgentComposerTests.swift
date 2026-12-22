@@ -605,7 +605,7 @@ struct AgentComposerRPCTests {
         f.runtime.latestCatalogValue = AgentComposerTests.catalog
         let saved = try await call(f, "set-agent-options", ["model": .string("sonnet-x"), "effort": .string("max")])
         #expect(saved["checked"] == .bool(false))
-        #expect(saved["warning"] == .string(agentOptionsUncheckedWarning))
+        #expect(saved["warning"] == .string(agentOptionsUncheckedWarning(agent: .claudeCode)))
         #expect(saved["applied"] == .string("now"))
         // A mode other than Auto needs no list.
         let mode = try await call(f, "set-agent-options", ["permission_mode": .string("acceptEdits")])
@@ -637,8 +637,7 @@ struct AgentComposerRPCTests {
         f.runtime.onSetOptions = { id, change in
             await MainActor.run {
                 guard let i = appState.sessions.firstIndex(where: { $0.id == id }) else { return }
-                if let model = change.model { appState.sessions[i].agentModel = model.isEmpty ? nil : model }
-                if let effort = change.effort { appState.sessions[i].agentEffort = effort.isEmpty ? nil : effort }
+                appState.sessions[i].chooseAgentOptions(model: change.model, effort: change.effort)
             }
         }
         _ = try await call(f, "set-agent-options", ["model": .string("opus"), "effort": .string("max")])
@@ -686,6 +685,42 @@ struct AgentComposerRPCTests {
             "Effort is back to the default: the effort levels this model offers aren't known yet."))
     }
 
+    /// crow#1872: a Codex model and effort left on a session handed to Claude
+    /// Code are neither reported back nor used to judge the next change.
+    @Test("After a handoff, set-agent-options neither reports nor weighs the other agent's model and effort")
+    func setOptionsAfterHandoff() async throws {
+        let f = try Self.fixture()
+        var handed = Session(name: "handed", kind: .work, agentKind: .codex, agentRuntime: .sdk)
+        handed.chooseAgentOptions(model: "gpt-5.5", effort: "minimal")
+        _ = handed.applyAgentKind(.claudeCode)
+        f.base.appState.sessions.append(handed)
+        f.runtime.catalogValue = AgentComposerTests.catalog
+        f.runtime.attach(handed.id, turn: "idle")
+        // What the supervisor keeps on the session.
+        let appState = f.base.appState
+        f.runtime.onSetOptions = { id, change in
+            await MainActor.run {
+                guard change.model != nil || change.effort != nil,
+                      let i = appState.sessions.firstIndex(where: { $0.id == id }) else { return }
+                appState.sessions[i].chooseAgentOptions(model: change.model, effort: change.effort)
+            }
+        }
+        let id = JSONValue.string(handed.id.uuidString)
+
+        let mode = try await call(f, "set-agent-options", ["session_id": id, "permission_mode": .string("acceptEdits")])
+        #expect(mode["model"] == .null)
+        #expect(mode["effort"] == .null)
+        // Opus doesn't offer minimal, but minimal was Codex's: nothing to reset.
+        let opus = try await call(f, "set-agent-options", ["session_id": id, "model": .string("opus")])
+        #expect(f.runtime.options.last == AgentRuntimeOptionsChange(model: "opus"))
+        #expect(opus["model"] == .string("opus"))
+        #expect(opus["effort"] == .null)
+        #expect(opus["note"] == nil)
+        let kept = try #require(appState.sessions.first { $0.id == handed.id })
+        #expect(kept.agentOptionsAgentKind == .claudeCode)
+        #expect(kept.agentEffort == nil, "Codex's effort is dropped once Claude Code's options are chosen")
+    }
+
     @Test("Claude Code's default model is its `default` row when the list has one")
     func defaultRowChecks() async throws {
         let f = try Self.fixture()
@@ -707,6 +742,81 @@ struct AgentComposerRPCTests {
                           containing: "doesn't support effort max")
         await expectError(f, "set-agent-options", ["model": .string("default"), "permission_mode": .string("auto")],
                           containing: "doesn't support Auto")
+    }
+
+    /// crow#1872: the list another session reported is shown only to sessions
+    /// on the same agent, so a Codex session never offers Claude Code's
+    /// models (and its unchecked change says Codex, not Claude Code).
+    @Test("get-agent-options shows another session's list only to a session on the same agent")
+    func cachedListFollowsTheAgent() async throws {
+        let f = try Self.fixture()
+        let codex = Session(name: "codex", kind: .work, agentKind: .codex, agentRuntime: .sdk)
+        f.base.appState.sessions.append(codex)
+        f.runtime.latestCatalogValue = AgentComposerTests.catalog
+        let params: [String: JSONValue] = ["session_id": .string(codex.id.uuidString)]
+
+        let none = try await call(f, "get-agent-options", params)
+        #expect(none["catalog"] == .string("none"))
+        #expect(none["models"] == .array([]))
+        // The Claude Code session still gets it.
+        #expect(try await call(f, "get-agent-options")["catalog"] == .string("cached"))
+
+        let codexList = AgentRuntimeCatalog(models: [
+            AgentModelInfo(value: "gpt-5.5", displayName: "GPT-5.5", supportedEffortLevels: ["low", "high"]),
+        ])
+        f.runtime.setLatestCatalog(codexList, agent: .codex)
+        let cached = try await call(f, "get-agent-options", params)
+        #expect(cached["catalog"] == .string("cached"))
+        let values = (cached["models"]?.arrayValue ?? []).compactMap { $0.objectValue?["value"]?.stringValue }
+        #expect(values == ["gpt-5.5"])
+
+        let saved = try await call(f, "set-agent-options", params.merging(["model": .string("gpt-5.5")]) { a, _ in a })
+        #expect(saved["checked"] == .bool(false))
+        #expect(saved["warning"] == .string(agentOptionsUncheckedWarning(agent: .codex)))
+        #expect(agentOptionsUncheckedWarning(agent: .codex).contains("this session's Codex isn't running"))
+    }
+
+    /// crow#1872 review: Codex's Auto is its own reviewer (ADR 0042), so a
+    /// Codex session is offered Auto on every model and can set it, even when
+    /// its model list doesn't say `supports_auto_mode`.
+    @Test("A Codex session can set the Auto mode get-agent-options offers it, whatever the model")
+    func codexAutoOfferedAndTaken() async throws {
+        let f = try Self.fixture()
+        let codex = Session(name: "codex", kind: .work, agentKind: .codex, agentRuntime: .sdk)
+        f.base.appState.sessions.append(codex)
+        f.runtime.catalogValue = AgentRuntimeCatalog(models: [
+            AgentModelInfo(value: "gpt-5.5", displayName: "GPT-5.5", supportedEffortLevels: ["low", "high"]),
+            AgentModelInfo(value: "gpt-5.5-mini", displayName: "GPT-5.5 mini", supportedEffortLevels: ["low"]),
+        ], model: "gpt-5.5")
+        f.runtime.attach(codex.id, turn: "idle")
+        let id = JSONValue.string(codex.id.uuidString)
+
+        let shown = try await call(f, "get-agent-options", ["session_id": id])
+        #expect(shown["catalog"] == .string("live"))
+        let modes = (shown["permission_modes"]?.arrayValue ?? []).compactMap { $0.objectValue?["value"]?.stringValue }
+        #expect(modes == ["default", "acceptEdits", "auto"])
+        #expect(shown["auto_per_model"] == .bool(false))
+
+        let auto = try await call(f, "set-agent-options", ["session_id": id, "permission_mode": .string("auto")])
+        #expect(auto["checked"] == .bool(true))
+        #expect(f.runtime.options.last == AgentRuntimeOptionsChange(permissionMode: "auto"))
+        _ = try await call(f, "set-agent-options", [
+            "session_id": id, "model": .string("gpt-5.5-mini"), "permission_mode": .string("auto"),
+        ])
+        // The model still decides the effort.
+        await expectError(f, "set-agent-options",
+                          ["session_id": id, "model": .string("gpt-5.5-mini"), "effort": .string("high")],
+                          containing: "doesn't support effort high")
+
+        // With no list, Auto needs none to be checked.
+        f.runtime.forgetCatalogs()
+        f.runtime.catalogValue = nil
+        let blind = try await call(f, "set-agent-options", ["session_id": id, "permission_mode": .string("auto")])
+        #expect(blind["checked"] == .bool(true))
+        #expect(blind["warning"] == nil)
+
+        // Claude Code's Auto still follows the model.
+        #expect(try await call(f, "get-agent-options")["auto_per_model"] == .bool(true))
     }
 
     @Test("get-agent-options: the effort list follows the model, and Auto shows only for a model that has it")
@@ -785,5 +895,82 @@ struct SessionComposerFieldsTests {
         let again = try JSONDecoder().decode(Session.self, from: JSONEncoder().encode(good))
         #expect(again.agentQueue == good.agentQueue)
         #expect(again.agentModel == "opus")
+    }
+}
+
+/// crow#1872: a Codex SDK session's options are checked against Codex's own
+/// levels and modes, not Claude Code's.
+@Suite("Composer options per harness (crow#1872)")
+struct AgentComposerHarnessTests {
+    @Test("set-agent-options takes Codex's effort levels for a Codex session, and Claude Code's for Claude's")
+    func effortPerHarness() throws {
+        #expect(try parseAgentOptionsChange(["effort": .string("minimal")], agent: .codex).effort == "minimal")
+        #expect(try parseAgentOptionsChange(["effort": .string("none")], agent: .codex).effort == "none")
+        #expect(throws: RPCError.self) { try parseAgentOptionsChange(["effort": .string("max")], agent: .codex) }
+        #expect(throws: RPCError.self) { try parseAgentOptionsChange(["effort": .string("minimal")], agent: .claudeCode) }
+        #expect(try parseAgentOptionsChange(["effort": .string("max")], agent: .claudeCode).effort == "max")
+        // `default` goes back to the harness's default, either way.
+        #expect(try parseAgentOptionsChange(["effort": .string("default")], agent: .codex).effort == "")
+        // Every picker mode is Codex's too (ADR 0042, decision 4); an agent
+        // the runtime doesn't run has none.
+        #expect(AgentComposerOptions.pickerModes(for: .codex) == AgentComposerOptions.pickerModes)
+        #expect(try parseAgentOptionsChange(["permission_mode": .string("auto")], agent: .codex).permissionMode == "auto")
+        #expect(AgentComposerOptions.pickerModes(for: .cursor).isEmpty)
+        #expect(throws: RPCError.self) {
+            try parseAgentOptionsChange(["permission_mode": .string("acceptEdits")], agent: .cursor)
+        }
+    }
+
+    @Test("Auto depends on the model for Claude Code, not for Codex; effort does for both")
+    func autoRefusalPerHarness() {
+        let list = AgentRuntimeCatalog(models: [
+            AgentModelInfo(value: "m", displayName: "M", supportedEffortLevels: ["low"], supportsAutoMode: false),
+        ])
+        #expect(AgentComposerOptions.autoModePerModel(for: .claudeCode))
+        #expect(!AgentComposerOptions.autoModePerModel(for: .codex))
+        #expect(AgentComposerOptions.refusal(model: "m", effort: nil, permissionMode: "auto", catalog: list,
+                                             agent: .claudeCode) == "M doesn't support Auto mode. Use default or acceptEdits.")
+        #expect(AgentComposerOptions.refusal(model: "m", effort: nil, permissionMode: "auto", catalog: list,
+                                             agent: .codex) == nil)
+        #expect(AgentComposerOptions.refusal(model: "m", effort: "high", permissionMode: "auto", catalog: list,
+                                             agent: .codex)?.contains("doesn't support effort high") == true)
+    }
+
+    @Test("get-agent-options offers a Codex session Codex's levels and Auto, with no model list")
+    func codexOptionsJSON() {
+        var session = Session(name: "c", kind: .work, agentKind: .codex, agentRuntime: .sdk)
+        session.chooseAgentOptions(model: nil, effort: "minimal")
+        let json = agentOptionsJSON(
+            session: session, info: AgentRunnerInfo(state: .running, connected: true), catalog: nil,
+            source: "none", coderAuto: false)
+        #expect(json["effort"] == .string("minimal"))
+        #expect(json["effort_levels"] == .array(AgentComposerOptions.codexEffortLevels.map { .string($0) }))
+        let modes = (json["permission_modes"]?.arrayValue ?? []).compactMap { $0.objectValue?["value"]?.stringValue }
+        #expect(modes == AgentComposerOptions.pickerModes)
+        #expect(json["permission_mode"] == .string("plan"))
+
+        // A Claude Code session with no list yet: no levels, and no Auto.
+        let claude = Session(name: "w", kind: .work, agentKind: .claudeCode, agentRuntime: .sdk)
+        let claudeJSON = agentOptionsJSON(
+            session: claude, info: AgentRunnerInfo(state: .running, connected: true), catalog: nil,
+            source: "none", coderAuto: false)
+        #expect(claudeJSON["effort_levels"] == .array([]))
+        let claudeModes = (claudeJSON["permission_modes"]?.arrayValue ?? []).compactMap {
+            $0.objectValue?["value"]?.stringValue
+        }
+        #expect(!claudeModes.contains("auto"))
+
+        // Handed to Claude Code, the session shows Claude Code's defaults,
+        // not the Codex effort and model it had (crow#1872 review).
+        session.chooseAgentOptions(model: "gpt-5.5", effort: nil)
+        session.applyAgentKind(.claudeCode)
+        let handedOff = agentOptionsJSON(
+            session: session, info: AgentRunnerInfo(state: .running, connected: true), catalog: nil,
+            source: "none", coderAuto: false)
+        #expect(handedOff["model"] == .null && handedOff["effort"] == .null)
+        #expect(handedOff["model_default"] == .bool(true) && handedOff["effort_default"] == .bool(true))
+        #expect(AgentMessageQueue.optionsField(for: session) == .object([
+            "model": .null, "effort": .null, "permission_mode": .null,
+        ]))
     }
 }

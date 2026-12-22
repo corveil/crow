@@ -14,13 +14,24 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
     /// The socket protocol its detached runner (`agent-runner.mjs`, crow#1618)
     /// speaks. Nil in a bundle built before the runner existed.
     var runnerProtocol: Int?
+    /// The oldest Codex its app-server client accepts (`CODEX_VERSION_FLOOR`
+    /// in `codex-app-server.mjs`, crow#1872). Nil in a bundle built before it.
+    var codexMin: String?
+    /// The harnesses its runner starts, as `agent-runner.mjs --check` lists
+    /// them (crow#1872). Nil in a bundle built before it: Claude only.
+    var harnesses: [String]?
 
-    init(protocolVersion: Int, sdkVersion: String, claudeCodeVersion: String, nodeMin: String, runnerProtocol: Int? = nil) {
+    init(
+        protocolVersion: Int, sdkVersion: String, claudeCodeVersion: String, nodeMin: String,
+        runnerProtocol: Int? = nil, codexMin: String? = nil, harnesses: [String]? = nil
+    ) {
         self.protocolVersion = protocolVersion
         self.sdkVersion = sdkVersion
         self.claudeCodeVersion = claudeCodeVersion
         self.nodeMin = nodeMin
         self.runnerProtocol = runnerProtocol
+        self.codexMin = codexMin
+        self.harnesses = harnesses
     }
 
     enum CodingKeys: String, CodingKey {
@@ -29,6 +40,17 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
         case claudeCodeVersion = "claude_code_version"
         case nodeMin = "node_min"
         case runnerProtocol = "runner_protocol"
+        case codexMin = "codex_min"
+        case harnesses
+    }
+
+    /// The oldest Codex the host check accepts: ADR 0042's floor
+    /// (`AgentRuntimeHost.codexMinimum`), or the bundle's client floor when
+    /// that is higher, so the check never passes a Codex the client refuses.
+    var codexFloor: AgentRuntimeVersion {
+        guard let raw = codexMin, let bundled = AgentRuntimeVersion(raw),
+              bundled > AgentRuntimeHost.codexMinimum else { return AgentRuntimeHost.codexMinimum }
+        return bundled
     }
 }
 
@@ -117,7 +139,8 @@ struct AgentRuntimeBundle: Sendable, Equatable {
             let v = bundle.versions
             return AgentRuntimeBundleStatus(
                 present: true, protocolVersion: v.protocolVersion, sdkVersion: v.sdkVersion,
-                claudeCodeVersion: v.claudeCodeVersion, nodeMin: v.nodeMin, problem: bundle.problem)
+                claudeCodeVersion: v.claudeCodeVersion, nodeMin: v.nodeMin, codexMin: v.codexMin,
+                harnesses: v.harnesses, problem: bundle.problem)
         case .failure(let error):
             return AgentRuntimeBundleStatus(present: false, problem: error.description)
         }

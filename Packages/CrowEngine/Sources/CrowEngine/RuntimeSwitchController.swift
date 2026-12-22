@@ -70,7 +70,9 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
         case .reviewCloneUnsafe(let name, let why):
             "Crow couldn't make \(name)'s review clone safe for a terminal agent: \(why) It stays on the SDK runtime."
         case .notClaude(let name, let agent):
-            "The SDK runtime runs Claude Code only; \(name) uses \(agent)."
+            // Not "the SDK runs Claude Code only": a Codex work session can
+            // start on it (crow#1872), but switching one is crow#1874's.
+            "Only Claude Code sessions switch runtimes in this release; \(name) uses \(agent)."
         case .sessionClosed(let name, let status):
             "\(name) is \(status), so it can't start on the SDK runtime."
         case .noWorktree(let name):

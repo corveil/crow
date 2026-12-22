@@ -14,7 +14,8 @@
 // in runner-core.mjs.
 //
 // `node runner.mjs --check` prints one hello line and exits 0: the build's
-// smoke test that the bundled file starts.
+// smoke test that the bundled file starts, and its list of the harnesses this
+// build starts (`harnesses`, crow#1872).
 //
 // A harness's SDK is loaded when crowd's `start` names that harness, never
 // before (crow#1868): the Agent SDK is Claude's, and a runner that runs
@@ -70,10 +71,25 @@ const { values: args } = parseArgs({
   },
 });
 
+/**
+ * The harnesses this build starts, each loaded by the `start` that names it.
+ * `--check` lists them too: the build writes that list into `versions.json`,
+ * and crowd gives a session the SDK by default only when its harness is in it
+ * (crow#1872).
+ */
+const harnesses = {
+  claude: async () => {
+    const [{ createSdkMcpServer, query, tool }, { z }] = await Promise.all([
+      import('@anthropic-ai/claude-agent-sdk'), import('zod'),
+    ]);
+    return { query, components: componentServerFactory({ createSdkMcpServer, tool, z }) };
+  },
+};
+
 if (args.check) {
   process.stdout.write(JSON.stringify({
     type: 'hello', role: 'runner', protocol: PROTOCOL_VERSION, runner_protocol: RUNNER_PROTOCOL_VERSION,
-    sdk_version: sdkVersion(), node_version: process.version,
+    sdk_version: sdkVersion(), node_version: process.version, harnesses: Object.keys(harnesses),
   }) + '\n');
   process.exit(0);
 }
@@ -103,16 +119,6 @@ if (record.session_id !== args.session || typeof record.runner_id !== 'string' |
   process.exit(2);
 }
 const runnerId = record.runner_id;
-
-/** The harnesses this build starts, each loaded by the `start` that names it. */
-const harnesses = {
-  claude: async () => {
-    const [{ createSdkMcpServer, query, tool }, { z }] = await Promise.all([
-      import('@anthropic-ai/claude-agent-sdk'), import('zod'),
-    ]);
-    return { query, components: componentServerFactory({ createSdkMcpServer, tool, z }) };
-  },
-};
 
 const server = net.createServer();
 const journal = createJournal({ path: path.join(dir, `${args.session}.journal`) });

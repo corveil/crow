@@ -908,7 +908,8 @@ async function agentComposerSetOption(change) {
     const reset = change.model === 'default';
     const info = agentComposerModelInfo(o, change.model);
     const levels = info && Array.isArray(info.supported_effort_levels) ? info.supported_effort_levels : [];
-    const auto = !!(info && info.supports_auto_mode);
+    // Auto follows the model unless crowd says it doesn't (Codex: crow#1872).
+    const auto = o.auto_per_model === false || !!(info && info.supports_auto_mode);
     // The effort stays only if the new model offers it, as crowd decides.
     const keep = levels.includes(o.effort);
     held.options = Object.assign({}, o, {

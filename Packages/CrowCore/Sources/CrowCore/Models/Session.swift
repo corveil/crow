@@ -24,6 +24,12 @@ public struct Session: Identifiable, Codable, Sendable {
     // tolerantly: a wrong-typed value reads as unset.
     public var agentModel: String?
     public var agentEffort: String?
+    // The agent `agentModel` and `agentEffort` were chosen for (crow#1872).
+    // A handoff changes `agentKind` and leaves them, so they apply only while
+    // the session still runs that agent (``currentAgentModel``): a model
+    // chosen for Codex is never sent to Claude Code, nor the reverse. Nil:
+    // Claude Code, the only agent the SDK ran before this was recorded.
+    public var agentOptionsAgentKind: AgentKind?
     // The messages the operator queued for an SDK session's next turns
     // (crow#1631). crowd holds them, so every browser shows the same queue
     // and a reload keeps it. Nil until something is queued; decoded
@@ -479,6 +485,32 @@ public struct Session: Identifiable, Codable, Sendable {
         return true
     }
 
+    /// Whether ``agentModel`` and ``agentEffort`` were chosen for the agent
+    /// this session runs now (crow#1872): not after a handoff to another.
+    public var agentOptionsAreCurrent: Bool { (agentOptionsAgentKind ?? .claudeCode) == agentKind }
+
+    /// The model chosen for this session's agent (crow#1631), nil for its
+    /// default: none was chosen, or it was chosen for another agent before a
+    /// handoff (crow#1872). What a start sends and the pickers show.
+    public var currentAgentModel: String? { agentOptionsAreCurrent ? agentModel : nil }
+
+    /// The effort chosen for this session's agent, as ``currentAgentModel``.
+    public var currentAgentEffort: String? { agentOptionsAreCurrent ? agentEffort : nil }
+
+    /// Choose a model and effort for this session's agent (crow#1631). Nil
+    /// leaves one as it is; empty goes back to the default. Values chosen for
+    /// another agent are dropped first, so none comes back under this one
+    /// (crow#1872).
+    public mutating func chooseAgentOptions(model: String?, effort: String?) {
+        if !agentOptionsAreCurrent {
+            agentModel = nil
+            agentEffort = nil
+        }
+        agentOptionsAgentKind = agentKind
+        if let model { agentModel = model.isEmpty ? nil : model }
+        if let effort { agentEffort = effort.isEmpty ? nil : effort }
+    }
+
     /// Stop resuming the current harness conversation, so the next launch
     /// starts a new one. It stays in ``harnessConversationHistory`` (and so in
     /// ``agentConversations``) and on disk. Returns whether there was one.
@@ -634,6 +666,7 @@ public struct Session: Identifiable, Codable, Sendable {
         agentPermissionMode = (try? container.decodeIfPresent(String.self, forKey: .agentPermissionMode)) ?? nil
         agentModel = (try? container.decodeIfPresent(String.self, forKey: .agentModel)) ?? nil
         agentEffort = (try? container.decodeIfPresent(String.self, forKey: .agentEffort)) ?? nil
+        agentOptionsAgentKind = (try? container.decodeIfPresent(AgentKind.self, forKey: .agentOptionsAgentKind)) ?? nil
         agentQueue = (try? container.decodeIfPresent(AgentMessageQueueState.self, forKey: .agentQueue)) ?? nil
         // Tolerant too: a wrong-typed value reads as never visited.
         lastVisitedAt = (try? container.decodeIfPresent(Date.self, forKey: .lastVisitedAt)) ?? nil

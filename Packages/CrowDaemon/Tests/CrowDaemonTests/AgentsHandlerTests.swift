@@ -18,7 +18,8 @@ import CrowPersistence
 ///
 /// **Registry hygiene.** `AgentRegistry.shared` is a process-wide singleton with no
 /// unregister, seeded additively by whichever tests ran first (eight files in this
-/// target register `ClaudeCodeAgent()`; two also register Cursor), and Swift Testing
+/// target register `ClaudeCodeAgent()`; `SDKSessionLaunchTests` also registers
+/// Codex, crow#1872), and Swift Testing
 /// runs suites in parallel. So each test below registers Claude Code itself
 /// (idempotent), asserts only that `available` *contains* it — never its count or
 /// exact contents — and uses `unregisteredKind` for rejection cases: a string
@@ -212,7 +213,19 @@ import CrowPersistence
             "agents-set", ["by_kind": .object(["job": .string("claude-code")])], devRoot: devRoot)
         let get = await call("agents-get", devRoot: devRoot)
 
-        #expect(set.result?["agents"] == get.result?["agents"])
+        // `known` lists the registry, which another suite can grow between the
+        // two calls (registry hygiene, above): compare the rest, and check
+        // `known` holds Claude Code in both.
+        func config(_ r: JSONRPCResponse) -> [String: JSONValue]? {
+            r.result?["agents"]?.objectValue?.filter { $0.key != "known" }
+        }
+        func knowsClaude(_ r: JSONRPCResponse) -> Bool {
+            (r.result?["agents"]?.objectValue?["known"]?.arrayValue ?? [])
+                .contains { $0.objectValue?["kind"] == .string("claude-code") }
+        }
+        #expect(config(set) != nil)
+        #expect(config(set) == config(get))
+        #expect(knowsClaude(set) && knowsClaude(get))
     }
 
     // MARK: - Rejections write nothing

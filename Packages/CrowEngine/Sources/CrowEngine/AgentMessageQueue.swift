@@ -131,8 +131,8 @@ public final class AgentMessageQueue {
     public nonisolated static func optionsField(for session: Session) -> JSONValue {
         guard session.agentRuntime == .sdk else { return .null }
         return .object([
-            "model": session.agentModel.map { .string($0) } ?? .null,
-            "effort": session.agentEffort.map { .string($0) } ?? .null,
+            "model": session.currentAgentModel.map { .string($0) } ?? .null,
+            "effort": session.currentAgentEffort.map { .string($0) } ?? .null,
             "permission_mode": session.agentPermissionMode.map { .string($0) } ?? .null,
         ])
     }
