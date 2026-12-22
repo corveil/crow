@@ -373,4 +373,66 @@ struct IssueTrackerSecondPRPassTests {
         #expect(notice.contains("Stop working there"))
         #expect(notice.contains(IssueTrackerReconcileSecondPRTests.infra))
     }
+
+    /// A session's first PR is never handed to auto-adopt: until the session
+    /// holds a PR of its own, the one it opened may be that PR, waiting on
+    /// its `add-link --type pr`. Once it holds one, the next poll hands over.
+    @Test func autoAdoptSkipsASessionWithNoPRUntilItHasOne() throws {
+        let (tracker, state, s) = Self.harness()
+        let ownLink = try #require(state.links[s.id]?.first)
+        state.links[s.id] = []
+        var adopted: [[SessionPROffer]] = []
+        tracker.onAutoAdoptSecondPRs = { adopted.append($0) }
+        // Its first PR comes from the infra worktree, before its own app PR
+        // exists: offered, never handed over.
+        let infraOnly = [Self.record(IssueTrackerReconcileSecondPRTests.infra, branch: "feature/infra")]
+        tracker.applyFetchedBoard(Self.fetch(infraOnly), config: Self.config(on: true, autoAdopt: true))
+        #expect(state.prOffers[s.id]?.map(\.url) == [IssueTrackerReconcileSecondPRTests.infra])
+        #expect(adopted.isEmpty)
+        // It links its own PR: the infra PR is a second PR now.
+        state.links[s.id] = [ownLink]
+        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true, autoAdopt: true))
+        #expect(adopted.map { $0.map(\.url) } == [[IssueTrackerReconcileSecondPRTests.infra]])
+    }
+
+    @Test func retryAutoAdoptHandsAnOfferOverAgain() throws {
+        let (tracker, state, s) = Self.harness()
+        var adopted: [[SessionPROffer]] = []
+        tracker.onAutoAdoptSecondPRs = { adopted.append($0) }
+        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true, autoAdopt: true))
+        let offer = try #require(adopted.first?.first)
+        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true, autoAdopt: true))
+        #expect(adopted.count == 1)
+        tracker.retryAutoAdopt(offer)
+        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true, autoAdopt: true))
+        #expect(adopted.count == 2)
+        #expect(state.prOffers[s.id]?.count == 1)
+    }
+
+    /// `spawn-child` refuses a branch in the parent's primary worktree, so
+    /// auto-adopt asks git where it is: the branch and the repo must match,
+    /// since a session's worktrees in other repos often share a branch name.
+    @Test(arguments: [
+        ("feature/infra", "git@github.com:acme/infra.git", true),
+        ("feature/infra", "https://github.com/ACME/Infra.git", true),
+        ("feature/infra", "git@github.com:acme/app.git", false),
+        ("feature/app", "git@github.com:acme/infra.git", false),
+    ])
+    func aBranchCheckedOutInThePrimaryWorktreeIsSeenOnlyInItsOwnRepo(
+        head: String, origin: String, expected: Bool
+    ) async throws {
+        let (tracker, state, s) = Self.harness()
+        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true))
+        let offer = try #require(state.prOffers[s.id]?.first)
+        let primaryRow = state.worktrees[s.id]?.first { $0.isPrimary }
+        let primary = try #require(primaryRow)
+        let seen = await SecondPROffers.isCheckedOutInPrimary(offer, primary: primary) { args, _ in
+            args.first == "rev-parse" ? .success(head + "\n") : .success(origin + "\n")
+        }
+        #expect(seen == expected)
+        let unreadable = await SecondPROffers.isCheckedOutInPrimary(offer, primary: primary) { _, _ in
+            .failure(StartWorkIOError("not a git repo"))
+        }
+        #expect(!unreadable)
+    }
 }

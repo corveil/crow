@@ -42,10 +42,25 @@ extension PRLinkReconciler {
                 + "(\(offer.reasons.map { $0.rawValue }.joined(separator: ",")))")
         }
         guard config.threads.children.autoAdopt else { return [] }
+        // A session's first PR is never adopted unattended: until it holds a
+        // PR of its own, a PR it opened may be that one, waiting on its
+        // `add-link --type pr`. Not marked tried, so it is handed over once
+        // the session has its PR.
         return current.keys.sorted { $0.uuidString < $1.uuidString }.flatMap { current[$0] ?? [] }.filter { offer in
-            guard let key = SecondPROffers.key(offer.url) else { return false }
-            return autoAdoptTried.insert("\(offer.sessionID.uuidString)#\(key)").inserted
+            guard let key = SecondPROffers.key(offer.url),
+                  SecondPROffers.sessionHoldsAnotherPR(offer, appState: appState) else { return false }
+            return autoAdoptTried.insert(Self.autoAdoptKey(sessionID: offer.sessionID, prKey: key)).inserted
         }
+    }
+
+    static func autoAdoptKey(sessionID: UUID, prKey: String) -> String { "\(sessionID.uuidString)#\(prKey)" }
+
+    /// Hand `offer` to auto-adopt again on a later poll: the adopter held it
+    /// back for something that can clear, as its branch checked out in the
+    /// parent's primary worktree.
+    func retryAutoAdopt(_ offer: SessionPROffer) {
+        guard let key = SecondPROffers.key(offer.url) else { return }
+        autoAdoptTried.remove(Self.autoAdoptKey(sessionID: offer.sessionID, prKey: key))
     }
 }
 
@@ -81,6 +96,40 @@ extension SecondPROffers {
         }
         let session = appState.sessions.first { $0.id == offer.sessionID }
         return session?.prOfferDismissals.contains(key) != true
+    }
+
+    /// Whether `offer`'s session holds a PR of its own, another than the one
+    /// offered, as a live primary `pr` link. Auto-adopt takes only such
+    /// offers (crow#1833): before that, a PR the session opened may be its
+    /// first, which its agent is about to link.
+    @MainActor
+    public static func sessionHoldsAnotherPR(_ offer: SessionPROffer, appState: AppState) -> Bool {
+        guard let key = key(offer.url),
+              let session = appState.sessions.first(where: { $0.id == offer.sessionID }),
+              ChildSpawn.isLive(session) else { return false }
+        return (appState.links[offer.sessionID] ?? []).contains { link in
+            guard link.linkType == .pr, !link.isSecondary, let own = Self.key(link.url) else { return false }
+            return own != key
+        }
+    }
+
+    /// Whether `offer`'s branch is checked out in `primary`, its session's
+    /// primary worktree, in the PR's own repo (crow#1833). `spawn-child`
+    /// refuses then, since a child can't take the worktree its parent's agent
+    /// works in, so auto-adopt waits until the parent has switched back. Asks
+    /// git for the worktree's branch and its `origin`: a session's worktrees
+    /// in other repos often share one branch name.
+    public static func isCheckedOutInPrimary(
+        _ offer: SessionPROffer, primary: SessionWorktree, git: WorktreeSessionSettings.Git
+    ) async -> Bool {
+        guard !offer.branch.isEmpty,
+              case .success(let head) = await git(["rev-parse", "--abbrev-ref", "HEAD"], primary.worktreePath),
+              head.trimmingCharacters(in: .whitespacesAndNewlines) == offer.branch,
+              case .success(let remote) = await git(["remote", "get-url", "origin"], primary.worktreePath)
+        else { return false }
+        var url = remote.trimmingCharacters(in: .whitespacesAndNewlines)
+        if url.hasSuffix(".git") { url = String(url.dropLast(4)) }
+        return PRLinkReconciler.extractSlug(fromRemote: url).lowercased() == offer.repo.lowercased()
     }
 
     /// What a parent's agent is told when a child it didn't spawn itself took

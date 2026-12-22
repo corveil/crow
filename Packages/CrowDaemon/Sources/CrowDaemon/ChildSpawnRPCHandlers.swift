@@ -29,7 +29,7 @@ import Foundation
 /// `notify_parent: true` (crow#1833) is for a caller that isn't the parent's
 /// own agent, as the Inbox's **Spawn a child** isn't: the parent's agent
 /// never reads this answer, so on a takeover crowd tells it itself
-/// (``tellParentOfTakeover(_:notify:)``) and adds `parent_notified`.
+/// (``tellParentOfTakeover(_:notify:)``) and adds `parent_notice`.
 ///
 /// Lane: on `parent_session_id` (`RPCLanePolicy`), so two spawns from one
 /// parent can't both pass its cap.
@@ -124,10 +124,10 @@ func runSpawnChild(
     return result
 }
 
-/// Tells a session's agent a one-line notice now, if it can take one
-/// (``AutoRespondCoordinator/notifyAgent(sessionID:key:text:)``). True when
-/// it went.
-typealias AgentNotifier = @MainActor @Sendable (_ sessionID: UUID, _ key: String, _ text: String) -> Bool
+/// Tells a session's agent a one-line notice, now or once it can take one
+/// (``AutoRespondCoordinator/notifyAgent(sessionID:key:text:)``).
+typealias AgentNotifier = @MainActor @Sendable (_ sessionID: UUID, _ key: String, _ text: String)
+    -> AgentNoticeDelivery
 
 /// The notifier crowd wires: auto-respond's, which knows each session's way
 /// in (terminal or SDK runtime) and when it can't take text.
@@ -139,9 +139,10 @@ func agentNotifier(_ autoRespond: AutoRespondCoordinator?) -> AgentNotifier? {
 /// After a spawn the parent's agent didn't run itself (the Inbox's **Spawn a
 /// child**, auto-adopt; crow#1833): when the child took over one of the
 /// parent's worktrees, tell the parent's agent to stop working there, since
-/// the answer's `warning` never reaches it. Sets `parent_notified` on the
-/// answer, false when the agent couldn't take the notice now (not running,
-/// at its usage limit) or nothing can reach it. No takeover, no notice.
+/// the answer's `warning` never reaches it. Sets `parent_notice` on the
+/// answer: `sent`; `queued`, an SDK agent that gets it once it can take a
+/// message; or `not_sent`, an agent nothing can reach now (not running, a
+/// usage-limited terminal agent). No takeover, no notice.
 @MainActor
 func tellParentOfTakeover(_ result: inout [String: JSONValue], notify: AgentNotifier?) {
     guard result["took_over_worktree"]?.boolValue == true,
@@ -151,10 +152,10 @@ func tellParentOfTakeover(_ result: inout [String: JSONValue], notify: AgentNoti
     let notice = SecondPROffers.takeoverNotice(
         childName: result["name"]?.stringValue ?? "a child session", prURL: result["pr_url"]?.stringValue ?? "",
         worktreePath: path, branch: result["branch"]?.stringValue ?? "")
-    let sent = notify?(parentID, "childTakeover|\(child)", notice) ?? false
-    result["parent_notified"] = .bool(sent)
+    let delivery = notify?(parentID, "childTakeover|\(child)", notice) ?? .notSent
+    result["parent_notice"] = .string(delivery.rawValue)
     CrowLog.automation(
-        "spawn-child: \(sent ? "told" : "couldn't tell") parent session=\(parentText) that \(child) took over \(path)")
+        "spawn-child: notice to parent session=\(parentText) that \(child) took over \(path): \(delivery.rawValue)")
 }
 
 /// How to start a spawned child whose agent didn't start. It names the

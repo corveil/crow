@@ -74,6 +74,12 @@ public final class IssueTracker {
     /// ``SecondPROffers``.
     public var onAutoAdoptSecondPRs: (([SessionPROffer]) -> Void)?
 
+    /// Hand `offer` to ``onAutoAdoptSecondPRs`` again on a later poll
+    /// (crow#1833): auto-adopt held it back for something that can clear.
+    public func retryAutoAdopt(_ offer: SessionPROffer) {
+        reconciler.retryAutoAdopt(offer)
+    }
+
     /// Callback fired immediately after `appState.isLoadingIssues` flips, in
     /// both directions. Lets a client-facing UI be nudged at the moment the
     /// flag is observable, rather than guessing around `refresh()` from the

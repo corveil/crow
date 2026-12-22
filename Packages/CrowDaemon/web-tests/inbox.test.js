@@ -922,7 +922,7 @@ async function run() {
       reasons: ['worktree'], since: ago(n), headline: '',
     });
     T.sessionsLoaded = true;
-    await T.land([PRIMARY, Object.assign({}, PARENT, { pr_offers: [offer(1), offer(2), offer(3)] })]);
+    await T.land([PRIMARY, Object.assign({}, PARENT, { pr_offers: [offer(1), offer(2), offer(3), offer(4)] })]);
     T.selectBoard('inbox');
     await settle();
     const alerts = [];
@@ -930,20 +930,21 @@ async function run() {
     const TAKEOVER = 'Session app-work handed its worktree /dev/Corveil/infra-side and branch b1 to infra-pr-1, '
       + 'which owns them from now on. Stop working there: don\'t edit, commit or push in that worktree from app-work.';
     const answers = {
-      1: { session_id: 'c1', took_over_worktree: true, parent_notified: true, warning: TAKEOVER },
-      2: { session_id: 'c2', took_over_worktree: true, parent_notified: false, warning: TAKEOVER },
+      1: { session_id: 'c1', took_over_worktree: true, parent_notice: 'sent', warning: TAKEOVER },
+      2: { session_id: 'c2', took_over_worktree: true, parent_notice: 'not_sent', warning: TAKEOVER },
       3: { session_id: 'c3', agent_started: false,
         warning: 'The session was created, but its agent didn\'t start: boom. Start it with: crow start-agent --session c3' },
+      4: { session_id: 'c4', took_over_worktree: true, parent_notice: 'queued', warning: TAKEOVER },
     };
     T.server['spawn-child'] = (p) => answers[Number(p.pr_url.split('/').pop())];
-    for (const n of [1, 2, 3]) {
+    for (const n of [1, 2, 3, 4]) {
       T.click(T.button(T.$('#board .inbox-card[data-offer="' + offer(n).url + '"]'), 'Spawn a child'));
       await settle();
     }
     eq('every spawn asks crowd to tell the parent',
-      T.called('spawn-child').map((c) => c.params.notify_parent), [true, true, true]);
+      T.called('spawn-child').map((c) => c.params.notify_parent), [true, true, true, true]);
     eq('each warning is a dialog', alerts.map((a) => a.title),
-      ['Child session started', 'Child session started', 'Child session started']);
+      ['Child session started', 'Child session started', 'Child session started', 'Child session started']);
     check('a takeover crowd told the parent about says so',
       alerts[0].body.startsWith(TAKEOVER) && /Crow told the parent session\u2019s agent\./.test(alerts[0].body));
     check('a takeover it couldn\'t tell the parent about asks the operator to',
@@ -951,7 +952,10 @@ async function run() {
       && /couldn\u2019t tell the parent session\u2019s agent/.test(alerts[1].body)
       && /tell it before it works there again/.test(alerts[1].body));
     eq('an agent that didn\'t start shows the retry as it came', alerts[2].body, answers[3].warning);
-    eq('all three cards leave', T.$$('#board .inbox-card-offer').length, 0);
+    check('a notice held for an SDK agent says it is on its way, not lost',
+      alerts[3].body.startsWith(TAKEOVER) && /queued the notice/.test(alerts[3].body)
+      && /gets it as soon as it can/.test(alerts[3].body) && !/tell it before/.test(alerts[3].body));
+    eq('all four cards leave', T.$$('#board .inbox-card-offer').length, 0);
   }
 
   // -------------------------------------------------------------------------

@@ -254,7 +254,9 @@ func secondPRHint(_ url: String) -> String {
             + "that nothing watches it."
     }
     return "One session, one PR: Crow watches only this session's first PR. Run `crow spawn-child --pr \(url)` "
-        + "to give this PR its own session. Don't link it as custom."
+        + "to give this PR its own session. Don't link it as custom. If its branch is checked out in this "
+        + "session's primary worktree, switch that worktree back to this session's own branch first: a child "
+        + "can't take the worktree you work in."
 }
 
 /// One link as `list-links` returns it.

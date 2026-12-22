@@ -1030,15 +1030,23 @@ async function answerInboxOffer(sessionId, url, answer) {
 
 // What a Spawn a child answer leaves the operator to know: spawn-child's
 // `warning` (a takeover of the parent's worktree, an agent that didn't
-// start and how to start it), and whether crowd could tell the parent's
-// agent about the takeover. Empty for a clean spawn.
+// start and how to start it), and what became of crowd's notice to the
+// parent's agent about the takeover (`parent_notice`): sent, queued for an
+// SDK agent that can't take a message yet, or not sent. Empty for a clean
+// spawn.
 function inboxSpawnNotice(res) {
   const warning = res && typeof res.warning === 'string' ? res.warning.trim() : '';
   if (!warning) return '';
-  if (res.parent_notified === true) return warning + ' Crow told the parent session\u2019s agent.';
-  if (res.parent_notified === false) {
-    return warning + ' Crow couldn\u2019t tell the parent session\u2019s agent (it isn\u2019t running or can\u2019t '
-      + 'take a message now): tell it before it works there again.';
+  switch (res.parent_notice) {
+    case 'sent':
+      return warning + ' Crow told the parent session\u2019s agent.';
+    case 'queued':
+      return warning + ' Crow queued the notice for the parent session\u2019s agent, which can\u2019t take a '
+        + 'message right now: it gets it as soon as it can.';
+    case 'not_sent':
+      return warning + ' Crow couldn\u2019t tell the parent session\u2019s agent (it isn\u2019t running or can\u2019t '
+        + 'take a message): tell it before it works there again.';
+    default:
+      return warning;
   }
-  return warning;
 }

@@ -224,6 +224,39 @@ public struct ChildSpawnRunner: Sendable {
         return (result, committed.session.id, plan.prompt)
     }
 
+    /// Why a PR whose branch is checked out in the parent's primary worktree
+    /// can't go to a child, and how to clear it. A child can't take the
+    /// worktree its parent's agent runs in. When the parent holds no PR, this
+    /// branch is most likely its own PR's, which Crow links to it by branch.
+    /// When it already holds another PR (crow#1833), this is a second PR
+    /// opened on a new branch in that worktree: switching the worktree back
+    /// to the parent's own branch frees this one, and the child then gets a
+    /// worktree of its own on it.
+    static func parentPrimaryMessage(
+        pr: ChildSpawnPR, worktree: SessionWorktree, parent: Session?, links: [UUID: [SessionLink]], prKey: String
+    ) -> String {
+        let ownPR = parent.flatMap { parent in
+            (links[parent.id] ?? []).first {
+                $0.linkType == .pr && !$0.isSecondary && ChildSpawn.prKey($0.url) != nil
+                    && ChildSpawn.prKey($0.url) != prKey
+            }
+        }
+        guard let ownPR else {
+            return "PR #\(pr.number)'s branch \(pr.headRefName) is checked out in \(worktree.worktreePath), the parent "
+                + "session's primary worktree, where its own agent works: it is the parent's own PR. Crow "
+                + "links it to the parent by its branch. To hand it to a child, move the parent's work to "
+                + "another branch first."
+        }
+        let name = parent?.name ?? "the parent session"
+        let ownBranch = worktree.branch.isEmpty || worktree.branch == pr.headRefName ? nil : worktree.branch
+        let switchBack = ownBranch.map { "`git -C \(worktree.worktreePath) switch \($0)`" }
+            ?? "switch it back to the branch of its own PR"
+        return "PR #\(pr.number)'s branch \(pr.headRefName) is checked out in \(worktree.worktreePath), the primary "
+            + "worktree of \(name), whose own PR is \(ownPR.url). A child can't take the worktree its parent's agent "
+            + "works in. Switch that worktree back to the parent's own branch (\(switchBack)), then spawn again: "
+            + "the child gets a worktree of its own on \(pr.headRefName)."
+    }
+
     /// Add a sentence to the answer's `warning`, after any already there.
     public static func addWarning(_ text: String, to result: inout [String: JSONValue]) {
         if let existing = result["warning"]?.stringValue, !existing.isEmpty {
@@ -524,10 +557,8 @@ public struct ChildSpawnRunner: Sendable {
             if own.isPrimary {
                 throw ChildSpawnRefusal(
                     "parent_primary",
-                    "PR #\(pr.number)'s branch \(pr.headRefName) is checked out in \(own.worktreePath), the parent "
-                        + "session's primary worktree, where its own agent works: it is the parent's own PR. Crow "
-                        + "links it to the parent by its branch. To hand it to a child, move the parent's work to "
-                        + "another branch first.")
+                    Self.parentPrimaryMessage(
+                        pr: pr, worktree: own, parent: parent, links: snapshot.links, prKey: "\(slug)#\(pr.number)"))
             }
             guard claims.claim(own.worktreePath) else {
                 throw ChildSpawnRefusal("busy", "\(own.worktreePath) is being set up by another spawn right now.")

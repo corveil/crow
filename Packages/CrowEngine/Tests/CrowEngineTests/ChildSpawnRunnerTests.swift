@@ -243,6 +243,35 @@ final class ChildSpawnRunnerTests {
             ChildSpawnRequest(parentSessionID: parent.id, work: .pr(url: "https://github.com/acme/widgets/pull/7")),
             config: config())
         #expect(refusal?.code == "parent_primary")
+        #expect(refusal?.message.contains("it is the parent's own PR") == true)
+    }
+
+    /// crow#1833: a parent that already holds a PR opened a second one on a
+    /// new branch in its primary worktree. The refusal says what blocks it
+    /// and how to clear it, and once cleared the child gets its own worktree.
+    @Test func aSecondPROnTheParentsPrimaryWorktreeSaysHowToFreeIt() async throws {
+        let parent = addParent()
+        appState.links[parent.id] = [SessionLink(
+            sessionID: parent.id, label: "PR #3", url: "https://github.com/acme/widgets/pull/3", linkType: .pr)]
+        try await pushBranch("fix-upload")
+        try await git(["checkout", "-q", "fix-upload"], clone)
+        prs[7] = pr(7, head: "fix-upload")
+        let request = ChildSpawnRequest(
+            parentSessionID: parent.id, work: .pr(url: "https://github.com/acme/widgets/pull/7"))
+        let refusal = await refusal(request, config: config())
+        #expect(refusal?.code == "parent_primary")
+        let message = try #require(refusal?.message)
+        #expect(!message.contains("it is the parent's own PR"))
+        #expect(message.contains("whose own PR is https://github.com/acme/widgets/pull/3"))
+        #expect(message.contains("`git -C \(clone) switch main`"))
+        #expect(message.contains("spawn again"))
+
+        // Switched back, as the message says: the child gets its own worktree.
+        try await git(["checkout", "-q", "main"], clone)
+        let spawned = try await runner(config()).run(request, appState: appState, store: store)
+        #expect(spawned.result["took_over_worktree"] == .bool(false))
+        let path = "\(workspaceDir)/\(ChildSpawn.prDirectory(repo: "widgets", number: 7, title: "Fix the flaky upload"))"
+        #expect(spawned.result["worktree_path"] == .string(path))
     }
 
     // MARK: Task

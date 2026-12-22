@@ -125,6 +125,8 @@ struct EngineLinkRPCTests {
         let hint = try #require(skip.result?["hint"]?.stringValue)
         #expect(hint.contains("One session, one PR"))
         #expect(hint.contains("crow spawn-child --pr \(second)"))
+        // The one block an agent can clear itself: its own primary worktree.
+        #expect(hint.contains("primary worktree") && hint.contains("switch that worktree back"))
         // Nothing linked; the URL is recorded for the PR-link pass, in
         // memory and in the store.
         #expect(appState.links(for: sessionID).map(\.url) == [own])

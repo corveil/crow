@@ -123,7 +123,7 @@ final class ChildSpawnRPCTakeoverTests {
             appState: appState, store: store, devRoot: devRoot, agentRuntime: nil, sessionService: nil, io: io,
             notifyAgent: { [weak self] id, key, text in
                 self?.notices.append((id, key, text))
-                return true
+                return .sent
             })
     }
 
@@ -139,7 +139,7 @@ final class ChildSpawnRPCTakeoverTests {
         let result = try await spawn(notifyParent: true)
         #expect(result["took_over_worktree"] == .bool(true))
         #expect(result["worktree_path"] == .string(side))
-        #expect(result["parent_notified"] == .bool(true))
+        #expect(result["parent_notice"] == .string("sent"))
         let notice = try #require(notices.first)
         #expect(notices.count == 1)
         #expect(notice.sessionID == parent.id)
@@ -162,7 +162,7 @@ final class ChildSpawnRPCTakeoverTests {
     @Test func withoutNotifyParentNothingIsSent() async throws {
         let result = try await spawn(notifyParent: false)
         #expect(result["took_over_worktree"] == .bool(true))
-        #expect(result["parent_notified"] == nil)
+        #expect(result["parent_notice"] == nil)
         #expect(notices.isEmpty)
         #expect(appState.prOffers.isEmpty)
     }

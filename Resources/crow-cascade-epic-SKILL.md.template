@@ -301,7 +301,7 @@ This ticket is **{label} of epic {epic_ref}** ({epic_url}) — wave {wave} of {w
 
 The next wave starts only when this wave's PRs **merge**, so the PR you open is what the cascade waits on:
 
-- **One PR, this ticket only.** Base `{base_branch}`, `Closes {closes_ref}` in the body. Work that belongs to a sibling ticket stays out — mention it in the PR body instead. One session, one PR: if this ticket's work needs a second PR (another repo, say), hand it to a child session with `crow spawn-child --pr <url>`, and never link it as `custom`. If `spawn-child` can't take it (the `threads.children` trial is off, or it is a GitLab merge request: `spawn-child` takes only GitHub PRs), link it as `custom` and say so in your final summary.
+- **One PR, this ticket only.** Base `{base_branch}`, `Closes {closes_ref}` in the body. Work that belongs to a sibling ticket stays out — mention it in the PR body instead. One session, one PR: if this ticket's work needs a second PR (another repo, say), hand it to a child session with `crow spawn-child --pr <url>`, and never link it as `custom`. If its branch is checked out in your primary worktree, switch that worktree back to your own branch first: `spawn-child` can't take the worktree you work in. If `spawn-child` can't take it at all (the `threads.children` trial is off, or it is a GitLab merge request: `spawn-child` takes only GitHub PRs), link it as `custom` and say so in your final summary.
 - **A human reviews it.** Request `@{reviewer}` (step 7). Never approve, merge, or admin-merge your own PR.
 - {gate_rule}
 

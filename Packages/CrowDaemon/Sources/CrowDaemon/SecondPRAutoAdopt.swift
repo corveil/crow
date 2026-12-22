@@ -7,24 +7,30 @@ import Foundation
 /// Spawns a child for each second PR without asking (crow#1833), while the
 /// `threads.children` trial and `threads.children.autoAdopt` are both on.
 /// The tracker hands over each offer once per run of crowd; this runs
-/// `spawn-child --pr` for them one at a time, as the Inbox's **Spawn a
-/// child** would, and tells the parent's agent when its child took over one
-/// of its worktrees.
+/// `spawn-child --pr` for them one at a time, across polls too, as the
+/// Inbox's **Spawn a child** would, and tells the parent's agent when its
+/// child took over one of its worktrees.
 ///
-/// Before each spawn it reads the config again and checks the offer is still
-/// open, so turning either setting off, or dismissing an offer while an
-/// earlier spawn of the batch runs, stops it. A spawn that is refused leaves
-/// its offer in the Inbox.
+/// Before each spawn it reads the config again and checks the offer still
+/// stands: still offered (not dismissed, not taken by a child), and its
+/// session holds a PR of its own, so a session's first PR is never adopted
+/// unattended. A PR whose branch is checked out in the parent's primary
+/// worktree waits: a child can't take the worktree its parent works in, so
+/// it is handed over again on a later poll, once the parent has switched
+/// back. A spawn that is refused leaves its offer in the Inbox.
 @MainActor
 final class SecondPRAutoAdopter {
     /// What became of one offer.
     enum Outcome: Equatable, Sendable {
-        /// Not spawned: why (a setting off, the offer gone).
+        /// Not spawned: why (a setting off, the offer gone, no PR of its
+        /// session's own yet).
         case skipped(String)
+        /// Not spawned yet: why. It is handed over again on a later poll.
+        case deferred(String)
         /// Spawned. `agentStarted` false means the child exists with no agent
-        /// (its `warning` says how to start it); `parentNotified` is nil with
+        /// (its `warning` says how to start it); `parentNotice` is nil with
         /// no takeover.
-        case adopted(childID: String, agentStarted: Bool, parentNotified: Bool?)
+        case adopted(childID: String, agentStarted: Bool, parentNotice: AgentNoticeDelivery?)
         /// `spawn-child` refused, with its message; the offer stays.
         case refused(String)
     }
@@ -35,15 +41,41 @@ final class SecondPRAutoAdopter {
     private let loadConfig: @Sendable () -> AppConfig?
     private let spawn: Spawn
     private let notifyAgent: AgentNotifier?
+    private let git: WorktreeSessionSettings.Git
+    private let retryLater: @MainActor (SessionPROffer) -> Void
+    /// The batches still to run, chained so spawns never overlap.
+    private var tail: Task<Void, Never>?
+    /// Offers already logged as waiting on the parent's primary worktree.
+    private var loggedWaiting: Set<String> = []
 
     init(
         appState: AppState, loadConfig: @escaping @Sendable () -> AppConfig?, spawn: @escaping Spawn,
-        notifyAgent: AgentNotifier?
+        notifyAgent: AgentNotifier?, git: @escaping WorktreeSessionSettings.Git,
+        retryLater: @escaping @MainActor (SessionPROffer) -> Void
     ) {
         self.appState = appState
         self.loadConfig = loadConfig
         self.spawn = spawn
         self.notifyAgent = notifyAgent
+        self.git = git
+        self.retryLater = retryLater
+    }
+
+    /// Queue a poll's offers behind any batch still running.
+    func enqueue(_ offers: [SessionPROffer]) {
+        let previous = tail
+        tail = Task { @MainActor [weak self] in
+            await previous?.value
+            await self?.adopt(offers)
+        }
+    }
+
+    /// Wait for every queued batch.
+    func drain() async {
+        while let running = tail {
+            await running.value
+            if tail == running { tail = nil }
+        }
     }
 
     /// The offers in order, one spawn at a time.
@@ -65,6 +97,21 @@ final class SecondPRAutoAdopter {
             CrowLog.automation("pr-offer: \(offer.url) is no longer offered to session=\(parent); not auto-adopted")
             return .skipped("no longer offered")
         }
+        guard SecondPROffers.sessionHoldsAnotherPR(offer, appState: appState) else {
+            return .skipped("the session has no PR of its own yet")
+        }
+        if let primary = appState.worktrees(for: offer.sessionID).first(where: \.isPrimary),
+           await SecondPROffers.isCheckedOutInPrimary(offer, primary: primary, git: git) {
+            let reason = "its branch \(offer.branch) is checked out in the parent's primary worktree "
+                + "\(primary.worktreePath)"
+            if loggedWaiting.insert("\(parent)#\(offer.url)").inserted {
+                CrowLog.automation(
+                    "pr-offer: auto-adopt of \(offer.url) from session=\(parent) waits: \(reason); "
+                    + "a child can't take the worktree its parent works in")
+            }
+            retryLater(offer)
+            return .deferred(reason)
+        }
         var result: [String: JSONValue]
         do {
             result = try await spawn(
@@ -78,7 +125,7 @@ final class SecondPRAutoAdopter {
         tellParentOfTakeover(&result, notify: notifyAgent)
         let child = result["session_id"]?.stringValue ?? "?"
         let agentStarted = result["agent_started"]?.boolValue == true
-        let parentNotified = result["parent_notified"]?.boolValue
+        let parentNotice = result["parent_notice"]?.stringValue.flatMap(AgentNoticeDelivery.init(rawValue:))
         if agentStarted {
             CrowLog.automation("pr-offer: auto-adopted \(offer.url) from session=\(parent) into \(child)")
         } else {
@@ -86,12 +133,12 @@ final class SecondPRAutoAdopter {
                 "pr-offer: auto-adopted \(offer.url) from session=\(parent) into \(child), but its agent didn't "
                 + "start: \((result["warning"]?.stringValue ?? "").prefix(300))")
         }
-        if parentNotified == false {
+        if parentNotice == .notSent {
             CrowLog.automation(
                 "pr-offer: \(child) took over a worktree of session=\(parent), whose agent couldn't be told: "
                 + "\((result["warning"]?.stringValue ?? "").prefix(300))")
         }
-        return .adopted(childID: child, agentStarted: agentStarted, parentNotified: parentNotified)
+        return .adopted(childID: child, agentStarted: agentStarted, parentNotice: parentNotice)
     }
 }
 
@@ -116,9 +163,9 @@ extension CrowDaemon {
                     request, config: config, devRoot: devRoot, appState: appState, store: store,
                     agentRuntime: agentRuntime, sessionService: sessionService, io: nil, launches: .shared)
             },
-            notifyAgent: agentNotifier(autoRespond))
-        tracker.onAutoAdoptSecondPRs = { offers in
-            Task { @MainActor in await adopter.adopt(offers) }
-        }
+            notifyAgent: agentNotifier(autoRespond),
+            git: ChildSpawnIO.live().git,
+            retryLater: { [weak tracker] offer in tracker?.retryAutoAdopt(offer) })
+        tracker.onAutoAdoptSecondPRs = { offers in adopter.enqueue(offers) }
     }
 }
