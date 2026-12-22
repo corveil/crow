@@ -805,8 +805,9 @@ function agentComposerChildCount(n) {
 
 // The parent's Stop went out as always; then, when some of its children are
 // working, ask whether they stop too. Stop all sends the parent's interrupt
-// again under the same command id (the runner answers a repeat once) with
-// `with_children`; Only this one, Esc or a click outside leaves them running.
+// again under the same command id with `with_children`: crowd and the runner
+// apply a repeat once, so a turn the parent started since keeps running.
+// Only this one, Esc or a click outside leaves them running.
 async function agentComposerOfferChildStop(parentId, commandId) {
   const children = agentComposerWorkingChildren(parentId);
   if (!children.length || typeof modalDialog !== 'function') return;

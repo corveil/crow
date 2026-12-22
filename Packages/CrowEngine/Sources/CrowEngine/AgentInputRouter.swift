@@ -698,9 +698,15 @@ public final class AgentInputRouter {
             throw AgentInputError.terminalSession(name: session.name, verb: "interrupt")
         }
         guard let runtime else { throw AgentInputError.noRoute("This Crow process doesn't run the SDK runtime.") }
+        if let earlier = appliedStop(sessionID: sessionID, commandID: commandID) { return earlier }
+        let callerID = commandID
+        func applied(_ outcome: AgentInterruptOutcome) -> AgentInterruptOutcome {
+            if let callerID { appliedStops[sessionID] = (callerID, outcome) }
+            return outcome
+        }
         let info = runnerInfo(sessionID)
-        if info.state == .stopped { return .idle }
-        if !force, info.turnState != "running" { return .idle }
+        if info.state == .stopped { return applied(.idle) }
+        if !force, info.turnState != "running" { return applied(.idle) }
         let commandID = commandID ?? newCommandID().uuidString.lowercased()
         // The Stop sticks until the next message from someone (crow#1831):
         // a child notice doesn't start the next turn on its own. Marked
@@ -724,7 +730,21 @@ public final class AgentInputRouter {
         }
         CrowLog.info("[AgentInput] \(origin.rawValue) \(force ? "force-stopped" : "interrupted") SDK session \(sessionID.uuidString)")
         attention?.noteInput(sessionID: sessionID, .stop, origin: origin)
-        return force ? .forceStopped : .interruptRequested
+        return applied(force ? .forceStopped : .interruptRequested)
+    }
+
+    /// The last stop applied to each SDK session under its caller's id, and
+    /// what it came to. The web's **Stop all** sends its Stop again under the
+    /// same id (crow#1831): the runner applies a repeated id once, and crowd
+    /// leaves its own holds (the Stop mark, the queue's hold) as later input
+    /// left them, rather than holding a turn someone started since.
+    private var appliedStops: [UUID: (commandID: String, outcome: AgentInterruptOutcome)] = [:]
+
+    /// What the session's last stop came to, if it went under `commandID`:
+    /// a repeat is answered with that and changes nothing.
+    public func appliedStop(sessionID: UUID, commandID: String?) -> AgentInterruptOutcome? {
+        guard let commandID, let last = appliedStops[sessionID], last.commandID == commandID else { return nil }
+        return last.outcome
     }
 
     // MARK: - Stop a task

@@ -1287,6 +1287,23 @@ struct AgentInputRouterRPCTests {
         #expect(outcome(f.lineageOnly) == nil)
     }
 
+    @Test("Stop all: the parent's Stop sent again under its id stops the children, not the parent's newer turn")
+    func stopAllRepeatsTheParentsStop() async throws {
+        let f = Self.family()
+        let stopID = "6f1d3c2a-9b8e-4c7d-a6f5-e4d3c2b1a098"
+        _ = try await f.handlers["interrupt"]!([
+            "session_id": .string(f.parent.id.uuidString), "command_id": .string(stopID),
+        ])
+        f.runtime.attach(f.parent.id, turn: "running")  // a turn someone started while the prompt was open
+        f.base.appState.agentStoppedAt[f.parent.id] = nil  // their message ended the Stop
+        let result = try await f.handlers["interrupt"]!([
+            "session_id": .string(f.parent.id.uuidString), "command_id": .string(stopID), "with_children": .bool(true),
+        ])
+        #expect(result["outcome"] == .string("interrupt_requested"))
+        #expect(f.runtime.interrupts == [f.parent.id, f.working.id], "the parent once, then its working child")
+        #expect(f.base.appState.agentStoppedAt[f.parent.id] == nil)
+    }
+
     @Test("Without --with-children, interrupt stops the parent alone")
     func interruptParentOnly() async throws {
         let f = Self.family()

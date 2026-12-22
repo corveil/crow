@@ -555,6 +555,36 @@ struct AgentComposerRPCTests {
         #expect(try await call(f, "queue-send-now", ["id": .string(Self.id1)])["sent"] == .bool(false))
     }
 
+    @Test("A Stop sent again under its id (Stop all) leaves the holds as later input left them")
+    func repeatedStopChangesNothing() async throws {
+        let f = try Self.fixture()
+        f.runtime.attach(f.sdk.id, turn: "running")
+        _ = try await call(f, "send", ["text": .string("next"), "mode": .string("queue"), "command_id": .string(Self.id1)])
+        let stopID = "6F1D3C2A-9B8E-4C7D-A6F5-E4D3C2B1A098"
+        _ = try await call(f, "interrupt", ["command_id": .string(stopID)])
+        #expect(try await call(f, "queue-list")["paused"] == .bool(true))
+        #expect(f.base.appState.agentStoppedAt[f.sdk.id] != nil)
+
+        // Someone moves on: the queued message goes now, and the operator steers the new turn.
+        _ = try await call(f, "queue-send-now")
+        f.runtime.attach(f.sdk.id, turn: "running")
+        _ = try await call(f, "send", ["text": .string("carry on"), "command_id": .string(Self.id2)])
+        _ = try await call(f, "send", ["text": .string("then this"), "mode": .string("queue"),
+                                       "command_id": .string("aaaaaaaa-0000-0000-0000-000000000003")])
+        #expect(f.base.appState.agentStoppedAt[f.sdk.id] == nil)
+
+        let again = try await call(f, "interrupt", ["command_id": .string(stopID)])
+        #expect(again["outcome"] == .string("interrupt_requested"), "what the stop came to")
+        #expect(f.runtime.interruptIDs == [stopID.lowercased()], "the runtime isn't asked again")
+        #expect(try await call(f, "queue-list")["paused"] == .bool(false), "the queue isn't held again")
+        #expect(f.base.appState.agentStoppedAt[f.sdk.id] == nil, "the turn running now isn't marked stopped")
+
+        // A new Stop is a new id: it applies.
+        _ = try await call(f, "interrupt", ["command_id": .string("7A1D3C2A-9B8E-4C7D-A6F5-E4D3C2B1A098")])
+        #expect(f.runtime.interruptIDs.count == 2)
+        #expect(try await call(f, "queue-list")["paused"] == .bool(true))
+    }
+
     @Test("queue-remove returns the entry for the composer; a repeat says removed false")
     func queueRemove() async throws {
         let f = try Self.fixture()

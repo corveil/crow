@@ -436,6 +436,11 @@ private func stopTurn(
     sessionID: UUID, force: Bool, origin: AgentInputOrigin, commandID: String?, router: AgentInputRouter,
     queue: AgentMessageQueue?
 ) async throws -> AgentInterruptOutcome {
+    // A repeat of a stop already applied (Stop all sends its Stop again): the
+    // queue stays as later input left it.
+    if let earlier = await MainActor.run(body: { router.appliedStop(sessionID: sessionID, commandID: commandID) }) {
+        return earlier
+    }
     let held = await MainActor.run { () -> Bool in
         guard let queue, !queue.state(sessionID).paused else { return false }
         queue.hold(sessionID: sessionID, reason: "stopped")
