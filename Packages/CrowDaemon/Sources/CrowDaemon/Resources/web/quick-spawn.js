@@ -114,18 +114,30 @@ function quickSpawnPickRepo(d) {
 // "+" with the flag on. `restore` puts a refused spawn back in the draft.
 function openQuickSpawnDraft(restore) {
   if (typeof closeContextMenu === 'function') closeContextMenu();
+  const d = quickSpawnDraft;
   if (restore) {
-    const d = quickSpawnDraft;
     d.text = restore.prompt;
     d.workspace = restore.workspace;
     d.repo = restore.repo;
     d.error = restore.error || '';
   }
-  // A Couldn't start row whose prompt the draft now holds has done its job.
-  quickSpawnPending = quickSpawnPending.filter(
-    (p) => !(p.state === 'failed' && p.prompt === quickSpawnDraft.text));
+  // A Couldn't start row whose start the draft now holds (its prompt, in its
+  // workspace and repo) has done its job. One for the same prompt in another
+  // repo hasn't: the draft holds one repo, and that start still needs doing.
+  quickSpawnPending = quickSpawnPending.filter((p) => !(p.state === 'failed' && quickSpawnDraftHolds(p)));
   selectBoard(QUICK_SPAWN_BOARD);
   quickSpawnFocus();
+}
+
+// Names compared as crowd compares them: case aside.
+function quickSpawnSameName(a, b) {
+  return String(a || '').toLowerCase() === String(b || '').toLowerCase();
+}
+
+// The draft holds this start: its prompt, in its workspace and repo.
+function quickSpawnDraftHolds(p) {
+  const d = quickSpawnDraft;
+  return d.text === p.prompt && quickSpawnSameName(d.workspace, p.workspace) && quickSpawnSameName(d.repo, p.repo);
 }
 
 function quickSpawnFocus() {
@@ -540,9 +552,8 @@ function quickSpawnLate(pending, result, err) {
 // screen, a Couldn't start row keeps it.
 function quickSpawnRefused(pending, message) {
   const d = quickSpawnDraft;
-  const same = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
   const free = !d.busy && (!d.text.trim() || d.text === pending.prompt)
-    && same(d.workspace, pending.workspace) && same(d.repo, pending.repo);
+    && quickSpawnSameName(d.workspace, pending.workspace) && quickSpawnSameName(d.repo, pending.repo);
   if (free) {
     d.text = pending.prompt;
     d.error = message;

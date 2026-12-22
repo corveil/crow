@@ -33,8 +33,10 @@ const { loadClientSource } = require('./load-client');
 //     a lost start that made no session keeps its row and its prompt when
 //     another start's session arrives;
 //   - before crowd's first answer, "+" follows the flag the sidebar cache
-//     kept, and with none it asks crowd first: it never makes a Manager on
-//     a guess;
+//     kept, and with none it asks crowd first (again, when a newer refresh
+//     overtakes its answer): it never makes a Manager on a guess;
+//   - one prompt refused in two repos keeps a Couldn't start row for each
+//     until the draft holds that very start;
 //   - in a session's composer, ⌘/Ctrl+Enter still queues.
 const epilogue = `
 ;globalThis.__t = {
@@ -692,6 +694,96 @@ async function closeDialog() {
     await T.refreshSessions();
     plus().click();
     await drain();
+  }
+
+  console.log('\nOne prompt refused in two repos keeps a row for each until each is back');
+  {
+    calls.length = 0;
+    T.opened.length = 0;
+    const failedRows = () => Array.from(sidebar.querySelectorAll('.qs-failed'));
+    const rowFor = (repo) => failedRows().find((r) => r.textContent.includes(repo + ' · Corveil'));
+    const dismissAll = () => failedRows().forEach((r) => r.querySelector('.qs-dismiss').click());
+    let refusals = [];
+    server['spawn-child'] = () => { const r = deferred(); refusals.push(r); return r.promise; };
+    const refuseAll = () => {
+      refusals.forEach((r) => {
+        const e = new Error('The SDK runtime is off for work sessions.');
+        e.code = -32000;
+        r.reject(e);
+      });
+      refusals = [];
+    };
+    const startIn = async (repo) => {
+      choose(repoSel(), repo);
+      await drain();
+      type('Bump the deps');
+      key(ta(), { metaKey: true });
+      await drain();
+    };
+    if (T.board !== 'new-session') { plus().click(); await drain(); }
+    type('');
+
+    // Refused while the draft holds other text: a row for each.
+    await startIn('api');
+    await startIn('widgets');
+    type('Something else');
+    refuseAll();
+    await drain();
+    check('both refusals get a Couldn\'t start row', failedRows().length === 2 && !!rowFor('api') && !!rowFor('widgets'));
+    type('');
+    rowFor('api').click();
+    await drain();
+    check('putting the api one back keeps the widgets row',
+      ta().value === 'Bump the deps' && repoSel().value === 'api' && failedRows().length === 1 && !!rowFor('widgets'));
+    plus().click();
+    await drain();
+    check('and "+" keeps it too', failedRows().length === 1 && !!rowFor('widgets'));
+    dismissAll();
+    type('');
+
+    // Refused while the draft is empty: it takes back the one it has the
+    // repo for, and the other keeps its row, through "+" as well.
+    await startIn('api');
+    await startIn('widgets');
+    refuseAll();
+    await drain();
+    check('the empty draft takes back the widgets one, and api keeps its row',
+      ta().value === 'Bump the deps' && repoSel().value === 'widgets' && failedRows().length === 1 && !!rowFor('api'));
+    plus().click();
+    await drain();
+    check('"+" doesn\'t drop the api row', failedRows().length === 1 && !!rowFor('api'));
+    dismissAll();
+    type('');
+    check('nothing but spawn-child was called', neverCalled());
+  }
+
+  console.log('\n"+" waits out a refresh that a newer one overtakes');
+  {
+    const realList = server['list-sessions'];
+    const answers = [];
+    server['list-sessions'] = () => { const r = deferred(); answers.push(r); return r.promise; };
+    T.clearCache();
+    T.reload();
+    calls.length = 0;
+    plus().click();
+    await drain();
+    // A poll starts a newer refresh while "+" waits on its own.
+    const poll = T.refreshSessions();
+    await drain();
+    const answer = () => ({ sessions: currentSessions, flags: { 'threads.quickSpawn': true } });
+    for (let i = 0; i < 6 && T.board !== 'new-session'; i++) {
+      const open = answers.filter((r) => !r.done);
+      if (!open.length) break;
+      open[0].done = true;
+      open[0].resolve(answer());
+      await drain();
+    }
+    await poll;
+    check('no "couldn\'t reach crowd" for an overtaken answer', !doc.querySelector('.modal-dialog-backdrop'));
+    check('the draft opens, and no Manager is made', T.board === 'new-session' && called('create-manager').length === 0);
+    answers.filter((r) => !r.done).forEach((r) => r.resolve(answer()));
+    await drain();
+    server['list-sessions'] = realList;
   }
 
   console.log('\nIn a session\'s composer, ⌘/Ctrl+Enter still queues');

@@ -274,7 +274,11 @@ function sidebarIconColumn() {
     if (typeof quickSpawnFlagKnown !== 'undefined' && !quickSpawnFlagKnown) {
       if (plus.__asking) return;
       plus.__asking = true;
-      try { await refreshSessions(); } finally { plus.__asking = false; }
+      // A refresh that a newer one overtakes (a poll, a `changed` nudge)
+      // sets nothing; asking again waits for an answer that is applied.
+      try {
+        for (let tries = 0; tries < 3 && !quickSpawnFlagKnown; tries++) await refreshSessions();
+      } finally { plus.__asking = false; }
       if (!quickSpawnFlagKnown) {
         alertModal('Crow couldn’t reach crowd to start a session. Try again in a moment.', { title: 'New session' });
         return;
