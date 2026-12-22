@@ -520,6 +520,17 @@ describes what the UI claims, not what Crow can do.
      addressed per session — the same defect class the Codex hooks `cwd` match
      had before CROW-1060 gave them per-session UUID scope, moved onto the drive
      path.
+
+     This objection is to the **daemon** form only. The SDK runtime takes the
+     other form: one `codex app-server` over stdio per session, a child of the
+     session's detached runner ([ADR 0042](adr/0042-codex-on-the-sdk-runtime.md),
+     epic [#1866](https://github.com/corveil/crow/issues/1866)). A stdio child
+     has no control socket and no machine-wide instance. It carries its
+     session's environment (gateway headers, `CROW_SESSION_ID`), and it exits
+     when its runner closes stdin. Codex's per-thread writer lock (probed on
+     0.179.0) keeps a second process off the thread it holds. It needs no
+     managed standalone install either: the probe ran a plain release binary,
+     so blocker 1 isn't in its way.
   3. **Opposite direction.** `codex --remote <ws://…>` connects a *local* TUI to
      a *remote* app server. Crow's badge claims the converse: this local agent
      is drivable from Crow's remote web UI. Crow already **is** the remote
@@ -867,8 +878,9 @@ All harnesses report lifecycle events by shelling out to `crow hook-event`, but
   codex-cli 0.166.0; the loader is unchanged at `rust-v0.175.0`. Recorded, not
   fixed: the terminal tier is frozen
   ([ADR 0015](adr/0015-harness-capability-tiers.md#terminal-tier-frozen-2026-12-10)),
-  and Codex reaches the SDK path through
-  [#1636](https://github.com/corveil/crow/issues/1636). The rest of this entry
+  and Codex reaches the SDK path through epic
+  [#1866](https://github.com/corveil/crow/issues/1866)
+  ([ADR 0042](adr/0042-codex-on-the-sdk-runtime.md)). The rest of this entry
   describes what Crow writes.
   `config.toml`
   carries `[features] hooks = true` (enables the hook subsystem so the project

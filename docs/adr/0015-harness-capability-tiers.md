@@ -26,8 +26,11 @@ and all six were closed on 2026-12-10 as terminal-only.
 
 - **Gaps get tickets only on the SDK path.** File one when a gap affects
   ADR 0035's runtime contract, or a harness that runs on it. Today that is
-  Claude Code, driven through the Claude Agent SDK. Codex joins when
-  [#1636](https://github.com/corveil/crow/issues/1636) puts it on the contract.
+  Claude Code, driven through the Claude Agent SDK. Codex moves to the
+  contract under epic [#1866](https://github.com/corveil/crow/issues/1866),
+  through a per-session `codex app-server`
+  ([ADR 0042](./0042-codex-on-the-sdk-runtime.md)), and joins this rule as
+  that work lands.
 - **Terminal-only gaps are recorded, not filed.** When one makes this ADR or
   the [matrix](../agent-harness-matrix.md) wrong, correct the text in a docs PR
   and mark the gap as known. No ticket and no code change.
@@ -73,9 +76,11 @@ the SDK path it should check:
    (18.14.0, the SDK's own), the Claude Code floor (2.1.327 since #1759, the
    oldest that reads the runtime's settings over stdin) and the bundle's SDK
    version against the installed Claude Code (`crow agents runtime-status`).
-5. **Other harnesses only once they run on the contract** (#1636 for Codex's
-   app-server and ACP). Until then their matrix columns are frozen with the
-   terminal tier.
+5. **Other harnesses only once they run on the contract** (epic #1866 and
+   [ADR 0042](./0042-codex-on-the-sdk-runtime.md) for Codex's app-server,
+   #1636 for ACP). Until then their matrix columns are frozen with the
+   terminal tier. For Codex on the contract, check the Codex releases against
+   ADR 0042's version floor and gates.
 
 The honesty rules below still hold: an honest gap beats a faked capability,
 and a bypass flag stays rejected. Changing the job's prompt is its owner's
@@ -99,7 +104,9 @@ matrix so the record isn't wrong while terminal sessions still run.
   baked in. Review clones are full `gh repo clone` checkouts, not linked
   worktrees, so they are unaffected. The audit reproduced this offline on
   codex-cli 0.166.0 and read the same code at `rust-v0.175.0`. Not fixed:
-  Codex stays a terminal harness until #1636. Decision item 7 and the matrix's
+  Codex's terminal sessions stay frozen, and Codex moves to the contract under
+  epic #1866 ([ADR 0042](./0042-codex-on-the-sdk-runtime.md)), where status
+  comes from the app-server, not hooks. Decision item 7 and the matrix's
   Codex hook cells say so.
 - **Claude's one-time outside-read question is gone**
   ([#1673](https://github.com/corveil/crow/issues/1673)). The Claude Code
