@@ -465,6 +465,24 @@ The child is a work session with no ticket, so its PR gets the same babysitting 
 
 The child runs Claude Code on the [SDK runtime](agent-runtime.md), so the SDK runtime must be on for work sessions (`crow agents set --sdk-runtime true --work-runtime sdk`). It takes the parent's model and effort when the parent runs Claude Code, and the work sessions' permission mode, except that it never starts in auto unless its parent is in auto (it starts in plan instead). It records its parent (`parent_session_id` in `crow list-sessions`). A parent may have 5 live children (`crow defaults set --max-live-children N`, 1 to 50); a sixth is refused with the list of live ones. Both first messages end with the same rule: one session, one PR, and `crow spawn-child` for the next one.
 
+### Child notices
+
+A parent hears from its children without anyone relaying it (crow#1831, same trial flag). crowd sends a **child notice** to the parent when a child's run ends with no request open, when its run fails, when its PR merges or closes (as the board poll completes it), and when it waits on a question or an approval for the operator. A child's CI failures and review comments still go to the child alone, through [auto-respond](#214--auto-respond-to-pr-status-changes).
+
+```text
+[crow] Child `api-retry-backoff` (<id>): PR #12 merged. `crow get-session --session <id>`
+[crow] Child `infra-terraform` (<id>): run ended, then waits on an approval from the operator (Bash). `crow get-session --session <id>`
+```
+
+- **Coalesced.** At most one notice waits per parent, one line per child with news since its last line. A child's events before the parent takes the notice merge into its line, in the order they last happened, so the line ends with its latest state. One child adds at most one line per 10 minutes (`crow defaults set --child-notice-minutes N`, 1 to 1440); later news from it waits for the next notice after that.
+- **Delivered like your own message, in queue mode**, through the parent's input route (origin `child_notice`). A parent whose turn runs gets it once the turn ends; one with an open approval or question gets it once that is answered; one at its usage limit waits. A parent whose runner is stopped or parked is resumed by id first, on the same conversation, as your own message would. A terminal parent gets it typed into its managed terminal, as auto-respond's prompts are, when its agent is at its prompt.
+- **Only to a parent that can use it.** An archived or deleted parent gets nothing: the news is dropped, and crowd logs that. A completed parent's conversation is resumed for it. With the trial off nothing is sent, and news waiting when it is turned off is dropped.
+- **Only from children `spawn-child` started with notices on.** `crow spawn-child --no-notify` (`notify: false` on the RPC and on MCP `spawn_child`) turns them off for one child. A session that only records a parent (`threads.lineage`) sends none.
+
+crowd logs one line per notice: `[ChildNotice] parent=<id> children=<ids> events=<kinds>`, the kinds among `run_ended`, `run_failed`, `pr_merged`, `pr_closed`, `question` and `approval`.
+
+**Stopping and archiving with the parent.** With the trial on, pressing **Stop** on a parent in the web stops it at once and, when some of its SDK children are running a turn, asks "Also stop its N children?": **Stop all** stops their turns too, **Only this one** (or Esc) leaves them running. `crow interrupt --session <uuid> --with-children` does the same from the CLI. Archiving a parent with live children archives it alone, and `crow set-status`'s answer asks about them in a `warning`; `crow set-status --session <uuid> archived --with-children` archives them too. Archiving a child never touches its parent.
+
 ## Working shelf and inbox order (trial)
 
 The web sidebar can keep running sessions out of the way and bring each one back when it needs you (crow#1819). It runs as the `threads.inbox` [trial flag](trial-flags.md), off by default: `crow flag on threads.inbox` starts a week's trial, and the sidebar follows within one poll, with no reload. With the flag off, the sidebar is unchanged.

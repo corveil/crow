@@ -71,6 +71,10 @@ public enum AgentInputOrigin: String, Sendable, CaseIterable {
     case autoDispatch = "auto_dispatch"
     /// A Scratch item sent to a Manager (`todo work`, `talk`, `explore`).
     case scratch
+    /// A child notice to a parent session (crow#1831): one of its children's
+    /// runs ended, its PR merged or closed, or it opened a question or an
+    /// approval.
+    case childNotice = "child_notice"
 
     /// Whether a message from here starts an SDK session's stopped runner
     /// before it goes (crow#1685). Only the operator's own messages do, as a
@@ -84,7 +88,11 @@ public enum AgentInputOrigin: String, Sendable, CaseIterable {
     /// A parked session (``Session/isAgentParked``, crow#1818) is the
     /// exception: every origin starts its runner, since crowd stopped it only
     /// to free memory and nothing else would ever bring it back.
-    public var startsStoppedRunner: Bool { self == .operatorSend || self == .session }
+    ///
+    /// A child notice (crow#1831) starts one too: the parent asked for its
+    /// children's news by starting them, and a notice that waited for a
+    /// runner would wait until someone typed into the parent.
+    public var startsStoppedRunner: Bool { self == .operatorSend || self == .session || self == .childNotice }
 
     /// How the session's attention record counts an input from here
     /// (crow#1812): the operator's own and an MCP client's are touches,
@@ -97,7 +105,7 @@ public enum AgentInputOrigin: String, Sendable, CaseIterable {
         case .mcp: .mcp
         case .session: .session
         case .autoRespond, .quickAction, .heldPrompt, .mergeNotice, .scheduledJob, .workOnIssue, .autoDispatch,
-             .scratch:
+             .scratch, .childNotice:
             .automation
         }
     }

@@ -521,16 +521,21 @@ func makeSettingsHandlers(
                 // crow#1823: how many live children one session may have.
                 let maxLiveChildren = try SettingsRPC.patchInt(
                     params, "max_live_children", in: ConfigDefaults.maxLiveChildrenRange)
+                // crow#1831: how often one child may add a line to its
+                // parent's child notices.
+                let childNoticeMinutes = try SettingsRPC.patchInt(
+                    params, "child_notice_minutes", in: ConfigDefaults.childNoticeMinutesRange)
 
                 guard provider != nil || cli != nil || branchPrefix != nil || binaries != nil
                         || excludeReviewRepos != nil || excludeTicketRepos != nil
                         || ignoreReviewLabels != nil
                         || corveilAutoUpdate != nil || corveilVersion != nil
-                        || managerWorkspace != nil || maxLiveChildren != nil else {
+                        || managerWorkspace != nil || maxLiveChildren != nil
+                        || childNoticeMinutes != nil else {
                     throw RPCError.invalidParams(
                         "Nothing to set — provide at least one of provider, cli, branch_prefix, "
                       + "binaries, corveil_auto_update, corveil_version, manager_workspace, max_live_children, "
-                      + "or an add_/remove_/clear_ param for a list.")
+                      + "child_notice_minutes, or an add_/remove_/clear_ param for a list.")
                 }
 
                 let (old, new) = try mutateConfig(devRoot: devRoot) {
@@ -569,6 +574,7 @@ func makeSettingsHandlers(
                             try DefaultsRPC.resolveManagerWorkspace(managerWorkspace, in: config)
                     }
                     if let maxLiveChildren { config.defaults.maxLiveChildren = maxLiveChildren }
+                    if let childNoticeMinutes { config.defaults.childNoticeMinutes = childNoticeMinutes }
                     return (before, config.defaults)
                 }
 

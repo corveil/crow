@@ -180,7 +180,8 @@ struct ParityGateTests {
                 ignoreReviewLabels: ["wip"],
                 binaries: ["claude": "/usr/local/bin/claude"],
                 managerWorkspace: "probe",
-                maxLiveChildren: 7
+                maxLiveChildren: 7,
+                childNoticeMinutes: 15
             ),
             notifications: NotificationSettings(
                 eventSettings: [.taskComplete: EventNotificationConfig(voiceEnabled: true, voiceTemplate: "{session} is done")],

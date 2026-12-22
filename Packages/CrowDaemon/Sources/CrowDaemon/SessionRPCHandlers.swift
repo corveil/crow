@@ -609,7 +609,50 @@ func makeSessionHandlers(
                   let statusStr = params["status"]?.stringValue, let status = SessionStatus(rawValue: statusStr) else {
                 throw DaemonRPCError.invalidParams("session_id and status required")
             }
-            return try await write(id, status)
+            // crow#1831, behind the threads.children trial flag: archiving a
+            // parent with `with_children` archives its live children too;
+            // without it, the answer asks about them in a `warning`.
+            let withChildren: Bool
+            do { withChildren = try ChildSpawn.withChildren(params) } catch let refusal as ChildSpawnRefusal {
+                throw DaemonRPCError.invalidParams(refusal.message)
+            }
+            let childrenOn = ConfigStore.loadConfig(devRoot: devRoot)
+                .map { ExperimentFlags.isOn(.threadsChildren, in: $0) } ?? false
+            if withChildren {
+                guard status == .archived else {
+                    throw DaemonRPCError.invalidParams(
+                        "with_children goes with archived: it archives the session's live children too.")
+                }
+                guard childrenOn else { throw DaemonRPCError.applicationError(ChildSpawn.withChildrenFlagOff) }
+            }
+            var result = try await write(id, status)
+            guard status == .archived, childrenOn else { return result }
+            let (parent, children) = await MainActor.run {
+                (appState.sessions.first(where: { $0.id == id }), ChildSpawn.liveChildren(of: id, in: appState.sessions))
+            }
+            guard let parent, !children.isEmpty else { return result }
+            guard withChildren else {
+                result["live_children"] = .int(children.count)
+                result["warning"] = .string(ChildSpawn.archiveWarning(parent: parent, children: children))
+                return result
+            }
+            var archived: [JSONValue] = []
+            for child in children {
+                var row: [String: JSONValue] = [
+                    "session_id": .string(child.id.uuidString), "name": .string(child.name),
+                ]
+                do {
+                    _ = try await write(child.id, .archived)
+                    row["status"] = .string(SessionStatus.archived.rawValue)
+                } catch {
+                    row["error"] = .string(error.localizedDescription)
+                }
+                archived.append(.object(row))
+            }
+            CrowLog.info("[set-status] archived \(parent.name) (\(id.uuidString)) with "
+                + ChildSpawn.childCount(children.count))
+            result["children"] = .array(archived)
+            return result
         },
 
         // Lock/unlock a session (protects it from auto-cleanup). Mirrors

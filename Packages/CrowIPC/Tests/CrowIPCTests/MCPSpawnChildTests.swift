@@ -96,7 +96,27 @@ struct MCPSpawnChildTests {
         #expect(tool.description.contains("shared with every sessions:spawn tool"))
         let properties = tool.inputSchema.objectValue?["properties"]?.objectValue
         #expect(Set(properties.map { Array($0.keys) } ?? []) == [
-            "task", "repo", "pr_url", "workspace", "name", "base_branch", "parent_session_id",
+            "task", "repo", "pr_url", "workspace", "name", "base_branch", "parent_session_id", "notify",
         ])
+        #expect(properties?["notify"]?.objectValue?["type"] == .string("boolean"))
+    }
+
+    // crow#1831: `notify: false` sends the parent no child notices about this child.
+    @Test func notifyGoesThroughAsABoolean() async throws {
+        let recorder = Recorder(reply: ["session_id": .string(UUID().uuidString), "notify_parent": .bool(false)])
+        let result = try await MCPToolCatalog.spawnChild.run([
+            "task": .string("x"), "repo": .string("crow"), "notify": .bool(false),
+        ], recorder.invoke, caller: Self.caller)
+        let (_, params) = try #require(recorder.calls.first)
+        #expect(params["notify"] == .bool(false))
+        #expect(result.objectValue?["notify_parent"] == .bool(false))
+
+        let quiet = Recorder()
+        await #expect(throws: MCPToolInputError.self) {
+            _ = try await MCPToolCatalog.spawnChild.run([
+                "task": .string("x"), "repo": .string("crow"), "notify": .string("no"),
+            ], quiet.invoke, caller: Self.caller)
+        }
+        #expect(quiet.calls.isEmpty)
     }
 }

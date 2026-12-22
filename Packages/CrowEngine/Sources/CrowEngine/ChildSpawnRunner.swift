@@ -142,6 +142,9 @@ public struct ChildSpawnPlan: Sendable {
     public var permissionMode: String
     public var model: String?
     public var effort: String?
+    /// Whether the parent gets child notices from it (crow#1831). Only a
+    /// child with a parent records it.
+    public var notifyParent: Bool = true
 }
 
 /// What the commit created.
@@ -186,7 +189,8 @@ public struct ChildSpawnRunner: Sendable {
         _ request: ChildSpawnRequest, appState: AppState, store: JSONStore
     ) async throws -> (result: [String: JSONValue], sessionID: UUID, prompt: String) {
         let snapshot = ChildSpawnSnapshot.read(appState, parent: request.parentSessionID)
-        let plan = try await prepare(request, snapshot: snapshot)
+        var plan = try await prepare(request, snapshot: snapshot)
+        plan.notifyParent = request.notifyParent
         defer { claims.release(plan.worktreePath) }
         let warning = try await checkOut(plan)
         let committed: ChildSpawnCommit
@@ -629,7 +633,7 @@ public struct ChildSpawnRunner: Sendable {
         let session = Session(
             name: plan.sessionName, kind: .work, agentKind: .claudeCode, agentRuntime: .sdk,
             agentPermissionMode: plan.permissionMode, agentModel: plan.model, agentEffort: plan.effort,
-            parentSessionID: plan.parent?.id)
+            parentSessionID: plan.parent?.id, notifyParent: plan.parent == nil ? nil : plan.notifyParent)
         let worktree: SessionWorktree
         if var row = moved, let parentID = plan.parent?.id {
             appState.worktrees[parentID]?.removeAll { $0.id == row.id }
@@ -783,6 +787,8 @@ public struct ChildSpawnRunner: Sendable {
             "workspace": .string(plan.workspace.name),
             "repo": .string(plan.repoName),
             "parent_session_id": plan.parent.map { .string($0.id.uuidString) } ?? .null,
+            // Whether the parent gets child notices (crow#1831); null with no parent.
+            "notify_parent": plan.parent == nil ? .null : .bool(plan.notifyParent),
             "permission_mode": .string(plan.permissionMode),
             "took_over_worktree": .bool(tookOver),
             "prompt_path": promptPath.map { .string($0) } ?? .null,

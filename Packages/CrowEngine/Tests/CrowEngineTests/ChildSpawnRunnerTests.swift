@@ -257,6 +257,7 @@ final class ChildSpawnRunnerTests {
         #expect(spawned.result["branch"] == .string("feature/\(slug)"))
         #expect(spawned.result["parent_session_id"] == .string(parent.id.uuidString))
         #expect(spawned.result["took_over_worktree"] == .bool(false))
+        #expect(spawned.result["notify_parent"] == .bool(true), "child notices are on by default (crow#1831)")
         #expect(spawned.result["warning"] == nil)
         #expect(spawned.result["pr_link_id"] == nil)
         // The work default is auto, but the parent is in plan.
@@ -268,6 +269,8 @@ final class ChildSpawnRunnerTests {
         #expect(child.kind == .work)
         #expect(child.ticketURL == nil)
         #expect(child.parentSessionID == parent.id)
+        #expect(child.notifyParent == true)
+        #expect(child.notifiesParent)
         #expect(child.agentKind == .claudeCode)
         #expect(child.agentRuntime == .sdk)
         #expect(child.agentPermissionMode == "plan")
@@ -290,6 +293,18 @@ final class ChildSpawnRunnerTests {
         #expect(prompt == spawned.prompt)
     }
 
+
+    // crow#1831: `--no-notify` (`notify: false`) is stored on the child, which then sends its parent no notices.
+    @Test func noNotifyIsStoredOnTheChild() async throws {
+        let parent = addParent()
+        var request = task(parent, "Regenerate the fixtures")
+        request.notifyParent = false
+        let spawned = try await runner(config(autoWork: true)).run(request, appState: appState, store: store)
+        #expect(spawned.result["notify_parent"] == .bool(false))
+        let child = try #require(appState.sessions.first { $0.id == spawned.sessionID })
+        #expect(child.notifyParent == false)
+        #expect(!child.notifiesParent)
+    }
     @Test func aTakenNameStepsToTheNextSuffix() async throws {
         let parent = addParent()
         let slug = ChildSpawn.taskSlug("Split the settings migration")

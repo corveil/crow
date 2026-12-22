@@ -4,6 +4,8 @@ import ArgumentParser
 @testable import CrowCLILib
 
 /// crow#1823: `crow spawn-child` and `crow defaults set --max-live-children`.
+/// crow#1831: `--no-notify`, `--child-notice-minutes`, and `--with-children`
+/// on `interrupt` and `set-status`.
 
 private let caller = "6F9619FF-8B86-D011-B42D-00C04FC964FF"
 
@@ -56,4 +58,34 @@ private func spawnChildParseError(_ args: [String]) -> String {
     #expect(cmd.maxLiveChildren == 8)
     #expect(throws: (any Error).self) { _ = try DefaultsSet.parse(["--max-live-children", "0"]) }
     #expect(throws: (any Error).self) { _ = try DefaultsSet.parse(["--max-live-children", "51"]) }
+}
+
+@Test func spawnChildNoNotifyTurnsTheChildsNoticesOff() throws {
+    let quiet = try SpawnChild.parse(["--repo", "crow", "--task", "x", "--no-notify"])
+    #expect(quiet.sentParams(environment: ["CROW_SESSION_ID": caller])["notify"] == .bool(false))
+    // Default on: nothing is sent, and crowd reads that as true.
+    let chatty = try SpawnChild.parse(["--repo", "crow", "--task", "x"])
+    #expect(chatty.sentParams(environment: ["CROW_SESSION_ID": caller])["notify"] == nil)
+}
+
+@Test func defaultsSetTakesChildNoticeMinutesInRange() throws {
+    let cmd = try DefaultsSet.parse(["--child-notice-minutes", "30"])
+    #expect(cmd.childNoticeMinutes == 30)
+    #expect(throws: (any Error).self) { _ = try DefaultsSet.parse(["--child-notice-minutes", "0"]) }
+    #expect(throws: (any Error).self) { _ = try DefaultsSet.parse(["--child-notice-minutes", "1441"]) }
+}
+
+@Test func interruptWithChildrenAsksCrowdToStopThemToo() throws {
+    #expect(try Interrupt.parse(["--session", caller, "--with-children"]).params == [
+        "session_id": .string(caller), "with_children": .bool(true),
+    ])
+    #expect(try Interrupt.parse(["--session", caller]).params["with_children"] == nil)
+}
+
+@Test func setStatusWithChildrenGoesWithArchivedOnly() throws {
+    #expect(try SetStatus.parse(["--session", caller, "archived", "--with-children"]).params == [
+        "session_id": .string(caller), "status": .string("archived"), "with_children": .bool(true),
+    ])
+    #expect(try SetStatus.parse(["--session", caller, "archived"]).params["with_children"] == nil)
+    #expect(throws: (any Error).self) { _ = try SetStatus.parse(["--session", caller, "paused", "--with-children"]) }
 }

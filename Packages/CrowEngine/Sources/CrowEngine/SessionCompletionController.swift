@@ -44,6 +44,11 @@ public final class SessionCompletionController {
         let reason: String
     }
 
+    /// The reasons `decideSessionCompletions` gives for a PR that merged or
+    /// closed. A child's parent hears of either (crow#1831).
+    nonisolated static let prMergedReason = "PR merged"
+    nonisolated static let prClosedReason = "PR closed"
+
     /// Result of a completion-decision pass. `floorGuardTriggered` is `true`
     /// when the decider refused to complete any ticketed session because the
     /// fetched open-issue set was empty while candidate sessions had ticket
@@ -99,8 +104,8 @@ public final class SessionCompletionController {
         func prDecision(for session: Session, prLink: SessionLink) -> CompletionDecision? {
             guard prDataComplete, let pr = prsByURL[prLink.url] else { return nil }
             switch pr.state {
-            case "MERGED": return CompletionDecision(sessionID: session.id, reason: "PR merged")
-            case "CLOSED": return CompletionDecision(sessionID: session.id, reason: "PR closed")
+            case "MERGED": return CompletionDecision(sessionID: session.id, reason: prMergedReason)
+            case "CLOSED": return CompletionDecision(sessionID: session.id, reason: prClosedReason)
             default: return nil
             }
         }
@@ -375,6 +380,12 @@ public final class SessionCompletionController {
         for decision in result.completions {
             let name = sessionsByID[decision.sessionID]?.name ?? decision.sessionID.uuidString
             print("[IssueTracker] Session '\(name)' — \(decision.reason), marking completed")
+            // A child's parent hears its PR merged or closed (crow#1831).
+            if decision.reason == Self.prMergedReason || decision.reason == Self.prClosedReason,
+               let onPRFinished = owner.onSessionPRFinished {
+                let url = linksBySessionID[decision.sessionID]?.first(where: { $0.linkType == .pr })?.url
+                onPRFinished(decision.sessionID, decision.reason == Self.prMergedReason, url.flatMap { prsByURL[$0]?.number })
+            }
             appState.onCompleteSession?(decision.sessionID)
         }
     }

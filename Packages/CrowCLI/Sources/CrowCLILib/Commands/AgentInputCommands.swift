@@ -159,11 +159,17 @@ public struct Interrupt: ParsableCommand {
             kills the agent's process group at once (the runner stays, and the next message \
             starts it again). Interrupting a session with no turn running does nothing and \
             exits 0. --force kills the agent whenever a runner is attached, turn or no \
-            turn: it is the way out when the agent is stuck whatever state it reports.
+            turn: it is the way out when the agent is stuck whatever state it reports. \
+            --with-children (threads.children trial) also stops the running turn of \
+            each of the session's live children, the sessions crow spawn-child \
+            started from it, and lists them under children; it waits for the \
+            session itself only. Without it, only the session stops.
             """)
     @Option(name: .long, help: "Session UUID") var session: String
     @Flag(name: .long, help: "Kill the agent's process group now instead of asking it to stop")
     var force: Bool = false
+    @Flag(name: .customLong("with-children"), help: "Also stop the running turns of the session's live children")
+    var withChildren: Bool = false
 
     public init() {}
 
@@ -174,6 +180,7 @@ public struct Interrupt: ParsableCommand {
     var params: [String: JSONValue] {
         var params: [String: JSONValue] = ["session_id": .string(session)]
         if force { params["force"] = .bool(true) }
+        if withChildren { params["with_children"] = .bool(true) }
         return params
     }
 

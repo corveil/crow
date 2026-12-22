@@ -548,7 +548,8 @@ request that isn't pending or isn't live, a blocked session, and a detached runn
 It asks the session's runner to stop the running turn and returns `{session_id,
 outcome, interrupted}`; `outcome` is `interrupt_requested`, or `idle` when no turn
 was running. There is no force stop over MCP: killing the runner's agent stays with the
-operator (`crow interrupt --force`). Like `send_prompt`, it refuses the primary
+operator (`crow interrupt --force`), and so is stopping a session's children with it
+(`with_children`, `crow interrupt --with-children`): it is refused. Like `send_prompt`, it refuses the primary
 Manager and a `completed` or `archived` session; it also refuses a terminal session and
 a blocked one.
 
@@ -756,11 +757,12 @@ the flag is off: a client's tool list depends on its scopes, not on Crow's setti
 | `name` | Optional. The sidebar name. Default: the worktree folder's. |
 | `base_branch` | Optional, with `task`. The branch to start from. Default: the repo's default branch. |
 | `parent_session_id` | Optional. The parent. Default: over `crow mcp serve`, the Crow session it runs in; a token or OAuth caller that names none starts a top-level session. |
+| `notify` | Optional boolean, default `true`. `false` sends the parent no [child notices](automation.md#child-notices) about this child (`crow spawn-child --no-notify`). |
 
 Pass exactly one of `task` or `pr_url`. It is `crow spawn-child`
 ([Child sessions](automation.md#child-sessions)) and returns
 `{session_id, name, worktree_path, branch, workspace, repo, parent_session_id,
-permission_mode, took_over_worktree, agent_started, marked_as}`, plus `pr_url`,
+notify_parent, permission_mode, took_over_worktree, agent_started, marked_as}`, plus `pr_url`,
 `pr_number` and `pr_link_id` for a pull request, and `warning` when the session was
 created but its agent didn't start, or when the child took over one of the parent's
 worktrees (the parent should stop working there). The `pr` link and `pr_url` hold the

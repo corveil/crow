@@ -38,6 +38,11 @@ const { loadClientSource, WEB } = require('./load-client');
 //     on Esc without the key going further, doesn't send on Enter while open,
 //     stays closed when the list fails or isn't supported, in an approval,
 //     and after a send; a session switch reads the new session's list;
+//   - Stop on a parent whose children are working (crow#1831, the
+//     `threads.children` trial): the parent stops at once, then "Also stop
+//     its N children?" with Stop all (the same interrupt again with
+//     `with_children`) and Only this one (nothing more); no question with the
+//     trial off, with no child working, or on a repeat Stop;
 //   - isolation: agent-composer.js and agent-slash.js call none of chat.js's
 //     functions.
 const epilogue = `
@@ -52,6 +57,7 @@ const epilogue = `
   get agentView() { return agentView; },
   get sessions() { return sessions; }, set sessions(v) { sessions = v; },
   set sessionsLoaded(v) { sessionsLoaded = v; },
+  set threadsChildrenOn(v) { threadsChildrenOn = v; },
   uiConfig,
   stub() {
     ensureTerminal = function () {};
@@ -281,6 +287,96 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     eq('closing from 10 s', T.agentComposerStopPhase({ requested_at: at(0) }, BASE + 10000), 'closing');
     eq('unresponsive from 20 s', T.agentComposerStopPhase({ requested_at: at(0) }, BASE + 20000), 'unresponsive');
     eq('force_stopping once forced', T.agentComposerStopPhase({ requested_at: at(0), force_requested_at: at(1) }, BASE), 'force_stopping');
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nStop on a parent with working children (crow#1831):');
+  {
+    const child = (id, name, extra) => Object.assign({ id, name, status: 'active', kind: 'work',
+      agent_kind: 'claude-code', agent_runtime: 'sdk', parent_session_id: SDK_ID,
+      agent_runner: { state: 'running', connected: true, runner_id: 'r-' + id, turn_state: 'running', pending_requests: [] },
+      agent_queue: { paused: false, pause_reason: null, entries: [] } }, extra || {});
+    const family = () => [
+      child('c1', 'api-retry-backoff'),
+      child('c2', 'infra-terraform'),
+      child('c3', 'idle-one', { agent_runner: { state: 'running', connected: true, runner_id: 'r3', turn_state: 'idle', pending_requests: [] } }),
+      child('c4', 'done-one', { status: 'completed' }),
+      child('c5', 'in-a-terminal', { agent_runtime: 'terminal', agent_runner: null }),
+      child('c6', 'not-mine', { parent_session_id: 'someone-else' }),
+    ];
+    const dialog = (T) => T.doc.querySelector('.modal-dialog-backdrop');
+    const button = (T, label) => [...T.doc.querySelectorAll('.modal-dialog-backdrop button')]
+      .find((b) => b.textContent === label);
+    const setUp = async (on) => {
+      const T = load();
+      T.server.sessions.push(...family());
+      T.threadsChildrenOn = on;
+      await open(T, [started('turn:a', 0)]);
+      click(T, T.$('agent-stop'));
+      await settle();
+      return T;
+    };
+
+    {
+      const T = await setUp(true);
+      eq('the parent stops at once, before any question', T.called('interrupt').length, 1);
+      const first = T.called('interrupt')[0].params;
+      check('as a plain Stop', first.session_id === SDK_ID && !first.with_children && !first.force);
+      const d = dialog(T);
+      check('then it asks', !!d);
+      eq('"Also stop its 2 children?": the SDK children whose turn runs, nobody else\'s',
+        d && d.querySelector('.text-prompt-title').textContent, 'Also stop its 2 children?');
+      check('naming them', !!d && d.textContent.includes('Still working: api-retry-backoff, infra-terraform.'));
+      check('with Stop all and Only this one', !!button(T, 'Stop all') && !!button(T, 'Only this one'));
+      T.server.interrupt = () => ({ outcome: 'interrupted', children: [
+        { session_id: 'c1', name: 'api-retry-backoff', outcome: 'interrupted' },
+        { session_id: 'c2', name: 'infra-terraform', outcome: 'error', error: 'the runner is gone' }] });
+      click(T, button(T, 'Stop all'));
+      await settle();
+      eq('Stop all asks once more', T.called('interrupt').length, 2);
+      const again = T.called('interrupt')[1].params;
+      check('with with_children, for the parent, under the first stop\'s command id',
+        again.with_children === true && again.session_id === SDK_ID && again.command_id === first.command_id);
+      check('the dialog goes', !dialog(T));
+      eq('a child that didn\'t stop is said', T.agentView && T.agentView.sendError,
+        'Couldn’t stop infra-terraform: the runner is gone');
+      T.setNow(BASE + 600);
+      click(T, T.$('agent-stop'));
+      await settle();
+      check('a repeat Stop asks nothing', !dialog(T) && T.called('interrupt').length === 3
+        && !T.called('interrupt')[2].params.with_children);
+    }
+    {
+      const T = await setUp(true);
+      click(T, button(T, 'Only this one'));
+      await settle();
+      eq('Only this one: the parent alone', T.called('interrupt').length, 1);
+      check('and the dialog goes', !dialog(T));
+    }
+    {
+      const T = await setUp(false);
+      eq('trial off: Stop stops the parent', T.called('interrupt').length, 1);
+      check('and asks nothing', !dialog(T));
+    }
+    {
+      const T = load();
+      T.server.sessions.push(child('c7', 'only-child'));
+      T.threadsChildrenOn = true;
+      await open(T, [started('turn:a', 0)]);
+      click(T, T.$('agent-stop'));
+      await settle();
+      eq('one child: "Also stop its 1 child?"', dialog(T) && dialog(T).querySelector('.text-prompt-title').textContent,
+        'Also stop its 1 child?');
+    }
+    {
+      const T = load();
+      T.server.sessions.push(child('c8', 'resting', { agent_runner: { state: 'stopped', connected: false, turn_state: 'idle', pending_requests: [] } }));
+      T.threadsChildrenOn = true;
+      await open(T, [started('turn:a', 0)]);
+      click(T, T.$('agent-stop'));
+      await settle();
+      check('no child working: no question', !dialog(T) && T.called('interrupt').length === 1);
+    }
   }
 
   // -------------------------------------------------------------------------

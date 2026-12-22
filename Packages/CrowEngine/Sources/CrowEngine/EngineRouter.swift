@@ -119,7 +119,14 @@ public func makeEngineRouter(_ ctx: EngineContext) -> CommandRouter {
         ctx.sessionService.agentQueue = queue
         return queue
     }()
-    handlers.merge(makeEngineAgentInputHandlers(inputRouter: inputRouter, queue: agentQueue)) { existing, _ in existing }
+    // `interrupt --with-children` is behind the threads.children trial (crow#1831).
+    let childrenEnabled: @Sendable () async -> Bool = { [loadConfig = ctx.loadConfig] in
+        guard let (_, config) = await loadConfig() else { return false }
+        return ExperimentFlags.isOn(.threadsChildren, in: config)
+    }
+    handlers.merge(
+        makeEngineAgentInputHandlers(inputRouter: inputRouter, queue: agentQueue, childrenEnabled: childrenEnabled)
+    ) { existing, _ in existing }
     handlers.merge(
         makeEngineAgentComposerHandlers(
             appState: ctx.appState, store: ctx.store, queue: agentQueue, runtime: ctx.agentRuntime)

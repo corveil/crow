@@ -282,20 +282,40 @@ public struct FindSession: ParsableCommand {
 
 /// Set the status of a session (active, paused, inReview, completed, archived).
 public struct SetStatus: ParsableCommand {
-    public static let configuration = CommandConfiguration(commandName: "set-status", abstract: "Set session status")
+    public static let configuration = CommandConfiguration(
+        commandName: "set-status", abstract: "Set session status",
+        discussion: """
+            With the threads.children trial on, archiving a session that has live \
+            children (sessions crow spawn-child started from it, not completed or \
+            archived) leaves them running and says so in a warning. \
+            --with-children archives them too; it goes with archived only. \
+            Archiving a child never touches its parent.
+            """)
     @Option(name: .long, help: "Session UUID") var session: String
     @Argument(help: "Status: active, paused, inReview, completed, archived") var status: String
+    @Flag(name: .customLong("with-children"), help: "With archived: archive the session's live children too")
+    var withChildren: Bool = false
 
     public init() {}
 
     public func validate() throws {
         try validateUUID(session, label: "session UUID")
         try validateSessionStatus(status)
+        if withChildren, status != "archived" {
+            throw ValidationError("--with-children goes with archived: it archives the session's live children too.")
+        }
+    }
+
+    var params: [String: JSONValue] {
+        var params: [String: JSONValue] = ["session_id": .string(session), "status": .string(status)]
+        if withChildren { params["with_children"] = .bool(true) }
+        return params
     }
 
     public func run() throws {
-        let result = try rpc("set-status", params: ["session_id": .string(session), "status": .string(status)])
+        let result = try rpc("set-status", params: params)
         printJSON(result)
+        if let warning = result["warning"]?.stringValue { warn(warning) }
     }
 }
 

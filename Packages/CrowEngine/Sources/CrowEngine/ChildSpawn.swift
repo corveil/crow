@@ -44,16 +44,22 @@ public struct ChildSpawnRequest: Equatable, Sendable {
     /// The branch a task branches off. Nil: the repo's default branch. Never
     /// with a PR, whose branch already exists.
     public var baseBranch: String?
+    /// Whether the parent gets child notices when the child's run ends, its
+    /// PR merges or closes, or it needs a person (crow#1831). On by default;
+    /// `--no-notify` (`notify: false`) turns it off. Means nothing without a
+    /// parent.
+    public var notifyParent: Bool
 
     public init(
         parentSessionID: UUID?, workspace: String? = nil, work: Work, name: String? = nil,
-        baseBranch: String? = nil
+        baseBranch: String? = nil, notifyParent: Bool = true
     ) {
         self.parentSessionID = parentSessionID
         self.workspace = workspace
         self.work = work
         self.name = name
         self.baseBranch = baseBranch
+        self.notifyParent = notifyParent
     }
 }
 
@@ -122,6 +128,43 @@ extension ChildSpawn {
                 $0.linkType == .pr && !$0.isSecondary && prKey($0.url) == key
             }
         }
+    }
+}
+
+// MARK: - Stopping and archiving with children (crow#1831)
+
+extension ChildSpawn {
+    /// What `with_children` says when the `threads.children` trial is off.
+    public static let withChildrenFlagOff = "with_children is behind the threads.children trial flag, which is off. "
+        + "Turn it on with: crow flag on threads.children"
+
+    /// `with_children` on `interrupt` and `set-status`: absent or null reads
+    /// as false; anything but a boolean is refused.
+    public static func withChildren(_ params: [String: JSONValue]) throws -> Bool {
+        guard let raw = params["with_children"], raw != .null else { return false }
+        guard let value = raw.boolValue else {
+            throw ChildSpawnRefusal("bad_request", "with_children must be true or false")
+        }
+        return value
+    }
+
+    /// The live children by name and id, for a message.
+    static func childList(_ children: [Session]) -> String {
+        children.map { "\($0.name) (\($0.id.uuidString))" }.joined(separator: ", ")
+    }
+
+    /// "1 child", "3 children".
+    public static func childCount(_ count: Int) -> String {
+        count == 1 ? "1 child" : "\(count) children"
+    }
+
+    /// What archiving a parent says when it leaves live children running:
+    /// the question the web would ask, and the command that answers yes.
+    public static func archiveWarning(parent: Session, children: [Session]) -> String {
+        "Session \(parent.name) is archived, and its \(childCount(children.count)) still "
+            + (children.count == 1 ? "runs" : "run") + ": \(childList(children)). "
+            + "Also archive its \(childCount(children.count))? Run: crow set-status --session "
+            + "\(parent.id.uuidString) archived --with-children"
     }
 }
 
@@ -308,9 +351,9 @@ extension ChildSpawn {
 
 extension ChildSpawn {
     /// The `spawn-child` params as a request: `parent_session_id` (optional),
-    /// `workspace`, exactly one of `task` (with `repo`) or `pr_url`, `name`
-    /// and `base_branch`. A malformed request is a refusal with code
-    /// `bad_request`.
+    /// `workspace`, exactly one of `task` (with `repo`) or `pr_url`, `name`,
+    /// `base_branch` and `notify` (a boolean, default true). A malformed
+    /// request is a refusal with code `bad_request`.
     public static func request(from params: [String: JSONValue]) throws -> ChildSpawnRequest {
         func text(_ key: String) throws -> String? {
             guard let raw = params[key], raw != .null else { return nil }
@@ -345,8 +388,13 @@ extension ChildSpawn {
         case (.some, .some):
             throw ChildSpawnRefusal("bad_request", "Pass task or pr_url, not both: a child owns one PR")
         }
+        var notify = true
+        if let raw = params["notify"], raw != .null {
+            guard let value = raw.boolValue else { throw ChildSpawnRefusal("bad_request", "notify must be true or false") }
+            notify = value
+        }
         return ChildSpawnRequest(
             parentSessionID: parent, workspace: try text("workspace"), work: work, name: try text("name"),
-            baseBranch: try text("base_branch"))
+            baseBranch: try text("base_branch"), notifyParent: notify)
     }
 }
