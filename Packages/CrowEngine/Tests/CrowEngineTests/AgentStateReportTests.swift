@@ -172,6 +172,43 @@ struct AgentStateReportTests {
         #expect(result["doing_now"] == .string("Waiting for approval: Bash"))
     }
 
+    @Test("an MCP server's form lists its fields, defaults and message in pending_request, so the CLI can answer it (crow#1873 review)")
+    func pendingFormListsItsQuestions() {
+        let form = AgentRuntimeRequest(
+            requestID: "req:form", turnID: "turn:1", kind: .mcpElicitation, status: .pending,
+            responseCapability: .live(supportsFeedback: false), createdAt: "2026-12-22T18:00:00.000Z",
+            toolName: "mcp__linear", reason: "Pick a team.\nA field you leave unanswered gets its default: team = \"web\".",
+            offeredDecisions: [.accept, .decline, .cancel],
+            questions: [AgentRuntimeQuestion(
+                id: "team", question: "Which team?", multiSelect: false,
+                options: [AgentRuntimeQuestionOption(label: "Platform"), AgentRuntimeQuestionOption(label: "Web")],
+                defaultAnswer: ["Web"])])
+        let json = AgentStateReport.pendingRequestJSON(form)
+        #expect(json == .object([
+            "id": .string("req:form"), "kind": .string("mcp_elicitation"), "tool_name": .string("mcp__linear"),
+            "since": .string("2026-12-22T18:00:00.000Z"), "response_capability": .string("live"),
+            "item_id": .null,
+            "reason": .string("Pick a team.\nA field you leave unanswered gets its default: team = \"web\"."),
+            "questions": .array([.object([
+                "id": .string("team"), "header": .null, "question": .string("Which team?"), "multi_select": .bool(false),
+                "options": .array([
+                    .object(["label": .string("Platform"), "description": .null]),
+                    .object(["label": .string("Web"), "description": .null]),
+                ]),
+                "default": .array([.string("Web")]),
+            ])]),
+        ]))
+        // An MCP tool's approval has no fields: nothing to list.
+        var approval = form
+        approval.questions = nil
+        #expect(AgentStateReport.pendingRequestJSON(approval).objectValue?["questions"] == nil)
+        // A question's questions stay for the callers that ask for them.
+        var question = form
+        question.kind = .userInput
+        #expect(AgentStateReport.pendingRequestJSON(question).objectValue?["questions"] == nil)
+        #expect(AgentStateReport.pendingRequestJSON(question, questions: true).objectValue?["questions"] != nil)
+    }
+
     @Test("background work its turn left running keeps an SDK session working, and get-session lists it (crow#1696)")
     func sdkBackgroundTasks() async throws {
         let appState = AppState()

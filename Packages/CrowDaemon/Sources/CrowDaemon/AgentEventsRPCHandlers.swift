@@ -160,7 +160,10 @@ enum AgentEventsRPC {
     /// (crow#1873), then the calls above it. `request_items_left_out` names
     /// the ones that didn't fit and the page doesn't hold either, so a reader
     /// says a change's file list is incomplete instead of drawing fewer
-    /// files as if they were all. `usage_total` is `{tokens}`,
+    /// files as if they were all. `request_file_counts` gives how many files
+    /// a change has, by its first call's id, when it has more than crowd
+    /// reads for a request (`AgentEventStore.requestFileLimit`): the rest
+    /// are counted, never carried or named. `usage_total` is `{tokens}`,
     /// what every turn of the session used (crow#1873), on the newest page
     /// only: the SDK view's header shows the session's tokens whatever page
     /// is loaded.
@@ -188,6 +191,7 @@ enum AgentEventsRPC {
             "thread_id": snapshot.threadID.map { .string($0) } ?? .null,
             "request_items": .array([]),
             "request_items_left_out": .array([]),
+            "request_file_counts": .object(snapshot.requestFileCounts.mapValues { .int($0) }),
             "usage_total": snapshot.totalTokens.map { .object(["tokens": .int(Int($0))]) } ?? .null,
         ]
         // Counted in the envelope below, unless it alone would crowd out the

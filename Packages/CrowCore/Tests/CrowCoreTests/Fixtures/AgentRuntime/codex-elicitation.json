@@ -158,6 +158,9 @@
             {
               "label": "Mobile"
             }
+          ],
+          "default": [
+            "Platform"
           ]
         }
       ]
@@ -202,6 +205,9 @@
             {
               "label": "Mobile"
             }
+          ],
+          "default": [
+            "Platform"
           ]
         }
       ],

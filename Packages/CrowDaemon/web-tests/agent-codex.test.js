@@ -24,9 +24,13 @@ const { loadClientSource, WEB } = require('./load-client');
 //     subcommand's or stdin approval leading with the command the request
 //     names, a file change with its diff, an MCP server request with its
 //     server and its form, filled in and sent with Approve (one that needs
-//     answers too), Codex's question panel, a cancelled request;
-//     a permission as JSON and no plan card (no golden asks those); no
-//     decline-with-feedback when the request takes none;
+//     answers too, its default picked to start, Clear, the cursor kept
+//     across a redraw), Codex's question panel and its row in the log, a
+//     cancelled request; a request that names no call (Codex's permission
+//     request, a form with no call running, a reload) with its card in the
+//     log where it was opened; a permission about another call as JSON and
+//     no plan card (no golden asks those); no decline-with-feedback when the
+//     request takes none;
 //   - capabilities: Steer hidden (Queue) without active steering, no Send
 //     mid-turn with neither, no attach button without images; and every
 //     other route the same: a paste anywhere on the page, the attach sink,
@@ -36,8 +40,9 @@ const { loadClientSource, WEB } = require('./load-client');
 //     Tokens is the session's total (`usage_total`), whatever page is
 //     loaded, and no partial sum without one;
 //   - a change to several files: the card, the bar and the Inbox list
-//     every file one approval covers; an MCP tool's request names its
-//     server and lists what it asks;
+//     every file one approval covers, and count the ones they don't show
+//     (left out of a snapshot, or past 256); an MCP tool's request names
+//     its server and lists what it asks;
 //   - one item read for two harnesses keeps a diff for each;
 //   - the runtime pill follows crowd's `runtime_switchable`.
 const epilogue = `
@@ -490,16 +495,23 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     eq('it names its server', [...card.querySelectorAll('.agent-request-field')].map(reqField), [['Server', 'linear']]);
     const choices = (node) => [...node.querySelectorAll('.agent-request-form-choice')]
       .map((c) => [c.querySelector('input').type, text(c.querySelector('.agent-request-form-label')), c.querySelector('input').checked]);
-    eq('and its form: the field with its choices (crow#1873)', [text(card.querySelector('.agent-request-form legend')), choices(card)],
-      ['Team', [['radio', 'Platform', false], ['radio', 'Web', false], ['radio', 'Mobile', false]]]);
+    eq('and its form: the field with its choices, its default picked (crow#1873)', [text(card.querySelector('.agent-request-form legend')), choices(card)],
+      ['Team', [['radio', 'Platform', true], ['radio', 'Web', false], ['radio', 'Mobile', false]]]);
+    // A picked radio button can't be unpicked: Clear does it.
+    const clear = card.querySelector('.agent-request-form-clear');
+    check('a picked choice can be cleared', !!clear && !clear.hidden);
+    T.click(clear);
+    eq('Clear unpicks it', choices(card).map(([, , on]) => on), [false, false, false]);
+    check('and goes away', clear.hidden);
     eq('with the server\'s message and what Approve sends, as lines', card.querySelector('.agent-request-reason').textContent,
       'Which team should own the new issue?\nApprove sends team = "Platform".');
-    eq('the bar reads the message', text(T.$('#agent-request-bar .agent-request-summary')),
-      'Which team should own the new issue? Approve sends team = "Platform".');
+    eq('the bar names the server and reads the message', text(T.$('#agent-request-bar .agent-request-summary')),
+      'linear: Which team should own the new issue? Approve sends team = "Platform".');
     // Pick Web and approve: crowd gets the answer, as the recorded run sent it.
     const web = [...card.querySelectorAll('.agent-request-form-choice input')].find((i) => i.value === 'Web');
     web.checked = true;
     web.dispatchEvent(new T.window.Event('change', { bubbles: true }));
+    check('a pick brings Clear back', !clear.hidden);
     T.click(card.querySelector('[data-decision="accept"]'));
     await settle();
     const sent = T.called('approve').pop();
@@ -552,6 +564,28 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
       input.dispatchEvent(new T.window.Event('change', { bubbles: true }));
     };
     fill(card(), 'team', 'Web');
+    // A redraw while the operator types (the request sent again) keeps the
+    // cursor in the box, where it was.
+    const box = card().querySelector('.agent-request-form-field[data-question="count"] input');
+    box.focus();
+    box.value = '12';
+    box.dispatchEvent(new T.window.Event('input', { bubbles: true }));
+    box.setSelectionRange(1, 1);
+    live(T.stream(), ev(s, 'request.opened', Object.assign({}, req)));
+    T.flushFrames();
+    await settle();
+    const again = card().querySelector('.agent-request-form-field[data-question="count"] input');
+    check('the card was drawn again', again !== box);
+    eq('the cursor stays in the box, where it was', [T.doc.activeElement === again, again.value, again.selectionStart],
+      [true, '12', 1]);
+    again.value = '';
+    again.dispatchEvent(new T.window.Event('input', { bubbles: true }));
+    again.blur();
+    await settle();
+    live(T.stream(), ev(s, 'request.opened', Object.assign({}, req)));
+    T.flushFrames();
+    await settle();
+    check('a box the operator left isn\'t focused again', T.doc.activeElement !== card().querySelector('.agent-request-form-field[data-question="count"] input'));
     // crowd refuses a form missing a field it needs: the card says so, and keeps what was filled.
     T.server.approve = () => { throw new Error('The SDK runtime didn\'t take the answer: answer count: the form needs it'); };
     T.click(card().querySelector('[data-decision="accept"]'));
@@ -590,6 +624,12 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     eq('under its header', text(T.$('.agent-question-header')), 'Store');
     eq('with its choices', T.$$('.agent-question-option-label').map(text), ['Postgres (Recommended)', 'SQLite']);
     eq('and no approval bar', T.$('#agent-request-bar').hidden, true);
+    // Codex's question names no call: it has a row of its own in the log,
+    // as a call's question has (crow#1873 review).
+    const [q] = requestsOf(events);
+    const row = rowOf(T, 'request:' + q.request_id);
+    eq('and a row in the log', [text(row && row.querySelector('.agent-row-label')), text(row && row.querySelector('.agent-chip-outcome'))],
+      ['Question', 'Waiting']);
   }
 
   {
@@ -598,13 +638,102 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     const h = 'codex';
     const t = (r, i) => T.agentRequestTitle(r, i, h);
     const cmd = { kind: 'tool_call', tool_name: 'shell', tool_kind: 'command', input: { command: 'ls' } };
-    const perm = T.agentRequestDetails({ kind: 'permission', tool_name: 'request_permissions' },
-      { kind: 'tool_call', tool_name: 'request_permissions', tool_kind: 'other', input: { network: true } }, h);
-    eq('a permission shows its input as JSON', JSON.parse(perm.querySelector('.agent-request-code').textContent), { network: true });
-    eq('and is a Tool approval', t({ kind: 'permission', tool_name: 'request_permissions' }), 'Tool approval');
+    const other = { kind: 'tool_call', tool_name: 'some_tool', tool_kind: 'other', input: { network: true } };
+    const perm = T.agentRequestDetails({ kind: 'permission', tool_name: 'some_tool' }, other, h);
+    eq('a permission about another call shows its input as JSON', JSON.parse(perm.querySelector('.agent-request-code').textContent), { network: true });
+    eq('and is a Tool approval', t({ kind: 'permission', tool_name: 'some_tool' }, other), 'Tool approval');
     eq('a permission about a command reads by the item\'s kind', t({ kind: 'permission', tool_name: 'shell' }, cmd), 'Command approval');
-    eq('Codex has no plan card, whatever the tool is called', t({ kind: 'permission', tool_name: 'ExitPlanMode' }), 'Tool approval');
+    eq('Codex has no plan card, whatever the tool is called', t({ kind: 'permission', tool_name: 'ExitPlanMode' }), 'Permission request');
     eq('Claude\'s still does', T.agentRequestTitle({ kind: 'permission', tool_name: 'ExitPlanMode' }, null, 'claude'), 'Plan approval');
+  }
+
+  {
+    // Requests that name no call the view holds (crow#1873 review), each as
+    // the runner opens it (codex-runner.test.mjs pins them): Codex's
+    // permission request, which has no item, and an MCP server's form while
+    // no call of its runs. Codex's question is the codex-question golden's,
+    // above. Each has its card in the log, where it was opened, with all it
+    // asks, and its form.
+    const events = golden('codex-command');
+    const s = events[0].session_id;
+    const upto = events.findIndex((e) => e.type === 'turn.started');
+    const T = await open(events.slice(0, upto + 1));
+    const turn = events[upto].payload.turn_id;
+    const perm = { request_id: 'request:codex:t:T1', turn_id: turn, kind: 'permission', status: 'pending',
+      response_capability: { type: 'live', supports_feedback: false }, created_at: '2026-12-22T03:47:01.000Z',
+      tool_name: 'request_permissions',
+      reason: 'Cache the build. Codex asks for write access to /home/u/.cache/acme; network access.',
+      blocked_path: '/home/u/.cache/acme', offered_decisions: ['accept', 'accept_for_session', 'decline', 'cancel'] };
+    live(T.stream(), ev(s, 'request.opened', perm));
+    T.flushFrames();
+    const card = (id) => T.$('#agent-log .agent-approval[data-request="' + id + '"]');
+    check('a permission request has its card in the log', !!card(perm.request_id));
+    eq('named for what it is', text(card(perm.request_id).querySelector('.agent-request-title')), 'Permission request');
+    eq('with the folder it asks for', [...card(perm.request_id).querySelectorAll('.agent-request-field')].map(reqField),
+      [['Outside the allowed folders', '/home/u/.cache/acme']]);
+    eq('and all it asks', text(card(perm.request_id).querySelector('.agent-request-reason')), perm.reason);
+    eq('the bar says what it asks too', [text(T.$('#agent-request-bar .agent-request-title')), text(T.$('#agent-request-bar .agent-request-summary'))],
+      ['Permission request', perm.reason]);
+    // Work that starts later draws below it.
+    const msg = { item_id: 'item:codex:t:msg_after', turn_id: turn, kind: 'assistant_message', status: 'completed',
+      text: 'Cached.', started_at: '2026-12-22T03:47:05.000Z', completed_at: '2026-12-22T03:47:05.000Z' };
+    live(T.stream(), ev(s, 'item.upserted', msg));
+    T.flushFrames();
+    const reply = [...T.doc.querySelectorAll('#agent-log .agent-md')].find((n) => text(n) === 'Cached.');
+    check('it stays where it was opened, above what came after',
+      !!reply && !!(card(perm.request_id).compareDocumentPosition(reply) & T.window.Node.DOCUMENT_POSITION_FOLLOWING));
+    T.click(card(perm.request_id).querySelector('[data-decision="accept"]'));
+    await settle();
+    eq('Approve answers it', [T.called('approve').pop().params.request_id, T.called('approve').pop().params.decision],
+      [perm.request_id, 'accept']);
+    live(T.stream(), ev(s, 'request.resolved', Object.assign({}, perm, { status: 'resolved', decision: 'accept', resolved_at: '2026-12-22T03:47:02.000Z' })));
+    T.flushFrames();
+    const done = rowOf(T, 'request:' + perm.request_id);
+    eq('settled, it reads Approved where it was', [text(done && done.querySelector('.agent-row-label')),
+      text(done && done.querySelector('.agent-chip-outcome'))], ['Permission request', 'Approved']);
+    check('and still above what came after', !!(done.compareDocumentPosition(reply) & T.window.Node.DOCUMENT_POSITION_FOLLOWING));
+
+    // An MCP server's form with no call of its running: no item_id, named
+    // `mcp__<server>`.
+    const [base] = requestsOf(golden('codex-elicitation'));
+    const form = Object.assign({}, base, { request_id: 'request:codex:t:T1#elicitation-2', turn_id: turn,
+      tool_name: 'mcp__linear', created_at: '2026-12-22T03:47:06.000Z' });
+    delete form.item_id;
+    live(T.stream(), ev(s, 'request.opened', form));
+    T.flushFrames();
+    const formCard = card(form.request_id);
+    check('a form with no call has its card in the log', !!formCard);
+    eq('naming its server', reqField(formCard && formCard.querySelector('.agent-request-field')), ['Server', 'linear']);
+    eq('with its form, its default picked', [...formCard.querySelectorAll('.agent-request-form-choice input')].map((i) => [i.value, i.checked]),
+      [['Platform', true], ['Web', false], ['Mobile', false]]);
+    eq('the bar names the server', text(T.$('#agent-request-bar .agent-request-summary')),
+      'linear: Which team should own the new issue? Approve sends team = "Platform".');
+    const web = [...formCard.querySelectorAll('.agent-request-form-choice input')].find((i) => i.value === 'Web');
+    web.checked = true;
+    web.dispatchEvent(new T.window.Event('change', { bubbles: true }));
+    // The bar's Approve sends what the card's form holds.
+    T.click(T.$('#agent-request-bar [data-decision="accept"]'));
+    await settle();
+    eq('Approve sends the form', T.called('approve').pop().params.answers, { team: ['Web'] });
+  }
+
+  {
+    // The same from a snapshot: a reload draws the card of an open request
+    // that names no call.
+    const events = golden('codex-command');
+    const upto = events.findIndex((e) => e.type === 'turn.started');
+    const T = await open(events.slice(0, upto + 1));
+    const turn = events[upto].payload.turn_id;
+    const perm = { request_id: 'request:codex:t:T9', turn_id: turn, kind: 'permission', status: 'pending',
+      response_capability: { type: 'live', supports_feedback: false }, created_at: '2026-12-22T03:47:01.000Z',
+      tool_name: 'request_permissions', reason: 'Codex asks for network access.',
+      offered_decisions: ['accept', 'accept_for_session', 'decline', 'cancel'] };
+    snapshot(T.stream(), { status: null, items: [], turns: [], tasks: [], has_more_before: false, snapshot_session_seq: seq,
+      open_requests: [perm], request_items: [], request_items_left_out: [] });
+    T.flushFrames();
+    const c = T.$('#agent-log .agent-approval[data-request="' + perm.request_id + '"]');
+    eq('a reload draws its card', [text(c && c.querySelector('.agent-request-title')), text(c && c.querySelector('.agent-request-reason'))],
+      ['Permission request', 'Codex asks for network access.']);
   }
 
   {
@@ -659,13 +788,26 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
       ['Files', '3, one approval for all of them']);
     eq('shows the ones it has', filesOf(partial).filter(([l]) => l === 'File').map(([, v]) => v), [ROOT + '/NOTES.old', ROOT + '/src/slug.ts']);
     eq('and says how many it couldn\'t load', text(partial.querySelector('.agent-request-missing')),
-      '1 more file of this change couldn’t be loaded.');
+      '1 more file of this change isn’t shown.');
     const alone = T.doc.createElement('div');
     T.inboxApprovalBody(alone, T.sessions[0], req, files[0], 'codex', new Map([[files[0].item_id, files[0]]]),
       new Set([files[1].item_id, files[2].item_id]));
     eq('one file and two left out is still a change to three', [reqField(alone.querySelector('.agent-request-body > .agent-request-field')),
       text(alone.querySelector('.agent-request-missing'))],
-      [['Files', '3, one approval for all of them'], '2 more files of this change couldn’t be loaded.']);
+      [['Files', '3, one approval for all of them'], '2 more files of this change aren’t shown.']);
+    // A change past the 256 files a card shows (crow#1873 review): the rest
+    // are counted, not dropped without a word.
+    const many = new Map();
+    for (let n = 0; n < 258; n++) {
+      const id = n ? files[0].item_id + '#' + n : files[0].item_id;
+      many.set(id, Object.assign({}, files[2], { item_id: id, turn_id: files[0].turn_id,
+        input: Object.assign({}, files[2].input, { file_path: ROOT + '/src/f' + n + '.ts' }) }));
+    }
+    const big = T.agentRequestDetails(req, many.get(files[0].item_id), 'codex', (id) => many.get(id) || null);
+    eq('a change to 258 files shows 256 and counts the rest',
+      [reqField(big.querySelector('.agent-request-body > .agent-request-field')), big.querySelectorAll('.agent-request-file').length,
+        text(big.querySelector('.agent-request-missing'))],
+      [['Files', '258, one approval for all of them'], 256, '2 more files of this change aren’t shown.']);
   }
 
   {
@@ -686,15 +828,15 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
       open_requests: [req], request_items: [{ item: files[0] }], request_items_left_out: [files[1].item_id, files[2].item_id] });
     T.flushFrames();
     eq('the bar counts the files it can\'t name', text(T.$('#agent-request-bar .agent-request-summary')),
-      '3 files: NOTES.old and 2 not loaded');
+      '3 files: NOTES.old and 2 more');
     const card = () => T.$('#agent-log .agent-approval[data-request="request:codex:t:patch"]');
-    eq('the card says so', text(card().querySelector('.agent-request-missing')), '2 more files of this change couldn’t be loaded.');
+    eq('the card says so', text(card().querySelector('.agent-request-missing')), '2 more files of this change aren’t shown.');
     live(T.stream(), ev(s, 'item.upserted', files[1]));
     T.flushFrames();
     eq('a file that arrives is named', text(T.$('#agent-request-bar .agent-request-summary')),
-      '3 files: NOTES.old, src/routes.ts and 1 not loaded');
+      '3 files: NOTES.old, src/routes.ts and 1 more');
     eq('and the card counts one fewer missing', text(card().querySelector('.agent-request-missing')),
-      '1 more file of this change couldn’t be loaded.');
+      '1 more file of this change isn’t shown.');
   }
 
   // -------------------------------------------------------------------------

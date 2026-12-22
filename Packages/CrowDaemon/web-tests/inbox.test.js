@@ -498,9 +498,16 @@ async function run() {
       tool_name: 'apply_patch', tool_kind: 'file_change', input: { file_path: '/w/NOTES.old', kind: 'delete' } }, ordinal: 3 };
     T.server.snapshots.H = { session_id: 'H', open_requests: [patch], items: [], request_items: [first],
       request_items_left_out: [patch.item_id + '#1', patch.item_id + '#2'], status: { harness: 'codex' } };
+    // A change of 300 files, more than crowd reads for a request: it counts them.
+    const big = approval('I', 5, { request_id: 'request:codex:th:big', item_id: 'item:codex:th:big',
+      kind: 'file_change', tool_name: 'apply_patch', response_capability: { type: 'live', supports_feedback: false } });
+    const bigFirst = { item: Object.assign({}, first.item, { item_id: big.item_id, turn_id: big.turn_id }), ordinal: 5 };
+    T.server.snapshots.I = { session_id: 'I', open_requests: [big], items: [], request_items: [bigFirst],
+      request_items_left_out: [], request_file_counts: { [big.item_id]: 300 }, status: { harness: 'codex' } };
     await T.land(w.rows.concat([
       sdk('G', 'codex-form', { agent_kind: 'codex', pending_request: pending(form) }),
       sdk('H', 'codex-patch', { agent_kind: 'codex', pending_request: pending(patch) }),
+      sdk('I', 'codex-big', { agent_kind: 'codex', pending_request: pending(big) }),
     ]));
     T.selectBoard('inbox');
     await settle();
@@ -509,7 +516,11 @@ async function run() {
     eq('the change counts every file', [...files.querySelectorAll('.agent-request-body > .agent-request-field')]
       .map((f) => f.textContent), ['Files3, one approval for all of them']);
     eq('…and says how many it couldn\'t load', files.querySelector('.agent-request-missing').textContent,
-      '2 more files of this change couldn’t be loaded.');
+      '2 more files of this change aren’t shown.');
+    const many = T.card(big.request_id);
+    eq('a change too large for crowd to read counts the files crowd counted',
+      [many.querySelector('.agent-request-body > .agent-request-field').textContent, many.querySelector('.agent-request-missing').textContent],
+      ['Files300, one approval for all of them', '299 more files of this change aren’t shown.']);
 
     let card = T.card(form.request_id);
     check('the form offers Approve though it has no one-click accept', !!T.button(card, 'Approve'));

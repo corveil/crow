@@ -144,8 +144,8 @@ async function loadInboxSession(sessionId, sig) {
     }
     held.requests = requests;
     held.items = items;
-    // The calls crowd couldn't carry: a change's files its card can't show.
-    held.leftOut = new Set(Array.isArray(snap && snap.request_items_left_out) ? snap.request_items_left_out : []);
+    // What crowd couldn't carry: a change's files its card can't show.
+    held.leftOut = agentLeftOutOf(snap);
     // Its harness reads its cards (crow#1873).
     const status = snap && snap.status;
     held.harness = status && typeof status.harness === 'string' && status.harness ? status.harness : null;

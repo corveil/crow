@@ -149,7 +149,10 @@ function fieldChoices(field) {
   return null;
 }
 
-/** The form's fields as questions, one per field, named by the field's key. */
+/**
+ * The form's fields as questions, one per field, named by the field's key,
+ * each with its default as an answer reads it, for the card to fill in.
+ */
 export function formQuestions(schema) {
   const props = isRecord(schema) && isRecord(schema.properties) ? schema.properties : {};
   return Object.entries(props).filter(([, f]) => isRecord(f)).map(([key, field]) => {
@@ -163,8 +166,29 @@ export function formQuestions(schema) {
       options: (choices || []).map((c) => ({ label: c.label })),
     };
     if (title && description) q.header = title;
+    const fill = fillableDefault(field);
+    if (fill) q.default = fill;
     return q;
   });
+}
+
+/**
+ * A field's default as the answers that send it, or null: one a choice or a
+ * plain value (a string, number or boolean) reads as, which `fieldValue`
+ * turns back into the same value. An object or a value no choice has isn't
+ * filled in; the reason still names it.
+ */
+function fillableDefault(field) {
+  if (field.default === undefined || field.default === null) return null;
+  const values = Array.isArray(field.default) ? field.default : [field.default];
+  if (!values.length || !values.every((v) => ['string', 'number', 'boolean'].includes(typeof v))) return null;
+  const words = defaultWords(field);
+  for (let i = 0; i < values.length; i += 1) {
+    const v = fieldValue('', field, [words[i]]);
+    const back = field.type === 'array' && !v.error ? v.value[0] : v.value;
+    if (v.error || back !== values[i]) return null;
+  }
+  return words;
 }
 
 /** One field's answer as the value the form takes, or `{error}`. */

@@ -208,6 +208,10 @@ public struct AgentSessionSnapshot: Sendable, Equatable {
     /// `beforeOrdinal`). Their turns are in `turns`, and the tasks they
     /// launched in `tasks`.
     public var requestItems: [AgentItemProjection] = []
+    /// How many files a change has, by its first call's item id, for each
+    /// open request about a change too large for `requestItems` to hold
+    /// every file of (crow#1873): a reader counts the files it can't show.
+    public var requestFileCounts: [String: Int] = [:]
     /// The input and output tokens every turn of the session used, read from
     /// all its turns, not just the page's (crow#1873): the SDK view's header
     /// shows the session's tokens without paging back to its first turn.

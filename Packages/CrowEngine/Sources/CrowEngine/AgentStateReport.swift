@@ -136,6 +136,10 @@ public enum AgentStateReport {
     /// or null. `response_capability` is `live`, or `message` for a request
     /// that is answered by sending a message and so doesn't block the turn
     /// the way a live one does. With `questions`, a question's questions too.
+    /// An MCP server's form (an `mcp_elicitation` with questions, crow#1873)
+    /// always has its `questions`, each with its `default` when it has one,
+    /// and its `reason` (the server's message, and what a field left empty
+    /// gets): `crow approve --answer` names a field by its question's id.
     public static func pendingRequestJSON(
         _ request: AgentRuntimeRequest?, questions: Bool = false
     ) -> JSONValue {
@@ -147,10 +151,11 @@ public enum AgentStateReport {
             "since": .string(request.createdAt),
             "response_capability": .string(request.responseCapability.type.rawValue),
         ]
-        if questions, !request.kind.isApproval {
+        let form = request.kind == .mcpElicitation && !(request.questions ?? []).isEmpty
+        if (questions && !request.kind.isApproval) || form {
             object["item_id"] = request.itemID.map { .string($0) } ?? .null
             object["questions"] = .array((request.questions ?? []).map { question in
-                .object([
+                var entry: [String: JSONValue] = [
                     "id": .string(question.id),
                     "header": question.header.map { .string($0) } ?? .null,
                     "question": .string(question.question),
@@ -161,9 +166,12 @@ public enum AgentStateReport {
                             "description": option.description.map { .string($0) } ?? .null,
                         ])
                     }),
-                ])
+                ]
+                if form { entry["default"] = question.defaultAnswer.map { .array($0.map { .string($0) }) } ?? .null }
+                return .object(entry)
             })
         }
+        if form { object["reason"] = request.reason.map { .string($0) } ?? .null }
         return .object(object)
     }
 

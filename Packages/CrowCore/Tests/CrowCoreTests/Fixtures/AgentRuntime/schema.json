@@ -595,7 +595,11 @@
         "header": { "type": "string" },
         "question": { "type": "string", "minLength": 1 },
         "multi_select": { "type": "boolean" },
-        "options": { "type": "array", "items": { "$ref": "#/$defs/question_option" } }
+        "options": { "type": "array", "items": { "$ref": "#/$defs/question_option" } },
+        "default": {
+          "type": "array", "items": { "type": "string" },
+          "description": "What a form's field takes when it is left unanswered, as an answer to it reads (a choice by its label): a reader fills the field in with it (crow#1873)."
+        }
       }
     },
     "question_option": {

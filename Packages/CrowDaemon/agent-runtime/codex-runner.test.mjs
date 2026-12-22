@@ -16,7 +16,7 @@ import {
   createCodexTranslator, fileChangeOf, unifiedDiffHunks, usageDelta,
 } from './codex-events.mjs';
 import { RPC_ERRORS } from './codex-app-server.mjs';
-import { REQUEST_COMMAND_MAX, describeCodexRequest, permissionsAsked } from './codex-requests.mjs';
+import { REQUEST_COMMAND_MAX, describeCodexRequest, formContent, formQuestions, permissionsAsked } from './codex-requests.mjs';
 import { CODEX_QUESTION_BRIEF, codexBrief } from './question-brief.mjs';
 import { createRunner } from './runner-core.mjs';
 import { createJournal } from './runner-journal.mjs';
@@ -1692,6 +1692,8 @@ test('an MCP form is accepted with the operator\'s answers, else its defaults; a
     ['urgent', 'urgent', false, ['Yes', 'No']],
     ['labels', 'labels', true, ['bug', 'chore']],
   ]);
+  // A field's default comes as the answer that sends it, so the card fills it in.
+  assert.deepEqual(req.questions.map((q) => q.default), [undefined, undefined, ['No'], undefined]);
   assert.equal(respond(bridge, req.request_id, 'accept_for_session', { answers: { team: 'Web', count: '2' } }), 'accept_for_session is not offered for this request');
   assert.equal(respond(bridge, req.request_id, 'accept', { answers: { team: 'Mobile', count: '2' } }), 'team: pick one of Platform, Web');
   assert.equal(respond(bridge, req.request_id, 'accept', { answers: { team: 'Web', count: '2.5' } }), 'count: "2.5" isn\'t an integer');
@@ -2818,4 +2820,28 @@ test('when Codex dies on its own the runner ends the session as crashed and exit
   assert.equal(ended.payload.reason, 'crashed');
   assert.deepEqual(r.exits, [1]);
   assertValid(events);
+});
+
+test('a form field\'s default is the answer that sends it, filled in only when it sends the same value (crow#1873 review)', () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      team: { type: 'string', enum: ['platform', 'web'], enumNames: ['Platform', 'Web'], default: 'web' },
+      name: { type: 'string', default: 'Sidebar bug' },
+      count: { type: 'integer', default: 2 },
+      urgent: { type: 'boolean', default: true },
+      labels: { type: 'array', items: { enum: ['bug', 'chore'] }, default: ['chore', 'bug'] },
+      meta: { type: 'string', default: { a: 1 } },
+      stale: { type: 'string', enum: ['a', 'b'], default: 'c' },
+      none: { type: 'string' },
+    },
+  };
+  const byId = Object.fromEntries(formQuestions(schema).map((q) => [q.id, q.default]));
+  assert.deepEqual(byId, {
+    team: ['Web'], name: ['Sidebar bug'], count: ['2'], urgent: ['Yes'], labels: ['chore', 'bug'],
+    meta: undefined, stale: undefined, none: undefined,
+  });
+  // Sending the filled-in defaults is sending the defaults.
+  const filled = Object.fromEntries(Object.entries(byId).filter(([, d]) => d));
+  assert.deepEqual(formContent(schema, filled).content, formContent(schema, {}).content);
 });

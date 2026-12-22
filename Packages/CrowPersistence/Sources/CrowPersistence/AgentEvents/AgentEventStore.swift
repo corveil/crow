@@ -528,8 +528,8 @@ public actor AgentEventStore {
                     items.append(try decodeItem(row))
                 }
                 items.reverse()
-                let requestItems = beforeOrdinal == nil
-                    ? try readRequestChains(db, session, open.map(\.request), held: items) : []
+                let (requestItems, requestFileCounts) = beforeOrdinal == nil
+                    ? try readRequestChains(db, session, open.map(\.request), held: items) : ([], [:])
                 var turns: [AgentTurnProjection] = []
                 for turnID in Set((items + requestItems).map(\.item.turnID)) {
                     if let turn = try readTurn(db, session, turnID) { turns.append(turn) }
@@ -553,7 +553,7 @@ public actor AgentEventStore {
                     sessionID: session, status: status, openRequests: open.map(\.request), items: items,
                     turns: turns, hasMoreBefore: hasMore, snapshotSessionSeq: marks.highWater,
                     prunedThrough: marks.prunedThrough, taskList: taskList, tasks: tasks, threadID: thread,
-                    requestItems: requestItems,
+                    requestItems: requestItems, requestFileCounts: requestFileCounts,
                     totalTokens: beforeOrdinal == nil ? try readTotalTokens(db, session) : nil)
             }
         }
@@ -1057,16 +1057,27 @@ public actor AgentEventStore {
     /// How many files of one change a request carries (crow#1873).
     static let requestFileLimit = 256
 
+    /// How far past `requestFileLimit` a change's files are counted.
+    static let requestFileCountLimit = 65_536
+
     /// Each request's tool call and the calls above it (crow#1732), each
     /// once, oldest first, with the change's other files when the call is the
     /// first file of a change split into one call per file (crow#1873,
     /// `AgentRuntimeID.file`): the request covers them all. Those in `held`
-    /// (the page) come from it.
+    /// (the page) come from it. A change with more files than
+    /// `requestFileLimit` has the rest counted, not read: its count is by its
+    /// first call's id.
     private func readRequestChains(
         _ db: SQLiteConnection, _ session: UUID, _ requests: [AgentRuntimeRequest], held: [AgentItemProjection]
-    ) throws -> [AgentItemProjection] {
+    ) throws -> (items: [AgentItemProjection], fileCounts: [String: Int]) {
         var known = Dictionary(held.map { ($0.item.itemID, $0) }, uniquingKeysWith: { first, _ in first })
         var chains: [String: AgentItemProjection] = [:]
+        var fileCounts: [String: Int] = [:]
+        func exists(_ id: String) throws -> Bool {
+            try db.first(
+                "SELECT 1 FROM agent_items WHERE session_id = ? AND item_id = ?",
+                [.text(session.uuidString), .text(id)]) { _ in true } ?? false
+        }
         func read(_ id: String) throws -> AgentItemProjection? {
             if let page = known[id] { return page }
             let item = try db.first(
@@ -1077,11 +1088,19 @@ public actor AgentEventStore {
         }
         for request in requests {
             if let id = request.itemID, let first = try read(id), Self.isFileChangeCall(first) {
-                for index in 1..<Self.requestFileLimit {
+                var index = 1
+                while index < Self.requestFileLimit {
                     let fileID = AgentRuntimeID.file(id, index: index)
                     guard let file = try read(fileID), Self.isFileChangeCall(file),
                           file.item.turnID == first.item.turnID else { break }
                     chains[fileID] = file
+                    index += 1
+                }
+                if index == Self.requestFileLimit {
+                    while index < Self.requestFileCountLimit, try exists(AgentRuntimeID.file(id, index: index)) {
+                        index += 1
+                    }
+                    if index > Self.requestFileLimit { fileCounts[id] = index }
                 }
             }
             var next = request.itemID
@@ -1093,7 +1112,7 @@ public actor AgentEventStore {
                 next = item.item.parentItemID
             }
         }
-        return chains.values.sorted { $0.ordinal < $1.ordinal }
+        return (chains.values.sorted { $0.ordinal < $1.ordinal }, fileCounts)
     }
 
     private static func isFileChangeCall(_ row: AgentItemProjection) -> Bool {

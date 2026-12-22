@@ -105,7 +105,9 @@ public struct Approve: ParsableCommand {
             An MCP server's form is filled in with --answer <question id>=<answer> and \
             --decision accept: a choice by its label, anything else as typed, and the \
             flag again for another field or another choice of a multi-select one; a \
-            field left out gets its default. Refused for terminal sessions and for a \
+            field left out gets its default. get-session lists a pending form's fields \
+            as pending_request.questions (id, question, options, default) beside its \
+            reason. Refused for terminal sessions and for a \
             request that is no longer pending or live. Prints {session_id, request_id, decision}.
             """)
     @Option(name: .long, help: "Session UUID") var session: String
@@ -117,7 +119,7 @@ public struct Approve: ParsableCommand {
             help: "With --decision decline: what the agent should do instead (--message is the same)")
     var feedback: String?
     @Option(name: .customLong("answer"),
-            help: "With --decision accept: <question id>=<answer> for an MCP server's form; repeat it for more")
+            help: "With --decision accept: <question id>=<answer> for an MCP server's form (ids in get-session's pending_request.questions); repeat it for more")
     var answers: [String] = []
 
     public init() {}

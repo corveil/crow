@@ -93,12 +93,15 @@ function agentRequestKind(req, item, harness) {
 }
 
 // "Command approval", "File change approval", "File read approval", "MCP
-// server request", "Plan approval", else "Tool approval".
+// server request", "Plan approval", "Permission request" for a harness's
+// request for permissions about no call (Codex's), else "Tool approval".
 function agentRequestTitle(req, item, harness) {
   if (!req) return 'Tool approval';
   if (agentIsQuestion(req)) return 'Question';
   if (agentIsPlan(req, harness)) return 'Plan approval';
-  return AGENT_REQUEST_TITLES[agentRequestKind(req, item, harness)] || 'Tool approval';
+  const kind = agentRequestKind(req, item, harness);
+  if (kind === 'permission' && !item && !agentRequestIsClaude(harness)) return 'Permission request';
+  return AGENT_REQUEST_TITLES[kind] || 'Tool approval';
 }
 
 // Whether the runner that asked still waits for the answer.
@@ -261,14 +264,26 @@ const agentRequestWrappers = new WeakMap();
 // replaced by a `request` entry: pending, or settled while the view watched.
 // A subagent's calls keep their `parent_item_id`, so their cards draw in its
 // thread (crow#1629). A subagent's launch is a card only while its request
-// is pending: once settled, it is the subagent's row again.
+// is pending: once settled, it is the subagent's row again. A request with no
+// call in the view gets a `request` entry of its own (agentWithLooseRequests).
 function agentRequestEntries(view, entries) {
   if (!view) return entries;
+  const calls = new Set();
+  for (const e of entries) if (e && e.kind === 'tool_call') calls.add(e.item_id);
   const byItem = new Map();
-  for (const r of view.resolved ? view.resolved.values() : []) if (r && r.item_id) byItem.set(r.item_id, r);
-  for (const r of view.requests.values()) if (r && r.item_id) byItem.set(r.item_id, r);
-  if (!byItem.size) return entries;
+  const loose = new Map();
+  for (const r of [...(view.resolved ? view.resolved.values() : []), ...view.requests.values()]) {
+    if (!r) continue;
+    if (r.item_id && calls.has(r.item_id)) byItem.set(r.item_id, r);
+    else loose.set(r.request_id, r);
+  }
+  if (!byItem.size && !loose.size) return entries;
   const gone = agentDismissed.get(view.sessionId);
+  const out = !byItem.size ? entries : agentRequestCards(entries, byItem, gone);
+  return loose.size ? agentWithLooseRequests(out, [...loose.values()], gone) : out;
+}
+
+function agentRequestCards(entries, byItem, gone) {
   return entries.map((item) => {
     if (!item || item.kind !== 'tool_call') return item;
     const req = byItem.get(item.item_id);
@@ -293,15 +308,64 @@ function agentRequestEntries(view, entries) {
   });
 }
 
+// Entries of requests with no call in the view, by request, so an unchanged
+// one keeps its identity (the row's signature).
+const agentLooseRequestWrappers = new WeakMap();
+
+// `entries` with a `request` entry for each request in `loose`, which names
+// no call the view holds (crow#1873): Codex's permission request has no item,
+// nor has an MCP server's request when no call of its is running, nor a
+// question Codex asks. Each goes where it was opened, before the first entry
+// that started later, in its turn, in the main thread: its card, its form
+// and, once settled, its outcome draw as a call's do.
+function agentWithLooseRequests(entries, loose, gone) {
+  const out = entries.slice();
+  // Each entry's start, read once per render.
+  const times = out.map((e) => agentTime(e && (e.started_at || e.completed_at)));
+  for (const req of agentSortRequests(loose)) {
+    const local = gone && gone.get(req.request_id);
+    let held = agentLooseRequestWrappers.get(req);
+    if (!held || held.local !== local) {
+      const pending = req.status === 'pending';
+      held = {
+        local,
+        entry: {
+          item_id: 'request:' + req.request_id, turn_id: req.turn_id || null, parent_item_id: null,
+          kind: 'request', status: pending ? 'waiting' : 'completed',
+          started_at: req.created_at || null, completed_at: pending ? null : req.resolved_at || null,
+          request: req, tool: null, local,
+        },
+      };
+      agentLooseRequestWrappers.set(req, held);
+    }
+    const at = agentTime(req.created_at);
+    let index = out.length;
+    if (at != null) {
+      const later = times.findIndex((t) => t != null && t > at);
+      if (later >= 0) index = later;
+    }
+    out.splice(index, 0, held.entry);
+    times.splice(index, 0, at);
+  }
+  return out;
+}
+
+// How many files of a change a card shows, as many as crowd reads
+// (AgentEventStore.requestFileLimit).
+const AGENT_REQUEST_FILE_LIMIT = 256;
+
 // The calls of every file a request covers (crow#1873). A change a harness
 // makes to several files at once is one `file_change` call per file: the
 // first keeps the change's id and the rest add `#1`, `#2`… (Codex,
 // AgentRuntimeID.file), and a request names the first. crowd sends the rest
 // beside the request's own call (`request_items`), and names the ones that
 // didn't fit (`request_items_left_out`). `lookup(id)` finds a call the reader
-// holds, and `leftOut` is the set crowd named: the open view's by default.
-// `[item]` for any other call. The list's `missing` counts the files left
-// out, so a card says its list is incomplete instead of showing fewer files.
+// holds, and `leftOut` is what crowd said it didn't send (agentLeftOutOf):
+// the open view's by default. `[item]` for any other call. The list's
+// `missing` counts the files it doesn't hold: left out, past the first
+// AGENT_REQUEST_FILE_LIMIT, or past what crowd reads of a change that large
+// (`leftOut.fileCounts`). A card says its list is incomplete instead of
+// showing fewer files as if they were all.
 function agentRequestFiles(item, lookup, leftOut) {
   const out = [];
   out.missing = 0;
@@ -310,19 +374,34 @@ function agentRequestFiles(item, lookup, leftOut) {
   if (item.kind !== 'tool_call' || item.tool_kind !== 'file_change') return out;
   const find = lookup || ((id) => (agentView && agentView.items.get(id)) || null);
   const absent = leftOut || (!lookup && agentView && agentView.requestItemsLeftOut) || null;
-  for (let n = 1; n < 256; n++) {
+  // Each turn of the loop takes a call the reader holds or an id crowd named.
+  for (let n = 1; ; n++) {
     const id = item.item_id + '#' + n;
     const f = find(id);
     if (!f && absent && absent.has(id)) { out.missing++; continue; }
     if (!f || f.kind !== 'tool_call' || f.tool_kind !== 'file_change' || f.turn_id !== item.turn_id) break;
-    out.push(f);
+    if (out.length < AGENT_REQUEST_FILE_LIMIT) out.push(f);
+    else out.missing++;
   }
+  const total = absent && absent.fileCounts ? Number(absent.fileCounts.get(item.item_id)) || 0 : 0;
+  if (total > out.length + out.missing) out.missing = total - out.length;
   return out;
 }
 
-// "2 more files of this change couldn't be loaded", for a list missing some.
+// What a snapshot says it didn't send (crow#1873): the ids of the calls it
+// left out (`request_items_left_out`), and as `fileCounts` how many files a
+// change has that is too large for crowd to read every file of
+// (`request_file_counts`, by the change's first call).
+function agentLeftOutOf(snap) {
+  const out = new Set(Array.isArray(snap && snap.request_items_left_out) ? snap.request_items_left_out : []);
+  const counts = snap && snap.request_file_counts && typeof snap.request_file_counts === 'object' ? snap.request_file_counts : {};
+  out.fileCounts = new Map(Object.entries(counts).filter(([, n]) => Number.isInteger(n) && n > 0));
+  return out;
+}
+
+// "2 more files of this change aren't shown", for a list missing some.
 function agentRequestMissingText(missing) {
-  return missing + ' more ' + (missing === 1 ? 'file' : 'files') + ' of this change couldn’t be loaded.';
+  return missing === 1 ? '1 more file of this change isn’t shown.' : missing + ' more files of this change aren’t shown.';
 }
 
 // One line of what a request asks to do. `harness` as for agentToolReader;
@@ -357,13 +436,23 @@ function agentRequestSummary(req, item, harness, lookup, leftOut) {
         text = files.length + files.missing > 1
           ? (files.length + files.missing) + ' files: '
             + files.map((f) => agentRelPath(agentRequestFilePath(f, harness), root)).join(', ')
-            + (files.missing ? ' and ' + files.missing + ' not loaded' : '')
+            + (files.missing ? ' and ' + files.missing + ' more' : '')
           : input.file_path || input.path;
         break;
       }
       case 'file_read': text = input.file_path || input.path; break;
-      case 'mcp_elicitation': text = (req && req.reason) || agentRequestServer(req, item); break;
-      default: text = input.command || input.file_path || input.url || input.query || name;
+      case 'mcp_elicitation': {
+        // Which server asks, then what (crow#1873).
+        const server = agentRequestServer(req, item);
+        const reason = agentStr(req && req.reason);
+        text = server && reason ? server + ': ' + reason : reason || server;
+        break;
+      }
+      default:
+        // A request about no call says what it asks in its reason (Codex's
+        // permission request).
+        text = item ? input.command || input.file_path || input.url || input.query || name
+          : agentStr(req && req.reason) || name;
     }
   }
   text = String(text || name || '').replace(/\s+/g, ' ').trim();
@@ -628,10 +717,42 @@ const agentFormDrafts = new Map();
 // open in the session and in the Inbox at once.
 let agentFormSeq = 0;
 
+// A new draft starts from each field's default (`default`, as answers read
+// it), as the MCP spec has a client do: Approve sends what the server would
+// have taken anyway, and the operator sees it.
 function agentFormDraft(req) {
   let d = agentFormDrafts.get(req.request_id);
-  if (!d) { d = {}; agentFormDrafts.set(req.request_id, d); }
+  if (!d) {
+    d = {};
+    for (const q of req.questions || []) {
+      if (q && agentStr(q.id) && Array.isArray(q.default) && q.default.length) d[q.id] = q.default.map(String);
+    }
+    agentFormDrafts.set(req.request_id, d);
+  }
   return d;
+}
+
+// The text box the operator was typing in: { request, question, input }. A
+// redraw of its card (a new call, the Inbox's poll) puts the cursor back in
+// the new box, where it was.
+let agentFormFocus = null;
+
+function agentFormTrackFocus(input, req, q) {
+  input.addEventListener('focus', () => { agentFormFocus = { request: req.request_id, question: q.id, input }; });
+  // Leaving the box forgets it; a redraw takes the box away instead, so it
+  // is no longer in the page.
+  input.addEventListener('blur', () => {
+    queueMicrotask(() => { if (input.isConnected && agentFormFocus && agentFormFocus.input === input) agentFormFocus = null; });
+  });
+  const was = agentFormFocus;
+  if (!was || was.request !== req.request_id || was.question !== q.id || was.input === input) return;
+  queueMicrotask(() => {
+    const active = document.activeElement;
+    if (!input.isConnected || was.input.isConnected || agentFormFocus !== was) return;
+    if (active && active !== document.body) return;
+    input.focus();
+    try { input.setSelectionRange(was.input.selectionStart, was.input.selectionEnd); } catch (_) { /* no selection */ }
+  });
 }
 
 // The form's answers for `approve`: only the fields filled in, so the rest
@@ -647,8 +768,9 @@ function agentFormAnswers(req) {
 }
 
 // An MCP server's form (crow#1873): a field per question, its choices as
-// radio buttons (check boxes when it takes several), else a text box. The
-// reason above says what a field left empty gets.
+// radio buttons (check boxes when it takes several), else a text box, each
+// filled in with its default to start. The reason above says what a field
+// left empty gets.
 function agentRequestForm(body, req) {
   const draft = agentFormDraft(req);
   const form = el('div', 'agent-request-form');
@@ -671,9 +793,13 @@ function agentRequestForm(body, req) {
       input.value = picked[0] || '';
       input.setAttribute('aria-label', title);
       input.addEventListener('input', () => { draft[q.id] = input.value.trim() ? [input.value] : []; });
+      agentFormTrackFocus(input, req, q);
       field.appendChild(input);
     } else {
       const name = 'agent-form-' + seq + '-' + qi;
+      // A picked radio button can't be unpicked: Clear leaves the field
+      // empty again, for its default or for none.
+      const clear = q.multi_select ? null : el('button', 'agent-request-form-clear', 'Clear');
       for (const o of options) {
         const choice = el('label', 'agent-request-form-choice');
         const input = el('input');
@@ -685,11 +811,24 @@ function agentRequestForm(body, req) {
           const now = draft[q.id] || [];
           if (!q.multi_select) draft[q.id] = input.checked ? [o.label] : [];
           else draft[q.id] = input.checked ? now.filter((l) => l !== o.label).concat([o.label]) : now.filter((l) => l !== o.label);
+          if (clear) clear.hidden = !draft[q.id].length;
         });
         choice.appendChild(input);
         choice.appendChild(el('span', 'agent-request-form-label', o.label));
         if (agentStr(o.description)) choice.appendChild(el('span', 'agent-request-desc', o.description));
         field.appendChild(choice);
+      }
+      if (clear) {
+        clear.type = 'button';
+        clear.hidden = !picked.length;
+        clear.setAttribute('aria-label', 'Clear ' + title);
+        clear.addEventListener('click', (e) => {
+          e.preventDefault();
+          draft[q.id] = [];
+          field.querySelectorAll('input').forEach((i) => { i.checked = false; });
+          clear.hidden = true;
+        });
+        field.appendChild(clear);
       }
     }
     form.appendChild(field);

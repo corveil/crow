@@ -122,7 +122,8 @@ extension AgentRuntimeContractTests {
             resultTruncated: true, todos: [todo], component: component
         )
         let option = AgentRuntimeQuestionOption(label: "Yes", description: "Do it")
-        let question = AgentRuntimeQuestion(id: "q1", header: "H", question: "Q?", multiSelect: true, options: [option])
+        let question = AgentRuntimeQuestion(
+            id: "q1", header: "H", question: "Q?", multiSelect: true, options: [option], defaultAnswer: ["A"])
         let fullRequest = AgentRuntimeRequest(
             requestID: request, itemID: item, turnID: turn, kind: .userInput, status: .resolved,
             responseCapability: .live(supportsFeedback: true), createdAt: at, resolvedAt: at,

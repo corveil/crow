@@ -117,9 +117,9 @@ function newAgentViewState(sessionId) {
     backgroundOpen: false,
     // request_id → the open request.
     requests: new Map(),
-    // The ids of the calls the latest snapshot couldn't carry for its open
-    // requests (`request_items_left_out`, crow#1873): a change's files the
-    // card says it can't show.
+    // What the latest snapshot couldn't carry for its open requests
+    // (agentLeftOutOf, crow#1873): a change's files the card says it can't
+    // show.
     requestItemsLeftOut: new Set(),
     // request_id → a request this view saw settle, for its outcome.
     resolved: new Map(),
@@ -570,7 +570,7 @@ function agentOnSnapshot(view, snapshot) {
   const beside = [snap.task_list].concat(snap.request_items || [])
     .filter((r) => r && r.item && r.item.item_id && !held.has(r.item.item_id));
   agentMergeCarried(view, beside);
-  view.requestItemsLeftOut = new Set(Array.isArray(snap.request_items_left_out) ? snap.request_items_left_out : []);
+  view.requestItemsLeftOut = agentLeftOutOf(snap);
   for (const t of snap.turns || []) {
     if (t && t.turn_id) view.turns.set(t.turn_id, agentTurnFromRow(t));
   }

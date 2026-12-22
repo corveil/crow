@@ -204,16 +204,21 @@ public struct AgentRuntimeQuestion: Sendable, Equatable, Codable {
     /// Whether the operator may pick more than one option.
     public var multiSelect: Bool
     public var options: [AgentRuntimeQuestionOption]
+    /// What a form's field takes when it is left unanswered, as an answer to
+    /// it reads (a choice by its label), so a reader fills the field in with
+    /// it (crow#1873). Nil for a question.
+    public var defaultAnswer: [String]?
 
     public init(
         id: String, header: String? = nil, question: String, multiSelect: Bool,
-        options: [AgentRuntimeQuestionOption]
+        options: [AgentRuntimeQuestionOption], defaultAnswer: [String]? = nil
     ) {
         self.id = id
         self.header = header
         self.question = question
         self.multiSelect = multiSelect
         self.options = options
+        self.defaultAnswer = defaultAnswer
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -222,6 +227,7 @@ public struct AgentRuntimeQuestion: Sendable, Equatable, Codable {
         case question
         case multiSelect = "multi_select"
         case options
+        case defaultAnswer = "default"
     }
 }
 
