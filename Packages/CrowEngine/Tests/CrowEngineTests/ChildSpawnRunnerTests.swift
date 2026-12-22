@@ -274,6 +274,27 @@ final class ChildSpawnRunnerTests {
         #expect(spawned.result["worktree_path"] == .string(path))
     }
 
+    /// The switch-back command can be pasted as it is: a path with a space,
+    /// or a quote, is single-quoted; a plain one stays bare.
+    @Test func theSwitchBackCommandQuotesAPathThatNeedsIt() {
+        let parent = Session(name: "app-work", kind: .work)
+        let links = [parent.id: [SessionLink(
+            sessionID: parent.id, label: "PR #3", url: "https://github.com/acme/widgets/pull/3", linkType: .pr)]]
+        let pr = ChildSpawnPR(
+            number: 7, state: "OPEN", title: "Fix", headRefName: "fix-upload", isCrossRepository: false,
+            url: "https://github.com/acme/widgets/pull/7")
+        func message(_ path: String) -> String {
+            let worktree = SessionWorktree(
+                sessionID: parent.id, repoName: "widgets", repoPath: path, worktreePath: path, branch: "main",
+                isPrimary: true)
+            return ChildSpawnRunner.parentPrimaryMessage(
+                pr: pr, worktree: worktree, parent: parent, links: links, prKey: ChildSpawn.prKey(pr.url) ?? "")
+        }
+        #expect(message("/Users/me/Dev/Corveil/widgets").contains("`git -C /Users/me/Dev/Corveil/widgets switch main`"))
+        #expect(message("/Users/me/My Projects/widgets").contains("`git -C '/Users/me/My Projects/widgets' switch main`"))
+        #expect(message("/Users/me/it's/widgets").contains("`git -C '/Users/me/it'\\''s/widgets' switch main`"))
+    }
+
     // MARK: Task
 
     @Test func aTaskGetsAWorktreeOffTheDefaultBranchAndASessionUnderItsParent() async throws {

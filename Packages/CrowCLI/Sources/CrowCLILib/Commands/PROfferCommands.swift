@@ -29,7 +29,8 @@ public struct PROfferCommand: ParsableCommand {
         Each offer shows in the Inbox as "PR #N in owner/repo isn't watched". \
         Accept one with crow spawn-child --parent <session> --pr <url>: a child \
         session takes the PR (and the worktree it is checked out in) and \
-        watches it. Dismiss one with crow pr-offer dismiss when it isn't \
+        watches it, and crowd tells the session's agent if its worktree was \
+        taken over. Dismiss one with crow pr-offer dismiss when it isn't \
         separate work; that PR is never offered to that session again. With \
         crow automation set --children-auto-adopt true, crowd spawns the child \
         without offering.

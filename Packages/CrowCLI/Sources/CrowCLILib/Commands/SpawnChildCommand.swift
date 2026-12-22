@@ -30,6 +30,11 @@ public struct SpawnChild: ParsableCommand {
 
         --parent defaults to $CROW_SESSION_ID, so a session's agent spawns its \
         own child with no extra flags; --workspace defaults to the parent's. \
+        When --parent names a session other than the one this runs in (a \
+        Manager or the operator accepting a second-PR offer), crowd tells \
+        that session's agent when the child takes over one of its worktrees, \
+        and the output's parent_notice says whether it was told (sent, \
+        queued or not_sent). \
         The child inherits the parent's model and effort, and never starts in \
         auto permission mode unless the parent is in it. A parent may have \
         defaults.maxLiveChildren live children (5; crow defaults set \
@@ -90,11 +95,16 @@ public struct SpawnChild: ParsableCommand {
 
     /// The `spawn-child` payload, split out so the wire shape is assertable.
     /// Without --parent, the session it runs in ($CROW_SESSION_ID) is the
-    /// parent.
+    /// parent. With a --parent that isn't that session, the parent's agent
+    /// didn't run this and won't see the answer's `warning`, so crowd is
+    /// asked to tell it about a takeover (`notify_parent`, crow#1833), as the
+    /// Inbox's Spawn a child does.
     func sentParams(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: JSONValue] {
         var params: [String: JSONValue] = [:]
         if let parent = trimmed(parent) {
             params["parent_session_id"] = .string(parent)
+            let own = callerSession(environment)?.stringValue.flatMap(UUID.init(uuidString:))
+            if UUID(uuidString: parent) != own { params["notify_parent"] = .bool(true) }
         } else if let caller = callerSession(environment) {
             params["parent_session_id"] = caller
         }

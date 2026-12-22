@@ -42,7 +42,9 @@ func makeEnginePROfferHandlers(
                     throw RPCError.applicationError("Session not found")
                 }
                 let names = Dictionary(appState.sessions.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-                let offers = appState.prOffers
+                // With the trial off there are no offers, even before the
+                // next poll drops the ones left over (a hand-edited config).
+                let offers = (flagOn ? appState.prOffers : [:])
                     .filter { only == nil || $0.key == only }
                     .values.flatMap { $0 }
                     .filter { names[$0.sessionID] != nil }

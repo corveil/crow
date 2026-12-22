@@ -249,12 +249,23 @@ public struct ChildSpawnRunner: Sendable {
         }
         let name = parent?.name ?? "the parent session"
         let ownBranch = worktree.branch.isEmpty || worktree.branch == pr.headRefName ? nil : worktree.branch
-        let switchBack = ownBranch.map { "`git -C \(worktree.worktreePath) switch \($0)`" }
+        let switchBack = ownBranch.map { "`git -C \(shellWord(worktree.worktreePath)) switch \(shellWord($0))`" }
             ?? "switch it back to the branch of its own PR"
         return "PR #\(pr.number)'s branch \(pr.headRefName) is checked out in \(worktree.worktreePath), the primary "
             + "worktree of \(name), whose own PR is \(ownPR.url). A child can't take the worktree its parent's agent "
             + "works in. Switch that worktree back to the parent's own branch (\(switchBack)), then spawn again: "
             + "the child gets a worktree of its own on \(pr.headRefName)."
+    }
+
+    /// `word` as one word of a command to paste into a shell: as it is when
+    /// no shell treats any of its characters specially, single-quoted
+    /// otherwise, so a path with a space still works.
+    static func shellWord(_ word: String) -> String {
+        let plain = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+@%:,=")
+        guard !word.isEmpty, word.unicodeScalars.allSatisfy(plain.contains) else {
+            return ShellLaunchArgs.shellQuote(word)
+        }
+        return word
     }
 
     /// Add a sentence to the answer's `warning`, after any already there.

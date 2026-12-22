@@ -68,6 +68,16 @@ extension PRLinkReconciler {
 // MARK: - Offer bookkeeping shared by the RPCs
 
 extension SecondPROffers {
+    /// Drop every open offer unless the `threads.children` trial is on in
+    /// `config`. The PR-link pass does the same on its next poll; `flag-set`
+    /// and `flag-verdict` call this so turning the trial off takes the
+    /// Inbox's cards and the rows' `pr_offers` away at once.
+    @MainActor
+    public static func dropUnlessTrialOn(_ config: AppConfig, appState: AppState) {
+        guard !ExperimentFlags.isOn(.threadsChildren, in: config), !appState.prOffers.isEmpty else { return }
+        appState.prOffers = [:]
+    }
+
     /// Drop the open offers of the PR `key` (``key(_:)``), from `sessionID`
     /// only or from every session: the operator dismissed it, or a child now
     /// holds it. The next poll would drop them too; this makes the Inbox card

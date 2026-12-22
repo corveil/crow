@@ -158,7 +158,9 @@ final class ChildSpawnRPCTakeoverTests {
         #expect(appState.prOffers.isEmpty)
     }
 
-    /// The parent's own agent ran it and reads the warning: no notice.
+    /// The parent's own agent ran it and reads the warning: no notice. (`crow
+    /// spawn-child` sends `notify_parent` only when `--parent` names another
+    /// session than its own.)
     @Test func withoutNotifyParentNothingIsSent() async throws {
         let result = try await spawn(notifyParent: false)
         #expect(result["took_over_worktree"] == .bool(true))

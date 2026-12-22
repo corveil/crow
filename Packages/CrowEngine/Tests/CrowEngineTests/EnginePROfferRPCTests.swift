@@ -65,11 +65,26 @@ struct EnginePROfferRPCTests {
         #expect(mine.map { $0.objectValue?["url"]?.stringValue } == [Self.infra])
     }
 
+    /// Offers left over from before the trial went off (the next poll drops
+    /// them) aren't listed: with the trial off there are none.
     @Test func listSaysWhenTheTrialIsOff() async throws {
-        let (router, _, _, _) = try harness(flagOn: false)
+        let (router, appState, _, session) = try harness(flagOn: false)
+        appState.prOffers = [session.id: [offer(session)]]
         let response = await call(router, "pr-offer-list", [:])
         #expect(response.result?["flag_on"] == .bool(false))
         #expect(response.result?["offers"] == .array([]))
+    }
+
+    @Test func turningTheTrialOffDropsTheOffersAtOnce() throws {
+        let appState = AppState()
+        let session = Session(name: "app-work")
+        appState.prOffers = [session.id: [offer(session)]]
+        var on = AppConfig()
+        try ExperimentFlags.startTrial(.threadsChildren, now: Date(), in: &on)
+        SecondPROffers.dropUnlessTrialOn(on, appState: appState)
+        #expect(appState.prOffers[session.id]?.count == 1)
+        SecondPROffers.dropUnlessTrialOn(AppConfig(), appState: appState)
+        #expect(appState.prOffers.isEmpty)
     }
 
     @Test func listRefusesABadOrUnknownSession() async throws {
