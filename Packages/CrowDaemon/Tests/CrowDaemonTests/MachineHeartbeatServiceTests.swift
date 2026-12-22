@@ -840,6 +840,52 @@ struct MachineHeartbeatServiceTests {
         #expect(body["autonomy"] as? String == "full-send")
     }
 
+    /// `crow machines list`'s machine, registered as Crow mints its id: uppercase.
+    static let studio = #"{"machines":[{"id":"7c1e2d3f-0000-4000-8000-0000000000aa","machine_uid":"AAAA0000-0000-4000-8000-000000000001","label":"Studio","online":true}]}"#
+
+    @Test(arguments: [
+        "AAAA0000-0000-4000-8000-000000000001", "aaaa0000-0000-4000-8000-000000000001",
+        "7C1E2D3F-0000-4000-8000-0000000000AA",
+    ])
+    func dispatchSendFindsAMachineByIdInAnyCaseAndSendsItAsRegistered(host: String) async throws {
+        let f = try fixture(flagOn: false, answers: [
+            .status(200, Self.studio),
+            .status(201, #"{"run_id":"0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10","status":"queued"}"#),
+        ])
+        let config = f.config
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value }, resolveSecret: { _ in nil })
+        _ = try await handlers["dispatch-send"]!([
+            "workspace": .string("Acme"), "host": .string(host), "url": .string("https://github.com/acme/widgets/issues/3"),
+        ])
+        let requests = f.transport.requests
+        #expect(requests.map { $0.url?.path } == ["/api/crow/machines", "/api/crow/dispatch"])
+        let body = try #require(try JSONSerialization.jsonObject(with: requests[1].httpBody ?? Data()) as? [String: Any])
+        // Corveil matches the id by exact text: it goes as registered.
+        #expect(body["target"] as? String == "AAAA0000-0000-4000-8000-000000000001")
+    }
+
+    @Test func dispatchSendRefusesAnIdNoMachineOnTheGatewayHas() async throws {
+        let f = try fixture(flagOn: false, answers: [.status(200, Self.studio)])
+        let config = f.config
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value }, resolveSecret: { _ in nil })
+        do {
+            _ = try await handlers["dispatch-send"]!([
+                "workspace": .string("Acme"), "host": .string("BBBB0000-0000-4000-8000-000000000002"),
+                "url": .string("https://github.com/acme/widgets/issues/3"),
+            ])
+            Issue.record("an unknown machine id should have been refused")
+        } catch {
+            #expect(error.localizedDescription.contains(
+                "no machine with id BBBB0000-0000-4000-8000-000000000002 is registered on workspace Acme's"))
+        }
+        // Nothing was queued.
+        #expect(f.transport.requests.map { $0.url?.path } == ["/api/crow/machines"])
+    }
+
     /// Beta, another org's workspace on key B, in a gateway state that
     /// leaves only key A's destination, and what the refusal says.
     static let unusableBeta: [(gateway: WorkspaceGateway?, upload: Bool, reason: String)] = [

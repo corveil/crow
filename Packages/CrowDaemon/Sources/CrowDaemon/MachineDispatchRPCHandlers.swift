@@ -277,13 +277,23 @@ func makeMachineDispatchHandlers(
                 let target: String
                 if host.isEmpty || host.lowercased() == "auto" {
                     target = "auto"
-                } else if UUID(uuidString: host) != nil {
-                    target = host.lowercased()
                 } else {
-                    let matches = try await machines(d).filter {
-                        ($0["label"] as? String)?.caseInsensitiveCompare(host) == .orderedSame
+                    // A machine id or a label, looked up among the machines
+                    // registered on this gateway. The target is sent as
+                    // Corveil stores the id, which it matches by exact text:
+                    // an id typed in another case still reaches the machine.
+                    let isID = UUID(uuidString: host) != nil
+                    let matches = try await machines(d).filter { machine in
+                        let fields = isID ? ["machine_uid", "id"] : ["label"]
+                        return fields.contains { (machine[$0] as? String)?.caseInsensitiveCompare(host) == .orderedSame }
                     }
                     guard matches.count == 1, let uid = matches[0]["machine_uid"] as? String else {
+                        if isID {
+                            throw RPCError.invalidParams(matches.isEmpty
+                                ? "no machine with id \(host) is registered on workspace \(workspaceName)'s Corveil "
+                                    + "gateway (crow machines list shows them)"
+                                : "\(matches.count) machines match id \(host)")
+                        }
                         throw RPCError.invalidParams(matches.isEmpty
                             ? "no machine labelled \(host) (crow machines list shows them)"
                             : "\(matches.count) machines are labelled \(host): pass its machine id")

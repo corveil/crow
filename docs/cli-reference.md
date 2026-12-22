@@ -1945,7 +1945,7 @@ crow dispatch --workspace Acme --url https://github.com/acme/widgets/issues/43 -
 crow dispatch --workspace Acme --repo acme/widgets --prompt "Make the upload test deterministic"
 ```
 
-- `--host` is a machine id, a label from `crow machines list`, or `auto` (any of your machines with the workspace). `--mode` defaults from the URL (`/pull/` → review, else work); `--prompt` with `--repo` is ticketless work (the receiving machine needs `threads.children` on), and `--prompt` alone a manager run.
+- `--host` is a machine id, a label from `crow machines list`, or `auto` (any of your machines with the workspace). An id or label is looked up on the workspace's gateway, in any case, and sent as Corveil registered it. `--mode` defaults from the URL (`/pull/` → review, else work); `--prompt` with `--repo` is ticketless work (the receiving machine needs `threads.children` on), and `--prompt` alone a manager run.
 - `--workspace` must be configured on this machine: the run goes only through that workspace's own Corveil gateway. A workspace whose gateway can't be used here (no session-log upload, or an `op://` key that didn't resolve) is refused with the reason, and nothing is sent.
 - `--autonomy` is `full-send` or `full-stop`, for work and explore runs only. A machine with `session.autonomy` off refuses the run. A mode the machine couldn't put in force comes back as `final.output.autonomy_error`, and as a `warning`.
 - A session whose agent didn't start, or a Manager that opened without its prompt, comes back as `final.output.start_warning`, and as a `warning`: the session exists but nothing is working on it yet. `crow machine dispatch show` on the receiving machine has the reason in that run's `start_warning`.

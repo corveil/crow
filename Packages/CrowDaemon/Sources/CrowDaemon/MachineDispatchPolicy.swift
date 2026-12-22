@@ -190,6 +190,14 @@ enum MachineDispatchPolicy {
                         "this machine starts \(ticketless ? "ticketless " : "")\(mode.rawValue) sessions with "
                             + "\(configured); only a manager run can name its agent")
                 }
+                // With cross-model review on, `start-review` takes the other
+                // model family from the PR's work session when that session
+                // is here, so the named agent might not be the one started.
+                if mode == .review, context.config.workspaces.contains(where: \.crossModelReview) {
+                    return .refuse(check: "agent", reason:
+                        "a workspace on this machine has cross-model review on, so a review's agent follows "
+                            + "the model family of the pull request's work session; send the review without an agent")
+                }
             }
         }
 

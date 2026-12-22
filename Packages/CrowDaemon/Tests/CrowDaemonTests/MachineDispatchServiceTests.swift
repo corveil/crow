@@ -400,6 +400,38 @@ struct MachineDispatchServiceTests {
         #expect(f.recorder.findCalls.value == 0)
     }
 
+    @Test func aReviewRunNamingItsAgentIsRefusedWhileCrossModelReviewCouldSwapIt() async throws {
+        let f = try fixture()
+        let configured = f.config.value.agentKind(for: .review).rawValue
+        f.recorder.results.value["start-review"] = ["session_id": .string(UUID().uuidString)]
+        func review(_ number: Int, agent: String?) -> [String: Any] {
+            Self.run(mode: "review", ticketURL: nil, prURL: "https://github.com/acme/widgets/pull/\(number)",
+                     agent: agent)
+        }
+        // Naming the agent the machine reviews with is fine on its own.
+        queue(f, review(3, agent: configured))
+        await pass(f)
+        #expect(f.recorder.methods() == ["start-review"])
+
+        // With cross-model review on, start-review may take the other family.
+        f.config.value.workspaces[1].crossModelReview = true
+        let named = queue(f, review(4, agent: configured))
+        f.advance(15)
+        await pass(f)
+        #expect(f.recorder.methods() == ["start-review"])
+        let error = try #require(f.corveil.completions[named]?["error"] as? String)
+        #expect(error.hasPrefix("refused by this machine (agent): a workspace on this machine has cross-model review on"))
+        // It doesn't name the workspace.
+        #expect(!error.contains("Other"))
+
+        // Without an agent, the review starts.
+        let unnamed = queue(f, review(5, agent: nil))
+        f.advance(15)
+        await pass(f)
+        #expect(f.recorder.methods() == ["start-review", "start-review"])
+        #expect(f.corveil.completions[unnamed]?["error"] == nil)
+    }
+
     @Test func aManagerRunStartsThroughCreateManagerWithItsAgent() async throws {
         let f = try fixture()
         let session = UUID()

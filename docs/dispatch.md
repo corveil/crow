@@ -93,7 +93,7 @@ Before claiming, crowd checks every run against this machine's own settings:
 | `requester` | `requested_by` isn't the user this machine's Corveil key belongs to (`/api/auth/whoami`). |
 | `workspace` | The workspace isn't allowlisted, isn't configured here, or isn't served by the Corveil gateway the run was queued on. Each gateway is one org's, so a run queued in one org never starts a session in a workspace on another org's gateway, even when it is pinned to this machine. |
 | `mode` | The mode is unknown or not allowlisted. |
-| `agent` | It names an agent that isn't installed or allowlisted, or names one for a work or review run (those start the agent this machine is configured for; a ticketless one starts Claude Code). |
+| `agent` | It names an agent that isn't installed or allowlisted, or names one for a work or review run (those start the agent this machine is configured for; a ticketless one starts Claude Code). A review run that names one is refused while a workspace here has cross-model review on, since the review can then take the other model family from the pull request's work session. |
 | `autonomy` | It carries an `autonomy` that isn't `full-send` or `full-stop`, carries one for a review or manager run, or carries one while the `session.autonomy` trial is off on this machine (the mode would be stored but do nothing). A merge mode is never dropped: the sender would get a session without it. |
 | `request` | The request doesn't fit the mode: work needs a `ticket_url`, or a `prompt` with a `repo` (`owner/repo`) for ticketless work; explore a `ticket_url`; review a `pr_url`; manager a `prompt`. |
 | `ticketless` | A ticketless work run, on a machine without the `threads.children` trial on, or with the SDK runtime off for work sessions: `spawn-child` needs both. |
@@ -233,6 +233,9 @@ an `op://` key that didn't resolve), the send is refused with the reason and
 nothing goes to Corveil. It then prints the run id, then waits (up to 15 minutes, `--wait-seconds`)
 and prints the session the machine started; `--no-wait` returns at once.
 `--host` takes a machine id, a label from `crow machines list`, or `auto`.
+An id or a label is looked up among the machines registered on the
+workspace's gateway, in any case, and the run is addressed to the id as
+Corveil registered it.
 `--mode` defaults from the URL; a `--prompt` with `--repo` is ticketless work,
 and a `--prompt` alone a Manager. `--autonomy` (`full-send` or `full-stop`)
 is for work and explore runs only. `crow dispatch` is local-only.
