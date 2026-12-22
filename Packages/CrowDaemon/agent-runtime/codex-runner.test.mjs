@@ -2911,4 +2911,20 @@ test('a form field\'s default is the answer that sends it, filled in only when i
   const said = describeCodexRequest('mcpServer/elicitation/request', { threadId: 't', turnId: 'T1', serverName: 'linear', mode: 'form',
     message: 'Tag it.', requestedSchema: broken });
   assert.equal(said.reason, 'Tag it.\nA field you leave unanswered gets its default: tags = ["a\\nb","c"].');
+  // A number with titled choices is picked by its title, as the card draws
+  // it, or by its value; a free number is still read as one (crow#1873 review).
+  const level = { type: 'object', properties: {
+    p: { type: 'integer', oneOf: [{ const: 1, title: 'Low' }, { const: 2, title: 'High' }], default: 2 },
+    n: { type: 'integer' } } };
+  assert.deepEqual(formQuestions(level).map((q) => [q.id, q.options.map((o) => o.label), q.default]),
+    [['p', ['Low', 'High'], ['High']], ['n', [], undefined]]);
+  assert.deepEqual(formContent(level, { p: 'Low', n: '3' }).content, { p: 1, n: 3 });
+  assert.deepEqual(formContent(level, { p: '2' }).content, { p: 2 });
+  assert.deepEqual(formContent(level, { p: 'Medium' }), { error: 'p: pick one of Low, High' });
+  assert.deepEqual(formContent(level, { n: 'x' }), { error: 'n: "x" isn\'t an integer' });
+  // A padded label is matched before a value it reads as: the choice picked
+  // is the one sent.
+  const padded = { type: 'object', properties: { p: { oneOf: [{ const: 1, title: ' x ' }, { const: 'x', title: 'Y' }] } } };
+  assert.deepEqual(formContent(padded, { p: ' x ' }).content, { p: 1 });
+  assert.deepEqual(formContent(padded, { p: 'Y' }).content, { p: 'x' });
 });

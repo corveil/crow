@@ -229,10 +229,13 @@ function fieldValue(key, field, answer) {
   const choices = fieldChoices(field);
   const pick = (s) => {
     if (!choices) return { value: s };
-    // An answer arrives trimmed: a label with spaces at its ends is matched
-    // trimmed too (crow#1873 review).
-    const c = choices.find((x) => x.label === s) || choices.find((x) => String(x.value) === s)
-      || choices.find((x) => typeof s === 'string' && String(x.label).trim() === s.trim());
+    // The card sends a label: matched as it is, then trimmed, since an answer
+    // arrives trimmed, and only then a value, which the CLI may give, so a
+    // padded label never lands on the choice whose value it reads as
+    // (crow#1873 review).
+    const c = choices.find((x) => x.label === s)
+      || choices.find((x) => typeof s === 'string' && String(x.label).trim() === s.trim())
+      || choices.find((x) => String(x.value) === s);
     return c ? { value: c.value } : { error: `${key}: pick one of ${choices.map((x) => x.label).join(', ')}` };
   };
   if (field.type === 'array') {
@@ -245,7 +248,9 @@ function fieldValue(key, field, answer) {
     return { value: out };
   }
   const s = answer[0];
-  if (field.type === 'number' || field.type === 'integer') {
+  // A number with choices is picked as any choice is, by its title
+  // (crow#1873 review); only a free one is read as a number.
+  if (!choices && (field.type === 'number' || field.type === 'integer')) {
     const n = Number(s);
     if (!Number.isFinite(n) || (field.type === 'integer' && !Number.isInteger(n))) return { error: `${key}: ${JSON.stringify(s)} isn't a${field.type === 'integer' ? 'n integer' : ' number'}` };
     return { value: n };

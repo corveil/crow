@@ -732,6 +732,24 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
       { error: 'answer owner: the form needs it' });
     eq('and repo keeps its default, not project\'s answer', formContent(Object.assign({}, named, { required: [] }), namedSent).content,
       { repo: 'crow', project: 'Apollo', team: 'Web' });
+
+    // A number with titled choices: the card's title reaches Codex as its
+    // number (crow#1873 review).
+    const level = { type: 'object', properties: { p: { type: 'integer', oneOf: [{ const: 1, title: 'Low' }, { const: 2, title: 'High' }] } } };
+    const vr = Object.assign({}, req, { request_id: base.request_id + '-level', created_at: '2026-12-22T03:47:16.000Z',
+      questions: formQuestions(level) });
+    delete vr.item_id;
+    live(T.stream(), ev(s, 'request.opened', vr));
+    T.flushFrames();
+    const levelCard = T.$('#agent-log .agent-approval[data-request="' + vr.request_id + '"]');
+    const low = [...levelCard.querySelectorAll('.agent-request-form-field[data-question="p"] input')].find((i) => i.value === 'Low');
+    low.checked = true;
+    low.dispatchEvent(new T.window.Event('change', { bubbles: true }));
+    T.click(levelCard.querySelector('[data-decision="accept"]'));
+    await settle();
+    const levelSent = T.called('approve').pop().params.answers;
+    eq('Approve sends the title picked, and Codex gets its number', [levelSent, formContent(level, levelSent).content],
+      [{ p: ['Low'] }, { p: 1 }]);
   }
 
   {
