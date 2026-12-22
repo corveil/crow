@@ -44,7 +44,7 @@ public enum WorkspaceRPC {
         "jira_site", "jira_project_key", "jira_jql", "jira_status_map",
         "custom_instructions", "review_instructions", "session_env",
         "always_include", "auto_review_repos", "exclude_review_repos", "merge_without_review_repos",
-        "self_review_repos", "full_send_repos", "cross_model_review",
+        "self_review_repos", "full_send_repos", "cross_model_review", "hold_merge_for_self_review",
         "review_blocking_severities", "upload_session_logs", "pr_update_strategy",
         "clear_always_include", "clear_auto_review_repos", "clear_exclude_review_repos",
         "clear_merge_without_review_repos", "clear_self_review_repos", "clear_full_send_repos", "clear_jira_status_map", "clear_session_env", "clear_review_blocking_severities",
@@ -444,6 +444,11 @@ public enum WorkspaceRPC {
             workspace.crossModelReview = crossModel
         }
 
+        // crow#1896: hold crow:merge on the merge gate in the self-review repos.
+        if let hold = try patchBool(params, "hold_merge_for_self_review") {
+            workspace.holdMergeForSelfReview = hold
+        }
+
         // Per-workspace PR update strategy (CROW-1544). Clearing removes the
         // override, so the workspace follows `autoRespond.prUpdateStrategy`
         // again; a value pins it. Strict on write: a typo is an error.
@@ -579,6 +584,7 @@ public enum WorkspaceRPC {
         object["review_blocking_severities_explicit"] = .bool(workspace.reviewBlockingSeverities != nil)
         object["upload_session_logs"] = .bool(workspace.uploadSessionLogs)
         object["cross_model_review"] = .bool(workspace.crossModelReview)
+        object["hold_merge_for_self_review"] = .bool(workspace.holdMergeForSelfReview)
         // Review round budgets (crow#1885): the stored value (null = Crow's
         // default) and the budget in force, which also applies the high-risk
         // floor (never below the standard budget). Nothing is in force, so the

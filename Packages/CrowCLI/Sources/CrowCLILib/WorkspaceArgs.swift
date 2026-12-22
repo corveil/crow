@@ -106,6 +106,10 @@ struct WorkspaceFieldArgs: ParsableArguments {
     @Flag(name: .customLong("clear-self-review-repos"), help: "Empty the self-review list")
     var clearSelfReviewRepos: Bool = false
 
+    @Option(name: .customLong("hold-merge-for-self-review"),
+            help: "Hold crow:merge in this workspace's self-review repos until the merge gate passes (checks and crow/review, or an approval), even when GitHub reports auto-merge allowed: true or false (default false)")
+    var holdMergeForSelfReview: Bool?
+
     @Option(name: .customLong("full-send-repo"), parsing: .singleValue,
             help: "Repo whose ticketless sessions default to full-send while the session.autonomy flag is on (repeatable; replaces the whole list)")
     var fullSendRepos: [String] = []
@@ -178,7 +182,7 @@ struct WorkspaceFieldArgs: ParsableArguments {
             || !alwaysInclude.isEmpty || !autoReviewRepos.isEmpty || !excludeReviewRepos.isEmpty
             || !mergeWithoutReviewRepos.isEmpty || !selfReviewRepos.isEmpty || !fullSendRepos.isEmpty
             || !sessionEnv.isEmpty || !reviewBlockingSeverities.isEmpty
-            || uploadSessionLogs != nil || crossModelReview != nil || prUpdateStrategy != nil
+            || uploadSessionLogs != nil || crossModelReview != nil || holdMergeForSelfReview != nil || prUpdateStrategy != nil
             || jiraStatusFlags.contains { $0.value != nil }
             || clearAlwaysInclude || clearAutoReviewRepos || clearExcludeReviewRepos
             || clearMergeWithoutReviewRepos || clearSelfReviewRepos || clearFullSendRepos
@@ -294,6 +298,9 @@ struct WorkspaceFieldArgs: ParsableArguments {
         }
         if let uploadSessionLogs { params["upload_session_logs"] = .bool(uploadSessionLogs) }
         if let crossModelReview { params["cross_model_review"] = .bool(crossModelReview) }
+        if let holdMergeForSelfReview {
+            params["hold_merge_for_self_review"] = .bool(holdMergeForSelfReview)
+        }
         if let prUpdateStrategy { params["pr_update_strategy"] = .string(prUpdateStrategy.rawValue) }
         if clearPRUpdateStrategy { params["clear_pr_update_strategy"] = .bool(true) }
         if let reviewRoundBudgetEnabled {

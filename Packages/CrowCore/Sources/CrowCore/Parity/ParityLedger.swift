@@ -1220,6 +1220,7 @@ public enum ParityLedger {
         .field("workspaces[].selfReviewRepos", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].fullSendRepos", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].crossModelReview", read: "workspace get", write: "workspace edit"),
+        .field("workspaces[].holdMergeForSelfReview", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].customInstructions", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].reviewInstructions", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].reviewBlockingSeverities", read: "workspace get", write: "workspace edit"),

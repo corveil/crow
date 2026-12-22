@@ -157,6 +157,7 @@ struct ParityGateTests {
                     selfReviewRepos: ["owner/repo"],
                     fullSendRepos: ["owner/repo"],
                     crossModelReview: true,
+                    holdMergeForSelfReview: true,
                     customInstructions: "probe",
                     reviewInstructions: "probe",
                     reviewBlockingSeverities: [.red],

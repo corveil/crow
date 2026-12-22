@@ -359,6 +359,22 @@ struct WorkspaceRPCSupportTests {
         #expect(target.jiraStatusMap == nil)
     }
 
+    /// crow#1896: a bool, off by default, echoed by `workspace get`.
+    @Test func applyPatchWritesHoldMergeForSelfReviewAndEchoesIt() throws {
+        var target = WorkspaceInfo(name: "rm")
+        #expect(WorkspaceRPC.hasAnyField(["hold_merge_for_self_review": .bool(false)]))
+        for value in [true, false] {
+            #expect(try WorkspaceRPC.applyPatch(["hold_merge_for_self_review": .bool(value)], to: &target))
+            #expect(target.holdMergeForSelfReview == value)
+            _ = try WorkspaceRPC.applyPatch(["custom_instructions": .string("\(value)")], to: &target)
+            let json = try #require(WorkspaceRPC.workspaceJSON(target).objectValue)
+            #expect(json["hold_merge_for_self_review"] == .bool(value))
+        }
+        #expect(throws: RPCError.self) {
+            _ = try WorkspaceRPC.applyPatch(["hold_merge_for_self_review": .string("true")], to: &target)
+        }
+    }
+
     // MARK: - Review round budgets (crow#1885)
 
     /// crow#1894: off by default, with null effective budgets; the stored

@@ -105,8 +105,9 @@ extension IssueTracker {
     /// The rules are the watcher's. It reads the repo's merge-without-review
     /// and self-review lists for a repo with GitHub's auto-merge off (its
     /// direct merge) and, with `session.autonomy` on, for every repo (a
-    /// full-send session's merge is held on this gate). The `crow:merge`
-    /// label is required, and a full-stop session's PR never passes. A
+    /// full-send session's merge is held on this gate). It also reads them
+    /// for a self-review repo whose workspace holds merges (crow#1896). The
+    /// `crow:merge` label is required, and a full-stop session's PR never passes. A
     /// full-send session's PR counts an approving latest review as the
     /// watcher's hold does (``MergeGateApproval/forMode(_:otherwise:)``).
     public func mergeGate(prURL: String) async throws -> MergeGateReport {
@@ -136,6 +137,7 @@ extension IssueTracker {
         // rule, so the verb that session is told to read uses it too.
         let approval = MergeGateApproval.forMode(resolution?.mode, otherwise: .decision)
         let rules = flagOn || snapshot.repoAutoMergeAllowed == false
+            || (config?.holdsMergeForSelfReview(repoSlug: slug) ?? false)
             ? MergeGateRules.forRepo(slug, config: config, approval: approval) : .approvedOnly
         let facts = MergeGateFacts(snapshot)
         let verdict = MergeGate.evaluate(

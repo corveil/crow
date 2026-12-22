@@ -75,7 +75,8 @@ extension AutoMergeController {
         /// The session is full-stop (crow#1817, `session.autonomy`): Crow
         /// never merges its PR, whatever its label says.
         case fullStop = "full-stop"
-        /// The session is full-send (crow#1817) and the PR doesn't pass the
+        /// The session is full-send (crow#1817), or the workspace holds merges
+        /// in its self-review repos (crow#1896), and the PR doesn't pass the
         /// merge gate yet, so Crow doesn't arm or attempt its merge. Re-checked
         /// every poll.
         case mergeGateHold = "merge-gate-hold"
@@ -115,10 +116,14 @@ extension AutoMergeController {
         /// `gateReasons` (crow#1817) is the merge gate's sentence for
         /// `.mergeGateHold`: what still holds a full-send session's merge.
         /// `optInCommand` also rides `.mergeGateHold` when only the missing
-        /// review holds a green full-send PR.
+        /// review holds a green full-send PR. `holdsForSelfReview` says the
+        /// hold, or the failed direct merge, comes from the workspace's
+        /// `holdMergeForSelfReview` (crow#1896), not from a full-send session
+        /// or a repo that forbids auto-merge.
         func state(
             repo: String, mergesWithoutReview: Bool = false, optInCommand: String? = nil,
-            selfReviewHold: SelfReviewState? = nil, gateReasons: String? = nil
+            selfReviewHold: SelfReviewState? = nil, gateReasons: String? = nil,
+            holdsForSelfReview: Bool = false
         ) -> AutoMergeState? {
             switch self {
             case .fullStop:
@@ -131,7 +136,10 @@ extension AutoMergeController {
                         + "full-send from its menu.",
                     permanent: false)
             case .mergeGateHold:
-                var message = "Full-send: Crow merges this PR once the merge gate passes. Waiting on: "
+                var message = (holdsForSelfReview
+                    ? "This workspace holds merges in its self-review repos: Crow merges this PR once "
+                        + "the merge gate passes. Waiting on: "
+                    : "Full-send: Crow merges this PR once the merge gate passes. Waiting on: ")
                     + (gateReasons ?? "the merge gate") + "."
                 if let optInCommand {
                     message += " To merge this repo's PRs without a review, run: \(optInCommand)"
@@ -209,9 +217,11 @@ extension AutoMergeController {
             case .directMergeFailed:
                 return AutoMergeState(
                     phase: .blocked, reason: rawValue,
-                    message: "\(repo.isEmpty ? "This repository" : repo) forbids GitHub "
-                        + "auto-merge and Crow's direct merge failed. Check the PR on GitHub — "
-                        + "Crow will not retry.",
+                    message: (holdsForSelfReview
+                        ? "Crow's direct merge of this PR failed. "
+                        : "\(repo.isEmpty ? "This repository" : repo) forbids GitHub "
+                            + "auto-merge and Crow's direct merge failed. ")
+                        + "Check the PR on GitHub — Crow will not retry.",
                     permanent: true)
             }
         }
@@ -441,6 +451,28 @@ extension AutoMergeController {
         let quotedWorkspace = workspace.contains(" ") ? "\"\(workspace)\"" : workspace
         return "crow workspace edit --workspace \(quotedWorkspace) "
             + repos.map { "--merge-without-review-repo \($0)" }.joined(separator: " ")
+    }
+
+    /// Why Crow merges a PR itself instead of arming GitHub auto-merge.
+    enum DirectMergeCause: Sendable, Equatable {
+        /// The repo has GitHub's "Allow auto-merge" off (#888).
+        case repoDisallowsAutoMerge
+        /// The session is full-send (crow#1817).
+        case fullSend
+        /// The workspace holds merges in its self-review repos (crow#1896).
+        case selfReviewHold
+
+        /// Whether the merge is pinned to the head the merge gate checked.
+        var pinsHead: Bool { self != .repoDisallowsAutoMerge }
+
+        /// Why a pinned merge was Crow's to make, for the log and the chip.
+        var pinnedReason: String {
+            switch self {
+            case .fullSend: "its session is full-send"
+            case .selfReviewHold: "its workspace holds merges in self-review repos"
+            case .repoDisallowsAutoMerge: "its repo disallows auto-merge"
+            }
+        }
     }
 
     /// Whether Crow should merge `pr` directly instead of enabling auto-merge,

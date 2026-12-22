@@ -63,6 +63,16 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
     /// its gateway is: the worktree path first, then the repo slug. Off (the
     /// default, and what an older config decodes to) changes nothing.
     public var crossModelReview: Bool
+    /// Hold `crow:merge` in Crow for this workspace's ``selfReviewRepos``
+    /// until the merge gate passes, whatever GitHub's `autoMergeAllowed` says
+    /// (crow#1896).
+    ///
+    /// Without it, a repo that reports auto-merge allowed gets
+    /// `gh pr merge --auto`, which merges at once when nothing is required, so
+    /// a PR can merge before its `crow/review` finishes. With it, the watcher
+    /// never arms auto-merge there: it merges the head the gate checked. Off
+    /// (the default, and what an older config decodes to) changes nothing.
+    public var holdMergeForSelfReview: Bool
     public var customInstructions: String? // free-text instructions appended to session prompts
     /// Standing guidance for this workspace's **review** sessions (CROW-1340),
     /// rendered into the `crow-review-pr` brief as a `Workspace Review
@@ -211,6 +221,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         selfReviewRepos: [String] = [],
         fullSendRepos: [String] = [],
         crossModelReview: Bool = false,
+        holdMergeForSelfReview: Bool = false,
         customInstructions: String? = nil,
         reviewInstructions: String? = nil,
         reviewBlockingSeverities: [ReviewSeverity]? = nil,
@@ -239,6 +250,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.selfReviewRepos = selfReviewRepos
         self.fullSendRepos = fullSendRepos
         self.crossModelReview = crossModelReview
+        self.holdMergeForSelfReview = holdMergeForSelfReview
         self.customInstructions = customInstructions
         self.reviewInstructions = reviewInstructions
         self.reviewBlockingSeverities = reviewBlockingSeverities.map(ReviewSeverity.canonicalize)
@@ -279,6 +291,10 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         // review agent reviews every PR. `try?`: a wrong-typed value reads as
         // off rather than failing the whole config.
         crossModelReview = (try? container.decodeIfPresent(Bool.self, forKey: .crossModelReview)) ?? false
+        // Absent in every config written before crow#1896: off. A wrong-typed
+        // value reads as off too.
+        holdMergeForSelfReview =
+            (try? container.decodeIfPresent(Bool.self, forKey: .holdMergeForSelfReview)) ?? false
         customInstructions = try container.decodeIfPresent(String.self, forKey: .customInstructions)
         // Blank → nil: the web form saves an emptied textarea as `""`, and that
         // must mean "unset", not "render an empty section" (CROW-1340).
@@ -347,7 +363,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case id, name, provider, cli, host, alwaysInclude, autoReviewRepos, excludeReviewRepos, customInstructions
         case reviewInstructions, reviewBlockingSeverities, mergeWithoutReviewRepos, selfReviewRepos, crossModelReview
-        case fullSendRepos
+        case fullSendRepos, holdMergeForSelfReview
         case reviewRoundBudgetEnabled, reviewRoundBudget, reviewHighRiskRoundBudget
         case taskProvider, jiraProjectKey, jiraJQL, jiraSite, jiraStatusMap, sessionEnv, uploadSessionLogs, gateway
         case prUpdateStrategy
