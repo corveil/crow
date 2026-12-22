@@ -178,6 +178,82 @@ const check = (name, cond) => {
     check('an old Claude Code is not marked bad', r['Claude Code'] && !r['Claude Code'].bad);
   }
 
+  // crow#1872: Codex beside Claude Code. The page re-derives crowd's ready,
+  // problem and warning rules for both harnesses, including the bundle's
+  // runner list (`bundle.harnesses`, null = claude only), so each state
+  // crowd can report is pinned here against what `runtime-status` says.
+  const RUNNER_REFUSAL = "This Crow's SDK runtime runner can't start codex (it runs claude).";
+  const NO_CLAUDE = 'Claude Code (`claude`) was not found. Install it, or point defaults.binaries at it.';
+  const OLD_CODEX = 'Codex 0.166.0 is older than 0.171.0, the oldest the Agent SDK runtime can start. Update Codex.';
+  const codexOk = { found: true, version: '0.171.0', ok: true, warning: null, problem: null };
+  const host = (over) => ({
+    ...READY,
+    bundle: { ...READY.bundle, codex_min: '0.171.0', harnesses: ['claude', 'codex'] },
+    codex: { found: false, version: null, ok: false, warning: null,
+      problem: 'Codex (`codex`) was not found. Install Codex 0.171.0 or newer, or point defaults.binaries at it.' },
+    harnesses: { claude: true, codex: false },
+    ...over,
+  });
+  async function show(payload) {
+    const { T, window } = load(() => payload);
+    await T.openSettings('experimental');
+    const state = () => window.document.querySelector('.st-runtime-state');
+    await settle(window, () => state() && state().textContent !== 'Checking…');
+    const warn = window.document.querySelector('.st-runtime-warn');
+    return { state: state().textContent, warn: warn.hidden ? '' : warn.textContent, r: rows(window) };
+  }
+
+  console.log('\nCodex installed, but the runner starts Claude only:');
+  {
+    const { state, warn, r } = await show(host({
+      bundle: { ...READY.bundle, codex_min: '0.171.0', harnesses: null },
+      codex: codexOk,
+    }));
+    check('still Ready: Claude Code runs', state === 'Ready');
+    check('the warning says the runner can\'t start Codex', warn === RUNNER_REFUSAL);
+    check('the Codex row is marked', r.Codex && r.Codex.text === '0.171.0' && r.Codex.bad);
+    check('the Claude Code row is not', r['Claude Code'] && !r['Claude Code'].bad);
+  }
+
+  console.log('\nNo Codex on the host:');
+  {
+    const { state, warn, r } = await show(host({}));
+    check('Ready', state === 'Ready');
+    check('no warning: a missing Codex is no problem beside Claude Code', warn === '');
+    check('the Codex row says not found, unmarked', r.Codex && r.Codex.text === 'not found' && !r.Codex.bad);
+  }
+
+  console.log('\nA Codex below the floor:');
+  {
+    const { state, warn, r } = await show(host({
+      codex: { found: true, version: '0.166.0', ok: false, warning: null, problem: OLD_CODEX },
+    }));
+    check('Ready: Claude Code runs', state === 'Ready');
+    check('the warning is Codex\'s problem', warn === OLD_CODEX);
+    check('the Codex row is marked', r.Codex && r.Codex.text === '0.166.0' && r.Codex.bad);
+  }
+
+  console.log('\nCodex and no Claude Code:');
+  {
+    const noClaude = { found: false, version: null, ok: false, warning: null, problem: NO_CLAUDE };
+    const { state, warn, r } = await show(host({
+      claude: noClaude, codex: codexOk, harnesses: { claude: false, codex: true },
+    }));
+    check('Ready: Codex runs', state === 'Ready');
+    check('no warning', warn === '');
+    check('the Claude Code row says not found, unmarked', r['Claude Code']
+      && r['Claude Code'].text === 'not found' && !r['Claude Code'].bad);
+    check('the Codex row is fine', r.Codex && r.Codex.text === '0.171.0' && !r.Codex.bad);
+
+    const stuck = await show(host({
+      bundle: { ...READY.bundle, harnesses: ['claude'] },
+      claude: noClaude, codex: codexOk, ready: false, harnesses: { claude: false, codex: false },
+    }));
+    check('with a runner that starts Claude only: Not ready, and both reasons',
+      stuck.state === 'Not ready: ' + NO_CLAUDE + ' ' + RUNNER_REFUSAL);
+    check('both rows are marked', stuck.r['Claude Code'].bad && stuck.r.Codex.bad);
+  }
+
   console.log('\nA failed RPC still reports something:');
   {
     const { T, window } = load(() => { throw new Error('boom'); });

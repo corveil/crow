@@ -47,8 +47,8 @@ import Foundation
 ///
 /// A Codex session's runner (crow#1872) starts from
 /// ``codexProcessEnvironment(sessionID:base:devRoot:)`` instead: the same
-/// removals, `CROW_SESSION_ID` and `CROW_ARTIFACTS_DIR`, and none of Claude's
-/// variables. Its gateway key goes in by
+/// removals, `CROW_SESSION_ID` and `CROW_ARTIFACTS_DIR`, and none of the
+/// variables crowd adds for Claude. Its gateway key goes in by
 /// ``applyCodexGateway(_:key:sessionID:crowVersion:)`` on the launch path.
 public enum AgentRuntimeEnvironment {
     /// The gateway's header block, which holds the key.
@@ -171,14 +171,18 @@ public enum AgentRuntimeEnvironment {
     /// here; a test pins the two together.
     public static let codexSecretVariables: [String] = [CodexGatewayArgs.keyEnvVar]
 
-    /// The environment of a Codex session's runner: the login-shell
-    /// environment with the parent-session, host-terminal and gateway
-    /// variables (Claude's and Codex's) removed, and `CROW_SESSION_ID` and
-    /// `CROW_ARTIFACTS_DIR`, as its terminal gets them. No OTEL variables
-    /// (Codex has no OTLP exporter Crow drives) and none of Claude's: no
-    /// `CLAUDE_CODE_ENTRYPOINT`, no `CLAUDE_CONFIG_DIR`, no `ANTHROPIC_*`.
-    /// `CODEX_HOME` is the login shell's, so the runner's Codex signs in as
-    /// the operator's terminal `codex` does.
+    /// The environment of a Codex session's runner: `base` (crowd's own
+    /// environment with the login shell's `PATH`, `ShellEnvironment.shared.env`)
+    /// with the parent-session, host-terminal and gateway variables (Claude's
+    /// and Codex's) removed, and `CROW_SESSION_ID` and `CROW_ARTIFACTS_DIR`,
+    /// as its terminal gets them. crowd adds no OTEL variables (Codex has no
+    /// OTLP exporter Crow drives) and none of the ones it adds for Claude
+    /// (`CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CONFIG_DIR`, the gateway's
+    /// `ANTHROPIC_*`); any other variable in `base` passes through, whatever
+    /// its name. `CODEX_HOME` is `base`'s, the folder
+    /// `prepareCodexRuntimeLaunch` writes trust, the hooks feature and the MCP
+    /// mirror to (`CodexHome.path`), so the runner's Codex reads what crowd
+    /// prepared.
     public static func codexProcessEnvironment(
         sessionID: UUID, base: [String: String], devRoot: String? = nil
     ) -> [String: String] {

@@ -46,7 +46,7 @@ func makeSessionHandlers(
     sessionService: SessionService?,
     autoRespond: AutoRespondCoordinator?,
     agentRuntime: (any AgentRuntimeControl)? = nil,
-    runnerHarnesses: @escaping @Sendable () -> [String] = { AgentRuntimeHarness.olderRunner }
+    sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil }
 ) -> [String: CommandRouter.Handler] {
     // The explicit annotation is load-bearing, not decoration: a large
     // dictionary of closures without a contextual type blows Swift's
@@ -102,24 +102,27 @@ func makeSessionHandlers(
             // Read once, off the main actor, as `list-sessions` does.
             let config = ConfigStore.loadConfig(devRoot: devRoot)
             let sdkRuntime = config?.sdkRuntime ?? SDKRuntimeSettings()
-            // What this Crow's runner starts (crow#1872), so neither the
-            // default nor an explicit `sdk` makes a session no runner can run.
-            let harnesses = runnerHarnesses()
             // The session `crow new-session` ran in (crow#1820): setup.sh's
             // caller is the Manager whose agent ran /crow-workspace.
             let caller = SessionLineage.callerID(params["from_session"]?.stringValue)
+            // Registry gate (CROW-593; #834), matching the app's new-session
+            // surface: honor the requested kind only if registered, else the
+            // configured default — no unregistered kind persists here either.
+            let agentKind = await MainActor.run {
+                AgentRegistry.shared.registeredKind(requestedAgentKind) ?? appState.agentKind(for: .work)
+            }
+            // Whether this host can start Codex on the SDK (crow#1872): its
+            // runner starts it and its `codex` passes. Asked only when it
+            // decides something, from the cached host check.
+            let host = sdkRuntime.enabled && SDKRuntimeSettings.needsHostCheck(agent: agentKind)
+                ? await sdkHost() : nil
             return try await MainActor.run {
-                // Registry gate (CROW-593; #834), matching the app's new-session
-                // surface: honor the requested kind only if registered, else the
-                // configured default — no unregistered kind persists here either.
-                let agentKind = AgentRegistry.shared.registeredKind(requestedAgentKind)
-                    ?? appState.agentKind(for: .work)
                 // Refused before anything is created: an explicit `sdk` the
                 // session can't run on never becomes a terminal session.
                 let runtime: AgentRuntime
                 do {
                     runtime = try sdkRuntime.newSessionRuntime(
-                        requested: requestedRuntime, kind: .work, agent: agentKind, runnerHarnesses: harnesses)
+                        requested: requestedRuntime, kind: .work, agent: agentKind, host: host)
                 } catch {
                     throw DaemonRPCError.applicationError(error.localizedDescription)
                 }

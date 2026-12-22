@@ -262,7 +262,7 @@ struct AgentRuntimeStatusTests {
 
     /// crow#1872 review: the build writes the runner's `--check` list into
     /// versions.json, and new-session and the host check read it from there.
-    @Test("versions.json's harnesses decode; a bundle that names none, or no bundle, runs Claude only")
+    @Test("versions.json's harnesses decode; a bundle that names none runs Claude only")
     func runnerHarnesses() throws {
         let json = AgentRuntimeBundleTests.versionsJSON
             .replacingOccurrences(of: "\"node_min\"", with: "\"harnesses\": [\"claude\", \"codex\"], \"node_min\"")
@@ -274,15 +274,13 @@ struct AgentRuntimeStatusTests {
         try json.write(to: dir.appendingPathComponent("versions.json"), atomically: true, encoding: .utf8)
         let loaded = AgentRuntimeBundle.load(directory: dir)
         #expect(try loaded.get().versions.harnesses == ["claude", "codex"])
-        #expect(AgentRuntimeBundle.runnerHarnesses(loaded) == ["claude", "codex"])
         let status = AgentRuntimeBundle.status(loaded)
         #expect(status.harnesses == ["claude", "codex"] && status.runs(.codex))
 
         let older = AgentRuntimeBundle(directory: dir, versions: Self.versions)
         #expect(older.versions.harnesses == nil)
-        #expect(AgentRuntimeBundle.runnerHarnesses(.success(older)) == ["claude"])
+        #expect(AgentRuntimeBundle.status(.success(older)).runnerHarnesses == ["claude"])
         #expect(!AgentRuntimeBundle.status(.success(older)).runs(.codex))
-        #expect(AgentRuntimeBundle.runnerHarnesses(.failure(.missing)) == ["claude"])
     }
 
     @Test("Codex beside Claude Code: checked within 20 s, reported in the log line and the payload")

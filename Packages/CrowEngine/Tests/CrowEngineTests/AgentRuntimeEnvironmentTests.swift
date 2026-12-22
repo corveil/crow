@@ -387,8 +387,10 @@ struct AgentRuntimeEnvironmentTests {
         #expect(env["CROW_SESSION_ID"] == session.id.uuidString)
         #expect(env["CROW_ARTIFACTS_DIR"] == ArtifactPaths.dir(sessionID: session.id).path)
         #expect(env["PATH"] == "/opt/homebrew/bin:/usr/bin")
-        // The login shell's Codex home: the runner's Codex signs in as the terminal's does.
+        // crowd's own Codex home (crow#1872 review): the folder launch prep
+        // writes to, resolved from the same base, is the one the runner reads.
         #expect(env["CODEX_HOME"] == "/Users/op/.codex-work")
+        #expect(CodexHome.path(environment: env) == CodexHome.path(environment: base))
         // No OTEL, no entrypoint, no Claude account, no Anthropic gateway.
         for key in Self.otelKeys + ["CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_AUTO_MODE_SERVER"] {
             #expect(env[key] == nil, "\(key)")

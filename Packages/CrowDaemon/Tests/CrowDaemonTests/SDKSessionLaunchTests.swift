@@ -46,11 +46,12 @@ struct SDKSessionLaunchTests {
     }
 
     @MainActor
-    /// `runnerHarnesses`: what this Crow's bundled runner starts (crow#1872).
-    /// The default is a runner built before Codex: Claude only.
+    /// `hostCheck`: this host's runtime check (crow#1872), which `new-session`
+    /// asks before it puts a Codex session on the SDK. None: no check, so
+    /// Codex stays in a terminal.
     private func harness(
         _ sdkRuntime: SDKRuntimeSettings?, defaultAgent: AgentKind = .claudeCode,
-        runnerHarnesses: [String] = AgentRuntimeHarness.olderRunner
+        hostCheck: AgentRuntimeStatusService? = nil
     ) throws -> Harness {
         AgentRegistry.shared.register(ClaudeCodeAgent())
         let appState = AppState()
@@ -58,11 +59,36 @@ struct SDKSessionLaunchTests {
         let store = JSONStore.temporary()
         let router = makeCommandRouter(
             appState: appState, store: store, git: GitManager(), devRoot: try devRoot(sdkRuntime), cockpit: nil,
-            runnerHarnesses: { runnerHarnesses })
+            agentRuntimeStatus: hostCheck)
         return Harness(appState: appState, store: store, router: router)
     }
 
     private static let on = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk])
+
+    /// A host check over a fake host (crow#1872 review): Node and Claude Code
+    /// pass, the bundle's runner starts `runs`, and `codex` reports
+    /// `codexVersion` (nil: not installed). Runs nothing.
+    private static func hostCheck(
+        runs: [String]? = ["claude", "codex"], codexVersion: String? = "0.171.0"
+    ) -> AgentRuntimeStatusService {
+        let bundle = AgentRuntimeBundle(
+            directory: URL(fileURLWithPath: "/crowd/agent-runtime"),
+            versions: AgentRuntimeVersions(
+                protocolVersion: AgentRuntimeBundle.protocolVersion, sdkVersion: "0.3.348",
+                claudeCodeVersion: "2.1.348", nodeMin: "18.14.0", harnesses: runs))
+        return AgentRuntimeStatusService(host: .init(
+            loadBundle: { .success(bundle) },
+            findNode: { "/usr/local/bin/node" },
+            findClaude: { "/usr/local/bin/claude" },
+            findCodex: { codexVersion == nil ? nil : "/usr/local/bin/codex" },
+            run: { binary, _, _ in
+                switch (binary as NSString).lastPathComponent {
+                case "node": return "v22.11.0\n"
+                case "codex": return "codex-cli \(codexVersion ?? "")\n"
+                default: return "2.1.348 (Claude Code)\n"
+                }
+            }), log: { _ in })
+    }
 
     @Test("an explicit runtime wins, and the result and the stored session carry it")
     func explicitRuntime() async throws {
@@ -86,21 +112,33 @@ struct SDKSessionLaunchTests {
         let claude = try await harness(Self.on)
         #expect(await claude.create([:]).result?["agent_runtime"] == .string("sdk"))
 
-        // A Codex work session takes the default (crow#1872) once this Crow's
-        // runner starts Codex (crow#1870)...
-        let codex = try await harness(Self.on, defaultAgent: .codex, runnerHarnesses: ["claude", "codex"])
+        // A Codex work session takes the default (crow#1872) when this host
+        // can start Codex on the SDK: the runner starts it (crow#1870) and
+        // its `codex` passes...
+        let codex = try await harness(Self.on, defaultAgent: .codex, hostCheck: Self.hostCheck())
         let codexSession = await codex.create([:])
         #expect(codexSession.error == nil)
         #expect(codexSession.result?["agent_kind"] == .string("codex"))
         #expect(codexSession.result?["agent_runtime"] == .string("sdk"))
 
-        // ...and stays in a terminal until then: the default never moves a
-        // session to a runtime this build can't start (crow#1872 review).
-        let olderRunner = try await harness(Self.on, defaultAgent: .codex)
-        let kept = await olderRunner.create([:])
-        #expect(kept.error == nil)
-        #expect(kept.result?["agent_kind"] == .string("codex"))
-        #expect(kept.result?["agent_runtime"] == .string("terminal"))
+        // ...and stays in a terminal otherwise: the default never moves a
+        // Codex session to a runtime that can't start it (crow#1872 review).
+        let held: [(String, AgentRuntimeStatusService?)] = [
+            ("a runner that starts Claude only", Self.hostCheck(runs: nil)),
+            ("a Codex below the floor", Self.hostCheck(codexVersion: "0.166.0")),
+            ("no Codex", Self.hostCheck(codexVersion: nil)),
+            ("no host check", nil),
+        ]
+        for (label, check) in held {
+            let h = try await harness(Self.on, defaultAgent: .codex, hostCheck: check)
+            let kept = await h.create([:])
+            #expect(kept.error == nil, "\(label)")
+            #expect(kept.result?["agent_kind"] == .string("codex"), "\(label)")
+            #expect(kept.result?["agent_runtime"] == .string("terminal"), "\(label)")
+        }
+        // Claude Code takes the default whatever the host check says.
+        let claudeOnOld = try await harness(Self.on, hostCheck: Self.hostCheck(runs: nil, codexVersion: "0.166.0"))
+        #expect(await claudeOnOld.create([:]).result?["agent_runtime"] == .string("sdk"))
 
         // Another agent falls back to the terminal instead of failing.
         let cursor = try await harness(Self.on, defaultAgent: .cursor)
@@ -138,7 +176,7 @@ struct SDKSessionLaunchTests {
     @Test("an explicit sdk with the Codex agent creates a Codex SDK work session")
     func explicitCodex() async throws {
         AgentRegistry.shared.register(OpenAICodexAgent())
-        let h = try await harness(SDKRuntimeSettings(enabled: true), runnerHarnesses: ["claude", "codex"])
+        let h = try await harness(SDKRuntimeSettings(enabled: true), hostCheck: Self.hostCheck())
         let response = await h.create(["runtime": .string("sdk"), "agent_kind": .string("codex")])
         #expect(response.error == nil)
         #expect(response.result?["agent_kind"] == .string("codex"))
@@ -148,19 +186,29 @@ struct SDKSessionLaunchTests {
         #expect(stored.agentKind == .codex && stored.agentRuntime == .sdk)
     }
 
-    /// crow#1872 review: with a runner that can't start Codex, an explicit
-    /// `--runtime sdk --agent codex` is refused before a session exists, so
-    /// setup.sh never leaves a session and worktree it can't start.
-    @Test("an explicit sdk with Codex is refused, and no session created, while the runner starts Claude only")
-    func explicitCodexRefusedByAnOlderRunner() async throws {
+    /// crow#1872 review: on a host that can't start Codex on the SDK, an
+    /// explicit `--runtime sdk --agent codex` is refused, with the host
+    /// check's reason, before a session exists.
+    @Test("an explicit sdk with Codex is refused, and no session created, when this host can't start Codex")
+    func explicitCodexRefusedByTheHost() async throws {
         AgentRegistry.shared.register(OpenAICodexAgent())
-        let h = try await harness(SDKRuntimeSettings(enabled: true))
-        let response = await h.create(["runtime": .string("sdk"), "agent_kind": .string("codex")])
-        #expect(response.error?.code == RPCErrorCode.applicationError)
-        #expect(response.error?.message
-            == "This Crow's SDK runtime runner can't start codex (it runs claude). Create the session with --runtime terminal.")
-        #expect(await h.sessions.isEmpty)
-        #expect(h.stored.isEmpty)
+        let cases: [(AgentRuntimeStatusService, String)] = [
+            (Self.hostCheck(runs: nil),
+             "The SDK runtime can't start codex here: This Crow's SDK runtime runner can't start codex (it runs claude). "
+                + "Create the session with --runtime terminal."),
+            (Self.hostCheck(codexVersion: "0.166.0"),
+             "The SDK runtime can't start codex here: Codex 0.166.0 is older than 0.171.0, the oldest the Agent SDK "
+                + "runtime can start. Update Codex. Create the session with --runtime terminal."),
+        ]
+        for (check, message) in cases {
+            let h = try await harness(SDKRuntimeSettings(enabled: true), hostCheck: check)
+            let response = await h.create(["runtime": .string("sdk"), "agent_kind": .string("codex")])
+            #expect(response.error?.code == RPCErrorCode.applicationError)
+            #expect(response.error?.message == message)
+            #expect(await h.sessions.isEmpty)
+            #expect(h.stored.isEmpty)
+        }
+        let h = try await harness(SDKRuntimeSettings(enabled: true), hostCheck: Self.hostCheck(runs: nil))
         // Claude Code is unaffected.
         let claude = await h.create(["runtime": .string("sdk"), "agent_kind": .string("claude-code")])
         #expect(claude.result?["agent_runtime"] == .string("sdk"))

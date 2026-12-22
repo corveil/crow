@@ -948,7 +948,6 @@ public enum CrowDaemon {
             agentRuntimeStatus: agentRuntimeStatus,
             claudeAuth: claudeAuth,
             agentRuntime: agentRuntimeSupervisor,
-            runnerHarnesses: { AgentRuntimeBundle.runnerHarnesses(AgentRuntimeBundle.load()) },
             agentEventStore: agentEventStore.store,
             reviewSerializer: reviewSerializer,
             httpHost: options.host,

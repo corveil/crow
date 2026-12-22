@@ -95,7 +95,11 @@ extension SessionService {
         ClaudeHookConfigWriter.writeGatewayEnv(dirPath: path, resolved: nil, toolEnvScriptPath: toolEnvScriptPath)
         let devRoot = ConfigStore.loadDevRoot()
         let mirror = devRoot.flatMap { ConfigStore.loadConfig(devRoot: $0) }?.defaults.mirrorClaudeMCPToCodex ?? true
-        let codexHome = CodexHome.path()
+        // The runner's own `CODEX_HOME` (its environment starts from
+        // `ShellEnvironment.shared.env`), so its Codex reads what this writes.
+        // That is crowd's own environment with only PATH replaced, so the
+        // launch gate's trust seed above (`CodexHome.path()`) lands there too.
+        let codexHome = CodexHome.path(environment: ShellEnvironment.shared.env)
         let added = CodexSharedSetup.install(devRoot: devRoot, codexHome: codexHome, mirrorClaudeMCP: mirror) { label, body in
             do {
                 try body()

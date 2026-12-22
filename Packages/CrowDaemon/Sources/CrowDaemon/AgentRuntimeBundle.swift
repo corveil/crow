@@ -132,13 +132,6 @@ struct AgentRuntimeBundle: Sendable, Equatable {
         load(directory: directory(env: env))
     }
 
-    /// The harnesses the runner of the bundle `loaded` starts (crow#1872),
-    /// for `new-session`'s runtime choice: its `versions.json` list, or what
-    /// every runner starts (Claude) when it names none or there is no bundle.
-    static func runnerHarnesses(_ loaded: Result<AgentRuntimeBundle, LoadError>) -> [String] {
-        AgentRuntimeHarness.runnerHarnesses(try? loaded.get().versions.harnesses)
-    }
-
     /// The bundle half of `agent-runtime-status`.
     static func status(_ loaded: Result<AgentRuntimeBundle, LoadError>) -> AgentRuntimeBundleStatus {
         switch loaded {

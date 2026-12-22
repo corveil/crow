@@ -1725,9 +1725,10 @@ import Testing
     let codex = AgentKind(rawValue: "codex")
     let cursor = AgentKind(rawValue: "cursor")
 
-    // No choice: the config default, for Claude Code and a Codex work session.
+    // No choice: the config default, for Claude Code and a Codex work session
+    // on a host that can start Codex (crow#1872 review).
     #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: .claudeCode) == .sdk)
-    #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: codex) == .sdk)
+    #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: codex, host: codexHost()) == .sdk)
     #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: cursor) == .terminal)
     #expect(try off.newSessionRuntime(requested: nil, kind: .work, agent: .claudeCode) == .terminal)
     #expect(try off.newSessionRuntime(requested: nil, kind: .work, agent: codex) == .terminal)
@@ -1748,7 +1749,7 @@ import Testing
     #expect(throws: SDKRuntimeSettings.Refusal.flagOff) {
         try off.newSessionRuntime(requested: .sdk, kind: .work, agent: .claudeCode)
     }
-    #expect(try on.newSessionRuntime(requested: .sdk, kind: .work, agent: codex) == .sdk)
+    #expect(try on.newSessionRuntime(requested: .sdk, kind: .work, agent: codex, host: codexHost()) == .sdk)
     #expect(throws: SDKRuntimeSettings.Refusal.flagOff) {
         try off.newSessionRuntime(requested: .sdk, kind: .work, agent: codex)
     }
@@ -1798,29 +1799,66 @@ import Testing
     #expect(AgentRuntimeHarness(agent: .codex) == .codex)
 }
 
-/// crow#1872 review: a Codex work session takes the SDK default, or an
-/// explicit `sdk`, only when this Crow's runner starts Codex. Until then the
-/// default keeps it in a terminal, and an explicit `sdk` is refused before
-/// anything is created. Claude Code is never held back.
-@Test func sdkRuntimeWaitsForARunnerThatStartsTheAgent() throws {
-    let on = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk])
-    let claudeOnly = ["claude"], both = ["claude", "codex"]
+/// A host check for ``SDKRuntimeSettings/newSessionRuntime(requested:kind:agent:host:)``:
+/// Node and Claude Code pass; `codex` and the runner's harness list as given.
+private func codexHost(
+    codex: AgentRuntimeComponentStatus = AgentRuntimeComponentStatus(found: true, version: "0.171.0", ok: true),
+    runs: [String]? = ["claude", "codex"]
+) -> AgentRuntimeStatus {
+    let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+    return AgentRuntimeStatus(
+        bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: runs),
+        node: ok, claude: ok, codex: codex)
+}
 
-    #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: .codex, runnerHarnesses: claudeOnly) == .terminal)
-    #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: .codex, runnerHarnesses: both) == .sdk)
-    #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: .claudeCode, runnerHarnesses: claudeOnly) == .sdk)
-    #expect(throws: SDKRuntimeSettings.Refusal.runnerLacksHarness(.codex, runs: claudeOnly)) {
-        try on.newSessionRuntime(requested: .sdk, kind: .work, agent: .codex, runnerHarnesses: claudeOnly)
+/// crow#1872 review: a Codex work session takes the SDK default, or an
+/// explicit `sdk`, only when this host can start Codex on the SDK: the
+/// runner starts it and the host's `codex` passes. Otherwise the default
+/// keeps it in a terminal, and an explicit `sdk` is refused, with the host
+/// check's reason, before anything is created. Claude Code isn't held back.
+@Test func sdkRuntimeWaitsForAHostThatStartsCodex() throws {
+    let on = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk])
+    let tooOld = AgentRuntimeHost.checkCodex(path: "/opt/codex", output: "codex-cli 0.166.0\n")
+    let runnerProblem = "This Crow's SDK runtime runner can't start codex (it runs claude)."
+
+    #expect(SDKRuntimeSettings.needsHostCheck(agent: .codex))
+    #expect(!SDKRuntimeSettings.needsHostCheck(agent: .claudeCode))
+    #expect(!SDKRuntimeSettings.needsHostCheck(agent: .cursor))
+
+    // A host that starts Codex: the default and an explicit sdk.
+    #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: .codex, host: codexHost()) == .sdk)
+    #expect(try on.newSessionRuntime(requested: .sdk, kind: .work, agent: .codex, host: codexHost()) == .sdk)
+
+    // A runner that starts Claude only, a Codex below the floor, or no
+    // check at all: the default stays in a terminal, an explicit sdk is refused.
+    let blocked: [(AgentRuntimeStatus?, [String])] = [
+        (codexHost(runs: nil), [runnerProblem]),
+        (codexHost(runs: ["claude"]), [runnerProblem]),
+        (codexHost(codex: tooOld), [try #require(tooOld.problem)]),
+        (nil, []),
+    ]
+    for (host, problems) in blocked {
+        #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: .codex, host: host) == .terminal)
+        #expect(throws: SDKRuntimeSettings.Refusal.hostCantStart(.codex, problems: problems)) {
+            try on.newSessionRuntime(requested: .sdk, kind: .work, agent: .codex, host: host)
+        }
+        #expect(try on.newSessionRuntime(requested: .terminal, kind: .work, agent: .codex, host: host) == .terminal)
+        // Claude Code isn't held back by the host check.
+        #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: .claudeCode, host: host) == .sdk)
     }
-    #expect(try on.newSessionRuntime(requested: .sdk, kind: .work, agent: .codex, runnerHarnesses: both) == .sdk)
-    #expect(try on.newSessionRuntime(requested: .terminal, kind: .work, agent: .codex, runnerHarnesses: claudeOnly) == .terminal)
-    // Nil: no runner check, for the callers that create Claude Code sessions only.
-    #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: .codex) == .sdk)
-    let message = SDKRuntimeSettings.Refusal.runnerLacksHarness(.codex, runs: claudeOnly).localizedDescription
-    #expect(message == "This Crow's SDK runtime runner can't start codex (it runs claude). Create the session with --runtime terminal.")
+
+    #expect(SDKRuntimeSettings.Refusal.hostCantStart(.codex, problems: [runnerProblem]).localizedDescription
+        == "The SDK runtime can't start codex here: This Crow's SDK runtime runner can't start codex (it runs claude). "
+            + "Create the session with --runtime terminal.")
+    #expect(SDKRuntimeSettings.Refusal.hostCantStart(.codex, problems: []).localizedDescription
+        == "The SDK runtime can't start codex here: this Crow hasn't checked its host yet. "
+            + "Create the session with --runtime terminal.")
     // The other refusals still come first.
     #expect(throws: SDKRuntimeSettings.Refusal.flagOff) {
-        try SDKRuntimeSettings().newSessionRuntime(requested: .sdk, kind: .work, agent: .codex, runnerHarnesses: claudeOnly)
+        try SDKRuntimeSettings().newSessionRuntime(requested: .sdk, kind: .work, agent: .codex, host: nil)
+    }
+    #expect(throws: SDKRuntimeSettings.Refusal.unsupportedAgentKind(.codex, .review)) {
+        try SDKRuntimeSettings(enabled: true).newSessionRuntime(requested: .sdk, kind: .review, agent: .codex, host: nil)
     }
 }
 

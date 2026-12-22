@@ -198,10 +198,10 @@ auto, as the terminal launch does. `setup.sh` refuses it at `parse_args`,
 before anything is created, when the agent kind (`--agent-kind`, else the
 config) is neither `claude-code` nor `codex`, or with `--agent-binary` /
 `--claude-binary`. `crow new-session` refuses it while the SDK runtime is off.
-While Crow's runner can't start Codex yet (crow#1870), `crow new-session`
-refuses an explicit `--runtime sdk` for Codex ("This Crow's SDK runtime runner
-can't start codex"), and the configured default keeps a Codex session in a
-terminal. For Codex, `crow start-agent` also refuses when the host's `codex` is
+While this host can't start Codex on the SDK (Crow's runner can't start it
+yet, crow#1870, or `codex` is missing or too old), `crow new-session` refuses
+an explicit `--runtime sdk` for Codex ("The SDK runtime can't start codex
+here"), and the configured default keeps a Codex session in a terminal. For Codex, `crow start-agent` also refuses when the host's `codex` is
 missing or older than the SDK runtime's floor; the message says which. Don't
 retry those as a terminal session; report the message to the user. An SDK session has no terminal, so
 remote control (`--rc`, Settings → Remote control) doesn't apply to it, and a
@@ -866,7 +866,7 @@ If `setup.sh` returns a JSON error (`"status": "error"`):
 | `launch_agent` — no registered worktree | `crow list-worktrees` was empty. Call `crow add-worktree` (the first worktree is primary even without `--primary`) and re-run setup with `--session-id`. Do not launch. |
 | `parse_args` — `--runtime sdk runs Claude Code and Codex only` / `takes no --agent-binary` | The SDK runtime runs Claude Code and Codex only, with Crow's configured binaries. Report it; don't retry as a terminal session unless the user asks. |
 | `new_session` — `The SDK runtime is off` | Report it: the user turns it on with `crow agents set --sdk-runtime true`. |
-| `new_session` — `This Crow's SDK runtime runner can't start codex` | This Crow can't run Codex on the SDK yet. Report it; the user can run Codex in a terminal (re-run with `--runtime terminal`, or without `--runtime`). Don't switch on your own. |
+| `new_session` — `The SDK runtime can't start codex here` | This host can't run Codex on the SDK; the message says why (the runner, or the host's `codex`). Report it; the user can run Codex in a terminal (re-run with `--runtime terminal`, or without `--runtime`). Don't switch on your own. |
 | `launch_agent` — crow start-agent failed | The SDK session exists but its agent didn't start, or started without its prompt. `message` names the step (the runner, or the first message). Retry with `crow start-agent --session <id> --prompt-file <prompt>`: it finishes the launch, waiting for the runner and sending the prompt once, even when the runner came up after the error. If the retry says the first message "wasn't sent again", the runner it went to was replaced and the prompt may already be in the conversation: don't resend it; tell the user to check the conversation. Report it if the retry fails too. Never fall back to `crow new-terminal` for an SDK session. |
 | `new_terminal` — crow new-terminal failed / could not create window | Session may not exist (check session_id), or tmux couldn't spawn a window under load |
 | `write_prompt` — prompt file not found | Verify prompt was written before calling setup.sh |
