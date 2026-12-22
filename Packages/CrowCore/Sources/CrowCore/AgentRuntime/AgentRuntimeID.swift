@@ -82,6 +82,23 @@ public enum AgentRuntimeID {
         "request:\(harness.rawValue):\(toolUseID)"
     }
 
+    /// One file of a change a harness makes to several files at once, which
+    /// Crow shows as one `file_change` call per file (Codex's `fileChange`,
+    /// crow#1873): the first file's call keeps the change's id, and the rest
+    /// add `#<index>`, from 1. A request about the change names the first
+    /// file's call and covers every file.
+    public static func file(_ firstFileItemID: String, index: Int) -> String {
+        index == 0 ? firstFileItemID : "\(firstFileItemID)#\(index)"
+    }
+
+    /// Whether `itemID` is a later file (`#<index>`, from 1) of the change
+    /// whose first file's call is `firstFileItemID`.
+    public static func isOtherFile(_ itemID: String, of firstFileItemID: String) -> Bool {
+        guard itemID.hasPrefix(firstFileItemID + "#") else { return false }
+        let index = itemID.dropFirst(firstFileItemID.count + 1)
+        return !index.isEmpty && !index.hasPrefix("0") && index.allSatisfy { ("0"..."9").contains($0) }
+    }
+
     /// Codex's forms (crow#1870), with the thread in every item id.
     public enum Codex {
         /// A Codex turn.
@@ -99,8 +116,7 @@ public enum AgentRuntimeID {
         /// file. The first (`index` 0) keeps the item's own id; the rest add
         /// `#<index>`, in the order Codex first named each path.
         public static func file(threadID: String, itemID: String, index: Int) -> String {
-            let base = item(threadID: threadID, itemID: itemID)
-            return index == 0 ? base : "\(base)#\(index)"
+            AgentRuntimeID.file(item(threadID: threadID, itemID: itemID), index: index)
         }
 
         /// The `todo_list` item of a turn's plan (`turn/plan/updated`).

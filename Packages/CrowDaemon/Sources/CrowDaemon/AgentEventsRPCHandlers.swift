@@ -155,11 +155,12 @@ enum AgentEventsRPC {
     /// above it that the page doesn't hold (crow#1732): a subagent's call is
     /// never in the main thread's page, and the view reads the call's input
     /// and its subagent from them. Room for them is kept whether or not the
-    /// page holds them, up to a quarter of the frame, a request's own call
-    /// before the calls above it. `usage_total` is what every turn of the
-    /// session used (crow#1873), on the newest page only: the SDK view's
-    /// header shows the session's tokens, and whether its harness reports a
-    /// cost, whatever page is loaded.
+    /// page holds them, up to a quarter of the frame: a request's own call
+    /// first, then the other files of a change split into one call per file
+    /// (crow#1873), then the calls above it. `usage_total` is `{tokens}`,
+    /// what every turn of the session used (crow#1873), on the newest page
+    /// only: the SDK view's header shows the session's tokens whatever page
+    /// is loaded.
     static func fit(_ snapshot: AgentSessionSnapshot, frameBytes: Int, keepOne: Bool) -> [String: JSONValue] {
         let items = snapshot.items.map(json)
         let sizes = items.map { encodedSize($0) + 1 }
@@ -183,22 +184,33 @@ enum AgentEventsRPC {
             "tasks": .array(snapshot.tasks.map(taskJSON)),
             "thread_id": snapshot.threadID.map { .string($0) } ?? .null,
             "request_items": .array([]),
-            "usage_total": snapshot.usageTotal.map(usageJSON) ?? .null,
+            "usage_total": snapshot.totalTokens.map { .object(["tokens": .int(Int($0))]) } ?? .null,
         ]
         // Counted in the envelope below, unless it alone would crowd out the
         // items.
         if let list = snapshot.taskList.map(json), encodedSize(list) <= frameBytes / 4 {
             shape["task_list"] = list
         }
-        // The newest first: a request's own call outranks its subagent's.
-        var carried: [AgentItemProjection] = []
+        // A request's own call, then its change's other files, then the calls
+        // above it, the newest first within each: a request's own call
+        // outranks its subagent's.
+        let own = Set(snapshot.openRequests.compactMap(\.itemID))
+        let rank = { (item: AgentItemProjection) -> Int in
+            let id = item.item.itemID
+            if own.contains(id) { return 0 }
+            return own.contains { AgentRuntimeID.isOtherFile(id, of: $0) } ? 1 : 2
+        }
+        let newestFirst = Array(snapshot.requestItems.reversed())
+        let ranked = (0...2).flatMap { r in newestFirst.filter { rank($0) == r } }
+        var chosen = Set<String>()
         var carriedBytes = 0
-        for item in snapshot.requestItems.reversed() {
+        for item in ranked {
             let size = encodedSize(json(item)) + 1
             guard carriedBytes + size <= frameBytes / 4 else { continue }
             carriedBytes += size
-            carried.insert(item, at: 0)
+            chosen.insert(item.item.itemID)
         }
+        let carried = snapshot.requestItems.filter { chosen.contains($0.item.itemID) }
         // The envelope around the snapshot: the response and subscribe fields.
         let overhead = encodedSize(.object(shape)) + carriedBytes + 512
         var first = 0
@@ -229,15 +241,6 @@ enum AgentEventsRPC {
             shape["before_ordinal"] = .int(Int(next))
         }
         return shape
-    }
-
-    /// A session's usage total: `{tokens, cost_reported, cost_missing}`.
-    static func usageJSON(_ usage: AgentSessionUsageTotal) -> JSONValue {
-        .object([
-            "tokens": .int(Int(usage.tokens)),
-            "cost_reported": .bool(usage.costReported),
-            "cost_missing": .bool(usage.costMissing),
-        ])
     }
 
     /// Any contract value as JSON.

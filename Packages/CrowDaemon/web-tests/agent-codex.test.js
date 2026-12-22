@@ -27,9 +27,13 @@ const { loadClientSource, WEB } = require('./load-client');
 //     mid-turn with neither, no attach button without images; and every
 //     other route the same: a paste anywhere on the page, the attach sink,
 //     Send now and Send next, a component's buttons;
-//   - the header: Tokens and Context, never "Est. cost", without `cost_usd`;
+//   - the header: Tokens and Context, never "Est. cost", for Codex from its
+//     first turn; Claude keeps the chip when its turns carry no cost;
 //     Tokens is the session's total (`usage_total`), whatever page is
 //     loaded, and no partial sum without one;
+//   - a change to several files: the card, the bar and the Inbox list
+//     every file one approval covers; an MCP tool's request names its
+//     server and lists what it asks;
 //   - one item read for two harnesses keeps a diff for each;
 //   - the runtime pill follows crowd's `runtime_switchable`.
 const epilogue = `
@@ -38,7 +42,8 @@ const epilogue = `
   sendAgentMessage: (o) => sendAgentMessage(o),
   agentComposerRender: () => agentComposerRender(),
   agentRequestTitle: (r, i, h) => agentRequestTitle(r, i, h),
-  agentRequestDetails: (r, i, h) => agentRequestDetails(r, i, h),
+  agentRequestDetails: (r, i, h, l) => agentRequestDetails(r, i, h, l),
+  inboxApprovalBody: (c, s, r, i, h, items) => inboxApprovalBody(c, s, r, i, h, items),
   agentTypedToolKind: (i, h) => agentTypedToolKind(i, h),
   agentFileDiff: (i, h) => agentFileDiff(i, h),
   agentComposerAddFiles: (f) => agentComposerAddFiles(f),
@@ -424,6 +429,12 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     const el = T.agentRequestDetails({ kind: 'mcp_elicitation', tool_name: 'linear', reason: 'Pick a team' }, null, h);
     eq('names the server and its message', [reqField(el.querySelector('.agent-request-field')), text(el.querySelector('.agent-request-reason'))],
       [['Server', 'linear'], 'Pick a team']);
+    // As #1900 sends one: the MCP tool's name, and what the server asks.
+    const asks = T.agentRequestDetails({ kind: 'mcp_elicitation', tool_name: 'mcp__linear__pick_team', reason: 'Pick a team',
+      questions: [{ id: 'team', header: 'Team', question: 'Which team?', multi_select: false,
+        options: [{ label: 'Platform' }, { label: 'Web' }, { label: 'Mobile' }] }] }, null, h);
+    eq('an MCP tool\'s request names its server, and lists what it asks', [...asks.querySelectorAll('.agent-request-field')].map(reqField),
+      [['Server', 'linear'], ['Team', 'Platform, Web, Mobile']]);
     const perm = T.agentRequestDetails({ kind: 'permission', tool_name: 'request_permissions' },
       { kind: 'tool_call', tool_name: 'request_permissions', tool_kind: 'other', input: { network: true } }, h);
     eq('a permission shows its input as JSON', JSON.parse(perm.querySelector('.agent-request-code').textContent), { network: true });
@@ -431,6 +442,49 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     eq('a permission about a command reads by the item\'s kind', t({ kind: 'permission', tool_name: 'shell' }, cmd), 'Command approval');
     eq('Codex has no plan card, whatever the tool is called', t({ kind: 'permission', tool_name: 'ExitPlanMode' }), 'Tool approval');
     eq('Claude\'s still does', T.agentRequestTitle({ kind: 'permission', tool_name: 'ExitPlanMode' }, null, 'claude'), 'Plan approval');
+  }
+
+  {
+    // A change to several files asks once, about the first file's call
+    // (Codex): the card, the bar and the Inbox show every file it covers
+    // (crow#1873 review).
+    const events = golden('codex-command');
+    const s = events[0].session_id;
+    const upto = events.findIndex((e) => e.type === 'turn.started');
+    const T = await open(events.slice(0, upto + 1));
+    const turn = events[upto].payload.turn_id;
+    const files = calls(golden('codex-multi-file-edit'), 'apply_patch')
+      .map((f) => Object.assign({}, f, { turn_id: turn, status: 'waiting', completed_at: null }));
+    const req = { request_id: 'request:codex:t:patch', item_id: files[0].item_id, turn_id: turn, kind: 'file_change',
+      status: 'pending', response_capability: { type: 'live', supports_feedback: true }, created_at: '2026-12-22T03:47:02.000Z',
+      tool_name: 'apply_patch', offered_decisions: ['accept', 'accept_for_session', 'decline', 'cancel'] };
+    for (const f of files) live(T.stream(), ev(s, 'item.upserted', f));
+    live(T.stream(), ev(s, 'request.opened', req));
+    T.flushFrames();
+    const filesOf = (node) => [...node.querySelectorAll('.agent-request-file .agent-request-field')]
+      .map(reqField).filter(([label]) => label === 'File' || label === 'Change');
+    const all = [['File', ROOT + '/NOTES.old'], ['Change', 'Delete the file'], ['File', ROOT + '/src/routes.ts'],
+      ['File', ROOT + '/src/slug.ts'], ['Change', 'Create the file']];
+    const card = T.$('#agent-log .agent-approval[data-request="request:codex:t:patch"]');
+    eq('the card says one approval covers three files', reqField(card.querySelector('.agent-request-body > .agent-request-field')),
+      ['Files', '3, one approval for all of them']);
+    eq('and lists each, with what happens to it', filesOf(card), all);
+    eq('with each file\'s diff', [card.querySelectorAll('.agent-request-file .agent-diff').length,
+      card.querySelectorAll('.agent-diff-line.add').length, card.querySelectorAll('.agent-diff-line.del').length], [3, 3, 4]);
+    eq('the bar names every file', text(T.$('#agent-request-bar .agent-request-summary')),
+      '3 files: NOTES.old, src/routes.ts, src/slug.ts');
+    // The Inbox, from the calls the snapshot carried beside the request.
+    const inbox = T.doc.createElement('div');
+    T.inboxApprovalBody(inbox, T.sessions[0], req, files[0], 'codex', new Map(files.map((f) => [f.item_id, f])));
+    eq('the Inbox card lists every file too', filesOf(inbox), all);
+    // A later file arriving redraws the card.
+    const fourth = Object.assign({}, files[2], { item_id: files[0].item_id + '#3',
+      input: Object.assign({}, files[2].input, { file_path: ROOT + '/src/extra.ts' }), result: null });
+    live(T.stream(), ev(s, 'item.upserted', fourth));
+    T.flushFrames();
+    const again = T.$('#agent-log .agent-approval[data-request="request:codex:t:patch"]');
+    eq('a file that comes later joins it', reqField(again.querySelector('.agent-request-body > .agent-request-field')),
+      ['Files', '4, one approval for all of them']);
   }
 
   // -------------------------------------------------------------------------
@@ -562,7 +616,7 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     const T = await open(events);
     const s = T.sessions[0];
     const usage = T.agentSessionUsage(s.id);
-    eq('Codex\'s turns report no cost', [usage.costReported, usage.costMissing], [false, true]);
+    check('Codex reports no cost', usage.noCost === true);
     const root = T.doc.createElement('div');
     T.renderSessionAnalyticsStrip(s, root);
     const chips = [...root.querySelectorAll('.score-chip')]
@@ -591,6 +645,44 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     eq('and its view knows its harness', T.agentView.harness, 'claude');
   }
   {
+    // A Claude session resumed from the terminal: its live turns can carry
+    // no cost (the runner leaves it out of a resumed query's first result),
+    // and it keeps its chip all the same (crow#1873 review).
+    const events = golden('command-output').map((e) => (e.type === 'turn.completed'
+      ? Object.assign({}, e, { payload: Object.assign({}, e.payload, { cost_usd: undefined }) }) : e));
+    check('the replay\'s turns carry no cost', events.every((e) => e.type !== 'turn.completed' || e.payload.cost_usd === undefined));
+    const T = load(events[0].session_id, { agent_kind: 'claude-code', runtime_switchable: true });
+    await T.selectSession(events[0].session_id);
+    await settle();
+    replay(T.stream(), events);
+    T.flushFrames();
+    const s = T.sessions[0];
+    T.live = { [s.id]: { analytics: { totalCost: 12.34, totalTokens: 29750, toolCallCount: 2, activeTimeSeconds: 8 } } };
+    const root = T.doc.createElement('div');
+    T.renderSessionAnalyticsStrip(s, root);
+    check('a resumed Claude session keeps Est. cost', /Est\. cost\s*\$12\.34/.test(text(root)));
+    // The same from a snapshot whose turns carry none.
+    snapshot(T.stream(), { items: [], turns: [{ turn_id: 'turn:claude:r1', status: 'completed', ordinal: 1,
+      usage: { total_input_tokens: 900, output_tokens: 10 }, duration_ms: 500 }], open_requests: [], tasks: [],
+    has_more_before: true, before_ordinal: 9, snapshot_session_seq: 99, thread_id: 'main',
+    status: { harness: 'claude' }, usage_total: { tokens: 29750 } });
+    const root2 = T.doc.createElement('div');
+    T.renderSessionAnalyticsStrip(s, root2);
+    check('and from a snapshot', /Est\. cost\s*\$12\.34/.test(text(root2)));
+  }
+  {
+    // A Codex session in its first turn, before any turn ended: never a
+    // cost chip, though analytics has a figure.
+    const events = golden('codex-command');
+    const upto = events.findIndex((e) => e.type === 'turn.started');
+    const T = await open(events.slice(0, upto + 1));
+    const s = T.sessions[0];
+    T.live = { [s.id]: { analytics: { totalCost: 0, totalTokens: 0, toolCallCount: 0, activeTimeSeconds: 2 } } };
+    const root = T.doc.createElement('div');
+    T.renderSessionAnalyticsStrip(s, root);
+    check('a Codex session\'s first turn shows no Est. cost', !/Est\. cost/.test(text(root)) && /Tokens/.test(text(root)));
+  }
+  {
     // A long session opens on its newest page: Tokens is the session's
     // total, whatever page is loaded (crow#1873 review).
     const id = 'C0DEC0DE-0000-4000-8000-000000001873';
@@ -614,7 +706,7 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     T.server['get-agent-snapshot'] = () => older;
     await T.selectSession(id);
     await settle();
-    snapshot(T.stream(), newest({ tokens: 6600, cost_reported: false, cost_missing: true }));
+    snapshot(T.stream(), newest({ tokens: 6600 }));
     eq('a page of the newest turn reads the session\'s total', T.agentSessionUsage(id).tokens, 6600);
     eq('and the header shows it', tokensChip(T), '6.6K');
     live(T.stream(), ev(id, 'turn.started', { turn_id: 'turn:codex:4', status: 'running' }));
@@ -626,7 +718,7 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     eq('paging back fetched the older turns', T.called('get-agent-snapshot').length, 1);
     check('and holds them', T.agentView.turns.has('turn:codex:1'));
     eq('which the total already counts', T.agentSessionUsage(id).tokens, 11000);
-    snapshot(T.stream(), Object.assign(newest({ tokens: 11000, cost_reported: false, cost_missing: true }),
+    snapshot(T.stream(), Object.assign(newest({ tokens: 11000 }),
       { items: [itemRow(4)], turns: [turnRow(4, 4000, 400)], snapshot_session_seq: 40 }));
     eq('a later snapshot\'s total replaces it', T.agentSessionUsage(id).tokens, 11000);
 

@@ -84,7 +84,9 @@ public enum AgentToolKind: AgentRuntimeOpenEnum {
     case fileRead
     /// Writes or edits files (Claude's `Edit`, `Write`, `MultiEdit`,
     /// `NotebookEdit`; Codex's file change). A change to several files is
-    /// one `file_change` item per file, each with its own `result`.
+    /// one `file_change` item per file, each with its own `result`, named as
+    /// `AgentRuntimeID.file` says: a request about the change names the first
+    /// file's item and covers them all.
     case fileChange
     case search
     case web

@@ -229,7 +229,7 @@ function inboxEntries() {
       if (inboxSettled.has(req.request_id) || (gone && gone.has(req.request_id))) continue;
       if (agentIsQuestion(req) && !inboxQuestionAnswerable(req)) continue;
       list.push({ session: s, request: req, item: held.items.get(req.item_id) || null, created_at: req.created_at,
-        harness: held.harness || agentHarnessForSession(s.id) });
+        harness: held.harness || agentHarnessForSession(s.id), items: held.items });
     }
   }
   for (const run of inboxDispatchRuns()) {
@@ -455,7 +455,10 @@ function inboxCardSig(entry) {
   const id = req.request_id;
   const item = entry.item;
   const draft = agentQuestionDrafts.get(id);
+  // Every file a change's approval covers (crow#1873), as the card lists them.
+  const files = item && entry.items ? agentRequestFiles(item, (fid) => entry.items.get(fid) || null) : [];
   return JSON.stringify(base.concat([req, item ? [item.item_id, item.status, item.tool_name] : null,
+    files.map((f) => [f.item_id, f.status]),
     agentResponding.has(id), agentRequestErrors.get(id) || '', (draft && draft.picks) || {}]));
 }
 
@@ -514,7 +517,7 @@ function inboxCard(entry) {
   } else if (agentIsQuestion(req)) {
     inboxQuestionBody(card, s, req);
   } else {
-    inboxApprovalBody(card, s, req, entry.item, entry.harness);
+    inboxApprovalBody(card, s, req, entry.item, entry.harness, entry.items);
   }
   return card;
 }
@@ -533,9 +536,11 @@ function inboxPendingBody(entry) {
   return body;
 }
 
-// The whole request, as its row in the timeline shows it.
-function inboxApprovalBody(card, s, req, item, harness) {
-  card.appendChild(agentRequestDetails(req, item, harness));
+// The whole request, as its row in the timeline shows it: every file of a
+// change it covers too (crow#1873), from the calls the snapshot carried
+// (`items`).
+function inboxApprovalBody(card, s, req, item, harness, items) {
+  card.appendChild(agentRequestDetails(req, item, harness, (id) => (items && items.get(id)) || null));
   if (!agentRequestLive(req)) {
     card.appendChild(el('div', 'inbox-note',
       'The agent process is gone. Open the session to stop or restart the run.'));

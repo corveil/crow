@@ -862,10 +862,10 @@ import Testing
         return events.enumerated().map { AgentEventInput(eventID: "crowd:usage:\($0.offset)", event: $0.element) }
     }
 
-    /// crow#1873: the newest page carries what every turn used, not just the
-    /// page's turns, so the SDK view's header shows the session's tokens
-    /// whatever page is loaded. An older page leaves it out.
-    @Test func theNewestPageCarriesEveryTurnsUsage() async throws {
+    /// crow#1873: the newest page carries the tokens every turn used, not
+    /// just the page's turns, so the SDK view's header shows the session's
+    /// tokens whatever page is loaded. An older page leaves it out.
+    @Test func theNewestPageCarriesEveryTurnsTokens() async throws {
         let store = try AgentEventStore.inMemory()
         try await store.append(session: Self.session, events: Self.usageTurns(Self.session, [
             (.completed, (1_000, 100), 0.02, false),
@@ -875,19 +875,16 @@ import Testing
         let newest = try await store.snapshot(session: Self.session, itemLimit: 2)
         #expect(newest.hasMoreBefore)
         #expect(newest.turns.map(\.turnID) == ["turn:3"])
-        #expect(newest.usageTotal == AgentSessionUsageTotal(tokens: 6_600, costReported: true, costMissing: true))
+        #expect(newest.totalTokens == 6_600)
         let older = try await store.snapshot(session: Self.session, itemLimit: 2, beforeOrdinal: newest.items[0].ordinal)
-        #expect(older.usageTotal == nil)
-        // A subagent's thread's newest page carries it too: turns are the
-        // session's.
-        #expect(try await store.snapshot(session: Self.session, thread: nil, itemLimit: 1).usageTotal?.tokens == 6_600)
+        #expect(older.totalTokens == nil)
+        // A page of every thread carries it too: turns are the session's.
+        #expect(try await store.snapshot(session: Self.session, thread: nil, itemLimit: 1).totalTokens == 6_600)
     }
 
-    /// crow#1873: only a completed turn of this session's own with usage and
-    /// no cost says the harness reports none. One read back from the
-    /// transcript, one stopped or failed (Claude's can lack a cost), and one
-    /// still running don't.
-    @Test func aTurnWithoutACostCountsAsMissingOnlyWhenItCompletedHere() async throws {
+    /// crow#1873: every turn counts, however it ended or wherever it came
+    /// from; a turn still running has reported nothing yet.
+    @Test func everyTurnCountsTowardTheTokens() async throws {
         let store = try AgentEventStore.inMemory()
         try await store.append(session: Self.session, events: Self.usageTurns(Self.session, [
             (.completed, (1_000, 100), nil, true),
@@ -895,11 +892,44 @@ import Testing
             (.failed, (3_000, 300), nil, false),
             (.running, nil, nil, false),
         ]))
-        let snapshot = try await store.snapshot(session: Self.session)
-        #expect(snapshot.usageTotal == AgentSessionUsageTotal(tokens: 6_600, costReported: false, costMissing: false))
+        #expect(try await store.snapshot(session: Self.session).totalTokens == 6_600)
+        #expect(try await store.snapshot(session: UUID()).totalTokens == 0)
+    }
 
-        let empty = try await store.snapshot(session: UUID())
-        #expect(empty.usageTotal == AgentSessionUsageTotal(tokens: 0, costReported: false, costMissing: false))
+    /// crow#1873: a change to several files is one call per file, and a
+    /// request about it names the first file's call (Codex). The newest page
+    /// carries every file's call with it, wherever they sit, so the approval
+    /// shows each file it covers; not the next change's files, nor a file of
+    /// another turn.
+    @Test func aRequestAboutAChangeCarriesEveryFileOfIt() async throws {
+        let store = try AgentEventStore.inMemory()
+        let at = "2026-12-22T18:00:00.000Z"
+        let base = AgentRuntimeID.Codex.item(threadID: "th", itemID: "call_patch")
+        func file(_ index: Int, turn: String = "turn:codex:t1", path: String) -> AgentRuntimeEvent {
+            AgentRuntimeEvent(sessionID: Self.session, at: at, body: .itemUpserted(AgentRuntimeItem(
+                itemID: AgentRuntimeID.file(base, index: index), turnID: turn, kind: .toolCall, status: .waiting,
+                toolName: "apply_patch", toolKind: .fileChange,
+                input: .object(["file_path": .string(path), "kind": .string("update")]))))
+        }
+        let request = AgentRuntimeRequest(
+            requestID: AgentRuntimeID.Codex.request(threadID: "th", itemID: "call_patch"), itemID: base,
+            turnID: "turn:codex:t1", kind: .fileChange, status: .pending,
+            responseCapability: .live(supportsFeedback: true), createdAt: at, toolName: "apply_patch")
+        var events = [
+            AgentRuntimeEvent(sessionID: Self.session, at: at, body: .turnStarted(
+                AgentRuntimeTurnStarted(turnID: "turn:codex:t1", status: .running))),
+            file(0, path: "/w/NOTES.old"), file(1, path: "/w/src/routes.ts"), file(2, path: "/w/src/slug.ts"),
+            // A fourth file's id in another turn isn't this change's.
+            file(3, turn: "turn:codex:t2", path: "/w/elsewhere.ts"),
+            AgentRuntimeEvent(sessionID: Self.session, at: at, body: .requestOpened(request)),
+        ]
+        events += (1...3).map { n in
+            AgentRuntimeEvent(sessionID: Self.session, at: at, body: .itemUpserted(AgentRuntimeItem(
+                itemID: "reply:\(n)", turnID: "turn:codex:t1", kind: .assistantMessage, status: .completed, text: "\(n)")))
+        }
+        try await store.append(session: Self.session, events: Self.inputs(events, prefix: "patch"))
+        let newest = try await store.snapshot(session: Self.session, itemLimit: 1)
+        #expect(newest.requestItems.map(\.item.itemID) == [base, "\(base)#1", "\(base)#2"])
     }
 
     /// crow#1732: a subagent's thread pages back on its own, newest first,

@@ -163,7 +163,7 @@ function newAgentViewState(sessionId) {
     // a runner has started the conversation.
     harness: null,
     capabilities: null,
-    // The snapshot's `usage_total` ({ tokens, costReported, costMissing }),
+    // The snapshot's `usage_total` ({ tokens }),
     // and turn_id → the tokens it counted that turn at (crow#1873,
     // `agentSessionUsage`). Null from a crowd that sends none.
     usageTotal: null,
@@ -211,11 +211,17 @@ function agentCan(view, group, flag) {
   return !(g && g[flag] === false);
 }
 
+// Harnesses whose turns never carry `cost_usd` (crow#1873): Codex reports
+// tokens only, so the header shows no estimated cost for it. Any other
+// harness keeps the chip whatever its turns carry: Claude leaves the cost
+// out of a resumed query's first result on purpose (runtime-events.mjs), so
+// a missing cost says nothing about Claude.
+const AGENT_HARNESSES_WITHOUT_COST = new Set(['codex']);
+
 // The open SDK session's runtime usage, for the header (session-header.js):
-// { tokens, context: { used_tokens, window_tokens } | null, costReported,
-// costMissing }. `costReported`: a turn carried `cost_usd`. `costMissing`: a
-// turn completed with usage and no `cost_usd`, as Codex's do (one stopped or
-// failed can lack it from Claude too, so only `completed` counts). Null
+// { tokens, context: { used_tokens, window_tokens } | null, noCost }.
+// `noCost`: the session's harness reports no cost (by the harness, which the
+// view knows before any turn ends, never by what the turns held carry). Null
 // unless the view is open on the session and synced.
 //
 // `tokens` is the whole session's, whatever page of turns is loaded: the
@@ -229,13 +235,7 @@ function agentSessionUsage(sessionId) {
   if (!view || view.sessionId !== sessionId || !view.synced) return null;
   const base = view.usageTotal;
   let tokens = base ? base.tokens : 0;
-  let costReported = !!(base && base.costReported);
-  let costMissing = !!(base && base.costMissing);
-  for (const [id, t] of view.turns) {
-    tokens += base ? agentUsageDelta(view, id, t) : agentTurnTokens(t);
-    if (typeof t.cost_usd === 'number') costReported = true;
-    else if (t.usage && !t.imported && t.status === 'completed') costMissing = true;
-  }
+  for (const [id, t] of view.turns) tokens += base ? agentUsageDelta(view, id, t) : agentTurnTokens(t);
   if (!base) {
     // No snapshot means the stream replayed from the session's start; a
     // snapshot's page with older items left means part of it.
@@ -249,7 +249,7 @@ function agentSessionUsage(sessionId) {
   const context = ctx && typeof ctx.used_tokens === 'number'
     ? { used_tokens: ctx.used_tokens, window_tokens: typeof ctx.window_tokens === 'number' ? ctx.window_tokens : null }
     : null;
-  return { tokens, context, costReported, costMissing };
+  return { tokens, context, noCost: AGENT_HARNESSES_WITHOUT_COST.has(agentHarnessForSession(sessionId)) };
 }
 
 // What a turn used: its input and output tokens, 0 before it reports usage.
@@ -271,8 +271,7 @@ function agentUsageDelta(view, id, t) {
 // session used up to it. The turns held now are all in it, as they stand.
 function agentTakeUsageTotal(view, total) {
   view.usageTotal = total && typeof total === 'object' && typeof total.tokens === 'number'
-    ? { tokens: total.tokens, costReported: total.cost_reported === true, costMissing: total.cost_missing === true }
-    : null;
+    ? { tokens: total.tokens } : null;
   view.usageCounted = new Map();
   for (const [id, t] of view.turns) view.usageCounted.set(id, agentTurnTokens(t));
 }
@@ -462,10 +461,8 @@ function agentTurnFromRow(t) {
     started_at: t.started_at || null, ended_at: t.ended_at || null,
     duration_ms: typeof t.duration_ms === 'number' ? t.duration_ms : null, failure: t.failure || null,
     imported: t.imported === true, cause: t.cause || null,
-    // What the turn used, and its cost when the harness reports one: the
-    // header's tokens and cost read them (crow#1873).
+    // What the turn used: the header's tokens read it (crow#1873).
     usage: t.usage && typeof t.usage === 'object' ? t.usage : null,
-    cost_usd: typeof t.cost_usd === 'number' ? t.cost_usd : null,
   };
 }
 
@@ -638,7 +635,6 @@ function agentOnEvent(view, event, stream) {
         status: p.status || 'completed', ended_at: event.at || null,
         duration_ms: typeof p.duration_ms === 'number' ? p.duration_ms : null, failure: p.failure || null,
         usage: p.usage && typeof p.usage === 'object' ? p.usage : null,
-        cost_usd: typeof p.cost_usd === 'number' ? p.cost_usd : null,
       };
       if (p.cause) patch.cause = p.cause;
       agentSetTurn(view, p.turn_id, patch);

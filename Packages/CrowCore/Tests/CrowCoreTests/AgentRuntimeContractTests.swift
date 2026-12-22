@@ -431,6 +431,20 @@ import Testing
         #expect(Codex.turn(turnID: turn) != AgentRuntimeID.turn(userMessageUUID: turn))
     }
 
+    /// crow#1873: a change's later files add `#<index>` to the first file's
+    /// id, and only those read as its other files.
+    @Test func aChangesOtherFilesAreNamedFromItsFirst() {
+        let first = AgentRuntimeID.Codex.item(threadID: "th", itemID: "call_patch")
+        #expect(AgentRuntimeID.file(first, index: 0) == first)
+        #expect(AgentRuntimeID.file(first, index: 12) == "\(first)#12")
+        #expect(AgentRuntimeID.isOtherFile("\(first)#1", of: first))
+        #expect(AgentRuntimeID.isOtherFile("\(first)#12", of: first))
+        for id in [first, "\(first)#0", "\(first)#01", "\(first)#", "\(first)#todo_list", "\(first)#1x",
+                   "\(first)x#1", AgentRuntimeID.todoList(toolUseID: "call_patch")] {
+            #expect(!AgentRuntimeID.isOtherFile(id, of: first), "\(id)")
+        }
+    }
+
     @Test func fixtureIdsAreTheDerivedIds() throws {
         // The approval scenario's ids are exactly what AgentRuntimeID builds.
         let events = try Self.events("approval-always-allow")

@@ -620,6 +620,11 @@ div.agent-row.agent-row-flat { padding: 0; }
   max-height: 240px; overflow: auto;
 }
 .agent-request-desc { color: var(--text-secondary); overflow-wrap: anywhere; }
+/* One file of a change to several, each with its own diff (crow#1873). */
+.agent-request-file {
+  display: flex; flex-direction: column; gap: 6px; min-width: 0;
+  border-top: 1px solid var(--border-subtle); padding-top: 6px;
+}
 .agent-request-reason {
   font-size: 12px; color: var(--text-secondary);
   border-left: 3px solid var(--border-strong); padding-left: 8px;

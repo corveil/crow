@@ -284,8 +284,28 @@ function agentRequestEntries(view, entries) {
   });
 }
 
-// One line of what a request asks to do. `harness` as for agentToolReader.
-function agentRequestSummary(req, item, harness) {
+// The calls of every file a request covers (crow#1873). A change a harness
+// makes to several files at once is one `file_change` call per file: the
+// first keeps the change's id and the rest add `#1`, `#2`… (Codex,
+// AgentRuntimeID.file), and a request names the first. crowd sends the rest
+// beside the request's own call (`request_items`). `lookup(id)` finds a call
+// the reader holds: the open view's by default. `[item]` for any other call.
+function agentRequestFiles(item, lookup) {
+  if (!item) return [];
+  if (item.kind !== 'tool_call' || item.tool_kind !== 'file_change') return [item];
+  const find = lookup || ((id) => (agentView && agentView.items.get(id)) || null);
+  const out = [item];
+  for (let n = 1; n < 256; n++) {
+    const f = find(item.item_id + '#' + n);
+    if (!f || f.kind !== 'tool_call' || f.tool_kind !== 'file_change' || f.turn_id !== item.turn_id) break;
+    out.push(f);
+  }
+  return out;
+}
+
+// One line of what a request asks to do. `harness` as for agentToolReader;
+// `lookup` as for agentRequestFiles.
+function agentRequestSummary(req, item, harness, lookup) {
   const input = item && item.input && typeof item.input === 'object' ? item.input : {};
   const name = (req && req.tool_name) || (item && item.tool_name) || '';
   let text = '';
@@ -303,8 +323,17 @@ function agentRequestSummary(req, item, harness) {
   } else {
     switch (agentRequestKind(req, item, harness)) {
       case 'command': text = input.command; break;
-      case 'file_change': case 'file_read': text = input.file_path || input.path; break;
-      case 'mcp_elicitation': text = (req && req.reason) || name; break;
+      case 'file_change': {
+        // Every file the approval covers, relative to the worktree.
+        const files = agentRequestFiles(item, lookup);
+        const root = agentView && agentView.root;
+        text = files.length > 1
+          ? files.length + ' files: ' + files.map((f) => agentRelPath(agentRequestFilePath(f, harness), root)).join(', ')
+          : input.file_path || input.path;
+        break;
+      }
+      case 'file_read': text = input.file_path || input.path; break;
+      case 'mcp_elicitation': text = (req && req.reason) || agentRequestServer(req, item); break;
       default: text = input.command || input.file_path || input.url || input.query || name;
     }
   }
@@ -330,8 +359,8 @@ function agentRequestCode(label, text) {
 // proposed text, the URL, the plan, or the input as indented JSON. A
 // session whose harness isn't Claude reads the request's kind and the
 // contract's fields instead (agentRequestDetailsByKind). `harness` as for
-// agentToolReader.
-function agentRequestDetails(req, item, harness) {
+// agentToolReader; `lookup` as for agentRequestFiles.
+function agentRequestDetails(req, item, harness, lookup) {
   const body = el('div', 'agent-request-body');
   const input = item && item.input && typeof item.input === 'object' ? item.input : {};
   const name = (req && req.tool_name) || (item && item.tool_name) || '';
@@ -389,7 +418,7 @@ function agentRequestDetails(req, item, harness) {
       break;
     }
     case null:
-      agentRequestDetailsByKind(body, req, item, harness);
+      agentRequestDetailsByKind(body, req, item, harness, lookup);
       break;
     default:
       agentRequestJson(body, input);
@@ -413,9 +442,10 @@ function agentRequestJson(body, input) {
 
 // A request from a harness that isn't Claude, by its kind: a command with
 // its working directory, a file change with its diff (the call's result
-// holds it before the change is made), a file read, an MCP server's request
-// (its message is the reason, below), else the call's input as JSON.
-function agentRequestDetailsByKind(body, req, item, harness) {
+// holds it before the change is made), every file of a change to several
+// (crow#1873), a file read, an MCP server's request with what it asks (its
+// message is the reason, below), else the call's input as JSON.
+function agentRequestDetailsByKind(body, req, item, harness, lookup) {
   const input = item && item.input && typeof item.input === 'object' ? item.input : {};
   const str = (v) => (typeof v === 'string' ? v : '');
   switch (agentRequestKind(req, item, harness)) {
@@ -425,14 +455,18 @@ function agentRequestDetailsByKind(body, req, item, harness) {
       return;
     }
     case 'file_change': {
-      const diff = item && typeof agentFileDiff === 'function' ? agentFileDiff(item, harness) : null;
-      const path = (diff && diff.path) || str(input.file_path);
-      if (diff && diff.movedFrom) body.appendChild(agentRequestField('Move', diff.movedFrom, true));
-      if (path) body.appendChild(agentRequestField(diff && diff.movedFrom ? 'To' : 'File', path, true));
-      if (diff && diff.change === 'create') body.appendChild(agentRequestField('Change', 'Create the file'));
-      else if (diff && diff.change === 'delete') body.appendChild(agentRequestField('Change', 'Delete the file'));
-      if (diff && diff.hunks.length) body.appendChild(agentDiffNode(diff, null));
-      else if (!diff || diff.unavailable) agentRequestJson(body, input);
+      const files = agentRequestFiles(item, lookup);
+      if (files.length < 2) {
+        agentRequestFileChange(body, item, harness);
+        return;
+      }
+      // One approval for them all: say so, then each file as its own.
+      body.appendChild(agentRequestField('Files', files.length + ', one approval for all of them'));
+      for (const f of files) {
+        const part = el('div', 'agent-request-file');
+        agentRequestFileChange(part, f, harness);
+        body.appendChild(part);
+      }
       return;
     }
     case 'file_read':
@@ -441,12 +475,57 @@ function agentRequestDetailsByKind(body, req, item, harness) {
       }
       return;
     case 'mcp_elicitation': {
-      const server = (req && req.tool_name) || (item && item.tool_name) || '';
+      const server = agentRequestServer(req, item);
       if (server) body.appendChild(agentRequestField('Server', server, true));
+      agentRequestQuestionList(body, req);
       return;
     }
     default:
       agentRequestJson(body, input);
+  }
+}
+
+// The path a file change's call writes, as its diff reads it.
+function agentRequestFilePath(item, harness) {
+  const diff = item && typeof agentFileDiff === 'function' ? agentFileDiff(item, harness) : null;
+  const input = item && item.input && typeof item.input === 'object' ? item.input : {};
+  return (diff && diff.path) || agentStr(input.file_path);
+}
+
+// One file of a change: where it is (and was, for a move), whether it is
+// created or deleted, and its diff.
+function agentRequestFileChange(body, item, harness) {
+  const input = item && item.input && typeof item.input === 'object' ? item.input : {};
+  const diff = item && typeof agentFileDiff === 'function' ? agentFileDiff(item, harness) : null;
+  const path = agentRequestFilePath(item, harness);
+  if (diff && diff.movedFrom) body.appendChild(agentRequestField('Move', diff.movedFrom, true));
+  if (path) body.appendChild(agentRequestField(diff && diff.movedFrom ? 'To' : 'File', path, true));
+  if (diff && diff.change === 'create') body.appendChild(agentRequestField('Change', 'Create the file'));
+  else if (diff && diff.change === 'delete') body.appendChild(agentRequestField('Change', 'Delete the file'));
+  if (diff && diff.hunks.length) body.appendChild(agentDiffNode(diff, null));
+  else if (!diff || diff.unavailable) agentRequestJson(body, input);
+}
+
+// The MCP server a request is from: an MCP tool's server
+// (`mcp__<server>__<tool>`), else the name the request gives.
+function agentRequestServer(req, item) {
+  const name = (req && req.tool_name) || (item && item.tool_name) || '';
+  const mcp = typeof agentMcpName === 'function' ? agentMcpName(name) : null;
+  return (mcp && mcp.server) || name;
+}
+
+// What an MCP server's request asks (its `questions`), each with its
+// choices, so the operator reads what they answer before they do.
+function agentRequestQuestionList(body, req) {
+  const questions = req && Array.isArray(req.questions) ? req.questions : [];
+  for (const q of questions) {
+    if (!q || typeof q !== 'object') continue;
+    const options = (Array.isArray(q.options) ? q.options : [])
+      .map((o) => (o && typeof o.label === 'string' ? o.label : '')).filter(Boolean);
+    const label = agentStr(q.header) || agentStr(q.question) || 'Question';
+    const row = agentRequestField(label, options.length ? options.join(', ') : agentStr(q.question));
+    row.classList.add('agent-request-question');
+    body.appendChild(row);
   }
 }
 
@@ -632,6 +711,13 @@ function agentRequestDoneRow(row, ctx, outcome) {
   return d;
 }
 
+// A request's row redraws when its call, or another file its approval
+// covers (crow#1873), changes.
+agentRowSigs.request = (row) => {
+  const files = row.item.tool ? agentRequestFiles(row.item.tool) : [];
+  return [agentStamp(row.item), !!row.live, !!row.streaming, files.map(agentStamp).join(',')].join('|');
+};
+
 agentRowRenderers.request = (row, ctx) => {
   const req = row.item.request;
   if (req.status === 'pending' && !agentIsQuestion(req)) return agentApprovalCard(req, row.item.tool, false);
@@ -696,7 +782,7 @@ function renderAgentRequestBar(view, bar) {
   const req = approvals[0] || null;
   const from = req ? agentRequestFrom(req) : null;
   const sig = req ? [req.request_id, JSON.stringify(req.response_capability), approvals.length,
-    (view.items.get(req.item_id) || {}).item_id ? agentStamp(view.items.get(req.item_id)) : '', from].join('|') : '';
+    agentRequestFiles(view.items.get(req.item_id) || null).map(agentStamp).join(','), from].join('|') : '';
   if (bar.__sig === sig) return;
   bar.__sig = sig;
   bar.textContent = '';
