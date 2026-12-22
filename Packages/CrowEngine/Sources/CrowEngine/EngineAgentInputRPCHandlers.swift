@@ -108,9 +108,11 @@ private func approveRequest(
 }
 
 /// `approve`'s `answers` (crow#1873): question id → the chosen option labels,
-/// or the text typed, as a string or a list of strings. Blank answers are
-/// dropped; nil when none is left. The runner checks them against the form
-/// (a choice it offers, a number where it wants one, every field it needs).
+/// or the text typed, as a string or a list of strings. Blank labels are
+/// dropped, but a field whose answer is empty stays, as `[]`: the operator
+/// emptied it, so it is sent empty, not with its default. Nil when no field
+/// is named. The runner checks them against the form (a choice it offers, a
+/// number where it wants one, every field it needs).
 func parseFormAnswers(_ value: JSONValue?) throws -> [String: [String]]? {
     guard let value else { return nil }
     if case .null = value { return nil }
@@ -128,7 +130,7 @@ func parseFormAnswers(_ value: JSONValue?) throws -> [String: [String]]? {
             guard let text = item.stringValue else { throw RPCError.invalidParams(shape) }
             return text.trimmingCharacters(in: .whitespacesAndNewlines)
         }.filter { !$0.isEmpty }
-        if !labels.isEmpty { answers[id] = labels }
+        answers[id] = labels
     }
     return answers.isEmpty ? nil : answers
 }

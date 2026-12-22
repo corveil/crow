@@ -495,23 +495,19 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     eq('it names its server', [...card.querySelectorAll('.agent-request-field')].map(reqField), [['Server', 'linear']]);
     const choices = (node) => [...node.querySelectorAll('.agent-request-form-choice')]
       .map((c) => [c.querySelector('input').type, text(c.querySelector('.agent-request-form-label')), c.querySelector('input').checked]);
-    eq('and its form: the field with its choices, its default picked (crow#1873)', [text(card.querySelector('.agent-request-form legend')), choices(card)],
+    const legend = card.querySelector('.agent-request-form legend');
+    eq('and its form: the field with its choices, its default picked (crow#1873)', [legend.firstChild.textContent, choices(card)],
       ['Team', [['radio', 'Platform', true], ['radio', 'Web', false], ['radio', 'Mobile', false]]]);
-    // A picked radio button can't be unpicked: Clear does it.
-    const clear = card.querySelector('.agent-request-form-clear');
-    check('a picked choice can be cleared', !!clear && !clear.hidden);
-    T.click(clear);
-    eq('Clear unpicks it', choices(card).map(([, , on]) => on), [false, false, false]);
-    check('and goes away', clear.hidden);
-    eq('with the server\'s message and what Approve sends, as lines', card.querySelector('.agent-request-reason').textContent,
-      'Which team should own the new issue?\nApprove sends team = "Platform".');
+    eq('a field the form needs says so', text(legend.querySelector('.agent-request-form-required')), 'Required');
+    check('and can\'t be cleared', !card.querySelector('.agent-request-form-clear'));
+    eq('with the server\'s message: the field shows its default, so no line repeats it', card.querySelector('.agent-request-reason').textContent,
+      'Which team should own the new issue?');
     eq('the bar names the server and reads the message', text(T.$('#agent-request-bar .agent-request-summary')),
-      'linear: Which team should own the new issue? Approve sends team = "Platform".');
+      'linear: Which team should own the new issue?');
     // Pick Web and approve: crowd gets the answer, as the recorded run sent it.
     const web = [...card.querySelectorAll('.agent-request-form-choice input')].find((i) => i.value === 'Web');
     web.checked = true;
     web.dispatchEvent(new T.window.Event('change', { bubbles: true }));
-    check('a pick brings Clear back', !clear.hidden);
     T.click(card.querySelector('[data-decision="accept"]'));
     await settle();
     const sent = T.called('approve').pop();
@@ -530,6 +526,82 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     // One that names no tool comes as `mcp__<server>`.
     const bare = T2.agentRequestDetails(Object.assign({}, form, { tool_name: 'mcp__linear' }), null, 'codex');
     eq('a server\'s request that names no tool still reads its server', reqField(bare.querySelector('.agent-request-field')), ['Server', 'linear']);
+  }
+
+  {
+    // What the form shows is what Approve sends (crow#1873 review): a field
+    // that starts with its default and is emptied goes empty, not with that
+    // default. The fields are the runner's own (formQuestions), and what the
+    // card sends goes through the runner's formContent, as the bridge does.
+    const { formQuestions, formContent } = await import(
+      require('url').pathToFileURL(path.join(__dirname, '../agent-runtime/codex-requests.mjs')).href);
+    const schema = { type: 'object', required: ['title'], properties: {
+      title: { type: 'string', title: 'Title' },
+      labels: { type: 'array', items: { enum: ['bug', 'chore'] }, default: ['bug'] },
+      note: { type: 'string', default: 'please triage' },
+      urgent: { type: 'boolean', default: false },
+    } };
+    const events = golden('codex-elicitation');
+    const s = events[0].session_id;
+    const base = requestsOf(events)[0];
+    const req = Object.assign({}, base, { request_id: base.request_id + '-defaults', offered_decisions: ['decline', 'cancel'],
+      reason: 'File it.', questions: formQuestions(schema) });
+    const T = await open(upToRequest(events, 0).filter((e) => e.type !== 'request.opened'));
+    live(T.stream(), ev(s, 'request.opened', req));
+    T.flushFrames();
+    const card = () => T.$('#agent-log .agent-approval[data-request="' + req.request_id + '"]');
+    const field = (q) => card().querySelector('.agent-request-form-field[data-question="' + q + '"]');
+    eq('each field starts from its default', [
+      [...field('labels').querySelectorAll('input')].map((i) => [i.value, i.checked]),
+      field('note').querySelector('input').value,
+      [...field('urgent').querySelectorAll('input')].map((i) => [i.value, i.checked])],
+      [[['bug', true], ['chore', false]], 'please triage', [['Yes', false], ['No', true]]]);
+    eq('only the field the form needs is Required', [...card().querySelectorAll('.agent-request-form-field')]
+      .map((f) => !!f.querySelector('.agent-request-form-required')), [true, false, false, false]);
+    check('no line on the card repeats a default', !text(card()).includes('default'));
+    // Uncheck bug, empty the note, Clear urgent, fill in the title.
+    const bug = field('labels').querySelector('input[value="bug"]');
+    bug.checked = false;
+    bug.dispatchEvent(new T.window.Event('change', { bubbles: true }));
+    const note = field('note').querySelector('input');
+    note.value = '';
+    note.dispatchEvent(new T.window.Event('input', { bubbles: true }));
+    const clear = field('urgent').querySelector('.agent-request-form-clear');
+    T.click(clear);
+    eq('Clear unpicks the radio button', [...field('urgent').querySelectorAll('input')].map((i) => i.checked), [false, false]);
+    check('and goes away', clear.hidden);
+    const title = field('title').querySelector('input');
+    title.value = 'Sidebar bug';
+    title.dispatchEvent(new T.window.Event('input', { bubbles: true }));
+    T.click(card().querySelector('[data-decision="accept"]'));
+    await settle();
+    const sent = T.called('approve').pop().params.answers;
+    eq('Approve sends the emptied fields empty', sent, { title: ['Sidebar bug'], labels: [], note: [], urgent: [] });
+    const filled = formContent(schema, sent);
+    eq('and Codex gets none of their defaults', filled.content, { title: 'Sidebar bug', labels: [] });
+    // Settled, the request lists what was sent: nothing, for the emptied fields.
+    live(T.stream(), ev(s, 'request.resolved', Object.assign({}, req, { status: 'resolved', decision: 'accept',
+      answers: filled.contract, resolved_at: '2026-12-22T03:47:09.000Z' })));
+    T.flushFrames();
+    eq('the settled request says the emptied fields went empty',
+      [...T2body(T, req).querySelectorAll('.agent-request-question')].map(reqField),
+      [['Title', 'Sidebar bug'], ['labels', '—'], ['note', '—'], ['urgent', '—']]);
+
+    // Left as it starts, the form sends its defaults, as Codex would fill them.
+    const req2 = Object.assign({}, req, { request_id: base.request_id + '-defaults-2', tool_name: 'mcp__linear',
+      created_at: '2026-12-22T03:47:10.000Z' });
+    delete req2.item_id;
+    live(T.stream(), ev(s, 'request.opened', req2));
+    T.flushFrames();
+    const card2 = T.$('#agent-log .agent-approval[data-request="' + req2.request_id + '"]');
+    const title2 = card2.querySelector('.agent-request-form-field[data-question="title"] input');
+    title2.value = 'Sidebar bug';
+    title2.dispatchEvent(new T.window.Event('input', { bubbles: true }));
+    T.click(card2.querySelector('[data-decision="accept"]'));
+    await settle();
+    const sent2 = T.called('approve').pop().params.answers;
+    eq('an untouched field sends what it shows', sent2, { title: ['Sidebar bug'], labels: ['bug'], note: ['please triage'], urgent: ['No'] });
+    eq('which is its default', formContent(schema, sent2).content, formContent(schema, { title: 'Sidebar bug' }).content);
   }
 
   {
@@ -707,7 +779,7 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     eq('with its form, its default picked', [...formCard.querySelectorAll('.agent-request-form-choice input')].map((i) => [i.value, i.checked]),
       [['Platform', true], ['Web', false], ['Mobile', false]]);
     eq('the bar names the server', text(T.$('#agent-request-bar .agent-request-summary')),
-      'linear: Which team should own the new issue? Approve sends team = "Platform".');
+      'linear: Which team should own the new issue?');
     const web = [...formCard.querySelectorAll('.agent-request-form-choice input')].find((i) => i.value === 'Web');
     web.checked = true;
     web.dispatchEvent(new T.window.Event('change', { bubbles: true }));
@@ -837,6 +909,48 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
       '3 files: NOTES.old, src/routes.ts and 1 more');
     eq('and the card counts one fewer missing', text(card().querySelector('.agent-request-missing')),
       '1 more file of this change isn’t shown.');
+  }
+
+  {
+    // The request's own call didn't fit (crow#1873 review): a call larger
+    // than its share of the frame, which crowd names as left out. The card
+    // says so, counts it, and lists the files it holds; so do the bar and
+    // the Inbox.
+    const events = golden('codex-command');
+    const upto = events.findIndex((e) => e.type === 'turn.started');
+    const T = await open(events.slice(0, upto + 1));
+    const turn = events[upto].payload.turn_id;
+    const files = calls(golden('codex-multi-file-edit'), 'apply_patch')
+      .map((f) => Object.assign({}, f, { turn_id: turn, status: 'waiting', completed_at: null }));
+    const req = { request_id: 'request:codex:t:patch-big', item_id: files[0].item_id, turn_id: turn, kind: 'file_change',
+      status: 'pending', response_capability: { type: 'live', supports_feedback: false }, created_at: '2026-12-22T03:47:02.000Z',
+      tool_name: 'apply_patch', offered_decisions: ['accept', 'accept_for_session', 'decline', 'cancel'] };
+    snapshot(T.stream(), { status: null, items: [], turns: [], tasks: [], has_more_before: false, snapshot_session_seq: seq,
+      open_requests: [req], request_items: [{ item: files[1] }, { item: files[2] }], request_items_left_out: [files[0].item_id] });
+    T.flushFrames();
+    const card = T.$('#agent-log .agent-approval[data-request="' + req.request_id + '"]');
+    const shown = (node) => [...node.querySelectorAll('.agent-request-file .agent-request-field')].map(reqField)
+      .filter(([l]) => l === 'File').map(([, v]) => v);
+    check('the card is drawn', !!card);
+    eq('it counts every file', reqField(card.querySelector('.agent-request-body > .agent-request-field')),
+      ['Files', '3, one approval for all of them']);
+    eq('lists the ones it holds', shown(card), [ROOT + '/src/routes.ts', ROOT + '/src/slug.ts']);
+    eq('and says the one it doesn\'t hold isn\'t shown', text(card.querySelector('.agent-request-missing')),
+      '1 more file of this change isn’t shown.');
+    eq('the bar counts it too', text(T.$('#agent-request-bar .agent-request-summary')), '3 files: src/routes.ts, src/slug.ts and 1 more');
+    const inbox = T.doc.createElement('div');
+    T.inboxApprovalBody(inbox, T.sessions[0], req, null, 'codex', new Map([files[1], files[2]].map((f) => [f.item_id, f])),
+      new Set([files[0].item_id]));
+    eq('and the Inbox', [shown(inbox), text(inbox.querySelector('.agent-request-missing'))],
+      [[ROOT + '/src/routes.ts', ROOT + '/src/slug.ts'], '1 more file of this change isn’t shown.']);
+    // A change to one file whose call didn't fit: the card says so, not blank.
+    const solo = Object.assign({}, req, { request_id: 'request:codex:t:solo', item_id: 'item:codex:t:solo' });
+    const one = T.agentRequestDetails(solo, null, 'codex', () => null, new Set([solo.item_id]));
+    eq('a one-file change whose call didn\'t fit says so', text(one.querySelector('.agent-request-missing')), 'The change’s file isn’t shown.');
+    // None of a change's calls held: the count says so.
+    const none = T.agentRequestDetails(req, null, 'codex', () => null, new Set(files.map((f) => f.item_id)));
+    eq('nor any of three', [reqField(none.querySelector('.agent-request-field')), text(none.querySelector('.agent-request-missing'))],
+      [['Files', '3, one approval for all of them'], 'The change’s 3 files aren’t shown.']);
   }
 
   // -------------------------------------------------------------------------

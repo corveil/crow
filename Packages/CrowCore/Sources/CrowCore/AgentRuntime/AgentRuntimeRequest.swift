@@ -208,10 +208,13 @@ public struct AgentRuntimeQuestion: Sendable, Equatable, Codable {
     /// it reads (a choice by its label), so a reader fills the field in with
     /// it (crow#1873). Nil for a question.
     public var defaultAnswer: [String]?
+    /// True for a form's field that can't be sent empty (crow#1873). Nil
+    /// for a question, and for a field the form doesn't need.
+    public var required: Bool?
 
     public init(
         id: String, header: String? = nil, question: String, multiSelect: Bool,
-        options: [AgentRuntimeQuestionOption], defaultAnswer: [String]? = nil
+        options: [AgentRuntimeQuestionOption], defaultAnswer: [String]? = nil, required: Bool? = nil
     ) {
         self.id = id
         self.header = header
@@ -219,6 +222,7 @@ public struct AgentRuntimeQuestion: Sendable, Equatable, Codable {
         self.multiSelect = multiSelect
         self.options = options
         self.defaultAnswer = defaultAnswer
+        self.required = required
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -228,6 +232,7 @@ public struct AgentRuntimeQuestion: Sendable, Equatable, Codable {
         case multiSelect = "multi_select"
         case options
         case defaultAnswer = "default"
+        case required
     }
 }
 

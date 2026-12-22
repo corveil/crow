@@ -1684,7 +1684,7 @@ test('an MCP form is accepted with the operator\'s answers, else its defaults; a
   assert.equal(req.kind, 'mcp_elicitation');
   assert.equal(req.tool_name, 'mcp__linear__pick_team', 'named as the call it holds up');
   assert.equal(req.item_id, codexIds.item(THREAD, 'call_m'));
-  assert.equal(req.reason, 'Pick a team.\nA field you leave unanswered gets its default: urgent = false.');
+  assert.equal(req.reason, 'Pick a team.', 'the fields carry the defaults');
   assert.deepEqual(req.offered_decisions, ['decline', 'cancel'], 'no one-click accept: the form needs answers');
   assert.deepEqual(req.questions.map((q) => [q.id, q.question, q.multi_select, q.options.map((o) => o.label)]), [
     ['team', 'Which team?', false, ['Platform', 'Web']],
@@ -1692,8 +1692,10 @@ test('an MCP form is accepted with the operator\'s answers, else its defaults; a
     ['urgent', 'urgent', false, ['Yes', 'No']],
     ['labels', 'labels', true, ['bug', 'chore']],
   ]);
-  // A field's default comes as the answer that sends it, so the card fills it in.
+  // A field's default comes as the answer that sends it, so the card fills it
+  // in, and a field the form needs says so.
   assert.deepEqual(req.questions.map((q) => q.default), [undefined, undefined, ['No'], undefined]);
+  assert.deepEqual(req.questions.map((q) => q.required), [true, true, undefined, undefined]);
   assert.equal(respond(bridge, req.request_id, 'accept_for_session', { answers: { team: 'Web', count: '2' } }), 'accept_for_session is not offered for this request');
   assert.equal(respond(bridge, req.request_id, 'accept', { answers: { team: 'Mobile', count: '2' } }), 'team: pick one of Platform, Web');
   assert.equal(respond(bridge, req.request_id, 'accept', { answers: { team: 'Web', count: '2.5' } }), 'count: "2.5" isn\'t an integer');
@@ -1853,7 +1855,7 @@ test('a request names everything an accept grants, and says what Crow can\'t des
   assert.match(long.reason, new RegExp(`^Command \\(the first ${REQUEST_COMMAND_MAX} of its ${REQUEST_COMMAND_MAX + 5} characters\\): x+$`));
 });
 
-test('a form\'s one-click Approve says what it sends, and the resolved request records it; a tool approval shows its arguments', () => {
+test('a form\'s one-click Approve sends its defaults, which its fields carry, and the resolved request records them; a tool approval shows its arguments', () => {
   const form = describeCodexRequest('mcpServer/elicitation/request', {
     threadId: THREAD, turnId: 'T1', serverName: 'linear', mode: 'form', _meta: null, message: 'Archive the project?',
     requestedSchema: { type: 'object', required: ['scope', 'purge'], properties: {
@@ -1862,16 +1864,20 @@ test('a form\'s one-click Approve says what it sends, and the resolved request r
     } },
   });
   assert.deepEqual(form.offered, ['accept', 'decline', 'cancel']);
-  assert.equal(form.reason, 'Archive the project?\nApprove sends scope = "all", purge = true.');
+  // The fields carry the defaults, so the reason doesn't repeat them: a line
+  // there would go on saying so whatever the operator picks (crow#1873 review).
+  assert.equal(form.reason, 'Archive the project?');
+  assert.deepEqual(form.questions.map((q) => [q.id, q.default, q.required]), [['scope', ['Every issue'], true], ['purge', ['Yes'], true]]);
   const sent = form.answer('accept', {});
   assert.deepEqual(sent.result, { action: 'accept', content: { scope: 'all', purge: true } });
   assert.deepEqual(sent.answers, { scope: ['Every issue'], purge: ['Yes'] });
-  // A form with nothing to default still says what it sends.
-  const empty = describeCodexRequest('mcpServer/elicitation/request', {
+  // A default no field can carry is still named.
+  const odd = describeCodexRequest('mcpServer/elicitation/request', {
     threadId: THREAD, turnId: 'T1', serverName: 'linear', mode: 'form', message: 'Anything to add?',
-    requestedSchema: { type: 'object', properties: { note: { type: 'string' } } },
+    requestedSchema: { type: 'object', properties: { note: { type: 'string' }, meta: { type: 'string', default: { a: 1 } } } },
   });
-  assert.equal(empty.reason, 'Anything to add?\nApprove sends the form with no field filled in.');
+  assert.equal(odd.reason, 'Anything to add?\nA field you leave unanswered gets its default: meta = {"a":1}.');
+  assert.deepEqual(odd.questions.map((q) => [q.id, q.default, q.required]), [['note', undefined, undefined], ['meta', undefined, undefined]]);
   // Codex's MCP tool approval: the call it allows, with its arguments.
   const tool = describeCodexRequest('mcpServer/elicitation/request', {
     threadId: THREAD, turnId: 'T1', serverName: 'linear', mode: 'form', message: 'Allow create_issue?',
@@ -2844,4 +2850,13 @@ test('a form field\'s default is the answer that sends it, filled in only when i
   // Sending the filled-in defaults is sending the defaults.
   const filled = Object.fromEntries(Object.entries(byId).filter(([, d]) => d));
   assert.deepEqual(formContent(schema, filled).content, formContent(schema, {}).content);
+  // A field emptied on purpose gets no default: a check-box field is sent as
+  // [], any other is left out (crow#1873 review).
+  const emptied = formContent(schema, { labels: [], name: '', urgent: [] });
+  assert.deepEqual(emptied.content, { team: 'web', count: 2, labels: [], meta: { a: 1 }, stale: 'c' }, 'a field not named still gets its default');
+  assert.deepEqual(emptied.contract.labels, []);
+  assert.equal('name' in emptied.contract, false);
+  // One the form needs can't be emptied.
+  assert.deepEqual(formContent({ ...schema, required: ['name'] }, { name: '  ' }), { error: 'answer name: the form needs it' });
+  assert.equal(formContent({ ...schema, required: ['labels'] }, { labels: [] }).error, undefined, 'an empty list is still a list');
 });

@@ -458,7 +458,7 @@ function inboxCardSig(entry) {
   const item = entry.item;
   const draft = agentQuestionDrafts.get(id);
   // Every file a change's approval covers (crow#1873), as the card lists them.
-  const files = item && entry.items ? agentRequestFiles(item, (fid) => entry.items.get(fid) || null, entry.leftOut) : [];
+  const files = entry.items ? agentRequestFiles(item || null, (fid) => entry.items.get(fid) || null, entry.leftOut, req) : [];
   return JSON.stringify(base.concat([req, item ? [item.item_id, item.status, item.tool_name] : null,
     files.map((f) => [f.item_id, f.status]), files.missing || 0,
     agentResponding.has(id), agentRequestErrors.get(id) || '', (draft && draft.picks) || {}]));

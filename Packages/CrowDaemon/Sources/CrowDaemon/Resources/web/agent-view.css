@@ -632,6 +632,10 @@ div.agent-row.agent-row-flat { padding: 0; }
   margin: 0; padding: 0; border: 0;
 }
 .agent-request-form-field > legend { padding: 0; margin-bottom: 2px; }
+/* A field the form can't be sent without. */
+.agent-request-form-required {
+  margin-left: 6px; font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--text-secondary);
+}
 .agent-request-form-choice {
   display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; min-width: 0; cursor: pointer;
 }

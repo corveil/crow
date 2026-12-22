@@ -137,9 +137,11 @@ public enum AgentStateReport {
     /// that is answered by sending a message and so doesn't block the turn
     /// the way a live one does. With `questions`, a question's questions too.
     /// An MCP server's form (an `mcp_elicitation` with questions, crow#1873)
-    /// always has its `questions`, each with its `default` when it has one,
-    /// and its `reason` (the server's message, and what a field left empty
-    /// gets): `crow approve --answer` names a field by its question's id.
+    /// always has its `questions`, each with its `default` when it has one
+    /// and `required` (true for a field the form can't send empty), and its
+    /// `reason` (the server's message, and the defaults a field can't show):
+    /// `crow approve --answer` names a field by its question's id, and
+    /// `--answer id=` sends it empty rather than with its default.
     public static func pendingRequestJSON(
         _ request: AgentRuntimeRequest?, questions: Bool = false
     ) -> JSONValue {
@@ -167,7 +169,10 @@ public enum AgentStateReport {
                         ])
                     }),
                 ]
-                if form { entry["default"] = question.defaultAnswer.map { .array($0.map { .string($0) }) } ?? .null }
+                if form {
+                    entry["default"] = question.defaultAnswer.map { .array($0.map { .string($0) }) } ?? .null
+                    entry["required"] = .bool(question.required == true)
+                }
                 return .object(entry)
             })
         }

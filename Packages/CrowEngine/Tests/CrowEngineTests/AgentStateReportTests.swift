@@ -172,30 +172,34 @@ struct AgentStateReportTests {
         #expect(result["doing_now"] == .string("Waiting for approval: Bash"))
     }
 
-    @Test("an MCP server's form lists its fields, defaults and message in pending_request, so the CLI can answer it (crow#1873 review)")
+    @Test("an MCP server's form lists its fields, defaults, required fields and message in pending_request, so the CLI can answer it (crow#1873 review)")
     func pendingFormListsItsQuestions() {
         let form = AgentRuntimeRequest(
             requestID: "req:form", turnID: "turn:1", kind: .mcpElicitation, status: .pending,
             responseCapability: .live(supportsFeedback: false), createdAt: "2026-12-22T18:00:00.000Z",
-            toolName: "mcp__linear", reason: "Pick a team.\nA field you leave unanswered gets its default: team = \"web\".",
+            toolName: "mcp__linear", reason: "Pick a team.",
             offeredDecisions: [.accept, .decline, .cancel],
             questions: [AgentRuntimeQuestion(
                 id: "team", question: "Which team?", multiSelect: false,
                 options: [AgentRuntimeQuestionOption(label: "Platform"), AgentRuntimeQuestionOption(label: "Web")],
-                defaultAnswer: ["Web"])])
+                defaultAnswer: ["Web"], required: true),
+                AgentRuntimeQuestion(id: "note", question: "note", multiSelect: false, options: [])])
         let json = AgentStateReport.pendingRequestJSON(form)
         #expect(json == .object([
             "id": .string("req:form"), "kind": .string("mcp_elicitation"), "tool_name": .string("mcp__linear"),
             "since": .string("2026-12-22T18:00:00.000Z"), "response_capability": .string("live"),
             "item_id": .null,
-            "reason": .string("Pick a team.\nA field you leave unanswered gets its default: team = \"web\"."),
+            "reason": .string("Pick a team."),
             "questions": .array([.object([
                 "id": .string("team"), "header": .null, "question": .string("Which team?"), "multi_select": .bool(false),
                 "options": .array([
                     .object(["label": .string("Platform"), "description": .null]),
                     .object(["label": .string("Web"), "description": .null]),
                 ]),
-                "default": .array([.string("Web")]),
+                "default": .array([.string("Web")]), "required": .bool(true),
+            ]), .object([
+                "id": .string("note"), "header": .null, "question": .string("note"), "multi_select": .bool(false),
+                "options": .array([]), "default": .null, "required": .bool(false),
             ])]),
         ]))
         // An MCP tool's approval has no fields: nothing to list.

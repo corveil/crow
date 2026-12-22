@@ -315,6 +315,9 @@ private func sdkSession(state: String?, turn: String?, lastPrompt: String? = nil
         "note": .array([.string("a=b")]),
     ]))
     #expect(try Approve.parse(["--session", sessionUUID, "--decision", "accept"]).params["answers"] == nil)
+    // `id=` empties the field: crowd sends it empty, not with its default (crow#1873 review).
+    let emptied = try Approve.parse(["--session", sessionUUID, "--decision", "accept", "--answer", "labels="])
+    #expect(emptied.params["answers"] == .object(["labels": .array([.string("")])]))
     for bad in [["--decision", "decline", "--answer", "team=Web"], ["--decision", "accept", "--answer", "team"],
                 ["--decision", "accept", "--answer", "=Web"]] {
         #expect(throws: (any Error).self, "\(bad)") { _ = try Approve.parse(["--session", sessionUUID] + bad) }

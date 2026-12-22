@@ -35,8 +35,11 @@
 //   Crow can't follow it, and Codex's browser plugin keeps a `decline` as a
 //   thread-wide denial of the site. Only the operator's `cancel` stops the
 //   turn. A form is accepted with the operator's answers to its fields, else
-//   with their defaults, which the request shows ("Approve sends …"), as it
-//   shows the arguments of an MCP tool call Codex asks to approve.
+//   with their defaults: each question carries its field's default and
+//   whether the form requires it, and the request's reason names a default
+//   a question can't carry, as it shows the arguments of an MCP tool call
+//   Codex asks to approve. A field answered with nothing (`[]`) was emptied
+//   on purpose and gets no default (crow#1873 review).
 // - Everything an accept grants is in the request: the command (as Codex
 //   sends it, which with an `approvalId` may be one of several under one
 //   item) and its working directory, the permissions a command or a
@@ -151,10 +154,12 @@ function fieldChoices(field) {
 
 /**
  * The form's fields as questions, one per field, named by the field's key,
- * each with its default as an answer reads it, for the card to fill in.
+ * each with its default as an answer reads it, for the card to fill in, and
+ * `required` when the form needs it.
  */
 export function formQuestions(schema) {
   const props = isRecord(schema) && isRecord(schema.properties) ? schema.properties : {};
+  const required = isRecord(schema) && Array.isArray(schema.required) ? schema.required : [];
   return Object.entries(props).filter(([, f]) => isRecord(f)).map(([key, field]) => {
     const choices = fieldChoices(field);
     const title = str(field.title);
@@ -168,6 +173,7 @@ export function formQuestions(schema) {
     if (title && description) q.header = title;
     const fill = fillableDefault(field);
     if (fill) q.default = fill;
+    if (required.includes(key)) q.required = true;
     return q;
   });
 }
@@ -218,8 +224,10 @@ function fieldValue(key, field, answer) {
 }
 
 /**
- * The form's content: each field the operator answered, else its default.
- * `{content, contract}` or `{error}` naming a required field left empty.
+ * The form's content: each field the operator answered, else its default. A
+ * field answered with nothing was emptied on purpose: it gets no default, and
+ * a check-box field is sent as `[]`. `{content, contract}` or `{error}`
+ * naming a required field left empty.
  */
 export function formContent(schema, answers) {
   const props = isRecord(schema) && isRecord(schema.properties) ? schema.properties : {};
@@ -229,12 +237,18 @@ export function formContent(schema, answers) {
   const contract = {};
   for (const [key, field] of Object.entries(props)) {
     if (!isRecord(field)) continue;
-    const answer = picked(given[key] !== undefined ? given[key] : given[str(field.description) || str(field.title) || key]);
+    const raw = given[key] !== undefined ? given[key] : given[str(field.description) || str(field.title) || key];
+    const answer = picked(raw);
     if (answer.length) {
       const v = fieldValue(key, field, answer);
       if (v.error) return v;
       content[key] = v.value;
       contract[key] = answer;
+    } else if (raw !== undefined) {
+      if (field.type === 'array') {
+        content[key] = [];
+        contract[key] = [];
+      }
     } else if (field.default !== undefined && field.default !== null) {
       // Recorded too: the resolved request says what was sent.
       content[key] = field.default;
@@ -257,11 +271,14 @@ function defaultWords(field) {
   return Array.isArray(field.default) ? field.default.map(one) : [one(field.default)];
 }
 
-/** Each field's default as `key = value` (the value as sent, in JSON). */
+/**
+ * Each field's default as `key = value` (the value as sent, in JSON) that its
+ * question can't carry as `default`: a question's own fills in its field.
+ */
 function formDefaults(schema) {
   const props = isRecord(schema) && isRecord(schema.properties) ? schema.properties : {};
   return Object.entries(props)
-    .filter(([, f]) => isRecord(f) && f.default !== undefined && f.default !== null)
+    .filter(([, f]) => isRecord(f) && f.default !== undefined && f.default !== null && !fillableDefault(f))
     .map(([key, f]) => `${key} = ${oneLine(JSON.stringify(f.default), 500)}`);
 }
 
@@ -612,14 +629,10 @@ function elicitation(base, p) {
     if (!questions.length && persist.has('session')) offered.push('accept_for_session');
   }
   offered.push('decline', 'cancel');
-  // What an accept sends that the operator didn't type: the server's defaults, and a tool call's arguments.
+  // What an accept sends that the form doesn't show: a default no question
+  // carries (the rest fill in their fields), and a tool call's arguments.
   const defaults = formDefaults(schema);
-  let sends = '';
-  if (questions.length && oneClick) {
-    sends = defaults.length ? `Approve sends ${defaults.join(', ')}.` : 'Approve sends the form with no field filled in.';
-  } else if (defaults.length) {
-    sends = `A field you leave unanswered gets its default: ${defaults.join(', ')}.`;
-  }
+  const sends = defaults.length ? `A field you leave unanswered gets its default: ${defaults.join(', ')}.` : '';
   const args = toolApproval && meta.tool_params !== undefined && meta.tool_params !== null
     ? `Arguments: ${oneLine(JSON.stringify(meta.tool_params), REQUEST_COMMAND_MAX)}` : '';
   return {

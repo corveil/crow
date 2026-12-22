@@ -365,25 +365,34 @@ const AGENT_REQUEST_FILE_LIMIT = 256;
 // `missing` counts the files it doesn't hold: left out, past the first
 // AGENT_REQUEST_FILE_LIMIT, or past what crowd reads of a change that large
 // (`leftOut.fileCounts`). A card says its list is incomplete instead of
-// showing fewer files as if they were all.
-function agentRequestFiles(item, lookup, leftOut) {
+// showing fewer files as if they were all. With no `item`, `req` names the
+// change's first call, which the reader doesn't hold (crowd left it out, a
+// call too large for its frame): it counts as missing, and the change's
+// other files are still listed (crow#1873 review).
+function agentRequestFiles(item, lookup, leftOut, req) {
   const out = [];
   out.missing = 0;
-  if (!item) return out;
-  out.push(item);
-  if (item.kind !== 'tool_call' || item.tool_kind !== 'file_change') return out;
+  const first = item ? item.item_id : req && req.kind === 'file_change' ? agentStr(req.item_id) : '';
+  if (!first) return out;
+  if (item) {
+    out.push(item);
+    if (item.kind !== 'tool_call' || item.tool_kind !== 'file_change') return out;
+  } else {
+    out.missing++;
+  }
+  const turn = item ? item.turn_id : req.turn_id;
   const find = lookup || ((id) => (agentView && agentView.items.get(id)) || null);
   const absent = leftOut || (!lookup && agentView && agentView.requestItemsLeftOut) || null;
   // Each turn of the loop takes a call the reader holds or an id crowd named.
   for (let n = 1; ; n++) {
-    const id = item.item_id + '#' + n;
+    const id = first + '#' + n;
     const f = find(id);
     if (!f && absent && absent.has(id)) { out.missing++; continue; }
-    if (!f || f.kind !== 'tool_call' || f.tool_kind !== 'file_change' || f.turn_id !== item.turn_id) break;
+    if (!f || f.kind !== 'tool_call' || f.tool_kind !== 'file_change' || f.turn_id !== turn) break;
     if (out.length < AGENT_REQUEST_FILE_LIMIT) out.push(f);
     else out.missing++;
   }
-  const total = absent && absent.fileCounts ? Number(absent.fileCounts.get(item.item_id)) || 0 : 0;
+  const total = absent && absent.fileCounts ? Number(absent.fileCounts.get(first)) || 0 : 0;
   if (total > out.length + out.missing) out.missing = total - out.length;
   return out;
 }
@@ -399,8 +408,10 @@ function agentLeftOutOf(snap) {
   return out;
 }
 
-// "2 more files of this change aren't shown", for a list missing some.
-function agentRequestMissingText(missing) {
+// "2 more files of this change aren't shown", for a list missing some, or
+// with none `shown`, "The change's file isn't shown".
+function agentRequestMissingText(missing, shown) {
+  if (shown === 0) return missing === 1 ? 'The change’s file isn’t shown.' : 'The change’s ' + missing + ' files aren’t shown.';
   return missing === 1 ? '1 more file of this change isn’t shown.' : missing + ' more files of this change aren’t shown.';
 }
 
@@ -430,14 +441,19 @@ function agentRequestSummary(req, item, harness, lookup, leftOut) {
         break;
       }
       case 'file_change': {
-        // Every file the approval covers, relative to the worktree.
-        const files = agentRequestFiles(item, lookup, leftOut);
+        // Every file the approval covers, relative to the worktree, and how
+        // many it can't name.
+        const files = agentRequestFiles(item, lookup, leftOut, req);
         const root = agentView && agentView.root;
-        text = files.length + files.missing > 1
-          ? (files.length + files.missing) + ' files: '
-            + files.map((f) => agentRelPath(agentRequestFilePath(f, harness), root)).join(', ')
-            + (files.missing ? ' and ' + files.missing + ' more' : '')
-          : input.file_path || input.path;
+        const total = files.length + files.missing;
+        const names = files.map((f) => agentRelPath(agentRequestFilePath(f, harness), root));
+        if (total > 1) {
+          text = total + ' files' + (names.length
+            ? ': ' + names.join(', ') + (files.missing ? ' and ' + files.missing + ' more' : '')
+            : ', none shown');
+        } else {
+          text = item ? input.file_path || input.path : files.missing ? 'A file not shown' : '';
+        }
         break;
       }
       case 'file_read': text = input.file_path || input.path; break;
@@ -623,21 +639,23 @@ function agentRequestDetailsByKind(body, req, item, harness, lookup, leftOut) {
       return;
     }
     case 'file_change': {
-      const files = agentRequestFiles(item, lookup, leftOut);
-      if (files.length + files.missing < 2) {
+      const files = agentRequestFiles(item, lookup, leftOut, req);
+      const total = files.length + files.missing;
+      if (item && total < 2) {
         agentRequestFileChange(body, item, harness);
         return;
       }
       // One approval for them all: say so, then each file as its own, and
-      // how many couldn't be loaded.
-      body.appendChild(agentRequestField('Files', (files.length + files.missing) + ', one approval for all of them'));
+      // how many aren't shown, the request's own call among them when the
+      // reader doesn't hold it.
+      if (total > 1) body.appendChild(agentRequestField('Files', total + ', one approval for all of them'));
       for (const f of files) {
         const part = el('div', 'agent-request-file');
         agentRequestFileChange(part, f, harness);
         body.appendChild(part);
       }
       if (files.missing) {
-        const note = el('div', 'agent-call-note agent-request-missing', agentRequestMissingText(files.missing));
+        const note = el('div', 'agent-call-note agent-request-missing', agentRequestMissingText(files.missing, files.length));
         note.setAttribute('role', 'note');
         body.appendChild(note);
       }
@@ -704,7 +722,8 @@ function agentRequestQuestionList(body, req) {
       .map((o) => (o && typeof o.label === 'string' ? o.label : '')).filter(Boolean);
     const label = agentStr(q.header) || agentStr(q.question) || 'Question';
     const answer = sent && Array.isArray(sent[q.id]) ? sent[q.id].join(', ') : '';
-    const row = agentRequestField(label, answer || (options.length ? options.join(', ') : agentStr(q.question)));
+    // Once sent, a field with no answer went empty.
+    const row = agentRequestField(label, sent ? answer || '—' : options.length ? options.join(', ') : agentStr(q.question));
     row.classList.add('agent-request-question');
     body.appendChild(row);
   }
@@ -755,22 +774,26 @@ function agentFormTrackFocus(input, req, q) {
   });
 }
 
-// The form's answers for `approve`: only the fields filled in, so the rest
-// get their defaults.
+// The form's answers for `approve`: what each field holds. A field that
+// started with its default and was emptied goes as `[]`, so it is sent
+// empty, not with that default (crow#1873 review); one with no default left
+// empty is left out, for a default the reason names or none.
 function agentFormAnswers(req) {
-  const d = agentFormDrafts.get(req && req.request_id) || {};
+  const d = agentFormDraft(req);
   const out = {};
   for (const q of (req && req.questions) || []) {
+    if (!q || !agentStr(q.id)) continue;
     const picked = (d[q.id] || []).map((v) => String(v).trim()).filter(Boolean);
     if (picked.length) out[q.id] = picked;
+    else if (Array.isArray(q.default) && q.default.length) out[q.id] = [];
   }
   return out;
 }
 
 // An MCP server's form (crow#1873): a field per question, its choices as
 // radio buttons (check boxes when it takes several), else a text box, each
-// filled in with its default to start. The reason above says what a field
-// left empty gets.
+// filled in with its default to start, and marked Required when the form
+// needs it. What the fields show is what Approve sends (agentFormAnswers).
 function agentRequestForm(body, req) {
   const draft = agentFormDraft(req);
   const form = el('div', 'agent-request-form');
@@ -781,7 +804,10 @@ function agentRequestForm(body, req) {
     const field = el('fieldset', 'agent-request-form-field');
     field.dataset.question = q.id;
     const title = agentStr(q.header) || agentStr(q.question) || q.id;
-    field.appendChild(el('legend', 'agent-request-label', title));
+    const legend = el('legend', 'agent-request-label', title);
+    // A field the form can't be sent without says so here.
+    if (q.required === true) legend.appendChild(el('span', 'agent-request-form-required', 'Required'));
+    field.appendChild(legend);
     if (agentStr(q.header) && agentStr(q.question) && q.question !== q.header) {
       field.appendChild(el('div', 'agent-request-desc', q.question));
     }
@@ -797,9 +823,9 @@ function agentRequestForm(body, req) {
       field.appendChild(input);
     } else {
       const name = 'agent-form-' + seq + '-' + qi;
-      // A picked radio button can't be unpicked: Clear leaves the field
-      // empty again, for its default or for none.
-      const clear = q.multi_select ? null : el('button', 'agent-request-form-clear', 'Clear');
+      // A picked radio button can't be unpicked: Clear empties the field,
+      // which is then sent empty. A field the form needs has none.
+      const clear = q.multi_select || q.required === true ? null : el('button', 'agent-request-form-clear', 'Clear');
       for (const o of options) {
         const choice = el('label', 'agent-request-form-choice');
         const input = el('input');
@@ -1024,7 +1050,7 @@ function agentRequestDoneRow(row, ctx, outcome) {
 // A request's row redraws when its call, or another file its approval
 // covers (crow#1873), changes.
 agentRowSigs.request = (row) => {
-  const files = row.item.tool ? agentRequestFiles(row.item.tool) : [];
+  const files = agentRequestFiles(row.item.tool || null, undefined, undefined, row.item.request);
   return [agentStamp(row.item), !!row.live, !!row.streaming, files.map(agentStamp).join(','), files.missing || 0].join('|');
 };
 
@@ -1091,7 +1117,7 @@ function renderAgentRequestBar(view, bar) {
   const approvals = agentPendingApprovals(view);
   const req = approvals[0] || null;
   const from = req ? agentRequestFrom(req) : null;
-  const files = req ? agentRequestFiles(view.items.get(req.item_id) || null) : [];
+  const files = req ? agentRequestFiles(view.items.get(req.item_id) || null, undefined, undefined, req) : [];
   const sig = req ? [req.request_id, JSON.stringify(req.response_capability), approvals.length,
     files.map(agentStamp).join(','), files.missing || 0, from].join('|') : '';
   if (bar.__sig === sig) return;

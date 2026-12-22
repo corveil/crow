@@ -1117,16 +1117,21 @@ struct AgentInputRouterRPCTests {
         let plain = RuntimeFixtures.approval("request:claude:plain")
         f.requests.set(f.sdk.id, [form, plain])
         f.runtime.attach(f.sdk.id, turn: "running", pending: [form.requestID, plain.requestID])
-        // A string or a list of strings, trimmed; a blank one is left out.
+        // A string or a list of strings, trimmed. A field left blank is sent
+        // empty, not dropped: the operator emptied it, so it doesn't get its
+        // default (crow#1873 review).
         _ = try await call(f, "approve", [
             "request_id": .string(form.requestID), "decision": .string("accept"),
             "answers": .object([
-                "team": .string(" Web "), "count": .array([.string("2")]),
-                "labels": .array([.string("bug"), .string("chore")]), "skip": .string("  "),
+                "team": .string(" Web "), "count": .string("  "),
+                "labels": .array([.string("bug"), .string("chore")]),
             ]),
         ])
         #expect(f.runtime.responded.last?.response == AgentRuntimeResponse(
-            decision: .accept, answers: ["team": ["Web"], "count": ["2"], "labels": ["bug", "chore"]]))
+            decision: .accept, answers: ["team": ["Web"], "count": [], "labels": ["bug", "chore"]]))
+        await expectError(f, "approve", [
+            "request_id": .string(form.requestID), "decision": .string("accept"), "answers": .object(["skip": .string("  ")]),
+        ], containing: "has no question skip")
 
         await expectError(f, "approve", [
             "request_id": .string(form.requestID), "decision": .string("decline"), "answers": .object(["team": .string("Web")]),

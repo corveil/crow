@@ -599,6 +599,10 @@
         "default": {
           "type": "array", "items": { "type": "string" },
           "description": "What a form's field takes when it is left unanswered, as an answer to it reads (a choice by its label): a reader fills the field in with it (crow#1873)."
+        },
+        "required": {
+          "type": "boolean",
+          "description": "True for a form's field that can't be sent empty (crow#1873)."
         }
       }
     },
