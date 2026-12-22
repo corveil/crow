@@ -420,8 +420,9 @@ function attachLongPress(target, onLongPress, ms = 550) {
 let newManagerDialogPending = false;
 // `opts` (CROW-1609) turns the dialog into "start a Manager on a job": `title`
 // and `okLabel` relabel it, `hint` says what the Manager will do, `params`
-// (`name`, `prompt`) ride the `create-manager` call, and `onCreated(result)`
-// runs once it succeeds. With no `opts` it is the plain New Manager dialog.
+// (`name`, `prompt`) ride the `create-manager` call, `workspace` names the
+// workspace to preselect, and `onCreated(result)` runs once it succeeds. With
+// no `opts` it is the plain New Manager dialog.
 async function openNewManagerDialog(opts) {
   opts = opts || {};
   closeContextMenu();
@@ -509,7 +510,10 @@ async function openNewManagerDialog(opts) {
     opt.value = ws.name;
     wsSel.appendChild(opt);
   }
-  wsSel.value = known ? known.name : '';
+  // `opts.workspace` (crow#1829: Catch up passes the session's own) is
+  // preselected when it names a configured workspace; else the default.
+  const preferred = opts.workspace ? resolveDefaultWorkspace(opts.workspace, workspaces) : null;
+  wsSel.value = preferred ? preferred.name : (known ? known.name : '');
 
   const field = (label, control) => {
     const row = el('label', 'new-manager-field');

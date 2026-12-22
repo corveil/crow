@@ -340,6 +340,14 @@ body.mgr-reordering, body.mgr-reordering * { cursor: grabbing; }
    session carries until it is opened. */
 .snooze-badge { color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
 .snooze-woke-badge { color: var(--accent); background: var(--accent-soft); }
+/* Catch up (crow#1829): a pill-sized button on a work row idle 3 days or
+   more, shown without hover so a touch screen has it too. */
+.row-catch-up {
+  display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 10px;
+  font: inherit; font-size: 10px; font-weight: 600; line-height: 1.4; cursor: pointer;
+  color: var(--accent); background: transparent; border: 1px solid var(--accent);
+}
+.row-catch-up:hover, .row-catch-up:focus-visible { background: var(--accent-soft); }
 .row-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
 .pr-badge {
   display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px; border-radius: 10px;

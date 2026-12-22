@@ -111,6 +111,9 @@ public struct Scaffolder {
         let modernizeSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-modernize")
         try fm.createDirectory(atPath: modernizeSkillsDir, withIntermediateDirectories: true)
 
+        let catchUpSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-catch-up")
+        try fm.createDirectory(atPath: catchUpSkillsDir, withIntermediateDirectories: true)
+
         let cliSkillsDir = (claudeDir as NSString)
             .appendingPathComponent("skills/\(ManagerContext.cliSkillName)")
         try fm.createDirectory(atPath: cliSkillsDir, withIntermediateDirectories: true)
@@ -330,6 +333,13 @@ public struct Scaffolder {
         let modernizeSkillPath = (modernizeSkillsDir as NSString).appendingPathComponent("SKILL.md")
         try Self.renderSkill(Self.bundledModernizeSkill(), skill: "crow-modernize", agentKind: managerAgentKind)
             .write(toFile: modernizeSkillPath, atomically: true, encoding: .utf8)
+
+        // Always overwrite the catch-up skill (crow#1829). It checks whether
+        // an idle work session's work still matters, and the web UI's Catch
+        // up opens a Manager that runs it on one session.
+        let catchUpSkillPath = (catchUpSkillsDir as NSString).appendingPathComponent("SKILL.md")
+        try Self.renderSkill(Self.bundledCatchUpSkill(), skill: "crow-catch-up", agentKind: managerAgentKind)
+            .write(toFile: catchUpSkillPath, atomically: true, encoding: .utf8)
 
         // The `/crow-image` slash command — a user-facing front door to the same
         // Artifacts panel, complementing the crow-show-image skill (CROW-593).
@@ -863,6 +873,35 @@ public struct Scaffolder {
         branch. Read the PR's goal and what landed on its base since it fell
         behind, then report MODERNIZE, REWORK or CLOSE with the reason, and wait
         for the operator. Push nothing and close nothing.
+        """
+    }
+
+    /// The crow-catch-up SKILL.md (crow#1829): the repo copy in dev builds,
+    /// else the bundled template, else a stub that keeps the skill's rules
+    /// that matter most when the full text is missing: read only, and every
+    /// write waits for the operator's yes.
+    public static func bundledCatchUpSkill() -> String {
+        if let content = loadFromRepo("skills/crow-catch-up/SKILL.md") {
+            return content
+        }
+        if let url = Bundle.main.url(forResource: "crow-catch-up-SKILL.md", withExtension: "template"),
+           let content = try? String(contentsOf: url) {
+            return content
+        }
+        return """
+        ---
+        name: crow-catch-up
+        description: Check whether an idle Crow work session's work still matters, and propose DROP or CONTINUE.
+        ---
+
+        # Crow Catch Up
+
+        ## Important
+        The full skill was not bundled with this build. Read the session's PR,
+        ticket and branch, and what landed on its base since, then report DROP
+        or CONTINUE with the evidence. Send nothing into the session, merge
+        nothing, and close, comment on or settle nothing without the
+        operator's yes.
         """
     }
 

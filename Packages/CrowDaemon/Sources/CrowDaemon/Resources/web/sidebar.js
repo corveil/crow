@@ -618,6 +618,12 @@ async function refreshSessions() {
     threadsInboxOn = nextInbox;
     threadsSettleOn = nextSettle;
     threadsSnoozeOn = nextSnooze;
+    // And `skills.catchUp` (crow#1829): the Catch up item and row button.
+    // Each row's signature carries whether it offers the button, so a flip
+    // redraws exactly the rows it changes.
+    if (typeof skillsCatchUpOn !== 'undefined') {
+      skillsCatchUpOn = !!(res.flags && res.flags[CATCH_UP_FLAG_KEY] === true);
+    }
     applySessionGroups(nextGroupsOn, nextGroups);
     sessionsLoaded = true;
     if (changed) persistSidebarCache();

@@ -68,6 +68,7 @@ struct LaunchScaffoldTests {
         "skills/my-follow-ups/intake.sh",
         "skills/crow-show-image/SKILL.md",
         "skills/crow-modernize/SKILL.md",
+        "skills/crow-catch-up/SKILL.md",
         "skills/crow-attribution/FOOTER.md",
     ]
 

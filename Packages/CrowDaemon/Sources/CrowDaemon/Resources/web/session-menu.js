@@ -321,6 +321,9 @@ function sessionMenuItems(s) {
   }
   items.push(...autonomyMenuItems(s));
   items.push(...settleMenuItems(s));
+  // Catch up (crow#1829), behind the skills.catchUp trial flag: a Manager
+  // checks whether this session's work still matters, without messaging it.
+  if (typeof catchUpMenuItems === 'function') items.push(...catchUpMenuItems(s));
   items.push({ label: s.locked ? 'Unlock' : 'Lock', action: () => sessionAction('set-locked', s.id, { locked: !s.locked }) });
   items.push(mcpWritesMenuItem(s));
   // Mid-session agent switch when credits run out (CROW-627).
