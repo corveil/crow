@@ -49,7 +49,7 @@ public enum WorkspaceRPC {
         "clear_always_include", "clear_auto_review_repos", "clear_exclude_review_repos",
         "clear_merge_without_review_repos", "clear_self_review_repos", "clear_full_send_repos", "clear_jira_status_map", "clear_session_env", "clear_review_blocking_severities",
         "clear_pr_update_strategy",
-        "review_round_budget", "review_high_risk_round_budget",
+        "review_round_budget_enabled", "review_round_budget", "review_high_risk_round_budget",
         "clear_review_round_budget", "clear_review_high_risk_round_budget",
     ]
 
@@ -452,6 +452,11 @@ public enum WorkspaceRPC {
             workspace.prUpdateStrategy = strategy
         }
 
+        // The review round budget's switch (crow#1894), off by default. The
+        // numbers below are kept either way.
+        if let enabled = try patchBool(params, "review_round_budget_enabled") {
+            workspace.reviewRoundBudgetEnabled = enabled
+        }
         // Review round budgets (crow#1885). Clearing removes the key, so the
         // workspace takes Crow's default again (3, or 5 for `crow:high-risk`);
         // a value outside 1…20 is an error, never stored.
@@ -576,12 +581,14 @@ public enum WorkspaceRPC {
         object["cross_model_review"] = .bool(workspace.crossModelReview)
         // Review round budgets (crow#1885): the stored value (null = Crow's
         // default) and the budget in force, which also applies the high-risk
-        // floor (never below the standard budget).
+        // floor (never below the standard budget). Nothing is in force, so the
+        // effective values are null, while the switch is off (crow#1894).
         let limits = workspace.reviewRoundLimits
+        object["review_round_budget_enabled"] = .bool(workspace.reviewRoundBudgetEnabled)
         object["review_round_budget"] = workspace.reviewRoundBudget.map { .int($0) } ?? .null
-        object["review_round_budget_effective"] = .int(limits.standard)
+        object["review_round_budget_effective"] = limits.map { .int($0.standard) } ?? .null
         object["review_high_risk_round_budget"] = workspace.reviewHighRiskRoundBudget.map { .int($0) } ?? .null
-        object["review_high_risk_round_budget_effective"] = .int(limits.highRisk)
+        object["review_high_risk_round_budget_effective"] = limits.map { .int($0.highRisk) } ?? .null
         // The override only (CROW-1544): null means "follows the global
         // `auto_respond.pr_update_strategy`", which `automation get` reports.
         object["pr_update_strategy"] = workspace.prUpdateStrategy.map { .string($0.rawValue) } ?? .null

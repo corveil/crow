@@ -67,43 +67,54 @@ struct ReviewLineTests {
 
     // MARK: - gh pr view
 
-    @Test func viewReadsBodySizeAndLabels() {
+    @Test func viewReadsBodyAndSize() {
         let view = ReviewLineUpdate.parseView(
-            #"{"body":"Hi","additions":150,"deletions":40,"changedFiles":4,"labels":[{"name":"crow:high-risk"}]}"#)
+            #"{"body":"Hi","additions":150,"deletions":40,"changedFiles":4}"#)
         #expect(view == ReviewLineUpdate.View(
-            body: "Hi", size: ReviewLine.DiffSize(files: 4, additions: 150, deletions: 40), labels: ["crow:high-risk"]))
+            body: "Hi", size: ReviewLine.DiffSize(files: 4, additions: 150, deletions: 40)))
         #expect(ReviewLineUpdate.parseView(#"{"body":null}"#)
-            == ReviewLineUpdate.View(body: "", size: nil, labels: []))
+            == ReviewLineUpdate.View(body: "", size: nil))
         #expect(ReviewLineUpdate.parseView("not json") == nil)
     }
 
     // MARK: - Update, against a fake gh
 
     @Test func updateSwapsTheLineAndSavesTheBody() throws {
-        let scratch = try FakeGH(view: #"{"body":"Closes #9\n\n<!-- crow:review-line --> old","additions":150,"deletions":40,"changedFiles":4,"labels":[{"name":"crow:high-risk"}]}"#)
+        let scratch = try FakeGH(view: #"{"body":"Closes #9\n\n<!-- crow:review-line --> old","additions":150,"deletions":40,"changedFiles":4}"#)
         let target = try #require(ReviewBodyPost.Target(prURL: url))
         let updated = try ReviewLineUpdate.update(
-            target: target, round: 1, baseline: ReviewDiffBaseline(round: 1, lines: 190), verdict: .approve,
+            target: target, round: 1, budget: 5, baseline: ReviewDiffBaseline(round: 1, lines: 190), verdict: .approve,
             agent: "Codex", gh: scratch.gh, tmpParent: scratch.tmp)
         #expect(updated.changed)
-        // The budget comes from the labels now: crow:high-risk makes it 5.
         #expect(updated.line.contains("round 1 of 5"))
         #expect(scratch.saved == "Closes #9\n\n\(updated.line)")
-        #expect(scratch.calls.first == "pr view \(url) --json body,additions,deletions,changedFiles,labels")
+        #expect(scratch.calls.first == "pr view \(url) --json body,additions,deletions,changedFiles")
         #expect(scratch.calls.last?.hasPrefix("pr edit \(url) --body-file ") == true)
         // The private directory is gone afterwards.
         #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.tmp).isEmpty)
     }
 
     /// crow#1885: the `M` of `--round N/M` carries the workspace budget, so
-    /// the line uses it instead of recomputing 3 / 5 from the labels.
+    /// the line uses it.
     @Test func updateUsesTheBudgetCrowPassed() throws {
-        let scratch = try FakeGH(view: #"{"body":"Closes #9","additions":10,"deletions":2,"changedFiles":1,"labels":[{"name":"crow:high-risk"}]}"#)
+        let scratch = try FakeGH(view: #"{"body":"Closes #9","additions":10,"deletions":2,"changedFiles":1}"#)
         let target = try #require(ReviewBodyPost.Target(prURL: url))
         let updated = try ReviewLineUpdate.update(
             target: target, round: 2, budget: 2, baseline: nil, verdict: .requestChanges,
             agent: "Codex", gh: scratch.gh, tmpParent: scratch.tmp)
         #expect(updated.line.contains("round 2 of 2"))
+    }
+
+    /// crow#1894: a repo with no round budget. The line says "round N", never
+    /// a guessed "of 3" or "of 5".
+    @Test func updateWithNoBudgetSaysOnlyTheRound() throws {
+        let scratch = try FakeGH(view: #"{"body":"Closes #9","additions":10,"deletions":2,"changedFiles":1}"#)
+        let target = try #require(ReviewBodyPost.Target(prURL: url))
+        let updated = try ReviewLineUpdate.update(
+            target: target, round: 6, baseline: nil, verdict: .approve,
+            agent: "Codex", gh: scratch.gh, tmpParent: scratch.tmp)
+        #expect(updated.line.contains("Codex · round 6 · diff 1 file"))
+        #expect(!updated.line.contains(" of "))
     }
 
     @Test func updateSavesNothingWhenTheLineIsAlreadyThere() throws {
@@ -112,11 +123,11 @@ struct ReviewLineTests {
             baseline: ReviewDiffBaseline(round: 1, lines: 120), verdict: .approve)
         let body = "Closes #9\n\n\(line)"
         let json = String(data: try JSONSerialization.data(withJSONObject: [
-            "body": body, "additions": 150, "deletions": 40, "changedFiles": 4, "labels": [],
+            "body": body, "additions": 150, "deletions": 40, "changedFiles": 4,
         ]), encoding: .utf8)!
         let scratch = try FakeGH(view: json)
         let updated = try ReviewLineUpdate.update(
-            target: try #require(ReviewBodyPost.Target(prURL: url)), round: 2,
+            target: try #require(ReviewBodyPost.Target(prURL: url)), round: 2, budget: 3,
             baseline: ReviewDiffBaseline(round: 1, lines: 120), verdict: .approve,
             agent: "Codex", gh: scratch.gh, tmpParent: scratch.tmp)
         #expect(!updated.changed)
@@ -124,7 +135,7 @@ struct ReviewLineTests {
     }
 
     @Test func aFailedEditIsARefusal() throws {
-        let scratch = try FakeGH(view: #"{"body":"x","additions":1,"deletions":0,"changedFiles":1,"labels":[]}"#, editExit: 1)
+        let scratch = try FakeGH(view: #"{"body":"x","additions":1,"deletions":0,"changedFiles":1}"#, editExit: 1)
         let target = try #require(ReviewBodyPost.Target(prURL: url))
         #expect(throws: ReviewBodyPost.Refusal.self) {
             try ReviewLineUpdate.update(

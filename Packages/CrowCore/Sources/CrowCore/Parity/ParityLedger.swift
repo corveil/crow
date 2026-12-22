@@ -1207,6 +1207,7 @@ public enum ParityLedger {
         .field("workspaces[].customInstructions", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].reviewInstructions", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].reviewBlockingSeverities", read: "workspace get", write: "workspace edit"),
+        .field("workspaces[].reviewRoundBudgetEnabled", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].reviewRoundBudget", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].reviewHighRiskRoundBudget", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].taskProvider", read: "workspace get", write: "workspace edit"),

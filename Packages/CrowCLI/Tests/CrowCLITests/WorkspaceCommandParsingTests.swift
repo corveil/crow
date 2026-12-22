@@ -234,6 +234,20 @@ import Testing
     #expect(params["clear_review_round_budget"] == nil)
 }
 
+/// crow#1894: the budget's switch, sent as a bool, alone too.
+@Test func workspaceReviewRoundBudgetEnabledSendsABool() throws {
+    for value in [true, false] {
+        let cmd = try WorkspaceEdit.parse(["--workspace", "Acme", "--review-round-budget-enabled", "\(value)"])
+        #expect(cmd.fields.hasAnyField)
+        #expect(try cmd.fields.paramsJSON()["review_round_budget_enabled"] == .bool(value))
+    }
+    let untouched = try WorkspaceAdd.parse(["--name", "Acme", "--review-round-budget", "2"])
+    #expect(try untouched.fields.paramsJSON()["review_round_budget_enabled"] == nil)
+    #expect(throws: (any Error).self) {
+        try WorkspaceEdit.parse(["--workspace", "Acme", "--review-round-budget-enabled", "maybe"])
+    }
+}
+
 @Test func workspaceClearReviewRoundBudgetsSendTheirClearKeys() throws {
     let cmd = try WorkspaceEdit.parse([
         "--workspace", "Acme", "--clear-review-round-budget", "--clear-review-high-risk-round-budget",
@@ -280,6 +294,11 @@ import Testing
     #expect(ReviewLineCommand.roundNumber("2/6") == 2)
     #expect(ReviewLineCommand.roundBudget("2/6") == 6)
     #expect(ReviewLineCommand.roundBudget("2") == nil)
+    // `--round N` is a round with no budget (crow#1894).
+    #expect(ReviewLineCommand.roundNumber("4") == 4)
+    for bad in ["0", "2/0", "2/", "/3", "2/3/4", "a", ""] {
+        #expect(ReviewLineCommand.roundNumber(bad) == nil, "\(bad)")
+    }
     #expect(ReviewLineCommand.roundBudget("2/0") == nil)
     #expect(ReviewLineCommand.roundBudget("a/b") == nil)
 }

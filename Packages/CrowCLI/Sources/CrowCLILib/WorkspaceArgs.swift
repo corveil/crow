@@ -133,14 +133,17 @@ struct WorkspaceFieldArgs: ParsableArguments {
           help: "Restore the default review blocking set (red + yellow)")
     var clearReviewBlockingSeverities: Bool = false
 
+    @Option(name: .customLong("review-round-budget-enabled"),
+            help: "Cap the review rounds Crow starts by itself on a PR in this workspace's repos: true or false (default false, no cap)")
+    var reviewRoundBudgetEnabled: Bool?
     @Option(name: .customLong("review-round-budget"),
-            help: "Review rounds Crow starts by itself on a PR in this workspace's repos, 1-20 (default 3)")
+            help: "Review rounds Crow starts by itself on a PR in this workspace's repos, 1-20 (default 3). Applies while --review-round-budget-enabled is true")
     var reviewRoundBudget: Int?
     @Flag(name: .customLong("clear-review-round-budget"),
           help: "Drop this workspace's review round budget so it uses Crow's default (3)")
     var clearReviewRoundBudget: Bool = false
     @Option(name: .customLong("review-high-risk-round-budget"),
-            help: "Review round budget for this workspace's crow:high-risk PRs, 1-20 (default 5; never below --review-round-budget)")
+            help: "Review round budget for this workspace's crow:high-risk PRs, 1-20 (default 5; never below --review-round-budget). Applies while --review-round-budget-enabled is true")
     var reviewHighRiskRoundBudget: Int?
     @Flag(name: .customLong("clear-review-high-risk-round-budget"),
           help: "Drop this workspace's high-risk review round budget so it uses Crow's default (5)")
@@ -181,7 +184,7 @@ struct WorkspaceFieldArgs: ParsableArguments {
             || clearMergeWithoutReviewRepos || clearSelfReviewRepos || clearFullSendRepos
             || clearJiraStatusMap || clearSessionEnv || clearReviewBlockingSeverities
             || clearPRUpdateStrategy
-            || reviewRoundBudget != nil || reviewHighRiskRoundBudget != nil
+            || reviewRoundBudgetEnabled != nil || reviewRoundBudget != nil || reviewHighRiskRoundBudget != nil
             || clearReviewRoundBudget || clearReviewHighRiskRoundBudget
     }
 
@@ -293,6 +296,9 @@ struct WorkspaceFieldArgs: ParsableArguments {
         if let crossModelReview { params["cross_model_review"] = .bool(crossModelReview) }
         if let prUpdateStrategy { params["pr_update_strategy"] = .string(prUpdateStrategy.rawValue) }
         if clearPRUpdateStrategy { params["clear_pr_update_strategy"] = .bool(true) }
+        if let reviewRoundBudgetEnabled {
+            params["review_round_budget_enabled"] = .bool(reviewRoundBudgetEnabled)
+        }
         if let reviewRoundBudget { params["review_round_budget"] = .int(reviewRoundBudget) }
         if clearReviewRoundBudget { params["clear_review_round_budget"] = .bool(true) }
         if let reviewHighRiskRoundBudget {

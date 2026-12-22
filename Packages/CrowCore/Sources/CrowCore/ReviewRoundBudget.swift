@@ -127,7 +127,8 @@ public enum ReviewGrowth {
 /// skill reads them and doesn't measure or remember anything itself.
 public struct ReviewRoundArguments: Sendable, Equatable {
     public var round: Int
-    public var budget: Int
+    /// The budget in force, or nil when the PR's repo has none (crow#1894).
+    public var budget: Int?
     /// The PR's diff size now, or nil when GitHub didn't report it.
     public var diffLines: Int?
     /// The size the growth stop measures from, or nil when Crow has none.
@@ -140,7 +141,7 @@ public struct ReviewRoundArguments: Sendable, Equatable {
     public var replacesBaseline: Bool
 
     public init(
-        round: Int, budget: Int, diffLines: Int?, baseline: ReviewDiffBaseline?, growthStop: Bool,
+        round: Int, budget: Int?, diffLines: Int?, baseline: ReviewDiffBaseline?, growthStop: Bool,
         replacesBaseline: Bool = false
     ) {
         self.round = round
@@ -158,7 +159,7 @@ public struct ReviewRoundArguments: Sendable, Equatable {
     /// accepting the diff as it is now, so it never gets the growth stop, and
     /// later rounds measure from it.
     public init(
-        round: Int, budget: Int, diffLines: Int?, ledger: ReviewRoundLedger?, origin: ReviewKickoffOrigin
+        round: Int, budget: Int?, diffLines: Int?, ledger: ReviewRoundLedger?, origin: ReviewKickoffOrigin
     ) {
         let measuredHere = diffLines.map { ReviewDiffBaseline(round: round, lines: $0) }
         let replaces = origin.resetsGrowthBaseline && measuredHere != nil
@@ -171,11 +172,12 @@ public struct ReviewRoundArguments: Sendable, Equatable {
             replacesBaseline: replaces)
     }
 
-    /// `--round 2/3 --diff 190 --baseline 120@1 --growth-stop`. `--diff` and
+    /// `--round 2/3 --diff 190 --baseline 120@1 --growth-stop`, with
+    /// `--round 2` when there is no budget (crow#1894). `--diff` and
     /// `--baseline` are left out when unknown, `--growth-stop` when it
     /// didn't fire.
     public var rendered: String {
-        var parts = ["--round", "\(round)/\(budget)"]
+        var parts = ["--round", budget.map { "\(round)/\($0)" } ?? "\(round)"]
         if let diffLines { parts += ["--diff", "\(diffLines)"] }
         if let baseline { parts += ["--baseline", baseline.token] }
         if growthStop { parts.append("--growth-stop") }
@@ -210,12 +212,17 @@ public enum ReviewKickoffOrigin: String, Sendable, Equatable {
 
 /// How many review rounds Crow starts on a PR by itself (crow#1816).
 ///
-/// The budget is ``standardBudget`` rounds, or ``highRiskBudget`` when the PR
-/// carries ``highRiskLabel``. A workspace can set its own pair
+/// Off unless the workspace that claims the PR's repo turns it on
+/// (``WorkspaceInfo/reviewRoundBudgetEnabled``, crow#1894). Off is nil
+/// ``Limits``: no cap, no hold and no notice, while rounds are still counted.
+///
+/// When on, the budget is ``standardBudget`` rounds, or ``highRiskBudget``
+/// when the PR carries ``highRiskLabel`` (the review skill adds it in round 1
+/// to a change that touches security, auth, permissions, data loss or
+/// concurrency). A workspace can set its own pair
 /// (``WorkspaceInfo/reviewRoundBudget`` and
 /// ``WorkspaceInfo/reviewHighRiskRoundBudget``, crow#1885), resolved by the
-/// PR's repo slug into ``Limits``; the constants are the defaults (the review skill adds it in round 1 to a change
-/// that touches security, auth, permissions, data loss or concurrency). Past
+/// PR's repo slug into ``Limits``; the constants are the defaults. Past
 /// the budget Crow starts no further requested, self-review or MCP round,
 /// labels the PR ``needsHumanLabel`` and says so on the PR. Hitting the limit
 /// is **not** approval: Crow never sets the `crow/review` status for it, so a
@@ -230,7 +237,9 @@ public enum ReviewRoundBudget {
     public static let configurableRange = 1...20
 
     /// The two budgets in force for one PR's repo (crow#1885): its
-    /// workspace's, or Crow's defaults where the workspace sets none.
+    /// workspace's, or Crow's defaults where the workspace sets none. A repo
+    /// whose budget is off has no `Limits` at all: nil, not a large number
+    /// (crow#1894).
     public struct Limits: Equatable, Sendable {
         /// The budget for a PR without ``ReviewRoundBudget/highRiskLabel``.
         public let standard: Int
@@ -238,7 +247,7 @@ public enum ReviewRoundBudget {
         /// risky change never gets fewer rounds than an ordinary one.
         public let highRisk: Int
 
-        /// Crow's defaults: 3 and 5.
+        /// The default sizes of a budget that is on: 3 and 5.
         public static let `default` = Limits(standard: nil, highRisk: nil)
 
         /// The limits from a workspace's settings. Nil takes the default
@@ -269,19 +278,20 @@ public enum ReviewRoundBudget {
     /// call isn't repeated on every poll.
     public static let noticeRetryInterval: TimeInterval = 60 * 60
 
-    /// The budget for a PR with these label names, under `limits` (its
-    /// workspace's, else Crow's defaults). Matched case-insensitively, as
-    /// GitHub matches label names.
-    public static func budget(labels: [String], limits: Limits = .default) -> Int {
+    /// The budget for a PR with these label names, under `limits`, or nil
+    /// when `limits` is nil: the budget is off (crow#1894). Labels are matched
+    /// case-insensitively, as GitHub matches them.
+    public static func budget(labels: [String], limits: Limits? = .default) -> Int? {
+        guard let limits else { return nil }
         let risky = labels.contains { $0.caseInsensitiveCompare(highRiskLabel) == .orderedSame }
         return risky ? limits.highRisk : limits.standard
     }
 
     /// Whether Crow may start another round, and which one it would be.
     public enum Gate: Equatable, Sendable {
-        /// Start round `round` of `budget`. Past the budget only for the
-        /// operator, whose request always runs.
-        case start(round: Int, budget: Int)
+        /// Start round `round` of `budget`, nil when there is none. Past the
+        /// budget only for the operator, whose request always runs.
+        case start(round: Int, budget: Int?)
         /// A round the budget binds was asked for, and `started` rounds
         /// already used the `budget`. Start nothing.
         case spent(started: Int, budget: Int)
@@ -289,12 +299,13 @@ public enum ReviewRoundBudget {
 
     /// The decision for one kickoff. `started` is the rounds Crow has already
     /// started on the PR, `labels` the PR's current label names, and `limits`
-    /// the budgets of the workspace that claims its repo.
+    /// the budgets of the workspace that claims its repo, nil when its budget
+    /// is off: then every round starts.
     public static func gate(
-        started: Int, labels: [String], origin: ReviewKickoffOrigin, limits: Limits = .default
+        started: Int, labels: [String], origin: ReviewKickoffOrigin, limits: Limits? = .default
     ) -> Gate {
         let budget = budget(labels: labels, limits: limits)
-        if origin.isBoundByBudget && started >= budget {
+        if let budget, origin.isBoundByBudget, started >= budget {
             return .spent(started: started, budget: budget)
         }
         return .start(round: started + 1, budget: budget)
@@ -306,13 +317,12 @@ public enum ReviewRoundBudget {
     /// after the notice failed to post. Without it the auto-review watcher
     /// would fetch the PR every poll only to stop again. A new label set
     /// (`crow:high-risk` added) makes the budget differ, and the kickoff goes
-    /// through to decide again.
+    /// through to decide again. With no budget (nil `limits`) nothing is held.
     public static func isHeld(
-        ledger: ReviewRoundLedger?, labels: [String], limits: Limits = .default,
+        ledger: ReviewRoundLedger?, labels: [String], limits: Limits? = .default,
         noticeRetryAfter: Date? = nil, now: Date = Date()
     ) -> Bool {
-        guard let ledger else { return false }
-        let budget = budget(labels: labels, limits: limits)
+        guard let ledger, let budget = budget(labels: labels, limits: limits) else { return false }
         guard ledger.started >= budget else { return false }
         if ledger.spentNoticeBudget == budget { return true }
         return noticeRetryAfter.map { now < $0 } ?? false

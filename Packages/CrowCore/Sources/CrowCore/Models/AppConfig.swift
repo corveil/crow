@@ -315,10 +315,11 @@ public struct AppConfig: Codable, Sendable, Equatable {
     }
 
     /// The review round budgets for a PR in `slug` (crow#1885): those of the
-    /// workspace that claims the repo (``workspace(forRepoSlug:)``), or Crow's
-    /// defaults when none does.
-    public func reviewRoundLimits(forRepoSlug slug: String) -> ReviewRoundBudget.Limits {
-        workspace(forRepoSlug: slug)?.reviewRoundLimits ?? .default
+    /// workspace that claims the repo (``workspace(forRepoSlug:)``). Nil, no
+    /// budget, when that workspace has it off or no workspace claims the repo
+    /// (crow#1894).
+    public func reviewRoundLimits(forRepoSlug slug: String) -> ReviewRoundBudget.Limits? {
+        workspace(forRepoSlug: slug)?.reviewRoundLimits
     }
 
     public init(
