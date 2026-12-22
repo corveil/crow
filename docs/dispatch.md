@@ -302,6 +302,76 @@ its own key, and the first that knows the run answers: a gateway that
 doesn't answer, or whose `op://` key can't be read, neither ends the search
 nor holds it up. `crow machines list` also asks every gateway at once.
 
+## Picking the machine
+
+With the `machines.picker` [trial flag](trial-flags.md) on (crow#1832, off by
+default), you can say which machine a new Manager runs on, or let Crow pick
+the least-loaded one. The New Manager dialog gets a **Host** select (This
+machine, each of your other machines, and Automatic; `⌘⇧H` cycles it), and
+`crow create-manager` takes `--host this|<machine>|auto`. This machine starts
+the Manager as before. Another machine gets it through dispatch, pinned to
+it, with your first message as its brief, so it must take dispatch for the
+workspace, and a first message is required. With the trial on, `crow
+dispatch --host auto` uses the same scorer instead of leaving the run to
+whichever machine polls first.
+
+```bash
+crow machines list --workspace Acme --mode manager   # each machine's load, weight, score or skip reason, and Automatic's pick
+crow create-manager --workspace Acme --host auto --prompt "Triage the inbox"
+crow create-manager --workspace Acme --host "Mac mini" --prompt-file brief.md
+crow machines weight "Mac mini" prefer               # prefer, normal, less or manual
+crow machine set --always-on false                   # this machine sleeps at night
+crow machines picks --days 7                         # each machine's share of the picks
+```
+
+**What it reads.** While the flag is on, each heartbeat carries this
+machine's `resources`: its cores, the CPU averaged over the last minute,
+total and available memory, and when they were sampled (`host_statistics`
+and `sysctl` on macOS, `/proc` on Linux). The heartbeat also says whether the
+machine stays up: by default one with no battery does, and `crow machine set
+--always-on` overrides that. With the flag off, the heartbeat carries no
+`resources`.
+
+**How it scores.** The candidates are this machine, scored from a sample
+taken there and then, and each machine the workspace's gateway lists that is
+online, advertises the workspace (and the agent, when one is named), and
+hasn't turned dispatch off. A machine is passed over when its sample is more
+than 90 s old or more than 5 s in the future, its CPU is 95% or more, 5% or
+less of its memory is free, or its weight is Manual only. The rest score
+weight × cores × (1 − CPU) × free memory. A machine that stays up beats one
+that doesn't, whatever the score; among equals the higher score wins, and a
+tie goes to this machine. The weights are Prefer (100), Normal (50, the
+default), Less often (25) and Manual only (0). Each crowd keeps its own, in
+`machine.json`, and sets them in Settings → Integrations → Machines or with
+`crow machines weight`.
+
+**Picking by hand.** In the dialog, another machine that can't take the
+session is greyed out with the reason: offline, over 95% CPU, low memory,
+workspace missing, or dispatch off. One set to Manual only, or without a
+fresh sample, can still be picked by hand; Automatic won't pick it. Another
+machine also needs a first message, which Create asks for. This machine is
+never greyed out: it starts the session itself, so its load is shown beside
+it but not held against you. `crow create-manager --host` refuses a machine
+the dialog greys out, with the same reason. When Automatic finds no machine, the error names each
+one and why it was skipped, and nothing is started. A remote browser can
+start a Manager only on this machine: sending one elsewhere spends the
+workspace gateway's Corveil key, so it is local-only, like `crow dispatch`.
+
+**The pick log.** Every pick, by hand or automatic, through the dialog,
+`crow create-manager --host` or `crow dispatch`, goes to
+`{devRoot}/.claude/machine-picks.jsonl`: when, the workspace and kind, the
+machine chosen, each candidate's weight, CPU, free memory, score or skip
+reason, and whether the session started, was queued or failed. `crow machines
+picks --days N` sums it: each machine's share of the picks that landed, and
+how many landed on a machine that was offline, over 95% CPU or low on memory
+at that moment.
+
+`machines.picker` is a one-week trial owned by `dhilgaertner`. It is
+measured by the always-on Mac mini's share of new sessions, from the pick
+log (`crow machines picks --days 7` on the MacBook; before the trial, every
+Manager started on the MacBook), and by the picks that landed on a machine
+offline or over 95% CPU, which should be none.
+
 ## The trial
 
 `machines.dispatch` is a one-week trial owned by `dhilgaertner`, measured by

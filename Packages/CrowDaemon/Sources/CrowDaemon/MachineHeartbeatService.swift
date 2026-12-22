@@ -93,6 +93,9 @@ actor MachineHeartbeatService {
     private let hostFacts: @Sendable () -> MachineHostFacts
     private let agentKinds: @Sendable () -> [String]
     private let crowVersion: @Sendable () -> String
+    /// This machine's cores, CPU and memory (crow#1832), sent while
+    /// `machines.picker` is on. crowd passes the sampler the picker shares.
+    private let resources: @Sendable () -> HostResources?
     private let log: @Sendable (String) -> Void
 
     private var enabled = false
@@ -119,6 +122,7 @@ actor MachineHeartbeatService {
             AgentRegistry.shared.allKnownAgents().filter(\.available).map(\.agent.kind.rawValue)
         },
         crowVersion: @escaping @Sendable () -> String = { CrowVersionHeader.current ?? "unknown" },
+        resources: (@Sendable () -> HostResources?)? = nil,
         log: @escaping @Sendable (String) -> Void = { CrowLog.info($0) }
     ) {
         self.devRoot = devRoot
@@ -130,6 +134,10 @@ actor MachineHeartbeatService {
         self.hostFacts = hostFacts
         self.agentKinds = agentKinds
         self.crowVersion = crowVersion
+        self.resources = resources ?? {
+            let sampler = HostResourceSampler.live()
+            return { sampler.sample() }
+        }()
         self.log = log
     }
 
@@ -188,9 +196,22 @@ actor MachineHeartbeatService {
             let kinds = agentKinds()
             let version = crowVersion()
             let dispatchOn = ExperimentFlags.isOn(.machinesDispatch, in: config)
+            // One sample per pass, the same for every destination. Off the
+            // cooperative pool: the first one may wait a moment between two
+            // CPU readings.
+            let sample: HostResources?
+            if ExperimentFlags.isOn(.machinesPicker, in: config) {
+                let read = resources
+                sample = await withCheckedContinuation { continuation in
+                    DispatchQueue.global(qos: .utility).async { continuation.resume(returning: read()) }
+                }
+            } else {
+                sample = nil
+            }
             for destination in due {
                 await beat(destination, record: record, facts: facts, kinds: kinds, version: version,
-                           dispatch: dispatchOn ? Self.dispatchAdvert(record.dispatch, destination: destination) : nil)
+                           dispatch: dispatchOn ? Self.dispatchAdvert(record.dispatch, destination: destination) : nil,
+                           resources: sample)
             }
         }
         return nextWait()
@@ -331,13 +352,16 @@ actor MachineHeartbeatService {
 
     private func beat(
         _ destination: Destination, record: MachineIdentityRecord, facts: MachineHostFacts,
-        kinds: [String], version: String, dispatch: MachineHeartbeatBody.Capabilities.Dispatch? = nil
+        kinds: [String], version: String, dispatch: MachineHeartbeatBody.Capabilities.Dispatch? = nil,
+        resources: HostResources? = nil
     ) async {
         let at = now()
+        // `crow machine set --always-on` (crow#1832) overrides the battery rule.
         let body = MachineHeartbeatBody(
             label: MachineIdentity.effectiveLabel(record, defaultLabel: facts.defaultLabel),
-            os: facts.os, arch: facts.arch, crowVersion: version, alwaysOn: facts.alwaysOn,
-            capabilities: .init(workspaces: destination.workspaces, agentKinds: kinds, dispatch: dispatch))
+            os: facts.os, arch: facts.arch, crowVersion: version, alwaysOn: record.alwaysOn ?? facts.alwaysOn,
+            capabilities: .init(workspaces: destination.workspaces, agentKinds: kinds, dispatch: dispatch),
+            resources: resources)
         noteTooLong(body, for: destination)
         let result: MachineHeartbeatResult
         if let request = MachineHeartbeat.makeRequest(

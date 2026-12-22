@@ -1884,6 +1884,7 @@ crow machine show | jq '.destinations[] | {base_url, last_ok_at, last_error, pau
 ```json
 {"machine_id": "6F1C2A3B-0D4E-4F50-8A61-7B82C93D0E1F",
  "label": "Mac-mini", "label_source": "host_name",
+ "always_on": true, "always_on_source": "battery",
  "flag": {"key": "machines.identity", "on": true},
  "interval_seconds": 30,
  "destinations": [
@@ -1902,6 +1903,7 @@ crow machine show | jq '.destinations[] | {base_url, last_ok_at, last_error, pau
 ```
 
 - `destinations` is empty while `machines.identity` is off: crowd sends nothing then.
+- `always_on` is what the heartbeat tells Corveil about whether this machine stays up: true for a machine with no battery (`always_on_source: battery`), unless [`crow machine set --always-on`](#crow-machine-set) overrides it (`custom`).
 - `paused` is `feature_disabled` when Corveil's machine registry is off for the key's organization, or `conflict` when another member already registered this id. A paused destination waits until the flag or its own workspaces' config changes, or crowd restarts; a `feature_disabled` one is also checked once an hour (`next_attempt_at`), so it resumes on its own when the organization turns the registry on.
 - Failures back off from 60 s to 15 minutes; `consecutive_failures` and `next_attempt_at` show where it stands. No key is ever printed.
 - `fleet` is the live-state push (crow#1825, the `machines.fleet` trial flag): one row per destination, with how many sessions the last accepted snapshot carried and whether its content fields had to be dropped to fit. Its `destinations` are empty while the flag is off.
@@ -1943,6 +1945,18 @@ crow machine label --clear        # back to the host name
 
 - At most 200 bytes, no control characters. Returns the same JSON as `crow machine show`.
 
+#### `crow machine set`
+
+Say whether this machine stays up (crow#1832). The heartbeat tells Corveil `always_on`, and the [machine picker](dispatch.md#picking-the-machine) prefers a machine that stays up over one that doesn't, whatever their load. By default a machine with no battery stays up; `--always-on` overrides that, and `auto` goes back to it. Local-only.
+
+```bash
+crow machine set --always-on false      # a desktop that sleeps at night
+crow machine set --always-on true       # a laptop that lives on its dock
+crow machine set --always-on auto       # back to the battery rule
+```
+
+- Kept in `machine.json` with the label. Returns the same JSON as `crow machine show`; the next heartbeat carries the new value.
+
 #### `crow machine dispatch`
 
 Whether this machine takes sessions your other machines send through Corveil (crow#1824), behind the `machines.dispatch` trial flag. Off by default; `enable` and `disable` are local-only. See [Dispatch](dispatch.md).
@@ -1981,9 +1995,61 @@ crow machine dispatch disable                # keeps the lists for the next enab
 
 ```bash
 crow machines list | jq '.machines[] | {label, machine_uid, online, workspaces, dispatch, this_machine}'
+crow machines list --workspace Acme --mode manager | jq '{auto, machines: [.machines[] | {label, cpu, free_memory, weight, score, skip_text}]}'
 ```
 
 - Asks each Corveil destination for your registered machines. `dispatch` is null when Corveil doesn't report it. A destination that fails is listed in `errors`.
+- With the `machines.picker` trial flag on (crow#1832), each row also has the picker's inputs: `cores`, `cpu` (the one-minute average, 0–1), `free_memory` (available over total), `memory_total_bytes`, `sampled_at`, `weight` and `weight_value`, and `always_on`. Then its `score`, or `skip` and `skip_text` with the reason Automatic passes it over (`offline`, `workspace_missing`, `agent_missing`, `dispatch_off`, `needs_prompt`, `busy`, `low_memory`, `manual_only`, `no_sample`, `stale_sample`, `future_sample`), and `pickable`: whether you can still pick it by hand. This machine is always listed, scored from its own sample taken now, even when no gateway knows it (`registered: false`).
+- `--workspace` asks only that workspace's gateway and scores each machine for a session there: `--agent` and `--mode` narrow it, and `auto` is the machine Automatic would pick now (`null`, with `auto_error`, when none fits). The flags are ignored while the trial is off.
+
+```json
+{"machines": [
+   {"label": "MacBook", "machine_uid": "6F1C2A3B-0D4E-4F50-8A61-7B82C93D0E1F", "this_machine": true, "online": true,
+    "cores": 12, "cpu": 0.62, "free_memory": 0.21, "weight": "normal", "weight_value": 50, "always_on": false,
+    "score": 23.87, "skip": null, "skip_text": null, "pickable": true},
+   {"label": "Mac mini", "machine_uid": "BBBB0000-0000-4000-8000-0000000000B1", "this_machine": false, "online": true,
+    "cores": 10, "cpu": 0.08, "free_memory": 0.64, "weight": "prefer", "weight_value": 100, "always_on": true,
+    "score": 588.8, "skip": null, "skip_text": null, "pickable": true}],
+ "errors": [],
+ "auto": {"machine_uid": "BBBB0000-0000-4000-8000-0000000000B1", "label": "Mac mini", "this_machine": false, "automatic": true},
+ "flag": {"key": "machines.picker", "on": true}}
+```
+
+#### `crow machines weight`
+
+How much this machine's picker likes sending work to a machine (crow#1832): `prefer` (100), `normal` (50, the default), `less` (25) or `manual` (0: Automatic never picks it, but you still can by name). A machine's score is weight × cores × (1 − CPU) × free memory. The weights are this crowd's own, kept in `machine.json`, so each of your machines can weigh the others its own way. Settings → Integrations → Machines sets the same weights.
+
+```bash
+crow machines weight "Mac mini" prefer
+crow machines weight this less               # this machine, for its own picks
+crow machines weight BBBB0000-0000-4000-8000-0000000000B1 manual
+```
+
+- `<machine>` is a machine id, a label (looked up among your registered machines, in any case), or `this`. A label two machines share is refused: pass the id.
+- Prints `{machine_uid, label, weight, weight_value, weights}`; `weights` is every weight set, by machine id. Setting `normal` removes the entry.
+
+#### `crow machines picks`
+
+Sum the pick log: how often each machine was picked over the last `--days` (default 7, up to 365). crowd logs every pick to `{devRoot}/.claude/machine-picks.jsonl`: `crow create-manager --host`, the New Manager dialog's Host, and `crow dispatch` while `machines.picker` is on. Each line has when, manual or automatic, the machine chosen, and every candidate's score or skip reason.
+
+```bash
+crow machines picks
+crow machines picks --days 30 | jq '.machines[] | {label, picks, share}'
+```
+
+```json
+{"days": 7, "since": "2026-12-15T09:00:00Z", "total": 24, "landed": 23,
+ "automatic": 19, "manual": 5, "no_fit": 1, "failed": 1, "landed_on_blocked": 0,
+ "machines": [
+   {"machine_uid": "BBBB0000-0000-4000-8000-0000000000B1", "label": "Mac mini", "this_machine": false,
+    "picks": 17, "automatic": 15, "manual": 2, "share": 0.739},
+   {"machine_uid": "6F1C2A3B-0D4E-4F50-8A61-7B82C93D0E1F", "label": "MacBook", "this_machine": true,
+    "picks": 6, "automatic": 4, "manual": 2, "share": 0.261}],
+ "log": "/Users/me/Dev/.claude/machine-picks.jsonl"}
+```
+
+- `landed` counts picks that settled on a machine and didn't fail; `share` is each machine's part of them. `no_fit` counts Automatic picks no machine could take.
+- `landed_on_blocked` counts picks that went to a machine that was offline, over 95% CPU or low on memory at that moment. The trial's target is 0.
 
 #### `crow dispatch`
 
@@ -1998,7 +2064,7 @@ crow dispatch --workspace Acme --url https://github.com/acme/widgets/issues/43 -
 crow dispatch --workspace Acme --repo acme/widgets --prompt "Make the upload test deterministic"
 ```
 
-- `--host` is a machine id, a label from `crow machines list`, or `auto` (any of your machines with the workspace). An id or label is looked up on the workspace's gateway, in any case, and sent as Corveil registered it. `--mode` defaults from the URL (`/pull/` → review, else work); `--prompt` with `--repo` is ticketless work (the receiving machine needs `threads.children` on), and `--prompt` alone a manager run.
+- `--host` is a machine id, a label from `crow machines list`, or `auto` (any of your machines with the workspace). An id or label is looked up on the workspace's gateway, in any case, and sent as Corveil registered it. With the `machines.picker` trial flag on, `auto` is the picker's choice (the least-loaded machine that can take the run, as [`crow machines list --workspace`](#crow-machines-list) scores them), the run is pinned to it, and the reply's `host` names it. When none fits, the error says why each machine was skipped, and nothing is sent. Every send is logged as a pick. `--mode` defaults from the URL (`/pull/` → review, else work); `--prompt` with `--repo` is ticketless work (the receiving machine needs `threads.children` on), and `--prompt` alone a manager run.
 - `--workspace` must be configured on this machine: the run goes only through that workspace's own Corveil gateway. A workspace whose gateway can't be used here (no session-log upload, or an `op://` key that didn't resolve) is refused with the reason, and nothing is sent.
 - `--autonomy` is `full-send` or `full-stop`, for work and explore runs only. A machine with `session.autonomy` off refuses the run. A mode the machine couldn't put in force comes back as `final.output.autonomy_error`, and as a `warning`.
 - A session whose agent didn't start, or a Manager that opened without its prompt, comes back as `final.output.start_warning`, and as a `warning`: the session exists but nothing is working on it yet. `crow machine dispatch show` on the receiving machine has the reason in that run's `start_warning`.
@@ -3798,6 +3864,8 @@ crow create-manager --workspace Corveil --name "review crow-1078" --prompt-file 
 crow create-manager --workspace Corveil --name "triage" --prompt "Run /crow-triage on the backlog"
 cat brief.md | crow create-manager --workspace Corveil --prompt-file -
 crow create-manager --workspace Corveil --runtime sdk --prompt "Run /crow-triage on the backlog"
+crow create-manager --workspace Corveil --host auto --prompt "Run /crow-triage on the backlog"
+crow create-manager --workspace Corveil --host "Mac mini" --prompt-file "$TMPDIR/brief.md"
 ```
 
 | Flag            | Required | Description                                                                  |
@@ -3808,8 +3876,16 @@ crow create-manager --workspace Corveil --runtime sdk --prompt "Run /crow-triage
 | `--prompt`      | no       | First prompt for the new Manager, passed as argv on launch                   |
 | `--prompt-file` | no       | Read the first prompt from a file (`-` for stdin). Not with `--prompt`       |
 | `--runtime`     | no       | `terminal` or `sdk`; the configured runtime for new Managers when omitted (`crow agents set --manager-runtime`) |
+| `--host`        | no       | The machine it runs on: `this`, another of your machines by id or label, or `auto` (the `machines.picker` trial flag) |
 
 Returns `{"session_id": "...", "name": "...", "workspace_id": "...", "workspace_name": "...", "agent_runtime": "terminal|sdk", "seeded": true|false}`, plus a `warning` when a prompt was given but did not ride the launch.
+
+**Picking the machine (crow#1832).** With the `machines.picker` trial flag on, `--host` says where the Manager runs. `this` starts it here, as without `--host`. Another machine, by id or label, gets it through [Corveil dispatch](dispatch.md#picking-the-machine), pinned to it. `auto` picks the least-loaded machine that can take it: the candidates are this machine and every machine the workspace's gateway lists that is online and advertises the workspace and agent, scored weight × cores × (1 − CPU) × free memory. A machine over 95% CPU, with 5% or less memory free, set to Manual only, or whose sample is more than 90 s old is passed over. A machine that stays up (`always_on`) beats one that doesn't whatever the score, and a tie goes to this machine. [`crow machines list --workspace`](#crow-machines-list) shows the scores.
+
+- Another machine must take dispatch for the workspace (`crow machine dispatch enable` there) and needs a first message: `--prompt` or `--prompt-file`. Without one, Automatic keeps it here, and naming another machine is refused. It names and runs the Manager by its own defaults: `--name` and `--runtime` aren't sent, and a `warning` says so.
+- Another machine named by hand that can't take the session is refused with its reason (`Mac mini can't take it: over 95% CPU`). One set to Manual only, or with no fresh load sample, can still be picked by hand, and so can this machine however busy: it starts the session itself. When Automatic finds no machine, the error lists each one and why it was skipped, and nothing is started.
+- Sent to another machine, the reply is the dispatch's: `{"run_id": "...", "status": "queued", "dispatched": true, "base_url": "...", "workspace_name": "...", "host": {...}}`. `crow dispatch-status <run_id>` follows it. Started here, it is the usual reply plus `host`. `host` is `{"machine_uid", "label", "this_machine", "automatic"}`.
+- Every pick goes to the pick log ([`crow machines picks`](#crow-machines-picks)). `--host` is refused with the trial off, and over MCP. Another machine or `auto` is local-only: it spends the workspace gateway's Corveil key.
 
 **On the SDK runtime (crow#1634).** `--runtime sdk` needs the SDK runtime on (`crow agents set --sdk-runtime true`) and Claude Code, or Codex where this host can start it on the SDK (crow#1875); an explicit `sdk` the Manager can't use is refused and no Manager is created. Without `--runtime`, a Claude Code Manager gets the `--manager-runtime` setting, and so does a Codex one where this host can start Codex. An extra Codex Manager gets the development root as a sandbox writable root, as a Claude one gets it as an extra directory. An SDK Manager has no terminal: its agent runs in an SDK runner and it opens in the web session view. Its prompt goes as its first message, so `seeded` means the runner acknowledged that message, and the call waits up to 40 seconds for it. A `warning` then points at the session view and `crow send --session <id>`, not at a terminal. See [docs/agent-runtime.md](agent-runtime.md#managers).
 

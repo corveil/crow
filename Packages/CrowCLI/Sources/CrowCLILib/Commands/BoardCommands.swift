@@ -346,6 +346,17 @@ public struct CreateManager: ParsableCommand {
         refused, and no Manager is created. An SDK Manager has no \
         terminal: it opens in the session view, its prompt is its first \
         message, and `seeded` says whether the agent acknowledged it.
+
+        --host (the machines.picker trial) picks the machine it runs on: \
+        this (here, as without it), another of your machines by id or label, \
+        or auto for the least-loaded one that can take it (crow machines \
+        list --workspace shows the scores). Another machine gets it through \
+        Corveil dispatch, pinned to it, and must have taken dispatch for the \
+        workspace (crow machine dispatch enable there); it needs --prompt, \
+        which becomes its first message, and it names and runs the Manager \
+        by its own defaults. The reply then has dispatched, run_id and host \
+        (crow dispatch-status <run_id> follows it). Every pick is logged \
+        (crow machines picks). Local-only for another machine or auto.
         """
     )
 
@@ -368,6 +379,11 @@ public struct CreateManager: ParsableCommand {
 
     @Option(name: .customLong("prompt-file"), help: "Read the first prompt from a file ('-' for stdin)")
     var promptFile: String?
+
+    @Option(name: .long, help: ArgumentHelp(
+        "The machine it runs on: this, a machine id or label, or auto (machines.picker trial)",
+        valueName: "machine|auto"))
+    var host: String?
 
     public init() {}
 
@@ -399,6 +415,9 @@ public struct CreateManager: ParsableCommand {
         if let promptFile, promptFile.isEmpty {
             throw ValidationError("--prompt-file must not be empty — pass a path, or '-' for stdin.")
         }
+        if let host, host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw ValidationError("--host must not be blank: this, a machine id or label, or auto.")
+        }
     }
 
     /// The first prompt from `--prompt` or `--prompt-file`, validated.
@@ -419,6 +438,7 @@ public struct CreateManager: ParsableCommand {
         if let name { params["name"] = .string(name) }
         if let runtime { params["runtime"] = .string(runtime) }
         if let text = try resolvedPrompt() { params["prompt"] = .string(text) }
+        if let host { params["host"] = .string(host) }
         // Context for an omitted --workspace (CROW-1386): run from inside a
         // tagged Manager, the new one inherits its workspace. The daemon
         // ignores any session that isn't a tagged extra Manager.

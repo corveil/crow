@@ -1,0 +1,624 @@
+import CrowCore
+import CrowIPC
+import CrowPersistence
+import Foundation
+import Testing
+@testable import CrowDaemon
+
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// crow#1832: picking which machine a new session runs on. The heartbeat's
+/// load sample, `machine-set`, and the picker's RPCs (`create-manager` with
+/// `host`, `machines-list` with scores, `machines-weight-set`,
+/// `machines-picks-get`, `dispatch-send --host auto`), against an in-memory
+/// config, a temp `machine.json` and pick log, a scripted transport and a
+/// scripted CPU. Nothing reaches the network.
+@Suite("Machine picker (crow#1832)")
+struct MachinePickerDaemonTests {
+    typealias Box = MachineHeartbeatServiceTests.Box
+    typealias Transport = MachineHeartbeatServiceTests.Transport
+    static let keyA = MachineHeartbeatServiceTests.keyA
+    static let keyB = MachineHeartbeatServiceTests.keyB
+    static let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    static let miniUID = "BBBB0000-0000-4000-8000-0000000000B1"
+    static let gib: Int64 = 1 << 30
+
+    /// This machine's CPU, as the sampler reads it: busy `cpu` of the time.
+    /// The sampler's short wait moves the shared clock, as real time would.
+    final class Load: @unchecked Sendable {
+        private let lock = NSLock()
+        let clock: Box<Date>
+        private var _cpu: Double
+        private var seconds: Double = 0
+        private var busySeconds: Double = 0
+        init(clock: Box<Date>, cpu: Double) {
+            self.clock = clock
+            _cpu = cpu
+        }
+        var cpu: Double {
+            get { lock.withLock { _cpu } }
+            set { lock.withLock { _cpu = newValue } }
+        }
+
+        func sampler() -> HostResourceSampler {
+            HostResourceSampler(
+                cores: { 8 },
+                ticks: {
+                    self.lock.withLock {
+                        CPUTicks(busy: UInt64(self.busySeconds * 1000), total: UInt64(self.seconds * 1000))
+                    }
+                },
+                memory: { MemoryReading(total: 64 * MachinePickerDaemonTests.gib,
+                                        available: 32 * MachinePickerDaemonTests.gib) },
+                now: { self.clock.value },
+                pause: { s in
+                    self.lock.withLock {
+                        self.seconds += s
+                        self.busySeconds += s * self._cpu
+                    }
+                    self.clock.value = self.clock.value.addingTimeInterval(s)
+                })
+        }
+    }
+
+    struct Fixture {
+        let root: URL
+        let config: Box<AppConfig>
+        let clock: Box<Date>
+        let transport: Transport
+        let identity: MachineIdentityStore
+        let load: Load
+        let picker: MachineHostPicker
+        /// The params each call to the plain `create-manager` got.
+        let created: Box<[[String: JSONValue]]>
+        let createManager: CommandRouter.Handler
+        let handlers: [String: CommandRouter.Handler]
+
+        var me: String { identity.current().machineID }
+
+        func setPicker(on: Bool) {
+            var config = self.config.value
+            if on {
+                try? ExperimentFlags.startTrial(.machinesPicker, now: Date(), in: &config)
+            } else {
+                ExperimentFlags.turnOff(.machinesPicker, in: &config)
+            }
+            self.config.value = config
+        }
+
+        func paths() -> [String] { transport.requests.compactMap { $0.url?.path } }
+
+        func body(_ request: URLRequest?) throws -> [String: Any] {
+            let data = try #require(request?.httpBody)
+            return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+
+        func picks() -> [MachinePickLogEntry] { picker.log.entries() }
+    }
+
+    func fixture(
+        cpu: Double = 0.5, pickerOn: Bool = true, answers: [Transport.Answer] = [.status(200, #"{"machines":[]}"#)]
+    ) throws -> Fixture {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("machine-picker-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(".claude"), withIntermediateDirectories: true)
+        let identity = MachineIdentityStore(
+            url: root.appendingPathComponent("machine.json"), platformUUID: { "TEST-PLATFORM-UUID" }, log: { _ in })
+        var config = AppConfig()
+        config.workspaces = MachineHeartbeatServiceTests.workspaces()
+        let box = Box(config)
+        let clock = Box(Self.t0)
+        let transport = Transport(answers)
+        let load = Load(clock: clock, cpu: cpu)
+        let picker = MachineHostPicker(
+            devRoot: root.path, identity: identity, transport: transport, loadConfig: { _ in box.value },
+            resolveSecret: { _ in nil }, sampler: load.sampler(), defaultLabel: { "laptop" },
+            defaultAlwaysOn: { false }, agentKinds: { ["claude-code", "codex"] }, now: { clock.value })
+        let created = Box<[[String: JSONValue]]>([])
+        let original: CommandRouter.Handler = { params in
+            created.value.append(params)
+            return ["session_id": .string("5E55105E-0000-4000-8000-000000000001"), "name": .string("Manager 2")]
+        }
+        let route = makeCreateManagerHostRoute(original: original, picker: picker, workspaceContext: { _ in nil })
+        let handlers = makeMachineDispatchHandlers(
+            identity: identity, service: nil, devRoot: root.path, transport: transport,
+            loadConfig: { _ in box.value }, resolveSecret: { _ in nil }, defaultLabel: { "laptop" },
+            now: { clock.value }, picker: picker)
+            .merging(makeMachinePickerHandlers(picker: picker)) { a, _ in a }
+        let f = Fixture(
+            root: root, config: box, clock: clock, transport: transport, identity: identity, load: load,
+            picker: picker, created: created, createManager: route, handlers: handlers)
+        if pickerOn { f.setPicker(on: true) }
+        return f
+    }
+
+    /// One machine as `GET /api/crow/machines` lists it.
+    static func row(
+        _ uid: String = miniUID, label: String = "Mini", online: Bool = true, alwaysOn: Bool = false,
+        workspaces: [String] = ["Acme"], agents: [String] = ["claude-code"], cpu: Double? = 0.1,
+        sampledAt: Date = t0
+    ) -> [String: Any] {
+        var resources: [String: Any] = [
+            "cores": 8, "memory_total_bytes": 64 * gib, "memory_available_bytes": 32 * gib,
+            "sampled_at": MachinePicker.rfc3339(sampledAt),
+        ]
+        if let cpu { resources["cpu_utilization"] = cpu }
+        return [
+            "id": UUID().uuidString.lowercased(), "machine_uid": uid, "label": label, "online": online,
+            "always_on": alwaysOn, "capabilities": ["workspaces": workspaces, "agent_kinds": agents],
+            "resources": resources, "last_seen_at": MachinePicker.rfc3339(sampledAt),
+        ]
+    }
+
+    static func machines(_ rows: [[String: Any]]) -> String {
+        let data = try! JSONSerialization.data(withJSONObject: ["machines": rows])
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static let queued = #"{"run_id":"0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10","status":"queued"}"#
+
+    // MARK: The heartbeat's load sample
+
+    func heartbeat(
+        identity: MachineIdentityStore, config: Box<AppConfig>, clock: Box<Date>, transport: Transport,
+        sampled: Box<Int>, cpu: Double = 0.25
+    ) -> MachineHeartbeatService {
+        MachineHeartbeatService(
+            devRoot: "/nonexistent", identity: identity, transport: transport,
+            loadConfig: { _ in config.value }, resolveSecret: { _ in nil }, now: { clock.value },
+            hostFacts: { MachineHostFacts(defaultLabel: "studio", os: "macOS 26.2.0", arch: "arm64", alwaysOn: true) },
+            agentKinds: { ["claude-code"] }, crowVersion: { "1.2.3+abc1234" },
+            resources: {
+                sampled.value += 1
+                return HostResources(cores: 8, cpuUtilization: cpu, memoryTotalBytes: 64 * Self.gib,
+                                     memoryAvailableBytes: 16 * Self.gib, sampledAt: clock.value)
+            },
+            log: { _ in })
+    }
+
+    @Test func theHeartbeatCarriesThisMachinesLoadOnlyWhileThePickerIsOn() async throws {
+        let f = try fixture(pickerOn: false, answers: [.status(200, "{}")])
+        try ExperimentFlags.startTrial(.machinesIdentity, now: Date(), in: &f.config.value)
+        let sampled = Box(0)
+        let service = heartbeat(identity: f.identity, config: f.config, clock: f.clock, transport: f.transport,
+                                sampled: sampled)
+        await service.tick()
+        // Off: no sample is taken and no heartbeat names one.
+        #expect(f.transport.requests.count == 2)
+        for request in f.transport.requests { #expect(try f.body(request)["resources"] == nil) }
+        #expect(sampled.value == 0)
+
+        f.setPicker(on: true)
+        f.clock.value = f.clock.value.addingTimeInterval(MachineHeartbeat.interval)
+        let mark = f.transport.requests.count
+        await service.tick()
+        let on = Array(f.transport.requests.dropFirst(mark))
+        #expect(on.count == 2)
+        for request in on {
+            let resources = try #require(try f.body(request)["resources"] as? [String: Any])
+            #expect(resources["cores"] as? Int == 8)
+            #expect(resources["cpu_utilization"] as? Double == 0.25)
+            #expect((resources["memory_total_bytes"] as? NSNumber)?.int64Value == 64 * Self.gib)
+            #expect((resources["memory_available_bytes"] as? NSNumber)?.int64Value == 16 * Self.gib)
+            #expect(resources["sampled_at"] as? String == MachinePicker.rfc3339(f.clock.value))
+        }
+        // One sample a pass, whatever the number of destinations.
+        #expect(sampled.value == 1)
+
+        f.setPicker(on: false)
+        f.clock.value = f.clock.value.addingTimeInterval(MachineHeartbeat.interval)
+        let off = f.transport.requests.count
+        await service.tick()
+        for request in f.transport.requests.dropFirst(off) { #expect(try f.body(request)["resources"] == nil) }
+        #expect(sampled.value == 1)
+    }
+
+    @Test func aSampleOutOfCorveilsRangeIsClampedNotSentAsIs() async throws {
+        let f = try fixture(answers: [.status(200, "{}")])
+        try ExperimentFlags.startTrial(.machinesIdentity, now: Date(), in: &f.config.value)
+        let service = heartbeat(identity: f.identity, config: f.config, clock: f.clock, transport: f.transport,
+                                sampled: Box(0), cpu: 1.4)
+        await service.tick()
+        let resources = try #require(try f.body(f.transport.requests.first)["resources"] as? [String: Any])
+        // Corveil refuses the whole heartbeat for a utilization over 1.
+        #expect(resources["cpu_utilization"] as? Double == 1)
+    }
+
+    @Test func alwaysOnFollowsTheBatteryUntilItIsSet() async throws {
+        let f = try fixture(pickerOn: false, answers: [.status(200, "{}")])
+        try ExperimentFlags.startTrial(.machinesIdentity, now: Date(), in: &f.config.value)
+        let service = heartbeat(identity: f.identity, config: f.config, clock: f.clock, transport: f.transport,
+                                sampled: Box(0))
+        await service.tick()
+        #expect(try f.body(f.transport.requests.last)["always_on"] as? Bool == true)
+
+        let config = f.config
+        let handlers = makeMachineHandlers(
+            identity: f.identity, heartbeat: nil, devRoot: "/nonexistent", defaultLabel: { "studio" },
+            defaultAlwaysOn: { true }, loadConfig: { _ in config.value })
+        var out = try await handlers["machine-get"]!([:])
+        #expect(out["always_on"] == .bool(true))
+        #expect(out["always_on_source"] == .string("battery"))
+
+        out = try await handlers["machine-set"]!(["always_on": .bool(false)])
+        #expect(out["always_on"] == .bool(false))
+        #expect(out["always_on_source"] == .string("custom"))
+        #expect(f.identity.current().alwaysOn == false)
+        f.clock.value = f.clock.value.addingTimeInterval(MachineHeartbeat.interval)
+        await service.tick()
+        #expect(try f.body(f.transport.requests.last)["always_on"] as? Bool == false)
+
+        for back: JSONValue in [.null, .string("auto")] {
+            _ = try await handlers["machine-set"]!(["always_on": .bool(false)])
+            out = try await handlers["machine-set"]!(["always_on": back])
+            #expect(out["always_on"] == .bool(true))
+            #expect(out["always_on_source"] == .string("battery"))
+            #expect(f.identity.current().alwaysOn == nil)
+        }
+        for bad: [String: JSONValue] in [[:], ["always_on": .int(1)], ["always_on": .string("yes")]] {
+            await #expect(throws: (any Error).self) { _ = try await handlers["machine-set"]!(bad) }
+        }
+    }
+
+    // MARK: create-manager --host
+
+    @Test func withoutAHostCreateManagerIsUntouched() async throws {
+        for on in [false, true] {
+            let f = try fixture(pickerOn: on)
+            let params: [String: JSONValue] = ["workspace": .string("Acme"), "name": .string("triage")]
+            let out = try await f.createManager(params)
+            #expect(out["session_id"] != nil)
+            #expect(out["host"] == nil)
+            #expect(f.created.value == [params])
+            // A blank host is no host.
+            _ = try await f.createManager(params.merging(["host": .string("  ")]) { $1 })
+            #expect(f.created.value == [params, params])
+            #expect(f.transport.requests.isEmpty)
+            #expect(f.picks().isEmpty)
+        }
+    }
+
+    @Test func aHostNeedsThePickerTrialAndIsntTakenOverMCP() async throws {
+        let f = try fixture(pickerOn: false)
+        do {
+            _ = try await f.createManager(["workspace": .string("Acme"), "host": .string("this")])
+            Issue.record("host should need machines.picker")
+        } catch {
+            #expect(error.localizedDescription.contains("crow flag on machines.picker"))
+        }
+        f.setPicker(on: true)
+        await #expect(throws: (any Error).self) {
+            _ = try await f.createManager([
+                "workspace": .string("Acme"), "host": .string("auto"), "prompt": .string("Hello"),
+                "mcp_origin": .object(["kind": .string("stdio"), "tool": .string("create_manager")]),
+            ])
+        }
+        #expect(f.created.value.isEmpty)
+        #expect(f.transport.requests.isEmpty)
+    }
+
+    @Test func thisMachineStartsItHereAndTheLogSaysSo() async throws {
+        let f = try fixture(answers: [.status(200, Self.machines([Self.row()]))])
+        let out = try await f.createManager([
+            "workspace": .string("acme"), "host": .string("this"), "name": .string("triage"),
+        ])
+        // The plain create-manager ran, without `host`.
+        #expect(f.created.value == [["workspace": .string("acme"), "name": .string("triage")]])
+        let host = try #require(out["host"]?.objectValue)
+        #expect(host["this_machine"] == .bool(true))
+        #expect(host["automatic"] == .bool(false))
+        #expect(host["label"] == .string("laptop"))
+        // Acme's own gateway was asked for the other machines, nothing sent.
+        #expect(f.paths() == ["/api/crow/machines"])
+        #expect(f.transport.requests.first?.value(forHTTPHeaderField: "Authorization") == "Bearer \(Self.keyB)")
+
+        let pick = try #require(f.picks().last)
+        #expect(f.picks().count == 1)
+        #expect(pick.mode == "manual")
+        #expect(pick.via == "create-manager")
+        #expect(pick.workspace == "Acme")
+        #expect(pick.kind == "manager")
+        #expect(pick.outcome == "started")
+        #expect(pick.sessionID == "5E55105E-0000-4000-8000-000000000001")
+        #expect(pick.chosen?.thisMachine == true)
+        #expect(pick.candidates.map(\.label) == ["laptop", "Mini"])
+    }
+
+    @Test func automaticSendsItToTheLeastLoadedMachinePinnedThroughDispatch() async throws {
+        // This machine at 50% CPU scores 100; the Mini at 10% scores 180.
+        let f = try fixture(cpu: 0.5, answers: [.status(200, Self.machines([Self.row()])), .status(201, Self.queued)])
+        let out = try await f.createManager([
+            "workspace": .string("Acme"), "host": .string("auto"), "prompt": .string("Triage the inbox"),
+            "name": .string("triage"),
+        ])
+        #expect(f.created.value.isEmpty)
+        #expect(f.paths() == ["/api/crow/machines", "/api/crow/dispatch"])
+        let send = f.transport.requests[1]
+        #expect(send.value(forHTTPHeaderField: "Authorization") == "Bearer \(Self.keyB)")
+        let body = try f.body(send)
+        #expect(body["target"] as? String == Self.miniUID)
+        #expect(body["mode"] as? String == "manager")
+        #expect(body["prompt"] as? String == "Triage the inbox")
+        #expect(body["workspace"] as? String == "Acme")
+
+        #expect(out["dispatched"] == .bool(true))
+        #expect(out["run_id"] == .string("0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10"))
+        #expect(out["base_url"] == .string("https://corveil.example"))
+        let host = try #require(out["host"]?.objectValue)
+        #expect(host["label"] == .string("Mini"))
+        #expect(host["automatic"] == .bool(true))
+        #expect(host["this_machine"] == .bool(false))
+        // The Mini names the Manager by its own defaults.
+        #expect(out["warning"]?.stringValue?.contains("name") == true)
+
+        let pick = try #require(f.picks().last)
+        #expect(pick.mode == "automatic")
+        #expect(pick.outcome == "queued")
+        #expect(pick.runID == "0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10")
+        #expect(pick.chosen?.label == "Mini")
+        let scores = Dictionary(uniqueKeysWithValues: pick.candidates.map { ($0.label, $0.score ?? -1) })
+        #expect(abs((scores["laptop"] ?? 0) - 100) < 0.001)
+        #expect(abs((scores["Mini"] ?? 0) - 180) < 0.001)
+        #expect(!"\(out)".contains("TESTTESTTEST"))
+    }
+
+    @Test(arguments: [(0.1, 0.5, true), (0.5, 0.5, true), (0.9, 0.5, false)])
+    func automaticKeepsItHereWhenThisMachineScoresAtLeastAsHigh(here: Double, mini: Double, stays: Bool) async throws {
+        let f = try fixture(cpu: here, answers: [
+            .status(200, Self.machines([Self.row(cpu: mini)])), .status(201, Self.queued),
+        ])
+        let out = try await f.createManager([
+            "workspace": .string("Acme"), "host": .string("auto"), "prompt": .string("Hello"),
+        ])
+        #expect(out["host"]?.objectValue?["this_machine"] == .bool(stays))
+        #expect(out["host"]?.objectValue?["automatic"] == .bool(true))
+        #expect(f.created.value.count == (stays ? 1 : 0))
+        #expect(f.paths().count == (stays ? 1 : 2))
+    }
+
+    @Test func anAlwaysOnMachineWinsAutomaticWhateverItsScore() async throws {
+        let f = try fixture(cpu: 0.1, answers: [
+            .status(200, Self.machines([Self.row(alwaysOn: true, cpu: 0.8)])), .status(201, Self.queued),
+        ])
+        let out = try await f.createManager([
+            "workspace": .string("Acme"), "host": .string("auto"), "prompt": .string("Hello"),
+        ])
+        #expect(out["host"]?.objectValue?["label"] == .string("Mini"))
+    }
+
+    @Test func whenNoMachineFitsTheErrorSaysWhyEachWasSkipped() async throws {
+        let f = try fixture(cpu: 0.97, answers: [.status(200, Self.machines([Self.row(online: false)]))])
+        do {
+            _ = try await f.createManager([
+                "workspace": .string("Acme"), "host": .string("auto"), "prompt": .string("Hello"),
+            ])
+            Issue.record("no machine should have fit")
+        } catch {
+            let message = error.localizedDescription
+            #expect(message.contains("laptop (over 95% CPU)"), "\(message)")
+            #expect(message.contains("Mini (offline)"), "\(message)")
+        }
+        #expect(f.created.value.isEmpty)
+        #expect(f.paths() == ["/api/crow/machines"])
+        let pick = try #require(f.picks().last)
+        #expect(pick.outcome == "failed")
+        #expect(pick.chosen == nil)
+        #expect(pick.error?.contains("over 95% CPU") == true)
+
+        // Busy as it is, this machine can still be picked by hand: it starts
+        // the session itself, so its load isn't held against you.
+        let here = try await f.createManager(["workspace": .string("Acme"), "host": .string("this")])
+        #expect(here["host"]?.objectValue?["this_machine"] == .bool(true))
+        #expect(f.created.value.count == 1)
+    }
+
+    @Test func aGatewayThatDoesntAnswerLeavesThisMachineAsTheOnlyCandidate() async throws {
+        let f = try fixture(cpu: 0.5, answers: [.failure(.timedOut)])
+        let out = try await f.createManager([
+            "workspace": .string("Acme"), "host": .string("auto"), "prompt": .string("Hello"),
+        ])
+        #expect(out["host"]?.objectValue?["this_machine"] == .bool(true))
+        #expect(f.created.value.count == 1)
+    }
+
+    @Test func aMachinePickedByHandMustBeAbleToTakeIt() async throws {
+        let rows = Self.machines([
+            Self.row(), Self.row("CCCC0000-0000-4000-8000-0000000000C1", label: "Tower", workspaces: ["Corveil"]),
+        ])
+        let f = try fixture(answers: [.status(200, rows)])
+        let refused: [(params: [String: JSONValue], says: String)] = [
+            (["host": .string("Tower"), "prompt": .string("Hello")], "Tower can't take it: workspace missing"),
+            // Another machine needs a first message: Corveil queues none without.
+            (["host": .string("mini")], "Mini can't take it: needs a first message"),
+            (["host": .string("Nope"), "prompt": .string("Hello")], "no machine named Nope"),
+        ]
+        for (params, says) in refused {
+            do {
+                _ = try await f.createManager(params.merging(["workspace": .string("Acme")]) { $1 })
+                Issue.record("\(params) should have been refused")
+            } catch {
+                #expect(error.localizedDescription.contains(says), "\(error.localizedDescription)")
+            }
+        }
+        #expect(f.paths().allSatisfy { $0 == "/api/crow/machines" })
+        #expect(f.created.value.isEmpty)
+        #expect(f.picks().count == refused.count)
+        #expect(f.picks().allSatisfy { $0.outcome == "failed" && $0.mode == "manual" })
+
+        // Manual only keeps it out of Automatic's picks, not out of yours,
+        // and the Mini's id in any case reaches it as registered.
+        _ = try await f.handlers["machines-weight-set"]!([
+            "machine": .string(Self.miniUID), "weight": .string("manual"),
+        ])
+        f.transport.script([.status(200, rows), .status(201, Self.queued)])
+        let out = try await f.createManager([
+            "workspace": .string("Acme"), "host": .string(Self.miniUID.lowercased()), "prompt": .string("Hello"),
+        ])
+        #expect(out["host"]?.objectValue?["label"] == .string("Mini"))
+        #expect(try f.body(f.transport.requests.last)["target"] as? String == Self.miniUID)
+    }
+
+    // MARK: machines-list
+
+    @Test func machinesListScoresEachMachineAndNamesAutomaticsPick() async throws {
+        let f = try fixture(cpu: 0.5)
+        f.transport.script([.status(200, Self.machines([Self.row(f.me, label: "laptop"), Self.row()]))])
+        let out = try await f.handlers["machines-list"]!(["workspace": .string("Acme"), "mode": .string("manager")])
+        let rows = (out["machines"]?.arrayValue ?? []).compactMap(\.objectValue)
+        #expect(rows.count == 2)
+        let here = try #require(rows.first { $0["this_machine"] == .bool(true) })
+        // This machine is scored from its own sample, not the row Corveil keeps.
+        #expect(here["cpu"] == .double(0.5))
+        #expect(here["score"] == .double(100))
+        #expect(here["pickable"] == .bool(true))
+        let mini = try #require(rows.first { $0["label"] == .string("Mini") })
+        #expect(mini["cpu"] == .double(0.1))
+        #expect(mini["free_memory"] == .double(0.5))
+        #expect(mini["cores"] == .int(8))
+        #expect(mini["weight"] == .string("normal"))
+        #expect(mini["weight_value"] == .int(50))
+        #expect(mini["score"] == .double(180))
+        #expect(mini["skip"] == .null)
+        #expect(out["auto"]?.objectValue?["label"] == .string("Mini"))
+        #expect(out["flag"]?.objectValue?["on"] == .bool(true))
+        // Only Acme's gateway was asked.
+        #expect(f.transport.requests.map { $0.value(forHTTPHeaderField: "Authorization") } == ["Bearer \(Self.keyB)"])
+
+        // Without a first message, the Mini can't take a Manager.
+        let bare = try await f.handlers["machines-list"]!([
+            "workspace": .string("Acme"), "mode": .string("manager"), "has_prompt": .bool(false),
+        ])
+        let skipped = (bare["machines"]?.arrayValue ?? []).compactMap(\.objectValue).first { $0["label"] == .string("Mini") }
+        #expect(skipped?["skip"] == .string("needs_prompt"))
+        #expect(skipped?["skip_text"] == .string("needs a first message"))
+        #expect(skipped?["pickable"] == .bool(false))
+        #expect(bare["auto"]?.objectValue?["this_machine"] == .bool(true))
+
+        // The flag off: the listing as before, no score.
+        f.setPicker(on: false)
+        let plain = try await f.handlers["machines-list"]!([:])
+        #expect(plain["flag"] == nil)
+        #expect((plain["machines"]?.arrayValue ?? []).allSatisfy { $0.objectValue?["score"] == nil })
+    }
+
+    @Test func machinesListShowsThisMachineEvenWhenNoGatewayKnowsIt() async throws {
+        let f = try fixture(cpu: 0.2)
+        f.config.value.workspaces = []
+        let out = try await f.handlers["machines-list"]!([:])
+        let rows = (out["machines"]?.arrayValue ?? []).compactMap(\.objectValue)
+        #expect(rows.count == 1)
+        #expect(rows.first?["this_machine"] == .bool(true))
+        #expect(rows.first?["registered"] == .bool(false))
+        #expect(rows.first?["cpu"] == .double(0.2))
+        #expect(out["warning"]?.stringValue?.contains("only this machine is listed") == true)
+    }
+
+    // MARK: Weights and the pick log
+
+    @Test func weightsAreSetPerMachineAndSteerAutomatic() async throws {
+        let rows = Self.machines([Self.row()])
+        let f = try fixture(cpu: 0.5, answers: [.status(200, rows)])
+        var out = try await f.handlers["machines-weight-set"]!(["machine": .string("this"), "weight": .string("prefer")])
+        #expect(out["machine_uid"] == .string(f.me.lowercased()))
+        #expect(out["weight_value"] == .int(100))
+        #expect(f.identity.current().weight(for: f.me) == .prefer)
+        #expect(f.transport.requests.isEmpty)
+
+        // A label is looked up on the gateways.
+        out = try await f.handlers["machines-weight-set"]!(["machine": .string("mini"), "weight": .string("less-often")])
+        #expect(out["machine_uid"] == .string(Self.miniUID.lowercased()))
+        #expect(out["label"] == .string("Mini"))
+        #expect(out["weights"]?.objectValue?.count == 2)
+        #expect(f.identity.current().weight(for: Self.miniUID) == .less)
+
+        // Preferred, this machine at 50% (200) now beats the Mini at 10% (90).
+        let list = try await f.handlers["machines-list"]!(["workspace": .string("Acme")])
+        #expect(list["auto"]?.objectValue?["this_machine"] == .bool(true))
+
+        // Normal is the default: it leaves no entry behind.
+        _ = try await f.handlers["machines-weight-set"]!(["machine": .string(Self.miniUID), "weight": .string("normal")])
+        #expect(f.identity.current().weights?[Self.miniUID.lowercased()] == nil)
+
+        for bad: [String: JSONValue] in [
+            ["machine": .string("this"), "weight": .string("high")],
+            ["weight": .string("prefer")],
+            ["machine": .string("Nope"), "weight": .string("prefer")],
+        ] {
+            await #expect(throws: (any Error).self) { _ = try await f.handlers["machines-weight-set"]!(bad) }
+        }
+    }
+
+    @Test func picksAreSummedOverTheDaysAsked() async throws {
+        let f = try fixture(cpu: 0.5, answers: [.status(200, Self.machines([Self.row()])), .status(201, Self.queued)])
+        _ = try await f.createManager(["workspace": .string("Acme"), "host": .string("auto"), "prompt": .string("Hi")])
+        f.transport.script([.status(200, Self.machines([Self.row()]))])
+        _ = try await f.createManager(["workspace": .string("Acme"), "host": .string("this")])
+
+        var out = try await f.handlers["machines-picks-get"]!(["days": .int(7)])
+        #expect(out["total"] == .int(2))
+        #expect(out["automatic"] == .int(1))
+        #expect(out["manual"] == .int(1))
+        let machines = (out["machines"]?.arrayValue ?? []).compactMap(\.objectValue)
+        #expect(Set(machines.compactMap { $0["label"]?.stringValue }) == ["Mini", "laptop"])
+        #expect(machines.allSatisfy { $0["share"] == .double(0.5) })
+        #expect(out["log"] == .string(f.picker.log.url.path))
+        #expect(f.picker.log.url.path.hasSuffix(".claude/machine-picks.jsonl"))
+
+        f.clock.value = f.clock.value.addingTimeInterval(8 * 86_400)
+        out = try await f.handlers["machines-picks-get"]!([:])
+        #expect(out["days"] == .int(7))
+        #expect(out["total"] == .int(0))
+        for days in [0, 366] {
+            await #expect(throws: (any Error).self) {
+                _ = try await f.handlers["machines-picks-get"]!(["days": .int(days)])
+            }
+        }
+    }
+
+    // MARK: crow dispatch --host auto
+
+    @Test func dispatchSendAutoSendsToTheScorersPick() async throws {
+        // This machine isn't opted in to dispatch: it is passed over.
+        let f = try fixture(cpu: 0.0)
+        f.transport.script([
+            .status(200, Self.machines([Self.row(f.me, label: "laptop", cpu: 0.0), Self.row(cpu: 0.6)])),
+            .status(201, Self.queued),
+        ])
+        let out = try await f.handlers["dispatch-send"]!([
+            "workspace": .string("Acme"), "url": .string("https://github.com/acme/widgets/issues/3"),
+        ])
+        #expect(f.paths() == ["/api/crow/machines", "/api/crow/dispatch"])
+        #expect(try f.body(f.transport.requests.last)["target"] as? String == Self.miniUID)
+        #expect(out["host"]?.objectValue?["label"] == .string("Mini"))
+        let pick = try #require(f.picks().last)
+        #expect(pick.via == "dispatch")
+        #expect(pick.kind == "work")
+        #expect(pick.outcome == "queued")
+        #expect(pick.candidates.first { $0.thisMachine }?.skip == "dispatch_off")
+
+        // The flag off: `auto` is whichever machine polls first, as before.
+        f.setPicker(on: false)
+        f.transport.script([.status(201, Self.queued)])
+        let before = f.picks().count
+        let plain = try await f.handlers["dispatch-send"]!([
+            "workspace": .string("Acme"), "url": .string("https://github.com/acme/widgets/issues/4"),
+        ])
+        #expect(try f.body(f.transport.requests.last)["target"] as? String == "auto")
+        #expect(plain["host"] == nil)
+        #expect(f.picks().count == before)
+    }
+
+    @Test func dispatchSendAutoWithNoFitSendsNothing() async throws {
+        let f = try fixture(answers: [.status(200, Self.machines([Self.row(online: false)]))])
+        do {
+            _ = try await f.handlers["dispatch-send"]!(["workspace": .string("Acme"), "prompt": .string("Hello")])
+            Issue.record("no machine should have fit")
+        } catch {
+            #expect(error.localizedDescription.contains("Mini (offline)"))
+            #expect(error.localizedDescription.contains("Nothing was sent"))
+        }
+        #expect(f.paths() == ["/api/crow/machines"])
+        #expect(f.picks().last?.outcome == "failed")
+    }
+}

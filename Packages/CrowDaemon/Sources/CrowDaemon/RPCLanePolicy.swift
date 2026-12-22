@@ -259,6 +259,10 @@ enum RPCLanePolicy {
         "machine-dispatch-approve": .on("run_id"),
         "machine-dispatch-decline": .on("run_id"),
         "dispatch-send": .concurrent,
+        // crow#1832: `machine.json` again, under the identity store's lock;
+        // the last write wins either way.
+        "machine-set": .concurrent,
+        "machines-weight-set": .concurrent,
         "job-add": .fixed(.config),
         "job-edit": .fixed(.config),
         "job-enable": .fixed(.config),

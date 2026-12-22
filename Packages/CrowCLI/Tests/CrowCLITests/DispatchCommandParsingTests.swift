@@ -85,3 +85,35 @@ func dispatchRefusesBadArguments(args: [String]) {
         "autonomy_error": .string("couldn't set full-stop"), "start_warning": .string("its agent didn't start"),
     ]) == "the session started without the autonomy you asked for: couldn't set full-stop; its agent didn't start")
 }
+
+// crow#1832: the machine picker's verbs.
+
+@Test func machinesGroupRoutesToThePickerVerbs() throws {
+    #expect(try Machines.parseAsRoot(["weight", "Mini", "prefer"]) is MachinesWeight)
+    #expect(try Machines.parseAsRoot(["picks"]) is MachinesPicks)
+}
+
+@Test func machinesListSendsOnlyTheScoringFiltersGiven() throws {
+    #expect(try MachinesList.parse([]).params() == [:])
+    #expect(try MachinesList.parse(["--workspace", "Acme", "--agent", "codex", "--mode", "Manager"]).params() == [
+        "workspace": .string("Acme"), "agent": .string("codex"), "mode": .string("manager"),
+    ])
+    #expect(throws: (any Error).self) { try MachinesList.parse(["--mode", "deploy"]) }
+}
+
+@Test func machinesWeightTakesEachWeightByItsName() throws {
+    for (arg, sent) in [("prefer", "prefer"), ("Normal", "normal"), ("less", "less"), ("less-often", "less"),
+                        ("manual", "manual"), ("manual-only", "manual")] {
+        #expect(try MachinesWeight.parse(["Mini", arg]).params() == ["machine": .string("Mini"), "weight": .string(sent)])
+    }
+    #expect(throws: (any Error).self) { try MachinesWeight.parse(["Mini", "high"]) }
+    #expect(throws: (any Error).self) { try MachinesWeight.parse(["Mini"]) }
+}
+
+@Test func machinesPicksTakesDaysInRange() throws {
+    #expect(try MachinesPicks.parse([]).days == 7)
+    #expect(try MachinesPicks.parse(["--days", "30"]).days == 30)
+    for days in ["0", "366"] {
+        #expect(throws: (any Error).self) { try MachinesPicks.parse(["--days", days]) }
+    }
+}

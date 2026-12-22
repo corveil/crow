@@ -1,0 +1,219 @@
+'use strict';
+// Crow web UI — which machine a new Manager runs on (crow#1832), behind the
+// `machines.picker` trial flag: the New Manager dialog's Host field
+// (sidebar-chrome.js builds the dialog, this file the field), ⌘⇧H to cycle
+// it, and the toast naming the machine the Manager went to.
+//
+// The flag's state rides `list-sessions` (`flags['machines.picker']`), so
+// `crow flag on|off` shows within one poll. Off, the dialog is as it was.
+const MACHINES_PICKER_FLAG_KEY = 'machines.picker';
+let machinesPickerOn = false;
+
+function machinePickerOnFlags(flags) {
+  machinesPickerOn = !!(flags && flags[MACHINES_PICKER_FLAG_KEY] === true);
+}
+
+// Sending a Manager to another machine spends the workspace gateway's Corveil
+// key, so crowd takes it only from a browser on the machine itself.
+const MACHINE_HOST_LOCAL_ONLY = 'only from a browser on this machine';
+
+// The Host select's options from a `machines-list` answer: Automatic, this
+// machine, then each other machine once. `list` null (not asked yet, or it
+// failed) leaves Automatic and this machine. A machine that can't take the
+// session is disabled with its reason. This machine never is: it starts the
+// session itself, so its load is shown, not held against you.
+function machineHostOptions(list, isLocal) {
+  const rows = (list && Array.isArray(list.machines)) ? list.machines : [];
+  const here = rows.find((m) => m.this_machine) || null;
+  const out = [];
+  let autoReason = null;
+  if (!isLocal) autoReason = MACHINE_HOST_LOCAL_ONLY;
+  else if (list && !list.auto && list.auto_error) autoReason = 'no machine fits';
+  out.push({
+    value: 'auto', label: 'Automatic', disabled: !!autoReason, reason: autoReason,
+    title: (list && list.auto_error) || autoReason || '',
+  });
+  const hereNote = here && here.skip_text ? here.skip_text : null;
+  out.push({
+    value: 'this', label: 'This machine' + (here && here.label ? ' (' + here.label + ')' : ''),
+    disabled: false, reason: hereNote, title: hereNote || '',
+  });
+  const seen = new Set();
+  for (const m of rows) {
+    const uid = String(m.machine_uid || '');
+    const key = uid.toLowerCase();
+    if (!uid || m.this_machine || seen.has(key)) continue;
+    seen.add(key);
+    let reason = null;
+    let disabled = false;
+    if (m.pickable === false) { reason = m.skip_text || m.skip || 'can’t take it'; disabled = true; }
+    else if (!isLocal) { reason = MACHINE_HOST_LOCAL_ONLY; disabled = true; }
+    else if (m.skip_text) reason = m.skip_text;  // Manual only, no sample: still yours to pick
+    out.push({ value: uid, label: m.label || uid, disabled, reason, title: reason || '', machine: m });
+  }
+  return out;
+}
+
+// The Host field for the New Manager dialog: the select, a note under it, and
+// the first message another machine needs. `context()` gives the dialog's
+// {workspace, agent}; `refresh()` re-reads the machines for them.
+function machineHostField(context) {
+  const isLocal = typeof uiConfig !== 'undefined' && !!(uiConfig && uiConfig.isLocal);
+  const select = el('select', 'text-prompt-input machine-host-select');
+  select.setAttribute('aria-label', 'Host');
+  const note = el('div', 'new-manager-hint machine-host-note');
+  const prompt = el('textarea', 'text-prompt-input machine-host-prompt');
+  prompt.rows = 3;
+  prompt.placeholder = 'What the Manager starts on. Another machine needs one.';
+  let list = null;
+  let listError = null;
+  let options = machineHostOptions(null, isLocal);
+  let seq = 0;
+
+  function selected() { return options.find((o) => o.value === select.value) || null; }
+  function remote(o) { return !!o && o.value !== 'auto' && o.value !== 'this'; }
+
+  function paint() {
+    const keep = select.value;
+    select.replaceChildren();
+    for (const o of options) {
+      const opt = el('option', null, o.label + (o.reason ? ' — ' + o.reason : ''));
+      opt.value = o.value;
+      opt.disabled = !!o.disabled;
+      if (o.title) opt.title = o.title;
+      select.appendChild(opt);
+    }
+    const still = options.find((o) => o.value === keep && !o.disabled);
+    const auto = options.find((o) => o.value === 'auto' && !o.disabled);
+    select.value = still ? still.value : (auto ? 'auto' : 'this');
+    sayNote();
+  }
+
+  function sayNote(problem) {
+    note.classList.toggle('machine-host-problem', !!problem);
+    if (problem) { note.textContent = problem; return; }
+    const o = selected();
+    const blank = !prompt.value.trim();
+    let text = '';
+    if (listError) text = 'Couldn’t list your other machines: ' + listError + '. ';
+    if (o && o.value === 'auto') {
+      const auto = list && list.auto;
+      if (auto && !auto.this_machine) {
+        text += 'Automatic picks ' + auto.label + ' now'
+          + (blank ? '; without a first message it keeps the Manager here.' : ', through Corveil dispatch.');
+      } else if (auto) {
+        text += 'Automatic keeps it on this machine now.';
+      } else if (list && list.auto_error) {
+        text += list.auto_error + '.';
+      } else {
+        text += 'Automatic picks the least-loaded machine that can take it when you create it.';
+      }
+    } else if (remote(o)) {
+      text += o.label + ' gets it through Corveil dispatch and names and runs it by its own defaults.';
+    } else if (o && o.reason) {
+      text += 'This machine is ' + o.reason + ' now.';
+    }
+    if (!isLocal) text += (text ? ' ' : '') + 'Another machine is ' + MACHINE_HOST_LOCAL_ONLY + '.';
+    note.textContent = text.trim();
+  }
+
+  async function refresh() {
+    const ctx = (context && context()) || {};
+    const mine = ++seq;
+    if (!ctx.workspace) {
+      list = null; listError = null;
+      options = machineHostOptions(null, isLocal);
+      paint();
+      return;
+    }
+    const params = { workspace: ctx.workspace, mode: 'manager' };
+    if (ctx.agent) params.agent = ctx.agent;
+    let res = null;
+    let err = null;
+    try { res = await rpc('machines-list', params); }
+    catch (e) { err = (e && e.message) || String(e); }
+    if (mine !== seq) return;  // a later workspace or agent asked again
+    list = res;
+    listError = err;
+    options = machineHostOptions(res, isLocal);
+    paint();
+  }
+
+  // ⌘⇧H: the next machine that can take it, round to the start.
+  function cycle() {
+    const usable = options.filter((o) => !o.disabled);
+    if (!usable.length) return;
+    const at = usable.findIndex((o) => o.value === select.value);
+    select.value = usable[(at + 1) % usable.length].value;
+    sayNote();
+  }
+
+  // Why Create can't go ahead with this host, or null.
+  function problem() {
+    const o = selected();
+    if (!o) return 'Pick a host.';
+    if (o.disabled) return o.label + ' can’t take it: ' + (o.reason || 'unavailable') + '.';
+    if (remote(o) && !prompt.value.trim()) {
+      return o.label + ' needs a first message: Corveil sends the Manager with one.';
+    }
+    return null;
+  }
+
+  // The `create-manager` params this field adds.
+  function params() {
+    const out = { host: select.value };
+    const text = prompt.value.trim();
+    if (text) out.prompt = text;
+    return out;
+  }
+
+  select.onchange = () => sayNote();
+  prompt.oninput = () => sayNote();
+  paint();
+  return {
+    select, note, prompt, refresh, cycle, problem, params,
+    // Say why Create waits, and put the cursor where the fix goes.
+    showProblem(text) {
+      sayNote(text);
+      const o = selected();
+      (remote(o) && !o.disabled && !prompt.value.trim() ? prompt : select).focus();
+    },
+    get options() { return options; },
+  };
+}
+
+// The toast after a Manager went where the Host said: which machine, and
+// whether Automatic chose it. Nothing for a Manager you started here yourself.
+function machinePickToastText(result) {
+  const host = result && result.host;
+  if (!host) return null;
+  if (host.this_machine) return host.automatic ? 'Automatic kept the Manager on this machine.' : null;
+  const where = host.label || host.machine_uid || 'another machine';
+  let text = (host.automatic ? 'Automatic picked ' + where : 'Sent to ' + where)
+    + ': the Manager is queued there.';
+  if (result.warning) text += ' ' + result.warning + '.';
+  return text;
+}
+
+const MACHINE_PICK_TOAST_MS = 6000;
+let machinePickToast = null;  // { node, timer }
+
+function dismissMachinePickToast() {
+  if (!machinePickToast) return;
+  clearTimeout(machinePickToast.timer);
+  machinePickToast.node.remove();
+  machinePickToast = null;
+}
+
+function showMachinePickToast(result) {
+  const text = machinePickToastText(result);
+  if (!text) return;
+  dismissMachinePickToast();
+  const node = el('div', 'settle-toast machine-pick-toast');
+  node.setAttribute('role', 'status');
+  node.appendChild(el('span', 'settle-toast-text machine-pick-toast-text', text));
+  node.title = text;
+  node.onclick = dismissMachinePickToast;
+  document.body.appendChild(node);
+  machinePickToast = { node, timer: setTimeout(dismissMachinePickToast, MACHINE_PICK_TOAST_MS) };
+}

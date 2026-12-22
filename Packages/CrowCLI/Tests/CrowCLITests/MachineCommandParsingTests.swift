@@ -37,3 +37,14 @@ func machineLabelRefusesBadArguments(args: [String]) {
     #expect(try MachineFleetPreview.parse(["--workspace", "RadiusMethod", "--destination", "https://c.example/"]).params()
         == ["destination": .string("https://c.example/"), "workspace": .string("RadiusMethod")])
 }
+
+// crow#1832: `crow machine set --always-on`.
+
+@Test func machineSetSendsAlwaysOnOrNullForTheBatteryRule() throws {
+    #expect(try Machine.parseAsRoot(["set", "--always-on", "true"]) is MachineSet)
+    #expect(try MachineSet.parse(["--always-on", "true"]).params() == ["always_on": .bool(true)])
+    #expect(try MachineSet.parse(["--always-on", "FALSE"]).params() == ["always_on": .bool(false)])
+    #expect(try MachineSet.parse(["--always-on", "auto"]).params() == ["always_on": .null])
+    #expect(throws: (any Error).self) { try MachineSet.parse(["--always-on", "yes"]) }
+    #expect(throws: (any Error).self) { try MachineSet.parse([]) }
+}

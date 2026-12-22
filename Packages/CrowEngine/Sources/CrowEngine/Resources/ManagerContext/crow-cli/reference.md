@@ -404,7 +404,7 @@ crow review post --pr "<pr-url>" --body-file "<body_file>" --approve|--request-c
 crow review self-start --pr "<pr-url>" --head-sha <sha>  → {"self_review":true,"status_state":"pending",...} | {"self_review":false,"own_pr":bool,"reason":"..."}
 crow review line --pr "<pr-url>" [--round N] [--baseline L@R] --approve|--request-changes|--growth-stop
                                                 → {"ok":true,"target":"owner/repo#N","line":"<!-- crow:review-line --> …","changed":true}   (exit 1 when gh can't read or save the PR)
-crow create-manager [--agent claude-code|cursor|codex|opencode] [--workspace NAME] [--name "..."] [--prompt "..." | --prompt-file PATH|-] [--runtime terminal|sdk]
+crow create-manager [--agent claude-code|cursor|codex|opencode] [--workspace NAME] [--name "..."] [--prompt "..." | --prompt-file PATH|-] [--runtime terminal|sdk] [--host this|<machine>|auto]
                                                 → {"session_id":"<uuid>","name":"Manager N","workspace_id":…,"workspace_name":…,"agent_runtime":"terminal|sdk","seeded":bool}
 crow create-manager --workspace Corveil --runtime sdk --prompt-file "$TMPDIR/brief.md"   (an SDK Manager: no terminal, the brief is its first message)
 crow create-manager --workspace Corveil --name "review crow-1078" --prompt-file "$TMPDIR/brief.md"   (hand work to a new Manager in one call)
@@ -583,8 +583,9 @@ crow logsync set [--retention-days N] [--quiet-period-minutes N] [--max-upload-b
 This install's machine id (crow#1821): minted once into `machine.json` in Application Support, re-minted if the file was copied from other hardware. While the `machines.identity` trial flag is on, crowd sends a heartbeat every 30 s to each Corveil destination of the workspaces that upload session logs, and uploads carry `machine_id`.
 
 ```
-crow machine show                               → {machine_id, label, label_source: host_name|custom, flag:{key, on}, interval_seconds, destinations:[{base_url, workspaces, last_ok_at, last_attempt_at, last_error, consecutive_failures, next_attempt_at, paused: null|feature_disabled|conflict}]}
+crow machine show                               → {machine_id, label, label_source: host_name|custom, always_on, always_on_source: battery|custom, flag:{key, on}, interval_seconds, destinations:[{base_url, workspaces, last_ok_at, last_attempt_at, last_error, consecutive_failures, next_attempt_at, paused: null|feature_disabled|conflict}]}
 crow machine label "<name>" | --clear           → same JSON; local-only; --clear goes back to the short host name
+crow machine set --always-on true|false|auto    → same JSON; local-only; whether this machine stays up (auto: no battery = stays up)
 crow machine fleet-preview [--destination <base URL>] [--workspace NAME]
                                                 → the exact {sessions, pages, reviews} body the next live-state push sends there; sends nothing; local-only
 ```
@@ -611,6 +612,24 @@ crow dispatch-status <run-id>                   → {run_id, status, output, err
 
 - A pinned run that fails a check is failed with the check's name (`workspace`, `mode`, `requester`, `url`, `agent`, `autonomy`, `prompt`, `hourly-budget`, `ticketless`, `repo`, `request`); a `--host auto` run is left for another machine. A session that hasn't appeared 15 minutes after the claim fails the run. `--prompt` with `--repo` is ticketless work, started with `spawn-child` (the receiving machine needs `threads.children` on).
 - `--max-concurrent` and `--per-hour` count each Corveil gateway (each org) on its own. `crow dispatch --workspace` must name a workspace configured here; the run goes only through its own gateway. `start_warning` means the session exists but its agent didn't start or the Manager didn't get its prompt.
+
+## Picking the Machine
+
+Pick which machine a new Manager runs on, or let Crow pick the least-loaded one (crow#1832), behind the `machines.picker` trial flag. Heartbeats then carry each machine's cores, one-minute CPU and memory. Score = weight × cores × (1 − CPU) × free memory; Automatic skips a machine that is offline, lacks the workspace or agent, is over 95% CPU, has ≤5% memory free, is Manual only, or whose sample is over 90 s old. A machine that stays up beats one that doesn't; a tie goes to this machine.
+
+```
+crow create-manager --workspace NAME --host this|<id|label>|auto [--prompt "…" | --prompt-file PATH]
+                                                → here: the usual reply + host:{machine_uid, label, this_machine, automatic}; another machine: {run_id, status, dispatched: true, base_url, workspace_name, host, warning?}
+crow machines list [--workspace NAME] [--agent K] [--mode work|explore|review|manager]
+                                                → each machine adds {cores, cpu, free_memory, sampled_at, weight, weight_value, always_on, score, skip, skip_text, pickable}; --workspace adds auto (Automatic's pick) or auto_error
+crow machines weight <id|label|this> prefer|normal|less|manual
+                                                → {machine_uid, label, weight, weight_value, weights}: 100/50/25/0, this crowd's own
+crow machines picks [--days 7]                  → {total, landed, automatic, manual, no_fit, failed, landed_on_blocked, machines:[{label, picks, share, …}], log}
+crow dispatch --host auto …                     → with the trial on, pinned to the scorer's pick; the reply adds host
+```
+
+- Another machine gets the Manager through dispatch: it must take dispatch for the workspace, and it needs `--prompt` (no prompt keeps Automatic here). `--name` and `--runtime` aren't sent. Another machine or `auto` is local-only; `--host` is refused over MCP and with the trial off.
+- Another machine named by hand that can't take it is refused with the reason; Manual only, a missing sample, and this machine's own load don't block a pick by hand. No fit: the error lists each machine's skip reason and nothing starts. Every pick is logged to `{devRoot}/.claude/machine-picks.jsonl`.
 
 ## Session Backfill
 

@@ -276,6 +276,9 @@ body {
   border-radius: 6px; padding: 3px 10px; font: inherit; font-weight: 600; cursor: pointer;
 }
 .settle-toast-undo:hover { background: var(--accent-soft); }
+/* Where a new Manager went (crow#1832): the settle toast's look, wrapping. */
+.machine-pick-toast { cursor: pointer; padding-right: 14px; }
+.machine-pick-toast-text { white-space: normal; }
 .row-kebab:active { transform: translateY(1px); }
 .session-row:hover { border-color: var(--border-strong); }
 /* Extra-Manager reorder grip (CROW-1294). The handle, not the whole row, so a
@@ -1917,6 +1920,11 @@ select.text-prompt-input { cursor: pointer; }
 .new-manager-label { display: block; font-size: 11px; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px; }
 .new-manager-hint { font-size: 11px; color: var(--text-secondary); line-height: 1.4; margin: 2px 0 10px; }
 .new-manager-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-primary); cursor: pointer; }
+/* The Host field (crow#1832): a note under the select, red when it holds Create back. */
+.machine-host-note { margin-top: -6px; }
+.machine-host-note:empty { display: none; }
+.machine-host-note.machine-host-problem { color: var(--red); }
+.machine-host-prompt { resize: vertical; min-height: 56px; font-family: inherit; }
 .text-prompt-btn.danger:hover { border-color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); }
 
 /* The row kebab is a touch affordance — desktop uses right-click. Hide it (and

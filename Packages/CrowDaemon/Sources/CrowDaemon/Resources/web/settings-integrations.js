@@ -347,6 +347,7 @@
       + 'session transcripts to the organizational knowledge graph.'));
     renderCorveilCard(body);
     renderMachineCard(body);
+    renderMachineWeights(body);
   }
 
   // ---- This machine (crow#1821) -------------------------------------------
@@ -504,6 +505,109 @@
     save.onclick = () => send(input.value.trim() || null);
     reset.onclick = () => send(null);
     input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); save.onclick(); } };
+  }
+
+  // ---- Machines (crow#1832) -----------------------------------------------
+  //
+  // How this machine's picker weighs each of your machines when the New
+  // Manager dialog's Host is Automatic, while the machines.picker trial is on:
+  // each machine `machines-list` returns once, with its load and score, and a
+  // weight select that saves through `machines-weight-set` at once. Weights
+  // are this crowd's own (machine.json), not part of the Save flow.
+  const MACHINE_WEIGHTS = [['prefer', 'Prefer'], ['normal', 'Normal'], ['less', 'Less often'], ['manual', 'Manual only']];
+
+  function renderMachineWeights(body) {
+    if (typeof machinesPickerOn === 'undefined' || !machinesPickerOn) return;
+    body.appendChild(S.group('Machines'));
+    body.appendChild(el('div', 'st-help',
+      'How much this machine’s picker likes sending a new Manager to each of your machines when '
+      + 'the New Manager dialog’s Host is Automatic. A machine’s score is weight × cores × '
+      + '(1 − CPU) × free memory, and one that stays up beats one that doesn’t. Manual only keeps '
+      + 'a machine out of Automatic’s picks; you can still pick it by hand.'));
+    const card = el('div', 'st-machine-weights');
+    body.appendChild(card);
+    card.appendChild(el('div', 'st-perm-status', 'Loading…'));
+    loadMachineWeights(card);
+  }
+
+  async function loadMachineWeights(card) {
+    let res;
+    try {
+      res = await rpc('machines-list');
+    } catch (e) {
+      if (card.isConnected) {
+        card.replaceChildren(el('div', 'st-perm-status', 'Could not list your machines: ' + ((e && e.message) || e)));
+      }
+      return;
+    }
+    if (card.isConnected) paintMachineWeights(card, res || {});
+  }
+
+  // "12 cores · CPU 62% · 21% memory free · stays up · score 23.9", or why
+  // Automatic passes it over.
+  function machineLoadSub(m) {
+    const parts = [];
+    if (m.this_machine) parts.push('this machine');
+    if (m.cores) parts.push(m.cores + ' cores');
+    if (typeof m.cpu === 'number') parts.push('CPU ' + Math.round(m.cpu * 100) + '%');
+    if (typeof m.free_memory === 'number') parts.push(Math.round(m.free_memory * 100) + '% memory free');
+    if (m.always_on) parts.push('stays up');
+    if (m.online === false) parts.push('offline');
+    if (m.skip_text && m.skip !== 'offline') parts.push(m.skip_text);
+    else if (typeof m.score === 'number') parts.push('score ' + (Math.round(m.score * 10) / 10));
+    return parts.join(' · ');
+  }
+
+  function paintMachineWeights(card, res) {
+    card.replaceChildren();
+    const seen = new Set();
+    const rows = (res.machines || []).filter((m) => {
+      const key = String(m.machine_uid || '').toLowerCase();
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    rows.sort((a, b) => (b.this_machine ? 1 : 0) - (a.this_machine ? 1 : 0));
+    for (const m of rows) {
+      const row = el('div', 'st-row st-machine-weight');
+      row.appendChild(el('span', 'st-corveil-dot' + (m.online !== false ? ' on' : '')));
+      const main = el('div', 'st-row-main');
+      main.appendChild(el('div', 'st-row-title', m.label || m.machine_uid));
+      main.appendChild(el('div', 'st-row-sub', machineLoadSub(m)));
+      row.appendChild(main);
+      const sel = el('select', 'st-input st-machine-weight-select');
+      sel.setAttribute('aria-label', 'Weight for ' + (m.label || m.machine_uid));
+      for (const [value, label] of MACHINE_WEIGHTS) {
+        const opt = el('option', null, label);
+        opt.value = value;
+        sel.appendChild(opt);
+      }
+      sel.value = m.weight || 'normal';
+      const status = el('div', 'st-perm-status st-machine-weight-status');
+      sel.onchange = async () => {
+        const weight = sel.value;
+        sel.disabled = true;
+        status.textContent = 'Saving…';
+        try {
+          await rpc('machines-weight-set', { machine: m.this_machine ? 'this' : m.machine_uid, weight });
+          m.weight = weight;
+          status.textContent = 'Saved.';
+        } catch (e) {
+          sel.value = m.weight || 'normal';
+          status.textContent = 'Failed: ' + ((e && e.message) || e);
+        } finally {
+          sel.disabled = false;
+        }
+      };
+      row.appendChild(sel);
+      card.appendChild(row);
+      card.appendChild(status);
+    }
+    if (!rows.length) card.appendChild(el('div', 'st-empty', 'No machines are registered yet.'));
+    if (res.warning) card.appendChild(el('div', 'st-empty', res.warning));
+    for (const e of res.errors || []) {
+      card.appendChild(el('div', 'st-empty', (e.base_url || 'A gateway') + ': ' + (e.error || 'didn’t answer')));
+    }
   }
 
   // Connected = the block is present with a non-empty client id. The block reaches

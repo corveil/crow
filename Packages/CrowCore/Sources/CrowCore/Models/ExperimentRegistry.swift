@@ -229,6 +229,7 @@ public enum ExperimentRegistry {
         .threadsInbox, .threadsIdlePark, .threadsLineage, .machinesIdentity, .machinesFleet, .sessionAutonomy,
         .threadsSettle, .threadsGroups, .threadsSnooze, .threadsChildren, .machinesDispatch, .skillsCatchUp,
         .threadsQuickSpawn,
+        .machinesPicker,
     ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it

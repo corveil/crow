@@ -454,6 +454,21 @@ enum RPCWebSocketHandler {
             // Queues a session in Corveil with this machine's Corveil key
             // (crow#1824): a remote peer doesn't spend the key.
             return "sending a session to another machine is local-only"
+        case "machine-set":
+            // Whether this machine stays up, as its heartbeat tells Corveil
+            // (crow#1832). Gated like the label: a remote peer doesn't change
+            // what the machine it reaches says about itself.
+            return "setting whether this machine stays up is local-only"
+        case "create-manager":
+            // `host` (crow#1832) naming another machine, or `auto`, can send
+            // the Manager through Corveil dispatch with this machine's key,
+            // so it is gated like `dispatch-send`. Gated on the param, like
+            // `backfill-scan`'s `output_path`: a plain create-manager, and
+            // `host: local`, stay open to a signed-in browser.
+            guard let host = request.params?["host"]?.stringValue?
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                !host.isEmpty, host != "local", host != "this" else { return nil }
+            return "starting a Manager on another machine is local-only"
         case "machine-fleet-preview":
             // The live-state push's next body (crow#1825). With the push off,
             // building it groups the workspaces into Corveil destinations by

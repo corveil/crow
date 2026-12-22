@@ -1187,6 +1187,37 @@ import CrowPersistence
         }
     }
 
+    @Test func pickingAnotherMachineAndSayingThisOneStaysUpAreLocalOnly() {
+        // crow#1832: a Manager sent to another machine (or to whichever
+        // Automatic picks) is queued with this machine's Corveil key, like
+        // `dispatch-send`; `always_on` goes into every heartbeat, like the
+        // label. A plain create-manager, or one started here, stays open.
+        for host in ["auto", " AUTO ", "Mini", "BBBB0000-0000-4000-8000-0000000000B1"] {
+            let req = JSONRPCRequest(id: 1, method: "create-manager", params: [
+                "workspace": .string("Acme"), "host": .string(host), "prompt": .string("Hello"),
+            ])
+            #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot())
+                == "starting a Manager on another machine is local-only", "\(host)")
+        }
+        for params: [String: JSONValue] in [
+            ["workspace": .string("Acme")], ["host": .string("this")], ["host": .string(" Local ")],
+            ["host": .string("  ")], ["host": .null],
+        ] {
+            let req = JSONRPCRequest(id: 1, method: "create-manager", params: params)
+            #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot()) == nil, "\(params)")
+        }
+        for value: JSONValue in [.bool(true), .null] {
+            let req = JSONRPCRequest(id: 1, method: "machine-set", params: ["always_on": value])
+            #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot())
+                == "setting whether this machine stays up is local-only")
+        }
+        // Weights stay on this machine and spend no key; the pick log is a read.
+        for method in ["machines-weight-set", "machines-picks-get"] {
+            let req = JSONRPCRequest(id: 1, method: method, params: ["machine": .string("this"), "weight": .string("prefer")])
+            #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot()) == nil, "\(method)")
+        }
+    }
+
     @Test func previewingTheLiveStatePushIsLocalOnly() {
         // crow#1825: the preview resolves the gateway keys (possibly an
         // `op read`) to pick a destination, and prints every opted-in

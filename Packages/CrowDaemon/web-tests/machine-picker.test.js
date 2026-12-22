@@ -1,0 +1,352 @@
+const vm = require('vm');
+const { JSDOM } = require('jsdom');
+const { loadClientSource, loadSettingsSource } = require('./load-client');
+
+// crow#1832: picking the machine a new Manager runs on (machine-picker.js, the
+// New Manager dialog in sidebar-chrome.js, Settings → Integrations →
+// Machines). Runs the real client + Settings scripts under jsdom against a
+// stubbed rpc, and checks:
+//   - with the machines.picker flag off, the dialog has no Host and never
+//     asks machines-list; a job's dialog has none with the flag on either;
+//   - on, the Host select offers Automatic, this machine and each other
+//     machine once, greys out one that can't take it with its reason, and
+//     re-reads the machines when the workspace changes;
+//   - ⌘⇧H cycles the machines that can take it;
+//   - another machine needs a first message; then create-manager goes with
+//     host and prompt, and a toast names the machine;
+//   - a create-manager error (no machine fits) shows its reasons;
+//   - a remote browser gets this machine only;
+//   - Settings → Integrations → Machines sets a weight through
+//     machines-weight-set, only with the flag on;
+//   - list-sessions' flags turn the picker on and off.
+
+const epilogue = `
+;globalThis.__t = {
+  setRpc(fn) { rpc = fn; },
+  set picker(v) { machinesPickerOn = v; },
+  get picker() { return machinesPickerOn; },
+  set local(v) { uiConfig.isLocal = v; },
+  open(opts) { return openNewManagerDialog(opts); },
+  options(list, local) { return machineHostOptions(list, local); },
+  onFlags(flags) { machinePickerOnFlags(flags); },
+  toastText(result) { return machinePickToastText(result); },
+  openSettings: (tab) => window.openSettings(tab),
+};
+`;
+
+const MARKUP = `<!doctype html><html><body>
+  <div id="app">
+    <aside id="sidebar"></aside>
+    <main id="detail">
+      <header id="detail-header"></header>
+      <div id="tabbar"></div>
+      <div id="terminal-wrap"><div id="terminal"></div></div>
+      <div id="board"></div>
+      <div id="detail-empty"><div class="empty-msg"></div></div>
+    </main>
+  </div>
+  <div id="statusbar"></div>
+</body></html>`;
+
+let pass = 0;
+let fail = 0;
+const check = (name, cond) => {
+  if (cond) { pass++; console.log('  ✓ ' + name); }
+  else { fail++; console.log('  ✗ ' + name); }
+};
+
+const ME = '11111111-2222-4333-8444-555555555555';
+const MINI = 'BBBB0000-0000-4000-8000-0000000000B1';
+const TOWER = 'CCCC0000-0000-4000-8000-0000000000C1';
+const BOX = 'DDDD0000-0000-4000-8000-0000000000D1';
+
+const row = (over) => Object.assign({
+  online: true, weight: 'normal', weight_value: 50, always_on: false, cores: 8,
+  cpu: 0.1, free_memory: 0.5, score: 180, skip: null, skip_text: null, pickable: true,
+}, over);
+
+// machines-list for a workspace: this machine, the Mini (Automatic's pick),
+// the Tower over 95% CPU, the Box offline, and the Mini again from a second
+// gateway.
+const LIST = {
+  machines: [
+    row({ machine_uid: ME, label: 'laptop', this_machine: true, cpu: 0.5, score: 100 }),
+    row({ machine_uid: MINI, label: 'Mini', always_on: true }),
+    row({ machine_uid: TOWER, label: 'Tower', cpu: 0.97, score: null, skip: 'busy', skip_text: 'over 95% CPU', pickable: false }),
+    row({ machine_uid: BOX, label: 'Box', online: false, score: null, skip: 'offline', skip_text: 'offline', pickable: false }),
+    row({ machine_uid: MINI.toLowerCase(), label: 'Mini' }),
+  ],
+  errors: [],
+  auto: { machine_uid: MINI, label: 'Mini', this_machine: false, automatic: true },
+  flag: { key: 'machines.picker', on: true },
+};
+
+const WORKSPACES = [{ id: 'w1', name: 'Acme' }, { id: 'w2', name: 'Corveil' }];
+
+// `handler(method, params)` answers what the defaults below don't; `calls`
+// records every rpc.
+function load({ local = true, picker = true, handler = () => Promise.reject(new Error('not stubbed')) } = {}) {
+  const dom = new JSDOM(MARKUP, { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/' });
+  const { window } = dom;
+  window.WebSocket = function () {
+    return { send() {}, close() {}, set onopen(v) {}, set onmessage(v) {}, set onclose(v) {}, set onerror(v) {} };
+  };
+  window.setTimeout = () => 0;
+  window.setInterval = () => 0;
+  window.requestAnimationFrame = () => 0;
+  window.matchMedia = () => ({ matches: false, addListener() {}, addEventListener() {} });
+  window.fetch = (url) => {
+    if (String(url).startsWith('/auth/context')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ local: !!local }) });
+    }
+    return Promise.resolve({ ok: false, json: () => Promise.reject(new Error('n/a')) });
+  };
+  const realGet = window.document.getElementById.bind(window.document);
+  window.document.getElementById = (id) => realGet(id) || window.document.createElement('div');
+
+  const ctx = dom.getInternalVMContext();
+  try {
+    vm.runInContext(loadClientSource() + epilogue + loadSettingsSource(), ctx, { filename: 'app+settings.js' });
+  } catch (e) {
+    console.log('[load warn]', e.message);
+  }
+  const T = ctx.__t;
+  if (!T) throw new Error('epilogue did not run');
+  const calls = [];
+  T.setRpc((method, params) => {
+    calls.push({ method, params });
+    if (method === 'get-config') return Promise.resolve({ config: '{}', dev_root: '/dev' });
+    if (method === 'list-agents') {
+      return Promise.resolve({ agents: [{ kind: 'claude-code', name: 'Claude Code', default: true }, { kind: 'codex', name: 'Codex' }] });
+    }
+    if (method === 'workspace-list') return Promise.resolve({ workspaces: WORKSPACES });
+    if (method === 'agents-get') return Promise.resolve({ agents: { effective: { manager: 'claude-code' } } });
+    if (method === 'defaults-get') return Promise.resolve({ defaults: { manager_workspace: 'Acme' } });
+    if (method === 'machines-list') return Promise.resolve(LIST);
+    return handler(method, params);
+  });
+  T.local = local;
+  T.picker = picker;
+  return { T, window, calls, doc: window.document };
+}
+
+const settle = async (n = 80) => { for (let i = 0; i < n; i++) await Promise.resolve(); };
+
+async function openDialog(h, opts) {
+  h.T.open(opts);
+  await settle();
+  const card = h.doc.querySelector('.new-manager-card');
+  if (!card) throw new Error('the dialog never opened');
+  return card;
+}
+
+const hostSelect = (card) => card.querySelector('.machine-host-select');
+const options = (card) => Array.from(hostSelect(card).options).map((o) => ({ value: o.value, text: o.textContent, disabled: o.disabled }));
+const buttonByText = (root, text) => Array.from(root.querySelectorAll('button')).find((b) => b.textContent.trim() === text) || null;
+const key = (h, init) => h.doc.dispatchEvent(new h.window.KeyboardEvent('keydown', Object.assign({ bubbles: true, cancelable: true }, init)));
+const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: true });
+
+(async () => {
+  console.log('Flag off: no Host, no machines-list:');
+  {
+    const h = load({ picker: false, handler: (m) => (m === 'create-manager' ? Promise.resolve({ session_id: 's1' }) : Promise.reject(new Error(m))) });
+    const card = await openDialog(h);
+    check('no Host select', hostSelect(card) === null);
+    check('no first message', card.querySelector('.machine-host-prompt') === null);
+    buttonByText(card, 'Create').click();
+    await settle();
+    const create = h.calls.find((c) => c.method === 'create-manager');
+    check('create-manager goes without host', !!create && create.params.host === undefined && create.params.workspace === 'Acme');
+    check('machines-list never asked', !h.calls.some((c) => c.method === 'machines-list'));
+  }
+
+  console.log('Flag on: the Host select:');
+  {
+    const h = load();
+    const card = await openDialog(h);
+    const sel = hostSelect(card);
+    check('a Host select', !!sel);
+    const ask = h.calls.filter((c) => c.method === 'machines-list');
+    check('machines-list asked for the workspace and a Manager',
+      ask.length === 1 && ask[0].params.workspace === 'Acme' && ask[0].params.mode === 'manager'
+      && ask[0].params.agent === 'claude-code');
+    const opts = options(card);
+    check('Automatic, this machine, then each other machine once',
+      opts.map((o) => o.value).join(',') === ['auto', 'this', MINI, TOWER, BOX].join(','));
+    check('this machine is named', opts[1].text === 'This machine (laptop)');
+    check('Automatic is the default', sel.value === 'auto');
+    const tower = opts.find((o) => o.value === TOWER);
+    check('a busy machine is greyed out with its reason', tower.disabled && tower.text === 'Tower — over 95% CPU');
+    const box = opts.find((o) => o.value === BOX);
+    check('an offline machine is greyed out with its reason', box.disabled && box.text === 'Box — offline');
+    check('the Mini can be picked', !opts.find((o) => o.value === MINI).disabled);
+    const note = card.querySelector('.machine-host-note').textContent;
+    check('the note names Automatic\'s pick and the first message', note.includes('Automatic picks Mini now; without a first message it keeps the Manager here.'));
+
+    // Another workspace: the machines are read again for it.
+    const ws = Array.from(card.querySelectorAll('select')).find((s) => Array.from(s.options).some((o) => o.value === 'Corveil'));
+    ws.value = 'Corveil';
+    ws.onchange();
+    await settle();
+    const again = h.calls.filter((c) => c.method === 'machines-list');
+    check('a new workspace asks again', again.length === 2 && again[1].params.workspace === 'Corveil');
+
+    // ⌘⇧H: Automatic → this machine → Mini → Automatic, past the greyed ones.
+    const seen = [sel.value];
+    for (let i = 0; i < 3; i++) { cycle(h); seen.push(sel.value); }
+    check('⌘⇧H cycles the machines that can take it', seen.join(',') === ['auto', 'this', MINI, 'auto'].join(','));
+  }
+
+  console.log('Another machine needs a first message, then goes with host and prompt:');
+  {
+    const h = load({ handler: (m) => (m === 'create-manager'
+      ? Promise.resolve({ run_id: 'r1', status: 'queued', dispatched: true,
+        host: { machine_uid: MINI, label: 'Mini', this_machine: false, automatic: false } })
+      : Promise.reject(new Error(m))) });
+    const card = await openDialog(h);
+    hostSelect(card).value = MINI;
+    hostSelect(card).onchange();
+    buttonByText(card, 'Create').click();
+    await settle();
+    check('without a first message nothing is created', !h.calls.some((c) => c.method === 'create-manager'));
+    const note = card.querySelector('.machine-host-note');
+    check('the note says why, in red', note.textContent === 'Mini needs a first message: Corveil sends the Manager with one.'
+      && note.classList.contains('machine-host-problem'));
+    check('the dialog stays open', h.doc.querySelector('.new-manager-card') === card);
+
+    const prompt = card.querySelector('.machine-host-prompt');
+    prompt.value = '  Triage the inbox  ';
+    prompt.oninput();
+    // Enter in the first message is a new line, not Create.
+    prompt.dispatchEvent(new h.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await settle();
+    check('Enter in the first message doesn\'t create', !h.calls.some((c) => c.method === 'create-manager'));
+    buttonByText(card, 'Create').click();
+    await settle();
+    const creates = h.calls.filter((c) => c.method === 'create-manager');
+    check('one create-manager', creates.length === 1);
+    const p = creates[0] && creates[0].params;
+    check('with the host, the trimmed first message, the workspace and the agent',
+      !!p && p.host === MINI && p.prompt === 'Triage the inbox' && p.workspace === 'Acme' && p.agent_kind === 'claude-code');
+    const toast = h.doc.querySelector('.machine-pick-toast');
+    check('a toast names the machine', !!toast && toast.textContent === 'Sent to Mini: the Manager is queued there.');
+  }
+
+  console.log('Automatic: host auto, and the toast names its pick:');
+  {
+    const h = load({ handler: (m) => (m === 'create-manager'
+      ? Promise.resolve({ run_id: 'r2', status: 'queued', dispatched: true,
+        host: { machine_uid: MINI, label: 'Mini', this_machine: false, automatic: true },
+        warning: 'Mini names and runs the Manager by its own defaults: name weren\'t sent' })
+      : Promise.reject(new Error(m))) });
+    const card = await openDialog(h);
+    card.querySelector('.machine-host-prompt').value = 'Hello';
+    buttonByText(card, 'Create').click();
+    await settle();
+    const create = h.calls.find((c) => c.method === 'create-manager');
+    check('create-manager with host auto', !!create && create.params.host === 'auto' && create.params.prompt === 'Hello');
+    const toast = h.doc.querySelector('.machine-pick-toast');
+    check('the toast says Automatic picked the Mini', !!toast && toast.textContent.startsWith('Automatic picked Mini: the Manager is queued there.'));
+    check('kept here by Automatic, the toast says so',
+      h.T.toastText({ host: { this_machine: true, automatic: true, label: 'laptop' } }) === 'Automatic kept the Manager on this machine.');
+    check('started here by hand, no toast', h.T.toastText({ host: { this_machine: true, automatic: false } }) === null);
+    check('no host in the answer, no toast', h.T.toastText({ session_id: 's' }) === null);
+  }
+
+  console.log('No machine fits: the error lists why:');
+  {
+    const message = 'No machine can take it: laptop (over 95% CPU), Mini (offline)';
+    const h = load({ handler: (m) => (m === 'create-manager' ? Promise.reject(new Error(message)) : Promise.reject(new Error(m))) });
+    const card = await openDialog(h);
+    buttonByText(card, 'Create').click();
+    await settle();
+    const body = Array.from(h.doc.querySelectorAll('.text-prompt-body')).map((b) => b.textContent).join('\n');
+    check('the alert shows each machine and its reason', body.includes('New manager failed: ' + message));
+    check('no toast', h.doc.querySelector('.machine-pick-toast') === null);
+  }
+
+  console.log('Automatic with no fit is greyed out:');
+  {
+    const opts = (() => {
+      const h = load();
+      return h.T.options({ machines: LIST.machines, auto: null, auto_error: 'No machine can take it: Mini (offline)' }, true);
+    })();
+    check('Automatic says no machine fits', opts[0].disabled && opts[0].reason === 'no machine fits'
+      && opts[0].title === 'No machine can take it: Mini (offline)');
+    check('this machine stays open', !opts[1].disabled);
+  }
+
+  console.log('A remote browser starts a Manager here only:');
+  {
+    const h = load({ local: false });
+    const card = await openDialog(h);
+    const opts = options(card);
+    check('Automatic is greyed out', opts[0].disabled && opts[0].text === 'Automatic — only from a browser on this machine');
+    check('the Mini is greyed out', opts.find((o) => o.value === MINI).disabled);
+    check('this machine is the default', hostSelect(card).value === 'this');
+  }
+
+  console.log('A job\'s dialog keeps its own params:');
+  {
+    const h = load();
+    const card = await openDialog(h, { title: 'Cascade', params: { name: 'cascade', prompt: 'Go' }, onCreated() {} });
+    check('no Host select', hostSelect(card) === null);
+  }
+
+  console.log('list-sessions flags turn it on and off:');
+  {
+    const h = load({ picker: false });
+    h.T.onFlags({ 'machines.picker': true });
+    check('on', h.T.picker === true);
+    h.T.onFlags({ 'machines.picker': false });
+    check('off', h.T.picker === false);
+    h.T.onFlags(undefined);
+    check('no flags: off', h.T.picker === false);
+  }
+
+  console.log('Settings → Integrations → Machines:');
+  {
+    const h = load({ handler: (m, p) => {
+      if (m === 'machine-get') return Promise.resolve({ machine_id: ME, label: 'laptop', label_source: 'host_name', flag: { on: false }, destinations: [] });
+      if (m === 'machines-weight-set') return Promise.resolve({ machine_uid: p.machine, weight: p.weight });
+      return Promise.reject(new Error('not stubbed: ' + m));
+    } });
+    await h.T.openSettings('integrations');
+    await settle(200);
+    const groups = Array.from(h.doc.querySelectorAll('.st-group')).map((g) => g.textContent);
+    check('a Machines group after This machine', groups.indexOf('Machines') > groups.indexOf('This machine'));
+    const rows = Array.from(h.doc.querySelectorAll('.st-machine-weight'));
+    check('one row per machine', rows.length === 4);
+    const title = (r) => r.querySelector('.st-row-title').textContent;
+    check('this machine first', title(rows[0]) === 'laptop');
+    const mini = rows.find((r) => title(r) === 'Mini');
+    check('a row shows the load and score', !!mini
+      && mini.querySelector('.st-row-sub').textContent === '8 cores · CPU 10% · 50% memory free · stays up · score 180');
+    const tower = rows.find((r) => title(r) === 'Tower');
+    check('a busy row says why', tower.querySelector('.st-row-sub').textContent.endsWith('over 95% CPU'));
+    const sel = mini.querySelector('select');
+    check('the weight shows', sel.value === 'normal');
+    sel.value = 'prefer';
+    await sel.onchange();
+    const set = h.calls.filter((c) => c.method === 'machines-weight-set');
+    check('changing it sends machines-weight-set by id', set.length === 1 && set[0].params.machine === MINI && set[0].params.weight === 'prefer');
+    const mine = rows[0].querySelector('select');
+    mine.value = 'less';
+    await mine.onchange();
+    const last = h.calls.filter((c) => c.method === 'machines-weight-set').pop();
+    check('this machine goes as this', last.params.machine === 'this' && last.params.weight === 'less');
+  }
+  {
+    const h = load({ picker: false, handler: (m) => (m === 'machine-get'
+      ? Promise.resolve({ machine_id: ME, label: 'laptop', flag: { on: false }, destinations: [] })
+      : Promise.reject(new Error('not stubbed: ' + m))) });
+    await h.T.openSettings('integrations');
+    await settle(200);
+    const groups = Array.from(h.doc.querySelectorAll('.st-group')).map((g) => g.textContent);
+    check('flag off: no Machines group', !groups.includes('Machines'));
+    check('flag off: machines-list never asked', !h.calls.some((c) => c.method === 'machines-list'));
+  }
+
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

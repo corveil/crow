@@ -198,6 +198,16 @@ private let prURL = "https://github.com/corveil/crow/pull/842"
     #expect(cmd.agent == "some-future-agent")
 }
 
+// MARK: create-manager --host (crow#1832)
+
+@Test func createManagerParsesHost() throws {
+    #expect(try CreateManager.parse([]).host == nil)
+    for host in ["auto", "this", "Mac mini", "BBBB0000-0000-4000-8000-0000000000B1"] {
+        #expect(try CreateManager.parse(["--host", host]).host == host)
+    }
+    #expect(throws: (any Error).self) { _ = try CreateManager.parse(["--host", "  "]) }
+}
+
 // MARK: create-manager --runtime (crow#1634)
 
 @Test func createManagerParsesRuntime() throws {

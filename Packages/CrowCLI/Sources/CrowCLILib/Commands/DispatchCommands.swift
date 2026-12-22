@@ -11,6 +11,11 @@ import Foundation
 // - `crow machines list`: your machines registered in Corveil.
 // - `crow dispatch`: queue a session for one of them (local-only).
 // - `crow dispatch-status`: a queued run's state.
+//
+// Picking the machine (crow#1832), behind the machines.picker trial flag:
+// `crow machines list` shows each machine's score inputs and score, `crow
+// machines weight` sets this crowd's weight for one, and `crow machines picks`
+// sums the pick log.
 
 /// A comma-separated list flag's values, trimmed, blanks dropped.
 func commaList(_ raw: String?) -> [String]? {
@@ -158,8 +163,8 @@ public struct MachineDispatchDecline: ParsableCommand {
 public struct Machines: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "machines",
-        abstract: "Your machines registered in Corveil",
-        subcommands: [MachinesList.self]
+        abstract: "Your machines registered in Corveil, and how the machine picker weighs them",
+        subcommands: [MachinesList.self, MachinesWeight.self, MachinesPicks.self]
     )
 
     public init() {}
@@ -176,12 +181,111 @@ public struct MachinesList: ParsableCommand {
         this_machine and base_url. Asks each Corveil destination of the \
         workspaces that upload session logs; one that fails is listed in \
         errors.
+
+        With the machines.picker trial on, each machine also has its score \
+        inputs (cores, cpu, free_memory, sampled_at, weight, always_on) and \
+        its score, or skip with the reason the picker passes it over \
+        (offline, busy, low_memory, stale_sample, manual_only, …) and \
+        pickable (whether you can still pick it by hand). This machine is \
+        listed from its own sample, even when no gateway answers. \
+        --workspace asks only that workspace's gateway, scores each machine \
+        for a session there (--agent and --mode narrow it), and adds auto: \
+        the machine Automatic would pick now.
         """
     )
 
+    @Option(name: .customLong("workspace"), help: "Score for a session in this workspace (machines.picker)")
+    var workspace: String?
+
+    @Option(name: .customLong("agent"), help: "Score for a session with this agent kind (machines.picker)")
+    var agent: String?
+
+    @Option(name: .customLong("mode"), help: "work, explore, review or manager (machines.picker)")
+    var mode: String?
+
     public init() {}
 
-    public func run() throws { printJSON(try rpc("machines-list", timeoutSeconds: 60)) }
+    public func validate() throws {
+        if let mode, MachineDispatchMode(rawValue: mode.lowercased()) == nil {
+            throw ValidationError("--mode must be work, explore, review or manager.")
+        }
+    }
+
+    func params() -> [String: JSONValue] {
+        var p: [String: JSONValue] = [:]
+        if let workspace { p["workspace"] = .string(workspace) }
+        if let agent { p["agent"] = .string(agent) }
+        if let mode { p["mode"] = .string(mode.lowercased()) }
+        return p
+    }
+
+    public func run() throws { printJSON(try rpc("machines-list", params: params(), timeoutSeconds: 60)) }
+}
+
+public struct MachinesWeight: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "weight",
+        abstract: "Set how much this machine's picker likes sending work to a machine",
+        discussion: """
+        prefer (100), normal (50, a machine with none set), less (25) or \
+        manual (0: Automatic never picks it, but you still can). The \
+        picker's score is weight × cores × (1 − CPU) × free memory. The \
+        weights are this crowd's own, kept in machine.json, so each of your \
+        machines weighs the others its own way. <machine> is a machine id, a \
+        label (looked up among your registered machines) or this. Prints \
+        {machine_uid, label, weight, weight_value, weights}.
+        """
+    )
+
+    @Argument(help: "A machine id or label, or this")
+    var machine: String
+
+    @Argument(help: "prefer, normal, less or manual")
+    var weight: String
+
+    public init() {}
+
+    public func validate() throws {
+        guard MachineWeight(argument: weight) != nil else {
+            throw ValidationError("weight must be prefer, normal, less or manual.")
+        }
+    }
+
+    func params() -> [String: JSONValue] {
+        ["machine": .string(machine), "weight": .string(MachineWeight(argument: weight)?.rawValue ?? weight)]
+    }
+
+    public func run() throws { printJSON(try rpc("machines-weight-set", params: params(), timeoutSeconds: 60)) }
+}
+
+public struct MachinesPicks: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "picks",
+        abstract: "Sum the machine picks of the last few days: each machine's share",
+        discussion: """
+        Reads {devRoot}/.claude/machine-picks.jsonl, where crowd logs every \
+        pick (crow create-manager --host, the New Manager dialog's Host, \
+        crow dispatch with machines.picker on): when, manual or automatic, \
+        the machine chosen and every candidate's score or skip reason. \
+        Prints {days, since, total, landed, automatic, manual, no_fit, \
+        failed, landed_on_blocked, machines: [{machine_uid, label, \
+        this_machine, picks, automatic, manual, share}], log}. share is each \
+        machine's part of the landed picks; landed_on_blocked counts picks \
+        that went to a machine offline, over 95% CPU or low on memory at \
+        that moment (the trial's target is 0).
+        """
+    )
+
+    @Option(name: .customLong("days"), help: "How many days back (1–365, default 7)")
+    var days: Int = 7
+
+    public init() {}
+
+    public func validate() throws {
+        guard (1...365).contains(days) else { throw ValidationError("--days must be 1–365.") }
+    }
+
+    public func run() throws { printJSON(try rpc("machines-picks-get", params: ["days": .int(days)])) }
 }
 
 // MARK: - crow dispatch
@@ -194,7 +298,11 @@ public struct DispatchSend: ParsableCommand {
         Queues a crow-session run in Corveil for the machine --host names (its \
         machine id or label, or auto for any of your machines that has the \
         workspace and is online), then waits for that machine to start it and \
-        prints the session id. --url takes an issue (work, explore) or a pull \
+        prints the session id. With the machines.picker trial on, auto is \
+        the picker's choice, the least-loaded machine that can take the run \
+        (crow machines list --workspace shows the scores), and the run is \
+        pinned to it; when none fits, the error says why each was skipped \
+        and nothing is sent. --url takes an issue (work, explore) or a pull \
         request (review); --prompt starts a Manager, or with --repo a \
         ticketless work session on that repo (the receiving machine needs the \
         threads.children trial on). --mode defaults from the URL. --autonomy \
