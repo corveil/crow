@@ -108,6 +108,17 @@
     // CROW-1766: GitHub refuses a verdict on your own PR, so a review of it
     // posts a comment review plus a crow/review commit status instead.
     body.appendChild(S.listField('Self-review repos', d, 'selfReviewRepos', 'One per line — Crow reviews the PRs your work sessions open: a comment review plus the crow/review status (success for Approve, failure for Request Changes). A merge-without-review repo waits for success before merging.'));
+    // crow#1896: off by default. Crow holds the merge itself instead of asking
+    // GitHub for auto-merge, whatever the repo's API flag says.
+    const holdRow = el('label', 'st-switch-row');
+    const holdCb = el('input', 'st-switch');
+    holdCb.type = 'checkbox';
+    holdCb.checked = !!d.holdMergeForSelfReview;
+    holdCb.onchange = () => { d.holdMergeForSelfReview = holdCb.checked; S.markDirty(); };
+    holdRow.appendChild(holdCb);
+    holdRow.appendChild(el('span', 'st-switch-label', 'Hold merges in self-review repos'));
+    body.appendChild(S.field(null, holdRow,
+      'Crow holds crow:merge PRs in the self-review repos above until checks and the review pass, then merges them itself, even when GitHub reports auto-merge allowed. For crow/review alone to count, list the repo under Merge without review too; otherwise the PR also needs an approval.'));
 
     // Cross-model review (crow#1816). A plain bool workspace field, saved with
     // the rest of the form (`set-config`).

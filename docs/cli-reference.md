@@ -3087,6 +3087,7 @@ Returns:
     "merge_without_review_repos": [],
     "self_review_repos": [],
     "full_send_repos": [],
+    "hold_merge_for_self_review": false,
     "custom_instructions": "Always run make test before pushing.",
     "review_blocking_severities": ["red"],
     "review_blocking_severities_explicit": true,
@@ -3215,6 +3216,7 @@ Notes:
 | `--clear-merge-without-review-repos` | Empty the merge-without-review list                                 |
 | `--self-review-repo` | Repo where a Crow review of your own PR posts a comment review and a `crow/review` status (repeatable) |
 | `--clear-self-review-repos` | Empty the self-review list                                                 |
+| `--hold-merge-for-self-review` | Hold `crow:merge` in this workspace's self-review repos until the merge gate passes, even when GitHub reports auto-merge allowed: `true` or `false` (default `false`) |
 | `--full-send-repo`           | Repo whose ticketless sessions in this workspace default to full-send while the `session.autonomy` trial flag is on (repeatable; see [Merge modes](#merge-modes-crow-merge-gate-crow-set-autonomy-crow-mark-wip)) |
 | `--clear-full-send-repos`    | Empty the full-send list                                                    |
 | `--cross-model-review`       | Review a PR with the other model family from its work session's agent (Claude Code ↔ Codex): `true` or `false` |
@@ -3244,6 +3246,11 @@ Notes:
 
   ```bash
   crow workspace edit --workspace rm --self-review-repo dgershman/pndr
+  ```
+- **`--hold-merge-for-self-review` makes Crow hold the merge itself** (crow#1896). GitHub can report auto-merge as allowed for a repo that can't use it or can't require a check, and there `gh pr merge --auto` may merge a labeled PR before its `crow/review` finishes. With it on, in the repos this workspace lists with `--self-review-repo`, Crow never runs `--auto`: it holds a `crow:merge` PR until the merge gate passes, then merges the head it checked. For `crow/review` alone to pass the gate, list the repo with `--merge-without-review-repo` too; otherwise the PR needs an approval. Off by default, and a change takes effect on the next poll. See [Reviewing your own PRs](automation.md#reviewing-your-own-prs). `crow workspace get` echoes `hold_merge_for_self_review`.
+
+  ```bash
+  crow workspace edit --workspace rm --hold-merge-for-self-review true
   ```
 - **`--full-send-repo` makes a repo's ticketless sessions full-send** (crow#1817). While the `session.autonomy` trial flag is on, a session with no ticket is full-stop: Crow never merges its PR. In a repo its own workspace lists (same `owner/*` globs, matched against the session's PR, or its worktree's repo before there is a PR) it is full-send instead. The session's workspace is the folder its worktree sits in, so one workspace's list never makes another's sessions full-send; a session with no worktree in a workspace folder matches its PR against every workspace's list: crowd adds `crow:merge` once the PR leaves draft and merges it when the merge gate passes. A session with a ticket, or with its own mode, isn't affected. See [Merge modes](#merge-modes-crow-merge-gate-crow-set-autonomy-crow-mark-wip). `crow workspace get` echoes `full_send_repos`.
 

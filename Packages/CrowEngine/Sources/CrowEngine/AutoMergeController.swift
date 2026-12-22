@@ -360,17 +360,28 @@ final class AutoMergeController {
             return AutoMergeOutcome(skip: "#\(pr.number):\(reason.rawValue)")
         }
 
-        // Read the merge-without-review and self-review opt-ins only for a
+        // Use the merge-without-review and self-review opt-ins only for a
         // repo that forbids GitHub auto-merge: they change nothing anywhere
         // else (CROW-1763, CROW-1767). With auto-merge allowed, `--auto` hands
         // the gates to GitHub, so `crow/review` holds those merges only if
         // branch protection requires it.
         //
+        // The exception is a self-review repo whose workspace turned on
+        // `holdMergeForSelfReview` (crow#1896). GitHub can report auto-merge
+        // allowed for a repo that can't require a check, and `--auto` merges
+        // at once there, so Crow holds the merge on the whole gate, whatever
+        // the flag says. Read on every evaluation: turning it off needs no
+        // restart.
+        //
         // A full-send session (crow#1817) reads them whatever the repo allows:
         // its merge is held on the whole merge gate, review rule included,
         // before Crow arms anything.
-        let mergeConfig = pr.repoAutoMergeAllowed == false || fullSend
-            ? owner.mergeWithoutReviewConfigProvider() : nil
+        let config = owner.mergeWithoutReviewConfigProvider()
+        let selfReviewHold = !fullSend
+            && (config?.holdsMergeForSelfReview(repoSlug: pr.repoNameWithOwner) ?? false)
+        let mergeConfig = pr.repoAutoMergeAllowed == false || fullSend || selfReviewHold ? config : nil
+        let directMergeCause: DirectMergeCause =
+            fullSend ? .fullSend : selfReviewHold ? .selfReviewHold : .repoDisallowsAutoMerge
         let mergeWithoutReview = mergeConfig?.mergesWithoutReview(repoSlug: pr.repoNameWithOwner) ?? false
         let selfReview = mergeConfig?.selfReviews(repoSlug: pr.repoNameWithOwner) ?? false
         if Self.shouldDirectMerge(
@@ -387,7 +398,9 @@ final class AutoMergeController {
                     + (selfReview ? " (crow/review passed on \(pr.headRefOid))" : ""))
             }
             autoMergeInFlight.insert(prLink.url)
-            runAttempt(prURL: prLink.url) { await $0.attemptDirectMerge(session: session, pr: pr, pinHead: fullSend) }
+            runAttempt(prURL: prLink.url) {
+                await $0.attemptDirectMerge(session: session, pr: pr, cause: directMergeCause)
+            }
             return AutoMergeOutcome(dispatch: .directMerge)
         }
         if Self.shouldUpdateBranchBeforeMerge(pr: pr, session: session) {
@@ -409,7 +422,7 @@ final class AutoMergeController {
             runAttempt(prURL: prLink.url) { await $0.attemptUpdateBranch(session: session, pr: pr, headKey: key) }
             return AutoMergeOutcome(dispatch: .updateBranch)
         }
-        if pr.repoAutoMergeAllowed == false {
+        if pr.repoAutoMergeAllowed == false && !selfReviewHold {
             // Repo forbids auto-merge, so `enableAutoMerge` can never
             // succeed — but the PR isn't green enough for a direct merge
             // *yet*. Deliberately NOT latched: labels are usually applied
@@ -428,13 +441,15 @@ final class AutoMergeController {
             return AutoMergeOutcome(
                 skip: "#\(pr.number):\(AutoMergeSkipReason.repoDisallowsAutoMergePending.rawValue)")
         }
-        if fullSend {
-            // Full-send merges only when the merge gate passes (crow#1817):
+        if fullSend || selfReviewHold {
+            // Full-send, and a self-review repo whose workspace holds merges
+            // (crow#1896), merge only when the merge gate passes (crow#1817):
             // `--auto` would hand the gates to GitHub, which in a repo with no
             // required review merges as soon as checks pass. Not latched, so
             // the next poll re-checks.
             //
-            // Approval is the unattended rule (`approval` above): the board's
+            // For full-send, approval is the unattended rule (`approval`
+            // above; a self-review hold keeps `.decision`): the board's
             // rule, since in a repo whose branch protection requires no review
             // GitHub leaves the review decision empty even after an approving
             // review, but counting only an approval of the head with no review
@@ -454,20 +469,23 @@ final class AutoMergeController {
                     : nil
                 publishAutoMergeVerdict(
                     .mergeGateHold, session: session, pr: pr, optInCommand: optInCommand,
-                    gateReasons: verdict.reasons.map { $0.sentence(facts) }.joined(separator: "; "))
+                    gateReasons: verdict.reasons.map { $0.sentence(facts) }.joined(separator: "; "),
+                    holdsForSelfReview: selfReviewHold)
                 return AutoMergeOutcome(
                     skip: "#\(pr.number):\(AutoMergeSkipReason.mergeGateHold.rawValue)("
                         + verdict.reasons.map(\.rawValue).joined(separator: ",") + ")")
             }
         }
         autoMergeInFlight.insert(prLink.url)
-        if fullSend {
-            // Full-send merges the head the gate just checked, pinned as Merge
-            // PR pins it, and never arms GitHub auto-merge: the gate passed
+        if fullSend || selfReviewHold {
+            // Both merge the head the gate just checked, pinned as Merge
+            // PR pins it, and never arm GitHub auto-merge: the gate passed
             // only on a `CLEAN` head, so there is nothing for auto-merge to
             // wait on, and an armed PR would merge whatever head it has when
             // GitHub's own rules pass, after Crow stopped checking.
-            runAttempt(prURL: prLink.url) { await $0.attemptDirectMerge(session: session, pr: pr, pinHead: true) }
+            runAttempt(prURL: prLink.url) {
+                await $0.attemptDirectMerge(session: session, pr: pr, cause: directMergeCause)
+            }
             return AutoMergeOutcome(dispatch: .directMerge)
         }
         runAttempt(prURL: prLink.url) { await $0.attemptEnableAutoMerge(session: session, pr: pr) }
@@ -605,12 +623,14 @@ final class AutoMergeController {
     func publishAutoMergeVerdict(
         _ reason: AutoMergeSkipReason, session: Session, pr: ViewerPR?,
         mergesWithoutReview: Bool = false, optInCommand: String? = nil,
-        selfReviewHold: SelfReviewState? = nil, gateReasons: String? = nil
+        selfReviewHold: SelfReviewState? = nil, gateReasons: String? = nil,
+        holdsForSelfReview: Bool = false
     ) {
         let repo = pr?.repoNameWithOwner ?? ""
         guard let state = reason.state(
             repo: repo, mergesWithoutReview: mergesWithoutReview, optInCommand: optInCommand,
-            selfReviewHold: selfReviewHold, gateReasons: gateReasons) else {
+            selfReviewHold: selfReviewHold, gateReasons: gateReasons,
+            holdsForSelfReview: holdsForSelfReview) else {
             appState.autoMergeState.removeValue(forKey: session.id)
             clearAutoMergeBlockNotifications(prURL: pr?.url)
             return
