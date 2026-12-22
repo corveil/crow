@@ -272,14 +272,18 @@ export function usageDelta(baseline, tokenUsage) {
 
 /**
  * A turn's tokens in the contract's shape. Codex's `inputTokens` already
- * counts the cached part (OpenAI's `input_tokens`), and its `outputTokens`
- * the reasoning part. Codex reports no cost, so a turn has no `cost_usd`.
+ * counts the cached part and the part written to the cache (OpenAI's
+ * `input_tokens`; Codex's `parses_cache_write_token_usage` at rust-v0.171.0
+ * has 100 input tokens of which 40 cached and 60 written), and its
+ * `outputTokens` the reasoning part. Codex reports no cost, so a turn has
+ * no `cost_usd`.
  */
 export function codexTurnUsage(u) {
   const x = u || NO_USAGE;
-  const usage = { total_input_tokens: x.input + x.cacheWrite, output_tokens: x.output };
+  const usage = { total_input_tokens: x.input, output_tokens: x.output };
   if (x.cached) usage.cache_read_input_tokens = Math.min(x.cached, x.input);
-  if (x.cacheWrite) usage.cache_creation_input_tokens = x.cacheWrite;
+  const written = Math.min(x.cacheWrite, Math.max(0, x.input - (usage.cache_read_input_tokens || 0)));
+  if (written) usage.cache_creation_input_tokens = written;
   if (x.reasoning) usage.reasoning_output_tokens = Math.min(x.reasoning, x.output);
   return usage;
 }

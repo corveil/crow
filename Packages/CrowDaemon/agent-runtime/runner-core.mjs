@@ -665,7 +665,7 @@ export function createRunner(deps) {
         cwd: o.cwd, binary, resume: typeof o.resume === 'string' && o.resume ? o.resume : null,
         permissionMode: o.permission_mode || 'default',
         model: typeof o.model === 'string' && o.model ? o.model : null, effort: o.effort || null,
-        gateway: o.gateway || null,
+        gateway: o.gateway || null, mcpServers: o.mcp_servers || null,
       },
       onFatal: (why) => crashed(name, why),
     });

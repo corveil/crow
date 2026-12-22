@@ -939,6 +939,11 @@ export function createCodexAppServerClient(options) {
     close,
     /** Resolves (never rejects) with the error that ended the client. */
     closed,
+    /**
+     * Resolves (never rejects) once the process exited, with its status:
+     * `retire()` doesn't wait for that. At once for a client with no process.
+     */
+    exited: exited ? exited.then((status) => status || { code: null, signal: null }, () => null) : Promise.resolve(null),
     /** Calls `listener(error)` once the client ends. */
     onTerminated(listener) {
       if (terminationError) {

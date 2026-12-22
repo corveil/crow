@@ -714,6 +714,27 @@ test('exit: lines still in stdout when the process exits are read first; a pipe 
   assert.equal(error.exitCode, 0);
 });
 
+test('exited: retire() doesn\'t wait for the process, and `exited` says when it is gone', async () => {
+  const clock = fakeClock();
+  const peer = memoryPeer();
+  const { client } = memoryClient(peer, { clock });
+  await initialized(peer, client);
+  let status = 'alive';
+  client.exited.then((s) => { status = s; });
+  await client.retire('force stopped');
+  await settle();
+  assert.equal(status, 'alive', 'retired, not yet exited');
+  assert.deepEqual(peer.kills, ['SIGTERM']);
+  clock.advance(KILL_GRACE_MS);
+  assert.deepEqual(peer.kills, ['SIGTERM', 'SIGKILL']);
+  peer.exit(null, 'SIGKILL');
+  await settle();
+  assert.deepEqual(status, { code: null, signal: 'SIGKILL' });
+  // A client with no process has nothing to wait for.
+  const bare = createCodexAppServerClient({ stdin: new PassThrough(), stdout: new PassThrough() });
+  assert.equal(await bare.exited, null);
+});
+
 test('close(): pending requests fail as closed, stdin ends, and SIGTERM comes only if Codex outlives the grace', async () => {
   const clock = fakeClock();
   const peer = memoryPeer();

@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import {
-  BRIEF_ENTRY_MAX_BYTES, CODEX_MODE_POLICIES, GATEWAY_KEY_ENV, GATEWAY_SESSION_ENV, GATEWAY_VERSION_ENV, LOAD_TIMEOUT_MS,
+  BRIEF_ENTRY_MAX_BYTES, CODEX_MODE_POLICIES, GATEWAY_KEY_ENV, GATEWAY_SESSION_ENV, GATEWAY_VERSION_ENV, LOAD_TIMEOUT_MS, RETIRED_EXIT_WAIT_MS,
   briefEntries, codexSandboxPolicy, codexStartProblem, codexThreadConfig, codexUserInput, createCodexBridge, upstreamForAccount,
 } from './codex-bridge.mjs';
 import {
@@ -136,6 +136,10 @@ test('usageDelta counts each update once, and starts over when the total goes do
   assert.equal(more.delta.input, 500);
   const restarted = usageDelta(more.total, update(300, 300));
   assert.equal(restarted.delta.input, 300, 'a smaller total (a new process) takes the update\'s own last');
+  // Codex's input counts what was read from and written to the cache
+  // (codex-api's parses_cache_write_token_usage, rust-v0.171.0).
+  assert.deepEqual(codexTurnUsage({ input: 100, cached: 40, cacheWrite: 60, output: 10, reasoning: 5 }),
+    { total_input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 40, cache_creation_input_tokens: 60, reasoning_output_tokens: 5 });
   assert.deepEqual(codexTurnUsage({ input: 900, cached: 1200, cacheWrite: 0, output: 50, reasoning: 80 }),
     { total_input_tokens: 900, output_tokens: 50, cache_read_input_tokens: 900, reasoning_output_tokens: 50 });
   assert.deepEqual(codexTurnUsage(null), { total_input_tokens: 0, output_tokens: 0 });
@@ -372,7 +376,12 @@ test('a message\'s images go to Codex as data URLs', () => {
  * throw or return a promise). `notify` and `ask` play Codex's side, `die`
  * ends it as a crash would.
  */
-function fakeCodex(answers = {}) {
+/**
+ * A stand-in for codex-app-server.mjs's client. Like the real one, a retired
+ * or closed client refuses requests. Its process exits when it is retired,
+ * unless `holdExit`: then `exit()` ends it.
+ */
+function fakeCodex(answers = {}, { holdExit = false } = {}) {
   const clients = [];
   let turns = 0;
   const defaults = {
@@ -387,8 +396,11 @@ function fakeCodex(answers = {}) {
     const terminated = [];
     let onNote = null;
     let onRequest = null;
+    let exit;
     const c = {
-      opts, sent: [], retired: null, closed: false, version: '0.171.0',
+      opts, sent: [], retired: null, closed: false, version: '0.171.0', hasExited: false,
+      exited: new Promise((resolve) => { exit = resolve; }),
+      exit() { c.hasExited = true; exit({ code: 0, signal: null }); },
       initialize() {
         c.sent.push(['initialize', null]);
         if (answers.initialize) return answers.initialize(c);
@@ -396,6 +408,7 @@ function fakeCodex(answers = {}) {
       },
       request(method, params) {
         c.sent.push([method, params]);
+        if (c.retired || c.closed) return Promise.reject(Object.assign(new Error(`Codex app-server retired: ${c.retired || 'closed'}`), { kind: 'retired' }));
         try {
           const answer = (answers[method] || defaults[method] || (() => { throw new Error(`no answer for ${method}`); }))(params, c);
           return Promise.resolve(answer);
@@ -406,8 +419,12 @@ function fakeCodex(answers = {}) {
       onNotification(_m, fn) { onNote = fn; },
       handleRequest(_m, fn) { onRequest = fn; },
       onTerminated(fn) { terminated.push(fn); },
-      retire(reason) { c.retired = reason; for (const fn of terminated.splice(0)) fn(Object.assign(new Error(`retired: ${reason}`), { kind: 'retired' })); },
-      close() { c.closed = true; for (const fn of terminated.splice(0)) fn(null); return Promise.resolve(); },
+      retire(reason) {
+        if (!c.retired) c.retired = reason;
+        for (const fn of terminated.splice(0)) fn(Object.assign(new Error(`retired: ${reason}`), { kind: 'retired' }));
+        if (!holdExit) c.exit();
+      },
+      close() { c.closed = true; for (const fn of terminated.splice(0)) fn(null); c.exit(); return Promise.resolve(); },
       notify(method, params) { onNote({ threadId: THREAD, ...params }, { method, params }); },
       ask(method, params) { return onRequest(params, { id: 1, method }); },
       die(message) { for (const fn of terminated.splice(0)) fn(Object.assign(new Error(message), { kind: 'exited' })); },
@@ -420,8 +437,8 @@ function fakeCodex(answers = {}) {
   return { spawn, clients, get last() { return clients.at(-1); } };
 }
 
-function makeBridge({ answers, options = {}, env = {} } = {}) {
-  const codex = fakeCodex(answers);
+function makeBridge({ answers, options = {}, env = {}, holdExit = false } = {}) {
+  const codex = fakeCodex(answers, { holdExit });
   const clock = fakeClock(Date.parse('2026-12-20T16:00:00.000Z'));
   const events = [];
   const fatal = [];
@@ -649,6 +666,140 @@ test('a force stop interrupts the turn, and the next message resumes the thread 
   assertValid(events);
 });
 
+test('a force stop with a message waiting runs it on a new app-server, never the stopped one', async () => {
+  const { bridge, codex, events } = makeBridge();
+  await bridge.load();
+  message(bridge, 1);
+  await flush();
+  codex.last.notify('turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  message(bridge, 2);
+  await flush();
+  assert.equal(bridge.waitingMessages, 1);
+  assert.equal(bridge.forceStop(), true);
+  await flush();
+  const [stopped, fresh] = codex.clients;
+  assert.deepEqual(stopped.params('turn/start').map((p) => p.clientUserMessageId), [uuid(1)], 'nothing more went to the stopped app-server');
+  assert.ok(fresh, 'the waiting message started a new app-server');
+  assert.deepEqual(fresh.methods(), ['initialize', 'config/read', 'thread/resume', 'turn/start']);
+  assert.equal(fresh.params('turn/start')[0].clientUserMessageId, uuid(2));
+  runTurn(codex, 2);
+  const userItem = events.filter((e) => e.payload.item_id === codexIds.item(THREAD, uuid(2))).at(-1);
+  assert.equal(userItem.payload.status, 'completed');
+  assert.equal(events.filter((e) => e.type === 'turn.completed').map((e) => e.payload.status).join(), 'interrupted,completed');
+  assert.equal(bridge.waitingMessages, 0);
+  assertValid(events);
+});
+
+test('after a force stop the next load waits for the stopped app-server to exit, for a bounded time', async () => {
+  const { bridge, codex, clock, events } = makeBridge({ holdExit: true });
+  await bridge.load();
+  message(bridge, 1);
+  await flush();
+  codex.last.notify('turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  bridge.forceStop();
+  message(bridge, 2);
+  await flush();
+  // It holds the thread until it exits: a second app-server would be refused it.
+  assert.equal(codex.clients.length, 1, 'no second app-server while the first is alive');
+  assert.equal(bridge.waitingMessages, 1);
+  codex.clients[0].exit();
+  await flush();
+  assert.equal(codex.clients.length, 2);
+  assert.equal(codex.clients[1].params('turn/start')[0].clientUserMessageId, uuid(2));
+  runTurn(codex, 2);
+  // One that never says it exited doesn't hold the session for good.
+  bridge.forceStop();
+  message(bridge, 3);
+  await flush();
+  assert.equal(codex.clients.length, 2);
+  clock.advance(RETIRED_EXIT_WAIT_MS - 1);
+  await flush();
+  assert.equal(codex.clients.length, 2);
+  clock.advance(1);
+  await flush();
+  assert.equal(codex.clients.length, 3);
+  assert.equal(codex.clients[2].params('turn/start')[0].clientUserMessageId, uuid(3));
+  assertValid(events);
+});
+
+test('a turn/start the app-server refuses fails its message, whichever app-server it went to', async () => {
+  const { bridge, codex, events } = makeBridge({ answers: { 'turn/start': () => { throw new Error('busy'); } } });
+  await bridge.load();
+  message(bridge, 1);
+  await flush();
+  const failed = events.find((e) => e.type === 'turn.completed');
+  assert.equal(failed.payload.status, 'failed');
+  assert.match(failed.payload.failure.message, /busy/);
+  assert.equal(bridge.waitingMessages, 0);
+  assert.equal(codex.clients.length, 1);
+});
+
+test('going back to the default model or effort names the default on the next turn: Codex keeps the last one otherwise', async () => {
+  const sentOn = (c) => c.params('turn/start').map((p) => `${p.model}/${p.effort}`);
+  // The user's config names the default.
+  {
+    const { bridge, codex } = makeBridge({ answers: { 'config/read': () => ({ config: { model: 'gpt-conf', model_reasoning_effort: 'low' } }) } });
+    await bridge.load();
+    message(bridge, 1); await flush(); runTurn(codex, 1);
+    bridge.setOptions({ model: 'gpt-x', effort: 'high' });
+    message(bridge, 2); await flush(); runTurn(codex, 2);
+    bridge.setOptions({ model: null, effort: null });
+    assert.equal(bridge.model, null, 'the default, named on the next turn');
+    message(bridge, 3); await flush(); runTurn(codex, 3);
+    assert.deepEqual(sentOn(codex.last), ['gpt-test/medium', 'gpt-x/high', 'gpt-conf/low']);
+    assert.equal(bridge.model, 'gpt-conf');
+    assert.equal(codex.last.params('model/list').length, 0);
+  }
+  // A new thread Crow named no model for: what Codex loaded it with.
+  {
+    const { bridge, codex } = makeBridge();
+    await bridge.load();
+    bridge.setOptions({ model: 'gpt-x', effort: 'high' });
+    message(bridge, 1); await flush(); runTurn(codex, 1);
+    bridge.setOptions({ model: null, effort: null });
+    message(bridge, 2); await flush(); runTurn(codex, 2);
+    assert.deepEqual(sentOn(codex.last), ['gpt-x/high', 'gpt-test/medium']);
+  }
+  // A resumed thread with no default in the config: the catalog's, which a reload doesn't undo.
+  {
+    const catalog = { data: [
+      { id: 'gpt-a', model: 'gpt-a', isDefault: false, defaultReasoningEffort: 'low' },
+      { id: 'gpt-b', model: 'gpt-b', isDefault: true, defaultReasoningEffort: 'high' },
+    ], nextCursor: null };
+    const { bridge, codex } = makeBridge({ options: { resume: THREAD, model: 'gpt-a', effort: 'xhigh' }, answers: { 'model/list': () => catalog } });
+    await bridge.load();
+    message(bridge, 1); await flush(); runTurn(codex, 1);
+    bridge.setOptions({ effort: null });
+    message(bridge, 2); await flush(); runTurn(codex, 2);
+    bridge.setOptions({ model: null });
+    bridge.forceStop();
+    message(bridge, 3); await flush(); runTurn(codex, 3);
+    assert.deepEqual(codex.clients.flatMap(sentOn), ['gpt-a/xhigh', 'gpt-a/low', 'gpt-b/low']);
+  }
+  // Codex can't say: the turn stays on the last model, and a notice says so.
+  {
+    const { bridge, codex, events } = makeBridge({ options: { resume: THREAD, model: 'gpt-a', effort: 'low' }, answers: { 'model/list': () => { throw new Error('offline'); } } });
+    await bridge.load();
+    message(bridge, 1); await flush(); runTurn(codex, 1);
+    bridge.setOptions({ model: null });
+    message(bridge, 2); await flush(); runTurn(codex, 2);
+    assert.deepEqual(sentOn(codex.last), ['gpt-a/low', 'gpt-a/low']);
+    assert.ok(events.some((e) => e.type === 'notice' && e.payload.code === 'options_failed' && /stays on gpt-a/.test(e.payload.text)));
+    assertValid(events);
+  }
+});
+
+test('Crow\'s MCP servers ride every load of the thread', async () => {
+  const crow = { command: '/bin/crow-mcp', args: ['--stdio'] };
+  const { bridge, codex } = makeBridge({ options: { mcpServers: { crow } } });
+  await bridge.load();
+  assert.deepEqual(codex.last.params('thread/start')[0].config['mcp_servers.crow'], crow);
+  bridge.forceStop();
+  message(bridge, 1);
+  await flush();
+  assert.deepEqual(codex.last.params('thread/resume')[0].config['mcp_servers.crow'], crow);
+});
+
 test('Codex\'s approvals are declined with a notice, and other requests refused, until crow#1871', async () => {
   const { bridge, codex, events } = makeBridge();
   await bridge.load();
@@ -735,6 +886,16 @@ test('the runner starts codex: session.started names it, and set_options and opt
   assert.equal(turn.approvalsReviewer, 'auto_review');
   assert.equal(turn.effort, 'low');
   assertValid(r.events());
+});
+
+test('the runner hands options.mcp_servers to the thread', async () => {
+  const r = codexRunner();
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  const crow = { command: '/bin/crow-mcp', args: ['--stdio'], env: { CROW_SESSION_ID: SESSION_ID } };
+  const start = await command(r, { type: 'start', command_id: 's1', options: { cwd: '/work/acme', harness: 'codex', binary: '/opt/codex/bin/codex', mcp_servers: { crow } } });
+  assert.equal(start.ok, true, start.error);
+  assert.deepEqual(r.codex.last.params('thread/start')[0].config['mcp_servers.crow'], crow);
 });
 
 test('a codex start that can\'t load fails, naming why', async () => {

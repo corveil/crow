@@ -31,7 +31,7 @@
 // is declined, with a notice saying so.
 
 import { attachmentContent, parseMessageContent, stripInheritedSession } from './bridge.mjs';
-import { CodexRpcError, RPC_ERRORS } from './codex-app-server.mjs';
+import { CodexRpcError, KILL_GRACE_MS, RPC_ERRORS } from './codex-app-server.mjs';
 import { createCodexTranslator } from './codex-events.mjs';
 import { codexBrief } from './question-brief.mjs';
 import { oneLine } from './runtime-events.mjs';
@@ -43,6 +43,14 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const LOAD_TIMEOUT_MS = 25_000;
 /** How long a closing app-server gets to exit on stdin's end before SIGTERM (then SIGKILL 3 s later). */
 export const CLOSE_GRACE_MS = 2_000;
+/**
+ * How long the next load waits for a retired app-server to exit: it holds
+ * the thread until then, and a second process resuming it is refused
+ * ("already has an active writer", ADR 0042's probe). SIGKILL lands after
+ * KILL_GRACE_MS; past this the load goes ahead, and fails visibly if the
+ * thread is still held.
+ */
+export const RETIRED_EXIT_WAIT_MS = KILL_GRACE_MS + 2_000;
 /** Each `additionalContext` entry's cap, in UTF-8 bytes (ADR 0042, decision 5). */
 export const BRIEF_ENTRY_MAX_BYTES = 4000;
 
@@ -230,7 +238,7 @@ function requestSummary(method, params) {
  * @param {object} deps
  * @param {string}   deps.sessionId
  * @param {Function} deps.emit            One contract envelope per event.
- * @param {object}   deps.options         `{cwd, binary, resume, permissionMode, model, effort, gateway}`.
+ * @param {object}   deps.options         `{cwd, binary, resume, permissionMode, model, effort, gateway, mcpServers}`.
  * @param {Function} deps.spawnAppServer  codex-app-server.mjs `spawnCodexAppServer`.
  * @param {object}   [deps.env]           The runner's environment: the app-server's, less what names another session.
  * @param {Function} [deps.onFatal]       `(message) => void`: the app-server died on its own.
@@ -256,9 +264,22 @@ export function createCodexBridge(deps) {
   let loadingClient = null;
   /** Clients ended on purpose (force stop, close): their end is no crash. */
   const expectedEnds = new WeakSet();
+  /** A retired app-server's exit, which the next load waits for (RETIRED_EXIT_WAIT_MS at most). */
+  let retiredExit = null;
   let threadId = typeof options.resume === 'string' && options.resume ? options.resume : null;
   let model = options.model || null;
   let effort = options.effort || null;
+  /**
+   * The model and effort a turn with none named would run on: the user's
+   * config, else what Codex loaded the thread with when Crow named none,
+   * else the catalog's default (`model/list`, read when first needed).
+   * Codex keeps a turn's model and effort for the turns after it, so a turn
+   * always names both, and going back to the default names the default.
+   */
+  const defaults = { model: null, effort: null, loadedModel: null, loadedEffort: null };
+  let catalog = null;
+  /** The operator asked for the default (a null in set_options): a reload mustn't put the thread's back. */
+  const wantDefault = { model: false, effort: false };
   let mode = options.permissionMode || 'default';
   let upstream = gateway && gateway.upstream && gateway.upstream !== 'auto' ? gateway.upstream : null;
   let workspaceWrite = {};
@@ -268,6 +289,8 @@ export function createCodexBridge(deps) {
   let sentBrief = null;
   /** The message whose `turn/start` is on its way, or whose turn runs. */
   let inFlight = null;
+  /** The model and effort the last turn named: Codex's for the thread until a turn names others. */
+  const sent = { model: null, effort: null };
   /** Messages waiting for the running turn to end. */
   const queue = [];
   const seen = new Set();
@@ -296,7 +319,7 @@ export function createCodexBridge(deps) {
   }
 
   function threadConfig() {
-    return codexThreadConfig({ gateway, upstream, exclude, mcpServers: options.mcp_servers });
+    return codexThreadConfig({ gateway, upstream, exclude, mcpServers: options.mcpServers });
   }
 
   function policy() {
@@ -309,13 +332,33 @@ export function createCodexBridge(deps) {
   function load() {
     if (client) return Promise.resolve(client);
     if (loading) return loading;
-    const attempt = loadOnce();
+    const attempt = retiredExit ? retiredExit.then(loadOnce) : loadOnce();
     loading = attempt;
     attempt.finally(() => { if (loading === attempt) loading = null; }).catch(() => {});
     return attempt;
   }
 
+  /**
+   * End `c` now, and have the next load wait for its exit. A retire sends
+   * SIGTERM, then SIGKILL KILL_GRACE_MS later, and doesn't wait for either.
+   */
+  function retire(c, reason) {
+    expectedEnds.add(c);
+    c.retire(reason);
+    const exited = c.exited && typeof c.exited.then === 'function' ? c.exited : Promise.resolve();
+    const wait = new Promise((resolve) => {
+      const timer = clock.setTimeout(() => {
+        log(`codex: the ${reason} app-server hasn't exited in ${Math.round(RETIRED_EXIT_WAIT_MS / 1000)} s; loading anyway`);
+        resolve();
+      }, RETIRED_EXIT_WAIT_MS);
+      exited.then(() => { clock.clearTimeout(timer); resolve(); }, () => { clock.clearTimeout(timer); resolve(); });
+    });
+    retiredExit = wait;
+    wait.then(() => { if (retiredExit === wait) retiredExit = null; });
+  }
+
   async function loadOnce() {
+    if (stopping) throw new Error('the runner is stopping');
     const started = clock.now();
     const left = () => Math.max(1, loadTimeoutMs - (clock.now() - started));
     const c = spawnAppServer({
@@ -339,6 +382,8 @@ export function createCodexBridge(deps) {
       harnessVersion = init.codexVersion || null;
       const read = await step(c.request('config/read', { cwd, includeLayers: false }, { timeoutMs: left() }));
       const config = isRecord(read) && isRecord(read.config) ? read.config : {};
+      defaults.model = typeof config.model === 'string' && config.model ? config.model : null;
+      defaults.effort = typeof config.model_reasoning_effort === 'string' && config.model_reasoning_effort ? config.model_reasoning_effort : null;
       workspaceWrite = isRecord(config.sandbox_workspace_write) ? config.sandbox_workspace_write : {};
       const shell = isRecord(config.shell_environment_policy) ? config.shell_environment_policy : {};
       exclude = Array.isArray(shell.exclude) ? shell.exclude.filter((v) => typeof v === 'string') : [];
@@ -351,6 +396,9 @@ export function createCodexBridge(deps) {
         cwd, approvalPolicy: row.approvalPolicy, approvalsReviewer: row.approvalsReviewer,
         sandbox: 'read-only', config: threadConfig(),
       };
+      const namedModel = model;
+      const namedEffort = effort;
+      const resuming = !!threadId;
       if (model) params.model = model;
       let result;
       if (threadId) {
@@ -366,8 +414,16 @@ export function createCodexBridge(deps) {
       const thread = isRecord(result) && isRecord(result.thread) ? result.thread : {};
       if (typeof thread.id !== 'string' || !thread.id) throw new Error('Codex loaded a thread without an id');
       threadId = thread.id;
-      if (!model && typeof result.model === 'string' && result.model) model = result.model;
-      if (!effort && typeof result.reasoningEffort === 'string' && result.reasoningEffort) effort = result.reasoningEffort;
+      const loadedModel = typeof result.model === 'string' && result.model ? result.model : null;
+      const loadedEffort = typeof result.reasoningEffort === 'string' && result.reasoningEffort ? result.reasoningEffort : null;
+      // What Codex picked for a new thread when Crow named nothing is its
+      // default; a resumed thread may say its last turn's.
+      if (!resuming && !namedModel) defaults.loadedModel = loadedModel;
+      if (!resuming && !namedModel && !namedEffort) defaults.loadedEffort = loadedEffort;
+      if (!model && !wantDefault.model) model = loadedModel;
+      if (!effort && !wantDefault.effort) effort = loadedEffort;
+      sent.model = loadedModel || sent.model;
+      sent.effort = loadedEffort || sent.effort;
       clock.clearTimeout(timer);
       if (loadingClient === c) loadingClient = null;
       if (expectedEnds.has(c)) throw new Error('Codex was stopped while it loaded the conversation');
@@ -381,8 +437,8 @@ export function createCodexBridge(deps) {
     } catch (e) {
       clock.clearTimeout(timer);
       if (loadingClient === c) loadingClient = null;
-      expectedEnds.add(c);
-      c.retire('the load failed');
+      // One a force stop or close ended is retired already.
+      if (!expectedEnds.has(c)) retire(c, 'failed');
       throw new Error(oneLine(String((e && e.message) || e), 1000));
     }
   }
@@ -447,6 +503,66 @@ export function createCodexBridge(deps) {
     return params;
   }
 
+  /** Codex's model catalog (`model/list`), read once, when a default isn't known otherwise. */
+  async function modelCatalog(c) {
+    if (catalog) return catalog;
+    const models = [];
+    let cursor = null;
+    for (let page = 0; page < 5; page += 1) {
+      const answer = await c.request('model/list', cursor ? { cursor } : {});
+      if (isRecord(answer) && Array.isArray(answer.data)) models.push(...answer.data.filter(isRecord));
+      cursor = isRecord(answer) && typeof answer.nextCursor === 'string' && answer.nextCursor ? answer.nextCursor : null;
+      if (!cursor) break;
+    }
+    catalog = models;
+    return catalog;
+  }
+
+  /**
+   * Name the default model or effort where the operator chose it (`null`
+   * in set_options): Codex would otherwise keep the last turn's. When Codex
+   * can't say what its default is, the turn keeps the last one, and a notice
+   * says so.
+   */
+  async function resolveDefaults(c, lastModel, lastEffort) {
+    if (model && effort) return;
+    wantDefault.model = false;
+    wantDefault.effort = false;
+    let entries = null;
+    const catalogEntries = async () => {
+      if (entries) return entries;
+      try {
+        entries = await modelCatalog(c);
+      } catch (e) {
+        log(`codex: model/list failed: ${(e && e.message) || e}`);
+        entries = [];
+      }
+      return entries;
+    };
+    if (!model) {
+      model = defaults.model || defaults.loadedModel;
+      if (!model) {
+        const entry = (await catalogEntries()).find((m) => m.isDefault === true);
+        model = entry && typeof entry.model === 'string' && entry.model ? entry.model : null;
+      }
+      if (!model && lastModel) {
+        model = lastModel;
+        translator.notice('warning', 'options_failed', `Codex didn't say which model is its default, so this turn stays on ${lastModel}.`);
+      }
+    }
+    if (!effort) {
+      effort = defaults.effort || (model === defaults.loadedModel ? defaults.loadedEffort : null);
+      if (!effort) {
+        const entry = (await catalogEntries()).find((m) => m.model === model || m.id === model);
+        effort = entry && typeof entry.defaultReasoningEffort === 'string' && entry.defaultReasoningEffort ? entry.defaultReasoningEffort : null;
+      }
+      if (!effort && lastEffort) {
+        effort = lastEffort;
+        translator.notice('warning', 'options_failed', `Codex didn't say what ${model || 'the model'}'s default effort is, so this turn stays on ${lastEffort}.`);
+      }
+    }
+  }
+
   function startFailed(message, why) {
     if (message.settled) return;
     message.settled = true;
@@ -467,19 +583,26 @@ export function createCodexBridge(deps) {
       return;
     }
     if (stopping || message.settled) return;
+    if (!model || !effort) {
+      await resolveDefaults(c, sent.model, sent.effort);
+      if (stopping || message.settled) return;
+    }
     const params = turnParams(message);
     translator.expectTurn(message);
     let result;
     try {
       result = await c.request('turn/start', params);
     } catch (e) {
-      // An app-server that died meanwhile has said so (`terminated`).
-      if (c !== client || message.settled) return;
+      // An app-server that died, or was force stopped, meanwhile has failed
+      // the message already; anything else fails it here, never silently.
+      if (message.settled) return;
       startFailed(message, oneLine(String((e && e.message) || e), 1000));
       if (inFlight === message) inFlight = null;
       pump();
       return;
     }
+    sent.model = params.model || sent.model;
+    sent.effort = params.effort || sent.effort;
     if (params.additionalContext) sentBrief = brief();
     const turn = isRecord(result) && isRecord(result.turn) ? result.turn : null;
     if (turn && typeof turn.id === 'string' && turn.id) translator.turnStarted(turn.id, message);
@@ -565,30 +688,41 @@ export function createCodexBridge(deps) {
   /**
    * Kill the app-server now. The open turn ends interrupted; a message whose
    * turn hadn't started fails. Waiting messages stay, and run on the next
-   * app-server, which resumes the thread. Returns whether one was running.
+   * app-server, which resumes the thread once this one has exited (it holds
+   * the thread until then). Returns whether one was running.
    */
   function forceStop() {
     const c = client || loadingClient;
-    translator.interruptRequested();
-    if (inFlight && !inFlight.turnId) startFailed(inFlight, 'Codex was force stopped before the turn started');
-    translator.appServerGone({ forced: true });
-    inFlight = null;
+    const stopped = inFlight;
+    // Gone before the turn closes: closing it runs the next waiting message,
+    // which must load a new app-server, never reach this one.
     client = null;
-    if (c) {
-      expectedEnds.add(c);
-      c.retire('force stopped');
-    }
+    inFlight = null;
+    if (c) retire(c, 'force stopped');
+    translator.interruptRequested();
+    if (stopped && !stopped.turnId) startFailed(stopped, 'Codex was force stopped before the turn started');
+    translator.appServerGone({ forced: true });
     // The next message (or one waiting) starts a new app-server once this load has failed.
     if (loading) loading.then(pump, pump);
     else pump();
     return !!c;
   }
 
-  /** Change the mode, model or effort: every `turn/start` carries them, so the next turn has them. */
+  /**
+   * Change the mode, model or effort: every `turn/start` carries them, so the
+   * next turn has them. A null model or effort is Codex's default, which the
+   * next turn names (Codex keeps the last turn's otherwise).
+   */
   function setOptions(change) {
     if ('permission_mode' in change && change.permission_mode) mode = change.permission_mode;
-    if ('model' in change) model = change.model || null;
-    if ('effort' in change) effort = change.effort || null;
+    if ('model' in change) {
+      model = change.model || null;
+      wantDefault.model = !model;
+    }
+    if ('effort' in change) {
+      effort = change.effort || null;
+      wantDefault.effort = !effort;
+    }
   }
 
   /** Stop: end the app-server (stdin's end, then SIGTERM, then SIGKILL). `done` settles once it exited. */
