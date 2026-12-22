@@ -207,6 +207,11 @@ func makeEngineSessionHandlers(
                 result["dispatch_requested_by"] = s.dispatchRequestedBy.map { .string($0) } ?? .null
                 // The session's snooze (crow#1828), as on `list-sessions`.
                 result.merge(SessionSnoozeJSON.fields(for: s), uniquingKeysWith: { _, new in new })
+                // Second PRs it opened that no session watches (crow#1833),
+                // as on `list-sessions`.
+                if let offers = capturedAppState.prOffers[id], !offers.isEmpty {
+                    result["pr_offers"] = .array(offers.map(SecondPROffers.json))
+                }
                 // Did the agent's traffic reach the gateway, and has its
                 // transcript reached Corveil? Base URL, key ids/names, org names
                 // and text only (the same redaction line as above).

@@ -550,6 +550,12 @@ Three top-level blocks in `{devRoot}/.claude/config.json`, editable from **Setti
 | --------- | ------- | ------- | --------------------------------------------------------------------------- |
 | `enabled` | `false` | boolean | Runs ticket URL dispatches through `start-work`. Off: they type into the primary Manager, as before |
 
+**`threads`** — settings for the `threads.*` [trial flags](trial-flags.md). `threads.children` (crow#1833): `{"children": {"autoAdopt": true}}` gives each [second PR](automation.md#second-prs) a work session opened by hand its own child session (`spawn-child --pr`) without asking, while the `threads.children` flag is on. Off by default, and a malformed block reads as off. Written with `crow automation set --children-auto-adopt true|false`. Read on every board poll; no restart.
+
+| Key                  | Default | Range   | Description                                                                 |
+| -------------------- | ------- | ------- | --------------------------------------------------------------------------- |
+| `children.autoAdopt` | `false` | boolean | Spawns a child for each new second-PR offer. Off: each offer is an Inbox card |
+
 **`experiments`** — trial flags' state (crow#1810), keyed by flag key. The flags themselves are defined in Crow's code (`ExperimentRegistry`), each with an owner, a metric and a scope; see [Trial flags](trial-flags.md). Read with `crow flag list`, written with `crow flag on|off|verdict` or Settings → Experimental → Trials. A Settings save (`set-config`) keeps the stored block, so an open modal can't roll a trial back. Absent, or malformed, means every flag is off; a malformed entry never fails the config. State for a key this build doesn't register is kept and ignored. Per-session overrides live on the session (`crow flag on|off|clear <key> --session <uuid>`), not here.
 
 | Key (per flag) | Default | Range                 | Description                                                                                       |

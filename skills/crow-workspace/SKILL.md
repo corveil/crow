@@ -699,6 +699,8 @@ gh pr view --json url,number
 crow add-link --session "$CROW_SESSION_ID" --label "PR #<number>" --url "<pr-url>" --type pr
 ```
 
+One session, one PR: Crow watches only this session's first `.pr`. If the work needs another PR (a second repo, a separate change), give it its own session: `crow spawn-child --pr <url>` for a PR you already opened (`add-link --type pr` skips it with `"reason": "session_has_pr"`), or `crow spawn-child --repo <repo> --task "<what it should do>"` before you start it. Never link a second PR as `custom`: nothing watches a `custom` link. If `spawn-child` refuses because the `threads.children` trial is off, link it as `custom` and say so in your final summary.
+
 ## Custom Instructions
 
 {custom_instructions}
@@ -767,7 +769,7 @@ it.
 
 On step 6, substitute the real ticket number into `{number}` in the PR body (same substitution as `{base_branch}`) so the body reads e.g. `Closes #654` — the closing keyword with the real number is what makes GitHub link the PR to the issue and auto-close it on merge into the default branch. When no ticket number is available, drop the body file and fall back to `gh pr create --fill`.
 
-After a successful `gh pr create`, always run step 7 (`gh pr view --json url,number` then `crow add-link --session "$CROW_SESSION_ID" … --type pr`). Crow does **not** learn about the PR from GitHub's `Closes #N` keyword; the issue-tracker poller only attaches a `.pr` when a registered worktree branch matches. The coder must register the URL once. `add-link --type pr` is idempotent.
+After a successful `gh pr create`, always run step 7 (`gh pr view --json url,number` then `crow add-link --session "$CROW_SESSION_ID" … --type pr`). Crow does **not** learn about the PR from GitHub's `Closes #N` keyword; the issue-tracker poller only attaches a `.pr` when a registered worktree branch matches. The coder must register the URL once. `add-link --type pr` is idempotent. A second PR is never a second link: it goes to a child session with `crow spawn-child --pr <url>` (crow#1833), and is linked as `custom` only when `spawn-child` refuses because the `threads.children` trial is off, with a note in the session's summary.
 
 For GitLab tickets, substitute `glab mr create --title "<summary>" --description "$(cat "$TMPDIR/pr-body-$CROW_SESSION_ID.md")" --target-branch {base_branch}` on step 6 (use "merge request" instead of "pull request"). When no ticket number is available, drop the description and fall back to `glab mr create --fill`. On step 7 use `glab mr view --output json` (or the MR URL printed by `glab mr create`) with the same `crow add-link --type pr` call.
 

@@ -67,6 +67,13 @@ public final class IssueTracker {
     /// kickoff queue as requested reviews. See ``SelfReviewKickoff``.
     public var onSelfReviewCandidates: (([SelfReviewKickoff.Candidate]) -> Void)?
 
+    /// Callback fired with second-PR offers to spawn a child for without
+    /// asking (crow#1833): only while the `threads.children` trial and
+    /// `threads.children.autoAdopt` are both on, and each offer once per run
+    /// of crowd. crowd runs `spawn-child --pr` for each, one at a time. See
+    /// ``SecondPROffers``.
+    public var onAutoAdoptSecondPRs: (([SessionPROffer]) -> Void)?
+
     /// Callback fired immediately after `appState.isLoadingIssues` flips, in
     /// both directions. Lets a client-facing UI be nudged at the moment the
     /// flag is observable, rather than guessing around `refresh()` from the
@@ -595,6 +602,13 @@ public final class IssueTracker {
         // Session PR link detection runs against open PRs only — we only
         // ever want to attach a fresh link when there's an open PR.
         reconciler.applySessionPRLinks(viewerPRs: ghResult.viewerPRs)
+
+        // Second PRs (crow#1833, `threads.children`): open PRs of the viewer's
+        // that a live work session opened but no session holds as its `pr`
+        // link, offered to that session as a child. After the pass above, so
+        // a PR it just linked is held, not offered.
+        let adopt = reconciler.applySecondPROffers(viewerPRs: ghResult.viewerPRs, config: config)
+        if !adopt.isEmpty { onAutoAdoptSecondPRs?(adopt) }
 
         // `complete == false` means at least one provider's follow-up errored
         // (rate limit, exit != 0, parse failure). We thread that through to

@@ -487,6 +487,22 @@ crowd logs one line per notice: `[ChildNotice] parent=<id> children=<ids> events
 
 **Stopping and archiving with the parent.** These reach the parent's live children `spawn-child` started (with notices on or off), never a session that only records the parent (`threads.lineage`: one `start-work`, `start-review`, `new-session` or `create-manager` made from it), nor a child spawned before child notices existed. With the trial on, pressing **Stop** on a parent in the web stops it at once and, when some of those children run their turn on the SDK runtime, asks "Also stop its N children?": **Stop all** stops their turns too (and leaves alone a turn the parent started since its Stop), **Only this one** (or Esc) leaves them running. `crow interrupt --session <uuid> --with-children` does the same from the CLI. Archiving a parent with live children archives it alone, and `crow set-status`'s answer asks about them in a `warning`; `crow set-status --session <uuid> archived --with-children` archives them too. Archiving a child never touches its parent.
 
+### Second PRs
+
+An agent told "one session, one PR" can still open a second PR by hand, or have one open on a branch it checked out. With the `threads.children` flag on, Crow catches it and asks (crow#1833). Nothing new is fetched: the PR-link pass already reads your open PRs on every board poll, and a second PR of a live work session is an open PR that:
+
+- is not the session's own `pr` link, and no live session holds it as its `pr` link;
+- is not from a fork;
+- is tied to the session by at least one of: a primary `custom` link to it (the old workaround), its head branch checked out in one of the session's non-primary worktrees, or a `crow add-link --type pr` with its URL that Crow skipped because the session already has a PR.
+
+A link Crow captured from the agent's output alone doesn't count, and neither does the branch of the session's primary worktree (that is its own PR's).
+
+Crow doesn't adopt it. The web Inbox gets a **Second PR** card per PR, "PR #N in owner/repo isn't watched. Give it its own session?", with what tied it to the session and two buttons. **Spawn a child** runs [`crow spawn-child --pr`](cli-reference.md#crow-spawn-child) with the session as parent: the child checks the PR's branch out (taking over the parent's worktree when the branch is there) and owns the PR from then on, so the card goes. **Not separate work** records a dismissal on the session: that PR is never offered to it again. The same offers are `pr_offers` on `crow list-sessions` and `crow get-session` rows, and [`crow pr-offer list`](cli-reference.md#crow-pr-offer-list--crow-pr-offer-dismiss) / `crow pr-offer dismiss` are the CLI's view and its Not separate work. crowd.log has one `pr-offer:` line per new offer and per dismissal.
+
+With the trial on, `crow add-link --type pr` with a second URL still skips it, as it always has, but now says why: `"reason": "session_has_pr"` and a `hint` naming `crow spawn-child --pr <url>`. Running it again with the session's own PR URL is the same quiet skip as before. The skills' contract says the same: one PR per session; another PR goes to a child with `spawn-child --pr`, never in as a `custom` link; and if `spawn-child` refuses because the trial is off, the agent links it as `custom` and says so in its summary.
+
+`crow automation set --children-auto-adopt true` (off by default) skips the question: each new offer is handed to `spawn-child --pr` as soon as it is found, once per session and PR. A refusal (the SDK runtime off for work sessions, a parent at its live-children limit) is logged and the card stays, so you can answer it. With the trial off nothing is offered and nothing is adopted; turning it off drops the open cards, and the dismissals are kept.
+
 ## Working shelf and inbox order (trial)
 
 The web sidebar can keep running sessions out of the way and bring each one back when it needs you (crow#1819). It runs as the `threads.inbox` [trial flag](trial-flags.md), off by default: `crow flag on threads.inbox` starts a week's trial, and the sidebar follows within one poll, with no reload. With the flag off, the sidebar is unchanged.

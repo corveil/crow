@@ -17,7 +17,7 @@ import CrowProvider
 @MainActor
 public final class PRLinkReconciler {
     private unowned let owner: IssueTracker
-    private var appState: AppState { owner.appState }
+    var appState: AppState { owner.appState }
     private var providerManager: ProviderManager { owner.providerManager }
     private var store: JSONStore { owner.store }
 
@@ -34,6 +34,12 @@ public final class PRLinkReconciler {
     /// failures are not cached, so they retry on a later poll.
     /// Internal (not private) so `@testable` tests can seed it.
     var canonicalRepoSlugCache: [String: String] = [:]
+
+    /// Second-PR offers auto-adopt has already tried this run of crowd
+    /// (crow#1833), as `"<session uuid>#<pr key>"`. A spawn that fails leaves
+    /// its offer in the Inbox for the operator rather than retrying on every
+    /// poll. Internal so `@testable` tests can read it.
+    var autoAdoptTried: Set<String> = []
 
     // MARK: - Session PR Link Detection (piggyback)
 
@@ -740,7 +746,7 @@ public final class PRLinkReconciler {
         let host: String
     }
 
-    private func resolveRepoInfo(worktree: SessionWorktree) -> RepoInfo {
+    func resolveRepoInfo(worktree: SessionWorktree) -> RepoInfo {
         if let output = try? shellSync(
             "git", "-C", worktree.repoPath, "remote", "get-url", "origin"
         ) {

@@ -36,6 +36,15 @@
 // get. Approve (`machine-dispatch-approve`) claims and starts it; Decline
 // (`machine-dispatch-decline`) fails it. These cards don't need the SDK
 // runtime, so the Inbox is offered whenever one waits.
+//
+// Second PRs (crow#1833): while the `threads.children` flag is on, crowd
+// offers each open PR a live work session opened that no session watches,
+// on that session's `list-sessions` row (`pr_offers`). Each one shows as an
+// offer card: "PR #N in owner/repo isn't watched. Give it its own session?"
+// Spawn a child (`spawn-child` with the session as parent and the PR's URL)
+// hands the PR to a child session; Not separate work (`pr-offer-dismiss`)
+// records that the PR is never offered to that session again. Like Dispatch
+// cards, these need no SDK session.
 
 // ---------------------------------------------------------------------------
 // State
@@ -58,6 +67,14 @@ const inboxDispatchBusy = new Map();
 const inboxDispatchErrors = new Map();
 // run ids answered here, still listed in the last read.
 const inboxDispatchSettled = new Set();
+// Second-PR offers (crow#1833), by card key (inboxOfferKey): 'spawn' |
+// 'dismiss' while its answer is in flight, why its last answer failed, and
+// the ones answered here that the last `list-sessions` still listed.
+const inboxOfferBusy = new Map();
+const inboxOfferErrors = new Map();
+const inboxOfferSettled = new Set();
+// The offers the last `list-sessions` carried, to tell when they changed.
+let inboxOfferSig = '[]';
 
 // ---------------------------------------------------------------------------
 // Reading
@@ -77,12 +94,37 @@ function inboxRowSig(s) {
     Array.isArray(runner.pending_requests) ? runner.pending_requests : []]);
 }
 
+// A session's open second-PR offers (crow#1833): its row's `pr_offers`,
+// none once it is completed or archived.
+function inboxSessionOffers(s) {
+  if (!s || s.status === 'completed' || s.status === 'archived' || !Array.isArray(s.pr_offers)) return [];
+  return s.pr_offers.filter((o) => o && o.url);
+}
+
+function inboxOfferKey(sessionId, url) { return 'o:' + sessionId + ':' + url; }
+
+// An offer answered here is done once `list-sessions` no longer lists it.
+function inboxForgetSettledOffers() {
+  const listed = new Set();
+  for (const s of sessions) for (const o of inboxSessionOffers(s)) listed.add(inboxOfferKey(s.id, o.url));
+  let changed = false;
+  for (const key of [...inboxOfferSettled]) {
+    if (!listed.has(key)) { inboxOfferSettled.delete(key); changed = true; }
+  }
+  return changed;
+}
+
 // After each `list-sessions` (sidebar.js refreshSessions): read the sessions
 // whose requests changed, drop the ones with none left.
 function inboxOnSessions() {
+  // Second-PR offers ride on the rows themselves: a change redraws.
+  inboxForgetSettledOffers();
+  const offerSig = JSON.stringify(sessions.map((s) => [s.id, inboxSessionOffers(s)])
+    .filter((row) => row[1].length));
+  let changed = offerSig !== inboxOfferSig;
+  inboxOfferSig = offerSig;
   const waiting = new Map();
   for (const s of sessions) if (inboxSessionWaits(s)) waiting.set(s.id, s);
-  let changed = false;
   for (const id of [...inboxSessions.keys()]) {
     if (waiting.has(id)) continue;
     inboxSessions.delete(id);
@@ -231,13 +273,20 @@ function inboxEntries() {
   for (const run of inboxDispatchRuns()) {
     list.push({ dispatch: run, created_at: run.created_at || run.seen_at || '' });
   }
+  for (const s of sessions) {
+    for (const offer of inboxSessionOffers(s)) {
+      if (inboxOfferSettled.has(inboxOfferKey(s.id, offer.url))) continue;
+      list.push({ session: s, offer, created_at: offer.since || '' });
+    }
+  }
   return list.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))
     || inboxEntryKey(a).localeCompare(inboxEntryKey(b)));
 }
 
-// A card's key: its request, its dispatch run, or its session.
+// A card's key: its request, its dispatch run, its offer, or its session.
 function inboxEntryKey(entry) {
   if (entry.dispatch) return 'd:' + entry.dispatch.run_id;
+  if (entry.offer) return inboxOfferKey(entry.session.id, entry.offer.url);
   return entry.request ? 'r:' + entry.request.request_id : 's:' + entry.session.id;
 }
 
@@ -270,8 +319,10 @@ function inboxCountText(n) {
 // wrong about every terminal session sitting at a question.
 function inboxOffered() {
   if (typeof uiConfig !== 'undefined' && !!uiConfig && uiConfig.sdkRuntimeEnabled === true) return true;
-  // A dispatch run waiting for approval needs no SDK session (crow#1824).
+  // A dispatch run waiting for approval needs no SDK session (crow#1824),
+  // and neither does a second-PR offer (crow#1833).
   if (inboxDispatchRuns().length) return true;
+  if (sessions.some((s) => inboxSessionOffers(s).length)) return true;
   return sessions.some((s) => s.agent_runtime === 'sdk'
     && s.status !== 'completed' && s.status !== 'archived');
 }
@@ -439,6 +490,11 @@ function renderInboxBoard(root) {
 // draft drawing creates reads as one with no picks, so the next render keeps
 // the card.
 function inboxCardSig(entry) {
+  if (entry.offer) {
+    const key = inboxEntryKey(entry);
+    return JSON.stringify(['offer', entry.session.id, entry.session.name, entry.offer,
+      inboxOfferBusy.get(key) || null, inboxOfferErrors.get(key) || '']);
+  }
   if (entry.dispatch) {
     const id = entry.dispatch.run_id;
     return JSON.stringify(['dispatch', entry.dispatch, inboxDispatchBusy.get(id) || null,
@@ -477,6 +533,7 @@ function inboxRestoreFocus(node, focus) {
 
 function inboxCard(entry) {
   if (entry.dispatch) return inboxDispatchCard(entry.dispatch);
+  if (entry.offer) return inboxOfferCard(entry.session, entry.offer);
   const s = entry.session;
   const req = entry.request;
   const card = el('article', 'inbox-card');
@@ -862,5 +919,103 @@ async function answerInboxDispatch(runId, answer) {
   if (ok) inboxDispatchSettled.add(runId);
   inboxChanged();
   if (ok && inboxDispatch.on) loadInboxDispatch();
+  return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Second PRs (crow#1833)
+// ---------------------------------------------------------------------------
+
+const OFFER_REASON_TEXT = {
+  custom_link: 'linked as custom',
+  worktree: 'opened from another of its worktrees',
+  add_link_skip: 'add-link --type pr skipped it',
+};
+
+// An open PR the session opened that no session watches. Everything it
+// shows is drawn as text.
+function inboxOfferCard(s, offer) {
+  const key = inboxOfferKey(s.id, offer.url);
+  const card = el('article', 'inbox-card inbox-card-offer');
+  card.setAttribute('role', 'listitem');
+  card.dataset.sessionId = s.id;
+  card.dataset.offer = offer.url;
+  const head = el('div', 'inbox-card-head');
+  head.appendChild(el('span', 'inbox-kind', 'Second PR'));
+  const name = el('button', 'inbox-session', s.name);
+  name.type = 'button';
+  name.title = 'Open ' + s.name;
+  name.onclick = (e) => { e.preventDefault(); openInboxSession(s.id); };
+  head.appendChild(name);
+  head.appendChild(inboxWaitedNode(offer.since || null));
+  card.appendChild(head);
+
+  const body = el('div', 'inbox-body');
+  body.appendChild(el('div', 'inbox-offer-text',
+    'PR #' + offer.number + ' in ' + offer.repo + ' isn\u2019t watched. Give it its own session?'));
+  const link = el('a', 'inbox-offer-link', offer.url);
+  if (/^https:\/\//.test(String(offer.url))) link.href = offer.url;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  body.appendChild(link);
+  const why = (Array.isArray(offer.reasons) ? offer.reasons : []).map((r) => OFFER_REASON_TEXT[r] || r);
+  if (offer.branch || why.length) {
+    body.appendChild(el('div', 'inbox-note inbox-offer-why',
+      (offer.branch ? 'Branch ' + offer.branch : 'This session') + (why.length ? ': ' + why.join(', ') + '.' : '.')
+      + ' Crow watches one PR per session.'));
+  }
+  card.appendChild(body);
+
+  const busy = inboxOfferBusy.get(key);
+  if (busy) card.appendChild(el('div', 'inbox-note', busy === 'spawn' ? 'Starting a child\u2026' : 'Dismissing\u2026'));
+  const msg = inboxOfferErrors.get(key) || '';
+  const err = el('div', 'agent-request-error', msg);
+  err.setAttribute('role', 'alert');
+  err.hidden = !msg;
+  card.appendChild(err);
+
+  const actions = el('div', 'agent-request-actions');
+  actions.appendChild(inboxOpenButton(s.id));
+  const dismiss = el('button', 'agent-request-btn secondary inbox-offer-dismiss', 'Not separate work');
+  dismiss.type = 'button';
+  dismiss.disabled = !!busy;
+  dismiss.title = 'This PR belongs with the session\u2019s own work: never offer it to this session again';
+  dismiss.onclick = (e) => { e.preventDefault(); answerInboxOffer(s.id, offer.url, 'dismiss'); };
+  actions.appendChild(dismiss);
+  const spawn = el('button', 'agent-request-btn primary inbox-offer-spawn', 'Spawn a child');
+  spawn.type = 'button';
+  spawn.disabled = !!busy;
+  spawn.title = 'Start a child session that owns this PR and watches it';
+  spawn.onclick = (e) => { e.preventDefault(); answerInboxOffer(s.id, offer.url, 'spawn'); };
+  actions.appendChild(spawn);
+  card.appendChild(actions);
+  return card;
+}
+
+// Spawn a child runs `spawn-child` with the session as parent and the PR;
+// Not separate work runs `pr-offer-dismiss`. Either way the card leaves once
+// it went, and an error keeps it, under the reason.
+async function answerInboxOffer(sessionId, url, answer) {
+  const key = inboxOfferKey(sessionId, url);
+  if (inboxOfferBusy.has(key)) return false;
+  inboxOfferBusy.set(key, answer);
+  inboxOfferErrors.delete(key);
+  inboxChanged();
+  let ok = false;
+  try {
+    if (answer === 'spawn') {
+      await rpc('spawn-child', { parent_session_id: sessionId, pr_url: url });
+    } else {
+      await rpc('pr-offer-dismiss', { session_id: sessionId, url });
+    }
+    ok = true;
+  } catch (e) {
+    inboxOfferErrors.set(key, (answer === 'spawn' ? 'Couldn\u2019t spawn a child: ' : 'Couldn\u2019t dismiss: ')
+      + ((e && e.message) || String(e)));
+  } finally {
+    inboxOfferBusy.delete(key);
+  }
+  if (ok) inboxOfferSettled.add(key);
+  inboxChanged();
   return ok;
 }

@@ -95,6 +95,9 @@ enum RPCLanePolicy {
         "add-link": .on("session_id"),
         "remove-link": .on("session_id"),
         "edit-link": .on("session_id"),
+        // "Not separate work" on a second-PR offer (crow#1833): a write to the
+        // session's dismissals, like a link edit.
+        "pr-offer-dismiss": .on("session_id"),
         "transition-ticket": .on("session_id"),
         // Walks every session and transitions its ticket; two at once would
         // double every provider call.

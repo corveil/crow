@@ -272,6 +272,7 @@ import CrowPersistence
             "auto_kickoff_enabled": .bool(true),
             "auto_kickoff_daily_limit": .int(5),
             "deterministic_dispatch": .bool(true),
+            "children_auto_adopt": .bool(true),
         ], devRoot: devRoot)
 
         #expect(resp.error == nil)
@@ -301,6 +302,7 @@ import CrowPersistence
         #expect(onDisk.autoKickoff.enabled == true)
         #expect(onDisk.autoKickoff.dailyLimit == 5)
         #expect(onDisk.deterministicDispatch.enabled == true)
+        #expect(onDisk.threads.children.autoAdopt == true)
         // The board-filter lists are `crow defaults`' to write; a stray key here
         // must not touch them.
         #expect(onDisk.defaults.excludeReviewRepos == ["old/one"])

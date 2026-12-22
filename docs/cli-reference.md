@@ -2076,6 +2076,16 @@ crow automation set --auto-kickoff-enabled true --auto-kickoff-daily-limit 3
 crow automation set --deterministic-dispatch true
 ```
 
+**Second PRs** (crow#1833) — what Crow does with a [second PR](automation.md#second-prs) a work session opened by hand, while the `threads.children` trial flag is on. Off, each one is an Inbox card asking whether it is separate work.
+
+| Flag                          | Default | Description                                                          |
+| ----------------------------- | ------- | -------------------------------------------------------------------- |
+| `--children-auto-adopt`       | `false` | Give each second PR its own child session (`spawn-child --pr`) without asking |
+
+```bash
+crow automation set --children-auto-adopt true
+```
+
 At least one flag from any group is required.
 
 Returns:
@@ -2093,6 +2103,7 @@ Returns:
     "auto_create_watcher_enabled": false,
     "auto_merge_watcher_enabled": true,
     "deterministic_dispatch": false,
+    "children_auto_adopt": false,
     "auto_respond": {
       "respond_to_changes_requested": true,
       "respond_to_failed_checks": false,
@@ -3572,6 +3583,32 @@ A parent may have `defaults.maxLiveChildren` live children (5; [`crow defaults s
 The child tells its parent when its run ends, when its PR merges or closes, and when it waits on a question or an approval: crowd types a [child notice](automation.md#child-notices) into the parent's conversation (`notify_parent: true` in the answer). `--no-notify` (`notify: false` on the RPC and the MCP tool) turns that off for this child.
 
 When the session is created but its agent doesn't start, the answer says `agent_started: false` and its `warning` gives the `crow start-agent --session <id> --prompt-file <path>` that starts it. `prompt_path` is `null` when the prompt file couldn't be written; the warning then says to pass the brief with `--prompt`.
+
+### `crow pr-offer list` / `crow pr-offer dismiss`
+
+The **second PRs** Crow found and is offering a child session ([crow#1833](https://github.com/corveil/crow/issues/1833), behind the `threads.children` [trial flag](trial-flags.md)). A work session's first PR is its `pr` link; a second PR it opens by hand has no link, so nothing watches it. Each poll of your open PRs looks for one (no extra `gh` calls) and offers it when it is open, not from a fork, held by no live session as its `pr` link, and tied to the session by at least one of: a primary `custom` link to it (`custom_link`), its branch checked out in one of the session's non-primary worktrees (`worktree`), or an `add-link --type pr` with its URL that was skipped because the session already has a PR (`add_link_skip`). A link captured from the agent's output alone doesn't count. See [Second PRs](automation.md#second-prs).
+
+```bash
+crow pr-offer list
+crow pr-offer list --session 3f2c9a10-1111-4222-8333-444455556666
+crow spawn-child --parent 3f2c9a10-1111-4222-8333-444455556666 --pr "https://github.com/corveil/crow/pull/1870"
+crow pr-offer dismiss --session 3f2c9a10-1111-4222-8333-444455556666 --url "https://github.com/corveil/crow/pull/1870"
+```
+
+| Verb      | Flag        | Required | Description |
+| --------- | ----------- | -------- | ----------- |
+| `list`    | `--session` | no       | Only this session's offers. Default: every session's |
+| `dismiss` | `--session` | yes      | The session the PR is offered to |
+| `dismiss` | `--url`     | yes      | The PR's GitHub URL, in any case, with or without `/files` |
+
+To accept an offer, run `crow spawn-child --parent <uuid> --pr <url>`: the child takes the PR (and the worktree its branch is checked out in), and the offer is gone. `dismiss` is **Not separate work**: the PR is never offered to that session again, whether the trial is on or off. `list` answers `{"flag_on": bool, "offers": [{"session_id", "session_name", "url", "number", "repo", "branch", "reasons", "since", "headline"}]}`, oldest first; with the trial off it is empty. The same offers are on `crow list-sessions` and `crow get-session` rows as `pr_offers`, and on the web Inbox as **Second PR** cards with **Spawn a child** and **Not separate work**.
+
+```json
+{"flag_on": true, "offers": [{"session_id": "…", "session_name": "crow-1833-catch-second-pr", "url": "https://github.com/corveil/crow/pull/1870", "number": 1870, "repo": "corveil/crow", "branch": "fix-flaky-upload", "reasons": ["worktree"], "since": "2026-12-22T15:04:05Z", "headline": "PR #1870 in corveil/crow isn't watched. Give it its own session?"}]}
+{"session_id": "…", "url": "https://github.com/corveil/crow/pull/1870", "dismissed": true, "already_dismissed": false, "withdrawn": 1}
+```
+
+With `crow automation set --children-auto-adopt true` (off by default), Crow skips the question and runs `spawn-child --pr` for each new offer itself, once per session and PR; a refusal is logged to `crowd.log` and the card stays.
 
 ### `crow dispatch-log`
 

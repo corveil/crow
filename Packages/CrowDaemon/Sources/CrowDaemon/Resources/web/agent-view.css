@@ -756,6 +756,12 @@ div.agent-row.agent-row-flat { padding: 0; }
   white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg-elev);
   border: 1px solid var(--border-subtle); border-radius: 6px;
 }
+/* A second-PR offer (crow#1833): a PR the session opened that no session
+   watches. The line, the PR's URL, then why it counts. */
+.inbox-card-offer .inbox-kind { color: var(--accent); }
+.inbox-offer-text { font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.inbox-offer-link { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.inbox-offer-why { color: var(--text-muted); }
 .inbox-question { display: flex; flex-direction: column; gap: 8px; }
 .inbox-question + .inbox-question { border-top: 1px solid var(--border-subtle); padding-top: 10px; }
 /* The agent's ten-second brief, then the question: kept as written. */

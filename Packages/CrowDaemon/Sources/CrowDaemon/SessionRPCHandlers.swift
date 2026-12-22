@@ -264,6 +264,12 @@ func makeSessionHandlers(
                     object["dispatch_requested_by"] = session.dispatchRequestedBy.map { .string($0) } ?? .null
                     // Its sidebar group (crow#1826), or null.
                     object["group_id"] = SessionGroupRPC.rowField(session.id, in: groups)
+                    // Second PRs it opened that no session watches (crow#1833,
+                    // `threads.children`): the Inbox's offer cards. Only when
+                    // it has some.
+                    if let offers = appState.prOffers[session.id], !offers.isEmpty {
+                        object["pr_offers"] = .array(offers.map(SecondPROffers.json))
+                    }
                     // The session's snooze (crow#1828): the sidebar's Snoozed
                     // section and Woke pill read these.
                     object.merge(SessionSnoozeJSON.fields(for: session), uniquingKeysWith: { _, new in new })

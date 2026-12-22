@@ -124,6 +124,11 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// by `crow automation set --deterministic-dispatch`. See
     /// ``DeterministicDispatchSettings``.
     public var deterministicDispatch: DeterministicDispatchSettings
+    /// Values the `threads.*` trial flags' behaviors read beside the flag
+    /// (crow#1833): `threads.children.autoAdopt`, which spawns a child for a
+    /// second PR without asking. Read by `crow automation get`, written by
+    /// `crow automation set --children-auto-adopt`. See ``ThreadsSettings``.
+    public var threads: ThreadsSettings
     /// Trial flags' state (crow#1810), keyed by flag key: on, when the trial
     /// started and expires, and its keep-or-kill verdict. The flags themselves
     /// are defined in code (``ExperimentRegistry``); read them only through
@@ -364,6 +369,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         sdkRuntime: SDKRuntimeSettings = SDKRuntimeSettings(),
         ciQueue: CIQueueSettings = CIQueueSettings(),
         deterministicDispatch: DeterministicDispatchSettings = DeterministicDispatchSettings(),
+        threads: ThreadsSettings = ThreadsSettings(),
         experiments: [String: ExperimentState] = [:],
         managerGateway: WorkspaceGateway? = nil,
         jiraCredential: JiraCredential? = nil,
@@ -406,6 +412,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.sdkRuntime = sdkRuntime
         self.ciQueue = ciQueue
         self.deterministicDispatch = deterministicDispatch
+        self.threads = threads
         self.experiments = experiments
         self.managerGateway = managerGateway
         self.jiraCredential = jiraCredential
@@ -472,6 +479,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         deterministicDispatch = (try? container.decodeIfPresent(
             DeterministicDispatchSettings.self, forKey: .deterministicDispatch))
             ?? DeterministicDispatchSettings()
+        threads = (try? container.decodeIfPresent(ThreadsSettings.self, forKey: .threads)) ?? ThreadsSettings()
         // A malformed block reads as "every flag off", never a failed config.
         experiments = ExperimentState.decodeMap(from: container, forKey: .experiments)
         managerGateway = try container.decodeIfPresent(WorkspaceGateway.self, forKey: .managerGateway)
@@ -520,7 +528,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, autoKickoff, cleanup, versionUpdate, jobs, sharedJobs, defaultAgentKind, agentsByKind, sdkRuntime, ciQueue, deterministicDispatch, experiments, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin, publicURL
+        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, autoKickoff, cleanup, versionUpdate, jobs, sharedJobs, defaultAgentKind, agentsByKind, sdkRuntime, ciQueue, deterministicDispatch, threads, experiments, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin, publicURL
     }
 
     /// Resolve the agent that should drive a newly-created session of the

@@ -222,6 +222,8 @@ struct SettingsRPCSupportTests {
         #expect(json["review_in_progress_label_enabled"] == .bool(false))
         // Experimental and off by default (crow#1804).
         #expect(json["deterministic_dispatch"] == .bool(false))
+        // threads.children.autoAdopt (crow#1833): off by default.
+        #expect(json["children_auto_adopt"] == .bool(false))
         #expect(json["config_readable"] == .bool(true))
 
         #expect(json["auto_respond"] == .object([

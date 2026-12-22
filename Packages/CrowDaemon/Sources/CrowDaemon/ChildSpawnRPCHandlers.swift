@@ -84,6 +84,11 @@ func runSpawnChild(
     }
     var result = spawned.result
     let id = spawned.sessionID.uuidString
+    // crow#1833: the child holds the PR now, so any session's offer of it
+    // goes at once (the next poll would drop it too).
+    if case .pr(let url) = request.work, let key = SecondPROffers.key(result["pr_url"]?.stringValue ?? url) {
+        await MainActor.run { _ = SecondPROffers.withdraw(key: key, appState: appState) }
+    }
     let retry = spawnChildRetryHint(sessionID: id, promptPath: result["prompt_path"]?.stringValue)
     guard let agentRuntime else {
         result["agent_started"] = .bool(false)
