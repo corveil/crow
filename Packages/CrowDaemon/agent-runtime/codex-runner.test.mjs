@@ -2894,4 +2894,21 @@ test('a form field\'s default is the answer that sends it, filled in only when i
   assert.deepEqual(formContent(ctor, {}).content, { constructor: 'x' });
   assert.deepEqual(formContent({ ...ctor, properties: { constructor: { type: 'string' } } }, {}),
     { error: 'answer constructor: the form needs it' });
+  // Only its own key answers a field: a description or title that reads as
+  // another field's key doesn't take that field's answer (crow#1873 review).
+  const named = { type: 'object', required: ['owner'], properties: {
+    repo: { type: 'string', description: 'project', default: 'crow' }, project: { type: 'string' },
+    owner: { type: 'string', title: 'team' }, team: { type: 'string' } } };
+  assert.deepEqual(formContent(named, { project: ['Apollo'], team: ['Web'] }), { error: 'answer owner: the form needs it' });
+  assert.deepEqual(formContent(named, { project: ['Apollo'], team: ['Web'], owner: ['me'] }).content,
+    { repo: 'crow', project: 'Apollo', owner: 'me', team: 'Web' });
+  // A free-text list's default with a line break isn't put in its box,
+  // which takes one value a line: the reason names it, and left out it goes
+  // as given.
+  const broken = { type: 'object', properties: { tags: { type: 'array', items: { type: 'string' }, default: ['a\nb', 'c'] } } };
+  assert.equal(formQuestions(broken)[0].default, undefined);
+  assert.deepEqual(formContent(broken, {}).content, { tags: ['a\nb', 'c'] });
+  const said = describeCodexRequest('mcpServer/elicitation/request', { threadId: 't', turnId: 'T1', serverName: 'linear', mode: 'form',
+    message: 'Tag it.', requestedSchema: broken });
+  assert.equal(said.reason, 'Tag it.\nA field you leave unanswered gets its default: tags = ["a\\nb","c"].');
 });

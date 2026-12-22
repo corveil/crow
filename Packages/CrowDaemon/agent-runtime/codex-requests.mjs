@@ -206,12 +206,15 @@ export function formQuestions(schema) {
  * A field's default as the answers that send it, or null: one a choice or a
  * plain value (a string, number or boolean) reads as, which `fieldValue`
  * turns back into the same value. An object or a value no choice has isn't
- * filled in; the reason still names it.
+ * filled in; the reason still names it. Nor is a free-text list's value with
+ * a line break: the card's box takes one value a line, so an edit would
+ * split it (crow#1873 review).
  */
 function fillableDefault(field) {
   if (field.default === undefined || field.default === null) return null;
   const values = Array.isArray(field.default) ? field.default : [field.default];
   if (!values.length || !values.every((v) => ['string', 'number', 'boolean'].includes(typeof v))) return null;
+  if (field.type === 'array' && !fieldChoices(field) && values.some((v) => String(v).includes('\n'))) return null;
   const words = defaultWords(field);
   for (let i = 0; i < values.length; i += 1) {
     const v = fieldValue('', field, [words[i]]);
@@ -251,10 +254,12 @@ function fieldValue(key, field, answer) {
 }
 
 /**
- * The form's content: each field the operator answered, else its default. A
- * field answered with nothing was emptied on purpose: it gets no default, and
- * a check-box field is sent as `[]`. `{content, contract}` or `{error}`
- * naming a required field left empty.
+ * The form's content: each field the operator answered, by the field's key,
+ * else its default. Only its own key answers a field: a title or description
+ * that reads as another field's key doesn't take that field's answer
+ * (crow#1873 review). A field answered with nothing was emptied on purpose:
+ * it gets no default, and a check-box field is sent as `[]`.
+ * `{content, contract}` or `{error}` naming a required field left empty.
  */
 export function formContent(schema, answers) {
   const props = isRecord(schema) && isRecord(schema.properties) ? schema.properties : {};
@@ -264,7 +269,7 @@ export function formContent(schema, answers) {
   const contract = {};
   for (const [key, field] of Object.entries(props)) {
     if (!isRecord(field)) continue;
-    const raw = own(given, key) !== undefined ? own(given, key) : own(given, str(field.description) || str(field.title) || key);
+    const raw = own(given, key);
     const answer = picked(raw);
     if (answer.length) {
       const v = fieldValue(key, field, answer);

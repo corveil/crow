@@ -706,6 +706,32 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     const twinSent = T.called('approve').pop().params.answers;
     eq('Approve sends the one picked', twinSent, { p: ['Web (id2)'] });
     eq('and Codex gets its value, and constructor its default', formContent(twins, twinSent).content, { p: 'id2', constructor: 'a' });
+
+    // A field left alone takes no other field's answer, even when its
+    // description or title reads as that field's key (crow#1873 review).
+    const named = { type: 'object', required: ['owner'], properties: {
+      repo: { type: 'string', description: 'project', default: 'crow' }, project: { type: 'string' },
+      owner: { type: 'string', title: 'team' }, team: { type: 'string' } } };
+    const nr = Object.assign({}, req, { request_id: base.request_id + '-named', created_at: '2026-12-22T03:47:15.000Z',
+      questions: formQuestions(named) });
+    delete nr.item_id;
+    live(T.stream(), ev(s, 'request.opened', nr));
+    T.flushFrames();
+    const namedCard = T.$('#agent-log .agent-approval[data-request="' + nr.request_id + '"]');
+    for (const [q, v] of [['project', 'Apollo'], ['team', 'Web']]) {
+      const b = box(namedCard, q);
+      b.value = v;
+      b.dispatchEvent(new T.window.Event('input', { bubbles: true }));
+    }
+    eq('the card shows repo\'s default and owner blank', [box(namedCard, 'repo').value, box(namedCard, 'owner').value], ['crow', '']);
+    T.click(namedCard.querySelector('[data-decision="accept"]'));
+    await settle();
+    const namedSent = T.called('approve').pop().params.answers;
+    eq('Approve sends the two fields filled in', namedSent, { project: ['Apollo'], team: ['Web'] });
+    eq('the required owner left blank is refused, not filled with team\'s answer', formContent(named, namedSent),
+      { error: 'answer owner: the form needs it' });
+    eq('and repo keeps its default, not project\'s answer', formContent(Object.assign({}, named, { required: [] }), namedSent).content,
+      { repo: 'crow', project: 'Apollo', team: 'Web' });
   }
 
   {
