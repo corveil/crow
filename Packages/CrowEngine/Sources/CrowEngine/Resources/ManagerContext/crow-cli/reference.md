@@ -624,7 +624,7 @@ crow machines list [--workspace NAME] [--agent K] [--mode work|explore|review|ma
                                                 → each machine adds {cores, cpu, free_memory, sampled_at, weight, weight_value, always_on, score, skip, skip_text, pickable, dispatch_confirmed}; --workspace adds auto (Automatic's pick) or auto_error; --mode work|explore|review scores as dispatch does (auto_routing: corveil = left to Corveil)
 crow machines weight <id|label|this> prefer|normal|less|manual
                                                 → {machine_uid, label, weight, weight_value, weights}: 100/50/25/0, this crowd's own
-crow machines picks [--days 7]                  → {total, landed, automatic, manual, no_fit, corveil_routed, failed, landed_on_blocked, machines:[{label, picks, share, …}], log}
+crow machines picks [--days 7]                  → {total, landed, automatic, manual, no_fit, corveil_routed, failed, others_unasked, landed_on_blocked, machines:[{label, picks, share, …}], log}
 crow dispatch --host auto …                     → with the trial on, pinned to the scorer's pick (reply adds host); an unconfirmed machine ranking first (or unsampled, so it might) → not pinned: routing: corveil, best_unconfirmed, warning
 ```
 

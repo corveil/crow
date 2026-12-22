@@ -199,7 +199,11 @@ function machineHostField(context) {
     if (mine !== seq) return;  // a later workspace, agent or message asked again
     answered = state;
     list = res;
-    listError = err;
+    // The workspace's gateway can fail on its own (a locked key, a timeout):
+    // the list still answers, with this machine alone and the reason in errors.
+    const unasked = res && Array.isArray(res.errors)
+      ? res.errors.map((e) => e && e.error).filter(Boolean).join('; ') : '';
+    listError = err || unasked || null;
     options = machineHostOptions(res, isLocal);
     paint();
   }
@@ -263,7 +267,10 @@ function machineHostField(context) {
 function machinePickToastText(result) {
   const host = result && result.host;
   if (!host) return null;
-  if (host.this_machine) return host.automatic ? 'Automatic kept the Manager on this machine.' : null;
+  if (host.this_machine) {
+    if (!host.automatic) return null;
+    return 'Automatic kept the Manager on this machine.' + (result.warning ? ' ' + result.warning + '.' : '');
+  }
   const where = host.label || host.machine_uid || 'another machine';
   let text = (host.automatic ? 'Automatic picked ' + where : 'Sent to ' + where)
     + ': the Manager is queued there.';

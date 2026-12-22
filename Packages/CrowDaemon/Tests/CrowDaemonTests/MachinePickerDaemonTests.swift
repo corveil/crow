@@ -451,6 +451,42 @@ struct MachinePickerDaemonTests {
         ])
         #expect(out["host"]?.objectValue?["this_machine"] == .bool(true))
         #expect(f.created.value.count == 1)
+        // A timeout doesn't read as "no other machines": the reply and the
+        // pick log say the others weren't asked, and why.
+        let warning = try #require(out["warning"]?.stringValue)
+        #expect(warning.hasPrefix("Other machines weren't asked, so Automatic chose among this one alone: "), "\(warning)")
+        let pick = try #require(f.picks().last)
+        #expect(pick.othersUnasked != nil && warning.hasSuffix(pick.othersUnasked ?? "-"))
+        #expect(pick.outcome == "started")
+        // And the listing reports it, as the dialog shows it.
+        f.transport.script([.failure(.timedOut)])
+        let list = try await f.handlers["machines-list"]!(["workspace": .string("Acme"), "mode": .string("manager")])
+        #expect((list["errors"]?.arrayValue ?? []).count == 1)
+        let summary = try await f.handlers["machines-picks-get"]!([:])
+        #expect(summary["others_unasked"] == .int(1))
+    }
+
+    @Test func automaticDoesntKeepAManagerHereForAnAgentThatIsntInstalledHere() async throws {
+        // This machine has Claude Code and Codex, at 10% CPU; the confirmed
+        // Mini has Cursor, at 60%. create-manager here would start its
+        // default agent instead of Cursor.
+        let rows = Self.machines([Self.row(agents: ["cursor"], cpu: 0.6)])
+        let f = try fixture(cpu: 0.1, answers: [.status(200, rows), .status(200, rows), .status(201, Self.queued)])
+        let list = try await f.handlers["machines-list"]!([
+            "workspace": .string("Acme"), "mode": .string("manager"), "agent": .string("cursor"),
+        ])
+        let here = (list["machines"]?.arrayValue ?? []).compactMap(\.objectValue).first { $0["this_machine"] == .bool(true) }
+        #expect(here?["skip"] == .string("agent_missing"))
+        #expect(here?["pickable"] == .bool(true))
+        #expect(list["auto"]?.objectValue?["label"] == .string("Mini"))
+
+        let out = try await f.createManager([
+            "workspace": .string("Acme"), "host": .string("auto"), "agent_kind": .string("cursor"),
+            "prompt": .string("Triage the inbox"),
+        ])
+        #expect(f.created.value.isEmpty)
+        #expect(try f.body(f.transport.requests.last)["target"] as? String == Self.miniUID)
+        #expect(out["host"]?.objectValue?["label"] == .string("Mini"))
     }
 
     @Test func aMachinePickedByHandMustBeAbleToTakeIt() async throws {

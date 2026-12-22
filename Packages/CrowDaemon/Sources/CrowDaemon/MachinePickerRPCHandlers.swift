@@ -341,7 +341,7 @@ final class MachineHostPicker: @unchecked Sendable {
     /// Log one pick.
     func record(
         via: String, automatic: Bool, request: MachinePickRequest, chosen: MachineCandidate?,
-        evaluations: [MachineEvaluation], outcome: String, error: String? = nil,
+        evaluations: [MachineEvaluation], outcome: String, error: String? = nil, othersUnasked: String? = nil,
         sessionID: String? = nil, runID: String? = nil
     ) {
         log.append(MachinePickLogEntry(
@@ -349,7 +349,7 @@ final class MachineHostPicker: @unchecked Sendable {
             kind: request.mode?.rawValue, agent: request.agent,
             chosen: chosen.map { .init(machineUID: $0.machineUID, label: $0.label, thisMachine: $0.isThisMachine) },
             candidates: evaluations.map(MachinePickLogEntry.Candidate.init), outcome: outcome, error: error,
-            sessionID: sessionID, runID: runID))
+            othersUnasked: othersUnasked, sessionID: sessionID, runID: runID))
         let what = chosen.map { "\($0.label)\($0.isThisMachine ? " (this machine)" : "")" } ?? "no machine"
         CrowLog.info("[picker] \(automatic ? "automatic" : "manual") pick for \(via) in "
             + "\(request.workspace ?? "?"): \(what), \(outcome)")
@@ -486,6 +486,7 @@ func makeMachinePickerHandlers(picker: MachineHostPicker) -> [String: CommandRou
                     "total": .int(s.total), "landed": .int(s.landed),
                     "automatic": .int(s.automatic), "manual": .int(s.manual),
                     "no_fit": .int(s.noFit), "corveil_routed": .int(s.corveilRouted), "failed": .int(s.failed),
+                    "others_unasked": .int(s.othersUnasked),
                     "landed_on_blocked": .int(s.landedOnBlocked),
                     "machines": .array(s.machines.map { m in
                         .object([
@@ -700,21 +701,31 @@ func makeCreateManagerHostRoute(
                     host: host, request: request, candidates: found.list, problem: found.problem)
             } catch let failure as MachineHostPicker.PickFailure {
                 picker.record(via: "create-manager", automatic: failure.automatic, request: request, chosen: nil,
-                              evaluations: failure.evaluations, outcome: "failed", error: failure.message)
+                              evaluations: failure.evaluations, outcome: "failed", error: failure.message,
+                              othersUnasked: found.problem)
                 throw RPCError.applicationError(failure.message)
             }
             let chosen = resolution.chosen.candidate
             func record(_ outcome: String, error: String? = nil, sessionID: String? = nil, runID: String? = nil) {
                 picker.record(via: "create-manager", automatic: resolution.automatic, request: request,
                               chosen: chosen, evaluations: resolution.evaluations, outcome: outcome, error: error,
-                              sessionID: sessionID, runID: runID)
+                              othersUnasked: found.problem, sessionID: sessionID, runID: runID)
             }
+            // Automatic chose among this machine alone: say so, or a locked
+            // key or a gateway outage reads as "no other machines".
+            let unasked = resolution.automatic
+                ? found.problem.map { "Other machines weren't asked, so Automatic chose among this one alone: \($0)" }
+                : nil
 
             if chosen.route == .local {
                 do {
                     var result = try await original(rest)
                     record("started", sessionID: result["session_id"]?.stringValue)
                     result["host"] = MachineHostPicker.hostJSON(chosen, automatic: resolution.automatic)
+                    if let unasked {
+                        result["warning"] = .string(
+                            [result["warning"]?.stringValue, unasked].compactMap { $0 }.joined(separator: ". "))
+                    }
                     return result
                 } catch {
                     record("failed", error: error.localizedDescription)

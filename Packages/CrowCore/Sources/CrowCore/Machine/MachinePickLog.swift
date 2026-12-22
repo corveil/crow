@@ -86,13 +86,16 @@ public struct MachinePickLogEntry: Codable, Sendable, Equatable {
     /// `started` (here), `queued` (sent to another machine) or `failed`.
     public var outcome: String
     public var error: String?
+    /// Why the other machines weren't asked (the workspace's gateway can't
+    /// be used, or didn't answer): the pick was among this machine alone.
+    public var othersUnasked: String?
     public var sessionID: String?
     public var runID: String?
 
     public init(
         at: Date, automatic: Bool, via: String, workspace: String?, kind: String?, agent: String?,
         chosen: Chosen?, candidates: [Candidate], outcome: String, error: String? = nil,
-        sessionID: String? = nil, runID: String? = nil
+        othersUnasked: String? = nil, sessionID: String? = nil, runID: String? = nil
     ) {
         self.at = at
         self.mode = automatic ? "automatic" : "manual"
@@ -104,6 +107,7 @@ public struct MachinePickLogEntry: Codable, Sendable, Equatable {
         self.candidates = candidates
         self.outcome = outcome
         self.error = error
+        self.othersUnasked = othersUnasked
         self.sessionID = sessionID
         self.runID = runID
     }
@@ -112,6 +116,7 @@ public struct MachinePickLogEntry: Codable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case at, mode, via, workspace, kind, agent, chosen, candidates, outcome, error
+        case othersUnasked = "others_unasked"
         case sessionID = "session_id"
         case runID = "run_id"
     }
@@ -128,6 +133,7 @@ public struct MachinePickLogEntry: Codable, Sendable, Equatable {
         try c.encode(candidates, forKey: .candidates)
         try c.encode(outcome, forKey: .outcome)
         try c.encodeIfPresent(error, forKey: .error)
+        try c.encodeIfPresent(othersUnasked, forKey: .othersUnasked)
         try c.encodeIfPresent(sessionID, forKey: .sessionID)
         try c.encodeIfPresent(runID, forKey: .runID)
     }
@@ -148,6 +154,7 @@ public struct MachinePickLogEntry: Codable, Sendable, Equatable {
         candidates = (try? c.decodeIfPresent([Candidate].self, forKey: .candidates)) ?? nil ?? []
         outcome = (try? c.decodeIfPresent(String.self, forKey: .outcome)) ?? nil ?? "failed"
         error = (try? c.decodeIfPresent(String.self, forKey: .error)) ?? nil
+        othersUnasked = (try? c.decodeIfPresent(String.self, forKey: .othersUnasked)) ?? nil
         sessionID = (try? c.decodeIfPresent(String.self, forKey: .sessionID)) ?? nil
         runID = (try? c.decodeIfPresent(String.self, forKey: .runID)) ?? nil
     }
@@ -197,6 +204,10 @@ public struct MachinePickSummary: Sendable, Equatable {
     public var corveilRouted: Int
     /// Picks that failed after a machine was chosen.
     public var failed: Int
+    /// Picks made among this machine alone, because the workspace's gateway
+    /// couldn't be asked for the others: they say nothing of how the load
+    /// spreads, so read the shares against them.
+    public var othersUnasked: Int
     /// Automatic picks that landed on a machine that was, at that moment,
     /// offline or over the CPU or memory limit. The trial's target is 0. A
     /// machine you picked by hand isn't counted: starting a Manager on this
@@ -238,6 +249,7 @@ public struct MachinePickSummary: Sendable, Equatable {
             noFit: window.filter { $0.chosen == nil && $0.outcome != "queued" }.count,
             corveilRouted: window.filter { $0.chosen == nil && $0.outcome == "queued" }.count,
             failed: window.filter { $0.chosen != nil && $0.outcome == "failed" }.count,
+            othersUnasked: window.filter { $0.othersUnasked != nil }.count,
             landedOnBlocked: blocked, machines: machines)
     }
 }

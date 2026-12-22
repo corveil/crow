@@ -198,8 +198,8 @@ public enum MachineWeight: String, Codable, Sendable, CaseIterable {
 public struct MachineCandidate: Sendable, Equatable {
     /// How a session would get to it.
     public enum Route: String, Sendable, Equatable {
-        /// This machine, through `create-manager`: only its load and weight
-        /// are checked; the RPC checks the workspace and agent itself.
+        /// This machine, through `create-manager`: its load, weight and the
+        /// agent are checked; the RPC checks the workspace itself.
         case local
         /// Through Corveil dispatch: another machine, or this one when `crow
         /// dispatch --host auto` sends to itself. Everything is checked.
@@ -466,7 +466,13 @@ public enum MachinePicker {
     }
 
     private static func capabilitySkip(_ c: MachineCandidate, _ request: MachinePickRequest) -> MachineSkip? {
-        guard c.route == .dispatch else { return nil }
+        guard c.route == .dispatch else {
+            // create-manager falls back to its default agent for one that
+            // isn't installed here, so Automatic mustn't pick this machine
+            // for it. By hand it stays yours to pick, as ever.
+            if let agent = request.agent, !contains(c.agentKinds, agent) { return .agentMissing }
+            return nil
+        }
         if !c.online { return .offline }
         if let ws = request.workspace, !contains(c.workspaces, ws) { return .workspaceMissing }
         if let agent = request.agent, !contains(c.agentKinds, agent) { return .agentMissing }

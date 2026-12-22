@@ -392,7 +392,11 @@ greyed machines and Automatic say what Create will do with the message as
 typed. If Create fails, the dialog stays open with the reason and the
 message kept. This machine is
 never greyed out: it starts the session itself, so its load is shown beside
-it but not held against you. `crow create-manager --host` refuses a machine
+it but not held against you. Automatic still passes it over for an agent
+that isn't installed here. When the workspace's gateway can't be asked (a
+locked key, a timeout), the note says the other machines couldn't be listed
+and why, and the toast and the pick log say Automatic chose among this
+machine alone. `crow create-manager --host` refuses a machine
 the dialog greys out, with the same reason. When Automatic finds no machine, the error names each
 one and why it was skipped, and nothing is started. A remote browser can
 start a Manager only on this machine: sending one elsewhere spends the

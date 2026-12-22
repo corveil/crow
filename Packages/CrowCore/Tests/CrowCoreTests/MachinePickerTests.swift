@@ -236,6 +236,23 @@ struct MachinePickerTests {
         #expect(MachinePicker.evaluate(manual, for: request, now: now).skip == .manualOnly)
     }
 
+    @Test func automaticDoesntKeepItHereForAnAgentThatIsntInstalledHere() {
+        // create-manager would start its default agent instead, so this
+        // machine isn't Automatic's for an agent it lacks.
+        let here = machine("laptop", resources: sample(cpu: 0.1))
+        var mini = remote(resources: sample(cpu: 0.6))
+        mini.agentKinds = ["cursor"]
+        let cursor = MachinePickRequest(workspace: "Crow", agent: "cursor", mode: .manager)
+        let p = pick([here, mini], cursor)
+        #expect(p.evaluations[0].skip == .agentMissing)
+        #expect(p.evaluations[0].pickable)  // By hand, still yours.
+        #expect(p.chosen?.candidate.label == "mini")
+        #expect(pick([here], cursor).chosen == nil)
+        // An agent installed here: it wins on load as before.
+        #expect(pick([here, mini], .init(workspace: "Crow", agent: "claude-code", mode: .manager))
+            .chosen?.candidate.label == "laptop")
+    }
+
     @Test func thisMachineIsntPickedForARunItsOwnPolicyWouldRefuse() {
         // This machine is idle and takes dispatch, but its policy would refuse
         // the run (crowd asks it: here, the session.autonomy trial is off).
@@ -618,6 +635,13 @@ struct MachinePickerTests {
         #expect(line.contains(#""mode":"automatic""#))
         let parsed = MachinePickLogEntry.parse(line + "\n{\"at\":\"2027-01\n" + line)
         #expect(parsed == [e, e])
+        // A pick among this machine alone says why the others weren't asked.
+        var alone = e
+        alone.othersUnasked = "the gateway didn't answer in 15 s"
+        let aloneLine = try #require(alone.line())
+        #expect(aloneLine.contains(#""others_unasked":"the gateway didn't answer in 15 s""#))
+        #expect(MachinePickLogEntry.parse(aloneLine) == [alone])
+        #expect(!line.contains("others_unasked"))
     }
 
     @Test func theSummaryCountsEachMachinesShareOfLandedPicks() {
@@ -645,6 +669,11 @@ struct MachinePickerTests {
         #expect(s.corveilRouted == 1)
         #expect(s.failed == 1)
         #expect(s.landedOnBlocked == 1)
+        #expect(s.othersUnasked == 0)
+        var alone = entry(-10, chosen: "laptop", outcome: "started")
+        alone.othersUnasked = "the gateway didn't answer in 15 s"
+        #expect(MachinePickSummary.summarize(entries + [alone], since: now.addingTimeInterval(-7 * 86_400))
+            .othersUnasked == 1)
         #expect(s.machines.map(\.label) == ["mini", "laptop"])
         #expect(s.machines[0].picks == 4 && s.machines[0].automatic == 3 && s.machines[0].manual == 1)
         #expect(s.machines[0].share == 0.8)

@@ -420,6 +420,26 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
       && toast.textContent.includes('crow dispatch-status r3'));
   }
 
+  console.log('The workspace\'s gateway can\'t be asked: the dialog says so:');
+  {
+    const why = 'workspace Acme\'s Corveil gateway didn\'t answer in 15 s';
+    const unasked = () => Object.assign({}, LIST, {
+      machines: [row({ machine_uid: ME, label: 'laptop', this_machine: true, cpu: 0.1, score: 180 })],
+      auto: { machine_uid: ME, label: 'laptop', this_machine: true, automatic: true },
+      errors: [{ base_url: 'https://corveil.example', error: why }],
+    });
+    const h = load({ list: unasked });
+    const card = await openDialog(h);
+    check('only this machine is offered', options(card).every((o) => o.value === 'auto' || o.value === 'this'));
+    check('the note says the others weren\'t asked, and why',
+      card.querySelector('.machine-host-note').textContent
+        === 'Couldn’t list your other machines: ' + why + '. Automatic keeps it on this machine now.');
+    const warning = 'Other machines weren\'t asked, so Automatic chose among this one alone: ' + why;
+    check('the toast carries crowd\'s warning',
+      h.T.toastText({ host: { this_machine: true, automatic: true, label: 'laptop' }, warning })
+        === 'Automatic kept the Manager on this machine. ' + warning + '.');
+  }
+
   console.log('A machine whose opt-in isn\'t reported and that sends no load sample:');
   {
     // machines.picker off on the Mini, or an older Crow: it sends no load, so it can't be ranked.
