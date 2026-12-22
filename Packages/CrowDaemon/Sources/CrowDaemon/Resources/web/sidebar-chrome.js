@@ -265,9 +265,21 @@ function sidebarIconColumn() {
   // (CROW-1386). ⌥-click, right-click or a long press always opens the dialog
   // (CROW-1382) — the long press because a phone has neither ⌥ nor a right
   // button.
-  plus.onclick = (ev) => {
+  plus.onclick = async (ev) => {
     if (plus.__longPressed) { plus.__longPressed = false; return; }
     if (ev.altKey) { openNewManagerDialog(); return; }
+    // Before crowd or the sidebar cache has said whether the trial is on (a
+    // first visit, before the first poll answers), ask crowd rather than
+    // guess: guessing off would make a Manager the operator didn't want.
+    if (typeof quickSpawnFlagKnown !== 'undefined' && !quickSpawnFlagKnown) {
+      if (plus.__asking) return;
+      plus.__asking = true;
+      try { await refreshSessions(); } finally { plus.__asking = false; }
+      if (!quickSpawnFlagKnown) {
+        alertModal('Crow couldn’t reach crowd to start a session. Try again in a moment.', { title: 'New session' });
+        return;
+      }
+    }
     if (typeof quickSpawnOffered === 'function' && quickSpawnOffered()) { openQuickSpawnDraft(); return; }
     newManagerFastPath();
   };

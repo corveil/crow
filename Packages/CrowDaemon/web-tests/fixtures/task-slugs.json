@@ -60,6 +60,30 @@
     {
       "task": "Don't use `eval` in the parser",
       "slug": "dont-use-eval-parser"
+    },
+    {
+      "task": "Straße fix for the GROSSE ẞ case",
+      "slug": "strasse-fix-grosse-ss"
+    },
+    {
+      "task": "Foo™ and mc² by ½ ① step",
+      "slug": "foo-mc-step"
+    },
+    {
+      "task": "ﬁx the ﬂow ﬆate",
+      "slug": "fix-flow-state"
+    },
+    {
+      "task": "Smørrebrød and łódź",
+      "slug": "sm-rrebr-d-odz"
+    },
+    {
+      "task": "ıdle check",
+      "slug": "dle-check"
+    },
+    {
+      "task": "𝐁old math letters",
+      "slug": "old-math-letters"
     }
   ]
 }

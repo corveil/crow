@@ -32,12 +32,25 @@ const { loadClientSource } = require('./load-client');
 //     it (`{repo}-{slug}`, the slug from fixtures/task-slugs.json's rule);
 //     a lost start that made no session keeps its row and its prompt when
 //     another start's session arrives;
+//   - before crowd's first answer, "+" follows the flag the sidebar cache
+//     kept, and with none it asks crowd first: it never makes a Manager on
+//     a guess;
 //   - in a session's composer, ⌘/Ctrl+Enter still queues.
 const epilogue = `
 ;globalThis.__t = {
   render(list){ sessions = list; sessionsLoaded = true; selectionMode = false; lastSidebarSig = null; renderSidebar(); },
   set rpc(v){ rpc = v; },
-  set quick(v){ threadsQuickSpawnOn = v; lastSidebarSig = null; renderSidebar(); },
+  set quick(v){ threadsQuickSpawnOn = v; quickSpawnFlagKnown = true; lastSidebarSig = null; renderSidebar(); },
+  persist(){ persistSidebarCache(); },
+  clearCache(){ localStorage.removeItem(SIDEBAR_CACHE_KEY); },
+  get cached(){ try { return JSON.parse(localStorage.getItem(SIDEBAR_CACHE_KEY)); } catch (_) { return null; } },
+  get flagKnown(){ return quickSpawnFlagKnown; },
+  // A page load: nothing heard from crowd yet, the sidebar drawn from the cache.
+  reload(){
+    threadsQuickSpawnOn = false; quickSpawnFlagKnown = false; sessionsLoaded = false;
+    selectedBoard = null; document.getElementById('board').innerHTML = '';
+    restoreSidebarCache(); lastSidebarSig = null; renderSidebar();
+  },
   get board(){ return selectedBoard; },
   get draft(){ return quickSpawnDraft; },
   get pending(){ return quickSpawnPending; },
@@ -627,6 +640,58 @@ async function closeDialog() {
     check('every fixture prompt gets crowd\'s slug (' + fixture.cases.length + ' cases)',
       fixture.cases.length >= 10 && wrong.length === 0);
     for (const c of wrong) console.log('    ' + JSON.stringify(c.task) + ': ' + T.slug(c.task) + ' != ' + c.slug);
+  }
+
+  console.log('\nBefore crowd answers, "+" never makes a Manager on a guess');
+  {
+    calls.length = 0;
+    T.opened.length = 0;
+    const realList = server['list-sessions'];
+    // Saved with the flag on; then a page load, with list-sessions unanswered.
+    T.persist();
+    check('the sidebar cache keeps the flag', T.cached && T.cached.quickSpawn === true);
+    let listed = deferred();
+    server['list-sessions'] = () => listed.promise;
+    T.reload();
+    check('a reload brings it back on before crowd answers',
+      T.flagKnown && plus().getAttribute('aria-label') === 'New session');
+    plus().click();
+    await drain();
+    check('a plain "+" opens the draft, not a Manager',
+      T.board === 'new-session' && !!board.querySelector('.quick-spawn') && called('create-manager').length === 0);
+
+    // A first visit: no cache, and crowd hasn't answered.
+    T.clearCache();
+    T.reload();
+    calls.length = 0;
+    check('with no cache the flag is unknown', !T.flagKnown);
+    plus().click();
+    plus().click();
+    await drain();
+    check('"+" asks crowd once, and does nothing yet',
+      called('list-sessions').length === 1 && called('create-manager').length === 0 && T.board !== 'new-session');
+    listed.resolve({ sessions: currentSessions, flags: { 'threads.quickSpawn': true } });
+    await drain();
+    check('crowd says on: the draft opens, and no Manager is made',
+      T.board === 'new-session' && called('create-manager').length === 0);
+    check('and the answer is cached for the next load', T.cached && T.cached.quickSpawn === true);
+
+    // Crowd can't be reached: say so, make nothing.
+    T.clearCache();
+    T.reload();
+    calls.length = 0;
+    server['list-sessions'] = () => Promise.reject(new Error('rpc: socket closed before open'));
+    plus().click();
+    await drain();
+    const dialog = doc.querySelector('.modal-dialog-backdrop');
+    check('crowd unreachable: "+" says so and makes nothing',
+      !!dialog && /couldn’t reach crowd/.test(dialog.textContent) && called('create-manager').length === 0
+      && T.board !== 'new-session');
+    if (dialog) dialog.__finish(false);
+    server['list-sessions'] = realList;
+    await T.refreshSessions();
+    plus().click();
+    await drain();
   }
 
   console.log('\nIn a session\'s composer, ⌘/Ctrl+Enter still queues');

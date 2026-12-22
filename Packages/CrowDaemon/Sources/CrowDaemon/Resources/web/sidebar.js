@@ -87,6 +87,12 @@ function restoreSidebarCache() {
     // And the Snoozed section's (crow#1828), so a snoozed row doesn't flash
     // back into its old section.
     if (data.snooze === true) threadsSnoozeOn = true;
+    // And the new-session draft's (crow#1834), so "+" opens the draft, not a
+    // Manager, before the first poll answers.
+    if (typeof data.quickSpawn === 'boolean') {
+      threadsQuickSpawnOn = data.quickSpawn;
+      quickSpawnFlagKnown = true;
+    }
     if (data.tickets) boardData.tickets = data.tickets;
     if (data.reviews) boardData.reviews = data.reviews;
     // `loading` is runtime-only and never survives a reload meaningfully: a
@@ -106,6 +112,7 @@ function persistSidebarCache() {
       groups: threadsGroupsOn,
       sessionGroups: sessionGroupList,
       snooze: threadsSnoozeOn,
+      quickSpawn: threadsQuickSpawnOn,
       // Strip the runtime-only in-flight flag — a cache written mid-fetch must
       // not resurrect a spinner on the next boot (CROW-771).
       tickets: boardData.tickets && Object.assign({}, boardData.tickets, { loading: false }),
@@ -485,6 +492,10 @@ let threadsSnoozeOn = false;
 // so it exists before any render reads it.
 const QUICK_SPAWN_FLAG_KEY = 'threads.quickSpawn';
 let threadsQuickSpawnOn = false;
+// Whether crowd (list-sessions) or the sidebar cache has said what the flag
+// is, this page load. Until one has, "+" asks crowd before it acts: guessing
+// off would make a Manager the operator didn't want (sidebar-chrome.js).
+let quickSpawnFlagKnown = false;
 // The `threads.children` trial (crow#1831): with it on, a Stop on a session
 // whose children are working asks whether they stop too (agent-composer.js).
 // It changes nothing in the sidebar.
@@ -621,7 +632,8 @@ async function refreshSessions() {
     const nextSnooze = !!(res.flags && res.flags[SNOOZE_FLAG_KEY] === true);
     // And `threads.quickSpawn`'s, for "+" and the new-session draft (crow#1834).
     const nextQuickSpawn = !!(res.flags && res.flags[QUICK_SPAWN_FLAG_KEY] === true);
-    const quickSpawnFlipped = nextQuickSpawn !== threadsQuickSpawnOn;
+    // A cache written before the flag was kept in it is rewritten once.
+    const quickSpawnFlipped = nextQuickSpawn !== threadsQuickSpawnOn || !quickSpawnFlagKnown;
     // And the `threads.groups` flag with the groups themselves (crow#1826).
     const nextGroupsOn = !!(res.flags && res.flags[GROUPS_FLAG_KEY] === true);
     const nextGroups = Array.isArray(res.groups) ? res.groups : [];
@@ -643,6 +655,7 @@ async function refreshSessions() {
     threadsSettleOn = nextSettle;
     threadsSnoozeOn = nextSnooze;
     threadsQuickSpawnOn = nextQuickSpawn;
+    quickSpawnFlagKnown = true;
     // A draft start whose answer was lost settles when its session arrives.
     if (typeof quickSpawnOnSessions === 'function') quickSpawnOnSessions(next);
     // An open draft says whether the trial is on (quick-spawn.js).

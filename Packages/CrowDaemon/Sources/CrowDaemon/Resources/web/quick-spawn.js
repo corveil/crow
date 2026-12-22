@@ -599,8 +599,8 @@ function quickSpawnNamedFor(name, base) {
 }
 
 // A task's slug, as crowd makes it: ChildSpawn.taskSlug and
-// StartWork.slug(fromTitle:), ported. Fold accents and width, lowercase,
-// drop apostrophes, break words at anything not ASCII alphanumeric, drop
+// StartWork.slug(fromTitle:), ported. Fold accents, width and case, drop
+// apostrophes, break words at anything not ASCII alphanumeric, drop
 // stopwords, keep the first four words, joined by "-", within 40
 // characters; "task" when none is left. fixtures/task-slugs.json holds both
 // to the same cases (quick-spawn.test.js, ChildSpawnTaskSlugParityTests).
@@ -609,10 +609,30 @@ const QUICK_SPAWN_STOPWORDS = new Set((
   + 'being it its this that these those when while if then than should must can could would will shall may do '
   + 'does did has have had we our you your i my they their there here which who what where why how').split(' '));
 
+// Foundation's `folding([.diacriticInsensitive, .widthInsensitive,
+// .caseInsensitive])` then `lowercased()`, as far as the slug can tell: it
+// keeps only ASCII letters and digits, so only what folds into them matters.
+// Checked against Foundation one code point at a time over Latin, Greek,
+// Cyrillic, punctuation, letterlike symbols, number forms, enclosed
+// alphanumerics, ligatures and the fullwidth forms. Fullwidth ASCII becomes
+// ASCII; accents go (canonical decomposition, marks dropped), but not
+// compatibility forms: ², ½, ①, ™ and 𝐀 stay word breaks, as they do in
+// Swift; case folding turns ß and ẞ into ss and ﬁ into fi, and leaves the
+// dotless ı a break; ZWNJ and the halfwidth sound marks fold away.
+function quickSpawnFold(text) {
+  return String(text)
+    .replace(/[\u200c\uff9e\uff9f]/g, '')
+    .replace(/[\uff01-\uff5e]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .normalize('NFD').replace(/\p{M}/gu, '')
+    .replace(/\u0131/g, ' ')
+    .toUpperCase().toLowerCase()
+    .replace(/[\u00df\u1e9e]/g, 'ss');
+}
+
 function quickSpawnTaskSlug(task) {
   let text = String(task || '');
   if (text.startsWith('[via MCP:') && text.indexOf(']') >= 0) text = text.slice(text.indexOf(']') + 1);
-  const folded = text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const folded = quickSpawnFold(text);
   let cleaned = '';
   for (const ch of folded) {
     if ('\'\u2019\u2018\u02bc`'.includes(ch)) continue;
