@@ -15,10 +15,12 @@ import Foundation
 /// failed is read again every ``retry``.
 ///
 /// ``destinations(in:)`` never reads: it builds the destinations from the
-/// keys read so far and names the references to read. ``read(_:)`` reads
-/// them, and blocks (`op read` can take seconds), so the services run it off
-/// their actor and their passes don't wait for it. In memory only, like the
-/// destinations that hold the keys. Thread-safe.
+/// keys read so far and names the references to read. The services read each
+/// reference in its own background task (``readOffActor(_:)``), one at a time
+/// per reference, and their passes don't wait for the reads: `op read` can
+/// take its full timeout, and how long one gateway's reference takes never
+/// holds up the read of another's. In memory only, like the destinations
+/// that hold the keys. Thread-safe.
 final class GatewayKeys: @unchecked Sendable {
     private let lock = NSLock()
     /// The key last read for each reference.
@@ -47,13 +49,16 @@ final class GatewayKeys: @unchecked Sendable {
         /// The references to read now: never read, or a rejected key's, and
         /// not one whose last read failed less than ``retry`` ago.
         var toRead: Set<String>
+        /// A reference has never been read: its gateway isn't known to be
+        /// gone, only not read yet (crowd just started, say).
+        var unread: Bool
     }
 
     /// The destinations of `config` from the keys read so far. Reads nothing.
     func destinations(in config: AppConfig) -> Resolution {
         let at = now()
         var toRead: Set<String> = []
-        var failed = false
+        var failed = false, unread = false
         let (list, _) = MachineHeartbeatService.destinations(in: config) { reference in
             lock.withLock {
                 let due = failedAt[reference].map { at.timeIntervalSince($0) >= retry } ?? true
@@ -61,15 +66,26 @@ final class GatewayKeys: @unchecked Sendable {
                     if rejected.contains(key), due { toRead.insert(reference) }
                     return key
                 }
-                if failedAt[reference] != nil { failed = true }
+                if failedAt[reference] != nil { failed = true } else { unread = true }
                 if due { toRead.insert(reference) }
                 return nil
             }
         }
-        return Resolution(list: list, unresolved: failed, toRead: toRead)
+        return Resolution(list: list, unresolved: failed, toRead: toRead, unread: unread)
     }
 
-    /// Read `references`. Blocks: call it off the actor.
+    /// Read `reference` on a global queue, so the caller's actor isn't held
+    /// while `op read` runs.
+    func readOffActor(_ reference: String) async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                self.read([reference])
+                continuation.resume()
+            }
+        }
+    }
+
+    /// Read `references`, one after another. Blocks: call it off the actor.
     func read(_ references: Set<String>) {
         for reference in references.sorted() {
             let key = resolve(reference)

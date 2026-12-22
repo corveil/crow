@@ -143,9 +143,12 @@ actor MachineDispatchService {
     /// failed: read again every ``MachineHeartbeatService/unresolvedRetry``,
     /// as the heartbeat does.
     private var anyUnresolved = false
-    /// The `op://` reads in flight (``GatewayKeys/read(_:)``), off the poll
-    /// path: a pass doesn't wait for them.
-    private var keyReads: Task<Void, Never>?
+    /// The `op://` reads in flight, by reference (``GatewayKeys``), off the
+    /// poll path: a pass doesn't wait for them.
+    private var keyReads: [String: Task<Void, Never>] = [:]
+    /// An opted-in workspace's `op://` reference hasn't been read yet, so a
+    /// destination missing now may only be waiting for its key.
+    private var anyUnread = false
     private var pending: [String: PendingApproval] = [:]
     /// Runs routed by workspace that a check left in the queue, by id: the
     /// check, its reason, the destination that listed it, what the decision
@@ -249,9 +252,9 @@ actor MachineDispatchService {
     /// Wait for every key read, poll and start in flight to finish. For tests.
     func drain() async {
         while true {
-            if let reads = keyReads {
-                await reads.value
-                if keyReads == reads { keyReads = nil }
+            if let (reference, task) = keyReads.first {
+                await task.value
+                if keyReads[reference] == task { keyReads[reference] = nil }
             } else if let (id, task) = polling.first {
                 await task.value
                 if polling[id] == task { polling[id] = nil }
@@ -299,6 +302,7 @@ actor MachineDispatchService {
             passedOver = [:]
             claimRefused = [:]
             unreadKeyWorkspaces = []
+            anyUnread = false
             return Self.pollInterval
         }
         guard let settings = record.dispatch else { return Self.pollInterval }
@@ -352,20 +356,17 @@ actor MachineDispatchService {
     private func refreshDestinations(_ config: AppConfig, waitForKeys: Bool = false) async {
         let sig = MachineHeartbeatService.signature(config)
         var resolution = keys.destinations(in: config)
-        if !resolution.toRead.isEmpty, keyReads == nil {
-            let keys = self.keys, references = resolution.toRead
-            keyReads = Task { [weak self] in
-                await withCheckedContinuation { continuation in
-                    DispatchQueue.global(qos: .utility).async {
-                        keys.read(references)
-                        continuation.resume()
-                    }
-                }
-                await self?.keyReadsDone()
+        // Each reference in its own task: one that takes its full timeout
+        // holds up no other gateway's read.
+        for reference in resolution.toRead.sorted() where keyReads[reference] == nil {
+            let keys = self.keys
+            keyReads[reference] = Task { [weak self] in
+                await keys.readOffActor(reference)
+                await self?.keyReadDone(reference)
             }
         }
-        if waitForKeys, let reads = keyReads {
-            await reads.value
+        if waitForKeys, !keyReads.isEmpty {
+            for task in Array(keyReads.values) { await task.value }
             resolution = keys.destinations(in: config)
         }
         let resolved = resolution.list, unresolved = resolution.unresolved
@@ -375,6 +376,7 @@ actor MachineDispatchService {
         }
         signature = sig
         anyUnresolved = unresolved
+        anyUnread = resolution.unread
         destinations = resolved
         let served = Set(resolved.flatMap(\.workspaces))
         unreadKeyWorkspaces = config.workspaces.compactMap { workspace in
@@ -393,8 +395,8 @@ actor MachineDispatchService {
         states = next
     }
 
-    private func keyReadsDone() {
-        keyReads = nil
+    private func keyReadDone(_ reference: String) {
+        keyReads[reference] = nil
     }
 
     private func poll(
@@ -458,6 +460,9 @@ actor MachineDispatchService {
                 ? stillWaits(left.check, destinationID: d.id, settings: settings)
                 : now().timeIntervalSince(left.at) < Self.leftRecheck { continue }
             if let refused = claimRefused[row.id], now() < refused.retryAt { continue }
+            // Dispatch turned off, or this destination gone, since the poll
+            // began: the rest of its runs aren't read.
+            guard pollGoesOn(d.id) else { return }
             guard let fetched = await send(
                 CorveilDispatchAPI.getRun(baseURL: d.baseURL, apiKey: d.apiKey, runID: row.id), d) else { return }
             if fetched.status == 404 { continue }
@@ -472,6 +477,15 @@ actor MachineDispatchService {
         }
         guard !failedSincePoll.contains(d.id) else { return }
         succeeded(d)
+    }
+
+    /// Whether a poll reads its next run: dispatch is still on here and the
+    /// destination still configured. `consider` starts nothing otherwise;
+    /// this keeps the poll from reading the rest of a long listing for it.
+    private func pollGoesOn(_ destinationID: String) -> Bool {
+        if let config = loadConfig(devRoot),
+           Self.idleReason(config: config, settings: identity.current().dispatch) != nil { return false }
+        return destinations.contains { $0.id == destinationID }
     }
 
     /// The next listing's page size. Corveil lists the oldest runs first, so
@@ -1204,8 +1218,13 @@ actor MachineDispatchService {
     /// were claimed longer ago than the session timeout plus a lease, by
     /// which time Corveil has failed the run when its lease lapsed. Without
     /// this they would stay in flight in `dispatch-get` forever, and a
-    /// `starting` one would hold a place in the hourly budget.
+    /// `starting` one would hold a place in the hourly budget. Nothing is
+    /// closed while an `op://` key hasn't had its first read: after a
+    /// restart, a destination is missing until its key is read.
     private func closeOrphans() {
+        // A key not read yet (crowd just started, say) may be the missing
+        // destination's: wait for its first read before calling it gone.
+        guard !anyUnread else { return }
         let cutoff = now().addingTimeInterval(-(Self.sessionTimeout + TimeInterval(Self.leaseSeconds)))
         let live = Set(destinations.map(\.id))
         for var entry in ledger.entries()

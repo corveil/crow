@@ -572,8 +572,9 @@ struct MachineHeartbeatServiceTests {
     /// Acme on gateway A with a plain key, Beta on gateway B with an `op://`
     /// key, and a heartbeat over them with the given resolver.
     static func twoGatewayService(
-        transport: Transport, clock: Box<Date>, resolveSecret: @escaping @Sendable (String) -> String?,
-        acmeKey: String = "Bearer \(keyA)", betaKey: String = "op://Private/beta/key"
+        transport: Transport, clock: Box<Date>,
+        acmeKey: String = "Bearer \(keyA)", betaKey: String = "op://Private/beta/key",
+        resolveSecret: @escaping @Sendable (String) -> String?
     ) throws -> MachineHeartbeatService {
         var config = AppConfig()
         config.workspaces = [
@@ -621,22 +622,32 @@ struct MachineHeartbeatServiceTests {
         #expect(reads.value == 1)
     }
 
-    @Test func aKeyReadThatTakesLongHoldsUpNoHeartbeat() async throws {
-        // B's `op://` read doesn't return (1Password locked, `op read`
-        // waiting out its timeout); A, with a plain key, is sent meanwhile.
+    /// Whether B's key is an `op://` reference too, read while A's (which
+    /// sorts first) waits.
+    @Test(arguments: [false, true])
+    func aKeyReadThatTakesLongHoldsUpNoHeartbeat(betaVaulted: Bool) async throws {
+        // A's `op://` read doesn't return (1Password locked, `op read`
+        // waiting out its timeout); B, with a plain key or its own `op://`
+        // key, is sent meanwhile, as crowd's loop runs it.
         let slowRead = DispatchSemaphore(value: 0)
         let clock = Box(Self.t0)
         let transport = Transport([.status(200, "{}")])
-        let service = try Self.twoGatewayService(transport: transport, clock: clock) { _ in
-            slowRead.wait()
-            return nil
+        let service = try Self.twoGatewayService(
+            transport: transport, clock: clock, acmeKey: "op://Private/acme/key",
+            betaKey: betaVaulted ? "op://Private/beta/key" : "Bearer \(Self.keyB)"
+        ) { reference in
+            guard reference == "op://Private/beta/key" else {
+                slowRead.wait()
+                return nil
+            }
+            return Self.keyB
         }
-        let first = Task { await service.tick(waitForKeys: false) }
-        #expect(await eventually { transport.requests(key: Self.keyA).count == 1 })
-        // Released before the pass is awaited: one that waited on the read
-        // would never end otherwise.
+        #expect(await eventually {
+            _ = await service.tick(waitForKeys: false)
+            return transport.requests(key: Self.keyB).count == 1
+        })
+        // Released before the test ends: the read's thread waits otherwise.
         slowRead.signal()
-        await first.value
     }
 
     @Test func aRejectedKeyIsReadAgainAndNoOtherIs() {

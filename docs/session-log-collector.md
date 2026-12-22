@@ -396,9 +396,10 @@ against every key crowd holds.
   before, so one gateway's revoked key or locked vault leaves every other
   gateway's heartbeat alone. A reference that fails to resolve is retried
   every 5 minutes (a gateway with no Corveil key header isn't: it never will
-  resolve). The reads run off the heartbeat's actor and its pass doesn't wait
-  for them: `crow machine show` answers, and the other gateways' heartbeats go
-  out, while an `op read` waits out its timeout.
+  resolve). Each reference is read in its own background task, off the
+  heartbeat's actor, and its pass doesn't wait for the reads: `crow machine
+  show` answers, and the other gateways' references are read and their
+  heartbeats go out, while an `op read` waits out its timeout.
 
 **Uploads.** While the flag is on, each transcript upload (live, before a
 delete, and `crow backfill upload`) adds `machine_id=<id>` to its query. Corveil

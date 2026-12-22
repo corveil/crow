@@ -252,8 +252,10 @@ struct MachineDispatchServiceTests {
         let placement: PlacementFake
         /// What an `op://` key reference resolves to: nil, unresolved.
         let secret: Box<String?>
-        /// Each `op://` read waits on this, when set: a slow `op read`.
-        let readHold: Box<DispatchSemaphore?>
+        /// What one reference resolves to, ahead of `secret`.
+        let secrets: Box<[String: String]>
+        /// A reference's read waits on its semaphore: a slow `op read`.
+        let readHolds: Box<[String: DispatchSemaphore]>
         let ledgerKeep: Int
         let service: MachineDispatchService
 
@@ -263,23 +265,25 @@ struct MachineDispatchServiceTests {
         func restarted() -> MachineDispatchService {
             MachineDispatchServiceTests.makeService(
                 corveil: corveil, recorder: recorder, identity: identity, ledgerURL: ledgerURL, config: config,
-                clock: clock, logs: logs, placement: placement, secret: secret, readHold: readHold,
-                ledgerKeep: ledgerKeep)
+                clock: clock, logs: logs, placement: placement, secret: secret, secrets: secrets,
+                readHolds: readHolds, ledgerKeep: ledgerKeep)
         }
     }
 
     static func makeService(
         corveil: FakeCorveil, recorder: Recorder, identity: MachineIdentityStore, ledgerURL: URL,
         config: Box<AppConfig>, clock: Box<Date>, logs: Box<[String]>, placement: PlacementFake,
-        secret: Box<String?>, readHold: Box<DispatchSemaphore?> = Box(nil), ledgerKeep: Int = DispatchLedger.keep
+        secret: Box<String?>, secrets: Box<[String: String]> = Box([:]),
+        readHolds: Box<[String: DispatchSemaphore]> = Box([:]), ledgerKeep: Int = DispatchLedger.keep
     ) -> MachineDispatchService {
         MachineDispatchService(
             devRoot: "/nonexistent", identity: identity, ledger: DispatchLedger(url: ledgerURL, keep: ledgerKeep),
             transport: corveil,
             loadConfig: { _ in config.value },
             resolveSecret: { ref in
-                readHold.value?.wait()
-                return ref.hasPrefix("op://") ? secret.value : nil
+                readHolds.value[ref]?.wait()
+                guard ref.hasPrefix("op://") else { return nil }
+                return secrets.value[ref] ?? secret.value
             },
             now: { clock.value },
             sleep: { seconds in clock.value = clock.value.addingTimeInterval(seconds) },
@@ -319,14 +323,15 @@ struct MachineDispatchServiceTests {
         let ledgerURL = dir.appendingPathComponent("dispatch-runs.json")
         let placement = PlacementFake()
         let secret = Box<String?>(nil)
-        let readHold = Box<DispatchSemaphore?>(nil)
+        let secrets = Box<[String: String]>([:])
+        let readHolds = Box<[String: DispatchSemaphore]>([:])
         let service = Self.makeService(
             corveil: corveil, recorder: recorder, identity: identity, ledgerURL: ledgerURL, config: box,
-            clock: clock, logs: logs, placement: placement, secret: secret, readHold: readHold,
-            ledgerKeep: ledgerKeep)
+            clock: clock, logs: logs, placement: placement, secret: secret, secrets: secrets,
+            readHolds: readHolds, ledgerKeep: ledgerKeep)
         return Fixture(corveil: corveil, recorder: recorder, identity: identity, ledgerURL: ledgerURL, config: box,
-                       clock: clock, logs: logs, placement: placement, secret: secret, readHold: readHold,
-                       ledgerKeep: ledgerKeep, service: service)
+                       clock: clock, logs: logs, placement: placement, secret: secret, secrets: secrets,
+                       readHolds: readHolds, ledgerKeep: ledgerKeep, service: service)
     }
 
     /// A queued run with its input. Pinned to this machine unless `routed`.
@@ -991,29 +996,43 @@ struct MachineDispatchServiceTests {
         #expect(status["unresolved_keys"] == .bool(false))
     }
 
-    @Test func aKeyReadThatTakesLongHoldsUpNoGateway() async throws {
+    /// Whether Beta's key is an `op://` reference too, read while Acme's
+    /// (which sorts first) waits.
+    @Test(arguments: [false, true])
+    func aKeyReadThatTakesLongHoldsUpNoGateway(betaVaulted: Bool) async throws {
         // Acme's key is an `op://` reference whose read doesn't return
         // (1Password locked, `op read` waiting out its timeout). Beta's
-        // gateway has a plain key: its run is claimed meanwhile.
+        // gateway, with a plain key or its own `op://` key, has its run
+        // claimed meanwhile, as crowd's loop runs it.
         let f = try fixture(settings: MachineDispatchSettings(
             enabled: true, workspaces: ["Acme", "Beta"], kinds: [.work]))
         addBeta(f)
-        for i in f.config.value.workspaces.indices where f.config.value.workspaces[i].name == "Acme" {
-            f.config.value.workspaces[i].gateway = WorkspaceGateway(
-                baseURL: Self.base, customHeaders: ["x-citadel-api-key": "op://Private/acme/key"])
+        for i in f.config.value.workspaces.indices {
+            switch f.config.value.workspaces[i].name {
+            case "Acme":
+                f.config.value.workspaces[i].gateway = WorkspaceGateway(
+                    baseURL: Self.base, customHeaders: ["x-citadel-api-key": "op://Private/acme/key"])
+            case "Beta" where betaVaulted:
+                f.config.value.workspaces[i].gateway = WorkspaceGateway(
+                    baseURL: "https://corveil-b.example",
+                    customHeaders: ["x-citadel-api-key": "op://Private/beta/key"])
+            default:
+                break
+            }
         }
+        f.secrets.value["op://Private/beta/key"] = Self.keyB
         let slowRead = DispatchSemaphore(value: 0)
-        f.readHold.value = slowRead
+        f.readHolds.value["op://Private/acme/key"] = slowRead
         f.recorder.workSession.value = (UUID(), "beta-1")
         let fromB = queue(f, Self.run(workspace: "Beta", ticketURL: "https://github.com/beta/app/issues/1"))
         f.corveil.onlyAt[fromB] = "corveil-b.example"
-        let first = Task { await f.service.tick(waitForPolls: false) }
-        #expect(await eventually { f.corveil.claimed.contains(fromB) })
-        // Released before the pass is awaited: one that waited on the read
-        // would never end otherwise.
-        f.readHold.value = nil
+        #expect(await eventually {
+            await f.service.tick(waitForPolls: false)
+            return f.corveil.claimed.contains(fromB)
+        })
+        // Released before draining: a drain would wait on the read forever.
+        f.readHolds.value = [:]
         slowRead.signal()
-        await first.value
         await f.service.drain()
     }
 
@@ -1519,6 +1538,8 @@ struct MachineDispatchServiceTests {
         await pass(f)
         // Neither the run that would start nor the one that would be
         // refused is claimed: this machine stopped taking dispatched runs.
+        // Nor is the second read: the poll stops once dispatch is off.
+        #expect(f.corveil.paths("GET").filter { $0.hasPrefix("/api/worker-runs/") }.count == 1)
         #expect(f.corveil.claims().isEmpty)
         #expect(f.recorder.calls.value.isEmpty)
         #expect(DispatchLedger(url: f.ledgerURL).entry(id) == nil)
@@ -1815,6 +1836,48 @@ struct MachineDispatchServiceTests {
         // No key to tell Corveil with, and nothing started.
         #expect(f.corveil.completions[id] == nil)
         #expect(f.recorder.calls.value.isEmpty)
+    }
+
+    @Test func aRunInFlightIsntClosedWhileItsGatewaysKeyIsStillBeingRead() async throws {
+        // crowd restarted half an hour after a run started, its completion
+        // not yet accepted. The gateway's key is an `op://` reference, read
+        // in the background: as crowd's loop runs it, the first passes come
+        // before the key, and the run isn't taken for an orphan meanwhile.
+        let f = try fixture()
+        let reference = "op://Private/acme/key"
+        for i in f.config.value.workspaces.indices {
+            f.config.value.workspaces[i].gateway = WorkspaceGateway(
+                baseURL: Self.base, customHeaders: ["x-citadel-api-key": reference])
+        }
+        f.secret.value = Self.key
+        let id = UUID().uuidString.lowercased()
+        let session = UUID()
+        f.recorder.marked.value[session] = id
+        f.corveil.runs[id] = Self.run(id)
+        f.corveil.claimed.insert(id)
+        let destination = MachineHeartbeatService.destinations(
+            in: f.config.value, resolveSecret: { _ in Self.key }).0[0]
+        try DispatchLedger(url: f.ledgerURL).upsert(DispatchLedgerEntry(
+            runID: id, state: .started, mode: "work", workspace: "Acme",
+            url: "https://github.com/acme/widgets/issues/7", requestedBy: Self.user, source: "interactive",
+            destinationID: destination.id, claimedAt: Self.t0, startedAt: Self.t0, runToken: "crv_run_TEST"))
+        f.advance(30 * 60)
+
+        let slowRead = DispatchSemaphore(value: 0)
+        f.readHolds.value[reference] = slowRead
+        await f.service.tick(waitForPolls: false)
+        await f.service.tick(waitForPolls: false)
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.state == .started)
+
+        f.readHolds.value = [:]
+        slowRead.signal()
+        #expect(await eventually {
+            await f.service.tick(waitForPolls: false)
+            return f.corveil.completions[id] != nil
+        })
+        await f.service.drain()
+        #expect((f.corveil.completions[id]?["output"] as? [String: String])?["session_id"] == session.uuidString)
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.state == .completed)
     }
 
     @Test func aClaimCorveilRefusesStartsNothing() async throws {

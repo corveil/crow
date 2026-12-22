@@ -100,9 +100,9 @@ actor MachineHeartbeatService {
     private var states: [String: DestinationStatus] = [:]
     private var signature: String?
     private var anyUnresolved = false
-    /// The `op://` reads in flight, off the heartbeat's path: a pass doesn't
-    /// wait for them.
-    private var keyReads: Task<Void, Never>?
+    /// The `op://` reads in flight, by reference, off the heartbeat's path:
+    /// a pass doesn't wait for them.
+    private var keyReads: [String: Task<Void, Never>] = [:]
     /// The over-long names last logged for each destination, so each set is
     /// logged once.
     private var loggedTooLong: [String: [String]] = [:]
@@ -211,20 +211,17 @@ actor MachineHeartbeatService {
     private func refreshDestinations(_ config: AppConfig, waitForKeys: Bool) async {
         let sig = Self.signature(config)
         var resolution = keys.destinations(in: config)
-        if !resolution.toRead.isEmpty, keyReads == nil {
-            let keys = self.keys, references = resolution.toRead
-            keyReads = Task { [weak self] in
-                await withCheckedContinuation { continuation in
-                    DispatchQueue.global(qos: .utility).async {
-                        keys.read(references)
-                        continuation.resume()
-                    }
-                }
-                await self?.keyReadsDone()
+        // Each reference in its own task: one that takes its full timeout
+        // holds up no other gateway's read.
+        for reference in resolution.toRead.sorted() where keyReads[reference] == nil {
+            let keys = self.keys
+            keyReads[reference] = Task { [weak self] in
+                await keys.readOffActor(reference)
+                await self?.keyReadDone(reference)
             }
         }
-        if waitForKeys, let reads = keyReads {
-            await reads.value
+        if waitForKeys, !keyReads.isEmpty {
+            for task in Array(keyReads.values) { await task.value }
             resolution = keys.destinations(in: config)
         }
         let resolved = resolution.list, unresolved = resolution.unresolved
@@ -248,8 +245,8 @@ actor MachineHeartbeatService {
         loggedTooLong = loggedTooLong.filter { next[$0.key] != nil }
     }
 
-    private func keyReadsDone() {
-        keyReads = nil
+    private func keyReadDone(_ reference: String) {
+        keyReads[reference] = nil
     }
 
     /// The opted-in workspaces' destinations, grouped. The second value is

@@ -44,9 +44,11 @@ and an opt-in on each machine. Both are off by default.
    gateway it serves answers 401 to it; then only that reference is read
    again, never another gateway's, the old key is used until the read
    replaces it (so that gateway keeps its backoff), and a read that fails
-   keeps the key read before. So one gateway's revoked key or a locked 1Password stops no other
-   gateway's polling. The reads run off the poller and no pass waits for
-   them: an `op read` that takes its full timeout delays no gateway's runs. A
+   keeps the key read before. So one gateway's revoked key or a locked
+   1Password stops no other gateway's polling. Each reference is read in its
+   own background task and no pass waits for the reads: an `op read` that
+   takes its full timeout delays neither another reference's read nor any
+   gateway's runs. A
    destination whose `op://` reference didn't resolve (1Password locked, say)
    is read again every 5 minutes, as the heartbeat does; `crow machine
    dispatch show` says so in `unresolved_keys` and `not_polling` meanwhile,
@@ -60,7 +62,8 @@ and an opt-in on each machine. Both are off by default.
    decision that leads to a claim reads the config and the opt-in again, as
    they are at that moment, not as they were when the poll began: a poll waits
    on Corveil (whoami, the listing, a read per run), and a workspace moved to
-   another gateway, or dispatch turned off, during those waits starts nothing.
+   another gateway, or dispatch turned off, during those waits starts nothing,
+   and the poll reads none of the rest of its runs.
    A claim Corveil refuses is logged once and tried again by the poll after 5
    minutes, then after twice as long each time, up to an hour, so a refusal
    that repeats doesn't fill the org's audit log.
@@ -249,7 +252,9 @@ machine dispatch show`) and in crowd.log.
   and is never logged or shown by `crow machine dispatch show`. An unfinished run whose Corveil destination isn't available
   (it left the config, or its `op://` key doesn't resolve, so there's no key
   to complete it with) is closed as failed here once its lease has lapsed,
-  20 minutes after the claim; Corveil fails it on its own. A completion
+  20 minutes after the claim; Corveil fails it on its own. Nothing is closed
+  this way while an `op://` key hasn't had its first read, as just after a
+  restart: the run may be that key's, and is picked up once it's read. A completion
   Corveil never accepts is sent for a day, then closed as failed here.
   A ledger that can't be read is logged and kept as
   `dispatch-runs.json.corrupt`; crowd starts a new one, so that hour's budget
