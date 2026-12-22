@@ -560,9 +560,213 @@ struct MachineHeartbeatServiceTests {
             WorkspaceGateway(baseURL: " ", customHeaders: ["x-citadel-api-key": "op://v/i/f"])))
     }
 
-    @Test func a401ReadsTheKeyAgainSoARotatedKeyIsPickedUp() async throws {
+    /// Whether `condition` comes true within about ten seconds.
+    func eventually(_ condition: () async -> Bool) async -> Bool {
+        for _ in 0..<1000 {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return await condition()
+    }
+
+    /// Acme on gateway A with a plain key, Beta on gateway B with an `op://`
+    /// key, and a heartbeat over them with the given resolver.
+    static func twoGatewayService(
+        transport: Transport, clock: Box<Date>,
+        acmeKey: String = "Bearer \(keyA)", betaKey: String = "op://Private/beta/key",
+        resolveSecret: @escaping @Sendable (String) -> String?
+    ) throws -> MachineHeartbeatService {
+        var config = AppConfig()
+        config.workspaces = [
+            WorkspaceInfo(name: "Acme", uploadSessionLogs: true, gateway: WorkspaceGateway(
+                baseURL: "https://corveil.example", customHeaders: ["x-citadel-api-key": acmeKey])),
+            WorkspaceInfo(name: "Beta", uploadSessionLogs: true, gateway: WorkspaceGateway(
+                baseURL: "https://corveil-b.example", customHeaders: ["x-citadel-api-key": betaKey])),
+        ]
+        try ExperimentFlags.startTrial(.machinesIdentity, now: Self.t0, in: &config)
+        let frozen = config
+        return MachineHeartbeatService(
+            devRoot: "/nonexistent",
+            identity: MachineIdentityStore(
+                url: FileManager.default.temporaryDirectory.appendingPathComponent("machine-\(UUID().uuidString).json"),
+                platformUUID: { nil }, log: { _ in }),
+            transport: transport, loadConfig: { _ in frozen }, resolveSecret: resolveSecret,
+            now: { clock.value }, hostFacts: { MachineHostFacts(defaultLabel: "h", os: "o", arch: "a", alwaysOn: false) },
+            agentKinds: { [] }, crowVersion: { "v" }, log: { _ in })
+    }
+
+    @Test func oneGatewaysRejectedKeyLeavesAnotherGatewaysVaultedKeyAlone() async throws {
+        // B's `op://` key is read on the first pass. Then 1Password locks
+        // and A's plain key is revoked (401): B keeps the key it read and
+        // its heartbeat, and its reference isn't read again.
+        let reads = Box(0)
+        let locked = Box(false)
+        let clock = Box(Self.t0)
+        let transport = Transport([.status(200, "{}")])
+        let service = try Self.twoGatewayService(transport: transport, clock: clock) { _ in
+            reads.value += 1
+            return locked.value ? nil : Self.keyB
+        }
+        await service.tick()
+        #expect(transport.requests(key: Self.keyB).count == 1)
+        #expect(reads.value == 1)
+
+        locked.value = true
+        transport.answer(key: Self.keyA, with: .status(
+            401, #"{"error":{"message":"invalid key","type":"authentication_error"}}"#))
+        for pass in 1...4 {
+            clock.value = Self.t0.addingTimeInterval(MachineHeartbeat.interval * Double(pass))
+            await service.tick()
+        }
+        #expect(transport.requests(key: Self.keyB).count == 5)
+        #expect(reads.value == 1)
+    }
+
+    /// Whether B's key is an `op://` reference too, read while A's (which
+    /// sorts first) waits.
+    @Test(arguments: [false, true])
+    func aKeyReadThatTakesLongHoldsUpNoHeartbeat(betaVaulted: Bool) async throws {
+        // A's `op://` read doesn't return (1Password locked, `op read`
+        // waiting out its timeout); B, with a plain key or its own `op://`
+        // key, is sent meanwhile, as crowd's loop runs it.
+        let slowRead = DispatchSemaphore(value: 0)
+        let clock = Box(Self.t0)
+        let transport = Transport([.status(200, "{}")])
+        let service = try Self.twoGatewayService(
+            transport: transport, clock: clock, acmeKey: "op://Private/acme/key",
+            betaKey: betaVaulted ? "op://Private/beta/key" : "Bearer \(Self.keyB)"
+        ) { reference in
+            guard reference == "op://Private/beta/key" else {
+                slowRead.wait()
+                return nil
+            }
+            return Self.keyB
+        }
+        #expect(await eventually {
+            _ = await service.tick(waitForKeys: false)
+            return transport.requests(key: Self.keyB).count == 1
+        })
+        // Released before the test ends: the read's thread waits otherwise.
+        slowRead.signal()
+    }
+
+    @Test func aRejectedKeyIsReadAgainAndNoOtherIs() {
+        // Two references read once. A 401 to one key has that reference
+        // read again, never the other. The rejected key is used until a read
+        // replaces it (its gateway keeps its backoff); a read that fails is
+        // tried again after the retry wait, and one that returns the same
+        // key isn't read again until the next 401.
+        let clock = Box(Self.t0)
+        let reads = Box<[String]>([])
+        let vault = Box<[String: String?]>([
+            "op://Private/acme/key": Self.keyA, "op://Private/beta/key": Self.keyB,
+        ])
+        let keys = GatewayKeys(resolve: { ref in
+            reads.value.append(ref)
+            return vault.value[ref] ?? nil
+        }, now: { clock.value })
+        var config = AppConfig()
+        config.workspaces = [
+            WorkspaceInfo(name: "Acme", uploadSessionLogs: true, gateway: WorkspaceGateway(
+                baseURL: "https://corveil.example", customHeaders: ["x-citadel-api-key": "op://Private/acme/key"])),
+            WorkspaceInfo(name: "Beta", uploadSessionLogs: true, gateway: WorkspaceGateway(
+                baseURL: "https://corveil-b.example", customHeaders: ["x-citadel-api-key": "op://Private/beta/key"])),
+        ]
+        var resolution = keys.destinations(in: config)
+        #expect(resolution.list.isEmpty)
+        #expect(!resolution.unresolved)
+        keys.read(resolution.toRead)
+        resolution = keys.destinations(in: config)
+        #expect(resolution.list.map(\.apiKey) == [Self.keyB, Self.keyA])
+        #expect(resolution.toRead.isEmpty)
+
+        // 1Password locks; A's key is rejected.
+        vault.value = [:]
+        keys.reject(Self.keyA)
+        resolution = keys.destinations(in: config)
+        #expect(resolution.toRead == ["op://Private/acme/key"])
+        reads.value = []
+        keys.read(resolution.toRead)
+        #expect(reads.value == ["op://Private/acme/key"])
+        resolution = keys.destinations(in: config)
+        #expect(resolution.list.map(\.apiKey) == [Self.keyB, Self.keyA])
+        #expect(!resolution.unresolved)
+        #expect(resolution.toRead.isEmpty)
+
+        // Read again once the retry wait is over; the same key back stops
+        // the reads until the next 401.
+        clock.value = Self.t0.addingTimeInterval(MachineHeartbeatService.unresolvedRetry)
+        vault.value = ["op://Private/acme/key": Self.keyA]
+        resolution = keys.destinations(in: config)
+        #expect(resolution.toRead == ["op://Private/acme/key"])
+        keys.read(resolution.toRead)
+        resolution = keys.destinations(in: config)
+        #expect(resolution.toRead.isEmpty)
+
+        // Rotated in the vault: the next 401 picks the new key up.
+        vault.value = ["op://Private/acme/key": "sk-citadel-TESTTESTTEST-new"]
+        keys.reject(Self.keyA)
+        keys.read(keys.destinations(in: config).toRead)
+        resolution = keys.destinations(in: config)
+        #expect(resolution.list.map(\.apiKey) == [Self.keyB, "sk-citadel-TESTTESTTEST-new"])
+        #expect(resolution.toRead.isEmpty)
+        #expect(!resolution.unresolved)
+
+        // A reference never read that fails counts as unresolved.
+        config.workspaces.append(WorkspaceInfo(
+            name: "Gamma", uploadSessionLogs: true, gateway: WorkspaceGateway(
+                baseURL: "https://corveil-c.example",
+                customHeaders: ["x-citadel-api-key": "op://Private/gamma/key"])))
+        keys.read(keys.destinations(in: config).toRead)
+        resolution = keys.destinations(in: config)
+        #expect(resolution.unresolved)
+        #expect(resolution.list.count == 2)
+    }
+
+    @Test func aRejectedKeyIsMatchedWhicheverFormTheVaultHolds() {
+        // The vault holds `Bearer sk-…`; the destination carries the bare
+        // key, and that's what a 401 rejects.
+        let keys = GatewayKeys(resolve: { _ in "Bearer \(Self.keyA)" }, now: { Self.t0 })
+        var config = AppConfig()
+        config.workspaces = [WorkspaceInfo(name: "Acme", uploadSessionLogs: true, gateway: WorkspaceGateway(
+            baseURL: "https://corveil.example", customHeaders: ["x-citadel-api-key": "op://Private/acme/key"]))]
+        keys.read(keys.destinations(in: config).toRead)
+        let resolution = keys.destinations(in: config)
+        #expect(resolution.list.map(\.apiKey) == [Self.keyA])
+        keys.reject(Self.keyA)
+        #expect(keys.destinations(in: config).toRead == ["op://Private/acme/key"])
+    }
+
+    @Test func aRejectedKeyKeepsItsGatewaysBackoffWhileItIsReadAgain() async throws {
+        // As crowd's loop runs it, not waiting for reads: after a 401 the key
+        // is read again in the background and used meanwhile, so the gateway
+        // keeps its backoff. A vault that still holds the revoked key doesn't
+        // have the gateway sent to on the next pass as if it were new.
         let calls = Box(0)
-        let vault = Box("sk-citadel-TESTTESTTEST-old")
+        let clock = Box(Self.t0)
+        let transport = Transport([.status(401, #"{"error":{"message":"invalid key","type":"authentication_error"}}"#)])
+        let service = try Self.vaultedService(transport: transport, clock: clock) { _ in
+            calls.value += 1
+            return "sk-citadel-TESTTESTTEST-old"
+        }
+        await service.tick()
+        #expect(transport.requests.count == 1)
+
+        clock.value = Self.t0.addingTimeInterval(30)
+        _ = await service.tick(waitForKeys: false)
+        #expect(await eventually { calls.value == 2 })
+        _ = await service.tick(waitForKeys: false)
+        _ = await service.tick(waitForKeys: false)
+        #expect(transport.requests.count == 1)
+        #expect(calls.value == 2)
+    }
+
+    /// The vault item's form: a bare key, or one with its `Bearer ` scheme,
+    /// as a Corveil gateway stores it.
+    @Test(arguments: ["", "Bearer "])
+    func a401ReadsTheKeyAgainSoARotatedKeyIsPickedUp(stored scheme: String) async throws {
+        let calls = Box(0)
+        let vault = Box(scheme + "sk-citadel-TESTTESTTEST-old")
         let clock = Box(Self.t0)
         let unauthorized = Transport.Answer.status(401, #"{"error":{"message":"invalid key","type":"authentication_error"}}"#)
         let transport = Transport([unauthorized])
@@ -584,7 +788,7 @@ struct MachineHeartbeatServiceTests {
 
         // Rotated in the vault behind the same reference, so the config never
         // changes. The old key's next 401 has the new one read and used.
-        vault.value = "sk-citadel-TESTTESTTEST-new"
+        vault.value = scheme + "sk-citadel-TESTTESTTEST-new"
         transport.script([unauthorized, .status(200, "{}")])
         clock.value = Self.t0.addingTimeInterval(60)
         await service.tick()
@@ -686,6 +890,464 @@ struct MachineHeartbeatServiceTests {
         await #expect(throws: (any Error).self) {
             _ = try await handlers["machine-set-label"]!(["label": .int(3)])
         }
+    }
+
+    // MARK: Dispatch (crow#1824)
+
+    @Test func theHeartbeatSaysWhetherThisMachineTakesDispatchOnlyWhileItsFlagIsOn() async throws {
+        let f = try fixture()
+        try f.identity.setDispatch(MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme", "RadiusMethod"], kinds: [.review, .work]))
+        await f.service.tick()
+        // machines.dispatch off: no dispatch block at all.
+        for body in try f.bodies() {
+            #expect((body["capabilities"] as? [String: Any])?["dispatch"] == nil)
+        }
+
+        var config = f.config.value
+        try ExperimentFlags.startTrial(.machinesDispatch, now: f.clock.value, in: &config)
+        f.config.value = config
+        f.advance(MachineHeartbeat.interval)
+        let before = f.transport.requests.count
+        await f.service.tick()
+        let bodies = try Array(f.bodies().dropFirst(before))
+        #expect(bodies.count == 2)
+        let adverts = bodies.compactMap { ($0["capabilities"] as? [String: Any])?["dispatch"] as? [String: Any] }
+        #expect(adverts.count == 2)
+        // Each destination hears only about its own opted-in workspaces.
+        let workspaces = Set(adverts.map { ($0["workspaces"] as? [String]) ?? [] })
+        #expect(workspaces == [["RadiusMethod"], ["Acme"]])
+        #expect(adverts.allSatisfy { $0["enabled"] as? Bool == true && $0["kinds"] as? [String] == ["review", "work"] })
+
+        // Disabled: the block says so and names nothing.
+        try f.identity.setDispatch(MachineDispatchSettings(enabled: false, workspaces: ["Acme"], kinds: [.work]))
+        f.advance(MachineHeartbeat.interval)
+        let mark = f.transport.requests.count
+        await f.service.tick()
+        for body in try f.bodies().dropFirst(mark) {
+            let advert = try #require((body["capabilities"] as? [String: Any])?["dispatch"] as? [String: Any])
+            #expect(advert["enabled"] as? Bool == false)
+            #expect(advert["workspaces"] as? [String] == [])
+        }
+    }
+
+    @Test func dispatchSetEnablesValidatesAndDisables() async throws {
+        let f = try fixture(flagOn: false)
+        let config = f.config
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value }, resolveSecret: { _ in nil }, defaultLabel: { "studio" })
+        var out = try await handlers["machine-dispatch-get"]!([:])
+        #expect(out["enabled"] == .bool(false))
+        #expect(out["settings"] == .null)
+        #expect(out["active"] == .bool(false))
+        #expect(out["idle_reason"] == .string("machines.dispatch is off"))
+
+        out = try await handlers["machine-dispatch-set"]!([
+            "enabled": .bool(true), "workspaces": .string("Acme, Corveil"), "kinds": .array([.string("review")]),
+            "per_hour": .int(3),
+        ])
+        #expect(out["enabled"] == .bool(true))
+        let settings = try #require(f.identity.current().dispatch)
+        #expect(settings.workspaces == ["Acme", "Corveil"])
+        #expect(settings.kinds == [.review])
+        #expect(settings.perHour == 3)
+        #expect(settings.maxConcurrent == MachineDispatchSettings.defaultMaxConcurrent)
+        // The flags are off: enabling says so.
+        #expect(out["warning"]?.stringValue?.contains("crow flag on machines.dispatch") == true)
+
+        // A workspace this machine doesn't have, or an unknown kind, is refused.
+        await #expect(throws: (any Error).self) {
+            _ = try await handlers["machine-dispatch-set"]!([
+                "enabled": .bool(true), "workspaces": .string("Nope"), "kinds": .string("work"),
+            ])
+        }
+        await #expect(throws: (any Error).self) {
+            _ = try await handlers["machine-dispatch-set"]!([
+                "enabled": .bool(true), "workspaces": .string("Acme"), "kinds": .string("deploy"),
+            ])
+        }
+        #expect(f.identity.current().dispatch == settings)
+
+        // Disable keeps the lists for the next enable.
+        out = try await handlers["machine-dispatch-set"]!(["enabled": .bool(false)])
+        #expect(out["enabled"] == .bool(false))
+        #expect(f.identity.current().dispatch?.workspaces == ["Acme", "Corveil"])
+        out = try await handlers["machine-dispatch-set"]!(["enabled": .bool(true)])
+        #expect(f.identity.current().dispatch?.enabled == true)
+        #expect(f.identity.current().dispatch?.kinds == [.review])
+        #expect(!"\(out)".contains("TESTTESTTEST"))
+    }
+
+    @Test func dispatchSendQueuesARunForAMachineByLabel() async throws {
+        let f = try fixture(flagOn: false, answers: [
+            .status(200, #"{"machines":[{"id":"m1","machine_uid":"AAAA0000-0000-4000-8000-000000000001","label":"Studio","online":true,"capabilities":{"workspaces":["Acme"],"agent_kinds":["codex"]}}]}"#),
+            .status(201, #"{"run_id":"0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10","status":"queued","target":"AAAA0000-0000-4000-8000-000000000001"}"#),
+        ])
+        let config = f.config
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value }, resolveSecret: { _ in nil })
+        let out = try await handlers["dispatch-send"]!([
+            "workspace": .string("Acme"), "host": .string("studio"),
+            "url": .string("https://github.com/acme/widgets/pull/3"),
+        ])
+        #expect(out["run_id"] == .string("0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10"))
+        let requests = f.transport.requests
+        #expect(requests.map { $0.url?.path } == ["/api/crow/machines", "/api/crow/dispatch"])
+        // Acme's own key, the label resolved to the machine id, the URL as a PR.
+        #expect(requests[1].value(forHTTPHeaderField: "Authorization") == "Bearer \(Self.keyB)")
+        let body = try #require(try JSONSerialization.jsonObject(with: requests[1].httpBody ?? Data()) as? [String: Any])
+        #expect(body["target"] as? String == "AAAA0000-0000-4000-8000-000000000001")
+        #expect(body["mode"] as? String == "review")
+        #expect(body["pr_url"] as? String == "https://github.com/acme/widgets/pull/3")
+        #expect(body["ticket_url"] == nil)
+        #expect(body["autonomy"] == nil)
+
+        await #expect(throws: (any Error).self) {
+            _ = try await handlers["dispatch-send"]!(["workspace": .string("Acme")])
+        }
+    }
+
+    @Test func dispatchSendRefusesAnAutonomyItCantSendAndTakesAPromptWithARepoAsWork() async throws {
+        let f = try fixture(flagOn: false, answers: [
+            .status(201, #"{"run_id":"0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10","status":"queued","target":"auto"}"#),
+        ])
+        let config = f.config
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value }, resolveSecret: { _ in nil })
+        let refused: [[String: JSONValue]] = [
+            // Not a mode the receiver knows.
+            ["url": .string("https://github.com/acme/widgets/issues/3"), "autonomy": .string("fullstop")],
+            // Not a work session.
+            ["url": .string("https://github.com/acme/widgets/pull/3"), "autonomy": .string("full-stop")],
+            ["prompt": .string("Say hello."), "autonomy": .string("full-send")],
+            // A repo without a prompt.
+            ["url": .string("https://github.com/acme/widgets/issues/3"), "repo": .string("acme/widgets")],
+        ]
+        for extra in refused {
+            await #expect(throws: (any Error).self) {
+                _ = try await handlers["dispatch-send"]!(extra.merging(["workspace": .string("Acme")]) { $1 })
+            }
+        }
+        #expect(f.transport.requests.isEmpty)
+
+        _ = try await handlers["dispatch-send"]!([
+            "workspace": .string("Acme"), "prompt": .string("Fix the flaky test"), "repo": .string("acme/widgets"),
+            "autonomy": .string("full-send"),
+        ])
+        let body = try #require(
+            try JSONSerialization.jsonObject(with: f.transport.requests.last?.httpBody ?? Data()) as? [String: Any])
+        #expect(body["mode"] as? String == "work")
+        #expect(body["repo"] as? String == "acme/widgets")
+        #expect(body["autonomy"] as? String == "full-send")
+    }
+
+    /// `crow machines list`'s machine, registered as Crow mints its id: uppercase.
+    static let studio = #"{"machines":[{"id":"7c1e2d3f-0000-4000-8000-0000000000aa","machine_uid":"AAAA0000-0000-4000-8000-000000000001","label":"Studio","online":true}]}"#
+
+    @Test(arguments: [
+        "AAAA0000-0000-4000-8000-000000000001", "aaaa0000-0000-4000-8000-000000000001",
+        "7C1E2D3F-0000-4000-8000-0000000000AA",
+    ])
+    func dispatchSendFindsAMachineByIdInAnyCaseAndSendsItAsRegistered(host: String) async throws {
+        let f = try fixture(flagOn: false, answers: [
+            .status(200, Self.studio),
+            .status(201, #"{"run_id":"0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10","status":"queued"}"#),
+        ])
+        let config = f.config
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value }, resolveSecret: { _ in nil })
+        _ = try await handlers["dispatch-send"]!([
+            "workspace": .string("Acme"), "host": .string(host), "url": .string("https://github.com/acme/widgets/issues/3"),
+        ])
+        let requests = f.transport.requests
+        #expect(requests.map { $0.url?.path } == ["/api/crow/machines", "/api/crow/dispatch"])
+        let body = try #require(try JSONSerialization.jsonObject(with: requests[1].httpBody ?? Data()) as? [String: Any])
+        // Corveil matches the id by exact text: it goes as registered.
+        #expect(body["target"] as? String == "AAAA0000-0000-4000-8000-000000000001")
+    }
+
+    @Test func dispatchSendRefusesAnIdNoMachineOnTheGatewayHas() async throws {
+        let f = try fixture(flagOn: false, answers: [.status(200, Self.studio)])
+        let config = f.config
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value }, resolveSecret: { _ in nil })
+        do {
+            _ = try await handlers["dispatch-send"]!([
+                "workspace": .string("Acme"), "host": .string("BBBB0000-0000-4000-8000-000000000002"),
+                "url": .string("https://github.com/acme/widgets/issues/3"),
+            ])
+            Issue.record("an unknown machine id should have been refused")
+        } catch {
+            #expect(error.localizedDescription.contains(
+                "no machine with id BBBB0000-0000-4000-8000-000000000002 is registered on workspace Acme's"))
+        }
+        // Nothing was queued.
+        #expect(f.transport.requests.map { $0.url?.path } == ["/api/crow/machines"])
+    }
+
+    /// Beta, another org's workspace on key B, in a gateway state that
+    /// leaves only key A's destination, and what the refusal says.
+    static let unusableBeta: [(gateway: WorkspaceGateway?, upload: Bool, reason: String)] = [
+        (WorkspaceGateway(baseURL: "https://corveil.example",
+                          customHeaders: ["x-citadel-api-key": "op://Private/beta/key"]), true, "op://"),
+        (gateway("https://corveil.example", key: keyB), false, "session-log upload"),
+        (nil, true, "has no Corveil gateway"),
+    ]
+
+    @Test(arguments: 0..<unusableBeta.count)
+    func dispatchSendNeverUsesAnotherWorkspacesGateway(index: Int) async throws {
+        let f = try fixture(flagOn: false, answers: [
+            .status(201, #"{"run_id":"0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10","status":"queued","target":"auto"}"#),
+        ])
+        // Key A's gateway is the only destination left.
+        let beta = Self.unusableBeta[index]
+        f.config.value.workspaces = [
+            WorkspaceInfo(name: "RadiusMethod", uploadSessionLogs: true,
+                          gateway: Self.gateway("https://corveil.example", key: Self.keyA)),
+            WorkspaceInfo(name: "Beta", uploadSessionLogs: beta.upload, gateway: beta.gateway),
+        ]
+        let config = f.config
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value }, resolveSecret: { _ in nil })
+        for workspace in ["Beta", "Nope"] {
+            do {
+                _ = try await handlers["dispatch-send"]!([
+                    "workspace": .string(workspace), "prompt": .string("BETA SECRET"),
+                ])
+                Issue.record("dispatch-send for \(workspace) should have been refused")
+            } catch {
+                let message = error.localizedDescription
+                #expect(message.contains("Nothing was sent"), "\(message)")
+                #expect(message.contains(workspace == "Beta" ? beta.reason : "isn't configured on this machine"),
+                        "\(message)")
+            }
+        }
+        // Nothing reached key A's gateway.
+        #expect(f.transport.requests.isEmpty)
+
+        // The workspace on key A still goes through key A, under its configured name.
+        _ = try await handlers["dispatch-send"]!(["workspace": .string("radiusmethod"), "prompt": .string("Hello")])
+        let request = try #require(f.transport.requests.last)
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer \(Self.keyA)")
+        let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
+        #expect(body["workspace"] as? String == "RadiusMethod")
+    }
+
+    @Test func dispatchGetAsksTheNextGatewayWhenOneDoesntAnswer() async throws {
+        // Two destinations (keys A and B). Whichever is asked first, one
+        // that doesn't answer must not hide the run the other holds.
+        let run = #"{"id":"0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10","status":"succeeded","output":{"session_id":"S1"}}"#
+        for (down, up) in [(Self.keyA, Self.keyB), (Self.keyB, Self.keyA)] {
+            let f = try fixture(flagOn: false)
+            f.transport.answer(key: down, with: .failure(.timedOut))
+            f.transport.answer(key: up, with: .status(200, run))
+            let config = f.config
+            let handlers = makeMachineDispatchHandlers(
+                identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+                loadConfig: { _ in config.value }, resolveSecret: { _ in nil })
+            let out = try await handlers["dispatch-get"]!(["run_id": .string("0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10")])
+            #expect(out["status"] == .string("succeeded"))
+            #expect(f.transport.requests(key: up).count == 1)
+        }
+
+        // Every gateway down: the error says so.
+        let f = try fixture(flagOn: false, answers: [.failure(.timedOut)])
+        let config = f.config
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value }, resolveSecret: { _ in nil })
+        await #expect(throws: (any Error).self) {
+            _ = try await handlers["dispatch-get"]!(["run_id": .string("0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10")])
+        }
+        #expect(f.transport.requests.count == 2)
+    }
+
+    @Test func dispatchGetReadsAnOpKeyOnceEveryFewMinutesNotOnEveryCall() async throws {
+        // `crow dispatch` asks every 5 s while it waits: 15 minutes of that.
+        let run = #"{"id":"0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10","status":"running"}"#
+        let f = try fixture(flagOn: false, answers: [.status(200, run)])
+        for i in f.config.value.workspaces.indices where f.config.value.workspaces[i].name == "Acme" {
+            f.config.value.workspaces[i].gateway = WorkspaceGateway(
+                baseURL: "https://corveil.example", customHeaders: ["x-citadel-api-key": "op://Private/corveil/key"])
+        }
+        let config = f.config
+        let reads = Box(0)
+        let clock = Box(Date(timeIntervalSince1970: 1_800_000_000))
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value },
+            resolveSecret: { ref in
+                reads.value += 1
+                return ref.hasPrefix("op://") ? Self.keyB : nil
+            },
+            now: { clock.value })
+        for _ in 0..<180 {
+            _ = try await handlers["dispatch-get"]!(["run_id": .string("0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10")])
+            clock.value = clock.value.addingTimeInterval(5)
+        }
+        // Read at 0, 5 and 10 minutes.
+        #expect(reads.value == 3)
+    }
+
+    /// Acme (key B, plain) as the fixture has it, plus Beta and Gamma on
+    /// other gateways, each with its own `op://` key.
+    static func addVaultedGateways(_ f: Fixture) {
+        for (name, host) in [("Beta", "corveil-b"), ("Gamma", "corveil-c")] {
+            f.config.value.workspaces.append(WorkspaceInfo(
+                name: name, uploadSessionLogs: true,
+                gateway: WorkspaceGateway(baseURL: "https://\(host).example",
+                                          customHeaders: ["x-citadel-api-key": "op://Private/\(name.lowercased())/key"])))
+        }
+    }
+
+    @Test func dispatchSendReadsOnlyItsOwnWorkspacesKey() async throws {
+        // Another org's `op://` reference, slow or locked, can't hold a send
+        // up: it isn't read at all.
+        let f = try fixture(flagOn: false, answers: [
+            .status(201, #"{"run_id":"0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10","status":"queued","target":"auto"}"#),
+        ])
+        Self.addVaultedGateways(f)
+        let config = f.config
+        let reads = Box<[String]>([])
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value },
+            resolveSecret: { ref in
+                reads.value.append(ref)
+                return "sk-citadel-TESTTESTTEST-\(ref.count)"
+            })
+        _ = try await handlers["dispatch-send"]!(["workspace": .string("Acme"), "prompt": .string("Hello")])
+        #expect(reads.value.isEmpty)
+        #expect(f.transport.requests.last?.url?.host == "corveil.example")
+
+        _ = try await handlers["dispatch-send"]!(["workspace": .string("Beta"), "prompt": .string("Hello")])
+        #expect(reads.value == ["op://Private/beta/key"])
+        #expect(f.transport.requests.last?.url?.host == "corveil-b.example")
+    }
+
+    @Test func dispatchGetGivenTheRunsGatewayAsksOnlyItAndReadsNoOtherKey() async throws {
+        let run = #"{"id":"0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10","status":"running"}"#
+        let f = try fixture(flagOn: false, answers: [.status(200, run)])
+        Self.addVaultedGateways(f)
+        let config = f.config
+        let reads = Box<[String]>([])
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value },
+            resolveSecret: { ref in
+                reads.value.append(ref)
+                return nil
+            })
+        let out = try await handlers["dispatch-get"]!([
+            "run_id": .string("0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10"), "base_url": .string("https://corveil.example"),
+        ])
+        #expect(out["status"] == .string("running"))
+        #expect(out["base_url"] == .string("https://corveil.example"))
+        #expect(reads.value.isEmpty)
+        #expect(Set(f.transport.requests.compactMap { $0.url?.host }) == ["corveil.example"])
+    }
+
+    @Test func dispatchGetDoesntWaitForAnotherGatewaysKey() async throws {
+        // No gateway named (`crow dispatch-status`): every gateway is asked,
+        // each in its own task. Beta's `op read` doesn't return (1Password
+        // locked); the run on Acme's gateway is reported meanwhile.
+        let run = #"{"id":"0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10","status":"succeeded","output":{"session_id":"S1"}}"#
+        let f = try fixture(flagOn: false, answers: [.status(404, #"{"error":{"message":"not found"}}"#)])
+        f.transport.answer(key: Self.keyB, with: .status(200, run))
+        Self.addVaultedGateways(f)
+        let config = f.config
+        let locked = DispatchSemaphore(value: 0)
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value },
+            resolveSecret: { ref in
+                if ref == "op://Private/beta/key" { locked.wait() }
+                return nil
+            })
+        let answer = Box<[String: JSONValue]?>(nil)
+        let get = Task {
+            answer.value = try await handlers["dispatch-get"]!(["run_id": .string("0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10")])
+        }
+        #expect(await eventually { answer.value != nil })
+        #expect(answer.value?["status"] == .string("succeeded"))
+        // Released before the call is awaited: one that waited on the read
+        // would never end otherwise.
+        locked.signal()
+        _ = try await get.value
+    }
+
+    @Test func machinesListReadsEachGatewaysKeyInItsOwnTask() async throws {
+        // Beta's and Gamma's reads each wait (up to 5 s) for the other to
+        // start: read one after another, the first would give up.
+        let f = try fixture(flagOn: false, answers: [.status(200, Self.studio)])
+        Self.addVaultedGateways(f)
+        let config = f.config
+        let arrived = Box(0)
+        let arriving = NSLock()
+        let together = DispatchSemaphore(value: 0)
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value },
+            resolveSecret: { ref in
+                let count = arriving.withLock {
+                    arrived.value += 1
+                    return arrived.value
+                }
+                if count == 2 { together.signal(); together.signal() }
+                guard together.wait(timeout: .now() + 5) == .success else { return nil }
+                return "sk-citadel-TESTTESTTEST-\(ref.dropFirst(13).prefix(4))"
+            })
+        let out = try await handlers["machines-list"]!([:])
+        let bases = Set((out["machines"]?.arrayValue ?? []).compactMap { $0.objectValue?["base_url"]?.stringValue })
+        #expect(bases == ["https://corveil.example", "https://corveil-b.example", "https://corveil-c.example"])
+        #expect(out["warning"] == nil)
+    }
+
+    @Test func enablingDispatchReadsNoKey() async throws {
+        let f = try fixture(flagOn: false)
+        Self.addVaultedGateways(f)
+        let config = f.config
+        let reads = Box(0)
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value },
+            resolveSecret: { _ in
+                reads.value += 1
+                return nil
+            })
+        let out = try await handlers["machine-dispatch-set"]!([
+            "enabled": .bool(true), "workspaces": .string("Acme,Beta"), "kinds": .string("work"),
+        ])
+        #expect(out["enabled"] == .bool(true))
+        #expect(reads.value == 0)
+        // Beta uploads to a gateway with a key: no warning that it doesn't.
+        #expect(out["warning"]?.stringValue?.contains("doesn't upload session logs") != true)
+    }
+
+    @Test func aFailedOpReadIsTriedAgainAfterAMinute() {
+        let reads = Box(0)
+        let unlocked = Box(false)
+        let clock = Box(Date(timeIntervalSince1970: 1_800_000_000))
+        let cache = DispatchSecretCache(resolve: { _ in
+            reads.value += 1
+            return unlocked.value ? "sk-citadel-TESTTESTTEST-A" : nil
+        }, now: { clock.value })
+        #expect(cache.resolveSecret("op://Private/corveil/key") == nil)
+        unlocked.value = true  // 1Password unlocked
+        clock.value = clock.value.addingTimeInterval(30)
+        #expect(cache.resolveSecret("op://Private/corveil/key") == nil)
+        clock.value = clock.value.addingTimeInterval(30)
+        #expect(cache.resolveSecret("op://Private/corveil/key") == "sk-citadel-TESTTESTTEST-A")
+        #expect(reads.value == 2)
+        // Another reference is read on its own.
+        #expect(cache.resolveSecret("op://Private/other/key") == "sk-citadel-TESTTESTTEST-A")
+        #expect(reads.value == 3)
     }
 
     // MARK: Uploads

@@ -99,6 +99,40 @@ struct MachineIdentityStoreTests {
         #expect(store(url, platform: platformUUID).current().label == nil)
     }
 
+    @Test func dispatchOptInIsStoredBesideTheIdAndABadBlockReadsAsNone() throws {
+        // crow#1824: `crow machine dispatch enable` writes into machine.json.
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let s = store(url, platform: platformUUID)
+        let id = s.current().machineID
+        let settings = MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme"], kinds: [.work, .review], maxConcurrent: 3, perHour: 4,
+            requireApproval: true)
+        try s.setDispatch(settings)
+        let reread = store(url, platform: platformUUID).current()
+        #expect(reread.dispatch == settings)
+        #expect(reread.machineID == id)
+
+        // A dispatch block of the wrong shape never makes the file unreadable
+        // (which would mint a new id): it reads as no opt-in.
+        var object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        object["dispatch"] = "garbage"
+        try JSONSerialization.data(withJSONObject: object).write(to: url)
+        let tolerant = store(url, platform: platformUUID).current()
+        #expect(tolerant.machineID == id)
+        #expect(tolerant.dispatch == nil)
+
+        // A bad field inside the block falls back to its default.
+        object["dispatch"] = ["enabled": true, "workspaces": ["Acme"], "kinds": ["work", "deploy"], "per_hour": "x"]
+        try JSONSerialization.data(withJSONObject: object).write(to: url)
+        let partial = try #require(store(url, platform: platformUUID).current().dispatch)
+        #expect(partial.kinds == [.work])
+        #expect(partial.perHour == MachineDispatchSettings.defaultPerHour)
+
+        try s.setDispatch(nil)
+        #expect(store(url, platform: platformUUID).current().dispatch == nil)
+    }
+
     @Test func defaultURLIsScratchUnderTests() {
         // ADR 0012: a test process never touches the live Application Support.
         #expect(MachineIdentityStore.defaultURL.path.contains("crow-test-appsupport-"))

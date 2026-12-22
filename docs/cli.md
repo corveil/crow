@@ -73,7 +73,9 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow defaults get`](#crow-defaults-get) | Show the current workspace and automation defaults |
 | [`crow defaults set`](#crow-defaults-set) | Change workspace and automation defaults |
 | [`crow delete-session`](#crow-delete-session) | Delete a session |
+| [`crow dispatch`](#crow-dispatch) | Send a session to another of your machines through Corveil |
 | [`crow dispatch-log`](#crow-dispatch-log) | List recent deterministic dispatches (start-work runs), newest first |
+| [`crow dispatch-status`](#crow-dispatch-status) | Show a dispatched run's state, and its session once started |
 | [`crow edit-link`](#crow-edit-link) | Edit a link's label, URL, type, pin or visibility in place |
 | [`crow explore-issue`](#crow-explore-issue) | Start exploring a ticket (types /crow-workspace --explore into the Manager) |
 | [`crow find-session`](#crow-find-session) | Find the Crow session that ran an agent conversation |
@@ -130,9 +132,17 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow logsync get`](#crow-logsync-get) | Show the session-log collector behavior knobs |
 | [`crow logsync set`](#crow-logsync-set) | Change session-log upload behavior knobs |
 | [`crow machine`](#crow-machine) | This machine's identity: its machine id, its label and its Corveil heartbeat |
+| [`crow machine dispatch`](#crow-machine-dispatch) | Whether this machine takes sessions sent from your other machines through Corveil |
+| [`crow machine dispatch approve`](#crow-machine-dispatch-approve) | Approve a dispatched run waiting in the Inbox: claim it and start its session |
+| [`crow machine dispatch decline`](#crow-machine-dispatch-decline) | Decline a dispatched run waiting in the Inbox: it fails with "declined by the operator" |
+| [`crow machine dispatch disable`](#crow-machine-dispatch-disable) | Stop taking dispatched sessions (the allowlists are kept for the next enable) |
+| [`crow machine dispatch enable`](#crow-machine-dispatch-enable) | Let this machine take dispatched sessions for some workspaces and kinds |
+| [`crow machine dispatch show`](#crow-machine-dispatch-show) | Show the opt-in, the poller's state, runs waiting for approval and recent runs |
 | [`crow machine fleet-preview`](#crow-machine-fleet-preview) | Print exactly what the next live-state push to Corveil would send, without sending it |
 | [`crow machine label`](#crow-machine-label) | Name this machine in Corveil, or go back to the host name |
 | [`crow machine show`](#crow-machine-show) | Show the machine id, the label and each heartbeat destination's last result |
+| [`crow machines`](#crow-machines) | Your machines registered in Corveil |
+| [`crow machines list`](#crow-machines-list) | List your registered machines: online, workspaces, agents and whether each takes dispatch |
 | [`crow mark-in-review`](#crow-mark-in-review) | Move a session to In Review |
 | [`crow mark-issue-done`](#crow-mark-issue-done) | Close the session's linked issue and complete the session |
 | [`crow mark-session-visited`](#crow-mark-session-visited) | Record that a session was opened (clears an SDK session's unseen_completion) |
@@ -1363,6 +1373,32 @@ crow delete-session --session <session>
 
 ---
 
+## `crow dispatch`
+
+Send a session to another of your machines through Corveil.
+
+```
+crow dispatch [--host <host>] --workspace <workspace> [--url <url>] [--prompt <prompt>] [--repo <repo>] [--mode <mode>] [--agent <agent>] [--autonomy <autonomy>] [--expires-in <expires-in>] [--no-wait] [--wait-seconds <wait-seconds>]
+```
+
+Queues a crow-session run in Corveil for the machine --host names (its machine id or label, or auto for any of your machines that has the workspace and is online), then waits for that machine to start it and prints the session id. --url takes an issue (work, explore) or a pull request (review); --prompt starts a Manager, or with --repo a ticketless work session on that repo (the receiving machine needs the threads.children trial on). --mode defaults from the URL. --autonomy (full-send or full-stop) is for work sessions; a mode the machine couldn't put in force comes back as output.autonomy_error, and a session whose agent didn't start or a Manager that didn't get its prompt as output.start_warning, both printed as a warning. The run goes only through --workspace's own Corveil gateway, so the workspace must be configured here. The receiving machine checks the run against its own allowlist (crow machine dispatch enable). Local-only.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--host` | `<host>` | no | Machine id or label, or auto. Default: `auto`. |
+| `--workspace` | `<workspace>` | yes | The workspace the session runs in |
+| `--url` | `<url>` | no | An issue or pull request URL |
+| `--prompt` | `<prompt>` | no | A Manager's first message |
+| `--repo` | `<repo>` | no | The repository a prompt is for (owner/repo) |
+| `--mode` | `<mode>` | no | work, explore, review or manager |
+| `--agent` | `<agent>` | no | The agent kind (manager runs only) |
+| `--autonomy` | `<autonomy>` | no | full-send or full-stop for a work session |
+| `--expires-in` | `<expires-in>` | no | How long the run may wait: seconds or a duration (24h) |
+| `--no-wait` | — | no | Print the queued run and return without waiting |
+| `--wait-seconds` | `<wait-seconds>` | no | How long to wait for the session (default 900). Default: `900`. |
+
+---
+
 ## `crow dispatch-log`
 
 List recent deterministic dispatches (start-work runs), newest first.
@@ -1376,6 +1412,22 @@ Each entry is one URL that the board, crow:auto / crow:explore, Scratch or MCP s
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--limit` | `<limit>` | no | At most this many entries (default all, up to 200) |
+
+---
+
+## `crow dispatch-status`
+
+Show a dispatched run's state, and its session once started.
+
+```
+crow dispatch-status <run-id>
+```
+
+Prints {run_id, status, output, error, worker_id, expires_at, base_url}. output carries session_id, machine_uid and session_name once the machine started it.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| _(positional)_ | `<run-id>` | yes | The run id crow dispatch printed |
 
 ---
 
@@ -2248,12 +2300,99 @@ Live: the collector re-reads config each tick, so changes apply within a few min
 This machine's identity: its machine id, its label and its Corveil heartbeat.
 
 ```
-crow machine <show|label|fleet-preview>
+crow machine <show|label|fleet-preview|dispatch>
 ```
 
 crowd mints a machine id once per install and keeps it in machine.json in Application Support, checked against a hash of this machine's hardware UUID on every start: a copy from another machine gets a new id. The raw hardware UUID is never stored or sent. While the machines.identity trial flag is on (crow flag on machines.identity), crowd registers the machine with each Corveil destination of the workspaces that upload session logs, with a heartbeat every 30 s, and each session-log upload carries the machine id.
 
-Subcommands: [`show`](#crow-machine-show), [`label`](#crow-machine-label), [`fleet-preview`](#crow-machine-fleet-preview).
+Subcommands: [`show`](#crow-machine-show), [`label`](#crow-machine-label), [`fleet-preview`](#crow-machine-fleet-preview), [`dispatch`](#crow-machine-dispatch).
+
+---
+
+## `crow machine dispatch`
+
+Whether this machine takes sessions sent from your other machines through Corveil.
+
+```
+crow machine dispatch <show|enable|disable|approve|decline>
+```
+
+Off by default. While the machines.dispatch and machines.identity trial flags are on and this machine is opted in, crowd polls each Corveil destination every 15 s for sessions queued for it (crow dispatch on another machine, or a Corveil decision). A run must name an allowlisted workspace and kind, come from the person this machine is registered to, open a URL in a repository the workspace tracks, and fit the hourly budget and the concurrency cap. A run that didn't come from your own crow dispatch waits in the Inbox for Approve or Decline. The opt-in is kept in machine.json beside the machine id, so it never travels with a copied config.json.
+
+Subcommands: [`show`](#crow-machine-dispatch-show), [`enable`](#crow-machine-dispatch-enable), [`disable`](#crow-machine-dispatch-disable), [`approve`](#crow-machine-dispatch-approve), [`decline`](#crow-machine-dispatch-decline).
+
+---
+
+## `crow machine dispatch approve`
+
+Approve a dispatched run waiting in the Inbox: claim it and start its session.
+
+```
+crow machine dispatch approve <run-id>
+```
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| _(positional)_ | `<run-id>` | yes | The run id (crow machine dispatch show lists them) |
+
+---
+
+## `crow machine dispatch decline`
+
+Decline a dispatched run waiting in the Inbox: it fails with "declined by the operator".
+
+```
+crow machine dispatch decline <run-id>
+```
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| _(positional)_ | `<run-id>` | yes | The run id (crow machine dispatch show lists them) |
+
+---
+
+## `crow machine dispatch disable`
+
+Stop taking dispatched sessions (the allowlists are kept for the next enable).
+
+```
+crow machine dispatch disable
+```
+
+Local-only. Runs already starting finish.
+
+---
+
+## `crow machine dispatch enable`
+
+Let this machine take dispatched sessions for some workspaces and kinds.
+
+```
+crow machine dispatch enable [--workspaces <workspaces>] [--kinds <kinds>] [--agents <agents>] [--max-concurrent <max-concurrent>] [--per-hour <per-hour>] [--require-approval|--no-require-approval]
+```
+
+--workspaces and --kinds are allowlists: a run for anything else is refused. --kinds takes work, explore, review and manager. --agents limits which agent a run may name (default: any installed here). A flag left out keeps its current value. Local-only.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--workspaces` | `<workspaces>` | no | Comma-separated workspace names |
+| `--kinds` | `<kinds>` | no | Comma-separated kinds: work, explore, review, manager |
+| `--agents` | `<agents>` | no | Comma-separated agent kinds a run may name |
+| `--max-concurrent` | `<max-concurrent>` | no | Dispatched sessions starting at once (1–10, default 2) |
+| `--per-hour` | `<per-hour>` | no | Dispatched sessions started in any hour (1–60, default 6) |
+| `--require-approval`, `--no-require-approval` | — | no | Ask in the Inbox before every run, even your own |
+
+---
+
+## `crow machine dispatch show`
+
+Show the opt-in, the poller's state, runs waiting for approval and recent runs.
+
+```
+crow machine dispatch show
+```
+
+Prints {machine_id, label, flag, identity_flag_on, enabled, settings, active, idle_reason, destinations, pending_approvals, in_flight, recent}. idle_reason says why nothing is polled (a flag off, or dispatch not enabled). Each recent run has its state: starting, started, completed, failed, refused or declined.
 
 ---
 
@@ -2300,6 +2439,30 @@ crow machine show
 ```
 
 Prints {machine_id, label, label_source, flag, interval_seconds, destinations}. label_source is host_name until crow machine label sets one. destinations is empty while machines.identity is off; each entry has base_url, workspaces, last_ok_at, last_attempt_at, last_error, consecutive_failures, next_attempt_at and paused (feature_disabled when the organization doesn't have machine registration, conflict when another member registered this id). A paused destination waits until the flag or its own workspaces' config changes, or crowd restarts; a feature_disabled one is also checked once an hour.
+
+---
+
+## `crow machines`
+
+Your machines registered in Corveil.
+
+```
+crow machines <list>
+```
+
+Subcommands: [`list`](#crow-machines-list).
+
+---
+
+## `crow machines list`
+
+List your registered machines: online, workspaces, agents and whether each takes dispatch.
+
+```
+crow machines list
+```
+
+Prints {machines, errors}. Each machine has id, machine_uid, label, os, arch, crow_version, always_on, online, last_seen_at, workspaces, agent_kinds, dispatch (null when Corveil doesn't report it), this_machine and base_url. Asks each Corveil destination of the workspaces that upload session logs; one that fails is listed in errors.
 
 ---
 

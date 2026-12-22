@@ -86,7 +86,9 @@ actor MachineHeartbeatService {
     private let identity: MachineIdentityStore
     private let transport: any MachineHeartbeatTransport
     private let loadConfig: @Sendable (String) -> AppConfig?
-    private let resolveSecret: @Sendable (String) -> String?
+    /// The Corveil keys read so far: one gateway's rejected key or unreadable
+    /// reference never costs another gateway its key (crow#1824).
+    private let keys: GatewayKeys
     private let now: @Sendable () -> Date
     private let hostFacts: @Sendable () -> MachineHostFacts
     private let agentKinds: @Sendable () -> [String]
@@ -97,10 +99,10 @@ actor MachineHeartbeatService {
     private var destinations: [Destination] = []
     private var states: [String: DestinationStatus] = [:]
     private var signature: String?
-    private var resolvedAt: Date?
     private var anyUnresolved = false
-    /// A destination answered 401: read the keys again on the next pass.
-    private var rereadKeys = false
+    /// The `op://` reads in flight, by reference, off the heartbeat's path:
+    /// a pass doesn't wait for them.
+    private var keyReads: [String: Task<Void, Never>] = [:]
     /// The over-long names last logged for each destination, so each set is
     /// logged once.
     private var loggedTooLong: [String: [String]] = [:]
@@ -123,7 +125,7 @@ actor MachineHeartbeatService {
         self.identity = identity
         self.transport = transport
         self.loadConfig = loadConfig
-        self.resolveSecret = resolveSecret
+        self.keys = GatewayKeys(resolve: resolveSecret, now: now)
         self.now = now
         self.hostFacts = hostFacts
         self.agentKinds = agentKinds
@@ -136,7 +138,7 @@ actor MachineHeartbeatService {
     nonisolated func start() -> Task<Void, Never> {
         Task {
             while !Task.isCancelled {
-                let wait = await self.tick()
+                let wait = await self.tick(waitForKeys: false)
                 try? await Task.sleep(for: .seconds(wait))
             }
         }
@@ -153,9 +155,10 @@ actor MachineHeartbeatService {
     }
 
     /// One pass: read config, send to every destination that is due, and
-    /// return the seconds until the next pass.
+    /// return the seconds until the next pass. crowd's loop doesn't wait for
+    /// `op://` reads (`waitForKeys: false`); a test's pass does.
     @discardableResult
-    func tick() async -> TimeInterval {
+    func tick(waitForKeys: Bool = true) async -> TimeInterval {
         // Unreadable is not off: dropping the state here would lift every
         // pause and backoff on a config caught mid-write.
         guard let config = loadConfig(devRoot) else { return Self.unreadableConfigRetry }
@@ -170,7 +173,7 @@ actor MachineHeartbeatService {
         }
         if !enabled { log("[machine] machines.identity is on: heartbeats start") }
         enabled = true
-        await refreshDestinations(config)
+        await refreshDestinations(config, waitForKeys: waitForKeys)
 
         let started = now()
         let due = destinations.filter { d in
@@ -184,8 +187,10 @@ actor MachineHeartbeatService {
             let facts = hostFacts()
             let kinds = agentKinds()
             let version = crowVersion()
+            let dispatchOn = ExperimentFlags.isOn(.machinesDispatch, in: config)
             for destination in due {
-                await beat(destination, record: record, facts: facts, kinds: kinds, version: version)
+                await beat(destination, record: record, facts: facts, kinds: kinds, version: version,
+                           dispatch: dispatchOn ? Self.dispatchAdvert(record.dispatch, destination: destination) : nil)
             }
         }
         return nextWait()
@@ -193,33 +198,36 @@ actor MachineHeartbeatService {
 
     // MARK: - Destinations
 
-    /// Re-resolve the destinations when the relevant config changed, when an
-    /// `op://` key didn't resolve last time and ``unresolvedRetry`` has
-    /// passed, or when a destination answered 401 (its key may have been
-    /// rotated behind the same reference). A destination whose own inputs
-    /// changed (the flag's trial, or one of its workspaces' names or gateways)
-    /// gets its pause and backoff lifted: something the operator did may have
-    /// fixed it. A change to another org's workspace lifts nothing here.
-    private func refreshDestinations(_ config: AppConfig) async {
+    /// Build the destinations from the keys read so far (``GatewayKeys``),
+    /// and start reading the `op://` references that need it: never read, a
+    /// key a destination answered 401 to (it may have been rotated behind the
+    /// same reference; that destination's only), or one whose read failed
+    /// ``unresolvedRetry`` ago. The reads run in the background, so `op read`
+    /// (which can take seconds) never holds a pass up, and a later pass picks
+    /// up what they read. A destination whose own inputs changed (the flag's
+    /// trial, or one of its workspaces' names or gateways) gets its pause and
+    /// backoff lifted: something the operator did may have fixed it. A change
+    /// to another org's workspace lifts nothing here.
+    private func refreshDestinations(_ config: AppConfig, waitForKeys: Bool) async {
         let sig = Self.signature(config)
-        let changed = sig != signature
-        let retry = anyUnresolved && (resolvedAt.map { now().timeIntervalSince($0) >= Self.unresolvedRetry } ?? true)
-        guard changed || retry || rereadKeys else { return }
-        rereadKeys = false
-
-        // `op read` can take seconds: run it off the actor, so `machine-get`
-        // (`statuses()`) answers meanwhile. Only `tick()` changes the state,
-        // and its passes don't overlap.
-        let resolveSecret = self.resolveSecret
-        let (resolved, unresolved) = await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                continuation.resume(returning: Self.destinations(in: config, resolveSecret: resolveSecret))
+        var resolution = keys.destinations(in: config)
+        // Each reference in its own task: one that takes its full timeout
+        // holds up no other gateway's read.
+        for reference in resolution.toRead.sorted() where keyReads[reference] == nil {
+            let keys = self.keys
+            keyReads[reference] = Task { [weak self] in
+                await keys.readOffActor(reference)
+                await self?.keyReadDone(reference)
             }
         }
+        if waitForKeys, !keyReads.isEmpty {
+            for task in Array(keyReads.values) { await task.value }
+            resolution = keys.destinations(in: config)
+        }
+        let resolved = resolution.list, unresolved = resolution.unresolved
         let previousInputs = Dictionary(destinations.map { ($0.id, $0.inputs) }, uniquingKeysWith: { first, _ in first })
         destinations = resolved
         anyUnresolved = unresolved
-        resolvedAt = now()
         signature = sig
 
         var next: [String: DestinationStatus] = [:]
@@ -235,6 +243,10 @@ actor MachineHeartbeatService {
         }
         states = next
         loggedTooLong = loggedTooLong.filter { next[$0.key] != nil }
+    }
+
+    private func keyReadDone(_ reference: String) {
+        keyReads[reference] = nil
     }
 
     /// The opted-in workspaces' destinations, grouped. The second value is
@@ -304,15 +316,28 @@ actor MachineHeartbeatService {
 
     // MARK: - One heartbeat
 
+    /// What a heartbeat to `destination` says about dispatch (crow#1824),
+    /// sent only while `machines.dispatch` is on: off, or on for the opted-in
+    /// workspaces this destination serves. A workspace on another org's
+    /// gateway isn't named to this one.
+    static func dispatchAdvert(
+        _ settings: MachineDispatchSettings?, destination: Destination
+    ) -> MachineHeartbeatBody.Capabilities.Dispatch {
+        guard let settings, settings.enabled else { return .init(enabled: false, workspaces: [], kinds: []) }
+        var advert = settings.advert
+        advert.workspaces = advert.workspaces.filter(destination.workspaces.contains)
+        return advert
+    }
+
     private func beat(
         _ destination: Destination, record: MachineIdentityRecord, facts: MachineHostFacts,
-        kinds: [String], version: String
+        kinds: [String], version: String, dispatch: MachineHeartbeatBody.Capabilities.Dispatch? = nil
     ) async {
         let at = now()
         let body = MachineHeartbeatBody(
             label: MachineIdentity.effectiveLabel(record, defaultLabel: facts.defaultLabel),
             os: facts.os, arch: facts.arch, crowVersion: version, alwaysOn: facts.alwaysOn,
-            capabilities: .init(workspaces: destination.workspaces, agentKinds: kinds))
+            capabilities: .init(workspaces: destination.workspaces, agentKinds: kinds, dispatch: dispatch))
         noteTooLong(body, for: destination)
         let result: MachineHeartbeatResult
         if let request = MachineHeartbeat.makeRequest(
@@ -369,7 +394,8 @@ actor MachineHeartbeatService {
             }
         } else {
             state.consecutiveFailures += 1
-            if case .rejected(status: 401, _) = result { rereadKeys = true }
+            // This destination's key only: no other destination's is read again.
+            if case .rejected(status: 401, _) = result { keys.reject(destination.apiKey) }
             // A paused destination's check that fails keeps the hourly pace.
             let wait = state.paused == nil
                 ? MachineHeartbeat.delay(afterFailures: state.consecutiveFailures)

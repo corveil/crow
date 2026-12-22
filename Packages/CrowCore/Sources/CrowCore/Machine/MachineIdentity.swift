@@ -14,17 +14,35 @@ public struct MachineIdentityRecord: Codable, Sendable, Equatable {
     /// couldn't be read; the next start that can read it fills it in.
     public var hw: String
     public var label: String?
+    /// What this machine accepts from Corveil's dispatch queue (crow#1824),
+    /// set by `crow machine dispatch enable`. Nil: never opted in. Kept here,
+    /// not in `config.json`, for the label's reason: it is about this
+    /// machine, so a copy (which mints a new id) keeps none of it.
+    public var dispatch: MachineDispatchSettings?
 
-    public init(machineID: String, hw: String, label: String? = nil) {
+    public init(machineID: String, hw: String, label: String? = nil, dispatch: MachineDispatchSettings? = nil) {
         self.machineID = machineID
         self.hw = hw
         self.label = label
+        self.dispatch = dispatch
     }
 
     enum CodingKeys: String, CodingKey {
         case machineID = "machine_id"
         case hw
         case label
+        case dispatch
+    }
+
+    /// The id, hash and label as before; a `dispatch` block that doesn't
+    /// decode reads as none, so it can never make the file unreadable (which
+    /// would mint a new machine id).
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        machineID = try c.decode(String.self, forKey: .machineID)
+        hw = try c.decode(String.self, forKey: .hw)
+        label = try c.decodeIfPresent(String.self, forKey: .label)
+        dispatch = (try? c.decodeIfPresent(MachineDispatchSettings.self, forKey: .dispatch)) ?? nil
     }
 }
 

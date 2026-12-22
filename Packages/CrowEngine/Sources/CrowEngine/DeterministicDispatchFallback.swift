@@ -69,7 +69,12 @@ public enum DispatchFallback {
 
     /// The reason no Manager is opened for this failure, or nil when one should be.
     static func skipReason(step: String) -> String? {
-        collidingSteps.contains(step)
+        if step == "workspace_pin" {
+            // A Manager would set the ticket up wherever it could, which is
+            // the workspace the start was refused for.
+            return "the ticket would be set up outside the workspace its start was for"
+        }
+        return collidingSteps.contains(step)
             ? "the ticket already has a worktree or is being set up, so a Manager would collide with it"
             : nil
     }

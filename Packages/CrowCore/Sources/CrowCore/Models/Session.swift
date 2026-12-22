@@ -280,6 +280,16 @@ public struct Session: Identifiable, Codable, Sendable {
     // the parent leaves it in place: readers treat a parent that no longer
     // exists as none.
     public let parentSessionID: UUID?
+
+    // The Corveil dispatch run that started this session (crow#1824): the
+    // `crow-session` worker run's id, and the Corveil user who asked for it
+    // (`requested_by`, always this machine's owner). Set by crowd's dispatch
+    // poller once the session exists, before it completes the run, so a run
+    // delivered again finds the session and starts nothing. Nil for every
+    // other session, for every row written before it existed, and for any
+    // read as a wrong type.
+    public var dispatchRunID: String?
+    public var dispatchRequestedBy: String?
     /// Most conversations `harnessConversationHistory` keeps. Older entries
     /// drop off the front; a Manager that clears this often has long since
     /// shipped (or given up on) the early ones.
@@ -568,7 +578,9 @@ public struct Session: Identifiable, Codable, Sendable {
         snoozeWakeOn: [SnoozePRWake] = [],
         lastSnoozeWakeAt: Date? = nil,
         lastSnoozeWakeReason: SnoozeWakeReason? = nil,
-        parentSessionID: UUID? = nil
+        parentSessionID: UUID? = nil,
+        dispatchRunID: String? = nil,
+        dispatchRequestedBy: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -620,6 +632,8 @@ public struct Session: Identifiable, Codable, Sendable {
         self.lastSnoozeWakeAt = lastSnoozeWakeAt
         self.lastSnoozeWakeReason = lastSnoozeWakeReason
         self.parentSessionID = parentSessionID
+        self.dispatchRunID = dispatchRunID
+        self.dispatchRequestedBy = dispatchRequestedBy
     }
 
     /// Parse a GitHub PR URL (`https://github.com/<owner>/<repo>/pull/<number>`)
@@ -701,6 +715,9 @@ public struct Session: Identifiable, Codable, Sendable {
             .flatMap(SnoozeWakeReason.init(rawValue:))
         // Tolerant: absent or a wrong type reads as no parent (crow#1820).
         parentSessionID = (try? container.decodeIfPresent(UUID.self, forKey: .parentSessionID)) ?? nil
+        // Tolerant: absent or a wrong type reads as not dispatched (crow#1824).
+        dispatchRunID = (try? container.decodeIfPresent(String.self, forKey: .dispatchRunID)) ?? nil
+        dispatchRequestedBy = (try? container.decodeIfPresent(String.self, forKey: .dispatchRequestedBy)) ?? nil
         mcpWritesBlocked = try container.decodeIfPresent(Bool.self, forKey: .mcpWritesBlocked) ?? false
         // CROW-573 renamed `pinned` → `locked`. Prefer the new key, but fall
         // back to the legacy `pinned` key so sessions locked under CROW-569

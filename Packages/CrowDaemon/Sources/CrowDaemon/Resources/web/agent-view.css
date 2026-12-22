@@ -739,6 +739,21 @@ div.agent-row.agent-row-flat { padding: 0; }
 .inbox-ticket { display: flex; gap: 6px; align-items: baseline; font-size: 12px; color: var(--text-secondary); min-width: 0; }
 .inbox-ticket-badge { font-weight: 600; color: var(--text-muted); white-space: nowrap; }
 .inbox-ticket-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* A Dispatch card (crow#1824): a session another source queued for this
+   machine. The mode is a label here, not a link: no session exists yet. */
+.inbox-card-dispatch .inbox-kind { color: var(--accent); }
+.inbox-dispatch-mode { cursor: default; }
+.inbox-dispatch-mode:hover { text-decoration: none; }
+.inbox-dispatch-facts {
+  display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0; font-size: 13px;
+}
+.inbox-dispatch-facts dt { color: var(--text-muted); }
+.inbox-dispatch-facts dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
+.inbox-dispatch-prompt {
+  margin: 0; padding: 8px 10px; max-height: 240px; overflow: auto; font-size: 12px; line-height: 1.45;
+  white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg-elev);
+  border: 1px solid var(--border-subtle); border-radius: 6px;
+}
 .inbox-question { display: flex; flex-direction: column; gap: 8px; }
 .inbox-question + .inbox-question { border-top: 1px solid var(--border-subtle); padding-top: 10px; }
 /* The agent's ten-second brief, then the question: kept as written. */

@@ -127,6 +127,15 @@ function buildHeader(root, s) {
   const rev = reviewForSession(s.id);
   const reviewAuthor = (rev && rev.author) || s.review_author;
   if (reviewAuthor) root.appendChild(el('div', 'subtle', 'PR by @' + reviewAuthor));
+  // A session another of the owner's machines sent here (crow#1824): the
+  // Corveil run that started it and who asked.
+  if (s.dispatch_run_id) {
+    const sent = el('div', 'subtle dispatch-origin',
+      'Sent through Corveil dispatch' + (s.dispatch_requested_by ? ' by ' + s.dispatch_requested_by : '')
+        + ' · run ' + String(s.dispatch_run_id).slice(0, 8));
+    sent.title = 'Corveil dispatch run ' + s.dispatch_run_id;
+    root.appendChild(sent);
+  }
   // Repo · branch on the left, worktree path pushed to the right (like the desktop).
   if (s.repo || s.branch || s.worktree_path) {
     const metaRow = el('div', 'meta meta-row');

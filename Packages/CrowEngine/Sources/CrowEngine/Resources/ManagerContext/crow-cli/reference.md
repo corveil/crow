@@ -582,6 +582,26 @@ crow machine fleet-preview [--destination <base URL>] [--workspace NAME]
 - `destinations` is `[]` while the flag is off. A `paused` destination waits until the flag or its own workspaces' config changes, or crowd restarts; `feature_disabled` is also checked hourly.
 - Live state (crow#1825): while `machines.fleet` (and `machines.identity`) is on, each destination gets its own workspaces' sessions within 15 s of a change and every 5 minutes. `machine show` adds `fleet:{flag, debounce_seconds, keep_alive_seconds, destinations:[{base_url, workspaces, last_ok_at, last_error, paused, sessions_sent, content_dropped, …}]}`. `fleet-preview` works with the flag off; with several destinations it needs `--destination` or `--workspace`.
 
+## Dispatch
+
+Send a session to another of your machines through Corveil (crow#1824), behind the `machines.dispatch` trial flag (and `machines.identity`). The receiving machine opts in and checks each run against its own allowlist; a run that didn't come from your own `crow dispatch` waits in its Inbox. `enable`/`disable` and `crow dispatch` are local-only.
+
+```
+crow machine dispatch enable --workspaces a,b --kinds work,explore,review,manager [--agents …] [--max-concurrent 2] [--per-hour 6] [--require-approval]
+                                                → {machine_id, label, flag, enabled, settings, active, idle_reason, destinations, pending_approvals, in_flight, recent, warning?}
+crow machine dispatch show                      → same JSON
+crow machine dispatch disable                   → same JSON; keeps the lists for the next enable
+crow machine dispatch approve <run-id>          → {ok, run_id, status: starting}: claims the waiting run and starts it
+crow machine dispatch decline <run-id>          → {ok, run_id, status: declined}: fails it with "declined by the operator"
+crow machines list                              → {machines:[{id, machine_uid, label, online, last_seen_at, workspaces, agent_kinds, dispatch, this_machine, base_url}], errors}
+crow dispatch --host <id|label|auto> --workspace <ws> (--url <issue|pr> | --prompt "…" [--repo o/r]) [--mode work|explore|review|manager] [--agent K] [--autonomy full-send|full-stop] [--no-wait]
+                                                → {run_id, status, target, …, final:{status, output:{session_id, machine_uid, session_name, autonomy_error?, start_warning?}, error}, warning?}
+crow dispatch-status <run-id>                   → {run_id, status, output, error, worker_id, expires_at, base_url}
+```
+
+- A pinned run that fails a check is failed with the check's name (`workspace`, `mode`, `requester`, `url`, `agent`, `autonomy`, `prompt`, `hourly-budget`, `ticketless`, `repo`, `request`); a `--host auto` run is left for another machine. A session that hasn't appeared 15 minutes after the claim fails the run. `--prompt` with `--repo` is ticketless work, started with `spawn-child` (the receiving machine needs `threads.children` on).
+- `--max-concurrent` and `--per-hour` count each Corveil gateway (each org) on its own. `crow dispatch --workspace` must name a workspace configured here; the run goes only through its own gateway. `start_warning` means the session exists but its agent didn't start or the Manager didn't get its prompt.
+
 ## Session Backfill
 
 The historical session backfill (CROW-1075) — reconcile the coding-session transcripts already on disk (predating the live path, or reaped from Crow's store) and upload the ones you choose as real, fully-linked Corveil session artifacts. Claude Code, Codex, Grok Build, Cursor, OpenCode, and Muse Code for v1 (CROW-1089 / CROW-1098 / CROW-1095 / CROW-1096 / CROW-1106).

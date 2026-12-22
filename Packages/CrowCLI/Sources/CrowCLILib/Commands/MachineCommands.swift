@@ -24,7 +24,7 @@ public struct Machine: ParsableCommand {
         workspaces that upload session logs, with a heartbeat every 30 s, and \
         each session-log upload carries the machine id.
         """,
-        subcommands: [MachineShow.self, MachineLabel.self, MachineFleetPreview.self]
+        subcommands: [MachineShow.self, MachineLabel.self, MachineFleetPreview.self, MachineDispatch.self]
     )
 
     public init() {}

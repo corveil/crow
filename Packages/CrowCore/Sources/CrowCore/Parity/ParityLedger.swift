@@ -176,6 +176,8 @@ public enum ParityLedger {
         "corveil-link-gateway",
         "machine-set-label",
         "machine-fleet-preview",
+        "machine-dispatch-set",
+        "dispatch-send",
         "notifications-add-sound",
         "skin-add",
         "page-register",
@@ -658,6 +660,20 @@ public enum ParityLedger {
         // local-only (it may run `op read` to group workspaces by key).
         .read("machine-fleet-preview", cli: "machine fleet-preview"),
         .write("machine-set-label", cli: "machine label"),
+
+        // crow#1824: sending a session to another of your machines. The
+        // opt-in (`machine-dispatch-set`) and the send (`dispatch-send`) are
+        // local-only: one opens this machine to sessions sent from elsewhere,
+        // the other spends the Corveil key. Approve and decline answer the
+        // Inbox's Dispatch card, so a signed-in browser may call them. None is
+        // exported over MCP.
+        .read("machine-dispatch-get", cli: "machine dispatch show"),
+        .write("machine-dispatch-set", cli: "machine dispatch enable"),
+        .write("machine-dispatch-approve", cli: "machine dispatch approve"),
+        .write("machine-dispatch-decline", cli: "machine dispatch decline"),
+        .read("machines-list", cli: "machines list"),
+        .write("dispatch-send", cli: "dispatch"),
+        .read("dispatch-get", cli: "dispatch-status"),
 
         // Jobs
         .read("job-list", cli: "job list"),

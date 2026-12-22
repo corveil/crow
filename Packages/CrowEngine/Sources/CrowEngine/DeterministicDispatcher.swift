@@ -28,13 +28,20 @@ public struct DispatchRequest: Equatable, Sendable {
     public var origin: DispatchOrigin
     /// The notification's body, e.g. `#12: Fix the thing`. Nil: the URL.
     public var label: String?
+    /// The only workspace `start-work` may set the ticket up in
+    /// (``StartWorkRequest/workspace``). Nil: wherever it places it.
+    public var workspace: String?
 
-    public init(url: String, explore: Bool = false, unattended: Bool = false, origin: DispatchOrigin, label: String? = nil) {
+    public init(
+        url: String, explore: Bool = false, unattended: Bool = false, origin: DispatchOrigin, label: String? = nil,
+        workspace: String? = nil
+    ) {
         self.url = url
         self.explore = explore
         self.unattended = unattended
         self.origin = origin
         self.label = label
+        self.workspace = workspace
     }
 }
 
@@ -198,7 +205,7 @@ public actor DeterministicDispatcher {
         failures[key] = nil
         await acquireSlot()
         let result = await io.run(StartWorkRequest(
-            url: request.url, explore: request.explore, unattended: request.unattended))
+            url: request.url, explore: request.explore, unattended: request.unattended, workspace: request.workspace))
         releaseSlot()
         // The URL stays claimed until its outcome is recorded: a failure's
         // fallback Manager (or the reason there is none) and its board note

@@ -21,7 +21,11 @@ const { WEB, loadClientSource } = require('./load-client');
 //   - the count on the sidebar's Inbox pill and on the phone's ☰;
 //   - the pill shown only where the SDK runtime is (its flag on, or a session
 //     still on the SDK), and the board saying why it is empty when it isn't;
-//   - an empty inbox.
+//   - an empty inbox;
+//   - Dispatch cards (crow#1824): read only while `machines.dispatch` is on,
+//     shown with the SDK off, every fact drawn as text and the prompt behind
+//     its marker, Approve and Decline through their RPCs, a failed answer
+//     keeping the card, and the cards gone when the flag goes off.
 const epilogue = `
 ;globalThis.__t = {
   get sessions() { return sessions; }, set sessions(v) { sessions = v; },
@@ -162,7 +166,7 @@ function load() {
   };
   T.setRpc(async (method, params) => {
     T.calls.push({ method, params });
-    if (method === 'list-sessions') return { sessions: T.server.sessions };
+    if (method === 'list-sessions') return { sessions: T.server.sessions, flags: T.server.flags || {} };
     if (method === 'get-agent-snapshot') {
       const snap = T.server.snapshots[params.session_id];
       if (typeof snap === 'function') return snap(params);
@@ -702,6 +706,100 @@ async function run() {
     eq('answered elsewhere, it leaves', T.cards().length, 0);
     check('the empty note is back', !!T.$('#board .inbox-empty'));
     check('the ☰ badge goes', !T.backBadge());
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nDispatch: runs queued for this machine that wait for the operator');
+  {
+    const T = load();
+    const RUN = '0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10';
+    const RUN2 = '7d1e2f30-4b5c-4d6e-8f90-a1b2c3d4e5f6';
+    const marker = '[via Corveil dispatch: ' + RUN + '] ';
+    const runs = [
+      { run_id: RUN, requested_by: 'user_123', source: 'decision', base_url: 'https://corveil.example',
+        workspace: 'Acme', mode: 'manager', url: null, repo: null, agent: 'claude-code', autonomy: null,
+        prompt: marker + 'Look into <img src=x onerror="window.__pwned=1"> the flaky test', created_at: ago(4) },
+      { run_id: RUN2, requested_by: 'user_123', source: 'decision', base_url: 'https://corveil.example',
+        workspace: 'Acme', mode: 'work', url: 'https://github.com/acme/widgets/issues/7', repo: null, agent: null,
+        autonomy: 'stop', prompt: null, created_at: ago(2) },
+    ];
+    T.server['machine-dispatch-get'] = () => ({ pending_approvals: runs.slice() });
+    T.sessionsLoaded = true;
+
+    await T.land([PRIMARY]);
+    eq('with the flag off, nothing is read', T.called('machine-dispatch-get').length, 0);
+    eq('…and nothing waits', T.inboxCount(), 0);
+    T.renderSidebar();
+    check('…and with the SDK off, no Inbox pill', !T.$$('#sidebar .nav-pill').some((p) => p.textContent.startsWith('Inbox')));
+
+    T.server.flags = { 'machines.dispatch': true };
+    await T.land([PRIMARY]);
+    eq('with the flag on, each poll reads the waiting runs', T.called('machine-dispatch-get').length, 1);
+    eq('both runs wait', T.inboxCount(), 2);
+    T.renderSidebar();
+    check('the Inbox pill shows with the SDK off', !!T.pillBadge());
+    eq('…counting them', T.pillBadge().textContent, '2');
+
+    T.selectBoard('inbox');
+    await settle();
+    const cards = T.$$('#board .inbox-card-dispatch');
+    eq('two Dispatch cards, oldest first', cards.map((c) => c.dataset.dispatch), [RUN, RUN2]);
+    const card = cards[0];
+    eq('the card says Dispatch', card.querySelector('.inbox-kind').textContent, 'Dispatch');
+    eq('…and the mode', card.querySelector('.inbox-dispatch-mode').textContent, 'Start a Manager');
+    eq('…who asked', card.querySelector('.inbox-dispatch-requester').textContent, 'user_123');
+    eq('…from where', card.querySelector('.inbox-dispatch-source').textContent, 'decision via https://corveil.example');
+    eq('…the workspace', card.querySelector('.inbox-dispatch-workspace').textContent, 'Acme');
+    eq('…the agent', card.querySelector('.inbox-dispatch-agent').textContent, 'claude-code');
+    const prompt = card.querySelector('.inbox-dispatch-prompt');
+    check('the prompt shows behind its marker', prompt.textContent.startsWith(marker));
+    check('…as text: no markup from it is drawn', !prompt.querySelector('img') && !T.window.__pwned);
+    eq('the work run shows its URL', cards[1].querySelector('.inbox-dispatch-target').textContent,
+      'https://github.com/acme/widgets/issues/7');
+    check('…and its merge mode', /full-stop/.test(cards[1].querySelector('.inbox-dispatch-facts').textContent));
+    eq('each has Decline and Approve',
+      [...card.querySelectorAll('.agent-request-actions > button')].map((b) => b.textContent), ['Decline', 'Approve']);
+
+    // Approve: claim and start through the RPC, and the card leaves.
+    let release;
+    T.server['machine-dispatch-approve'] = (p) => new Promise((r) => { release = () => r({ ok: true, run_id: p.run_id }); });
+    T.click(T.button(card, 'Approve'));
+    await settle();
+    eq('Approve sends machine-dispatch-approve with the run id',
+      T.called('machine-dispatch-approve').map((c) => c.params), [{ run_id: RUN }]);
+    const busy = T.$('#board .inbox-card[data-dispatch="' + RUN + '"]');
+    check('while it goes, both buttons are off',
+      [...busy.querySelectorAll('.agent-request-actions > button')].every((b) => b.disabled));
+    runs.shift();
+    release();
+    await settle();
+    eq('approved, it leaves', T.$$('#board .inbox-card-dispatch').map((c) => c.dataset.dispatch), [RUN2]);
+
+    // Decline that fails: the reason shows and the card stays.
+    T.server['machine-dispatch-decline'] = () => { throw new Error('Corveil refused the claim'); };
+    T.click(T.button(T.$('#board .inbox-card[data-dispatch="' + RUN2 + '"]'), 'Decline'));
+    await settle();
+    eq('Decline sends machine-dispatch-decline', T.called('machine-dispatch-decline').map((c) => c.params),
+      [{ run_id: RUN2 }]);
+    const kept = T.$('#board .inbox-card[data-dispatch="' + RUN2 + '"]');
+    check('a failed decline keeps the card', !!kept);
+    eq('…under the reason', kept.querySelector('.agent-request-error').textContent,
+      'Couldn’t decline: Corveil refused the claim');
+    T.server['machine-dispatch-decline'] = (p) => ({ ok: true, run_id: p.run_id });
+    T.click(T.button(kept, 'Decline'));
+    await settle();
+    eq('declined, it leaves', T.$$('#board .inbox-card-dispatch').length, 0);
+
+    // The flag goes off: the cards go, and nothing more is read.
+    runs.push({ run_id: RUN, requested_by: 'user_123', source: 'decision', workspace: 'Acme', mode: 'review',
+      url: 'https://github.com/acme/widgets/pull/9', created_at: ago(1) });
+    await T.land([PRIMARY]);
+    eq('a new run shows', T.$$('#board .inbox-card-dispatch').length, 1);
+    const reads = T.called('machine-dispatch-get').length;
+    T.server.flags = {};
+    await T.land([PRIMARY]);
+    eq('flag off, its cards go', T.$$('#board .inbox-card-dispatch').length, 0);
+    eq('…and nothing is read', T.called('machine-dispatch-get').length, reads);
   }
 
   // -------------------------------------------------------------------------

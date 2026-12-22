@@ -626,6 +626,11 @@ async function refreshSessions() {
     // The Inbox reads the sessions whose open requests changed (inbox.js,
     // crow#1714), whichever way this refresh ends.
     if (typeof inboxOnSessions === 'function') inboxOnSessions();
+    // Dispatch runs waiting for approval ride the Inbox too, while the
+    // `machines.dispatch` flag is on (inbox.js, crow#1824).
+    if (typeof inboxOnDispatchFlag === 'function') {
+      inboxOnDispatchFlag(!!(res.flags && res.flags['machines.dispatch'] === true));
+    }
     // A deep link held back until the id could actually be judged (CROW-936).
     if (pendingRoute) {
       const route = pendingRoute;

@@ -32,6 +32,13 @@ public struct MCPCaller: Sendable, Equatable {
         case token
         /// An access token issued under an OAuth grant (CROW-1465).
         case oauth
+        /// A Corveil dispatch run crowd's poller took for this machine
+        /// (crow#1824). Not an MCP client: crowd starts the session through
+        /// the same guarded RPC modes, so it gets the audit line, the URL
+        /// rules, the primary's opt-out and the pane check. Its credential is
+        /// the run id, and the dispatch opt-in's own hourly budget stands in
+        /// for the per-grant rate limit.
+        case dispatch
     }
 
     public var kind: Kind
@@ -75,6 +82,12 @@ public struct MCPCaller: Sendable, Equatable {
     /// `session` (crow#1820).
     public static func stdio(session: UUID?) -> MCPCaller {
         MCPCaller(kind: .stdio, credentialID: nil, tokenID: nil, label: "stdio", tokenPrefix: nil, sessionID: session)
+    }
+
+    /// A Corveil dispatch run (crow#1824): the run id is the credential, so
+    /// the audit line and the marker name the run.
+    public static func dispatch(runID: UUID) -> MCPCaller {
+        MCPCaller(kind: .dispatch, credentialID: runID, tokenID: nil, label: "Corveil dispatch", tokenPrefix: nil)
     }
 
     /// The caller behind a matched token record: an OAuth access token when it
@@ -198,7 +211,12 @@ public enum MCPRemoteMarker {
     }
 
     /// `[via MCP: Claude 1a2b3c4d] `, or `[via MCP: stdio] ` for a local caller.
+    /// A Corveil dispatch run reads `[via Corveil dispatch: <run id>] `, with
+    /// the whole run id, so the agent and the operator can find the run.
     public static func prefix(for caller: MCPCaller) -> String {
+        if caller.kind == .dispatch, let runID = caller.credentialID {
+            return "[via Corveil dispatch: \(runID.uuidString.lowercased())] "
+        }
         guard let credentialID = caller.credentialID, caller.kind != .stdio else {
             return "[via MCP: stdio] "
         }
@@ -393,7 +411,9 @@ public final class MCPRateLimiter: @unchecked Sendable {
     public func admit(
         caller: MCPCaller, scope: MCPScope, sessionID: UUID?, now: Date = Date()
     ) -> String? {
-        guard caller.kind != .stdio, let credential = caller.credentialID,
+        // stdio can already run `crow send`; a dispatch run spent the
+        // dispatch opt-in's own hourly budget before it got here (crow#1824).
+        guard caller.kind != .stdio, caller.kind != .dispatch, let credential = caller.credentialID,
               let policy = policyFor(scope) else { return nil }
         let base = "\(scope.rawValue)|\(credential.uuidString)"
         var buckets: [(String, Limit)] = []

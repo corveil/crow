@@ -192,6 +192,7 @@ Working on the desktop shell or the web UI? See [docs/development.md](docs/devel
 - [**Session-log collector**](docs/session-log-collector.md) — Uploading agent transcripts to Corveil, per workspace
 - [**Session backfill**](docs/session-backfill.md) — Uploading transcripts that predate the collector
 - [**Harness transcript locations**](docs/harness-transcript-locations.md) — Where each agent writes its transcripts on disk
+- [**Dispatch**](docs/dispatch.md) — Sending a session to another of your machines through Corveil (trial)
 
 **Development**
 

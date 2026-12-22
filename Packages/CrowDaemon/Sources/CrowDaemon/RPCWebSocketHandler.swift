@@ -444,6 +444,16 @@ enum RPCWebSocketHandler {
             // key, only base URLs and workspace names) and stays un-gated, so
             // Settings → Integrations shows the id to any browser.
             return "setting the machine label is local-only"
+        case "machine-dispatch-set":
+            // Whether this machine takes sessions sent from Corveil, and which
+            // (crow#1824). A remote peer doesn't open the machine it reaches
+            // to work queued elsewhere. Approving one run from the Inbox stays
+            // open to a signed-in browser.
+            return "turning dispatch on or off is local-only"
+        case "dispatch-send":
+            // Queues a session in Corveil with this machine's Corveil key
+            // (crow#1824): a remote peer doesn't spend the key.
+            return "sending a session to another machine is local-only"
         case "machine-fleet-preview":
             // The live-state push's next body (crow#1825). With the push off,
             // building it groups the workspaces into Corveil destinations by

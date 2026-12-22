@@ -740,6 +740,19 @@ public enum CrowDaemon {
         // `machines.identity` are on; it starts once the command router it
         // reads through exists, below.
         let fleetPush = FleetPushService(devRoot: options.devRoot)
+        // Dispatch (crow#1824). Idle until `machines.dispatch` and
+        // `machines.identity` are on and `crow machine dispatch enable` opted
+        // this machine in; then it takes the sessions Corveil queued for it,
+        // starting each through the router's guarded spawn RPCs.
+        let dispatchRouter = DispatchRouterBox()
+        // Deterministic dispatch's log (crow#1805), read by dispatch to fail a
+        // run whose `start-work` failed with nothing to finish it, and written
+        // by the dispatcher below.
+        let dispatchLog = DispatchLog.live
+        let machineDispatch = MachineDispatchService(
+            devRoot: options.devRoot,
+            effects: .live(appState: appState, store: store, router: dispatchRouter, devRoot: options.devRoot,
+                           dispatchLog: dispatchLog))
 
         // Gateway-traffic verification for the debug-mode recording indicator
         // (CROW-1423). Reads no Corveil request log unless debug mode is on.
@@ -773,8 +786,7 @@ public enum CrowDaemon {
         // watchers and the board / Scratch / MCP RPCs, so its concurrency cap
         // covers every entry point. Idle while the flag is off.
         // Each finished dispatch lands in the dispatch log the locked primary
-        // Manager's view reads (crow#1805).
-        let dispatchLog = DispatchLog.live
+        // Manager's view reads (crow#1805), made above.
         let dispatcher = makeLiveDispatcher(
             appState: appState, devRoot: options.devRoot, eventHub: eventHub, sessionService: sessionService,
             log: dispatchLog)
@@ -959,7 +971,10 @@ public enum CrowDaemon {
             dispatchLog: dispatchLog,
             machineHeartbeat: machineHeartbeat,
             fleetPush: fleetPush,
+            machineDispatch: machineDispatch,
             fallback: engineFallback)
+        dispatchRouter.router = commandRouter
+        _ = machineDispatch.start()
 
         // The live-state push reads the RPCs MCP reads, in process, and
         // follows `EventHub`'s `changed` frames (crow#1825).

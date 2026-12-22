@@ -1,0 +1,604 @@
+import CrowCore
+import CrowEngine
+import CrowIPC
+import CrowPersistence
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// Sending a session to another of your machines (crow#1824).
+///
+/// - `machine-dispatch-get` (read, `crow machine dispatch show`): this
+///   machine's opt-in, the poller's state, the runs waiting for approval and
+///   the recent ones. Carries no key.
+/// - `machine-dispatch-set` (write, `crow machine dispatch enable|disable`):
+///   the opt-in, local-only: a remote peer doesn't open this machine to
+///   sessions sent from elsewhere.
+/// - `machine-dispatch-approve` / `-decline` (write): the Inbox's Dispatch
+///   card. Open to a signed-in browser, like answering any Inbox card; not
+///   exported over MCP.
+/// - `machines-list` (read, `crow machines list`): the owner's machines in
+///   Corveil.
+/// - `dispatch-send` (write, `crow dispatch`): queue a session for one of
+///   them. Local-only: it spends the Corveil key.
+/// - `dispatch-get` (read, `crow dispatch-status`): a queued run's state.
+func makeMachineDispatchHandlers(
+    identity: MachineIdentityStore = .shared,
+    service: MachineDispatchService?,
+    devRoot: String,
+    transport: any MachineHeartbeatTransport = URLSessionHeartbeatTransport(),
+    loadConfig: @escaping @Sendable (String) -> AppConfig? = { ConfigStore.loadConfig(devRoot: $0) },
+    resolveSecret: @escaping @Sendable (String) -> String? = { GatewayResolver.opRead($0) },
+    defaultLabel: @escaping @Sendable () -> String = { MachineHost.shortHostName() },
+    now: @escaping @Sendable () -> Date = { Date() }
+) -> [String: CommandRouter.Handler] {
+    // `crow dispatch` asks `dispatch-get` every 5 s while it waits, and each
+    // call needs the keys of the gateway the run was queued on.
+    let secrets = DispatchSecretCache(resolve: resolveSecret, now: now)
+    @Sendable func status() async -> [String: JSONValue] {
+        let config = loadConfig(devRoot)
+        let record = identity.current()
+        var body: [String: JSONValue] = [
+            "machine_id": .string(record.machineID),
+            "label": .string(MachineIdentity.effectiveLabel(record, defaultLabel: defaultLabel())),
+            "flag": .object([
+                "key": .string(ExperimentSpec.machinesDispatch.key),
+                "on": .bool(config.map { ExperimentFlags.isOn(.machinesDispatch, in: $0) } ?? false),
+            ]),
+            "identity_flag_on": .bool(config.map { ExperimentFlags.isOn(.machinesIdentity, in: $0) } ?? false),
+            "enabled": .bool(record.dispatch?.enabled == true),
+            "settings": record.dispatch.map(dispatchSettingsJSON) ?? .null,
+        ]
+        if let service {
+            body.merge(await service.status()) { _, new in new }
+        } else {
+            body["active"] = .bool(false)
+            body["idle_reason"] = .string("the dispatch poller isn't running in this crowd")
+        }
+        if let config, let reason = MachineDispatchService.idleReason(config: config, settings: record.dispatch) {
+            body["active"] = .bool(false)
+            body["idle_reason"] = .string(reason)
+        }
+        return body
+    }
+
+    /// Why there is no destination to ask: no key could be read, or no
+    /// workspace uploads to a Corveil gateway.
+    @Sendable func noDestination(unresolved: Bool) -> RPCError {
+        .applicationError(unresolved
+            ? "No Corveil key could be read: a workspace's key is an op:// reference that didn't resolve "
+                + "(is 1Password unlocked?)."
+            : "No workspace uploads session logs to a Corveil gateway, so Crow has no Corveil key to use. "
+                + "Turn on session-log upload for a workspace on a Corveil gateway.")
+    }
+
+    /// The destinations of one key group (``dispatchKeyGroups(_:baseURL:)``),
+    /// its `op://` references read off the cooperative pool: `op read` blocks
+    /// for up to its timeout. Each group's are read in the group's own task,
+    /// so a slow or locked reference holds up no other gateway's request.
+    @Sendable func destinations(of group: AppConfig) async
+        -> (list: [MachineHeartbeatService.Destination], unresolved: Bool) {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let (list, unresolved) = MachineHeartbeatService.destinations(
+                    in: group, resolveSecret: secrets.resolveSecret)
+                continuation.resume(returning: (list, unresolved))
+            }
+        }
+    }
+
+    @Sendable func perform(_ request: URLRequest?, _ d: MachineHeartbeatService.Destination) async throws
+        -> CorveilReply {
+        guard let request else {
+            throw RPCError.applicationError("the gateway's base URL is not an http(s) URL")
+        }
+        do {
+            let (status, body) = try await transport.perform(request)
+            return CorveilReply(status: status, body: body)
+        } catch {
+            throw RPCError.applicationError(
+                "\(d.baseURL) didn't answer: \(MachineHeartbeatService.describe(error))")
+        }
+    }
+
+    @Sendable func corveilError(_ reply: CorveilReply, _ d: MachineHeartbeatService.Destination) -> RPCError {
+        let text = MachineHeartbeat.redacting(reply.errorText, [d.apiKey])
+        if reply.featureDisabled {
+            return .applicationError("Corveil's dispatch is off for this org (\(text))")
+        }
+        return .applicationError("\(d.baseURL) answered \(text)")
+    }
+
+    /// The owner's machines from one destination.
+    @Sendable func machines(_ d: MachineHeartbeatService.Destination) async throws -> [[String: Any]] {
+        let reply = try await perform(CorveilDispatchAPI.machines(baseURL: d.baseURL, apiKey: d.apiKey), d)
+        guard reply.ok else { throw corveilError(reply, d) }
+        let object = try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any]
+        return (object?["machines"] as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
+    }
+
+    return [
+        "machine-dispatch-get": { _ in await status() },
+
+        "machine-dispatch-set": { params in
+            try await mapRPCError {
+                guard let enabled = params["enabled"]?.boolValue else {
+                    throw RPCError.invalidParams("enabled is required: true or false")
+                }
+                let current = identity.current().dispatch
+                if !enabled {
+                    if var settings = current {
+                        settings.enabled = false
+                        settings.updatedAt = Date()
+                        try identity.setDispatch(settings)
+                    }
+                    CrowLog.info("[dispatch] this machine stopped taking dispatched sessions")
+                    return await status()
+                }
+                func list(_ key: String) -> [String]? {
+                    switch params[key] {
+                    case .array(let values)?: return values.compactMap(\.stringValue)
+                    case .string(let s)?: return s.split(separator: ",").map(String.init)
+                    default: return nil
+                    }
+                }
+                let settings: MachineDispatchSettings
+                do {
+                    settings = try MachineDispatchSettings.enabling(
+                        workspaces: list("workspaces") ?? current?.workspaces ?? [],
+                        kinds: list("kinds") ?? current?.kinds.map(\.rawValue) ?? [],
+                        agents: list("agents") ?? current?.agents ?? [],
+                        maxConcurrent: params["max_concurrent"]?.intValue ?? current?.maxConcurrent,
+                        perHour: params["per_hour"]?.intValue ?? current?.perHour,
+                        requireApproval: params["require_approval"]?.boolValue ?? current?.requireApproval ?? false)
+                } catch let problem as MachineDispatchSettings.Problem {
+                    throw RPCError.invalidParams(problem.description)
+                }
+                guard let config = loadConfig(devRoot) else {
+                    throw RPCError.applicationError("config.json couldn't be read")
+                }
+                let known = Set(config.workspaces.map(\.name))
+                let unknown = settings.workspaces.filter { !known.contains($0) }
+                guard unknown.isEmpty else {
+                    throw RPCError.invalidParams(
+                        "no workspace named \(unknown.joined(separator: ", ")) on this machine "
+                        + "(crow workspace list shows them)")
+                }
+                try identity.setDispatch(settings)
+                CrowLog.info("[dispatch] this machine takes dispatched sessions: workspaces "
+                    + "\(settings.workspaces.joined(separator: ",")), kinds "
+                    + "\(settings.kinds.map(\.rawValue).joined(separator: ",")), at most \(settings.maxConcurrent) at "
+                    + "once and \(settings.perHour) an hour" + (settings.requireApproval ? ", every run approved" : ""))
+                var body = await status()
+                var warnings: [String] = []
+                if !ExperimentFlags.isOn(.machinesDispatch, in: config) {
+                    warnings.append("machines.dispatch is off, so nothing is taken yet: crow flag on machines.dispatch")
+                }
+                if !ExperimentFlags.isOn(.machinesIdentity, in: config) {
+                    warnings.append("machines.identity is off, and Corveil lets only a registered machine claim a run: "
+                        + "crow flag on machines.identity")
+                }
+                // Which workspaces upload to a gateway with a key, without
+                // reading any `op://` reference: the warning is about upload,
+                // and `crow machine dispatch show` reports unread keys.
+                let (dests, _) = MachineHeartbeatService.destinations(in: config, resolveSecret: { _ in "unread" })
+                let served = Set(dests.flatMap(\.workspaces))
+                let unserved = settings.workspaces.filter { !served.contains($0) }
+                if !unserved.isEmpty {
+                    warnings.append("\(unserved.joined(separator: ", ")) doesn't upload session logs to a Corveil "
+                        + "gateway, so no run can reach it here")
+                }
+                if !warnings.isEmpty { body["warning"] = .string(warnings.joined(separator: "; ")) }
+                return body
+            }
+        },
+
+        "machine-dispatch-approve": { params in
+            try await mapRPCError {
+                guard let service else { throw RPCError.applicationError("the dispatch poller isn't running") }
+                guard let runID = params["run_id"]?.stringValue, UUID(uuidString: runID) != nil else {
+                    throw RPCError.invalidParams("run_id is required (a UUID)")
+                }
+                do {
+                    return try await service.approve(runID: runID)
+                } catch let error as MachineDispatchService.ApprovalError {
+                    throw RPCError.applicationError(error.message)
+                }
+            }
+        },
+
+        "machine-dispatch-decline": { params in
+            try await mapRPCError {
+                guard let service else { throw RPCError.applicationError("the dispatch poller isn't running") }
+                guard let runID = params["run_id"]?.stringValue, UUID(uuidString: runID) != nil else {
+                    throw RPCError.invalidParams("run_id is required (a UUID)")
+                }
+                do {
+                    return try await service.decline(runID: runID)
+                } catch let error as MachineDispatchService.ApprovalError {
+                    throw RPCError.applicationError(error.message)
+                }
+            }
+        },
+
+        "machines-list": { _ in
+            try await mapRPCError {
+                let me = identity.current().machineID.lowercased()
+                guard let config = loadConfig(devRoot) else {
+                    throw RPCError.applicationError("config.json couldn't be read")
+                }
+                // Every gateway at once, each reading its own key: one that
+                // is slow, locked or silent costs the listing its own wait,
+                // not one on top of every other's.
+                let seen = DispatchSeenDestinations()
+                let tasks = dispatchKeyGroups(config).map { group in
+                    Task { () -> (rows: [JSONValue], errors: [JSONValue], asked: Int, unresolved: Bool) in
+                        let (list, unresolved) = await destinations(of: group)
+                        var rows: [JSONValue] = [], errors: [JSONValue] = [], asked = 0
+                        for d in list where seen.first(d.id) {
+                            asked += 1
+                            do {
+                                for m in try await machines(d) {
+                                    rows.append(machineRowJSON(m, baseURL: d.baseURL, thisMachineID: me))
+                                }
+                            } catch {
+                                errors.append(.object([
+                                    "base_url": .string(d.baseURL), "error": .string(error.localizedDescription),
+                                ]))
+                            }
+                        }
+                        return (rows, errors, asked, unresolved)
+                    }
+                }
+                var rows: [JSONValue] = [], errors: [JSONValue] = [], asked = 0, unresolved = false
+                for task in tasks {
+                    let result = await task.value
+                    rows += result.rows
+                    errors += result.errors
+                    asked += result.asked
+                    unresolved = unresolved || result.unresolved
+                }
+                guard asked > 0 else { throw noDestination(unresolved: unresolved) }
+                var out: [String: JSONValue] = ["machines": .array(rows), "errors": .array(errors)]
+                if unresolved {
+                    out["warning"] = .string("a workspace's Corveil key is an op:// reference that didn't resolve, "
+                        + "so the machines on its gateway aren't listed")
+                }
+                return out
+            }
+        },
+
+        "dispatch-send": { params in
+            try await mapRPCError {
+                guard let workspace = params["workspace"]?.stringValue?.trimmingCharacters(in: .whitespaces),
+                      !workspace.isEmpty else {
+                    throw RPCError.invalidParams("workspace is required")
+                }
+                let url = params["url"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+                let prompt = params["prompt"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+                guard (url == nil) != (prompt == nil) else {
+                    throw RPCError.invalidParams("give exactly one of url or prompt")
+                }
+                let repo = params["repo"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+                if repo != nil, prompt == nil {
+                    throw RPCError.invalidParams("repo goes with prompt: a ticketless work session on that repo")
+                }
+                var mode = params["mode"]?.stringValue?.lowercased()
+                if let mode, MachineDispatchMode(rawValue: mode) == nil {
+                    throw RPCError.invalidParams("mode must be work, explore, review or manager")
+                }
+                // A prompt with a repo is ticketless work (crow#1823); a
+                // prompt alone starts a Manager.
+                if mode == nil {
+                    mode = url.map { $0.contains("/pull/") ? "review" : "work" } ?? (repo != nil ? "work" : "manager")
+                }
+                let autonomy = params["autonomy"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+                if let autonomy {
+                    guard SessionAutonomy(argument: autonomy) != nil else {
+                        throw RPCError.invalidParams("autonomy must be full-send or full-stop")
+                    }
+                    guard mode == "work" || mode == "explore" else {
+                        throw RPCError.invalidParams("autonomy applies to work sessions only")
+                    }
+                }
+                guard let config = loadConfig(devRoot) else {
+                    throw RPCError.applicationError("config.json couldn't be read")
+                }
+                // Only the workspace's own gateway may carry its name and
+                // prompt (ADR 0020): never another org's, even when it is
+                // the only one left.
+                let (workspaceName, d) = try dispatchSendDestination(
+                    workspace: workspace, config: config, resolveSecret: secrets.resolveSecret)
+                let host = params["host"]?.stringValue?.trimmingCharacters(in: .whitespaces) ?? "auto"
+                let target: String
+                if host.isEmpty || host.lowercased() == "auto" {
+                    target = "auto"
+                } else {
+                    // A machine id or a label, looked up among the machines
+                    // registered on this gateway. The target is sent as
+                    // Corveil stores the id, which it matches by exact text:
+                    // an id typed in another case still reaches the machine.
+                    let isID = UUID(uuidString: host) != nil
+                    let matches = try await machines(d).filter { machine in
+                        let fields = isID ? ["machine_uid", "id"] : ["label"]
+                        return fields.contains { (machine[$0] as? String)?.caseInsensitiveCompare(host) == .orderedSame }
+                    }
+                    guard matches.count == 1, let uid = matches[0]["machine_uid"] as? String else {
+                        if isID {
+                            throw RPCError.invalidParams(matches.isEmpty
+                                ? "no machine with id \(host) is registered on workspace \(workspaceName)'s Corveil "
+                                    + "gateway (crow machines list shows them)"
+                                : "\(matches.count) machines match id \(host)")
+                        }
+                        throw RPCError.invalidParams(matches.isEmpty
+                            ? "no machine labelled \(host) (crow machines list shows them)"
+                            : "\(matches.count) machines are labelled \(host): pass its machine id")
+                    }
+                    target = uid
+                }
+                let body = CorveilDispatchAPI.EnqueueBody(
+                    workspace: workspaceName, mode: mode,
+                    ticketURL: mode == "review" ? nil : url, prURL: mode == "review" ? url : nil,
+                    prompt: prompt, repo: repo,
+                    agent: params["agent"]?.stringValue, autonomy: autonomy,
+                    target: target, expiresIn: params["expires_in"]?.stringValue)
+                let reply = try await perform(
+                    CorveilDispatchAPI.enqueue(baseURL: d.baseURL, apiKey: d.apiKey, body: body), d)
+                guard reply.ok else { throw corveilError(reply, d) }
+                var out = (try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any])
+                    .map(dispatchJSONObject) ?? [:]
+                out["base_url"] = .string(d.baseURL)
+                CrowLog.info("[dispatch] queued run \(out["run_id"]?.stringValue ?? "?") for \(target): "
+                    + "\(mode ?? "work") in workspace \(workspaceName)")
+                return out
+            }
+        },
+
+        "dispatch-get": { params in
+            try await mapRPCError {
+                guard let runID = params["run_id"]?.stringValue, UUID(uuidString: runID) != nil else {
+                    throw RPCError.invalidParams("run_id is required (a UUID)")
+                }
+                guard let config = loadConfig(devRoot) else {
+                    throw RPCError.applicationError("config.json couldn't be read")
+                }
+                // The gateway `dispatch-send` queued it on (`crow dispatch`
+                // passes it): only its keys are read and only it is asked.
+                // Every gateway when it isn't given, or none here matches.
+                let baseURL = params["base_url"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+                let narrowed = baseURL.map { dispatchKeyGroups(config, baseURL: $0) } ?? []
+                let groups = narrowed.isEmpty ? dispatchKeyGroups(config) : narrowed
+                guard !groups.isEmpty else { throw noDestination(unresolved: false) }
+                // Each group in its own task, reading its own key and asking
+                // its own gateway; the first that knows the run answers. So
+                // another org's locked key or silent gateway can't hold the
+                // answer up, and one that fails can't hide it.
+                let seen = DispatchSeenDestinations()
+                let (stream, continuation) = AsyncStream.makeStream(of: DispatchGetOutcome.self)
+                for group in groups {
+                    Task {
+                        let (list, unresolved) = await destinations(of: group)
+                        var asked = 0
+                        var lastError: String?
+                        for d in list where seen.first(d.id) {
+                            asked += 1
+                            let reply: CorveilReply
+                            do {
+                                reply = try await perform(
+                                    CorveilDispatchAPI.getRun(baseURL: d.baseURL, apiKey: d.apiKey, runID: runID), d)
+                            } catch {
+                                lastError = error.localizedDescription
+                                continue
+                            }
+                            if reply.status == 404 { continue }
+                            guard reply.ok,
+                                  let object = try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any]
+                            else {
+                                lastError = corveilError(reply, d).localizedDescription
+                                continue
+                            }
+                            var out: [String: JSONValue] = [
+                                "run_id": .string(runID.lowercased()), "base_url": .string(d.baseURL),
+                            ]
+                            for key in ["status", "output", "error", "expires_at", "created_at", "attempts"] {
+                                if let value = object[key] { out[key] = dispatchJSONValue(value) }
+                            }
+                            if let claim = object["claim"] as? [String: Any],
+                               let worker = claim["worker_id"] as? String {
+                                out["worker_id"] = .string(worker)
+                            }
+                            continuation.yield(.found(out))
+                            return
+                        }
+                        continuation.yield(.notFound(asked: asked, unresolved: unresolved, error: lastError))
+                    }
+                }
+                var asked = 0, unresolved = false, answered = 0
+                var lastError: String?
+                for await outcome in stream {
+                    switch outcome {
+                    case .found(let out):
+                        continuation.finish()
+                        return out
+                    case .notFound(let n, let u, let error):
+                        asked += n
+                        unresolved = unresolved || u
+                        lastError = error ?? lastError
+                    }
+                    answered += 1
+                    if answered == groups.count { break }
+                }
+                continuation.finish()
+                guard asked > 0 else { throw noDestination(unresolved: unresolved) }
+                throw RPCError.applicationError(lastError ?? ("no Corveil destination knows run \(runID)" + (unresolved
+                    ? " (a workspace's Corveil key is an op:// reference that didn't resolve, so its gateway wasn't asked)"
+                    : "")))
+            }
+        },
+    ]
+}
+
+/// Where `dispatch-send` queues a run for `workspace`: the workspace as
+/// configured here, and its own gateway's destination (ADR 0020: one key per
+/// workspace). Never another gateway's, so a workspace's name and prompt only
+/// go to its own org's Corveil. Throws, saying why, when the workspace isn't
+/// configured here or its gateway can't be used; nothing is sent then.
+func dispatchSendDestination(
+    workspace name: String, config: AppConfig, resolveSecret: (String) -> String?
+) throws -> (workspace: String, destination: MachineHeartbeatService.Destination) {
+    guard let workspace = config.workspaces.first(where: { $0.name == name })
+        ?? config.workspaces.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
+        throw RPCError.invalidParams("workspace \(name) isn't configured on this machine, so Crow can't tell which "
+            + "Corveil gateway it belongs to. Nothing was sent.")
+    }
+    // Only this workspace's key is read: another org's slow or locked
+    // `op://` reference never holds a send up.
+    var own = config
+    own.workspaces = [workspace]
+    let (list, _) = MachineHeartbeatService.destinations(in: own, resolveSecret: resolveSecret)
+    if let d = list.first { return (workspace.name, d) }
+    let why: String
+    if let gateway = workspace.gateway, !gateway.baseURL.trimmingCharacters(in: .whitespaces).isEmpty {
+        if !workspace.uploadSessionLogs {
+            why = "doesn't upload session logs to its Corveil gateway, so Crow has no Corveil key for it here "
+                + "(turn on session-log upload for it)"
+        } else if MachineHeartbeatService.hasKeyReference(gateway) {
+            why = "names its Corveil key by an op:// reference that didn't resolve (is 1Password unlocked?)"
+        } else {
+            why = "has no Corveil key Crow can read on its gateway"
+        }
+    } else {
+        why = "has no Corveil gateway"
+    }
+    throw RPCError.applicationError("workspace \(workspace.name) \(why). Nothing was sent: a run only goes "
+        + "through its own workspace's gateway.")
+}
+
+/// The opt-in as `machine-dispatch-get` shows it.
+func dispatchSettingsJSON(_ s: MachineDispatchSettings) -> JSONValue {
+    .object([
+        "enabled": .bool(s.enabled),
+        "workspaces": .array(s.workspaces.map(JSONValue.string)),
+        "kinds": .array(s.kinds.map { .string($0.rawValue) }),
+        "agents": .array(s.agents.map(JSONValue.string)),
+        "max_concurrent": .int(s.maxConcurrent),
+        "per_hour": .int(s.perHour),
+        "require_approval": .bool(s.requireApproval),
+        "updated_at": s.updatedAt.map { .string(machineISOString($0)) } ?? .null,
+    ])
+}
+
+/// One `GET /api/crow/machines` row for `crow machines list`.
+func machineRowJSON(_ m: [String: Any], baseURL: String, thisMachineID: String) -> JSONValue {
+    var row: [String: JSONValue] = ["base_url": .string(baseURL)]
+    for key in ["id", "machine_uid", "label", "os", "arch", "crow_version", "always_on", "online", "last_seen_at"] {
+        if let value = m[key] { row[key] = dispatchJSONValue(value) }
+    }
+    let caps = m["capabilities"] as? [String: Any]
+    row["workspaces"] = caps?["workspaces"].map(dispatchJSONValue) ?? .array([])
+    row["agent_kinds"] = caps?["agent_kinds"].map(dispatchJSONValue) ?? .array([])
+    // Corveil may not keep the heartbeat's dispatch block; null when it doesn't.
+    row["dispatch"] = caps?["dispatch"].map(dispatchJSONValue) ?? .null
+    row["this_machine"] = .bool((m["machine_uid"] as? String)?.lowercased() == thisMachineID)
+    return .object(row)
+}
+
+/// A JSONSerialization value as a `JSONValue`, by way of its JSON text. An
+/// `NSNumber` can't say portably whether it was a bool (`CFBooleanGetTypeID`
+/// is Darwin-only, and Linux CI builds this), but the text it serializes to
+/// does: `true`, not `1`. Anything that won't serialize is null.
+func dispatchJSONValue(_ any: Any) -> JSONValue {
+    guard let data = try? JSONSerialization.data(withJSONObject: any, options: [.fragmentsAllowed]),
+          let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { return .null }
+    return value
+}
+
+func dispatchJSONObject(_ o: [String: Any]) -> [String: JSONValue] {
+    o.mapValues(dispatchJSONValue)
+}
+
+/// The uploading workspaces of `config`, grouped by their gateway as
+/// configured (base URL and headers, before any `op://` reference is read),
+/// each group as a copy of `config` holding only its workspaces. The dispatch
+/// RPCs read each group's key and ask its gateway in the group's own task, so
+/// one org's slow or locked reference, or silent gateway, holds up no other
+/// org's request (the poller and the heartbeat keep them apart through
+/// ``GatewayKeys``). `baseURL`, when given, keeps only that gateway's groups.
+func dispatchKeyGroups(_ config: AppConfig, baseURL: String? = nil) -> [AppConfig] {
+    func base(_ url: String) -> String {
+        let trimmed = url.trimmingCharacters(in: .whitespaces).lowercased()
+        return trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
+    }
+    let wanted = baseURL.map(base)
+    var order: [String] = []
+    var members: [String: [WorkspaceInfo]] = [:]
+    for workspace in config.workspaces where workspace.uploadSessionLogs {
+        guard let gateway = workspace.gateway else { continue }
+        let at = base(gateway.baseURL)
+        if let wanted, at != wanted { continue }
+        let headers = gateway.customHeaders.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }
+        let key = ([at] + headers).joined(separator: "\n")
+        if members[key] == nil { order.append(key) }
+        members[key, default: []].append(workspace)
+    }
+    return order.map { key in
+        var group = config
+        group.workspaces = members[key] ?? []
+        return group
+    }
+}
+
+/// What one key group's task found for `dispatch-get`.
+enum DispatchGetOutcome: Sendable {
+    case found([String: JSONValue])
+    /// Not through this group: how many destinations it asked, whether one
+    /// of its keys didn't resolve, and the last error it got.
+    case notFound(asked: Int, unresolved: Bool, error: String?)
+}
+
+/// The destinations already taken by one call's key groups: two groups whose
+/// keys resolve alike ask their gateway once.
+final class DispatchSeenDestinations: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: Set<String> = []
+
+    /// True the first time `id` is seen.
+    func first(_ id: String) -> Bool {
+        lock.withLock { ids.insert(id).inserted }
+    }
+}
+
+/// `op://` reads for the dispatch RPCs, kept a few minutes. `crow dispatch`
+/// asks `dispatch-get` every 5 s while it waits, and each call needs the
+/// keys of the run's gateway: without this, a 15-minute wait would run
+/// `op read` about 180 times per such workspace. A key that was read is kept
+/// for ``ttl``; a read that failed (1Password locked, say) for
+/// ``failedTTL``, so unlocking it is noticed within a minute. Only in
+/// memory, as the destinations that hold the keys already are.
+final class DispatchSecretCache: @unchecked Sendable {
+    static let ttl: TimeInterval = 5 * 60
+    static let failedTTL: TimeInterval = 60
+
+    private let lock = NSLock()
+    private var reads: [String: (value: String?, at: Date)] = [:]
+    private let resolve: @Sendable (String) -> String?
+    private let now: @Sendable () -> Date
+
+    init(resolve: @escaping @Sendable (String) -> String?, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.resolve = resolve
+        self.now = now
+    }
+
+    func resolveSecret(_ reference: String) -> String? {
+        let at = now()
+        if let kept = lock.withLock({ reads[reference] }),
+           at.timeIntervalSince(kept.at) < (kept.value == nil ? Self.failedTTL : Self.ttl) {
+            return kept.value
+        }
+        // Outside the lock: `op read` can take a while.
+        let value = resolve(reference)
+        lock.withLock { reads[reference] = (value, at) }
+        return value
+    }
+}

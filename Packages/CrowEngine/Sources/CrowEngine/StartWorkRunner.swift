@@ -139,16 +139,21 @@ public struct StartWorkRequest: Equatable, Sendable {
     /// `$CROW_SESSION_ID`. Nil for crowd's own dispatches (the board,
     /// Scratch, MCP, the label watchers), which record no parent.
     public var callerSessionID: UUID?
+    /// The only workspace the ticket may be set up in, by name: a Corveil
+    /// dispatch run's, which it was approved for (crow#1824). When step 2
+    /// places the ticket anywhere else, nothing is set up (`workspace_pin`).
+    public var workspace: String?
 
     public init(
         url: String, explore: Bool = false, unattended: Bool = false, runtime: String? = nil,
-        callerSessionID: UUID? = nil
+        callerSessionID: UUID? = nil, workspace: String? = nil
     ) {
         self.url = url
         self.explore = explore
         self.unattended = unattended
         self.runtime = runtime
         self.callerSessionID = callerSessionID
+        self.workspace = workspace
     }
 }
 
@@ -236,6 +241,14 @@ public struct StartWorkRunner: Sendable {
         }
         let placement = try StartWorkPlacement.resolve(
             ticket: parsed, config: config, devRoot: devRoot, clones: clones)
+        if let pinned = request.workspace, placement.workspace.name.lowercased() != pinned.lowercased() {
+            // Not the resolved workspace's name: the request may come from
+            // another org, and the reason may go back to it.
+            throw StartWorkFailure(
+                "workspace_pin",
+                "This ticket would be set up in another workspace on this machine, not in \(pinned), the one this "
+                    + "start is for (its repo's clone isn't in \(pinned)'s folder). Nothing was set up.")
+        }
         do {
             return try await prepare(request, placement: placement, clones: clones)
         } catch var failure as StartWorkFailure {

@@ -161,6 +161,19 @@ public final class MachineIdentityStore: @unchecked Sendable {
         return record
     }
 
+    /// Set this machine's dispatch opt-in (crow#1824), or remove it (nil).
+    /// `crow machine dispatch disable` keeps the lists and sets `enabled`
+    /// false, so a later `enable` with no new lists isn't needed to see them.
+    @discardableResult
+    public func setDispatch(_ settings: MachineDispatchSettings?) throws -> MachineIdentityRecord {
+        lock.lock(); defer { lock.unlock() }
+        var record = cached ?? loadLocked()
+        record.dispatch = settings
+        try write(record)
+        cached = record
+        return record
+    }
+
     private func loadLocked() -> MachineIdentityRecord {
         let exists = FileManager.default.fileExists(atPath: url.path)
         let stored = exists

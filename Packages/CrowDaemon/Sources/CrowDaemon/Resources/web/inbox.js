@@ -27,6 +27,15 @@
 //
 // The count (`inboxCount`) shows on the sidebar's Inbox pill and, at phone
 // width, on the ☰ button that brings the sidebar back.
+//
+// Dispatch (crow#1824): while the `machines.dispatch` flag is on, each
+// `list-sessions` poll also reads `machine-dispatch-get`, and every run
+// another source queued for this machine that waits for the operator shows
+// as a Dispatch card: who asked, from where, the workspace, the repo or URL,
+// the mode, the agent, and the prompt behind the marker the session would
+// get. Approve (`machine-dispatch-approve`) claims and starts it; Decline
+// (`machine-dispatch-decline`) fails it. These cards don't need the SDK
+// runtime, so the Inbox is offered whenever one waits.
 
 // ---------------------------------------------------------------------------
 // State
@@ -40,6 +49,15 @@ const inboxSettled = new Map();
 // card key → the answer field that had focus when its card was rebuilt
 // with the field off (an answer in flight), to give back once it is on.
 const inboxHeldFocus = new Map();
+// Dispatch runs waiting for approval (crow#1824): the last
+// `machine-dispatch-get` read while the flag is on, `[]` while it is off.
+const inboxDispatch = { on: false, gen: 0, runs: [], error: null };
+// run id → 'approve' | 'decline' while its answer is in flight.
+const inboxDispatchBusy = new Map();
+// run id → why its last answer failed.
+const inboxDispatchErrors = new Map();
+// run ids answered here, still listed in the last read.
+const inboxDispatchSettled = new Set();
 
 // ---------------------------------------------------------------------------
 // Reading
@@ -84,6 +102,7 @@ function inboxOnSessions() {
 // Read every waiting session again: the Inbox opened, or Refresh.
 function refreshInbox() {
   for (const s of sessions) if (inboxSessionWaits(s)) loadInboxSession(s.id, inboxRowSig(s));
+  if (inboxDispatch.on) loadInboxDispatch();
   inboxOnSessions();
   inboxChanged();
 }
@@ -130,6 +149,49 @@ async function loadInboxSession(sessionId, sig) {
   inboxChanged();
 }
 
+// After each `list-sessions`: the `machines.dispatch` flag's state from its
+// `flags`. On, read the runs waiting for approval; off, drop them.
+function inboxOnDispatchFlag(on) {
+  if (!on) {
+    if (!inboxDispatch.on && !inboxDispatch.runs.length) return;
+    inboxDispatch.on = false;
+    inboxDispatch.gen++;
+    inboxDispatch.runs = [];
+    inboxDispatch.error = null;
+    inboxChanged();
+    return;
+  }
+  inboxDispatch.on = true;
+  loadInboxDispatch();
+}
+
+// The runs waiting for approval on this machine. A read a newer one
+// overtook is dropped; a failed one keeps the last runs listed.
+async function loadInboxDispatch() {
+  const gen = ++inboxDispatch.gen;
+  let res = null;
+  try {
+    res = await rpc('machine-dispatch-get', {});
+  } catch (e) {
+    if (gen !== inboxDispatch.gen) return;
+    inboxDispatch.error = (e && e.message) || String(e || 'error');
+    return;
+  }
+  if (gen !== inboxDispatch.gen || !inboxDispatch.on) return;
+  const runs = Array.isArray(res && res.pending_approvals) ? res.pending_approvals.filter((r) => r && r.run_id) : [];
+  const listed = new Set(runs.map((r) => r.run_id));
+  for (const id of [...inboxDispatchSettled]) if (!listed.has(id)) inboxDispatchSettled.delete(id);
+  const before = JSON.stringify(inboxDispatch.runs);
+  inboxDispatch.runs = runs;
+  inboxDispatch.error = null;
+  if (JSON.stringify(runs) !== before) inboxChanged();
+}
+
+// The dispatch runs the Inbox lists: waiting, and not answered here.
+function inboxDispatchRuns() {
+  return inboxDispatch.runs.filter((r) => !inboxDispatchSettled.has(r.run_id));
+}
+
 // An answer sent here is done once crowd no longer holds its request open.
 function inboxForgetSettled(sessionId, open) {
   for (const [id, sid] of [...inboxSettled]) {
@@ -166,9 +228,17 @@ function inboxEntries() {
       list.push({ session: s, request: req, item: held.items.get(req.item_id) || null, created_at: req.created_at });
     }
   }
+  for (const run of inboxDispatchRuns()) {
+    list.push({ dispatch: run, created_at: run.created_at || run.seen_at || '' });
+  }
   return list.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))
-    || String(a.request ? a.request.request_id : a.session.id)
-      .localeCompare(String(b.request ? b.request.request_id : b.session.id)));
+    || inboxEntryKey(a).localeCompare(inboxEntryKey(b)));
+}
+
+// A card's key: its request, its dispatch run, or its session.
+function inboxEntryKey(entry) {
+  if (entry.dispatch) return 'd:' + entry.dispatch.run_id;
+  return entry.request ? 'r:' + entry.request.request_id : 's:' + entry.session.id;
 }
 
 function inboxCount() { return inboxEntries().length; }
@@ -200,6 +270,8 @@ function inboxCountText(n) {
 // wrong about every terminal session sitting at a question.
 function inboxOffered() {
   if (typeof uiConfig !== 'undefined' && !!uiConfig && uiConfig.sdkRuntimeEnabled === true) return true;
+  // A dispatch run waiting for approval needs no SDK session (crow#1824).
+  if (inboxDispatchRuns().length) return true;
   return sessions.some((s) => s.agent_runtime === 'sdk'
     && s.status !== 'completed' && s.status !== 'archived');
 }
@@ -332,7 +404,7 @@ function renderInboxBoard(root) {
   const keep = new Set();
   let cursor = list.firstChild;
   for (const entry of entries) {
-    const key = entry.request ? 'r:' + entry.request.request_id : 's:' + entry.session.id;
+    const key = inboxEntryKey(entry);
     keep.add(key);
     const sig = inboxCardSig(entry);
     let held = cards.get(key);
@@ -367,6 +439,11 @@ function renderInboxBoard(root) {
 // draft drawing creates reads as one with no picks, so the next render keeps
 // the card.
 function inboxCardSig(entry) {
+  if (entry.dispatch) {
+    const id = entry.dispatch.run_id;
+    return JSON.stringify(['dispatch', entry.dispatch, inboxDispatchBusy.get(id) || null,
+      inboxDispatchErrors.get(id) || '']);
+  }
   const s = entry.session;
   const req = entry.request;
   const base = [s.id, s.name, s.ticket_title || null, s.ticket_badge || null];
@@ -399,6 +476,7 @@ function inboxRestoreFocus(node, focus) {
 }
 
 function inboxCard(entry) {
+  if (entry.dispatch) return inboxDispatchCard(entry.dispatch);
   const s = entry.session;
   const req = entry.request;
   const card = el('article', 'inbox-card');
@@ -692,4 +770,97 @@ function inboxMarkdownReady() {
 function dismissInboxQuestion(sessionId, requestId) {
   agentDismissedFor(sessionId).set(requestId, 'dismissed');
   inboxChanged();
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch (crow#1824)
+// ---------------------------------------------------------------------------
+
+const DISPATCH_MODE_TEXT = {
+  work: 'Work on an issue', explore: 'Explore an issue', review: 'Review a pull request', manager: 'Start a Manager',
+};
+
+// Where a run came from, in words: Corveil names its source.
+function inboxDispatchSource(run) {
+  const source = run.source || 'unknown';
+  const where = run.base_url ? ' via ' + run.base_url : '';
+  // `interactive` is anything sent as the owner: `crow dispatch`, or an MCP
+  // client signed in to Corveil as them.
+  return (source === 'interactive' ? 'you (interactive)' : source) + where;
+}
+
+// A run queued for this machine whose source isn't `interactive` (a
+// Corveil decision, say), or any run when approval is required.
+// Everything it shows is the requester's text, drawn as text.
+function inboxDispatchCard(run) {
+  const card = el('article', 'inbox-card inbox-card-dispatch');
+  card.setAttribute('role', 'listitem');
+  card.dataset.dispatch = run.run_id;
+  const head = el('div', 'inbox-card-head');
+  head.appendChild(el('span', 'inbox-kind', 'Dispatch'));
+  head.appendChild(el('span', 'inbox-session inbox-dispatch-mode', DISPATCH_MODE_TEXT[run.mode] || run.mode || 'Session'));
+  head.appendChild(inboxWaitedNode(run.created_at || run.seen_at || null));
+  card.appendChild(head);
+
+  const facts = el('dl', 'inbox-dispatch-facts');
+  const fact = (label, value, cls) => {
+    if (value == null || value === '') return;
+    facts.appendChild(el('dt', null, label));
+    facts.appendChild(el('dd', cls || null, String(value)));
+  };
+  fact('Asked by', run.requested_by, 'inbox-dispatch-requester');
+  fact('From', inboxDispatchSource(run), 'inbox-dispatch-source');
+  fact('Workspace', run.workspace, 'inbox-dispatch-workspace');
+  fact(run.url ? 'URL' : 'Repo', run.url || run.repo, 'inbox-dispatch-target');
+  fact('Mode', run.mode, 'inbox-dispatch-kind');
+  fact('Agent', run.agent, 'inbox-dispatch-agent');
+  if (run.autonomy) fact('Merge mode', run.autonomy === 'send' ? 'full-send' : run.autonomy === 'stop' ? 'full-stop' : run.autonomy);
+  card.appendChild(facts);
+  if (run.prompt) {
+    const prompt = el('pre', 'inbox-dispatch-prompt', run.prompt);
+    prompt.title = 'The prompt as the new session would get it, behind its marker';
+    card.appendChild(prompt);
+  }
+  const busy = inboxDispatchBusy.get(run.run_id);
+  if (busy) card.appendChild(el('div', 'inbox-note', busy === 'approve' ? 'Starting…' : 'Declining…'));
+  const msg = inboxDispatchErrors.get(run.run_id) || '';
+  const err = el('div', 'agent-request-error', msg);
+  err.setAttribute('role', 'alert');
+  err.hidden = !msg;
+  card.appendChild(err);
+  const actions = el('div', 'agent-request-actions');
+  const decline = el('button', 'agent-request-btn secondary inbox-dispatch-decline', 'Decline');
+  decline.type = 'button';
+  decline.disabled = !!busy;
+  decline.onclick = (e) => { e.preventDefault(); answerInboxDispatch(run.run_id, 'decline'); };
+  actions.appendChild(decline);
+  const approve = el('button', 'agent-request-btn primary inbox-dispatch-approve', 'Approve');
+  approve.type = 'button';
+  approve.disabled = !!busy;
+  approve.onclick = (e) => { e.preventDefault(); answerInboxDispatch(run.run_id, 'approve'); };
+  actions.appendChild(approve);
+  card.appendChild(actions);
+  return card;
+}
+
+// Approve claims the run and starts its session; Decline fails it with
+// "declined by the operator". Either way the card leaves once it went.
+async function answerInboxDispatch(runId, answer) {
+  if (inboxDispatchBusy.has(runId)) return false;
+  inboxDispatchBusy.set(runId, answer);
+  inboxDispatchErrors.delete(runId);
+  inboxChanged();
+  let ok = false;
+  try {
+    await rpc(answer === 'approve' ? 'machine-dispatch-approve' : 'machine-dispatch-decline', { run_id: runId });
+    ok = true;
+  } catch (e) {
+    inboxDispatchErrors.set(runId, 'Couldn’t ' + answer + ': ' + ((e && e.message) || String(e)));
+  } finally {
+    inboxDispatchBusy.delete(runId);
+  }
+  if (ok) inboxDispatchSettled.add(runId);
+  inboxChanged();
+  if (ok && inboxDispatch.on) loadInboxDispatch();
+  return ok;
 }

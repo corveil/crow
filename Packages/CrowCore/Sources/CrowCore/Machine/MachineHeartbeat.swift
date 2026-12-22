@@ -9,19 +9,40 @@ import FoundationNetworking
 /// Corveil stores as an untrusted hint; the owner comes from the API key.
 public struct MachineHeartbeatBody: Codable, Sendable, Equatable {
     public struct Capabilities: Codable, Sendable, Equatable {
+        /// What this machine accepts from Corveil's dispatch queue (crow#1824):
+        /// sent only while `machines.dispatch` is on. Corveil checks a claim
+        /// against `workspaces` and `agent_kinds`; this block tells the
+        /// owner's other machines whether this one takes work at all.
+        public struct Dispatch: Codable, Sendable, Equatable {
+            public var enabled: Bool
+            public var workspaces: [String]
+            /// The modes it accepts: `work`, `explore`, `review`, `manager`.
+            public var kinds: [String]
+
+            public init(enabled: Bool, workspaces: [String], kinds: [String]) {
+                self.enabled = enabled
+                self.workspaces = workspaces
+                self.kinds = kinds
+            }
+        }
+
         /// The workspaces on this machine that upload to this destination.
         public var workspaces: [String]
         /// The coding agents installed on this machine (`claude-code`, `codex`, …).
         public var agentKinds: [String]
+        /// Nil (left out of the body) while `machines.dispatch` is off.
+        public var dispatch: Dispatch?
 
-        public init(workspaces: [String], agentKinds: [String]) {
+        public init(workspaces: [String], agentKinds: [String], dispatch: Dispatch? = nil) {
             self.workspaces = workspaces
             self.agentKinds = agentKinds
+            self.dispatch = dispatch
         }
 
         enum CodingKeys: String, CodingKey {
             case workspaces
             case agentKinds = "agent_kinds"
+            case dispatch
         }
     }
 
@@ -173,14 +194,33 @@ public enum MachineHeartbeat {
     /// heartbeats instead of drawing a 400. An entry over its byte limit is
     /// left out, not shortened: a cut name would name no workspace.
     public static func normalized(_ body: MachineHeartbeatBody) -> MachineHeartbeatBody {
-        func list(_ values: [String], max: Int, maxBytes: Int) -> [String] {
-            Array(Set(trimmed(values).filter { $0.utf8.count <= maxBytes }).sorted().prefix(max))
-        }
         var out = body
         out.capabilities = .init(
             workspaces: list(body.capabilities.workspaces, max: maxWorkspaces, maxBytes: maxWorkspaceNameBytes),
-            agentKinds: list(body.capabilities.agentKinds, max: maxAgentKinds, maxBytes: maxAgentKindBytes))
+            agentKinds: list(body.capabilities.agentKinds, max: maxAgentKinds, maxBytes: maxAgentKindBytes),
+            dispatch: body.capabilities.dispatch.map { d in
+                .init(enabled: d.enabled,
+                      workspaces: list(d.workspaces, max: maxWorkspaces, maxBytes: maxWorkspaceNameBytes),
+                      kinds: list(d.kinds, max: MachineDispatchMode.allCases.count, maxBytes: maxAgentKindBytes))
+            })
         return out
+    }
+
+    /// The workspaces a heartbeat names, as ``normalized(_:)`` cuts them.
+    /// Corveil checks a dispatch claim against the last heartbeat, so the
+    /// dispatch poller lists with these too: a run it lists is one the claim
+    /// can take.
+    public static func advertised(workspaces: [String]) -> [String] {
+        list(workspaces, max: maxWorkspaces, maxBytes: maxWorkspaceNameBytes)
+    }
+
+    /// The agent kinds a heartbeat names, as ``normalized(_:)`` cuts them.
+    public static func advertised(agentKinds: [String]) -> [String] {
+        list(agentKinds, max: maxAgentKinds, maxBytes: maxAgentKindBytes)
+    }
+
+    private static func list(_ values: [String], max: Int, maxBytes: Int) -> [String] {
+        Array(Set(trimmed(values).filter { $0.utf8.count <= maxBytes }).sorted().prefix(max))
     }
 
     /// The entries ``normalized(_:)`` leaves out for being too long, sorted,

@@ -253,6 +253,10 @@ func makeSessionHandlers(
                     // The session that spawned it (crow#1820), whether or not
                     // that session still exists; null when none was recorded.
                     object["parent_session_id"] = session.parentSessionID.map { .string($0.uuidString) } ?? .null
+                    // The Corveil dispatch run that started it and who asked
+                    // (crow#1824), for the session header; null otherwise.
+                    object["dispatch_run_id"] = session.dispatchRunID.map { .string($0) } ?? .null
+                    object["dispatch_requested_by"] = session.dispatchRequestedBy.map { .string($0) } ?? .null
                     // Its sidebar group (crow#1826), or null.
                     object["group_id"] = SessionGroupRPC.rowField(session.id, in: groups)
                     // The session's snooze (crow#1828): the sidebar's Snoozed

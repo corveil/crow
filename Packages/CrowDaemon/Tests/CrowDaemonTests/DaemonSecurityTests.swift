@@ -1161,6 +1161,32 @@ import CrowPersistence
         #expect(RPCWebSocketHandler.localOnlyDenial(for: get, devRoot: tempDevRoot()) == nil)
     }
 
+    @Test func dispatchOptInAndSendAreLocalOnlyButApprovalIsNot() {
+        // crow#1824: a remote peer doesn't open this machine to sessions sent
+        // from elsewhere, nor spend its Corveil key queueing one. Answering
+        // the Inbox's Dispatch card, and reading the state, stay open to a
+        // signed-in browser.
+        let enable = JSONRPCRequest(id: 1, method: "machine-dispatch-set", params: [
+            "enabled": .bool(true), "workspaces": .array([.string("Acme")]), "kinds": .array([.string("work")]),
+        ])
+        #expect(RPCWebSocketHandler.localOnlyDenial(for: enable, devRoot: tempDevRoot())
+            == "turning dispatch on or off is local-only")
+        let disable = JSONRPCRequest(id: 1, method: "machine-dispatch-set", params: ["enabled": .bool(false)])
+        #expect(RPCWebSocketHandler.localOnlyDenial(for: disable, devRoot: tempDevRoot())
+            == "turning dispatch on or off is local-only")
+        let send = JSONRPCRequest(id: 1, method: "dispatch-send", params: [
+            "workspace": .string("Acme"), "url": .string("https://github.com/acme/widgets/issues/1"),
+        ])
+        #expect(RPCWebSocketHandler.localOnlyDenial(for: send, devRoot: tempDevRoot())
+            == "sending a session to another machine is local-only")
+        let run = ["run_id": JSONValue.string("0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10")]
+        for method in ["machine-dispatch-get", "machine-dispatch-approve", "machine-dispatch-decline",
+                       "machines-list", "dispatch-get"] {
+            let req = JSONRPCRequest(id: 1, method: method, params: run)
+            #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot()) == nil, "\(method)")
+        }
+    }
+
     @Test func previewingTheLiveStatePushIsLocalOnly() {
         // crow#1825: the preview resolves the gateway keys (possibly an
         // `op read`) to pick a destination, and prints every opted-in

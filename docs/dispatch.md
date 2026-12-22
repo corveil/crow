@@ -1,0 +1,310 @@
+# Dispatch: send a session to another of your machines
+
+Crow can start a session on another machine you own (crow#1824). You queue it
+in Corveil from one machine (`crow dispatch`), or a Corveil decision queues it
+for you, and the machine it is meant for takes it from Corveil's queue, checks
+it against its own allowlist, and starts it through the same guarded paths an
+MCP client uses.
+
+Everything here is behind the `machines.dispatch` [trial flag](trial-flags.md)
+and an opt-in on each machine. Both are off by default.
+
+## How a run travels
+
+1. **Queued.** `crow dispatch` (or a Corveil decision) asks Corveil to queue a
+   `crow-session` worker run. Corveil (T11 of epic #1808) stamps who asked
+   (`requested_by`) from the credential and where it came from (`source`:
+   `interactive` for anything sent as you, whether by `crow dispatch` or by
+   an MCP client signed in to Corveil as you). A run either names one
+   machine (`host:<machine id>`) or any of your machines that has the
+   workspace (`ws:<workspace>`, `--host auto`).
+2. **Listed.** Every 15 s, each opted-in machine asks every Corveil
+   destination it heartbeats to (an uploading workspace's gateway, see
+   [machine identity](session-log-collector.md#machine-identity-and-heartbeat-crow1821))
+   for claimable runs matching its caps: `crow`, `host:<its id>`, `ws:<each
+   opted-in workspace that destination serves>` and `agent:<each installed
+   agent>`, cut as the heartbeat cuts them (at most 64 workspaces and 16 agent
+   kinds, sorted), since Corveil checks a claim against the last heartbeat.
+   Corveil lists only your own runs, the oldest first. A listing asks for 25;
+   while one comes back full (older runs waiting for approval in the Inbox,
+   say, or left for another machine) the next asks for twice as many, up to
+   the 500 Corveil lists at once, so a newer run this machine can take is
+   still found. A run this machine passes over for good (pinned to another
+   machine, or tried before) isn't read again. Errors back off from 15 s to
+   5 minutes: a listing, read, claim or completion that gets no answer, or a
+   claim answered 429, 502, 503 or 504, ends that destination's poll there,
+   and it's tried less often as it backs off. Each destination is polled by
+   its own task, and one isn't polled again while its last poll runs: a
+   gateway with a long queue, slow answers or none at all delays its own
+   runs only, never another gateway's. A run waiting on the hourly budget or
+   the concurrency cap isn't read again until that gateway's count is below
+   its limit.
+   `feature_disabled` (Corveil's dispatch is off for that org) is checked
+   once an hour. An `op://` Corveil key is read once and kept until the
+   gateway it serves answers 401 to it; then only that reference is read
+   again, never another gateway's, the old key is used until the read
+   replaces it (so that gateway keeps its backoff), and a read that fails
+   keeps the key read before. So one gateway's revoked key or a locked
+   1Password stops no other gateway's polling. Each reference is read in its
+   own background task and no pass waits for the reads: an `op read` that
+   takes its full timeout delays neither another reference's read nor any
+   gateway's runs. A
+   destination whose `op://` reference didn't resolve (1Password locked, say)
+   is read again every 5 minutes, as the heartbeat does; `crow machine
+   dispatch show` says so in `unresolved_keys` and `not_polling` meanwhile,
+   and runs that were in flight for that destination before a restart are
+   picked up once it resolves.
+3. **Checked.** crowd reads the run and checks it, whatever Corveil already
+   checked (below).
+4. **Claimed and started.** A run that passes is claimed as `crow:<machine
+   id>` and started through its RPC's guarded mode. One that came from
+   anywhere but your own `crow dispatch` waits in the Inbox first. The
+   decision that leads to a claim reads the config and the opt-in again, as
+   they are at that moment, not as they were when the poll began: a poll waits
+   on Corveil (whoami, the listing, a read per run), and a workspace moved to
+   another gateway, or dispatch turned off, during those waits starts nothing,
+   and the poll reads none of the rest of its runs.
+   A claim Corveil refuses is logged once and tried again by the poll after 5
+   minutes, then after twice as long each time, up to an hour, so a refusal
+   that repeats doesn't fill the org's audit log.
+5. **Completed.** Once the session exists, crowd writes its id into the run
+   ledger and onto the session, then completes the run with `{session_id,
+   machine_uid, session_name}`, plus `autonomy_error` when the run's merge
+   mode isn't in force and `start_warning` when the session's agent didn't
+   start or a Manager opened without its prompt. A session that hasn't
+   appeared 15 minutes after the claim fails the run. With deterministic
+   dispatch on, a `start-work` that failed and was handed to no Manager (the
+   issue already has a worktree here, say) fails the run as soon as crowd
+   sees it, since nothing will set the issue up; one a Manager took over is
+   waited for, since the Manager may still do it. Everything the
+   completion carries is fixed text or the run's own values: an RPC's error
+   or warning can name local paths, or another workspace's folder, so it
+   stays in the ledger and crowd.log, and the sender is told where to look. A completion Corveil doesn't answer (a timeout, a
+   429 or a 5xx) is sent again, six times over about two minutes while the
+   run's lease is renewed, then by the poll every 5 minutes; the ledger
+   records the run `completed` only once Corveil accepts it. If an answer was
+   lost and the next try meets a final no, crowd reads the run: Corveil
+   showing it completed with this session counts as accepted.
+
+## Turning it on
+
+On the machine that should take sessions:
+
+```bash
+crow flag on machines.identity     # Corveil lets only a registered machine claim a run
+crow flag on machines.dispatch
+crow machine dispatch enable --workspaces Acme,Corveil --kinds work,review \
+  --max-concurrent 2 --per-hour 6
+crow machine dispatch show
+```
+
+The opt-in is kept in `machine.json` beside the machine id, not in
+`config.json`, so copying a config to another machine doesn't open that
+machine to dispatched work. `enable` and `disable` are local-only: a remote
+browser can't turn them on. `disable` keeps the lists for the next `enable`.
+
+Each Corveil gateway (one org's base URL and key) counts against
+`--max-concurrent` and `--per-hour` on its own: one org's runs never hold
+back or refuse another org's, and a refusal's count is that gateway's only.
+With two gateways, the machine can start up to twice each limit.
+
+| Flag | What it allows |
+|---|---|
+| `--workspaces a,b` | The workspaces a run may name. Each must exist here. |
+| `--kinds work,explore,review,manager` | The modes a run may ask for. |
+| `--agents a,b` | The agents a manager run may name. Default: any installed here. |
+| `--max-concurrent N` | Dispatched sessions starting at once, per Corveil gateway (1–10, default 2). A run over it waits for a later poll. |
+| `--per-hour N` | Dispatched sessions started in any hour, per Corveil gateway (1–60, default 6). |
+| `--require-approval` | Ask in the Inbox before every run, even your own. |
+
+While the flag is on, the heartbeat also carries `capabilities.dispatch:
+{enabled, workspaces, kinds}` for the workspaces that destination serves.
+
+## The checks
+
+Before claiming, crowd checks every run against this machine's own settings,
+read as they are at that moment:
+
+| Check | A run fails it when |
+|---|---|
+| `requester` | `requested_by` isn't the user this machine's Corveil key belongs to (`/api/auth/whoami`). While that user isn't known (the gateway's `whoami` hasn't answered since the key was read or rejected, or since dispatch was turned back on), no run is checked at all: each stays queued, neither claimed nor failed, until a poll has the answer, since Corveil gives a run one attempt. An Approve then says so and leaves the card up. |
+| `workspace` | The workspace isn't allowlisted, isn't configured here, or isn't served by the Corveil gateway the run was queued on. Each gateway is one org's, so a run queued in one org never starts a session in a workspace on another org's gateway, even when it is pinned to this machine. Two workspaces of one org can each carry their own key on the same Corveil: Corveil lists a run under every key of the org, so a key that doesn't serve the run's workspace leaves it for the key that does (same base URL, same `org_id` by `whoami`) and doesn't fail it. While the other key's org isn't known (its `whoami` hasn't answered, its `op://` key hasn't been read yet, or Corveil sends no `org_id`) the run stays queued; it is never started through a key that doesn't serve its workspace. |
+| `mode` | The mode is unknown or not allowlisted. |
+| `agent` | It names an agent that isn't installed or allowlisted, names one for a review run (`start-review` picks the review's agent itself, and with cross-model review it can take the other model family from the pull request's work session), or names one other than this machine's for a work run (a ticketless one starts Claude Code). Only a manager run chooses its agent. |
+| `autonomy` | It carries an `autonomy` that isn't `full-send` or `full-stop`, carries one for a review or manager run, or carries one while the `session.autonomy` trial is off on this machine (the mode would be stored but do nothing). A merge mode is never dropped: the sender would get a session without it. |
+| `request` | The request doesn't fit the mode: work needs a `ticket_url`, or a `prompt` with a `repo` (`owner/repo`) for ticketless work; explore a `ticket_url`; review a `pr_url`; manager a `prompt`. |
+| `ticketless` | A ticketless work run, on a machine without the `threads.children` trial on, or with the SDK runtime off for work sessions: `spawn-child` needs both. |
+| `repo` | A ticketless work run's repo isn't tracked by the run's workspace, or that workspace's folder holds no clone of it. |
+| `url` | The URL doesn't parse, its repository isn't tracked by the run's own workspace, or the session would open in another workspace. `work-on-issue` and `start-review` find the workspace again from the repo (a workspace naming the repo exactly beats one matching it by a glob, then the earlier in the config wins; for a Jira issue, the first workspace tracking its project). If that isn't the run's workspace, the session would run on that workspace's gateway, perhaps another org's, so the run is refused. The URL is rebuilt from its validated parts, as for MCP spawns ([ADR 0019](adr/0019-read-only-mcp-server.md)). |
+| `workspace` (placement) | A work or explore run whose issue `start-work` wouldn't set up in the run's workspace. `start-work` puts an issue in the workspace that claims its repo only when that workspace's folder holds a clone of it (in the folder, or through its worktrees); otherwise in the one workspace whose folder does, whichever org's gateway it is on. crowd works out the placement the same way (`StartWorkPlacement.resolve` over the workspace folders) before claiming, and refuses unless it is the run's workspace. The reason doesn't name the other workspace. |
+| `prompt` | The prompt is too large or carries control characters. |
+| `hourly-budget` | This machine already started, or is starting, `--per-hour` sessions dispatched through the gateway the run was queued on in the last hour. A run claimed and still starting counts, so one poll can't start more than the budget allows. Other gateways' runs don't count. |
+
+A run **pinned** to this machine that fails a check is claimed and completed
+with a non-retryable error naming the check, so the person who sent it sees
+why. A run **routed by workspace** that fails one is left in the queue for
+another of your machines, and each reason is logged once. This machine looks
+at it again as soon as its config, its opt-in or its installed agents change
+(you fixed the cause, say with `crow machine dispatch enable`), and every 5
+minutes otherwise, for a cause they don't cover (a clone made since). Over the
+hourly budget or the concurrency cap, a routed run waits and is looked at
+again once that gateway's count is below its limit. Over the
+concurrency cap (`--max-concurrent` sessions from its gateway still
+starting), a pinned run
+waits too, since a start finishes within minutes; over the hourly budget
+it is refused, so the sender learns why instead of waiting up to an hour.
+
+## Approval
+
+A run whose `source` isn't `interactive` (a Corveil decision, say), or any run
+when `--require-approval` is set, waits for you. It shows in the web Inbox as a
+**Dispatch** card, even with the Agent SDK runtime off: who asked, where from,
+the workspace, the repo or URL, the mode, the agent, and the prompt behind the
+marker the session would get. **Approve** claims it and starts it; budget and
+concurrency don't hold back a run you approved, but it counts toward both.
+**Decline** claims it and fails it with "declined by the operator". From a
+terminal: `crow machine dispatch approve <run id>` and `decline <run id>`.
+Approve fails closed: it starts nothing unless dispatch is enabled and both
+flags are on at that moment, even while the card is still up. It checks the run
+again against the config as it is then, not as the last poll saw it. The
+gateway the run was queued on must still serve its workspace. If the workspace
+moved to another gateway while the card was up, Approve starts nothing and takes
+the card down. The next poll then decides again: another key of the same org
+that serves the workspace now puts the card back up, and a workspace now on
+another org's gateway is refused.
+
+Your own `interactive` runs start without asking, and Corveil marks as
+`interactive` everything sent as you, including runs from an MCP client you
+signed in to Corveil. With the defaults, such a client can start a Manager
+here with its own prompt, held back only by the allowlists and the hourly
+budget. To see every run before it starts, enable dispatch with
+`--require-approval`.
+
+## How it starts
+
+Each mode goes through its existing RPC in its guarded MCP mode, with the run
+as the caller (`[via Corveil dispatch: <run id>] `), so it gets the ADR 0019
+audit line, URL rules, the primary Manager's opt-out and its agent-pane check:
+
+| Mode | RPC |
+|---|---|
+| `work`, `explore` | `work-on-issue` with the rebuilt issue URL (`explore: true` for explore) and the run's `workspace` |
+| `work` with a prompt and a repo | `spawn-child` with no parent (crow#1823): a top-level ticketless session in the run's `workspace`, on a new `feature/<slug>` branch of the repo, with the prompt behind the marker as its task |
+| `review` | `start-review` with the rebuilt pull request URL |
+| `manager` | `create-manager --prompt` with the prompt behind the marker, in the run's workspace, with its agent |
+
+With deterministic dispatch on (`crow automation set --deterministic-dispatch
+true`), `work-on-issue` runs `start-work` itself and passes it the run's
+workspace: `start-work` sets the issue up there or not at all (step
+`workspace_pin`, which opens no fallback Manager). With it off, the primary
+Manager gets the `/crow-workspace` line, whose `crow start-work` places the
+issue by the same rule the placement check used; only if that fails does the
+Manager's own setup take over, which no check can bind.
+
+`work-on-issue` returns before the session exists. So crowd waits up to 15
+minutes for it and takes the
+newest work session created since the start whose ticket URL is the run's,
+whose worktree is in the run's workspace folder, and that no other run
+claimed. A session that opened in another workspace is never taken, so its id
+never goes back to the run's org; the run fails at the timeout instead. If you
+open the same issue yourself in that workspace in those minutes, your session
+can be the one marked with the run.
+
+`autonomy` (crow#1817) is passed through: once a work session exists, crowd
+sets its merge mode with `set-autonomy` and reads back what is in force.
+If the call fails, or its answer shows the mode isn't in force
+(`autonomy_enabled: false`, another mode in force, or full-stop's `warning`
+that `crow:merge` or GitHub auto-merge couldn't be taken off the session's
+pull request), the run still completes with the session (it exists), and
+the completion's output carries `autonomy_error`; `crow dispatch` prints it
+as a `warning`. The sender gets a fixed sentence; the full reason is the
+run's `autonomy_detail` in `crow machine dispatch show`. The merge mode is
+kept in the ledger, so a crowd that restarts before the session appears
+sets it on the session it finds, or sends `autonomy_error`. The dispatch
+opt-in's own hourly budget stands in for the MCP spawn rate limit.
+
+A start RPC that fails fails the run with "the session didn't start: <RPC>
+failed on that machine"; its own error stays in the ledger and crowd.log.
+
+`spawn-child` and `create-manager` can return a session whose agent isn't
+working on the run: `agent_started: false` (no SDK runtime, or the agent
+failed to start) or `seeded: false` (the Manager opened without its prompt).
+The run still completes with the session, and the completion's output
+carries `start_warning`, so the sender doesn't take an idle session for work
+in progress; `crow dispatch` prints it as a `warning`. The sender gets a
+fixed sentence; the RPC's own warning, which names local paths and the
+command that starts the agent, stays in the ledger (`start_warning` in `crow
+machine dispatch show`) and in crowd.log.
+
+## Records
+
+- **The ledger**, `dispatch-runs.json` in Application Support (mode 0600,
+  written through a temp file created 0600, so never readable by others):
+  every run this machine claimed, its state (`starting`, `started`,
+  `completed`, `failed`, `refused`, `declined`), its session and its error.
+  It is written when the claim succeeds and again with the session before the
+  run is completed, so a run Corveil delivers again starts nothing, and a run
+  crowd was starting when it stopped is finished after a restart, never
+  started twice. While a run is in flight its entry also holds the claim's
+  run token: Corveil can require it (not the API key) on the lease's
+  heartbeat and on the completion, so a restarted crowd and the poll's
+  re-send of a completion use it. The token is dropped when the run finishes,
+  and is never logged or shown by `crow machine dispatch show`. An unfinished run whose Corveil destination isn't available
+  (it left the config, or its `op://` key doesn't resolve, so there's no key
+  to complete it with) is closed as failed here once its lease has lapsed,
+  20 minutes after the claim; Corveil fails it on its own. Nothing is closed
+  this way while an `op://` key hasn't had its first read, as just after a
+  restart: the run may be that key's, and is picked up once it's read. A completion
+  Corveil never accepts is sent for a day, then closed as failed here.
+  A ledger that can't be read is logged and kept as
+  `dispatch-runs.json.corrupt`; crowd starts a new one, so that hour's budget
+  starts over and runs in flight aren't resumed (Corveil fails them when
+  their leases lapse). It keeps the last 500 finished runs, and past them
+  every run that started in the last hour, which the hourly budgets count: no
+  number of refusals, on any gateway, pushes a recent start out.
+- **The session** carries `dispatch_run_id` and `dispatch_requested_by`
+  (`get-session`, `list-sessions`), and its header in the web UI says it was
+  sent through Corveil dispatch.
+- **crowd.log** gets one `[dispatch]` line per claim, approval, refusal and
+  start. No line holds a key.
+
+## Sending one
+
+```bash
+crow machines list                                   # your machines, online, and whether each takes dispatch
+crow dispatch --host "Mac mini" --workspace Acme --url https://github.com/acme/widgets/issues/42
+crow dispatch --host auto --workspace Acme --url https://github.com/acme/widgets/pull/7     # review
+crow dispatch --host 6F1C2A3B-0D4E-4F50-8A61-7B82C93D0E1F --workspace Acme \
+  --prompt "Find out why the nightly build is slow" --agent codex
+crow dispatch --host "Mac mini" --workspace Acme --repo acme/widgets \
+  --prompt "Make the flaky upload test deterministic" --autonomy full-stop   # ticketless work
+crow dispatch-status 0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10
+```
+
+`crow dispatch` queues the run with the Corveil key of the workspace's own
+gateway, and no other: the workspace must be configured on the sending
+machine, and if its gateway can't be used there (no session-log upload, or
+an `op://` key that didn't resolve), the send is refused with the reason and
+nothing goes to Corveil. Only that workspace's key is read: another
+gateway's `op://` reference, slow or locked, never holds a send up. It then
+prints the run id, then waits (up to 15 minutes, `--wait-seconds`) and prints
+the session the machine started, asking only the gateway the run was queued
+on; `--no-wait` returns at once.
+`--host` takes a machine id, a label from `crow machines list`, or `auto`.
+An id or a label is looked up among the machines registered on the
+workspace's gateway, in any case, and the run is addressed to the id as
+Corveil registered it.
+`--mode` defaults from the URL; a `--prompt` with `--repo` is ticketless work,
+and a `--prompt` alone a Manager. `--autonomy` (`full-send` or `full-stop`)
+is for work and explore runs only. `crow dispatch` is local-only.
+`crow dispatch-status` asks every Corveil destination at once, each reading
+its own key, and the first that knows the run answers: a gateway that
+doesn't answer, or whose `op://` key can't be read, neither ends the search
+nor holds it up. `crow machines list` also asks every gateway at once.
+
+## The trial
+
+`machines.dispatch` is a one-week trial owned by `dhilgaertner`, measured by
+the sessions started by dispatch per week, and how many dispatch runs were
+refused, declined or failed (`crow machine dispatch show` lists the recent
+ones).
