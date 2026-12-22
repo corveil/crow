@@ -282,10 +282,14 @@ public struct DispatchSend: ParsableCommand {
             return
         }
         FileHandle.standardError.write(Data("queued run \(runID); waiting for the machine to start it\n".utf8))
+        // Asked of the gateway the run was queued on only: another
+        // gateway's locked key or silence can't hold the answer up.
+        var getParams: [String: JSONValue] = ["run_id": .string(runID)]
+        if let baseURL = queued["base_url"]?.stringValue { getParams["base_url"] = .string(baseURL) }
         let deadline = Date().addingTimeInterval(TimeInterval(waitSeconds))
         while Date() < deadline {
             Thread.sleep(forTimeInterval: 5)
-            guard let state = try? rpc("dispatch-get", params: ["run_id": .string(runID)], timeoutSeconds: 30)
+            guard let state = try? rpc("dispatch-get", params: getParams, timeoutSeconds: 30)
             else { continue }
             let status = state["status"]?.stringValue ?? ""
             if ["completed", "succeeded", "failed", "expired", "cancelled"].contains(status) {

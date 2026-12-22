@@ -25,7 +25,7 @@ final class GatewayKeys: @unchecked Sendable {
     private let lock = NSLock()
     /// The key last read for each reference.
     private var known: [String: String] = [:]
-    /// Keys a gateway answered 401 to.
+    /// Keys a gateway answered 401 to, bare (``bare(_:)``).
     private var rejected: Set<String> = []
     /// When each reference's last read failed.
     private var failedAt: [String: Date] = [:]
@@ -63,7 +63,7 @@ final class GatewayKeys: @unchecked Sendable {
             lock.withLock {
                 let due = failedAt[reference].map { at.timeIntervalSince($0) >= retry } ?? true
                 if let key = known[reference] {
-                    if rejected.contains(key), due { toRead.insert(reference) }
+                    if rejected.contains(Self.bare(key)), due { toRead.insert(reference) }
                     return key
                 }
                 if failedAt[reference] != nil { failed = true } else { unread = true }
@@ -93,7 +93,7 @@ final class GatewayKeys: @unchecked Sendable {
             lock.withLock {
                 if let key {
                     known[reference] = key
-                    rejected.remove(key)
+                    rejected.remove(Self.bare(key))
                     failedAt[reference] = nil
                 } else {
                     failedAt[reference] = at
@@ -104,9 +104,18 @@ final class GatewayKeys: @unchecked Sendable {
 
     /// A gateway answered 401 to `apiKey`: the references it was read from
     /// are read again, and no other. It's used until a read replaces it.
+    /// Matched bare, whichever form the vault holds: a destination's key has
+    /// had its `Bearer ` scheme stripped, and a vault item may keep it.
     func reject(_ apiKey: String) {
+        let key = Self.bare(apiKey)
         lock.withLock {
-            if known.values.contains(apiKey) { _ = rejected.insert(apiKey) }
+            if known.values.contains(where: { Self.bare($0) == key }) { _ = rejected.insert(key) }
         }
+    }
+
+    /// A key as a destination carries it: trimmed, without a `Bearer `
+    /// scheme (``LogSyncCollector/stripBearer(_:)``).
+    static func bare(_ value: String) -> String {
+        LogSyncCollector.stripBearer(value.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 }

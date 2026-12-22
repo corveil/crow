@@ -388,7 +388,8 @@ against every key crowd holds.
   can't be read (caught mid-write) is not off: that pass sends nothing, keeps
   every pause and backoff, and looks again in 5 s.
 - An `op://` key is read once per reference, not every 30 s, and kept until
-  the gateway it serves answers 401 to it: then that reference is read again,
+  the gateway it serves answers 401 to it (whether the vault item holds the
+  bare key or `Bearer ` and the key): then that reference is read again,
   so a key rotated in the vault behind the same reference is picked up without
   a restart, and the old key is used until the read replaces it, so the
   gateway keeps its backoff. Only that one: another gateway's key is never read again because

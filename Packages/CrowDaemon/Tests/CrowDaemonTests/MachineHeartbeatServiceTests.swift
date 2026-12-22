@@ -723,6 +723,20 @@ struct MachineHeartbeatServiceTests {
         #expect(resolution.list.count == 2)
     }
 
+    @Test func aRejectedKeyIsMatchedWhicheverFormTheVaultHolds() {
+        // The vault holds `Bearer sk-…`; the destination carries the bare
+        // key, and that's what a 401 rejects.
+        let keys = GatewayKeys(resolve: { _ in "Bearer \(Self.keyA)" }, now: { Self.t0 })
+        var config = AppConfig()
+        config.workspaces = [WorkspaceInfo(name: "Acme", uploadSessionLogs: true, gateway: WorkspaceGateway(
+            baseURL: "https://corveil.example", customHeaders: ["x-citadel-api-key": "op://Private/acme/key"]))]
+        keys.read(keys.destinations(in: config).toRead)
+        let resolution = keys.destinations(in: config)
+        #expect(resolution.list.map(\.apiKey) == [Self.keyA])
+        keys.reject(Self.keyA)
+        #expect(keys.destinations(in: config).toRead == ["op://Private/acme/key"])
+    }
+
     @Test func aRejectedKeyKeepsItsGatewaysBackoffWhileItIsReadAgain() async throws {
         // As crowd's loop runs it, not waiting for reads: after a 401 the key
         // is read again in the background and used meanwhile, so the gateway
@@ -747,9 +761,12 @@ struct MachineHeartbeatServiceTests {
         #expect(calls.value == 2)
     }
 
-    @Test func a401ReadsTheKeyAgainSoARotatedKeyIsPickedUp() async throws {
+    /// The vault item's form: a bare key, or one with its `Bearer ` scheme,
+    /// as a Corveil gateway stores it.
+    @Test(arguments: ["", "Bearer "])
+    func a401ReadsTheKeyAgainSoARotatedKeyIsPickedUp(stored scheme: String) async throws {
         let calls = Box(0)
-        let vault = Box("sk-citadel-TESTTESTTEST-old")
+        let vault = Box(scheme + "sk-citadel-TESTTESTTEST-old")
         let clock = Box(Self.t0)
         let unauthorized = Transport.Answer.status(401, #"{"error":{"message":"invalid key","type":"authentication_error"}}"#)
         let transport = Transport([unauthorized])
@@ -771,7 +788,7 @@ struct MachineHeartbeatServiceTests {
 
         // Rotated in the vault behind the same reference, so the config never
         // changes. The old key's next 401 has the new one read and used.
-        vault.value = "sk-citadel-TESTTESTTEST-new"
+        vault.value = scheme + "sk-citadel-TESTTESTTEST-new"
         transport.script([unauthorized, .status(200, "{}")])
         clock.value = Self.t0.addingTimeInterval(60)
         await service.tick()
@@ -1176,6 +1193,141 @@ struct MachineHeartbeatServiceTests {
         }
         // Read at 0, 5 and 10 minutes.
         #expect(reads.value == 3)
+    }
+
+    /// Acme (key B, plain) as the fixture has it, plus Beta and Gamma on
+    /// other gateways, each with its own `op://` key.
+    static func addVaultedGateways(_ f: Fixture) {
+        for (name, host) in [("Beta", "corveil-b"), ("Gamma", "corveil-c")] {
+            f.config.value.workspaces.append(WorkspaceInfo(
+                name: name, uploadSessionLogs: true,
+                gateway: WorkspaceGateway(baseURL: "https://\(host).example",
+                                          customHeaders: ["x-citadel-api-key": "op://Private/\(name.lowercased())/key"])))
+        }
+    }
+
+    @Test func dispatchSendReadsOnlyItsOwnWorkspacesKey() async throws {
+        // Another org's `op://` reference, slow or locked, can't hold a send
+        // up: it isn't read at all.
+        let f = try fixture(flagOn: false, answers: [
+            .status(201, #"{"run_id":"0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10","status":"queued","target":"auto"}"#),
+        ])
+        Self.addVaultedGateways(f)
+        let config = f.config
+        let reads = Box<[String]>([])
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value },
+            resolveSecret: { ref in
+                reads.value.append(ref)
+                return "sk-citadel-TESTTESTTEST-\(ref.count)"
+            })
+        _ = try await handlers["dispatch-send"]!(["workspace": .string("Acme"), "prompt": .string("Hello")])
+        #expect(reads.value.isEmpty)
+        #expect(f.transport.requests.last?.url?.host == "corveil.example")
+
+        _ = try await handlers["dispatch-send"]!(["workspace": .string("Beta"), "prompt": .string("Hello")])
+        #expect(reads.value == ["op://Private/beta/key"])
+        #expect(f.transport.requests.last?.url?.host == "corveil-b.example")
+    }
+
+    @Test func dispatchGetGivenTheRunsGatewayAsksOnlyItAndReadsNoOtherKey() async throws {
+        let run = #"{"id":"0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10","status":"running"}"#
+        let f = try fixture(flagOn: false, answers: [.status(200, run)])
+        Self.addVaultedGateways(f)
+        let config = f.config
+        let reads = Box<[String]>([])
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value },
+            resolveSecret: { ref in
+                reads.value.append(ref)
+                return nil
+            })
+        let out = try await handlers["dispatch-get"]!([
+            "run_id": .string("0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10"), "base_url": .string("https://corveil.example"),
+        ])
+        #expect(out["status"] == .string("running"))
+        #expect(out["base_url"] == .string("https://corveil.example"))
+        #expect(reads.value.isEmpty)
+        #expect(Set(f.transport.requests.compactMap { $0.url?.host }) == ["corveil.example"])
+    }
+
+    @Test func dispatchGetDoesntWaitForAnotherGatewaysKey() async throws {
+        // No gateway named (`crow dispatch-status`): every gateway is asked,
+        // each in its own task. Beta's `op read` doesn't return (1Password
+        // locked); the run on Acme's gateway is reported meanwhile.
+        let run = #"{"id":"0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10","status":"succeeded","output":{"session_id":"S1"}}"#
+        let f = try fixture(flagOn: false, answers: [.status(404, #"{"error":{"message":"not found"}}"#)])
+        f.transport.answer(key: Self.keyB, with: .status(200, run))
+        Self.addVaultedGateways(f)
+        let config = f.config
+        let locked = DispatchSemaphore(value: 0)
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value },
+            resolveSecret: { ref in
+                if ref == "op://Private/beta/key" { locked.wait() }
+                return nil
+            })
+        let answer = Box<[String: JSONValue]?>(nil)
+        let get = Task {
+            answer.value = try await handlers["dispatch-get"]!(["run_id": .string("0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10")])
+        }
+        #expect(await eventually { answer.value != nil })
+        #expect(answer.value?["status"] == .string("succeeded"))
+        // Released before the call is awaited: one that waited on the read
+        // would never end otherwise.
+        locked.signal()
+        _ = try await get.value
+    }
+
+    @Test func machinesListReadsEachGatewaysKeyInItsOwnTask() async throws {
+        // Beta's and Gamma's reads each wait (up to 5 s) for the other to
+        // start: read one after another, the first would give up.
+        let f = try fixture(flagOn: false, answers: [.status(200, Self.studio)])
+        Self.addVaultedGateways(f)
+        let config = f.config
+        let arrived = Box(0)
+        let arriving = NSLock()
+        let together = DispatchSemaphore(value: 0)
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value },
+            resolveSecret: { ref in
+                let count = arriving.withLock {
+                    arrived.value += 1
+                    return arrived.value
+                }
+                if count == 2 { together.signal(); together.signal() }
+                guard together.wait(timeout: .now() + 5) == .success else { return nil }
+                return "sk-citadel-TESTTESTTEST-\(ref.dropFirst(13).prefix(4))"
+            })
+        let out = try await handlers["machines-list"]!([:])
+        let bases = Set((out["machines"]?.arrayValue ?? []).compactMap { $0.objectValue?["base_url"]?.stringValue })
+        #expect(bases == ["https://corveil.example", "https://corveil-b.example", "https://corveil-c.example"])
+        #expect(out["warning"] == nil)
+    }
+
+    @Test func enablingDispatchReadsNoKey() async throws {
+        let f = try fixture(flagOn: false)
+        Self.addVaultedGateways(f)
+        let config = f.config
+        let reads = Box(0)
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value },
+            resolveSecret: { _ in
+                reads.value += 1
+                return nil
+            })
+        let out = try await handlers["machine-dispatch-set"]!([
+            "enabled": .bool(true), "workspaces": .string("Acme,Beta"), "kinds": .string("work"),
+        ])
+        #expect(out["enabled"] == .bool(true))
+        #expect(reads.value == 0)
+        // Beta uploads to a gateway with a key: no warning that it doesn't.
+        #expect(out["warning"]?.stringValue?.contains("doesn't upload session logs") != true)
     }
 
     @Test func aFailedOpReadIsTriedAgainAfterAMinute() {

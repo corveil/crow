@@ -1956,7 +1956,8 @@ crow dispatch --workspace Acme --repo acme/widgets --prompt "Make the upload tes
 - `--workspace` must be configured on this machine: the run goes only through that workspace's own Corveil gateway. A workspace whose gateway can't be used here (no session-log upload, or an `op://` key that didn't resolve) is refused with the reason, and nothing is sent.
 - `--autonomy` is `full-send` or `full-stop`, for work and explore runs only. A machine with `session.autonomy` off refuses the run. A mode the machine couldn't put in force comes back as `final.output.autonomy_error`, and as a `warning`.
 - A session whose agent didn't start, or a Manager that opened without its prompt, comes back as `final.output.start_warning`, and as a `warning`: the session exists but nothing is working on it yet. `crow machine dispatch show` on the receiving machine has the reason in that run's `start_warning`.
-- Prints Corveil's answer (`run_id`, `status`, `target`, `required_caps`, `expires_at`), then waits up to `--wait-seconds` (900) and adds `final`, the run as `crow dispatch-status` shows it. A run that fails exits 1.
+- Prints Corveil's answer (`run_id`, `status`, `target`, `required_caps`, `expires_at`, `base_url`), then waits up to `--wait-seconds` (900), asking only the gateway at `base_url`, and adds `final`, the run as `crow dispatch-status` shows it. A run that fails exits 1.
+- Only the workspace's own key is read: another gateway's slow or locked `op://` key never holds a send up.
 
 #### `crow dispatch-status`
 
@@ -1965,6 +1966,7 @@ crow dispatch-status 0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10 | jq '{status, output,
 ```
 
 - `output` carries `session_id`, `machine_uid` and `session_name` once the machine started it; `error` says why it didn't (a refusal names its check).
+- Every Corveil gateway is asked at once, each reading its own key; the first that knows the run answers, so a silent gateway or a locked `op://` key elsewhere doesn't hold it up.
 
 ## Automation Commands
 

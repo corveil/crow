@@ -285,8 +285,11 @@ crow dispatch-status 0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10
 gateway, and no other: the workspace must be configured on the sending
 machine, and if its gateway can't be used there (no session-log upload, or
 an `op://` key that didn't resolve), the send is refused with the reason and
-nothing goes to Corveil. It then prints the run id, then waits (up to 15 minutes, `--wait-seconds`)
-and prints the session the machine started; `--no-wait` returns at once.
+nothing goes to Corveil. Only that workspace's key is read: another
+gateway's `op://` reference, slow or locked, never holds a send up. It then
+prints the run id, then waits (up to 15 minutes, `--wait-seconds`) and prints
+the session the machine started, asking only the gateway the run was queued
+on; `--no-wait` returns at once.
 `--host` takes a machine id, a label from `crow machines list`, or `auto`.
 An id or a label is looked up among the machines registered on the
 workspace's gateway, in any case, and the run is addressed to the id as
@@ -294,8 +297,10 @@ Corveil registered it.
 `--mode` defaults from the URL; a `--prompt` with `--repo` is ticketless work,
 and a `--prompt` alone a Manager. `--autonomy` (`full-send` or `full-stop`)
 is for work and explore runs only. `crow dispatch` is local-only.
-`crow dispatch-status` asks every Corveil destination until one knows the
-run: a gateway that doesn't answer is skipped, not the end of the search.
+`crow dispatch-status` asks every Corveil destination at once, each reading
+its own key, and the first that knows the run answers: a gateway that
+doesn't answer, or whose `op://` key can't be read, neither ends the search
+nor holds it up. `crow machines list` also asks every gateway at once.
 
 ## The trial
 

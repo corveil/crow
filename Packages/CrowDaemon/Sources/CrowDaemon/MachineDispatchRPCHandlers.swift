@@ -34,7 +34,7 @@ func makeMachineDispatchHandlers(
     now: @escaping @Sendable () -> Date = { Date() }
 ) -> [String: CommandRouter.Handler] {
     // `crow dispatch` asks `dispatch-get` every 5 s while it waits, and each
-    // call needs every uploading workspace's key.
+    // call needs the keys of the gateway the run was queued on.
     let secrets = DispatchSecretCache(resolve: resolveSecret, now: now)
     @Sendable func status() async -> [String: JSONValue] {
         let config = loadConfig(devRoot)
@@ -63,23 +63,29 @@ func makeMachineDispatchHandlers(
         return body
     }
 
-    /// The destinations as the heartbeat sends to them: an uploading
-    /// workspace's Corveil gateway. `unresolved` is true when a workspace's
-    /// `op://` key didn't resolve, so its gateway is missing from the list.
-    @Sendable func destinations() throws -> (list: [MachineHeartbeatService.Destination], unresolved: Bool) {
-        guard let config = loadConfig(devRoot) else {
-            throw RPCError.applicationError("config.json couldn't be read")
+    /// Why there is no destination to ask: no key could be read, or no
+    /// workspace uploads to a Corveil gateway.
+    @Sendable func noDestination(unresolved: Bool) -> RPCError {
+        .applicationError(unresolved
+            ? "No Corveil key could be read: a workspace's key is an op:// reference that didn't resolve "
+                + "(is 1Password unlocked?)."
+            : "No workspace uploads session logs to a Corveil gateway, so Crow has no Corveil key to use. "
+                + "Turn on session-log upload for a workspace on a Corveil gateway.")
+    }
+
+    /// The destinations of one key group (``dispatchKeyGroups(_:baseURL:)``),
+    /// its `op://` references read off the cooperative pool: `op read` blocks
+    /// for up to its timeout. Each group's are read in the group's own task,
+    /// so a slow or locked reference holds up no other gateway's request.
+    @Sendable func destinations(of group: AppConfig) async
+        -> (list: [MachineHeartbeatService.Destination], unresolved: Bool) {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let (list, unresolved) = MachineHeartbeatService.destinations(
+                    in: group, resolveSecret: secrets.resolveSecret)
+                continuation.resume(returning: (list, unresolved))
+            }
         }
-        let (list, unresolved) = MachineHeartbeatService.destinations(
-            in: config, resolveSecret: secrets.resolveSecret)
-        guard !list.isEmpty else {
-            throw RPCError.applicationError(unresolved
-                ? "No Corveil key could be read: a workspace's key is an op:// reference that didn't resolve "
-                    + "(is 1Password unlocked?)."
-                : "No workspace uploads session logs to a Corveil gateway, so Crow has no Corveil key to use. "
-                    + "Turn on session-log upload for a workspace on a Corveil gateway.")
-        }
-        return (list, unresolved)
     }
 
     @Sendable func perform(_ request: URLRequest?, _ d: MachineHeartbeatService.Destination) async throws
@@ -173,7 +179,10 @@ func makeMachineDispatchHandlers(
                     warnings.append("machines.identity is off, and Corveil lets only a registered machine claim a run: "
                         + "crow flag on machines.identity")
                 }
-                let (dests, _) = MachineHeartbeatService.destinations(in: config, resolveSecret: secrets.resolveSecret)
+                // Which workspaces upload to a gateway with a key, without
+                // reading any `op://` reference: the warning is about upload,
+                // and `crow machine dispatch show` reports unread keys.
+                let (dests, _) = MachineHeartbeatService.destinations(in: config, resolveSecret: { _ in "unread" })
                 let served = Set(dests.flatMap(\.workspaces))
                 let unserved = settings.workspaces.filter { !served.contains($0) }
                 if !unserved.isEmpty {
@@ -216,18 +225,41 @@ func makeMachineDispatchHandlers(
         "machines-list": { _ in
             try await mapRPCError {
                 let me = identity.current().machineID.lowercased()
-                var rows: [JSONValue] = []
-                var errors: [JSONValue] = []
-                let (list, unresolved) = try destinations()
-                for d in list {
-                    do {
-                        for m in try await machines(d) {
-                            rows.append(machineRowJSON(m, baseURL: d.baseURL, thisMachineID: me))
+                guard let config = loadConfig(devRoot) else {
+                    throw RPCError.applicationError("config.json couldn't be read")
+                }
+                // Every gateway at once, each reading its own key: one that
+                // is slow, locked or silent costs the listing its own wait,
+                // not one on top of every other's.
+                let seen = DispatchSeenDestinations()
+                let tasks = dispatchKeyGroups(config).map { group in
+                    Task { () -> (rows: [JSONValue], errors: [JSONValue], asked: Int, unresolved: Bool) in
+                        let (list, unresolved) = await destinations(of: group)
+                        var rows: [JSONValue] = [], errors: [JSONValue] = [], asked = 0
+                        for d in list where seen.first(d.id) {
+                            asked += 1
+                            do {
+                                for m in try await machines(d) {
+                                    rows.append(machineRowJSON(m, baseURL: d.baseURL, thisMachineID: me))
+                                }
+                            } catch {
+                                errors.append(.object([
+                                    "base_url": .string(d.baseURL), "error": .string(error.localizedDescription),
+                                ]))
+                            }
                         }
-                    } catch let error as RPCError {
-                        errors.append(.object(["base_url": .string(d.baseURL), "error": .string(error.localizedDescription)]))
+                        return (rows, errors, asked, unresolved)
                     }
                 }
+                var rows: [JSONValue] = [], errors: [JSONValue] = [], asked = 0, unresolved = false
+                for task in tasks {
+                    let result = await task.value
+                    rows += result.rows
+                    errors += result.errors
+                    asked += result.asked
+                    unresolved = unresolved || result.unresolved
+                }
+                guard asked > 0 else { throw noDestination(unresolved: unresolved) }
                 var out: [String: JSONValue] = ["machines": .array(rows), "errors": .array(errors)]
                 if unresolved {
                     out["warning"] = .string("a workspace's Corveil key is an op:// reference that didn't resolve, "
@@ -328,40 +360,80 @@ func makeMachineDispatchHandlers(
                 guard let runID = params["run_id"]?.stringValue, UUID(uuidString: runID) != nil else {
                     throw RPCError.invalidParams("run_id is required (a UUID)")
                 }
-                // Every destination is asked until one knows the run: a
-                // gateway that doesn't answer is remembered, not the end, so
-                // one org's outage can't hide a run another org holds.
-                var lastError: RPCError?
-                let (list, unresolved) = try destinations()
-                for d in list {
-                    let reply: CorveilReply
-                    do {
-                        reply = try await perform(
-                            CorveilDispatchAPI.getRun(baseURL: d.baseURL, apiKey: d.apiKey, runID: runID), d)
-                    } catch let error as RPCError {
-                        lastError = error
-                        continue
-                    }
-                    if reply.status == 404 { continue }
-                    guard reply.ok, let object = try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any]
-                    else {
-                        lastError = corveilError(reply, d)
-                        continue
-                    }
-                    var out: [String: JSONValue] = [
-                        "run_id": .string(runID.lowercased()), "base_url": .string(d.baseURL),
-                    ]
-                    for key in ["status", "output", "error", "expires_at", "created_at", "attempts"] {
-                        if let value = object[key] { out[key] = dispatchJSONValue(value) }
-                    }
-                    if let claim = object["claim"] as? [String: Any], let worker = claim["worker_id"] as? String {
-                        out["worker_id"] = .string(worker)
-                    }
-                    return out
+                guard let config = loadConfig(devRoot) else {
+                    throw RPCError.applicationError("config.json couldn't be read")
                 }
-                throw lastError ?? RPCError.applicationError("no Corveil destination knows run \(runID)" + (unresolved
+                // The gateway `dispatch-send` queued it on (`crow dispatch`
+                // passes it): only its keys are read and only it is asked.
+                // Every gateway when it isn't given, or none here matches.
+                let baseURL = params["base_url"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+                let narrowed = baseURL.map { dispatchKeyGroups(config, baseURL: $0) } ?? []
+                let groups = narrowed.isEmpty ? dispatchKeyGroups(config) : narrowed
+                guard !groups.isEmpty else { throw noDestination(unresolved: false) }
+                // Each group in its own task, reading its own key and asking
+                // its own gateway; the first that knows the run answers. So
+                // another org's locked key or silent gateway can't hold the
+                // answer up, and one that fails can't hide it.
+                let seen = DispatchSeenDestinations()
+                let (stream, continuation) = AsyncStream.makeStream(of: DispatchGetOutcome.self)
+                for group in groups {
+                    Task {
+                        let (list, unresolved) = await destinations(of: group)
+                        var asked = 0
+                        var lastError: String?
+                        for d in list where seen.first(d.id) {
+                            asked += 1
+                            let reply: CorveilReply
+                            do {
+                                reply = try await perform(
+                                    CorveilDispatchAPI.getRun(baseURL: d.baseURL, apiKey: d.apiKey, runID: runID), d)
+                            } catch {
+                                lastError = error.localizedDescription
+                                continue
+                            }
+                            if reply.status == 404 { continue }
+                            guard reply.ok,
+                                  let object = try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any]
+                            else {
+                                lastError = corveilError(reply, d).localizedDescription
+                                continue
+                            }
+                            var out: [String: JSONValue] = [
+                                "run_id": .string(runID.lowercased()), "base_url": .string(d.baseURL),
+                            ]
+                            for key in ["status", "output", "error", "expires_at", "created_at", "attempts"] {
+                                if let value = object[key] { out[key] = dispatchJSONValue(value) }
+                            }
+                            if let claim = object["claim"] as? [String: Any],
+                               let worker = claim["worker_id"] as? String {
+                                out["worker_id"] = .string(worker)
+                            }
+                            continuation.yield(.found(out))
+                            return
+                        }
+                        continuation.yield(.notFound(asked: asked, unresolved: unresolved, error: lastError))
+                    }
+                }
+                var asked = 0, unresolved = false, answered = 0
+                var lastError: String?
+                for await outcome in stream {
+                    switch outcome {
+                    case .found(let out):
+                        continuation.finish()
+                        return out
+                    case .notFound(let n, let u, let error):
+                        asked += n
+                        unresolved = unresolved || u
+                        lastError = error ?? lastError
+                    }
+                    answered += 1
+                    if answered == groups.count { break }
+                }
+                continuation.finish()
+                guard asked > 0 else { throw noDestination(unresolved: unresolved) }
+                throw RPCError.applicationError(lastError ?? ("no Corveil destination knows run \(runID)" + (unresolved
                     ? " (a workspace's Corveil key is an op:// reference that didn't resolve, so its gateway wasn't asked)"
-                    : ""))
+                    : "")))
             }
         },
     ]
@@ -380,8 +452,12 @@ func dispatchSendDestination(
         throw RPCError.invalidParams("workspace \(name) isn't configured on this machine, so Crow can't tell which "
             + "Corveil gateway it belongs to. Nothing was sent.")
     }
-    let (list, _) = MachineHeartbeatService.destinations(in: config, resolveSecret: resolveSecret)
-    if let d = list.first(where: { $0.workspaces.contains(workspace.name) }) { return (workspace.name, d) }
+    // Only this workspace's key is read: another org's slow or locked
+    // `op://` reference never holds a send up.
+    var own = config
+    own.workspaces = [workspace]
+    let (list, _) = MachineHeartbeatService.destinations(in: own, resolveSecret: resolveSecret)
+    if let d = list.first { return (workspace.name, d) }
     let why: String
     if let gateway = workspace.gateway, !gateway.baseURL.trimmingCharacters(in: .whitespaces).isEmpty {
         if !workspace.uploadSessionLogs {
@@ -442,9 +518,60 @@ func dispatchJSONObject(_ o: [String: Any]) -> [String: JSONValue] {
     o.mapValues(dispatchJSONValue)
 }
 
+/// The uploading workspaces of `config`, grouped by their gateway as
+/// configured (base URL and headers, before any `op://` reference is read),
+/// each group as a copy of `config` holding only its workspaces. The dispatch
+/// RPCs read each group's key and ask its gateway in the group's own task, so
+/// one org's slow or locked reference, or silent gateway, holds up no other
+/// org's request (the poller and the heartbeat keep them apart through
+/// ``GatewayKeys``). `baseURL`, when given, keeps only that gateway's groups.
+func dispatchKeyGroups(_ config: AppConfig, baseURL: String? = nil) -> [AppConfig] {
+    func base(_ url: String) -> String {
+        let trimmed = url.trimmingCharacters(in: .whitespaces).lowercased()
+        return trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
+    }
+    let wanted = baseURL.map(base)
+    var order: [String] = []
+    var members: [String: [WorkspaceInfo]] = [:]
+    for workspace in config.workspaces where workspace.uploadSessionLogs {
+        guard let gateway = workspace.gateway else { continue }
+        let at = base(gateway.baseURL)
+        if let wanted, at != wanted { continue }
+        let headers = gateway.customHeaders.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }
+        let key = ([at] + headers).joined(separator: "\n")
+        if members[key] == nil { order.append(key) }
+        members[key, default: []].append(workspace)
+    }
+    return order.map { key in
+        var group = config
+        group.workspaces = members[key] ?? []
+        return group
+    }
+}
+
+/// What one key group's task found for `dispatch-get`.
+enum DispatchGetOutcome: Sendable {
+    case found([String: JSONValue])
+    /// Not through this group: how many destinations it asked, whether one
+    /// of its keys didn't resolve, and the last error it got.
+    case notFound(asked: Int, unresolved: Bool, error: String?)
+}
+
+/// The destinations already taken by one call's key groups: two groups whose
+/// keys resolve alike ask their gateway once.
+final class DispatchSeenDestinations: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: Set<String> = []
+
+    /// True the first time `id` is seen.
+    func first(_ id: String) -> Bool {
+        lock.withLock { ids.insert(id).inserted }
+    }
+}
+
 /// `op://` reads for the dispatch RPCs, kept a few minutes. `crow dispatch`
-/// asks `dispatch-get` every 5 s while it waits, and each call needs every
-/// uploading workspace's key: without this, a 15-minute wait would run
+/// asks `dispatch-get` every 5 s while it waits, and each call needs the
+/// keys of the run's gateway: without this, a 15-minute wait would run
 /// `op read` about 180 times per such workspace. A key that was read is kept
 /// for ``ttl``; a read that failed (1Password locked, say) for
 /// ``failedTTL``, so unlocking it is noticed within a minute. Only in
