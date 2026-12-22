@@ -494,6 +494,10 @@ export function createCodexTranslator(deps) {
   let lastTodoId = null;
   /** The last `session.started` payload, as JSON. */
   let lastStarted = null;
+  /** The `session.started` of a thread loaded but not announced yet (sessionStartedEvent). */
+  let unannounced = null;
+  /** The thread `session.started` last named: one that has run a turn. */
+  let announcedThread = null;
 
   // --- emission ---
 
@@ -815,6 +819,7 @@ export function createCodexTranslator(deps) {
     const nativeId = isRecord(params.turn) ? str(params.turn.id) : '';
     if (!nativeId) return;
     if (thread === threadId) {
+      announceSession();
       openTurn(nativeId, expecting);
       return;
     }
@@ -843,6 +848,7 @@ export function createCodexTranslator(deps) {
     if (closedTurns.has(nativeId)) return;
     if (!turn || turn.nativeId !== nativeId) {
       // A turn whose start was missed: open it, with what was held for it, then close it.
+      announceSession();
       openTurn(nativeId, expecting);
       if (!turn) return;
     }
@@ -1545,7 +1551,14 @@ export function createCodexTranslator(deps) {
   // --- the bridge's side ---
 
   /** The thread is loaded: `session.started`, and what waited for it. */
-  function sessionStartedEvent({ threadId: id, model: m, permissionMode: mode, cwd, harnessVersion }) {
+  /**
+   * Codex loaded `id`. With `announce` (a resumed thread), `session.started`
+   * goes out now. Without it (a new thread), it waits for announceSession:
+   * Codex writes nothing for a thread until its first turn, so its id is
+   * no conversation to resume yet, and crowd stores the one it is told.
+   * Frames are routed by the id either way.
+   */
+  function sessionStartedEvent({ threadId: id, model: m, permissionMode: mode, cwd, harnessVersion }, { announce = true } = {}) {
     threadId = id;
     model = m || null;
     permissionMode = mode || null;
@@ -1554,17 +1567,38 @@ export function createCodexTranslator(deps) {
     if (permissionMode) payload.permission_mode = permissionMode;
     if (cwd) payload.cwd = cwd;
     if (harnessVersion) payload.harness_version = harnessVersion;
+    unannounced = payload;
+    if (announce) announceSession();
+    release('session');
+  }
+
+  /**
+   * The loaded thread runs a turn (Codex's `turn/started`, or its answer to
+   * `turn/start`): `session.started` names it, then what waited for it goes out.
+   */
+  function announceSession() {
+    if (!unannounced) return;
+    const payload = unannounced;
+    unannounced = null;
+    announcedThread = payload.conversation_id;
     // A new app-server on the same thread (after a force stop) says nothing new.
     const json = JSON.stringify(payload);
     if (json !== lastStarted) {
       lastStarted = json;
       stamp('session.started', payload);
     }
-    if (!sessionStarted) {
-      sessionStarted = true;
-      while (heldEvents.length) stamp(...heldEvents.shift());
-    }
-    release('session');
+    sessionStarted = true;
+    flushHeld();
+  }
+
+  /**
+   * Send what waited for `session.started`. Also when none is coming for
+   * it: a first turn that never started, or the end, shows without one, as
+   * Claude's does when its query ends before its init. What comes after
+   * still waits for the thread's announcement.
+   */
+  function flushHeld() {
+    while (heldEvents.length) stamp(...heldEvents.shift());
   }
 
   /**
@@ -1599,6 +1633,7 @@ export function createCodexTranslator(deps) {
 
   /** `turn/start` answered: open its turn, unless `turn/started` already did. */
   function turnStarted(nativeId, message) {
+    announceSession();
     if (turn && turn.nativeId === nativeId) return;
     if (closedTurns.has(nativeId)) return;
     openTurn(nativeId, message);
@@ -1616,6 +1651,8 @@ export function createCodexTranslator(deps) {
     if (!turn) {
       openTurn(message.commandId, message);
       closeTurn('failed', failure, 0);
+      // A new thread's first turn: no session.started comes for it, and the failure shows anyway.
+      flushHeld();
       return;
     }
     // A turn Codex runs by itself is open: the message fails inside it.
@@ -1676,11 +1713,14 @@ export function createCodexTranslator(deps) {
     }
     for (const child of children.values()) child.active = false;
     for (const key of Array.from(held.keys())) if (key !== 'session') held.delete(key);
+    // A new thread's first turn that ended with its app-server: shown, though no session.started comes.
+    flushHeld();
   }
 
   return {
     notification,
     sessionStarted: sessionStartedEvent,
+    announceSession,
     userMessage,
     expectTurn,
     turnStarted,
@@ -1691,6 +1731,7 @@ export function createCodexTranslator(deps) {
     notice,
     flushAll,
     sessionEnded(reason, exitCode) {
+      flushHeld();
       const payload = { reason };
       if (Number.isInteger(exitCode)) payload.exit_code = exitCode;
       stamp('session.ended', payload);
@@ -1701,6 +1742,8 @@ export function createCodexTranslator(deps) {
     get model() { return model; },
     get permissionMode() { return permissionMode; },
     get hasStarted() { return sessionStarted; },
+    /** The thread `session.started` named, once it ran a turn: the one crowd resumes. */
+    get announcedThread() { return announcedThread; },
     /**
      * Work still going on after its turn (becomeTask): a subagent at any
      * depth, or a command still running. The welcome's `live_tasks`, and

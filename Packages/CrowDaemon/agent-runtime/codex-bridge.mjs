@@ -300,7 +300,15 @@ export function createCodexBridge(deps) {
   const expectedEnds = new WeakSet();
   /** A retired app-server's exit, which the next load waits for (RETIRED_EXIT_WAIT_MS at most). */
   let retiredExit = null;
-  let threadId = typeof options.resume === 'string' && options.resume ? options.resume : null;
+  const resumeId = typeof options.resume === 'string' && options.resume ? options.resume : null;
+  let threadId = resumeId;
+  /**
+   * Whether the thread is on disk for Codex (a rollout): the one crowd named
+   * to resume, or one that has run a turn, which the translator announced.
+   * A new thread has none until its first turn, so one that never ran is
+   * started anew, never resumed, and crowd is never told its id.
+   */
+  const threadRan = () => !!threadId && (threadId === resumeId || translator.announcedThread === threadId);
   let model = options.model || null;
   let effort = options.effort || null;
   /**
@@ -448,10 +456,11 @@ export function createCodexBridge(deps) {
       };
       const namedModel = model;
       const namedEffort = effort;
-      const resuming = !!threadId;
+      const resuming = threadRan();
+      if (threadId && !resuming) log(`codex: thread ${threadId} never ran a turn, so there is nothing to resume; starting a new one`);
       if (model) params.model = model;
       let result;
-      if (threadId) {
+      if (resuming) {
         try {
           result = await step(c.request('thread/resume', { threadId, ...params, excludeTurns: true }, { timeoutMs: left() }));
         } catch (e) {
@@ -482,7 +491,7 @@ export function createCodexBridge(deps) {
       log(`codex ${harnessVersion || '?'} loaded ${threadId} (${mode}, ${model || 'default model'}, ${result.modelProvider || 'default provider'})`);
       translator.sessionStarted({
         threadId, model, permissionMode: mode, cwd: typeof result.cwd === 'string' ? result.cwd : cwd, harnessVersion,
-      });
+      }, { announce: resuming });
       loadFrames(early, { warningsOnly: false });
       return c;
     } catch (e) {
@@ -906,7 +915,8 @@ export function createCodexBridge(deps) {
     get pendingRequestIds() { return []; },
     /** Messages not yet running: queued, and one whose turn hasn't started. */
     get waitingMessages() { return queue.length + (inFlight && !inFlight.turnId ? 1 : 0); },
-    get conversationId() { return threadId; },
+    /** The thread crowd may resume: none until it ran a turn. */
+    get conversationId() { return threadRan() ? threadId : null; },
     get model() { return model; },
     get effort() { return effort; },
     get permissionMode() { return mode; },

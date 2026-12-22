@@ -691,12 +691,9 @@ test('a start loads the thread read-only, and each turn carries the mode\'s poli
     cwd: '/work/acme', approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: 'read-only',
     config: { 'shell_environment_policy.exclude': ['AWS_*', GATEWAY_KEY_ENV] },
   });
-  const started = events.find((e) => e.type === 'session.started');
-  assert.equal(started.payload.harness, 'codex');
-  assert.equal(started.payload.conversation_id, THREAD);
-  assert.equal(started.payload.harness_version, '0.171.0');
-  assert.equal(started.payload.model, 'gpt-test');
-  assert.equal(bridge.conversationId, THREAD);
+  // A new thread is nothing to resume until it runs a turn: crowd hears of it then.
+  assert.equal(events.some((e) => e.type === 'session.started'), false);
+  assert.equal(bridge.conversationId, null);
 
   assert.equal(message(bridge, 1), null);
   await flush();
@@ -719,6 +716,13 @@ test('a start loads the thread read-only, and each turn carries the mode\'s poli
   assert.ok(briefText.startsWith(CODEX_QUESTION_BRIEF));
   assert.match(briefText, /Permission mode/);
   runTurn(codex, 1);
+  const started = events.find((e) => e.type === 'session.started');
+  assert.equal(started.payload.harness, 'codex');
+  assert.equal(started.payload.conversation_id, THREAD);
+  assert.equal(started.payload.harness_version, '0.171.0');
+  assert.equal(started.payload.model, 'gpt-test');
+  assert.equal(events[0], started, 'before the turn it came with');
+  assert.equal(bridge.conversationId, THREAD);
 
   // The same brief isn't sent again.
   message(bridge, 2);
@@ -784,6 +788,91 @@ test('a resume loads the stored thread without its turns, and fails loudly rathe
   assert.equal(lost.codex.last.params('thread/start').length, 0, 'never a new thread in its place');
   assert.ok(lost.codex.last.retired);
   assert.equal(lost.events.length, 0);
+});
+
+/**
+ * Answers that keep Codex's rule for a thread on disk: a new thread has no
+ * rollout until its first turn, and `thread/resume` refuses one without
+ * (thread_processor.rs at rust-v0.171.0). `ids` name the threads
+ * `thread/start` makes, in order; `refuse` fails that many `turn/start`s first.
+ */
+function codexThreadStore(ids, { refuse = 0 } = {}) {
+  const rollouts = new Set();
+  let started = 0;
+  let turns = 0;
+  const loaded = (id, p) => ({ thread: { id }, model: 'gpt-test', reasoningEffort: 'medium', cwd: p.cwd, modelProvider: 'openai' });
+  return {
+    rollouts,
+    'thread/start': (p) => { started += 1; return loaded(ids[started - 1], p); },
+    'thread/resume': (p) => {
+      if (!rollouts.has(p.threadId)) throw new Error(`no rollout found for thread id ${p.threadId}`);
+      return loaded(p.threadId, p);
+    },
+    'turn/start': (p) => {
+      if (refuse > 0) { refuse -= 1; throw new Error('the turn was refused'); }
+      rollouts.add(p.threadId);
+      turns += 1;
+      return { turn: { id: `T${turns}`, status: 'inProgress', items: [] } };
+    },
+  };
+}
+
+const NEW_THREADS = ['019f3b2a-0000-7000-8000-00000000a001', '019f3b2a-0000-7000-8000-00000000a002'];
+
+test('a new thread is no conversation until it ran a turn: crowd hears of it then, and one that never ran is started anew, not resumed', async () => {
+  const [FIRST, SECOND] = NEW_THREADS;
+  const threadCalls = (codex) => codex.clients.map((c) => c.methods().filter((m) => m.startsWith('thread/')));
+  const turnOn = (c, thread, id) => {
+    c.notify('turn/started', { threadId: thread, turn: { id, status: 'inProgress' } });
+    c.notify('turn/completed', { threadId: thread, turn: { id, status: 'completed' } });
+  };
+  // A force stop before the first message: that thread is nothing to resume.
+  {
+    const store = codexThreadStore(NEW_THREADS);
+    const { bridge, codex, events } = makeBridge({ answers: store });
+    await bridge.load();
+    assert.equal(bridge.conversationId, null);
+    bridge.forceStop();
+    message(bridge, 1);
+    await flush();
+    assert.deepEqual(threadCalls(codex), [['thread/start'], ['thread/start']], 'a new thread, never a resume of the first');
+    assert.equal(codex.last.params('turn/start')[0].threadId, SECOND);
+    turnOn(codex.last, SECOND, 'T1');
+    await flush();
+    assert.deepEqual(events.filter((e) => e.type === 'session.started').map((e) => e.payload.conversation_id), [SECOND],
+      'crowd is told only of the thread that ran a turn');
+    assert.equal(events.find((e) => e.type === 'turn.completed').payload.status, 'completed');
+    assert.equal(bridge.conversationId, SECOND);
+    // Once it ran a turn, it is the conversation: a reload resumes it.
+    bridge.forceStop();
+    message(bridge, 2);
+    await flush();
+    assert.deepEqual(codex.last.params('thread/resume').map((p) => p.threadId), [SECOND]);
+    assert.equal(codex.last.params('turn/start')[0].threadId, SECOND);
+    assertValid(events);
+  }
+  // A first turn Codex refuses shows as failed, though no session.started
+  // comes for it; the next one that runs announces the thread.
+  {
+    const store = codexThreadStore([FIRST], { refuse: 1 });
+    const { bridge, codex, events } = makeBridge({ answers: store });
+    await bridge.load();
+    message(bridge, 1);
+    await flush();
+    assert.equal(events.some((e) => e.type === 'session.started'), false);
+    const failed = events.find((e) => e.type === 'turn.completed');
+    assert.equal(failed.payload.status, 'failed');
+    assert.match(failed.payload.failure.message, /the turn was refused/);
+    assert.equal(bridge.conversationId, null);
+    message(bridge, 2);
+    await flush();
+    turnOn(codex.last, FIRST, 'T1');
+    await flush();
+    const started = events.findIndex((e) => e.type === 'session.started');
+    assert.equal(events[started].payload.conversation_id, FIRST);
+    assert.ok(started < events.findIndex((e) => e.type === 'turn.started' && e.payload.turn_id === codexIds.turn('T1')), 'before the turn it came with');
+    assertValid(events);
+  }
 });
 
 test('a load that hangs gives up inside crowd\'s command wait', async () => {
@@ -1224,8 +1313,11 @@ test('Crow\'s MCP servers ride every load of the thread', async () => {
   const { bridge, codex } = makeBridge({ options: { mcpServers: { crow } } });
   await bridge.load();
   assert.deepEqual(codex.last.params('thread/start')[0].config['mcp_servers.crow'], crow);
-  bridge.forceStop();
   message(bridge, 1);
+  await flush();
+  runTurn(codex, 1);
+  bridge.forceStop();
+  message(bridge, 2);
   await flush();
   assert.deepEqual(codex.last.params('thread/resume')[0].config['mcp_servers.crow'], crow);
 });
@@ -1273,7 +1365,8 @@ test('a message lets go of its images once Codex has its turn, and keeps only wh
 
 test('a message waiting with no turn open shows at once, and a crash or a stop ends it visibly', async () => {
   for (const end of ['crash', 'stop']) {
-    const { bridge, codex, events } = makeBridge({ answers: { 'turn/start': () => new Promise(() => {}) } });
+    // A resumed thread: session.started came with the load (a new thread's waits for its first turn).
+    const { bridge, codex, events } = makeBridge({ options: { resume: THREAD }, answers: { 'turn/start': () => new Promise(() => {}) } });
     await bridge.load();
     message(bridge, 1);
     await flush();
@@ -1377,9 +1470,7 @@ test('the runner starts codex: session.started names it, and set_options and opt
   const start = await command(r, { type: 'start', command_id: 's1', options: { cwd: '/work/acme', harness: 'codex', binary: '/opt/codex/bin/codex', effort: 'xhigh' } });
   assert.equal(start.ok, true, start.error);
   assert.equal(start.harness, 'codex');
-  const started = r.events().find((e) => e.type === 'session.started');
-  assert.equal(started.payload.harness, 'codex');
-  assert.equal(started.payload.conversation_id, THREAD);
+  assert.equal(r.events().some((e) => e.type === 'session.started'), false, 'a new thread waits for its first turn');
   assert.equal(r.codex.last.opts.codexPath, '/opt/codex/bin/codex');
 
   const set = await command(r, { type: 'set_options', command_id: 's2', options: { permission_mode: 'auto', effort: 'low' } });
@@ -1396,7 +1487,66 @@ test('the runner starts codex: session.started names it, and set_options and opt
   const turn = r.codex.last.params('turn/start')[0];
   assert.equal(turn.approvalsReviewer, 'auto_review');
   assert.equal(turn.effort, 'low');
+  const started = r.events().find((e) => e.type === 'session.started');
+  assert.equal(started.payload.harness, 'codex');
+  assert.equal(started.payload.conversation_id, THREAD);
+  assert.equal(r.runner.state.sdkSessionId, THREAD);
   assertValid(r.events());
+});
+
+test('a runner stopped before its first message leaves crowd no conversation to resume; once a turn ran, the next runner resumes it', async () => {
+  const [FIRST, SECOND] = NEW_THREADS;
+  const store = codexThreadStore(NEW_THREADS);
+  const startOptions = { cwd: '/work/acme', harness: 'codex', binary: '/opt/codex/bin/codex' };
+  const welcome = async (r) => {
+    r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+    await flush();
+    return r.frames.filter((f) => f.type === 'welcome').at(-1);
+  };
+  const stop = async (r) => {
+    const done = await command(r, { type: 'shutdown', command_id: 'sd', reason: 'stopped' });
+    assert.equal(done.ok, true, done.error);
+    r.clock.advance(10_000);
+    await flush();
+    assert.equal(r.events().at(-1).type, 'session.ended');
+    assertValid(r.events());
+  };
+  // crowd's `start-agent` with no prompt: the runner loads a thread, and nothing runs in it.
+  {
+    const r = codexRunner({ answers: store });
+    await welcome(r);
+    const start = await command(r, { type: 'start', command_id: 's1', options: startOptions });
+    assert.equal(start.ok, true, start.error);
+    assert.equal((await welcome(r)).sdk_session_id, null);
+    await stop(r);
+    // crowd stores a conversation id from session.started or the welcome: neither names this one.
+    assert.equal(r.events().some((e) => e.type === 'session.started'), false);
+    assert.equal(store.rollouts.has(FIRST), false, 'Codex has nothing for it');
+  }
+  // So the next runner starts afresh, and its thread is the session's once a turn ran.
+  {
+    const r = codexRunner({ answers: store });
+    await welcome(r);
+    const start = await command(r, { type: 'start', command_id: 's1', options: startOptions });
+    assert.equal(start.ok, true, start.error);
+    await command(r, { type: 'message', command_id: uuid(1), text: 'go' });
+    await flush();
+    r.codex.last.notify('turn/started', { threadId: SECOND, turn: { id: 'T1', status: 'inProgress' } });
+    r.codex.last.notify('turn/completed', { threadId: SECOND, turn: { id: 'T1', status: 'completed' } });
+    await flush();
+    assert.equal(r.events().find((e) => e.type === 'session.started').payload.conversation_id, SECOND);
+    assert.equal((await welcome(r)).sdk_session_id, SECOND);
+    await stop(r);
+  }
+  {
+    const r = codexRunner({ answers: store });
+    await welcome(r);
+    const start = await command(r, { type: 'start', command_id: 's1', options: { ...startOptions, resume: SECOND } });
+    assert.equal(start.ok, true, start.error);
+    assert.deepEqual(r.codex.last.params('thread/resume').map((p) => p.threadId), [SECOND]);
+    assert.equal(r.events().find((e) => e.type === 'session.started').payload.conversation_id, SECOND, 'a resumed thread is announced at once');
+    await stop(r);
+  }
 });
 
 test('the runner hands options.mcp_servers to the thread', async () => {
