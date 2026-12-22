@@ -153,8 +153,12 @@ export function fileChangeOf(change) {
   if (kind === 'add') result.hunks = wholeFileHunks(diff, '+');
   else if (kind === 'delete') result.hunks = wholeFileHunks(diff, '-');
   else {
-    result.hunks = unifiedDiffHunks(diff);
-    if (!result.hunks.length && diff.trim()) result.diff_unavailable = true;
+    // A move ends its diff text with `\n\nMoved to: <path>` (Codex's
+    // format_file_change_diff, item_builders.rs): one with no edits has no
+    // hunk, and none is missing.
+    const edits = movePath ? diff.replace(/\n\nMoved to: [^\n]*$/, '') : diff;
+    result.hunks = unifiedDiffHunks(edits);
+    if (!result.hunks.length && edits.trim()) result.diff_unavailable = true;
   }
   return { input, result };
 }
@@ -712,7 +716,15 @@ export function createCodexTranslator(deps) {
     return turn;
   }
 
-  function closeTurn(status, failure, durationMs) {
+  /**
+   * End the open turn with `status`. Codex's work outlives the turn that
+   * started it however the turn ended (outlivesTurn): unified exec keeps a
+   * command's process past an interrupt or a failure (Codex's
+   * `unified_exec_interrupt_preserves_long_running_session`), and a
+   * subagent's thread runs on. Only the app-server's end (`processGone`,
+   * from appServerGone) ends it.
+   */
+  function closeTurn(status, failure, durationMs, { processGone = false } = {}) {
     if (!turn || turn.closing) return;
     const t = turn;
     t.closing = true;
@@ -726,15 +738,15 @@ export function createCodexTranslator(deps) {
       // A message queued behind this turn waits for its own; a plan stays as Codex left it.
       if (kind === 'user_message' || kind === 'todo_list') continue;
       // A subagent still at work, and what it is doing, outlive the turn
-      // that launched it, unless the turn was cut short; so does a command
-      // still running (outlivesTurn). The main thread's own become tasks; a
-      // subagent's do when its turn ends (finishChildItems).
+      // that launched it; so does a command still running (outlivesTurn).
+      // The main thread's own become tasks; a subagent's do when its turn
+      // ends (finishChildItems).
       const child = children.get(rec.meta.thread);
-      if (status === 'completed' && outlivesTurn(rec)) {
+      if (!processGone && outlivesTurn(rec)) {
         if (!child) becomeTask(rec);
         continue;
       }
-      if (status === 'completed' && child && child.active) continue;
+      if (!processGone && child && child.active) continue;
       // Text or thinking that never had a word: nothing was shown, so nothing to end.
       if ((kind === 'assistant_message' || kind === 'reasoning') && !rec.snap.text) continue;
       finish(rec, status === 'completed' ? 'completed' : 'interrupted', at);
@@ -836,12 +848,12 @@ export function createCodexTranslator(deps) {
     }
   }
 
-  /** A subagent's turn ended: its items end too, but what outlives a turn (outlivesTurn) when it completed. */
+  /** A subagent's turn ended: its items end too, but not what outlives a turn (outlivesTurn), however it ended. */
   function finishChildItems(thread, status) {
     const at = nowIso();
     for (const rec of Array.from(items.values())) {
       if (rec.meta.thread !== thread) continue;
-      if (status === 'completed' && outlivesTurn(rec)) {
+      if (outlivesTurn(rec)) {
         becomeTask(rec);
         continue;
       }
@@ -851,11 +863,11 @@ export function createCodexTranslator(deps) {
   }
 
   /**
-   * What goes on after the turn that started it completes, main or a
-   * subagent's: the task call of a subagent it launched (whose own turns end
-   * it), and a command still running. Codex's unified exec keeps a command's
-   * process and completes its item when the process exits, turn or no turn.
-   * Each becomes a task (becomeTask).
+   * What goes on after the turn that started it ends, main or a
+   * subagent's, however it ended: the task call of a subagent it launched
+   * (whose own turns end it), and a command still running. Codex's unified
+   * exec keeps a command's process and completes its item when the process
+   * exits, turn or no turn. Each becomes a task (becomeTask).
    */
   function outlivesTurn(rec) {
     if (FINAL_ITEM.has(rec.snap.status)) return false;
@@ -1636,12 +1648,12 @@ export function createCodexTranslator(deps) {
   function appServerGone({ forced, message }) {
     expecting = null;
     if (turn) {
-      if (forced) closeTurn('interrupted');
+      if (forced) closeTurn('interrupted', undefined, undefined, { processGone: true });
       else {
         closeTurn('failed', {
           class: 'transport_error', message: oneLine(message) || 'Codex exited during the turn.',
           code: 'app_server_exited', retryable: true,
-        });
+        }, undefined, { processGone: true });
       }
     }
     // Subagents died with it: their calls and items end, and so do held frames.

@@ -160,9 +160,17 @@ test('a file change becomes a contract file_change: a unified diff\'s hunks, who
   const gone = fileChangeOf({ path: '/w/old.ts', kind: { type: 'delete' }, diff: 'x\n' });
   assert.equal(gone.result.change, 'update');
   assert.deepEqual(gone.result.hunks[0].lines, ['-x']);
-  const moved = fileChangeOf({ path: '/w/a.ts', kind: { type: 'update', move_path: '/w/b.ts' }, diff: '@@ -1 +1 @@\n-a\n+b\n' });
+  // A move's diff text is Codex's diff then `\n\nMoved to: <path>` (format_file_change_diff).
+  const moved = fileChangeOf({ path: '/w/a.ts', kind: { type: 'update', move_path: '/w/b.ts' }, diff: '@@ -1 +1 @@\n-a\n+b\n\n\nMoved to: /w/b.ts' });
   assert.deepEqual(moved.input, { file_path: '/w/b.ts', kind: 'update', moved_from: '/w/a.ts' });
   assert.equal(moved.result.file_path, '/w/b.ts');
+  assert.deepEqual(moved.result.hunks, [{ old_start: 1, old_lines: 1, new_start: 1, new_lines: 1, lines: ['-a', '+b'] }]);
+  assert.equal(moved.result.diff_unavailable, undefined);
+  // A rename with no edits has no hunk, and none is missing.
+  const renamed = fileChangeOf({ path: '/w/a.ts', kind: { type: 'update', move_path: '/w/b.ts' }, diff: '\n\nMoved to: /w/b.ts' });
+  assert.deepEqual(renamed.result, { type: 'file_change', change: 'update', file_path: '/w/b.ts', hunks: [] });
+  // A diff Codex couldn't show is still marked so, moved or not.
+  assert.equal(fileChangeOf({ path: '/w/c', kind: { type: 'update', move_path: '/w/d' }, diff: 'Binary files differ\n\nMoved to: /w/d' }).result.diff_unavailable, true);
   assert.equal(fileChangeOf({ path: '/w/c', kind: { type: 'update' }, diff: 'Binary files differ' }).result.diff_unavailable, true);
 });
 
@@ -183,7 +191,7 @@ test('commandLine shows the whole command, not the shell that ran it nor Codex\'
   }
 });
 
-test('a command still running when its turn completes stays running, as work an idle stop waits for, and ends when Codex says', () => {
+test('a command still running when its turn ends, however it ended, stays running, as work an idle stop waits for, and ends when Codex says', () => {
   const { t, events } = translatorFixture();
   t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.171.0' });
   t.expectTurn(t.userMessage({ commandId: uuid(10), text: 'start the dev server', images: [], delivery: 'start', wait: false }));
@@ -213,15 +221,29 @@ test('a command still running when its turn completes stays running, as work an 
   assert.ok(tasks().at(-1).ended_at);
   assert.equal(t.liveTasks.length, 0);
   assert.equal(t.held.items, 0, 'nothing is kept once it ended');
-  // A turn cut short still ends its commands.
-  t.expectTurn(t.userMessage({ commandId: uuid(11), text: 'again', images: [], delivery: 'start', wait: false }));
-  note(t, 'turn/started', { turn: { id: 'T2', status: 'inProgress' } });
-  note(t, 'item/started', { ...dev('inProgress'), turnId: 'T2', item: { ...dev('inProgress').item, id: 'call_dev2' } });
-  t.interruptRequested();
-  note(t, 'turn/completed', { turn: { id: 'T2', status: 'interrupted' } });
-  assert.equal(events.filter((e) => e.type === 'item.upserted' && e.payload.item_id === codexIds.item(THREAD, 'call_dev2')).at(-1).payload.status, 'interrupted');
-  assert.equal(tasks().some((x) => x.item_id === codexIds.item(THREAD, 'call_dev2')), false, 'it never outlived its turn');
-  assert.equal(t.liveTasks.length, 0);
+  // A turn cut short, by an interrupt or a failure, doesn't end a command
+  // either: Codex keeps its process (unified_exec_interrupt_preserves_long_running_session).
+  for (const [n, end] of [[2, 'interrupted'], [3, 'failed']]) {
+    const turn = `T${n}`;
+    const call = `call_dev${n}`;
+    const id = codexIds.item(THREAD, call);
+    const again = (status, extra = {}) => ({ ...dev(status), turnId: turn, item: { ...dev(status, extra).item, id: call } });
+    t.expectTurn(t.userMessage({ commandId: uuid(10 + n), text: 'again', images: [], delivery: 'start', wait: false }));
+    note(t, 'turn/started', { turn: { id: turn, status: 'inProgress' } });
+    note(t, 'item/started', again('inProgress'));
+    if (end === 'interrupted') t.interruptRequested();
+    note(t, 'turn/completed', { turn: { id: turn, status: end, ...(end === 'failed' ? { error: { message: 'overloaded', codexErrorInfo: 'serverOverloaded' } } : {}) } });
+    const at = () => events.filter((e) => e.type === 'item.upserted' && e.payload.item_id === id).at(-1).payload;
+    assert.equal(events.filter((e) => e.type === 'turn.completed').at(-1).payload.status, end);
+    assert.equal(at().status, 'running', `still running after an ${end} turn`);
+    assert.deepEqual(t.liveTasks.map((x) => [x.task_id, x.kind, x.status]), [[id, 'shell', 'running']]);
+    note(t, 'item/completed', again('completed', { aggregatedOutput: 'bye\n', exitCode: 0 }));
+    assert.equal(at().status, 'completed');
+    assert.equal(at().turn_id, codexIds.turn(turn));
+    assert.equal(tasks().at(-1).status, 'completed');
+    assert.equal(t.liveTasks.length, 0);
+  }
+  assert.equal(t.held.items, 0);
   assertValid(events);
 });
 
@@ -355,6 +377,7 @@ test('a subagent that goes on after its turn was interrupted puts its items in t
   note(t, 'turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
   // Codex's subagent goes on.
   t.notification('item/started', { threadId: CHILD, turnId: 'C1', item: { type: 'commandExecution', id: 'exec-2', command: 'ls', cwd: '/w', status: 'inProgress', commandActions: [] } });
+  t.notification('item/completed', { threadId: CHILD, turnId: 'C1', item: { type: 'commandExecution', id: 'exec-2', command: 'ls', cwd: '/w', status: 'completed', aggregatedOutput: 'a\n', exitCode: 0, commandActions: [] } });
   t.notification('item/completed', { threadId: CHILD, turnId: 'C1', item: { type: 'agentMessage', id: 'msg_c', text: 'Done anyway.' } });
   t.notification('turn/completed', { threadId: CHILD, turn: { id: 'C1', status: 'completed' } });
   const turns = events.filter((e) => e.type === 'turn.started').map((e) => e.payload.turn_id);
@@ -365,8 +388,10 @@ test('a subagent that goes on after its turn was interrupted puts its items in t
     for (const row of rows) assert.equal(row.payload.turn_id, codexIds.turn('T1'), `${id} is in the turn that launched it`);
   }
   const task = events.filter((e) => e.type === 'item.upserted' && e.payload.item_id === codexIds.item(THREAD, 'call_spawn')).map((e) => e.payload);
-  assert.deepEqual(task.map((p) => p.status), ['running', 'interrupted', 'completed'], 'its call says how it really ended');
+  assert.deepEqual(task.map((p) => p.status), ['running', 'completed'], 'an interrupt of the main turn doesn\'t end it');
   assert.equal(task.at(-1).output_text, 'Done anyway.');
+  const tasks = events.filter((e) => e.type === 'task.updated').map((e) => e.payload);
+  assert.deepEqual(tasks.map((x) => [x.kind, x.status]), [['subagent', 'running'], ['subagent', 'completed']], 'a task while it went on');
   assertValid(events);
 });
 
@@ -393,19 +418,30 @@ test('finished subagents keep their task call for a follow-up, up to a bound', (
   assertValid(events);
 });
 
-test('an interrupted command says so in its result', () => {
+test('an interrupted command says so in its result: when Codex says it was, or when its app-server goes', () => {
   const { t, events } = translatorFixture();
   t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.171.0' });
   t.expectTurn(t.userMessage({ commandId: uuid(3), text: 'go', images: [], delivery: 'start', wait: false }));
   note(t, 'turn/started', { turn: { id: 'T1', status: 'inProgress' } });
-  note(t, 'item/started', { turnId: 'T1', item: { type: 'commandExecution', id: 'call_9', command: 'sleep 60', cwd: '/w', status: 'inProgress', commandActions: [] } });
+  const sleep = (id, status) => ({ turnId: 'T1', item: { type: 'commandExecution', id, command: 'sleep 60', cwd: '/w', status, commandActions: [] } });
+  note(t, 'item/started', sleep('call_8', 'inProgress'));
+  note(t, 'item/started', sleep('call_9', 'inProgress'));
   note(t, 'item/commandExecution/outputDelta', { turnId: 'T1', itemId: 'call_9', delta: 'zzz' });
+  // Codex reports one cut short.
+  note(t, 'item/completed', sleep('call_8', 'interrupted'));
+  const last = (id) => events.filter((e) => e.type === 'item.upserted' && e.payload.item_id === codexIds.item(THREAD, id)).at(-1).payload;
+  assert.equal(last('call_8').status, 'interrupted');
+  assert.deepEqual(last('call_8').result, { type: 'command', stdout: '', stderr: '', interrupted: true });
+  // An interrupt ends the turn, not the command: Codex keeps its process.
   t.interruptRequested();
   note(t, 'turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
-  const last = events.filter((e) => e.payload.item_id === codexIds.item(THREAD, 'call_9')).at(-1);
-  assert.equal(last.payload.status, 'interrupted');
-  assert.deepEqual(last.payload.result, { type: 'command', stdout: 'zzz', stderr: '', interrupted: true });
   assert.equal(events.find((e) => e.type === 'turn.completed').payload.status, 'interrupted');
+  assert.equal(last('call_9').status, 'running');
+  // The app-server's end ends it.
+  t.appServerGone({ forced: true });
+  assert.equal(last('call_9').status, 'interrupted');
+  assert.deepEqual(last('call_9').result, { type: 'command', stdout: 'zzz', stderr: '', interrupted: true });
+  assert.equal(events.filter((e) => e.type === 'task.updated').at(-1).payload.status, 'interrupted');
   assertValid(events);
 });
 
@@ -1537,6 +1573,77 @@ test('shutdown {when: "idle"} waits for a command still running after its turn, 
       assert.equal(row().result.interrupted, true);
       assert.equal(r.events().filter((e) => e.type === 'task.updated').at(-1).payload.status, 'interrupted');
     }
+    r.clock.advance(10_000);
+    await flush();
+    const events = r.events();
+    assert.equal(events.at(-1).type, 'session.ended', end);
+    assertValid(events);
+  }
+});
+
+test('a turn that fails or is interrupted leaves its command and its subagent running: shown working, and an idle shutdown waits for both', async () => {
+  // Codex keeps both past the turn's end: unified exec's processes
+  // (unified_exec_interrupt_preserves_long_running_session) and a subagent's thread.
+  for (const end of ['failed', 'interrupted']) {
+    const r = codexRunner();
+    r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+    await flush();
+    await command(r, { type: 'start', command_id: 's1', options: { cwd: '/work/acme', harness: 'codex', binary: '/opt/codex/bin/codex' } });
+    await command(r, { type: 'message', command_id: uuid(1), text: 'start the dev server, and have a helper run the tests' });
+    await flush();
+    const c = r.codex.last;
+    const CHILD = '019f3b2a-0000-7000-8000-0000000000ab';
+    const dev = (status, extra = {}) => ({ turnId: 'T1', item: { type: 'commandExecution', id: 'call_dev', command: "/bin/zsh -lc 'npm run dev'", cwd: '/work/acme', status, commandActions: [], ...extra } });
+    const npmTest = (status, extra = {}) => ({ threadId: CHILD, turnId: 'C1', item: { type: 'commandExecution', id: 'call_test', command: 'npm test', cwd: '/work/acme', status, commandActions: [], ...extra } });
+    c.notify('turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+    c.notify('item/started', dev('inProgress'));
+    c.notify('item/started', { turnId: 'T1', item: { type: 'subAgentActivity', id: 'call_spawn', kind: 'started', agentThreadId: CHILD, agentPath: '/root/tester' } });
+    c.notify('turn/started', { threadId: CHILD, turn: { id: 'C1', status: 'inProgress' } });
+    if (end === 'interrupted') {
+      const stop = await command(r, { type: 'interrupt', command_id: 'i1' });
+      assert.equal(stop.ok, true, stop.error);
+      assert.ok(c.sent.some(([m]) => m === 'turn/interrupt'));
+      c.notify('turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
+    } else {
+      c.notify('turn/completed', { turn: { id: 'T1', status: 'failed', error: { message: 'The server is overloaded.', codexErrorInfo: 'serverOverloaded' } } });
+    }
+    await flush();
+    assert.equal(r.events().filter((e) => e.type === 'turn.completed').at(-1).payload.status, end === 'failed' ? 'failed' : 'interrupted');
+    // The subagent goes on: it starts a command after the main turn ended.
+    c.notify('item/started', npmTest('inProgress'));
+    await flush();
+    const last = (id) => r.events().filter((e) => e.type === 'item.upserted' && e.payload.item_id === id).at(-1).payload;
+    const devId = codexIds.item(THREAD, 'call_dev');
+    const spawnId = codexIds.item(THREAD, 'call_spawn');
+    assert.equal(last(devId).status, 'running', `${end}: the dev server`);
+    assert.equal(last(spawnId).status, 'running', `${end}: the subagent`);
+    assert.equal(last(codexIds.item(CHILD, 'call_test')).turn_id, codexIds.turn('T1'));
+    // crowd holds the runner for both.
+    assert.deepEqual(crowdLiveTasks(r.events()).sort(), [devId, spawnId].sort(), end);
+    const stop = await command(r, { type: 'shutdown', command_id: 'sd', reason: 'upgrade', when: 'idle' });
+    assert.equal(stop.ok, true, stop.error);
+    r.clock.advance(60_000);
+    await flush();
+    assert.equal(r.runner.state.closing, false, `${end}: both still run`);
+    assert.equal(c.closed, false);
+    // The subagent finishes; the dev server still runs.
+    c.notify('item/completed', npmTest('completed', { aggregatedOutput: 'ok\n', exitCode: 0 }));
+    c.notify('item/completed', { threadId: CHILD, turnId: 'C1', item: { type: 'agentMessage', id: 'msg_c', text: 'Tests pass.' } });
+    c.notify('turn/completed', { threadId: CHILD, turn: { id: 'C1', status: 'completed' } });
+    await flush();
+    r.clock.advance(TASK_WAKE_MS + 60_000);
+    await flush();
+    assert.equal(last(spawnId).status, 'completed');
+    assert.deepEqual(crowdLiveTasks(r.events()), [devId]);
+    assert.equal(r.runner.state.closing, false, `${end}: the dev server still runs`);
+    // Its process exits: then the runner stops.
+    c.notify('item/completed', dev('completed', { aggregatedOutput: 'bye\n', exitCode: 0 }));
+    await flush();
+    r.clock.advance(TASK_WAKE_MS);
+    await flush();
+    assert.equal(r.runner.state.closing, true, end);
+    assert.equal(last(devId).status, 'completed');
+    assert.deepEqual(crowdLiveTasks(r.events()), []);
     r.clock.advance(10_000);
     await flush();
     const events = r.events();
