@@ -55,9 +55,10 @@ extension PRLinkReconciler {
 
     static func autoAdoptKey(sessionID: UUID, prKey: String) -> String { "\(sessionID.uuidString)#\(prKey)" }
 
-    /// Hand `offer` to auto-adopt again on a later poll: the adopter held it
-    /// back for something that can clear, as its branch checked out in the
-    /// parent's primary worktree.
+    /// Hand `offer` to auto-adopt again on a later poll: the adopter didn't
+    /// spawn for it (a setting turned off since this poll, its session's own
+    /// PR gone, its branch checked out in the parent's primary worktree), so
+    /// it hasn't used its one try.
     func retryAutoAdopt(_ offer: SessionPROffer) {
         guard let key = SecondPROffers.key(offer.url) else { return }
         autoAdoptTried.remove(Self.autoAdoptKey(sessionID: offer.sessionID, prKey: key))

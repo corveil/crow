@@ -70,12 +70,13 @@ public final class IssueTracker {
     /// Callback fired with second-PR offers to spawn a child for without
     /// asking (crow#1833): only while the `threads.children` trial and
     /// `threads.children.autoAdopt` are both on, and each offer once per run
-    /// of crowd. crowd runs `spawn-child --pr` for each, one at a time. See
-    /// ``SecondPROffers``.
+    /// of crowd unless handed back through ``retryAutoAdopt(_:)``. crowd runs
+    /// `spawn-child --pr` for each, one at a time. See ``SecondPROffers``.
     public var onAutoAdoptSecondPRs: (([SessionPROffer]) -> Void)?
 
     /// Hand `offer` to ``onAutoAdoptSecondPRs`` again on a later poll
-    /// (crow#1833): auto-adopt held it back for something that can clear.
+    /// (crow#1833): auto-adopt didn't spawn for it, so it hasn't used its
+    /// one try.
     public func retryAutoAdopt(_ offer: SessionPROffer) {
         reconciler.retryAutoAdopt(offer)
     }

@@ -17,13 +17,14 @@ import Foundation
 /// unattended. A PR whose branch is checked out in the parent's primary
 /// worktree waits: a child can't take the worktree its parent works in, so
 /// it is handed over again on a later poll, once the parent has switched
-/// back. A spawn that is refused leaves its offer in the Inbox.
+/// back. A spawn that is refused leaves its offer in the Inbox. An offer
+/// skipped or deferred without a spawn isn't counted as tried.
 @MainActor
 final class SecondPRAutoAdopter {
     /// What became of one offer.
     enum Outcome: Equatable, Sendable {
         /// Not spawned: why (a setting off, the offer gone, no PR of its
-        /// session's own yet).
+        /// session's own yet). It is handed over again once that changes.
         case skipped(String)
         /// Not spawned yet: why. It is handed over again on a later poll.
         case deferred(String)
@@ -87,7 +88,21 @@ final class SecondPRAutoAdopter {
     }
 
     /// One offer: `spawn-child` with the parent and the PR, logged either way.
+    /// Only a spawn uses up the offer's one try in this run of crowd: an
+    /// offer skipped or deferred without one is handed back through
+    /// `retryLater`, so the next poll hands it over again if it still
+    /// qualifies (a setting turned back on, the session's own PR linked
+    /// again, the parent's primary worktree switched back).
     func adopt(_ offer: SessionPROffer) async -> Outcome {
+        let outcome = await attempt(offer)
+        switch outcome {
+        case .skipped, .deferred: retryLater(offer)
+        case .adopted, .refused: break
+        }
+        return outcome
+    }
+
+    private func attempt(_ offer: SessionPROffer) async -> Outcome {
         let parent = offer.sessionID.uuidString
         guard let config = loadConfig(), ExperimentFlags.isOn(.threadsChildren, in: config) else {
             return .skipped("the threads.children trial is off")
@@ -109,7 +124,6 @@ final class SecondPRAutoAdopter {
                     "pr-offer: auto-adopt of \(offer.url) from session=\(parent) waits: \(reason); "
                     + "a child can't take the worktree its parent works in")
             }
-            retryLater(offer)
             return .deferred(reason)
         }
         var result: [String: JSONValue]

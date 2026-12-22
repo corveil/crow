@@ -120,18 +120,25 @@ struct SecondPRAutoAdoptTests {
             adopter: adopter)
     }
 
+    /// A setting turned off between the poll that handed the offer over and
+    /// its turn: no spawn, so the offer is handed back and hasn't used its
+    /// one try; the next poll with the settings on hands it over again.
     @Test func withTheTrialOffNothingIsSpawned() async {
         let f = fixture(config: Self.config(flag: false))
-        let outcomes = await f.adopter.adopt(f.appState.prOffers[f.parent.id] ?? [])
+        let offers = f.appState.prOffers[f.parent.id] ?? []
+        let outcomes = await f.adopter.adopt(offers)
         #expect(outcomes == [.skipped("the threads.children trial is off")])
         #expect(f.spawn.requests.isEmpty)
+        #expect(f.retried.offers == offers)
     }
 
     @Test func withAutoAdoptOffNothingIsSpawned() async {
         let f = fixture(config: Self.config(autoAdopt: false))
-        let outcomes = await f.adopter.adopt(f.appState.prOffers[f.parent.id] ?? [])
+        let offers = f.appState.prOffers[f.parent.id] ?? []
+        let outcomes = await f.adopter.adopt(offers)
         #expect(outcomes == [.skipped("threads.children.autoAdopt is off")])
         #expect(f.spawn.requests.isEmpty)
+        #expect(f.retried.offers == offers)
     }
 
     @Test func eachOfferIsSpawnedWithItsSessionAsParentAndItsPR() async {
@@ -145,8 +152,9 @@ struct SecondPRAutoAdoptTests {
             .adopted(childID: "child", agentStarted: true, parentNotice: nil),
             .adopted(childID: "child", agentStarted: true, parentNotice: nil),
         ])
-        // No takeover, no notice.
+        // No takeover, no notice; a spawn uses up each offer's try.
         #expect(f.notices.sent.isEmpty)
+        #expect(f.retried.offers.isEmpty)
     }
 
     /// A session with worktrees in two repos opens its first PR from the
@@ -162,6 +170,8 @@ struct SecondPRAutoAdoptTests {
             sessionID: f.parent.id, label: "PR #42", url: Self.infra, linkType: .pr)]
         #expect(await f.adopter.adopt(offer) == .skipped("the session has no PR of its own yet"))
         #expect(f.spawn.requests.isEmpty)
+        // Handed back each time, so it is adopted once the session holds a PR.
+        #expect(f.retried.offers == [offer, offer])
     }
 
     /// The agent opened its second PR on a new branch in its primary
@@ -212,6 +222,7 @@ struct SecondPRAutoAdoptTests {
         let outcomes = await f.adopter.adopt(offers)
         #expect(f.spawn.requests.map(\.work) == [.pr(url: Self.infra)])
         #expect(outcomes.last == .skipped("no longer offered"))
+        #expect(f.retried.offers.map(\.url) == [Self.tools])
     }
 
     @Test func anOfferAChildAlreadyTookIsNotSpawnedAgain() async throws {
@@ -220,6 +231,7 @@ struct SecondPRAutoAdoptTests {
         SecondPROffers.withdraw(key: try #require(SecondPROffers.key(Self.infra)), appState: f.appState)
         #expect(await f.adopter.adopt(offer) == .skipped("no longer offered"))
         #expect(f.spawn.requests.isEmpty)
+        #expect(f.retried.offers == [offer])
     }
 
     /// Two polls' batches: the second waits for the first's spawn to end.
@@ -254,6 +266,8 @@ struct SecondPRAutoAdoptTests {
         #expect(message.contains("SDK runtime"))
         #expect(f.appState.prOffers[f.parent.id] == [offer])
         #expect(f.notices.sent.isEmpty)
+        // A refusal is a try: the card waits for the operator, not the next poll.
+        #expect(f.retried.offers.isEmpty)
     }
 
     @Test func aChildWhoseAgentDidntStartIsNotACleanAdoption() async throws {

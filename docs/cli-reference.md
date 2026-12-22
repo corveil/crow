@@ -3608,7 +3608,7 @@ To accept an offer, run `crow spawn-child --parent <uuid> --pr <url>`: the child
 {"session_id": "…", "url": "https://github.com/corveil/crow/pull/1870", "dismissed": true, "already_dismissed": false, "withdrawn": 1}
 ```
 
-With `crow automation set --children-auto-adopt true` (off by default), Crow skips the question and runs `spawn-child --pr` for each new offer itself, once per session and PR in each run of crowd, one at a time, telling the parent's agent about a takeover the same way. It adopts only from a session that already holds a PR of its own, and waits while the PR's branch is checked out in the parent's primary worktree. A refusal is logged to `crowd-automation.log` and the card stays. Which offers it tried is kept in memory only, so after crowd restarts it can try an offer still open again, such as one whose child was archived with its PR still open.
+With `crow automation set --children-auto-adopt true` (off by default), Crow skips the question and runs `spawn-child --pr` for each new offer itself, once per session and PR in each run of crowd, one at a time, telling the parent's agent about a takeover the same way. It adopts only from a session that already holds a PR of its own, and waits while the PR's branch is checked out in the parent's primary worktree. A refusal is logged to `crowd-automation.log` and the card stays. Only a spawn counts as a try: an offer passed over without one, such as when a setting was switched off before its turn, is adopted once it qualifies again. Which offers it tried is kept in memory only, so after crowd restarts it can try an offer still open again, such as one whose child was archived with its PR still open.
 
 ### `crow dispatch-log`
 

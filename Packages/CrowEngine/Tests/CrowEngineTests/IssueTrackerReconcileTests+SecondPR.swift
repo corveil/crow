@@ -409,6 +409,24 @@ struct IssueTrackerSecondPRPassTests {
         #expect(state.prOffers[s.id]?.count == 1)
     }
 
+    /// autoAdopt is switched off after a poll handed an offer over but before
+    /// its turn: the adopter skips it and hands it back. Polls while the
+    /// setting is off hand nothing over; switched on again, the offer goes.
+    @Test func anOfferSkippedWhileAutoAdoptWasOffIsHandedOverOnceItIsOn() throws {
+        let (tracker, _, _) = Self.harness()
+        var adopted: [[SessionPROffer]] = []
+        tracker.onAutoAdoptSecondPRs = { adopted.append($0) }
+        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true, autoAdopt: true))
+        let offer = try #require(adopted.first?.first)
+        tracker.retryAutoAdopt(offer)
+        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true, autoAdopt: false))
+        #expect(adopted.count == 1)
+        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true, autoAdopt: true))
+        #expect(adopted.map { $0.map(\.url) } == [
+            [IssueTrackerReconcileSecondPRTests.infra], [IssueTrackerReconcileSecondPRTests.infra],
+        ])
+    }
+
     /// `spawn-child` refuses a branch in the parent's primary worktree, so
     /// auto-adopt asks git where it is: the branch and the repo must match,
     /// since a session's worktrees in other repos often share a branch name.

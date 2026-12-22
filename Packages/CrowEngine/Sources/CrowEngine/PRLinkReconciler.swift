@@ -38,7 +38,9 @@ public final class PRLinkReconciler {
     /// Second-PR offers auto-adopt has already tried this run of crowd
     /// (crow#1833), as `"<session uuid>#<pr key>"`. A spawn that fails leaves
     /// its offer in the Inbox for the operator rather than retrying on every
-    /// poll. Internal so `@testable` tests can read it.
+    /// poll. An offer is marked when it is handed over, and unmarked through
+    /// ``retryAutoAdopt(_:)`` if the adopter didn't spawn for it. Internal
+    /// so `@testable` tests can read it.
     var autoAdoptTried: Set<String> = []
 
     // MARK: - Session PR Link Detection (piggyback)
