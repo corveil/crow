@@ -331,6 +331,13 @@ test('the mode table and the turn\'s sandbox', () => {
   assert.deepEqual(codexSandboxPolicy('nonsense'), { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeSlashTmp: false, excludeTmpdirEnvVar: false });
 });
 
+/** The `gateway` start option as crowd sends it (AgentRuntimeEnvironment.codexGatewayOption, crow#1872). */
+const CROWD_GATEWAY = {
+  provider: 'crow-corveil', name: 'Corveil', base_url: 'https://gw.example.test/v1', wire_api: 'responses',
+  requires_openai_auth: true, upstream: 'auto',
+  env_http_headers: { 'X-Corveil-Key': 'CROW_CORVEIL_GATEWAY_KEY', 'X-Crow-Version': 'CROW_GATEWAY_CROW_VERSION', 'X-Crow-Session': 'CROW_GATEWAY_CROW_SESSION' },
+};
+
 test('the thread config hides the gateway key from commands and routes through the gateway', () => {
   assert.deepEqual(codexThreadConfig({ exclude: ['AWS_*'] }), { 'shell_environment_policy.exclude': ['AWS_*', GATEWAY_KEY_ENV] });
   assert.deepEqual(codexThreadConfig({ exclude: [GATEWAY_KEY_ENV] }), { 'shell_environment_policy.exclude': [GATEWAY_KEY_ENV] });
@@ -341,6 +348,13 @@ test('the thread config hides the gateway key from commands and routes through t
     http_headers: { 'X-Corveil-Upstream': 'openai_api' },
     env_http_headers: { 'X-Corveil-Key': GATEWAY_KEY_ENV, 'X-Crow-Version': GATEWAY_VERSION_ENV, 'X-Crow-Session': GATEWAY_SESSION_ENV },
   });
+  // crowd's exclude_env joins the user's list, once each.
+  assert.deepEqual(codexThreadConfig({ exclude: ['AWS_*', 'NPM_TOKEN'], excludeEnv: ['NPM_TOKEN', 'CROW_EXTRA_SECRET'] })['shell_environment_policy.exclude'],
+    ['AWS_*', 'NPM_TOKEN', 'CROW_EXTRA_SECRET', GATEWAY_KEY_ENV]);
+  // crowd's provider entry: its name and env_http_headers, never a key.
+  const crowd = codexThreadConfig({ gateway: { ...CROWD_GATEWAY, name: 'Corveil (acme)', env_http_headers: { ...CROWD_GATEWAY.env_http_headers, 'X-Crow-Extra': 'CROW_EXTRA' } }, upstream: 'chatgpt_codex' });
+  assert.equal(crowd['model_providers.crow-corveil'].name, 'Corveil (acme)');
+  assert.equal(crowd['model_providers.crow-corveil'].env_http_headers['X-Crow-Extra'], 'CROW_EXTRA');
   // Crow's MCP servers ride the same map, as config.toml tables.
   const linear = { command: '/usr/local/bin/linear-mcp', args: ['--stdio'], env: { LINEAR_WORKSPACE: 'acme' } };
   assert.deepEqual(codexThreadConfig({ mcpServers: { linear, junk: 'nope' } }), {
@@ -365,6 +379,15 @@ test('codexStartProblem checks the effort, the model and the gateway, and refuse
   assert.match(codexStartProblem({ mcp_servers: ['crow'] }, {}), /must map a name/);
   assert.match(codexStartProblem({ mcp_servers: { 'a.b': { command: 'x' } } }, {}), /isn't a server name/);
   assert.match(codexStartProblem({ mcp_servers: { crow: {} } }, {}), /needs a command or a url/);
+  // crowd's options (crow#1872): exclude_env, and ADR 0030's whole provider entry.
+  assert.equal(codexStartProblem({ exclude_env: ['CROW_CORVEIL_GATEWAY_KEY', 'NPM_TOKEN'] }, {}), null);
+  assert.match(codexStartProblem({ exclude_env: 'CROW_CORVEIL_GATEWAY_KEY' }, {}), /list of variable names/);
+  assert.match(codexStartProblem({ exclude_env: ['NOT A NAME'] }, {}), /list of variable names/);
+  assert.equal(codexStartProblem({ gateway: CROWD_GATEWAY }, env), null);
+  assert.match(codexStartProblem({ gateway: { ...CROWD_GATEWAY, provider: 'openai' } }, env), /provider must be crow-corveil/);
+  assert.match(codexStartProblem({ gateway: { ...CROWD_GATEWAY, wire_api: 'chat' } }, env), /wire_api must be responses/);
+  assert.match(codexStartProblem({ gateway: { ...CROWD_GATEWAY, env_http_headers: { 'X-Corveil-Key': 'sk-citadel-TESTTESTTEST' } } }, env), /must name a variable|X-Corveil-Key from/);
+  assert.match(codexStartProblem({ gateway: { ...CROWD_GATEWAY, env_http_headers: { 'X-Corveil-Key': 'OTHER_VAR' } } }, env), /X-Corveil-Key from CROW_CORVEIL_GATEWAY_KEY/);
 });
 
 test('briefEntries splits under the cap at a paragraph and loses nothing', () => {
@@ -945,6 +968,26 @@ test('the runner hands options.mcp_servers to the thread', async () => {
   const start = await command(r, { type: 'start', command_id: 's1', options: { cwd: '/work/acme', harness: 'codex', binary: '/opt/codex/bin/codex', mcp_servers: { crow } } });
   assert.equal(start.ok, true, start.error);
   assert.deepEqual(r.codex.last.params('thread/start')[0].config['mcp_servers.crow'], crow);
+});
+
+test('a codex start with the options crowd sends routes through the gateway and excludes its secrets', async () => {
+  const r = codexRunner({ env: { PATH: '/bin', CROW_CORVEIL_GATEWAY_KEY: 'sk-citadel-TESTTESTTEST' } });
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  // As AgentRuntimeEnvironment.codexStartOptions and the supervisor build it (crow#1872).
+  const start = await command(r, { type: 'start', command_id: 's1', options: {
+    harness: 'codex', binary: '/opt/codex/bin/codex', cwd: '/work/acme', permission_mode: 'default', effort: 'high',
+    exclude_env: ['CROW_CORVEIL_GATEWAY_KEY'], gateway: CROWD_GATEWAY,
+  } });
+  assert.equal(start.ok, true, start.error);
+  const c = r.codex.last;
+  assert.deepEqual(c.methods(), ['initialize', 'config/read', 'account/read', 'thread/start']);
+  const config = c.params('thread/start')[0].config;
+  assert.deepEqual(config['shell_environment_policy.exclude'], ['CROW_CORVEIL_GATEWAY_KEY']);
+  assert.equal(config.model_provider, 'crow-corveil');
+  assert.deepEqual(config['model_providers.crow-corveil'].env_http_headers, CROWD_GATEWAY.env_http_headers);
+  assert.deepEqual(config['model_providers.crow-corveil'].http_headers, { 'X-Corveil-Upstream': 'chatgpt_codex' });
+  assert.equal(JSON.stringify(c.sent).includes('sk-citadel'), false, 'the key is never in what Crow sends Codex');
 });
 
 test('a codex start that can\'t load fails, naming why', async () => {

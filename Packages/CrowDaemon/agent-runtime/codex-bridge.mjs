@@ -81,6 +81,10 @@ export const CODEX_MODE_POLICIES = Object.freeze({
 const EFFORT_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 /** An `mcp_servers` table name: a dotted config key can't hold a dot. */
 const MCP_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
+/** An environment variable's name (`exclude_env`, a gateway's `env_http_headers`). */
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+/** An HTTP header's name (a gateway's `env_http_headers`). */
+const HEADER_NAME_RE = /^[A-Za-z0-9-]{1,64}$/;
 
 const realClock = {
   now: () => Date.now(),
@@ -106,7 +110,28 @@ export function codexStartProblem(o, env = process.env) {
     if (g.upstream != null && !GATEWAY_UPSTREAMS.includes(g.upstream)) {
       return `options.gateway.upstream must be one of ${GATEWAY_UPSTREAMS.join(', ')}`;
     }
+    // crowd sends ADR 0030's whole provider entry (crow#1872): its own fields must be that provider's.
+    if (g.provider != null && g.provider !== GATEWAY_PROVIDER) return `options.gateway.provider must be ${GATEWAY_PROVIDER}`;
+    if (g.name != null && (typeof g.name !== 'string' || !g.name)) return 'options.gateway.name must be a name';
+    if (g.wire_api != null && g.wire_api !== 'responses') return 'options.gateway.wire_api must be responses';
+    if (g.requires_openai_auth != null && g.requires_openai_auth !== true) return 'options.gateway.requires_openai_auth must be true';
+    if (g.env_http_headers != null) {
+      if (!isRecord(g.env_http_headers)) return 'options.gateway.env_http_headers must map a header to a variable';
+      for (const [header, name] of Object.entries(g.env_http_headers)) {
+        if (!HEADER_NAME_RE.test(header) || typeof name !== 'string' || !ENV_NAME_RE.test(name)) {
+          return `options.gateway.env_http_headers: ${JSON.stringify(header)} must name a variable`;
+        }
+      }
+      if (g.env_http_headers['X-Corveil-Key'] !== GATEWAY_KEY_ENV) {
+        return `options.gateway.env_http_headers must send X-Corveil-Key from ${GATEWAY_KEY_ENV}`;
+      }
+    }
     if (!env[GATEWAY_KEY_ENV]) return `the gateway's key isn't in the runner's environment (${GATEWAY_KEY_ENV})`;
+  }
+  if (o.exclude_env != null) {
+    if (!Array.isArray(o.exclude_env) || !o.exclude_env.every((n) => typeof n === 'string' && ENV_NAME_RE.test(n))) {
+      return 'options.exclude_env must be a list of variable names';
+    }
   }
   if (o.mcp_servers != null) {
     if (!isRecord(o.mcp_servers)) return 'options.mcp_servers must map a name to a server';
@@ -144,16 +169,21 @@ export function upstreamForAccount(answer) {
 }
 
 /**
- * The thread's `config` map: the user's exclude list plus the gateway key,
- * Crow's MCP servers (`options.mcp_servers`, each an `mcp_servers.<name>`
- * table as config.toml has it), and the gateway's provider when there is
- * one. Its keys are dotted, as Codex reads them; the key itself is only ever
- * in the environment. The user's own MCP servers load from config.toml, as
- * in a terminal session (ADR 0042): Crow offers Codex none of its own yet.
+ * The thread's `config` map: the user's exclude list plus crowd's
+ * (`options.exclude_env`, the secrets crowd may put in the runner's
+ * environment) and the gateway key, whatever crowd sends; Crow's MCP servers
+ * (`options.mcp_servers`, each an `mcp_servers.<name>` table as config.toml
+ * has it); and the gateway's provider when there is one, with the `name`
+ * and `env_http_headers` crowd sends (crow#1872), else ADR 0030's. Its keys
+ * are dotted, as Codex reads them; the key itself is only ever in the
+ * environment. The user's own MCP servers load from config.toml, as in a
+ * terminal session (ADR 0042): Crow offers Codex none of its own yet.
  */
-export function codexThreadConfig({ gateway = null, upstream = null, exclude = [], mcpServers = null } = {}) {
+export function codexThreadConfig({ gateway = null, upstream = null, exclude = [], excludeEnv = [], mcpServers = null } = {}) {
   const list = (Array.isArray(exclude) ? exclude : []).filter((v) => typeof v === 'string' && v);
-  if (!list.includes(GATEWAY_KEY_ENV)) list.push(GATEWAY_KEY_ENV);
+  for (const name of [...(Array.isArray(excludeEnv) ? excludeEnv : []), GATEWAY_KEY_ENV]) {
+    if (typeof name === 'string' && name && !list.includes(name)) list.push(name);
+  }
   const config = { 'shell_environment_policy.exclude': list };
   if (isRecord(mcpServers)) {
     for (const [name, server] of Object.entries(mcpServers)) {
@@ -163,12 +193,12 @@ export function codexThreadConfig({ gateway = null, upstream = null, exclude = [
   if (gateway) {
     config.model_provider = GATEWAY_PROVIDER;
     config[`model_providers.${GATEWAY_PROVIDER}`] = {
-      name: 'Corveil',
+      name: typeof gateway.name === 'string' && gateway.name ? gateway.name : 'Corveil',
       base_url: gateway.base_url,
       wire_api: 'responses',
       requires_openai_auth: true,
       http_headers: { 'X-Corveil-Upstream': upstream || 'chatgpt_codex' },
-      env_http_headers: {
+      env_http_headers: isRecord(gateway.env_http_headers) ? { ...gateway.env_http_headers } : {
         'X-Corveil-Key': GATEWAY_KEY_ENV,
         'X-Crow-Version': GATEWAY_VERSION_ENV,
         'X-Crow-Session': GATEWAY_SESSION_ENV,
@@ -238,7 +268,7 @@ function requestSummary(method, params) {
  * @param {object} deps
  * @param {string}   deps.sessionId
  * @param {Function} deps.emit            One contract envelope per event.
- * @param {object}   deps.options         `{cwd, binary, resume, permissionMode, model, effort, gateway, mcpServers}`.
+ * @param {object}   deps.options         `{cwd, binary, resume, permissionMode, model, effort, gateway, excludeEnv, mcpServers}`.
  * @param {Function} deps.spawnAppServer  codex-app-server.mjs `spawnCodexAppServer`.
  * @param {object}   [deps.env]           The runner's environment: the app-server's, less what names another session.
  * @param {Function} [deps.onFatal]       `(message) => void`: the app-server died on its own.
@@ -319,7 +349,7 @@ export function createCodexBridge(deps) {
   }
 
   function threadConfig() {
-    return codexThreadConfig({ gateway, upstream, exclude, mcpServers: options.mcpServers });
+    return codexThreadConfig({ gateway, upstream, exclude, excludeEnv: options.excludeEnv, mcpServers: options.mcpServers });
   }
 
   function policy() {

@@ -232,14 +232,16 @@ test('start never passes continue, whatever crowd sends, and the query resumes b
   assert.equal(c.of('welcome')[0].sdk_session_id, null);
 });
 
-test('a Claude start refuses Codex\'s gateway and MCP server options', async () => {
+test('a Claude start refuses Codex\'s gateway, MCP server and exclude_env options', async () => {
   const { runner } = setup();
   const c = await connect(runner);
   const gateway = await command(runner, c, { type: 'start', command_id: 'c1', options: { cwd: '/w', claude: '/c', gateway: { base_url: 'https://gw.example.test' } } });
   assert.match(gateway.error, /options.gateway is Codex's/);
   const mcp = await command(runner, c, { type: 'start', command_id: 'c2', options: { cwd: '/w', claude: '/c', mcp_servers: { crow: { command: '/bin/crow-mcp' } } } });
   assert.match(mcp.error, /options.mcp_servers is Codex's/);
-  assert.equal((await command(runner, c, { type: 'start', command_id: 'c3', options: { cwd: '/w', claude: '/c' } })).ok, true);
+  const exclude = await command(runner, c, { type: 'start', command_id: 'c3', options: { cwd: '/w', claude: '/c', exclude_env: ['CROW_CORVEIL_GATEWAY_KEY'] } });
+  assert.match(exclude.error, /options.exclude_env is Codex's/);
+  assert.equal((await command(runner, c, { type: 'start', command_id: 'c4', options: { cwd: '/w', claude: '/c' } })).ok, true);
 });
 
 // crow#1868: `start` names the harness and its executable. `claude` is still

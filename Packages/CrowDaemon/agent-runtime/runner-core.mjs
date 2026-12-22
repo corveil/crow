@@ -13,7 +13,7 @@
 //     hello      {protocol, crowd_version, ack_through}   first, on every connection
 //     start      {command_id, options:{cwd, harness?, binary?, claude?, resume?, permission_mode?,
 //                 model?, effort?, setting_sources?, settings?, additional_directories?, chrome?,
-//                 import_history?, prompt_suggestions?, gateway?, mcp_servers?}}
+//                 import_history?, prompt_suggestions?, gateway?, exclude_env?, mcp_servers?}}
 //                → result {harness, setting_sources} (Claude), {harness} (Codex)
 //                (harness: one the welcome lists, `claude` when absent; binary: the
 //                harness's executable. `claude` is the older name for a Claude start's
@@ -21,12 +21,15 @@
 //                the Agent SDK is Claude's.)
 //                (codex, crow#1870: resume is the Codex thread id; effort is a Codex
 //                effort (`low`, `xhigh`, …); gateway {base_url, upstream: auto |
-//                chatgpt_codex | openai_api} routes it through Corveil, with the key in
-//                the runner's environment as CROW_CORVEIL_GATEWAY_KEY, never here. The
+//                chatgpt_codex | openai_api, and crowd's provider entry: provider, name,
+//                wire_api, requires_openai_auth, env_http_headers; crow#1872} routes it
+//                through Corveil, with the key in the runner's environment as
+//                CROW_CORVEIL_GATEWAY_KEY, never here. exclude_env [names] joins the
+//                thread's shell_environment_policy.exclude, as the key always does. The
 //                Claude-only options are refused. mcp_servers {name: {command, args?, env?}
 //                | {url, …}} go in as the thread's `mcp_servers.<name>`, beside the user's
-//                own from config.toml; Claude refuses both. The start answers once Codex has
-//                loaded the thread, so one that can't start or resume fails it.)
+//                own from config.toml; Claude refuses those three. The start answers once
+//                Codex has loaded the thread, so one that can't start or resume fails it.)
 //                (prompt_suggestions: false turns off the suggested next message,
 //                on when absent; crow#1734)
 //                (import_history with resume: the conversation's earlier turns, read
@@ -615,6 +618,7 @@ export function createRunner(deps) {
     if (o.effort != null && !EFFORT_LEVELS.includes(o.effort)) return fail('unknown effort ' + o.effort);
     if (o.gateway != null) return fail(`options.gateway is Codex's; ${harness} takes its gateway from its settings`);
     if (o.mcp_servers != null) return fail(`options.mcp_servers is Codex's; ${harness} takes its MCP servers from its settings`);
+    if (o.exclude_env != null) return fail(`options.exclude_env is Codex's; ${harness} doesn't take it`);
     // Claude in Chrome: crowd's choice when it makes one (a review is always
     // off), else what the operator's terminal `claude` does, the global
     // config's "Enabled by default".
@@ -667,7 +671,7 @@ export function createRunner(deps) {
         cwd: o.cwd, binary, resume: typeof o.resume === 'string' && o.resume ? o.resume : null,
         permissionMode: o.permission_mode || 'default',
         model: typeof o.model === 'string' && o.model ? o.model : null, effort: o.effort || null,
-        gateway: o.gateway || null, mcpServers: o.mcp_servers || null,
+        gateway: o.gateway || null, excludeEnv: o.exclude_env || [], mcpServers: o.mcp_servers || null,
       },
       onFatal: (why) => crashed(name, why),
     });
