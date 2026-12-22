@@ -33,6 +33,8 @@ test('every golden scenario of #1613 has an SDK input fixture', () => {
   const goldens = readdirSync(new URL('../../CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/', import.meta.url))
     .filter((f) => f.endsWith('.json') && !['schema.json', 'capabilities-claude.json', 'capabilities-codex.json', 'status-row.json', 'unknown-event.json'].includes(f))
     .filter((f) => !fromTranscripts.includes(f))
+    // Codex's goldens pair with its runner transcripts instead (codex-runner.test.mjs).
+    .filter((f) => !f.startsWith('codex-'))
     .map((f) => f.replace(/\.json$/, '')).sort();
   assert.deepEqual(SCENARIOS, goldens);
 });

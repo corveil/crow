@@ -1,6 +1,6 @@
-{"type":"transcript_start","provider":"codex","protocol":"codex.app-server","version":"0.166.0","scenario":"initialize","metadata":{"source":"hand-written","description":"Initialize, then read the account and the models. No model call."}}
+{"type":"transcript_start","provider":"codex","protocol":"codex.app-server","version":"0.171.0","scenario":"initialize","metadata":{"source":"hand-written","description":"Initialize, then read the account and the models. No model call."}}
 {"type":"expect_outbound","label":"initialize","frame":{"id":1,"method":"initialize","params":{"clientInfo":{"name":"crow","title":"Crow","version":"0.0.0"},"capabilities":{"experimentalApi":true}}}}
-{"type":"emit_inbound","label":"initialize","frame":{"id":1,"result":{"userAgent":"crow/0.166.0 (Mac OS 26.4.0; arm64) dumb (crow; 0.0.0)","codexHome":"/home/replay-user/.codex","platformFamily":"unix","platformOs":"macos"}}}
+{"type":"emit_inbound","label":"initialize","frame":{"id":1,"result":{"userAgent":"crow/0.171.0 (Mac OS 26.4.0; arm64) dumb (crow; 0.0.0)","codexHome":"/home/replay-user/.codex","platformFamily":"unix","platformOs":"macos"}}}
 {"type":"expect_outbound","label":"initialized","frame":{"method":"initialized"}}
 {"type":"expect_outbound","label":"account/read","frame":{"id":2,"method":"account/read","params":{"refreshToken":false}}}
 {"type":"emit_inbound","label":"account/read","frame":{"id":2,"result":{"account":{"type":"chatgpt","email":"replay@example.com","planType":"unknown"},"requiresOpenaiAuth":true}}}

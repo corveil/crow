@@ -26,6 +26,25 @@ import Foundation
 /// | component shown by a tool call | `item:<harness>:<tool use id>#component` |
 /// | turn | `turn:<harness>:<uuid of the user message that opened it>` |
 /// | request | `request:<harness>:<tool use id>` |
+///
+/// Codex's ids (crow#1870, ADR 0042 decision 6) come from its thread, turn
+/// and item ids, which a resume in a new `codex app-server` gives back
+/// unchanged. Its item ids come partly from the model (a tool call's call id,
+/// a message's response item id), which isn't unique across threads, so the
+/// thread id is part of every item id:
+///
+/// | Id | Form |
+/// |---|---|
+/// | turn | `turn:codex:<turn id>` |
+/// | item (a message, a tool call, reasoning) | `item:codex:<thread id>:<item id>` |
+/// | user message Crow sent | `item:codex:<thread id>:<command id>` |
+/// | a file change's second file and on | `item:codex:<thread id>:<item id>#<n>` |
+/// | a turn's plan | `item:codex:<thread id>:<turn id>#todo_list` |
+/// | request | `request:codex:<thread id>:<item id>`, plus `#<approval id>` when Codex sends one |
+///
+/// A user message Crow sent is named by its command id, which Codex echoes as
+/// the item's `clientId`: Crow names the item before Codex does. A message
+/// whose turn Codex never started fails in a turn named by that command id.
 public enum AgentRuntimeID {
     /// The item of a tool call (its native id is the tool use id) or of a
     /// user message (its native id is the message's uuid).
@@ -61,5 +80,40 @@ public enum AgentRuntimeID {
     /// The runtime request about the tool call `toolUseID`.
     public static func request(toolUseID: String, harness: AgentRuntimeHarness = .claude) -> String {
         "request:\(harness.rawValue):\(toolUseID)"
+    }
+
+    /// Codex's forms (crow#1870), with the thread in every item id.
+    public enum Codex {
+        /// A Codex turn.
+        public static func turn(turnID: String) -> String {
+            "turn:\(AgentRuntimeHarness.codex.rawValue):\(turnID)"
+        }
+
+        /// An item of `threadID`: a message, reasoning or a tool call by its
+        /// Codex item id, or a user message Crow sent by its command id.
+        public static func item(threadID: String, itemID: String) -> String {
+            "item:\(AgentRuntimeHarness.codex.rawValue):\(threadID):\(itemID)"
+        }
+
+        /// One file of a `fileChange` item, which Crow shows as one call per
+        /// file. The first (`index` 0) keeps the item's own id; the rest add
+        /// `#<index>`, in the order Codex first named each path.
+        public static func file(threadID: String, itemID: String, index: Int) -> String {
+            let base = item(threadID: threadID, itemID: itemID)
+            return index == 0 ? base : "\(base)#\(index)"
+        }
+
+        /// The `todo_list` item of a turn's plan (`turn/plan/updated`).
+        public static func todoList(threadID: String, turnID: String) -> String {
+            "\(item(threadID: threadID, itemID: turnID))#todo_list"
+        }
+
+        /// The runtime request about `itemID`, with Codex's approval id when
+        /// it sends one (one call can ask more than once).
+        public static func request(threadID: String, itemID: String, approvalID: String? = nil) -> String {
+            let base = "request:\(AgentRuntimeHarness.codex.rawValue):\(threadID):\(itemID)"
+            guard let approvalID, !approvalID.isEmpty else { return base }
+            return "\(base)#\(approvalID)"
+        }
     }
 }

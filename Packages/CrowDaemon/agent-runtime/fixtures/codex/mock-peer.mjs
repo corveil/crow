@@ -19,13 +19,13 @@
 //                      {answer} with the client's reply
 //   mock/received      answers {frames}: everything the client sent
 //
-// MOCK_CODEX_VERSION (default 0.166.0) is the version its userAgent names.
+// MOCK_CODEX_VERSION (default 0.171.0, the floor) is the version its userAgent names.
 // It exits when stdin ends, as Codex does.
 
 import fs from 'node:fs';
 import os from 'node:os';
 
-const VERSION = process.env.MOCK_CODEX_VERSION || '0.166.0';
+const VERSION = process.env.MOCK_CODEX_VERSION || '0.171.0';
 const received = [];
 const waiting = new Map(); // server request id → the mock request to answer
 let keepAlive = null;

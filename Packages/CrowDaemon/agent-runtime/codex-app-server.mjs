@@ -62,7 +62,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { killGroup, spawnProcessGroup } from './claude-process.mjs';
 
 /** The oldest Codex the runner drives (ADR 0042, decision 2; T1 #1867). */
-export const CODEX_VERSION_FLOOR = '0.166.0';
+export const CODEX_VERSION_FLOOR = '0.171.0';
 export const REQUEST_DEADLINE_MS = 2 * 60 * 1000;
 export const INITIALIZE_TIMEOUT_MS = 30 * 1000;
 /** One line's bytes, without its newline. */
@@ -92,7 +92,8 @@ export const RPC_ERRORS = Object.freeze({
 /**
  * Client capabilities sent with `initialize`. Crow's instructions travel in
  * `turn/start`'s `additionalContext` (ADR 0042, decision 5), which Codex
- * 0.166.0 marks experimental: its published schema leaves the field out.
+ * marks experimental: its published schema leaves the field out, so the
+ * vendored one is generated with `--experimental` (crow#1870).
  */
 export const DEFAULT_CAPABILITIES = Object.freeze({ experimentalApi: true });
 
@@ -102,7 +103,7 @@ export const DEFAULT_CAPABILITIES = Object.freeze({ experimentalApi: true });
 // refresh changes any of them, so the lists move with the schema.
 
 /** The tag the lists below were read from. */
-export const PROTOCOL_TAG = 'rust-v0.166.0';
+export const PROTOCOL_TAG = 'rust-v0.171.0';
 
 /** Every request Codex may send the client. */
 export const KNOWN_SERVER_REQUESTS = Object.freeze([
@@ -131,7 +132,8 @@ export const KNOWN_SERVER_NOTIFICATIONS = Object.freeze([
   'thread/realtime/closed', 'thread/realtime/error', 'thread/realtime/item/completed', 'thread/realtime/item/started',
   'thread/realtime/item/transcript/delta', 'thread/realtime/itemAdded', 'thread/realtime/outputAudio/delta',
   'thread/realtime/sdp', 'thread/realtime/started', 'thread/realtime/transcript/delta',
-  'thread/realtime/transcript/done', 'thread/reverted', 'thread/settings/updated', 'thread/started',
+  'thread/realtime/transcript/done', 'thread/reverted', 'thread/search/partial', 'thread/section/changed',
+  'thread/settings/updated', 'thread/started',
   'thread/status/changed', 'thread/tokenUsage/updated', 'thread/unarchived', 'turn/completed', 'turn/diff/updated',
   'turn/moderationMetadata', 'turn/plan/updated', 'turn/started', 'warning', 'windows/worldWritableWarning',
   'windowsSandbox/setupCompleted',
@@ -153,10 +155,11 @@ export const KNOWN_ENUMS = Object.freeze({
   // A string, or an object whose one key names the failure.
   CodexErrorInfo: Object.freeze([
     'contextWindowExceeded', 'sessionBudgetExceeded', 'usageLimitExceeded', 'rateLimitExceeded', 'flexUnavailable',
-    'serverOverloaded', 'modelNotFound', 'policyCapacityUnavailable', 'cyberPolicy', 'misalignmentPolicyViolation',
-    'tooManyDenials', 'internalServerError', 'unauthorized', 'badRequest', 'threadRollbackFailed', 'sandboxError',
-    'other', 'httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected',
-    'responseTooManyFailedAttempts', 'activeTurnNotSteerable',
+    'serverOverloaded', 'modelNotFound', 'policyCapacityUnavailable', 'cyberPolicy', 'bioPolicy',
+    'misalignmentPolicyViolation', 'tooManyDenials', 'internalServerError', 'unauthorized', 'badRequest',
+    'threadRollbackFailed', 'sandboxError', 'other', 'inferenceHookDenied', 'httpConnectionFailed',
+    'responseStreamConnectionFailed', 'responseStreamDisconnected', 'responseTooManyFailedAttempts',
+    'activeTurnNotSteerable',
   ]),
 });
 
@@ -936,6 +939,11 @@ export function createCodexAppServerClient(options) {
     close,
     /** Resolves (never rejects) with the error that ended the client. */
     closed,
+    /**
+     * Resolves (never rejects) once the process exited, with its status:
+     * `retire()` doesn't wait for that. At once for a client with no process.
+     */
+    exited: exited ? exited.then((status) => status || { code: null, signal: null }, () => null) : Promise.resolve(null),
     /** Calls `listener(error)` once the client ends. */
     onTerminated(listener) {
       if (terminationError) {
