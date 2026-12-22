@@ -31,8 +31,9 @@
 // Only Node built-ins and runtime-events.mjs.
 
 import {
-  CODEX_CAPABILITIES, COALESCE_MS, CONTRACT_VERSION, MAX_TOOL_INPUT_BYTES, MAX_TOOL_ITEM_BYTES,
-  MAX_TOOL_OUTPUT_TEXT_BYTES, MAX_TOOL_RESULT_BYTES, capOutputText, capToolInput, capToolResult, oneLine, wireBytes,
+  CODEX_CAPABILITIES, COALESCE_MS, CONTRACT_VERSION, MAX_TASK_SUMMARY_BYTES, MAX_TOOL_INPUT_BYTES, MAX_TOOL_ITEM_BYTES,
+  MAX_TOOL_OUTPUT_TEXT_BYTES, MAX_TOOL_RESULT_BYTES, capOutputText, capToolInput, capToolResult, commandProgram, oneLine,
+  redactSecrets, utf8Prefix, wireBytes,
 } from './runtime-events.mjs';
 
 export const CODEX_HARNESS = 'codex';
@@ -422,6 +423,8 @@ const AGENT_STATUS = {
  */
 const ACTIVITY_STATUS = { interrupted: 'interrupted', completed: 'completed' };
 const CALL_STATUS = { inProgress: 'running', completed: 'completed', failed: 'failed', declined: 'cancelled', interrupted: 'interrupted' };
+/** A row's status as the task it became (`task_status`): only `running` is live. */
+const TASK_STATUS = { completed: 'completed', failed: 'failed', interrupted: 'interrupted', cancelled: 'stopped' };
 
 /** The first line of a prompt, short enough for a row: a subagent's description. */
 function promptTitle(prompt) {
@@ -472,6 +475,8 @@ export function createCodexTranslator(deps) {
   const children = new Map();
   /** The latest main turn opened: where a subagent's items go when nothing else says. */
   let lastTurnId = null;
+  /** task id → snapshot of each live task: work that outlived its turn (becomeTask). */
+  const liveTasks = new Map();
   /** native turn id | thread id → frames waiting for it: [[method, params]] */
   const held = new Map();
   /** thread id → last cumulative usage */
@@ -523,6 +528,7 @@ export function createCodexTranslator(deps) {
     if (json === rec.emitted) return false;
     rec.emitted = json;
     emitEvent('item.upserted', snap);
+    if (rec.meta.task) putTask(rec);
     return true;
   }
 
@@ -692,7 +698,7 @@ export function createCodexTranslator(deps) {
     if (expecting && message === expecting) expecting = null;
     lastTurnId = id;
     turn = {
-      id, nativeId, startedMs: clock.now(), userItemId: message ? message.itemId : undefined, items: new Set(),
+      id, nativeId, startedMs: clock.now(), userItemId: message ? message.itemId : undefined, message, items: new Set(),
       usage: { ...NO_USAGE }, error: null, interruptRequested: false, compacted: false, userMatched: false,
     };
     if (message) {
@@ -721,9 +727,14 @@ export function createCodexTranslator(deps) {
       if (kind === 'user_message' || kind === 'todo_list') continue;
       // A subagent still at work, and what it is doing, outlive the turn
       // that launched it, unless the turn was cut short; so does a command
-      // still running (outlivesTurn).
+      // still running (outlivesTurn). The main thread's own become tasks; a
+      // subagent's do when its turn ends (finishChildItems).
       const child = children.get(rec.meta.thread);
-      if (status === 'completed' && (outlivesTurn(rec) || (child && child.active))) continue;
+      if (status === 'completed' && outlivesTurn(rec)) {
+        if (!child) becomeTask(rec);
+        continue;
+      }
+      if (status === 'completed' && child && child.active) continue;
       // Text or thinking that never had a word: nothing was shown, so nothing to end.
       if ((kind === 'assistant_message' || kind === 'reasoning') && !rec.snap.text) continue;
       finish(rec, status === 'completed' ? 'completed' : 'interrupted', at);
@@ -735,6 +746,7 @@ export function createCodexTranslator(deps) {
     closedTurns.add(t.nativeId);
     if (closedTurns.size > MAX_CLOSED_TURNS) closedTurns.delete(closedTurns.values().next().value);
     emitEvent('turn.completed', payload);
+    if (t.message) slimMessage(t.message);
     // What can't change any more is forgotten: a subagent still at work keeps
     // its call and items until it ends (settle), the plan until the next,
     // and a subagent's call is kept for a follow-up to wake it (keptTask).
@@ -744,6 +756,17 @@ export function createCodexTranslator(deps) {
       if (FINAL_ITEM.has(rec.snap.status) || (rec.snap.kind !== 'user_message' && !rec.snap.text && rec.emitted === null)) forgetItem(rec);
     }
     onTurnClosed(t.id, status);
+  }
+
+  /**
+   * A message whose turn has ended keeps only what matches Codex's echo of
+   * it (`clientId`): its text and images are on its item, and the bridge
+   * let go of its input once Codex had the turn.
+   */
+  function slimMessage(message) {
+    message.text = undefined;
+    message.images = undefined;
+    message.input = null;
   }
 
   function forgetItem(rec) {
@@ -818,7 +841,10 @@ export function createCodexTranslator(deps) {
     const at = nowIso();
     for (const rec of Array.from(items.values())) {
       if (rec.meta.thread !== thread) continue;
-      if (status === 'completed' && outlivesTurn(rec)) continue;
+      if (status === 'completed' && outlivesTurn(rec)) {
+        becomeTask(rec);
+        continue;
+      }
       if (!FINAL_ITEM.has(rec.snap.status) && rec.snap.kind !== 'todo_list') finish(rec, status, at);
       settle(rec);
     }
@@ -829,12 +855,58 @@ export function createCodexTranslator(deps) {
    * subagent's: the task call of a subagent it launched (whose own turns end
    * it), and a command still running. Codex's unified exec keeps a command's
    * process and completes its item when the process exits, turn or no turn.
-   * Both count as background work (liveSubagents, liveCommands).
+   * Each becomes a task (becomeTask).
    */
   function outlivesTurn(rec) {
     if (FINAL_ITEM.has(rec.snap.status)) return false;
     if (rec.snap.tool_kind === 'command') return true;
     return !!rec.meta.childThread && children.has(rec.meta.childThread);
+  }
+
+  /**
+   * Work that outlived its turn is a task (`task.updated`), as Claude's
+   * background commands and subagents are: the contract's one signal for
+   * it, which crowd's idle reaper (`liveTasks`) and the runner's idle stop
+   * read. The row stays its `item_id`, so the session counts a subagent
+   * once. It ends with the row (putTask). A subagent woken again after its
+   * task ended is a new run of it: `<item id>#run<n>`, since a task's end
+   * is final.
+   */
+  function becomeTask(rec) {
+    if (rec.meta.task && !rec.meta.task.ended) return;
+    rec.meta.runs = (rec.meta.runs || 0) + 1;
+    const id = rec.meta.runs === 1 ? rec.snap.item_id : `${rec.snap.item_id}#run${rec.meta.runs}`;
+    const startedAt = rec.meta.runs === 1 && rec.snap.started_at ? rec.snap.started_at : nowIso();
+    rec.meta.task = { id, startedAt, emitted: null, ended: false };
+    putTask(rec);
+  }
+
+  /** The task `rec` became, as its row now stands: one `task.updated` when it changed. */
+  function putTask(rec) {
+    const t = rec.meta.task;
+    if (!t || t.ended) return;
+    const command = rec.snap.tool_kind === 'command';
+    const input = isRecord(rec.snap.input) ? rec.snap.input : {};
+    const status = TASK_STATUS[rec.snap.status] || 'running';
+    // Never a full command line (the contract's rule): a command is its program.
+    const description = command ? (commandProgram(str(input.command)) || 'a command') : oneLine(str(input.description), 1000) || 'subagent';
+    const snap = {
+      task_id: t.id, kind: command ? 'shell' : 'subagent', status, description,
+      item_id: rec.snap.item_id, started_at: t.startedAt, is_backgrounded: true,
+    };
+    if (status !== 'running') {
+      snap.ended_at = rec.snap.completed_at || nowIso();
+      if (!command && rec.snap.output_text) snap.summary = utf8Prefix(redactSecrets(rec.snap.output_text), MAX_TASK_SUMMARY_BYTES);
+    }
+    const json = JSON.stringify(snap);
+    if (json === t.emitted) return;
+    t.emitted = json;
+    if (status === 'running') liveTasks.set(t.id, snap);
+    else {
+      t.ended = true;
+      liveTasks.delete(t.id);
+    }
+    emitEvent('task.updated', snap);
   }
 
   /** An item that has ended outside the open turn: nothing will change it again. */
@@ -880,6 +952,10 @@ export function createCodexTranslator(deps) {
         Object.assign(changes, { is_error: undefined, output_text: undefined, output_truncated: undefined });
         const child = children.get(rec.meta.childThread);
         if (child) child.lastMessage = null;
+        put(rec, changes);
+        // Woken outside the turn that launched it: work past its turn again.
+        if (!(turn && turn.items.has(rec.snap.item_id))) becomeTask(rec);
+        return;
       }
     }
     put(rec, changes);
@@ -1532,6 +1608,7 @@ export function createCodexTranslator(deps) {
     put(rec, { status: 'failed', completed_at: nowIso() });
     notice('error', 'turn_start_failed', `Codex didn't start the turn: ${failure.message}`);
     forgetItem(rec);
+    slimMessage(message);
   }
 
   /**
@@ -1602,33 +1679,20 @@ export function createCodexTranslator(deps) {
     get model() { return model; },
     get permissionMode() { return permissionMode; },
     get hasStarted() { return sessionStarted; },
-    /** Codex runs no background tasks the contract tracks: subagents are their task calls. */
-    get liveTasks() { return []; },
     /**
-     * Subagents still at work: their task calls aren't final. One can
-     * outlive the turn that launched it (closeTurn), so an idle stop waits
-     * for it, as it waits for Claude's live tasks.
+     * Work still going on after its turn (becomeTask): a subagent at any
+     * depth, or a command still running. The welcome's `live_tasks`, and
+     * what crowd's idle reaper and the runner's idle stop wait for.
      */
-    get liveSubagents() {
-      let n = 0;
-      for (const child of children.values()) {
-        const rec = items.get(child.taskItemId);
-        if (rec && !FINAL_ITEM.has(rec.snap.status)) n += 1;
-      }
-      return n;
-    },
-    /** Commands still running, after their turn too (outlivesTurn): an idle stop waits for them, as for Claude's background commands. */
-    get liveCommands() {
-      let n = 0;
-      for (const rec of items.values()) if (rec.snap.tool_kind === 'command' && !FINAL_ITEM.has(rec.snap.status)) n += 1;
-      return n;
-    },
+    get liveTasks() { return Array.from(liveTasks.values()); },
     get waitingMessages() { return 0; },
     /** What the translator still holds, for leak tests. */
     get held() {
       let frames = 0;
       for (const list of held.values()) frames += list.length;
-      return { items: items.size, heldKeys: held.size, heldFrames: frames, coalescing: coalescing.size };
+      let messageBytes = 0;
+      for (const m of messages.values()) messageBytes += JSON.stringify(m).length;
+      return { items: items.size, heldKeys: held.size, heldFrames: frames, coalescing: coalescing.size, messages: messages.size, messageBytes };
     },
   };
 }

@@ -652,8 +652,21 @@ export function createCodexBridge(deps) {
     translator.turnStartFailed(message, why);
   }
 
-  /** Run `message` as the next turn, loading the thread first if no app-server runs. */
+  /**
+   * Run `message` as the next turn. Its `input` (images as data URLs, up to
+   * 20 MiB) goes once Codex has the turn or the message failed: nothing
+   * after needs it.
+   */
   async function run(message) {
+    try {
+      await runTurn(message);
+    } finally {
+      message.input = null;
+    }
+  }
+
+  /** `run`'s work: load the thread first if no app-server runs, then `turn/start`. */
+  async function runTurn(message) {
     inFlight = message;
     let c;
     try {
@@ -851,16 +864,19 @@ export function createCodexBridge(deps) {
     close,
     /** Settles once `close` has ended the app-server. */
     done,
-    /** Codex's subagents are task calls, not tasks: there is never one to stop. */
-    stopTask: (taskId) => Promise.resolve({ task_id: taskId, stopped: false, reason: 'unknown_task' }),
-    stopAllTasks: () => Promise.resolve([]),
+    /**
+     * Codex's tasks (work past its turn) can't be stopped from Crow yet:
+     * that is a control, for crow#1871. A stop ends them with the session.
+     */
+    stopTask: (taskId) => Promise.resolve(translator.liveTasks.some((t) => t.task_id === taskId)
+      ? { task_id: taskId, stopped: false, reason: 'unsupported' }
+      : { task_id: taskId, stopped: false, reason: 'unknown_task' }),
+    stopAllTasks: () => Promise.resolve(translator.liveTasks.map((t) => ({ task_id: t.task_id, stopped: false, reason: 'unsupported' }))),
     /** Codex's approvals are answered in crow#1871: none waits on Crow here. */
     get pendingCount() { return 0; },
     get pendingRequestIds() { return []; },
     /** Messages not yet running: queued, and one whose turn hasn't started. */
     get waitingMessages() { return queue.length + (inFlight && !inFlight.turnId ? 1 : 0); },
-    /** Work that outlives its turn (subagents, commands still running): an idle stop waits for it. */
-    get backgroundWork() { return translator.liveSubagents + translator.liveCommands; },
     get conversationId() { return threadId; },
     get model() { return model; },
     get effort() { return effort; },

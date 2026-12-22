@@ -31,6 +31,8 @@ function assertValid(events) {
 }
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+/** runner-core's `taskWake`: after a task ends with no turn open, an idle stop waits this long for a turn that reads it. */
+const TASK_WAKE_MS = 5_000;
 async function flush() { for (let i = 0; i < 20; i += 1) await tick(); }
 
 // --- The goldens ---------------------------------------------------------------
@@ -190,15 +192,26 @@ test('a command still running when its turn completes stays running, as work an 
   note(t, 'item/started', dev('inProgress'));
   note(t, 'item/commandExecution/outputDelta', { turnId: 'T1', itemId: 'call_dev', delta: 'ready on :3000\n' });
   note(t, 'turn/completed', { turn: { id: 'T1', status: 'completed' } });
-  const row = () => events.filter((e) => e.payload.item_id === codexIds.item(THREAD, 'call_dev')).at(-1).payload;
+  const row = () => events.filter((e) => e.type === 'item.upserted' && e.payload.item_id === codexIds.item(THREAD, 'call_dev')).at(-1).payload;
   assert.equal(row().status, 'running', 'not completed: its process still runs');
   assert.equal(row().output_text, 'ready on :3000\n');
-  assert.equal(t.liveCommands, 1);
+  // It is a background task now, the contract's signal for work past its turn, sent before the turn's end.
+  const tasks = () => events.filter((e) => e.type === 'task.updated').map((e) => e.payload);
+  const taskId = codexIds.item(THREAD, 'call_dev');
+  assert.deepEqual(tasks(), [{
+    task_id: taskId, kind: 'shell', status: 'running', description: 'npm', item_id: taskId,
+    started_at: row().started_at, is_backgrounded: true,
+  }], 'named by its program, never the command line');
+  const types = events.map((e) => e.type);
+  assert.ok(types.indexOf('task.updated') < types.indexOf('turn.completed'));
+  assert.deepEqual(t.liveTasks.map((x) => x.task_id), [taskId]);
   // Its process exits later, failing.
   note(t, 'item/completed', dev('failed', { aggregatedOutput: 'ready on :3000\nEADDRINUSE\n', exitCode: 1 }));
   assert.equal(row().status, 'failed');
   assert.equal(row().turn_id, codexIds.turn('T1'));
-  assert.equal(t.liveCommands, 0);
+  assert.equal(tasks().at(-1).status, 'failed');
+  assert.ok(tasks().at(-1).ended_at);
+  assert.equal(t.liveTasks.length, 0);
   assert.equal(t.held.items, 0, 'nothing is kept once it ended');
   // A turn cut short still ends its commands.
   t.expectTurn(t.userMessage({ commandId: uuid(11), text: 'again', images: [], delivery: 'start', wait: false }));
@@ -206,8 +219,9 @@ test('a command still running when its turn completes stays running, as work an 
   note(t, 'item/started', { ...dev('inProgress'), turnId: 'T2', item: { ...dev('inProgress').item, id: 'call_dev2' } });
   t.interruptRequested();
   note(t, 'turn/completed', { turn: { id: 'T2', status: 'interrupted' } });
-  assert.equal(events.filter((e) => e.payload.item_id === codexIds.item(THREAD, 'call_dev2')).at(-1).payload.status, 'interrupted');
-  assert.equal(t.liveCommands, 0);
+  assert.equal(events.filter((e) => e.type === 'item.upserted' && e.payload.item_id === codexIds.item(THREAD, 'call_dev2')).at(-1).payload.status, 'interrupted');
+  assert.equal(tasks().some((x) => x.item_id === codexIds.item(THREAD, 'call_dev2')), false, 'it never outlived its turn');
+  assert.equal(t.liveTasks.length, 0);
   assertValid(events);
 });
 
@@ -346,11 +360,11 @@ test('a subagent that goes on after its turn was interrupted puts its items in t
   const turns = events.filter((e) => e.type === 'turn.started').map((e) => e.payload.turn_id);
   assert.deepEqual(turns, [codexIds.turn('T1')]);
   for (const id of [codexIds.item(CHILD, 'exec-2'), codexIds.item(CHILD, 'msg_c')]) {
-    const rows = events.filter((e) => e.payload.item_id === id);
+    const rows = events.filter((e) => e.type === 'item.upserted' && e.payload.item_id === id);
     assert.ok(rows.length, id);
     for (const row of rows) assert.equal(row.payload.turn_id, codexIds.turn('T1'), `${id} is in the turn that launched it`);
   }
-  const task = events.filter((e) => e.payload.item_id === codexIds.item(THREAD, 'call_spawn')).map((e) => e.payload);
+  const task = events.filter((e) => e.type === 'item.upserted' && e.payload.item_id === codexIds.item(THREAD, 'call_spawn')).map((e) => e.payload);
   assert.deepEqual(task.map((p) => p.status), ['running', 'interrupted', 'completed'], 'its call says how it really ended');
   assert.equal(task.at(-1).output_text, 'Done anyway.');
   assertValid(events);
@@ -372,10 +386,10 @@ test('finished subagents keep their task call for a follow-up, up to a bound', (
   assert.equal(t.held.items, MAX_KEPT_SUBAGENTS, 'the newest finished ones');
   // The newest can still be woken; the oldest is forgotten, and its frames wait for a call that never comes.
   t.notification('turn/started', { threadId: child(total), turn: { id: 'C-again', status: 'inProgress' } });
-  assert.equal(events.filter((e) => e.payload.item_id === codexIds.item(THREAD, `call_${total}`)).at(-1).payload.status, 'running');
-  assert.equal(t.liveSubagents, 1);
+  assert.equal(events.filter((e) => e.type === 'item.upserted' && e.payload.item_id === codexIds.item(THREAD, `call_${total}`)).at(-1).payload.status, 'running');
+  assert.equal(t.liveTasks.length, 1);
   t.notification('turn/started', { threadId: child(1), turn: { id: 'C-old', status: 'inProgress' } });
-  assert.equal(events.filter((e) => e.payload.item_id === codexIds.item(THREAD, 'call_1')).at(-1).payload.status, 'completed');
+  assert.equal(events.filter((e) => e.type === 'item.upserted' && e.payload.item_id === codexIds.item(THREAD, 'call_1')).at(-1).payload.status, 'completed');
   assertValid(events);
 });
 
@@ -1055,6 +1069,47 @@ test('Crow\'s MCP servers ride every load of the thread', async () => {
   assert.deepEqual(codex.last.params('thread/resume')[0].config['mcp_servers.crow'], crow);
 });
 
+test('a message lets go of its images once Codex has its turn, and keeps only what matches the echo once the turn ended', async () => {
+  let refuse = false;
+  const { bridge, codex, events } = makeBridge({ answers: {
+    'turn/start': (p) => {
+      if (refuse) throw new Error('busy');
+      return { turn: { id: `T${codex.last.params('turn/start').length}`, status: 'inProgress', items: [] } };
+    },
+  } });
+  await bridge.load();
+  const image = Buffer.alloc(1024 * 1024, 7).toString('base64');
+  const withImage = (n) => bridge.handle({ op: 'message', command_id: uuid(n), content: [
+    { type: 'text', text: `look ${n}` }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: image } },
+  ] });
+  const held = () => bridge.translator.held.messageBytes;
+  assert.equal(withImage(1), null);
+  await flush();
+  const sent = codex.last.params('turn/start')[0].input;
+  assert.ok(sent.some((i) => i.type === 'image' && i.url.length > image.length), 'Codex got the image');
+  assert.ok(held() < 2000, `Codex has the turn: ${held()} bytes held`);
+  codex.last.notify('turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  // One that waits keeps its image until it runs.
+  withImage(2);
+  await flush();
+  assert.ok(held() > image.length, 'a waiting message still needs its image');
+  codex.last.notify('turn/completed', { turn: { id: 'T1', status: 'completed' } });
+  await flush();
+  assert.equal(codex.last.params('turn/start').length, 2);
+  assert.ok(held() < 2000);
+  runTurn(codex, 2);
+  // Once its turn ended, a message is its ids.
+  assert.ok(held() < 1000, `${held()} bytes held`);
+  // And one whose turn/start fails lets go too.
+  refuse = true;
+  withImage(3);
+  await flush();
+  assert.equal(events.filter((e) => e.type === 'turn.completed').at(-1).payload.status, 'failed');
+  assert.ok(held() < 1500, `${held()} bytes held`);
+  assert.equal(bridge.translator.held.messages, 3);
+  assertValid(events);
+});
+
 test('a message waiting with no turn open shows at once, and a crash or a stop ends it visibly', async () => {
   for (const end of ['crash', 'stop']) {
     const { bridge, codex, events } = makeBridge({ answers: { 'turn/start': () => new Promise(() => {}) } });
@@ -1130,6 +1185,22 @@ function codexRunner({ answers, env = { PATH: '/bin' } } = {}) {
   const events = () => frames.filter((f) => f.type === 'event').map((f) => f.event);
   const result = (id) => frames.find((f) => f.type === 'result' && f.command_id === id);
   return { runner, codex, clock, exits, frames, conn, events, result };
+}
+
+/**
+ * The tasks crowd holds a runner for, from its events: AgentRuntimeSupervisor's
+ * rule (`task.updated` live while `running` and not `ambient`, all gone at
+ * `session.ended`), which its idle reaper reads as `liveTasks`.
+ */
+function crowdLiveTasks(events) {
+  const live = new Set();
+  for (const e of events) {
+    if (e.type === 'session.ended') live.clear();
+    if (e.type !== 'task.updated') continue;
+    if (e.payload.status === 'running' && e.payload.ambient !== true) live.add(e.payload.task_id);
+    else live.delete(e.payload.task_id);
+  }
+  return Array.from(live);
 }
 
 async function command(r, cmd) {
@@ -1259,6 +1330,12 @@ test('shutdown {when: "idle"} waits for a subagent still at work after its turn'
   c.notify('turn/completed', { turn: { id: 'T1', status: 'completed' } });
   await flush();
   assert.equal(r.runner.state.turnState, 'idle');
+  // crowd's reaper holds the runner too: the subagent is a live task.
+  assert.deepEqual(crowdLiveTasks(r.events()), [codexIds.item(THREAD, 'call_spawn')]);
+  const spawned = r.events().find((e) => e.type === 'task.updated').payload;
+  assert.equal(spawned.kind, 'subagent');
+  assert.equal(spawned.description, 'todo_count');
+  assert.equal(spawned.item_id, codexIds.item(THREAD, 'call_spawn'));
   const stop = await command(r, { type: 'shutdown', command_id: 'sd', reason: 'upgrade', when: 'idle' });
   assert.equal(stop.ok, true, stop.error);
   r.clock.advance(60_000);
@@ -1270,14 +1347,22 @@ test('shutdown {when: "idle"} waits for a subagent still at work after its turn'
   c.notify('item/completed', { threadId: CHILD, turnId: 'C1', item: { type: 'agentMessage', id: 'msg_c', text: '1 TODO.' } });
   c.notify('turn/completed', { threadId: CHILD, turn: { id: 'C1', status: 'completed' } });
   await flush();
+  // It stops once the moment for a turn that reads the end (the task wake) has passed.
+  assert.equal(r.runner.state.closing, false);
+  r.clock.advance(TASK_WAKE_MS);
+  await flush();
   assert.equal(r.runner.state.closing, true);
   r.clock.advance(10_000);
   await flush();
   const events = r.events();
-  const task = events.filter((e) => e.payload.item_id === codexIds.item(THREAD, 'call_spawn')).at(-1).payload;
+  const task = events.filter((e) => e.type === 'item.upserted' && e.payload.item_id === codexIds.item(THREAD, 'call_spawn')).at(-1).payload;
   assert.equal(task.status, 'completed', 'it ended on its own, never interrupted');
   assert.equal(task.output_text, '1 TODO.');
-  assert.equal(events.filter((e) => e.payload.item_id === codexIds.item(CHILD, 'call_grep')).at(-1).payload.status, 'completed');
+  assert.equal(events.filter((e) => e.type === 'item.upserted' && e.payload.item_id === codexIds.item(CHILD, 'call_grep')).at(-1).payload.status, 'completed');
+  const ended = events.filter((e) => e.type === 'task.updated').at(-1).payload;
+  assert.equal(ended.status, 'completed');
+  assert.equal(ended.summary, '1 TODO.');
+  assert.deepEqual(crowdLiveTasks(events), []);
   assert.equal(events.at(-1).type, 'session.ended');
   assertValid(events);
 });
@@ -1312,14 +1397,16 @@ test('a finished subagent a follow-up task wakes in a later turn shows working a
   c.notify('item/started', { threadId: CHILD, turnId: 'C2', item: fixCmd('inProgress') });
   await flush();
   const taskId = codexIds.item(THREAD, 'call_spawn');
-  const task = () => r.events().filter((e) => e.payload.item_id === taskId).map((e) => e.payload);
+  const task = () => r.events().filter((e) => e.type === 'item.upserted' && e.payload.item_id === taskId).map((e) => e.payload);
   assert.equal(task().at(-1).status, 'running', 'at work again');
   assert.equal(task().at(-1).output_text, undefined, 'its first result is history');
   const known = new Set(r.events().filter((e) => e.type === 'turn.started').map((e) => e.payload.turn_id));
-  const fix = () => r.events().filter((e) => e.payload.item_id === codexIds.item(CHILD, 'call_fix')).at(-1).payload;
+  const fix = () => r.events().filter((e) => e.type === 'item.upserted' && e.payload.item_id === codexIds.item(CHILD, 'call_fix')).at(-1).payload;
   assert.ok(known.has(fix().turn_id), `${fix().turn_id} is a turn the timeline knows`);
   assert.equal(fix().parent_item_id, taskId);
   assert.equal(r.runner.state.turnState, 'idle');
+  // Its first run never outlived turn 1; woken past turn 2, it is a task, which crowd holds the runner for.
+  assert.deepEqual(crowdLiveTasks(r.events()), [taskId]);
   const stop = await command(r, { type: 'shutdown', command_id: 'sd', reason: 'upgrade', when: 'idle' });
   assert.equal(stop.ok, true, stop.error);
   r.clock.advance(60_000);
@@ -1330,6 +1417,10 @@ test('a finished subagent a follow-up task wakes in a later turn shows working a
   c.notify('item/completed', { threadId: CHILD, turnId: 'C2', item: { type: 'agentMessage', id: 'msg_c2', text: 'Fixed all 3.' } });
   c.notify('turn/completed', { threadId: CHILD, turn: { id: 'C2', status: 'completed' } });
   await flush();
+  // It stops once the moment for a turn that reads the end (the task wake) has passed.
+  assert.equal(r.runner.state.closing, false);
+  r.clock.advance(TASK_WAKE_MS);
+  await flush();
   assert.equal(r.runner.state.closing, true);
   r.clock.advance(10_000);
   await flush();
@@ -1337,6 +1428,7 @@ test('a finished subagent a follow-up task wakes in a later turn shows working a
   assert.deepEqual(statuses, ['running', 'completed', 'running', 'completed']);
   assert.equal(task().at(-1).output_text, 'Fixed all 3.');
   assert.equal(fix().status, 'completed', 'never interrupted');
+  assert.deepEqual(crowdLiveTasks(r.events()), []);
   const events = r.events();
   assert.equal(events.at(-1).type, 'session.ended');
   assertValid(events);
@@ -1364,11 +1456,13 @@ test('a subagent\'s own subagent outlives both their turns: shown working, and a
   c.notify('turn/completed', { turn: { id: 'T1', status: 'completed' } });
   c.notify('item/started', { threadId: B, turnId: 'B1', item: audit('inProgress') });
   await flush();
-  const last = (id) => r.events().filter((e) => e.payload.item_id === id).at(-1).payload;
+  const last = (id) => r.events().filter((e) => e.type === 'item.upserted' && e.payload.item_id === id).at(-1).payload;
   const taskB = codexIds.item(A, 'call_b');
   assert.equal(last(codexIds.item(THREAD, 'call_a')).status, 'completed', 'A ended');
   assert.equal(last(taskB).status, 'running', 'B still works');
   assert.equal(last(taskB).parent_item_id, codexIds.item(THREAD, 'call_a'));
+  // A ended inside the main turn; B outlived A's turn, and is the live task crowd holds the runner for.
+  assert.deepEqual(crowdLiveTasks(r.events()), [taskB]);
   const stop = await command(r, { type: 'shutdown', command_id: 'sd', reason: 'upgrade', when: 'idle' });
   assert.equal(stop.ok, true, stop.error);
   r.clock.advance(60_000);
@@ -1379,12 +1473,17 @@ test('a subagent\'s own subagent outlives both their turns: shown working, and a
   c.notify('item/completed', { threadId: B, turnId: 'B1', item: { type: 'agentMessage', id: 'msg_b', text: 'No vulnerabilities.' } });
   c.notify('turn/completed', { threadId: B, turn: { id: 'B1', status: 'completed' } });
   await flush();
+  // It stops once the moment for a turn that reads the end (the task wake) has passed.
+  assert.equal(r.runner.state.closing, false);
+  r.clock.advance(TASK_WAKE_MS);
+  await flush();
   assert.equal(r.runner.state.closing, true);
   r.clock.advance(10_000);
   await flush();
   assert.equal(last(taskB).status, 'completed');
   assert.equal(last(taskB).output_text, 'No vulnerabilities.');
   assert.equal(last(codexIds.item(B, 'call_audit')).status, 'completed', 'never interrupted');
+  assert.deepEqual(crowdLiveTasks(r.events()), []);
   const events = r.events();
   assert.equal(events.at(-1).type, 'session.ended');
   assertValid(events);
@@ -1404,9 +1503,19 @@ test('shutdown {when: "idle"} waits for a command still running after its turn, 
     c.notify('item/started', dev('inProgress'));
     c.notify('turn/completed', { turn: { id: 'T1', status: 'completed' } });
     await flush();
-    const row = () => r.events().filter((e) => e.payload.item_id === codexIds.item(THREAD, 'call_dev')).at(-1).payload;
+    const row = () => r.events().filter((e) => e.type === 'item.upserted' && e.payload.item_id === codexIds.item(THREAD, 'call_dev')).at(-1).payload;
     assert.equal(row().status, 'running', end);
     assert.equal(r.runner.state.turnState, 'idle');
+    // crowd holds the runner for it, from its events and from the welcome a reconnect gets.
+    assert.deepEqual(crowdLiveTasks(r.events()), [codexIds.item(THREAD, 'call_dev')]);
+    r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+    await flush();
+    assert.deepEqual(r.frames.filter((f) => f.type === 'welcome').at(-1).live_tasks, [codexIds.item(THREAD, 'call_dev')]);
+    // Crow can't stop it on its own yet (crow#1871), and says so.
+    const one = await command(r, { type: 'stop_task', command_id: `st-${end}`, task_id: codexIds.item(THREAD, 'call_dev') });
+    assert.deepEqual([one.ok, one.stopped, one.reason], [true, false, 'unsupported']);
+    const all = await command(r, { type: 'stop_task', command_id: `sa-${end}`, all: true });
+    assert.deepEqual(all.tasks, [{ task_id: codexIds.item(THREAD, 'call_dev'), stopped: false, reason: 'unsupported' }]);
     if (end === 'exits') {
       const stop = await command(r, { type: 'shutdown', command_id: 'sd', reason: 'upgrade', when: 'idle' });
       assert.equal(stop.ok, true, stop.error);
@@ -1415,14 +1524,18 @@ test('shutdown {when: "idle"} waits for a command still running after its turn, 
       assert.equal(r.runner.state.closing, false, 'the command still runs');
       c.notify('item/completed', dev('completed', { aggregatedOutput: 'stopped\n', exitCode: 0 }));
       await flush();
+      r.clock.advance(TASK_WAKE_MS);
+      await flush();
       assert.equal(r.runner.state.closing, true);
       assert.equal(row().status, 'completed');
+      assert.deepEqual(crowdLiveTasks(r.events()), []);
     } else {
       const stop = await command(r, { type: 'shutdown', command_id: 'sd', reason: 'stopped' });
       assert.equal(stop.ok, true, stop.error);
       await flush();
       assert.equal(row().status, 'interrupted', 'a stop says it cut the command off');
       assert.equal(row().result.interrupted, true);
+      assert.equal(r.events().filter((e) => e.type === 'task.updated').at(-1).payload.status, 'interrupted');
     }
     r.clock.advance(10_000);
     await flush();
