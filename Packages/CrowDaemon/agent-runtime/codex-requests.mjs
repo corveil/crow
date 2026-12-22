@@ -35,13 +35,18 @@
 //   Crow can't follow it, and Codex's browser plugin keeps a `decline` as a
 //   thread-wide denial of the site. Only the operator's `cancel` stops the
 //   turn. A form is accepted with the operator's answers to its fields, else
-//   with their defaults.
+//   with their defaults, which the request shows ("Approve sends …"), as it
+//   shows the arguments of an MCP tool call Codex asks to approve.
 // - Everything an accept grants is in the request: the command (as Codex
 //   sends it, which with an `approvalId` may be one of several under one
 //   item) and its working directory, the permissions a command or a
 //   permission request asks for (special paths by name), and the root a
 //   file change asks to write under for the session. What Crow can't
 //   describe, the request says it can't.
+// - A request holds its call's row `waiting` only when it is about starting
+//   it. A stdin approval (`writeStdin`) or a subcommand's (a command with an
+//   `approvalId`) is about a process already running, whose row stays
+//   `running` whatever the answer, as onReview treats their reviews.
 // - A question (`request_user_input`) is answered per question id, as
 //   `{answers: [...]}`. A secret answer goes to Codex but not into the
 //   contract's `answers`.
@@ -207,12 +212,33 @@ export function formContent(schema, answers) {
       content[key] = v.value;
       contract[key] = answer;
     } else if (field.default !== undefined && field.default !== null) {
+      // Recorded too: the resolved request says what was sent.
       content[key] = field.default;
+      contract[key] = defaultWords(field);
     }
   }
   const missing = required.filter((k) => typeof k === 'string' && !(k in content));
   if (missing.length) return { error: `answer ${missing.join(', ')}: the form needs ${missing.length === 1 ? 'it' : 'them'}` };
   return { content, contract };
+}
+
+/** A field's default as answers read: a choice by its label, anything else as it is or as JSON. */
+function defaultWords(field) {
+  const choices = fieldChoices(field);
+  const one = (v) => {
+    const c = choices && choices.find((x) => x.value === v);
+    if (c) return c.label;
+    return typeof v === 'string' ? v : JSON.stringify(v);
+  };
+  return Array.isArray(field.default) ? field.default.map(one) : [one(field.default)];
+}
+
+/** Each field's default as `key = value` (the value as sent, in JSON). */
+function formDefaults(schema) {
+  const props = isRecord(schema) && isRecord(schema.properties) ? schema.properties : {};
+  return Object.entries(props)
+    .filter(([, f]) => isRecord(f) && f.default !== undefined && f.default !== null)
+    .map(([key, f]) => `${key} = ${oneLine(JSON.stringify(f.default), 500)}`);
 }
 
 /** Whether a form can be accepted with no answers: every required field has a default. */
@@ -332,16 +358,40 @@ function firstPath(p) {
 }
 
 /**
- * The command a command approval is about, as Codex sent it (with an
- * `approvalId` it may differ from its item's), the shell that runs it left
- * out as on the item's row. Line breaks are kept.
+ * A command line for a request: `Command: …` with its line breaks kept, the
+ * first REQUEST_COMMAND_MAX characters of a longer one saying so.
  */
-function commandShown(p) {
-  const command = str(p.command);
-  if (!command.trim()) return '';
-  const text = redactSecrets(commandLine({ command })).trim();
+function commandShown(command) {
+  const text = redactSecrets(command).trim();
+  if (!text) return '';
   if (text.length <= REQUEST_COMMAND_MAX) return `Command: ${text}`;
   return `Command (the first ${REQUEST_COMMAND_MAX} of its ${text.length} characters): ${text.slice(0, REQUEST_COMMAND_MAX)}`;
+}
+
+/** One argument as a shell would need it written. */
+function shellQuote(arg) {
+  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(arg)) return arg;
+  return `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * A legacy approval's argv as the script it runs: a shell's `-c` script as
+ * it is (line breaks kept), else the words quoted as a shell would need them.
+ */
+export function argvCommand(argv) {
+  const words = Array.isArray(argv) ? argv.filter((x) => typeof x === 'string') : [];
+  if (words.length === 3 && /^(?:\S*\/)?(?:ba|z|da|k)?sh$/.test(words[0]) && /^-l?c$/.test(words[1])) return words[2];
+  return words.map(shellQuote).join(' ');
+}
+
+/** The working directory line of a command's request. */
+function cwdShown(cwd) {
+  return str(cwd) ? `Working directory: ${oneLine(cwd, 1000)}` : '';
+}
+
+/** What a file change's `grantRoot` asks, in a sentence. */
+function grantRootShown(root) {
+  return str(root) ? sentence(`It asks to write anywhere under ${root} for the rest of the session.`) : '';
 }
 
 /** A request's reason: one line per part, each part already in words. */
@@ -399,12 +449,16 @@ export function describeCodexRequest(method, params) {
           sentence(str(p.reason), net && str(net.host) ? `Network access to ${net.host} (${str(net.protocol) || 'network'}).` : ''),
           // What this command runs with, beyond the sandbox: an accept grants it too.
           sentence(permissionSentences('It also asks for', p.additionalPermissions)),
-          commandShown(p),
-          str(p.cwd) ? `Working directory: ${oneLine(p.cwd, 1000)}` : '',
+          // As Codex sent it (with an `approvalId` it may differ from its item's), the shell left out as on the row.
+          commandShown(commandLine({ command: str(p.command) })),
+          cwdShown(p.cwd),
         ),
         blockedPath: firstPath(p.additionalPermissions),
-        // A human checkpoint starts no item of its own.
-        waitItem: kind !== 'humanCommand',
+        // Only a command's own approval comes before it runs. A human
+        // checkpoint starts no item; a stdin or subcommand approval
+        // (`approvalId`) is about a process already running, which an answer
+        // or none leaves running.
+        waitItem: kind === 'command' && !base.approvalId,
         offered,
         answer: (decision) => ({ result: { decision: v2Decision(decision) }, decision, ...cancelByCodex(decision) }),
       };
@@ -412,10 +466,7 @@ export function describeCodexRequest(method, params) {
     case 'item/fileChange/requestApproval':
       return {
         ...base, kind: 'file_change', toolName: 'apply_patch',
-        reason: lines(
-          sentence(str(p.reason)),
-          str(p.grantRoot) ? sentence(`It asks to write anywhere under ${p.grantRoot} for the rest of the session.`) : '',
-        ),
+        reason: lines(sentence(str(p.reason)), grantRootShown(p.grantRoot)),
         blockedPath: str(p.grantRoot), offered: [...ALL_OFFERED],
         answer: (decision) => ({ result: { decision: v2Decision(decision) }, decision, ...cancelByCodex(decision) }),
       };
@@ -453,10 +504,9 @@ export function describeCodexRequest(method, params) {
     case 'mcpServer/elicitation/request':
       return elicitation(base, p);
     case 'execCommandApproval': {
-      const command = Array.isArray(p.command) ? p.command.filter((x) => typeof x === 'string').join(' ') : '';
       return {
         ...base, kind: 'command', thread: str(p.conversationId), nativeTurnId: null, nativeItemId: str(p.callId) || null,
-        toolName: 'shell', reason: sentence(str(p.reason), command ? `Command: ${command}` : ''),
+        toolName: 'shell', reason: lines(sentence(str(p.reason)), commandShown(argvCommand(p.command)), cwdShown(p.cwd)),
         offered: [...ALL_OFFERED], supportsFeedback: true,
         answer: (decision, { feedback } = {}) => legacyAnswer(decision, feedback),
       };
@@ -465,7 +515,8 @@ export function describeCodexRequest(method, params) {
       const files = isRecord(p.fileChanges) ? Object.keys(p.fileChanges) : [];
       return {
         ...base, kind: 'file_change', thread: str(p.conversationId), nativeTurnId: null, nativeItemId: str(p.callId) || null,
-        toolName: 'apply_patch', reason: sentence(str(p.reason), files.length ? `Files: ${files.join(', ')}` : ''),
+        toolName: 'apply_patch',
+        reason: lines(sentence(str(p.reason), files.length ? `Files: ${files.join(', ')}` : ''), grantRootShown(p.grantRoot)),
         blockedPath: str(p.grantRoot), offered: [...ALL_OFFERED], supportsFeedback: true,
         answer: (decision, { feedback } = {}) => legacyAnswer(decision, feedback),
       };
@@ -515,14 +566,25 @@ function elicitation(base, p) {
   const questions = formQuestions(schema);
   const persist = persistOf(meta);
   const offered = [];
-  if (fillsItself(schema)) {
+  const oneClick = fillsItself(schema);
+  if (oneClick) {
     offered.push('accept');
     // Only a form with nothing to fill can be allowed for the session: it is a yes or no.
     if (!questions.length && persist.has('session')) offered.push('accept_for_session');
   }
   offered.push('decline', 'cancel');
+  // What an accept sends that the operator didn't type: the server's defaults, and a tool call's arguments.
+  const defaults = formDefaults(schema);
+  let sends = '';
+  if (questions.length && oneClick) {
+    sends = defaults.length ? `Approve sends ${defaults.join(', ')}.` : 'Approve sends the form with no field filled in.';
+  } else if (defaults.length) {
+    sends = `A field you leave unanswered gets its default: ${defaults.join(', ')}.`;
+  }
+  const args = toolApproval && meta.tool_params !== undefined && meta.tool_params !== null
+    ? `Arguments: ${oneLine(JSON.stringify(meta.tool_params), REQUEST_COMMAND_MAX)}` : '';
   return {
-    ...out, reason: sentence(str(p.message)), offered, questions: questions.length ? questions : undefined,
+    ...out, reason: lines(sentence(str(p.message)), sentence(sends), args), offered, questions: questions.length ? questions : undefined,
     answer: (decision, { answers } = {}) => {
       // Codex's own `cancel` only skips this request: the bridge stops the turn.
       if (decision === 'decline' || decision === 'cancel') return { result: { action: decision }, decision, ...cancelInterrupts(decision) };

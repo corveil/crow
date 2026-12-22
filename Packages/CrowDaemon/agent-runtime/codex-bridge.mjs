@@ -638,10 +638,14 @@ export function createCodexBridge(deps) {
   /**
    * Codex's own answer (a command's or a file change's `cancel`) stops the
    * turn that asked. When that is the session's open turn, it is being
-   * interrupted: a steer waits for the next turn. A subagent's is its own.
+   * interrupted: a steer waits for the next turn, and the turn is watched
+   * as a Stop's is (escalate). A subagent's is its own.
    */
   function codexInterrupts(scope) {
-    if (scope && scope.main && scope.turnId && scope.turnId === translator.openNativeTurnId) translator.interruptRequested();
+    if (!(scope && scope.main && scope.turnId && scope.turnId === translator.openNativeTurnId)) return;
+    translator.interruptRequested();
+    // As for Stop: a turn Codex doesn't end in time gets Force stop offered.
+    escalate(translator.openTurnId);
   }
 
   /**

@@ -137,7 +137,7 @@
       "created_at": "2026-12-22T07:51:09.081Z",
       "item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-8acb3cb7-2392-4c52-b309-ce6204e90aa6",
       "tool_name": "mcp__linear__pick_team",
-      "reason": "Which team should own the new issue?",
+      "reason": "Which team should own the new issue?\nApprove sends team = \"Platform\".",
       "offered_decisions": [
         "accept",
         "decline",
@@ -181,7 +181,7 @@
       "created_at": "2026-12-22T07:51:09.081Z",
       "item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-8acb3cb7-2392-4c52-b309-ce6204e90aa6",
       "tool_name": "mcp__linear__pick_team",
-      "reason": "Which team should own the new issue?",
+      "reason": "Which team should own the new issue?\nApprove sends team = \"Platform\".",
       "offered_decisions": [
         "accept",
         "decline",
@@ -323,7 +323,7 @@
       "created_at": "2026-12-22T07:51:09.159Z",
       "item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-421dbde1-627d-458f-ae09-d227055dc56b",
       "tool_name": "mcp__linear__create_issue",
-      "reason": "Allow the linear MCP server to run tool \"create_issue\"?",
+      "reason": "Allow the linear MCP server to run tool \"create_issue\"?\nArguments: {\"title\":\"Sidebar pill stays gray after resume\",\"team\":\"Web\"}",
       "offered_decisions": [
         "accept",
         "accept_for_session",
@@ -350,7 +350,7 @@
       "created_at": "2026-12-22T07:51:09.159Z",
       "item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-421dbde1-627d-458f-ae09-d227055dc56b",
       "tool_name": "mcp__linear__create_issue",
-      "reason": "Allow the linear MCP server to run tool \"create_issue\"?",
+      "reason": "Allow the linear MCP server to run tool \"create_issue\"?\nArguments: {\"title\":\"Sidebar pill stays gray after resume\",\"team\":\"Web\"}",
       "offered_decisions": [
         "accept",
         "accept_for_session",

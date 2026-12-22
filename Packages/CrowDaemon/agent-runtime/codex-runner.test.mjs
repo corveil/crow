@@ -1684,7 +1684,7 @@ test('an MCP form is accepted with the operator\'s answers, else its defaults; a
   assert.equal(req.kind, 'mcp_elicitation');
   assert.equal(req.tool_name, 'mcp__linear__pick_team', 'named as the call it holds up');
   assert.equal(req.item_id, codexIds.item(THREAD, 'call_m'));
-  assert.equal(req.reason, 'Pick a team.');
+  assert.equal(req.reason, 'Pick a team.\nA field you leave unanswered gets its default: urgent = false.');
   assert.deepEqual(req.offered_decisions, ['decline', 'cancel'], 'no one-click accept: the form needs answers');
   assert.deepEqual(req.questions.map((q) => [q.id, q.question, q.multi_select, q.options.map((o) => o.label)]), [
     ['team', 'Which team?', false, ['Platform', 'Web']],
@@ -1698,7 +1698,8 @@ test('an MCP form is accepted with the operator\'s answers, else its defaults; a
   assert.equal(respond(bridge, req.request_id, 'accept', { answers: { team: 'Web' } }), 'answer count: the form needs it');
   assert.equal(respond(bridge, req.request_id, 'accept', { answers: { team: 'Web', count: '2', labels: ['bug'] } }), null);
   assert.deepEqual(await first, { action: 'accept', content: { team: 'web', count: 2, urgent: false, labels: ['bug'] } });
-  assert.deepEqual(resolved(events)[0].answers, { team: ['Web'], count: ['2'], labels: ['bug'] });
+  // What was sent is recorded, the default included.
+  assert.deepEqual(resolved(events)[0].answers, { team: ['Web'], count: ['2'], urgent: ['No'], labels: ['bug'] });
   assert.equal(rowOf(events, req.item_id).status, 'running');
 
   // Codex's own MCP tool approval: a form with nothing to fill, which may be allowed for the session.
@@ -1850,6 +1851,100 @@ test('a request names everything an accept grants, and says what Crow can\'t des
   assert.match(long.reason, new RegExp(`^Command \\(the first ${REQUEST_COMMAND_MAX} of its ${REQUEST_COMMAND_MAX + 5} characters\\): x+$`));
 });
 
+test('a form\'s one-click Approve says what it sends, and the resolved request records it; a tool approval shows its arguments', () => {
+  const form = describeCodexRequest('mcpServer/elicitation/request', {
+    threadId: THREAD, turnId: 'T1', serverName: 'linear', mode: 'form', _meta: null, message: 'Archive the project?',
+    requestedSchema: { type: 'object', required: ['scope', 'purge'], properties: {
+      scope: { type: 'string', enum: ['all', 'closed'], enumNames: ['Every issue', 'Closed issues'], default: 'all' },
+      purge: { type: 'boolean', default: true },
+    } },
+  });
+  assert.deepEqual(form.offered, ['accept', 'decline', 'cancel']);
+  assert.equal(form.reason, 'Archive the project?\nApprove sends scope = "all", purge = true.');
+  const sent = form.answer('accept', {});
+  assert.deepEqual(sent.result, { action: 'accept', content: { scope: 'all', purge: true } });
+  assert.deepEqual(sent.answers, { scope: ['Every issue'], purge: ['Yes'] });
+  // A form with nothing to default still says what it sends.
+  const empty = describeCodexRequest('mcpServer/elicitation/request', {
+    threadId: THREAD, turnId: 'T1', serverName: 'linear', mode: 'form', message: 'Anything to add?',
+    requestedSchema: { type: 'object', properties: { note: { type: 'string' } } },
+  });
+  assert.equal(empty.reason, 'Anything to add?\nApprove sends the form with no field filled in.');
+  // Codex's MCP tool approval: the call it allows, with its arguments.
+  const tool = describeCodexRequest('mcpServer/elicitation/request', {
+    threadId: THREAD, turnId: 'T1', serverName: 'linear', mode: 'form', message: 'Allow create_issue?',
+    _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session'], tool_name: 'create_issue', tool_params: { title: 'Purge old builds', team: 'Web' } },
+    requestedSchema: { type: 'object', properties: {} },
+  });
+  assert.equal(tool.reason, 'Allow create_issue?\nArguments: {"title":"Purge old builds","team":"Web"}');
+  assert.equal(tool.answer('accept', {}).answers, undefined, 'nothing filled in, nothing to record');
+});
+
+test('the legacy approvals show what the v2 ones do: the script with its lines, its directory, and a grant for the session', () => {
+  const exec = describeCodexRequest('execCommandApproval', {
+    conversationId: THREAD, callId: 'call_l', command: ['/bin/bash', '-lc', 'cd build\nmake clean'], cwd: '/work/acme', parsedCmd: [],
+  });
+  assert.equal(exec.reason, 'Command: cd build\nmake clean\nWorking directory: /work/acme');
+  const argv = describeCodexRequest('execCommandApproval', { conversationId: THREAD, callId: 'c', command: ['git', 'commit', '-m', "it's done"], cwd: '/w' });
+  assert.equal(argv.reason, "Command: git commit -m 'it'\\''s done'\nWorking directory: /w");
+  const patch = describeCodexRequest('applyPatchApproval', {
+    conversationId: THREAD, callId: 'c', fileChanges: { '/srv/app/a.txt': { type: 'add', content: 'a' } }, reason: null, grantRoot: '/srv/app',
+  });
+  assert.equal(patch.reason, 'Files: /srv/app/a.txt\nIt asks to write anywhere under /srv/app for the rest of the session.');
+  assert.equal(patch.blockedPath, '/srv/app');
+});
+
+test('a stdin or subcommand approval is about a command already running: its row and its task stay running, whatever the answer', async () => {
+  const { bridge, codex, events } = await withTurn();
+  const c = codex.last;
+  const dev = codexIds.item(THREAD, 'call_dev');
+  c.notify('item/started', { turnId: 'T1', item: { ...commandItem('call_dev'), command: "/bin/zsh -lc 'npm run dev'" } });
+  c.notify('item/commandExecution/outputDelta', { turnId: 'T1', itemId: 'call_dev', delta: 'ready on :3000\n' });
+  const stdin = c.ask('item/commandExecution/requestApproval', {
+    threadId: THREAD, turnId: 'T1', itemId: 'call_dev', approvalId: 'stdin-1', kind: 'writeStdin', command: 'npm run dev',
+    availableDecisions: ['accept', 'decline', 'cancel'],
+  });
+  await flush();
+  const req = opened(events)[0];
+  assert.equal(req.item_id, dev);
+  assert.equal(req.tool_name, 'write_stdin');
+  assert.equal(rowOf(events, dev).status, 'running', 'the process runs: nothing holds it');
+  assert.equal(respond(bridge, req.request_id, 'decline'), null);
+  assert.deepEqual(await stdin, { decision: 'decline' });
+  assert.equal(rowOf(events, dev).status, 'running');
+
+  // A subcommand's approval (an approvalId under the running item), left unanswered as the turn is interrupted.
+  const sub = c.ask('item/commandExecution/requestApproval', {
+    threadId: THREAD, turnId: 'T1', itemId: 'call_dev', approvalId: 'sub-1', command: 'curl https://x.example',
+  });
+  await flush();
+  assert.equal(rowOf(events, dev).status, 'running');
+  c.notify('turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
+  assert.deepEqual(await sub, { decision: 'cancel' });
+  assert.equal(resolved(events)[1].status, 'cancelled');
+  assert.equal(rowOf(events, dev).status, 'running', 'still running past its turn');
+  assert.deepEqual(crowdLiveTasks(events), [dev], 'crowd and the idle stop still wait for it');
+  assertValid(events);
+});
+
+test('Cancel on the session\'s own command is watched as Stop is: no end within 10 s offers Force stop', async () => {
+  for (const ends of [false, true]) {
+    const { bridge, codex, events, clock } = await withTurn();
+    const c = codex.last;
+    c.notify('item/started', { turnId: 'T1', item: commandItem('call_1') });
+    const asked = c.ask('item/commandExecution/requestApproval', { threadId: THREAD, turnId: 'T1', itemId: 'call_1', command: 'rm -rf build' });
+    await flush();
+    assert.equal(respond(bridge, opened(events)[0].request_id, 'cancel'), null);
+    assert.deepEqual(await asked, { decision: 'cancel' });
+    if (ends) c.notify('turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
+    clock.advance(10_000);
+    const late = events.filter((e) => e.payload.code === 'interrupt_unresponsive');
+    assert.equal(late.length, ends ? 0 : 1, ends ? 'it ended in time' : 'Codex didn\'t stop the turn');
+    if (!ends) assert.equal(late[0].payload.turn_id, codexIds.turn('T1'));
+    assertValid(events);
+  }
+});
+
 test('the legacy approvals take a reason with a decline: the operator\'s feedback, else Crow\'s', async () => {
   const cases = [
     ['execCommandApproval', 'decline', { feedback: 'use make clean' }, { decision: { denied: { rejection: 'use make clean' } } }, 'use make clean'],
@@ -1868,7 +1963,7 @@ test('the legacy approvals take a reason with a decline: the operator\'s feedbac
     const [req] = opened(events);
     assert.equal(req.turn_id, codexIds.turn('T1'), `${method}: in the open turn`);
     assert.equal(req.response_capability.supports_feedback, true);
-    assert.equal(req.reason, method === 'execCommandApproval' ? 'Command: rm -rf build' : 'Write a. Files: /work/acme/a.txt');
+    assert.equal(req.reason, method === 'execCommandApproval' ? 'Command: rm -rf build\nWorking directory: /work/acme' : 'Write a. Files: /work/acme/a.txt');
     assert.equal(respond(bridge, req.request_id, decision, extra), null);
     assert.deepEqual(await asked, answer, `${method} ${decision}`);
     assert.equal(resolved(events)[0].feedback, feedback);
