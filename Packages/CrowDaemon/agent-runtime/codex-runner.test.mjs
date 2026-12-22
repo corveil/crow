@@ -16,6 +16,7 @@ import {
   createCodexTranslator, fileChangeOf, unifiedDiffHunks, usageDelta,
 } from './codex-events.mjs';
 import { RPC_ERRORS } from './codex-app-server.mjs';
+import { REQUEST_COMMAND_MAX, describeCodexRequest, permissionsAsked } from './codex-requests.mjs';
 import { CODEX_QUESTION_BRIEF, codexBrief } from './question-brief.mjs';
 import { createRunner } from './runner-core.mjs';
 import { createJournal } from './runner-journal.mjs';
@@ -45,6 +46,10 @@ test('every runner transcript has a codex-* golden, and every codex-* golden a t
   for (const name of ['plain-answer', 'command', 'multi-file-edit', 'mcp-call', 'web-search', 'plan-update', 'subagent', 'usage-limit', 'resume']) {
     assert.ok(RUNNER_SCENARIOS.includes(name), name);
   }
+  // crow#1871's: approvals, an elicitation, a question, a steer, interrupts and option changes.
+  for (const name of ['command-approval', 'file-change-approval', 'elicitation', 'question', 'steer', 'interrupt', 'interrupt-approval', 'set-options']) {
+    assert.ok(RUNNER_SCENARIOS.includes(name), name);
+  }
 });
 
 for (const name of RUNNER_SCENARIOS) {
@@ -62,15 +67,18 @@ for (const name of RUNNER_SCENARIOS) {
 test('a golden\'s ids come from the thread id and Codex\'s own ids', () => {
   for (const name of RUNNER_SCENARIOS) {
     const events = readContractFixture(`codex-${name}.json`);
-    const thread = events[0].payload.conversation_id;
+    // A warning Codex gives as it loads (codex-question's feature flag) comes before it.
+    const started = events.find((e) => e.type === 'session.started');
+    const thread = started.payload.conversation_id;
     for (const e of events) {
       const p = e.payload;
       if (p.turn_id) assert.match(p.turn_id, /^turn:codex:[^:]+$/, `${name}: ${p.turn_id}`);
       if (p.item_id) assert.match(p.item_id, /^item:codex:[^:]+:[^:]+$/, `${name}: ${p.item_id}`);
       if (e.type === 'item.upserted' && !p.parent_item_id) assert.ok(p.item_id.startsWith(`item:codex:${thread}:`), `${name}: ${p.item_id}`);
     }
-    assert.equal(events[0].payload.harness, 'codex');
+    assert.equal(started.payload.harness, 'codex');
     assert.equal(events.filter((e) => e.type === 'session.started').length, 1);
+    if (events[0].type !== 'session.started') assert.equal(events[0].type, 'notice', name);
     assert.equal('cost_usd' in (events.at(-1).payload.usage || {}), false, 'Codex reports no cost');
   }
 });
@@ -683,12 +691,16 @@ function fakeCodex(answers = {}, { holdExit = false } = {}) {
     'thread/resume': (p) => ({ thread: { id: p.threadId }, model: 'gpt-test', reasoningEffort: 'medium', cwd: p.cwd, modelProvider: 'openai' }),
     'turn/start': () => { turns += 1; return { turn: { id: `T${turns}`, status: 'inProgress', items: [] } }; },
     'turn/interrupt': () => ({}),
+    'turn/steer': (p) => ({ turnId: p.expectedTurnId }),
   };
   function spawn(opts) {
     const terminated = [];
     let onNote = null;
     let onRequest = null;
     let exit;
+    /** JSON-RPC id → the AbortController of a request Codex is waiting on (ask). */
+    const asks = new Map();
+    const abortAsks = (why) => { for (const ctl of asks.values()) ctl.abort(new Error(why)); asks.clear(); };
     const c = {
       opts, sent: [], retired: null, closed: false, version: '0.171.0', hasExited: false,
       exited: new Promise((resolve) => { exit = resolve; }),
@@ -713,13 +725,22 @@ function fakeCodex(answers = {}, { holdExit = false } = {}) {
       onTerminated(fn) { terminated.push(fn); },
       retire(reason) {
         if (!c.retired) c.retired = reason;
+        abortAsks(`retired: ${reason}`);
         for (const fn of terminated.splice(0)) fn(Object.assign(new Error(`retired: ${reason}`), { kind: 'retired' }));
         if (!holdExit) c.exit();
       },
-      close() { c.closed = true; for (const fn of terminated.splice(0)) fn(null); c.exit(); return Promise.resolve(); },
+      close() { c.closed = true; abortAsks('closed'); for (const fn of terminated.splice(0)) fn(null); c.exit(); return Promise.resolve(); },
       notify(method, params) { onNote({ threadId: THREAD, ...params }, { method, params }); },
-      ask(method, params) { return onRequest(params, { id: 1, method }); },
-      die(message) { for (const fn of terminated.splice(0)) fn(Object.assign(new Error(message), { kind: 'exited' })); },
+      /** Codex sends a server request; like the real client, its signal aborts when Codex resolves it or the client ends. */
+      ask(method, params, { id = asks.size + 100 } = {}) {
+        const ctl = new AbortController();
+        asks.set(id, ctl);
+        const out = onRequest(params, { id, method, signal: ctl.signal });
+        return Promise.resolve(out).finally(() => { if (asks.get(id) === ctl) asks.delete(id); });
+      },
+      /** `serverRequest/resolved`: Codex settled request `id` itself. */
+      resolveRequest(id) { const ctl = asks.get(id); asks.delete(id); if (ctl) ctl.abort(new Error('resolved')); },
+      die(message) { abortAsks('exited'); for (const fn of terminated.splice(0)) fn(Object.assign(new Error(message), { kind: 'exited' })); },
       params(method) { return c.sent.filter(([m]) => m === method).map(([, p]) => p); },
       methods() { return c.sent.map(([m]) => m); },
     };
@@ -1463,16 +1484,715 @@ test('a message waiting with no turn open shows at once, and a crash or a stop e
   }
 });
 
-test('Codex\'s approvals are declined with a notice, and other requests refused, until crow#1871', async () => {
+// --- Codex's requests, steers and interrupts (crow#1871) ------------------------
+
+/** A loaded bridge whose first message's turn, T1, Codex has started. */
+async function withTurn(opts) {
+  const b = makeBridge(opts);
+  await b.bridge.load();
+  message(b.bridge, 1);
+  await flush();
+  b.codex.last.notify('turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  return b;
+}
+const opened = (events) => events.filter((e) => e.type === 'request.opened').map((e) => e.payload);
+const resolved = (events) => events.filter((e) => e.type === 'request.resolved').map((e) => e.payload);
+const rowOf = (events, itemId) => events.filter((e) => e.type === 'item.upserted' && e.payload.item_id === itemId).at(-1).payload;
+const respond = (bridge, requestId, decision, extra = {}) => bridge.handle({ op: 'respond', request_id: requestId, decision, ...extra });
+const commandItem = (id, status = 'inProgress') => ({ type: 'commandExecution', id, command: "/bin/zsh -lc 'rm -rf build'", cwd: '/work/acme', status, commandActions: [] });
+
+test('a command approval waits for crowd: accept runs the command, decline lets the turn go on without it', async () => {
+  const { bridge, codex, events } = await withTurn();
+  const c = codex.last;
+  c.notify('item/started', { turnId: 'T1', item: commandItem('call_1') });
+  const amendment = { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['rm', '-rf'] } };
+  const first = c.ask('item/commandExecution/requestApproval', {
+    threadId: THREAD, turnId: 'T1', itemId: 'call_1', command: 'rm -rf build', reason: 'Clean the build.',
+    availableDecisions: ['accept', amendment, 'cancel'],
+  });
+  await flush();
+  const [req] = opened(events);
+  assert.equal(req.request_id, codexIds.request(THREAD, 'call_1'));
+  assert.equal(req.turn_id, codexIds.turn('T1'));
+  assert.equal(req.item_id, codexIds.item(THREAD, 'call_1'));
+  assert.equal(req.kind, 'command');
+  assert.equal(req.tool_name, 'shell');
+  assert.equal(req.reason, 'Clean the build.\nCommand: rm -rf build');
+  assert.deepEqual(req.response_capability, { type: 'live', supports_feedback: false });
+  // Crow never takes Codex's amendment (a rule in the user's config); decline is always Codex's to take.
+  assert.deepEqual(req.offered_decisions, ['accept', 'decline', 'cancel']);
+  assert.equal(rowOf(events, req.item_id).status, 'waiting');
+  assert.deepEqual(bridge.pendingRequestIds, [req.request_id]);
+
+  assert.equal(respond(bridge, req.request_id, 'accept_for_session'), 'accept_for_session is not offered for this request');
+  assert.equal(respond(bridge, req.request_id, 'accept_always'), 'accept_for_session is not offered for this request');
+  assert.match(respond(bridge, req.request_id, 'maybe'), /^decision must be one of accept, accept_for_session/);
+  assert.equal(respond(bridge, req.request_id, 'accept'), null);
+  assert.deepEqual(await first, { decision: 'accept' });
+  assert.equal(resolved(events)[0].status, 'resolved');
+  assert.equal(resolved(events)[0].decision, 'accept');
+  assert.equal(rowOf(events, req.item_id).status, 'running', 'an accepted command runs');
+  assert.equal(bridge.pendingCount, 0);
+  assert.match(respond(bridge, req.request_id, 'accept'), /no pending request/);
+  c.notify('item/completed', { turnId: 'T1', item: { ...commandItem('call_1', 'completed'), exitCode: 0, aggregatedOutput: '' } });
+
+  c.notify('item/started', { turnId: 'T1', item: commandItem('call_2') });
+  const second = c.ask('item/commandExecution/requestApproval', { threadId: THREAD, turnId: 'T1', itemId: 'call_2', command: 'rm -rf build' });
+  await flush();
+  const req2 = opened(events)[1];
+  assert.deepEqual(req2.offered_decisions, ['accept', 'accept_for_session', 'decline', 'cancel'], 'no list: all four');
+  // Codex's v2 decline takes no reason: one sent with it would be lost, so it is refused.
+  assert.equal(req2.response_capability.supports_feedback, false);
+  assert.equal(respond(bridge, req2.request_id, 'decline', { feedback: 'not on main' }), 'Codex takes no reason with this decline: decline it, then send your message');
+  assert.equal(respond(bridge, req2.request_id, 'decline', { feedback: '  ' }), null);
+  assert.deepEqual(await second, { decision: 'decline' });
+  const declined = resolved(events)[1];
+  assert.equal(declined.decision, 'decline');
+  assert.equal(declined.feedback, undefined);
+  assert.equal(rowOf(events, req2.item_id).status, 'waiting', 'declined: Codex ends it');
+  c.notify('item/completed', { turnId: 'T1', item: commandItem('call_2', 'declined') });
+  assert.equal(rowOf(events, req2.item_id).status, 'cancelled');
+
+  // Whatever the request doesn't offer is refused, accept included.
+  c.notify('item/started', { turnId: 'T1', item: commandItem('call_3') });
+  const third = c.ask('item/commandExecution/requestApproval', { threadId: THREAD, turnId: 'T1', itemId: 'call_3', command: 'rm -rf build', availableDecisions: ['decline'] });
+  await flush();
+  const req3 = opened(events)[2];
+  assert.deepEqual(req3.offered_decisions, ['decline']);
+  assert.equal(respond(bridge, req3.request_id, 'accept'), 'accept is not offered for this request');
+  assert.equal(respond(bridge, req3.request_id, 'cancel'), 'cancel is not offered for this request');
+  assert.equal(respond(bridge, req3.request_id, 'decline'), null);
+  assert.deepEqual(await third, { decision: 'decline' });
+  runTurn(codex, 1);
+  assertValid(events);
+});
+
+test('a file-change approval holds every file of the change; accept_always is for the session', async () => {
+  const { bridge, codex, events } = await withTurn();
+  const c = codex.last;
+  c.notify('item/started', { turnId: 'T1', item: { type: 'fileChange', id: 'call_3', status: 'inProgress', changes: [
+    { path: '/work/acme/a.txt', kind: { type: 'add' }, diff: 'a\n' },
+    { path: '/work/acme/b.txt', kind: { type: 'add' }, diff: 'b\n' },
+  ] } });
+  const asked = c.ask('item/fileChange/requestApproval', { threadId: THREAD, turnId: 'T1', itemId: 'call_3', reason: null, grantRoot: '/work/acme' });
+  await flush();
+  const [req] = opened(events);
+  assert.equal(req.kind, 'file_change');
+  assert.equal(req.tool_name, 'apply_patch');
+  assert.equal(req.blocked_path, '/work/acme');
+  assert.equal(req.reason, 'It asks to write anywhere under /work/acme for the rest of the session.');
+  assert.deepEqual(req.offered_decisions, ['accept', 'accept_for_session', 'decline', 'cancel']);
+  const files = [codexIds.item(THREAD, 'call_3'), codexIds.file(THREAD, 'call_3', 1)];
+  assert.deepEqual(files.map((id) => rowOf(events, id).status), ['waiting', 'waiting']);
+  // ADR 0042 records no rule that outlives the session: always is for the session.
+  assert.equal(respond(bridge, req.request_id, 'accept_always'), null);
+  assert.deepEqual(await asked, { decision: 'acceptForSession' });
+  assert.equal(resolved(events)[0].decision, 'accept_for_session');
+  assert.deepEqual(files.map((id) => rowOf(events, id).status), ['running', 'running']);
+  runTurn(codex, 1);
+  assertValid(events);
+});
+
+test('a permission request grants what Codex asked, for the turn or the session; decline grants nothing, cancel interrupts', async () => {
+  const permissions = { fileSystem: { write: ['/home/u/.cache/acme'] }, network: { enabled: true } };
+  for (const [decision, answer] of [
+    ['accept', { permissions, scope: 'turn' }],
+    ['accept_for_session', { permissions, scope: 'session' }],
+    ['decline', { permissions: {}, scope: 'turn' }],
+    ['cancel', { permissions: {}, scope: 'turn' }],
+  ]) {
+    const { bridge, codex, events } = await withTurn();
+    const c = codex.last;
+    const asked = c.ask('item/permissions/requestApproval', { threadId: THREAD, turnId: 'T1', itemId: 'call_p', reason: 'Cache the build.', permissions });
+    await flush();
+    const [req] = opened(events);
+    assert.equal(req.kind, 'permission', decision);
+    assert.equal(req.tool_name, 'request_permissions');
+    assert.equal(req.reason, 'Cache the build. Codex asks for write access to /home/u/.cache/acme; network access.');
+    assert.equal(req.blocked_path, '/home/u/.cache/acme');
+    assert.equal(respond(bridge, req.request_id, decision), null);
+    assert.deepEqual(await asked, answer, decision);
+    await flush();
+    const interrupts = c.params('turn/interrupt');
+    assert.deepEqual(interrupts, decision === 'cancel' ? [{ threadId: THREAD, turnId: 'T1' }] : [], `${decision}: Codex has no cancel here, so the bridge interrupts`);
+    runTurn(codex, 1);
+    assertValid(events);
+  }
+});
+
+test('a question is answered per question id, a secret answer kept out of the contract; decline answers nothing, cancel interrupts', async () => {
+  const questions = [
+    { id: 'env', header: 'Target', question: 'Which environment?', isOther: true, isSecret: false, options: [{ label: 'staging', description: 'The shared one' }, { label: 'prod', description: '' }] },
+    { id: 'token', header: 'Token', question: 'Deploy token?', isOther: false, isSecret: true, options: null },
+  ];
+  const ask = (c) => c.ask('item/tool/requestUserInput', { threadId: THREAD, turnId: 'T1', itemId: 'call_q', questions, isBlocking: true, autoResolutionMs: null });
+  {
+    const { bridge, codex, events } = await withTurn();
+    const asked = ask(codex.last);
+    await flush();
+    const [req] = opened(events);
+    assert.equal(req.kind, 'user_input');
+    assert.equal(req.tool_name, 'request_user_input');
+    assert.equal(req.offered_decisions, undefined);
+    assert.equal(req.item_id, undefined, 'Codex makes no item for a question');
+    assert.deepEqual(req.questions, [
+      { id: 'env', header: 'Target', question: 'Which environment?', multi_select: false, options: [{ label: 'staging', description: 'The shared one' }, { label: 'prod' }] },
+      { id: 'token', header: 'Token', question: 'Deploy token?', multi_select: false, options: [] },
+    ]);
+    assert.equal(respond(bridge, req.request_id, 'accept', { answers: { env: 'staging' } }), 'unanswered: Deploy token?');
+    assert.equal(respond(bridge, req.request_id, 'accept', { answers: 'staging' }), 'answers must be an object');
+    // By id or by the question's text.
+    assert.equal(respond(bridge, req.request_id, 'accept', { answers: { 'Which environment?': ['staging'], token: 'sk-citadel-TESTTESTTEST' } }), null);
+    assert.deepEqual(await asked, { answers: { env: { answers: ['staging'] }, token: { answers: ['sk-citadel-TESTTESTTEST'] } } });
+    const done = resolved(events)[0];
+    assert.deepEqual(done.answers, { env: ['staging'] });
+    assert.equal(done.decision, undefined, 'an answered question records its answers');
+    assert.equal(JSON.stringify(events).includes('sk-citadel-TESTTESTTEST'), false);
+    runTurn(codex, 1);
+    assertValid(events);
+  }
+  for (const decision of ['decline', 'cancel']) {
+    const { bridge, codex, events } = await withTurn();
+    const asked = ask(codex.last);
+    await flush();
+    assert.equal(respond(bridge, opened(events)[0].request_id, decision), null);
+    assert.deepEqual(await asked, { answers: {} });
+    assert.equal(resolved(events)[0].decision, decision);
+    assert.equal(codex.last.params('turn/interrupt').length, decision === 'cancel' ? 1 : 0, decision);
+    runTurn(codex, 1);
+    assertValid(events);
+  }
+});
+
+test('an MCP form is accepted with the operator\'s answers, else its defaults; a tool approval can be for the session; a URL is cancelled', async () => {
+  const { bridge, codex, events } = await withTurn();
+  const c = codex.last;
+  c.notify('item/started', { turnId: 'T1', item: { type: 'mcpToolCall', id: 'call_m', server: 'linear', tool: 'pick_team', status: 'inProgress', arguments: {} } });
+  const form = {
+    type: 'object', required: ['team', 'count'],
+    properties: {
+      team: { type: 'string', title: 'Team', description: 'Which team?', enum: ['platform', 'web'], enumNames: ['Platform', 'Web'] },
+      count: { type: 'integer', title: 'How many' },
+      urgent: { type: 'boolean', default: false },
+      labels: { type: 'array', items: { enum: ['bug', 'chore'] } },
+    },
+  };
+  const first = c.ask('mcpServer/elicitation/request', { threadId: THREAD, turnId: 'T1', serverName: 'linear', mode: 'form', _meta: null, message: 'Pick a team.', requestedSchema: form });
+  await flush();
+  const [req] = opened(events);
+  assert.equal(req.request_id, codexIds.request(THREAD, 'call_m', 'elicitation-1'));
+  assert.equal(req.kind, 'mcp_elicitation');
+  assert.equal(req.tool_name, 'mcp__linear__pick_team', 'named as the call it holds up');
+  assert.equal(req.item_id, codexIds.item(THREAD, 'call_m'));
+  assert.equal(req.reason, 'Pick a team.\nA field you leave unanswered gets its default: urgent = false.');
+  assert.deepEqual(req.offered_decisions, ['decline', 'cancel'], 'no one-click accept: the form needs answers');
+  assert.deepEqual(req.questions.map((q) => [q.id, q.question, q.multi_select, q.options.map((o) => o.label)]), [
+    ['team', 'Which team?', false, ['Platform', 'Web']],
+    ['count', 'How many', false, []],
+    ['urgent', 'urgent', false, ['Yes', 'No']],
+    ['labels', 'labels', true, ['bug', 'chore']],
+  ]);
+  assert.equal(respond(bridge, req.request_id, 'accept_for_session', { answers: { team: 'Web', count: '2' } }), 'accept_for_session is not offered for this request');
+  assert.equal(respond(bridge, req.request_id, 'accept', { answers: { team: 'Mobile', count: '2' } }), 'team: pick one of Platform, Web');
+  assert.equal(respond(bridge, req.request_id, 'accept', { answers: { team: 'Web', count: '2.5' } }), 'count: "2.5" isn\'t an integer');
+  assert.equal(respond(bridge, req.request_id, 'accept', { answers: { team: 'Web' } }), 'answer count: the form needs it');
+  assert.equal(respond(bridge, req.request_id, 'accept', { answers: { team: 'Web', count: '2', labels: ['bug'] } }), null);
+  assert.deepEqual(await first, { action: 'accept', content: { team: 'web', count: 2, urgent: false, labels: ['bug'] } });
+  // What was sent is recorded, the default included.
+  assert.deepEqual(resolved(events)[0].answers, { team: ['Web'], count: ['2'], urgent: ['No'], labels: ['bug'] });
+  assert.equal(rowOf(events, req.item_id).status, 'running');
+
+  // Codex's own MCP tool approval: a form with nothing to fill, which may be allowed for the session.
+  const approval = c.ask('mcpServer/elicitation/request', { threadId: THREAD, turnId: 'T1', serverName: 'linear', mode: 'form', message: 'Allow create_issue?',
+    _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_name: 'create_issue', tool_params: { title: 'x' } },
+    requestedSchema: { type: 'object', properties: {} } });
+  await flush();
+  const req2 = opened(events)[1];
+  // Its call hasn't started: it is the turn's.
+  assert.equal(req2.request_id, codexIds.request(THREAD, 'T1', 'elicitation-2'));
+  assert.equal(req2.tool_name, 'mcp__linear__create_issue');
+  assert.equal(req2.item_id, undefined);
+  assert.deepEqual(req2.offered_decisions, ['accept', 'accept_for_session', 'decline', 'cancel']);
+  assert.equal(req2.questions, undefined);
+  assert.equal(respond(bridge, req2.request_id, 'accept_always'), null);
+  assert.deepEqual(await approval, { action: 'accept', content: {}, _meta: { persist: 'session' } });
+
+  // A URL Crow can't open: Codex gets cancel either way (a decline would deny the site for the thread).
+  const urlParams = { threadId: THREAD, turnId: 'T1', serverName: 'linear', mode: 'url', _meta: null, message: 'Sign in to Linear.', url: 'https://linear.example/auth', elicitationId: 'e1' };
+  const url = c.ask('mcpServer/elicitation/request', urlParams);
+  await flush();
+  const req3 = opened(events)[2];
+  assert.deepEqual(req3.offered_decisions, ['decline', 'cancel']);
+  assert.equal(req3.reason, 'Sign in to Linear. https://linear.example/auth');
+  assert.equal(respond(bridge, req3.request_id, 'accept'), 'accept is not offered for this request');
+  assert.equal(respond(bridge, req3.request_id, 'accept_for_session'), 'accept_for_session is not offered for this request');
+  assert.equal(respond(bridge, req3.request_id, 'decline'), null);
+  assert.deepEqual(await url, { action: 'cancel' });
+  assert.equal(resolved(events)[2].decision, 'decline');
+  // Declined: the turn goes on, and still takes a steer.
+  assert.deepEqual(c.params('turn/interrupt'), []);
+  bridge.handle({ op: 'message', command_id: uuid(5), text: 'skip Linear', mode: 'steer' });
+  await flush();
+  assert.equal(c.params('turn/steer').length, 1);
+
+  // Codex's own cancel of an elicitation only skips it: Cancel's "stops the turn" is the bridge's interrupt.
+  const again = c.ask('mcpServer/elicitation/request', { ...urlParams, elicitationId: 'e2' });
+  await flush();
+  assert.equal(respond(bridge, opened(events)[3].request_id, 'cancel'), null);
+  assert.deepEqual(await again, { action: 'cancel' });
+  assert.deepEqual(c.params('turn/interrupt'), [{ threadId: THREAD, turnId: 'T1' }]);
+  runTurn(codex, 1);
+  assertValid(events);
+});
+
+test('Cancel stops the turn that asked: a subagent\'s, never the session\'s turn in its place', async () => {
+  const { bridge, codex, events } = await withTurn();
+  const c = codex.last;
+  const CHILD = '019f3b2a-0000-7000-8000-0000000000ef';
+  c.notify('item/started', { turnId: 'T1', item: { type: 'collabAgentToolCall', id: 'call_spawn', tool: 'spawnAgent', status: 'inProgress', senderThreadId: THREAD, receiverThreadIds: [CHILD], prompt: 'Tidy up.', agentsStates: {} } });
+  c.notify('turn/started', { threadId: CHILD, turn: { id: 'CT1', status: 'inProgress' } });
+  const interrupts = () => c.params('turn/interrupt');
+  const lastOpened = () => opened(events).at(-1).request_id;
+
+  // The subagent's command: Codex's own cancel stops the subagent's turn, and the session's goes on.
+  c.notify('item/started', { threadId: CHILD, turnId: 'CT1', item: commandItem('c_cmd') });
+  const sub = c.ask('item/commandExecution/requestApproval', { threadId: CHILD, turnId: 'CT1', itemId: 'c_cmd', command: 'rm -rf build' });
+  await flush();
+  assert.equal(respond(bridge, lastOpened(), 'cancel'), null);
+  assert.deepEqual(await sub, { decision: 'cancel' });
+  assert.deepEqual(interrupts(), [], 'Codex stops it itself');
+  bridge.handle({ op: 'message', command_id: uuid(2), text: 'and the docs', mode: 'steer' });
+  await flush();
+  assert.equal(c.params('turn/steer').length, 1, 'the session\'s turn still takes a steer');
+  c.notify('item/started', { turnId: 'T1', item: { type: 'userMessage', id: 'um_2', clientId: uuid(2), content: [{ type: 'text', text: 'and the docs' }] } });
+
+  // The session's own command: Codex's cancel stops this turn, so a steer waits for the next.
+  c.notify('item/started', { turnId: 'T1', item: commandItem('call_1') });
+  const own = c.ask('item/commandExecution/requestApproval', { threadId: THREAD, turnId: 'T1', itemId: 'call_1', command: 'rm -rf build' });
+  await flush();
+  assert.equal(respond(bridge, lastOpened(), 'cancel'), null);
+  assert.deepEqual(await own, { decision: 'cancel' });
+  bridge.handle({ op: 'message', command_id: uuid(3), text: 'then this', mode: 'steer' });
+  await flush();
+  assert.equal(c.params('turn/steer').length, 1);
+  assert.equal(rowOf(events, codexIds.item(THREAD, uuid(3))).delivery, 'queue');
+  c.notify('turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
+  await flush();
+
+  // T2 runs the waiting message; the subagent, still at work from T1, asks: Cancel stops its turn, not T2.
+  assert.equal(c.params('turn/start').at(-1).clientUserMessageId, uuid(3));
+  c.notify('turn/started', { turn: { id: 'T2', status: 'inProgress' } });
+  const perm = c.ask('item/permissions/requestApproval', { threadId: CHILD, turnId: 'CT1', itemId: 'c_p', permissions: { network: { enabled: true } } });
+  await flush();
+  assert.equal(respond(bridge, lastOpened(), 'cancel'), null);
+  assert.deepEqual(await perm, { permissions: {}, scope: 'turn' });
+  await flush();
+  assert.deepEqual(interrupts(), [{ threadId: CHILD, turnId: 'CT1' }]);
+  assert.equal(bridge.translator.interruptRequestedNow, false, 'T2 isn\'t being stopped');
+  c.notify('turn/completed', { turn: { id: 'T2', status: 'completed' } });
+  await flush();
+
+  // With no turn of the session open, and an elicitation that names no turn: still the subagent's.
+  const ask = c.ask('mcpServer/elicitation/request', { threadId: CHILD, turnId: null, serverName: 'linear', mode: 'url', _meta: null, message: 'Sign in.', url: 'https://linear.example/auth' });
+  await flush();
+  assert.equal(respond(bridge, lastOpened(), 'cancel'), null);
+  assert.deepEqual(await ask, { action: 'cancel' });
+  await flush();
+  assert.deepEqual(interrupts(), [{ threadId: CHILD, turnId: 'CT1' }, { threadId: CHILD, turnId: 'CT1' }]);
+  c.notify('turn/completed', { threadId: CHILD, turn: { id: 'CT1', status: 'interrupted' } });
+  assertValid(events);
+});
+
+test('a request names everything an accept grants, and says what Crow can\'t describe', () => {
+  // A permission request's special paths, globs and denials, by name.
+  const perm = describeCodexRequest('item/permissions/requestApproval', {
+    threadId: THREAD, turnId: 'T1', itemId: 'call_p', reason: 'Cache the build.', cwd: '/work/acme',
+    permissions: { fileSystem: { entries: [
+      { access: 'write', path: { type: 'special', value: { kind: 'root' } } },
+      { access: 'read', path: { type: 'glob_pattern', pattern: '/etc/*.conf' } },
+      { access: 'deny', path: { type: 'path', path: '/work/acme/.env' } },
+      { access: 'write', path: { type: 'special', value: { kind: 'project_roots', subpath: 'build' } } },
+    ] } },
+  });
+  assert.equal(perm.reason, 'Cache the build. Codex asks for write access to the whole filesystem (/); read access to files matching /etc/*.conf; no access to /work/acme/.env; write access to build in each project root.');
+  assert.equal(perm.blockedPath, '/');
+  assert.deepEqual(perm.answer('accept').result.permissions.fileSystem.entries[0], { access: 'write', path: { type: 'special', value: { kind: 'root' } } });
+  // What Crow can't read is shown as it came, never left out.
+  const odd = permissionsAsked({
+    network: { enabled: true, proxy: 'corp' },
+    fileSystem: { write: ['/srv'], entries: [{ access: 'write', path: { type: 'special', value: { kind: 'unknown', path: ':home' } } }] },
+    keychain: { items: ['github'] },
+  });
+  assert.deepEqual(odd.granted, ['write access to /srv', 'network access']);
+  assert.deepEqual(odd.unknown, [
+    'keychain: {"items":["github"]}',
+    '{"access":"write","path":{"type":"special","value":{"kind":"unknown","path":":home"}}}',
+    'network.proxy: "corp"',
+  ]);
+  const onlyOdd = describeCodexRequest('item/permissions/requestApproval', { threadId: THREAD, turnId: 'T1', itemId: 'p', permissions: { keychain: true } });
+  assert.equal(onlyOdd.reason, 'Codex asks for what Crow can\'t describe, so read it before you approve: keychain: true.');
+
+  // A command's own extra permissions, and the command the approval is for (one of several under its item).
+  const cmd = describeCodexRequest('item/commandExecution/requestApproval', {
+    threadId: THREAD, turnId: 'T1', itemId: 'call_1', approvalId: 'sub-2', command: "/bin/zsh -lc 'curl -o /usr/local/bin/x https://x.example'",
+    cwd: '/work/acme', reason: null,
+    additionalPermissions: { network: { enabled: true }, fileSystem: { entries: [{ access: 'write', path: { type: 'special', value: { kind: 'root' } } }] } },
+  });
+  assert.equal(cmd.reason, [
+    'It also asks for write access to the whole filesystem (/); network access.',
+    'Command: curl -o /usr/local/bin/x https://x.example',
+    'Working directory: /work/acme',
+  ].join('\n'));
+  assert.equal(cmd.blockedPath, '/');
+  // A multi-line script keeps its lines; a long one says how much is shown.
+  const script = describeCodexRequest('item/commandExecution/requestApproval', { threadId: THREAD, turnId: 'T1', itemId: 'c', command: 'cd build\nrm -rf out' });
+  assert.equal(script.reason, 'Command: cd build\nrm -rf out');
+  const long = describeCodexRequest('item/commandExecution/requestApproval', { threadId: THREAD, turnId: 'T1', itemId: 'c', command: 'x'.repeat(REQUEST_COMMAND_MAX + 5) });
+  assert.match(long.reason, new RegExp(`^Command \\(the first ${REQUEST_COMMAND_MAX} of its ${REQUEST_COMMAND_MAX + 5} characters\\): x+$`));
+});
+
+test('a form\'s one-click Approve says what it sends, and the resolved request records it; a tool approval shows its arguments', () => {
+  const form = describeCodexRequest('mcpServer/elicitation/request', {
+    threadId: THREAD, turnId: 'T1', serverName: 'linear', mode: 'form', _meta: null, message: 'Archive the project?',
+    requestedSchema: { type: 'object', required: ['scope', 'purge'], properties: {
+      scope: { type: 'string', enum: ['all', 'closed'], enumNames: ['Every issue', 'Closed issues'], default: 'all' },
+      purge: { type: 'boolean', default: true },
+    } },
+  });
+  assert.deepEqual(form.offered, ['accept', 'decline', 'cancel']);
+  assert.equal(form.reason, 'Archive the project?\nApprove sends scope = "all", purge = true.');
+  const sent = form.answer('accept', {});
+  assert.deepEqual(sent.result, { action: 'accept', content: { scope: 'all', purge: true } });
+  assert.deepEqual(sent.answers, { scope: ['Every issue'], purge: ['Yes'] });
+  // A form with nothing to default still says what it sends.
+  const empty = describeCodexRequest('mcpServer/elicitation/request', {
+    threadId: THREAD, turnId: 'T1', serverName: 'linear', mode: 'form', message: 'Anything to add?',
+    requestedSchema: { type: 'object', properties: { note: { type: 'string' } } },
+  });
+  assert.equal(empty.reason, 'Anything to add?\nApprove sends the form with no field filled in.');
+  // Codex's MCP tool approval: the call it allows, with its arguments.
+  const tool = describeCodexRequest('mcpServer/elicitation/request', {
+    threadId: THREAD, turnId: 'T1', serverName: 'linear', mode: 'form', message: 'Allow create_issue?',
+    _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session'], tool_name: 'create_issue', tool_params: { title: 'Purge old builds', team: 'Web' } },
+    requestedSchema: { type: 'object', properties: {} },
+  });
+  assert.equal(tool.reason, 'Allow create_issue?\nArguments: {"title":"Purge old builds","team":"Web"}');
+  assert.equal(tool.answer('accept', {}).answers, undefined, 'nothing filled in, nothing to record');
+});
+
+test('the legacy approvals show what the v2 ones do: the script with its lines, its directory, and a grant for the session', () => {
+  const exec = describeCodexRequest('execCommandApproval', {
+    conversationId: THREAD, callId: 'call_l', command: ['/bin/bash', '-lc', 'cd build\nmake clean'], cwd: '/work/acme', parsedCmd: [],
+  });
+  assert.equal(exec.reason, 'Command: cd build\nmake clean\nWorking directory: /work/acme');
+  const argv = describeCodexRequest('execCommandApproval', { conversationId: THREAD, callId: 'c', command: ['git', 'commit', '-m', "it's done"], cwd: '/w' });
+  assert.equal(argv.reason, "Command: git commit -m 'it'\\''s done'\nWorking directory: /w");
+  const patch = describeCodexRequest('applyPatchApproval', {
+    conversationId: THREAD, callId: 'c', fileChanges: { '/srv/app/a.txt': { type: 'add', content: 'a' } }, reason: null, grantRoot: '/srv/app',
+  });
+  assert.equal(patch.reason, 'Files: /srv/app/a.txt\nIt asks to write anywhere under /srv/app for the rest of the session.');
+  assert.equal(patch.blockedPath, '/srv/app');
+});
+
+test('a stdin or subcommand approval is about a command already running: its row and its task stay running, whatever the answer', async () => {
+  const { bridge, codex, events } = await withTurn();
+  const c = codex.last;
+  const dev = codexIds.item(THREAD, 'call_dev');
+  c.notify('item/started', { turnId: 'T1', item: { ...commandItem('call_dev'), command: "/bin/zsh -lc 'npm run dev'" } });
+  c.notify('item/commandExecution/outputDelta', { turnId: 'T1', itemId: 'call_dev', delta: 'ready on :3000\n' });
+  const stdin = c.ask('item/commandExecution/requestApproval', {
+    threadId: THREAD, turnId: 'T1', itemId: 'call_dev', approvalId: 'stdin-1', kind: 'writeStdin', command: 'npm run dev',
+    availableDecisions: ['accept', 'decline', 'cancel'],
+  });
+  await flush();
+  const req = opened(events)[0];
+  assert.equal(req.item_id, dev);
+  assert.equal(req.tool_name, 'write_stdin');
+  assert.equal(rowOf(events, dev).status, 'running', 'the process runs: nothing holds it');
+  assert.equal(respond(bridge, req.request_id, 'decline'), null);
+  assert.deepEqual(await stdin, { decision: 'decline' });
+  assert.equal(rowOf(events, dev).status, 'running');
+
+  // A subcommand's approval (an approvalId under the running item), left unanswered as the turn is interrupted.
+  const sub = c.ask('item/commandExecution/requestApproval', {
+    threadId: THREAD, turnId: 'T1', itemId: 'call_dev', approvalId: 'sub-1', command: 'curl https://x.example',
+  });
+  await flush();
+  assert.equal(rowOf(events, dev).status, 'running');
+  c.notify('turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
+  assert.deepEqual(await sub, { decision: 'cancel' });
+  assert.equal(resolved(events)[1].status, 'cancelled');
+  assert.equal(rowOf(events, dev).status, 'running', 'still running past its turn');
+  assert.deepEqual(crowdLiveTasks(events), [dev], 'crowd and the idle stop still wait for it');
+  assertValid(events);
+});
+
+test('Cancel on the session\'s own command is watched as Stop is: no end within 10 s offers Force stop', async () => {
+  for (const ends of [false, true]) {
+    const { bridge, codex, events, clock } = await withTurn();
+    const c = codex.last;
+    c.notify('item/started', { turnId: 'T1', item: commandItem('call_1') });
+    const asked = c.ask('item/commandExecution/requestApproval', { threadId: THREAD, turnId: 'T1', itemId: 'call_1', command: 'rm -rf build' });
+    await flush();
+    assert.equal(respond(bridge, opened(events)[0].request_id, 'cancel'), null);
+    assert.deepEqual(await asked, { decision: 'cancel' });
+    if (ends) c.notify('turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
+    clock.advance(10_000);
+    const late = events.filter((e) => e.payload.code === 'interrupt_unresponsive');
+    assert.equal(late.length, ends ? 0 : 1, ends ? 'it ended in time' : 'Codex didn\'t stop the turn');
+    if (!ends) assert.equal(late[0].payload.turn_id, codexIds.turn('T1'));
+    assertValid(events);
+  }
+});
+
+test('the legacy approvals take a reason with a decline: the operator\'s feedback, else Crow\'s', async () => {
+  const cases = [
+    ['execCommandApproval', 'decline', { feedback: 'use make clean' }, { decision: { denied: { rejection: 'use make clean' } } }, 'use make clean'],
+    ['execCommandApproval', 'decline', {}, { decision: { denied: { rejection: 'The operator declined this.' } } }, undefined],
+    ['execCommandApproval', 'accept', {}, { decision: 'approved' }, undefined],
+    ['applyPatchApproval', 'accept_for_session', {}, { decision: 'approved_for_session' }, undefined],
+    ['applyPatchApproval', 'cancel', {}, { decision: 'abort' }, undefined],
+  ];
+  for (const [method, decision, extra, answer, feedback] of cases) {
+    const { bridge, codex, events } = await withTurn();
+    const params = method === 'execCommandApproval'
+      ? { conversationId: THREAD, callId: 'call_l', approvalId: null, command: ['rm', '-rf', 'build'], cwd: '/work/acme', reason: null, parsedCmd: [] }
+      : { conversationId: THREAD, callId: 'call_l', fileChanges: { '/work/acme/a.txt': { type: 'add', content: 'a' } }, reason: 'Write a.', grantRoot: null };
+    const asked = codex.last.ask(method, params);
+    await flush();
+    const [req] = opened(events);
+    assert.equal(req.turn_id, codexIds.turn('T1'), `${method}: in the open turn`);
+    assert.equal(req.response_capability.supports_feedback, true);
+    assert.equal(req.reason, method === 'execCommandApproval' ? 'Command: rm -rf build\nWorking directory: /work/acme' : 'Write a. Files: /work/acme/a.txt');
+    assert.equal(respond(bridge, req.request_id, decision, extra), null);
+    assert.deepEqual(await asked, answer, `${method} ${decision}`);
+    assert.equal(resolved(events)[0].feedback, feedback);
+    runTurn(codex, 1);
+    assertValid(events);
+  }
+  // One left open ends with its turn, though Codex named no turn.
+  const { codex, events } = await withTurn();
+  const asked = codex.last.ask('execCommandApproval', { conversationId: THREAD, callId: 'call_l', command: ['ls'], cwd: '/work/acme', parsedCmd: [] });
+  await flush();
+  codex.last.notify('turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
+  assert.deepEqual(await asked, { decision: 'abort' });
+  assert.equal(resolved(events)[0].status, 'cancelled');
+});
+
+test('a request ends unanswered when Codex resolves it, its turn ends, or the app-server goes; one Crow can\'t answer is refused', async () => {
+  {
+    const { bridge, codex, events } = await withTurn();
+    const c = codex.last;
+    c.notify('item/started', { turnId: 'T1', item: commandItem('call_1') });
+    const asked = c.ask('item/commandExecution/requestApproval', { threadId: THREAD, turnId: 'T1', itemId: 'call_1', command: 'ls' }, { id: 7 });
+    await flush();
+    c.resolveRequest(7);
+    assert.deepEqual(await asked, { decision: 'cancel' });
+    assert.equal(resolved(events)[0].status, 'cancelled');
+    assert.equal(bridge.pendingCount, 0);
+    assert.match(respond(bridge, opened(events)[0].request_id, 'accept'), /no pending request/);
+    runTurn(codex, 1);
+    assertValid(events);
+  }
+  {
+    // Codex completes an interrupted turn before it resolves the request: the request ends first.
+    const { codex, events } = await withTurn();
+    const c = codex.last;
+    c.notify('item/started', { turnId: 'T1', item: commandItem('call_1') });
+    const asked = c.ask('item/commandExecution/requestApproval', { threadId: THREAD, turnId: 'T1', itemId: 'call_1', command: 'ls' });
+    await flush();
+    c.notify('turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
+    assert.deepEqual(await asked, { decision: 'cancel' });
+    const types = events.map((e) => e.type);
+    assert.ok(types.indexOf('request.resolved') < types.indexOf('turn.completed'), 'the request closes before its turn');
+    assert.equal(rowOf(events, codexIds.item(THREAD, 'call_1')).status, 'cancelled', 'it never ran');
+    assertValid(events);
+  }
+  for (const end of ['force stop', 'close', 'crash']) {
+    const { bridge, codex, events } = await withTurn();
+    const c = codex.last;
+    const asked = c.ask('item/permissions/requestApproval', { threadId: THREAD, turnId: 'T1', itemId: 'call_p', permissions: { network: { enabled: true } } });
+    await flush();
+    if (end === 'force stop') bridge.forceStop();
+    else if (end === 'close') await bridge.close();
+    else c.die('Codex app-server exited with code 1');
+    assert.deepEqual(await asked, { permissions: {}, scope: 'turn' }, end);
+    assert.equal(resolved(events)[0].status, 'cancelled', end);
+    assert.equal(bridge.pendingCount, 0);
+    assertValid(events);
+  }
+  {
+    const { codex, events } = await withTurn();
+    await assert.rejects(async () => codex.last.ask('item/tool/call', { threadId: THREAD, turnId: 'T1', callId: 'c', tool: 'x', arguments: {} }),
+      (e) => e.code === RPC_ERRORS.METHOD_NOT_FOUND);
+    assert.equal(events.find((e) => e.payload.code === 'request_unsupported').payload.data.method, 'item/tool/call');
+    assert.equal(opened(events).length, 0);
+  }
+});
+
+test('a steer goes into the running turn and is its own once Codex echoes it', async () => {
+  const { bridge, codex, events } = await withTurn();
+  const c = codex.last;
+  assert.equal(bridge.handle({ op: 'message', command_id: uuid(2), text: 'also run the linter', mode: 'steer' }), null);
+  await flush();
+  assert.deepEqual(c.params('turn/steer'), [{
+    threadId: THREAD, expectedTurnId: 'T1', input: [{ type: 'text', text: 'also run the linter', text_elements: [] }], clientUserMessageId: uuid(2),
+  }]);
+  const steerId = codexIds.item(THREAD, uuid(2));
+  assert.equal(rowOf(events, steerId).delivery, 'steer');
+  assert.equal(rowOf(events, steerId).status, 'pending');
+  assert.equal(bridge.waitingMessages, 1);
+  c.notify('item/started', { turnId: 'T1', item: { type: 'userMessage', id: 'um_2', clientId: uuid(2), content: [{ type: 'text', text: 'also run the linter' }] } });
+  assert.equal(rowOf(events, steerId).status, 'completed');
+  assert.equal(rowOf(events, steerId).turn_id, codexIds.turn('T1'));
+  assert.equal(bridge.waitingMessages, 0);
+  runTurn(codex, 1);
+  await flush();
+  assert.equal(c.params('turn/start').length, 1, 'a steer Codex took starts no turn');
+  assertValid(events);
+});
+
+test('a steer Codex refuses, or doesn\'t take before its turn ends, runs as the next turn, in the order sent', async () => {
+  let refuse = true;
+  const { bridge, codex, events } = await withTurn({ answers: {
+    'turn/steer': () => { if (refuse) { refuse = false; throw new Error('expected turn mismatch'); } return { turnId: 'T1' }; },
+  } });
+  const c = codex.last;
+  bridge.handle({ op: 'message', command_id: uuid(2), text: 'first', mode: 'steer' });
+  await flush();
+  bridge.handle({ op: 'message', command_id: uuid(3), text: 'second', mode: 'steer' });
+  await flush();
+  assert.equal(c.params('turn/steer').length, 2);
+  const row = (n) => rowOf(events, codexIds.item(THREAD, uuid(n)));
+  assert.equal(row(2).delivery, 'queue', 'refused: it waits');
+  assert.equal(row(2).turn_id, codexIds.turn(uuid(2)));
+  assert.equal(row(3).delivery, 'steer');
+  // Codex ends the turn without echoing the second: it is no part of T1.
+  c.notify('turn/completed', { turn: { id: 'T1', status: 'completed' } });
+  await flush();
+  assert.equal(row(3).delivery, 'queue');
+  assert.equal(row(3).status, 'pending');
+  const starts = c.params('turn/start');
+  assert.deepEqual(starts.slice(1).map((p) => p.clientUserMessageId), [uuid(2)], 'the first sent runs first');
+  runTurn(codex, 2);
+  await flush();
+  assert.deepEqual(c.params('turn/start').slice(1).map((p) => p.clientUserMessageId), [uuid(2), uuid(3)]);
+  runTurn(codex, 3);
+  assertValid(events);
+});
+
+test('a steer with no turn running starts one; one sent while the turn is being interrupted waits for the next', async () => {
   const { bridge, codex, events } = makeBridge();
   await bridge.load();
-  const answer = await codex.last.ask('item/commandExecution/requestApproval', { threadId: THREAD, turnId: 'T1', itemId: 'call_1', command: 'rm -rf build' });
-  assert.deepEqual(answer, { decision: 'decline' });
-  const declined = events.find((e) => e.payload.code === 'approval_declined');
-  assert.match(declined.payload.text, /rm -rf build/);
-  await assert.rejects(async () => codex.last.ask('item/tool/requestUserInput', { threadId: THREAD }), (e) => e.code === RPC_ERRORS.METHOD_NOT_FOUND);
-  assert.ok(events.some((e) => e.payload.code === 'request_unsupported'));
+  bridge.handle({ op: 'message', command_id: uuid(1), text: 'go', mode: 'steer' });
+  await flush();
+  assert.equal(codex.last.params('turn/start').length, 1);
+  assert.equal(codex.last.params('turn/steer').length, 0);
+  codex.last.notify('turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  bridge.handle({ op: 'interrupt' });
+  bridge.handle({ op: 'message', command_id: uuid(2), text: 'then this', mode: 'steer' });
+  await flush();
+  assert.equal(codex.last.params('turn/steer').length, 0, 'an interrupted turn takes no steer');
+  assert.equal(rowOf(events, codexIds.item(THREAD, uuid(2))).delivery, 'queue');
+  codex.last.notify('turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
+  await flush();
+  assert.equal(codex.last.params('turn/start').at(-1).clientUserMessageId, uuid(2));
+  runTurn(codex, 2);
   assertValid(events);
+});
+
+test('an interrupt reaches the turn and the subagent turns it launched', async () => {
+  const { bridge, codex, events, clock } = await withTurn();
+  const c = codex.last;
+  const CHILD = '019f3b2a-0000-7000-8000-0000000000dd';
+  c.notify('item/started', { turnId: 'T1', item: { type: 'collabAgentToolCall', id: 'call_spawn', tool: 'spawnAgent', status: 'inProgress', senderThreadId: THREAD, receiverThreadIds: [CHILD], prompt: 'Look around.', agentsStates: {} } });
+  c.notify('turn/started', { threadId: CHILD, turn: { id: 'CT1', status: 'inProgress' } });
+  assert.equal(bridge.handle({ op: 'interrupt' }), null);
+  await flush();
+  assert.deepEqual(c.params('turn/interrupt'), [{ threadId: THREAD, turnId: 'T1' }, { threadId: CHILD, turnId: 'CT1' }]);
+  c.notify('turn/completed', { threadId: CHILD, turn: { id: 'CT1', status: 'interrupted' } });
+  c.notify('turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
+  assert.equal(events.find((e) => e.type === 'turn.completed').payload.status, 'interrupted');
+  clock.advance(30_000);
+  assert.equal(events.some((e) => e.payload.code === 'interrupt_unresponsive'), false, 'it stopped in time');
+
+  // T2 wakes the subagent with a follow-up: its turn runs for T2, so Stop reaches it too.
+  message(bridge, 2);
+  await flush();
+  c.notify('turn/started', { turn: { id: 'T2', status: 'inProgress' } });
+  c.notify('turn/started', { threadId: CHILD, turn: { id: 'CT2', status: 'inProgress' } });
+  bridge.handle({ op: 'interrupt' });
+  await flush();
+  assert.deepEqual(c.params('turn/interrupt').slice(2), [{ threadId: THREAD, turnId: 'T2' }, { threadId: CHILD, turnId: 'CT2' }]);
+  c.notify('turn/completed', { turn: { id: 'T2', status: 'interrupted' } });
+
+  // One still at work after its turn ended is background work: Stop in T3 leaves it running.
+  message(bridge, 3);
+  await flush();
+  c.notify('turn/started', { turn: { id: 'T3', status: 'inProgress' } });
+  bridge.handle({ op: 'interrupt' });
+  await flush();
+  assert.deepEqual(c.params('turn/interrupt').slice(4), [{ threadId: THREAD, turnId: 'T3' }]);
+  c.notify('turn/completed', { turn: { id: 'T3', status: 'interrupted' } });
+  c.notify('turn/completed', { threadId: CHILD, turn: { id: 'CT2', status: 'completed' } });
+  assertValid(events);
+});
+
+test('an interrupt Codex doesn\'t confirm within 10 s says so once, and Force stop ends it', async () => {
+  const { bridge, codex, events, clock } = await withTurn();
+  bridge.handle({ op: 'interrupt' });
+  await flush();
+  bridge.handle({ op: 'interrupt' });
+  clock.advance(9_999);
+  assert.equal(events.some((e) => e.payload.code === 'interrupt_unresponsive'), false);
+  clock.advance(1);
+  const notices = events.filter((e) => e.payload.code === 'interrupt_unresponsive');
+  assert.equal(notices.length, 1, 'a second interrupt doesn\'t restart the watch');
+  assert.equal(notices[0].payload.level, 'warning');
+  assert.equal(notices[0].payload.turn_id, codexIds.turn('T1'));
+  assert.match(notices[0].payload.text, /did not stop within 10 s.*Force stop/);
+  assert.equal(bridge.forceStop(), true);
+  assert.equal(codex.clients[0].retired, 'force stopped');
+  assert.equal(events.find((e) => e.type === 'turn.completed').payload.status, 'interrupted');
+  assertValid(events);
+});
+
+test('an interrupt that loses the race with the turn\'s end is no failure; one sent before Codex names the turn goes once it does', async () => {
+  {
+    const { bridge, codex, events } = await withTurn({ answers: {
+      'turn/interrupt': () => { throw new Error('no active turn to interrupt'); },
+    } });
+    bridge.handle({ op: 'interrupt' });
+    codex.last.notify('turn/completed', { turn: { id: 'T1', status: 'completed' } });
+    await flush();
+    assert.equal(events.some((e) => e.payload.code === 'interrupt_failed'), false);
+    assertValid(events);
+  }
+  {
+    const { bridge, codex, events } = await withTurn({ answers: {
+      'turn/interrupt': () => { throw new Error('thread busy'); },
+    } });
+    bridge.handle({ op: 'interrupt' });
+    await flush();
+    assert.match(events.find((e) => e.payload.code === 'interrupt_failed').payload.text, /thread busy/);
+    runTurn(codex, 1);
+    assertValid(events);
+  }
+  {
+    let answer;
+    const { bridge, codex, events } = makeBridge({ answers: { 'turn/start': () => new Promise((resolve) => { answer = resolve; }) } });
+    await bridge.load();
+    message(bridge, 1);
+    await flush();
+    assert.equal(bridge.starting, true);
+    assert.equal(bridge.handle({ op: 'interrupt' }), null);
+    assert.equal(codex.last.params('turn/interrupt').length, 0);
+    answer({ turn: { id: 'T1', status: 'inProgress', items: [] } });
+    await flush();
+    assert.deepEqual(codex.last.params('turn/interrupt'), [{ threadId: THREAD, turnId: 'T1' }]);
+    codex.last.notify('turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
+    assertValid(events);
+  }
 });
 
 test('bridge commands: a respond has nothing to answer, and a bad message is refused', async () => {
@@ -1663,6 +2383,46 @@ test('a codex start that can\'t load fails, naming why', async () => {
   assert.match(start.error, /^Codex didn't start: model provider crow-corveil not found/);
   const refused = await command(r, { type: 'start', command_id: 's2', options: { cwd: '/w', harness: 'codex', binary: '/c', gateway: { base_url: 'https://gw' } } });
   assert.match(refused.error, /gateway's key isn't in the runner's environment/);
+});
+
+test('the runner answers Codex\'s request from crowd\'s respond, names it pending in its welcome, and interrupts a turn still starting', async () => {
+  let answer;
+  const r = codexRunner({ answers: { 'turn/start': () => new Promise((resolve) => { answer = resolve; }) } });
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  await command(r, { type: 'start', command_id: 's1', options: { cwd: '/work/acme', harness: 'codex', binary: '/opt/codex/bin/codex' } });
+  await command(r, { type: 'message', command_id: uuid(1), text: 'clean up' });
+  await flush();
+  // Codex hasn't named the turn yet: the interrupt waits for it rather than say idle.
+  const early = await command(r, { type: 'interrupt', command_id: 'i1' });
+  assert.equal(early.ok, true, early.error);
+  assert.equal(early.idle, undefined);
+  answer({ turn: { id: 'T1', status: 'inProgress', items: [] } });
+  await flush();
+  const c = r.codex.last;
+  assert.deepEqual(c.params('turn/interrupt'), [{ threadId: THREAD, turnId: 'T1' }]);
+  c.notify('turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  c.notify('item/started', { turnId: 'T1', item: { type: 'commandExecution', id: 'call_1', command: 'rm -rf build', cwd: '/work/acme', status: 'inProgress', commandActions: [] } });
+  const asked = c.ask('item/commandExecution/requestApproval', { threadId: THREAD, turnId: 'T1', itemId: 'call_1', command: 'rm -rf build' });
+  await flush();
+  const requestId = codexIds.request(THREAD, 'call_1');
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  assert.deepEqual(r.frames.filter((f) => f.type === 'welcome').at(-1).pending_requests, [requestId]);
+  const bad = await command(r, { type: 'respond', command_id: 'r0', request_id: requestId, decision: 'sure' });
+  assert.equal(bad.ok, false);
+  const ok = await command(r, { type: 'respond', command_id: 'r1', request_id: requestId, decision: 'cancel' });
+  assert.equal(ok.ok, true, ok.error);
+  assert.deepEqual(await asked, { decision: 'cancel' });
+  const done = r.events().find((e) => e.type === 'request.resolved').payload;
+  assert.equal(done.decision, 'cancel');
+  c.notify('turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
+  await flush();
+  assert.equal(r.runner.state.turnState, 'interrupted');
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  assert.deepEqual(r.frames.filter((f) => f.type === 'welcome').at(-1).pending_requests, []);
+  assertValid(r.events());
 });
 
 test('a stop mid-turn ends the turn and its items interrupted, with their text, before session.ended', async () => {

@@ -1,0 +1,481 @@
+[
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 1,
+    "at": "2026-12-22T07:51:08.947Z",
+    "type": "session.started",
+    "payload": {
+      "conversation_id": "01a29cbb-9528-7892-931a-59700d4074fb",
+      "harness": "codex",
+      "capabilities": {
+        "turns": {
+          "supports_interrupt": true,
+          "supports_active_steering": true,
+          "supports_queued_messages": true,
+          "terminal_status_quality": "strong"
+        },
+        "streaming": {
+          "streams_assistant_text": true,
+          "streams_reasoning": true
+        },
+        "tools": {
+          "exposes_tool_item_ids": true,
+          "emits_tool_started": true,
+          "emits_tool_completed": true,
+          "emits_tool_output": true
+        },
+        "approvals": {
+          "supports_command_approval": true,
+          "supports_file_read_approval": false,
+          "supports_file_change_approval": true,
+          "approval_callbacks_are_live_only": true
+        },
+        "planning": {
+          "emits_todo_list": true,
+          "supports_structured_questions": true,
+          "emits_proposed_plan": false
+        },
+        "subagents": {
+          "supports_subagents": true,
+          "emits_subagent_lifecycle": true
+        },
+        "input": {
+          "images_as_content_blocks": true
+        },
+        "checkpointing": {
+          "supported": false
+        },
+        "components": {
+          "supported": false
+        }
+      },
+      "model": "gpt-6.2-astra",
+      "permission_mode": "default",
+      "cwd": "/home/replay-user/work/acme-api",
+      "harness_version": "0.171.0"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 2,
+    "at": "2026-12-22T07:51:08.947Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:0c0de000-1870-4000-8000-000000000120",
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-22T07:51:08.836Z",
+      "text": "File the sidebar bug in Linear.",
+      "completed_at": "2026-12-22T07:51:08.947Z",
+      "delivery": "start"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
+    "at": "2026-12-22T07:51:08.947Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c",
+      "status": "running",
+      "user_item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:0c0de000-1870-4000-8000-000000000120"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 4,
+    "at": "2026-12-22T07:51:09.081Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-8acb3cb7-2392-4c52-b309-ce6204e90aa6",
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-22T07:51:09.081Z",
+      "tool_name": "mcp__linear__pick_team",
+      "tool_kind": "mcp",
+      "input": {}
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 5,
+    "at": "2026-12-22T07:51:09.081Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-8acb3cb7-2392-4c52-b309-ce6204e90aa6",
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c",
+      "kind": "tool_call",
+      "status": "waiting",
+      "started_at": "2026-12-22T07:51:09.081Z",
+      "tool_name": "mcp__linear__pick_team",
+      "tool_kind": "mcp",
+      "input": {}
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
+    "at": "2026-12-22T07:51:09.081Z",
+    "type": "request.opened",
+    "payload": {
+      "request_id": "request:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-8acb3cb7-2392-4c52-b309-ce6204e90aa6#elicitation-1",
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c",
+      "kind": "mcp_elicitation",
+      "status": "pending",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-22T07:51:09.081Z",
+      "item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-8acb3cb7-2392-4c52-b309-ce6204e90aa6",
+      "tool_name": "mcp__linear__pick_team",
+      "reason": "Which team should own the new issue?\nApprove sends team = \"Platform\".",
+      "offered_decisions": [
+        "accept",
+        "decline",
+        "cancel"
+      ],
+      "questions": [
+        {
+          "id": "team",
+          "question": "Team",
+          "multi_select": false,
+          "options": [
+            {
+              "label": "Platform"
+            },
+            {
+              "label": "Web"
+            },
+            {
+              "label": "Mobile"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 7,
+    "at": "2026-12-22T07:51:09.081Z",
+    "type": "request.resolved",
+    "payload": {
+      "request_id": "request:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-8acb3cb7-2392-4c52-b309-ce6204e90aa6#elicitation-1",
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c",
+      "kind": "mcp_elicitation",
+      "status": "resolved",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-22T07:51:09.081Z",
+      "item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-8acb3cb7-2392-4c52-b309-ce6204e90aa6",
+      "tool_name": "mcp__linear__pick_team",
+      "reason": "Which team should own the new issue?\nApprove sends team = \"Platform\".",
+      "offered_decisions": [
+        "accept",
+        "decline",
+        "cancel"
+      ],
+      "questions": [
+        {
+          "id": "team",
+          "question": "Team",
+          "multi_select": false,
+          "options": [
+            {
+              "label": "Platform"
+            },
+            {
+              "label": "Web"
+            },
+            {
+              "label": "Mobile"
+            }
+          ]
+        }
+      ],
+      "resolved_at": "2026-12-22T07:51:09.081Z",
+      "decision": "accept",
+      "answers": {
+        "team": [
+          "Web"
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 8,
+    "at": "2026-12-22T07:51:09.081Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-8acb3cb7-2392-4c52-b309-ce6204e90aa6",
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-22T07:51:09.081Z",
+      "tool_name": "mcp__linear__pick_team",
+      "tool_kind": "mcp",
+      "input": {}
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 9,
+    "at": "2026-12-22T07:51:09.105Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-8acb3cb7-2392-4c52-b309-ce6204e90aa6",
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-22T07:51:09.081Z",
+      "tool_name": "mcp__linear__pick_team",
+      "tool_kind": "mcp",
+      "input": {},
+      "output_text": "Team: Web",
+      "is_error": false,
+      "completed_at": "2026-12-22T07:51:09.102Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 10,
+    "at": "2026-12-22T07:51:09.112Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 5530,
+        "window_tokens": 258400
+      },
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 11,
+    "at": "2026-12-22T07:51:09.157Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-421dbde1-627d-458f-ae09-d227055dc56b",
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-22T07:51:09.157Z",
+      "tool_name": "mcp__linear__create_issue",
+      "tool_kind": "mcp",
+      "input": {
+        "title": "Sidebar pill stays gray after resume",
+        "team": "Web"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 12,
+    "at": "2026-12-22T07:51:09.159Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-421dbde1-627d-458f-ae09-d227055dc56b",
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c",
+      "kind": "tool_call",
+      "status": "waiting",
+      "started_at": "2026-12-22T07:51:09.157Z",
+      "tool_name": "mcp__linear__create_issue",
+      "tool_kind": "mcp",
+      "input": {
+        "title": "Sidebar pill stays gray after resume",
+        "team": "Web"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 13,
+    "at": "2026-12-22T07:51:09.159Z",
+    "type": "request.opened",
+    "payload": {
+      "request_id": "request:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-421dbde1-627d-458f-ae09-d227055dc56b#elicitation-2",
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c",
+      "kind": "mcp_elicitation",
+      "status": "pending",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-22T07:51:09.159Z",
+      "item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-421dbde1-627d-458f-ae09-d227055dc56b",
+      "tool_name": "mcp__linear__create_issue",
+      "reason": "Allow the linear MCP server to run tool \"create_issue\"?\nArguments: {\"title\":\"Sidebar pill stays gray after resume\",\"team\":\"Web\"}",
+      "offered_decisions": [
+        "accept",
+        "accept_for_session",
+        "decline",
+        "cancel"
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 14,
+    "at": "2026-12-22T07:51:09.159Z",
+    "type": "request.resolved",
+    "payload": {
+      "request_id": "request:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-421dbde1-627d-458f-ae09-d227055dc56b#elicitation-2",
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c",
+      "kind": "mcp_elicitation",
+      "status": "resolved",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-22T07:51:09.159Z",
+      "item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-421dbde1-627d-458f-ae09-d227055dc56b",
+      "tool_name": "mcp__linear__create_issue",
+      "reason": "Allow the linear MCP server to run tool \"create_issue\"?\nArguments: {\"title\":\"Sidebar pill stays gray after resume\",\"team\":\"Web\"}",
+      "offered_decisions": [
+        "accept",
+        "accept_for_session",
+        "decline",
+        "cancel"
+      ],
+      "resolved_at": "2026-12-22T07:51:09.159Z",
+      "decision": "accept_for_session"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 15,
+    "at": "2026-12-22T07:51:09.159Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-421dbde1-627d-458f-ae09-d227055dc56b",
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-22T07:51:09.157Z",
+      "tool_name": "mcp__linear__create_issue",
+      "tool_kind": "mcp",
+      "input": {
+        "title": "Sidebar pill stays gray after resume",
+        "team": "Web"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 16,
+    "at": "2026-12-22T07:51:09.168Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:exec-421dbde1-627d-458f-ae09-d227055dc56b",
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-22T07:51:09.157Z",
+      "tool_name": "mcp__linear__create_issue",
+      "tool_kind": "mcp",
+      "input": {
+        "title": "Sidebar pill stays gray after resume",
+        "team": "Web"
+      },
+      "output_text": "Created CROW-31: Sidebar pill stays gray after resume (Web).",
+      "is_error": false,
+      "completed_at": "2026-12-22T07:51:09.165Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 17,
+    "at": "2026-12-22T07:51:09.177Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 5940,
+        "window_tokens": 258400
+      },
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 18,
+    "at": "2026-12-22T07:51:09.274Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:msg_eli_done",
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c",
+      "stream": "text",
+      "text": "Filed CROW-31 for the Web team."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 19,
+    "at": "2026-12-22T07:51:09.274Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29cbb-9528-7892-931a-59700d4074fb:msg_eli_done",
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-22T07:51:09.208Z",
+      "text": "Filed CROW-31 for the Web team.",
+      "completed_at": "2026-12-22T07:51:09.271Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 20,
+    "at": "2026-12-22T07:51:09.289Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 6320,
+        "window_tokens": 258400
+      },
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 21,
+    "at": "2026-12-22T07:51:09.293Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:codex:01a29cbb-955a-7fd2-b41b-3dcfd9491f7c",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 17700,
+        "output_tokens": 90,
+        "cache_read_input_tokens": 14336
+      },
+      "duration_ms": 396
+    }
+  }
+]

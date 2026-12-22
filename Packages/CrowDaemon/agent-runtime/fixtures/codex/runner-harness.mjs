@@ -10,6 +10,14 @@
 // frames say what crowd sent: each one's `clientUserMessageId` is the
 // message's command id and its `input` the message.
 //
+// A transcript where crowd did more than send messages (crow#1871: steer,
+// answer a request, interrupt, change the options) lists what it did, in
+// order, as the header's `metadata.crowd`: each entry is the bridge command
+// (`{op, ...}`) and `at`, how many frames had passed when crowd sent it. The
+// harness sends each one once the replay has played that far, so it reaches
+// the bridge where it did live; the `turn/start` frames are then only
+// compared, never read.
+//
 // The clock is fake and moves to each notification's `emittedAtMs` before the
 // bridge reads it, so the coalescing timers fire as they would have live,
 // whatever way the stream happens to be chunked.
@@ -88,7 +96,19 @@ export async function playRunnerTranscript(name, { limits, transcript = readRunn
   });
   await bridge.load();
   const { entries } = transcript;
-  const starts = entries.map((e, i) => [e, i]).filter(([e]) => e.type === 'expect_outbound' && e.frame.method === 'turn/start');
+  const crowd = transcript.header.metadata.crowd;
+  if (Array.isArray(crowd)) {
+    for (const { at, ...cmd } of crowd) {
+      await until(() => player.cursor >= at || player.finished);
+      if (player.finished) break;
+      // What Codex sent before crowd acted reaches the bridge first.
+      for (let i = 0; i < 20; i += 1) await tick();
+      const problem = cmd.op === 'set_options' ? bridge.setOptions(cmd.options) : bridge.handle(cmd);
+      if (problem) throw new Error(`${name}: the bridge refused ${cmd.op}: ${problem}`);
+    }
+  }
+  const starts = Array.isArray(crowd) ? []
+    : entries.map((e, i) => [e, i]).filter(([e]) => e.type === 'expect_outbound' && e.frame.method === 'turn/start');
   for (const [entry, index] of starts) {
     // Sent when Codex is waiting for it, as crowd sends a message once the last turn ended.
     await until(() => player.cursor >= index || player.finished);

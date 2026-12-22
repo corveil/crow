@@ -1,0 +1,341 @@
+[
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 1,
+    "at": "2026-12-22T07:52:34.046Z",
+    "type": "session.started",
+    "payload": {
+      "conversation_id": "01a29cbc-e19c-7861-9e58-3bd5c4a9d76c",
+      "harness": "codex",
+      "capabilities": {
+        "turns": {
+          "supports_interrupt": true,
+          "supports_active_steering": true,
+          "supports_queued_messages": true,
+          "terminal_status_quality": "strong"
+        },
+        "streaming": {
+          "streams_assistant_text": true,
+          "streams_reasoning": true
+        },
+        "tools": {
+          "exposes_tool_item_ids": true,
+          "emits_tool_started": true,
+          "emits_tool_completed": true,
+          "emits_tool_output": true
+        },
+        "approvals": {
+          "supports_command_approval": true,
+          "supports_file_read_approval": false,
+          "supports_file_change_approval": true,
+          "approval_callbacks_are_live_only": true
+        },
+        "planning": {
+          "emits_todo_list": true,
+          "supports_structured_questions": true,
+          "emits_proposed_plan": false
+        },
+        "subagents": {
+          "supports_subagents": true,
+          "emits_subagent_lifecycle": true
+        },
+        "input": {
+          "images_as_content_blocks": true
+        },
+        "checkpointing": {
+          "supported": false
+        },
+        "components": {
+          "supported": false
+        }
+      },
+      "model": "gpt-6.2-astra",
+      "permission_mode": "default",
+      "cwd": "/home/replay-user/work/acme-api",
+      "harness_version": "0.171.0"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 2,
+    "at": "2026-12-22T07:52:34.046Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29cbc-e19c-7861-9e58-3bd5c4a9d76c:0c0de000-1870-4000-8000-000000000140",
+      "turn_id": "turn:codex:01a29cbc-e1cc-70d3-a733-c620ef6adcce",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-22T07:52:33.943Z",
+      "text": "Run the tests.",
+      "completed_at": "2026-12-22T07:52:34.046Z",
+      "delivery": "start"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
+    "at": "2026-12-22T07:52:34.046Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:codex:01a29cbc-e1cc-70d3-a733-c620ef6adcce",
+      "status": "running",
+      "user_item_id": "item:codex:01a29cbc-e19c-7861-9e58-3bd5c4a9d76c:0c0de000-1870-4000-8000-000000000140"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 4,
+    "at": "2026-12-22T07:52:34.342Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29cbc-e19c-7861-9e58-3bd5c4a9d76c:exec-506b88aa-37e0-4ba3-af5f-349f15a3ab29",
+      "turn_id": "turn:codex:01a29cbc-e1cc-70d3-a733-c620ef6adcce",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-22T07:52:34.341Z",
+      "tool_name": "shell",
+      "tool_kind": "command",
+      "input": {
+        "command": "sleep 2; node --test",
+        "cwd": "/home/replay-user/work/acme-api"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 5,
+    "at": "2026-12-22T07:52:34.342Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29cbc-e19c-7861-9e58-3bd5c4a9d76c:0c0de000-1870-4000-8000-000000000141",
+      "turn_id": "turn:codex:01a29cbc-e1cc-70d3-a733-c620ef6adcce",
+      "kind": "user_message",
+      "status": "pending",
+      "started_at": "2026-12-22T07:52:34.342Z",
+      "text": "Also list what is under src/.",
+      "delivery": "steer"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
+    "at": "2026-12-22T07:52:34.367Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 5630,
+        "window_tokens": 258400
+      },
+      "turn_id": "turn:codex:01a29cbc-e1cc-70d3-a733-c620ef6adcce"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 7,
+    "at": "2026-12-22T07:52:34.370Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29cbc-e19c-7861-9e58-3bd5c4a9d76c:0c0de000-1870-4000-8000-000000000141",
+      "turn_id": "turn:codex:01a29cbc-e1cc-70d3-a733-c620ef6adcce",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-22T07:52:34.342Z",
+      "text": "Also list what is under src/.",
+      "delivery": "steer",
+      "completed_at": "2026-12-22T07:52:34.370Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 8,
+    "at": "2026-12-22T07:52:34.471Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29cbc-e19c-7861-9e58-3bd5c4a9d76c:exec-47ccb58e-3ed1-42db-99d3-ea836880f313",
+      "turn_id": "turn:codex:01a29cbc-e1cc-70d3-a733-c620ef6adcce",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-22T07:52:34.471Z",
+      "tool_name": "shell",
+      "tool_kind": "command",
+      "input": {
+        "command": "ls src",
+        "cwd": "/home/replay-user/work/acme-api"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 9,
+    "at": "2026-12-22T07:52:34.474Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29cbc-e19c-7861-9e58-3bd5c4a9d76c:exec-47ccb58e-3ed1-42db-99d3-ea836880f313",
+      "turn_id": "turn:codex:01a29cbc-e1cc-70d3-a733-c620ef6adcce",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-22T07:52:34.471Z",
+      "tool_name": "shell",
+      "tool_kind": "command",
+      "input": {
+        "command": "ls src",
+        "cwd": "/home/replay-user/work/acme-api"
+      },
+      "output_text": "cli.ts\nroutes.ts\n",
+      "is_error": false,
+      "completed_at": "2026-12-22T07:52:34.471Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 10,
+    "at": "2026-12-22T07:52:34.480Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 6320,
+        "window_tokens": 258400
+      },
+      "turn_id": "turn:codex:01a29cbc-e1cc-70d3-a733-c620ef6adcce"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 11,
+    "at": "2026-12-22T07:52:34.579Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29cbc-e19c-7861-9e58-3bd5c4a9d76c:msg_steer_done",
+      "turn_id": "turn:codex:01a29cbc-e1cc-70d3-a733-c620ef6adcce",
+      "stream": "text",
+      "text": "All 3 tests pass. `src/` holds `cli.ts` an"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 12,
+    "at": "2026-12-22T07:52:34.595Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:codex:01a29cbc-e19c-7861-9e58-3bd5c4a9d76c:msg_steer_done",
+      "turn_id": "turn:codex:01a29cbc-e1cc-70d3-a733-c620ef6adcce",
+      "stream": "text",
+      "text": "d `routes.ts`."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 13,
+    "at": "2026-12-22T07:52:34.595Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29cbc-e19c-7861-9e58-3bd5c4a9d76c:msg_steer_done",
+      "turn_id": "turn:codex:01a29cbc-e1cc-70d3-a733-c620ef6adcce",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-22T07:52:34.510Z",
+      "text": "All 3 tests pass. `src/` holds `cli.ts` and `routes.ts`.",
+      "completed_at": "2026-12-22T07:52:34.592Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 14,
+    "at": "2026-12-22T07:52:34.609Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 6830,
+        "window_tokens": 258400
+      },
+      "turn_id": "turn:codex:01a29cbc-e1cc-70d3-a733-c620ef6adcce"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 15,
+    "at": "2026-12-22T07:52:34.612Z",
+    "type": "task.updated",
+    "payload": {
+      "task_id": "item:codex:01a29cbc-e19c-7861-9e58-3bd5c4a9d76c:exec-506b88aa-37e0-4ba3-af5f-349f15a3ab29",
+      "kind": "shell",
+      "status": "running",
+      "description": "sleep",
+      "item_id": "item:codex:01a29cbc-e19c-7861-9e58-3bd5c4a9d76c:exec-506b88aa-37e0-4ba3-af5f-349f15a3ab29",
+      "started_at": "2026-12-22T07:52:34.341Z",
+      "is_backgrounded": true
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 16,
+    "at": "2026-12-22T07:52:34.612Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:codex:01a29cbc-e1cc-70d3-a733-c620ef6adcce",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 18700,
+        "output_tokens": 80,
+        "cache_read_input_tokens": 15360
+      },
+      "duration_ms": 611
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 17,
+    "at": "2026-12-22T07:52:36.324Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29cbc-e19c-7861-9e58-3bd5c4a9d76c:exec-506b88aa-37e0-4ba3-af5f-349f15a3ab29",
+      "turn_id": "turn:codex:01a29cbc-e1cc-70d3-a733-c620ef6adcce",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-22T07:52:34.341Z",
+      "tool_name": "shell",
+      "tool_kind": "command",
+      "input": {
+        "command": "sleep 2; node --test",
+        "cwd": "/home/replay-user/work/acme-api"
+      },
+      "output_text": "TAP version 13\n# Subtest: lowercases\nok 1 - lowercases\n  ---\n  duration_ms: 0.376291\n  type: 'test'\n  ...\n# Subtest: hyphenates spaces\nok 2 - hyphenates spaces\n  ---\n  duration_ms: 0.0845\n  type: 'test'\n  ...\n# Subtest: keeps hyphens\nok 3 - keeps hyphens\n  ---\n  duration_ms: 0.04825\n  type: 'test'\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 58.112292\n",
+      "is_error": false,
+      "completed_at": "2026-12-22T07:52:36.320Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 18,
+    "at": "2026-12-22T07:52:36.324Z",
+    "type": "task.updated",
+    "payload": {
+      "task_id": "item:codex:01a29cbc-e19c-7861-9e58-3bd5c4a9d76c:exec-506b88aa-37e0-4ba3-af5f-349f15a3ab29",
+      "kind": "shell",
+      "status": "completed",
+      "description": "sleep",
+      "item_id": "item:codex:01a29cbc-e19c-7861-9e58-3bd5c4a9d76c:exec-506b88aa-37e0-4ba3-af5f-349f15a3ab29",
+      "started_at": "2026-12-22T07:52:34.341Z",
+      "is_backgrounded": true,
+      "ended_at": "2026-12-22T07:52:36.320Z"
+    }
+  }
+]

@@ -49,7 +49,7 @@
 //                them on its next turn: every `turn/start` carries them)
 //     options    {command_id}   → result {models, model, effort, permission_mode}
 //                (only while Claude Code runs: a read never starts it. Codex lists
-//                no models yet: crow#1871)
+//                no models here)
 //     ack        {through}
 //     shutdown   {reason, when: now|idle, command_id?}
 //
@@ -770,7 +770,8 @@ export function createRunner(deps) {
    * 10 s later, which leaves Force stop to the operator.
    */
   function interrupt() {
-    if (!busy()) return ok({ idle: true });
+    // Codex's bridge also takes one for a message whose turn Codex hasn't named yet.
+    if (!busy() && !(bridge && bridge.starting)) return ok({ idle: true });
     const problem = bridge.handle({ op: 'interrupt' });
     return problem ? fail(problem) : ok();
   }

@@ -47,6 +47,15 @@ import Testing
         "codex-subagent",
         "codex-usage-limit",
         "codex-resume",
+        // Codex's requests, steers, interrupts and option changes (crow#1871).
+        "codex-command-approval",
+        "codex-file-change-approval",
+        "codex-elicitation",
+        "codex-question",
+        "codex-steer",
+        "codex-interrupt",
+        "codex-interrupt-approval",
+        "codex-set-options",
         // Claude Code's suggested next message after each turn (crow#1734).
         // Last: the projection tests play every scenario in one session and
         // want it to end on a completed turn.
