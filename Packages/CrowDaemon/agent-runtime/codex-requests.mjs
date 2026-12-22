@@ -150,14 +150,25 @@ function fieldChoices(field) {
   const items = field.type === 'array' && isRecord(field.items) ? field.items : field;
   if (Array.isArray(items.oneOf) || Array.isArray(items.anyOf)) {
     return distinctLabels((items.oneOf || items.anyOf).filter((o) => isRecord(o) && o.const !== undefined)
-      .map((o) => ({ label: str(o.title) || String(o.const), value: o.const })));
+      .map((o) => ({ label: choiceLabel(str(o.title), o.const), value: o.const })));
   }
   if (Array.isArray(items.enum)) {
     const names = Array.isArray(items.enumNames) ? items.enumNames : [];
-    return distinctLabels(items.enum.map((value, i) => ({ label: str(names[i]) || String(value), value })));
+    return distinctLabels(items.enum.map((value, i) => ({ label: choiceLabel(str(names[i]), value), value })));
   }
   if (field.type === 'boolean') return [{ label: 'Yes', value: true }, { label: 'No', value: false }];
   return null;
+}
+
+/**
+ * A choice's label: its title, else its value. One that would read blank
+ * ("" or spaces) reads "(blank)": an answer arrives trimmed, and a blank one
+ * is no answer, so it couldn't be drawn or picked (crow#1873 review).
+ */
+function choiceLabel(title, value) {
+  if (title.trim()) return title;
+  const s = String(value);
+  return s.trim() ? s : '(blank)';
 }
 
 /**

@@ -2927,4 +2927,17 @@ test('a form field\'s default is the answer that sends it, filled in only when i
   const padded = { type: 'object', properties: { p: { oneOf: [{ const: 1, title: ' x ' }, { const: 'x', title: 'Y' }] } } };
   assert.deepEqual(formContent(padded, { p: ' x ' }).content, { p: 1 });
   assert.deepEqual(formContent(padded, { p: 'Y' }).content, { p: 'x' });
+  // A choice that would read blank reads "(blank)", so it can be drawn and
+  // picked, and sends its own value; a blank title falls back to the value
+  // (crow#1873 review).
+  const blanks = { type: 'object', required: ['p'], properties: {
+    p: { type: 'string', enum: ['', 'a'], default: '' },
+    q: { oneOf: [{ const: ' ', title: '' }, { const: 'b', title: '  ' }] },
+    r: { type: 'array', items: { enum: ['', 'c'] } } } };
+  assert.deepEqual(formQuestions(blanks).map((q) => [q.id, q.options.map((o) => o.label), q.default]),
+    [['p', ['(blank)', 'a'], ['(blank)']], ['q', ['(blank)', 'b'], undefined], ['r', ['(blank)', 'c'], undefined]]);
+  assert.deepEqual(formContent(blanks, {}).content, { p: '' });
+  assert.deepEqual(formContent(blanks, { p: 'a' }).content, { p: 'a' });
+  assert.deepEqual(formContent(blanks, { p: '(blank)', q: '(blank)', r: ['(blank)', 'c'] }),
+    { content: { p: '', q: ' ', r: ['', 'c'] }, contract: { p: ['(blank)'], q: ['(blank)'], r: ['(blank)', 'c'] } });
 });

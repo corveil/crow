@@ -750,6 +750,31 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     const levelSent = T.called('approve').pop().params.answers;
     eq('Approve sends the title picked, and Codex gets its number', [levelSent, formContent(level, levelSent).content],
       [{ p: ['Low'] }, { p: 1 }]);
+
+    // A blank choice is drawn as "(blank)" and can be picked again after
+    // another: every choice the form offers can be sent (crow#1873 review).
+    const blank = { type: 'object', required: ['p'], properties: {
+      p: { type: 'string', enum: ['', 'a'], default: '' }, o: { type: 'string', enum: ['', 'a'], default: 'a' } } };
+    const br = Object.assign({}, req, { request_id: base.request_id + '-blank', created_at: '2026-12-22T03:47:17.000Z',
+      questions: formQuestions(blank) });
+    delete br.item_id;
+    live(T.stream(), ev(s, 'request.opened', br));
+    T.flushFrames();
+    const blankCard = T.$('#agent-log .agent-approval[data-request="' + br.request_id + '"]');
+    const blankRadios = (q) => [...blankCard.querySelectorAll('.agent-request-form-field[data-question="' + q + '"] input')];
+    const pick = (q, i) => {
+      blankRadios(q)[i].checked = true;
+      blankRadios(q)[i].dispatchEvent(new T.window.Event('change', { bubbles: true }));
+    };
+    eq('both choices are drawn, the blank one picked', blankRadios('p').map((i) => [i.value, i.checked]), [['(blank)', true], ['a', false]]);
+    pick('p', 1);
+    pick('p', 0);
+    pick('o', 0);
+    T.click(blankCard.querySelector('[data-decision="accept"]'));
+    await settle();
+    const blankSent = T.called('approve').pop().params.answers;
+    eq('the blank one picked back holds its default; picked over "a" it is sent', blankSent, { o: ['(blank)'] });
+    eq('and Codex gets "" for both', formContent(blank, blankSent).content, { p: '', o: '' });
   }
 
   {
