@@ -493,7 +493,7 @@ final class ChildSpawnRunnerTests {
             Issue.record("expected the stuck fetch's spawn to be refused")
         } catch let refusal as ChildSpawnRefusal {
             #expect(refusal.code == "git")
-            #expect(refusal.message.contains("had no answer after 5s, so it was stopped"))
+            #expect(refusal.message.contains("didn't finish within 5s, so it was stopped"))
         }
         let spawned = try await next.value
         #expect(appState.sessions.contains { $0.id == spawned.sessionID })

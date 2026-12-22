@@ -46,10 +46,10 @@ public actor ChildSpawnFetchGate {
         let limit = limitNanoseconds
         let mine = Task<Result<String, StartWorkIOError>, Never> {
             await previous?.value
-            let first = await Self.bounded(limit, args) { await git(args, clone) }
+            let first = await Self.bounded(limit, args, in: clone) { await git(args, clone) }
             guard case .failure(let error) = first, Self.isRefLockContention(error) else { return first }
             try? await Task.sleep(nanoseconds: delay)
-            return await Self.bounded(limit, args) { await git(args, clone) }
+            return await Self.bounded(limit, args, in: clone) { await git(args, clone) }
         }
         let tail = Task<Void, Never> { _ = await mine.value }
         tails[clone] = tail
@@ -61,8 +61,11 @@ public actor ChildSpawnFetchGate {
     /// `run`'s result, or a failure once `limit` passes, whichever comes
     /// first. Past the limit `run`'s task is cancelled and no longer waited
     /// for, so a run that ignores cancellation can't hold the queue either.
+    /// A killed fetch keeps nothing it had downloaded, so a healthy fetch too
+    /// big for the limit (a clone far behind origin) would meet it on every
+    /// try: the refusal says how to get past it.
     static func bounded(
-        _ limit: UInt64, _ args: [String],
+        _ limit: UInt64, _ args: [String], in clone: String,
         _ run: @escaping @Sendable () async -> Result<String, StartWorkIOError>
     ) async -> Result<String, StartWorkIOError> {
         let once = Once()
@@ -76,9 +79,11 @@ public actor ChildSpawnFetchGate {
                 try? await Task.sleep(nanoseconds: limit)
                 guard !Task.isCancelled else { return }
                 let seconds = max(1, Int((Double(limit) / 1_000_000_000).rounded(.up)))
+                let command = "git " + args.joined(separator: " ")
                 let gaveUp = once.resume(continuation, with: .failure(StartWorkIOError(
-                    "git \(args.joined(separator: " ")) had no answer after \(seconds)s, so it was stopped. "
-                        + "Check the network (or that origin is reachable), then try again.")))
+                    "\(command) didn't finish within \(seconds)s, so it was stopped. Check that origin is "
+                        + "reachable. If it is and the clone is far behind origin, run `\(command)` in \(clone) "
+                        + "yourself, then try again.")))
                 if gaveUp { work.cancel() }
             }
         }

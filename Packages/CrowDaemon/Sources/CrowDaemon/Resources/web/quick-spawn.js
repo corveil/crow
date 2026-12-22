@@ -83,12 +83,15 @@ function quickSpawnRemember(workspace, repo) {
 }
 
 // The workspace the draft starts in: the one it has, else the last one used,
-// else `defaults.managerWorkspace`, else the first.
+// else `defaults.managerWorkspace`, else the first. As with its repo, the
+// draft's workspace stays its workspace when the list lacks it: the picker
+// asks until someone picks (quickSpawnWorkspaceGone).
 function quickSpawnPickWorkspace(d) {
   const list = d.workspaces || [];
   const find = (name) => (name
     ? list.find((w) => w.name.toLowerCase() === String(name).toLowerCase()) || null : null);
-  const keep = find(d.workspace) || find(quickSpawnLast().workspace)
+  if (d.workspace) return find(d.workspace) ? find(d.workspace).name : d.workspace;
+  const keep = find(quickSpawnLast().workspace)
     || (typeof resolveDefaultWorkspace === 'function' ? resolveDefaultWorkspace(d.defaultWorkspace, list) : null)
     || list[0] || null;
   return keep ? keep.name : null;
@@ -129,6 +132,11 @@ function openQuickSpawnDraft(restore) {
   quickSpawnPending = quickSpawnPending.filter((p) => !(p.state === 'failed' && quickSpawnDraftHolds(p)));
   selectBoard(QUICK_SPAWN_BOARD);
   quickSpawnFocus();
+}
+
+// The draft's workspace is one the last workspace list came back without.
+function quickSpawnWorkspaceGone(d) {
+  return !!(d.workspace && d.workspaces && !d.workspaces.some((w) => quickSpawnSameName(w.name, d.workspace)));
 }
 
 // The draft's repo is one the workspace's last listing came back without.
@@ -174,7 +182,7 @@ async function refreshQuickSpawnDraft() {
   }
   d.workspace = quickSpawnPickWorkspace(d);
   quickSpawnRerender();
-  if (d.workspace) await quickSpawnLoadRepos(d.workspace, gen);
+  if (d.workspace && !quickSpawnWorkspaceGone(d)) await quickSpawnLoadRepos(d.workspace, gen);
 }
 
 async function quickSpawnLoadRepos(workspace, gen) {
@@ -324,21 +332,25 @@ function quickSpawnUpdate(card) {
 
   const ws = card.querySelector('.qs-workspace');
   const wsNames = (d.workspaces || []).map((w) => w.name);
-  const wsSig = JSON.stringify(wsNames);
+  const wsGone = quickSpawnWorkspaceGone(d);
+  const wsSig = JSON.stringify([wsNames, wsGone]);
   if (ws.__sig !== wsSig) {
     ws.__sig = wsSig;
     ws.innerHTML = '';
     if (!d.workspaces) ws.appendChild(quickSpawnPlaceholder('Loading…'));
+    else if (wsGone && wsNames.length) ws.appendChild(quickSpawnPlaceholder('Choose a workspace…'));
     for (const name of wsNames) {
       const opt = el('option', null, name);
       opt.value = name;
       ws.appendChild(opt);
     }
   }
-  if (d.workspace && ws.value !== d.workspace) ws.value = d.workspace;
+  if (wsGone) ws.value = '';
+  else if (d.workspace && ws.value !== d.workspace) ws.value = d.workspace;
   ws.disabled = busy || !wsNames.length;
 
-  const entry = d.workspace ? d.repos[d.workspace.toLowerCase()] : null;
+  // A workspace that is gone has no repos to offer.
+  const entry = d.workspace && !wsGone ? d.repos[d.workspace.toLowerCase()] : null;
   const listFailed = !!(entry && entry.error);
   // With no list, the picker still shows the repo a start would go to.
   const repos = (entry && entry.repos) || (listFailed && d.repo ? [{ name: d.repo }] : []);
@@ -349,7 +361,7 @@ function quickSpawnUpdate(card) {
   if (repo.__sig !== repoSig) {
     repo.__sig = repoSig;
     repo.innerHTML = '';
-    if (!entry) repo.appendChild(quickSpawnPlaceholder(d.workspace ? 'Loading…' : '—'));
+    if (!entry) repo.appendChild(quickSpawnPlaceholder(d.workspace && !wsGone ? 'Loading…' : '—'));
     else if (asks && repos.length) repo.appendChild(quickSpawnPlaceholder('Choose a repo…'));
     for (const r of repos) {
       const opt = el('option', null, r.name);
@@ -372,6 +384,8 @@ function quickSpawnUpdate(card) {
   } else if (d.workspaces && !d.workspaces.length) {
     noteText = 'No workspaces are configured. Add one in Settings → Workspaces, and clone a repo in its folder.';
     noteAction = ['Open Settings → Workspaces', () => { if (window.openSettings) window.openSettings('workspaces'); }];
+  } else if (wsGone) {
+    noteText = d.workspace + ' is no longer a configured workspace. Pick a workspace.';
   } else if (entry && entry.error) noteText = entry.error;
   else if (entry && !repos.length) {
     noteText = 'No repos are cloned in ' + d.workspace + (entry.path ? ' (' + entry.path + ')' : '')
@@ -441,7 +455,7 @@ async function quickSpawnSend(opts) {
   if (ta) d.text = ta.value;
   const prompt = d.text;
   if (!prompt.trim()) { quickSpawnFocus(); return; }
-  if (!d.workspace) { d.error = 'Pick a workspace first.'; quickSpawnRerender(); return; }
+  if (!d.workspace || quickSpawnWorkspaceGone(d)) { d.error = 'Pick a workspace first.'; quickSpawnRerender(); return; }
   if (!d.repo || quickSpawnRepoGone(d)) { d.error = 'Pick a repo first.'; quickSpawnRerender(); return; }
 
   const pending = {
@@ -473,14 +487,24 @@ async function quickSpawnSend(opts) {
   } catch (e) {
     failure = e || new Error('spawn-child failed');
   }
-  if (d.busy === pending.id) d.busy = null;
   if (failure) {
+    if (d.busy === pending.id) d.busy = null;
     const message = failure.message || String(failure);
     if (quickSpawnOutcomeUnknown(failure)) quickSpawnLostTouch(pending, message);
     else quickSpawnRefused(pending, message);
     return;
   }
-  await quickSpawnStarted(pending, result, !background);
+  // Still busy until the session opens or the draft is drawn empty: the box
+  // shows the prompt until then, and Enter would read it back and send it
+  // again.
+  try {
+    await quickSpawnStarted(pending, result, !background);
+  } finally {
+    if (d.busy === pending.id) {
+      d.busy = null;
+      quickSpawnRerender();
+    }
+  }
 }
 
 // True when the call ended without crowd's answer, so the spawn may still
@@ -501,8 +525,9 @@ async function quickSpawnStarted(pending, result, open) {
   const id = result && result.session_id;
   quickSpawnPending = quickSpawnPending.filter((p) => p !== pending);
   if (id) quickSpawnOwned.add(id);
-  // Sent: the next "+" opens a fresh draft.
-  if (!pending.background && d.text === pending.prompt) d.text = '';
+  // Sent: the next "+" opens a fresh draft. Not the same prompt meant for
+  // another repo.
+  if (!pending.background && quickSpawnDraftHolds(pending)) d.text = '';
   // The new row is there before the pane moves to it.
   if (typeof refreshSessions === 'function') await refreshSessions();
   if (typeof renderSidebar === 'function') renderSidebar();
@@ -523,7 +548,7 @@ function quickSpawnLostTouch(pending, message) {
   const d = quickSpawnDraft;
   pending.state = 'unknown';
   pending.error = message;
-  if (!pending.background && d.text === pending.prompt) {
+  if (!pending.background && quickSpawnDraftHolds(pending)) {
     d.text = '';
     pending.draftNote = 'Lost touch with crowd before it answered (' + message + '). It may have started '
       + 'anyway: check the sidebar before starting it again.';
@@ -544,7 +569,7 @@ function quickSpawnLate(pending, result, err) {
     // and not sent again started after all, so it leaves the draft.
     if (result && result.session_id) {
       quickSpawnOwned.add(result.session_id);
-      if (!d.busy && d.text === pending.prompt) {
+      if (!d.busy && quickSpawnDraftHolds(pending)) {
         d.text = '';
         d.error = (result.name || 'The session') + ' started after all: it is in the sidebar.';
       }

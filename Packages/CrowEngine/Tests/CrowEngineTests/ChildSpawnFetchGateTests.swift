@@ -32,7 +32,8 @@ struct ChildSpawnFetchGateTests {
             Issue.record("the stuck fetch should fail")
             return
         }
-        #expect(error.description.contains("had no answer after 1s, so it was stopped"))
+        #expect(error.description.contains("didn't finish within 1s, so it was stopped"))
+        #expect(error.description.contains("run `git fetch origin stuck` in /clone yourself"))
         #expect(nextResult == .success("fetched"))
         // Well short of the stuck fetch's twenty seconds.
         #expect(Date().timeIntervalSince(started) < 10)

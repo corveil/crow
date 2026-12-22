@@ -39,7 +39,10 @@ const { loadClientSource } = require('./load-client');
 //     until the draft holds that very start;
 //   - a failed repo listing keeps the draft's repo (the picker shows it),
 //     and while listings lack it the picker asks, however often the draft
-//     reopens, rather than pick another;
+//     reopens, rather than pick another; a workspace gone from the list
+//     likewise;
+//   - Enter can't send a started prompt again while the draft still shows
+//     it, and a late answer clears the draft only when it holds that start;
 //   - in a session's composer, ⌘/Ctrl+Enter still queues.
 const epilogue = `
 ;globalThis.__t = {
@@ -864,6 +867,129 @@ async function closeDialog() {
     answers.filter((r) => !r.done).forEach((r) => r.resolve(answer()));
     await drain();
     server['list-sessions'] = realList;
+  }
+
+  console.log('\nEnter after crowd answers, before the draft is cleared on screen, sends nothing');
+  {
+    const realList = server['list-sessions'];
+    if (T.board !== 'new-session') { plus().click(); await drain(); }
+    calls.length = 0;
+    T.opened.length = 0;
+    choose(repoSel(), 'widgets');
+    await drain();
+    type('Fix the font twice');
+    // crowd answers at once; the list-sessions after it is slow.
+    const list = deferred();
+    server['list-sessions'] = () => list.promise;
+    server['spawn-child'] = () => ({ session_id: 'dup-1', name: 'widgets-fix-font-twice', agent_started: true });
+    key(ta());
+    await drain();
+    check('crowd has answered, and the box still shows the prompt',
+      called('spawn-child').length === 1 && ta().value === 'Fix the font twice');
+    key(ta());
+    key(ta(), { ctrlKey: true });
+    board.querySelector('.qs-send').click();
+    await drain();
+    check('a second Enter, Ctrl+Enter or Start sends nothing', called('spawn-child').length === 1);
+    currentSessions = currentSessions.concat([row('dup-1', { name: 'widgets-fix-font-twice', repo: 'widgets' })]);
+    list.resolve({ sessions: currentSessions, flags: { 'threads.quickSpawn': true } });
+    server['list-sessions'] = realList;
+    await drain();
+    check('then the session opens, and the draft is fresh',
+      T.opened.join() === 'dup-1' && T.draft.text === '' && !T.draft.busy);
+  }
+
+  console.log('\nA workspace gone from the list stays picked until someone picks');
+  {
+    const realWs = server['workspace-list'];
+    const realRepos = server['workspace-repos'];
+    const note = () => board.querySelector('.qs-note');
+    server['workspace-repos'] = (p) => (p.workspace === 'Lab'
+      ? { workspace: 'Lab', path: '/dev/Lab', repos: [{ name: 'api', path: '/dev/Lab/api' }] }
+      : realRepos(p));
+    if (T.board !== 'new-session') { plus().click(); await drain(); }
+    choose(wsSel(), 'Lab');
+    await drain();
+    choose(repoSel(), 'api');
+    type('Lab-only change');
+    calls.length = 0;
+    // Lab is removed; Corveil, the default, has an api clone too.
+    server['workspace-list'] = () => ({ workspaces: [{ id: 'ws-1', name: 'Corveil' }] });
+    for (const which of ['the first', 'the second']) {
+      plus().click();
+      await drain();
+      check(which + ' "+" without Lab asks for a workspace rather than moving the prompt',
+        T.draft.workspace === 'Lab' && wsSel().value === '' && /Choose a workspace/.test(wsSel().textContent)
+        && /Lab is no longer a configured workspace/.test(note().textContent) && repoSel().disabled
+        && ta().value === 'Lab-only change');
+      key(ta());
+      await drain();
+      check('and Enter starts nothing', called('spawn-child').length === 0
+        && errorBox().textContent === 'Pick a workspace first.');
+    }
+    check('nothing asks crowd for a gone workspace\'s repos',
+      !called('workspace-repos').some((c) => c.params.workspace === 'Lab'));
+    server['workspace-list'] = realWs;
+    plus().click();
+    await drain();
+    check('once Lab is back, it and its api are selected again',
+      wsSel().value === 'Lab' && repoSel().value === 'api' && note().hidden);
+    server['workspace-repos'] = realRepos;
+    choose(wsSel(), 'Corveil');
+    await drain();
+    choose(repoSel(), 'widgets');
+    type('');
+  }
+
+  console.log('\nA late answer clears the draft only when it holds that very start');
+  {
+    const lost = () => sidebar.querySelector('.quick-spawn-row.qs-lost');
+    const timedOut = () => {
+      const e = new Error('rpc timeout: spawn-child (no response in 180s)');
+      e.rpcTimeout = true;
+      return e;
+    };
+    let late = null;
+    server['spawn-child'] = (params, opts) => { late = opts && opts.onLate; return Promise.reject(timedOut()); };
+    if (T.board !== 'new-session') { plus().click(); await drain(); }
+    calls.length = 0;
+    T.opened.length = 0;
+
+    // Still pending when it answers late.
+    choose(repoSel(), 'widgets');
+    await drain();
+    type('Ship the logs');
+    key(ta());
+    await drain();
+    check('the widgets start timed out: Lost touch, and the draft empty', !!lost() && ta().value === '');
+    choose(repoSel(), 'api');
+    await drain();
+    type('Ship the logs');
+    late({ session_id: 'late-1', name: 'widgets-' + T.slug('Ship the logs'), agent_started: true }, null);
+    await drain();
+    check('the widgets answer leaves the same prompt typed for api',
+      ta().value === 'Ship the logs' && repoSel().value === 'api' && !lost() && T.opened.length === 0);
+
+    // Its session arrived first, then it answers late.
+    type('');
+    choose(repoSel(), 'widgets');
+    await drain();
+    type('Trim the logs');
+    key(ta());
+    await drain();
+    currentSessions = currentSessions.concat([row('late-2', { name: 'widgets-' + T.slug('Trim the logs'), repo: 'widgets' })]);
+    await T.refreshSessions();
+    check('its session arriving settles it', !lost() && T.pending.length === 0);
+    choose(repoSel(), 'api');
+    await drain();
+    type('Trim the logs');
+    late({ session_id: 'late-2', name: 'widgets-' + T.slug('Trim the logs'), agent_started: true }, null);
+    await drain();
+    check('the widgets answer leaves the api prompt, and says nothing of starting after all',
+      ta().value === 'Trim the logs' && repoSel().value === 'api' && !/started after all/.test(errorBox().textContent));
+    type('');
+    choose(repoSel(), 'widgets');
+    check('nothing but spawn-child was called', neverCalled());
   }
 
   console.log('\nIn a session\'s composer, ⌘/Ctrl+Enter still queues');
