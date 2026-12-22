@@ -199,7 +199,9 @@ public struct DispatchSend: ParsableCommand {
         ticketless work session on that repo (the receiving machine needs the \
         threads.children trial on). --mode defaults from the URL. --autonomy \
         (full-send or full-stop) is for work sessions; a mode the machine \
-        couldn't set comes back as output.autonomy_error. The receiving \
+        couldn't set comes back as output.autonomy_error, and a session whose \
+        agent didn't start or a Manager that didn't get its prompt as \
+        output.start_warning, both printed as a warning. The receiving \
         machine checks the run against its own allowlist (crow machine \
         dispatch enable). Local-only.
         """
@@ -288,8 +290,8 @@ public struct DispatchSend: ParsableCommand {
             if ["completed", "succeeded", "failed", "expired", "cancelled"].contains(status) {
                 var out = queued
                 out["final"] = .object(state)
-                if let problem = state["output"]?.objectValue?["autonomy_error"]?.stringValue {
-                    out["warning"] = .string("the session started without the autonomy you asked for: \(problem)")
+                if let warning = Self.warning(output: state["output"]?.objectValue) {
+                    out["warning"] = .string(warning)
                 }
                 printJSON(out)
                 if status != "completed" && status != "succeeded" { throw ExitCode(1) }
@@ -300,6 +302,18 @@ public struct DispatchSend: ParsableCommand {
         out["final"] = .null
         out["warning"] = .string("still waiting after \(waitSeconds) s: crow dispatch-status \(runID)")
         printJSON(out)
+    }
+
+    /// What a completed run's output says the sender didn't get: an
+    /// autonomy the machine couldn't set, or a session whose agent didn't
+    /// start or didn't get its prompt. Nil when neither.
+    static func warning(output: [String: JSONValue]?) -> String? {
+        var parts: [String] = []
+        if let problem = output?["autonomy_error"]?.stringValue {
+            parts.append("the session started without the autonomy you asked for: \(problem)")
+        }
+        if let problem = output?["start_warning"]?.stringValue { parts.append(problem) }
+        return parts.isEmpty ? nil : parts.joined(separator: "; ")
     }
 }
 

@@ -552,6 +552,71 @@ struct MachineDispatchServiceTests {
 
     // MARK: - Tenancy
 
+    /// Beta, another org's workspace, on gateway B with its own key.
+    func addBeta(_ f: Fixture) {
+        let gatewayB = WorkspaceGateway(
+            baseURL: "https://corveil-b.example", customHeaders: ["x-citadel-api-key": "Bearer \(Self.keyB)"])
+        f.config.value.workspaces.append(WorkspaceInfo(
+            name: "Beta", alwaysInclude: ["beta/app"], uploadSessionLogs: true, gateway: gatewayB))
+    }
+
+    @Test func oneOrgsRunsDontSpendAnotherOrgsHourlyBudgetOrShowInItsRefusal() async throws {
+        // Acme on gateway A and Beta on gateway B, one start an hour each.
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme", "Beta"], kinds: [.work], perHour: 1))
+        addBeta(f)
+        f.recorder.workSession.value = (UUID(), "acme-1")
+        let fromA = queue(f, Self.run(ticketURL: "https://github.com/acme/widgets/issues/1"))
+        f.corveil.onlyAt[fromA] = "corveil.example"
+        await pass(f)
+        #expect(f.corveil.completions[fromA]?["error"] == nil)
+
+        // A spent its hour; B's first run still starts.
+        f.recorder.workSession.value = (UUID(), "beta-1")
+        let fromB = queue(f, Self.run(workspace: "Beta", ticketURL: "https://github.com/beta/app/issues/1"))
+        f.corveil.onlyAt[fromB] = "corveil-b.example"
+        f.advance(15)
+        await pass(f)
+        #expect(f.recorder.methods() == ["work-on-issue", "work-on-issue"])
+        #expect(f.corveil.completions[fromB]?["error"] == nil)
+
+        // B's second is refused, counting B's own start only.
+        let secondB = queue(f, Self.run(workspace: "Beta", ticketURL: "https://github.com/beta/app/issues/2"))
+        f.corveil.onlyAt[secondB] = "corveil-b.example"
+        f.advance(15)
+        await pass(f)
+        let error = try #require(f.corveil.completions[secondB]?["error"] as? String)
+        #expect(error == "refused by this machine (hourly-budget): this machine started or is starting 1 sessions "
+            + "dispatched through this gateway in the last hour (its limit is 1 per gateway)")
+        #expect(f.recorder.methods() == ["work-on-issue", "work-on-issue"])
+    }
+
+    @Test func oneOrgsStartingRunsDontHoldBackAnotherOrgs() async throws {
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme", "Beta"], kinds: [.work], maxConcurrent: 1))
+        addBeta(f)
+        let gate = Gate()
+        f.recorder.gate.value = gate
+        f.recorder.workSession.value = (UUID(), "s")
+        let fromA = queue(f, Self.run(ticketURL: "https://github.com/acme/widgets/issues/1"))
+        f.corveil.onlyAt[fromA] = "corveil.example"
+        await f.service.tick()
+        #expect(f.corveil.claimed == [fromA])
+
+        // A's run is still starting: A's next waits, B's starts.
+        let secondA = queue(f, Self.run(ticketURL: "https://github.com/acme/widgets/issues/2"))
+        f.corveil.onlyAt[secondA] = "corveil.example"
+        let fromB = queue(f, Self.run(workspace: "Beta", ticketURL: "https://github.com/beta/app/issues/1"))
+        f.corveil.onlyAt[fromB] = "corveil-b.example"
+        f.advance(15)
+        await f.service.tick()
+        #expect(f.corveil.claimed == [fromA, fromB])
+        #expect(f.corveil.completions[secondA] == nil)
+        #expect(f.logs.value.contains { $0.contains("run \(secondA) waits (concurrency)") })
+        await gate.release()
+        await f.service.drain()
+    }
+
     @Test func aRunOnlyStartsInAWorkspaceTheGatewayItWasQueuedOnServes() async throws {
         // Acme is on gateway A, Beta on gateway B: another org's gateway and
         // key. A run queued on A that names Beta must not start a session on
@@ -1069,7 +1134,63 @@ struct MachineDispatchServiceTests {
         #expect(f.recorder.findCalls.value == 0)
         let output = try #require(f.corveil.completions[id]?["output"] as? [String: String])
         #expect(output["session_id"] == session.uuidString)
+        #expect(output["start_warning"] == nil)
         #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.state == .completed)
+    }
+
+    // MARK: - A session that isn't working on the run
+
+    static let localWarning = "The session was created, but its agent didn't start: no runtime. "
+        + "Start it with: crow start-agent --session X --prompt-file /Users/someone/Dev/.crow/prompt.md"
+
+    @Test func aChildSessionWhoseAgentDidntStartIsReportedToTheSender() async throws {
+        let f = try ticketlessFixture()
+        let session = UUID()
+        f.recorder.results.value["spawn-child"] = [
+            "session_id": .string(session.uuidString), "name": .string("widgets-fix"),
+            "agent_started": .bool(false), "warning": .string(Self.localWarning),
+        ]
+        let id = queue(f, Self.run(ticketURL: nil, prompt: "Fix the flaky test", repo: "acme/widgets"))
+        await pass(f)
+        let output = try #require(f.corveil.completions[id]?["output"] as? [String: String])
+        #expect(output["session_id"] == session.uuidString)
+        #expect(output["start_warning"] == MachineDispatchService.senderStartWarning(mode: "work"))
+        #expect(output["start_warning"]?.contains("agent didn't start") == true)
+        // The RPC's own text names local paths: it stays on this machine.
+        #expect(output.values.allSatisfy { !$0.contains("/Users/") })
+        let entry = try #require(DispatchLedger(url: f.ledgerURL).entry(id))
+        #expect(entry.state == .completed)
+        #expect(entry.startWarning == Self.localWarning)
+        let shown = MachineDispatchService.entryJSON(entry).objectValue
+        #expect(shown?["start_warning"] == .string(Self.localWarning))
+        #expect(f.logs.value.contains { $0.contains("run \(id): \(Self.localWarning)") })
+    }
+
+    @Test func aManagerThatDidntGetItsPromptIsReportedToTheSender() async throws {
+        let f = try fixture()
+        let session = UUID()
+        f.recorder.results.value["create-manager"] = [
+            "session_id": .string(session.uuidString), "name": .string("mgr"), "seeded": .bool(false),
+            "warning": .string("The Manager launched without its prompt (/Users/someone/brief.md was not written)."),
+        ]
+        let id = queue(f, Self.run(mode: "manager", ticketURL: nil, prompt: "Look into the flaky test"))
+        await pass(f)
+        let output = try #require(f.corveil.completions[id]?["output"] as? [String: String])
+        #expect(output["session_id"] == session.uuidString)
+        #expect(output["start_warning"] == MachineDispatchService.senderStartWarning(mode: "manager"))
+        #expect(output["start_warning"]?.contains("without its prompt") == true)
+        #expect(output.values.allSatisfy { !$0.contains("/Users/") })
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.startWarning?.contains("brief.md") == true)
+    }
+
+    @Test func startWarningReadsOnlyASessionThatIsntWorking() {
+        typealias S = MachineDispatchService
+        #expect(S.startWarning(["session_id": .string("x")]) == nil)
+        #expect(S.startWarning(["agent_started": .bool(true), "warning": .string("base branch fell back")]) == nil)
+        #expect(S.startWarning(["seeded": .bool(true)]) == nil)
+        #expect(S.startWarning(["agent_started": .bool(false)]) == "the session was created, but its agent didn't start")
+        #expect(S.startWarning(["seeded": .bool(false)]) == "the Manager opened without its prompt")
+        #expect(S.startWarning(["seeded": .bool(false), "warning": .string("w")]) == "w")
     }
 
     /// Each ticketless check, as the run that fails it and how the machine is set up.
@@ -1125,6 +1246,58 @@ struct MachineDispatchServiceTests {
         let entry = try #require(DispatchLedger(url: f.ledgerURL).entry(id))
         #expect(entry.state == .completed)
         #expect(entry.autonomyError?.contains("the session is gone") == true)
+        // Kept from the claim, so a restart could set it again.
+        #expect(entry.autonomy == "full-stop")
+    }
+
+    /// What a crowd that stopped mid-run left: a full-stop work run whose
+    /// RPC answered, its session not confirmed yet.
+    func leaveUnconfirmedFullStopRun(_ f: Fixture) throws -> String {
+        let id = UUID().uuidString.lowercased()
+        f.corveil.runs[id] = Self.run(id, autonomy: "full-stop")
+        f.corveil.claimed.insert(id)
+        let destination = MachineHeartbeatService.destinations(in: f.config.value, resolveSecret: { _ in nil }).0[0]
+        try DispatchLedger(url: f.ledgerURL).upsert(DispatchLedgerEntry(
+            runID: id, state: .started, mode: "work", workspace: "Acme",
+            url: "https://github.com/acme/widgets/issues/7", requestedBy: Self.user, source: "interactive",
+            destinationID: destination.id, claimedAt: Self.t0, startedAt: Self.t0, autonomy: "full-stop"))
+        return id
+    }
+
+    /// Whether the session was found already marked with the run (crowd
+    /// stopped after marking it) or found by its issue (before).
+    @Test(arguments: [false, true])
+    func aRestartedCrowdSetsTheRunsAutonomyOnTheSessionItFinds(marked: Bool) async throws {
+        let f = try fixture()
+        let id = try leaveUnconfirmedFullStopRun(f)
+        let session = UUID()
+        if marked {
+            f.recorder.marked.value[session] = id
+        } else {
+            f.recorder.workSession.value = (session, "acme-7")
+        }
+        await pass(f)
+        #expect(f.recorder.methods() == ["set-autonomy"])
+        let params = try #require(f.recorder.params("set-autonomy"))
+        #expect(params["session_id"] == .string(session.uuidString))
+        #expect(params["autonomy"] == .string("stop"))
+        let output = try #require(f.corveil.completions[id]?["output"] as? [String: String])
+        #expect(output["session_id"] == session.uuidString)
+        #expect(output["autonomy_error"] == nil)
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.state == .completed)
+    }
+
+    @Test func aRestartedCrowdThatCantSetTheAutonomyTellsTheSender() async throws {
+        let f = try fixture()
+        let id = try leaveUnconfirmedFullStopRun(f)
+        f.recorder.workSession.value = (UUID(), "acme-7")
+        f.recorder.failures.value["set-autonomy"] = "the session is gone"
+        await pass(f)
+        let output = try #require(f.corveil.completions[id]?["output"] as? [String: String])
+        #expect(output["autonomy_error"] == "couldn't set full-stop on the session: the session is gone")
+        let entry = try #require(DispatchLedger(url: f.ledgerURL).entry(id))
+        #expect(entry.state == .completed)
+        #expect(entry.autonomyError == output["autonomy_error"])
     }
 
     // MARK: - Completing

@@ -38,7 +38,8 @@ and an opt-in on each machine. Both are off by default.
 5. **Completed.** Once the session exists, crowd writes its id into the run
    ledger and onto the session, then completes the run with `{session_id,
    machine_uid, session_name}`, plus `autonomy_error` when the run's merge
-   mode couldn't be set. A session that hasn't appeared 15 minutes after the
+   mode couldn't be set and `start_warning` when the session's agent didn't
+   start or a Manager opened without its prompt. A session that hasn't appeared 15 minutes after the
    claim fails the run. A completion Corveil doesn't answer (a timeout, a
    429 or a 5xx) is sent again, six times over about two minutes while the
    run's lease is renewed, then by the poll every 5 minutes; the ledger
@@ -63,13 +64,18 @@ The opt-in is kept in `machine.json` beside the machine id, not in
 machine to dispatched work. `enable` and `disable` are local-only: a remote
 browser can't turn them on. `disable` keeps the lists for the next `enable`.
 
+Each Corveil gateway (one org's base URL and key) counts against
+`--max-concurrent` and `--per-hour` on its own: one org's runs never hold
+back or refuse another org's, and a refusal's count is that gateway's only.
+With two gateways, the machine can start up to twice each limit.
+
 | Flag | What it allows |
 |---|---|
 | `--workspaces a,b` | The workspaces a run may name. Each must exist here. |
 | `--kinds work,explore,review,manager` | The modes a run may ask for. |
 | `--agents a,b` | The agents a manager run may name. Default: any installed here. |
-| `--max-concurrent N` | Dispatched sessions starting at once (1–10, default 2). A run over it waits for a later poll. |
-| `--per-hour N` | Dispatched sessions started in any hour (1–60, default 6). |
+| `--max-concurrent N` | Dispatched sessions starting at once, per Corveil gateway (1–10, default 2). A run over it waits for a later poll. |
+| `--per-hour N` | Dispatched sessions started in any hour, per Corveil gateway (1–60, default 6). |
 | `--require-approval` | Ask in the Inbox before every run, even your own. |
 
 While the flag is on, the heartbeat also carries `capabilities.dispatch:
@@ -92,14 +98,15 @@ Before claiming, crowd checks every run against this machine's own settings:
 | `url` | The URL doesn't parse, its repository isn't tracked by the run's own workspace, or the session would open in another workspace. `work-on-issue` and `start-review` find the workspace again from the repo (a workspace naming the repo exactly beats one matching it by a glob, then the earlier in the config wins; for a Jira issue, the first workspace tracking its project). If that isn't the run's workspace, the session would run on that workspace's gateway, perhaps another org's, so the run is refused. The URL is rebuilt from its validated parts, as for MCP spawns ([ADR 0019](adr/0019-read-only-mcp-server.md)). |
 | `workspace` (placement) | A work or explore run whose issue `start-work` wouldn't set up in the run's workspace. `start-work` puts an issue in the workspace that claims its repo only when that workspace's folder holds a clone of it (in the folder, or through its worktrees); otherwise in the one workspace whose folder does, whichever org's gateway it is on. crowd works out the placement the same way (`StartWorkPlacement.resolve` over the workspace folders) before claiming, and refuses unless it is the run's workspace. The reason doesn't name the other workspace. |
 | `prompt` | The prompt is too large or carries control characters. |
-| `hourly-budget` | This machine already started, or is starting, its `--per-hour` dispatched sessions in the last hour. A run claimed and still starting counts, so one poll can't start more than the budget allows. |
+| `hourly-budget` | This machine already started, or is starting, `--per-hour` sessions dispatched through the gateway the run was queued on in the last hour. A run claimed and still starting counts, so one poll can't start more than the budget allows. Other gateways' runs don't count. |
 
 A run **pinned** to this machine that fails a check is claimed and completed
 with a non-retryable error naming the check, so the person who sent it sees
 why. A run **routed by workspace** that fails one is left in the queue for
 another of your machines, and logged once. Over the hourly budget or the
 concurrency cap, a routed run waits and is looked at again. Over the
-concurrency cap (`--max-concurrent` sessions still starting), a pinned run
+concurrency cap (`--max-concurrent` sessions from its gateway still
+starting), a pinned run
 waits too, since a start finishes within minutes; over the hourly budget
 it is refused, so the sender learns why instead of waiting up to an hour.
 
@@ -156,8 +163,20 @@ can be the one marked with the run.
 `autonomy` (crow#1817) is passed through: once a work session exists, crowd
 sets its merge mode with `set-autonomy`. If that fails, the run still
 completes with the session (it exists), and the completion's output carries
-`autonomy_error`; `crow dispatch` prints it as a `warning`. The dispatch
+`autonomy_error`; `crow dispatch` prints it as a `warning`. The merge mode
+is kept in the ledger, so a crowd that restarts before the session appears
+sets it on the session it finds, or sends `autonomy_error`. The dispatch
 opt-in's own hourly budget stands in for the MCP spawn rate limit.
+
+`spawn-child` and `create-manager` can return a session whose agent isn't
+working on the run: `agent_started: false` (no SDK runtime, or the agent
+failed to start) or `seeded: false` (the Manager opened without its prompt).
+The run still completes with the session, and the completion's output
+carries `start_warning`, so the sender doesn't take an idle session for work
+in progress; `crow dispatch` prints it as a `warning`. The sender gets a
+fixed sentence; the RPC's own warning, which names local paths and the
+command that starts the agent, stays in the ledger (`start_warning` in `crow
+machine dispatch show`) and in crowd.log.
 
 ## Records
 

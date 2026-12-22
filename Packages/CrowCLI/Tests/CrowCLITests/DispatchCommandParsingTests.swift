@@ -73,3 +73,15 @@ func dispatchRefusesBadArguments(args: [String]) {
     #expect(params["repo"] == .string("acme/widgets"))
     #expect(params["autonomy"] == .string("full-send"))
 }
+
+@Test func aCompletedRunsWarningsArePrinted() {
+    #expect(DispatchSend.warning(output: nil) == nil)
+    #expect(DispatchSend.warning(output: ["session_id": .string("s")]) == nil)
+    #expect(DispatchSend.warning(output: ["autonomy_error": .string("couldn't set full-stop")])
+        == "the session started without the autonomy you asked for: couldn't set full-stop")
+    #expect(DispatchSend.warning(output: ["start_warning": .string("its agent didn't start")])
+        == "its agent didn't start")
+    #expect(DispatchSend.warning(output: [
+        "autonomy_error": .string("couldn't set full-stop"), "start_warning": .string("its agent didn't start"),
+    ]) == "the session started without the autonomy you asked for: couldn't set full-stop; its agent didn't start")
+}

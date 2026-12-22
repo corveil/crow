@@ -335,7 +335,8 @@ actor MachineDispatchService {
         let context = DispatchPolicyContext(
             machineID: machineID, settings: settings, userID: states[d.id]?.userID,
             destinationWorkspaces: d.workspaces, config: config, placement: placement(devRoot, config),
-            installedAgents: installed, startsLastHour: ledger.budgetCount(since: now().addingTimeInterval(-3600)))
+            installedAgents: installed,
+            startsLastHour: ledger.budgetCount(since: now().addingTimeInterval(-3600), destinationID: d.id))
         switch MachineDispatchPolicy.decide(run, context: context) {
         case .skip:
             return
@@ -351,15 +352,23 @@ actor MachineDispatchService {
             log("[dispatch] run \(run.id) waits for approval in the Inbox: \(Self.describe(plan))"
                 + " (source \(run.source ?? "unknown"))")
         case .start(let plan):
-            let inFlight = running.count
+            let inFlight = inFlightCount(destinationID: d.id)
             if inFlight >= settings.maxConcurrent {
                 leaveInQueue(run, destinationID: d.id, check: "concurrency", reason:
-                    "\(inFlight) dispatched session(s) are already starting (the limit is \(settings.maxConcurrent))")
+                    "\(inFlight) session(s) dispatched through this gateway are already starting "
+                        + "(the limit is \(settings.maxConcurrent) per gateway)")
                 return
             }
             leftInQueue[run.id] = nil
             _ = await claimAndStart(run, plan: plan, destination: d, machineID: machineID, approvedBy: nil)
         }
+    }
+
+    /// The runs of one destination (one org's gateway) this crowd is still
+    /// starting or finishing. The concurrency cap counts these only, so one
+    /// org's runs never hold back another org's.
+    private func inFlightCount(destinationID: String) -> Int {
+        running.keys.filter { ledger.entry($0)?.destinationID == destinationID }.count
     }
 
     private func leaveInQueue(_ run: CrowSessionRun, destinationID: String, check: String, reason: String) {
@@ -424,11 +433,8 @@ actor MachineDispatchService {
         guard let claimed = await claim(run, destination: d, machineID: machineID) else {
             return "Corveil refused the claim: see crowd.log"
         }
-        var entry = record(run, destinationID: d.id, state: .starting, error: nil, finished: false)
-        if let approvedBy {
-            entry.approvedBy = approvedBy
-            try? ledger.upsert(entry)
-        }
+        record(run, destinationID: d.id, state: .starting, error: nil, finished: false, approvedBy: approvedBy,
+               autonomy: plan.autonomy)
         log("[dispatch] claimed run \(run.id): \(Self.describe(plan))"
             + (approvedBy.map { ", approved by the \($0)" } ?? ""))
         let task = Task { [weak self] in
@@ -442,14 +448,15 @@ actor MachineDispatchService {
     @discardableResult
     private func record(
         _ run: CrowSessionRun, destinationID: String, state: DispatchLedgerEntry.State, error: String?,
-        finished: Bool
+        finished: Bool, approvedBy: String? = nil, autonomy: SessionAutonomy? = nil
     ) -> DispatchLedgerEntry {
         let at = now()
         let entry = DispatchLedgerEntry(
             runID: run.id, state: state, mode: run.mode, workspace: run.workspace,
             url: run.ticketURL ?? run.prURL, requestedBy: run.requestedBy, source: run.source,
             destinationID: destinationID, claimedAt: at, startedAt: nil, finishedAt: finished ? at : nil,
-            sessionID: nil, sessionName: nil, error: error, approvedBy: nil)
+            sessionID: nil, sessionName: nil, error: error, approvedBy: approvedBy,
+            autonomy: autonomy?.displayName)
         save(entry)
         return entry
     }
@@ -500,11 +507,15 @@ actor MachineDispatchService {
     ) async {
         let lease = keepLease(run.id, destination: d, machineID: machineID, token: token)
         defer { lease.cancel() }
-        var entry = ledger.entry(run.id) ?? record(run, destinationID: d.id, state: .starting, error: nil, finished: false)
+        var entry = ledger.entry(run.id)
+            ?? record(run, destinationID: d.id, state: .starting, error: nil, finished: false,
+                      autonomy: plan.autonomy)
 
         // Delivered again after a session already started for it.
         if let existing = await effects.sessionForRun(run.id) {
-            await finish(&entry, session: existing, destination: d, machineID: machineID, token: token)
+            let autonomyError = await applyAutonomy(plan.autonomy, to: existing.id, runID: run.id)
+            await finish(&entry, session: existing, destination: d, machineID: machineID, token: token,
+                         autonomyError: autonomyError)
             return
         }
 
@@ -519,8 +530,12 @@ actor MachineDispatchService {
         }
         entry.state = .started
         entry.startedAt = now()
+        // Saved with the state, so a crowd that restarts before the run is
+        // completed still sends it.
+        entry.startWarning = Self.startWarning(result)
         save(entry)
         log("[dispatch] started run \(run.id) through \(plan.rpc)")
+        if let warning = entry.startWarning { log("[dispatch] run \(run.id): \(warning)") }
 
         let session: (id: UUID, name: String)?
         if let id = result["session_id"]?.stringValue.flatMap(UUID.init(uuidString:)) {
@@ -537,23 +552,51 @@ actor MachineDispatchService {
             return
         }
         await effects.mark(session.id, run.id, run.requestedBy)
-        var autonomyError: String?
-        if let autonomy = plan.autonomy {
-            do {
-                _ = try await effects.invoke("set-autonomy", [
-                    "session_id": .string(session.id.uuidString), "autonomy": .string(autonomy.rawValue),
-                ])
-            } catch {
-                // The session exists, so the run still completes with it, but
-                // the sender learns the mode it asked for isn't in force.
-                let text = "couldn't set \(autonomy.displayName) on the session: \(Self.message(error))"
-                autonomyError = text
-                entry.error = text
-                log("[dispatch] run \(run.id): \(text) (session \(session.id.uuidString))")
-            }
-        }
+        let autonomyError = await applyAutonomy(plan.autonomy, to: session.id, runID: run.id)
         await finish(&entry, session: session, destination: d, machineID: machineID, token: token,
                      autonomyError: autonomyError)
+    }
+
+    /// Set the run's autonomy on its session. The session exists either way,
+    /// so the run still completes with it; the text returned (nil when set,
+    /// or when none was asked for) goes to the sender as `autonomy_error`,
+    /// so it learns the mode it asked for isn't in force.
+    private func applyAutonomy(_ autonomy: SessionAutonomy?, to sessionID: UUID, runID: String) async -> String? {
+        guard let autonomy else { return nil }
+        do {
+            _ = try await effects.invoke("set-autonomy", [
+                "session_id": .string(sessionID.uuidString), "autonomy": .string(autonomy.rawValue),
+            ])
+            return nil
+        } catch {
+            let text = "couldn't set \(autonomy.displayName) on the session: \(Self.message(error))"
+            log("[dispatch] run \(runID): \(text) (session \(sessionID.uuidString))")
+            return text
+        }
+    }
+
+    /// The start RPC's warning when it returned a session whose agent isn't
+    /// working on the run: `spawn-child` with `agent_started: false`, or
+    /// `create-manager` with `seeded: false`. Nil otherwise.
+    static func startWarning(_ result: [String: JSONValue]) -> String? {
+        let notStarted = result["agent_started"]?.boolValue == false
+        let unseeded = result["seeded"]?.boolValue == false
+        guard notStarted || unseeded else { return nil }
+        if let warning = result["warning"]?.stringValue, !warning.isEmpty { return warning }
+        return notStarted ? "the session was created, but its agent didn't start"
+            : "the Manager opened without its prompt"
+    }
+
+    /// What the sender is told for a ``DispatchLedgerEntry/startWarning``.
+    /// Fixed text: the RPC's own warning names local paths and commands, so
+    /// it stays in this machine's ledger and log.
+    static func senderStartWarning(mode: String?) -> String {
+        if mode == MachineDispatchMode.manager.rawValue {
+            return "the Manager opened without its prompt, so it isn't working on the request; "
+                + "`crow machine dispatch show` on that machine has the reason"
+        }
+        return "the session was created, but its agent didn't start, so nothing is working on it; "
+            + "`crow machine dispatch show` on that machine has the reason and how to start it"
     }
 
     /// Look for the work session `work-on-issue` sets up in `workspace`,
@@ -590,11 +633,16 @@ actor MachineDispatchService {
         entry.sessionName = session.name
         if entry.startedAt == nil { entry.startedAt = now() }
         entry.state = .started
-        save(entry)  // before completing: a redelivery finds it
+        if let autonomyError {
+            entry.autonomyError = autonomyError
+            entry.error = autonomyError
+        }
+        save(entry)  // before completing: a redelivery or a restart finds it
         var output = ["session_id": session.id.uuidString, "machine_uid": machineID, "session_name": session.name]
-        // A failed set-autonomy goes to the sender with the session.
-        if let autonomyError = autonomyError ?? entry.autonomyError { output["autonomy_error"] = autonomyError }
-        entry.autonomyError = output["autonomy_error"]
+        // A failed set-autonomy, or an agent that didn't start, goes to the
+        // sender with the session.
+        if let autonomyError = entry.autonomyError { output["autonomy_error"] = autonomyError }
+        if entry.startWarning != nil { output["start_warning"] = Self.senderStartWarning(mode: entry.mode) }
         let outcome = await deliverCompletion(
             entry.runID, destination: d, machineID: machineID, token: token, output: output, sessionID: session.id)
         running[entry.runID] = nil
@@ -826,8 +874,14 @@ actor MachineDispatchService {
             await finish(&entry, session: (id, name), destination: d, machineID: machineID, token: nil)
             return
         }
+        // Found now, so the previous crowd may have stopped before setting
+        // the run's autonomy: set it again (it's idempotent), or tell the
+        // sender it isn't in force.
+        let autonomy = entry.autonomy.flatMap(SessionAutonomy.init(argument:))
         if let existing = await effects.sessionForRun(entry.runID) {
-            await finish(&entry, session: existing, destination: d, machineID: machineID, token: nil)
+            let autonomyError = await applyAutonomy(autonomy, to: existing.id, runID: entry.runID)
+            await finish(&entry, session: existing, destination: d, machineID: machineID, token: nil,
+                         autonomyError: autonomyError)
             return
         }
         let mode = entry.mode.flatMap(MachineDispatchMode.init(rawValue:))
@@ -836,7 +890,9 @@ actor MachineDispatchService {
            let workspace = entry.workspace,
            let session = await waitForWorkSession(url: canonical, workspace: workspace, since: entry.claimedAt) {
             await effects.mark(session.id, entry.runID, entry.requestedBy)
-            await finish(&entry, session: session, destination: d, machineID: machineID, token: nil)
+            let autonomyError = await applyAutonomy(autonomy, to: session.id, runID: entry.runID)
+            await finish(&entry, session: session, destination: d, machineID: machineID, token: nil,
+                         autonomyError: autonomyError)
             return
         }
         await fail(&entry, "crowd restarted before the session was confirmed", destination: d,
@@ -994,6 +1050,8 @@ actor MachineDispatchService {
             "error": e.error.map(JSONValue.string) ?? .null,
             "approved_by": e.approvedBy.map(JSONValue.string) ?? .null,
             "autonomy_error": e.autonomyError.map(JSONValue.string) ?? .null,
+            "autonomy": e.autonomy.map(JSONValue.string) ?? .null,
+            "start_warning": e.startWarning.map(JSONValue.string) ?? .null,
         ])
     }
 

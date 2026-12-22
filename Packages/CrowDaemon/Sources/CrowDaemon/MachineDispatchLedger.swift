@@ -52,6 +52,13 @@ struct DispatchLedgerEntry: Codable, Sendable, Equatable {
     /// Why the run's autonomy couldn't be set on its session. Sent with the
     /// completion, so the sender learns the mode isn't in force.
     var autonomyError: String? = nil
+    /// The autonomy the run asked for (`full-send`, `full-stop`), so a crowd
+    /// that restarts before the session appears still sets it.
+    var autonomy: String? = nil
+    /// The start RPC's own warning when the session opened but its agent
+    /// didn't start, or a Manager opened without its prompt. Kept here in
+    /// full; the sender gets a fixed `start_warning` without local paths.
+    var startWarning: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case runID = "run_id", state, mode, workspace, url
@@ -60,6 +67,7 @@ struct DispatchLedgerEntry: Codable, Sendable, Equatable {
         case claimedAt = "claimed_at", startedAt = "started_at", finishedAt = "finished_at"
         case sessionID = "session_id", sessionName = "session_name", error
         case approvedBy = "approved_by", autonomyError = "autonomy_error"
+        case autonomy, startWarning = "start_warning"
     }
 }
 
@@ -105,13 +113,19 @@ final class DispatchLedger: @unchecked Sendable {
         return entries().last { $0.runID == id }
     }
 
-    /// What the hourly budget counts: dispatched sessions started at or
-    /// after `since`, plus runs claimed and still starting (their RPC hasn't
-    /// answered, so they have no `startedAt` yet). Without those, every run
-    /// one poll looks at would see the same count and together they could go
-    /// past `--per-hour`.
-    func budgetCount(since: Date) -> Int {
-        entries().filter { $0.state == .starting || ($0.startedAt ?? .distantPast) >= since }.count
+    /// What one destination's hourly budget counts: the sessions dispatched
+    /// through it that started at or after `since`, plus its runs claimed
+    /// and still starting (their RPC hasn't answered, so they have no
+    /// `startedAt` yet). Without those, every run one poll looks at would
+    /// see the same count and together they could go past `--per-hour`.
+    ///
+    /// Only `destinationID`'s entries count: each destination is one org's
+    /// gateway, so one org's runs never use up another org's budget, and a
+    /// refusal's count never shows another org's activity.
+    func budgetCount(since: Date, destinationID: String) -> Int {
+        entries().filter {
+            $0.destinationID == destinationID && ($0.state == .starting || ($0.startedAt ?? .distantPast) >= since)
+        }.count
     }
 
     /// Insert or replace the entry for `entry.runID`, and write the file.

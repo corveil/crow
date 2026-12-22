@@ -108,8 +108,11 @@ struct DispatchPolicyContext: Sendable {
     var placement: DispatchPlacement
     /// The agent kinds installed here.
     var installedAgents: [String]
-    /// Dispatched sessions this machine started in the last hour, plus those
-    /// claimed and still starting (``DispatchLedger/budgetCount(since:)``).
+    /// Sessions dispatched through this run's destination (its org's
+    /// gateway) that started in the last hour, plus its runs claimed and
+    /// still starting (``DispatchLedger/budgetCount(since:destinationID:)``).
+    /// Never another destination's: one org's runs don't spend another's
+    /// budget.
     var startsLastHour: Int
 }
 
@@ -260,11 +263,12 @@ enum MachineDispatchPolicy {
 
         // The hourly budget binds what starts on its own. A run that waits
         // for approval is held by the operator instead, so it is counted
-        // when approved, not refused here.
+        // when approved, not refused here. The count is this gateway's only,
+        // so the reason never shows another org's activity.
         if !plan.needsApproval, context.startsLastHour >= settings.perHour {
             return .refuse(check: "hourly-budget", reason:
-                "this machine started or is starting \(context.startsLastHour) dispatched sessions in the last hour "
-                    + "(its limit is \(settings.perHour))")
+                "this machine started or is starting \(context.startsLastHour) sessions dispatched through this "
+                    + "gateway in the last hour (its limit is \(settings.perHour) per gateway)")
         }
         return plan.needsApproval ? .approve(plan) : .start(plan)
     }

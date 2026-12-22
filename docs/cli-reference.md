@@ -1918,6 +1918,7 @@ crow machine dispatch disable                # keeps the lists for the next enab
 ```
 
 - `enable` takes allowlists: a run for another workspace, mode or agent is refused. A flag left out keeps its value; a workspace must exist on this machine. With a flag off, `enable` saves the settings and answers with a `warning` naming the flag to turn on.
+- `--max-concurrent` and `--per-hour` hold for each Corveil gateway (each org) on its own, so one org's runs never hold back or refuse another org's.
 - `idle_reason` says why nothing is polled: a flag off, or dispatch not enabled.
 - `approve` claims a waiting run and starts it; `decline` fails it with "declined by the operator". The Inbox's Dispatch card does the same.
 
@@ -1946,6 +1947,7 @@ crow dispatch --workspace Acme --repo acme/widgets --prompt "Make the upload tes
 
 - `--host` is a machine id, a label from `crow machines list`, or `auto` (any of your machines with the workspace). `--mode` defaults from the URL (`/pull/` → review, else work); `--prompt` with `--repo` is ticketless work (the receiving machine needs `threads.children` on), and `--prompt` alone a manager run.
 - `--autonomy` is `full-send` or `full-stop`, for work and explore runs only. A mode the machine couldn't set comes back as `final.output.autonomy_error`, and as a `warning`.
+- A session whose agent didn't start, or a Manager that opened without its prompt, comes back as `final.output.start_warning`, and as a `warning`: the session exists but nothing is working on it yet. `crow machine dispatch show` on the receiving machine has the reason in that run's `start_warning`.
 - Prints Corveil's answer (`run_id`, `status`, `target`, `required_caps`, `expires_at`), then waits up to `--wait-seconds` (900) and adds `final`, the run as `crow dispatch-status` shows it. A run that fails exits 1.
 
 #### `crow dispatch-status`
