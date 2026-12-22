@@ -205,8 +205,9 @@ public enum ChildNotice {
     /// What one committed batch of a child's runtime events tells its parent:
     /// a run that completed (only when no request is open after it, `requestOpen`)
     /// or failed, and each request that opened pending, with its id. A turn
-    /// read back from the transcript, an interrupted or cancelled run, and a
-    /// request that opened already answered say nothing.
+    /// read back from the transcript, an interrupted or cancelled run, a
+    /// request that opened already answered, and one answerable only by
+    /// message (``isOpen(_:)``) say nothing.
     public static func events(from runtime: [AgentRuntimeEvent], requestOpen: Bool) -> [ChildNews.Entry] {
         var out: [ChildNews.Entry] = []
         for event in runtime {
@@ -220,7 +221,7 @@ public enum ChildNotice {
                 default:
                     break
                 }
-            case .requestOpened(let request) where request.status == .pending:
+            case .requestOpened(let request) where request.status == .pending && isOpen(request.responseCapability):
                 if request.kind == .userInput {
                     out.append(ChildNews.Entry(event: .question, requestID: request.requestID))
                 } else {
@@ -250,12 +251,49 @@ public enum ChildNotice {
         return false
     }
 
-    /// The requests a batch closed: answered, expired or cancelled. Their
-    /// questions and approvals are no longer news.
+    /// Whether a session's batch leaves it waiting on the answer to a question
+    /// its runner left answerable only by message (true), ends that wait by
+    /// starting a turn (false: the operator's answer is an ordinary message,
+    /// which starts one), or says nothing about it (nil).
+    public static func awaitsAnswer(after runtime: [AgentRuntimeEvent]) -> Bool? {
+        var waits: Bool?
+        for event in runtime {
+            switch event.body {
+            case .requestOpened(let request) where request.status == .pending && !isOpen(request.responseCapability):
+                waits = true
+            case .turnStarted(let turn) where turn.imported != true:
+                waits = false
+            default:
+                continue
+            }
+        }
+        return waits
+    }
+
+    /// The requests a batch closed: answered, expired or cancelled, or left
+    /// answerable only by message. Their questions and approvals are no
+    /// longer news.
     public static func closedRequests(from runtime: [AgentRuntimeEvent]) -> [String] {
         runtime.compactMap { event in
-            if case .requestResolved(let request) = event.body { return request.requestID }
-            return nil
+            switch event.body {
+            case .requestResolved(let request):
+                return request.requestID
+            case .requestOpened(let request) where !isOpen(request.responseCapability):
+                return request.requestID
+            default:
+                return nil
+            }
         }
+    }
+
+    /// Whether a pending request holds its session up: its runner still
+    /// waits on the answer. One answerable only by message is not open in
+    /// this sense, as the router's send check and recovery treat it: its
+    /// runner is gone, the cut run already failed, and the operator answers
+    /// it with an ordinary message, which the event store doesn't record as
+    /// its answer, so it stays pending after it is answered. A summary that
+    /// names no capability counts as open.
+    public static func isOpen(_ capability: AgentRequestResponseCapability?) -> Bool {
+        capability?.type != .message
     }
 }

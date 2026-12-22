@@ -52,7 +52,18 @@ struct ChildNoticeTests {
                 parentSessionID: parent, notifyParent: notify)
     }
 
-    static func fixture(parentRuntime: AgentRuntime = .sdk, requests: Bool = false) -> Fixture {
+    /// The event store as crowd's router reads it.
+    struct StoreRequests: AgentRuntimeRequestSource {
+        let store: AgentEventStore
+        func pendingRequests(session: UUID) async throws -> [AgentRuntimeRequest] {
+            try await store.pendingRequests(session: session)
+        }
+        func tasks(session: UUID, includeEnded: Bool) async throws -> [AgentRuntimeTask] { [] }
+    }
+
+    static func fixture(
+        parentRuntime: AgentRuntime = .sdk, requests: Bool = false, store: AgentEventStore? = nil
+    ) -> Fixture {
         let appState = AppState()
         let parent = Session(name: "parent", kind: .work, agentKind: .claudeCode, agentRuntime: parentRuntime)
         let child = Self.child("api-retry-backoff", parent: parent.id)
@@ -69,7 +80,7 @@ struct ChildNoticeTests {
         let flag = Flag()
         let source = requests ? FakeRequestSource() : nil
         let router = AgentInputRouter(
-            appState: appState, runtime: runtime, requests: source,
+            appState: appState, runtime: runtime, requests: store.map { StoreRequests(store: $0) } ?? source,
             terminal: .init(
                 canSend: { _ in pane.canSend },
                 deliver: { terminal, text in pane.typed.append((terminal.id, text)) },
@@ -91,34 +102,35 @@ struct ChildNoticeTests {
         AgentRuntimeEvent(sessionID: session, at: "2027-01-15T08:00:00.000Z", body: body)
     }
 
-    static func turnEnded(_ session: UUID, _ status: AgentRunStatus = .completed, imported: Bool? = nil)
-        -> AgentRuntimeEvent
-    {
+    static func turnEnded(
+        _ session: UUID, _ status: AgentRunStatus = .completed, imported: Bool? = nil, turn: String? = nil
+    ) -> AgentRuntimeEvent {
         event(session, .turnCompleted(AgentRuntimeTurnCompleted(
-            turnID: "t-\(UUID().uuidString.prefix(6))", status: status,
+            turnID: turn ?? "t-\(UUID().uuidString.prefix(6))", status: status,
             usage: AgentRuntimeTurnUsage(totalInputTokens: 10, outputTokens: 5), durationMs: 1_000,
             imported: imported)))
     }
 
-    static func turnStarted(_ session: UUID, imported: Bool? = nil) -> AgentRuntimeEvent {
+    static func turnStarted(_ session: UUID, imported: Bool? = nil, turn: String? = nil) -> AgentRuntimeEvent {
         event(session, .turnStarted(AgentRuntimeTurnStarted(
-            turnID: "t-\(UUID().uuidString.prefix(6))", status: imported == true ? .completed : .running,
+            turnID: turn ?? "t-\(UUID().uuidString.prefix(6))", status: imported == true ? .completed : .running,
             imported: imported)))
     }
 
     static func request(
-        _ id: String, kind: AgentRequestKind = .command, status: AgentRequestStatus = .pending, tool: String? = "Bash"
+        _ id: String, kind: AgentRequestKind = .command, status: AgentRequestStatus = .pending, tool: String? = "Bash",
+        capability: AgentRequestResponseCapability = .live(supportsFeedback: true)
     ) -> AgentRuntimeRequest {
         AgentRuntimeRequest(
             requestID: id, turnID: "t1", kind: kind, status: status,
-            responseCapability: .live(supportsFeedback: true), createdAt: "2027-01-15T08:00:00Z", toolName: tool)
+            responseCapability: capability, createdAt: "2027-01-15T08:00:00Z", toolName: tool)
     }
 
     static func requestOpened(
         _ session: UUID, id: String, kind: AgentRequestKind = .command, status: AgentRequestStatus = .pending,
-        tool: String? = "Bash"
+        tool: String? = "Bash", capability: AgentRequestResponseCapability = .live(supportsFeedback: true)
     ) -> AgentRuntimeEvent {
-        event(session, .requestOpened(request(id, kind: kind, status: status, tool: tool)))
+        event(session, .requestOpened(request(id, kind: kind, status: status, tool: tool, capability: capability)))
     }
 
     static func requestResolved(_ session: UUID, id: String, kind: AgentRequestKind = .command) -> AgentRuntimeEvent {
@@ -662,6 +674,108 @@ struct ChildNoticeTests {
         await f.controller.deliverWaiting()
         #expect(f.runtime.sent.count == 2)
         #expect(f.runtime.sent.last?.text.contains(": waits on an approval from the operator (Bash).") == true)
+    }
+
+    // MARK: - A question its runner left answerable by message (review of #1906)
+
+    @Test("A question a dead runner left answerable by message neither makes news nor silences the child's runs")
+    func messageOnlyQuestionThroughTheStore() async throws {
+        let events = try AgentEventStore.inMemory()
+        let f = Self.fixture(store: events)
+        f.runtime.attach(f.parent.id, turn: "running")
+        let follower = Task.detached { [controller = f.controller] in
+            await ChildNoticeController.follow(events, controller: controller)
+        }
+        // The follower subscribes when it first runs: a probe child's batch
+        // that lands says it has.
+        let probe = Self.child("probe", parent: f.parent.id)
+        f.appState.sessions.append(probe)
+        for attempt in 1...100 where f.controller.waiting.isEmpty {
+            try await events.append(session: probe.id, events: [AgentEventInput(
+                eventID: "p\(attempt)", event: Self.turnEnded(probe.id))])
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let child = f.child.id
+        func news() -> [ChildNoticeEvent]? {
+            f.controller.waiting[f.parent.id]?.first { $0.childID == child }?.events
+        }
+        func batch(_ name: String, _ list: [AgentRuntimeEvent]) async throws {
+            try await events.append(session: child, events: list.enumerated().map {
+                AgentEventInput(eventID: "\(name)-\($0.offset)", event: $0.element)
+            })
+        }
+        func settle(until expected: [ChildNoticeEvent]?) async throws {
+            for _ in 0..<100 where news() != expected { try await Task.sleep(for: .milliseconds(10)) }
+        }
+
+        try await batch("start", [Self.turnStarted(child, turn: "t1")])
+        try await batch("ask", [Self.requestOpened(child, id: "q1", kind: .userInput, tool: "AskUserQuestion")])
+        try await settle(until: [.question])
+        #expect(news() == [.question])
+
+        // The runner dies: recovery fails the cut turn and leaves the
+        // question answerable by message.
+        try await batch("cut", [
+            Self.turnEnded(child, .failed, turn: "t1"),
+            Self.requestOpened(child, id: "q1", kind: .userInput, tool: "AskUserQuestion", capability: .message),
+        ])
+        try await settle(until: [.runFailed])
+        #expect(news() == [.runFailed], "the run failed; its store can't tell when the question is answered")
+
+        // The operator answers with an ordinary message: the question stays
+        // pending in the store, and the child's run that follows is news.
+        try await batch("answer", [Self.turnStarted(child, turn: "t2")])
+        try await batch("done", [Self.turnEnded(child, turn: "t2")])
+        try await settle(until: [.runEnded])
+        #expect(news() == [.runEnded])
+        #expect(try await events.pendingRequests(session: child).map(\.requestID) == ["q1"])
+
+        f.runtime.attach(f.parent.id)
+        await f.controller.deliverWaiting()
+        let sent = try #require(f.runtime.sent.first)
+        #expect(sent.text.contains("`api-retry-backoff` (\(child.uuidString)): run ended."), "\(sent.text)")
+        #expect(!sent.text.contains("question"))
+        await events.close()
+        await follower.value
+    }
+
+    @Test("At delivery, a question the child's store has only answerable by message is left out")
+    func messageOnlyQuestionAtDelivery() async throws {
+        let f = Self.fixture(requests: true)
+        let store = try #require(f.requests)
+        f.runtime.attach(f.parent.id)
+        f.controller.noteRuntimeEvents(
+            childID: f.child.id, events: [Self.requestOpened(f.child.id, id: "q1", kind: .userInput)], requestOpen: true)
+        store.set(f.child.id, [Self.request("q1", kind: .userInput, capability: .message)])
+        await f.controller.deliverWaiting()
+        #expect(f.runtime.sent.isEmpty)
+        #expect(f.controller.waiting.isEmpty)
+        #expect(ChildNotice.isOpen(.live(supportsFeedback: nil)) && ChildNotice.isOpen(nil))
+        #expect(!ChildNotice.isOpen(.message))
+    }
+
+    @Test("A parent whose runner went away on a question gets the notice after the message that answers it")
+    func parentAwaitsAnswer() async throws {
+        let f = Self.fixture()
+        // No runner: it died, and recovery left its question for a message answer.
+        f.controller.noteRuntimeEvents(childID: f.parent.id, events: [
+            Self.turnEnded(f.parent.id, .failed),
+            Self.requestOpened(f.parent.id, id: "q1", kind: .userInput, capability: .message),
+        ], requestOpen: false)
+        f.controller.notePRFinished(childID: f.child.id, merged: true, prNumber: 12)
+        await f.controller.deliverWaiting()
+        #expect(f.runtime.starts.isEmpty, "no runner started for a turn without the answer")
+        #expect(f.runtime.sent.isEmpty)
+        #expect(f.logs.lines.contains { $0.contains("went away with a question open") })
+
+        // The operator answers with a message: its turn starts the wait's end.
+        _ = try await f.router.deliver(sessionID: f.parent.id, text: "Use Postgres\n", mode: .steer, origin: .operatorSend)
+        f.controller.noteRuntimeEvents(childID: f.parent.id, events: [Self.turnStarted(f.parent.id)], requestOpen: false)
+        f.runtime.attach(f.parent.id)
+        await f.controller.deliverWaiting()
+        #expect(f.runtime.sent.count == 2)
+        #expect(f.runtime.sent.last?.text.contains("PR #12 merged") == true)
+        #expect(ChildNotice.awaitsAnswer(after: [Self.turnEnded(f.parent.id)]) == nil)
     }
 
     // MARK: - The child's latest state (review of #1906)

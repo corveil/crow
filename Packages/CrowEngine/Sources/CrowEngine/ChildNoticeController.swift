@@ -13,7 +13,9 @@ import Foundation
 /// news. A question or an approval stays news while any of its requests is
 /// open: a closed request comes out when its event comes in, and again at
 /// delivery against the child's event store, so a line never says the child
-/// waits on something already answered. A run that ended or failed stops
+/// waits on something already answered. A request left answerable only by
+/// message is not open (``ChildNotice/isOpen(_:)``): it neither makes news
+/// nor keeps a completed run from being news. A run that ended or failed stops
 /// being news once the child starts another turn, when that turn's start
 /// comes in and again at delivery against its runner, so a line never says
 /// the run ended while the child works.
@@ -25,7 +27,9 @@ import Foundation
 ///
 /// - an SDK parent: not stopped since the last message from someone
 ///   (``AppState/agentStoppedAt``: a Stop sticks), no turn running, no
-///   approval or question open, no usage limit in force, and a runner
+///   approval or question open (one its runner left answerable by message
+///   included, until the next turn, which the answer starts), no usage limit
+///   in force, and a runner
 ///   attached or none at all. A runner that is stopped or parked is started
 ///   on the same conversation by the delivery itself, since `childNotice`
 ///   starts a stopped runner. News that comes in while the parent works joins
@@ -66,6 +70,10 @@ public final class ChildNoticeController {
     public private(set) var sending: [UUID: [ChildNews]] = [:]
     /// When each child's last line went to its parent.
     public private(set) var lastLine: [UUID: Date] = [:]
+    /// Sessions whose runner went away with a question open, which only a
+    /// message can answer now, until their next turn starts: the answer is
+    /// that message, and the event store never marks the question answered.
+    private var awaitingAnswer: Set<UUID> = []
     /// The requests each child's notices already named, newest last, so a
     /// request the runner sends again doesn't make news twice.
     private var toldRequests: [UUID: [String]] = [:]
@@ -116,6 +124,10 @@ public final class ChildNoticeController {
     /// A child's committed runtime events. `requestOpen`: a request is still
     /// open after them, so a run that completed says nothing.
     public func noteRuntimeEvents(childID: UUID, events: [AgentRuntimeEvent], requestOpen: Bool) {
+        // Any session's, as a parent's: its question left for a message answer.
+        if let waits = ChildNotice.awaitsAnswer(after: events) {
+            if waits { awaitingAnswer.insert(childID) } else { awaitingAnswer.remove(childID) }
+        }
         for entry in ChildNotice.events(from: events, requestOpen: requestOpen) {
             note(entry, childID: childID)
         }
@@ -199,6 +211,11 @@ public final class ChildNoticeController {
             // Their next message (or another session's, or MCP's) ends that.
             if appState.agentStoppedAt[parentID] != nil {
                 return .hold("it was stopped; the notice waits for its next message")
+            }
+            // Its runner went away on a question: starting it for a notice
+            // would run a turn without the answer.
+            if awaitingAnswer.contains(parentID) {
+                return .hold("its runner went away with a question open; the notice waits for the answer")
             }
             let info = router.runnerInfo(parentID)
             // Stopped or parked: the delivery starts it on the same conversation.
@@ -327,8 +344,8 @@ public final class ChildNoticeController {
         for var child in news {
             if router.runnerInfo(child.childID).turnState == "running" { child.dropRunEnds() }
             if let requests = router.requests, child.entries.contains(where: { !$0.requests.isEmpty }),
-               let open = try? await requests.pendingRequests(session: child.childID) {
-                let openIDs = Set(open.map(\.requestID))
+               let pending = try? await requests.pendingRequests(session: child.childID) {
+                let openIDs = Set(pending.filter { ChildNotice.isOpen($0.responseCapability) }.map(\.requestID))
                 child.dropRequests { !openIDs.contains($0) }
             }
             if !child.entries.isEmpty { out.append(child) }
@@ -457,8 +474,10 @@ public final class ChildNoticeController {
                 }
             }
             guard !events.isEmpty else { continue }
+            let pending = batch.status.pendingRequest
             await controller.noteRuntimeEvents(
-                childID: batch.sessionID, events: events, requestOpen: batch.status.pendingRequest != nil)
+                childID: batch.sessionID, events: events,
+                requestOpen: pending.map { ChildNotice.isOpen($0.responseCapability) } ?? false)
         }
     }
 }
