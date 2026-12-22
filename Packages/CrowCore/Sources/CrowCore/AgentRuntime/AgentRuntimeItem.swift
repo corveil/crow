@@ -269,10 +269,15 @@ public struct AgentRuntimeItem: Sendable, Equatable, Codable {
     /// `tool_call`: the tool's structured result, in the contract's own shape
     /// for the tools whose rows draw from it, and left out for every other
     /// tool and for a result that has none (an error, say). One of:
-    /// - `{"type": "command", "stdout", "stderr", "interrupted"}` (Bash):
-    ///   the command's two streams, kept apart. Image data in stdout reads
-    ///   `[image]`. Left out when it only repeats `output_text` (no stderr,
-    ///   not interrupted), so the output isn't stored twice;
+    /// - `{"type": "command", "stdout", "stderr", "interrupted",
+    ///   "exit_code"?}` (Bash): the command's two streams, kept apart. Image
+    ///   data in stdout reads `[image]`. Left out when it only repeats
+    ///   `output_text` (no stderr, not interrupted), so the output isn't
+    ///   stored twice. `exit_code`: how it exited, when the harness reports
+    ///   it (Codex);
+    /// - `{"type": "command", "exit_code"}`: a command whose streams would
+    ///   only repeat `output_text` (Codex merges them), with its exit code
+    ///   (crow#1873);
     /// - `{"type": "file_change", "change": "create" | "update",
     ///   "file_path", "hunks": [{"old_start", "old_lines", "new_start",
     ///   "new_lines", "lines"}], "staged"?: true, "diff_unavailable"?: true}`

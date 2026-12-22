@@ -653,6 +653,38 @@ text) are checked in the stylesheet, a plain tap sends, and
 `agent-components.js` writes no markup and calls none of `chat.js`'s
 functions.
 
+## `agent-codex.test.js` — a Codex session in the SDK view (crow#1873)
+
+Drives the real SDK view (`agent-view.js`, `agent-tools.js`,
+`agent-requests.js`, `agent-composer.js`, `session-header.js`,
+`runtime-switch.js`) with a fake `subscribeAgentEvents` and a stubbed rpc, by
+replaying the Codex runner's goldens from
+`Packages/CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/codex-*.json`
+(read in place). Coverage, by scenario: `codex-command` — `shell` draws the
+typed command row by its kind, with the command, its working directory, its
+exit code and its output, a nonzero exit reads Failed with exit code 1, and a
+running command streams its output instead of reading as backgrounded.
+`codex-multi-file-edit` — one `apply_patch` row per file: Deleted with what it
+removed, Edited relative to the worktree with its hunk, Created, a move that
+names both paths, and the group's "Edited 3 files +3 −4". `codex-web-search`
+and `codex-mcp-call` — the search with its query, an opened page and a search
+in one, "server · tool" for an MCP call with its arguments and result, a
+dynamic tool's namespace and name, a bare tool's name, and `view_image` as
+Viewed. `codex-subagent` and `codex-plan-update` — `spawn_agent` is a subagent
+row, `wait` keeps the generic row, and the plan fills the Tasks panel.
+Approval cards are built from contract-shaped Codex requests on the goldens'
+items: a Command approval with the command, its directory and Codex's reason,
+no Always allow when it isn't offered, and no decline-with-feedback when the
+request takes none (Send queues); a File change approval with its file and
+diff; an MCP server request with its server and message; a permission's input
+as JSON; no plan card for Codex, while Claude's ExitPlanMode keeps its own.
+Capabilities: without active steering Send queues, with neither steering nor
+queueing nothing is sent mid-turn and Stop stays, and without images as
+content there is no attach button and a pasted image isn't taken. The header
+shows Tokens and Context, never Est. cost, for turns without `cost_usd`, while
+a Claude golden with it keeps Est. cost. The runtime pill follows crowd's
+`runtime_switchable`, falling back to Claude Code only for an older crowd.
+
 ## `composer-focus.test.js` — the session composer keeps focus (crow#1733)
 
 Drives the real `composer-focus.js` with the SDK view and the Chat view, a fake

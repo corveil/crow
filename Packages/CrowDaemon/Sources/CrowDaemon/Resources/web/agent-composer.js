@@ -10,7 +10,10 @@
 //     turn ends in the log only when the runtime reports it.
 //   - Steer or queue: with text in the box while a turn runs, Send steers it
 //     into the turn; ⌘/Ctrl-click or ⌘/Ctrl+Enter queues it. With a request
-//     open it can't steer, so Send queues. Idle, Send starts a turn.
+//     open it can't steer, so Send queues. Idle, Send starts a turn. A
+//     harness that can't steer only queues, and one that can do neither
+//     takes a message once its turn ends (the snapshot's `turns`
+//     capabilities, crow#1873).
 //   - The queue: crowd holds it (`agent_queue` on the session row), so every
 //     browser shows the same one and a reload keeps it. Send now, Edit in the
 //     composer, Remove from queue; "Queue paused" with Send next after a Stop.
@@ -20,6 +23,8 @@
 //   - Attachments: paste, drop or attach; each file uploads to the session's
 //     artifact folder (`POST /artifacts/<session>`, never /rpc; HEIC becomes
 //     JPEG first) and shows as a thumbnail. Send carries the uploaded names.
+//     None for a harness that can't take images (`input`
+//     `images_as_content_blocks: false`).
 //   - The context meter: a ring and "used / max" from the runner's
 //     `usage.updated`; amber from 80 %, red from 90 %.
 //   - The `/` menu of skills and commands: agent-slash.js (crow#1684), which
@@ -33,7 +38,10 @@ const AGENT_STOP_UNRESPONSIVE_MS = 20000;
 const AGENT_STOP_REPEAT_MS = 500;
 const AGENT_METER_WARN = 0.8;
 const AGENT_METER_DANGER = 0.9;
-const AGENT_EFFORT_LABELS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
+// Claude's levels, and Codex's `none` and `minimal` (crow#1873).
+const AGENT_EFFORT_LABELS = {
+  none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max',
+};
 
 // Per session, kept while another session is open: the files in the tray
 // and the options last read.
@@ -162,6 +170,22 @@ function agentComposerRequestPending(view, s) {
   return !!(s.agent_runner && Array.isArray(s.agent_runner.pending_requests) && s.agent_runner.pending_requests.length);
 }
 
+// How a message sent while a turn runs goes in: 'steer', 'queue', or null
+// when the harness takes it only once the turn ends. Steering needs the agent
+// free to take it: with a request open, or asked to (`queue`), it queues.
+function agentComposerRunningMode(view, s, queue) {
+  const steer = agentCan(view, 'turns', 'supports_active_steering');
+  const queues = agentCan(view, 'turns', 'supports_queued_messages');
+  if (queues && (queue || agentComposerRequestPending(view, s) || !steer)) return 'queue';
+  if (steer && !agentComposerRequestPending(view, s)) return 'steer';
+  return null;
+}
+
+// Whether the harness takes attached files: images go to it as content.
+function agentComposerTakesFiles(view) {
+  return agentCan(view, 'input', 'images_as_content_blocks');
+}
+
 // The Stop's phase at `now`, as crowd works it out (AgentStopState): force
 // stopping; unresponsive when the runner said so or 20 s passed; closing
 // from 10 s; else stopping. Null without a stop.
@@ -207,7 +231,9 @@ function agentComposerRender() {
   const stop = agentComposerStop(state, s, running);
   const phase = agentComposerStopPhase(stop, Date.now());
   if (!running && !phase) { state.stop = null; state.forcing = false; }
-  agentComposerRenderButtons(state, view, { running, pending, stop, phase });
+  agentComposerRenderButtons(state, view, { running, pending, stop, phase, row: s });
+  const attach = document.getElementById('agent-attach');
+  if (attach) attach.hidden = !agentComposerTakesFiles(view);
   agentComposerRenderStopBanner(state, phase);
   agentComposerRenderQueue(state, s);
   agentComposerRenderTray(state);
@@ -256,24 +282,28 @@ function agentComposerRenderButtons(state, view, st) {
     send.hidden = false;
   } else {
     const mod = agentComposerIsMac() ? '⌘' : 'Ctrl';
+    const runningMode = st.running ? agentComposerRunningMode(view, st.row, false) : null;
+    const queues = agentCan(view, 'turns', 'supports_queued_messages');
     let label = 'Send';
     let aria = 'Send message';
     let title = '';
-    if (st.running && st.pending) {
+    if (runningMode === 'queue') {
       label = 'Queue';
       aria = 'Queue message';
-      title = 'The agent waits on a request, so this queues until the turn ends';
-    } else if (st.running) {
+      title = st.pending ? 'The agent waits on a request, so this queues until the turn ends'
+        : 'This agent can’t be steered mid-turn, so this queues until the turn ends';
+    } else if (runningMode === 'steer') {
       label = 'Steer';
       aria = 'Steer message';
-      title = 'Click to steer, ' + mod + '-click to queue';
+      title = queues ? 'Click to steer, ' + mod + '-click to queue' : 'Click to steer';
     }
     if (send.textContent !== label) send.textContent = label;
     if (send.getAttribute('aria-label') !== aria) send.setAttribute('aria-label', aria);
     if (title) { if (send.title !== title) send.title = title; } else send.removeAttribute('title');
-    send.dataset.mode = st.running ? (st.pending ? 'queue' : 'steer') : 'start';
-    // While a turn runs and the box is empty, Stop stands where Send was.
-    send.hidden = st.running && !hasContent;
+    send.dataset.mode = st.running ? (runningMode || 'none') : 'start';
+    // While a turn runs and the box is empty, Stop stands where Send was. A
+    // harness that can neither steer nor queue takes nothing until it ends.
+    send.hidden = st.running && (!hasContent || !runningMode);
     send.disabled = !!view.sending || uploading;
   }
 
@@ -666,6 +696,7 @@ function agentComposerMount(root, form, input, send) {
   }, true);
   input.addEventListener('input', () => agentComposerRender());
   input.addEventListener('paste', (e) => {
+    if (!agentComposerTakesFiles(agentView)) return;
     const files = agentComposerClipboardFiles(e.clipboardData);
     if (!files.length) return;
     e.preventDefault();
@@ -674,11 +705,11 @@ function agentComposerMount(root, form, input, send) {
   // A subagent's thread has no composer (crow#1629): a drop there is ignored.
   const inThread = () => typeof agentThreadShown === 'function' && agentThreadShown();
   root.addEventListener('dragover', (e) => {
-    if (inThread()) return;
+    if (inThread() || !agentComposerTakesFiles(agentView)) return;
     if (e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files')) e.preventDefault();
   });
   root.addEventListener('drop', (e) => {
-    if (inThread()) return;
+    if (inThread() || !agentComposerTakesFiles(agentView)) return;
     const files = e.dataTransfer ? [...(e.dataTransfer.files || [])] : [];
     if (!files.length) return;
     e.preventDefault();
@@ -722,7 +753,10 @@ function agentComposerSendParams(view, opts) {
   const params = { command_id: agentComposerNewId() };
   if (agentComposerTurnRunning(view, s)) {
     // Steering needs the agent free to take it: with a request open it queues.
-    params.mode = (opts && opts.queue) || agentComposerRequestPending(view, s) ? 'queue' : 'steer';
+    // A harness that can do neither takes the message once its turn ends.
+    const mode = agentComposerRunningMode(view, s, !!(opts && opts.queue));
+    if (!mode) return { blocked: true };
+    params.mode = mode;
   }
   if (names.length) params.attachments = names;
   return { params, attachments: names };
@@ -973,7 +1007,10 @@ async function agentComposerSetOption(change) {
       effort_default: keep ? !!o.effort_default : true,
       permission_modes: (o.permission_modes || []).filter((m) => m.value !== 'auto' || auto),
     });
-    if (info && Array.isArray(o.permission_modes) && auto && !o.permission_modes.some((m) => m.value === 'auto')) {
+    // Only a harness whose Auto follows the model gets it here: otherwise
+    // crowd's list is the harness's modes (crow#1873).
+    if (info && o.auto_per_model !== false && Array.isArray(o.permission_modes) && auto
+      && !o.permission_modes.some((m) => m.value === 'auto')) {
       held.options.permission_modes = o.permission_modes.concat([{
         value: 'auto', label: 'Auto',
         description: 'Approves routine actions automatically and asks before riskier ones.',

@@ -363,6 +363,11 @@ extension AgentRuntimeContractTests {
         ])
         let good: [AgentRuntimeJSON] = [
             .object(["type": .string("command"), "stdout": .string("ok\n"), "stderr": .string(""), "interrupted": .bool(false)]),
+            // Codex: the exit code, beside the streams of one cut short, or
+            // alone when they would only repeat the output (crow#1873).
+            .object(["type": .string("command"), "stdout": .string("…"), "stderr": .string(""), "interrupted": .bool(true),
+                     "exit_code": .number(130)]),
+            .object(["type": .string("command"), "exit_code": .number(1)]),
             .object(["type": .string("file_change"), "change": .string("update"), "file_path": .string("/w/a"), "hunks": .array([hunk])]),
             .object(["type": .string("file_change"), "change": .string("create"), "file_path": .string("/w/b"), "hunks": .array([])]),
             .object(["type": .string("file_change"), "change": .string("update"), "file_path": .string("/w/a"),
@@ -379,6 +384,9 @@ extension AgentRuntimeContractTests {
         }
         let bad: [AgentRuntimeJSON] = [
             .object(["type": .string("command"), "stdout": .string("ok")]),
+            .object(["type": .string("command"), "stdout": .string("ok"), "exit_code": .number(0)]),
+            .object(["type": .string("command"), "exit_code": .number(1.5)]),
+            .object(["type": .string("command")]),
             .object(["type": .string("file_change"), "change": .string("delete"), "file_path": .string("/w/a"), "hunks": .array([])]),
             .object(["type": .string("file_change"), "change": .string("update"), "file_path": .string("/w/a"),
                      "hunks": .array([]), "originalFile": .string("whole file")]),

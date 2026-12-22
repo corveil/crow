@@ -144,6 +144,9 @@ async function loadInboxSession(sessionId, sig) {
     }
     held.requests = requests;
     held.items = items;
+    // Its harness reads its cards (crow#1873).
+    const status = snap && snap.status;
+    held.harness = status && typeof status.harness === 'string' && status.harness ? status.harness : null;
     inboxForgetSettled(sessionId, new Set(requests.map((r) => r.request_id)));
   }
   inboxChanged();
@@ -225,7 +228,8 @@ function inboxEntries() {
     for (const req of held.requests) {
       if (inboxSettled.has(req.request_id) || (gone && gone.has(req.request_id))) continue;
       if (agentIsQuestion(req) && !inboxQuestionAnswerable(req)) continue;
-      list.push({ session: s, request: req, item: held.items.get(req.item_id) || null, created_at: req.created_at });
+      list.push({ session: s, request: req, item: held.items.get(req.item_id) || null, created_at: req.created_at,
+        harness: held.harness || agentHarnessForSession(s.id) });
     }
   }
   for (const run of inboxDispatchRuns()) {
@@ -489,7 +493,7 @@ function inboxCard(entry) {
   if (req && !agentRequestLive(req)) card.classList.add('not-live');
 
   const head = el('div', 'inbox-card-head');
-  const title = req ? agentRequestTitle(req) : asks ? 'Question' : 'Approval';
+  const title = req ? agentRequestTitle(req, entry.item, entry.harness) : asks ? 'Question' : 'Approval';
   head.appendChild(el('span', 'inbox-kind', title));
   const name = el('button', 'inbox-session', s.name);
   name.type = 'button';
@@ -510,7 +514,7 @@ function inboxCard(entry) {
   } else if (agentIsQuestion(req)) {
     inboxQuestionBody(card, s, req);
   } else {
-    inboxApprovalBody(card, s, req, entry.item);
+    inboxApprovalBody(card, s, req, entry.item, entry.harness);
   }
   return card;
 }
@@ -530,8 +534,8 @@ function inboxPendingBody(entry) {
 }
 
 // The whole request, as its row in the timeline shows it.
-function inboxApprovalBody(card, s, req, item) {
-  card.appendChild(agentRequestDetails(req, item));
+function inboxApprovalBody(card, s, req, item, harness) {
+  card.appendChild(agentRequestDetails(req, item, harness));
   if (!agentRequestLive(req)) {
     card.appendChild(el('div', 'inbox-note',
       'The agent process is gone. Open the session to stop or restart the run.'));
@@ -540,7 +544,7 @@ function inboxApprovalBody(card, s, req, item) {
   }
   card.appendChild(inboxError(req.request_id));
   const actions = agentRequestLive(req)
-    ? agentApprovalActions(req, (id, decision) => respondFromInbox(s.id, id, decision))
+    ? agentApprovalActions(req, (id, decision) => respondFromInbox(s.id, id, decision), harness)
     : el('div', 'agent-request-actions');
   actions.insertBefore(inboxOpenButton(s.id), actions.firstChild);
   const busy = agentResponding.has(req.request_id);

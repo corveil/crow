@@ -362,14 +362,25 @@
       "oneOf": [
         {
           "type": "object",
-          "description": "Bash: the command's stdout and stderr, kept apart.",
+          "description": "Bash: the command's stdout and stderr, kept apart. `exit_code`: how it exited, when the harness reports it (Codex).",
           "required": ["type", "stdout", "stderr", "interrupted"],
           "additionalProperties": false,
           "properties": {
             "type": { "const": "command" },
             "stdout": { "type": "string" },
             "stderr": { "type": "string" },
-            "interrupted": { "type": "boolean" }
+            "interrupted": { "type": "boolean" },
+            "exit_code": { "type": "integer" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "A command whose streams would only repeat output_text (Codex merges them): its exit code alone.",
+          "required": ["type", "exit_code"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "command" },
+            "exit_code": { "type": "integer" }
           }
         },
         {

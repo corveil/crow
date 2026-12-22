@@ -8,12 +8,20 @@
 //     ("Command approval", "File change approval", …), showing the full
 //     request. A bar above the composer repeats the oldest pending one with
 //     its buttons, so it can be answered without scrolling.
+//   - The card is drawn from the request's kind (command, file change, file
+//     read, MCP server request, permission) and the tool call it is about,
+//     read by the session's harness (crow#1873). Claude's cards read its
+//     tools by name, as they did before; any other harness's read the
+//     contract's fields by kind: a command and its directory, a file
+//     change's diff, an MCP server's message, else the input as JSON.
 //   - Buttons: Decline and Approve, and a "…" menu with "Always allow this
 //     session" (only where the request offers it) and Cancel. A plan
-//     (ExitPlanMode) gets Keep planning and Approve. Each click sends a fresh
-//     command id through `approve`; crowd and the runner apply an id once.
+//     (Claude's ExitPlanMode) gets Keep planning and Approve. Each click sends
+//     a fresh command id through `approve`; crowd and the runner apply an id
+//     once.
 //   - While a live approval is pending, sending from the composer declines it
-//     with the text as feedback.
+//     with the text as feedback, unless the request says a decline carries
+//     none (`supports_feedback: false`).
 //   - A question is a panel above the composer, one question at a time; the
 //     composer's text is that question's own answer, and its send button
 //     steps through them. A question whose runner is gone (`message`) is
@@ -49,30 +57,61 @@ const AGENT_REQUEST_TITLES = {
   command: 'Command approval',
   file_change: 'File change approval',
   file_read: 'File read approval',
+  mcp_elicitation: 'MCP server request',
 };
+// Claude's tools whose `permission` requests read as their own kind.
 const AGENT_TOOL_REQUEST_KIND = {
   Bash: 'command',
   Edit: 'file_change', MultiEdit: 'file_change', Write: 'file_change', NotebookEdit: 'file_change',
   Read: 'file_read', Grep: 'file_read', Glob: 'file_read',
 };
+// The request kind a tool call's kind asks as.
+const AGENT_TOOL_KIND_REQUEST = { command: 'command', file_change: 'file_change', file_read: 'file_read', search: 'file_read' };
+
+// Whether the session's harness reads its tools by Claude's names: a session
+// whose harness isn't known yet is Claude's (agent-tools.js agentToolReader).
+function agentRequestIsClaude(harness) {
+  const h = harness === undefined && typeof agentCurrentHarness === 'function' ? agentCurrentHarness() : harness;
+  return !h || h === 'claude';
+}
 
 function agentIsQuestion(req) { return !!req && req.kind === 'user_input'; }
-function agentIsPlan(req) { return !!req && req.tool_name === 'ExitPlanMode'; }
+// A plan to approve: Claude's ExitPlanMode. Codex has no plan request yet
+// (#1639).
+function agentIsPlan(req, harness) {
+  return !!req && req.tool_name === 'ExitPlanMode' && agentRequestIsClaude(harness);
+}
 
-// "Command approval", "File change approval", "File read approval", "Plan
-// approval", else "Tool approval".
-function agentRequestTitle(req) {
+// The kind a request's card draws as: its own, or for a `permission` the
+// kind of the tool call it is about (by Claude's tool names in a Claude
+// session, else by the call's `tool_kind`).
+function agentRequestKind(req, item, harness) {
+  const kind = req && typeof req.kind === 'string' && req.kind ? req.kind : 'permission';
+  if (kind !== 'permission') return kind;
+  if (agentRequestIsClaude(harness)) return AGENT_TOOL_REQUEST_KIND[req.tool_name] || kind;
+  return (item && AGENT_TOOL_KIND_REQUEST[item.tool_kind]) || kind;
+}
+
+// "Command approval", "File change approval", "File read approval", "MCP
+// server request", "Plan approval", else "Tool approval".
+function agentRequestTitle(req, item, harness) {
   if (!req) return 'Tool approval';
   if (agentIsQuestion(req)) return 'Question';
-  if (agentIsPlan(req)) return 'Plan approval';
-  return AGENT_REQUEST_TITLES[req.kind] || AGENT_REQUEST_TITLES[AGENT_TOOL_REQUEST_KIND[req.tool_name]]
-    || 'Tool approval';
+  if (agentIsPlan(req, harness)) return 'Plan approval';
+  return AGENT_REQUEST_TITLES[agentRequestKind(req, item, harness)] || 'Tool approval';
 }
 
 // Whether the runner that asked still waits for the answer.
 function agentRequestLive(req) {
   const cap = req && req.response_capability;
   return !!cap && cap.type === 'live';
+}
+
+// Whether a decline can carry text for the agent: unless the request says it
+// can't.
+function agentRequestTakesFeedback(req) {
+  const cap = req && req.response_capability;
+  return !(cap && cap.supports_feedback === false);
 }
 
 // The decisions to offer. Left out, a request offers accept and decline.
@@ -129,11 +168,12 @@ function agentActiveQuestion(view) {
 }
 
 // What the composer does now: decline the oldest live approval with
-// feedback, answer the open question, or send a message.
+// feedback (when a decline can carry it), answer the open question, or send
+// a message.
 function agentComposerState(view) {
   if (!view) return { mode: 'message' };
   const live = agentPendingApprovals(view).filter(agentRequestLive);
-  if (live.length) return { mode: 'approval', request: live[0] };
+  if (live.length && agentRequestTakesFeedback(live[0])) return { mode: 'approval', request: live[0] };
   const q = agentActiveQuestion(view);
   if (q) return { mode: 'question', request: q };
   return { mode: 'message' };
@@ -244,20 +284,29 @@ function agentRequestEntries(view, entries) {
   });
 }
 
-// One line of what a request asks to do.
-function agentRequestSummary(req, item) {
+// One line of what a request asks to do. `harness` as for agentToolReader.
+function agentRequestSummary(req, item, harness) {
   const input = item && item.input && typeof item.input === 'object' ? item.input : {};
   const name = (req && req.tool_name) || (item && item.tool_name) || '';
   let text = '';
-  switch (name) {
-    case 'Bash': text = input.command; break;
-    case 'Edit': case 'MultiEdit': case 'Write': case 'Read': text = input.file_path; break;
-    case 'NotebookEdit': text = input.notebook_path; break;
-    case 'Grep': case 'Glob': text = input.pattern; break;
-    case 'WebFetch': text = input.url; break;
-    case 'WebSearch': text = input.query; break;
-    case 'ExitPlanMode': text = 'The plan is ready'; break;
-    default: text = name;
+  if (agentRequestIsClaude(harness)) {
+    switch (name) {
+      case 'Bash': text = input.command; break;
+      case 'Edit': case 'MultiEdit': case 'Write': case 'Read': text = input.file_path; break;
+      case 'NotebookEdit': text = input.notebook_path; break;
+      case 'Grep': case 'Glob': text = input.pattern; break;
+      case 'WebFetch': text = input.url; break;
+      case 'WebSearch': text = input.query; break;
+      case 'ExitPlanMode': text = 'The plan is ready'; break;
+      default: text = name;
+    }
+  } else {
+    switch (agentRequestKind(req, item, harness)) {
+      case 'command': text = input.command; break;
+      case 'file_change': case 'file_read': text = input.file_path || input.path; break;
+      case 'mcp_elicitation': text = (req && req.reason) || name; break;
+      default: text = input.command || input.file_path || input.url || input.query || name;
+    }
   }
   text = String(text || name || '').replace(/\s+/g, ' ').trim();
   return text.length > 160 ? text.slice(0, 159) + '…' : text;
@@ -278,13 +327,16 @@ function agentRequestCode(label, text) {
 }
 
 // The full request: the command and its description, the file and its
-// proposed text, the URL, the plan, or the input as indented JSON.
-function agentRequestDetails(req, item) {
+// proposed text, the URL, the plan, or the input as indented JSON. A
+// session whose harness isn't Claude reads the request's kind and the
+// contract's fields instead (agentRequestDetailsByKind). `harness` as for
+// agentToolReader.
+function agentRequestDetails(req, item, harness) {
   const body = el('div', 'agent-request-body');
   const input = item && item.input && typeof item.input === 'object' ? item.input : {};
   const name = (req && req.tool_name) || (item && item.tool_name) || '';
   const has = (k) => input[k] != null && input[k] !== '';
-  switch (name) {
+  switch (agentRequestIsClaude(harness) ? name : null) {
     case 'Bash':
       body.appendChild(agentRequestCode(null, input.command || ''));
       if (has('description')) body.appendChild(el('div', 'agent-request-desc', input.description));
@@ -336,20 +388,66 @@ function agentRequestDetails(req, item) {
       body.appendChild(plan);
       break;
     }
-    default: {
-      let json = '';
-      try { json = JSON.stringify(input, null, 2); } catch (_) { json = ''; }
-      if (json && json !== '{}') body.appendChild(agentRequestCode(null, json));
-    }
+    case null:
+      agentRequestDetailsByKind(body, req, item, harness);
+      break;
+    default:
+      agentRequestJson(body, input);
   }
   if (item && item.input_truncated) body.appendChild(el('div', 'agent-call-note', 'The input was cut short.'));
   if (req && req.blocked_path) body.appendChild(agentRequestField('Outside the allowed folders', req.blocked_path, true));
-  // Claude's reason, when it says more than the description already does.
+  // The harness's reason, when it says more than the description already
+  // does.
   const reason = req && typeof req.reason === 'string' ? req.reason.trim() : '';
-  if (reason && reason !== String(input.description || '').trim() && reason !== agentRequestTitle(req)) {
+  if (reason && reason !== String(input.description || '').trim() && reason !== agentRequestTitle(req, item, harness)) {
     body.appendChild(el('div', 'agent-request-reason', reason));
   }
   return body;
+}
+
+function agentRequestJson(body, input) {
+  let json = '';
+  try { json = JSON.stringify(input, null, 2); } catch (_) { json = ''; }
+  if (json && json !== '{}') body.appendChild(agentRequestCode(null, json));
+}
+
+// A request from a harness that isn't Claude, by its kind: a command with
+// its working directory, a file change with its diff (the call's result
+// holds it before the change is made), a file read, an MCP server's request
+// (its message is the reason, below), else the call's input as JSON.
+function agentRequestDetailsByKind(body, req, item, harness) {
+  const input = item && item.input && typeof item.input === 'object' ? item.input : {};
+  const str = (v) => (typeof v === 'string' ? v : '');
+  switch (agentRequestKind(req, item, harness)) {
+    case 'command': {
+      body.appendChild(agentRequestCode(null, str(input.command)));
+      if (str(input.cwd)) body.appendChild(agentRequestField('Directory', input.cwd, true));
+      return;
+    }
+    case 'file_change': {
+      const diff = item && typeof agentFileDiff === 'function' ? agentFileDiff(item, harness) : null;
+      const path = (diff && diff.path) || str(input.file_path);
+      if (diff && diff.movedFrom) body.appendChild(agentRequestField('Move', diff.movedFrom, true));
+      if (path) body.appendChild(agentRequestField(diff && diff.movedFrom ? 'To' : 'File', path, true));
+      if (diff && diff.change === 'create') body.appendChild(agentRequestField('Change', 'Create the file'));
+      else if (diff && diff.change === 'delete') body.appendChild(agentRequestField('Change', 'Delete the file'));
+      if (diff && diff.hunks.length) body.appendChild(agentDiffNode(diff, null));
+      else if (!diff || diff.unavailable) agentRequestJson(body, input);
+      return;
+    }
+    case 'file_read':
+      if (str(input.file_path) || str(input.path)) {
+        body.appendChild(agentRequestField('File', str(input.file_path) || str(input.path), true));
+      }
+      return;
+    case 'mcp_elicitation': {
+      const server = (req && req.tool_name) || (item && item.tool_name) || '';
+      if (server) body.appendChild(agentRequestField('Server', server, true));
+      return;
+    }
+    default:
+      agentRequestJson(body, input);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -372,11 +470,12 @@ function agentDecisionButton(req, decision, label, className, respond) {
 }
 
 // Decline and Approve, Approve filled, and a "…" menu with the rest. A plan
-// gets Keep planning and Approve. `respond` as for agentDecisionButton.
-function agentApprovalActions(req, respond) {
+// gets Keep planning and Approve. `respond` as for agentDecisionButton;
+// `harness` as for agentToolReader.
+function agentApprovalActions(req, respond, harness) {
   const actions = el('div', 'agent-request-actions');
   const offered = agentOfferedDecisions(req);
-  if (agentIsPlan(req)) {
+  if (agentIsPlan(req, harness)) {
     actions.appendChild(agentDecisionButton(req, 'decline', 'Keep planning', 'secondary', respond));
     actions.appendChild(agentDecisionButton(req, 'accept', 'Approve', 'primary', respond));
     return actions;
@@ -485,9 +584,9 @@ function agentApprovalCard(req, item, inBar) {
     + (agentRequestLive(req) ? '' : ' not-live') + (inBar ? ' in-bar' : ''));
   card.dataset.request = req.request_id;
   card.setAttribute('role', 'group');
-  card.setAttribute('aria-label', agentRequestTitle(req));
+  card.setAttribute('aria-label', agentRequestTitle(req, item));
   const head = el('div', 'agent-request-head');
-  head.appendChild(el('span', 'agent-request-title', agentRequestTitle(req)));
+  head.appendChild(el('span', 'agent-request-title', agentRequestTitle(req, item)));
   const state = el('span', 'agent-request-state', agentRequestStateText(req));
   head.appendChild(state);
   card.appendChild(head);
@@ -508,7 +607,7 @@ function agentRequestDoneRow(row, ctx, outcome) {
   const d = agentDetails('agent-row agent-request-done', ctx);
   d.dataset.itemId = row.item.item_id;
   const sum = el('summary', 'agent-row-summary');
-  sum.appendChild(el('span', 'agent-row-label', agentRequestTitle(req)));
+  sum.appendChild(el('span', 'agent-row-label', agentRequestTitle(req, tool)));
   const summary = agentIsQuestion(req) ? '' : agentRequestSummary(req, tool);
   if (summary) sum.appendChild(el('span', 'agent-row-preview', summary));
   if (outcome) {
@@ -607,7 +706,7 @@ function renderAgentRequestBar(view, bar) {
   const card = el('div', 'agent-request agent-request-compact' + (agentRequestLive(req) ? '' : ' not-live'));
   card.dataset.request = req.request_id;
   const head = el('div', 'agent-request-head');
-  head.appendChild(el('span', 'agent-request-title', agentRequestTitle(req)));
+  head.appendChild(el('span', 'agent-request-title', agentRequestTitle(req, item)));
   if (approvals.length > 1) head.appendChild(el('span', 'agent-request-count', '1 of ' + approvals.length));
   if (from) head.appendChild(el('span', 'agent-request-from', from));
   const summary = agentRequestSummary(req, item);

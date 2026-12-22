@@ -53,6 +53,11 @@
 //     snapshot's status row, set `view.suggestion`; a new turn, a
 //     `session.started` or a send clears it. agent-suggestion.js shows it in
 //     the empty composer and puts it in the box when taken.
+//   - The harness (crow#1873): the snapshot's status row and each
+//     `session.started` name the session's harness (`claude`, `codex`) and
+//     what it can do (`capabilities`). Tool rows and cards read each call
+//     through that harness's reader (agent-tools.js), and the composer hides
+//     a control the capabilities say the harness lacks (`agentCan`).
 
 function sessionUsesAgentView(s) {
   return !!s && s.agent_runtime === 'sdk';
@@ -153,7 +158,82 @@ function newAgentViewState(sessionId) {
     // The suggested next message ({ text, turn_id }), until a turn starts
     // (crow#1734, agent-suggestion.js).
     suggestion: null,
+    // The harness behind the conversation and what it can do (crow#1873),
+    // from the snapshot's status row and each `session.started`. Null until
+    // a runner has started the conversation.
+    harness: null,
+    capabilities: null,
   };
+}
+
+// ---------------------------------------------------------------------------
+// The harness (crow#1873)
+// ---------------------------------------------------------------------------
+
+// The harness each agent kind runs on the SDK runtime, for a session whose
+// own harness the view hasn't heard yet (the Inbox, a session not open).
+const AGENT_HARNESS_OF_KIND = { 'claude-code': 'claude', codex: 'codex' };
+
+// Takes the harness and capabilities a snapshot's status row or a
+// `session.started` names. Returns whether either changed.
+function agentSetHarness(view, from) {
+  if (!view || !from || typeof from !== 'object') return false;
+  const harness = typeof from.harness === 'string' && from.harness ? from.harness : null;
+  const caps = from.capabilities && typeof from.capabilities === 'object' ? from.capabilities : null;
+  if (!harness && !caps) return false;
+  const changed = (harness && harness !== view.harness)
+    || (caps && JSON.stringify(caps) !== JSON.stringify(view.capabilities));
+  if (harness) view.harness = harness;
+  if (caps) view.capabilities = caps;
+  return !!changed;
+}
+
+// The harness of a session: the open view's, once it has heard it, else the
+// one its agent kind runs on. Null for a session the view can't place.
+function agentHarnessForSession(sessionId) {
+  if (agentView && agentView.sessionId === sessionId && agentView.harness) return agentView.harness;
+  const s = typeof sessions !== 'undefined' && Array.isArray(sessions) ? sessions.find((x) => x.id === sessionId) : null;
+  return (s && AGENT_HARNESS_OF_KIND[s.agent_kind]) || null;
+}
+
+// Whether the session's harness does `flag` of its `group` of capabilities
+// (`agentCan(view, 'turns', 'supports_active_steering')`). Only an explicit
+// false says no: before a runner has started the conversation, and from a
+// crowd older than crow#1868, every control shows, as it did.
+function agentCan(view, group, flag) {
+  const caps = view && view.capabilities;
+  const g = caps && typeof caps[group] === 'object' ? caps[group] : null;
+  return !(g && g[flag] === false);
+}
+
+// The open SDK session's runtime usage, for the header (session-header.js):
+// { tokens, context: { used_tokens, window_tokens } | null, costReported,
+// costMissing }. `costReported`: a turn carried `cost_usd`. `costMissing`: a
+// turn completed with usage and no `cost_usd`, as Codex's do (one stopped or
+// failed can lack it from Claude too, so only `completed` counts). Null
+// unless the view is open on the session and synced.
+function agentSessionUsage(sessionId) {
+  const view = agentView;
+  if (!view || view.sessionId !== sessionId || !view.synced) return null;
+  let tokens = 0;
+  let costReported = false;
+  let costMissing = false;
+  for (const t of view.turns.values()) {
+    const u = t && t.usage;
+    if (u && typeof u === 'object') {
+      tokens += (Number(u.total_input_tokens) || 0) + (Number(u.output_tokens) || 0);
+    }
+    if (typeof t.cost_usd === 'number') costReported = true;
+    else if (u && !t.imported && t.status === 'completed') costMissing = true;
+  }
+  const s = sessions.find((x) => x.id === sessionId) || {};
+  const held = typeof agentComposerOpenState !== 'undefined' && agentComposerOpenState
+    && agentComposerOpenState.sessionId === sessionId ? agentComposerOpenState.usage : null;
+  const ctx = held || (s.agent_runner && s.agent_runner.context) || null;
+  const context = ctx && typeof ctx.used_tokens === 'number'
+    ? { used_tokens: ctx.used_tokens, window_tokens: typeof ctx.window_tokens === 'number' ? ctx.window_tokens : null }
+    : null;
+  return { tokens, context, costReported, costMissing };
 }
 
 function agentViewOpen() {
@@ -341,6 +421,10 @@ function agentTurnFromRow(t) {
     started_at: t.started_at || null, ended_at: t.ended_at || null,
     duration_ms: typeof t.duration_ms === 'number' ? t.duration_ms : null, failure: t.failure || null,
     imported: t.imported === true, cause: t.cause || null,
+    // What the turn used, and its cost when the harness reports one: the
+    // header's tokens and cost read them (crow#1873).
+    usage: t.usage && typeof t.usage === 'object' ? t.usage : null,
+    cost_usd: typeof t.cost_usd === 'number' ? t.cost_usd : null,
   };
 }
 
@@ -451,6 +535,9 @@ function agentOnSnapshot(view, snapshot) {
     const req = r && r.request ? r.request : r;
     if (req && req.request_id) view.requests.set(req.request_id, req);
   }
+  // The harness and its capabilities, from the latest session.started
+  // (crow#1868), even once that event is pruned.
+  agentSetHarness(view, snap.status);
   // crowd keeps the latest suggestion on the status row (crow#1734).
   view.suggestion = typeof agentSuggestionOf === 'function'
     ? agentSuggestionOf(snap.status && snap.status.prompt_suggestion) : null;
@@ -477,13 +564,17 @@ function agentOnEvent(view, event, stream) {
       if (held) agentUpsertItem(view, held, event.session_seq);
       break;
     }
-    case 'session.started':
+    case 'session.started': {
       // Paths in tool rows read relative to it (agent-tools.js).
       if (typeof p.cwd === 'string' && p.cwd) view.cwd = p.cwd;
+      // The harness and what it can do: rows, cards and controls follow it
+      // (crow#1873).
+      const harness = agentSetHarness(view, p);
       // A runner starting the conversation again, or a new one (`/clear`).
-      if (!view.suggestion) return;
+      if (!view.suggestion && !harness) return;
       view.suggestion = null;
       break;
+    }
     case 'turn.started':
       // An earlier turn read back from the transcript (crow#1686) starts
       // already over: it folds like any finished turn and never reads working.
@@ -503,6 +594,8 @@ function agentOnEvent(view, event, stream) {
       const patch = {
         status: p.status || 'completed', ended_at: event.at || null,
         duration_ms: typeof p.duration_ms === 'number' ? p.duration_ms : null, failure: p.failure || null,
+        usage: p.usage && typeof p.usage === 'object' ? p.usage : null,
+        cost_usd: typeof p.cost_usd === 'number' ? p.cost_usd : null,
       };
       if (p.cause) patch.cause = p.cause;
       agentSetTurn(view, p.turn_id, patch);
@@ -809,7 +902,7 @@ function agentReconcile(container, rows, view, prefix, seen) {
     const key = prefix + row.key;
     seen.add(key);
     const held = view.nodes.get(key);
-    const sig = agentRowSig(row) + '|' + (view.root || '');
+    const sig = agentRowSig(row) + '|' + (view.root || '') + '|' + (view.harness || '');
     let node;
     if (held && held.type === row.type && held.sig === sig) {
       node = held.node;
@@ -837,6 +930,8 @@ function agentRenderCtx(view, key, previous) {
     key,
     previous,
     root: view.root || null,
+    // Rows read each call through this harness's reader (agent-tools.js).
+    harness: view.harness || null,
     isOpen: (k) => view.open.has(k),
     setOpen: (k, open) => { if (open) view.open.add(k); else view.open.delete(k); },
   };

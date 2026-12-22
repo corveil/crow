@@ -336,10 +336,23 @@ function buildHeader(root, s) {
 // A Manager never ends, so its numbers are week-to-date — the same row as the
 // Scorecard's Manager Usage card — and carry `weekStartMillis`, which earns the
 // strip a `This week` label so it isn't read as a lifetime total (CROW-1439).
+//
+// An SDK session whose harness reports no cost (Codex's turns carry usage but
+// no `cost_usd`, crow#1873) shows no "Est. cost": its tokens, from its turns
+// when there's no analytics, and its context window, as the composer's meter
+// reads it (agent-view.js agentSessionUsage).
 function renderSessionAnalyticsStrip(s, root) {
   const a = liveFor(s.id).analytics;
-  if (!a) return;
+  const usage = typeof agentSessionUsage === 'function' ? agentSessionUsage(s.id) : null;
+  const noCost = !!usage && usage.costMissing && !usage.costReported;
+  if (!a && !noCost) return;
   const strip = el('div', 'analytics-strip');
+  if (!a) {
+    strip.appendChild(statChipEl('Tokens', fmtCount(usage.tokens)));
+    appendContextChip(strip, usage.context);
+    root.appendChild(strip);
+    return;
+  }
   if (a.weekStartMillis != null) {
     const label = el('span', 'analytics-window', 'This week');
     label.title = 'Week of ' + new Date(a.weekStartMillis).toLocaleDateString()
@@ -347,8 +360,9 @@ function renderSessionAnalyticsStrip(s, root) {
     strip.appendChild(label);
   }
   // An API-list-price estimate, not a bill (CROW-1440) — see COST_ESTIMATE_LABEL.
-  strip.appendChild(statChipEl(COST_ESTIMATE_LABEL, fmtCost(a.totalCost), COST_ESTIMATE_TOOLTIP));
+  if (!noCost) strip.appendChild(statChipEl(COST_ESTIMATE_LABEL, fmtCost(a.totalCost), COST_ESTIMATE_TOOLTIP));
   strip.appendChild(statChipEl('Tokens', fmtCount(a.totalTokens)));
+  if (noCost) appendContextChip(strip, usage.context);
   strip.appendChild(statChipEl('Tools', String(a.toolCallCount)));
   strip.appendChild(statChipEl('Active', fmtTime(a.activeTimeSeconds)));
   if (a.wallClockDurationSeconds != null) {
@@ -366,6 +380,13 @@ function renderSessionAnalyticsStrip(s, root) {
     strip.appendChild(chip);
   }
   root.appendChild(strip);
+}
+
+// "Context 12.3K / 258.4K": the window the conversation fills, when known.
+function appendContextChip(strip, context) {
+  if (!context || typeof context.used_tokens !== 'number') return;
+  const value = fmtCount(context.used_tokens) + (context.window_tokens ? ' / ' + fmtCount(context.window_tokens) : '');
+  strip.appendChild(statChipEl('Context', value));
 }
 
 // Inline PR status, mirroring the desktop PRStatusDetail. Same glyph/color

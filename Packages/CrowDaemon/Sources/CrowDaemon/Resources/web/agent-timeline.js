@@ -310,12 +310,22 @@ function agentToolAction(item) {
         object: parts[0] + ': ' + parts.slice(1).join('__') };
     }
   }
+  // Any other harness's tools (Codex's `shell`, `apply_patch`, `web_search`,
+  // `view_image`, crow#1873), by kind, from the contract's input fields.
   switch (kind) {
-    case 'command': return { key: 'command', present: 'Running', past: 'Ran', base: 'Run', object: 'a command' };
-    case 'file_change': return file(EDIT, input.file_path);
-    case 'file_read': return file(READ, input.file_path);
+    case 'command':
+      return { key: 'command', present: 'Running', past: 'Ran', base: 'Run',
+        object: agentProgramName(input.command) || 'a command' };
+    case 'file_change': return file(held ? HELD : EDIT, input.file_path);
+    case 'file_read': return file(READ, input.file_path || input.path);
     case 'search': return { key: 'search', present: 'Searching', past: 'Searched', base: 'Search', object: '' };
-    case 'web': return { key: 'web', present: 'Searching', past: 'Searched', base: 'Search', object: 'the web' };
+    case 'web': {
+      let host = null;
+      try { host = input.url ? new URL(String(input.url)).host || null : null; } catch (_) { host = null; }
+      return host
+        ? { key: 'web', present: 'Opening', past: 'Opened', base: 'Open', object: host }
+        : { key: 'web', present: 'Searching', past: 'Searched', base: 'Search', object: 'the web' };
+    }
     case 'mcp': return { key: 'mcp', present: 'Calling', past: 'Called', base: 'Call', object: name || 'a tool' };
     case 'task': return { key: 'task', present: 'Running', past: 'Ran', base: 'Run', object: 'a subagent' };
     case 'question': return { key: 'question', present: 'Asking', past: 'Asked', base: 'Ask', object: 'a question' };
