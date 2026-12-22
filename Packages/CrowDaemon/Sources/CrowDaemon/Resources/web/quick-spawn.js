@@ -96,14 +96,15 @@ function quickSpawnPickWorkspace(d) {
 
 // The repo preselected: the one the draft has, else the last one used in
 // this workspace, else the only one. With several and none used yet, none:
-// the picker asks.
+// the picker asks. It asks too when the list no longer has the draft's repo:
+// a prompt never moves to another repo unasked.
 function quickSpawnPickRepo(d) {
   const entry = d.workspace ? d.repos[d.workspace.toLowerCase()] : null;
   const repos = (entry && entry.repos) || [];
   const has = (name) => (name ? repos.find((r) => r.name.toLowerCase() === String(name).toLowerCase()) : null);
+  if (d.repo) return has(d.repo) ? has(d.repo).name : null;
   const lastRepos = quickSpawnLast().repos || {};
-  const keep = has(d.repo) || has(lastRepos[(d.workspace || '').toLowerCase()])
-    || (repos.length === 1 ? repos[0] : null);
+  const keep = has(lastRepos[(d.workspace || '').toLowerCase()]) || (repos.length === 1 ? repos[0] : null);
   return keep ? keep.name : null;
 }
 
@@ -177,11 +178,13 @@ async function quickSpawnLoadRepos(workspace, gen) {
     const res = await rpc('workspace-repos', { workspace });
     if (gen !== quickSpawnLoadGen) return;
     d.repos[key] = { repos: (res && res.repos) || [], path: (res && res.path) || '' };
+    if (d.workspace && d.workspace.toLowerCase() === key) d.repo = quickSpawnPickRepo(d);
   } catch (e) {
     if (gen !== quickSpawnLoadGen) return;
+    // A failed listing leaves the draft's repo as it was: the picker shows
+    // it, and the next listing finds it again.
     d.repos[key] = { error: 'Could not list the repos in ' + workspace + ': ' + ((e && e.message) || e) };
   }
-  if (d.workspace && d.workspace.toLowerCase() === key) d.repo = quickSpawnPickRepo(d);
   quickSpawnRerender();
 }
 
@@ -329,7 +332,9 @@ function quickSpawnUpdate(card) {
   ws.disabled = busy || !wsNames.length;
 
   const entry = d.workspace ? d.repos[d.workspace.toLowerCase()] : null;
-  const repos = (entry && entry.repos) || [];
+  const listFailed = !!(entry && entry.error);
+  // With no list, the picker still shows the repo a start would go to.
+  const repos = (entry && entry.repos) || (listFailed && d.repo ? [{ name: d.repo }] : []);
   const repo = card.querySelector('.qs-repo');
   const repoSig = JSON.stringify([d.workspace, entry ? repos.map((r) => r.name) : null, !d.repo]);
   if (repo.__sig !== repoSig) {
@@ -345,7 +350,7 @@ function quickSpawnUpdate(card) {
     }
   }
   repo.value = d.repo || '';
-  repo.disabled = busy || !repos.length;
+  repo.disabled = busy || listFailed || !repos.length;
 
   // What stops a start before crowd is asked.
   const note = card.querySelector('.qs-note');
