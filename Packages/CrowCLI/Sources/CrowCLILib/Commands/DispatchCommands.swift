@@ -199,11 +199,12 @@ public struct DispatchSend: ParsableCommand {
         ticketless work session on that repo (the receiving machine needs the \
         threads.children trial on). --mode defaults from the URL. --autonomy \
         (full-send or full-stop) is for work sessions; a mode the machine \
-        couldn't set comes back as output.autonomy_error, and a session whose \
-        agent didn't start or a Manager that didn't get its prompt as \
-        output.start_warning, both printed as a warning. The receiving \
-        machine checks the run against its own allowlist (crow machine \
-        dispatch enable). Local-only.
+        couldn't put in force comes back as output.autonomy_error, and a \
+        session whose agent didn't start or a Manager that didn't get its \
+        prompt as output.start_warning, both printed as a warning. The run \
+        goes only through --workspace's own Corveil gateway, so the workspace \
+        must be configured here. The receiving machine checks the run against \
+        its own allowlist (crow machine dispatch enable). Local-only.
         """
     )
 

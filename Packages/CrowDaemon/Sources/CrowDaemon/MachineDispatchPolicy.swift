@@ -205,6 +205,15 @@ enum MachineDispatchPolicy {
                     "it asks for an autonomy this machine doesn't know (\(clip(run.autonomyMode ?? run.autonomyJSON ?? ""))): "
                         + "full-send or full-stop")
             }
+            // With session.autonomy off, set-autonomy stores the mode but it
+            // does nothing: the session would follow the ordinary merge
+            // rules. A new session has no per-session override, so the
+            // machine's flag decides.
+            guard ExperimentFlags.isOn(.sessionAutonomy, in: context.config) else {
+                return .refuse(check: "autonomy", reason:
+                    "it asks for \(autonomy.displayName), but the session.autonomy trial is off on this machine, "
+                        + "so the mode would do nothing (crow flag on session.autonomy)")
+            }
             plan.autonomy = autonomy
         }
 

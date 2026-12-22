@@ -60,18 +60,21 @@ func makeMachineDispatchHandlers(
     }
 
     /// The destinations as the heartbeat sends to them: an uploading
-    /// workspace's Corveil gateway.
-    @Sendable func destinations() throws -> [MachineHeartbeatService.Destination] {
+    /// workspace's Corveil gateway. `unresolved` is true when a workspace's
+    /// `op://` key didn't resolve, so its gateway is missing from the list.
+    @Sendable func destinations() throws -> (list: [MachineHeartbeatService.Destination], unresolved: Bool) {
         guard let config = loadConfig(devRoot) else {
             throw RPCError.applicationError("config.json couldn't be read")
         }
-        let (list, _) = MachineHeartbeatService.destinations(in: config, resolveSecret: resolveSecret)
+        let (list, unresolved) = MachineHeartbeatService.destinations(in: config, resolveSecret: resolveSecret)
         guard !list.isEmpty else {
-            throw RPCError.applicationError(
-                "No workspace uploads session logs to a Corveil gateway, so Crow has no Corveil key to use. "
-                + "Turn on session-log upload for a workspace on a Corveil gateway.")
+            throw RPCError.applicationError(unresolved
+                ? "No Corveil key could be read: a workspace's key is an op:// reference that didn't resolve "
+                    + "(is 1Password unlocked?)."
+                : "No workspace uploads session logs to a Corveil gateway, so Crow has no Corveil key to use. "
+                    + "Turn on session-log upload for a workspace on a Corveil gateway.")
         }
-        return list
+        return (list, unresolved)
     }
 
     @Sendable func perform(_ request: URLRequest?, _ d: MachineHeartbeatService.Destination) async throws
@@ -210,7 +213,8 @@ func makeMachineDispatchHandlers(
                 let me = identity.current().machineID.lowercased()
                 var rows: [JSONValue] = []
                 var errors: [JSONValue] = []
-                for d in try destinations() {
+                let (list, unresolved) = try destinations()
+                for d in list {
                     do {
                         for m in try await machines(d) {
                             rows.append(machineRowJSON(m, baseURL: d.baseURL, thisMachineID: me))
@@ -219,7 +223,12 @@ func makeMachineDispatchHandlers(
                         errors.append(.object(["base_url": .string(d.baseURL), "error": .string(error.localizedDescription)]))
                     }
                 }
-                return ["machines": .array(rows), "errors": .array(errors)]
+                var out: [String: JSONValue] = ["machines": .array(rows), "errors": .array(errors)]
+                if unresolved {
+                    out["warning"] = .string("a workspace's Corveil key is an op:// reference that didn't resolve, "
+                        + "so the machines on its gateway aren't listed")
+                }
+                return out
             }
         },
 
@@ -256,13 +265,14 @@ func makeMachineDispatchHandlers(
                         throw RPCError.invalidParams("autonomy applies to work sessions only")
                     }
                 }
-                let all = try destinations()
-                guard let d = all.first(where: { $0.workspaces.contains(workspace) })
-                    ?? (all.count == 1 ? all[0] : nil) else {
-                    throw RPCError.invalidParams(
-                        "workspace \(workspace) doesn't upload session logs to a Corveil gateway on this machine, "
-                        + "and there is more than one gateway to choose from")
+                guard let config = loadConfig(devRoot) else {
+                    throw RPCError.applicationError("config.json couldn't be read")
                 }
+                // Only the workspace's own gateway may carry its name and
+                // prompt (ADR 0020): never another org's, even when it is
+                // the only one left.
+                let (workspaceName, d) = try dispatchSendDestination(
+                    workspace: workspace, config: config, resolveSecret: resolveSecret)
                 let host = params["host"]?.stringValue?.trimmingCharacters(in: .whitespaces) ?? "auto"
                 let target: String
                 if host.isEmpty || host.lowercased() == "auto" {
@@ -281,7 +291,7 @@ func makeMachineDispatchHandlers(
                     target = uid
                 }
                 let body = CorveilDispatchAPI.EnqueueBody(
-                    workspace: workspace, mode: mode,
+                    workspace: workspaceName, mode: mode,
                     ticketURL: mode == "review" ? nil : url, prURL: mode == "review" ? url : nil,
                     prompt: prompt, repo: repo,
                     agent: params["agent"]?.stringValue, autonomy: autonomy,
@@ -293,7 +303,7 @@ func makeMachineDispatchHandlers(
                     .map(dispatchJSONObject) ?? [:]
                 out["base_url"] = .string(d.baseURL)
                 CrowLog.info("[dispatch] queued run \(out["run_id"]?.stringValue ?? "?") for \(target): "
-                    + "\(mode ?? "work") in workspace \(workspace)")
+                    + "\(mode ?? "work") in workspace \(workspaceName)")
                 return out
             }
         },
@@ -307,7 +317,8 @@ func makeMachineDispatchHandlers(
                 // gateway that doesn't answer is remembered, not the end, so
                 // one org's outage can't hide a run another org holds.
                 var lastError: RPCError?
-                for d in try destinations() {
+                let (list, unresolved) = try destinations()
+                for d in list {
                     let reply: CorveilReply
                     do {
                         reply = try await perform(
@@ -333,10 +344,44 @@ func makeMachineDispatchHandlers(
                     }
                     return out
                 }
-                throw lastError ?? RPCError.applicationError("no Corveil destination knows run \(runID)")
+                throw lastError ?? RPCError.applicationError("no Corveil destination knows run \(runID)" + (unresolved
+                    ? " (a workspace's Corveil key is an op:// reference that didn't resolve, so its gateway wasn't asked)"
+                    : ""))
             }
         },
     ]
+}
+
+/// Where `dispatch-send` queues a run for `workspace`: the workspace as
+/// configured here, and its own gateway's destination (ADR 0020: one key per
+/// workspace). Never another gateway's, so a workspace's name and prompt only
+/// go to its own org's Corveil. Throws, saying why, when the workspace isn't
+/// configured here or its gateway can't be used; nothing is sent then.
+func dispatchSendDestination(
+    workspace name: String, config: AppConfig, resolveSecret: (String) -> String?
+) throws -> (workspace: String, destination: MachineHeartbeatService.Destination) {
+    guard let workspace = config.workspaces.first(where: { $0.name == name })
+        ?? config.workspaces.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
+        throw RPCError.invalidParams("workspace \(name) isn't configured on this machine, so Crow can't tell which "
+            + "Corveil gateway it belongs to. Nothing was sent.")
+    }
+    let (list, _) = MachineHeartbeatService.destinations(in: config, resolveSecret: resolveSecret)
+    if let d = list.first(where: { $0.workspaces.contains(workspace.name) }) { return (workspace.name, d) }
+    let why: String
+    if let gateway = workspace.gateway, !gateway.baseURL.trimmingCharacters(in: .whitespaces).isEmpty {
+        if !workspace.uploadSessionLogs {
+            why = "doesn't upload session logs to its Corveil gateway, so Crow has no Corveil key for it here "
+                + "(turn on session-log upload for it)"
+        } else if MachineHeartbeatService.hasKeyReference(gateway) {
+            why = "names its Corveil key by an op:// reference that didn't resolve (is 1Password unlocked?)"
+        } else {
+            why = "has no Corveil key Crow can read on its gateway"
+        }
+    } else {
+        why = "has no Corveil gateway"
+    }
+    throw RPCError.applicationError("workspace \(workspace.name) \(why). Nothing was sent: a run only goes "
+        + "through its own workspace's gateway.")
 }
 
 /// The opt-in as `machine-dispatch-get` shows it.

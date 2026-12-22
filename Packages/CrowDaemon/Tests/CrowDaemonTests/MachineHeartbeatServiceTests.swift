@@ -840,6 +840,55 @@ struct MachineHeartbeatServiceTests {
         #expect(body["autonomy"] as? String == "full-send")
     }
 
+    /// Beta, another org's workspace on key B, in a gateway state that
+    /// leaves only key A's destination, and what the refusal says.
+    static let unusableBeta: [(gateway: WorkspaceGateway?, upload: Bool, reason: String)] = [
+        (WorkspaceGateway(baseURL: "https://corveil.example",
+                          customHeaders: ["x-citadel-api-key": "op://Private/beta/key"]), true, "op://"),
+        (gateway("https://corveil.example", key: keyB), false, "session-log upload"),
+        (nil, true, "has no Corveil gateway"),
+    ]
+
+    @Test(arguments: 0..<unusableBeta.count)
+    func dispatchSendNeverUsesAnotherWorkspacesGateway(index: Int) async throws {
+        let f = try fixture(flagOn: false, answers: [
+            .status(201, #"{"run_id":"0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10","status":"queued","target":"auto"}"#),
+        ])
+        // Key A's gateway is the only destination left.
+        let beta = Self.unusableBeta[index]
+        f.config.value.workspaces = [
+            WorkspaceInfo(name: "RadiusMethod", uploadSessionLogs: true,
+                          gateway: Self.gateway("https://corveil.example", key: Self.keyA)),
+            WorkspaceInfo(name: "Beta", uploadSessionLogs: beta.upload, gateway: beta.gateway),
+        ]
+        let config = f.config
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value }, resolveSecret: { _ in nil })
+        for workspace in ["Beta", "Nope"] {
+            do {
+                _ = try await handlers["dispatch-send"]!([
+                    "workspace": .string(workspace), "prompt": .string("BETA SECRET"),
+                ])
+                Issue.record("dispatch-send for \(workspace) should have been refused")
+            } catch {
+                let message = error.localizedDescription
+                #expect(message.contains("Nothing was sent"), "\(message)")
+                #expect(message.contains(workspace == "Beta" ? beta.reason : "isn't configured on this machine"),
+                        "\(message)")
+            }
+        }
+        // Nothing reached key A's gateway.
+        #expect(f.transport.requests.isEmpty)
+
+        // The workspace on key A still goes through key A, under its configured name.
+        _ = try await handlers["dispatch-send"]!(["workspace": .string("radiusmethod"), "prompt": .string("Hello")])
+        let request = try #require(f.transport.requests.last)
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer \(Self.keyA)")
+        let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
+        #expect(body["workspace"] as? String == "RadiusMethod")
+    }
+
     @Test func dispatchGetAsksTheNextGatewayWhenOneDoesntAnswer() async throws {
         // Two destinations (keys A and B). Whichever is asked first, one
         // that doesn't answer must not hide the run the other holds.

@@ -38,9 +38,12 @@ and an opt-in on each machine. Both are off by default.
 5. **Completed.** Once the session exists, crowd writes its id into the run
    ledger and onto the session, then completes the run with `{session_id,
    machine_uid, session_name}`, plus `autonomy_error` when the run's merge
-   mode couldn't be set and `start_warning` when the session's agent didn't
-   start or a Manager opened without its prompt. A session that hasn't appeared 15 minutes after the
-   claim fails the run. A completion Corveil doesn't answer (a timeout, a
+   mode isn't in force and `start_warning` when the session's agent didn't
+   start or a Manager opened without its prompt. A session that hasn't
+   appeared 15 minutes after the claim fails the run. Everything the
+   completion carries is fixed text or the run's own values: an RPC's error
+   or warning can name local paths, or another workspace's folder, so it
+   stays in the ledger and crowd.log, and the sender is told where to look. A completion Corveil doesn't answer (a timeout, a
    429 or a 5xx) is sent again, six times over about two minutes while the
    run's lease is renewed, then by the poll every 5 minutes; the ledger
    records the run `completed` only once Corveil accepts it. If an answer was
@@ -91,7 +94,7 @@ Before claiming, crowd checks every run against this machine's own settings:
 | `workspace` | The workspace isn't allowlisted, isn't configured here, or isn't served by the Corveil gateway the run was queued on. Each gateway is one org's, so a run queued in one org never starts a session in a workspace on another org's gateway, even when it is pinned to this machine. |
 | `mode` | The mode is unknown or not allowlisted. |
 | `agent` | It names an agent that isn't installed or allowlisted, or names one for a work or review run (those start the agent this machine is configured for; a ticketless one starts Claude Code). |
-| `autonomy` | It carries an `autonomy` that isn't `full-send` or `full-stop`, or carries one for a review or manager run. A merge mode is never dropped: the sender would get a session without it. |
+| `autonomy` | It carries an `autonomy` that isn't `full-send` or `full-stop`, carries one for a review or manager run, or carries one while the `session.autonomy` trial is off on this machine (the mode would be stored but do nothing). A merge mode is never dropped: the sender would get a session without it. |
 | `request` | The request doesn't fit the mode: work needs a `ticket_url`, or a `prompt` with a `repo` (`owner/repo`) for ticketless work; explore a `ticket_url`; review a `pr_url`; manager a `prompt`. |
 | `ticketless` | A ticketless work run, on a machine without the `threads.children` trial on, or with the SDK runtime off for work sessions: `spawn-child` needs both. |
 | `repo` | A ticketless work run's repo isn't tracked by the run's workspace, or that workspace's folder holds no clone of it. |
@@ -161,12 +164,20 @@ open the same issue yourself in that workspace in those minutes, your session
 can be the one marked with the run.
 
 `autonomy` (crow#1817) is passed through: once a work session exists, crowd
-sets its merge mode with `set-autonomy`. If that fails, the run still
-completes with the session (it exists), and the completion's output carries
-`autonomy_error`; `crow dispatch` prints it as a `warning`. The merge mode
-is kept in the ledger, so a crowd that restarts before the session appears
+sets its merge mode with `set-autonomy` and reads back what is in force.
+If the call fails, or its answer shows the mode isn't in force
+(`autonomy_enabled: false`, another mode in force, or full-stop's `warning`
+that `crow:merge` or GitHub auto-merge couldn't be taken off the session's
+pull request), the run still completes with the session (it exists), and
+the completion's output carries `autonomy_error`; `crow dispatch` prints it
+as a `warning`. The sender gets a fixed sentence; the full reason is the
+run's `autonomy_detail` in `crow machine dispatch show`. The merge mode is
+kept in the ledger, so a crowd that restarts before the session appears
 sets it on the session it finds, or sends `autonomy_error`. The dispatch
 opt-in's own hourly budget stands in for the MCP spawn rate limit.
+
+A start RPC that fails fails the run with "the session didn't start: <RPC>
+failed on that machine"; its own error stays in the ledger and crowd.log.
 
 `spawn-child` and `create-manager` can return a session whose agent isn't
 working on the run: `agent_started: false` (no SDK runtime, or the agent
@@ -215,8 +226,11 @@ crow dispatch --host "Mac mini" --workspace Acme --repo acme/widgets \
 crow dispatch-status 0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10
 ```
 
-`crow dispatch` queues the run with the Corveil key of the workspace's
-gateway, prints the run id, then waits (up to 15 minutes, `--wait-seconds`)
+`crow dispatch` queues the run with the Corveil key of the workspace's own
+gateway, and no other: the workspace must be configured on the sending
+machine, and if its gateway can't be used there (no session-log upload, or
+an `op://` key that didn't resolve), the send is refused with the reason and
+nothing goes to Corveil. It then prints the run id, then waits (up to 15 minutes, `--wait-seconds`)
 and prints the session the machine started; `--no-wait` returns at once.
 `--host` takes a machine id, a label from `crow machines list`, or `auto`.
 `--mode` defaults from the URL; a `--prompt` with `--repo` is ticketless work,

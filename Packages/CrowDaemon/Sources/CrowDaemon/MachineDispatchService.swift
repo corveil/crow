@@ -513,9 +513,9 @@ actor MachineDispatchService {
 
         // Delivered again after a session already started for it.
         if let existing = await effects.sessionForRun(run.id) {
-            let autonomyError = await applyAutonomy(plan.autonomy, to: existing.id, runID: run.id)
+            let problem = await applyAutonomy(plan.autonomy, to: existing.id, runID: run.id)
             await finish(&entry, session: existing, destination: d, machineID: machineID, token: token,
-                         autonomyError: autonomyError)
+                         autonomy: problem)
             return
         }
 
@@ -523,9 +523,11 @@ actor MachineDispatchService {
         do {
             result = try await effects.invoke(plan.rpc, Self.startParams(plan, runID: run.id))
         } catch {
-            let message = Self.message(error)
-            await fail(&entry, "the session didn't start: \(message)", destination: d, machineID: machineID,
-                       token: token)
+            // The RPC's error can name local paths, and another workspace's
+            // folder (a clone reached through a worktree): it stays here.
+            await fail(&entry, "the session didn't start: \(Self.message(error))",
+                       toSender: Self.startFailedForSender(rpc: plan.rpc),
+                       destination: d, machineID: machineID, token: token)
             return
         }
         entry.state = .started
@@ -552,27 +554,75 @@ actor MachineDispatchService {
             return
         }
         await effects.mark(session.id, run.id, run.requestedBy)
-        let autonomyError = await applyAutonomy(plan.autonomy, to: session.id, runID: run.id)
+        let problem = await applyAutonomy(plan.autonomy, to: session.id, runID: run.id)
         await finish(&entry, session: session, destination: d, machineID: machineID, token: token,
-                     autonomyError: autonomyError)
+                     autonomy: problem)
     }
 
-    /// Set the run's autonomy on its session. The session exists either way,
-    /// so the run still completes with it; the text returned (nil when set,
-    /// or when none was asked for) goes to the sender as `autonomy_error`,
-    /// so it learns the mode it asked for isn't in force.
-    private func applyAutonomy(_ autonomy: SessionAutonomy?, to sessionID: UUID, runID: String) async -> String? {
+    /// What the sender is told when the start RPC failed. Fixed text: the
+    /// RPC's own error stays in this machine's ledger and log.
+    static func startFailedForSender(rpc: String) -> String {
+        "the session didn't start: \(rpc) failed on that machine; `crow machine dispatch show` there has the reason"
+    }
+
+    /// Why a run's merge mode isn't in force on its session: what the
+    /// sender is told (fixed text, as `autonomy_error`), and the reason here
+    /// in full, which can name the session's pull request and local state.
+    struct AutonomyProblem: Equatable, Sendable {
+        let sender: String
+        let detail: String
+    }
+
+    /// Set the run's autonomy on its session, and read back whether it is
+    /// in force. The session exists either way, so the run still completes
+    /// with it; a problem (nil when the mode is in force, or none was asked
+    /// for) goes to the sender as `autonomy_error`, so it learns whenever
+    /// the mode it asked for isn't in force.
+    private func applyAutonomy(
+        _ autonomy: SessionAutonomy?, to sessionID: UUID, runID: String
+    ) async -> AutonomyProblem? {
         guard let autonomy else { return nil }
+        let problem: AutonomyProblem?
         do {
-            _ = try await effects.invoke("set-autonomy", [
+            let result = try await effects.invoke("set-autonomy", [
                 "session_id": .string(sessionID.uuidString), "autonomy": .string(autonomy.rawValue),
             ])
-            return nil
+            problem = Self.autonomyProblem(result, autonomy: autonomy)
         } catch {
-            let text = "couldn't set \(autonomy.displayName) on the session: \(Self.message(error))"
-            log("[dispatch] run \(runID): \(text) (session \(sessionID.uuidString))")
-            return text
+            problem = AutonomyProblem(
+                sender: "couldn't set \(autonomy.displayName) on the session; `crow machine dispatch show` on that "
+                    + "machine has the reason",
+                detail: "couldn't set \(autonomy.displayName) on the session: \(Self.message(error))")
         }
+        if let problem { log("[dispatch] run \(runID): \(problem.detail) (session \(sessionID.uuidString))") }
+        return problem
+    }
+
+    /// What `set-autonomy`'s answer says is wrong with the mode, or nil
+    /// when it is in force. It answers `ok` even when the mode does nothing:
+    /// `autonomy_enabled: false` (`session.autonomy` off for the session),
+    /// or a mode in force other than the one set. Its `warning` with the
+    /// mode in force is full-stop's disarm failing: `crow:merge` or GitHub
+    /// auto-merge may still be on the session's pull request.
+    static func autonomyProblem(_ result: [String: JSONValue], autonomy: SessionAutonomy) -> AutonomyProblem? {
+        let name = autonomy.displayName
+        let warning = result["warning"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+        let enabled = result["autonomy_enabled"]?.boolValue == true
+        let inForce = result["autonomy"]?.stringValue
+        guard enabled, inForce == autonomy.rawValue else {
+            return AutonomyProblem(
+                sender: "\(name) is stored on the session but isn't in force there, so the ordinary merge rules "
+                    + "apply; `crow machine dispatch show` on that machine has the reason",
+                detail: "\(name) isn't in force on the session: " + (warning
+                    ?? "set-autonomy answered autonomy_enabled \(enabled) with mode \(inForce ?? "none") in force"))
+        }
+        if let warning {
+            return AutonomyProblem(
+                sender: "\(name) is set, but crowd couldn't take the session's pull request off every automated-merge "
+                    + "path; `crow machine dispatch show` on that machine has the reason",
+                detail: "\(name) is set, but: \(warning)")
+        }
+        return nil
     }
 
     /// The start RPC's warning when it returned a session whose agent isn't
@@ -627,15 +677,16 @@ actor MachineDispatchService {
     private func finish(
         _ entry: inout DispatchLedgerEntry, session: (id: UUID, name: String),
         destination d: MachineHeartbeatService.Destination, machineID: String, token: String?,
-        autonomyError: String? = nil
+        autonomy problem: AutonomyProblem? = nil
     ) async {
         entry.sessionID = session.id.uuidString
         entry.sessionName = session.name
         if entry.startedAt == nil { entry.startedAt = now() }
         entry.state = .started
-        if let autonomyError {
-            entry.autonomyError = autonomyError
-            entry.error = autonomyError
+        if let problem {
+            entry.autonomyError = problem.sender
+            entry.autonomyDetail = problem.detail
+            entry.error = problem.detail
         }
         save(entry)  // before completing: a redelivery or a restart finds it
         var output = ["session_id": session.id.uuidString, "machine_uid": machineID, "session_name": session.name]
@@ -650,7 +701,7 @@ actor MachineDispatchService {
         case .accepted:
             entry.state = .completed
             entry.finishedAt = now()
-            entry.error = entry.autonomyError
+            entry.error = entry.autonomyDetail ?? entry.autonomyError
             completionTriedAt[entry.runID] = nil
             save(entry)
             log("[dispatch] run \(entry.runID) completed: session \(session.id.uuidString)")
@@ -671,9 +722,11 @@ actor MachineDispatchService {
         }
     }
 
+    /// Fail the run: `reason` is kept here; the sender gets `toSender`,
+    /// when the reason holds local detail, or the reason itself.
     private func fail(
-        _ entry: inout DispatchLedgerEntry, _ reason: String, destination d: MachineHeartbeatService.Destination,
-        machineID: String, token: String?
+        _ entry: inout DispatchLedgerEntry, _ reason: String, toSender: String? = nil,
+        destination d: MachineHeartbeatService.Destination, machineID: String, token: String?
     ) async {
         entry.state = .failed
         entry.error = reason
@@ -682,7 +735,7 @@ actor MachineDispatchService {
         running[entry.runID] = nil
         log("[dispatch] run \(entry.runID) failed: \(reason)")
         if case .unreachable = await deliverCompletion(
-            entry.runID, destination: d, machineID: machineID, token: token, error: reason) {
+            entry.runID, destination: d, machineID: machineID, token: token, error: toSender ?? reason) {
             log("[dispatch] couldn't fail run \(entry.runID) with Corveil; its lease will lapse and fail it")
         }
     }
@@ -879,9 +932,9 @@ actor MachineDispatchService {
         // sender it isn't in force.
         let autonomy = entry.autonomy.flatMap(SessionAutonomy.init(argument:))
         if let existing = await effects.sessionForRun(entry.runID) {
-            let autonomyError = await applyAutonomy(autonomy, to: existing.id, runID: entry.runID)
+            let problem = await applyAutonomy(autonomy, to: existing.id, runID: entry.runID)
             await finish(&entry, session: existing, destination: d, machineID: machineID, token: nil,
-                         autonomyError: autonomyError)
+                         autonomy: problem)
             return
         }
         let mode = entry.mode.flatMap(MachineDispatchMode.init(rawValue:))
@@ -890,9 +943,9 @@ actor MachineDispatchService {
            let workspace = entry.workspace,
            let session = await waitForWorkSession(url: canonical, workspace: workspace, since: entry.claimedAt) {
             await effects.mark(session.id, entry.runID, entry.requestedBy)
-            let autonomyError = await applyAutonomy(autonomy, to: session.id, runID: entry.runID)
+            let problem = await applyAutonomy(autonomy, to: session.id, runID: entry.runID)
             await finish(&entry, session: session, destination: d, machineID: machineID, token: nil,
-                         autonomyError: autonomyError)
+                         autonomy: problem)
             return
         }
         await fail(&entry, "crowd restarted before the session was confirmed", destination: d,
@@ -1050,6 +1103,7 @@ actor MachineDispatchService {
             "error": e.error.map(JSONValue.string) ?? .null,
             "approved_by": e.approvedBy.map(JSONValue.string) ?? .null,
             "autonomy_error": e.autonomyError.map(JSONValue.string) ?? .null,
+            "autonomy_detail": e.autonomyDetail.map(JSONValue.string) ?? .null,
             "autonomy": e.autonomy.map(JSONValue.string) ?? .null,
             "start_warning": e.startWarning.map(JSONValue.string) ?? .null,
         ])

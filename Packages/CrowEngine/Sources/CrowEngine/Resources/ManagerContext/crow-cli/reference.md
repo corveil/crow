@@ -597,7 +597,7 @@ crow dispatch-status <run-id>                   → {run_id, status, output, err
 ```
 
 - A pinned run that fails a check is failed with the check's name (`workspace`, `mode`, `requester`, `url`, `agent`, `autonomy`, `prompt`, `hourly-budget`, `ticketless`, `repo`, `request`); a `--host auto` run is left for another machine. A session that hasn't appeared 15 minutes after the claim fails the run. `--prompt` with `--repo` is ticketless work, started with `spawn-child` (the receiving machine needs `threads.children` on).
-- `--max-concurrent` and `--per-hour` count each Corveil gateway (each org) on its own. `start_warning` means the session exists but its agent didn't start or the Manager didn't get its prompt.
+- `--max-concurrent` and `--per-hour` count each Corveil gateway (each org) on its own. `crow dispatch --workspace` must name a workspace configured here; the run goes only through its own gateway. `start_warning` means the session exists but its agent didn't start or the Manager didn't get its prompt.
 
 ## Session Backfill
 

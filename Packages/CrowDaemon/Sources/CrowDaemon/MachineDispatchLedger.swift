@@ -49,9 +49,12 @@ struct DispatchLedgerEntry: Codable, Sendable, Equatable {
     var error: String?
     /// Who let it through: `operator` when approved in the Inbox.
     var approvedBy: String?
-    /// Why the run's autonomy couldn't be set on its session. Sent with the
-    /// completion, so the sender learns the mode isn't in force.
+    /// What the sender was told when the run's autonomy isn't in force on
+    /// its session, sent with the completion as `autonomy_error`.
     var autonomyError: String? = nil
+    /// Why, in full: it can name the session's pull request and local state,
+    /// so it stays here.
+    var autonomyDetail: String? = nil
     /// The autonomy the run asked for (`full-send`, `full-stop`), so a crowd
     /// that restarts before the session appears still sets it.
     var autonomy: String? = nil
@@ -66,7 +69,7 @@ struct DispatchLedgerEntry: Codable, Sendable, Equatable {
         case destinationID = "destination_id"
         case claimedAt = "claimed_at", startedAt = "started_at", finishedAt = "finished_at"
         case sessionID = "session_id", sessionName = "session_name", error
-        case approvedBy = "approved_by", autonomyError = "autonomy_error"
+        case approvedBy = "approved_by", autonomyError = "autonomy_error", autonomyDetail = "autonomy_detail"
         case autonomy, startWarning = "start_warning"
     }
 }
