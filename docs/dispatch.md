@@ -101,7 +101,7 @@ read as they are at that moment:
 | Check | A run fails it when |
 |---|---|
 | `requester` | `requested_by` isn't the user this machine's Corveil key belongs to (`/api/auth/whoami`). |
-| `workspace` | The workspace isn't allowlisted, isn't configured here, or isn't served by the Corveil gateway the run was queued on. Each gateway is one org's, so a run queued in one org never starts a session in a workspace on another org's gateway, even when it is pinned to this machine. Two workspaces of one org can each carry their own key on the same Corveil: Corveil lists a run under every key of the org, so a key that doesn't serve the run's workspace leaves it for the key that does (same base URL, same `org_id` by `whoami`) and doesn't fail it. While the other key's org isn't known (its `whoami` hasn't answered, or Corveil sends no `org_id`) the run stays queued; it is never started through a key that doesn't serve its workspace. |
+| `workspace` | The workspace isn't allowlisted, isn't configured here, or isn't served by the Corveil gateway the run was queued on. Each gateway is one org's, so a run queued in one org never starts a session in a workspace on another org's gateway, even when it is pinned to this machine. Two workspaces of one org can each carry their own key on the same Corveil: Corveil lists a run under every key of the org, so a key that doesn't serve the run's workspace leaves it for the key that does (same base URL, same `org_id` by `whoami`) and doesn't fail it. While the other key's org isn't known (its `whoami` hasn't answered, its `op://` key hasn't been read yet, or Corveil sends no `org_id`) the run stays queued; it is never started through a key that doesn't serve its workspace. |
 | `mode` | The mode is unknown or not allowlisted. |
 | `agent` | It names an agent that isn't installed or allowlisted, names one for a review run (`start-review` picks the review's agent itself, and with cross-model review it can take the other model family from the pull request's work session), or names one other than this machine's for a work run (a ticketless one starts Claude Code). Only a manager run chooses its agent. |
 | `autonomy` | It carries an `autonomy` that isn't `full-send` or `full-stop`, carries one for a review or manager run, or carries one while the `session.autonomy` trial is off on this machine (the mode would be stored but do nothing). A merge mode is never dropped: the sender would get a session without it. |
@@ -116,8 +116,12 @@ read as they are at that moment:
 A run **pinned** to this machine that fails a check is claimed and completed
 with a non-retryable error naming the check, so the person who sent it sees
 why. A run **routed by workspace** that fails one is left in the queue for
-another of your machines, and logged once. Over the hourly budget or the
-concurrency cap, a routed run waits and is looked at again. Over the
+another of your machines, and each reason is logged once. This machine looks
+at it again as soon as its config, its opt-in or its installed agents change
+(you fixed the cause, say with `crow machine dispatch enable`), and every 5
+minutes otherwise, for a cause they don't cover (a clone made since). Over the
+hourly budget or the concurrency cap, a routed run waits and is looked at
+again on every poll. Over the
 concurrency cap (`--max-concurrent` sessions from its gateway still
 starting), a pinned run
 waits too, since a start finishes within minutes; over the hourly budget

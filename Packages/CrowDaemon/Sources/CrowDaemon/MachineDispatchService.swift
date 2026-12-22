@@ -125,12 +125,26 @@ actor MachineDispatchService {
     private var anyUnresolved = false
     private var resolvedAt: Date?
     private var pending: [String: PendingApproval] = [:]
-    /// Runs routed by workspace that a check left in the queue, by id, with
-    /// the check and the destination that listed it: each is logged once,
-    /// and looked at again only while the check is one that can pass later
-    /// (budget, concurrency). Dropped when its own destination stops listing
-    /// it, never because another destination's listing lacks it.
-    private var leftInQueue: [String: (check: String, destinationID: String)] = [:]
+    /// Runs routed by workspace that a check left in the queue, by id: the
+    /// check, its reason, the destination that listed it, what the decision
+    /// was made on (``inputs(config:settings:installed:)``) and when. Each
+    /// reason is logged once. A check that can pass later (budget,
+    /// concurrency) is looked at again on every poll; any other when the
+    /// config, the opt-in or the installed agents change (the operator fixed
+    /// the cause), and every ``leftRecheck`` for what they don't cover (a
+    /// clone made since). Dropped when its own destination stops listing it,
+    /// never because another destination's listing lacks it.
+    private var leftInQueue: [String: LeftInQueue] = [:]
+    struct LeftInQueue {
+        var check: String
+        var reason: String
+        var destinationID: String
+        var inputs: String
+        var at: Date
+    }
+    /// Workspaces with a Corveil gateway whose `op://` key didn't resolve, by
+    /// base URL: which org they are in isn't known until it does.
+    private var unreadKeyWorkspaces: [(baseURL: String, name: String)] = []
     /// Claims Corveil refused, by run id: the destination, when the poll may
     /// try again, the wait after that, and Corveil's answer. Such a refusal
     /// usually repeats (Corveil checks a claim against the last heartbeat),
@@ -228,6 +242,7 @@ actor MachineDispatchService {
             leftInQueue = [:]
             notedElsewhere = [:]
             claimRefused = [:]
+            unreadKeyWorkspaces = []
             return Self.pollInterval
         }
         guard let settings = record.dispatch else { return Self.pollInterval }
@@ -242,9 +257,12 @@ actor MachineDispatchService {
         retryCompletions(machineID: record.machineID)
         closeOrphans()
         let at = now()
+        let installed = agentKinds()
+        let inputs = Self.inputs(config: config, settings: settings, installed: installed)
         for destination in destinations {
             guard let state = states[destination.id], (state.nextPollAt ?? .distantPast) <= at else { continue }
-            await poll(destination, machineID: record.machineID, settings: settings)
+            await poll(destination, machineID: record.machineID, settings: settings, installed: installed,
+                       inputs: inputs)
         }
         // Approvals for a destination that went away go with it.
         let live = Set(destinations.map(\.id))
@@ -281,6 +299,14 @@ actor MachineDispatchService {
         anyUnresolved = unresolved
         resolvedAt = now()
         destinations = resolved
+        let served = Set(resolved.flatMap(\.workspaces))
+        unreadKeyWorkspaces = config.workspaces.compactMap { workspace in
+            guard workspace.uploadSessionLogs, !served.contains(workspace.name), let gateway = workspace.gateway,
+                  MachineHeartbeatService.hasKeyReference(gateway) else { return nil }
+            var base = gateway.baseURL.trimmingCharacters(in: .whitespaces)
+            if base.hasSuffix("/") { base.removeLast() }
+            return (base, workspace.name)
+        }
         var next: [String: DestinationState] = [:]
         for d in resolved {
             var state = states[d.id] ?? DestinationState(baseURL: d.baseURL, workspaces: d.workspaces)
@@ -292,7 +318,7 @@ actor MachineDispatchService {
 
     private func poll(
         _ d: MachineHeartbeatService.Destination, machineID: String,
-        settings: MachineDispatchSettings
+        settings: MachineDispatchSettings, installed: [String], inputs: String
     ) async {
         let at = now()
         states[d.id]?.lastPollAt = at
@@ -312,7 +338,6 @@ actor MachineDispatchService {
             states[d.id]?.whoamiAt = at
         }
 
-        let installed = agentKinds()
         // The heartbeat's lists, cut to Corveil's limits the same way: Corveil
         // checks a claim against the last heartbeat, so a run listed for a
         // workspace or agent past those limits would be refused at every claim.
@@ -339,7 +364,8 @@ actor MachineDispatchService {
 
         for row in listed {
             if ledger.entry(row.id) != nil || running[row.id] != nil || pending[row.id] != nil { continue }
-            if let left = leftInQueue[row.id], !Self.passesLater(left.check) { continue }
+            if let left = leftInQueue[row.id], !Self.passesLater(left.check), left.inputs == inputs,
+               now().timeIntervalSince(left.at) < Self.leftRecheck { continue }
             if let refused = claimRefused[row.id], now() < refused.retryAt { continue }
             guard let fetched = await send(
                 CorveilDispatchAPI.getRun(baseURL: d.baseURL, apiKey: d.apiKey, runID: row.id), d) else { return }
@@ -356,6 +382,23 @@ actor MachineDispatchService {
     /// A check a later poll can pass without anyone changing anything.
     static func passesLater(_ check: String) -> Bool {
         check == "hourly-budget" || check == "concurrency"
+    }
+
+    /// How often a run left in the queue by any other check is looked at
+    /// again while nothing it was decided on changed.
+    static let leftRecheck: TimeInterval = 5 * 60
+
+    /// A digest of what a decision is made on that this machine controls:
+    /// the config, the opt-in and the installed agents. A run left in the
+    /// queue is looked at again once it changes.
+    static func inputs(config: AppConfig, settings: MachineDispatchSettings, installed: [String]) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var bytes = (try? encoder.encode(config)) ?? Data()
+        bytes.append(contentsOf: Array("\n".utf8))
+        bytes.append((try? encoder.encode(settings)) ?? Data())
+        bytes.append(contentsOf: Array(("\n" + installed.sorted().joined(separator: ",")).utf8))
+        return SHA256Digest.hex(Array(bytes))
     }
 
     private func consider(
@@ -380,14 +423,16 @@ actor MachineDispatchService {
             if let workspace = run.workspace, !d.workspaces.contains(workspace), sameOrg.contains(workspace),
                notedElsewhere.updateValue(d.id, forKey: run.id) == nil {
                 log("[dispatch] run \(run.id) is for workspace \(workspace), which another key on this Corveil "
-                    + "serves here (same org, or its org isn't known yet); left for that key's poll")
+                    + "serves here (same org, or its org isn't known yet: its whoami hasn't answered or its "
+                    + "op:// key isn't read); left for that key's poll")
             }
             return
         case .refuse(let check, let reason):
             if run.isPinned(to: machineID) {
                 await claimAndRefuse(run, destination: d, machineID: machineID, check: check, reason: reason)
             } else {
-                leaveInQueue(run, destinationID: d.id, check: check, reason: reason)
+                leaveInQueue(run, destinationID: d.id, check: check, reason: reason,
+                             inputs: Self.inputs(config: config, settings: settings, installed: installed))
             }
         case .approve(let plan):
             pending[run.id] = PendingApproval(run: run, plan: plan, destinationID: d.id, baseURL: d.baseURL,
@@ -399,7 +444,8 @@ actor MachineDispatchService {
             if inFlight >= settings.maxConcurrent {
                 leaveInQueue(run, destinationID: d.id, check: "concurrency", reason:
                     "\(inFlight) session(s) dispatched through this gateway are already starting "
-                        + "(the limit is \(settings.maxConcurrent) per gateway)")
+                        + "(the limit is \(settings.maxConcurrent) per gateway)",
+                    inputs: Self.inputs(config: config, settings: settings, installed: installed))
                 return
             }
             leftInQueue[run.id] = nil
@@ -414,9 +460,15 @@ actor MachineDispatchService {
         running.keys.filter { ledger.entry($0)?.destinationID == destinationID }.count
     }
 
-    private func leaveInQueue(_ run: CrowSessionRun, destinationID: String, check: String, reason: String) {
-        guard leftInQueue[run.id]?.check != check else { return }
-        leftInQueue[run.id] = (check, destinationID)
+    private func leaveInQueue(
+        _ run: CrowSessionRun, destinationID: String, check: String, reason: String, inputs: String
+    ) {
+        let previous = leftInQueue[run.id]
+        leftInQueue[run.id] = LeftInQueue(
+            check: check, reason: reason, destinationID: destinationID, inputs: inputs, at: now())
+        // Once per check, and once per reason for one that doesn't pass on
+        // its own (a budget or concurrency count changes with every start).
+        guard previous?.check != check || (!Self.passesLater(check) && previous?.reason != reason) else { return }
         let verb = Self.passesLater(check) ? "waits" : "left in the queue for another machine"
         log("[dispatch] run \(run.id) \(verb) (\(check)): \(reason)")
     }
@@ -1329,7 +1381,8 @@ actor MachineDispatchService {
     /// The workspaces this machine's other destinations serve for the same
     /// org as `d`: on the same Corveil (base URL), with the same `org_id`
     /// by `whoami`, or one not known yet (that destination's `whoami` hasn't
-    /// answered; deciding then would fail a run that key can start). Two
+    /// answered, or a workspace's `op://` key on that Corveil hasn't been
+    /// read; deciding then would fail a run that key can start). Two
     /// workspaces of one org can each carry their own key; Corveil lists a
     /// run under every key of the requester's org, so the run is left to the
     /// destination that serves its workspace. Another org's never count: a
@@ -1339,11 +1392,14 @@ actor MachineDispatchService {
     /// workspace starts it.
     func sameOrgWorkspaces(_ d: MachineHeartbeatService.Destination) -> [String] {
         let org = states[d.id]?.orgID
-        return destinations.filter { other in
+        let resolved = destinations.filter { other in
             guard other.id != d.id, other.baseURL == d.baseURL else { return false }
             let otherOrg = states[other.id]?.orgID
             return org == nil || otherOrg == nil || org == otherOrg
         }.flatMap(\.workspaces)
+        // A key not read yet (1Password locked, say) is an org not known yet.
+        let unread = unreadKeyWorkspaces.filter { $0.baseURL == d.baseURL }.map(\.name)
+        return resolved + unread.filter { !d.workspaces.contains($0) }
     }
 
     static func describe(_ plan: DispatchPlan) -> String {

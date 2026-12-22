@@ -554,6 +554,39 @@ struct MachineDispatchServiceTests {
         #expect(f.logs.value.filter { $0.contains("run \(id)") }.count == 1)
     }
 
+    @Test func aRoutedRunLeftInTheQueueIsLookedAtAgainOnceItsCauseMayHaveChanged() async throws {
+        let f = try fixture(settings: MachineDispatchSettings(enabled: true, workspaces: ["Acme"], kinds: [.work]))
+        f.recorder.results.value["create-manager"] = ["session_id": .string(UUID().uuidString), "name": .string("m")]
+        let id = queue(f, Self.run(routed: true, mode: "manager", ticketURL: nil, prompt: "Say hello."))
+        func reads() -> Int { f.corveil.paths("GET").filter { $0.hasSuffix(id) }.count }
+        func lines() -> Int { f.logs.value.filter { $0.contains("run \(id) left in the queue") }.count }
+        await pass(f)
+        #expect(reads() == 1)
+        #expect(lines() == 1)
+
+        // Nothing it was decided on changed: read again every five minutes
+        // (a clone made since isn't in the config), logged once.
+        for _ in 0..<19 {
+            f.advance(15)
+            await pass(f)
+        }
+        #expect(reads() == 1)
+        f.advance(15)
+        await pass(f)
+        #expect(reads() == 2)
+        #expect(lines() == 1)
+        #expect(f.corveil.claims().isEmpty)
+
+        // The operator allows manager runs: the next poll takes it.
+        try f.identity.setDispatch(MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme"], kinds: [.work, .manager]))
+        f.advance(15)
+        await pass(f)
+        #expect(f.recorder.methods() == ["create-manager"])
+        #expect(f.corveil.claims().count == 1)
+        #expect(f.corveil.completions[id]?["error"] == nil)
+    }
+
     @Test func theHourlyBudgetRefusesAPinnedRunAndHoldsARoutedOne() async throws {
         let f = try fixture(settings: MachineDispatchSettings(
             enabled: true, workspaces: ["Acme"], kinds: [.work], perHour: 1))
@@ -782,6 +815,50 @@ struct MachineDispatchServiceTests {
             #expect(error.hasPrefix("refused by this machine (workspace)"))
             #expect(claimKey(f, forOther) == Self.key)
             #expect(f.recorder.methods() == ["create-manager"])
+        }
+    }
+
+    /// `Other`'s key is an `op://` reference on Acme's Corveil that doesn't
+    /// resolve yet (1Password locked): which org it is in isn't known, as
+    /// with a `whoami` that hasn't answered. Once it resolves, Other's own
+    /// key takes a run of its org, and one queued in another org is refused.
+    @Test(arguments: [true, false])
+    func aPinnedRunForAWorkspaceWhoseKeyIsntReadYetStaysQueued(sameOrg: Bool) async throws {
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme", "Other"], kinds: [.manager]))
+        f.config.value.workspaces[1].gateway = WorkspaceGateway(
+            baseURL: Self.base, customHeaders: ["x-citadel-api-key": "op://Private/corveil/key"])
+        f.recorder.results.value["create-manager"] = ["session_id": .string(UUID().uuidString), "name": .string("m")]
+        let id = queue(f, Self.run(workspace: "Other", mode: "manager", ticketURL: nil, prompt: "Say hello."))
+        if !sameOrg {
+            f.corveil.onlyKey[id] = Self.key  // queued in Acme's org
+            f.corveil.orgByKey[Self.keyC] = "org-2"
+        }
+        await pass(f)
+        f.advance(15)
+        await pass(f)
+        // Acme's key lists it but doesn't serve Other: left, not failed.
+        #expect(f.corveil.claims().isEmpty)
+        #expect(f.corveil.completions[id] == nil)
+        #expect(f.logs.value.contains {
+            $0.contains("run \(id) is for workspace Other, which another key on this Corveil serves here")
+        })
+
+        // 1Password unlocks; the key is read again on the heartbeat's retry.
+        f.secret.value = Self.keyC
+        f.advance(MachineHeartbeatService.unresolvedRetry)
+        await pass(f)
+        f.advance(15)
+        await pass(f)
+        if sameOrg {
+            #expect(f.recorder.methods() == ["create-manager"])
+            #expect(claimKey(f, id) == Self.keyC)
+            #expect(f.corveil.completions[id]?["error"] == nil)
+        } else {
+            let error = try #require(f.corveil.completions[id]?["error"] as? String)
+            #expect(error.hasPrefix("refused by this machine (workspace)"))
+            #expect(claimKey(f, id) == Self.key)
+            #expect(f.recorder.calls.value.isEmpty)
         }
     }
 
