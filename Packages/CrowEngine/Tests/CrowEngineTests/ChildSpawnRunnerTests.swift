@@ -478,7 +478,9 @@ final class ChildSpawnRunnerTests {
                 }
                 return await StartWorkProcess.output(["git"] + args, cwd: cwd)
             },
-            fetchGate: ChildSpawnFetchGate(retryDelayNanoseconds: 0, limitNanoseconds: 500_000_000))
+            // Five seconds: well short of the stuck fetch's thirty, and long
+            // enough for the next start's real fetch even under a loaded build.
+            fetchGate: ChildSpawnFetchGate(retryDelayNanoseconds: 0, limitNanoseconds: 5_000_000_000))
         let appState = self.appState
         let store = self.store
         let started = Date()
@@ -491,7 +493,7 @@ final class ChildSpawnRunnerTests {
             Issue.record("expected the stuck fetch's spawn to be refused")
         } catch let refusal as ChildSpawnRefusal {
             #expect(refusal.code == "git")
-            #expect(refusal.message.contains("had no answer after 1s, so it was stopped"))
+            #expect(refusal.message.contains("had no answer after 5s, so it was stopped"))
         }
         let spawned = try await next.value
         #expect(appState.sessions.contains { $0.id == spawned.sessionID })
