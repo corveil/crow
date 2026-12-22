@@ -218,7 +218,11 @@ machine dispatch show`) and in crowd.log.
   It is written when the claim succeeds and again with the session before the
   run is completed, so a run Corveil delivers again starts nothing, and a run
   crowd was starting when it stopped is finished after a restart, never
-  started twice. An unfinished run whose Corveil destination isn't available
+  started twice. While a run is in flight its entry also holds the claim's
+  run token: Corveil can require it (not the API key) on the lease's
+  heartbeat and on the completion, so a restarted crowd and the poll's
+  re-send of a completion use it. The token is dropped when the run finishes,
+  and is never logged or shown by `crow machine dispatch show`. An unfinished run whose Corveil destination isn't available
   (it left the config, or its `op://` key doesn't resolve, so there's no key
   to complete it with) is closed as failed here once its lease has lapsed,
   20 minutes after the claim; Corveil fails it on its own. A completion

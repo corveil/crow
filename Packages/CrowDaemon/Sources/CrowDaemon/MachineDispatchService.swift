@@ -537,7 +537,7 @@ actor MachineDispatchService {
             return "Corveil refused the claim: see crowd.log"
         }
         record(run, destinationID: d.id, state: .starting, error: nil, finished: false, approvedBy: approvedBy,
-               autonomy: plan.autonomy)
+               autonomy: plan.autonomy, runToken: claimed.token)
         log("[dispatch] claimed run \(run.id): \(Self.describe(plan))"
             + (approvedBy.map { ", approved by the \($0)" } ?? ""))
         let task = Task { [weak self] in
@@ -551,20 +551,25 @@ actor MachineDispatchService {
     @discardableResult
     private func record(
         _ run: CrowSessionRun, destinationID: String, state: DispatchLedgerEntry.State, error: String?,
-        finished: Bool, approvedBy: String? = nil, autonomy: SessionAutonomy? = nil
+        finished: Bool, approvedBy: String? = nil, autonomy: SessionAutonomy? = nil, runToken: String? = nil
     ) -> DispatchLedgerEntry {
         let at = now()
-        let entry = DispatchLedgerEntry(
+        var entry = DispatchLedgerEntry(
             runID: run.id, state: state, mode: run.mode, workspace: run.workspace,
             url: run.ticketURL ?? run.prURL, requestedBy: run.requestedBy, source: run.source,
             destinationID: destinationID, claimedAt: at, startedAt: nil, finishedAt: finished ? at : nil,
             sessionID: nil, sessionName: nil, error: error, approvedBy: approvedBy,
             autonomy: autonomy?.displayName)
+        entry.runToken = runToken
         save(entry)
         return entry
     }
 
+    /// Write `entry`. A finished run's token is dropped: nothing completes
+    /// it again, so the ledger holds a token only while its run is in flight.
     private func save(_ entry: DispatchLedgerEntry) {
+        var entry = entry
+        if entry.state.finished { entry.runToken = nil }
         do {
             try ledger.upsert(entry)
         } catch {
@@ -612,7 +617,7 @@ actor MachineDispatchService {
         defer { lease.cancel() }
         var entry = ledger.entry(run.id)
             ?? record(run, destinationID: d.id, state: .starting, error: nil, finished: false,
-                      autonomy: plan.autonomy)
+                      autonomy: plan.autonomy, runToken: token)
 
         // Delivered again after a session already started for it.
         if let existing = await effects.sessionForRun(run.id) {
@@ -837,9 +842,15 @@ actor MachineDispatchService {
         save(entry)
         running[entry.runID] = nil
         log("[dispatch] run \(entry.runID) failed: \(reason)")
-        if case .unreachable = await deliverCompletion(
+        switch await deliverCompletion(
             entry.runID, destination: d, machineID: machineID, token: token, error: toSender ?? reason) {
+        case .accepted:
+            break
+        case .unreachable:
             log("[dispatch] couldn't fail run \(entry.runID) with Corveil; its lease will lapse and fail it")
+        case .refused(let text):
+            log("[dispatch] Corveil didn't accept run \(entry.runID)'s failure (\(text)); its lease will lapse "
+                + "and fail it")
         }
     }
 
@@ -1022,12 +1033,15 @@ actor MachineDispatchService {
     private func resume(
         _ start: DispatchLedgerEntry, destination d: MachineHeartbeatService.Destination, machineID: String
     ) async {
-        let lease = keepLease(start.runID, destination: d, machineID: machineID, token: nil)
+        // The claim's token, kept in the ledger: a Corveil that requires it
+        // refuses the API key on the heartbeat and the completion.
+        let token = start.runToken
+        let lease = keepLease(start.runID, destination: d, machineID: machineID, token: token)
         defer { lease.cancel() }
         var entry = start
         if let id = entry.sessionID.flatMap(UUID.init(uuidString:)) {
             let name = await effects.sessionName(id) ?? entry.sessionName ?? ""
-            await finish(&entry, session: (id, name), destination: d, machineID: machineID, token: nil)
+            await finish(&entry, session: (id, name), destination: d, machineID: machineID, token: token)
             return
         }
         // Found now, so the previous crowd may have stopped before setting
@@ -1036,7 +1050,7 @@ actor MachineDispatchService {
         let autonomy = entry.autonomy.flatMap(SessionAutonomy.init(argument:))
         if let existing = await effects.sessionForRun(entry.runID) {
             let problem = await applyAutonomy(autonomy, to: existing.id, runID: entry.runID)
-            await finish(&entry, session: existing, destination: d, machineID: machineID, token: nil,
+            await finish(&entry, session: existing, destination: d, machineID: machineID, token: token,
                          autonomy: problem)
             return
         }
@@ -1047,12 +1061,12 @@ actor MachineDispatchService {
            let session = await waitForWorkSession(url: canonical, workspace: workspace, since: entry.claimedAt) {
             await effects.mark(session.id, entry.runID, entry.requestedBy)
             let problem = await applyAutonomy(autonomy, to: session.id, runID: entry.runID)
-            await finish(&entry, session: session, destination: d, machineID: machineID, token: nil,
+            await finish(&entry, session: session, destination: d, machineID: machineID, token: token,
                          autonomy: problem)
             return
         }
         await fail(&entry, "crowd restarted before the session was confirmed", destination: d,
-                   machineID: machineID, token: nil)
+                   machineID: machineID, token: token)
     }
 
     // MARK: - The state a claim is decided on

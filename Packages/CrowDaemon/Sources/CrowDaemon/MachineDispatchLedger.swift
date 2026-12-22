@@ -62,6 +62,12 @@ struct DispatchLedgerEntry: Codable, Sendable, Equatable {
     /// didn't start, or a Manager opened without its prompt. Kept here in
     /// full; the sender gets a fixed `start_warning` without local paths.
     var startWarning: String? = nil
+    /// The claim's run token, while the run is in flight. Corveil can require
+    /// it (not the API key) on the lease's heartbeat and on the completion,
+    /// so a restarted crowd, and the poll's re-send of a completion Corveil
+    /// hadn't accepted, use it. Dropped once the run is finished (the service
+    /// saves no token on a finished entry); never logged or shown.
+    var runToken: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case runID = "run_id", state, mode, workspace, url
@@ -70,7 +76,7 @@ struct DispatchLedgerEntry: Codable, Sendable, Equatable {
         case claimedAt = "claimed_at", startedAt = "started_at", finishedAt = "finished_at"
         case sessionID = "session_id", sessionName = "session_name", error
         case approvedBy = "approved_by", autonomyError = "autonomy_error", autonomyDetail = "autonomy_detail"
-        case autonomy, startWarning = "start_warning"
+        case autonomy, startWarning = "start_warning", runToken = "run_token"
     }
 }
 

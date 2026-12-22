@@ -30,8 +30,12 @@ func makeMachineDispatchHandlers(
     transport: any MachineHeartbeatTransport = URLSessionHeartbeatTransport(),
     loadConfig: @escaping @Sendable (String) -> AppConfig? = { ConfigStore.loadConfig(devRoot: $0) },
     resolveSecret: @escaping @Sendable (String) -> String? = { GatewayResolver.opRead($0) },
-    defaultLabel: @escaping @Sendable () -> String = { MachineHost.shortHostName() }
+    defaultLabel: @escaping @Sendable () -> String = { MachineHost.shortHostName() },
+    now: @escaping @Sendable () -> Date = { Date() }
 ) -> [String: CommandRouter.Handler] {
+    // `crow dispatch` asks `dispatch-get` every 5 s while it waits, and each
+    // call needs every uploading workspace's key.
+    let secrets = DispatchSecretCache(resolve: resolveSecret, now: now)
     @Sendable func status() async -> [String: JSONValue] {
         let config = loadConfig(devRoot)
         let record = identity.current()
@@ -66,7 +70,8 @@ func makeMachineDispatchHandlers(
         guard let config = loadConfig(devRoot) else {
             throw RPCError.applicationError("config.json couldn't be read")
         }
-        let (list, unresolved) = MachineHeartbeatService.destinations(in: config, resolveSecret: resolveSecret)
+        let (list, unresolved) = MachineHeartbeatService.destinations(
+            in: config, resolveSecret: secrets.resolveSecret)
         guard !list.isEmpty else {
             throw RPCError.applicationError(unresolved
                 ? "No Corveil key could be read: a workspace's key is an op:// reference that didn't resolve "
@@ -168,7 +173,7 @@ func makeMachineDispatchHandlers(
                     warnings.append("machines.identity is off, and Corveil lets only a registered machine claim a run: "
                         + "crow flag on machines.identity")
                 }
-                let (dests, _) = MachineHeartbeatService.destinations(in: config, resolveSecret: resolveSecret)
+                let (dests, _) = MachineHeartbeatService.destinations(in: config, resolveSecret: secrets.resolveSecret)
                 let served = Set(dests.flatMap(\.workspaces))
                 let unserved = settings.workspaces.filter { !served.contains($0) }
                 if !unserved.isEmpty {
@@ -272,7 +277,7 @@ func makeMachineDispatchHandlers(
                 // prompt (ADR 0020): never another org's, even when it is
                 // the only one left.
                 let (workspaceName, d) = try dispatchSendDestination(
-                    workspace: workspace, config: config, resolveSecret: resolveSecret)
+                    workspace: workspace, config: config, resolveSecret: secrets.resolveSecret)
                 let host = params["host"]?.stringValue?.trimmingCharacters(in: .whitespaces) ?? "auto"
                 let target: String
                 if host.isEmpty || host.lowercased() == "auto" {
@@ -435,4 +440,38 @@ func dispatchJSONValue(_ any: Any) -> JSONValue {
 
 func dispatchJSONObject(_ o: [String: Any]) -> [String: JSONValue] {
     o.mapValues(dispatchJSONValue)
+}
+
+/// `op://` reads for the dispatch RPCs, kept a few minutes. `crow dispatch`
+/// asks `dispatch-get` every 5 s while it waits, and each call needs every
+/// uploading workspace's key: without this, a 15-minute wait would run
+/// `op read` about 180 times per such workspace. A key that was read is kept
+/// for ``ttl``; a read that failed (1Password locked, say) for
+/// ``failedTTL``, so unlocking it is noticed within a minute. Only in
+/// memory, as the destinations that hold the keys already are.
+final class DispatchSecretCache: @unchecked Sendable {
+    static let ttl: TimeInterval = 5 * 60
+    static let failedTTL: TimeInterval = 60
+
+    private let lock = NSLock()
+    private var reads: [String: (value: String?, at: Date)] = [:]
+    private let resolve: @Sendable (String) -> String?
+    private let now: @Sendable () -> Date
+
+    init(resolve: @escaping @Sendable (String) -> String?, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.resolve = resolve
+        self.now = now
+    }
+
+    func resolveSecret(_ reference: String) -> String? {
+        let at = now()
+        if let kept = lock.withLock({ reads[reference] }),
+           at.timeIntervalSince(kept.at) < (kept.value == nil ? Self.failedTTL : Self.ttl) {
+            return kept.value
+        }
+        // Outside the lock: `op read` can take a while.
+        let value = resolve(reference)
+        lock.withLock { reads[reference] = (value, at) }
+        return value
+    }
 }

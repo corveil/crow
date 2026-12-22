@@ -60,6 +60,10 @@ struct MachineDispatchServiceTests {
         var lostCompleteReplies = 0
         /// A completion of a run already completed answers 409.
         var repeatCompletionConflicts = false
+        /// Heartbeat and complete answer 401 to anything but the claim's run
+        /// token, as a Corveil set to require it does. On by default, so
+        /// every test that completes a run shows the token is used.
+        var requireRunToken = true
         /// Called with each request as it arrives, before it is answered:
         /// something that changes while crowd waits on Corveil.
         var onRequest: ((URLRequest) -> Void)?
@@ -102,6 +106,9 @@ struct MachineDispatchServiceTests {
             let id = parts[2]
             guard let run = runs[id], here(id) else { return (404, Data()) }
             if parts.count == 3 { return (200, json(run)) }
+            if requireRunToken, ["heartbeat", "complete"].contains(parts[3]), !runToken {
+                return (401, Data(#"{"error":{"type":"unauthorized","message":"run token required"}}"#.utf8))
+            }
             let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
             switch parts[3] {
             case "claim":
@@ -1381,7 +1388,7 @@ struct MachineDispatchServiceTests {
         try DispatchLedger(url: f.ledgerURL).upsert(DispatchLedgerEntry(
             runID: id, state: .started, mode: "work", workspace: "Acme",
             url: "https://github.com/acme/widgets/issues/7", requestedBy: Self.user, source: "interactive",
-            destinationID: destination.id, claimedAt: Self.t0, startedAt: Self.t0))
+            destinationID: destination.id, claimedAt: Self.t0, startedAt: Self.t0, runToken: "crv_run_TEST"))
         await pass(f)
         #expect(f.recorder.calls.value.isEmpty)
         #expect((f.corveil.completions[id]?["output"] as? [String: String])?["session_id"] == session.uuidString)
@@ -1707,7 +1714,8 @@ struct MachineDispatchServiceTests {
         try DispatchLedger(url: f.ledgerURL).upsert(DispatchLedgerEntry(
             runID: id, state: .started, mode: "work", workspace: "Acme",
             url: "https://github.com/acme/widgets/issues/7", requestedBy: Self.user, source: "interactive",
-            destinationID: destination.id, claimedAt: Self.t0, startedAt: Self.t0, autonomy: "full-stop"))
+            destinationID: destination.id, claimedAt: Self.t0, startedAt: Self.t0, autonomy: "full-stop",
+            runToken: "crv_run_TEST"))
         return id
     }
 
@@ -1851,6 +1859,37 @@ struct MachineDispatchServiceTests {
         #expect(entry.error == nil)
     }
 
+    @Test func aCompletionLeftForARestartedCrowdIsSentWithTheClaimsRunToken() async throws {
+        // The fake Corveil requires the run token on complete, as Corveil can.
+        let f = try fixture()
+        let session = UUID()
+        f.recorder.workSession.value = (session, "acme-7")
+        f.corveil.completeTimeouts = 1_000
+        let id = queue(f, Self.run())
+        await pass(f)
+        // In flight, with the claim's token kept for whoever completes it,
+        // and shown or logged nowhere.
+        #expect(DispatchLedger(url: f.ledgerURL).entry(id)?.runToken == "crv_run_TEST")
+        let status = await f.service.status()
+        #expect(!"\(status)".contains("crv_run_"))
+        #expect(f.logs.value.allSatisfy { !$0.contains("crv_run_") })
+
+        // crowd restarts, and Corveil answers again.
+        f.corveil.completeTimeouts = 0
+        let again = f.restarted()
+        await again.tick()
+        await again.drain()
+        let output = try #require(f.corveil.completions[id]?["output"] as? [String: String])
+        #expect(output["session_id"] == session.uuidString)
+        let completes = f.corveil.requests.filter { $0.url?.path.hasSuffix("/\(id)/complete") == true }
+        #expect(completes.last?.value(forHTTPHeaderField: "Authorization") == "Bearer crv_run_TEST")
+        let entry = try #require(DispatchLedger(url: f.ledgerURL).entry(id))
+        #expect(entry.state == .completed)
+        // Finished: the ledger holds no token any more.
+        #expect(entry.runToken == nil)
+        #expect(try !String(contentsOf: f.ledgerURL, encoding: .utf8).contains("crv_run_"))
+    }
+
     @Test func aCompletionWhoseAnswerWasLostIsConfirmedFromTheRun() async throws {
         let f = try fixture()
         let session = UUID()
@@ -1886,7 +1925,8 @@ struct MachineDispatchServiceTests {
         try DispatchLedger(url: f.ledgerURL).upsert(DispatchLedgerEntry(
             runID: id, state: .started, mode: "work", workspace: "Acme", url: nil, requestedBy: Self.user,
             source: "interactive", destinationID: destination.id, claimedAt: Self.t0, startedAt: Self.t0,
-            finishedAt: nil, sessionID: session.uuidString, sessionName: "acme-7", error: nil, approvedBy: nil))
+            finishedAt: nil, sessionID: session.uuidString, sessionName: "acme-7", error: nil, approvedBy: nil,
+            runToken: "crv_run_TEST"))
 
         await pass(f)
         #expect(f.corveil.requests.isEmpty)

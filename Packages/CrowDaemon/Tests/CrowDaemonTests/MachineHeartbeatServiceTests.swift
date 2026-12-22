@@ -964,6 +964,53 @@ struct MachineHeartbeatServiceTests {
         #expect(f.transport.requests.count == 2)
     }
 
+    @Test func dispatchGetReadsAnOpKeyOnceEveryFewMinutesNotOnEveryCall() async throws {
+        // `crow dispatch` asks every 5 s while it waits: 15 minutes of that.
+        let run = #"{"id":"0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10","status":"running"}"#
+        let f = try fixture(flagOn: false, answers: [.status(200, run)])
+        for i in f.config.value.workspaces.indices where f.config.value.workspaces[i].name == "Acme" {
+            f.config.value.workspaces[i].gateway = WorkspaceGateway(
+                baseURL: "https://corveil.example", customHeaders: ["x-citadel-api-key": "op://Private/corveil/key"])
+        }
+        let config = f.config
+        let reads = Box(0)
+        let clock = Box(Date(timeIntervalSince1970: 1_800_000_000))
+        let handlers = makeMachineDispatchHandlers(
+            identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+            loadConfig: { _ in config.value },
+            resolveSecret: { ref in
+                reads.value += 1
+                return ref.hasPrefix("op://") ? Self.keyB : nil
+            },
+            now: { clock.value })
+        for _ in 0..<180 {
+            _ = try await handlers["dispatch-get"]!(["run_id": .string("0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10")])
+            clock.value = clock.value.addingTimeInterval(5)
+        }
+        // Read at 0, 5 and 10 minutes.
+        #expect(reads.value == 3)
+    }
+
+    @Test func aFailedOpReadIsTriedAgainAfterAMinute() {
+        let reads = Box(0)
+        let unlocked = Box(false)
+        let clock = Box(Date(timeIntervalSince1970: 1_800_000_000))
+        let cache = DispatchSecretCache(resolve: { _ in
+            reads.value += 1
+            return unlocked.value ? "sk-citadel-TESTTESTTEST-A" : nil
+        }, now: { clock.value })
+        #expect(cache.resolveSecret("op://Private/corveil/key") == nil)
+        unlocked.value = true  // 1Password unlocked
+        clock.value = clock.value.addingTimeInterval(30)
+        #expect(cache.resolveSecret("op://Private/corveil/key") == nil)
+        clock.value = clock.value.addingTimeInterval(30)
+        #expect(cache.resolveSecret("op://Private/corveil/key") == "sk-citadel-TESTTESTTEST-A")
+        #expect(reads.value == 2)
+        // Another reference is read on its own.
+        #expect(cache.resolveSecret("op://Private/other/key") == "sk-citadel-TESTTESTTEST-A")
+        #expect(reads.value == 3)
+    }
+
     // MARK: Uploads
 
     @Test func uploadsCarryTheMachineIDOnlyWhileTheFlagIsOn() throws {
