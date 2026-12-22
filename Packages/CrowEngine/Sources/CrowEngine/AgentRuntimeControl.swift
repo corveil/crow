@@ -206,7 +206,30 @@ public enum AgentComposerOptions {
     /// its own feature; full access (`bypassPermissions`) is never offered,
     /// as no Crow launch uses it.
     public static let pickerModes = ["default", "acceptEdits", "auto"]
+    /// Claude Code's effort levels.
     public static let effortLevels = ["low", "medium", "high", "xhigh", "max"]
+    /// Codex's reasoning efforts (crow#1872): `model_reasoning_effort`'s
+    /// values. The app-server protocol leaves the field an open string, and
+    /// each model advertises its own subset, so this only keeps out a value
+    /// no Codex model takes.
+    public static let codexEffortLevels = ["none", "minimal", "low", "medium", "high", "xhigh"]
+
+    /// The effort levels `agent`'s SDK session takes; none for an agent the
+    /// runtime doesn't run.
+    public static func effortLevels(for agent: AgentKind) -> [String] {
+        switch agent {
+        case .claudeCode: effortLevels
+        case .codex: codexEffortLevels
+        default: []
+        }
+    }
+
+    /// The modes the picker offers `agent`'s SDK session: ``pickerModes``,
+    /// for Codex as for Claude Code (ADR 0042, decision 4).
+    public static func pickerModes(for agent: AgentKind) -> [String] {
+        let modes = AgentRuntimePermissionMode.modes(for: agent)
+        return pickerModes.filter(modes.contains)
+    }
     /// What `--model` and `--effort` take to go back to Claude Code's
     /// default. Claude Code's model list may also name its default model
     /// with a `default` row.
@@ -399,7 +422,19 @@ public struct AgentContextUsage: Sendable, Equatable {
 /// The permission modes an SDK session may run in. Crow never runs an agent
 /// with permissions bypassed.
 public enum AgentRuntimePermissionMode {
+    /// Every mode the runtime knows, for any harness.
     public static let all: [String] = ["default", "acceptEdits", "plan", "auto", "dontAsk"]
+
+    /// The modes `agent`'s SDK session may run in (crow#1872): all five for
+    /// Claude Code, and for Codex, whose runner maps each to an approval
+    /// policy, a reviewer and a sandbox (ADR 0042, decision 4). None for an
+    /// agent the runtime doesn't run.
+    public static func modes(for agent: AgentKind) -> [String] {
+        switch agent {
+        case .claudeCode, .codex: all
+        default: []
+        }
+    }
 
     /// The mode a session's first SDK start uses: what its terminal launch
     /// would use (D12). A work session starts in `plan`, or `auto` when

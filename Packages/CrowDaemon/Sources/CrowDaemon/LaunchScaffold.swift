@@ -138,7 +138,6 @@ enum LaunchScaffold {
         let crowPath = ClaudeHookConfigWriter.resolveCrowBinary(devRoot: devRoot)
 
         if AgentRegistry.shared.agent(for: .codex) != nil {
-            attempt("Codex scaffold") { try CodexScaffolder.scaffold(devRoot: devRoot) }
             // Codex home via the shared `CodexHome` resolver (empty `CODEX_HOME=`
             // is treated as unset — otherwise `appendingPathComponent("hooks.json")`
             // on "" is a relative path and the config writes into the process CWD,
@@ -155,13 +154,20 @@ enum LaunchScaffold {
                         atPath: (codexHome as NSString).appendingPathComponent(name))
                 }
             }
-            // Enable the hook subsystem in `config.toml` (`[features] hooks =
-            // true`) so per-worktree `.codex/hooks.json` loads, migrate the
-            // deprecated `codex_hooks` key, and retire the legacy `notify`
-            // bridge line (CROW-1060). Independent of `crowPath` — the hook
-            // commands now live per-worktree, not here.
-            attempt("Codex config.toml") {
-                try CodexHookConfigWriter.installGlobalTomlConfig(codexHome: codexHome)
+            // `AGENTS.md`; `[features] hooks = true` in `config.toml`, so
+            // per-worktree `.codex/hooks.json` loads (with the deprecated
+            // `codex_hooks` key migrated and the legacy `notify` bridge line
+            // retired, CROW-1060); and, #830, the user's Claude MCP servers
+            // (e.g. `jira`) mirrored into Codex, append-only and gated by
+            // `defaults.mirrorClaudeMCPToCodex` (default on) because it copies
+            // MCP `env` values (often API tokens) into a second file. The same
+            // steps an SDK Codex session's launch runs (crow#1872). Independent
+            // of `crowPath` — the hook commands live per-worktree.
+            let added = CodexSharedSetup.install(
+                devRoot: devRoot, codexHome: codexHome, mirrorClaudeMCP: mirrorClaudeMCPToCodex,
+                attempt: attempt)
+            if let line = CodexSharedSetup.mirrorLogLine(added: added, codexHome: codexHome) {
+                CrowDaemon.log(line)
             }
             // Per-worktree `.codex/hooks.json` (with `--session` baked in) is now
             // the authority (CROW-1060), written by the engine per session. Codex
@@ -171,20 +177,6 @@ enum LaunchScaffold {
             // Doesn't need `crowPath`. Mirrors the Cursor / Antigravity cleanups.
             attempt("Codex global hook cleanup") {
                 CodexHookConfigWriter.removeManagedGlobalConfig(codexHome: codexHome)
-            }
-            // #830: mirror the user's Claude MCP servers (e.g. `jira`) into
-            // Codex so Codex sessions get the same tools a Claude session
-            // inherits from ~/.claude.json. Append-only; a no-op when the user
-            // has no `mcpServers` configured. Independent of `crowPath`.
-            // Gated by `defaults.mirrorClaudeMCPToCodex` (default on) because it
-            // copies MCP `env` values (often API tokens) into a second file.
-            if mirrorClaudeMCPToCodex {
-                attempt("Codex MCP mirror") {
-                    let added = try CodexMCPWriter.installMCPConfig(codexHome: codexHome)
-                    if !added.isEmpty {
-                        CrowDaemon.log("Codex MCP mirror: added \(added.count) server(s) [\(added.joined(separator: ", "))] from ~/.claude.json into \(codexHome)/config.toml — any configured env values (e.g. API tokens) were copied. Set defaults.mirrorClaudeMCPToCodex = false to opt out.")
-                    }
-                }
             }
         }
 

@@ -1,4 +1,5 @@
 import CrowClaude
+import CrowCodex
 import CrowCore
 import CrowEngine
 import CrowGit
@@ -74,16 +75,23 @@ struct SDKSessionLaunchTests {
         #expect(terminal.result?["agent_runtime"] == .string("terminal"))
     }
 
-    @Test("with no runtime, the config default applies to Claude Code only, and never fails a create")
+    @Test("with no runtime, the config default applies to Claude Code and Codex only, and never fails a create")
     func configDefault() async throws {
         let claude = try await harness(Self.on)
         #expect(await claude.create([:]).result?["agent_runtime"] == .string("sdk"))
 
+        // A Codex work session takes the default too (crow#1872).
+        let codex = try await harness(Self.on, defaultAgent: .codex)
+        let codexSession = await codex.create([:])
+        #expect(codexSession.error == nil)
+        #expect(codexSession.result?["agent_kind"] == .string("codex"))
+        #expect(codexSession.result?["agent_runtime"] == .string("sdk"))
+
         // Another agent falls back to the terminal instead of failing.
-        let codex = try await harness(Self.on, defaultAgent: AgentKind(rawValue: "codex"))
-        let fallback = await codex.create([:])
+        let cursor = try await harness(Self.on, defaultAgent: .cursor)
+        let fallback = await cursor.create([:])
         #expect(fallback.error == nil)
-        #expect(fallback.result?["agent_kind"] == .string("codex"))
+        #expect(fallback.result?["agent_kind"] == .string("cursor"))
         #expect(fallback.result?["agent_runtime"] == .string("terminal"))
 
         // Flag off, or no config at all: terminal.
@@ -102,13 +110,27 @@ struct SDKSessionLaunchTests {
         #expect(h.stored.isEmpty)
     }
 
-    @Test("an explicit sdk is refused, and no session created, for an agent other than Claude Code")
+    @Test("an explicit sdk is refused, and no session created, for an agent other than Claude Code and Codex")
     func refusedOtherAgent() async throws {
-        let h = try await harness(Self.on, defaultAgent: AgentKind(rawValue: "codex"))
+        let h = try await harness(Self.on, defaultAgent: .cursor)
         let response = await h.create(["runtime": .string("sdk")])
-        #expect(response.error?.message.hasPrefix("The SDK runtime runs Claude Code only") == true)
+        #expect(response.error?.message.hasPrefix("The SDK runtime runs Claude Code and Codex only") == true)
         #expect(await h.sessions.isEmpty)
         #expect(h.stored.isEmpty)
+    }
+
+    /// crow#1872: `crow new-session --runtime sdk --agent codex`.
+    @Test("an explicit sdk with the Codex agent creates a Codex SDK work session")
+    func explicitCodex() async throws {
+        AgentRegistry.shared.register(OpenAICodexAgent())
+        let h = try await harness(SDKRuntimeSettings(enabled: true))
+        let response = await h.create(["runtime": .string("sdk"), "agent_kind": .string("codex")])
+        #expect(response.error == nil)
+        #expect(response.result?["agent_kind"] == .string("codex"))
+        #expect(response.result?["agent_runtime"] == .string("sdk"))
+        let id = try #require(response.result?["session_id"]?.stringValue.flatMap(UUID.init(uuidString:)))
+        let stored = try #require(h.stored.first { $0.id == id })
+        #expect(stored.agentKind == .codex && stored.agentRuntime == .sdk)
     }
 
     // MARK: - start-review --runtime (crow#1635)
@@ -154,9 +176,12 @@ struct SDKSessionLaunchTests {
         let off = await refusal(.string("sdk"), SDKRuntimeSettings(enabled: false))
         #expect(off?.code == RPCErrorCode.applicationError)
         #expect(off?.message == "The SDK runtime is off: crow agents set --sdk-runtime true")
-        let codex = await refusal(.string("sdk"), on, reviewAgent: AgentKind(rawValue: "codex"))
+        // Codex runs work sessions only on the SDK in this release (crow#1872).
+        let codex = await refusal(.string("sdk"), on, reviewAgent: .codex)
         #expect(codex?.code == RPCErrorCode.applicationError)
-        #expect(codex?.message.hasPrefix("The SDK runtime runs Claude Code only") == true)
+        #expect(codex?.message.hasPrefix("The SDK runtime runs codex for work sessions only") == true)
+        let cursor = await refusal(.string("sdk"), on, reviewAgent: .cursor)
+        #expect(cursor?.message.hasPrefix("The SDK runtime runs Claude Code and Codex only") == true)
         for bad: JSONValue in [.string("tmux"), .string(""), .bool(true)] {
             let refused = await refusal(bad, on)
             #expect(refused?.code == RPCErrorCode.invalidParams, "\(bad)")

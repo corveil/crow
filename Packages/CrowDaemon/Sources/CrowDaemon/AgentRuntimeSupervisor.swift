@@ -62,14 +62,18 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var viewedIdle: TimeInterval = 4 * 60 * 60
     }
 
-    /// What a runner is started with. `tools()` only returns it when the
-    /// host check (`AgentRuntimeStatusService`) passes.
+    /// What a runner is started with. `tools(harness)` only returns it when
+    /// the host check (`AgentRuntimeStatusService`) passes for that harness.
     struct Tools: Sendable, Equatable {
         var nodePath: String
-        var claudePath: String
+        /// The harness's executable: `claude`, or `codex` for a Codex
+        /// session (crow#1872).
+        var binaryPath: String
         var bundle: AgentRuntimeBundle
         var nodeVersion: String?
-        var claudeVersion: String?
+        /// What `binaryPath` reported for `--version`.
+        var binaryVersion: String?
+        var harness: AgentRuntimeHarness = .claude
     }
 
     /// What the supervisor reads from, and does to, Crow's sessions.
@@ -357,7 +361,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private let host: any AgentRunnerHost
     private let sink: any AgentRuntimeEventSink
     private let sessions: Sessions
-    private let tools: @Sendable () async -> Result<Tools, AgentRuntimeError>
+    /// The host tools for the harness a session runs (crow#1872).
+    private let tools: @Sendable (AgentRuntimeHarness) async -> Result<Tools, AgentRuntimeError>
     private let timing: Timing
     private let crowdVersion: String
     private let log: @Sendable (String) -> Void
@@ -377,7 +382,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         host: any AgentRunnerHost,
         sink: any AgentRuntimeEventSink,
         sessions: Sessions,
-        tools: @escaping @Sendable () async -> Result<Tools, AgentRuntimeError>,
+        tools: @escaping @Sendable (AgentRuntimeHarness) async -> Result<Tools, AgentRuntimeError>,
         timing: Timing = Timing(),
         crowdVersion: String,
         log: @escaping @Sendable (String) -> Void,
@@ -489,14 +494,18 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     func setOptions(session: UUID, options: AgentRuntimeOptionsChange, commandID: String) async throws
         -> AgentOptionsReceipt
     {
-        if let mode = options.permissionMode, !AgentRuntimePermissionMode.all.contains(mode) {
+        // Checked against the session's harness (crow#1872).
+        let agent = await sessions.session(session)?.agentKind ?? .claudeCode
+        let modes = AgentRuntimePermissionMode.modes(for: agent)
+        if let mode = options.permissionMode, !modes.contains(mode) {
             throw AgentRuntimeError.refused(
-                "Unknown permission mode \(mode). Use one of: \(AgentRuntimePermissionMode.all.joined(separator: ", ")).")
+                "Unknown permission mode \(mode). Use one of: \(modes.joined(separator: ", ")).")
         }
         // Empty is back to the model's default effort.
-        if let effort = options.effort, !effort.isEmpty, !AgentComposerOptions.effortLevels.contains(effort) {
+        let efforts = AgentComposerOptions.effortLevels(for: agent)
+        if let effort = options.effort, !effort.isEmpty, !efforts.contains(effort) {
             throw AgentRuntimeError.refused(
-                "Unknown effort \(effort). Use one of: \(AgentComposerOptions.effortLevels.joined(separator: ", ")).")
+                "Unknown effort \(effort). Use one of: \(efforts.joined(separator: ", ")).")
         }
         return try await inOrder(session) { try await self.setOptionsNow(session, options, commandID: commandID) }
     }
@@ -884,15 +893,18 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         guard session.agentRuntime == .sdk else {
             throw AgentRuntimeError.refused("Session \(session.name) runs on the terminal runtime, not the SDK runtime.")
         }
-        guard session.agentKind == .claudeCode else {
-            throw AgentRuntimeError.refused(
-                "The SDK runtime runs Claude Code only; session \(session.name) uses \(session.agentKind.rawValue).")
-        }
         // Work sessions (#1622), reviews (#1635), scheduled job runs (#1633)
-        // and Managers (crow#1634).
+        // and Managers (crow#1634) on Claude Code; work sessions on Codex
+        // (crow#1872). The same predicate the create paths use.
         guard SDKRuntimeSettings.supportedKinds.contains(session.kind) else {
             throw AgentRuntimeError.refused(
                 "SDK runtime supports \(SDKRuntimeSettings.supportedKindsDescription) only in this release.")
+        }
+        guard let harness = AgentRuntimeHarness(agent: session.agentKind),
+              SDKRuntimeSettings.supports(agent: session.agentKind, kind: session.kind) else {
+            let why = SDKRuntimeSettings.refusal(agent: session.agentKind, kind: session.kind)?
+                .localizedDescription ?? "The SDK runtime doesn't run \(session.agentKind.rawValue)."
+            throw AgentRuntimeError.refused("Session \(session.name) can't start on the SDK runtime. \(why)")
         }
         // A completed session starts: its agent stays open to the operator's
         // messages, as a terminal session's does (crow#1685). The paths that
@@ -913,7 +925,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
                     + "is running in one. Try again in a moment.")
         }
         try await openEventStore()
-        switch await tools() {
+        switch await tools(harness) {
         case .success(let tools): return (session, tools)
         case .failure(let error): throw error
         }
@@ -949,7 +961,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         }
         let environment = await sessions.environment(id)
         let mode: String
-        if let stored = session.agentPermissionMode, AgentRuntimePermissionMode.all.contains(stored) {
+        if let stored = session.agentPermissionMode,
+           AgentRuntimePermissionMode.modes(for: session.agentKind).contains(stored) {
             mode = stored
         } else {
             mode = AgentRuntimePermissionMode.initial(
@@ -963,7 +976,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             sessionID: id, runnerID: AgentRunnerRecord.newRunnerID(), pid: nil, processStartTime: nil,
             protocolVersion: tools.bundle.versions.runnerProtocol ?? Self.runnerProtocols.upperBound,
             bundleVersion: version, nodeVersion: tools.nodeVersion, sdkVersion: tools.bundle.versions.sdkVersion,
-            claudeVersion: tools.claudeVersion, createdAt: now())
+            claudeVersion: tools.harness == .claude ? tools.binaryVersion : nil,
+            codexVersion: tools.harness == .codex ? tools.binaryVersion : nil, createdAt: now())
         // The record first: it names the bundle folder before it exists, so
         // a prune never takes a copy a runner is about to start from.
         do {
@@ -1030,37 +1044,14 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             await handleExit(slot, status: nil)
             throw AgentRuntimeError.unavailable("Another process answered on the runner's socket.")
         }
+        // A runner build that can't start the session's harness (crow#1872).
+        // One older than crow#1868 lists none and starts Claude only.
+        if let refusal = Self.harnessRefusal(tools.harness, welcome: welcome) {
+            await stopRunner(slot, reason: "stopped")
+            throw AgentRuntimeError.refused(refusal)
+        }
 
-        // Resume by the session's conversation id, never `continue`: that
-        // picks whichever conversation last ran in the worktree. The harness
-        // is named (crow#1868); its executable goes as `claude`, which every
-        // runner reads, so a bundle older than this crowd still starts.
-        var options: [String: JSONValue] = [
-            "cwd": .string(cwd), "harness": .string(AgentRuntimeHarness.claude.rawValue),
-            "claude": .string(tools.claudePath), "permission_mode": .string(mode),
-        ]
-        if let resume = session.harnessConversationID, !resume.isEmpty {
-            options["resume"] = .string(resume)
-            // A conversation the store has nothing of (a session switched from
-            // the terminal, crow#1686): the runner reads its earlier turns
-            // back from the transcript, so the view starts with them. Never
-            // once the store has items: that would draw them twice.
-            if await !sink.hasItems(session: id) { options["import_history"] = .bool(true) }
-        }
-        // The model and effort chosen for this session (crow#1631); unset,
-        // the runner runs Claude Code's defaults, as the terminal launch does.
-        if let model = session.agentModel, !model.isEmpty { options["model"] = .string(model) }
-        if let effort = session.agentEffort, AgentComposerOptions.effortLevels.contains(effort) {
-            options["effort"] = .string(effort)
-        }
-        // Suggested next messages (#1734), always sent so the runner never
-        // guesses. Read per start: a change applies to runners started after it.
-        options["prompt_suggestions"] = .bool(await sessions.promptSuggestions())
-        let extra = await sessions.additionalDirectories(id)
-        if !extra.isEmpty { options["additional_directories"] = .array(extra.map { .string($0) }) }
-        // A review's settings sources and flag settings (#1635). They never
-        // replace the fields above.
-        for (key, value) in await sessions.startOptions(id) where options[key] == nil { options[key] = value }
+        let options = await startOptions(session, cwd: cwd, mode: mode, tools: tools)
         do {
             // A review's runner loads user settings only, always: without
             // those sources from crowd nothing keeps the clone's config out,
@@ -1089,6 +1080,72 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
     /// The settings sources every review runner starts with (#1635).
     static let reviewSettingSources = JSONValue.array(ReviewSDKLaunch.settingSources.map { .string($0) })
+
+    /// Why a runner that sent `welcome` can't start `harness`, nil when it
+    /// can (crow#1872). A runner older than crow#1868 lists no harnesses and
+    /// starts Claude only.
+    static func harnessRefusal(_ harness: AgentRuntimeHarness, welcome: RunnerWelcome) -> String? {
+        let listed = welcome.harnesses ?? [AgentRuntimeHarness.claude.rawValue]
+        guard !listed.contains(harness.rawValue) else { return nil }
+        let runs = listed.isEmpty ? "none" : listed.joined(separator: ", ")
+        return "This Crow's SDK runtime runner can't start \(harness.rawValue) (it runs \(runs)). "
+            + "Update Crow, or rebuild the runtime bundle (make daemon)."
+    }
+
+    /// The `start` options for `session`'s runner.
+    ///
+    /// Both harnesses get `cwd`, `harness`, the permission mode, `resume`
+    /// (the session's conversation id: Claude's SDK session id, Codex's
+    /// thread id), and the model and effort chosen for the session when its
+    /// harness takes them. Then each harness's own:
+    ///
+    /// - **Claude Code** (crow#1618): its executable as `claude`, which every
+    ///   runner reads, so a bundle older than crow#1868 still starts;
+    ///   `import_history`, `prompt_suggestions` and `additional_directories`.
+    /// - **Codex** (crow#1872): its executable as `binary`, and what
+    ///   `sessions.startOptions` adds for it (`gateway`, ADR 0042 decision 3).
+    ///
+    /// What `sessions.startOptions` adds (a review's settings sources and
+    /// flag settings, #1635; a Codex session's gateway route) never replaces
+    /// the fields above.
+    private func startOptions(
+        _ session: Session, cwd: String, mode: String, tools: Tools
+    ) async -> [String: JSONValue] {
+        let id = session.id
+        var options: [String: JSONValue] = [
+            "cwd": .string(cwd), "harness": .string(tools.harness.rawValue), "permission_mode": .string(mode),
+        ]
+        // Resume by the session's conversation id, never `continue`: that
+        // picks whichever conversation last ran in the worktree.
+        let resume = session.harnessConversationID.flatMap { $0.isEmpty ? nil : $0 }
+        if let resume { options["resume"] = .string(resume) }
+        // The model and effort chosen for this session (crow#1631); unset,
+        // the runner runs the harness's defaults, as the terminal launch does.
+        if let model = session.agentModel, !model.isEmpty { options["model"] = .string(model) }
+        if let effort = session.agentEffort,
+           AgentComposerOptions.effortLevels(for: session.agentKind).contains(effort) {
+            options["effort"] = .string(effort)
+        }
+        switch tools.harness {
+        case .codex:
+            options["binary"] = .string(tools.binaryPath)
+        default:
+            options["claude"] = .string(tools.binaryPath)
+            // A conversation the store has nothing of (a session switched from
+            // the terminal, crow#1686): the runner reads its earlier turns
+            // back from the transcript, so the view starts with them. Never
+            // once the store has items: that would draw them twice. Claude
+            // only: reading a Codex rollout back is crow#1874's.
+            if resume != nil, await !sink.hasItems(session: id) { options["import_history"] = .bool(true) }
+            // Suggested next messages (#1734), always sent so the runner never
+            // guesses. Read per start: a change applies to runners started after it.
+            options["prompt_suggestions"] = .bool(await sessions.promptSuggestions())
+            let extra = await sessions.additionalDirectories(id)
+            if !extra.isEmpty { options["additional_directories"] = .array(extra.map { .string($0) }) }
+        }
+        for (key, value) in await sessions.startOptions(id) where options[key] == nil { options[key] = value }
+        return options
+    }
 
     /// Connect to a runner that was just spawned: it listens once Node is up.
     private func connectNew(_ slot: Slot, socket: String) async -> RunnerWelcome? {
@@ -2074,6 +2131,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             versions["sdk"] = slot.record.sdkVersion
             if let node = slot.record.nodeVersion { versions["node"] = node }
             if let claude = slot.record.claudeVersion { versions["claude"] = claude }
+            if let codex = slot.record.codexVersion { versions["codex"] = codex }
         }
         return AgentRunnerInfo(
             state: slot.state, pid: slot.record.pid, runnerID: slot.record.runnerID, connected: slot.greeted,

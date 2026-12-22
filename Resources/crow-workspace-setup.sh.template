@@ -45,8 +45,13 @@ EXPLORE=false
 BASE_BRANCH=""
 # How the agent runs (#1622): --runtime terminal|sdk, or empty for the
 # configured default. SESSION_RUNTIME is what crowd resolved for the session.
+# SDK_AGENT_KIND is the agent an explicit --runtime sdk runs (crow#1872:
+# claude-code or codex), resolved at parse_args; SESSION_AGENT_KIND is the
+# agent crowd gave the session.
 RUNTIME=""
 SESSION_RUNTIME=""
+SDK_AGENT_KIND=""
+SESSION_AGENT_KIND=""
 
 # Runtime state
 TERMINAL_ID=""
@@ -490,9 +495,9 @@ Optional:
   --agent-binary <path>      Full path to the selected agent's binary.
   --claude-binary <path>     [deprecated alias] Same as --agent-binary; only
                              honored when the resolved agent is claude-code.
-  --runtime <terminal|sdk>   How the agent runs. sdk starts Claude Code on the
+  --runtime <terminal|sdk>   How the agent runs. sdk starts the agent on the
                              Agent SDK runtime (no terminal); it needs the SDK
-                             runtime on and claude-code, and takes no
+                             runtime on and claude-code or codex, and takes no
                              --agent-binary / --claude-binary. Defaults to the
                              configured runtime for work sessions.
   --session-id <uuid>        Existing session ID (for secondary repos)
@@ -581,9 +586,9 @@ parse_args() {
   fi
 
   # --runtime (#1622). sdk is refused here, before anything is created, unless
-  # the agent is Claude Code: the agent kind is resolved now (flag, then
-  # config), not at launch. The SDK runner's claude comes from Crow's config,
-  # so a binary override has nothing to apply to.
+  # the agent is Claude Code or Codex (crow#1872): the agent kind is resolved
+  # now (flag, then config), not at launch. The SDK runner's binary comes from
+  # Crow's config, so a binary override has nothing to apply to.
   if [[ -n "$RUNTIME" ]]; then
     case "$RUNTIME" in
       terminal|sdk) ;;
@@ -593,11 +598,12 @@ parse_args() {
   if [[ "$RUNTIME" == "sdk" ]]; then
     local sdk_kind="$AGENT_KIND"
     [[ -n "$sdk_kind" ]] || sdk_kind=$(read_agent_kind_from_config "work")
-    if [[ "$sdk_kind" != "claude-code" ]]; then
-      die "parse_args" "--runtime sdk runs Claude Code only; the agent kind is $sdk_kind"
-    fi
+    case "$sdk_kind" in
+      claude-code|codex) SDK_AGENT_KIND="$sdk_kind" ;;
+      *) die "parse_args" "--runtime sdk runs Claude Code and Codex only; the agent kind is $sdk_kind" ;;
+    esac
     if [[ -n "$AGENT_BINARY" || -n "$CLAUDE_BINARY" ]]; then
-      die "parse_args" "--runtime sdk takes no --agent-binary or --claude-binary: the SDK runtime's claude comes from Crow's config (defaults.binaries)"
+      die "parse_args" "--runtime sdk takes no --agent-binary or --claude-binary: the SDK runtime's agent binary comes from Crow's config (defaults.binaries)"
     fi
   fi
 
@@ -938,9 +944,10 @@ create_session() {
     [[ "$EXPLORE" == "true" ]] && ns_args+=(--explore)
     # The runtime and the agent (#1622). crowd resolves the session's runtime
     # from these: an explicit --runtime wins, else the configured default,
-    # which only applies to Claude Code, so it must see the real harness.
+    # which only applies to an agent the SDK runs (Claude Code, and Codex for
+    # work sessions, crow#1872), so it must see the real harness.
     if [[ "$RUNTIME" == "sdk" ]]; then
-      ns_args+=(--runtime sdk --agent claude-code)
+      ns_args+=(--runtime sdk --agent "${SDK_AGENT_KIND:-claude-code}")
     else
       [[ -n "$RUNTIME" ]] && ns_args+=(--runtime "$RUNTIME")
       [[ -n "$AGENT_KIND" ]] && ns_args+=(--agent "$AGENT_KIND")
@@ -955,6 +962,7 @@ create_session() {
     # An older crowd reports no runtime: its sessions all run in a terminal.
     SESSION_RUNTIME=$(json_val "agent_runtime" <<< "$result")
     [[ -n "$SESSION_RUNTIME" ]] || SESSION_RUNTIME="terminal"
+    SESSION_AGENT_KIND=$(json_val "agent_kind" <<< "$result")
     log "Session created: $SESSION_ID (runtime: $SESSION_RUNTIME)"
   else
     log "Using existing session: $SESSION_ID"
@@ -1774,14 +1782,20 @@ launch_muse() {
 # coderViewAutoPermissionMode, as launch_claude_code), and sends the prompt as
 # the first message. `crow start-agent` reads the prompt file itself and
 # returns once the runner has taken it, or fails naming the step that didn't
-# finish. write_settings_local already put the hooks and the gateway env in
-# the worktree's settings.local.json, which the runner's Claude Code reads.
-launch_claude_sdk() {
+# finish. For Claude Code, write_settings_local already put the hooks and the
+# gateway env in the worktree's settings.local.json, which the runner's Claude
+# Code reads. For Codex (crow#1872), crowd's launch preparation writes the
+# worktree's .codex/hooks.json and trust, and hands the runner its gateway
+# route and key itself; a refusal names what is missing (the host's codex, or
+# a runner build that can't start Codex).
+launch_sdk() {
   local prompt_path="$1"
+  local label
+  label=$(agent_display_name "${SESSION_AGENT_KIND:-${SDK_AGENT_KIND:-claude-code}}")
   # Only an explicit --runtime sdk refuses these at parse_args; a session that
   # is sdk by the configured default gets here with them, so say they're unused.
   if [[ -n "$AGENT_BINARY" || -n "$CLAUDE_BINARY" ]]; then
-    log "WARNING: --agent-binary / --claude-binary ignored: this session runs on the SDK runtime, whose claude comes from Crow's config (defaults.binaries)"
+    log "WARNING: --agent-binary / --claude-binary ignored: this session runs on the SDK runtime, whose agent binary comes from Crow's config (defaults.binaries)"
   fi
   # Remote control is a flag on the terminal's `claude` command line
   # (launch_claude_code); an SDK session has no terminal to carry it.
@@ -1794,12 +1808,12 @@ launch_claude_sdk() {
   else
     log "No prompt was written; starting the agent without one"
   fi
-  log "Starting Claude Code on the SDK runtime..."
+  log "Starting $label on the SDK runtime..."
   local result
   if ! result=$("${args[@]}" 2>&1); then
     die "launch_agent" "crow start-agent failed: $result"
   fi
-  log "Claude Code started on the SDK runtime"
+  log "$label started on the SDK runtime"
 
   "$CROW_BIN" select-session --session "$SESSION_ID" >/dev/null 2>&1 \
     || log "Warning: select-session failed"
@@ -1807,6 +1821,7 @@ launch_claude_sdk() {
 
 # The session's runtime (#1622): new-session's answer, or for a session this
 # run didn't create (--session-id), crowd's. Returns 1 when crowd can't say.
+# Reads the session's agent kind with it, for the SDK launch's log lines.
 resolve_session_runtime() {
   [[ -n "$SESSION_RUNTIME" ]] && return 0
   [[ -n "$SESSION_ID" ]] || return 1
@@ -1814,6 +1829,7 @@ resolve_session_runtime() {
   gs_result=$("$CROW_BIN" get-session --session "$SESSION_ID" 2>/dev/null) || return 1
   SESSION_RUNTIME=$(json_val "agent_runtime" <<< "$gs_result")
   [[ -n "$SESSION_RUNTIME" ]] || SESSION_RUNTIME="terminal"
+  [[ -n "$SESSION_AGENT_KIND" ]] || SESSION_AGENT_KIND=$(json_val "agent_kind" <<< "$gs_result")
 }
 
 # Shared terminal creation + readiness polling, used by every launch_<kind>.
@@ -1899,7 +1915,7 @@ launch_agent() {
     die "launch_agent" "could not read session $SESSION_ID's runtime from crow get-session"
   fi
   if [[ "$SESSION_RUNTIME" == "sdk" ]]; then
-    launch_claude_sdk "$prompt_path"
+    launch_sdk "$prompt_path"
     return
   fi
   if [[ "$RUNTIME" == "sdk" ]]; then

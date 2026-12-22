@@ -97,12 +97,13 @@ func makeEngineAgentComposerHandlers(
 
         "set-agent-options": { @Sendable params in
             let sessionID = try parseComposerSession(params)
-            var change = try parseAgentOptionsChange(params)
             let commandID = (params["command_id"]?.stringValue).flatMap { $0.isEmpty ? nil : $0 }
                 ?? "options-\(UUID().uuidString.lowercased())"
             let session = try await MainActor.run {
                 try sdkSessionForComposer(sessionID, appState: appState, verb: "agent options")
             }
+            // Checked against the session's harness (crow#1872).
+            var change = try parseAgentOptionsChange(params, agent: session.agentKind)
             // Checked against the models this session's Claude Code offers,
             // read from its runner when it runs. Another session's list never
             // refuses: its Claude Code may offer other models.
@@ -244,8 +245,11 @@ func parseAgentCommandID(_ raw: JSONValue?) throws -> UUID? {
     return id
 }
 
-/// `model`, `effort` and `permission_mode` on `set-agent-options`.
-func parseAgentOptionsChange(_ params: [String: JSONValue]) throws -> AgentRuntimeOptionsChange {
+/// `model`, `effort` and `permission_mode` on `set-agent-options`, the mode
+/// and effort checked against `agent`'s (crow#1872).
+func parseAgentOptionsChange(
+    _ params: [String: JSONValue], agent: AgentKind = .claudeCode
+) throws -> AgentRuntimeOptionsChange {
     func field(_ key: String) throws -> String? {
         guard let raw = params[key], raw != .null else { return nil }
         guard let s = raw.stringValue?.trimmingCharacters(in: .whitespaces), !s.isEmpty else {
@@ -264,13 +268,13 @@ func parseAgentOptionsChange(_ params: [String: JSONValue]) throws -> AgentRunti
     if change.isEmpty {
         throw RPCError.invalidParams("Give at least one of model, effort or permission_mode.")
     }
-    if let mode = change.permissionMode, !AgentComposerOptions.pickerModes.contains(mode) {
-        throw RPCError.invalidParams(
-            "permission_mode must be one of: \(AgentComposerOptions.pickerModes.joined(separator: ", ")).")
+    let modes = AgentComposerOptions.pickerModes(for: agent)
+    if let mode = change.permissionMode, !modes.contains(mode) {
+        throw RPCError.invalidParams("permission_mode must be one of: \(modes.joined(separator: ", ")).")
     }
-    if let effort = change.effort, !effort.isEmpty, !AgentComposerOptions.effortLevels.contains(effort) {
-        throw RPCError.invalidParams(
-            "effort must be one of: \(AgentComposerOptions.effortLevels.joined(separator: ", ")), or default.")
+    let efforts = AgentComposerOptions.effortLevels(for: agent)
+    if let effort = change.effort, !effort.isEmpty, !efforts.contains(effort) {
+        throw RPCError.invalidParams("effort must be one of: \(efforts.joined(separator: ", ")), or default.")
     }
     return change
 }
@@ -334,10 +338,15 @@ func agentOptionsJSON(
     let mode = session.agentPermissionMode
         ?? AgentRuntimePermissionMode.initial(
             for: session.kind, coderViewAutoPermissionMode: coderAuto, managerAutoPermissionMode: managerAuto)
-    let effortLevels = chosen?.supportedEffortLevels ?? []
+    // A Codex session has no model list yet: its harness's levels, and every
+    // mode, since Codex's `auto` is its own reviewer (ADR 0042), whatever the
+    // model (crow#1872).
+    let codex = session.agentKind == .codex
+    let effortLevels = chosen?.supportedEffortLevels
+        ?? (codex ? AgentComposerOptions.effortLevels(for: .codex) : [])
     // Auto shows only for a model that has it (unknown: not offered).
-    let modes = AgentComposerOptions.pickerModes.filter {
-        $0 != "auto" || chosen?.supportsAutoMode == true || mode == "auto"
+    let modes = AgentComposerOptions.pickerModes(for: session.agentKind).filter {
+        $0 != "auto" || codex || chosen?.supportsAutoMode == true || mode == "auto"
     }
     let window = ChatContextWindow.maxTokens(model: info.model ?? chosen?.resolvedModel ?? model)
     return [

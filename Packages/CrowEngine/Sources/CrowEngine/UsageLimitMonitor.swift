@@ -152,12 +152,13 @@ public final class UsageLimitMonitor {
         loop = nil
     }
 
-    /// One pass over every live Codex session.
+    /// One pass over every live Codex session in a terminal. A Codex session
+    /// on the SDK runtime (crow#1872) is skipped: its runner reports its own
+    /// limit, and it has no pane to read or press Esc in.
     public func tick() {
         let now = io.now()
         let live = appState.sessions.filter { session in
-            session.agentKind == .codex
-                && session.status != .completed && session.status != .archived
+            Self.watches(session) && session.status != .completed && session.status != .archived
         }
         for session in live {
             check(session, now: now)
@@ -165,11 +166,12 @@ public final class UsageLimitMonitor {
         // A session handed off to another harness isn't limited by Codex's
         // account any more.
         // An SDK session's limit is the runtime's own (#1621): its status
-        // publisher sets and clears it.
-        for session in appState.sessions where session.agentKind != .codex {
+        // publisher sets and clears it. A Codex session moved to the SDK
+        // drops what this monitor applied while it ran in a terminal.
+        for session in appState.sessions where !Self.watches(session) {
             if let state = appState.existingHookState(for: session.id), state.usageLimit != nil,
                state.usageLimit?.source != .runtime {
-                CrowLog.info("[UsageLimit] session=\(session.id.uuidString) cleared: no longer a Codex session")
+                CrowLog.info("[UsageLimit] session=\(session.id.uuidString) cleared: no longer a terminal Codex session")
                 Self.endLimit(on: state)
             }
         }
@@ -197,6 +199,12 @@ public final class UsageLimitMonitor {
                 }
             }
         }
+    }
+
+    /// Whether this monitor reads `session`'s rollout and pane: a Codex
+    /// session on the terminal runtime.
+    nonisolated static func watches(_ session: Session) -> Bool {
+        session.agentKind == .codex && session.agentRuntime != .sdk
     }
 
     /// Clear the limit and undo the `.waiting` that applying it set. Codex

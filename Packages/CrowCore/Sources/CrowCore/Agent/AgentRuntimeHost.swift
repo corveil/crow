@@ -45,8 +45,8 @@ public struct AgentRuntimeVersion: Comparable, Sendable, Hashable, CustomStringC
     }
 }
 
-/// One host requirement of the Agent SDK runtime (`node` or `claude`), as the
-/// startup check found it. Never carries a path: `agent-runtime-status` reports
+/// One host requirement of the Agent SDK runtime (`node`, `claude` or `codex`),
+/// as the startup check found it. Never carries a path: `agent-runtime-status` reports
 /// what was found, not where, like `agents list` (crow#1615).
 public struct AgentRuntimeComponentStatus: Sendable, Equatable {
     /// The binary resolved.
@@ -77,47 +77,99 @@ public struct AgentRuntimeBundleStatus: Sendable, Equatable {
     public var sdkVersion: String?
     public var claudeCodeVersion: String?
     public var nodeMin: String?
+    /// The oldest Codex the bundle's app-server client accepts
+    /// (`CODEX_VERSION_FLOOR`, crow#1872). Nil from a bundle built before it.
+    public var codexMin: String?
     /// Why the bundle can't be used ("bundle missing", a protocol mismatch).
     public var problem: String?
 
     public init(
         present: Bool, protocolVersion: Int? = nil, sdkVersion: String? = nil,
-        claudeCodeVersion: String? = nil, nodeMin: String? = nil, problem: String? = nil
+        claudeCodeVersion: String? = nil, nodeMin: String? = nil, codexMin: String? = nil, problem: String? = nil
     ) {
         self.present = present
         self.protocolVersion = protocolVersion
         self.sdkVersion = sdkVersion
         self.claudeCodeVersion = claudeCodeVersion
         self.nodeMin = nodeMin
+        self.codexMin = codexMin
         self.problem = problem
     }
 }
 
-/// Whether this host can run the Agent SDK runtime: the bundle, Node and
-/// Claude Code (crow#1615). `crow agents runtime-status` and Settings → About
-/// show it.
+/// Whether this host can run the Agent SDK runtime: the bundle, Node, and
+/// the harnesses it starts, Claude Code (crow#1615) and Codex (crow#1872).
+/// `crow agents runtime-status` and Settings → Experimental show it.
 public struct AgentRuntimeStatus: Sendable, Equatable {
     public var bundle: AgentRuntimeBundleStatus
     public var node: AgentRuntimeComponentStatus
     public var claude: AgentRuntimeComponentStatus
+    /// The host's `codex` (crow#1872). Not found is no problem for a host
+    /// that runs Claude Code only.
+    public var codex: AgentRuntimeComponentStatus
 
-    public init(bundle: AgentRuntimeBundleStatus, node: AgentRuntimeComponentStatus, claude: AgentRuntimeComponentStatus) {
+    public init(
+        bundle: AgentRuntimeBundleStatus, node: AgentRuntimeComponentStatus, claude: AgentRuntimeComponentStatus,
+        codex: AgentRuntimeComponentStatus = AgentRuntimeHost.checkCodex(path: nil, output: nil)
+    ) {
         self.bundle = bundle
         self.node = node
         self.claude = claude
+        self.codex = codex
     }
 
-    /// Every part usable. Warnings don't count against it.
-    public var ready: Bool { bundle.present && bundle.problem == nil && node.ok && claude.ok }
+    /// The bundle and Node: what every harness needs.
+    private var baseReady: Bool { bundle.present && bundle.problem == nil && node.ok }
 
-    /// Every problem and warning, in bundle → node → claude order: the one
-    /// startup log line, and the About page's "Not ready" text.
+    /// The runtime runs at least one harness here: Claude Code, or Codex. A
+    /// host with Codex and no Claude Code runs Codex SDK sessions.
+    /// Warnings don't count against it.
+    public var ready: Bool { baseReady && (claude.ok || codex.ok) }
+
+    /// The runtime can start `harness` here (crow#1872). Whether the runner
+    /// build can start it is the runner's `welcome` to say.
+    public func ready(for harness: AgentRuntimeHarness) -> Bool {
+        guard baseReady, let component = component(for: harness) else { return false }
+        return component.ok
+    }
+
+    /// `harness`'s part of the status, nil for one the runtime doesn't start.
+    public func component(for harness: AgentRuntimeHarness) -> AgentRuntimeComponentStatus? {
+        switch harness {
+        case .claude: claude
+        case .codex: codex
+        case .unknown: nil
+        }
+    }
+
+    /// Why the runtime can't run at all, in bundle → node → harness order:
+    /// the one startup log line, and the Settings page's "Not ready" text.
+    /// A harness's problem is listed only while no harness can run, and
+    /// Codex's only when a `codex` was found: most hosts have none, and
+    /// Claude Code's problem says what they need.
     public var problems: [String] {
-        [bundle.problem, node.problem, claude.problem].compactMap { $0 }
+        let harnesses = claude.ok || codex.ok ? [] : [claude.problem, codex.found ? codex.problem : nil]
+        return ([bundle.problem, node.problem] + harnesses).compactMap { $0 }
     }
 
+    /// Why the runtime can't start `harness` here, in bundle → node →
+    /// harness order: what a start's refusal says (crow#1872).
+    public func problems(for harness: AgentRuntimeHarness) -> [String] {
+        let own = component(for: harness).map { $0.problem } ?? "The SDK runtime doesn't run \(harness.rawValue)."
+        return [bundle.problem, node.problem, own].compactMap { $0 }
+    }
+
+    /// Warnings, and the problem of a harness that was found but can't run
+    /// while the other can (a Codex older than the floor beside a working
+    /// Claude Code). A harness that isn't installed isn't worth a warning.
     public var warnings: [String] {
-        [node.warning, claude.warning].compactMap { $0 }
+        var out = [node.warning, claude.warning, codex.warning].compactMap { $0 }
+        if ready {
+            for part in [claude, codex] where part.found && !part.ok {
+                if let problem = part.problem { out.append(problem) }
+            }
+        }
+        return out
     }
 }
 
@@ -141,11 +193,21 @@ public enum AgentRuntimeHost {
     /// this line and keeps the two equal.
     public static let claudeMinimum = AgentRuntimeVersion(major: 2, minor: 1, patch: 327)
 
+    /// The oldest Codex the runtime drives (ADR 0042, decision 2): from
+    /// 0.171.0 compaction keeps `additionalContext`, and a resume validates
+    /// the thread's saved provider. The bundle's client enforces its own
+    /// `CODEX_VERSION_FLOOR` at `initialize`; the host check uses the higher
+    /// of the two, and a runtime test keeps the client's at or below this.
+    public static let codexMinimum = AgentRuntimeVersion(major: 0, minor: 171, patch: 0)
+
     /// `node --version` answers at once; 5 s only absorbs a loaded host.
     public static let nodeTimeout: Duration = .seconds(5)
     /// `claude --version` can take far longer than node: a native CLI's first
     /// start, or a slow filesystem, has been seen past a few seconds.
     public static let claudeTimeout: Duration = .seconds(20)
+    /// `codex --version` is a native binary's banner, but an npm shim starts
+    /// Node first: as long as `claude`'s.
+    public static let codexTimeout: Duration = .seconds(20)
 
     /// The `node` the runtime would run: `CROW_AGENT_SDK_NODE`, else the first
     /// `node` on the login-shell PATH.
@@ -213,6 +275,37 @@ public enum AgentRuntimeHost {
         if let expected, version < expected {
             return .init(found: true, version: shown, ok: true, warning:
                 "Claude Code \(shown) is older than \(expected), the version this Agent SDK is built against. Update it if SDK sessions misbehave.")
+        }
+        return .init(found: true, version: shown, ok: true)
+    }
+
+    /// The first version token anywhere in `output`. `codex --version` prints
+    /// `codex-cli 0.179.0`, so the version isn't the line's first token.
+    public static func parseAnyVersion(_ output: String) -> AgentRuntimeVersion? {
+        for token in output.split(whereSeparator: { $0.isWhitespace || $0.isNewline }) {
+            if let v = AgentRuntimeVersion(String(token)) { return v }
+        }
+        return nil
+    }
+
+    /// Judge `codex` (crow#1872). Older than `minimum` (``codexMinimum``, or
+    /// the bundle's floor when that is higher) is a problem: the runner's
+    /// client refuses it at `initialize`, and ADR 0042 sets the floor.
+    public static func checkCodex(
+        path: String?, output: String?, minimum: AgentRuntimeVersion = codexMinimum
+    ) -> AgentRuntimeComponentStatus {
+        guard path != nil else {
+            return .init(found: false, ok: false, problem:
+                "Codex (`codex`) was not found. Install Codex \(minimum) or newer, or point defaults.binaries at it.")
+        }
+        guard let output, let version = parseAnyVersion(output) else {
+            return .init(found: true, ok: false, problem:
+                "`codex --version` reported no version within \(seconds(codexTimeout)) s.")
+        }
+        let shown = version.description
+        guard version >= minimum else {
+            return .init(found: true, version: shown, ok: false, problem:
+                "Codex \(shown) is older than \(minimum), the oldest the Agent SDK runtime can start. Update Codex.")
         }
         return .init(found: true, version: shown, ok: true)
     }

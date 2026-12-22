@@ -90,6 +90,9 @@ struct AgentRuntimeSupervisorTests {
         var turnRunning = false
         /// The welcome's `live_tasks` (crow#1696).
         var liveTasks: [String] = []
+        /// The welcome's `harnesses` (crow#1868); nil leaves it out, as a
+        /// runner older than that does.
+        var harnesses: [String]?
         /// Exit with this status right after answering `start`.
         var crashAfterStart: Int32?
         var failing: [String: String] = [:]
@@ -151,7 +154,7 @@ struct AgentRuntimeSupervisorTests {
                 connection = conn
                 connections += 1
                 ackLocked(frame["ack_through"]?.intValue ?? 0)
-                let welcome: [String: JSONValue] = [
+                var welcome: [String: JSONValue] = [
                     "type": .string("welcome"), "runner_id": .string(runnerID), "session_id": .string(session.uuidString),
                     "protocol": .int(protocolVersion), "pid": .int(Int(pid)),
                     "versions": .object(["events": .int(1), "node": .string("v22.0.0"), "sdk": .string("0.3.332")]),
@@ -160,6 +163,7 @@ struct AgentRuntimeSupervisorTests {
                     "last_seq": .int(lastSeq), "started": .bool(started),
                     "closing": .bool(closing || exitWhenIdle),
                 ]
+                if let harnesses { welcome["harnesses"] = .array(harnesses.map { .string($0) }) }
                 let resend = journal.filter { $0.seq > acked }
                 lock.unlock()
                 if let old, old !== conn { old.hangUp() }
@@ -694,9 +698,9 @@ struct AgentRuntimeSupervisorTests {
             let versions = AgentRuntimeVersions(
                 protocolVersion: 1, sdkVersion: "0.3.332", claudeCodeVersion: "2.1.332", nodeMin: "18.14.0", runnerProtocol: 1)
             tools = AgentRuntimeSupervisor.Tools(
-                nodePath: "/fake/node", claudePath: "/fake/claude",
+                nodePath: "/fake/node", binaryPath: "/fake/claude",
                 bundle: AgentRuntimeBundle(directory: bundleDir, versions: versions),
-                nodeVersion: "v22.0.0", claudeVersion: "2.1.332")
+                nodeVersion: "v22.0.0", binaryVersion: "2.1.332")
             let worktree = root.appendingPathComponent("worktree")
             try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
             sessions = FakeSessions(worktree: worktree.path)
@@ -728,7 +732,7 @@ struct AgentRuntimeSupervisorTests {
             let result = tools ?? .success(self.tools)
             return AgentRuntimeSupervisor(
                 directory: directory, host: FakeHost(world: world), sink: sink ?? self.sink, sessions: sessions.port,
-                tools: { result }, timing: timing, crowdVersion: "test", log: { _ in }, now: now)
+                tools: { _ in result }, timing: timing, crowdVersion: "test", log: { _ in }, now: now)
         }
 
         func cleanUp() { try? FileManager.default.removeItem(at: root) }
@@ -953,7 +957,7 @@ struct AgentRuntimeSupervisorTests {
         defer { f.cleanUp() }
         let ok = f.sessions.add()
         let terminal = f.sessions.add(runtime: .terminal)
-        let codex = f.sessions.add(agent: .codex)
+        let cursor = f.sessions.add(agent: .cursor)
         let archived = f.sessions.add(status: .archived)
         let busy = f.sessions.add()
         let unreadable = f.sessions.add()
@@ -974,7 +978,8 @@ struct AgentRuntimeSupervisorTests {
         }
         let supervisor = f.supervisor()
         #expect(await refusal(terminal.id, supervisor)?.contains("terminal runtime") == true)
-        #expect(await refusal(codex.id, supervisor)?.contains("Claude Code only") == true)
+        // Claude Code and Codex only (crow#1872).
+        #expect(await refusal(cursor.id, supervisor)?.contains("Claude Code and Codex only") == true)
         // crow#1685: archived says so, and how to bring it back.
         #expect(await refusal(archived.id, supervisor)
             == AgentInputError.archivedMessage(name: archived.name, id: archived.id))
@@ -3088,7 +3093,7 @@ struct AgentRuntimeSupervisorTests {
         let clock = Clock()
         let supervisor = AgentRuntimeSupervisor(
             directory: f.directory, host: FakeHost(world: f.world), sink: f.sink, sessions: f.sessions.port,
-            tools: { [tools = f.tools] in .success(tools) }, timing: Fixture.timing, crowdVersion: "test",
+            tools: { [tools = f.tools] _ in .success(tools) }, timing: Fixture.timing, crowdVersion: "test",
             log: { _ in }, now: { clock.now })
         await supervisor.noteFailure(session.id, "one")
         await supervisor.noteFailure(session.id, "two")
@@ -3326,6 +3331,17 @@ struct AgentRuntimeSupervisorTests {
         #expect(Int(match.1) == AgentRuntimeSupervisor.runnerProtocols.upperBound)
     }
 
+    /// crowd never offers a Codex the runner's client would refuse: its
+    /// floor (ADR 0042) is at least the client's (crow#1872).
+    @Test("crowd's Codex floor is at least the runner client's CODEX_VERSION_FLOOR")
+    func codexFloorCoversTheClient() throws {
+        let source = try String(
+            contentsOf: Self.agentRuntimeDir.appendingPathComponent("codex-app-server.mjs"), encoding: .utf8)
+        let match = try #require(source.firstMatch(of: /export const CODEX_VERSION_FLOOR = '(\d+\.\d+\.\d+)';/))
+        let client = try #require(AgentRuntimeVersion(String(match.1)))
+        #expect(client <= AgentRuntimeHost.codexMinimum)
+    }
+
     @Test("the welcome's harnesses are read, and a runner older than crow#1868 names none")
     func welcomeHarnesses() throws {
         var frame: [String: JSONValue] = [
@@ -3334,6 +3350,181 @@ struct AgentRuntimeSupervisorTests {
         #expect(try #require(AgentRuntimeSupervisor.RunnerWelcome(frame)).harnesses == nil)
         frame["harnesses"] = .array([.string("claude"), .string("codex")])
         #expect(try #require(AgentRuntimeSupervisor.RunnerWelcome(frame)).harnesses == ["claude", "codex"])
+    }
+
+    // MARK: - Codex (crow#1872)
+
+    /// A supervisor whose tools answer per harness, recording each ask.
+    final class HarnessAsks: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _asked: [AgentRuntimeHarness] = []
+        var asked: [AgentRuntimeHarness] { lock.withLock { _asked } }
+        func add(_ harness: AgentRuntimeHarness) { lock.withLock { _asked.append(harness) } }
+    }
+
+    private func codexSupervisor(
+        _ f: Fixture, asks: HarnessAsks = HarnessAsks(),
+        codex: Result<AgentRuntimeSupervisor.Tools, AgentRuntimeError>? = nil
+    ) -> AgentRuntimeSupervisor {
+        var codexTools = f.tools
+        codexTools.binaryPath = "/fake/codex"
+        codexTools.binaryVersion = "codex-cli 0.171.0"
+        codexTools.harness = .codex
+        let codex = codex ?? .success(codexTools)
+        return AgentRuntimeSupervisor(
+            directory: f.directory, host: FakeHost(world: f.world), sink: f.sink, sessions: f.sessions.port,
+            tools: { [claude = f.tools] harness in
+                asks.add(harness)
+                return harness == .codex ? codex : .success(claude)
+            },
+            timing: Fixture.timing, crowdVersion: "test", log: { _ in })
+    }
+
+    @Test("a Codex work session starts its runner with harness codex, its binary, its mode and its thread id")
+    func codexStartOptions() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "codex"] }
+        let session = f.sessions.add(agent: .codex, conversation: "thread-1", model: "gpt-5.5", effort: "minimal")
+        let gateway: JSONValue = .object(["provider": .string("crow-corveil"), "base_url": .string("https://gw.example/v1")])
+        f.sessions.update {
+            $0.startOptions[session.id] = [
+                "gateway": gateway,
+                "exclude_env": .array([.string("CROW_CORVEIL_GATEWAY_KEY")]),
+                // crowd's own fields win over anything a port adds.
+                "harness": .string("claude"), "binary": .string("/elsewhere/codex"),
+            ]
+        }
+        let asks = HarnessAsks()
+        let supervisor = codexSupervisor(f, asks: asks)
+
+        let info = try await supervisor.start(session: session.id)
+        #expect(info.state == .running)
+        #expect(asks.asked == [.codex])
+
+        let runner = try #require(f.world.read { $0.runners.first })
+        let options = try #require(runner.frames("start").first?["options"]?.objectValue)
+        #expect(options["harness"]?.stringValue == "codex")
+        #expect(options["binary"]?.stringValue == "/fake/codex")
+        #expect(options["cwd"]?.stringValue == f.sessions.worktree)
+        // The session's Codex thread id, never `continue`.
+        #expect(options["resume"]?.stringValue == "thread-1")
+        #expect(options["continue"] == nil)
+        // D12: a work session starts in plan mode, whatever its harness.
+        #expect(options["permission_mode"]?.stringValue == "plan")
+        #expect(options["model"]?.stringValue == "gpt-5.5")
+        // An effort Codex takes and Claude Code doesn't.
+        #expect(options["effort"]?.stringValue == "minimal")
+        #expect(options["gateway"] == gateway)
+        #expect(options["exclude_env"] == .array([.string("CROW_CORVEIL_GATEWAY_KEY")]))
+        // Claude Code's own options stay off a Codex start.
+        for key in ["claude", "import_history", "prompt_suggestions", "additional_directories"] {
+            #expect(options[key] == nil, "\(key)")
+        }
+
+        let record = try #require(f.directory.readRecord(session.id))
+        #expect(record.codexVersion == "codex-cli 0.171.0")
+        #expect(record.claudeVersion == nil)
+
+        // The thread id session.started reports becomes the session's
+        // conversation id, which the next start resumes.
+        runner.emit(f.event("session.started", ["conversation_id": .string("thread-2"), "harness": .string("codex")]))
+        #expect(await Self.eventually { f.sessions.read { $0.conversations[session.id] } == ["thread-2"] })
+        #expect(f.sessions.read { $0.sessions[session.id]?.harnessConversationID } == "thread-2")
+    }
+
+    @Test("a runner whose welcome doesn't list codex refuses a Codex session and is stopped before start")
+    func codexRefusedByAnOlderRunner() async throws {
+        for listed in [nil, ["claude"]] as [[String]?] {
+            let f = try Fixture()
+            defer { f.cleanUp() }
+            f.world.configure = { $0.harnesses = listed }
+            let session = f.sessions.add(agent: .codex)
+            let supervisor = codexSupervisor(f)
+            do {
+                _ = try await supervisor.start(session: session.id)
+                Issue.record("a runner without codex started a Codex session")
+            } catch let AgentRuntimeError.refused(why) {
+                #expect(why.contains("can't start codex (it runs claude)"))
+                #expect(why.contains("make daemon"))
+            }
+            let runner = try #require(f.world.read { $0.runners.first })
+            #expect(runner.frames("start").isEmpty)
+            #expect(await Self.eventually { runner.snapshot { $0.exited } })
+            #expect(supervisor.runnerInfo(session: session.id).state != .running)
+        }
+    }
+
+    @Test("a Claude Code session still starts on a runner older than crow#1868")
+    func claudeStartsOnARunnerWithoutHarnesses() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let asks = HarnessAsks()
+        let supervisor = codexSupervisor(f, asks: asks)
+        _ = try await supervisor.start(session: session.id)
+        #expect(asks.asked == [.claude])
+        let runner = try #require(f.world.read { $0.runners.first })
+        #expect(runner.frames("start").first?["options"]?.objectValue?["claude"]?.stringValue == "/fake/claude")
+    }
+
+    @Test("a host without a usable Codex refuses a Codex session with the host's reason, before any runner")
+    func codexRefusedWithoutCodex() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add(agent: .codex)
+        let supervisor = codexSupervisor(
+            f, codex: .failure(.refused("The SDK runtime can't run Codex on this host: Codex 0.160.0 is older than 0.171.0.")))
+        do {
+            _ = try await supervisor.start(session: session.id)
+            Issue.record("started without a usable Codex")
+        } catch let AgentRuntimeError.refused(why) {
+            #expect(why.contains("older than 0.171.0"))
+        }
+        #expect(f.world.read { $0.launches.isEmpty })
+    }
+
+    @Test("Codex runs work sessions only, and other harnesses not at all")
+    func codexKindsAndOtherHarnessesRefused() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let supervisor = codexSupervisor(f)
+        let cases: [(Session, String)] = [
+            (f.sessions.add(kind: .review, agent: .codex), "codex for work sessions only"),
+            (f.sessions.add(agent: .cursor), "Claude Code and Codex only"),
+        ]
+        for (session, expected) in cases {
+            do {
+                _ = try await supervisor.start(session: session.id)
+                Issue.record("\(session.agentKind) \(session.kind) started")
+            } catch let AgentRuntimeError.refused(why) {
+                #expect(why.contains("can't start on the SDK runtime"))
+                #expect(why.contains(expected), "\(why)")
+            }
+        }
+        #expect(f.world.read { $0.launches.isEmpty })
+    }
+
+    @Test("set_options checks a mode and effort against the session's harness")
+    func codexSetOptionsChecksTheHarness() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let codex = f.sessions.add(agent: .codex)
+        let claude = f.sessions.add()
+        let supervisor = codexSupervisor(f)
+        // Not running: the change is kept for the next start.
+        let receipt = try await supervisor.setOptions(
+            session: codex.id, options: AgentRuntimeOptionsChange(permissionMode: "auto", effort: "minimal"), commandID: "c1")
+        #expect(receipt.applied == .nextStart)
+        #expect(f.sessions.read { $0.sessions[codex.id]?.agentEffort } == "minimal")
+        await #expect(throws: AgentRuntimeError.self) {
+            try await supervisor.setOptions(
+                session: claude.id, options: AgentRuntimeOptionsChange(effort: "minimal"), commandID: "c2")
+        }
+        await #expect(throws: AgentRuntimeError.self) {
+            try await supervisor.setOptions(
+                session: codex.id, options: AgentRuntimeOptionsChange(effort: "max"), commandID: "c3")
+        }
     }
 
     @Test("the runner's own shutdown fits inside crowd's stop window, so crowd's SIGTERM only meets a stuck runner")
@@ -3390,7 +3581,7 @@ struct AgentRuntimeSupervisorTests {
         let node = try #require(AgentRuntimeStatusService.Host.liveNode())
         let claude = try #require(ShellEnvironment.shared.findExecutable("claude"))
         let tools = AgentRuntimeSupervisor.Tools(
-            nodePath: node, claudePath: claude, bundle: bundle, nodeVersion: nil, claudeVersion: nil)
+            nodePath: node, binaryPath: claude, bundle: bundle, nodeVersion: nil, binaryVersion: nil)
         f.sessions.update {
             $0.env = ShellEnvironment.shared.env
             if let cwd = ProcessInfo.processInfo.environment["CROW_LIVE_CWD"], !cwd.isEmpty { $0.worktree = cwd }
@@ -3400,7 +3591,7 @@ struct AgentRuntimeSupervisorTests {
         func supervisor() -> AgentRuntimeSupervisor {
             AgentRuntimeSupervisor(
                 directory: f.directory, host: host, sink: f.sink, sessions: f.sessions.port,
-                tools: { .success(tools) }, crowdVersion: "live-test", log: { print("[supervisor] \($0)") })
+                tools: { _ in .success(tools) }, crowdVersion: "live-test", log: { print("[supervisor] \($0)") })
         }
 
         let first = supervisor()

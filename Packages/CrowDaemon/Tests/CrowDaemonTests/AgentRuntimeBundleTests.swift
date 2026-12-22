@@ -74,6 +74,9 @@ struct AgentRuntimeBundleTests {
             protocolVersion: 1, sdkVersion: "0.3.332", claudeCodeVersion: "2.1.332", nodeMin: "18.14.0"))
         #expect(bundle.script.lastPathComponent == "agent-runtime.mjs")
         #expect(bundle.problem == nil)
+        // A bundle built before crow#1872 names no Codex floor: crowd's own applies.
+        #expect(bundle.versions.codexMin == nil)
+        #expect(bundle.versions.codexFloor == AgentRuntimeHost.codexMinimum)
 
         #expect(AgentRuntimeBundle.load(directory: nil) == .failure(.missing))
         let noScript = try fixture(script: false)
@@ -168,16 +171,22 @@ struct AgentRuntimeStatusTests {
         bundle: Result<AgentRuntimeBundle, AgentRuntimeBundle.LoadError> = .success(bundle),
         node: String? = "/usr/local/bin/node", nodeVersion: String = "v22.11.0\n",
         claude: String? = "/Users/op/.local/bin/claude", claudeVersion: String = "2.1.332 (Claude Code)\n",
+        codex: String? = nil, codexVersion: String = "codex-cli 0.171.0\n",
         calls: Calls = Calls(), gate: Gate? = nil
     ) -> AgentRuntimeStatusService.Host {
         AgentRuntimeStatusService.Host(
             loadBundle: { bundle },
             findNode: { node },
             findClaude: { claude },
+            findCodex: { codex },
             run: { binary, arg, timeout in
                 calls.add("\((binary as NSString).lastPathComponent) \(arg) \(timeout.components.seconds)")
                 await gate?.wait()
-                return (binary as NSString).lastPathComponent == "node" ? nodeVersion : claudeVersion
+                switch (binary as NSString).lastPathComponent {
+                case "node": return nodeVersion
+                case "codex": return codexVersion
+                default: return claudeVersion
+                }
             })
     }
 
@@ -221,6 +230,84 @@ struct AgentRuntimeStatusTests {
         #expect(missing.claude.warning == nil)
     }
 
+    // MARK: - Codex (crow#1872)
+
+    @Test("versions.json's codex_min decodes; the floor is crowd's or the bundle's, whichever is newer")
+    func codexMin() throws {
+        let json = AgentRuntimeBundleTests.versionsJSON
+            .replacingOccurrences(of: "\"node_min\"", with: "\"codex_min\": \"0.180.0\", \"node_min\"")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("crow-agent-runtime-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try "#!/usr/bin/env node\n".write(to: dir.appendingPathComponent("agent-runtime.mjs"), atomically: true, encoding: .utf8)
+        try json.write(to: dir.appendingPathComponent("versions.json"), atomically: true, encoding: .utf8)
+        let versions = try AgentRuntimeBundle.load(directory: dir).get().versions
+        #expect(versions.codexMin == "0.180.0")
+        #expect(versions.codexFloor == AgentRuntimeVersion("0.180.0"))
+        #expect(AgentRuntimeBundle.status(.success(AgentRuntimeBundle(directory: dir, versions: versions))).codexMin == "0.180.0")
+        // A bundle whose client floor is older than crowd's never lowers it.
+        var older = versions
+        older.codexMin = "0.166.0"
+        #expect(older.codexFloor == AgentRuntimeHost.codexMinimum)
+        older.codexMin = "garbage"
+        #expect(older.codexFloor == AgentRuntimeHost.codexMinimum)
+    }
+
+    @Test("Codex beside Claude Code: checked within 20 s, reported in the log line and the payload")
+    func codexBesideClaude() async throws {
+        let calls = Calls()
+        let lines = Lines()
+        let service = AgentRuntimeStatusService(
+            host: host(codex: "/Users/op/.local/bin/codex", calls: calls), log: { lines.add($0) })
+        let status = await service.status()
+        #expect(status.ready && status.ready(for: .claude) && status.ready(for: .codex))
+        #expect(status.codex.version == "0.171.0" && status.codex.ok)
+        #expect(Set(calls.runs) == ["node --version 5", "claude --version 20", "codex --version 20"])
+        #expect(lines.all == [
+            "Agent SDK runtime ready: protocol 1, SDK 0.3.332, Node v22.11.0, Claude Code 2.1.332, Codex 0.171.0.",
+        ])
+        let json = status.json
+        #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(true)]))
+        let codex = try #require(json["codex"]?.objectValue)
+        #expect(codex["version"] == .string("0.171.0") && codex["ok"] == .bool(true))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let text = String(decoding: try encoder.encode(JSONValue.object(json)), as: UTF8.self)
+        #expect(!text.contains("/Users/"))
+    }
+
+    @Test("A host with Codex and no Claude Code is ready for Codex only")
+    func codexWithoutClaude() async {
+        let lines = Lines()
+        let status = await AgentRuntimeStatusService(
+            host: host(claude: nil, codex: "/opt/codex"), log: { lines.add($0) }).status()
+        #expect(status.ready)
+        #expect(status.ready(for: .codex) && !status.ready(for: .claude))
+        #expect(status.problems.isEmpty)
+        #expect(status.problems(for: .claude).contains { $0.contains("`claude`") })
+        #expect(lines.all == [
+            "Agent SDK runtime ready: protocol 1, SDK 0.3.332, Node v22.11.0, Claude Code not ready, Codex 0.171.0.",
+        ])
+    }
+
+    @Test("A Codex below the floor is found but can't run, and says so; Claude Code still runs")
+    func codexTooOld() async {
+        let status = await AgentRuntimeStatusService(
+            host: host(codex: "/opt/codex", codexVersion: "codex-cli 0.160.0\n"), log: { _ in }).status()
+        #expect(status.ready && !status.ready(for: .codex))
+        #expect(status.codex.found && !status.codex.ok)
+        #expect(status.codex.problem?.contains("0.160.0 is older than 0.171.0") == true)
+        #expect(status.problems(for: .codex).contains { $0.contains("0.160.0 is older than 0.171.0") })
+        // Found but unusable while Claude Code runs: a warning, not a problem.
+        #expect(status.warnings.contains { $0.contains("0.160.0") })
+
+        let noCodex = await AgentRuntimeStatusService(host: host(), log: { _ in }).status()
+        #expect(!noCodex.codex.found)
+        #expect(noCodex.problems(for: .codex).contains { $0.contains("`codex`") })
+        #expect(noCodex.warnings.isEmpty)
+    }
+
     @Test("Cached until refresh; concurrent asks share one check; the log repeats only on change")
     func caching() async throws {
         let calls = Calls()
@@ -250,7 +337,9 @@ struct AgentRuntimeStatusTests {
         let bundle = try #require(json["bundle"]?.objectValue)
         #expect(bundle["present"] == .bool(true) && bundle["protocol"] == .int(1))
         #expect(bundle["sdk_version"] == .string("0.3.332") && bundle["claude_code_version"] == .string("2.1.332"))
-        for key in ["node", "claude"] {
+        #expect(bundle["codex_min"] == .null)
+        #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(false)]))
+        for key in ["node", "claude", "codex"] {
             let c = try #require(json[key]?.objectValue)
             #expect(Set(c.keys) == ["found", "version", "ok", "warning", "problem"])
         }

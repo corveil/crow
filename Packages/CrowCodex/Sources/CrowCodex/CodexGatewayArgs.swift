@@ -152,18 +152,40 @@ public enum CodexGatewayArgs {
         for gateway: WorkspaceGateway?,
         authMode: () -> AuthMode? = { readAuthMode() }
     ) -> Result<Route, Skip> {
+        runtimeRoute(for: gateway).map { route in
+            let upstream: CodexUpstream
+            switch route.upstream {
+            case .auto:
+                upstream = authMode() == .apiKey ? .openaiAPI : .chatgptCodex
+            case .chatgptCodex, .openaiAPI:
+                upstream = route.upstream
+            }
+            return Route(baseURL: route.baseURL, upstream: upstream.rawValue)
+        }
+    }
+
+    /// Where an SDK Codex session's runner routes its thread (crow#1872, ADR
+    /// 0042 decision 3). The same checks as ``route(for:authMode:)``, but the
+    /// gateway's `codexUpstream` stays as configured: the runner resolves
+    /// `auto` by asking Codex (`account/read`), never `auth.json`.
+    public struct RuntimeRoute: Equatable, Sendable {
+        /// The gateway base URL with `/v1` appended (``Route/baseURL``).
+        public var baseURL: String
+        public var upstream: CodexUpstream
+
+        public init(baseURL: String, upstream: CodexUpstream) {
+            self.baseURL = baseURL
+            self.upstream = upstream
+        }
+    }
+
+    /// Decide whether `gateway` routes an SDK Codex session, and where. Pure.
+    public static func runtimeRoute(for gateway: WorkspaceGateway?) -> Result<RuntimeRoute, Skip> {
         guard let gateway, !gateway.isEmpty else { return .failure(.noGateway) }
         guard let mode = gateway.codexUpstream else { return .failure(.notOptedIn) }
         guard keyHeaderName(in: gateway) != nil else { return .failure(.notCorveil) }
         guard let base = responsesBaseURL(gateway.baseURL) else { return .failure(.unsafeBaseURL) }
-        let upstream: CodexUpstream
-        switch mode {
-        case .auto:
-            upstream = authMode() == .apiKey ? .openaiAPI : .chatgptCodex
-        case .chatgptCodex, .openaiAPI:
-            upstream = mode
-        }
-        return .success(Route(baseURL: base, upstream: upstream.rawValue))
+        return .success(RuntimeRoute(baseURL: base, upstream: mode))
     }
 
     /// The stored name of the gateway's Corveil key header, if it has one.

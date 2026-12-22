@@ -881,7 +881,8 @@ All harnesses report lifecycle events by shelling out to `crow hook-event`, but
   and Codex reaches the SDK path through epic
   [#1866](https://github.com/corveil/crow/issues/1866)
   ([ADR 0042](adr/0042-codex-on-the-sdk-runtime.md)). The rest of this entry
-  describes what Crow writes.
+  describes what Crow writes, for a terminal launch and, since crow#1872,
+  before an SDK Codex session's runner starts (`CodexSharedSetup`).
   `config.toml`
   carries `[features] hooks = true` (enables the hook subsystem so the project
   file loads); the deprecated `codex_hooks` key and the legacy `notify` bridge

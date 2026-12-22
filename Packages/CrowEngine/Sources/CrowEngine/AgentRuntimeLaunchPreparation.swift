@@ -1,4 +1,5 @@
 import CrowClaude
+import CrowCodex
 import CrowCore
 import CrowIPC
 import CrowPersistence
@@ -26,12 +27,21 @@ extension SessionService {
     /// (``ReviewSDKLaunch``) and its gateway through its environment
     /// (``applyReviewRunnerGateway(_:sessionID:)``); writing either into the
     /// clone would only put the gateway key in the PR head's working tree.
+    ///
+    /// A Codex work session (crow#1872) gets what its terminal launch gets
+    /// (``prepareCodexRuntimeLaunch(_:path:)``). Its gateway reaches the
+    /// runner as a route in the start options and a key in its environment,
+    /// never a file.
     @discardableResult
     public func prepareAgentRuntimeLaunch(sessionID: UUID) -> String? {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }) else { return nil }
         if session.isManager { return prepareManagerRuntimeLaunch(session) }
         guard let worktree = appState.primaryWorktree(for: sessionID) else { return nil }
         let path = worktree.worktreePath
+        if session.agentKind == .codex {
+            prepareCodexRuntimeLaunch(session, path: path)
+            return path
+        }
         let crowPath = ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())
         AgentLaunchController.prepareWorktreeForAgentLaunch(
             agentKind: .claudeCode, sessionKind: session.kind, sessionID: sessionID,
@@ -51,11 +61,64 @@ extension SessionService {
         return path
     }
 
+    /// An SDK Codex session's worktree, made ready the way the terminal
+    /// launch makes it ready for `codex` (crow#1872):
+    ///
+    /// - the launch gate, with Codex's folder trust and the per-hook trust of
+    ///   Crow's hooks (`CodexTrustSeeder`, CROW-1381);
+    /// - Crow's hooks in the worktree's `.codex/hooks.json`;
+    /// - no gateway `env` block in `.claude/settings.local.json`, which Codex
+    ///   compat-loads: one a Claude launch left is cleared, as the terminal
+    ///   launch of a compat-loading harness clears it (#861);
+    /// - `AGENTS.md` and the MCP mirror (``CodexSharedSetup``), which crowd's
+    ///   boot scaffold writes for terminal sessions.
+    ///
+    /// Codex's runner reads none of Claude's settings, so nothing else is
+    /// written. ⚠️ Writes `$CODEX_HOME/config.toml`: tests replace it with
+    /// ``codexRuntimeLaunchPreparer``.
+    func prepareCodexRuntimeLaunch(_ session: Session, path: String) {
+        if let preparer = codexRuntimeLaunchPreparer {
+            preparer(session, path)
+            return
+        }
+        let crowPath = ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())
+        AgentLaunchController.prepareWorktreeForAgentLaunch(
+            agentKind: .codex, sessionKind: session.kind, sessionID: session.id, worktreePath: path,
+            ownership: AgentLaunchController.HookOwnership.snapshot(appState, crowPath: crowPath))
+        if let crowPath, let agent = AgentRegistry.shared.agent(for: .codex) {
+            do {
+                try agent.hookConfigWriter.writeHookConfig(worktreePath: path, sessionID: session.id, crowPath: crowPath)
+            } catch {
+                CrowLog.info("[AgentRuntime] Failed to write Codex hook config for session \(session.id.uuidString): \(error.localizedDescription)")
+            }
+        }
+        ClaudeHookConfigWriter.writeGatewayEnv(dirPath: path, resolved: nil, toolEnvScriptPath: toolEnvScriptPath)
+        let devRoot = ConfigStore.loadDevRoot()
+        let mirror = devRoot.flatMap { ConfigStore.loadConfig(devRoot: $0) }?.defaults.mirrorClaudeMCPToCodex ?? true
+        let codexHome = CodexHome.path()
+        let added = CodexSharedSetup.install(devRoot: devRoot, codexHome: codexHome, mirrorClaudeMCP: mirror) { label, body in
+            do {
+                try body()
+            } catch {
+                CrowLog.info("[AgentRuntime] \(label) failed for session \(session.id.uuidString): \(error.localizedDescription)")
+            }
+        }
+        if let line = CodexSharedSetup.mirrorLogLine(added: added, codexHome: codexHome) {
+            CrowLog.info("[AgentRuntime] \(line)")
+        }
+    }
+
     /// The extra `start` options a session's runner gets: a review's settings
-    /// sources and flag settings (``ReviewSDKLaunch``), nothing for any other
-    /// session.
+    /// sources and flag settings (``ReviewSDKLaunch``); a Codex session's
+    /// `exclude_env` and, when its workspace's gateway routes Codex, `gateway`
+    /// (``AgentRuntimeEnvironment/codexStartOptions(gateway:)``, read from
+    /// config only: no header is resolved); nothing for any other session.
     public func agentRuntimeStartOptions(sessionID: UUID) -> [String: JSONValue] {
-        guard appState.sessions.first(where: { $0.id == sessionID })?.kind == .review else { return [:] }
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }) else { return [:] }
+        if session.agentKind == .codex {
+            return AgentRuntimeEnvironment.codexStartOptions(gateway: workspaceGatewayMatch(for: sessionID)?.gateway)
+        }
+        guard session.kind == .review else { return [:] }
         // The `crow` a terminal launch writes into its hooks (tests inject one).
         return ReviewSDKLaunch.startOptions(sessionID: sessionID, crowPath: handoffCrowBinary())
     }
@@ -71,6 +134,27 @@ extension SessionService {
         guard appState.sessions.first(where: { $0.id == sessionID })?.kind == .review else { return }
         AgentRuntimeEnvironment.applyReviewGateway(
             &env, resolved: workspaceGatewayResolved(for: sessionID), toolEnvScriptPath: toolEnvScriptPath)
+    }
+
+    /// Put an SDK Codex session's gateway key in its runner's environment
+    /// (crow#1872, ``AgentRuntimeEnvironment/applyCodexGateway(_:key:sessionID:)``):
+    /// set when its gateway routes Codex (the same check as
+    /// ``AgentRuntimeEnvironment/codexStartOptions(gateway:)``), removed otherwise. Does
+    /// nothing for any other session.
+    ///
+    /// ⚠️ Resolves the key with `CodexGatewayArgs.resolveKey`, which runs
+    /// `op read` for an `op://` reference. Launch path only.
+    public func applyCodexRunnerGateway(_ env: inout [String: String], sessionID: UUID) {
+        guard appState.sessions.first(where: { $0.id == sessionID })?.agentKind == .codex else { return }
+        let gateway = workspaceGatewayMatch(for: sessionID)?.gateway
+        guard let gateway, case .success = CodexGatewayArgs.runtimeRoute(for: gateway) else {
+            AgentRuntimeEnvironment.applyCodexGateway(&env, key: nil, sessionID: sessionID)
+            return
+        }
+        // A key that won't resolve still routes: Codex omits the header and
+        // Corveil refuses loudly, as on the terminal path.
+        AgentRuntimeEnvironment.applyCodexGateway(
+            &env, key: CodexGatewayArgs.resolveKey(gateway) ?? "", sessionID: sessionID)
     }
 
     /// The folder an SDK Manager runs in: the one its terminal would. The

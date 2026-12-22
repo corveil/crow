@@ -1,4 +1,5 @@
 import CrowClaude
+import CrowCodex
 import CrowCore
 import CrowEngine
 import CrowPersistence
@@ -69,8 +70,10 @@ extension AgentRuntimeSupervisor.Sessions {
                     var env = AgentRuntimeEnvironment.build(
                         session: session, sessionService: sessionService, telemetryPort: telemetryPort)
                     // A review's runner reads no settings from its clone, so
-                    // its gateway headers come in here (#1635).
+                    // its gateway headers come in here (#1635). A Codex
+                    // runner's gateway key does too (crow#1872).
                     sessionService?.applyReviewRunnerGateway(&env, sessionID: id)
+                    sessionService?.applyCodexRunnerGateway(&env, sessionID: id)
                     return env
                 }
             },
@@ -206,11 +209,17 @@ extension AgentRuntimeSupervisor.Sessions {
 }
 
 extension AgentRuntimeSupervisor {
-    /// Node, Claude Code and the bundle, once the host check passes.
-    static func liveTools(status service: AgentRuntimeStatusService) async -> Result<Tools, AgentRuntimeError> {
+    /// Node, the harness's binary (Claude Code, or Codex, crow#1872) and the
+    /// bundle, once the host check passes for that harness. A refusal names
+    /// what is missing.
+    static func liveTools(
+        status service: AgentRuntimeStatusService, harness: AgentRuntimeHarness
+    ) async -> Result<Tools, AgentRuntimeError> {
         let status = await service.status()
-        guard status.ready else {
-            return .failure(.refused("The SDK runtime can't run on this host: " + status.problems.joined(separator: " ")))
+        guard status.ready(for: harness) else {
+            let what = harness == .codex ? "Codex" : harness == .claude ? "Claude Code" : harness.rawValue
+            return .failure(.refused(
+                "The SDK runtime can't run \(what) on this host: " + status.problems(for: harness).joined(separator: " ")))
         }
         let bundle: AgentRuntimeBundle
         switch AgentRuntimeBundle.load() {
@@ -224,12 +233,22 @@ extension AgentRuntimeSupervisor {
         guard let node = AgentRuntimeStatusService.Host.liveNode() else {
             return .failure(.refused("No node to run the SDK runtime with."))
         }
-        guard let claude = ClaudeCodeAgent().launchBinary() else {
-            return .failure(.refused("No claude for the SDK runtime to start."))
+        switch harness {
+        case .codex:
+            guard let codex = OpenAICodexAgent().launchBinary() else {
+                return .failure(.refused("No codex for the SDK runtime to start."))
+            }
+            return .success(Tools(
+                nodePath: node, binaryPath: codex, bundle: bundle,
+                nodeVersion: status.node.version, binaryVersion: status.codex.version, harness: .codex))
+        default:
+            guard let claude = ClaudeCodeAgent().launchBinary() else {
+                return .failure(.refused("No claude for the SDK runtime to start."))
+            }
+            return .success(Tools(
+                nodePath: node, binaryPath: claude, bundle: bundle,
+                nodeVersion: status.node.version, binaryVersion: status.claude.version, harness: .claude))
         }
-        return .success(Tools(
-            nodePath: node, claudePath: claude, bundle: bundle,
-            nodeVersion: status.node.version, claudeVersion: status.claude.version))
     }
 }
 

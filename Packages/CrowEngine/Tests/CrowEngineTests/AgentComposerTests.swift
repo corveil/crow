@@ -787,3 +787,52 @@ struct SessionComposerFieldsTests {
         #expect(again.agentModel == "opus")
     }
 }
+
+/// crow#1872: a Codex SDK session's options are checked against Codex's own
+/// levels and modes, not Claude Code's.
+@Suite("Composer options per harness (crow#1872)")
+struct AgentComposerHarnessTests {
+    @Test("set-agent-options takes Codex's effort levels for a Codex session, and Claude Code's for Claude's")
+    func effortPerHarness() throws {
+        #expect(try parseAgentOptionsChange(["effort": .string("minimal")], agent: .codex).effort == "minimal")
+        #expect(try parseAgentOptionsChange(["effort": .string("none")], agent: .codex).effort == "none")
+        #expect(throws: RPCError.self) { try parseAgentOptionsChange(["effort": .string("max")], agent: .codex) }
+        #expect(throws: RPCError.self) { try parseAgentOptionsChange(["effort": .string("minimal")], agent: .claudeCode) }
+        #expect(try parseAgentOptionsChange(["effort": .string("max")], agent: .claudeCode).effort == "max")
+        // `default` goes back to the harness's default, either way.
+        #expect(try parseAgentOptionsChange(["effort": .string("default")], agent: .codex).effort == "")
+        // Every picker mode is Codex's too (ADR 0042, decision 4); an agent
+        // the runtime doesn't run has none.
+        #expect(AgentComposerOptions.pickerModes(for: .codex) == AgentComposerOptions.pickerModes)
+        #expect(try parseAgentOptionsChange(["permission_mode": .string("auto")], agent: .codex).permissionMode == "auto")
+        #expect(AgentComposerOptions.pickerModes(for: .cursor).isEmpty)
+        #expect(throws: RPCError.self) {
+            try parseAgentOptionsChange(["permission_mode": .string("acceptEdits")], agent: .cursor)
+        }
+    }
+
+    @Test("get-agent-options offers a Codex session Codex's levels and Auto, with no model list")
+    func codexOptionsJSON() {
+        var session = Session(name: "c", kind: .work, agentKind: .codex, agentRuntime: .sdk)
+        session.agentEffort = "minimal"
+        let json = agentOptionsJSON(
+            session: session, info: AgentRunnerInfo(state: .running, connected: true), catalog: nil,
+            source: "none", coderAuto: false)
+        #expect(json["effort"] == .string("minimal"))
+        #expect(json["effort_levels"] == .array(AgentComposerOptions.codexEffortLevels.map { .string($0) }))
+        let modes = (json["permission_modes"]?.arrayValue ?? []).compactMap { $0.objectValue?["value"]?.stringValue }
+        #expect(modes == AgentComposerOptions.pickerModes)
+        #expect(json["permission_mode"] == .string("plan"))
+
+        // A Claude Code session with no list yet: no levels, and no Auto.
+        let claude = Session(name: "w", kind: .work, agentKind: .claudeCode, agentRuntime: .sdk)
+        let claudeJSON = agentOptionsJSON(
+            session: claude, info: AgentRunnerInfo(state: .running, connected: true), catalog: nil,
+            source: "none", coderAuto: false)
+        #expect(claudeJSON["effort_levels"] == .array([]))
+        let claudeModes = (claudeJSON["permission_modes"]?.arrayValue ?? []).compactMap {
+            $0.objectValue?["value"]?.stringValue
+        }
+        #expect(!claudeModes.contains("auto"))
+    }
+}

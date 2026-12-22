@@ -87,18 +87,20 @@ public struct AgentsList: ParsableCommand {
 public struct AgentsRuntimeStatus: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "runtime-status",
-        abstract: "Show whether this host can run the Agent SDK runtime: the bundle, Node and Claude Code",
+        abstract: "Show whether this host can run the Agent SDK runtime: the bundle, Node, Claude Code and Codex",
         discussion: """
         `bundle` is the Agent SDK runtime crowd ships: whether it is present, \
-        its protocol, and the SDK and Claude Code versions it was built with. \
-        `node` and `claude` are what crowd found on this host (versions only, \
-        never paths); `ready` is true when all three can run it. Node must be \
-        18.14.0 or newer. A Claude Code older than the SDK's version is a \
-        warning, not a failure.
+        its protocol, the SDK and Claude Code versions it was built with, and \
+        the oldest Codex its client accepts (`codex_min`). `node`, `claude` and \
+        `codex` are what crowd found on this host (versions only, never \
+        paths). `harnesses` says which agents this host can start on it, and \
+        `ready` is true when the bundle and Node can run at least one. Node \
+        must be 18.14.0 or newer and Codex 0.171.0 or newer. A Claude Code \
+        older than the SDK's version is a warning, not a failure.
 
         crowd checks at startup and when config.json changes, and answers from \
-        that cache. --refresh checks again now (`claude --version` can take up \
-        to 20 seconds).
+        that cache. --refresh checks again now (`claude --version` and \
+        `codex --version` can take up to 20 seconds).
         """
     )
 
@@ -109,7 +111,7 @@ public struct AgentsRuntimeStatus: ParsableCommand {
 
     public func run() throws {
         let params: [String: JSONValue] = refresh ? ["refresh": .bool(true)] : [:]
-        // node --version (5 s) and claude --version (20 s) run in parallel.
+        // node --version (5 s), claude --version and codex --version (20 s each) run in parallel.
         printJSON(try rpc("agent-runtime-status", params: params, timeoutSeconds: 45))
     }
 }
@@ -165,8 +167,8 @@ public struct AgentsSet: ParsableCommand {
         --runtime`), and --manager-runtime terminal|sdk the one new Managers \
         (the primary Manager, when it is first created, included) get. Coding \
         sessions, reviews, scheduled jobs and Managers can run on the SDK in \
-        this release, with Claude Code only; a Manager on another agent stays \
-        in a terminal. --sdk-continue-after-restart true|false decides whether, \
+        this release with Claude Code, and coding sessions with Codex too; \
+        anything else stays in a terminal. --sdk-continue-after-restart true|false decides whether, \
         after an SDK session's runner exits mid-turn and Crow resumes the \
         conversation, Crow asks the agent to continue the cut turn (on by \
         default; at most 3 times in 5 minutes). Off, the session waits for your \

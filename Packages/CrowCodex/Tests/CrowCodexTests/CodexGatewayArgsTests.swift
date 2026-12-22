@@ -61,6 +61,33 @@ struct CodexGatewayArgsTests {
         }
     }
 
+    // MARK: - runtimeRoute (crow#1872)
+
+    /// An SDK runner's route: the same checks, but `auto` stays `auto` for the
+    /// runner to resolve with `account/read`, never `auth.json`.
+    @Test func runtimeRouteKeepsTheConfiguredUpstream() {
+        for upstream in [CodexUpstream.auto, .chatgptCodex, .openaiAPI] {
+            #expect(CodexGatewayArgs.runtimeRoute(for: gateway(base: "https://corveil.io/", codex: upstream))
+                == .success(.init(baseURL: "https://corveil.io/v1", upstream: upstream)))
+        }
+    }
+
+    @Test func runtimeRouteSkipsLikeTheTerminalRoute() {
+        let cases: [WorkspaceGateway?] = [
+            nil, WorkspaceGateway(baseURL: "", customHeaders: [:]), gateway(codex: nil),
+            gateway(headers: ["Authorization": "Bearer x"]), gateway(base: "https://x/$(id)"),
+        ]
+        func skip<T>(_ result: Result<T, CodexGatewayArgs.Skip>) -> CodexGatewayArgs.Skip? {
+            if case .failure(let skip) = result { return skip }
+            return nil
+        }
+        for g in cases {
+            let runtime = skip(CodexGatewayArgs.runtimeRoute(for: g))
+            #expect(runtime != nil)
+            #expect(runtime == skip(route(g)))
+        }
+    }
+
     // MARK: - overrides
 
     @Test func overridesNeverCarryTheKeyOrADoubleQuote() throws {

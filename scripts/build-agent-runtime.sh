@@ -10,7 +10,7 @@
 #   agent-runner.mjs          runner.mjs, the detached runner (crow#1618), bundled
 #                             the same way
 #   versions.json             protocol, runner_protocol, sdk_version,
-#                             claude_code_version, node_min
+#                             claude_code_version, node_min, codex_min
 #   THIRD_PARTY_LICENSES/     the licence file of every third-party package in
 #                             the bundle, copied from node_modules
 #
@@ -108,6 +108,18 @@ agent_runtime_runner_protocol() {
     if (!Number.isInteger(m.RUNNER_PROTOCOL_VERSION)) { console.error("runner-core.mjs exports no integer RUNNER_PROTOCOL_VERSION"); process.exit(1); }
     process.stdout.write(String(m.RUNNER_PROTOCOL_VERSION));
   ' "$1/runner-core.mjs"
+}
+
+# CODEX_VERSION_FLOOR, the oldest Codex the app-server client accepts
+# (codex-app-server.mjs, crow#1872; it imports only node built-ins and
+# claude-process.mjs). crowd's host check uses it when it is higher than its own.
+agent_runtime_codex_min() {
+  node --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    const m = await import(pathToFileURL(process.argv[1]).href);
+    if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(m.CODEX_VERSION_FLOOR || "")) { console.error("codex-app-server.mjs exports no X.Y.Z CODEX_VERSION_FLOOR"); process.exit(1); }
+    process.stdout.write(m.CODEX_VERSION_FLOOR);
+  ' "$1/codex-app-server.mjs"
 }
 
 # One line per third-party package in the bundle: its directory under
@@ -238,12 +250,13 @@ agent_runtime_smoke() {
 agent_runtime_bundle() {
   local src=$1 stage=$2
   local sdk_json="$src/node_modules/$AGENT_RUNTIME_SDK/package.json"
-  local sdk_version claude_code_version node_min protocol runner_protocol entry out
+  local sdk_version claude_code_version node_min protocol runner_protocol codex_min entry out
   sdk_version="$(agent_runtime_package_field "$sdk_json" version)"
   claude_code_version="$(agent_runtime_package_field "$sdk_json" claudeCodeVersion)"
   node_min="$(agent_runtime_node_min "$src")"
   protocol="$(agent_runtime_protocol "$src")"
   runner_protocol="$(agent_runtime_runner_protocol "$src")"
+  codex_min="$(agent_runtime_codex_min "$src")"
 
   for entry in sidecar.mjs:agent-runtime.mjs runner.mjs:agent-runner.mjs; do
     out="${entry#*:}"
@@ -261,12 +274,12 @@ agent_runtime_bundle() {
   done
 
   node -e '
-    const [protocol, runnerProtocol, sdk, claude, nodeMin] = process.argv.slice(1);
+    const [protocol, runnerProtocol, sdk, claude, nodeMin, codexMin] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({
       protocol: Number(protocol), runner_protocol: Number(runnerProtocol),
-      sdk_version: sdk, claude_code_version: claude, node_min: nodeMin,
+      sdk_version: sdk, claude_code_version: claude, node_min: nodeMin, codex_min: codexMin,
     }, null, 2) + "\n");
-  ' "$protocol" "$runner_protocol" "$sdk_version" "$claude_code_version" "$node_min" > "$stage/versions.json"
+  ' "$protocol" "$runner_protocol" "$sdk_version" "$claude_code_version" "$node_min" "$codex_min" > "$stage/versions.json"
 
   agent_runtime_require_no_macho "$stage"
 

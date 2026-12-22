@@ -41,6 +41,27 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     /// The supported kinds, in words, for a refusal.
     public static let supportedKindsDescription = "work sessions, reviews, scheduled jobs and Managers"
 
+    /// The agents that may run on the SDK, each with the session kinds it
+    /// runs there (crow#1872). Claude Code runs every supported kind. Codex
+    /// runs work sessions only: its Managers, jobs and reviews join in
+    /// crow#1875. A kind missing here keeps that agent in a terminal, even
+    /// when a hand-edited config names the SDK for it.
+    public static let supportedAgentKinds: [AgentKind: Set<SessionKind>] = [
+        .claudeCode: supportedKinds,
+        .codex: [.work],
+    ]
+
+    /// The agents the SDK runtime runs, in words, for a refusal.
+    public static let supportedAgentsDescription = "Claude Code and Codex"
+
+    /// Whether a session of `kind` on `agent` may run on the SDK runtime: the
+    /// one predicate the create paths, the supervisor's start gate and the
+    /// CLI share (crow#1872). Whether this host and this runner build can
+    /// start the agent is the supervisor's check, made at start.
+    public static func supports(agent: AgentKind, kind: SessionKind) -> Bool {
+        supportedAgentKinds[agent]?.contains(kind) ?? false
+    }
+
 
     public init(
         enabled: Bool = false, byKind: [String: AgentRuntime] = [:], continueAfterRestart: Bool = true,
@@ -65,6 +86,9 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
         case flagOff
         case unsupportedKind(SessionKind)
         case unsupportedAgent(AgentKind)
+        /// An agent the SDK runs, but not for this kind of session yet
+        /// (crow#1872): a Codex review, job or Manager.
+        case unsupportedAgentKind(AgentKind, SessionKind)
 
         public var errorDescription: String? {
             switch self {
@@ -73,16 +97,34 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
             case .unsupportedKind(let kind):
                 "The SDK runtime runs \(SDKRuntimeSettings.supportedKindsDescription) only in this release, not \(kind.rawValue) sessions."
             case .unsupportedAgent(let agent):
-                "The SDK runtime runs Claude Code only; this session's agent is \(agent.rawValue)."
+                "The SDK runtime runs \(SDKRuntimeSettings.supportedAgentsDescription) only; this session's agent is \(agent.rawValue)."
+            case .unsupportedAgentKind(let agent, let kind):
+                "The SDK runtime runs \(agent.rawValue) for \(Self.kinds(agent)) only in this release, not \(kind.rawValue) sessions."
             }
         }
+
+        private static func kinds(_ agent: AgentKind) -> String {
+            let kinds = SDKRuntimeSettings.supportedAgentKinds[agent] ?? []
+            return kinds == [.work] ? "work sessions" : kinds.map(\.rawValue).sorted().joined(separator: ", ")
+        }
+    }
+
+    /// Why a session of `kind` on `agent` can't run on the SDK runtime, nil
+    /// when ``supports(agent:kind:)`` admits it.
+    public static func refusal(agent: AgentKind, kind: SessionKind) -> Refusal? {
+        guard !supports(agent: agent, kind: kind) else { return nil }
+        if !supportedKinds.contains(kind) { return .unsupportedKind(kind) }
+        if supportedAgentKinds[agent] == nil { return .unsupportedAgent(agent) }
+        return .unsupportedAgentKind(agent, kind)
     }
 
     /// The runtime a new session gets (#1622). An explicit `requested` value
     /// wins, and an explicit `.sdk` the session can't use is refused rather
     /// than quietly turned into a terminal session. With none, the configured
-    /// default for `kind` applies, but only for Claude Code: a config default
-    /// never fails a create, so a session on any other agent gets `.terminal`.
+    /// default for `kind` applies, but only for an agent the SDK runs for
+    /// that kind (``supports(agent:kind:)``: Claude Code, or Codex for a work
+    /// session, crow#1872): a config default never fails a create, so a
+    /// session on any other agent gets `.terminal`.
     public func newSessionRuntime(
         requested: AgentRuntime?, kind: SessionKind, agent: AgentKind
     ) throws -> AgentRuntime {
@@ -91,11 +133,10 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
             return .terminal
         case .sdk:
             guard enabled else { throw Refusal.flagOff }
-            guard Self.supportedKinds.contains(kind) else { throw Refusal.unsupportedKind(kind) }
-            guard agent == .claudeCode else { throw Refusal.unsupportedAgent(agent) }
+            if let refusal = Self.refusal(agent: agent, kind: kind) { throw refusal }
             return .sdk
         case nil:
-            return agent == .claudeCode ? runtime(for: kind) : .terminal
+            return Self.supports(agent: agent, kind: kind) ? runtime(for: kind) : .terminal
         }
     }
 
@@ -128,5 +169,17 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
         var intValue: Int? { nil }
         init(stringValue: String) { self.stringValue = stringValue }
         init?(intValue: Int) { nil }
+    }
+}
+
+extension AgentRuntimeHarness {
+    /// The SDK runtime harness that runs `agent` (crow#1872): `claude` for
+    /// Claude Code, `codex` for Codex. Nil for an agent the runtime doesn't run.
+    public init?(agent: AgentKind) {
+        switch agent {
+        case .claudeCode: self = .claude
+        case .codex: self = .codex
+        default: return nil
+        }
     }
 }
