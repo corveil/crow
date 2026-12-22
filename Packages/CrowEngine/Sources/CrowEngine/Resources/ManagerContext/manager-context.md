@@ -99,7 +99,7 @@ git worktree add /path -b feature/name --no-track origin/main
 
 ## Bundled skills
 
-Crow installs its skills in `.claude/skills/`, and each one's description says when to use it: `crow-workspace`, `crow-batch-workspace`, `crow-cascade-epic`, `crow-triage`, `crow-backlog-brief`, `crow-release-review`, `crow-release-test`, `crow-control-room`, `crow-record-decisions`, `crow-diagnose`, `crow-ci-queue`, `crow-modernize`, `crow-review-pr`, `crow-create-ticket`, `my-follow-ups` and `crow-cli` (above). A harness that doesn't load skills reads `.claude/skills/<name>/SKILL.md` and follows it.
+Crow installs its skills in `.claude/skills/`, and each one's description says when to use it: `crow-workspace`, `crow-batch-workspace`, `crow-cascade-epic`, `crow-triage`, `crow-backlog-brief`, `crow-release-review`, `crow-release-test`, `crow-control-room`, `crow-record-decisions`, `crow-diagnose`, `crow-ci-queue`, `crow-modernize`, `crow-catch-up`, `crow-review-pr`, `crow-create-ticket`, `my-follow-ups` and `crow-cli` (above). A harness that doesn't load skills reads `.claude/skills/<name>/SKILL.md` and follows it.
 
 ## Fetching Ticket / PR Data
 

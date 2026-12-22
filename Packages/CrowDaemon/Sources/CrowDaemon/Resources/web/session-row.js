@@ -418,6 +418,9 @@ function sessionRowSignature(s) {
     !!uiConfig.hideSessionDetails, !!uiConfig.debugMode, !!threadsInboxOn,
     // The row's Settle button (crow#1827).
     settleOffered(s) && !s.settled_at,
+    // The row's Catch up button (crow#1829): flips with the flag, and once
+    // when the session's idle time crosses the threshold.
+    typeof catchUpRowOffered === 'function' && catchUpRowOffered(s),
     // The snooze's wake time (its text moves with the day) and the Woke pill
     // (crow#1828).
     snoozeBadgeView(s), snoozeWokeView(s),
@@ -654,6 +657,11 @@ function sessionRow(s) {
   if (background.length) badges.appendChild(backgroundWorkBadge(background));
   const subagents = sdk && !exited && !background.length ? Number(s.running_subagents) || 0 : 0;
   if (subagents > 0) badges.appendChild(subagentBadge(subagents));
+  // Catch up (crow#1829, skills.catchUp): an active or paused work session
+  // idle 3 days or more. In the badge line, so a touch screen has it too.
+  if (!selectionMode && typeof catchUpRowOffered === 'function' && catchUpRowOffered(s)) {
+    badges.appendChild(catchUpRowButton(s));
+  }
   if (badges.children.length) content.appendChild(badges);
 
   // Settle (crow#1827): set the session aside as done for now, with an Undo.

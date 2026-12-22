@@ -535,6 +535,19 @@ You can snooze a session until a time, so it stays out of your way until then. I
 
 Each snooze, wake and unsnooze is one `[Snooze]` line in crowd's log. A wake line names its reason, and a snooze line made within 10 minutes of a wake is marked as a noise wake. The trial's metrics come from those lines: snoozes a day, early wakes by reason, and noise wakes (the session snoozed again within 10 minutes of waking).
 
+## Catch up (trial)
+
+Crow completes a work session only on positive evidence that it is finished: its PR merged or closed, or its ticket closed. A session whose problem someone else fixed on main, or whose work a teammate's PR overtook, sees neither, so it stays in the sidebar until you read it end to end. The bundled `crow-catch-up` skill does that reading (crow#1829). It is installed in every dev root, works by name in any session, and is ported from tstack's `catch-up` skill.
+
+- **What it checks.** Against freshly fetched `origin` and live GitHub: whether the session's PR merged or closed, whether the problem is still on its base (it cites the commit that removed it), whether a teammate's merged PR or further-along open PR covers it (it cites the PR), and whether its ticket was closed. It proposes **DROP** only on clear evidence. A borderline call is **CONTINUE**.
+- **DROP asks first.** It lists the exact actions and asks once. Close the session's own PR, only if you (the `gh` viewer) authored it. Close its ticket, only if you opened it, and not when a teammate's open PR will close it. Comment on that teammate's open PR, ending with the Crow footer. Then `crow settle-session`, last, and only if every earlier step succeeded. Nothing is written before your yes, and it never merges anything. Settle needs the `threads.settle` trial ([Settling sessions](#settling-sessions-trial)); a session Crow already completed because its PR or ticket closed needs no settle.
+- **CONTINUE summarizes.** Under 100 words: what this is, where it's at, what's left, and the next step. When the branch is behind its base it says by how many commits and names `/crow-modernize`. It doesn't rebase or push.
+- **From a Manager.** `/crow-catch-up --session <uuid>` reads another session through `crow get-session`, `crow list-links`, `crow list-worktrees`, `git -C` and `gh`, and sends nothing into it, so a large idle session isn't made to re-read its context and a stopped runner isn't started. `/crow-catch-up --stale [days]` (default 3) lists every active or paused work session whose last model call (`context.last_request_at`) is that old, one line each with a proposed verdict and an evidence link. It writes nothing.
+
+**In the web UI** Catch up runs as the `skills.catchUp` [trial flag](trial-flags.md), off by default: `crow flag on skills.catchUp` starts a week's trial, and the sidebar follows within one poll. With it on, an open work session's menu has **Catch up…**, and an active or paused work row idle 3 days or more draws a **Catch up** button in its badge line. Both open the New Manager dialog with the session's own workspace preselected (the folder its worktree sits in), and start a Manager named `catch up <session>`, seeded with `/crow-catch-up --session <uuid>` and the path of the installed `SKILL.md` for harnesses that don't run `.claude/skills/`. While that Manager is open, the item reads **Go to catch-up** and both go to it. Nothing is sent into the idle session. With the flag off, the menu and rows are as they were.
+
+During the trial a DROP only proposes, whatever the flag says. Whether it may act without asking is decided at the verdict, in a separate change. The trial's metric is the share of catch-ups that propose DROP, and wrong drops: a proposed DROP you decline or later reverse (target 0). The skill's report starts with `DROP:` or `CONTINUE:`, and a declined DROP ends with `DROP declined: nothing changed.`, so both can be counted from session logs.
+
 ## Automation notifications
 
 Every automation above acts without you asking, so each one announces itself. Alongside the
@@ -637,6 +650,7 @@ Claude Code's OpenTelemetry exporter is wired up so each session emits standard 
 | Automation notification push     | `Packages/CrowDaemon/Sources/CrowDaemon/CrowDaemon.swift` (`wireTrackerAutomations`) + `EventHub.notifyFrame`             |
 | Notification events + defaults   | `Packages/CrowCore/Sources/CrowCore/Models/NotificationEvent.swift`                                                       |
 | Snooze (crow#1828)               | `Packages/CrowCore/Sources/CrowCore/Models/SessionSnooze.swift` (the rules) + `Packages/CrowEngine/Sources/CrowEngine/SessionSnoozeController.swift` (the 30 s check) + `Packages/CrowDaemon/Sources/CrowDaemon/SnoozeRPCHandlers.swift` + `.../web/session-snooze.js` |
+| Catch up (crow#1829)             | `skills/crow-catch-up/SKILL.md` (the skill, twinned in `Resources/`, installed by `Scaffolder`) + `.../web/session-catch-up.js` (the menu item, row button and Manager it opens) + `ExperimentSpec.skillsCatchUp` |
 | Chime / browser notification     | `Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/notifications.js` (`onServerNotify`, `emitEvent`)                             |
 
 ## See also

@@ -178,6 +178,23 @@ extension ExperimentSpec {
             + "session holds as its pr link (target 0).",
         scope: .global,
         issue: 1823)
+
+    /// The web UI's Catch up for an idle work session (crow#1829): an item in
+    /// the work-session menu, and a button on a row idle 3 days or more. Both
+    /// open a Manager that runs the bundled `crow-catch-up` skill on the
+    /// session with `--session`, so nothing is sent into the idle session
+    /// itself. The skill is installed, and works by name, either way; during
+    /// the trial its DROP only proposes, and acts on the operator's yes.
+    /// Global: the menu and the rows are one view of every session.
+    public static let skillsCatchUp = ExperimentSpec(
+        key: "skills.catchUp",
+        summary: "Offer Catch up on idle work sessions (the session menu, and a button on rows idle 3 days or more): "
+            + "a Manager checks whether the work still matters and proposes DROP or CONTINUE.",
+        owner: "dhilgaertner",
+        metric: "Share of catch-ups that propose DROP, and wrong drops: a proposed DROP the operator declines or "
+            + "later reverses (target 0)",
+        scope: .global,
+        issue: 1829)
 }
 
 /// Every trial flag this build of Crow knows (crow#1810).
@@ -190,7 +207,7 @@ public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
     public static let all: [ExperimentSpec] = [
         .threadsInbox, .threadsIdlePark, .threadsLineage, .machinesIdentity, .machinesFleet, .sessionAutonomy,
-        .threadsSettle, .threadsGroups, .threadsSnooze, .threadsChildren, .machinesDispatch,
+        .threadsSettle, .threadsGroups, .threadsSnooze, .threadsChildren, .machinesDispatch, .skillsCatchUp,
     ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it
