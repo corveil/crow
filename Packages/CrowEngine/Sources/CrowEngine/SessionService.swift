@@ -278,6 +278,9 @@ public final class SessionService {
     /// share the one injected `JSONStore` (#728).
     public private(set) lazy var attention = SessionAttentionRecorder(appState: appState, store: store)
 
+    /// Each PR's fix rounds and agent turns (crow#1911), over the same store.
+    public private(set) lazy var prRounds = PRRoundHistoryRecorder(appState: appState, store: store)
+
     /// Session snoozes (crow#1828): the snooze verbs, the operator-message
     /// wake from the input routers, and crowd's 30 s check. crowd wires its
     /// trial flag and starts its loop.

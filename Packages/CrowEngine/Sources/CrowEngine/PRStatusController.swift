@@ -219,7 +219,8 @@ final class PRStatusController {
                     prNumber: pr.number,
                     headSha: newStatus.headSha,
                     failedCheckNames: [],
-                    isCooldownReFire: isCooldownReFire
+                    isCooldownReFire: isCooldownReFire,
+                    changesRequestedAt: newStatus.lastChangesRequestedAt
                 ))
                 lastNeedsRefineGateCleared(prURL: prLink.url)
                 CrowLog.automation(

@@ -9,6 +9,7 @@ import Foundation
 /// Extracted from `makeCommandRouter`'s dictionary literal (CROW-1134).
 func makeSnapshotHandlers(
     appState: AppState,
+    store: JSONStore,
     rebuildScorecard: (@MainActor @Sendable () async -> Void)?,
     devRoot: String
 ) -> [String: CommandRouter.Handler] {
@@ -32,7 +33,7 @@ func makeSnapshotHandlers(
         // Memory only — do not await GitHub or other I/O here.
         "list-sessions-live": { _ in
             let snapshots = await MainActor.run {
-                snapshotLiveSessions(from: appState)
+                snapshotLiveSessions(from: appState, stored: store.data)
             }
             return encodeLiveSessions(snapshots)
         },
@@ -359,18 +360,30 @@ struct LiveSessionSnapshot: Sendable {
     /// with no current-week usage — absence of the wire key is the empty state
     /// (CROW-722, CROW-1439).
     let analytics: SessionAnalyticsDTO?
+    /// Work and review sessions: the PR's review and fix rounds and turns
+    /// (crow#1911). Nil when none is recorded. Sent whatever debug mode says;
+    /// only the badge that draws it is gated.
+    var prRounds: PRRoundSummary? = nil
 }
 
 /// Walk `appState.sessions` and copy every field the live payload needs.
 /// Must stay on MainActor: `SessionHookState` is actor-isolated, and readers
-/// need a consistent copy of RC / PR / watcher / analytics inputs.
+/// need a consistent copy of RC / PR / watcher / analytics inputs. `stored` is
+/// where the per-PR rounds are read from.
 @MainActor
-func snapshotLiveSessions(from appState: AppState, now: Date = Date()) -> [LiveSessionSnapshot] {
+func snapshotLiveSessions(
+    from appState: AppState, stored: StoreData = StoreData(), now: Date = Date()
+) -> [LiveSessionSnapshot] {
     appState.sessions.map { session in
         let id = session.id
         let terminals = appState.terminals(for: id)
-        let prLink = appState.links(for: id).first(where: { $0.linkType == .pr })
-            .map { LiveSessionSnapshot.PRLink(label: $0.label, url: $0.url) }
+        let storedPRLink = appState.links(for: id).first(where: { $0.linkType == .pr })
+        let prLink = storedPRLink.map { LiveSessionSnapshot.PRLink(label: $0.label, url: $0.url) }
+        let prRounds = PRRoundHistory.Side(kind: session.kind) == nil ? nil : storedPRLink.flatMap { link in
+            PRRoundSummary(
+                history: stored.prRoundHistory?[link.url],
+                ledger: stored.reviewRounds?[link.url] ?? link.reviewRounds)
+        }
 
         // Per-session analytics strip (CROW-722). Work sessions prefer the live
         // in-memory hook aggregate (open sessions) and fall back to the durable
@@ -410,7 +423,8 @@ func snapshotLiveSessions(from appState: AppState, now: Date = Date()) -> [LiveS
             prLink: prLink,
             autoMerge: appState.autoMergeState[id],
             autoRebase: appState.autoRebaseState[id],
-            analytics: analytics
+            analytics: analytics,
+            prRounds: prRounds
         )
     }
 }
@@ -445,6 +459,14 @@ nonisolated func encodeLiveSessions(_ snapshots: [LiveSessionSnapshot]) -> [Stri
         }
         if let dto = snap.analytics, let encoded = try? JSONValue(encoding: dto) {
             entry["analytics"] = encoded
+        }
+        // A count that isn't recorded has no key, so it can't read as 0.
+        if let rounds = snap.prRounds {
+            let counts = [
+                "review_rounds": rounds.reviewRounds, "fix_rounds": rounds.fixRounds,
+                "review_turns": rounds.reviewTurns, "work_turns": rounds.workTurns,
+            ]
+            entry["pr_rounds"] = .object(counts.compactMapValues { $0.map { .int($0) } })
         }
         out[snap.id.uuidString] = .object(entry)
     }

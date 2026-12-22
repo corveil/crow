@@ -565,6 +565,21 @@ public actor AgentEventStore {
         }
     }
 
+    /// How many turns each session has taken (crow#1911), or only `session`.
+    /// A session with none has no entry.
+    public func turnCounts(session: UUID? = nil) throws -> [UUID: Int] {
+        try withDB { db in
+            var counts: [UUID: Int] = [:]
+            try db.query(
+                "SELECT session_id, turn_count FROM agent_session_status WHERE turn_count > 0"
+                    + (session == nil ? "" : " AND session_id = ?"),
+                session.map { [.text($0.uuidString)] } ?? []) { row in
+                if let id = UUID(uuidString: row.text(0)) { counts[id] = Int(row.int(1)) }
+            }
+            return counts
+        }
+    }
+
     /// Everything crowd rebuilds its view of SDK sessions from after a
     /// restart, read from the projections alone in one transaction.
     public func coldLoad() throws -> AgentEventStoreColdState {

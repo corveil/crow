@@ -325,6 +325,48 @@ function contextBadge(s) {
   return b;
 }
 
+// The PR rounds badge's text (crow#1911): `R3 · F2`, three review rounds Crow
+// started and two verdicts it prompted the work session to fix. Null for no
+// badge: debug mode off, or neither count recorded. A count that isn't recorded
+// is left out. Turns are only in the tooltip, never here: this text is what the
+// row's signature holds, and turns move while an agent works (crow#1858).
+function roundsBadgeText(s) {
+  if (!uiConfig.debugMode) return null;
+  const r = liveFor(s.id).pr_rounds;
+  if (!r) return null;
+  const parts = [];
+  if (r.review_rounds != null) parts.push('R' + r.review_rounds);
+  if (r.fix_rounds != null) parts.push('F' + r.fix_rounds);
+  return parts.length ? parts.join(' · ') : null;
+}
+
+function roundsBadgeLines(r) {
+  const n = (v) => (v == null ? 'not recorded' : v.toLocaleString());
+  return [
+    'Review rounds Crow started on this PR: ' + n(r.review_rounds),
+    'Fix rounds (failed reviews the work session was prompted to fix): ' + n(r.fix_rounds),
+    'Agent turns, review sessions: ' + n(r.review_turns),
+    'Agent turns, work sessions: ' + n(r.work_turns),
+  ];
+}
+
+// How many rounds the row's PR took, a debug-mode feature like contextBadge.
+function roundsBadge(s) {
+  const text = roundsBadgeText(s);
+  if (!text) return null;
+  const b = el('span', 'ctx-badge rounds-badge', text);
+  const label = () => {
+    const lines = roundsBadgeLines(liveFor(s.id).pr_rounds || {});
+    b.title = lines.join('\n');
+    b.setAttribute('aria-label', lines.join('. '));
+  };
+  label();
+  // Turns move without redrawing the row, so read them again on hover.
+  b.addEventListener('pointerenter', label);
+  b.addEventListener('focus', label);
+  return b;
+}
+
 // Seconds since the session's last model call, as of `now` (crow#1799). Taken
 // from `last_request_at` rather than the payload's `idle_seconds`: that one
 // changes on every `list-sessions` call, so the sidebar signature drops it,
@@ -385,6 +427,8 @@ function sessionRowPill(s) {
 //   - the context badge's exact tokens and idle time: only its rounded text
 //     is drawn, and only in debug mode (contextBadgeView); the tooltip reads
 //     the latest poll on hover;
+//   - the PR's agent turns: only the rounds badge's tooltip has them, read on
+//     hover (roundsBadgeText);
 //   - `recording` outside debug mode, and its detail text unless the row is
 //     expanded (recordingRowView);
 //   - the Working timer's text, which tickSdkElapsed rewrites in place.
@@ -413,7 +457,7 @@ function sessionRowSignature(s) {
       ? [background.length, typeof agentTaskCountPhrase === 'function' ? agentTaskCountPhrase(background) : null]
       : 0,
     subagents,
-    recordingRowView(s), contextBadgeView(s),
+    recordingRowView(s), contextBadgeView(s), roundsBadgeText(s),
     selectionMode, selectionMode && selectedSessionIDs.has(s.id), !selectionMode && s.id === selectedId,
     !!uiConfig.hideSessionDetails, !!uiConfig.debugMode, !!threadsInboxOn,
     // The row's Settle button (crow#1827).
@@ -517,6 +561,8 @@ function sessionRow(s) {
   // at-a-glance part.
   const rec = recordingGlyphs(s);
   if (rec) trail.appendChild(rec);
+  const rounds = roundsBadge(s);
+  if (rounds) trail.appendChild(rounds);
   // Context size (CROW-1493). On the top line so a Manager card stays one line.
   const ctxBadge = contextBadge(s);
   if (ctxBadge) trail.appendChild(ctxBadge);

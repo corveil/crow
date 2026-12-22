@@ -3,6 +3,7 @@ import Testing
 import CrowClaude
 import CrowCore
 import CrowIPC
+import CrowPersistence
 @testable import CrowDaemon
 
 /// CROW-1180: `list-sessions-live` copies on MainActor and encodes off it.
@@ -125,5 +126,40 @@ struct LiveSessionSnapshotTests {
         let managerSnap = snaps[1]
         #expect(managerSnap.analytics == nil)
         #expect(managerSnap.prStatus == nil)
+    }
+
+    /// crow#1911: the PR's rounds ride on its work and review rows, and a
+    /// count that isn't recorded has no key.
+    @Test @MainActor func prRoundsRideOnWorkAndReviewSessions() {
+        AgentRegistry.shared.register(ClaudeCodeAgent())
+        let counted = "https://github.com/acme/api/pull/9"
+        let old = "https://github.com/acme/api/pull/3"
+        let work = Session(name: "__TEST__RoundsWork", kind: .work)
+        let review = Session(name: "__TEST__RoundsReview", kind: .review)
+        let manager = Session(name: "__TEST__RoundsManager", kind: .manager)
+        let before = Session(name: "__TEST__RoundsOld", kind: .work)
+        let none = Session(name: "__TEST__RoundsNone", kind: .work)
+        let appState = AppState()
+        appState.sessions = [work, review, manager, before, none]
+        for (session, url) in [(work, counted), (review, counted), (manager, counted), (before, old),
+                               (none, "https://github.com/acme/api/pull/4")] {
+            appState.links[session.id] = [
+                SessionLink(sessionID: session.id, label: "PR", url: url, linkType: .pr)]
+        }
+        var stored = StoreData()
+        stored.reviewRounds = [old: ReviewRoundLedger(started: 4)]
+        stored.prRoundHistory = [counted: PRRoundHistory(
+            reviewRounds: 3, fixVerdicts: ["self-review@a", "self-review@b"], workTurns: ["x": 5, "y": 2])]
+
+        let payload = encodeLiveSessions(snapshotLiveSessions(from: appState, stored: stored))
+        func rounds(_ session: Session) -> JSONValue? {
+            payload["sessions"]?.objectValue?[session.id.uuidString]?.objectValue?["pr_rounds"]
+        }
+        let expected: JSONValue = .object(["review_rounds": .int(3), "fix_rounds": .int(2), "work_turns": .int(7)])
+        #expect(rounds(work) == expected)
+        #expect(rounds(review) == expected)
+        #expect(rounds(manager) == nil)
+        #expect(rounds(before) == .object(["review_rounds": .int(4)]))
+        #expect(rounds(none) == nil)
     }
 }
