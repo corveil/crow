@@ -123,6 +123,12 @@ enum MachineDispatchPolicy {
     /// The source Corveil stamps on the owner's own `POST /api/crow/dispatch`.
     static let interactiveSource = "interactive"
 
+    /// Why a review run that names an agent is refused. The same words
+    /// whatever this machine's workspaces set.
+    static let reviewAgentReason = "start-review picks a review's agent itself (with cross-model review it can take "
+        + "the other model family from the pull request's work session), so a review run can't name one; "
+        + "send it without an agent"
+
     static func decide(_ run: CrowSessionRun, context: DispatchPolicyContext) -> DispatchDecision {
         guard run.kind == CrowSessionRun.kind, run.status == "queued", run.attempts == 0 else { return .skip }
         if let host = run.pinnedHost, host.lowercased() != context.machineID.lowercased() { return .skip }
@@ -178,25 +184,26 @@ enum MachineDispatchPolicy {
             }
             if mode == .manager {
                 plan.agent = agent
+            } else if mode == .review {
+                // `start-review` picks the review's agent itself: the
+                // machine's review agent, or with cross-model review the
+                // other model family from the pull request's work session,
+                // whichever workspace that session is in. So a review run
+                // can't name one. The refusal reads no workspace's settings,
+                // so no org's config refuses another org's run or shows in
+                // its reason.
+                return .refuse(check: "agent", reason: Self.reviewAgentReason)
             } else {
-                // `work-on-issue` and `start-review` start the agent the
-                // machine is configured for, and `spawn-child` starts Claude
-                // Code; a run can't pick another.
+                // `work-on-issue` starts the agent the machine is configured
+                // for, and `spawn-child` starts Claude Code; a run can't pick
+                // another.
                 let configured = ticketless
                     ? AgentKind.claudeCode.rawValue
-                    : context.config.agentKind(for: mode == .review ? .review : .work).rawValue
+                    : context.config.agentKind(for: .work).rawValue
                 guard agent == configured else {
                     return .refuse(check: "agent", reason:
                         "this machine starts \(ticketless ? "ticketless " : "")\(mode.rawValue) sessions with "
                             + "\(configured); only a manager run can name its agent")
-                }
-                // With cross-model review on, `start-review` takes the other
-                // model family from the PR's work session when that session
-                // is here, so the named agent might not be the one started.
-                if mode == .review, context.config.workspaces.contains(where: \.crossModelReview) {
-                    return .refuse(check: "agent", reason:
-                        "a workspace on this machine has cross-model review on, so a review's agent follows "
-                            + "the model family of the pull request's work session; send the review without an agent")
                 }
             }
         }

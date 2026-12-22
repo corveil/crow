@@ -400,35 +400,38 @@ struct MachineDispatchServiceTests {
         #expect(f.recorder.findCalls.value == 0)
     }
 
-    @Test func aReviewRunNamingItsAgentIsRefusedWhileCrossModelReviewCouldSwapIt() async throws {
-        let f = try fixture()
+    /// Beta, on another org's gateway (key B) and not opted in to dispatch,
+    /// with cross-model review `on` or off.
+    func addBeta(_ f: Fixture, crossModelReview: Bool) {
+        addBeta(f)
+        f.config.value.workspaces[f.config.value.workspaces.count - 1].crossModelReview = crossModelReview
+    }
+
+    /// Whether Beta, another org's workspace, has cross-model review on: the
+    /// outcome for Acme's review runs must be the same either way.
+    @Test(arguments: [false, true])
+    func aReviewRunThatNamesAnAgentIsRefusedWhateverAnotherOrgSets(betaCrossModel: Bool) async throws {
+        let f = try fixture(settings: MachineDispatchSettings(
+            enabled: true, workspaces: ["Acme"], kinds: [.review]))
+        addBeta(f, crossModelReview: betaCrossModel)
         let configured = f.config.value.agentKind(for: .review).rawValue
         f.recorder.results.value["start-review"] = ["session_id": .string(UUID().uuidString)]
-        func review(_ number: Int, agent: String?) -> [String: Any] {
-            Self.run(mode: "review", ticketURL: nil, prURL: "https://github.com/acme/widgets/pull/\(number)",
-                     agent: agent)
+        func review(_ number: Int, agent: String?) -> String {
+            let id = queue(f, Self.run(mode: "review", ticketURL: nil,
+                                       prURL: "https://github.com/acme/widgets/pull/\(number)", agent: agent))
+            f.corveil.onlyAt[id] = "corveil.example"
+            return id
         }
-        // Naming the agent the machine reviews with is fine on its own.
-        queue(f, review(3, agent: configured))
+        // Even the agent this machine reviews with: start-review picks it.
+        let named = review(3, agent: configured)
+        let unnamed = review(4, agent: nil)
         await pass(f)
-        #expect(f.recorder.methods() == ["start-review"])
-
-        // With cross-model review on, start-review may take the other family.
-        f.config.value.workspaces[1].crossModelReview = true
-        let named = queue(f, review(4, agent: configured))
-        f.advance(15)
-        await pass(f)
-        #expect(f.recorder.methods() == ["start-review"])
         let error = try #require(f.corveil.completions[named]?["error"] as? String)
-        #expect(error.hasPrefix("refused by this machine (agent): a workspace on this machine has cross-model review on"))
-        // It doesn't name the workspace.
-        #expect(!error.contains("Other"))
-
+        #expect(error == "refused by this machine (agent): \(MachineDispatchPolicy.reviewAgentReason)")
+        #expect(!error.contains("Beta"))
         // Without an agent, the review starts.
-        let unnamed = queue(f, review(5, agent: nil))
-        f.advance(15)
-        await pass(f)
-        #expect(f.recorder.methods() == ["start-review", "start-review"])
+        #expect(f.recorder.methods() == ["start-review"])
+        #expect(f.recorder.params("start-review")?["url"] == .string("https://github.com/acme/widgets/pull/4"))
         #expect(f.corveil.completions[unnamed]?["error"] == nil)
     }
 
@@ -925,6 +928,25 @@ struct MachineDispatchServiceTests {
         #expect(mode?.intValue == 0o600)
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == [DispatchLedger.fileName])
         #expect(DispatchLedger(url: url, log: { _ in }).entries().count == 2)
+    }
+
+    @Test func aRunTheLedgerCouldntWriteStillCountsTowardTheCaps() throws {
+        // The ledger's folder is a plain file, so every write fails.
+        let dir = try Self.ledgerDirectory()
+        let blocker = dir.appendingPathComponent("not-a-folder")
+        try Data().write(to: blocker)
+        let ledger = DispatchLedger(url: blocker.appendingPathComponent(DispatchLedger.fileName), log: { _ in })
+        var entry = Self.ledgerEntry()
+        #expect(throws: (any Error).self) { try ledger.upsert(entry) }
+        // Still counted: the budget and the redelivery check see it.
+        #expect(ledger.entry(entry.runID) == entry)
+        #expect(ledger.budgetCount(since: Self.t0, destinationID: "d") == 1)
+        #expect(ledger.budgetCount(since: Self.t0, destinationID: "other") == 0)
+        entry.state = .started
+        entry.startedAt = Self.t0
+        #expect(throws: (any Error).self) { try ledger.upsert(entry) }
+        #expect(ledger.entries() == [entry])
+        #expect(ledger.budgetCount(since: Self.t0, destinationID: "d") == 1)
     }
 
     @Test func aLedgerThatCantBeReadIsLoggedAndKeptAside() throws {

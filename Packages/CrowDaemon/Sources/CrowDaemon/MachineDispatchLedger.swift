@@ -132,6 +132,11 @@ final class DispatchLedger: @unchecked Sendable {
     }
 
     /// Insert or replace the entry for `entry.runID`, and write the file.
+    ///
+    /// The copy in memory takes the entry even when the write fails, so the
+    /// hourly budget, the concurrency cap and the redelivery check keep
+    /// counting it while the disk refuses; the next write that succeeds
+    /// stores it. The error is still thrown, for the caller to log.
     func upsert(_ entry: DispatchLedgerEntry) throws {
         lock.lock(); defer { lock.unlock() }
         var all = loadLocked()
@@ -145,8 +150,8 @@ final class DispatchLedger: @unchecked Sendable {
             let drop = Set(finished.prefix(finished.count - Self.keep).map(\.runID))
             all.removeAll { drop.contains($0.runID) }
         }
-        try write(all)
         cached = all
+        try write(all)
     }
 
     private func loadLocked() -> [DispatchLedgerEntry] {
