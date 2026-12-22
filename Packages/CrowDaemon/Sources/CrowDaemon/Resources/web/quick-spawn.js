@@ -96,13 +96,14 @@ function quickSpawnPickWorkspace(d) {
 
 // The repo preselected: the one the draft has, else the last one used in
 // this workspace, else the only one. With several and none used yet, none:
-// the picker asks. It asks too when the list no longer has the draft's repo:
-// a prompt never moves to another repo unasked.
+// the picker asks. The draft's repo stays its repo even when a listing lacks
+// it: the picker asks until someone picks (quickSpawnRepoGone), and selects
+// it again if it comes back. A prompt never moves to another repo unasked.
 function quickSpawnPickRepo(d) {
   const entry = d.workspace ? d.repos[d.workspace.toLowerCase()] : null;
   const repos = (entry && entry.repos) || [];
   const has = (name) => (name ? repos.find((r) => r.name.toLowerCase() === String(name).toLowerCase()) : null);
-  if (d.repo) return has(d.repo) ? has(d.repo).name : null;
+  if (d.repo) return has(d.repo) ? has(d.repo).name : d.repo;
   const lastRepos = quickSpawnLast().repos || {};
   const keep = has(lastRepos[(d.workspace || '').toLowerCase()]) || (repos.length === 1 ? repos[0] : null);
   return keep ? keep.name : null;
@@ -128,6 +129,12 @@ function openQuickSpawnDraft(restore) {
   quickSpawnPending = quickSpawnPending.filter((p) => !(p.state === 'failed' && quickSpawnDraftHolds(p)));
   selectBoard(QUICK_SPAWN_BOARD);
   quickSpawnFocus();
+}
+
+// The draft's repo is one the workspace's last listing came back without.
+function quickSpawnRepoGone(d) {
+  const entry = d.workspace ? d.repos[d.workspace.toLowerCase()] : null;
+  return !!(d.repo && entry && entry.repos && !entry.repos.some((r) => quickSpawnSameName(r.name, d.repo)));
 }
 
 // Names compared as crowd compares them: case aside.
@@ -336,12 +343,14 @@ function quickSpawnUpdate(card) {
   // With no list, the picker still shows the repo a start would go to.
   const repos = (entry && entry.repos) || (listFailed && d.repo ? [{ name: d.repo }] : []);
   const repo = card.querySelector('.qs-repo');
-  const repoSig = JSON.stringify([d.workspace, entry ? repos.map((r) => r.name) : null, !d.repo]);
+  const gone = quickSpawnRepoGone(d);
+  const asks = !d.repo || gone;
+  const repoSig = JSON.stringify([d.workspace, entry ? repos.map((r) => r.name) : null, asks]);
   if (repo.__sig !== repoSig) {
     repo.__sig = repoSig;
     repo.innerHTML = '';
     if (!entry) repo.appendChild(quickSpawnPlaceholder(d.workspace ? 'Loading…' : '—'));
-    else if (!d.repo && repos.length) repo.appendChild(quickSpawnPlaceholder('Choose a repo…'));
+    else if (asks && repos.length) repo.appendChild(quickSpawnPlaceholder('Choose a repo…'));
     for (const r of repos) {
       const opt = el('option', null, r.name);
       opt.value = r.name;
@@ -349,7 +358,7 @@ function quickSpawnUpdate(card) {
       repo.appendChild(opt);
     }
   }
-  repo.value = d.repo || '';
+  repo.value = asks ? '' : d.repo;
   repo.disabled = busy || listFailed || !repos.length;
 
   // What stops a start before crowd is asked.
@@ -367,6 +376,8 @@ function quickSpawnUpdate(card) {
   else if (entry && !repos.length) {
     noteText = 'No repos are cloned in ' + d.workspace + (entry.path ? ' (' + entry.path + ')' : '')
       + '. Clone one there, or pick another workspace.';
+  } else if (gone) {
+    noteText = d.repo + ' is no longer cloned in ' + d.workspace + '. Pick a repo, or clone it there again.';
   }
   if (note.__text !== noteText) {
     note.__text = noteText;
@@ -431,7 +442,7 @@ async function quickSpawnSend(opts) {
   const prompt = d.text;
   if (!prompt.trim()) { quickSpawnFocus(); return; }
   if (!d.workspace) { d.error = 'Pick a workspace first.'; quickSpawnRerender(); return; }
-  if (!d.repo) { d.error = 'Pick a repo first.'; quickSpawnRerender(); return; }
+  if (!d.repo || quickSpawnRepoGone(d)) { d.error = 'Pick a repo first.'; quickSpawnRerender(); return; }
 
   const pending = {
     id: 'qs-' + (++quickSpawnSeq), workspace: d.workspace, repo: d.repo, prompt, background,

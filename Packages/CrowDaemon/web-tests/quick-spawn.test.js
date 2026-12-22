@@ -38,7 +38,8 @@ const { loadClientSource } = require('./load-client');
 //   - one prompt refused in two repos keeps a Couldn't start row for each
 //     until the draft holds that very start;
 //   - a failed repo listing keeps the draft's repo (the picker shows it),
-//     and a listing without it asks rather than pick another;
+//     and while listings lack it the picker asks, however often the draft
+//     reopens, rather than pick another;
 //   - in a session's composer, ⌘/Ctrl+Enter still queues.
 const epilogue = `
 ;globalThis.__t = {
@@ -769,7 +770,7 @@ async function closeDialog() {
     check('nothing but spawn-child was called', neverCalled());
   }
 
-  console.log('\nA failed repo listing never changes the repo a start goes to');
+  console.log('\nA failed or short repo listing never changes the repo a start goes to');
   {
     const realRepos = server['workspace-repos'];
     const note = () => board.querySelector('.qs-note');
@@ -798,23 +799,40 @@ async function closeDialog() {
     key(ta());
     await drain();
     check('Enter starts it in api', called('spawn-child').length === 1 && called('spawn-child')[0].params.repo === 'api');
-    // Refused, it is back in the draft; api is gone from the next listing.
+    // Refused, it is back in the draft; api is gone from the next listings.
     server['workspace-repos'] = (p) => (p.workspace === 'Corveil'
       ? { workspace: 'Corveil', path: '/dev/Corveil', repos: [{ name: 'widgets', path: '/dev/Corveil/widgets' }] }
       : realRepos(p));
-    plus().click();
-    await drain();
-    check('a listing without api asks for a repo rather than moving the prompt',
-      T.draft.repo === null && repoSel().value === '' && /Choose a repo/.test(repoSel().textContent)
-      && ta().value === 'Fix the api thing');
-    key(ta());
-    await drain();
-    check('and Enter starts nothing until one is picked',
-      called('spawn-child').length === 1 && errorBox().textContent === 'Pick a repo first.');
+    for (const which of ['the first', 'the second', 'the third']) {
+      plus().click();
+      await drain();
+      check(which + ' listing without api asks for a repo rather than moving the prompt',
+        repoSel().value === '' && /Choose a repo/.test(repoSel().textContent)
+        && /api is no longer cloned in Corveil/.test(note().textContent) && ta().value === 'Fix the api thing');
+      key(ta());
+      await drain();
+      check('and Enter starts nothing', called('spawn-child').length === 1 && errorBox().textContent === 'Pick a repo first.');
+    }
     server['workspace-repos'] = realRepos;
     plus().click();
     await drain();
+    check('once api is back, it is selected again', T.draft.repo === 'api' && repoSel().value === 'api' && note().hidden);
+
+    // api is the repo used last now; widgets is picked. An unreadable folder
+    // lists no repos, with no error.
     choose(repoSel(), 'widgets');
+    server['workspace-repos'] = (p) => ({ workspace: p.workspace, path: '/dev/' + p.workspace, repos: [] });
+    plus().click();
+    await drain();
+    check('an empty listing keeps widgets', T.draft.repo === 'widgets' && /No repos are cloned in Corveil/.test(note().textContent));
+    key(ta());
+    await drain();
+    check('and Enter starts nothing', called('spawn-child').length === 1);
+    server['workspace-repos'] = realRepos;
+    plus().click();
+    await drain();
+    check('the full listing after it has widgets selected, not the repo used last',
+      T.draft.repo === 'widgets' && repoSel().value === 'widgets' && note().hidden);
     type('');
     check('nothing but spawn-child was called', neverCalled());
   }
