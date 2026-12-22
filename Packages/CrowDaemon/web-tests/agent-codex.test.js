@@ -28,7 +28,8 @@ const { loadClientSource, WEB } = require('./load-client');
 //     across a redraw), Codex's question panel and its row in the log, a
 //     cancelled request; a request that names no call (Codex's permission
 //     request, a form with no call running, a reload) with its card in the
-//     log where it was opened; a permission about another call as JSON and
+//     log where it was opened, and none for a settled request whose call a
+//     later snapshot dropped; a permission about another call as JSON and
 //     no plan card (no golden asks those); no decline-with-feedback when the
 //     request takes none;
 //   - capabilities: Steer hidden (Queue) without active steering, no Send
@@ -651,6 +652,33 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     const oddSent2 = T.called('approve').pop().params.answers;
     eq('a box put back to its default is left out, an edit keeps its line break', oddSent2, { body: ['a\nc'] });
     eq('and the runner sends the rest as given', formContent(odd, oddSent2).content, Object.assign({}, exact, { body: 'a\nc' }));
+
+    // A list of free text shows its whole default, one value a line, and
+    // takes one a line; a choice whose label ends in a space can be sent
+    // (crow#1873 review).
+    const listy = { type: 'object', properties: {
+      tags: { type: 'array', items: { type: 'string' }, default: ['a', 'b'] },
+      team: { type: 'string', enum: ['Web ', 'Ops'] },
+    } };
+    const lr = Object.assign({}, req, { request_id: base.request_id + '-list', created_at: '2026-12-22T03:47:13.000Z',
+      questions: formQuestions(listy) });
+    delete lr.item_id;
+    live(T.stream(), ev(s, 'request.opened', lr));
+    T.flushFrames();
+    const listCard = T.$('#agent-log .agent-approval[data-request="' + lr.request_id + '"]');
+    const tags = box(listCard, 'tags');
+    eq('the list shows its whole default, one a line', [tags.tagName, tags.value, tags.placeholder], ['TEXTAREA', 'a\nb', 'One per line']);
+    tags.value = 'a\nb\nc\n';
+    tags.dispatchEvent(new T.window.Event('input', { bubbles: true }));
+    const spacedWeb = [...listCard.querySelectorAll('[data-question="team"] input')].find((i) => i.value === 'Web ');
+    spacedWeb.checked = true;
+    spacedWeb.dispatchEvent(new T.window.Event('change', { bubbles: true }));
+    T.click(listCard.querySelector('[data-decision="accept"]'));
+    await settle();
+    const listSent = T.called('approve').pop().params.answers;
+    eq('Approve sends each line, and the picked label', listSent, { tags: ['a', 'b', 'c'], team: ['Web'] });
+    eq('which the runner takes as the list and the choice', formContent(listy, listSent), { content: { tags: ['a', 'b', 'c'], team: 'Web ' },
+      contract: { tags: ['a', 'b', 'c'], team: ['Web'] } });
   }
 
   {
@@ -855,6 +883,56 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     const c = T.$('#agent-log .agent-approval[data-request="' + perm.request_id + '"]');
     eq('a reload draws its card', [text(c && c.querySelector('.agent-request-title')), text(c && c.querySelector('.agent-request-reason'))],
       ['Permission request', 'Codex asks for network access.']);
+  }
+
+  {
+    // After the view starts over from a snapshot that no longer holds a
+    // settled request's call (a long disconnect), that request adds no row
+    // of its own, as on main: its call's row draws it again once the call
+    // loads. A settled request about no call keeps its row, and so does an
+    // open one whose call isn't held (crow#1873 review).
+    const events = golden('codex-command-approval');
+    const s = events[0].session_id;
+    const T = await open(events);
+    const [asked] = requestsOf(events);
+    const settled = T.agentView.resolved.get(asked.request_id);
+    check('the golden\'s request settled while the view watched', !!settled && settled.status !== 'pending');
+    check('its card is on its call\'s row', !!rowOf(T, asked.item_id) && !rowOf(T, 'request:' + asked.request_id));
+    const outcome = text(rowOf(T, asked.item_id).querySelector('.agent-chip-outcome'));
+    check('with its outcome', !!outcome);
+    const turn = asked.turn_id;
+    const perm = { request_id: 'request:codex:t:T7', turn_id: turn, kind: 'permission', status: 'pending',
+      response_capability: { type: 'live', supports_feedback: false }, created_at: '2026-12-22T03:47:30.000Z',
+      tool_name: 'request_permissions', reason: 'Codex asks for network access.',
+      offered_decisions: ['accept', 'accept_for_session', 'decline', 'cancel'] };
+    live(T.stream(), ev(s, 'request.opened', perm));
+    live(T.stream(), ev(s, 'request.resolved', Object.assign({}, perm, { status: 'resolved', decision: 'accept',
+      resolved_at: '2026-12-22T03:47:31.000Z' })));
+    T.flushFrames();
+    check('a settled request about no call has its row', !!rowOf(T, 'request:' + perm.request_id));
+    // A snapshot far ahead: the asked call isn't in it, nor its turn.
+    const later = 'turn:codex:t-later';
+    const msg = { item_id: 'item:codex:t:msg-later', turn_id: later, kind: 'assistant_message', status: 'completed',
+      text: 'Much later.', started_at: '2026-12-22T05:00:00.000Z', completed_at: '2026-12-22T05:00:00.000Z' };
+    const waiting = { request_id: 'request:codex:t:exec-gone', item_id: 'item:codex:t:exec-gone', turn_id: later, kind: 'command',
+      status: 'pending', response_capability: { type: 'live', supports_feedback: false }, created_at: '2026-12-22T05:00:01.000Z',
+      tool_name: 'shell', command: 'make deploy', offered_decisions: ['accept', 'decline', 'cancel'] };
+    seq += 5000;
+    snapshot(T.stream(), { status: null, items: [msg], turns: [], tasks: [], has_more_before: true, snapshot_session_seq: seq,
+      open_requests: [waiting], request_items: [], request_items_left_out: [waiting.item_id] });
+    T.flushFrames();
+    check('the settled request whose call is gone adds no row',
+      !rowOf(T, 'request:' + asked.request_id) && !T.$('#agent-log [data-request="' + asked.request_id + '"]'));
+    check('one about no call keeps its row', !!rowOf(T, 'request:' + perm.request_id));
+    check('and an open one whose call isn\'t held keeps its card', !!T.$('#agent-log .agent-approval[data-request="' + waiting.request_id + '"]'));
+    // The call loads again (an older page, here live): its row draws the
+    // request as before.
+    const call = calls(events).find((c) => c.item_id === asked.item_id);
+    live(T.stream(), ev(s, 'item.upserted', call));
+    T.flushFrames();
+    const back = rowOf(T, asked.item_id);
+    eq('once its call loads, its row reads the outcome again', [back && back.dataset.itemId, text(back && back.querySelector('.agent-chip-outcome'))],
+      [asked.item_id, outcome]);
   }
 
   {

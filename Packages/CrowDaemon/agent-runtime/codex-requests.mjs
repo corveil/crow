@@ -202,7 +202,10 @@ function fieldValue(key, field, answer) {
   const choices = fieldChoices(field);
   const pick = (s) => {
     if (!choices) return { value: s };
-    const c = choices.find((x) => x.label === s) || choices.find((x) => String(x.value) === s);
+    // An answer arrives trimmed: a label with spaces at its ends is matched
+    // trimmed too (crow#1873 review).
+    const c = choices.find((x) => x.label === s) || choices.find((x) => String(x.value) === s)
+      || choices.find((x) => typeof s === 'string' && String(x.label).trim() === s.trim());
     return c ? { value: c.value } : { error: `${key}: pick one of ${choices.map((x) => x.label).join(', ')}` };
   };
   if (field.type === 'array') {

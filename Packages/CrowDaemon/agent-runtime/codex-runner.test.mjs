@@ -2867,4 +2867,11 @@ test('a form field\'s default is the answer that sends it, filled in only when i
     note: { type: 'string', default: '' }, pad: { type: 'string', default: '  - ' }, body: { type: 'string', default: 'a\nb' } } };
   assert.deepEqual(formQuestions(blank).map((q) => [q.id, q.default]), [['note', ['']], ['pad', ['  - ']], ['body', ['a\nb']]]);
   assert.deepEqual(formContent(blank, {}).content, { note: '', pad: '  - ', body: 'a\nb' });
+  // An answer arrives trimmed, so a choice whose label has spaces at its ends
+  // is still matched; a list of free text takes each value.
+  const spaced = { type: 'object', properties: { team: { type: 'string', enum: ['Web ', 'Ops'] },
+    tags: { type: 'array', items: { type: 'string' }, default: ['a', 'b'] } } };
+  assert.deepEqual(formQuestions(spaced).map((q) => [q.id, q.default]), [['team', undefined], ['tags', ['a', 'b']]]);
+  assert.deepEqual(formContent(spaced, { team: 'Web', tags: ['a', 'b', 'c'] }).content, { team: 'Web ', tags: ['a', 'b', 'c'] });
+  assert.deepEqual(formContent(spaced, { team: ' Ops ' }).content, { team: 'Ops', tags: ['a', 'b'] });
 });

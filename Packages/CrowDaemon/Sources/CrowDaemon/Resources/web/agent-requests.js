@@ -275,7 +275,11 @@ function agentRequestEntries(view, entries) {
   for (const r of [...(view.resolved ? view.resolved.values() : []), ...view.requests.values()]) {
     if (!r) continue;
     if (r.item_id && calls.has(r.item_id)) byItem.set(r.item_id, r);
-    else loose.set(r.request_id, r);
+    // A settled request about a call the view doesn't hold (it started over
+    // from a later snapshot, or the call is on a page not loaded) has no row
+    // of its own: its call's row draws it once the call loads. One about no
+    // call has, and so has an open one (crow#1873 review).
+    else if (!r.item_id || r.status === 'pending') loose.set(r.request_id, r);
   }
   if (!byItem.size && !loose.size) return entries;
   const gone = agentDismissed.get(view.sessionId);
@@ -840,15 +844,21 @@ function agentRequestForm(body, req) {
     const options = (Array.isArray(q.options) ? q.options : []).filter((o) => o && agentStr(o.label));
     const picked = draft[q.id] || [];
     if (!options.length) {
-      // A default with a line break gets a box that keeps line breaks.
-      const lines = Array.isArray(q.default) ? String(q.default[0] || '').split('\n').length : 1;
-      const input = el(lines > 1 ? 'textarea' : 'input', 'agent-request-form-input');
-      if (lines > 1) input.rows = Math.min(lines, 6);
+      // A list of free text takes one value a line, its whole default shown
+      // (crow#1873 review); a default with a line break gets a box that
+      // keeps line breaks.
+      const list = q.multi_select === true;
+      const lines = list ? Math.max(picked.length, 2)
+        : Array.isArray(q.default) ? String(q.default[0] || '').split('\n').length : 1;
+      const multi = list || lines > 1;
+      const input = el(multi ? 'textarea' : 'input', 'agent-request-form-input');
+      if (multi) input.rows = Math.min(lines, 6);
       else input.type = 'text';
-      input.value = picked[0] || '';
+      input.value = list ? picked.join('\n') : picked[0] || '';
+      if (list) input.placeholder = 'One per line';
       input.setAttribute('aria-label', title);
       // As typed: a box put back to its default holds it again.
-      input.addEventListener('input', () => { draft[q.id] = [input.value]; });
+      input.addEventListener('input', () => { draft[q.id] = list ? input.value.split('\n') : [input.value]; });
       agentFormTrackFocus(input, req, q);
       field.appendChild(input);
     } else {
