@@ -58,7 +58,8 @@ function usageLimitLabel(limit, now) {
 // ---------------------------------------------------------------------------
 
 // Active SDK-runtime sessions draw their state as one pill. Every other row,
-// terminal sessions included, keeps `activityIndicator` unchanged.
+// terminal sessions included, keeps `activityIndicator` unchanged, but for an
+// In review or Paused SDK parent's Waiting on N (waitingOnChildrenPillOf).
 function usesSdkPill(s) {
   return s.agent_runtime === 'sdk' && s.status === 'active';
 }
@@ -127,7 +128,8 @@ function sdkStatusPill(s, now) {
   // A finished turn with live child work is not done (crow#1830): while a
   // child is live, a parent whose own run ended waits on it, in place of
   // Completed or an idle row. Its unseen completion shows once the last child
-  // finishes. With `threads.children` off there are no `children`.
+  // finishes. With `threads.children` off there are no `children`. An In
+  // review or Paused parent draws this one too (waitingOnChildrenPillOf).
   const waiting = liveChildCount(s);
   if (waiting > 0) return waitingOnChildrenPill(s, waiting);
   // The latest run completed after the session was last opened. Opening it
@@ -196,6 +198,18 @@ function liveChildCount(s) {
   return sessionChildren(s).filter(childIsLive).length;
 }
 
+// The Waiting on N pill an SDK parent draws now, or null. crowd holds an In
+// review or Paused parent's completion for its children as it does an active
+// one's, and neither draws another SDK pill, so they draw this one alone, on
+// the same terms: its own run ended, and nothing of its own (a request, an
+// exited agent, a usage limit, a failed run) comes first.
+function waitingOnChildrenPillOf(s) {
+  if (!s || s.agent_runtime !== 'sdk') return null;
+  if (s.status !== 'active' && s.status !== 'inReview' && s.status !== 'paused') return null;
+  const pill = sdkStatusPill(s);
+  return pill && pill.kind === 'waiting_children' ? pill : null;
+}
+
 // The pill a child's `pill` kind names, labeled and colored as its own row's
 // (sdkStatusPill), or null.
 function childPillView(kind) {
@@ -209,6 +223,8 @@ function childPillView(kind) {
     case 'exited': return { label: 'Agent exited', color: 'var(--red)' };
     case 'usage_limit': return { label: 'Usage limit', color: 'var(--red)' };
     case 'failed': return { label: 'Failed', color: 'var(--red)' };
+    // The child waits on children of its own.
+    case 'waiting_children': return { label: 'Waiting on children', color: 'var(--text-secondary)' };
     case 'completed': return { label: inbox ? 'Unread' : 'Completed', color: 'var(--accent)' };
     default: return null;
   }
@@ -348,10 +364,12 @@ function showChildrenMenu(anchor) {
 }
 
 // The Waiting on N pill: the live children, each with its state, in the
-// tooltip.
+// tooltip. A live child whose last run finished unseen reads "Run finished",
+// not Completed: the session itself is still open.
 function waitingOnChildrenPill(s, n) {
   const live = sessionChildren(s).filter(childIsLive);
-  const lines = live.map((c) => c.name + ': ' + (childStateLabel(c) || c.status));
+  const lines = live.map((c) => c.name + ': '
+    + (c.pill === 'completed' ? 'Run finished' : (childStateLabel(c) || c.status)));
   return {
     kind: 'waiting_children', label: 'Waiting on ' + n, color: 'var(--text-secondary)',
     title: 'Its run ended, and ' + (n === 1 ? '1 child session is' : n + ' child sessions are')
@@ -602,11 +620,13 @@ function latestSession(s) {
 
 // A row's pill and dot: an active SDK session draws its pill (#1627); with the
 // `threads.inbox` flag on an active terminal row draws one while it needs you
-// or works (crow#1819); every other row keeps activityIndicator.
+// or works (crow#1819); every other row keeps activityIndicator. An In review
+// or Paused SDK parent adds Waiting on N, and keeps its status dot
+// (crow#1830).
 function sessionRowPill(s) {
   const sdk = usesSdkPill(s);
   const termPill = !sdk && usesTerminalPill(s) ? terminalStatusPill(s) : null;
-  const pill = sdk ? sdkStatusPill(s) : termPill;
+  const pill = sdk ? sdkStatusPill(s) : (termPill || waitingOnChildrenPillOf(s));
   const ind = sdk ? (pill || { color: 'var(--green)' }) : (termPill || activityIndicator(s));
   return { sdk, termPill, pill, ind };
 }

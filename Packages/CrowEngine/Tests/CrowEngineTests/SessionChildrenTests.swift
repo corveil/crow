@@ -123,6 +123,43 @@ struct SessionChildrenTests {
         }
     }
 
+    /// Waiting on N (review of crow#1830): an SDK session whose own run ended
+    /// with a live child of its own, after the red states and before an
+    /// unseen completion, as `sdkStatusPill` decides.
+    @Test func anSdkSessionWithLiveChildrenWaitsOnThem() {
+        let limit: JSONValue = .object(["source": .string("runtime")])
+        #expect(SessionChildren.pillKind(row: sdkRow([:]), liveChildren: 2) == "waiting_children")
+        #expect(SessionChildren.pillKind(row: sdkRow(["unseen_completion": .bool(true)]), liveChildren: 1)
+            == "waiting_children")
+        #expect(SessionChildren.pillKind(row: sdkRow(["unseen_completion": .bool(true)]), liveChildren: 0) == "completed")
+        // Its own request, run and red states still win.
+        #expect(SessionChildren.pillKind(row: sdkRow([
+            "pending_request": .object(["kind": .string("user_input")])]), liveChildren: 1) == "question")
+        #expect(SessionChildren.pillKind(row: sdkRow([
+            "activity": .string("working"), "agent_state": .string("working")]), liveChildren: 1) == "working")
+        #expect(SessionChildren.pillKind(row: sdkRow(["agent_state": .string("exited")]), liveChildren: 1) == "exited")
+        #expect(SessionChildren.pillKind(row: sdkRow(["usage_limit": limit]), liveChildren: 1) == "usage_limit")
+        #expect(SessionChildren.pillKind(row: sdkRow([
+            "last_error_class": .string("provider_error"), "activity": .string("waiting")]), liveChildren: 1) == "failed")
+        // A terminal session has no Waiting on N.
+        #expect(SessionChildren.pillKind(row: terminalRow([:]), liveChildren: 1) == nil)
+    }
+
+    /// An In review or Paused SDK session is held for its children too, so it
+    /// draws Waiting on N, and only that (review of crow#1830).
+    @Test func anOpenSdkSessionOutOfActiveDrawsOnlyWaitingOnN() {
+        for status in ["inReview", "paused"] {
+            #expect(SessionChildren.pillKind(row: sdkRow(["status": .string(status)]), liveChildren: 1) == "waiting_children")
+            #expect(SessionChildren.pillKind(row: sdkRow([
+                "status": .string(status), "activity": .string("working"), "agent_state": .string("working")]),
+                liveChildren: 1) == nil)
+            #expect(SessionChildren.pillKind(row: sdkRow(["status": .string(status)]), liveChildren: 0) == nil)
+        }
+        for status in ["completed", "archived"] {
+            #expect(SessionChildren.pillKind(row: sdkRow(["status": .string(status)]), liveChildren: 1) == nil)
+        }
+    }
+
     // MARK: - pr
 
     @Test func prCarriesTheStateItsBadgeDraws() {
@@ -180,5 +217,39 @@ struct SessionChildrenTests {
         #expect(children[1]["pr"] == .null)
         // No children, no key.
         for index in 1..<rows.count { #expect(rows[index]["children"] == nil) }
+    }
+
+    /// A child that is itself waiting on a child of its own says so in its
+    /// parent's `children`, as its own row does (review of crow#1830).
+    @Test @MainActor func aChildWaitingOnItsOwnChildReadsWaitingOnN() {
+        let appState = AppState()
+        let parent = Session(name: "parent", createdAt: t0)
+        let child = Session(name: "child", createdAt: t0.addingTimeInterval(1), parentSessionID: parent.id)
+        let grandchild = Session(name: "grandchild", createdAt: t0.addingTimeInterval(2), parentSessionID: child.id)
+        // The grandchild comes first, so the order rows are built in can't matter.
+        appState.sessions = [grandchild, parent, child]
+
+        var rows: [[String: JSONValue]] = appState.sessions.map { session in
+            ["id": .string(session.id.uuidString), "status": .string("active"), "kind": .string("work"),
+             "agent_runtime": .string("sdk"), "activity": .string(session.id == grandchild.id ? "working" : "idle"),
+             "agent_state": .string(session.id == grandchild.id ? "working" : "idle"),
+             "unseen_completion": .bool(session.id == child.id)]
+        }
+        SessionChildren.attach(to: &rows, appState: appState)
+        let parentRow = rows.first { $0["id"] == .string(parent.id.uuidString) }
+        let childRow = rows.first { $0["id"] == .string(child.id.uuidString) }
+        let entry = parentRow?["children"]?.arrayValue?.first?.objectValue
+        #expect(entry?["name"] == .string("child"))
+        #expect(entry?["pill"] == .string("waiting_children"), "not completed: its child is still working")
+        #expect(childRow?["children"]?.arrayValue?.first?.objectValue?["pill"] == .string("working"))
+
+        // Once the grandchild completes, the child's unseen finish shows.
+        var done = grandchild
+        done.status = .completed
+        appState.sessions = [done, parent, child]
+        var after = rows.map { row in row.filter { $0.key != "children" } }
+        SessionChildren.attach(to: &after, appState: appState)
+        let again = after.first { $0["id"] == .string(parent.id.uuidString) }?["children"]?.arrayValue?.first?.objectValue
+        #expect(again?["pill"] == .string("completed"))
     }
 }

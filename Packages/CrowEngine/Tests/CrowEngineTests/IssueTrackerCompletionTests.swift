@@ -695,6 +695,142 @@ struct IssueTrackerCompletionTests {
         #expect(completed.ids == [parent.id])
     }
 
+    // MARK: Released after the closed-issue window (review of crow#1830)
+
+    // `closedIssueURLs` holds only issues closed since yesterday, and a hold
+    // can outlast that. A released ticket-only parent whose ticket has left it
+    // has the ticket read directly.
+
+    private func lookUp(
+        parent: Session,
+        children: [Session]?,
+        links: [SessionLink] = [],
+        openIssueURLs: Set<String> = ["https://github.com/foo/bar/issues/other"],
+        closedIssueURLs: Set<String> = []
+    ) -> Set<String> {
+        SessionCompletionController.issueURLsToLookUp(
+            candidateSessions: [parent],
+            linksBySessionID: [parent.id: links],
+            openIssueURLs: openIssueURLs,
+            closedIssueURLs: closedIssueURLs,
+            childrenByParentID: children.map { [parent.id: $0] } ?? [:])
+    }
+
+    @Test
+    func aReleasedTicketParentPastTheClosedWindowHasItsTicketRead() {
+        let ticket = "https://github.com/foo/bar/issues/1"
+        let finished = [Session(name: "child", status: .completed, kind: .work)]
+        // The decider alone can't complete it: its evidence is gone.
+        let decided = decideParent(children: finished, ticketURL: ticket, prState: nil, closedIssueURLs: [])
+        #expect(decided.result.completions.isEmpty)
+        #expect(decided.result.held.isEmpty)
+        // So its ticket is read.
+        #expect(lookUp(parent: decided.parent, children: finished) == [ticket])
+    }
+
+    @Test
+    func aTicketIsReadOnlyForAReleasedTicketOnlyParent() {
+        let ticket = "https://github.com/foo/bar/issues/1"
+        let parent = makeSession(name: "parent", ticketURL: ticket)
+        let finished = [Session(name: "child", status: .completed, kind: .work)]
+        let live = [Session(name: "child", status: .inReview, kind: .work)]
+        #expect(lookUp(parent: parent, children: live).isEmpty, "still held")
+        #expect(lookUp(parent: parent, children: nil).isEmpty, "no children, or the flag off")
+        #expect(lookUp(parent: parent, children: []).isEmpty)
+        #expect(lookUp(parent: parent, children: finished, closedIssueURLs: [ticket]).isEmpty, "the search has it")
+        #expect(lookUp(parent: parent, children: finished, openIssueURLs: [ticket]).isEmpty, "open")
+        #expect(lookUp(parent: parent, children: finished, openIssueURLs: []).isEmpty, "the floor guard")
+        #expect(lookUp(parent: parent, children: finished,
+                       links: [prLink(sessionID: parent.id, url: "https://github.com/foo/bar/pull/2")]).isEmpty,
+                "a PR's own state is read every poll")
+        let jira = makeSession(name: "jira", ticketURL: "https://acme.atlassian.net/browse/AB-1", provider: .jira)
+        #expect(lookUp(parent: jira, children: finished).isEmpty, "GitHub tickets only, as the decider")
+    }
+
+    @Test @MainActor
+    func adapterCompletesAHeldTicketParentAfterItsTicketLeftTheClosedWindow() async throws {
+        let ticket = "https://github.com/foo/bar/issues/1"
+        let state = AppState()
+        let parent = makeSession(name: "parent", ticketURL: ticket)
+        let child = makeChild(of: parent, status: .active)
+        state.sessions = [parent, child]
+        final class Record { var completed: [UUID] = []; var reads: [[String]] = [] }
+        let record = Record()
+        state.onCompleteSession = { record.completed.append($0) }
+        let tracker = IssueTracker(
+            appState: state,
+            providerManager: ProviderManager(),
+            store: JSONStore(directory: URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("crow-children-window-\(UUID().uuidString)")))
+        tracker.completion.issueStateLookup = { urls in
+            record.reads.append(urls)
+            return [ticket: "closed"]
+        }
+        var flagOn = AppConfig()
+        try ExperimentFlags.startTrial(.threadsChildren, now: Date(), in: &flagOn)
+        let other = AssignedIssue(id: "other", number: 9, title: "other", state: "open",
+                                  url: "https://github.com/foo/bar/issues/9", repo: "foo/bar", provider: .github)
+        func poll(closed: Set<String>) {
+            tracker.completion.autoCompleteFinishedSessions(
+                openIssues: [other], closedIssueURLs: closed, viewerPRs: [], prDataComplete: true, config: flagOn)
+        }
+
+        // Monday: the ticket closes while the child is live.
+        poll(closed: [ticket])
+        #expect(record.completed.isEmpty, "held")
+        #expect(record.reads.isEmpty, "nothing to read while held")
+
+        // Thursday: the child completes, and the search no longer has the ticket.
+        state.sessions[1].status = .completed
+        poll(closed: [])
+        #expect(record.completed.isEmpty, "no evidence in this cycle's data")
+        await tracker.completion.issueLookup?.value
+        #expect(record.reads == [[ticket]])
+
+        // The next poll completes it on what the read found.
+        poll(closed: [])
+        #expect(record.completed == [parent.id])
+    }
+
+    @Test @MainActor
+    func anOpenTicketIsReadOncePerInterval() async throws {
+        let ticket = "https://github.com/foo/bar/issues/1"
+        let state = AppState()
+        let parent = makeSession(name: "parent", ticketURL: ticket)
+        state.sessions = [parent, makeChild(of: parent, status: .completed)]
+        final class Record { var completed: [UUID] = []; var reads = 0 }
+        let record = Record()
+        state.onCompleteSession = { record.completed.append($0) }
+        let tracker = IssueTracker(
+            appState: state,
+            providerManager: ProviderManager(),
+            store: JSONStore(directory: URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("crow-children-reread-\(UUID().uuidString)")))
+        tracker.completion.issueStateLookup = { urls in
+            record.reads += 1
+            return [ticket: "open"]
+        }
+        var flagOn = AppConfig()
+        try ExperimentFlags.startTrial(.threadsChildren, now: Date(), in: &flagOn)
+        // Open, but not assigned to the viewer: in neither set.
+        let other = AssignedIssue(id: "other", number: 9, title: "other", state: "open",
+                                  url: "https://github.com/foo/bar/issues/9", repo: "foo/bar", provider: .github)
+        let t0 = Date()
+        func poll(at now: Date) async {
+            tracker.completion.autoCompleteFinishedSessions(
+                openIssues: [other], closedIssueURLs: [], viewerPRs: [], prDataComplete: true,
+                config: flagOn, now: now)
+            await tracker.completion.issueLookup?.value
+        }
+
+        await poll(at: t0)
+        await poll(at: t0.addingTimeInterval(60))
+        #expect(record.reads == 1, "not again on the next poll")
+        await poll(at: t0.addingTimeInterval(SessionCompletionController.issueLookupInterval + 1))
+        #expect(record.reads == 2)
+        #expect(record.completed.isEmpty, "an open ticket completes nothing")
+    }
+
     // MARK: - Review completion
 
     @Test

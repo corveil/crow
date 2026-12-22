@@ -873,6 +873,9 @@ console.log('\nPR rounds badge (crow#1911):');
   const paused = chipsOf(T.sessionRow({ ...PARENT, children: [{ ...NO_PR, status: 'paused', pill: null }] }))[0];
   check('a child with no PR and no pill says its status', paused.textContent === 'No PR yet'
     && /Paused$/.test(paused.title));
+  const nested = chipsOf(T.sessionRow({ ...PARENT, children: [{ ...NO_PR, pill: 'waiting_children' }] }))[0];
+  check('a child waiting on children of its own says so', nested.textContent === 'Waiting on children'
+    && nested.style.color === 'var(--text-secondary)' && /No PR yet · Waiting on children$/.test(nested.title));
 
   // A click opens the child, not the parent.
   let opened = [];
@@ -941,6 +944,24 @@ console.log('\nPR rounds badge (crow#1911):');
   check('flag off (no children key): Completed as before',
     T.sdkStatusPill({ ...SDK_PARENT, children: undefined, activity: 'done', unseen_completion: true }, NOW).label === 'Completed');
   check('a terminal parent keeps its row as it was', !T.sessionRow({ ...PARENT, activity: 'idle' })
+    .querySelector('.sdk-pill'));
+  check('a live child whose run finished unseen reads Run finished, not Completed',
+    /\nchild-no-pr: Run finished$/.test(pillOf({ children: [{ ...NO_PR, pill: 'completed' }] }).title));
+
+  // crowd holds an In review or Paused parent the same way, so it says so too.
+  for (const [status, color] of [['inReview', 'var(--accent)'], ['paused', 'var(--yellow)']]) {
+    const held = T.sessionRow({ ...SDK_PARENT, status });
+    const pill = held.querySelector('.sdk-pill');
+    check(status + ': an SDK parent with live children reads Waiting on N', !!pill && pill.textContent === 'Waiting on 2'
+      && /still going/.test(pill.title));
+    check(status + ': its dot keeps the status color', held.querySelector('.row-trail .dot').style.background === color);
+    check(status + ': with its own run going, no pill', !T.sessionRow({ ...SDK_PARENT, status, activity: 'working',
+      agent_state: 'working' }).querySelector('.sdk-pill'));
+    check(status + ': with no live child, no pill', !T.sessionRow({ ...SDK_PARENT, status, children: [MERGED] })
+      .querySelector('.sdk-pill'));
+    check(status + ': a terminal parent draws none', !T.sessionRow({ ...PARENT, status }).querySelector('.sdk-pill'));
+  }
+  check('a completed SDK parent draws none', !T.sessionRow({ ...SDK_PARENT, status: 'completed' })
     .querySelector('.sdk-pill'));
 
   console.log('\nsession header chips (crow#1830)');

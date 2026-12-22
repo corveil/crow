@@ -362,12 +362,11 @@ function onWorkingShelf(s, now) {
 
 // An SDK parent whose own run ended while a child is live: its row reads
 // Waiting on N (crow#1830), and it stays on the shelf with the work it waits
-// on. It comes back when the last child finishes, or at once when it needs
-// you, fails, or its agent exits, as sdkStatusPill decides.
+// on, from Active or In Review alike. It comes back when the last child
+// finishes, or at once when it needs you, fails, or its agent exits, as
+// sdkStatusPill decides.
 function waitingOnChildren(s) {
-  if (!usesSdkPill(s)) return false;
-  const pill = sdkStatusPill(s);
-  return !!pill && pill.kind === 'waiting_children';
+  return !!waitingOnChildrenPillOf(s);
 }
 
 function shelfSection(s) {

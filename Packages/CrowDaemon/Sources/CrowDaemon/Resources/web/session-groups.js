@@ -119,9 +119,11 @@ const GROUP_PILL_RANK = {
   waiting_children: 6, completed: 7,
 };
 
-// A member's state as sdkStatusPill names it, for a terminal row too.
+// A member's state as sdkStatusPill names it, for a terminal row too. An In
+// review or Paused SDK member can only be waiting on its children (crow#1830).
 function groupMemberPill(s) {
-  if (!s || s.status !== 'active' || s.kind === 'manager') return null;
+  if (!s || s.kind === 'manager') return null;
+  if (s.status !== 'active') return waitingOnChildrenPillOf(s);
   if (usesSdkPill(s)) return sdkStatusPill(s);
   const inbox = threadsInboxOn;
   if (agentExited(s)) return { kind: 'exited', label: 'Agent exited', color: 'var(--red)', title: 'The agent is not running' };

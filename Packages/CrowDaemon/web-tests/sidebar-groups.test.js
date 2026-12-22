@@ -751,6 +751,12 @@ const groupsAt = (list, now) => {
     check('a working child outranks it too', pillOf([parent, workingChild]) === 'Working');
     check('Waiting on N outranks another member\'s unread completion',
       pillOf([sdk('u', { activity: 'done', unseen_completion: true }), parent]) === 'Waiting on 1');
+    check('an In review or Paused parent waiting on its children says so too',
+      pillOf([Object.assign({}, parent, { status: 'inReview' })]) === 'Waiting on 1'
+      && pillOf([Object.assign({}, parent, { status: 'paused' })]) === 'Waiting on 1');
+    check('…and its child\'s Awaiting input still outranks it',
+      pillOf([Object.assign({}, parent, { status: 'inReview' }), asking]) === 'Awaiting input');
+    check('a completed parent draws nothing', pillOf([Object.assign({}, parent, { status: 'completed' })]) === null);
 
     T.render([parent, asking]);
     fold('Threads epic', 'Active');
@@ -774,6 +780,12 @@ const groupsAt = (list, now) => {
     check('one whose children all finished is back in Active', (g.Active || []).includes('dp'));
     check('one that needs you is in Active', (g.Active || []).includes('ap'));
     check('a terminal parent keeps its place', (g.Active || []).includes('tp'));
+    const inReview = sdk('rp', { status: 'inReview', activity: 'done', unseen_completion: true, children: kids });
+    const paused = sdk('pp', { status: 'paused', activity: 'done', unseen_completion: true, children: kids });
+    const g2 = groupsAt([inReview, paused], T0);
+    check('an In review parent waiting on its children is in Working too',
+      (g2.Working || []).includes('rp') && !(g2['In Review'] || []).includes('rp'));
+    check('a Paused one stays in Paused, which the shelf doesn\'t draw from', (g2.Paused || []).includes('pp'));
     T.inbox = false;
     check('flag off: no Working section', !('Working' in groupsAt([waiting], T0)));
   }
