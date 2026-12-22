@@ -16,10 +16,20 @@
 // HOME of its own, and a CODEX_HOME holding only the config.toml written here
 // (the mock provider, `[tools.update_plan]`, `multi_agent_v2`, a
 // `[sandbox_workspace_write]` and a `shell_environment_policy` for the
-// runner to read, and a stand-in MCP server, `linear`, with one read-only
-// tool). Nothing reads ~/.codex. The resume scenario goes through the
-// gateway (`options.gateway`, a fake key) to a second mock, which checks the
-// gateway's headers on every request.
+// runner to read, and a stand-in MCP server, `linear`, with two read-only
+// tools, one of which asks for a form, and one that writes). Nothing reads
+// ~/.codex. The resume scenario goes through the gateway (`options.gateway`,
+// a fake key) to a second mock, which checks the gateway's headers on every
+// request.
+//
+// A scenario that does more than send messages (crow#1871) has a `drive`:
+// it plays crowd, steering, answering Codex's requests, interrupting and
+// changing the options while Codex works, through `crowdDriver`. What it
+// did goes in the header as `metadata.crowd`, each command with `at`, the
+// number of frames that had passed, for the replay to send it at the same
+// point (fixtures/codex/runner-harness.mjs). An approval Crow accepts runs
+// for real, so a scenario only ever approves a harmless command inside its
+// scratch folder.
 //
 // Before writing, the scratch paths, the mock's ports, node's path and the
 // host name are replaced (REPLAY_PATHS), then the account values the client
@@ -74,7 +84,7 @@ const commandId = (scenario, n) => `0c0de000-1870-4000-8000-${String(scenario * 
 
 // --- The workspace ------------------------------------------------------------
 
-const WORKSPACE = {
+export const WORKSPACE = {
   'README.md': '# acme-api\n\nA small URL shortener.\n\n## Setup\n\n    npm install\n    npm start\n',
   'package.json': `${JSON.stringify({ name: 'acme-api', version: '1.4.0', type: 'module', scripts: { test: 'node --test' } }, null, 2)}\n`,
   'src/routes.ts': [
@@ -124,39 +134,57 @@ const FAILING_TEST = {
 /** The stand-in MCP server: newline-delimited JSON-RPC on stdio, one read-only tool. */
 const LINEAR_MCP = `import readline from 'node:readline';
 const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n');
+let asking = null;
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   let m;
   try { m = JSON.parse(line); } catch { return; }
   if (m.method === 'initialize') {
     send({ id: m.id, result: { protocolVersion: (m.params && m.params.protocolVersion) || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'linear', version: '0.0.0' } } });
   } else if (m.method === 'tools/list') {
-    send({ id: m.id, result: { tools: [{ name: 'get_issue', description: 'Read one Linear issue by its key.', inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }, annotations: { readOnlyHint: true } }] } });
+    send({ id: m.id, result: { tools: [
+      { name: 'get_issue', description: 'Read one Linear issue by its key.', inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }, annotations: { readOnlyHint: true } },
+      { name: 'pick_team', description: 'Ask which team owns a new issue.', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+      { name: 'create_issue', description: 'Create a Linear issue.', inputSchema: { type: 'object', properties: { title: { type: 'string' }, team: { type: 'string' } }, required: ['title'] } },
+    ] } });
+  } else if (m.method === 'tools/call' && m.params.name === 'pick_team') {
+    // Ask the client with a form (MCP elicitation), and answer the call with what it said.
+    asking = m.id;
+    send({ id: 'team-1', method: 'elicitation/create', params: { mode: 'form', message: 'Which team should own the new issue?', requestedSchema: {
+      type: 'object', properties: { team: { type: 'string', title: 'Team', enum: ['Platform', 'Web', 'Mobile'], default: 'Platform' } }, required: ['team'],
+    } } });
+  } else if (m.method === 'tools/call' && m.params.name === 'create_issue') {
+    send({ id: m.id, result: { content: [{ type: 'text', text: 'Created CROW-31: ' + m.params.arguments.title + ' (' + (m.params.arguments.team || 'no team') + ').' }], isError: false } });
   } else if (m.method === 'tools/call') {
     send({ id: m.id, result: { content: [{ type: 'text', text: 'CROW-12: Sidebar pill stays gray after a session resumes. Status: In Progress. Assignee: unassigned.' }], isError: false } });
-  } else if (m.id !== undefined) {
+  } else if (m.id === 'team-1' && asking !== null) {
+    const r = m.result || {};
+    const text = r.action === 'accept' && r.content ? 'Team: ' + r.content.team : 'No team chosen (' + (r.action || 'error') + ').';
+    send({ id: asking, result: { content: [{ type: 'text', text }], isError: false } });
+    asking = null;
+  } else if (m.id !== undefined && m.method) {
     send({ id: m.id, error: { code: -32601, message: 'method not found' } });
   }
 });
 `;
 
-function writeFiles(dir, files) {
+export function writeFiles(dir, files) {
   for (const [name, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
     fs.writeFileSync(path.join(dir, name), text);
   }
 }
 
-function git(ws, ...args) {
+export function git(ws, ...args) {
   execFileSync('git', ['-c', 'user.name=Replay', '-c', 'user.email=replay@example.com', ...args], { cwd: ws, stdio: 'ignore' });
 }
 
 // --- The mock Responses API -----------------------------------------------------
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const chunks = (text, size = 14) => text.match(new RegExp(`[\\s\\S]{1,${size}}`, 'g')) || [];
 
 /** One response's SSE events, each with the pause before it. */
-function responseEvents(id, parts, usage) {
+export function responseEvents(id, parts, usage) {
   const events = [[{ type: 'response.created', response: { id } }, 0]];
   parts.forEach((part, index) => {
     for (const [event, pause] of part(index)) events.push([event, pause]);
@@ -175,7 +203,7 @@ function responseEvents(id, parts, usage) {
   return events;
 }
 
-const reasoning = (id, text) => (output) => {
+export const reasoning = (id, text) => (output) => {
   const out = [
     [{ type: 'response.output_item.added', output_index: output, item: { type: 'reasoning', id, summary: [] } }, 20],
     [{ type: 'response.reasoning_summary_part.added', item_id: id, output_index: output, summary_index: 0, part: { type: 'summary_text', text: '' } }, 5],
@@ -187,7 +215,7 @@ const reasoning = (id, text) => (output) => {
   return out;
 };
 
-const message = (id, text) => (output) => {
+export const message = (id, text) => (output) => {
   const out = [[{ type: 'response.output_item.added', output_index: output, item: { type: 'message', role: 'assistant', id, content: [] } }, 20]];
   for (const delta of chunks(text)) {
     out.push([{ type: 'response.output_text.delta', item_id: id, output_index: output, content_index: 0, delta }, 18]);
@@ -196,12 +224,12 @@ const message = (id, text) => (output) => {
   return out;
 };
 
-const functionCall = (callId, name, args, namespace) => (output) => [[{
+export const functionCall = (callId, name, args, namespace) => (output) => [[{
   type: 'response.output_item.done', output_index: output,
   item: { type: 'function_call', id: `fc_${callId}`, call_id: callId, name, arguments: JSON.stringify(args), ...(namespace ? { namespace } : {}) },
 }, 30]];
 
-const customCall = (callId, name, input) => (output) => [[{
+export const customCall = (callId, name, input) => (output) => [[{
   type: 'response.output_item.done', output_index: output,
   item: { type: 'custom_tool_call', id: `ctc_${callId}`, call_id: callId, name, input },
 }, 30]];
@@ -217,17 +245,20 @@ const webSearch = (id, query, urls) => (output) => [
  * `tools` (`exec`'s description). The cell makes no item of its own; each
  * tool it calls makes the item it always does.
  */
-const cell = (callId, js) => customCall(callId, 'exec', js);
-const run = (callId, cmd) => cell(callId, `text(await tools.exec_command(${JSON.stringify({ cmd, yield_time_ms: 10000 })}));`);
-const planCell = (callId, steps) => cell(callId, `await tools.update_plan(${JSON.stringify(plan(steps))});`);
-const patchCell = (callId, patch) => cell(callId, `text(await tools.apply_patch(${JSON.stringify(patch)}));`);
+export const cell = (callId, js) => customCall(callId, 'exec', js);
+export const run = (callId, cmd) => cell(callId, `text(await tools.exec_command(${JSON.stringify({ cmd, yield_time_ms: 10000 })}));`);
+export const planCell = (callId, steps) => cell(callId, `await tools.update_plan(${JSON.stringify(plan(steps))});`);
+export const patchCell = (callId, patch) => cell(callId, `text(await tools.apply_patch(${JSON.stringify(patch)}));`);
+/** A command the sandbox can't run, so Codex asks the operator first. */
+export const escalatedRun = (callId, cmd, justification) => cell(callId,
+  `text(await tools.exec_command(${JSON.stringify({ cmd, sandbox_permissions: 'require_escalated', justification })}));`);
 
 /**
  * A tool's name as Codex offers it, and its namespace when it has one. In
  * code mode the request has no `tools`: they ride an `additional_tools`
  * input item, so this looks through both.
  */
-function findTool(request, suffix) {
+export function findTool(request, suffix) {
   const seen = [];
   const walk = (node, namespace) => {
     if (Array.isArray(node)) {
@@ -288,11 +319,11 @@ const CLI_PATCH = [
 const plan = (steps) => ({ plan: steps.map(([step, status]) => ({ step, status })) });
 
 /**
- * What the model does, by scenario: `({step, child, tools, input}) => reply`.
- * `step` counts the requests of this turn of this thread so far (a retry
- * counts), `child` says a subagent's thread asks. A reply is `{events}`,
- * `{disconnect: events}` (the stream breaks after them) or `{status,
- * headers, json}`.
+ * What the model does, by scenario: `({step, child, tools, input, home}) =>
+ * reply`. `step` counts the requests of this turn of this thread so far (a
+ * retry counts), `child` says a subagent's thread asks, `home` is the
+ * scenario's HOME. A reply is `{events}`, `{disconnect: events}` (the stream
+ * breaks after them) or `{status, headers, json}`.
  */
 const MODEL_SCRIPTS = {
   'plain-answer': ({ step }) => [
@@ -392,6 +423,84 @@ const MODEL_SCRIPTS = {
     };
   },
 
+  'command-approval': ({ step }) => [
+    () => ({ events: responseEvents('resp_appr_1', [
+      reasoning('rs_appr_1', 'Pushing needs the network, which the sandbox blocks: ask first.'),
+      escalatedRun('call_appr_push', 'git push origin HEAD', 'Push the fix so CI runs on it.'),
+    ], { input: 5600, cached: 4096, output: 60, reasoning: 20 }) }),
+    () => ({ events: responseEvents('resp_appr_2', [
+      escalatedRun('call_appr_mark', 'touch ../../.acme-release', 'Mark the release beside the workspace, where the deploy script looks.'),
+    ], { input: 6100, cached: 5120, output: 40 }) }),
+    () => ({ events: responseEvents('resp_appr_3', [
+      message('msg_appr_done', 'I did not push: you declined it. The release marker is in place.'),
+    ], { input: 6500, cached: 6144, output: 30 }) }),
+  ][step](),
+
+  'file-change-approval': ({ step, home }) => [
+    () => ({ events: responseEvents('resp_fc_1', [patchCell('call_fc_patch', [
+      '*** Begin Patch', `*** Add File: ${home}/.config/acme/deploy.json`, '+{ "region": "eu-west-1" }', '*** End Patch',
+    ].join('\n'))], { input: 5700, cached: 4096, output: 80 }) }),
+    () => ({ events: responseEvents('resp_fc_2', [
+      message('msg_fc_done', 'Wrote the deploy settings to `~/.config/acme/deploy.json`.'),
+    ], { input: 6200, cached: 5120, output: 30 }) }),
+  ][step](),
+
+  elicitation: ({ step }) => [
+    () => ({ events: responseEvents('resp_eli_1', [cell('call_eli_team',
+      'const team = await tools.mcp__linear__pick_team({});\ntext(team.content[0].text);')], { input: 5500, cached: 4096, output: 30 }) }),
+    () => ({ events: responseEvents('resp_eli_2', [cell('call_eli_create',
+      "const made = await tools.mcp__linear__create_issue({ title: 'Sidebar pill stays gray after resume', team: 'Web' });\ntext(made.content[0].text);")],
+    { input: 5900, cached: 5120, output: 40 }) }),
+    () => ({ events: responseEvents('resp_eli_3', [
+      message('msg_eli_done', 'Filed CROW-31 for the Web team.'),
+    ], { input: 6300, cached: 5120, output: 20 }) }),
+  ][step](),
+
+  question: ({ step, tools, input }) => {
+    const ask = findTool({ tools, input }, 'request_user_input');
+    return [
+      () => ({ events: responseEvents('resp_q_1', [functionCall('call_q_ask', ask.name, { questions: [
+        { id: 'store', header: 'Store', question: 'Where should short links be stored?', options: [
+          { label: 'Postgres (Recommended)', description: 'What production runs.' }, { label: 'SQLite', description: 'One file, no server.' },
+        ] },
+        { id: 'expiry', header: 'Expiry', question: 'Should short links expire?', options: [
+          { label: 'After 30 days', description: 'Old links stop working.' }, { label: 'Never', description: 'Links work for good.' },
+        ] },
+      ] }, ask.namespace)], { input: 5600, cached: 4096, output: 90 }) }),
+      () => ({ events: responseEvents('resp_q_2', [
+        message('msg_q_done', 'Postgres it is, and links never expire. I will add the table next.'),
+      ], { input: 6100, cached: 5120, output: 30 }) }),
+    ][step]();
+  },
+
+  steer: ({ step, input }) => [
+    () => ({ events: responseEvents('resp_steer_1', [run('call_steer_test', 'sleep 2; node --test')], { input: 5600, cached: 4096, output: 30 }) }),
+    () => {
+      if (!JSON.stringify(input).includes('Also list what is under src/.')) throw new Error('the steer is not in the request');
+      return { events: responseEvents('resp_steer_2', [run('call_steer_ls', 'ls src')], { input: 6300, cached: 5120, output: 20 }) };
+    },
+    () => ({ events: responseEvents('resp_steer_3', [
+      message('msg_steer_done', 'All 3 tests pass. `src/` holds `cli.ts` and `routes.ts`.'),
+    ], { input: 6800, cached: 6144, output: 30 }) }),
+  ][step](),
+
+  interrupt: ({ step }) => [
+    () => ({ events: responseEvents('resp_int_1', [run('call_int_watch', 'sleep 20; echo watched')], { input: 5500, cached: 4096, output: 30 }) }),
+  ][step](),
+
+  'interrupt-approval': ({ step }) => [
+    () => ({ events: responseEvents('resp_inta_1', [
+      escalatedRun('call_inta_push', 'git push --force origin HEAD', 'Overwrite the remote branch with the rebased one.'),
+    ], { input: 5600, cached: 4096, output: 40 }) }),
+  ][step](),
+
+  'set-options': ({ input }) => {
+    const second = JSON.stringify(input).includes('Now plan renaming slug to toSlug.');
+    return { events: responseEvents(second ? 'resp_opt_2' : 'resp_opt_1', [second
+      ? message('msg_opt_2', 'Plan: rename `slug` to `toSlug` in src/routes.ts, then update its one caller.')
+      : message('msg_opt_1', 'It lowercases a name and joins its words with hyphens.')], { input: 5300, cached: 4096, output: 30 }) };
+  },
+
   resume: ({ step, input }) => {
     const text = JSON.stringify(input);
     if (text.includes('Run the tests and tell me what fails.') && !text.includes('Pick up where we left off')) {
@@ -415,7 +524,7 @@ const MODEL_SCRIPTS = {
  * Serve `script` on loopback. `check(req)` may throw to refuse a request
  * (the gateway checks its headers). Returns `{port, close, requests, problems}`.
  */
-async function startMock(script, { check = () => {} } = {}) {
+export async function startMock(script, { check = () => {} } = {}) {
   const requests = [];
   const problems = [];
   const steps = new Map();
@@ -480,6 +589,88 @@ const SCENARIOS = {
   'plan-update': { n: 6, description: 'A plan updated three times around a command and an edit.', messages: ['Add a --json flag to the CLI.'] },
   subagent: { n: 7, description: 'A subagent spawned to count TODOs while the main agent reads the README, then waited on.', messages: ['Have a helper count the TODOs under src/ while you read the README.'] },
   'usage-limit': { n: 8, description: 'A stream that breaks and is retried, then a usage limit that fails the turn.', messages: ['Refactor the router.'] },
+  'command-approval': {
+    n: 10,
+    description: 'Two commands the sandbox blocks: the operator declines the push and approves the other, which runs.',
+    drive: async (d) => {
+      d.send('Push the fix, then mark the release for the deploy script.');
+      d.respond(await d.request('command'), 'decline');
+      d.respond(await d.request('command'), 'accept');
+      await d.turnsEnded(1);
+    },
+  },
+  'file-change-approval': {
+    n: 11,
+    description: 'An edit outside the workspace, approved for the session.',
+    drive: async (d) => {
+      d.send('Write the deploy settings to ~/.config/acme/deploy.json.');
+      d.respond(await d.request('file_change'), 'accept_for_session');
+      await d.turnsEnded(1);
+    },
+  },
+  elicitation: {
+    n: 12,
+    description: 'An MCP tool asks for a form, answered; then an MCP tool that writes, approved for the session.',
+    drive: async (d) => {
+      d.send('File the sidebar bug in Linear.');
+      d.respond(await d.request('mcp_elicitation'), 'accept', { answers: { team: ['Web'] } });
+      d.respond(await d.request('mcp_elicitation'), 'accept_for_session');
+      await d.turnsEnded(1);
+    },
+  },
+  question: {
+    n: 13,
+    description: 'Codex asks two questions (request_user_input), answered by question id.',
+    features: ['default_mode_request_user_input'],
+    drive: async (d) => {
+      d.send('Add persistence for short links.');
+      d.respond(await d.request('user_input'), 'accept', { answers: { store: ['Postgres (Recommended)'], expiry: ['Never'] } });
+      await d.turnsEnded(1);
+    },
+  },
+  steer: {
+    n: 14,
+    description: 'A steer sent while a command runs goes into the running turn; the command finishes after it.',
+    drive: async (d) => {
+      d.send('Run the tests.');
+      const tests = await d.item((p) => p.tool_kind === 'command' && p.status === 'running');
+      d.send('Also list what is under src/.', { mode: 'steer' });
+      await d.turnsEnded(1);
+      // Codex hands the model the steer without waiting for the tests, which finish after the turn.
+      await d.item((p) => p.item_id === tests.item_id && p.status === 'completed');
+    },
+  },
+  interrupt: {
+    n: 15,
+    description: 'Stop while a long command runs: the turn ends interrupted and the command runs on as a task.',
+    drive: async (d) => {
+      d.send('Watch the tests for a while.');
+      await d.item((p) => p.tool_kind === 'command' && p.status === 'running');
+      d.interrupt();
+      await d.turnsEnded(1);
+    },
+  },
+  'interrupt-approval': {
+    n: 16,
+    description: 'Stop while an approval waits: the turn ends interrupted and the request is cancelled.',
+    drive: async (d) => {
+      d.send('Force-push the rebased branch.');
+      await d.request('command');
+      d.interrupt();
+      await d.turnsEnded(1);
+    },
+  },
+  'set-options': {
+    n: 17,
+    description: 'A turn, then the mode (plan), the model and the effort change: the next turn carries them.',
+    drive: async (d) => {
+      d.send('What does the slug helper do?');
+      await d.turnsEnded(1);
+      d.setOptions({ permission_mode: 'plan', model: 'gpt-6.2-astra-mini', effort: 'high' });
+      d.send('Now plan renaming slug to toSlug.');
+      await d.turnsEnded(2);
+    },
+  },
   resume: {
     n: 9,
     description: 'A new runner resumes a stored thread through the gateway (upstream auto) and runs a turn on it.',
@@ -490,7 +681,7 @@ const SCENARIOS = {
   },
 };
 
-function configToml({ ws, home, mockPort }) {
+export function configToml({ ws, home, mockPort, features = [] }) {
   return `check_for_update_on_startup = false
 model = "${MODEL}"
 model_provider = "mock"
@@ -501,7 +692,7 @@ enabled = false
 
 [features]
 multi_agent_v2 = true
-
+${features.map((f) => `${f} = true\n`).join('')}
 [tools.update_plan]
 enabled = true
 
@@ -528,6 +719,52 @@ trust_level = "trusted"
 command = "${process.execPath}"
 args = ["${home}/.local/bin/linear-mcp.mjs"]
 `;
+}
+
+/**
+ * Crowd, for a scenario's `drive`: each command goes to the bridge and into
+ * `crowd`, with `at`, the frames that had passed (the replay sends it there).
+ */
+function crowdDriver({ bridge, events, frames, crowd, n }) {
+  let sent = 0;
+  const seen = new Set();
+  const act = (cmd) => {
+    crowd.push({ ...cmd, at: frames.length });
+    const problem = cmd.op === 'set_options' ? bridge.setOptions(cmd.options) : bridge.handle(cmd);
+    if (problem) throw new Error(`the bridge refused ${cmd.op}: ${problem}`);
+  };
+  const waitFor = async (pred, what) => {
+    const deadline = Date.now() + TURN_TIMEOUT_MS;
+    for (;;) {
+      const found = pred();
+      if (found) return found;
+      if (Date.now() > deadline) throw new Error(`no ${what} within ${TURN_TIMEOUT_MS / 1000} s`);
+      await sleep(20);
+    }
+  };
+  return {
+    send(text, { mode } = {}) {
+      const id = commandId(n, sent);
+      sent += 1;
+      act({ op: 'message', command_id: id, text, ...(mode ? { mode } : {}) });
+      return id;
+    },
+    respond(request, decision, extra = {}) { act({ op: 'respond', request_id: request.request_id, decision, ...extra }); },
+    interrupt() { act({ op: 'interrupt' }); },
+    setOptions(options) { act({ op: 'set_options', options }); },
+    /** The next request Codex opens of `kind`. */
+    request: (kind) => waitFor(() => {
+      const e = events.find((x) => x.type === 'request.opened' && x.payload.kind === kind && !seen.has(x.payload.request_id));
+      if (e) seen.add(e.payload.request_id);
+      return e && e.payload;
+    }, `${kind} request`),
+    item: (pred) => waitFor(() => {
+      const e = events.find((x) => x.type === 'item.upserted' && pred(x.payload));
+      return e && e.payload;
+    }, 'such item'),
+    turnsEnded: (count) => waitFor(() => events.filter((e) => e.type === 'turn.completed').length >= count
+      && !bridge.translator.openTurnId && !bridge.waitingMessages, `${count} turn(s) ended`),
+  };
 }
 
 /** Run messages on a bridge until each one's turn has completed. */
@@ -569,14 +806,17 @@ export async function recordScenario(name, { codexPath, keep = false, log = () =
   const home = path.join(root, 'home');
   const codexHome = path.join(home, '.codex');
   const tmp = path.join(root, 'tmp');
-  for (const dir of [ws, codexHome, tmp, path.join(home, '.cache', 'acme'), path.join(home, '.local', 'bin')]) fs.mkdirSync(dir, { recursive: true });
+  // ~/.config/acme is there for an edit outside the workspace: Codex's sandbox won't create its folder.
+  for (const dir of [ws, codexHome, tmp, path.join(home, '.cache', 'acme'), path.join(home, '.config', 'acme'), path.join(home, '.local', 'bin')]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
   writeFiles(ws, { ...WORKSPACE, ...(plan.files || {}) });
   git(ws, 'init', '-q');
   git(ws, 'add', '-A');
   git(ws, 'commit', '-q', '-m', 'acme-api');
   fs.writeFileSync(path.join(home, '.local', 'bin', 'linear-mcp.mjs'), LINEAR_MCP);
 
-  const script = MODEL_SCRIPTS[name];
+  const script = (ctx) => MODEL_SCRIPTS[name]({ ...ctx, home });
   const mock = await startMock(script);
   const gatewaySeen = [];
   const gateway = await startMock(script, {
@@ -588,7 +828,7 @@ export async function recordScenario(name, { codexPath, keep = false, log = () =
       if (!h['x-corveil-upstream']) throw new Error('the gateway request has no X-Corveil-Upstream');
     },
   });
-  fs.writeFileSync(path.join(codexHome, 'config.toml'), configToml({ ws, home, mockPort: mock.port }));
+  fs.writeFileSync(path.join(codexHome, 'config.toml'), configToml({ ws, home, mockPort: mock.port, features: plan.features }));
 
   const env = {
     PATH: process.env.PATH, HOME: home, TMPDIR: `${tmp}/`, CODEX_HOME: codexHome, LANG: 'en_US.UTF-8', TZ: 'UTC', RUST_LOG: 'warn',
@@ -622,8 +862,10 @@ export async function recordScenario(name, { codexPath, keep = false, log = () =
     const events = [];
     const at = new Date().toISOString();
     const bridge = bridgeFor({ resume, events, frames });
+    const crowd = [];
     await bridge.load();
-    await runMessages(bridge, events, plan.messages, plan.messages.map((_, i) => commandId(plan.n, i)));
+    if (plan.drive) await plan.drive(crowdDriver({ bridge, events, frames, crowd, n: plan.n }));
+    else await runMessages(bridge, events, plan.messages, plan.messages.map((_, i) => commandId(plan.n, i)));
     // What Codex says after the last turn (its thread going idle, a subagent's end).
     await sleep(500);
     const version = bridge.harnessVersion;
@@ -650,6 +892,7 @@ export async function recordScenario(name, { codexPath, keep = false, log = () =
       metadata: {
         source: 'record-codex-runner-transcripts', description: plan.description, recordedAt: at.slice(0, 10), model: MODEL,
         modelScript: 'scripts/record-codex-runner-transcripts.mjs (MODEL_SCRIPTS)', start,
+        ...(plan.drive ? { crowd } : {}),
       },
     };
     const records = [header, ...clean.map((entry, index) => ({

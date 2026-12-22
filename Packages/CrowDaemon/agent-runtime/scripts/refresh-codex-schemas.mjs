@@ -60,6 +60,8 @@ export const RUNNER_METHODS = {
     'item/permissions/requestApproval',
     'item/tool/requestUserInput',
     'mcpServer/elicitation/request',
+    // The legacy approvals Codex may still send (crow#1871).
+    'execCommandApproval', 'applyPatchApproval',
   ],
   serverNotifications: [
     'error', 'warning', 'configWarning', 'deprecationNotice',

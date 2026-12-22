@@ -20,19 +20,30 @@
 //   `workspaceWrite` policy, an explicit model and effort, and Crow's brief as
 //   `additionalContext` when it is new or has changed.
 //
+// What Codex asks (crow#1871): every server request it waits on, an
+// approval, a permission, an MCP elicitation or a question, opens a live
+// contract request (codex-requests.mjs maps each one and its answers), and
+// its JSON-RPC request waits for crowd's `respond`. Codex resolving it
+// itself (`serverRequest/resolved`), its turn ending and the app-server
+// going away cancel it, unanswered.
+//
+// A message sent as a steer while a turn runs goes into that turn
+// (`turn/steer`, naming the turn as `expectedTurnId`); a queued one, or a
+// steer Codex refused or didn't take before its turn ended, runs as the next
+// turn. An interrupt sends `turn/interrupt` to the turn and to the subagent
+// turns running for it; when the turn hasn't ended `interruptTimeoutMs` later,
+// an `interrupt_unresponsive` notice says so, and crowd offers Force stop.
+//
 // When the app-server dies on its own, or stops answering, the open turn
 // fails naming its stderr, and `onFatal` tells the runner, which ends the
 // session as crashed so crowd's crash handling applies. A force stop kills
-// it on purpose: the turn ends interrupted, and the next message starts a
-// new app-server that resumes the thread.
-//
-// Not here yet: answering approvals and questions, steering, and the
-// interrupt's escalation (crow#1871). Until then an approval Codex asks for
-// is declined, with a notice saying so.
+// its process group on purpose: the turn ends interrupted, and the next
+// message starts a new app-server that resumes the thread.
 
-import { attachmentContent, parseMessageContent, stripInheritedSession } from './bridge.mjs';
+import { INTERRUPT_TIMEOUT_MS, attachmentContent, parseMessageContent, stripInheritedSession } from './bridge.mjs';
 import { CodexRpcError, KILL_GRACE_MS, RPC_ERRORS } from './codex-app-server.mjs';
 import { createCodexTranslator } from './codex-events.mjs';
+import { CODEX_DECISIONS, describeCodexRequest, normalizeCodexDecision } from './codex-requests.mjs';
 import { codexBrief } from './question-brief.mjs';
 import { oneLine } from './runtime-events.mjs';
 
@@ -258,16 +269,6 @@ export function codexUserInput(blocks) {
   return input;
 }
 
-/** What a server request Crow can't answer yet asked for, for its notice. */
-function requestSummary(method, params) {
-  const p = isRecord(params) ? params : {};
-  if (method === 'item/commandExecution/requestApproval') {
-    return typeof p.command === 'string' && p.command ? `to run \`${oneLine(p.command, 200)}\`` : 'to run a command';
-  }
-  if (method === 'item/fileChange/requestApproval') return 'to change files';
-  return `for ${method}`;
-}
-
 /**
  * @param {object} deps
  * @param {string}   deps.sessionId
@@ -282,11 +283,13 @@ function requestSummary(method, params) {
  * @param {object}   [deps.files]         attachmentContent's file access, for tests.
  * @param {object}   [deps.limits]        The translator's caps.
  * @param {number}   [deps.loadTimeoutMs]
+ * @param {number}   [deps.interruptTimeoutMs]  How long an interrupted turn may run on before `interrupt_unresponsive`.
  */
 export function createCodexBridge(deps) {
   const {
     sessionId, emit, options, spawnAppServer, env = process.env, onFatal = () => {}, crowVersion = null,
     clock = realClock, log = () => {}, files = undefined, limits = undefined, loadTimeoutMs = LOAD_TIMEOUT_MS,
+    interruptTimeoutMs = INTERRUPT_TIMEOUT_MS,
   } = deps;
   const cwd = options.cwd;
   const gateway = options.gateway || null;
@@ -339,8 +342,19 @@ export function createCodexBridge(deps) {
   let inFlight = null;
   /** The model and effort the last turn named: Codex's for the thread until a turn names others. */
   const sent = { model: null, effort: null };
-  /** Messages waiting for the running turn to end. */
+  /** Messages waiting for the running turn to end, in the order crowd sent them (`seq`). */
   const queue = [];
+  let sentSeq = 0;
+  /** Steers sent into the open turn: each is Codex's once it echoes it, else it runs next (settleSteers). */
+  const steers = [];
+  /** request id → {desc, resolve}: what Codex waits on (serverRequest). */
+  const pending = new Map();
+  /** MCP elicitations asked so far: each one's id names its count (`#elicitation-<n>`). */
+  let elicitations = 0;
+  /** The interrupted turn's watch (escalate): `{turnId, timer}`. */
+  let escalation = null;
+  /** A message interrupted before Codex named its turn: interrupted once it does. */
+  let interruptPending = null;
   const seen = new Set();
   let stopping = false;
   let fatal = false;
@@ -356,8 +370,11 @@ export function createCodexBridge(deps) {
     sessionId, emit, clock, limits, log,
     onTurnClosed: (turnId) => {
       if (inFlight && inFlight.turnId === turnId) inFlight = null;
+      if (escalation && escalation.turnId === turnId) clearEscalation();
+      settleSteers();
       pump();
     },
+    onRequestCancelled: (requestId) => release(requestId),
   });
 
   function childEnv() {
@@ -434,7 +451,7 @@ export function createCodexBridge(deps) {
         else log(`codex: dropped a ${method} frame sent while the thread loaded: ${MAX_LOAD_FRAMES} already wait`);
       }
     });
-    c.handleRequest('*', (params, { method }) => serverRequest(c, method, params));
+    c.handleRequest('*', (params, { method, signal }) => serverRequest(c, method, params, { signal }));
     try {
       const init = await step(c.initialize({ clientInfo: { name: 'crow', title: 'Crow', version: crowVersion || '0.0.0' } }));
       harnessVersion = init.codexVersion || null;
@@ -531,6 +548,8 @@ export function createCodexBridge(deps) {
     if (c === client) client = null;
     if (expectedEnds.has(c) || stopping || fatal) return;
     fatal = true;
+    clearEscalation();
+    interruptPending = null;
     const why = oneLine((error && error.message) || 'Codex app-server exited', 1000);
     log(`codex ended: ${why}`);
     if (inFlight && !inFlight.turnId) startFailed(inFlight, why);
@@ -542,21 +561,78 @@ export function createCodexBridge(deps) {
   }
 
   /**
-   * Codex asks before it acts. Answering is crow#1871's; until then an
-   * approval is declined, which lets the turn go on without it, and anything
-   * else is refused. Each gets a notice, so the operator sees why.
+   * Codex asks before it acts, and waits: the request opens in the contract
+   * and its answer is crowd's `respond` (onRespond). Codex resolving it
+   * itself aborts `signal`, which cancels it. A request Crow doesn't answer
+   * (a dynamic tool call: Crow offers Codex none) is refused, with a notice.
    */
-  function serverRequest(c, method, params) {
+  function serverRequest(c, method, params, { signal } = {}) {
     if (c !== client) throw new CodexRpcError(RPC_ERRORS.INVALID_REQUEST, 'This Codex process is no longer the session\'s');
-    const what = requestSummary(method, params);
-    if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
-      translator.notice('warning', 'approval_declined',
-        `Codex asked ${what}. This Crow build can't answer Codex's approvals yet, so it was declined.`, { data: { method } });
-      return { decision: 'decline' };
+    const desc = describeCodexRequest(method, params);
+    if (!desc) {
+      translator.notice('warning', 'request_unsupported', `Codex asked for ${method}, which Crow doesn't answer.`, { data: { method } });
+      throw new CodexRpcError(RPC_ERRORS.METHOD_NOT_FOUND, `Crow does not handle ${method}`);
     }
-    translator.notice('warning', 'request_unsupported',
-      `Codex asked ${what}, which this Crow build doesn't answer yet.`, { data: { method } });
-    throw new CodexRpcError(RPC_ERRORS.METHOD_NOT_FOUND, `Crow does not handle ${method} yet`);
+    if (desc.kind === 'mcp_elicitation') {
+      elicitations += 1;
+      desc.approvalId = `elicitation-${elicitations}`;
+    }
+    const { request_id: requestId } = translator.requestOpened(desc);
+    return new Promise((resolve) => {
+      const entry = { desc, resolve };
+      pending.set(requestId, entry);
+      if (!signal) return;
+      const aborted = () => {
+        if (pending.get(requestId) !== entry) return;
+        translator.requestResolved(requestId, { status: 'cancelled' });
+        release(requestId);
+      };
+      if (signal.aborted) aborted();
+      else signal.addEventListener('abort', aborted, { once: true });
+    });
+  }
+
+  /**
+   * Stop waiting on a request nobody will answer: its handler settles with
+   * `cancel`'s answer, which Codex ignores once it has resolved the request.
+   */
+  function release(requestId) {
+    const entry = pending.get(requestId);
+    if (!entry) return;
+    pending.delete(requestId);
+    entry.resolve(entry.desc.answer('cancel', {}).result);
+  }
+
+  /** crowd's answer to a request (`respond`). Returns an error string, or null. */
+  function onRespond(cmd) {
+    const requestId = cmd.request_id;
+    const entry = pending.get(requestId);
+    if (!entry) return 'no pending request ' + requestId;
+    let decision = normalizeCodexDecision(cmd.decision);
+    if (!decision) return `decision must be one of ${CODEX_DECISIONS.join(', ')} (got ${JSON.stringify(cmd.decision)})`;
+    // ADR 0042 records no rule that outlives the session: always is for the session.
+    if (decision === 'accept_always') decision = 'accept_for_session';
+    const { desc } = entry;
+    // Broader than the request allows is refused; a request answered `cancel` whatever is asked takes any.
+    const cancelOnly = !!desc.offered && desc.offered.length === 1 && desc.offered[0] === 'cancel';
+    if (decision === 'accept_for_session' && desc.offered && !desc.offered.includes('accept_for_session') && !cancelOnly) {
+      return 'accept_for_session is not offered for this request';
+    }
+    const given = typeof cmd.feedback === 'string' && cmd.feedback.trim() ? cmd.feedback.trim() : undefined;
+    // Codex reads a decline's reason only on a legacy approval: elsewhere it would be lost, so it is refused.
+    if (given && decision === 'decline' && !desc.supportsFeedback) {
+      return 'Codex takes no reason with this decline: decline it, then send your message';
+    }
+    const feedback = decision === 'decline' ? given : undefined;
+    const out = desc.answer(decision, { feedback, answers: cmd.answers });
+    if (out.error) return out.error;
+    pending.delete(requestId);
+    translator.requestResolved(requestId, { status: 'resolved', decision: out.decision, feedback: out.feedback, answers: out.answers });
+    entry.resolve(out.result);
+    // Codex's own `cancel` interrupts the turn; where it has none, the bridge does.
+    if (out.decision === 'cancel') translator.interruptRequested();
+    if (out.interrupt) onInterrupt();
+    return null;
   }
 
   // --- Turns -----------------------------------------------------------------
@@ -676,6 +752,7 @@ export function createCodexBridge(deps) {
   }
 
   function startFailed(message, why) {
+    if (interruptPending === message) interruptPending = null;
     if (message.settled) return;
     message.settled = true;
     translator.turnStartFailed(message, why);
@@ -733,6 +810,11 @@ export function createCodexBridge(deps) {
     if (params.additionalContext) sentBrief = briefText;
     const turn = isRecord(result) && isRecord(result.turn) ? result.turn : null;
     if (turn && typeof turn.id === 'string' && turn.id) translator.turnStarted(turn.id, message);
+    if (interruptPending === message) {
+      // Interrupted while Codex started it: now it has a turn to interrupt.
+      interruptPending = null;
+      if (client === c && turn && translator.openNativeTurnId === turn.id) sendInterrupt(c, turn.id);
+    }
   }
 
   /** The next waiting message, once nothing runs. */
@@ -773,13 +855,17 @@ export function createCodexBridge(deps) {
       attached.images.forEach((image, i) => { parsed.images[first + i].name = image.name; });
     }
     remember(id);
-    // A steer waits as a queued message until steering lands (crow#1871).
-    const wait = busyNow() || queue.length > 0;
+    // A steer goes into the running turn; with none to steer it waits, as a queued message does.
+    const steer = mode_ === 'steer' && canSteer();
+    const wait = steer || busyNow() || queue.length > 0;
     const message = translator.userMessage({
-      commandId: id, text: parsed.text, images: parsed.images, delivery: wait ? 'queue' : 'start', wait,
+      commandId: id, text: parsed.text, images: parsed.images, delivery: steer ? 'steer' : wait ? 'queue' : 'start', wait,
     });
     message.input = codexUserInput(parsed.blocks);
-    if (wait) queue.push(message);
+    sentSeq += 1;
+    message.seq = sentSeq;
+    if (steer) steerTurn(message);
+    else if (wait) queue.push(message);
     else run(message);
     for (const note of attached ? attached.notes : []) {
       translator.notice(note.reason === 'not_image' ? 'info' : 'warning', 'attachment_as_path', note.text,
@@ -788,15 +874,107 @@ export function createCodexBridge(deps) {
     return null;
   }
 
-  function onInterrupt() {
-    const turnId = translator.openNativeTurnId;
+  /** Whether a steer can go into the running turn: one Codex runs, not being interrupted. */
+  function canSteer() {
+    return !!client && !!translator.openNativeTurnId && !translator.interruptRequestedNow;
+  }
+
+  /**
+   * Send `message` into the running turn (`turn/steer`). It is the turn's
+   * once Codex echoes its command id (the translator's steerTaken); refused,
+   * it waits for the next turn instead.
+   */
+  function steerTurn(message) {
     const c = client;
-    if (!turnId || !c) return null;
-    translator.interruptRequested();
-    c.request('turn/interrupt', { threadId, turnId }).catch((e) => {
-      translator.notice('warning', 'interrupt_failed', `Interrupt failed: ${(e && e.message) || e}`);
+    steers.push(message);
+    c.request('turn/steer', {
+      threadId, expectedTurnId: translator.openNativeTurnId, input: message.input, clientUserMessageId: message.commandId,
+    }).catch((e) => {
+      const i = steers.indexOf(message);
+      // Taken after all, or the turn ended first and settleSteers queued it.
+      if (i === -1 || message.turnId) return;
+      steers.splice(i, 1);
+      log(`codex: turn/steer failed (${(e && e.message) || e}); the message runs as the next turn`);
+      if (stopping || fatal) {
+        translator.messageCancelled(message);
+        return;
+      }
+      translator.steerRequeued(message);
+      enqueue([message]);
+      pump();
     });
+  }
+
+  /** Put messages back in the queue, which stays in the order crowd sent them. */
+  function enqueue(messages) {
+    queue.push(...messages);
+    queue.sort((a, b) => a.seq - b.seq);
+  }
+
+  /**
+   * The turn ended: a steer Codex took is done with, and one it didn't take
+   * runs as a turn of its own, ahead of the messages sent after it.
+   */
+  function settleSteers() {
+    const left = [];
+    for (const message of steers.splice(0)) {
+      if (message.turnId) message.input = null;
+      else left.push(message);
+    }
+    for (const message of left) translator.steerRequeued(message);
+    if (left.length) enqueue(left);
+  }
+
+  function onInterrupt() {
+    const nativeTurn = translator.openNativeTurnId;
+    const c = client;
+    if (nativeTurn && c) sendInterrupt(c, nativeTurn);
+    // Its `turn/start` is on the way: interrupt the turn once Codex names it (runTurn).
+    else if (inFlight && !inFlight.turnId && !inFlight.settled) interruptPending = inFlight;
     return null;
+  }
+
+  /**
+   * `turn/interrupt` to the open turn and to the subagent turns running for
+   * it (Codex interrupts only the thread named), then watch for its end
+   * (escalate). A turn that ended before Codex answered has nothing to
+   * interrupt: that error is no failure.
+   */
+  function sendInterrupt(c, nativeTurn) {
+    const turnId = translator.openTurnId;
+    translator.interruptRequested();
+    for (const target of [{ threadId, turnId: nativeTurn }, ...translator.subagentTurns]) {
+      c.request('turn/interrupt', target).catch((e) => {
+        const why = (e && e.message) || String(e);
+        if (target.threadId !== threadId || translator.openNativeTurnId !== nativeTurn) {
+          log(`codex: turn/interrupt of ${target.threadId}/${target.turnId}: ${why}`);
+          return;
+        }
+        translator.notice('warning', 'interrupt_failed', `Interrupt failed: ${why}`);
+      });
+    }
+    escalate(turnId);
+  }
+
+  /** When the interrupted turn is still open `interruptTimeoutMs` later, say so: crowd offers Force stop. */
+  function escalate(turnId) {
+    if (!turnId || (escalation && escalation.turnId === turnId)) return;
+    clearEscalation();
+    const mine = { turnId, timer: null };
+    mine.timer = clock.setTimeout(() => {
+      if (escalation !== mine) return;
+      escalation = null;
+      if (translator.openTurnId !== turnId) return;
+      translator.notice('warning', 'interrupt_unresponsive',
+        `Codex did not stop within ${Math.round(interruptTimeoutMs / 1000)} s of the interrupt. Force stop ends its process.`, { turnId });
+    }, interruptTimeoutMs);
+    escalation = mine;
+  }
+
+  function clearEscalation() {
+    if (!escalation) return;
+    clock.clearTimeout(escalation.timer);
+    escalation = null;
   }
 
   /** One command from the runner. Returns an error string, or null. */
@@ -807,20 +985,23 @@ export function createCodexBridge(deps) {
     switch (cmd.op) {
       case 'message': return onMessage(cmd);
       case 'interrupt': return onInterrupt();
-      case 'respond': return 'no pending request ' + cmd.request_id;
+      case 'respond': return onRespond(cmd);
       default: return 'unknown op ' + cmd.op;
     }
   }
 
   /**
-   * Kill the app-server now. The open turn ends interrupted; a message whose
-   * turn hadn't started fails. Waiting messages stay, and run on the next
-   * app-server, which resumes the thread once this one has exited (it holds
-   * the thread until then). Returns whether one was running.
+   * Kill the app-server's process group now. The open turn ends interrupted
+   * and what Codex asked is cancelled; a message whose turn hadn't started
+   * fails. Waiting messages (and steers Codex hadn't taken) stay, and run on
+   * the next app-server, which resumes the thread once this one has exited
+   * (it holds the thread until then). Returns whether one was running.
    */
   function forceStop() {
     const c = client || loadingClient;
     const stopped = inFlight;
+    clearEscalation();
+    interruptPending = null;
     // Gone before the turn closes: closing it runs the next waiting message,
     // which must load a new app-server, never reach this one.
     client = null;
@@ -872,6 +1053,8 @@ export function createCodexBridge(deps) {
   function close() {
     if (closing) return closing;
     stopping = true;
+    clearEscalation();
+    interruptPending = null;
     const c = client || loadingClient;
     client = null;
     const stopped = inFlight;
@@ -903,18 +1086,23 @@ export function createCodexBridge(deps) {
     /** Settles once `close` has ended the app-server. */
     done,
     /**
-     * Codex's tasks (work past its turn) can't be stopped from Crow yet:
-     * that is a control, for crow#1871. A stop ends them with the session.
+     * Codex's tasks (work past its turn: a command still running, a
+     * subagent) can't be stopped one at a time from Crow. A stop ends them
+     * with the session.
      */
     stopTask: (taskId) => Promise.resolve(translator.liveTasks.some((t) => t.task_id === taskId)
       ? { task_id: taskId, stopped: false, reason: 'unsupported' }
       : { task_id: taskId, stopped: false, reason: 'unknown_task' }),
     stopAllTasks: () => Promise.resolve(translator.liveTasks.map((t) => ({ task_id: t.task_id, stopped: false, reason: 'unsupported' }))),
-    /** Codex's approvals are answered in crow#1871: none waits on Crow here. */
-    get pendingCount() { return 0; },
-    get pendingRequestIds() { return []; },
-    /** Messages not yet running: queued, and one whose turn hasn't started. */
-    get waitingMessages() { return queue.length + (inFlight && !inFlight.turnId ? 1 : 0); },
+    /** What Codex asked and waits on. */
+    get pendingCount() { return pending.size; },
+    get pendingRequestIds() { return Array.from(pending.keys()); },
+    /** Messages not yet running: queued, steers Codex hasn't taken, and one whose turn hasn't started. */
+    get waitingMessages() {
+      return queue.length + steers.filter((m) => !m.turnId).length + (inFlight && !inFlight.turnId ? 1 : 0);
+    },
+    /** A message's `turn/start` is on its way, before Codex names the turn: an interrupt waits for it. */
+    get starting() { return !!(inFlight && !inFlight.turnId && !inFlight.settled); },
     /** The thread crowd may resume: none until it ran a turn. */
     get conversationId() { return threadRan() ? threadId : null; },
     get model() { return model; },

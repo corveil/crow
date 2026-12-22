@@ -20,7 +20,17 @@
 //   request       request:codex:<thread id>:<item id>[#<approval id>]
 //
 // A user message Crow sent is named by its command id, which Codex echoes as
-// the item's `clientId`: the item exists before Codex names it.
+// the item's `clientId`: the item exists before Codex names it. A steer
+// (`turn/steer`) is pending in the open turn until that echo says Codex took
+// it.
+//
+// A request (crow#1871) is what the bridge opens for a server request Codex
+// waits on (codex-requests.mjs): `request.opened`, the call it holds up
+// `waiting`, then `request.resolved` with the operator's answer, or
+// `cancelled` when Codex resolved it itself, its turn ended or the
+// app-server went away. An MCP elicitation names no item: it holds up the
+// MCP call of its server that is still running, and its id is that call's
+// with `#elicitation-<n>`.
 //
 // Several things are T3 Code's lessons (CodexAdapter.ts at 92faad2271):
 // deltas coalesced at about 50 ms, a file change synthesized per file, the
@@ -449,7 +459,7 @@ function promptTitle(prompt) {
  */
 export function createCodexTranslator(deps) {
   const {
-    sessionId, emit, clock = realClock, limits = {}, onTurnClosed = () => {}, log = () => {},
+    sessionId, emit, clock = realClock, limits = {}, onTurnClosed = () => {}, onRequestCancelled = () => {}, log = () => {},
   } = deps;
   const maxInput = limits.maxToolInputBytes || MAX_TOOL_INPUT_BYTES;
   const maxOutput = limits.maxToolOutputTextBytes || MAX_TOOL_OUTPUT_TEXT_BYTES;
@@ -477,8 +487,10 @@ export function createCodexTranslator(deps) {
   const messages = new Map();
   /** The message whose `turn/start` is on its way: the next turn Codex starts is its. */
   let expecting = null;
-  /** subagent thread id → {taskItemId, active, lastMessage} */
+  /** subagent thread id → {taskItemId, active, lastMessage, nativeTurnId, mainTurnId} */
   const children = new Map();
+  /** request id → {req, thread, nativeTurnId, itemIds}: the requests still pending (requestOpened) */
+  const requests = new Map();
   /** The latest main turn opened: where a subagent's items go when nothing else says. */
   let lastTurnId = null;
   /** task id → snapshot of each live task: work that outlived its turn (becomeTask). */
@@ -553,7 +565,8 @@ export function createCodexTranslator(deps) {
     flushItem(rec.snap.item_id);
     flushOutput(rec.snap.item_id);
     // A command Codex's reviewer still held never ran: it ends as Codex's `declined` (onReview).
-    if (rec.meta.reviewing) status = 'cancelled';
+    // So does a call still waiting on its request's answer.
+    if (rec.meta.reviewing || rec.snap.status === 'waiting') status = 'cancelled';
     const changes = { status, completed_at: rec.snap.completed_at || at };
     if (rec.snap.tool_kind === 'command' && (status === 'cancelled' || status === 'failed')) changes.is_error = true;
     // A command cut short says so (commandItem's rule, for one Codex never finished).
@@ -749,6 +762,8 @@ export function createCodexTranslator(deps) {
     t.closing = true;
     flushAll();
     flushRateLimits();
+    // What the turn asked can't be answered once it ended: Codex resolves it after the turn's end.
+    cancelRequestsOf(threadId, t.nativeId);
     const at = nowIso();
     for (const id of t.items) {
       const rec = items.get(id);
@@ -832,6 +847,9 @@ export function createCodexTranslator(deps) {
     if (!child) { hold(`thread:${thread}`, 'turn/started', params); return; }
     // Its first run, or a follow-up task woke it: either way its call runs.
     child.active = true;
+    child.nativeTurnId = nativeId;
+    // The main turn it runs for: the open one (a follow-up woke it), else none (it outlived its turn).
+    child.mainTurnId = turn ? turn.id : null;
     setTaskStatus(child.taskItemId, 'running');
   }
 
@@ -845,6 +863,8 @@ export function createCodexTranslator(deps) {
       const child = children.get(thread);
       if (!child) { hold(`thread:${thread}`, 'turn/completed', params); return; }
       child.active = false;
+      if (child.nativeTurnId === nativeId) child.nativeTurnId = null;
+      cancelRequestsOf(thread, nativeId);
       finishChildItems(thread, status === 'completed' ? 'completed' : 'interrupted');
       const taskStatus = status === 'completed' ? 'completed' : status === 'failed' ? 'failed' : 'interrupted';
       setTaskStatus(child.taskItemId, taskStatus, childResult(child, taskStatus));
@@ -891,7 +911,8 @@ export function createCodexTranslator(deps) {
    * exits, turn or no turn. Each becomes a task (becomeTask).
    */
   function outlivesTurn(rec) {
-    if (FINAL_ITEM.has(rec.snap.status)) return false;
+    // One still waiting on its request never started: it ends with its turn.
+    if (FINAL_ITEM.has(rec.snap.status) || rec.snap.status === 'waiting') return false;
     // One Codex's reviewer still holds has no process yet (onReview).
     if (rec.snap.tool_kind === 'command') return !rec.meta.reviewing;
     return !!rec.meta.childThread && children.has(rec.meta.childThread);
@@ -1074,7 +1095,11 @@ export function createCodexTranslator(deps) {
   function userMessageItem(ctx, item) {
     if (ctx.child) return; // a subagent's prompt is its task call's input
     const byClient = typeof item.clientId === 'string' ? messages.get(item.clientId) : null;
-    if (byClient) { byClient.nativeItemId = item.id; return; }
+    if (byClient) {
+      byClient.nativeItemId = item.id;
+      if (byClient.delivery === 'steer' && !byClient.turnId && turn && ctx.turnId === turn.id) steerTaken(byClient);
+      return;
+    }
     // The turn's own message, from a Codex that doesn't echo the client id.
     if (turn && turn.userItemId && ctx.turnId === turn.id && !turn.userMatched) { turn.userMatched = true; return; }
     const text = (Array.isArray(item.content) ? item.content : [])
@@ -1747,6 +1772,8 @@ export function createCodexTranslator(deps) {
         }, undefined, { processGone: true });
       }
     }
+    // Nothing is left to answer what Codex asked.
+    for (const id of Array.from(requests.keys())) cancelRequest(id);
     // Subagents died with it: their calls and items end, and so do held frames.
     const at = nowIso();
     for (const rec of Array.from(items.values())) {
@@ -1759,6 +1786,154 @@ export function createCodexTranslator(deps) {
     for (const key of Array.from(held.keys())) if (key !== 'session') held.delete(key);
     // A new thread's first turn that ended with its app-server: shown, though no session.started comes.
     flushHeld();
+  }
+
+  /** Codex took a steer into the open turn: its user item is the turn's, and done. */
+  function steerTaken(message) {
+    message.turnId = turn.id;
+    const rec = items.get(message.itemId) || pendingItem(message, turn.id);
+    turn.items.add(message.itemId);
+    put(rec, { turn_id: turn.id, status: 'completed', completed_at: nowIso() });
+    slimMessage(message);
+  }
+
+  /**
+   * A steer Codex didn't take before its turn ended (or `turn/steer` failed):
+   * it waits as a queued message for a turn of its own, under the turn its
+   * command id names until that one starts (as userMessage's waiting message).
+   */
+  function steerRequeued(message) {
+    message.delivery = 'queue';
+    const rec = items.get(message.itemId) || pendingItem(message, codexIds.turn(message.commandId));
+    put(rec, { delivery: 'queue', status: 'pending', turn_id: codexIds.turn(message.commandId) });
+  }
+
+  // --- requests ---
+
+  /**
+   * The native id of the MCP call an elicitation is about: the latest call of
+   * `server` (and `tool`, when named) still running in `thread`, or null.
+   */
+  function mcpCallOf(thread, mcp) {
+    const prefix = codexIds.item(thread, '');
+    const name = mcp.tool ? `mcp__${mcp.server}__${mcp.tool}` : null;
+    let found = null;
+    for (const rec of items.values()) {
+      if (rec.meta.thread !== thread || rec.snap.tool_kind !== 'mcp' || FINAL_ITEM.has(rec.snap.status)) continue;
+      const tool = str(rec.snap.tool_name);
+      if (name ? tool !== name : !tool.startsWith(`mcp__${mcp.server}__`)) continue;
+      if (rec.snap.item_id.startsWith(prefix)) found = rec.snap.item_id.slice(prefix.length);
+    }
+    return found;
+  }
+
+  /**
+   * The turn a request is in: the main thread's own (opened now when Codex
+   * asks before its `turn/started` came), a subagent's call's, else the open
+   * or the latest one.
+   */
+  function requestTurn(thread, nativeTurnId) {
+    const ctx = thread ? contextOf(thread) : null;
+    if (ctx && !ctx.child && nativeTurnId) {
+      if (turn && turn.nativeId === nativeTurnId) return turn.id;
+      if (closedTurns.has(nativeTurnId)) return codexIds.turn(nativeTurnId);
+      announceSession();
+      const opened = openTurn(nativeTurnId, expecting);
+      return opened ? opened.id : codexIds.turn(nativeTurnId);
+    }
+    if (ctx && ctx.child && (turn || lastTurnId)) return turnIdFor(ctx, nativeTurnId || '');
+    return (turn && turn.id) || lastTurnId || codexIds.turn(nativeTurnId || thread || 'session');
+  }
+
+  /** The rows a call's request holds up: its item, and each other file of a file change. */
+  function requestItems(thread, nativeItemId) {
+    const base = items.get(codexIds.item(thread, nativeItemId));
+    if (!base) return [];
+    const ids = [base.snap.item_id];
+    const paths = base.meta.paths || [];
+    for (let n = 1; n < paths.length; n += 1) {
+      if (items.has(codexIds.file(thread, nativeItemId, n))) ids.push(codexIds.file(thread, nativeItemId, n));
+    }
+    return ids;
+  }
+
+  /**
+   * Codex asks (codex-requests.mjs `describeCodexRequest`): the call it holds
+   * up waits, and `request.opened` goes out. Returns the request snapshot.
+   */
+  function requestOpened(desc) {
+    const thread = desc.thread || threadId;
+    const turnId = requestTurn(thread, desc.nativeTurnId);
+    const nativeItem = desc.nativeItemId || (desc.mcp ? mcpCallOf(thread, desc.mcp) : null);
+    const anchor = nativeItem || desc.nativeTurnId || (desc.mcp ? `mcp-${desc.mcp.server}` : 'request');
+    let requestId = codexIds.request(thread, anchor, desc.approvalId);
+    for (let n = 2; requests.has(requestId); n += 1) requestId = `${codexIds.request(thread, anchor, desc.approvalId)}.${n}`;
+    const itemIds = nativeItem ? requestItems(thread, nativeItem) : [];
+    const req = {
+      request_id: requestId, turn_id: turnId, kind: desc.kind, status: 'pending',
+      response_capability: { type: 'live', supports_feedback: desc.supportsFeedback === true }, created_at: nowIso(),
+    };
+    if (itemIds.length) req.item_id = itemIds[0];
+    // An elicitation is about the MCP call it holds up: it is named as that call is.
+    const call = desc.mcp && itemIds.length ? items.get(itemIds[0]) : null;
+    const toolName = (call && call.snap.tool_name) || desc.toolName;
+    if (toolName) req.tool_name = toolName;
+    if (desc.reason) req.reason = desc.reason;
+    if (desc.blockedPath) req.blocked_path = desc.blockedPath;
+    if (desc.offered) req.offered_decisions = [...desc.offered];
+    if (desc.questions) req.questions = desc.questions.map((q) => ({ ...q, options: q.options.map((o) => ({ ...o })) }));
+    const held = [];
+    if (desc.waitItem) {
+      for (const id of itemIds) {
+        const rec = items.get(id);
+        if (!rec || FINAL_ITEM.has(rec.snap.status)) continue;
+        put(rec, { status: 'waiting' });
+        held.push(id);
+      }
+    }
+    // A legacy approval names no turn: it belongs to the main thread's open one, and ends with it.
+    const ctx = contextOf(thread);
+    const nativeTurnId = desc.nativeTurnId || (ctx && !ctx.child && turn ? turn.nativeId : null);
+    requests.set(requestId, { req, thread, nativeTurnId, itemIds: held });
+    emitEvent('request.opened', { ...req });
+    return { ...req };
+  }
+
+  /**
+   * A request is settled: answered (`resolved`), or `cancelled`. An accepted
+   * call runs again; one declined or cancelled waits for Codex to end it, or
+   * for its turn's end to (finish). Returns whether it was pending.
+   */
+  function requestResolved(requestId, { status, decision, feedback, answers } = {}) {
+    const entry = requests.get(requestId);
+    if (!entry) return false;
+    requests.delete(requestId);
+    const { req } = entry;
+    req.status = status;
+    req.resolved_at = nowIso();
+    if (decision) req.decision = decision;
+    if (feedback) req.feedback = feedback;
+    if (answers) req.answers = answers;
+    emitEvent('request.resolved', { ...req });
+    if (status === 'resolved' && (answers || decision === 'accept' || decision === 'accept_for_session')) {
+      for (const id of entry.itemIds) {
+        const rec = items.get(id);
+        if (rec && rec.snap.status === 'waiting') put(rec, { status: 'running' });
+      }
+    }
+    return true;
+  }
+
+  /** Cancel a pending request: the bridge stops waiting for its answer. */
+  function cancelRequest(requestId) {
+    if (requestResolved(requestId, { status: 'cancelled' })) onRequestCancelled(requestId);
+  }
+
+  /** What `thread`'s turn `nativeTurnId` asked, now that it has ended. */
+  function cancelRequestsOf(thread, nativeTurnId) {
+    for (const [id, entry] of Array.from(requests)) {
+      if (entry.thread === thread && entry.nativeTurnId === nativeTurnId) cancelRequest(id);
+    }
   }
 
   return {
@@ -1774,6 +1949,14 @@ export function createCodexTranslator(deps) {
     appServerGone,
     notice,
     flushAll,
+    requestOpened,
+    requestResolved,
+    steerRequeued,
+    /** A pending request's snapshot, or null. */
+    request(requestId) {
+      const entry = requests.get(requestId);
+      return entry ? { ...entry.req } : null;
+    },
     sessionEnded(reason, exitCode) {
       flushHeld();
       const payload = { reason };
@@ -1782,6 +1965,25 @@ export function createCodexTranslator(deps) {
     },
     get openTurnId() { return turn ? turn.id : null; },
     get openNativeTurnId() { return turn ? turn.nativeId : null; },
+    /** Whether the operator interrupted the open turn. */
+    get interruptRequestedNow() { return !!(turn && turn.interruptRequested); },
+    /**
+     * The subagent turns running for the open turn, as `turn/interrupt`'s
+     * `{threadId, turnId}`: subagents its calls launched, or whose turn
+     * started while it was open (a follow-up woke them). One that outlived an
+     * earlier turn is background work, which Stop leaves running.
+     */
+    get subagentTurns() {
+      if (!turn) return [];
+      const out = [];
+      for (const [thread, child] of children) {
+        if (!child.active || !child.nativeTurnId) continue;
+        const rec = items.get(child.taskItemId);
+        if (child.mainTurnId === turn.id || (rec && rec.snap.turn_id === turn.id)) out.push({ threadId: thread, turnId: child.nativeTurnId });
+      }
+      return out;
+    },
+    get pendingRequestIds() { return Array.from(requests.keys()); },
     get conversationId() { return threadId; },
     get model() { return model; },
     get permissionMode() { return permissionMode; },
@@ -1801,7 +2003,7 @@ export function createCodexTranslator(deps) {
       for (const list of held.values()) frames += list.length;
       let messageBytes = 0;
       for (const m of messages.values()) messageBytes += JSON.stringify(m).length;
-      return { items: items.size, heldKeys: held.size, heldFrames: frames, coalescing: coalescing.size, messages: messages.size, messageBytes };
+      return { items: items.size, heldKeys: held.size, heldFrames: frames, coalescing: coalescing.size, messages: messages.size, messageBytes, requests: requests.size };
     },
   };
 }
