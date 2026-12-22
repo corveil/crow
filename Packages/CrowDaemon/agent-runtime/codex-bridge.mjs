@@ -1,0 +1,926 @@
+// The Codex bridge (crow#1870, epic #1866; ADR 0042): one Crow session's
+// `codex app-server`, driven for the runner the way bridge.mjs's canonical
+// bridge drives Claude Code's query.
+//
+// The bridge owns the app-server and the commands; codex-events.mjs owns the
+// events. It spawns one app-server (codex-app-server.mjs), loads the
+// session's thread (`thread/start`, or `thread/resume` by the stored id),
+// runs each message as a `turn/start`, and hands every notification to the
+// translator.
+//
+// What every load and every turn carries (ADR 0042, decisions 3–5):
+//
+// - A load is read-only: `sandbox: "read-only"` with the mode's approval
+//   policy and reviewer, whatever the mode. The thread's `config` adds
+//   `CROW_CORVEIL_GATEWAY_KEY` to the user's `shell_environment_policy.exclude`
+//   and, when the session's gateway routes Codex, the `crow-corveil` provider.
+//   Nothing goes through `-c` or config.toml.
+// - Each turn carries the mode's row of the table (approval policy, reviewer,
+//   sandbox), with the user's own `[sandbox_workspace_write]` settings in a
+//   `workspaceWrite` policy, an explicit model and effort, and Crow's brief as
+//   `additionalContext` when it is new or has changed.
+//
+// When the app-server dies on its own, or stops answering, the open turn
+// fails naming its stderr, and `onFatal` tells the runner, which ends the
+// session as crashed so crowd's crash handling applies. A force stop kills
+// it on purpose: the turn ends interrupted, and the next message starts a
+// new app-server that resumes the thread.
+//
+// Not here yet: answering approvals and questions, steering, and the
+// interrupt's escalation (crow#1871). Until then an approval Codex asks for
+// is declined, with a notice saying so.
+
+import { attachmentContent, parseMessageContent, stripInheritedSession } from './bridge.mjs';
+import { CodexRpcError, KILL_GRACE_MS, RPC_ERRORS } from './codex-app-server.mjs';
+import { createCodexTranslator } from './codex-events.mjs';
+import { codexBrief } from './question-brief.mjs';
+import { oneLine } from './runtime-events.mjs';
+
+/** A command id is a UUID, as for Claude: it names the user's item. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** How long a start may take to spawn, initialize and load the thread: inside crowd's 30 s command wait. */
+export const LOAD_TIMEOUT_MS = 25_000;
+/** How long a closing app-server gets to exit on stdin's end before SIGTERM (then SIGKILL 3 s later). */
+export const CLOSE_GRACE_MS = 2_000;
+/**
+ * How long the next load waits for a retired app-server to exit: it holds
+ * the thread until then, and a second process resuming it is refused
+ * ("already has an active writer", ADR 0042's probe). SIGKILL lands after
+ * KILL_GRACE_MS; past this the load goes ahead, and fails visibly if the
+ * thread is still held.
+ */
+export const RETIRED_EXIT_WAIT_MS = KILL_GRACE_MS + 2_000;
+/** Frames kept while a thread loads, to hand the translator once it ends. */
+const MAX_LOAD_FRAMES = 256;
+/** What Codex may say while a thread loads that the operator should see, even when the load fails. */
+const LOAD_WARNINGS = new Set(['configWarning', 'deprecationNotice', 'mcpServer/startupStatus/updated', 'warning']);
+/** Each `additionalContext` entry's cap, in UTF-8 bytes (ADR 0042, decision 5). */
+export const BRIEF_ENTRY_MAX_BYTES = 4000;
+
+/** The per-thread model provider for a gateway (ADR 0030's, as `CodexGatewayArgs` builds it for a terminal). */
+export const GATEWAY_PROVIDER = 'crow-corveil';
+export const GATEWAY_KEY_ENV = 'CROW_CORVEIL_GATEWAY_KEY';
+export const GATEWAY_VERSION_ENV = 'CROW_GATEWAY_CROW_VERSION';
+export const GATEWAY_SESSION_ENV = 'CROW_GATEWAY_CROW_SESSION';
+export const GATEWAY_UPSTREAMS = ['auto', 'chatgpt_codex', 'openai_api'];
+
+/**
+ * Crow's permission modes on Codex (ADR 0042, decision 4). `sandbox` is the
+ * turn's policy; a load is always read-only.
+ */
+export const CODEX_MODE_POLICIES = Object.freeze({
+  plan: Object.freeze({ approvalPolicy: 'untrusted', approvalsReviewer: 'user', sandbox: 'readOnly' }),
+  default: Object.freeze({ approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: 'workspaceWrite' }),
+  acceptEdits: Object.freeze({ approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: 'workspaceWrite' }),
+  auto: Object.freeze({ approvalPolicy: 'on-request', approvalsReviewer: 'auto_review', sandbox: 'workspaceWrite' }),
+  dontAsk: Object.freeze({ approvalPolicy: 'never', approvalsReviewer: 'user', sandbox: 'workspaceWrite' }),
+});
+
+/**
+ * A Codex reasoning effort. Codex's schema allows any non-empty string the
+ * model advertises (`none`, `minimal`, `low`, `medium`, `high`, `xhigh` today),
+ * so the runner checks only its form and lets Codex refuse one a model lacks.
+ */
+const EFFORT_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+/** An `mcp_servers` table name: a dotted config key can't hold a dot. */
+const MCP_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
+/** An environment variable's name (`exclude_env`, a gateway's `env_http_headers`). */
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+/** An HTTP header's name (a gateway's `env_http_headers`). */
+const HEADER_NAME_RE = /^[A-Za-z0-9-]{1,64}$/;
+
+const realClock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (h) => clearTimeout(h),
+};
+
+function isRecord(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+function isAbsolutePath(p) { return typeof p === 'string' && p.startsWith('/'); }
+
+/**
+ * What is wrong with a Codex `start`'s own options, or null: the effort's
+ * form, and the gateway (`{base_url, upstream}`, its key in the runner's
+ * environment, never in the options).
+ */
+export function codexStartProblem(o, env = process.env) {
+  if (o.effort != null && (typeof o.effort !== 'string' || !EFFORT_RE.test(o.effort))) return 'unknown effort ' + o.effort;
+  if (o.model != null && (typeof o.model !== 'string' || !o.model)) return 'options.model must be a model id';
+  if (o.gateway != null) {
+    const g = o.gateway;
+    if (!isRecord(g)) return 'options.gateway must be {base_url, upstream}';
+    if (typeof g.base_url !== 'string' || !/^https?:\/\/[^\s"]+$/.test(g.base_url)) return 'options.gateway.base_url must be an http(s) URL';
+    if (g.upstream != null && !GATEWAY_UPSTREAMS.includes(g.upstream)) {
+      return `options.gateway.upstream must be one of ${GATEWAY_UPSTREAMS.join(', ')}`;
+    }
+    // crowd sends ADR 0030's whole provider entry (crow#1872): its own fields must be that provider's.
+    if (g.provider != null && g.provider !== GATEWAY_PROVIDER) return `options.gateway.provider must be ${GATEWAY_PROVIDER}`;
+    if (g.name != null && (typeof g.name !== 'string' || !g.name)) return 'options.gateway.name must be a name';
+    if (g.wire_api != null && g.wire_api !== 'responses') return 'options.gateway.wire_api must be responses';
+    if (g.requires_openai_auth != null && g.requires_openai_auth !== true) return 'options.gateway.requires_openai_auth must be true';
+    if (g.env_http_headers != null) {
+      if (!isRecord(g.env_http_headers)) return 'options.gateway.env_http_headers must map a header to a variable';
+      for (const [header, name] of Object.entries(g.env_http_headers)) {
+        if (!HEADER_NAME_RE.test(header) || typeof name !== 'string' || !ENV_NAME_RE.test(name)) {
+          return `options.gateway.env_http_headers: ${JSON.stringify(header)} must name a variable`;
+        }
+      }
+      if (g.env_http_headers['X-Corveil-Key'] !== GATEWAY_KEY_ENV) {
+        return `options.gateway.env_http_headers must send X-Corveil-Key from ${GATEWAY_KEY_ENV}`;
+      }
+    }
+    if (!env[GATEWAY_KEY_ENV]) return `the gateway's key isn't in the runner's environment (${GATEWAY_KEY_ENV})`;
+  }
+  if (o.exclude_env != null) {
+    if (!Array.isArray(o.exclude_env) || !o.exclude_env.every((n) => typeof n === 'string' && ENV_NAME_RE.test(n))) {
+      return 'options.exclude_env must be a list of variable names';
+    }
+  }
+  if (o.mcp_servers != null) {
+    if (!isRecord(o.mcp_servers)) return 'options.mcp_servers must map a name to a server';
+    for (const [name, server] of Object.entries(o.mcp_servers)) {
+      if (!MCP_NAME_RE.test(name)) return `options.mcp_servers: ${JSON.stringify(name)} isn't a server name`;
+      if (!isRecord(server) || (typeof server.command !== 'string' && typeof server.url !== 'string')) {
+        return `options.mcp_servers.${name} needs a command or a url`;
+      }
+    }
+  }
+  for (const key of ['setting_sources', 'settings', 'additional_directories', 'chrome', 'import_history', 'prompt_suggestions']) {
+    if (o[key] != null) return `options.${key} is Claude Code's; Codex doesn't take it`;
+  }
+  return null;
+}
+
+/** The turn's sandbox for `mode`: a `workspaceWrite` one carries the user's `[sandbox_workspace_write]`. */
+export function codexSandboxPolicy(mode, workspaceWrite = {}) {
+  const row = CODEX_MODE_POLICIES[mode] || CODEX_MODE_POLICIES.default;
+  if (row.sandbox === 'readOnly') return { type: 'readOnly' };
+  const w = isRecord(workspaceWrite) ? workspaceWrite : {};
+  return {
+    type: 'workspaceWrite',
+    writableRoots: Array.isArray(w.writable_roots) ? w.writable_roots.filter(isAbsolutePath) : [],
+    networkAccess: w.network_access === true,
+    excludeSlashTmp: w.exclude_slash_tmp === true,
+    excludeTmpdirEnvVar: w.exclude_tmpdir_env_var === true,
+  };
+}
+
+/** `account/read`'s answer as the gateway's upstream, for `auto` (ADR 0042, decision 3). */
+export function upstreamForAccount(answer) {
+  const type = isRecord(answer) && isRecord(answer.account) ? answer.account.type : null;
+  return type === 'apiKey' ? 'openai_api' : 'chatgpt_codex';
+}
+
+/**
+ * The thread's `config` map: the user's exclude list plus crowd's
+ * (`options.exclude_env`, the secrets crowd may put in the runner's
+ * environment) and the gateway key, whatever crowd sends; Crow's MCP servers
+ * (`options.mcp_servers`, each an `mcp_servers.<name>` table as config.toml
+ * has it); and the gateway's provider when there is one, with the `name`
+ * and `env_http_headers` crowd sends (crow#1872), else ADR 0030's. Its keys
+ * are dotted, as Codex reads them; the key itself is only ever in the
+ * environment. The user's own MCP servers load from config.toml, as in a
+ * terminal session (ADR 0042): Crow offers Codex none of its own yet.
+ */
+export function codexThreadConfig({ gateway = null, upstream = null, exclude = [], excludeEnv = [], mcpServers = null } = {}) {
+  const list = (Array.isArray(exclude) ? exclude : []).filter((v) => typeof v === 'string' && v);
+  for (const name of [...(Array.isArray(excludeEnv) ? excludeEnv : []), GATEWAY_KEY_ENV]) {
+    if (typeof name === 'string' && name && !list.includes(name)) list.push(name);
+  }
+  const config = { 'shell_environment_policy.exclude': list };
+  if (isRecord(mcpServers)) {
+    for (const [name, server] of Object.entries(mcpServers)) {
+      if (isRecord(server)) config[`mcp_servers.${name}`] = server;
+    }
+  }
+  if (gateway) {
+    config.model_provider = GATEWAY_PROVIDER;
+    config[`model_providers.${GATEWAY_PROVIDER}`] = {
+      name: typeof gateway.name === 'string' && gateway.name ? gateway.name : 'Corveil',
+      base_url: gateway.base_url,
+      wire_api: 'responses',
+      requires_openai_auth: true,
+      http_headers: { 'X-Corveil-Upstream': upstream || 'chatgpt_codex' },
+      env_http_headers: isRecord(gateway.env_http_headers) ? { ...gateway.env_http_headers } : {
+        'X-Corveil-Key': GATEWAY_KEY_ENV,
+        'X-Crow-Version': GATEWAY_VERSION_ENV,
+        'X-Crow-Session': GATEWAY_SESSION_ENV,
+      },
+    };
+  }
+  return config;
+}
+
+/**
+ * The brief as `additionalContext` entries: `crow_brief_01`, `crow_brief_02`,
+ * … of kind `application`, each at most `max` bytes of UTF-8, split at a
+ * paragraph, else a line, else a character, never inside one.
+ */
+export function briefEntries(text, max = BRIEF_ENTRY_MAX_BYTES) {
+  const entries = {};
+  let rest = String(text || '');
+  let n = 0;
+  while (rest) {
+    let chunk = rest;
+    if (Buffer.byteLength(chunk, 'utf8') > max) {
+      // The longest prefix that fits, by characters.
+      let lo = 0;
+      let hi = chunk.length;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (Buffer.byteLength(chunk.slice(0, mid), 'utf8') <= max) lo = mid; else hi = mid - 1;
+      }
+      let cut = lo;
+      // Never between a surrogate pair's halves.
+      if (cut > 0 && cut < chunk.length && /[\uD800-\uDBFF]/.test(chunk[cut - 1])) cut -= 1;
+      const fits = chunk.slice(0, cut);
+      const para = fits.lastIndexOf('\n\n');
+      const line = fits.lastIndexOf('\n');
+      if (para > cut / 2) cut = para + 2;
+      else if (line > cut / 2) cut = line + 1;
+      chunk = chunk.slice(0, Math.max(cut, 1));
+    }
+    n += 1;
+    entries[`crow_brief_${String(n).padStart(2, '0')}`] = { kind: 'application', value: chunk };
+    rest = rest.slice(chunk.length);
+  }
+  return entries;
+}
+
+/** A parsed message's blocks as Codex's `UserInput`: text, and each image as a data URL. */
+export function codexUserInput(blocks) {
+  const input = [];
+  for (const b of blocks) {
+    if (b.type === 'text') input.push({ type: 'text', text: b.text, text_elements: [] });
+    else if (b.type === 'image') input.push({ type: 'image', url: `data:${b.source.media_type};base64,${b.source.data}` });
+  }
+  return input;
+}
+
+/** What a server request Crow can't answer yet asked for, for its notice. */
+function requestSummary(method, params) {
+  const p = isRecord(params) ? params : {};
+  if (method === 'item/commandExecution/requestApproval') {
+    return typeof p.command === 'string' && p.command ? `to run \`${oneLine(p.command, 200)}\`` : 'to run a command';
+  }
+  if (method === 'item/fileChange/requestApproval') return 'to change files';
+  return `for ${method}`;
+}
+
+/**
+ * @param {object} deps
+ * @param {string}   deps.sessionId
+ * @param {Function} deps.emit            One contract envelope per event.
+ * @param {object}   deps.options         `{cwd, binary, resume, permissionMode, model, effort, gateway, excludeEnv, mcpServers}`.
+ * @param {Function} deps.spawnAppServer  codex-app-server.mjs `spawnCodexAppServer`.
+ * @param {object}   [deps.env]           The runner's environment: the app-server's, less what names another session.
+ * @param {Function} [deps.onFatal]       `(message) => void`: the app-server died on its own.
+ * @param {string}   [deps.crowVersion]   For `clientInfo` and the gateway's `X-Crow-Version`.
+ * @param {object}   [deps.clock]
+ * @param {Function} [deps.log]
+ * @param {object}   [deps.files]         attachmentContent's file access, for tests.
+ * @param {object}   [deps.limits]        The translator's caps.
+ * @param {number}   [deps.loadTimeoutMs]
+ */
+export function createCodexBridge(deps) {
+  const {
+    sessionId, emit, options, spawnAppServer, env = process.env, onFatal = () => {}, crowVersion = null,
+    clock = realClock, log = () => {}, files = undefined, limits = undefined, loadTimeoutMs = LOAD_TIMEOUT_MS,
+  } = deps;
+  const cwd = options.cwd;
+  const gateway = options.gateway || null;
+
+  /** The live app-server's client, or null between a force stop and the next message. */
+  let client = null;
+  /** The load in progress: a promise of the client it loaded, and that client. */
+  let loading = null;
+  let loadingClient = null;
+  /** Clients ended on purpose (force stop, close): their end is no crash. */
+  const expectedEnds = new WeakSet();
+  /** A retired app-server's exit, which the next load waits for (RETIRED_EXIT_WAIT_MS at most). */
+  let retiredExit = null;
+  const resumeId = typeof options.resume === 'string' && options.resume ? options.resume : null;
+  let threadId = resumeId;
+  /**
+   * Whether the thread is on disk for Codex (a rollout): the one crowd named
+   * to resume, or one that has run a turn, which the translator announced.
+   * A new thread has none until its first turn, so one that never ran is
+   * started anew, never resumed, and crowd is never told its id.
+   */
+  const threadRan = () => !!threadId && (threadId === resumeId || translator.announcedThread === threadId);
+  let model = options.model || null;
+  let effort = options.effort || null;
+  /**
+   * The operator chose `effort` (start or set_options), rather than it being
+   * filled in from what Codex loaded or a default looked up. Only a chosen
+   * effort stays when the model changes: one nobody chose follows the model.
+   */
+  let effortChosen = !!effort;
+  /**
+   * The model and effort a turn with none named would run on: the user's
+   * config, else what Codex loaded the thread with when Crow named none,
+   * else the catalog's default (`model/list`, read when first needed).
+   * Codex keeps a turn's model and effort for the turns after it, so a turn
+   * always names both, and going back to the default names the default.
+   */
+  const defaults = { model: null, effort: null, loadedModel: null, loadedEffort: null };
+  let catalog = null;
+  /** The operator asked for the default (a null in set_options): a reload mustn't put the thread's back. */
+  const wantDefault = { model: false, effort: false };
+  let mode = options.permissionMode || 'default';
+  let upstream = gateway && gateway.upstream && gateway.upstream !== 'auto' ? gateway.upstream : null;
+  let workspaceWrite = {};
+  let exclude = [];
+  let harnessVersion = null;
+  /** The brief Codex last took, so a turn sends it only when it is new or changed. */
+  let sentBrief = null;
+  /** The message whose `turn/start` is on its way, or whose turn runs. */
+  let inFlight = null;
+  /** The model and effort the last turn named: Codex's for the thread until a turn names others. */
+  const sent = { model: null, effort: null };
+  /** Messages waiting for the running turn to end. */
+  const queue = [];
+  const seen = new Set();
+  let stopping = false;
+  let fatal = false;
+  let closing = null;
+  let resolveDone;
+  /** Settles once `close` has ended the app-server. */
+  const done = new Promise((resolve) => { resolveDone = resolve; });
+
+  /** Load-time warnings already shown: Codex repeats its config's on every load. */
+  const shownLoadNotices = new Set();
+
+  const translator = createCodexTranslator({
+    sessionId, emit, clock, limits, log,
+    onTurnClosed: (turnId) => {
+      if (inFlight && inFlight.turnId === turnId) inFlight = null;
+      pump();
+    },
+  });
+
+  function childEnv() {
+    const e = stripInheritedSession(env);
+    if (gateway) {
+      if (!e[GATEWAY_SESSION_ENV]) e[GATEWAY_SESSION_ENV] = sessionId;
+      if (!e[GATEWAY_VERSION_ENV] && crowVersion) e[GATEWAY_VERSION_ENV] = crowVersion;
+    }
+    return e;
+  }
+
+  function threadConfig() {
+    return codexThreadConfig({ gateway, upstream, exclude, excludeEnv: options.excludeEnv, mcpServers: options.mcpServers });
+  }
+
+  function policy() {
+    return CODEX_MODE_POLICIES[mode] || CODEX_MODE_POLICIES.default;
+  }
+
+  // --- Loading ---------------------------------------------------------------
+
+  /** Spawn an app-server and load the thread on it, within `loadTimeoutMs`. */
+  function load() {
+    if (client) return Promise.resolve(client);
+    if (loading) return loading;
+    const attempt = retiredExit ? retiredExit.then(loadOnce) : loadOnce();
+    loading = attempt;
+    attempt.finally(() => { if (loading === attempt) loading = null; }).catch(() => {});
+    return attempt;
+  }
+
+  /**
+   * End `c` now, and have the next load wait for its exit. A retire sends
+   * SIGTERM, then SIGKILL KILL_GRACE_MS later, and doesn't wait for either.
+   */
+  function retire(c, reason) {
+    expectedEnds.add(c);
+    c.retire(reason);
+    const exited = c.exited && typeof c.exited.then === 'function' ? c.exited : Promise.resolve();
+    const wait = new Promise((resolve) => {
+      const timer = clock.setTimeout(() => {
+        log(`codex: the ${reason} app-server hasn't exited in ${Math.round(RETIRED_EXIT_WAIT_MS / 1000)} s; loading anyway`);
+        resolve();
+      }, RETIRED_EXIT_WAIT_MS);
+      exited.then(() => { clock.clearTimeout(timer); resolve(); }, () => { clock.clearTimeout(timer); resolve(); });
+    });
+    retiredExit = wait;
+    wait.then(() => { if (retiredExit === wait) retiredExit = null; });
+  }
+
+  async function loadOnce() {
+    if (stopping) throw new Error('the runner is stopping');
+    const started = clock.now();
+    const left = () => Math.max(1, loadTimeoutMs - (clock.now() - started));
+    const c = spawnAppServer({
+      codexPath: options.binary, cwd, env: childEnv(), clock,
+      log: (level, message) => log(`codex ${level}: ${message}`),
+    });
+    loadingClient = c;
+    let timer = null;
+    const deadline = new Promise((_, reject) => {
+      timer = clock.setTimeout(() => {
+        reject(new Error(`Codex didn't load the conversation in ${Math.round(loadTimeoutMs / 1000)} s`));
+      }, loadTimeoutMs);
+    });
+    const step = (p) => Promise.race([p, deadline]);
+    /** What Codex says while it loads (config warnings come with `initialize`), kept for when the load ends. */
+    const early = [];
+    c.onNotification('*', (params, message) => {
+      const method = message && message.method;
+      if (c === client) translator.notification(method, params);
+      else if (c === loadingClient) {
+        if (early.length < MAX_LOAD_FRAMES) early.push([method, params]);
+        else log(`codex: dropped a ${method} frame sent while the thread loaded: ${MAX_LOAD_FRAMES} already wait`);
+      }
+    });
+    c.handleRequest('*', (params, { method }) => serverRequest(c, method, params));
+    try {
+      const init = await step(c.initialize({ clientInfo: { name: 'crow', title: 'Crow', version: crowVersion || '0.0.0' } }));
+      harnessVersion = init.codexVersion || null;
+      const read = await step(c.request('config/read', { cwd, includeLayers: false }, { timeoutMs: left() }));
+      const config = isRecord(read) && isRecord(read.config) ? read.config : {};
+      defaults.model = typeof config.model === 'string' && config.model ? config.model : null;
+      defaults.effort = typeof config.model_reasoning_effort === 'string' && config.model_reasoning_effort ? config.model_reasoning_effort : null;
+      workspaceWrite = isRecord(config.sandbox_workspace_write) ? config.sandbox_workspace_write : {};
+      const shell = isRecord(config.shell_environment_policy) ? config.shell_environment_policy : {};
+      exclude = Array.isArray(shell.exclude) ? shell.exclude.filter((v) => typeof v === 'string') : [];
+      if (gateway && !upstream) {
+        const account = await step(c.request('account/read', { refreshToken: false }, { timeoutMs: left() }));
+        upstream = upstreamForAccount(account);
+      }
+      const row = policy();
+      const params = {
+        cwd, approvalPolicy: row.approvalPolicy, approvalsReviewer: row.approvalsReviewer,
+        sandbox: 'read-only', config: threadConfig(),
+      };
+      const namedModel = model;
+      const namedEffort = effort;
+      const resuming = threadRan();
+      if (threadId && !resuming) log(`codex: thread ${threadId} never ran a turn, so there is nothing to resume; starting a new one`);
+      if (model) params.model = model;
+      let result;
+      if (resuming) {
+        try {
+          result = await step(c.request('thread/resume', { threadId, ...params, excludeTurns: true }, { timeoutMs: left() }));
+        } catch (e) {
+          // Never a new thread in its place: the conversation is the session's (ADR 0042, decision 3).
+          throw new Error(`Codex couldn't resume conversation ${threadId}: ${(e && e.message) || e}`);
+        }
+      } else {
+        result = await step(c.request('thread/start', params, { timeoutMs: left() }));
+      }
+      const thread = isRecord(result) && isRecord(result.thread) ? result.thread : {};
+      if (typeof thread.id !== 'string' || !thread.id) throw new Error('Codex loaded a thread without an id');
+      threadId = thread.id;
+      const loadedModel = typeof result.model === 'string' && result.model ? result.model : null;
+      const loadedEffort = typeof result.reasoningEffort === 'string' && result.reasoningEffort ? result.reasoningEffort : null;
+      // What Codex picked for a new thread when Crow named nothing is its
+      // default; a resumed thread may say its last turn's.
+      if (!resuming && !namedModel) defaults.loadedModel = loadedModel;
+      if (!resuming && !namedModel && !namedEffort) defaults.loadedEffort = loadedEffort;
+      if (!model && !wantDefault.model) model = loadedModel;
+      if (!effort && !wantDefault.effort) effort = loadedEffort;
+      sent.model = loadedModel || sent.model;
+      sent.effort = loadedEffort || sent.effort;
+      clock.clearTimeout(timer);
+      if (loadingClient === c) loadingClient = null;
+      if (expectedEnds.has(c)) throw new Error('Codex was stopped while it loaded the conversation');
+      c.onTerminated((error) => terminated(c, error));
+      client = c;
+      log(`codex ${harnessVersion || '?'} loaded ${threadId} (${mode}, ${model || 'default model'}, ${result.modelProvider || 'default provider'})`);
+      translator.sessionStarted({
+        threadId, model, permissionMode: mode, cwd: typeof result.cwd === 'string' ? result.cwd : cwd, harnessVersion,
+      }, { announce: resuming });
+      loadFrames(early, { warningsOnly: false });
+      return c;
+    } catch (e) {
+      clock.clearTimeout(timer);
+      if (loadingClient === c) loadingClient = null;
+      // One a force stop or close ended is retired already, and what it said is moot.
+      if (!expectedEnds.has(c)) {
+        retire(c, 'failed');
+        // Its warnings may say why it failed.
+        loadFrames(early, { warningsOnly: true });
+      }
+      throw new Error(oneLine(String((e && e.message) || e), 1000));
+    }
+  }
+
+  /**
+   * Hand the translator what Codex said while the thread loaded: all of it
+   * once the thread is known, only its warnings when the load failed. A
+   * warning an earlier load showed isn't shown again.
+   */
+  function loadFrames(frames, { warningsOnly }) {
+    for (const [method, params] of frames) {
+      if (LOAD_WARNINGS.has(method)) {
+        const key = `${method} ${JSON.stringify(params)}`;
+        if (shownLoadNotices.has(key)) continue;
+        shownLoadNotices.add(key);
+        if (shownLoadNotices.size > MAX_LOAD_FRAMES) shownLoadNotices.delete(shownLoadNotices.values().next().value);
+      } else if (warningsOnly) {
+        continue;
+      }
+      translator.notification(method, params);
+    }
+  }
+
+  /** The app-server ended. On purpose, nothing more; on its own, the session crashed. */
+  function terminated(c, error) {
+    if (c === client) client = null;
+    if (expectedEnds.has(c) || stopping || fatal) return;
+    fatal = true;
+    const why = oneLine((error && error.message) || 'Codex app-server exited', 1000);
+    log(`codex ended: ${why}`);
+    if (inFlight && !inFlight.turnId) startFailed(inFlight, why);
+    translator.appServerGone({ forced: false, message: why });
+    for (const m of queue.splice(0)) translator.messageCancelled(m);
+    inFlight = null;
+    translator.notice('error', 'codex_exited', `Codex stopped unexpectedly: ${why}`, { turnId: null });
+    onFatal(why);
+  }
+
+  /**
+   * Codex asks before it acts. Answering is crow#1871's; until then an
+   * approval is declined, which lets the turn go on without it, and anything
+   * else is refused. Each gets a notice, so the operator sees why.
+   */
+  function serverRequest(c, method, params) {
+    if (c !== client) throw new CodexRpcError(RPC_ERRORS.INVALID_REQUEST, 'This Codex process is no longer the session\'s');
+    const what = requestSummary(method, params);
+    if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
+      translator.notice('warning', 'approval_declined',
+        `Codex asked ${what}. This Crow build can't answer Codex's approvals yet, so it was declined.`, { data: { method } });
+      return { decision: 'decline' };
+    }
+    translator.notice('warning', 'request_unsupported',
+      `Codex asked ${what}, which this Crow build doesn't answer yet.`, { data: { method } });
+    throw new CodexRpcError(RPC_ERRORS.METHOD_NOT_FOUND, `Crow does not handle ${method} yet`);
+  }
+
+  // --- Turns -----------------------------------------------------------------
+
+  function busyNow() {
+    return !!(inFlight || translator.openTurnId || loading);
+  }
+
+  function brief() {
+    return codexBrief({ permissionMode: mode });
+  }
+
+  /**
+   * `briefText` is the brief as it stands now: what the turn sends, if Codex
+   * doesn't have it. `fallback` names what has no default known (turnFallback).
+   */
+  function turnParams(message, briefText, fallback = {}) {
+    const row = policy();
+    const params = {
+      threadId,
+      clientUserMessageId: message.commandId,
+      input: message.input,
+      approvalPolicy: row.approvalPolicy,
+      approvalsReviewer: row.approvalsReviewer,
+      sandboxPolicy: codexSandboxPolicy(mode, workspaceWrite),
+    };
+    if (model || fallback.model) params.model = model || fallback.model;
+    if (effort || fallback.effort) params.effort = effort || fallback.effort;
+    if (briefText !== sentBrief) params.additionalContext = briefEntries(briefText);
+    return params;
+  }
+
+  /** Codex's model catalog (`model/list`), read once, when a default isn't known otherwise. */
+  async function modelCatalog(c) {
+    if (catalog) return catalog;
+    const models = [];
+    let cursor = null;
+    for (let page = 0; page < 5; page += 1) {
+      const answer = await c.request('model/list', cursor ? { cursor } : {});
+      if (isRecord(answer) && Array.isArray(answer.data)) models.push(...answer.data.filter(isRecord));
+      cursor = isRecord(answer) && typeof answer.nextCursor === 'string' && answer.nextCursor ? answer.nextCursor : null;
+      if (!cursor) break;
+    }
+    catalog = models;
+    return catalog;
+  }
+
+  /**
+   * Name the default model or effort where none is chosen (`null` in
+   * set_options, or an effort nobody chose after a model change): Codex
+   * would otherwise keep the last turn's. Only the catalog is awaited, and
+   * what it gives is applied after, to what is still unchosen: a model or
+   * effort set_options named while `model/list` was answered stands. A
+   * default Codex can't name stays unknown, for the next turn to look up
+   * again (turnFallback).
+   */
+  async function resolveDefaults(c, lastModel) {
+    let entries = null;
+    for (;;) {
+      if (model && effort) return;
+      const pick = pickDefaults(entries, lastModel);
+      if (pick.needsCatalog) {
+        try {
+          entries = await modelCatalog(c);
+        } catch (e) {
+          log(`codex: model/list failed: ${(e && e.message) || e}`);
+          entries = [];
+        }
+        continue;
+      }
+      if (!model && pick.model) {
+        wantDefault.model = false;
+        model = pick.model;
+      }
+      if (!effort && pick.effort) {
+        wantDefault.effort = false;
+        effort = pick.effort;
+      }
+      return;
+    }
+  }
+
+  /**
+   * What a turn names where Codex couldn't say its default: the last turn's,
+   * for this turn only, and a notice says so. The next turn looks it up again.
+   */
+  function turnFallback() {
+    const fallback = {};
+    if (!model && sent.model) {
+      fallback.model = sent.model;
+      translator.notice('warning', 'options_failed', `Codex didn't say which model is its default, so this turn stays on ${sent.model}.`);
+    }
+    if (!effort && sent.effort) {
+      fallback.effort = sent.effort;
+      const of = model || fallback.model;
+      translator.notice('warning', 'options_failed', `Codex didn't say what ${of || 'the model'}'s default effort is, so this turn stays on ${sent.effort}.`);
+    }
+    return fallback;
+  }
+
+  /**
+   * The defaults for what the operator left unchosen, from the config, the
+   * load, then the catalog (`entries`, null until read). `needsCatalog`
+   * says one of them needs the catalog, which isn't read yet. A model with
+   * no default known stays `lastModel`, whose default effort the turn takes.
+   */
+  function pickDefaults(entries, lastModel) {
+    const fromCatalog = (find, field) => {
+      const entry = (entries || []).find(find);
+      return entry && typeof entry[field] === 'string' && entry[field] ? entry[field] : null;
+    };
+    const m = model || defaults.model || defaults.loadedModel || fromCatalog((e) => e.isDefault === true, 'model');
+    const effortOf = m || lastModel || null;
+    const e = effort || defaults.effort || (effortOf === defaults.loadedModel ? defaults.loadedEffort : null)
+      || fromCatalog((x) => x.model === effortOf || x.id === effortOf, 'defaultReasoningEffort');
+    return { model: m, effort: e, needsCatalog: entries === null && (!m || !e) };
+  }
+
+  function startFailed(message, why) {
+    if (message.settled) return;
+    message.settled = true;
+    translator.turnStartFailed(message, why);
+  }
+
+  /**
+   * Run `message` as the next turn. Its `input` (images as data URLs, up to
+   * 20 MiB) goes once Codex has the turn or the message failed: nothing
+   * after needs it.
+   */
+  async function run(message) {
+    try {
+      await runTurn(message);
+    } finally {
+      message.input = null;
+    }
+  }
+
+  /** `run`'s work: load the thread first if no app-server runs, then `turn/start`. */
+  async function runTurn(message) {
+    inFlight = message;
+    let c;
+    try {
+      c = await load();
+    } catch (e) {
+      const why = oneLine(String((e && e.message) || e), 1000);
+      startFailed(message, why);
+      if (inFlight === message) inFlight = null;
+      pump();
+      return;
+    }
+    if (stopping || message.settled) return;
+    if (!model || !effort) {
+      await resolveDefaults(c, sent.model);
+      if (stopping || message.settled) return;
+    }
+    const briefText = brief();
+    const params = turnParams(message, briefText, turnFallback());
+    translator.expectTurn(message);
+    let result;
+    try {
+      result = await c.request('turn/start', params);
+    } catch (e) {
+      // An app-server that died, or was force stopped, meanwhile has failed
+      // the message already; anything else fails it here, never silently.
+      if (message.settled) return;
+      startFailed(message, oneLine(String((e && e.message) || e), 1000));
+      if (inFlight === message) inFlight = null;
+      pump();
+      return;
+    }
+    sent.model = params.model || sent.model;
+    sent.effort = params.effort || sent.effort;
+    // What this turn sent, not the brief now: the mode may have changed while Codex answered.
+    if (params.additionalContext) sentBrief = briefText;
+    const turn = isRecord(result) && isRecord(result.turn) ? result.turn : null;
+    if (turn && typeof turn.id === 'string' && turn.id) translator.turnStarted(turn.id, message);
+  }
+
+  /** The next waiting message, once nothing runs. */
+  function pump() {
+    if (stopping || fatal || busyNow() || !queue.length) return;
+    run(queue.shift());
+  }
+
+  // --- Commands --------------------------------------------------------------
+
+  function remember(id) {
+    seen.add(id);
+    if (seen.size > 4096) seen.delete(seen.values().next().value);
+  }
+
+  function onMessage(cmd) {
+    const id = cmd.command_id;
+    if (typeof id !== 'string' || !UUID_RE.test(id)) return 'command_id must be a UUID';
+    if (seen.has(id)) return null;
+    const mode_ = cmd.mode === undefined ? 'start' : cmd.mode;
+    if (!['start', 'steer', 'queue'].includes(mode_)) return 'mode must be start, steer or queue';
+    let content = cmd.content !== undefined ? cmd.content : cmd.text;
+    let attached = null;
+    if (cmd.attachments !== undefined && cmd.attachments !== null) {
+      const asText = typeof content === 'string' ? content
+        : Array.isArray(content) ? null : content === undefined ? '' : content;
+      attached = attachmentContent(asText === null ? '' : asText, cmd.attachments, { ...(files || {}), agent: 'Codex' });
+      if (attached.error) return attached.error;
+      const blocks = asText === null ? content.slice() : [];
+      if (attached.text) blocks.push({ type: 'text', text: attached.text });
+      for (const image of attached.images) blocks.push(image.block);
+      content = blocks;
+    }
+    const parsed = parseMessageContent(content);
+    if (parsed.error) return parsed.error;
+    if (attached && attached.images.length) {
+      const first = parsed.images.length - attached.images.length;
+      attached.images.forEach((image, i) => { parsed.images[first + i].name = image.name; });
+    }
+    remember(id);
+    // A steer waits as a queued message until steering lands (crow#1871).
+    const wait = busyNow() || queue.length > 0;
+    const message = translator.userMessage({
+      commandId: id, text: parsed.text, images: parsed.images, delivery: wait ? 'queue' : 'start', wait,
+    });
+    message.input = codexUserInput(parsed.blocks);
+    if (wait) queue.push(message);
+    else run(message);
+    for (const note of attached ? attached.notes : []) {
+      translator.notice(note.reason === 'not_image' ? 'info' : 'warning', 'attachment_as_path', note.text,
+        { data: { path: note.path, reason: note.reason } });
+    }
+    return null;
+  }
+
+  function onInterrupt() {
+    const turnId = translator.openNativeTurnId;
+    const c = client;
+    if (!turnId || !c) return null;
+    translator.interruptRequested();
+    c.request('turn/interrupt', { threadId, turnId }).catch((e) => {
+      translator.notice('warning', 'interrupt_failed', `Interrupt failed: ${(e && e.message) || e}`);
+    });
+    return null;
+  }
+
+  /** One command from the runner. Returns an error string, or null. */
+  function handle(cmd) {
+    if (!cmd || typeof cmd !== 'object') return 'command must be an object';
+    if (stopping) return 'the runner is stopping';
+    if (fatal) return 'Codex stopped unexpectedly';
+    switch (cmd.op) {
+      case 'message': return onMessage(cmd);
+      case 'interrupt': return onInterrupt();
+      case 'respond': return 'no pending request ' + cmd.request_id;
+      default: return 'unknown op ' + cmd.op;
+    }
+  }
+
+  /**
+   * Kill the app-server now. The open turn ends interrupted; a message whose
+   * turn hadn't started fails. Waiting messages stay, and run on the next
+   * app-server, which resumes the thread once this one has exited (it holds
+   * the thread until then). Returns whether one was running.
+   */
+  function forceStop() {
+    const c = client || loadingClient;
+    const stopped = inFlight;
+    // Gone before the turn closes: closing it runs the next waiting message,
+    // which must load a new app-server, never reach this one.
+    client = null;
+    inFlight = null;
+    if (c) retire(c, 'force stopped');
+    translator.interruptRequested();
+    if (stopped && !stopped.turnId) startFailed(stopped, 'Codex was force stopped before the turn started');
+    translator.appServerGone({ forced: true });
+    // The next message (or one waiting) starts a new app-server once this load has failed.
+    if (loading) loading.then(pump, pump);
+    else pump();
+    return !!c;
+  }
+
+  /**
+   * Change the mode, model or effort: every `turn/start` carries them, so the
+   * next turn has them. A null model or effort is Codex's default, which the
+   * next turn names (Codex keeps the last turn's otherwise). A new model
+   * takes its own default effort unless the operator chose one: an effort
+   * Codex loaded or a default looked up was the old model's. (crowd resets a
+   * chosen effort the new model lacks itself.)
+   */
+  function setOptions(change) {
+    if ('permission_mode' in change && change.permission_mode) mode = change.permission_mode;
+    if ('model' in change) {
+      const next = change.model || null;
+      if (next !== model && !effortChosen) {
+        effort = null;
+        wantDefault.effort = true;
+      }
+      model = next;
+      wantDefault.model = !model;
+    }
+    if ('effort' in change) {
+      effort = change.effort || null;
+      effortChosen = !!effort;
+      wantDefault.effort = !effort;
+    }
+  }
+
+  /**
+   * Stop: end the app-server (stdin's end, then SIGTERM, then SIGKILL).
+   * `done` settles once it exited. What it was doing ends here, before the
+   * runner's `session.ended`, as Claude's does when its query is closed: the
+   * open turn and its items end interrupted with their text flushed, a
+   * message whose turn hadn't started and the waiting ones are cancelled.
+   * Codex's later frames are dropped (`client` is cleared first).
+   */
+  function close() {
+    if (closing) return closing;
+    stopping = true;
+    const c = client || loadingClient;
+    client = null;
+    const stopped = inFlight;
+    inFlight = null;
+    translator.interruptRequested();
+    if (stopped && !stopped.turnId && !stopped.settled) {
+      stopped.settled = true;
+      translator.messageCancelled(stopped);
+    }
+    translator.appServerGone({ forced: true });
+    for (const m of queue.splice(0)) translator.messageCancelled(m);
+    if (!c) {
+      closing = Promise.resolve();
+    } else {
+      expectedEnds.add(c);
+      closing = c.close({ graceMs: CLOSE_GRACE_MS }).then(() => {}, () => {});
+    }
+    closing.then(resolveDone);
+    return closing;
+  }
+
+  return {
+    translator,
+    handle,
+    load,
+    forceStop,
+    setOptions,
+    close,
+    /** Settles once `close` has ended the app-server. */
+    done,
+    /**
+     * Codex's tasks (work past its turn) can't be stopped from Crow yet:
+     * that is a control, for crow#1871. A stop ends them with the session.
+     */
+    stopTask: (taskId) => Promise.resolve(translator.liveTasks.some((t) => t.task_id === taskId)
+      ? { task_id: taskId, stopped: false, reason: 'unsupported' }
+      : { task_id: taskId, stopped: false, reason: 'unknown_task' }),
+    stopAllTasks: () => Promise.resolve(translator.liveTasks.map((t) => ({ task_id: t.task_id, stopped: false, reason: 'unsupported' }))),
+    /** Codex's approvals are answered in crow#1871: none waits on Crow here. */
+    get pendingCount() { return 0; },
+    get pendingRequestIds() { return []; },
+    /** Messages not yet running: queued, and one whose turn hasn't started. */
+    get waitingMessages() { return queue.length + (inFlight && !inFlight.turnId ? 1 : 0); },
+    /** The thread crowd may resume: none until it ran a turn. */
+    get conversationId() { return threadRan() ? threadId : null; },
+    get model() { return model; },
+    get effort() { return effort; },
+    get permissionMode() { return mode; },
+    get harnessVersion() { return harnessVersion; },
+    get running() { return !!client; },
+  };
+}

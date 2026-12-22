@@ -84,6 +84,16 @@ const harnesses = {
     ]);
     return { query, components: componentServerFactory({ createSdkMcpServer, tool, z }) };
   },
+  // Codex drives its own `codex app-server` (crow#1870): no SDK to load.
+  codex: async () => {
+    const [{ codexStartProblem, createCodexBridge }, { spawnCodexAppServer }] = await Promise.all([
+      import('./codex-bridge.mjs'), import('./codex-app-server.mjs'),
+    ]);
+    return {
+      startProblem: codexStartProblem,
+      createBridge: (bridgeDeps) => createCodexBridge({ ...bridgeDeps, spawnAppServer: spawnCodexAppServer }),
+    };
+  },
 };
 
 if (args.check) {

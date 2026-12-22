@@ -1430,7 +1430,13 @@ struct AgentRuntimeSupervisorTests {
             if ambient { payload["ambient"] = .bool(true) }
             return s.f.event("task.updated", payload)
         }
-        for (id, kind) in [("b1", "shell"), ("m1", "monitor"), ("k1", "subagent")] {
+        // Claude Code's task ids, then the Codex runner's: a command or a
+        // subagent past its turn is a task named by its row (crow#1870).
+        let codexItem = "item:codex:019f3b2a-0000-7000-8000-0000000000aa"
+        for (id, kind) in [
+            ("b1", "shell"), ("m1", "monitor"), ("k1", "subagent"),
+            ("\(codexItem):call_dev", "shell"), ("\(codexItem):call_spawn#run2", "subagent"),
+        ] {
             s.runner.emit(task(id, kind, "running"))
             #expect(await Self.eventually { s.info().liveTasks == [id] })
             try await s.idle(for: ParkSetup.window * 6)

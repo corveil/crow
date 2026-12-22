@@ -27,3 +27,43 @@ export const QUESTION_BRIEF_PROMPT = [
 export function briefedSystemPrompt() {
   return { type: 'preset', preset: 'claude_code', append: QUESTION_BRIEF_PROMPT };
 }
+
+// --- Codex (crow#1870, ADR 0042 decision 5) --------------------------------
+//
+// Codex has no system prompt to append to: the brief goes as `turn/start`'s
+// `additionalContext` (codex-bridge.mjs), with the session's facts after it.
+// Codex asks through its approvals (a command's or a change's justification)
+// and, in plan mode, its question tool, not AskUserQuestion, so its wording
+// names neither tool.
+
+/** The ten-second brief, in Codex's terms. */
+export const CODEX_QUESTION_BRIEF = [
+  '# Questions the operator answers from Crow\'s Inbox',
+  '',
+  'The operator may be running many sessions at once and answer this one\'s questions and approvals from Crow\'s Inbox, a list of every open question across sessions, without having read this session. So make each question you ask stand on its own. Open it with a ten-second brief, a few plain sentences for someone who hasn\'t seen this session: what you are working on, what you found that needs their decision, the options and what each one costs, and the option you recommend and why. Name things in full (the ticket, the PR, the file) rather than "it" or "the earlier approach". Then ask the question. When you ask to run a command or make a change that needs approval, its justification says why in the same plain terms.',
+].join('\n');
+
+/** What each permission mode lets the agent do, in the session facts. */
+const CODEX_MODE_FACTS = {
+  plan: 'Plan. The workspace is read-only: investigate and propose a plan, and don\'t change files.',
+  default: 'Supervised. You can edit files in the workspace; anything outside the sandbox asks the operator first.',
+  acceptEdits: 'Supervised. You can edit files in the workspace; anything outside the sandbox asks the operator first.',
+  auto: 'Auto. You can edit files in the workspace; anything outside the sandbox goes to Codex\'s automatic reviewer.',
+  dontAsk: 'Don\'t ask. You can edit files in the workspace; anything outside the sandbox is declined without asking, so find another way.',
+};
+
+/**
+ * Crow's runtime brief for a Codex turn: the question brief, then the
+ * session's facts. It changes with the mode, and the bridge sends it again
+ * only then.
+ */
+export function codexBrief({ permissionMode = 'default' } = {}) {
+  const fact = CODEX_MODE_FACTS[permissionMode] || CODEX_MODE_FACTS.default;
+  return [
+    CODEX_QUESTION_BRIEF,
+    '',
+    '# This session',
+    '',
+    `This is a Crow session: the operator follows it in Crow's SDK view. Permission mode: ${fact}`,
+  ].join('\n');
+}

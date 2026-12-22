@@ -46,7 +46,7 @@ async function settle(n = 4) {
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const caught = (promise) => promise.then(() => null, (error) => error);
 const userAgent = (version) => `crow/${version} (Mac OS 26.4.0; arm64) dumb (crow; 0.0.0)`;
-const initResult = (version = '0.166.0') => ({
+const initResult = (version = '0.171.0') => ({
   userAgent: userAgent(version), codexHome: '/home/u/.codex', platformFamily: 'unix', platformOs: 'macos',
 });
 
@@ -90,7 +90,7 @@ function memoryClient(peer, options = {}) {
   return { client, logs, warnings: () => logs.filter((l) => l.level === 'warn').map((l) => l.message) };
 }
 
-async function initialized(peer, client, version = '0.166.0') {
+async function initialized(peer, client, version = '0.171.0') {
   const done = client.initialize();
   await settle();
   peer.emit({ id: peer.requests('initialize')[0].id, result: initResult(version) });
@@ -125,7 +125,7 @@ const transcript = (name) => readTranscript(new URL(name, TRANSCRIPTS));
 // --- Versions and stderr -------------------------------------------------------
 
 test('versions: read from the userAgent, ordered as semver, rated against the floor', () => {
-  assert.equal(parseCodexVersion('crow/0.166.0 (Mac OS 26.4.0; arm64) dumb (crow; 0.0.0)'), '0.166.0');
+  assert.equal(parseCodexVersion('crow/0.171.0 (Mac OS 26.4.0; arm64) dumb (crow; 0.0.0)'), '0.171.0');
   assert.equal(parseCodexVersion('t3code_desktop/0.156.1 (Debian 13.0.0; x86_64) unknown (t3code_desktop; 0.1.0)'), '0.156.1');
   assert.equal(parseCodexVersion('crow/0.180.0-alpha.16 (Mac OS 26.4.0; arm64)'), '0.180.0-alpha.16');
   assert.equal(parseCodexVersion('codex app server'), null);
@@ -138,10 +138,10 @@ test('versions: read from the userAgent, ordered as semver, rated against the fl
   assert.ok(compareVersions('1.0.0', '0.999.999') > 0);
   assert.equal(compareVersions('0.166.0', '0.166.0+build.7'), 0);
 
-  assert.equal(rateCodexVersion('0.166.0'), 'ok');
+  assert.equal(rateCodexVersion('0.171.0'), 'ok');
   assert.equal(rateCodexVersion('0.179.0'), 'ok');
-  assert.equal(rateCodexVersion('0.165.2'), 'below_floor');
-  assert.equal(rateCodexVersion('0.166.0-alpha.1'), 'below_floor');
+  assert.equal(rateCodexVersion('0.170.2'), 'below_floor');
+  assert.equal(rateCodexVersion('0.171.0-alpha.1'), 'below_floor');
   assert.equal(rateCodexVersion(null), 'unknown');
 });
 
@@ -357,10 +357,10 @@ test('initialize: one for every caller, then initialized; requests wait for it, 
     id: 1, method: 'initialize',
     params: { clientInfo: { name: 'crow', title: 'Crow', version: '0.0.0' }, capabilities: { experimentalApi: true } },
   }]);
-  peer.emit({ id: 1, result: initResult('0.170.1') });
+  peer.emit({ id: 1, result: initResult('0.178.1') });
   const result = await first;
-  assert.equal(result.codexVersion, '0.170.1');
-  assert.equal(client.codexVersion, '0.170.1');
+  assert.equal(result.codexVersion, '0.178.1');
+  assert.equal(client.codexVersion, '0.178.1');
   assert.equal(client.initialized, true);
   await settle();
   assert.deepEqual(peer.sent.map((f) => f.method), ['initialize', 'initialized', 'model/list']);
@@ -547,12 +547,12 @@ test('server requests: a result answers, a CodexRpcError its code, a throw -3260
     'A Codex item/permissions/requestApproval request handler failed: boom',
     "Codex app-server asked for mcpServer/elicitation/request, which Crow doesn't handle",
   ]);
-  // '*' answers what nothing else does, including a method Codex 0.166.0 doesn't list.
+  // '*' answers what nothing else does, including a method Codex 0.171.0 doesn't list.
   client.handleRequest('*', (params, { method }) => ({ handledBy: '*', method }));
   peer.emit({ id: 6, method: 'item/hologram/requestApproval', params: {} });
   await settle();
   assert.deepEqual(peer.sent.at(-1), { id: 6, result: { handledBy: '*', method: 'item/hologram/requestApproval' } });
-  assert.ok(warnings().includes("Codex app-server sent a request Codex 0.166.0 doesn't list: item/hologram/requestApproval"));
+  assert.ok(warnings().includes("Codex app-server sent a request Codex 0.171.0 doesn't list: item/hologram/requestApproval"));
 });
 
 test('server requests: 32 at a time; the 33rd gets -32001, and a finished one frees its slot', async () => {
@@ -630,7 +630,7 @@ test('tolerant decoding: an unknown method or enum value is delivered, and logge
   assert.deepEqual(completed, ['paused', 'paused', 'failed', 'failed', 'failed', 'completed']);
   assert.equal(all.length, 8);
   assert.deepEqual(warnings(), [
-    "Codex app-server sent a notification Codex 0.166.0 doesn't list: thread/hologram/updated",
+    "Codex app-server sent a notification Codex 0.171.0 doesn't list: thread/hologram/updated",
     'Codex app-server sent turn/completed with turn.status "paused", which isn\'t a TurnStatus Crow knows; passing it on',
     'Codex app-server sent turn/completed with turn.error.codexErrorInfo "hologramOverheated", which isn\'t a CodexErrorInfo Crow knows; passing it on',
     'Codex app-server sent turn/completed without turn.id',
@@ -714,6 +714,27 @@ test('exit: lines still in stdout when the process exits are read first; a pipe 
   assert.equal(error.exitCode, 0);
 });
 
+test('exited: retire() doesn\'t wait for the process, and `exited` says when it is gone', async () => {
+  const clock = fakeClock();
+  const peer = memoryPeer();
+  const { client } = memoryClient(peer, { clock });
+  await initialized(peer, client);
+  let status = 'alive';
+  client.exited.then((s) => { status = s; });
+  await client.retire('force stopped');
+  await settle();
+  assert.equal(status, 'alive', 'retired, not yet exited');
+  assert.deepEqual(peer.kills, ['SIGTERM']);
+  clock.advance(KILL_GRACE_MS);
+  assert.deepEqual(peer.kills, ['SIGTERM', 'SIGKILL']);
+  peer.exit(null, 'SIGKILL');
+  await settle();
+  assert.deepEqual(status, { code: null, signal: 'SIGKILL' });
+  // A client with no process has nothing to wait for.
+  const bare = createCodexAppServerClient({ stdin: new PassThrough(), stdout: new PassThrough() });
+  assert.equal(await bare.exited, null);
+});
+
 test('close(): pending requests fail as closed, stdin ends, and SIGTERM comes only if Codex outlives the grace', async () => {
   const clock = fakeClock();
   const peer = memoryPeer();
@@ -757,7 +778,7 @@ test('mock peer: initialize over a real process group, and requests answered', a
   assert.ok(Number.isInteger(client.pid));
   assert.ok(client.marker);
   const init = await client.initialize();
-  assert.equal(init.codexVersion, '0.166.0');
+  assert.equal(init.codexVersion, '0.171.0');
   assert.equal(init.platformFamily, 'unix');
   assert.deepEqual(await client.request('mock/echo', { a: 1 }), { params: { a: 1 } });
   const error = await caught(client.request('mock/nothing', {}));
@@ -906,7 +927,7 @@ test('replay initialize: the handshake, the account and the models', async () =>
   const { peer, client, warnings } = replayClient('initialize.ndjson');
   // A replay ignores the client's version.
   const init = await client.initialize({ clientInfo: { name: 'crow', title: 'Crow', version: '9.9.9' } });
-  assert.equal(init.codexVersion, '0.166.0');
+  assert.equal(init.codexVersion, '0.171.0');
   const account = await client.request('account/read', { refreshToken: false });
   assert.equal(account.account.type, 'chatgpt');
   const models = await client.request('model/list', {});
@@ -972,7 +993,7 @@ test('replay resolved-by-codex: an interrupted turn\'s approval is resolved by C
   assert.deepEqual(warnings(), []);
 });
 
-test('replay drift: what 0.166.0 doesn\'t list is logged once each, and the failed turn still closes', async () => {
+test('replay drift: what 0.171.0 doesn\'t list is logged once each, and the failed turn still closes', async () => {
   const { peer, client, warnings } = replayClient('drift.ndjson');
   const items = [];
   client.onNotification('item/started', (params) => items.push(params.item.type));
@@ -983,7 +1004,7 @@ test('replay drift: what 0.166.0 doesn\'t list is logged once each, and the fail
   assert.deepEqual(items, ['userMessage', 'hologram']);
   await finish(peer, client);
   assert.deepEqual(warnings(), [
-    "Codex app-server sent a notification Codex 0.166.0 doesn't list: thread/hologram/updated",
+    "Codex app-server sent a notification Codex 0.171.0 doesn't list: thread/hologram/updated",
     'Codex app-server sent item/started with item.type "hologram", which isn\'t a ThreadItem Crow knows; passing it on',
     'Codex app-server sent item/completed with item.type "hologram", which isn\'t a ThreadItem Crow knows; passing it on',
     'Codex app-server sent error with error.codexErrorInfo "hologramOverheated", which isn\'t a CodexErrorInfo Crow knows; passing it on',
@@ -1022,7 +1043,7 @@ test('replay peer as a process: the transcript plays over stdio in Codex\'s plac
   const file = fileURLToPath(new URL('initialize.ndjson', TRANSCRIPTS));
   const client = spawnCodexAppServer({ codexPath: process.execPath, args: [REPLAY_PEER, file, 'app-server'], cwd: os.tmpdir() });
   t.after(() => client.close({ graceMs: 500 }));
-  assert.equal((await client.initialize()).codexVersion, '0.166.0');
+  assert.equal((await client.initialize()).codexVersion, '0.171.0');
   await client.request('account/read', { refreshToken: false });
   await client.request('model/list', {});
   await client.close({ graceMs: 2000 });
@@ -1106,7 +1127,7 @@ test('recorder: recording a replayed Codex writes back the transcript it played'
     const workspace = mkdtempSync(path.join(dir, 'work-'));
     const records = await record({ codexPath: fakeCodex, scenario, workspace });
     const [header, ...entries] = records;
-    assert.equal(header.version, '0.166.0', scenario);
+    assert.equal(header.version, '0.171.0', scenario);
     assert.equal(header.metadata.source, 'record-codex-app-server');
     // Each direction in order. How the two interleave depends on how stdout is chunked.
     const played = transcript(`${scenario}.ndjson`).entries;

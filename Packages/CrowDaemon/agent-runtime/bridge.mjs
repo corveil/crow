@@ -474,11 +474,12 @@ const base64Length = (n) => 4 * Math.ceil(n / 3);
  * their path only, each with a note saying why.
  *
  * Returns `{text, images: [{block, name}], notes: [{path, name, reason, text}]}`,
- * or `{error}` for a malformed list.
+ * or `{error}` for a malformed list. `agent` names who gets the paths in a
+ * note: Claude, or Codex for codex-bridge.mjs.
  */
 export function attachmentContent(text, attachments, {
   readFile = readFileSync, fileSize = (p) => statSync(p).size, readHead = readFileHead,
-  budget = MESSAGE_IMAGE_BUDGET_BYTES,
+  budget = MESSAGE_IMAGE_BUDGET_BYTES, agent = 'Claude',
 } = {}) {
   if (!Array.isArray(attachments)) return { error: 'attachments must be an array of file paths' };
   const files = [];
@@ -491,7 +492,7 @@ export function attachmentContent(text, attachments, {
   const images = [];
   const notes = [];
   let used = 0;
-  const pathOnly = (f, reason, why) => notes.push({ path: f.path, name: f.name, reason, text: `${f.name} ${why}, so Claude gets its path only.` });
+  const pathOnly = (f, reason, why) => notes.push({ path: f.path, name: f.name, reason, text: `${f.name} ${why}, so ${agent} gets its path only.` });
   for (const f of files) {
     let bytes;
     try {

@@ -1,0 +1,169 @@
+[
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 1,
+    "at": "2026-12-22T03:46:08.906Z",
+    "type": "session.started",
+    "payload": {
+      "conversation_id": "01a29bdb-4720-7f22-8ffb-df99cf05ef23",
+      "harness": "codex",
+      "capabilities": {
+        "turns": {
+          "supports_interrupt": true,
+          "supports_active_steering": true,
+          "supports_queued_messages": true,
+          "terminal_status_quality": "strong"
+        },
+        "streaming": {
+          "streams_assistant_text": true,
+          "streams_reasoning": true
+        },
+        "tools": {
+          "exposes_tool_item_ids": true,
+          "emits_tool_started": true,
+          "emits_tool_completed": true,
+          "emits_tool_output": true
+        },
+        "approvals": {
+          "supports_command_approval": true,
+          "supports_file_read_approval": false,
+          "supports_file_change_approval": true,
+          "approval_callbacks_are_live_only": true
+        },
+        "planning": {
+          "emits_todo_list": true,
+          "supports_structured_questions": true,
+          "emits_proposed_plan": false
+        },
+        "subagents": {
+          "supports_subagents": true,
+          "emits_subagent_lifecycle": true
+        },
+        "input": {
+          "images_as_content_blocks": true
+        },
+        "checkpointing": {
+          "supported": false
+        },
+        "components": {
+          "supported": false
+        }
+      },
+      "model": "gpt-6.2-astra",
+      "permission_mode": "default",
+      "cwd": "/home/replay-user/work/acme-api",
+      "harness_version": "0.171.0"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 2,
+    "at": "2026-12-22T03:46:08.906Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:codex:01a29bdb-4720-7f22-8ffb-df99cf05ef23:0c0de000-1870-4000-8000-000000000080",
+      "turn_id": "turn:codex:01a29bdb-4750-7823-93d7-c7f419ac4e7c",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-22T03:46:08.796Z",
+      "text": "Refactor the router.",
+      "completed_at": "2026-12-22T03:46:08.906Z",
+      "delivery": "start"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
+    "at": "2026-12-22T03:46:08.906Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:codex:01a29bdb-4750-7823-93d7-c7f419ac4e7c",
+      "status": "running",
+      "user_item_id": "item:codex:01a29bdb-4720-7f22-8ffb-df99cf05ef23:0c0de000-1870-4000-8000-000000000080"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 4,
+    "at": "2026-12-22T03:46:08.982Z",
+    "type": "notice",
+    "payload": {
+      "level": "warning",
+      "code": "api_retry",
+      "text": "Codex is retrying the model request: stream disconnected before completion: Transport error: network error: error decoding response body",
+      "turn_id": "turn:codex:01a29bdb-4750-7823-93d7-c7f419ac4e7c",
+      "data": {
+        "code": "responseStreamDisconnected"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 5,
+    "at": "2026-12-22T03:46:09.202Z",
+    "type": "usage.updated",
+    "payload": {
+      "rate_limits": [
+        {
+          "window": "five_hour",
+          "status": "rejected",
+          "used_percent": 100,
+          "resets_at": "2026-12-22T06:03:09.000Z"
+        },
+        {
+          "window": "seven_day",
+          "status": "allowed",
+          "used_percent": 41,
+          "resets_at": "2026-12-26T06:03:09.000Z"
+        }
+      ],
+      "rate_limits_available": true,
+      "turn_id": "turn:codex:01a29bdb-4750-7823-93d7-c7f419ac4e7c"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
+    "at": "2026-12-22T03:46:09.202Z",
+    "type": "notice",
+    "payload": {
+      "level": "warning",
+      "code": "usage_limit",
+      "text": "Usage limit reached. It resets at 06:03 UTC.",
+      "turn_id": "turn:codex:01a29bdb-4750-7823-93d7-c7f419ac4e7c",
+      "data": {
+        "window": "five_hour",
+        "resets_at": "2026-12-22T06:03:09.000Z"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 7,
+    "at": "2026-12-22T03:46:09.202Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:codex:01a29bdb-4750-7823-93d7-c7f419ac4e7c",
+      "status": "failed",
+      "usage": {
+        "total_input_tokens": 0,
+        "output_tokens": 0
+      },
+      "duration_ms": 347,
+      "failure": {
+        "class": "usage_limit",
+        "message": "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 6:03 AM.",
+        "code": "usageLimitExceeded",
+        "retryable": false,
+        "reset_at": "2026-12-22T06:03:09.000Z"
+      }
+    }
+  }
+]
