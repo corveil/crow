@@ -282,7 +282,7 @@ func makeMachineDispatchHandlers(
                 let pickRequest = MachinePickRequest(
                     workspace: workspaceName, agent: params["agent"]?.stringValue,
                     mode: mode.flatMap(MachineDispatchMode.init(rawValue:)), hasPrompt: prompt != nil,
-                    promptBytes: prompt?.utf8.count)
+                    promptBytes: prompt?.utf8.count, ticketless: mode == "work" && prompt != nil)
                 var pickRows: [[String: Any]]?
                 var picked: MachineHostPicker.Resolution?
                 // The best machine was passed over only because Corveil

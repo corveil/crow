@@ -106,10 +106,11 @@ public enum MachineHost {
     }
 
     /// Total and available memory (crow#1832). macOS: the total from `sysctl
-    /// hw.memsize`; available is free, speculative and file-backed pages
-    /// (`host_statistics64(HOST_VM_INFO64)`), the memory the system can hand
-    /// out without swapping. Linux: `MemTotal` and `MemAvailable` from
-    /// `/proc/meminfo`. Nil when they can't be read.
+    /// hw.memsize`; available is the empty and file-backed pages, each
+    /// counted once (``HostResourceParsing/darwinAvailable(freeCount:speculativeCount:externalPageCount:pageSize:total:)``),
+    /// the memory the system can hand out without swapping. Linux:
+    /// `MemTotal` and `MemAvailable` from `/proc/meminfo`. Nil when they
+    /// can't be read.
     public static func memory() -> MemoryReading? {
         #if canImport(Darwin)
         var total: UInt64 = 0
@@ -123,8 +124,10 @@ public enum MachineHost {
             }
         }
         guard result == KERN_SUCCESS else { return nil }
-        let pages = UInt64(stats.free_count) + UInt64(stats.speculative_count) + UInt64(stats.external_page_count)
-        let available = min(total, pages * UInt64(max(0, sysconf(_SC_PAGESIZE))))
+        let available = HostResourceParsing.darwinAvailable(
+            freeCount: UInt64(stats.free_count), speculativeCount: UInt64(stats.speculative_count),
+            externalPageCount: UInt64(stats.external_page_count),
+            pageSize: UInt64(max(0, sysconf(_SC_PAGESIZE))), total: total)
         return MemoryReading(total: Int64(clamping: total), available: Int64(clamping: available))
         #else
         guard let text = try? String(contentsOfFile: "/proc/meminfo", encoding: .utf8) else { return nil }

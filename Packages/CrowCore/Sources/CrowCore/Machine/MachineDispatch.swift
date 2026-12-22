@@ -46,6 +46,50 @@ public enum MachineDispatchMode: String, Codable, Sendable, CaseIterable, Compar
     }
 }
 
+/// The agent a dispatched run names, checked against this machine: one rule
+/// for ``MachineDispatchPolicy`` when a run arrives (crow#1824), and for the
+/// picker before it pins a run to this machine (crow#1832). Whether the agent
+/// is installed is checked apart.
+public struct MachineDispatchAgents: Sendable, Equatable {
+    /// The opt-in's `--agents`. Empty: any agent installed here.
+    public var allowed: [String]
+    /// The agent `work-on-issue` starts here. A work or explore run on an
+    /// issue may name only it.
+    public var workAgent: String
+
+    public init(allowed: [String], workAgent: String) {
+        self.allowed = allowed
+        self.workAgent = workAgent
+    }
+
+    public enum Refusal: Sendable, Equatable {
+        /// Not on the opt-in's `--agents` list.
+        case notAllowed
+        /// A review run names an agent: `start-review` picks the review's
+        /// agent itself.
+        case reviewNamesAgent
+        /// A work or explore run names an agent other than the one this
+        /// machine starts for it (Claude Code for ticketless work).
+        case notStartedHere(String)
+    }
+
+    /// Why a run of `mode` naming `agent` is refused here, or nil.
+    /// `ticketless`: a work run with a prompt in place of an issue.
+    public func refusal(agent: String, mode: MachineDispatchMode, ticketless: Bool) -> Refusal? {
+        guard allowed.isEmpty || allowed.contains(agent) else { return .notAllowed }
+        switch mode {
+        case .manager: return nil
+        case .review: return .reviewNamesAgent
+        case .work, .explore:
+            // `work-on-issue` starts the agent the machine is configured
+            // for, and `spawn-child` starts Claude Code; a run can't pick
+            // another.
+            let configured = mode == .work && ticketless ? AgentKind.claudeCode.rawValue : workAgent
+            return agent == configured ? nil : .notStartedHere(configured)
+        }
+    }
+}
+
 /// This machine's dispatch opt-in (crow#1824), as `crow machine dispatch
 /// enable` writes it into `machine.json`.
 ///

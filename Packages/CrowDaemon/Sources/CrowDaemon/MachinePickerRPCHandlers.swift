@@ -228,10 +228,15 @@ final class MachineHostPicker: @unchecked Sendable {
     func thisMachine(route: MachineCandidate.Route, config: AppConfig) -> MachineCandidate {
         let record = identity.current()
         var dispatch: MachineHeartbeatBody.Capabilities.Dispatch?
+        var agents: MachineDispatchAgents?
         if route == .dispatch {
             let idle = MachineDispatchService.idleReason(config: config, settings: record.dispatch) != nil
             dispatch = idle ? .init(enabled: false, workspaces: [], kinds: [])
                 : (record.dispatch?.advert ?? .init(enabled: false, workspaces: [], kinds: []))
+            // The advert leaves the agents out, but they are this machine's
+            // own: the scorer applies the rule the policy will (crow#1832).
+            agents = MachineDispatchAgents(
+                allowed: record.dispatch?.agents ?? [], workAgent: config.agentKind(for: .work).rawValue)
         }
         return MachineCandidate(
             machineUID: record.machineID,
@@ -240,7 +245,8 @@ final class MachineHostPicker: @unchecked Sendable {
             alwaysOn: record.alwaysOn ?? defaultAlwaysOn(),
             weight: record.weight(for: record.machineID),
             resources: sampler?.sample(),
-            workspaces: config.workspaces.map(\.name), agentKinds: agentKinds(), dispatch: dispatch)
+            workspaces: config.workspaces.map(\.name), agentKinds: agentKinds(), dispatch: dispatch,
+            dispatchAgents: agents)
     }
 
     /// Another machine, from its `GET /api/crow/machines` row. Nil without a

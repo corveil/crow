@@ -161,14 +161,15 @@ struct MachinePickerDaemonTests {
         return row
     }
 
-    /// Opt this machine in to dispatch for every kind of session in Acme.
-    func optIn(_ f: Fixture) throws {
+    /// Opt this machine in to dispatch for every kind of session in Acme,
+    /// for `agents` only (empty: any installed).
+    func optIn(_ f: Fixture, agents: [String] = []) throws {
         var config = f.config.value
         try ExperimentFlags.startTrial(.machinesDispatch, now: Date(), in: &config)
         try ExperimentFlags.startTrial(.machinesIdentity, now: Date(), in: &config)
         f.config.value = config
         _ = try f.identity.setDispatch(MachineDispatchSettings(
-            enabled: true, workspaces: ["Acme"], kinds: [.manager, .work, .explore, .review]))
+            enabled: true, workspaces: ["Acme"], kinds: [.manager, .work, .explore, .review], agents: agents))
     }
 
     static func machines(_ rows: [[String: Any]]) -> String {
@@ -815,6 +816,41 @@ struct MachinePickerDaemonTests {
         let warning = out["warning"]?.stringValue ?? ""
         #expect(warning.contains("Mini may rank best (it sends no fresh load sample"), "\(warning)")
         #expect(warning.contains("laptop (this machine) included") == senderOptedIn, "\(warning)")
+    }
+
+    @Test func dispatchAutoDoesntPinARunToThisMachineWhenItsOwnOptInRefusesTheAgent() async throws {
+        // This machine is idle and opted in, but for Claude Code only
+        // (`--agents claude-code`); the confirmed Mini has Codex, at 60% CPU.
+        let f = try fixture(cpu: 0.0)
+        try optIn(f, agents: ["claude-code"])
+        let rows = Self.machines([
+            Self.row(f.me, label: "laptop", cpu: 0.0), Self.row(agents: ["codex"], cpu: 0.6),
+        ])
+        // The listing scores this machine as dispatch does for work, explore
+        // and review (`--mode manager` is a Manager started here).
+        f.transport.script([.status(200, rows)])
+        let list = try await f.handlers["machines-list"]!([
+            "workspace": .string("Acme"), "mode": .string("work"), "agent": .string("codex"),
+        ])
+        let here = (list["machines"]?.arrayValue ?? []).compactMap(\.objectValue).first { $0["this_machine"] == .bool(true) }
+        #expect(here?["skip"] == .string("agent_refused"))
+        #expect(here?["skip_text"] == .string("dispatch refuses this agent"))
+        #expect(list["auto"]?.objectValue?["label"] == .string("Mini"))
+
+        f.transport.script([.status(200, rows), .status(201, Self.queued)])
+        let out = try await f.handlers["dispatch-send"]!([
+            "workspace": .string("Acme"), "prompt": .string("Triage the inbox"), "agent": .string("codex"),
+        ])
+        #expect(try f.body(f.transport.requests.last)["target"] as? String == Self.miniUID)
+        #expect(out["host"]?.objectValue?["label"] == .string("Mini"))
+        #expect(f.picks().last?.candidates.first { $0.thisMachine }?.skip == "agent_refused")
+
+        // Claude Code, which this machine takes, still goes to the idle one.
+        f.transport.script([.status(200, rows), .status(201, Self.queued)])
+        _ = try await f.handlers["dispatch-send"]!([
+            "workspace": .string("Acme"), "prompt": .string("Triage the inbox"), "agent": .string("claude-code"),
+        ])
+        #expect(try f.body(f.transport.requests.last)["target"] as? String == f.me)
     }
 
     // MARK: crow dispatch --host auto

@@ -201,12 +201,13 @@ enum MachineDispatchPolicy {
             guard context.installedAgents.contains(agent) else {
                 return .refuse(check: "agent", reason: "agent \(clip(agent)) isn't installed on this machine")
             }
-            guard settings.agents.isEmpty || settings.agents.contains(agent) else {
+            // The same rule the picker applies to this machine (crow#1832).
+            let rule = MachineDispatchAgents(
+                allowed: settings.agents, workAgent: context.config.agentKind(for: .work).rawValue)
+            switch rule.refusal(agent: agent, mode: mode, ticketless: ticketless) {
+            case .notAllowed?:
                 return .refuse(check: "agent", reason: "this machine doesn't take dispatched sessions for agent \(clip(agent))")
-            }
-            if mode == .manager {
-                plan.agent = agent
-            } else if mode == .review {
+            case .reviewNamesAgent?:
                 // `start-review` picks the review's agent itself: the
                 // machine's review agent, or with cross-model review the
                 // other model family from the pull request's work session,
@@ -215,18 +216,12 @@ enum MachineDispatchPolicy {
                 // so no org's config refuses another org's run or shows in
                 // its reason.
                 return .refuse(check: "agent", reason: Self.reviewAgentReason)
-            } else {
-                // `work-on-issue` starts the agent the machine is configured
-                // for, and `spawn-child` starts Claude Code; a run can't pick
-                // another.
-                let configured = ticketless
-                    ? AgentKind.claudeCode.rawValue
-                    : context.config.agentKind(for: .work).rawValue
-                guard agent == configured else {
-                    return .refuse(check: "agent", reason:
-                        "this machine starts \(ticketless ? "ticketless " : "")\(mode.rawValue) sessions with "
-                            + "\(configured); only a manager run can name its agent")
-                }
+            case .notStartedHere(let configured)?:
+                return .refuse(check: "agent", reason:
+                    "this machine starts \(ticketless ? "ticketless " : "")\(mode.rawValue) sessions with "
+                        + "\(configured); only a manager run can name its agent")
+            case nil:
+                if mode == .manager { plan.agent = agent }
             }
         }
 

@@ -328,7 +328,8 @@ crow machines picks --days 7                         # each machine's share of t
 **What it reads.** While the flag is on, each heartbeat carries this
 machine's `resources`: its cores, the CPU averaged over the last minute,
 total and available memory, and when they were sampled (`host_statistics`
-and `sysctl` on macOS, `/proc` on Linux). The heartbeat also says whether the
+and `sysctl` on macOS, `/proc` on Linux). On macOS, available memory is the
+empty pages plus the file-backed ones, each page counted once. The heartbeat also says whether the
 machine stays up: by default one with no battery does, and `crow machine set
 --always-on` overrides that. With the flag off, the heartbeat carries no
 `resources`.
@@ -336,7 +337,12 @@ machine stays up: by default one with no battery does, and `crow machine set
 **How it scores.** The candidates are this machine, scored from a sample
 taken there and then, and each machine the workspace's gateway lists that is
 online, advertises the workspace (and the agent, when one is named), and
-hasn't turned dispatch off. A machine is passed over when its sample is more
+hasn't turned dispatch off. When `crow dispatch` would send the run to this
+machine, it is checked against the same agent rule the run meets when it
+arrives (`agent_refused`): an agent outside its `--agents` list, a review
+run that names an agent, or a work run naming another agent than the one
+this machine starts. Another machine's agent list isn't reported, so it is
+checked where the run lands. A machine is passed over when its sample is more
 than 90 s old or more than 5 s in the future, its CPU is 95% or more, 5% or
 less of its memory is free, or its weight is Manual only. A sample's age
 counts from the earlier of its own stamp and Corveil's receipt of its

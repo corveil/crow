@@ -223,6 +223,10 @@ public struct MachineCandidate: Sendable, Equatable {
     /// to it would wait unclaimed: Automatic passes over an unknown one
     /// (``MachineSkip/dispatchUnconfirmed``), and you can still pick it.
     public var dispatch: MachineHeartbeatBody.Capabilities.Dispatch?
+    /// The agent rule its dispatch applies to a run (``MachineDispatchAgents``).
+    /// Only this machine knows its own: the heartbeat leaves the agent list
+    /// out. Nil: not known here, checked where the run lands.
+    public var dispatchAgents: MachineDispatchAgents?
     /// When Corveil last heard from it, by Corveil's clock. A sample can't be
     /// newer than the heartbeat that carried it, so this bounds a sample
     /// stamped by a clock that runs ahead. Nil for this machine.
@@ -232,7 +236,8 @@ public struct MachineCandidate: Sendable, Equatable {
         machineUID: String, label: String, isThisMachine: Bool = false, route: Route = .dispatch,
         online: Bool = true, alwaysOn: Bool = false, weight: MachineWeight = .normal,
         resources: HostResources? = nil, workspaces: [String] = [], agentKinds: [String] = [],
-        dispatch: MachineHeartbeatBody.Capabilities.Dispatch? = nil, lastSeenAt: Date? = nil
+        dispatch: MachineHeartbeatBody.Capabilities.Dispatch? = nil,
+        dispatchAgents: MachineDispatchAgents? = nil, lastSeenAt: Date? = nil
     ) {
         self.machineUID = machineUID
         self.label = label
@@ -245,6 +250,7 @@ public struct MachineCandidate: Sendable, Equatable {
         self.workspaces = workspaces
         self.agentKinds = agentKinds
         self.dispatch = dispatch
+        self.dispatchAgents = dispatchAgents
         self.lastSeenAt = lastSeenAt
     }
 }
@@ -264,16 +270,19 @@ public struct MachinePickRequest: Sendable, Equatable {
     /// The first message's size in UTF-8 bytes, when known. Corveil's
     /// dispatch takes up to ``MachinePicker/dispatchPromptMaxBytes``.
     public var promptBytes: Int?
+    /// A work session from a prompt, with no issue: Claude Code starts it.
+    public var ticketless: Bool
 
     public init(
         workspace: String? = nil, agent: String? = nil, mode: MachineDispatchMode? = nil, hasPrompt: Bool = true,
-        promptBytes: Int? = nil
+        promptBytes: Int? = nil, ticketless: Bool = false
     ) {
         self.workspace = workspace
         self.agent = agent
         self.mode = mode
         self.hasPrompt = hasPrompt
         self.promptBytes = promptBytes
+        self.ticketless = ticketless
     }
 }
 
@@ -283,6 +292,10 @@ public enum MachineSkip: String, Sendable, Equatable, CaseIterable {
     case workspaceMissing = "workspace_missing"
     case agentMissing = "agent_missing"
     case dispatchOff = "dispatch_off"
+    /// Its dispatch refuses the run's agent: not on its `--agents` list, or
+    /// not the agent it starts for the mode (``MachineDispatchAgents``). Only
+    /// this machine's own rule is known.
+    case agentRefused = "agent_refused"
     case needsPrompt = "needs_prompt"
     /// A first message over Corveil's dispatch limit.
     case promptTooLong = "prompt_too_long"
@@ -309,8 +322,8 @@ public enum MachineSkip: String, Sendable, Equatable, CaseIterable {
     /// doesn't report is still yours to pick.
     public var blocksManualPick: Bool {
         switch self {
-        case .offline, .workspaceMissing, .agentMissing, .dispatchOff, .needsPrompt, .promptTooLong, .busy,
-             .lowMemory:
+        case .offline, .workspaceMissing, .agentMissing, .dispatchOff, .agentRefused, .needsPrompt, .promptTooLong,
+             .busy, .lowMemory:
             return true
         case .manualOnly, .dispatchUnconfirmed, .noSample, .staleSample, .futureSample: return false
         }
@@ -323,6 +336,7 @@ public enum MachineSkip: String, Sendable, Equatable, CaseIterable {
         case .workspaceMissing: return "workspace missing"
         case .agentMissing: return "agent not installed"
         case .dispatchOff: return "dispatch off"
+        case .agentRefused: return "dispatch refuses this agent"
         case .needsPrompt: return "needs a first message"
         case .promptTooLong: return "first message over 16 KB"
         case .busy: return "over 95% CPU"
@@ -457,6 +471,10 @@ public enum MachinePicker {
             if !d.enabled { return .dispatchOff }
             if let ws = request.workspace, !contains(d.workspaces, ws) { return .dispatchOff }
             if let mode = request.mode, !contains(d.kinds, mode.rawValue) { return .dispatchOff }
+            if let agent = request.agent, let mode = request.mode, let rule = c.dispatchAgents,
+               rule.refusal(agent: agent, mode: mode, ticketless: request.ticketless) != nil {
+                return .agentRefused
+            }
         }
         if request.mode == .manager, !request.hasPrompt { return .needsPrompt }
         if let bytes = request.promptBytes, bytes > dispatchPromptMaxBytes { return .promptTooLong }

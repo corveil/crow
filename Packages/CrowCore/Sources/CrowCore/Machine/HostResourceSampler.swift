@@ -31,7 +31,8 @@ public struct MemoryReading: Sendable, Equatable {
     }
 }
 
-/// Parsing Linux's `/proc` files, and the CPU share between two readings.
+/// Parsing Linux's `/proc` files, macOS's page counts, and the CPU share
+/// between two readings.
 public enum HostResourceParsing {
     /// The aggregate `cpu` line of `/proc/stat`: `user nice system idle iowait
     /// irq softirq steal guest guest_nice`. Idle is `idle + iowait`; `guest`
@@ -62,6 +63,22 @@ public enum HostResourceParsing {
         let available = kB["MemAvailable"]
             ?? ((kB["MemFree"] ?? 0) + (kB["Buffers"] ?? 0) + (kB["Cached"] ?? 0))
         return MemoryReading(total: total * 1024, available: min(total, max(0, available)) * 1024)
+    }
+
+    /// macOS's available memory, in bytes, from `host_statistics64(HOST_VM_INFO64)`'s
+    /// page counts: pages that hold nothing, plus file-backed pages, which the
+    /// system can drop without swapping. Each page counts once. `free_count`
+    /// already includes the speculative pages (`mach/vm_statistics.h` says
+    /// so), and they are file-backed too, inside `external_page_count`
+    /// (active + inactive + speculative is external + internal). So the
+    /// speculative pages come out of the free ones, and are counted with the
+    /// file-backed. At most `total`.
+    public static func darwinAvailable(
+        freeCount: UInt64, speculativeCount: UInt64, externalPageCount: UInt64, pageSize: UInt64, total: UInt64
+    ) -> UInt64 {
+        let empty = freeCount - min(freeCount, speculativeCount)
+        let (bytes, overflow) = (empty + externalPageCount).multipliedReportingOverflow(by: pageSize)
+        return overflow ? total : min(total, bytes)
     }
 
     /// The busy share of the time between two readings, 0 to 1. Nil when no

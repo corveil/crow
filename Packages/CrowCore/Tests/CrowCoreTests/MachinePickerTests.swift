@@ -236,6 +236,59 @@ struct MachinePickerTests {
         #expect(MachinePicker.evaluate(manual, for: request, now: now).skip == .manualOnly)
     }
 
+    @Test func dispatchsAgentRuleIsTheOnePlaceItIsDecided() {
+        let any = MachineDispatchAgents(allowed: [], workAgent: "claude-code")
+        let onlyClaude = MachineDispatchAgents(allowed: ["claude-code"], workAgent: "claude-code")
+        // A manager run may name any agent the list lets in.
+        #expect(any.refusal(agent: "codex", mode: .manager, ticketless: false) == nil)
+        #expect(onlyClaude.refusal(agent: "codex", mode: .manager, ticketless: false) == .notAllowed)
+        #expect(onlyClaude.refusal(agent: "claude-code", mode: .manager, ticketless: false) == nil)
+        // start-review picks a review's agent itself.
+        #expect(any.refusal(agent: "claude-code", mode: .review, ticketless: false) == .reviewNamesAgent)
+        // Work and explore take only the agent started here for them.
+        #expect(any.refusal(agent: "claude-code", mode: .work, ticketless: false) == nil)
+        #expect(any.refusal(agent: "codex", mode: .explore, ticketless: false) == .notStartedHere("claude-code"))
+        let codexWork = MachineDispatchAgents(allowed: [], workAgent: "codex")
+        #expect(codexWork.refusal(agent: "codex", mode: .work, ticketless: false) == nil)
+        // Ticketless work is Claude Code's, whatever the work agent.
+        #expect(codexWork.refusal(agent: "codex", mode: .work, ticketless: true) == .notStartedHere("claude-code"))
+        #expect(codexWork.refusal(agent: "claude-code", mode: .work, ticketless: true) == nil)
+        // The list comes first.
+        #expect(MachineDispatchAgents(allowed: ["codex"], workAgent: "claude-code")
+            .refusal(agent: "claude-code", mode: .work, ticketless: false) == .notAllowed)
+    }
+
+    @Test func thisMachineIsntPickedForARunItsOwnDispatchRefusesByAgent() {
+        // This machine is idle and takes dispatch, but only for Claude Code;
+        // the Mini is busier and has Codex.
+        var here = remote("laptop", resources: sample(cpu: 0.0))
+        here.isThisMachine = true
+        here.agentKinds = ["claude-code", "codex"]
+        here.dispatchAgents = MachineDispatchAgents(allowed: ["claude-code"], workAgent: "claude-code")
+        var mini = remote(resources: sample(cpu: 0.6))
+        mini.agentKinds = ["codex"]
+        let codex = MachinePickRequest(workspace: "Crow", agent: "codex", mode: .manager)
+        let p = pick([here, mini], codex)
+        #expect(p.evaluations[0].skip == .agentRefused)
+        #expect(!p.evaluations[0].pickable)
+        #expect(p.chosen?.candidate.label == "mini")
+        // Allowed, it wins on load as before.
+        #expect(pick([here, mini], .init(workspace: "Crow", agent: "claude-code", mode: .manager))
+            .chosen?.candidate.label == "laptop")
+        // Work names only the agent started here; ticketless work, Claude Code.
+        here.dispatchAgents = MachineDispatchAgents(allowed: [], workAgent: "codex")
+        #expect(MachinePicker.evaluate(here, for: .init(workspace: "Crow", agent: "codex", mode: .work), now: now)
+            .skip == nil)
+        #expect(MachinePicker.evaluate(
+            here, for: .init(workspace: "Crow", agent: "codex", mode: .work, ticketless: true), now: now)
+            .skip == .agentRefused)
+        // No agent named: nothing to refuse. A rule not known here: not checked.
+        #expect(MachinePicker.evaluate(here, for: .init(workspace: "Crow", mode: .review), now: now).skip == nil)
+        here.dispatchAgents = nil
+        #expect(MachinePicker.evaluate(here, for: .init(workspace: "Crow", agent: "codex", mode: .review), now: now)
+            .skip == nil)
+    }
+
     @Test func anUnconfirmedMachineWithNoSampleMightRankFirst() {
         // Its own machines.picker is off (or it runs an older Crow), so it
         // sends no load; Corveil doesn't report its opt-in either.
@@ -447,6 +500,29 @@ struct MachinePickerTests {
         let old = "MemTotal: 1000 kB\nMemFree: 100 kB\nBuffers: 50 kB\nCached: 200 kB\n"
         #expect(HostResourceParsing.meminfo(old) == MemoryReading(total: 1000 * 1024, available: 350 * 1024))
         #expect(HostResourceParsing.meminfo("MemFree: 1 kB\n") == nil)
+    }
+
+    @Test func macOSAvailableMemoryCountsEachPageOnce() {
+        // A real reading from a 64 GB Mac (16 KB pages). Its 15,230
+        // speculative pages are inside free_count and inside
+        // external_page_count: active + inactive + speculative was 3,438,849
+        // pages, and so was external + internal.
+        let page: UInt64 = 16384
+        let total: UInt64 = 4_194_304 * page
+        let available = HostResourceParsing.darwinAvailable(
+            freeCount: 111_720, speculativeCount: 15_230, externalPageCount: 1_628_482, pageSize: page, total: total)
+        #expect(available == (111_720 - 15_230 + 1_628_482) * page)
+        // Adding the speculative pages to free_count + external, as the first
+        // version did, counted them three times.
+        #expect(available < (111_720 + 15_230 + 1_628_482) * page)
+        // Counters read a moment apart can disagree: never below zero empty pages.
+        #expect(HostResourceParsing.darwinAvailable(
+            freeCount: 10, speculativeCount: 12, externalPageCount: 100, pageSize: page, total: total) == 100 * page)
+        // Never over the total, and no overflow.
+        #expect(HostResourceParsing.darwinAvailable(
+            freeCount: 5_000_000, speculativeCount: 0, externalPageCount: 0, pageSize: page, total: total) == total)
+        #expect(HostResourceParsing.darwinAvailable(
+            freeCount: .max / 2, speculativeCount: 0, externalPageCount: 0, pageSize: page, total: total) == total)
     }
 
     @Test func utilizationIsTheBusyShareBetweenTwoReadings() {
