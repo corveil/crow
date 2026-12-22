@@ -257,7 +257,11 @@ st=$(q status)
 check "no gate answer: an unreviewed PR waits, as before" "review decision is " "$(pr 16 '.reasons | join(",")')"
 echo '{"autonomy_enabled": false, "review": {"pass": true, "rule": "merge-without-review", "reasons": []}}' > "$FIX/merge-gate-16.json"
 st=$(q status)
-check "session.autonomy off: the gate's answer doesn't apply" "false" "$(pr 16 .ready)"
+check "session.autonomy off, a merge-without-review repo: ready without an approval (crow#1909)" "true" "$(pr 16 .ready)"
+echo '{"autonomy_enabled": false, "review": {"pass": false, "rule": "merge-without-review+self-review",
+       "reasons": ["the self-review (crow/review) of its head is still running"]}}' > "$FIX/merge-gate-16.json"
+st=$(q status)
+check "session.autonomy off: the gate says what holds it" "the self-review (crow/review) of its head is still running" "$(pr 16 '.reasons | join(",")')"
 echo '{"autonomy_enabled": true, "review": {"pass": true, "rule": "merge-without-review", "reasons": []}}' > "$FIX/merge-gate-16.json"
 st=$(q status)
 check "session.autonomy on, a merge-without-review repo: ready without an approval" "true" "$(pr 16 .ready)"

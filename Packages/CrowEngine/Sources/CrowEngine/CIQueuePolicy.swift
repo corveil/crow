@@ -101,9 +101,9 @@ public struct CIQueuePR: Sendable, Equatable {
     public var reviewsFetched: Bool
     public var selfReviewState: SelfReviewState
     /// The review rule the queue applies to this PR: `reviewDecision ==
-    /// APPROVED` unless the controller sets the repo's merge-without-review
-    /// rule, which it does while `session.autonomy` is on for the PR's
-    /// session (crow#1817). Policy, not a fact read from GitHub.
+    /// APPROVED` until the controller sets the repo's own rule, from its
+    /// merge-without-review and self-review lists (crow#1817, crow#1909).
+    /// Policy, not a fact read from GitHub.
     public var gate: MergeGateRules = .approvedOnly
 
     public init(

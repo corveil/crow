@@ -32,8 +32,7 @@ extension IssueTracker {
     }
 
     /// The merge gate's review rules for a PR of `sessionID` in `repoSlug`:
-    /// with the flag on for the session, the repo's merge-without-review and
-    /// self-review lists; with it off, `approval` alone, as before crow#1817.
+    /// see ``MergeGateRules/forSession(_:repoSlug:approval:appState:config:)``.
     /// Merge PR passes `.board`, the CI queue `.decision`.
     public func mergeGateRules(sessionID: UUID?, repoSlug: String, approval: MergeGateApproval) -> MergeGateRules {
         .forSession(
@@ -102,11 +101,10 @@ extension IssueTracker {
     /// `crow merge-gate --pr <url>`: whether Crow's automation may merge the
     /// PR now, and why not. Reads the PR fresh and writes nothing.
     ///
-    /// The rules are the watcher's. It reads the repo's merge-without-review
-    /// and self-review lists for a repo with GitHub's auto-merge off (its
-    /// direct merge) and, with `session.autonomy` on, for every repo (a
-    /// full-send session's merge is held on this gate). It also reads them
-    /// for a self-review repo whose workspace holds merges (crow#1896). The
+    /// The review rule always reads the repo's merge-without-review and
+    /// self-review lists, whatever `session.autonomy` and GitHub's auto-merge
+    /// setting say: the CI queue reads them on every repo (crow#1909), and
+    /// `queue.sh` asks this verb, so both queues give one answer. The
     /// `crow:merge` label is required, and a full-stop session's PR never passes. A
     /// full-send session's PR counts an approving latest review as the
     /// watcher's hold does (``MergeGateApproval/forMode(_:otherwise:)``).
@@ -136,9 +134,7 @@ extension IssueTracker {
         // A full-send session's merge is held on the unattended approval
         // rule, so the verb that session is told to read uses it too.
         let approval = MergeGateApproval.forMode(resolution?.mode, otherwise: .decision)
-        let rules = flagOn || snapshot.repoAutoMergeAllowed == false
-            || (config?.holdsMergeForSelfReview(repoSlug: slug) ?? false)
-            ? MergeGateRules.forRepo(slug, config: config, approval: approval) : .approvedOnly
+        let rules = MergeGateRules.forRepo(slug, config: config, approval: approval)
         let facts = MergeGateFacts(snapshot)
         let verdict = MergeGate.evaluate(
             facts, rules: rules, requireMergeLabel: true, fullStop: resolution?.mode == .stop)
@@ -273,11 +269,16 @@ extension IssueTracker {
 }
 
 extension MergeGateRules {
-    /// The review rules for a PR of `sessionID` in `repoSlug` (crow#1817):
-    /// with `session.autonomy` on for the session (globally, when there is
-    /// none), the repo's merge-without-review and self-review lists; with it
-    /// off, `approval` alone, exactly as before. Merge PR passes `.board`, the
-    /// CI queue `.decision`. A full-send session's PR gets `.unattended`
+    /// The review rules for a PR of `sessionID` in `repoSlug` (crow#1817).
+    /// Merge PR passes `.board`, the CI queue `.decision`.
+    ///
+    /// The CI queue always follows the repo's merge-without-review and
+    /// self-review lists (crow#1909): GitHub leaves the review decision empty
+    /// on a self-reviewed PR, so without them the queue could never run one.
+    /// Merge PR follows them only with `session.autonomy` on for the session
+    /// (globally, when there is none); with it off it keeps `.board` alone.
+    ///
+    /// A full-send session's PR gets `.unattended`
     /// instead of `.decision`, the rule its merge is held on, while Merge PR
     /// keeps `.board`, since a person presses it
     /// (``MergeGateApproval/forMode(_:otherwise:)``).
@@ -286,9 +287,11 @@ extension MergeGateRules {
         _ sessionID: UUID?, repoSlug: String, approval: MergeGateApproval, appState: AppState, config: AppConfig?
     ) -> MergeGateRules {
         let session = sessionID.flatMap { id in appState.sessions.first { $0.id == id } }
-        guard let config, ExperimentFlags.isOn(.sessionAutonomy, session: session, in: config) else {
+        guard let config,
+              approval != .board || ExperimentFlags.isOn(.sessionAutonomy, session: session, in: config) else {
             return MergeGateRules(approval: approval)
         }
+        // Nil with the flag off, so no merge mode applies then.
         let mode: SessionAutonomy? = session.flatMap { found in
             SessionAutonomy.resolve(
                 session: found, links: appState.links(for: found.id),

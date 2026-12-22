@@ -8,11 +8,12 @@ import CrowProvider
 // the rule lived in three places that each restated it: the auto-merge
 // watcher's direct-merge gates (`AutoMergePolicy`), the operator's Merge PR
 // action (`ManualMergePolicy`) and the CI queue's readiness (`CIQueuePolicy`).
-// They now all ask the review half here, each with its own `MergeGateRules`,
-// so with the `session.autonomy` trial flag off every caller keeps its old
-// answer. With it on, Merge PR and the CI queue follow the watcher's
-// merge-without-review rule too. `crow merge-gate --pr <url>` prints the whole
-// gate, and the watcher holds a full-send session's merge on it.
+// They now all ask the review half here, each with its own `MergeGateRules`.
+// The CI queue follows the watcher's merge-without-review and self-review
+// lists (crow#1909); Merge PR does so only with the `session.autonomy` trial
+// flag on, and keeps its old answer with it off. `crow merge-gate --pr <url>`
+// prints the whole gate, and the watcher holds a full-send session's merge on
+// it.
 //
 // Pure: facts in, reasons out. Callers read the PR and the repo's lists.
 

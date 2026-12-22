@@ -60,7 +60,7 @@ extension ExperimentSpec {
     public static let sessionAutonomy = ExperimentSpec(
         key: "session.autonomy",
         summary: "Give each session a full-send or full-stop merge mode, enforced by crowd against one "
-            + "shared merge gate; Merge PR and the CI queue follow the watcher's merge-without-review rule.",
+            + "shared merge gate; Merge PR follows the watcher's merge-without-review rule.",
         owner: "dgershman",
         metric: "Full-send PRs that merged without the operator reopening the session or reverting, and "
             + "full-stop sessions with no automated merge (target: all of them).",

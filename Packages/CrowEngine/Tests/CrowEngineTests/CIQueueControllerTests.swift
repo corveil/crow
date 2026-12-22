@@ -172,6 +172,49 @@ struct CIQueueControllerTests {
         #expect(f.gh.writes == ["add 12"], "the holder runs; nothing else is labeled")
     }
 
+    /// crow#1909: `session.autonomy` off, a repo on both lists, an empty
+    /// review decision and the red `CI Gate` every unlabeled PR has.
+    @Test func aPassingSelfReviewIsReadyWithTheAutonomyFlagOff() async throws {
+        let listed = AppConfig(workspaces: [WorkspaceInfo(
+            name: "w", mergeWithoutReviewRepos: ["o/r"], selfReviewRepos: ["o/r"])])
+        func run(
+            _ config: AppConfig, _ change: (inout CIQueuePR) -> Void = { _ in }
+        ) async throws -> (writes: [String], reasons: [String]) {
+            var pr = Self.pr(12, review: "")
+            pr.checksState = "FAILURE"
+            pr.reviewsFetched = true
+            pr.selfReviewState = .passing
+            change(&pr)
+            let f = fixture([12], prs: [pr])
+            let appState = f.appState
+            f.controller.mergeGateRulesProvider = { id, repo in
+                .forSession(id, repoSlug: repo, approval: .decision, appState: appState, config: config)
+            }
+            await f.controller.tick()
+            pr.gate = MergeGateRules.forSession(
+                appState.sessions[0].id, repoSlug: "o/r", approval: .decision, appState: appState, config: config)
+            return (f.gh.writes, pr.reasons)
+        }
+
+        let passed = try await run(listed)
+        #expect(passed.reasons.isEmpty)
+        #expect(passed.writes == ["add 12"])
+
+        for state in [SelfReviewState.missing, .pending, .failing] {
+            let held = try await run(listed) { $0.selfReviewState = state }
+            #expect(held.writes.isEmpty)
+            #expect(held.reasons.count == 1 && held.reasons[0].contains("crow/review"), "\(held.reasons)")
+        }
+
+        #expect(try await run(listed) { $0.latestReviewStates = ["CHANGES_REQUESTED"] }.writes.isEmpty)
+        #expect(try await run(listed) { $0.review = "CHANGES_REQUESTED" }.writes.isEmpty)
+        #expect(try await run(listed) { $0.hasPendingReviewRequest = true }.writes.isEmpty)
+
+        let unlisted = try await run(AppConfig(workspaces: [WorkspaceInfo(name: "w")]))
+        #expect(unlisted.writes.isEmpty)
+        #expect(unlisted.reasons.count == 1 && unlisted.reasons[0].hasPrefix("review decision is"))
+    }
+
     @Test func advanceUpdatesABehindBranchFirst() async throws {
         let f = fixture([12, 16])
         f.gh.behind["h12"] = 2

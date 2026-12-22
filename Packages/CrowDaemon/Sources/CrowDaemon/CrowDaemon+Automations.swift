@@ -229,8 +229,8 @@ extension CrowDaemon {
             store: CIQueueControlsStore(devRoot: devRoot),
             enabledProvider: { config()?.ciQueue.enabled ?? false })
         controller.autoMergeWatcherEnabledProvider = { config()?.autoMergeWatcherEnabled ?? false }
-        // crow#1817: with `session.autonomy` on for a PR's session, the queue
-        // follows the watcher's merge-without-review rule.
+        // The queue follows the repo's merge-without-review and self-review
+        // lists, with `session.autonomy` on or off (crow#1909).
         controller.mergeGateRulesProvider = { sessionID, repo in
             .forSession(sessionID, repoSlug: repo, approval: .decision, appState: appState, config: config())
         }
