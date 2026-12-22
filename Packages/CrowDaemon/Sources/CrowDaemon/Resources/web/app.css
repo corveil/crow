@@ -2820,9 +2820,10 @@ select.text-prompt-input { cursor: pointer; }
 .quick-spawn .text-prompt-btn:disabled { opacity: 0.5; cursor: default; }
 .qs-note[hidden], .qs-error[hidden] { display: none; }
 .quick-spawn-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.quick-spawn-row:not(.qs-failed) { cursor: default; }
+.quick-spawn-row:not(.qs-failed):not(.qs-lost) { cursor: default; }
 .qs-row-status { font-size: 11px; color: var(--text-muted); margin-top: 2px; overflow-wrap: anywhere; }
 .qs-failed .qs-row-status { color: var(--red); }
+.qs-lost .qs-row-status { color: var(--orange); }
 .qs-dismiss {
   background: none; border: 0; border-radius: 5px; padding: 0 6px; cursor: pointer;
   color: var(--text-muted); font-size: 15px; line-height: 18px;

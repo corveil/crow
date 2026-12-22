@@ -18,7 +18,11 @@
 // Either way the session shows in the sidebar at once, under Starting, until
 // its own row arrives. A refused spawn keeps its text and shows crowd's
 // message: in the draft when the draft can take it back, else on a Couldn't
-// start row that puts it back in the draft when clicked.
+// start row that puts it back in the draft when clicked. A start whose answer
+// was lost (the call timed out, or the socket closed while crowd had it) is
+// not a refusal: crowd finishes a spawn it began either way. Its row stays
+// under Starting until its session arrives or a late answer settles it, and
+// its prompt leaves the draft, so Enter can't start it twice.
 //
 // ⌥-click, right-click and a long press on "+" still open the New Manager
 // dialog, and the draft links to it. With the flag off, "+" is the New
@@ -44,8 +48,13 @@ const quickSpawnDraft = {
   busy: null,             // the id of a start in flight from Enter
 };
 // Spawns sent and not yet seen through, oldest first:
-// { id, workspace, repo, prompt, background, state: 'starting'|'failed', error, knownIds }.
+// { id, workspace, repo, prompt, background, state, error, knownIds, draftNote }.
+// `state` is 'starting' (crowd has it), 'unknown' (its answer was lost) or
+// 'failed' (crowd refused it).
 let quickSpawnPending = [];
+// The sessions spawns from this page were answered with. A Starting row never
+// stands for one of these: it belongs to the start that got that answer.
+const quickSpawnOwned = new Set();
 let quickSpawnSeq = 0;
 let quickSpawnLoadGen = 0;
 
@@ -409,7 +418,7 @@ async function quickSpawnSend(opts) {
 
   const pending = {
     id: 'qs-' + (++quickSpawnSeq), workspace: d.workspace, repo: d.repo, prompt, background,
-    state: 'starting', error: '',
+    state: 'starting', error: '', draftNote: '',
     // Its row stands in until a session it didn't know of arrives (quickSpawnShown).
     knownIds: new Set((typeof sessions !== 'undefined' ? sessions : []).map((s) => s.id)),
   };
@@ -427,26 +436,47 @@ async function quickSpawnSend(opts) {
   let result = null;
   let failure = null;
   try {
-    // A late answer (past the deadline) still lands: refresh to show it.
     result = await rpc('spawn-child', { workspace: pending.workspace, repo: pending.repo, task: prompt }, {
-      onLate: () => { if (typeof refreshSessions === 'function') refreshSessions(); },
+      // Past the deadline crowd may still answer: that settles it.
+      onLate: (late, err) => quickSpawnLate(pending, late, err),
     });
   } catch (e) {
-    failure = (e && e.message) || String(e);
+    failure = e || new Error('spawn-child failed');
   }
   if (d.busy === pending.id) d.busy = null;
-  if (failure !== null) {
-    quickSpawnRefused(pending, failure);
+  if (failure) {
+    const message = failure.message || String(failure);
+    if (quickSpawnOutcomeUnknown(failure)) quickSpawnLostTouch(pending, message);
+    else quickSpawnRefused(pending, message);
     return;
   }
+  await quickSpawnStarted(pending, result, !background);
+}
+
+// True when the call ended without crowd's answer, so the spawn may still
+// run: it timed out (crowd answers to `onLate`, if at all), or the socket
+// closed after the request went out (no answer comes). crowd's own refusals
+// carry a JSON-RPC code; a call that never left the page (no socket, a dead
+// login) throws before it is sent.
+function quickSpawnOutcomeUnknown(e) {
+  if (!e || e.code != null) return false;
+  if (e.rpcTimeout) return true;
+  return /^rpc: connection closed\b/.test(String(e.message || ''));
+}
+
+// crowd answered with the session (on time, or late with `open` false unless
+// the draft is still empty and waiting for it).
+async function quickSpawnStarted(pending, result, open) {
+  const d = quickSpawnDraft;
+  const id = result && result.session_id;
   quickSpawnPending = quickSpawnPending.filter((p) => p !== pending);
+  if (id) quickSpawnOwned.add(id);
   // Sent: the next "+" opens a fresh draft.
-  if (!background && d.text === prompt) d.text = '';
+  if (!pending.background && d.text === pending.prompt) d.text = '';
   // The new row is there before the pane moves to it.
   if (typeof refreshSessions === 'function') await refreshSessions();
   if (typeof renderSidebar === 'function') renderSidebar();
-  const id = result && result.session_id;
-  if (!background && id && quickSpawnOnDraft()) selectSession(id);
+  if (open && id && quickSpawnOnDraft()) selectSession(id);
   else quickSpawnRerender();
   if (result && result.agent_started === false && result.warning) {
     alertModal((result.name || 'The session') + ' was created, but its agent didn’t start. ' + result.warning,
@@ -454,16 +484,65 @@ async function quickSpawnSend(opts) {
   }
 }
 
-// crowd refused (or the call failed): nothing was started. The text goes back
-// in the draft when the draft can take it, with crowd's message. Otherwise,
-// or when the draft isn't on screen, a Couldn't start row keeps it.
+// The answer was lost. Not a refusal: its row stays under Starting, and from
+// Enter its prompt leaves the draft, with a note, so Enter can't send it
+// again. Its session arriving (quickSpawnOnSessions) or a late answer
+// (quickSpawnLate) settles it; clicking the row puts the prompt back, after a
+// warning.
+function quickSpawnLostTouch(pending, message) {
+  const d = quickSpawnDraft;
+  pending.state = 'unknown';
+  pending.error = message;
+  if (!pending.background && d.text === pending.prompt) {
+    d.text = '';
+    pending.draftNote = 'Lost touch with crowd before it answered (' + message + '). It may have started '
+      + 'anyway: check the sidebar before starting it again.';
+    d.error = pending.draftNote;
+  }
+  // Its session may be in the sidebar already.
+  quickSpawnOnSessions(typeof sessions !== 'undefined' ? sessions : []);
+  if (typeof renderSidebar === 'function') renderSidebar();
+  quickSpawnRerender();
+}
+
+// crowd's answer after the call timed out.
+function quickSpawnLate(pending, result, err) {
+  const d = quickSpawnDraft;
+  if (!quickSpawnPending.includes(pending)) {
+    // Already settled by its session arriving, or dismissed, or put back in
+    // the draft. A late success still owns its session; and a prompt put back
+    // and not sent again started after all, so it leaves the draft.
+    if (result && result.session_id) {
+      quickSpawnOwned.add(result.session_id);
+      if (!d.busy && d.text === pending.prompt) {
+        d.text = '';
+        d.error = (result.name || 'The session') + ' started after all: it is in the sidebar.';
+      }
+    }
+    if (typeof refreshSessions === 'function') refreshSessions();
+    quickSpawnRerender();
+    return;
+  }
+  if (err) {
+    quickSpawnRefused(pending, err.message || String(err));
+    return;
+  }
+  if (pending.draftNote && d.error === pending.draftNote) d.error = '';
+  const open = !pending.background && quickSpawnOnDraft() && !d.busy && !d.text.trim();
+  quickSpawnStarted(pending, result, open);
+}
+
+// crowd refused: nothing was started. The text goes back in the draft when
+// the draft can take it (nothing else typed, and the same workspace and repo
+// picked), with crowd's message. Otherwise, or when the draft isn't on
+// screen, a Couldn't start row keeps it.
 function quickSpawnRefused(pending, message) {
   const d = quickSpawnDraft;
-  const free = !d.busy && (!d.text.trim() || d.text === pending.prompt);
+  const same = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
+  const free = !d.busy && (!d.text.trim() || d.text === pending.prompt)
+    && same(d.workspace, pending.workspace) && same(d.repo, pending.repo);
   if (free) {
     d.text = pending.prompt;
-    d.workspace = pending.workspace;
-    d.repo = pending.repo;
     d.error = message;
   }
   if (free && quickSpawnOnDraft()) {
@@ -481,22 +560,40 @@ function quickSpawnRefused(pending, message) {
 // The sidebar's Starting rows
 // ---------------------------------------------------------------------------
 
-// The pending spawns the sidebar shows. A starting one gives way to the first
-// session that wasn't there when it was sent: a work session in its repo with
-// no ticket and no parent. That is its own row, so the two never show at once.
-function quickSpawnShown(list) {
-  const claimed = new Set();
-  const out = [];
+// The session each pending spawn's row gives way to, by pending id: the first
+// one that wasn't there when it was sent, is a work session in its repo with
+// no ticket and no parent, and isn't another start's (an answered one's, or
+// one an older pending start took). That is its own row, so the two never
+// show at once, and two starts in one repo each wait for a session of their
+// own.
+function quickSpawnClaims(list) {
+  const taken = new Set();
+  const claims = new Map();
   for (const p of quickSpawnPending) {
-    if (p.state === 'starting') {
-      const mine = (list || []).find((s) => !claimed.has(s.id) && !p.knownIds.has(s.id)
-        && s.kind === 'work' && !s.ticket_url && !s.parent_session_id
-        && String(s.repo || '').toLowerCase() === p.repo.toLowerCase());
-      if (mine) { claimed.add(mine.id); continue; }
-    }
-    out.push(p);
+    if (p.state === 'failed') continue;
+    const mine = (list || []).find((s) => !taken.has(s.id) && !quickSpawnOwned.has(s.id) && !p.knownIds.has(s.id)
+      && s.kind === 'work' && !s.ticket_url && !s.parent_session_id
+      && String(s.repo || '').toLowerCase() === p.repo.toLowerCase());
+    if (mine) { taken.add(mine.id); claims.set(p.id, mine.id); }
   }
-  return out;
+  return claims;
+}
+
+// The pending spawns the sidebar shows.
+function quickSpawnShown(list) {
+  const claims = quickSpawnClaims(list);
+  return quickSpawnPending.filter((p) => !claims.has(p.id));
+}
+
+// On every sessions refresh (sidebar.js): a start whose answer was lost is
+// settled once its session arrives, since no answer will.
+function quickSpawnOnSessions(list) {
+  const claims = quickSpawnClaims(list);
+  for (const p of quickSpawnPending.slice()) {
+    if (p.state !== 'unknown' || !claims.has(p.id)) continue;
+    quickSpawnOwned.add(claims.get(p.id));
+    quickSpawnPending = quickSpawnPending.filter((q) => q !== p);
+  }
 }
 
 function quickSpawnRowSignature(p) {
@@ -510,15 +607,18 @@ function quickSpawnFirstLine(prompt) {
 
 function quickSpawnRow(p) {
   const failed = p.state === 'failed';
-  const row = el('div', 'session-row status-accent quick-spawn-row' + (failed ? ' qs-failed' : ''));
+  const unknown = p.state === 'unknown';
+  const row = el('div', 'session-row status-accent quick-spawn-row'
+    + (failed ? ' qs-failed' : unknown ? ' qs-lost' : ''));
   row.dataset.quickSpawnId = p.id;
-  row.style.borderLeftColor = failed ? 'var(--red)' : 'var(--accent)';
+  row.style.borderLeftColor = failed ? 'var(--red)' : unknown ? 'var(--orange)' : 'var(--accent)';
   const top = el('div', 'row-top');
   const lead = el('div', 'row-lead');
   lead.appendChild(el('span', 'name', quickSpawnFirstLine(p.prompt)));
   top.appendChild(lead);
   const trail = el('div', 'row-trail');
-  if (failed) {
+  if (unknown) trail.appendChild(el('span', 'action-spinner'));
+  if (failed || unknown) {
     const x = el('button', 'qs-dismiss', '×');
     x.type = 'button';
     x.title = 'Dismiss';
@@ -535,25 +635,38 @@ function quickSpawnRow(p) {
   top.appendChild(trail);
   row.appendChild(top);
   if (!uiConfig.hideSessionDetails) row.appendChild(el('div', 'meta', p.repo + ' · ' + p.workspace));
-  const status = el('div', 'qs-row-status', failed ? 'Couldn’t start: ' + p.error : 'Starting…');
+  const status = el('div', 'qs-row-status',
+    failed ? 'Couldn’t start: ' + p.error : unknown ? 'Lost touch: it may still be starting' : 'Starting…');
   row.appendChild(status);
   row.title = failed
     ? 'Couldn’t start: ' + p.error + '\nClick to put it back in the draft.'
-    : 'Starting a session in ' + p.repo + ': ' + p.prompt;
-  row.onclick = failed ? () => quickSpawnReopen(p) : null;
+    : unknown
+      ? 'Crow lost touch with crowd before it answered (' + p.error + '). crowd finishes a start it began, so '
+        + 'this row gives way to its session when that arrives.\nClick to put the prompt back in the draft.'
+      : 'Starting a session in ' + p.repo + ': ' + p.prompt;
+  row.onclick = failed || unknown ? () => quickSpawnReopen(p) : null;
   return row;
 }
 
-// A Couldn't start row, clicked: the prompt back in the draft, with crowd's
-// message. Text already in the draft is replaced only when you say so.
+// A Couldn't start or Lost touch row, clicked: the prompt back in the draft,
+// with crowd's message. Text already in the draft is replaced only when you
+// say so, and a start that may have gone through is put back only when you
+// say so too: sending it again could make a second session.
 async function quickSpawnReopen(p) {
   const d = quickSpawnDraft;
   if (d.busy) { openQuickSpawnDraft(); return; }
-  if (d.text.trim() && d.text !== p.prompt) {
-    const ok = await confirmModal('Put the refused prompt back in the draft? This replaces the text in it now.',
-      { title: 'New session', okLabel: 'Replace' });
-    if (!ok) return;
+  const unknown = p.state === 'unknown';
+  const replaces = d.text.trim() && d.text !== p.prompt;
+  if (unknown || replaces) {
+    const ok = await confirmModal(
+      (unknown
+        ? 'Crow lost touch with crowd before it answered (' + p.error + '), so this session may have started '
+          + 'anyway: check the sidebar first, or starting it again could make a second one. '
+        : '')
+      + 'Put the prompt back in the draft?' + (replaces ? ' This replaces the text in it now.' : ''),
+      { title: 'New session', okLabel: unknown ? 'Put it back' : 'Replace' });
+    if (!ok || !quickSpawnPending.includes(p)) return;
   }
   quickSpawnPending = quickSpawnPending.filter((q) => q !== p);
-  openQuickSpawnDraft({ prompt: p.prompt, workspace: p.workspace, repo: p.repo, error: p.error });
+  openQuickSpawnDraft({ prompt: p.prompt, workspace: p.workspace, repo: p.repo, error: unknown ? '' : p.error });
 }

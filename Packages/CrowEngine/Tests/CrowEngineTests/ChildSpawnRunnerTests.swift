@@ -88,11 +88,15 @@ final class ChildSpawnRunnerTests {
         return config
     }
 
-    private func runner(_ config: AppConfig, promptWriteFails: Bool = false) -> ChildSpawnRunner {
+    private func runner(
+        _ config: AppConfig, promptWriteFails: Bool = false, git: WorktreeSessionSettings.Git? = nil,
+        fetchGate: ChildSpawnFetchGate = ChildSpawnFetchGate(retryDelayNanoseconds: 0)
+    ) -> ChildSpawnRunner {
         let clonePath = clone
         let prs = self.prs
+        let realGit: WorktreeSessionSettings.Git = { args, cwd in await StartWorkProcess.output(["git"] + args, cwd: cwd) }
         let io = ChildSpawnIO(
-            git: { args, cwd in await StartWorkProcess.output(["git"] + args, cwd: cwd) },
+            git: git ?? realGit,
             fetchPR: { slug, number in
                 guard slug.lowercased() == "acme/widgets", let pr = prs[number] else {
                     return .failure(StartWorkIOError("no PR \(slug)#\(number)"))
@@ -112,7 +116,18 @@ final class ChildSpawnRunnerTests {
                     atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
                 try contents.write(toFile: path, atomically: true, encoding: .utf8)
             })
-        return ChildSpawnRunner(devRoot: devRoot, config: config, io: io, claims: StartWorkClaims())
+        return ChildSpawnRunner(
+            devRoot: devRoot, config: config, io: io, claims: StartWorkClaims(), fetchGate: fetchGate)
+    }
+
+    /// A new commit on origin's main, so the clone's next fetch moves
+    /// `refs/remotes/origin/main`: what makes two overlapping fetches fail.
+    private func moveOriginMain() async throws {
+        let seed = "\(root)/seed"
+        try "\(UUID().uuidString)\n".write(toFile: "\(seed)/moved.txt", atomically: true, encoding: .utf8)
+        try await git(["add", "-A"], seed)
+        try await git(["commit", "-q", "-m", "moved"], seed)
+        try await git(["push", "-q", origin, "main"], seed)
     }
 
     /// A parent work session whose primary worktree is the clone itself.
@@ -390,6 +405,86 @@ final class ChildSpawnRunnerTests {
         #expect(session.name == "widgets-\(slug)")
     }
 
+    // MARK: Overlapping starts (crow#1834)
+
+    /// The sidebar's ⌘/Ctrl+Enter sends starts in one repo back to back, and
+    /// a spawn with no parent takes no RPC lane. Both must start, after origin
+    /// moved, and their fetches in the shared clone must never overlap.
+    @Test func twoStartsInOneRepoSentTogetherBothStartAndNeverFetchAtOnce() async throws {
+        try await moveOriginMain()
+        let fetches = FetchOverlap()
+        let r = runner(config(flag: false, quickSpawn: true), git: { args, cwd in
+            guard args.first == "fetch" else { return await StartWorkProcess.output(["git"] + args, cwd: cwd) }
+            fetches.begin()
+            // Long enough that, unqueued, the other start's fetch would begin
+            // before this one ends.
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            let result = await StartWorkProcess.output(["git"] + args, cwd: cwd)
+            fetches.end()
+            return result
+        })
+        let appState = self.appState
+        let store = self.store
+        let first = Task { try await r.run(self.topLevelTask("Fix the font on the login page"), appState: appState, store: store) }
+        let second = Task { try await r.run(self.topLevelTask("Add a dark mode toggle"), appState: appState, store: store) }
+        let a = try await first.value
+        let b = try await second.value
+
+        #expect(a.sessionID != b.sessionID)
+        #expect(fetches.started == 2)
+        #expect(fetches.mostAtOnce == 1)
+        let branches = try await git(["branch", "--format=%(refname:short)"], clone)
+        #expect(branches.contains("feature/\(ChildSpawn.taskSlug("Fix the font on the login page"))"))
+        #expect(branches.contains("feature/\(ChildSpawn.taskSlug("Add a dark mode toggle"))"))
+    }
+
+    /// A fetch that meets a ref lock a git outside crowd holds is tried once
+    /// more, and the start goes on. The second message is what's left of
+    /// git's when the 300-character tail cuts off `cannot lock ref`.
+    @Test(arguments: [
+        "git exited 1: error: cannot lock ref 'refs/remotes/origin/main': is at 1111 but expected 2222",
+        "git exited 1: s at 1111 but expected 2222\nFrom /tmp/origin/widgets\n ! 2222..1111  main       -> "
+            + "origin/main  (unable to update local ref)",
+    ])
+    func aFetchThatMeetsARefLockIsTriedOnceMore(_ lockError: String) async throws {
+        let fetches = FetchOverlap()
+        let r = runner(config(flag: false, quickSpawn: true), git: { args, cwd in
+            if args.first == "fetch" {
+                fetches.begin()
+                defer { fetches.end() }
+                if fetches.started == 1 { return .failure(StartWorkIOError(lockError)) }
+            }
+            return await StartWorkProcess.output(["git"] + args, cwd: cwd)
+        })
+        let spawned = try await r.run(topLevelTask(), appState: appState, store: store)
+        #expect(fetches.started == 2)
+        #expect(appState.sessions.contains { $0.id == spawned.sessionID })
+    }
+
+    /// Any other fetch failure is a refusal at once, not tried again.
+    @Test func aFetchThatFailsForAnotherReasonIsRefusedWithoutARetry() async {
+        let before = appState.sessions.count
+        let fetches = FetchOverlap()
+        let r = runner(config(flag: false, quickSpawn: true), git: { args, cwd in
+            if args.first == "fetch" {
+                fetches.begin()
+                defer { fetches.end() }
+                return .failure(StartWorkIOError("git exited 128: fatal: Could not read from remote repository."))
+            }
+            return await StartWorkProcess.output(["git"] + args, cwd: cwd)
+        })
+        do {
+            _ = try await r.run(topLevelTask(), appState: appState, store: store)
+            Issue.record("expected a refusal")
+        } catch let refusal as ChildSpawnRefusal {
+            #expect(refusal.code == "git")
+        } catch {
+            Issue.record("unexpected error \(error)")
+        }
+        #expect(fetches.started == 1)
+        #expect(appState.sessions.count == before)
+    }
+
     // crow#1831: `--no-notify` (`notify: false`) is stored on the child, which then sends its parent no notices.
     @Test func noNotifyIsStoredOnTheChild() async throws {
         let parent = addParent()
@@ -622,5 +717,28 @@ final class ChildSpawnRunnerTests {
         #expect(throws: ChildSpawnRefusal.self) {
             _ = try ChildSpawnRunner.commit(plan, appState: self.appState, store: self.store, cap: 5)
         }
+    }
+}
+
+/// How many fetches ran, and the most that ran at once.
+private final class FetchOverlap: @unchecked Sendable {
+    private let lock = NSLock()
+    private var now = 0
+    private var startedCount = 0
+    private var most = 0
+
+    var started: Int { lock.lock(); defer { lock.unlock() }; return startedCount }
+    var mostAtOnce: Int { lock.lock(); defer { lock.unlock() }; return most }
+
+    func begin() {
+        lock.lock(); defer { lock.unlock() }
+        now += 1
+        startedCount += 1
+        most = max(most, now)
+    }
+
+    func end() {
+        lock.lock(); defer { lock.unlock() }
+        now -= 1
     }
 }

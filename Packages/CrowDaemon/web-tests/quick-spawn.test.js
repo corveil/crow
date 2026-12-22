@@ -19,7 +19,14 @@ const { loadClientSource } = require('./load-client');
 //     with the same workspace and repo, which is also remembered for the
 //     next "+";
 //   - a refusal keeps the text and shows crowd's message, in the draft or on
-//     a Couldn't start row that puts it back;
+//     a Couldn't start row that puts it back; a background refusal never
+//     undoes a picker changed since;
+//   - a lost answer (the socket closed, or the call timed out) is not a
+//     refusal: the prompt leaves the draft so Enter can't start it twice, a
+//     Lost touch row stays under Starting until its session arrives or a
+//     late answer settles it, and putting it back asks first;
+//   - two background starts in one repo each keep their own Starting row
+//     until their own session arrives;
 //   - in a session's composer, ⌘/Ctrl+Enter still queues.
 const epilogue = `
 ;globalThis.__t = {
@@ -369,6 +376,198 @@ async function closeDialog() {
     check('to a new ticketless top-level session in its repo', T.shown([row('e', { repo: 'Widgets' })]).length === 0);
     T.pending.length = 0;
     keep.forEach((q) => T.pending.push(q));
+  }
+
+  console.log('\nA background refusal leaves a picker changed since alone');
+  {
+    calls.length = 0;
+    type('');
+    const refused = deferred();
+    server['spawn-child'] = () => refused.promise;
+    type('Fifth thing');
+    key(ta(), { metaKey: true });
+    await drain();
+    choose(repoSel(), 'api');
+    await drain();
+    const err = new Error('/dev/Corveil/widgets-fifth-thing is outside the workspace.');
+    err.code = -32000;
+    refused.reject(err);
+    await drain();
+    check('the repo picked since stays, and the draft stays empty',
+      repoSel().value === 'api' && T.draft.repo === 'api' && ta().value === '' && errorBox().hidden);
+    const failedRow = sidebar.querySelector('.qs-failed');
+    check('the refused prompt waits on a Couldn\'t start row',
+      !!failedRow && /Fifth thing/.test(failedRow.textContent));
+    failedRow.querySelector('.qs-dismiss').click();
+    choose(repoSel(), 'widgets');
+    await drain();
+  }
+
+  console.log('\nA lost answer is not a refusal: nothing invites a second start');
+  {
+    calls.length = 0;
+    T.opened.length = 0;
+    const lostNote = () => /Lost touch with crowd before it answered/.test(errorBox().textContent) && !errorBox().hidden;
+    const lost = () => sidebar.querySelector('.quick-spawn-row.qs-lost');
+    const closed = () => new Error('rpc: connection closed');
+    const timedOut = () => {
+      const e = new Error('rpc timeout: spawn-child (no response in 180s)');
+      e.rpcTimeout = true;
+      return e;
+    };
+
+    // crowd made the session, then the socket closed before it answered.
+    type('Wire up the uploader');
+    const first = deferred();
+    server['spawn-child'] = () => first.promise;
+    key(ta());
+    await drain();
+    currentSessions = currentSessions.concat([row('new-4', { name: 'widgets-wire-up-uploader', repo: 'widgets' })]);
+    await T.refreshSessions();
+    first.reject(closed());
+    await drain();
+    check('the socket closing doesn\'t put the prompt back in the draft', ta().value === '' && !ta().readOnly);
+    check('the draft says the outcome is unknown, not that it failed',
+      lostNote() && !sidebar.querySelector('.qs-failed'));
+    check('its session had arrived, so it is settled', startingRows().length === 0 && T.pending.length === 0
+      && rowIds().includes('new-4'));
+    key(ta());
+    await drain();
+    check('Enter doesn\'t send it again', called('spawn-child').length === 1);
+
+    // The socket closes before its session shows.
+    type('Add retries to the upload');
+    const second = deferred();
+    server['spawn-child'] = () => second.promise;
+    key(ta());
+    await drain();
+    second.reject(closed());
+    await drain();
+    check('a Lost touch row keeps it under Starting', !!lost() && /Add retries to the upload/.test(lost().textContent)
+      && /Lost touch/.test(lost().textContent) && !sidebar.querySelector('.qs-failed'));
+    check('and the draft is empty, with the note', ta().value === '' && lostNote());
+    currentSessions = currentSessions.concat([row('new-5', { name: 'widgets-add-retries-upload', repo: 'widgets' })]);
+    await T.refreshSessions();
+    check('its session arriving settles it', !lost() && T.pending.length === 0 && rowIds().includes('new-5'));
+    check('and nothing is opened on a guess', T.opened.length === 0);
+
+    // Putting a Lost touch prompt back asks first.
+    type('Rename the bucket');
+    const third = deferred();
+    server['spawn-child'] = () => third.promise;
+    key(ta());
+    await drain();
+    third.reject(closed());
+    await drain();
+    lost().click();
+    await drain();
+    let dialog = doc.querySelector('.modal-dialog-backdrop');
+    check('clicking a Lost touch row warns that it may have started',
+      !!dialog && /may have started anyway/.test(dialog.textContent));
+    dialog.__finish(false);
+    await drain();
+    check('Cancel leaves the row and the draft be', !!lost() && ta().value === '');
+    lost().click();
+    await drain();
+    dialog = doc.querySelector('.modal-dialog-backdrop');
+    dialog.querySelector('.text-prompt-btn.primary').click();
+    await drain();
+    check('"Put it back" puts the prompt back', ta().value === 'Rename the bucket' && !lost()
+      && T.pending.length === 0);
+    type('');
+
+    // A background start times out, then crowd answers late.
+    let late = null;
+    server['spawn-child'] = (params, opts) => { late = opts && opts.onLate; return Promise.reject(timedOut()); };
+    type('Cache the avatars');
+    key(ta(), { metaKey: true });
+    await drain();
+    check('a timed-out background start shows Lost touch, not Couldn\'t start',
+      !!lost() && !sidebar.querySelector('.qs-failed') && ta().value === '' && errorBox().hidden);
+    currentSessions = currentSessions.concat([row('new-6', { name: 'widgets-cache-avatars', repo: 'widgets' })]);
+    late({ session_id: 'new-6', name: 'widgets-cache-avatars', agent_started: true }, null);
+    await drain();
+    check('a late success clears it', !lost() && T.pending.length === 0 && rowIds().includes('new-6'));
+    check('in the background, nothing opens', T.opened.length === 0 && T.board === 'new-session');
+
+    // From Enter, a late success opens it, as Enter asked.
+    type('Speed up the CI');
+    key(ta());
+    await drain();
+    check('from Enter, a timeout empties the draft, with the note', ta().value === '' && lostNote() && !!lost());
+    currentSessions = currentSessions.concat([row('new-7', { name: 'widgets-speed-up-ci', repo: 'widgets' })]);
+    late({ session_id: 'new-7', name: 'widgets-speed-up-ci', agent_started: true }, null);
+    await drain();
+    check('a late success opens it and drops the note',
+      T.opened.join() === 'new-7' && T.draft.error === '' && T.pending.length === 0);
+
+    // A late refusal is a refusal.
+    T.opened.length = 0;
+    plus().click();
+    await drain();
+    type('Drop the old API');
+    key(ta(), { metaKey: true });
+    await drain();
+    const taken = 'Every name from widgets-drop-old-api to widgets-drop-old-api-20 is taken.';
+    const refusal = new Error(taken);
+    refusal.code = -32000;
+    late(null, refusal);
+    await drain();
+    check('a late refusal puts the prompt back in the empty draft with crowd\'s message',
+      ta().value === 'Drop the old API' && errorBox().textContent === taken && !lost() && T.pending.length === 0);
+    type('');
+    check('still nothing but spawn-child', neverCalled());
+  }
+
+  console.log('\nTwo background starts in one repo each keep their own Starting row');
+  {
+    calls.length = 0;
+    T.opened.length = 0;
+    const queue = [];
+    server['spawn-child'] = () => queue.shift().promise;
+    const a = deferred();
+    const b = deferred();
+    queue.push(a, b);
+    type('First thing');
+    key(ta(), { metaKey: true });
+    await drain();
+    type('Second thing');
+    key(ta(), { metaKey: true });
+    await drain();
+    check('two Starting rows', startingRows().length === 2);
+    currentSessions = currentSessions.concat([row('s-1', { repo: 'widgets' })]);
+    a.resolve({ session_id: 's-1', agent_started: true });
+    await drain();
+    check('the first answering leaves the second\'s row',
+      startingRows().length === 1 && /Second thing/.test(startingRows()[0].textContent));
+    currentSessions = currentSessions.concat([row('s-2', { repo: 'widgets' })]);
+    await T.refreshSessions();
+    check('the second\'s own session clears it', startingRows().length === 0);
+    b.resolve({ session_id: 's-2', agent_started: true });
+    await drain();
+    check('and its answer leaves nothing behind', startingRows().length === 0 && T.pending.length === 0);
+
+    // Out of order: the second's session shows before the first answers.
+    const c = deferred();
+    const d = deferred();
+    queue.push(c, d);
+    type('Third thing');
+    key(ta(), { metaKey: true });
+    await drain();
+    type('Fourth thing');
+    key(ta(), { metaKey: true });
+    await drain();
+    currentSessions = currentSessions.concat([row('s-4', { repo: 'widgets' })]);
+    await T.refreshSessions();
+    check('one session arrived: one Starting row is left', startingRows().length === 1);
+    c.resolve({ session_id: 's-3', agent_started: true });
+    await drain();
+    check('the first answers with a session not listed yet: the listed one is the second\'s',
+      startingRows().length === 0);
+    currentSessions = currentSessions.concat([row('s-3', { repo: 'widgets' })]);
+    d.resolve({ session_id: 's-4', agent_started: true });
+    await drain();
+    check('both settle', startingRows().length === 0 && T.pending.length === 0 && T.opened.length === 0);
   }
 
   console.log('\nIn a session\'s composer, ⌘/Ctrl+Enter still queues');

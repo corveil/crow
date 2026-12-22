@@ -171,12 +171,18 @@ public struct ChildSpawnRunner: Sendable {
     public let config: AppConfig
     public let io: ChildSpawnIO
     let claims: StartWorkClaims
+    /// Fetches in one clone, one at a time (crow#1834).
+    let fetchGate: ChildSpawnFetchGate
 
-    public init(devRoot: String, config: AppConfig, io: ChildSpawnIO, claims: StartWorkClaims = .shared) {
+    public init(
+        devRoot: String, config: AppConfig, io: ChildSpawnIO, claims: StartWorkClaims = .shared,
+        fetchGate: ChildSpawnFetchGate = .shared
+    ) {
         self.devRoot = devRoot.hasSuffix("/") ? String(devRoot.dropLast()) : devRoot
         self.config = config
         self.io = io
         self.claims = claims
+        self.fetchGate = fetchGate
     }
 
     // MARK: Run
@@ -407,7 +413,7 @@ public struct ChildSpawnRunner: Sendable {
                     + "Clone it there first, or name the workspace that has it with --workspace.")
         }
 
-        if case .failure(let error) = await io.git(["fetch", "origin"], clone.path) {
+        if case .failure(let error) = await fetchGate.fetch(["fetch", "origin"], in: clone.path, git: io.git) {
             throw ChildSpawnRefusal("git", "git fetch origin failed in \(clone.path): \(error.description)")
         }
         let base = try await baseBranch(request.baseBranch, clone: clone.path)
@@ -589,7 +595,8 @@ public struct ChildSpawnRunner: Sendable {
         }
         var keepClaim = false
         defer { if !keepClaim { claims.release(path) } }
-        if case .failure(let error) = await io.git(["fetch", "origin", pr.headRefName], clone.path) {
+        if case .failure(let error) = await fetchGate.fetch(
+            ["fetch", "origin", pr.headRefName], in: clone.path, git: io.git) {
             throw ChildSpawnRefusal(
                 "git", "git fetch origin \(pr.headRefName) failed in \(clone.path): \(error.description)")
         }

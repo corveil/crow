@@ -643,6 +643,8 @@ async function refreshSessions() {
     threadsSettleOn = nextSettle;
     threadsSnoozeOn = nextSnooze;
     threadsQuickSpawnOn = nextQuickSpawn;
+    // A draft start whose answer was lost settles when its session arrives.
+    if (typeof quickSpawnOnSessions === 'function') quickSpawnOnSessions(next);
     // An open draft says whether the trial is on (quick-spawn.js).
     if (quickSpawnFlipped && typeof quickSpawnRerender === 'function') quickSpawnRerender();
     // And `skills.catchUp` (crow#1829): the Catch up item and row button.
