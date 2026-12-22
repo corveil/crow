@@ -2528,7 +2528,7 @@ The running agent gets the change now when no turn runs (`applied: now`), or whe
 | ------------------- | -------- | ----------- |
 | `--session`         | yes      | Session UUID |
 | `--model`           | no       | Model id, from `get-agent-options`, or `default` |
-| `--effort`          | no       | `low`, `medium`, `high`, `xhigh`, `max`, or `default` |
+| `--effort`          | no       | The session's agent's level, or `default`. Claude Code: `low`, `medium`, `high`, `xhigh`, `max`. Codex: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`. `crowd` checks it against the session's agent. |
 | `--permission-mode` | no       | `default`, `acceptEdits` or `auto` |
 
 At least one of `--model`, `--effort` and `--permission-mode` is needed.
