@@ -160,16 +160,18 @@ crow list-sessions | jq -r --argjson days 3 '.sessions[]
   | select(.kind == "work" and (.status == "active" or .status == "paused"))
   | select(.context.last_request_at != null)
   | select(now - (.context.last_request_at | sub("\\.[0-9]+"; "") | fromdateiso8601) >= $days * 86400)
-  | [.id, .name, .context.last_request_at, ([.links[]? | select(.type == "pr") | .url] | first) // "", .ticket_url // ""]
+  | [.id, .name, .context.last_request_at, ([.links[]? | select(.type == "pr") | .url] | first) // "", .ticket_url // "", .settled_at // "", .snoozed_until // ""]
   | @tsv'
 ```
 
 A session with no `last_request_at` (one whose transcript Crow can't read) is left out. Say how many were.
 
+The last two columns say whether the session was already set aside: `settled_at` (settled by hand, by an earlier catch-up's DROP, or by auto-settle after 7 idle days) and `snoozed_until`. Such a session is still listed, since an auto-settled one is exactly what this sweep is for, but its line says it was set aside, so the operator doesn't judge it again as new.
+
 For each session, answer step 2's questions from what `gh` says alone: its PR's state, its ticket's state, and the PRs that cross-reference its ticket. Propose DROP only on clear evidence, as step 3 says; otherwise CONTINUE. Print one line per session:
 
 ```
-<name> · idle <N>d · DROP|CONTINUE · <evidence link> · <a few words of reason>
+<name> · idle <N>d · DROP|CONTINUE · <evidence link> · <a few words of reason>[ · settled | · snoozed until <time>]
 ```
 
 For a DROP, the evidence link is what it would cite. For a CONTINUE, it is the PR, else the ticket. Then say that nothing was changed, and that to act on one the operator can press **Catch up** on its row or run this skill with `--session <uuid>`. The sweep never asks, closes, comments or settles, and sends nothing into any session.
