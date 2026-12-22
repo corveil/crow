@@ -48,15 +48,18 @@ public enum ReviewLine {
     }
 
     /// The line for one round. `round` is nil for a review Crow didn't
-    /// number; `size` nil when GitHub didn't report one; `baseline` nil when
+    /// number; `budget` nil when the repo has no round budget (crow#1894), and
+    /// the line then says "round N" alone; `size` nil when GitHub didn't report one; `baseline` nil when
     /// Crow has none.
     public static func compose(
-        agent: String, round: Int?, budget: Int, size: DiffSize?, baseline: ReviewDiffBaseline?, verdict: Verdict
+        agent: String, round: Int?, budget: Int?, size: DiffSize?, baseline: ReviewDiffBaseline?, verdict: Verdict
     ) -> String {
         // Per scalar, not per Character: `\r\n` is one Character (see `replacing`).
         let flattened = agent.unicodeScalars.map { CharacterSet.newlines.contains($0) ? " " : $0 }
         let name = String(String.UnicodeScalarView(flattened)).trimmingCharacters(in: .whitespaces)
-        let roundText = round.map { "round \($0) of \(budget)" } ?? "round n/a"
+        let roundText = round.map { round in
+            budget.map { "round \(round) of \($0)" } ?? "round \(round)"
+        } ?? "round n/a"
         let sizeText = size.map {
             "diff \($0.files) \($0.files == 1 ? "file" : "files"), +\($0.additions) −\($0.deletions)"
         } ?? "diff size unknown"
@@ -113,12 +116,11 @@ public enum ReviewLineUpdate {
         public let changed: Bool
     }
 
-    /// What `gh pr view --json body,additions,deletions,changedFiles,labels`
+    /// What `gh pr view --json body,additions,deletions,changedFiles`
     /// says about the PR.
     struct View: Equatable {
         var body: String
         var size: ReviewLine.DiffSize?
-        var labels: [String]
     }
 
     /// Reads `gh pr view`'s JSON. Nil when it isn't an object. A missing body
@@ -133,16 +135,14 @@ public enum ReviewLineUpdate {
            let files = object["changedFiles"] as? Int {
             size = ReviewLine.DiffSize(files: files, additions: additions, deletions: deletions)
         }
-        let labels = (object["labels"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
-        return View(body: body, size: size, labels: labels)
+        return View(body: body, size: size)
     }
 
     /// Reads the PR, writes the line for this round into its body, and saves
     /// the body when it changed. The budget in the line is `budget`, the `M`
     /// of the `--round N/M` crowd passed the review, which carries the PR's
-    /// workspace budget (crow#1885). Without it, the budget comes from the
-    /// PR's labels now and Crow's default limits, so a `crow:high-risk` added
-    /// this round shows as 5.
+    /// workspace budget (crow#1885). Nil, from `--round N`, means the repo has
+    /// no budget: the line gets no "of M", never a guessed 3 or 5 (crow#1894).
     ///
     /// Throws a ``ReviewBodyPost/Refusal`` when `gh` fails, for example when
     /// the viewer may not edit the PR.
@@ -153,7 +153,7 @@ public enum ReviewLineUpdate {
         let viewed: (status: Int32, stdout: String, stderr: String)
         do {
             viewed = try ReviewBodyPost.runSplit(
-                gh, ["pr", "view", target.url, "--json", "body,additions,deletions,changedFiles,labels"])
+                gh, ["pr", "view", target.url, "--json", "body,additions,deletions,changedFiles"])
         } catch {
             throw ReviewBodyPost.Refusal("could not run \(gh): \(error.localizedDescription)")
         }
@@ -164,8 +164,8 @@ public enum ReviewLineUpdate {
             throw ReviewBodyPost.Refusal("gh pr view printed something that isn't the PR's JSON")
         }
         let line = ReviewLine.compose(
-            agent: agent, round: round, budget: budget ?? ReviewRoundBudget.budget(labels: view.labels),
-            size: view.size, baseline: baseline, verdict: verdict)
+            agent: agent, round: round, budget: budget, size: view.size,
+            baseline: baseline, verdict: verdict)
         let body = ReviewLine.replacing(in: view.body, with: line)
         guard body != view.body else { return Updated(line: line, changed: false) }
         try save(body: body, target: target, gh: gh, tmpParent: tmpParent)

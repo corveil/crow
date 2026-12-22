@@ -15,7 +15,7 @@ struct ReviewRoundLimitsTests {
         let limits = ReviewRoundBudget.Limits.default
         #expect(limits.standard == 3)
         #expect(limits.highRisk == 5)
-        #expect(WorkspaceInfo(name: "rm").reviewRoundLimits == .default)
+        #expect(WorkspaceInfo(name: "rm", reviewRoundBudgetEnabled: true).reviewRoundLimits == .default)
     }
 
     @Test func aStandardBudgetAloneKeepsTheDefaultHighRisk() {
@@ -42,13 +42,47 @@ struct ReviewRoundLimitsTests {
 
     @Test func configResolvesLimitsByRepoSlug() {
         let config = AppConfig(workspaces: [
-            WorkspaceInfo(name: "tight", alwaysInclude: ["acme/app"], reviewRoundBudget: 2),
-            WorkspaceInfo(name: "loose", autoReviewRepos: ["other/*"], reviewHighRiskRoundBudget: 9),
+            WorkspaceInfo(name: "tight", alwaysInclude: ["acme/app"], reviewRoundBudgetEnabled: true, reviewRoundBudget: 2),
+            WorkspaceInfo(
+                name: "loose", autoReviewRepos: ["other/*"], reviewRoundBudgetEnabled: true, reviewHighRiskRoundBudget: 9),
         ])
         #expect(config.reviewRoundLimits(forRepoSlug: "acme/app") == ReviewRoundBudget.Limits(standard: 2, highRisk: nil))
         #expect(config.reviewRoundLimits(forRepoSlug: "other/lib") == ReviewRoundBudget.Limits(standard: nil, highRisk: 9))
-        // A repo no workspace claims keeps 3 / 5.
-        #expect(config.reviewRoundLimits(forRepoSlug: "nobody/claims") == .default)
+        // A repo no workspace claims has no budget (crow#1894).
+        #expect(config.reviewRoundLimits(forRepoSlug: "nobody/claims") == nil)
+    }
+
+    // MARK: - Off by default (crow#1894)
+
+    /// Off is no limits at all, also for a workspace that set its numbers.
+    @Test func aWorkspaceThatDidNotTurnTheBudgetOnHasNoLimits() {
+        #expect(WorkspaceInfo(name: "rm").reviewRoundLimits == nil)
+        #expect(WorkspaceInfo(name: "rm", reviewRoundBudget: 2, reviewHighRiskRoundBudget: 4).reviewRoundLimits == nil)
+        #expect(ReviewRoundBudget.budget(labels: ["crow:high-risk"], limits: nil) == nil)
+    }
+
+    /// Every origin starts past 3 rounds, and past 5 on a high-risk PR.
+    @Test(arguments: [ReviewKickoffOrigin.requested, .selfReview, .mcp, .operator])
+    func withNoLimitsEveryRoundStarts(origin: ReviewKickoffOrigin) {
+        #expect(ReviewRoundBudget.gate(started: 3, labels: [], origin: origin, limits: nil)
+            == .start(round: 4, budget: nil))
+        #expect(ReviewRoundBudget.gate(started: 50, labels: ["crow:high-risk"], origin: origin, limits: nil)
+            == .start(round: 51, budget: nil))
+    }
+
+    @Test func withNoLimitsNothingIsHeld() {
+        let now = Date()
+        #expect(!ReviewRoundBudget.isHeld(
+            ledger: ReviewRoundLedger(started: 9, spentNoticeBudget: 3), labels: [], limits: nil,
+            noticeRetryAfter: now.addingTimeInterval(60), now: now))
+    }
+
+    @Test func withNoBudgetTheRoundIsPassedAlone() {
+        let arguments = ReviewRoundArguments(
+            round: 4, budget: nil, diffLines: 190, ledger: ReviewRoundLedger(
+                started: 3, baseline: ReviewDiffBaseline(round: 1, lines: 120)), origin: .requested)
+        // The growth stop works with the budget off.
+        #expect(arguments.rendered == "--round 4 --diff 190 --baseline 120@1 --growth-stop")
     }
 
     // MARK: - Gate, hold and comment under a workspace's limits
@@ -91,10 +125,15 @@ struct ReviewRoundLimitsTests {
 
     @Test func budgetsRoundTripAndAreWritten() throws {
         let config = AppConfig(workspaces: [
-            WorkspaceInfo(name: "rm", reviewRoundBudget: 2, reviewHighRiskRoundBudget: 4),
+            WorkspaceInfo(
+                name: "rm", reviewRoundBudgetEnabled: true, reviewRoundBudget: 2, reviewHighRiskRoundBudget: 4),
+            WorkspaceInfo(name: "off", reviewRoundBudget: 7),
         ])
         let data = try JSONEncoder().encode(config)
         let decoded = try JSONDecoder().decode(AppConfig.self, from: data)
+        #expect(decoded.workspaces[0].reviewRoundBudgetEnabled)
+        #expect(!decoded.workspaces[1].reviewRoundBudgetEnabled)
+        #expect(decoded.workspaces[1].reviewRoundBudget == 7)
         #expect(decoded.workspaces[0].reviewRoundBudget == 2)
         #expect(decoded.workspaces[0].reviewHighRiskRoundBudget == 4)
         let text = String(data: data, encoding: .utf8) ?? ""
@@ -105,7 +144,8 @@ struct ReviewRoundLimitsTests {
     @Test func unsetBudgetsAreNotWritten() throws {
         let data = try JSONEncoder().encode(WorkspaceInfo(name: "rm"))
         let text = String(data: data, encoding: .utf8) ?? ""
-        #expect(!text.contains("RoundBudget"))
+        #expect(!text.contains("\"reviewRoundBudget\""))
+        #expect(!text.contains("\"reviewHighRiskRoundBudget\""))
     }
 
     /// Every config written before crow#1885 lacks the keys; a hand edit
@@ -118,14 +158,20 @@ struct ReviewRoundLimitsTests {
             """.data(using: .utf8)!
             return try JSONDecoder().decode(AppConfig.self, from: json).workspaces[0]
         }
-        #expect(try decode("").reviewRoundLimits == .default)
+        #expect(try decode("").reviewRoundLimits == nil)
+        // A config from before crow#1894 with a number set: off, number kept.
+        let numberOnly = try decode(#", "reviewRoundBudget": 2"#)
+        #expect(!numberOnly.reviewRoundBudgetEnabled)
+        #expect(numberOnly.reviewRoundBudget == 2)
+        #expect(try decode(#", "reviewRoundBudgetEnabled": "yes""#).reviewRoundBudgetEnabled == false)
         let wrong = try decode(#", "reviewRoundBudget": "two", "reviewHighRiskRoundBudget": true"#)
         #expect(wrong.reviewRoundBudget == nil)
         #expect(wrong.reviewHighRiskRoundBudget == nil)
         let outOfRange = try decode(#", "reviewRoundBudget": 0, "reviewHighRiskRoundBudget": 21"#)
         #expect(outOfRange.reviewRoundBudget == nil)
         #expect(outOfRange.reviewHighRiskRoundBudget == nil)
-        let valid = try decode(#", "reviewRoundBudget": 1, "reviewHighRiskRoundBudget": 20"#)
+        let valid = try decode(
+            #", "reviewRoundBudgetEnabled": true, "reviewRoundBudget": 1, "reviewHighRiskRoundBudget": 20"#)
         #expect(valid.reviewRoundLimits == ReviewRoundBudget.Limits(standard: 1, highRisk: 20))
     }
 }

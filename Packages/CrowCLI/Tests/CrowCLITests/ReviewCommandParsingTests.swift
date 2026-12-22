@@ -115,6 +115,8 @@ private let sha = "0123456789abcdef0123456789abcdef01234567"
     #expect(cmd.round == "2/3")
     #expect(cmd.baseline == "120@1")
     #expect(cmd.verdict == .growthStop)
+    // A repo with no round budget (crow#1894).
+    #expect(try ReviewLineCommand.parse(["--pr", url, "--round", "4", "--approve"]).round == "4")
     #expect(try ReviewLineCommand.parse(["--pr", url, "--approve"]).round == nil)
     #expect(try ReviewLineCommand.parse(["--pr", url, "--request-changes"]).verdict == .requestChanges)
     #expect(try CrowCommand.parseAsRoot(["review", "line", "--pr", url, "--approve"]) is ReviewLineCommand)
@@ -125,7 +127,7 @@ private let sha = "0123456789abcdef0123456789abcdef01234567"
     #expect(throws: (any Error).self) { _ = try ReviewLineCommand.parse(["--pr", url]) }
     #expect(throws: (any Error).self) { _ = try ReviewLineCommand.parse(["--pr", url, "--approve", "--growth-stop"]) }
     #expect(throws: (any Error).self) { _ = try ReviewLineCommand.parse(["--pr", "acme/app#9", "--approve"]) }
-    #expect(throws: (any Error).self) { _ = try ReviewLineCommand.parse(["--pr", url, "--round", "2", "--approve"]) }
+    #expect(throws: (any Error).self) { _ = try ReviewLineCommand.parse(["--pr", url, "--round", "2/", "--approve"]) }
     #expect(throws: (any Error).self) { _ = try ReviewLineCommand.parse(["--pr", url, "--round", "0/3", "--approve"]) }
     #expect(throws: (any Error).self) { _ = try ReviewLineCommand.parse(["--pr", url, "--baseline", "120", "--approve"]) }
 }

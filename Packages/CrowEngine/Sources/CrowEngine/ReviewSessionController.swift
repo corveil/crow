@@ -152,9 +152,10 @@ final class ReviewSessionController {
         // reach a reviewer.
         let (reviewBlocking, reviewInstructions) = Self.workspaceReviewPolicy(repoSlug: repoSlug, devRoot: devRoot)
         // The workspace's review round budgets (crow#1885), by the same repo
-        // slug lookup and from the same config sample. No workspace claims the
-        // repo, or no config: Crow's defaults (3, and 5 for `crow:high-risk`).
-        let roundLimits = config?.reviewRoundLimits(forRepoSlug: repoSlug) ?? .default
+        // slug lookup and from the same config sample. Nil means no budget: the
+        // workspace has it off (the default, crow#1894), none claims the repo,
+        // or there is no config.
+        let roundLimits = config?.reviewRoundLimits(forRepoSlug: repoSlug)
         let env = ShellEnvironment.shared.env
 
         // Fetch PR metadata via the GitHub CodeBackend (ADR 0005) before
@@ -376,7 +377,7 @@ final class ReviewSessionController {
         // round replaces it.
         recordReviewRoundStarted(
             prURL: prURL, round: round, baseline: roundArguments.baseline,
-            replacingBaseline: roundArguments.replacesBaseline)
+            replacingBaseline: roundArguments.replacesBaseline, budgeted: roundBudget != nil)
 
         // Select the new session
         if selectAfterCreate {
