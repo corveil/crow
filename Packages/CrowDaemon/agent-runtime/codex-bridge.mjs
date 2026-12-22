@@ -304,6 +304,12 @@ export function createCodexBridge(deps) {
   let model = options.model || null;
   let effort = options.effort || null;
   /**
+   * The operator chose `effort` (start or set_options), rather than it being
+   * filled in from what Codex loaded or a default looked up. Only a chosen
+   * effort stays when the model changes: one nobody chose follows the model.
+   */
+  let effortChosen = !!effort;
+  /**
    * The model and effort a turn with none named would run on: the user's
    * config, else what Codex loaded the thread with when Crow named none,
    * else the catalog's default (`model/list`, read when first needed).
@@ -554,8 +560,11 @@ export function createCodexBridge(deps) {
     return codexBrief({ permissionMode: mode });
   }
 
-  /** `briefText` is the brief as it stands now: what the turn sends, if Codex doesn't have it. */
-  function turnParams(message, briefText) {
+  /**
+   * `briefText` is the brief as it stands now: what the turn sends, if Codex
+   * doesn't have it. `fallback` names what has no default known (turnFallback).
+   */
+  function turnParams(message, briefText, fallback = {}) {
     const row = policy();
     const params = {
       threadId,
@@ -565,8 +574,8 @@ export function createCodexBridge(deps) {
       approvalsReviewer: row.approvalsReviewer,
       sandboxPolicy: codexSandboxPolicy(mode, workspaceWrite),
     };
-    if (model) params.model = model;
-    if (effort) params.effort = effort;
+    if (model || fallback.model) params.model = model || fallback.model;
+    if (effort || fallback.effort) params.effort = effort || fallback.effort;
     if (briefText !== sentBrief) params.additionalContext = briefEntries(briefText);
     return params;
   }
@@ -587,14 +596,15 @@ export function createCodexBridge(deps) {
   }
 
   /**
-   * Name the default model or effort where the operator chose it (`null`
-   * in set_options): Codex would otherwise keep the last turn's. When Codex
-   * can't say what its default is, the turn keeps the last one, and a notice
-   * says so. Only the catalog is awaited, and what it gives is applied after,
-   * to what is still unchosen: a model or effort set_options named while
-   * `model/list` was answered stands.
+   * Name the default model or effort where none is chosen (`null` in
+   * set_options, or an effort nobody chose after a model change): Codex
+   * would otherwise keep the last turn's. Only the catalog is awaited, and
+   * what it gives is applied after, to what is still unchosen: a model or
+   * effort set_options named while `model/list` was answered stands. A
+   * default Codex can't name stays unknown, for the next turn to look up
+   * again (turnFallback).
    */
-  async function resolveDefaults(c, lastModel, lastEffort) {
+  async function resolveDefaults(c, lastModel) {
     let entries = null;
     for (;;) {
       if (model && effort) return;
@@ -608,24 +618,34 @@ export function createCodexBridge(deps) {
         }
         continue;
       }
-      if (!model) {
+      if (!model && pick.model) {
         wantDefault.model = false;
         model = pick.model;
-        if (!model && lastModel) {
-          model = lastModel;
-          translator.notice('warning', 'options_failed', `Codex didn't say which model is its default, so this turn stays on ${lastModel}.`);
-        }
       }
-      if (!effort) {
+      if (!effort && pick.effort) {
         wantDefault.effort = false;
         effort = pick.effort;
-        if (!effort && lastEffort) {
-          effort = lastEffort;
-          translator.notice('warning', 'options_failed', `Codex didn't say what ${model || 'the model'}'s default effort is, so this turn stays on ${lastEffort}.`);
-        }
       }
       return;
     }
+  }
+
+  /**
+   * What a turn names where Codex couldn't say its default: the last turn's,
+   * for this turn only, and a notice says so. The next turn looks it up again.
+   */
+  function turnFallback() {
+    const fallback = {};
+    if (!model && sent.model) {
+      fallback.model = sent.model;
+      translator.notice('warning', 'options_failed', `Codex didn't say which model is its default, so this turn stays on ${sent.model}.`);
+    }
+    if (!effort && sent.effort) {
+      fallback.effort = sent.effort;
+      const of = model || fallback.model;
+      translator.notice('warning', 'options_failed', `Codex didn't say what ${of || 'the model'}'s default effort is, so this turn stays on ${sent.effort}.`);
+    }
+    return fallback;
   }
 
   /**
@@ -680,11 +700,11 @@ export function createCodexBridge(deps) {
     }
     if (stopping || message.settled) return;
     if (!model || !effort) {
-      await resolveDefaults(c, sent.model, sent.effort);
+      await resolveDefaults(c, sent.model);
       if (stopping || message.settled) return;
     }
     const briefText = brief();
-    const params = turnParams(message, briefText);
+    const params = turnParams(message, briefText, turnFallback());
     translator.expectTurn(message);
     let result;
     try {
@@ -809,16 +829,25 @@ export function createCodexBridge(deps) {
   /**
    * Change the mode, model or effort: every `turn/start` carries them, so the
    * next turn has them. A null model or effort is Codex's default, which the
-   * next turn names (Codex keeps the last turn's otherwise).
+   * next turn names (Codex keeps the last turn's otherwise). A new model
+   * takes its own default effort unless the operator chose one: an effort
+   * Codex loaded or a default looked up was the old model's. (crowd resets a
+   * chosen effort the new model lacks itself.)
    */
   function setOptions(change) {
     if ('permission_mode' in change && change.permission_mode) mode = change.permission_mode;
     if ('model' in change) {
-      model = change.model || null;
+      const next = change.model || null;
+      if (next !== model && !effortChosen) {
+        effort = null;
+        wantDefault.effort = true;
+      }
+      model = next;
       wantDefault.model = !model;
     }
     if ('effort' in change) {
       effort = change.effort || null;
+      effortChosen = !!effort;
       wantDefault.effort = !effort;
     }
   }

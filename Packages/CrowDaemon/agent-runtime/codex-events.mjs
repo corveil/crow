@@ -59,7 +59,7 @@ export const MAX_HELD_FRAMES = 256;
  */
 export const MAX_KEPT_SUBAGENTS = 64;
 /** Turns remembered as closed, so a late frame updates its item instead of being held. */
-const MAX_CLOSED_TURNS = 256;
+export const MAX_CLOSED_TURNS = 256;
 
 const FINAL_ITEM = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
 const ORDERED_EVENTS = new Set(['turn.started', 'turn.completed', 'item.upserted', 'item.delta',
@@ -659,6 +659,16 @@ export function createCodexTranslator(deps) {
   }
 
   /**
+   * Whether a frame is about a row still tracked: work that outlived its
+   * turn, however many turns ago `closedTurns` forgot that one. Its end must
+   * still land, or its task would run for good.
+   */
+  function tracksItemOf(thread, params) {
+    const native = isRecord(params.item) ? str(params.item.id) : str(params.itemId);
+    return !!native && items.has(codexIds.item(thread, native));
+  }
+
+  /**
    * Route a frame that names a thread and a turn: the main thread's open (or
    * closed) turn, a known subagent's thread, or held for later. Returns the
    * frame's context, or null when it was held.
@@ -668,7 +678,7 @@ export function createCodexTranslator(deps) {
     const thread = str(params.threadId);
     const ctx = contextOf(thread);
     if (!ctx) { hold(`thread:${thread}`, method, params); return null; }
-    if (!ctx.child && params.turnId !== undefined && !mainTurnKnown(str(params.turnId))) {
+    if (!ctx.child && params.turnId !== undefined && !mainTurnKnown(str(params.turnId)) && !tracksItemOf(thread, params)) {
       hold(`turn:${str(params.turnId)}`, method, params);
       return null;
     }

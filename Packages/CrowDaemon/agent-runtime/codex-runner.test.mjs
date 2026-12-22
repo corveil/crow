@@ -12,7 +12,7 @@ import {
   briefEntries, codexSandboxPolicy, codexStartProblem, codexThreadConfig, codexUserInput, createCodexBridge, upstreamForAccount,
 } from './codex-bridge.mjs';
 import {
-  MAX_HELD_FRAMES, MAX_HELD_KEYS, MAX_KEPT_SUBAGENTS, classifyCodexError, codexIds, codexRateLimits, codexTodos, codexTurnUsage, commandLine,
+  MAX_CLOSED_TURNS, MAX_HELD_FRAMES, MAX_HELD_KEYS, MAX_KEPT_SUBAGENTS, classifyCodexError, codexIds, codexRateLimits, codexTodos, codexTurnUsage, commandLine,
   createCodexTranslator, fileChangeOf, unifiedDiffHunks, usageDelta,
 } from './codex-events.mjs';
 import { RPC_ERRORS } from './codex-app-server.mjs';
@@ -244,6 +244,35 @@ test('a command still running when its turn ends, however it ended, stays runnin
     assert.equal(t.liveTasks.length, 0);
   }
   assert.equal(t.held.items, 0);
+  assertValid(events);
+});
+
+test('a command that outlives more turns than are remembered as closed still ends when Codex says', () => {
+  const { t, events } = translatorFixture();
+  t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.171.0' });
+  const turn = (n, during = () => {}) => {
+    t.expectTurn(t.userMessage({ commandId: uuid(1000 + n), text: `turn ${n}`, images: [], delivery: 'start', wait: false }));
+    note(t, 'turn/started', { turn: { id: `T${n}`, status: 'inProgress' } });
+    during();
+    note(t, 'turn/completed', { turn: { id: `T${n}`, status: 'completed' } });
+  };
+  const dev = (status, extra = {}) => ({ turnId: 'T0', item: { type: 'commandExecution', id: 'call_dev', command: 'npm run dev', cwd: '/w', status, commandActions: [], ...extra } });
+  turn(0, () => note(t, 'item/started', dev('inProgress')));
+  for (let n = 1; n <= MAX_CLOSED_TURNS + 8; n += 1) turn(n);
+  const id = codexIds.item(THREAD, 'call_dev');
+  assert.deepEqual(t.liveTasks.map((x) => x.task_id), [id]);
+  // T0 is long forgotten as a closed turn; its command is still tracked.
+  note(t, 'item/commandExecution/outputDelta', { turnId: 'T0', itemId: 'call_dev', delta: 'still here\n' });
+  note(t, 'item/completed', dev('completed', { aggregatedOutput: 'still here\nbye\n', exitCode: 0 }));
+  const row = events.filter((e) => e.type === 'item.upserted' && e.payload.item_id === id).at(-1).payload;
+  assert.equal(row.status, 'completed');
+  assert.equal(row.turn_id, codexIds.turn('T0'));
+  assert.equal(events.filter((e) => e.type === 'task.updated').at(-1).payload.status, 'completed');
+  assert.equal(t.liveTasks.length, 0);
+  assert.equal(t.held.heldFrames, 0, 'nothing waits for a turn that will never start again');
+  // A frame for a turn not started yet, about no row tracked, still waits for it.
+  note(t, 'item/started', { turnId: 'T9999', item: { type: 'agentMessage', id: 'msg_later', text: '' } });
+  assert.equal(t.held.heldFrames, 1);
   assertValid(events);
 });
 
@@ -962,18 +991,114 @@ test('going back to the default model or effort names the default on the next tu
     bridge.setOptions({ model: null });
     bridge.forceStop();
     message(bridge, 3); await flush(); runTurn(codex, 3);
-    assert.deepEqual(codex.clients.flatMap(sentOn), ['gpt-a/xhigh', 'gpt-a/low', 'gpt-b/low']);
+    // The default model takes its own default effort: gpt-a's was looked up, not chosen.
+    assert.deepEqual(codex.clients.flatMap(sentOn), ['gpt-a/xhigh', 'gpt-a/low', 'gpt-b/high']);
   }
-  // Codex can't say: the turn stays on the last model, and a notice says so.
+  // Codex can't say: that turn stays on the last model, and a notice says so.
+  // The next one asks again.
   {
-    const { bridge, codex, events } = makeBridge({ options: { resume: THREAD, model: 'gpt-a', effort: 'low' }, answers: { 'model/list': () => { throw new Error('offline'); } } });
+    let offline = true;
+    const catalog = { data: [{ id: 'gpt-b', model: 'gpt-b', isDefault: true, defaultReasoningEffort: 'high' }], nextCursor: null };
+    const { bridge, codex, events } = makeBridge({ options: { resume: THREAD, model: 'gpt-a', effort: 'low' }, answers: { 'model/list': () => { if (offline) throw new Error('offline'); return catalog; } } });
     await bridge.load();
     message(bridge, 1); await flush(); runTurn(codex, 1);
     bridge.setOptions({ model: null });
     message(bridge, 2); await flush(); runTurn(codex, 2);
-    assert.deepEqual(sentOn(codex.last), ['gpt-a/low', 'gpt-a/low']);
-    assert.ok(events.some((e) => e.type === 'notice' && e.payload.code === 'options_failed' && /stays on gpt-a/.test(e.payload.text)));
+    assert.ok(events.some((e) => e.type === 'notice' && e.payload.code === 'options_failed' && /this turn stays on gpt-a/.test(e.payload.text)));
+    assert.equal(bridge.model, null, 'still the default, not yet known');
+    offline = false;
+    message(bridge, 3); await flush(); runTurn(codex, 3);
+    assert.deepEqual(sentOn(codex.last), ['gpt-a/low', 'gpt-a/low', 'gpt-b/low'], 'the effort the operator chose stays');
     assertValid(events);
+  }
+  // A force stop while the default is looked up: the lookup fails with its
+  // app-server, and the next turn, on a new one, still goes to the default.
+  {
+    let lists = 0;
+    let fail;
+    const catalog = { data: [{ id: 'gpt-b', model: 'gpt-b', isDefault: true, defaultReasoningEffort: 'high' }], nextCursor: null };
+    const { bridge, codex, events } = makeBridge({
+      options: { resume: THREAD, model: 'gpt-a', effort: 'low' },
+      answers: { 'model/list': () => { lists += 1; return lists === 1 ? new Promise((_, reject) => { fail = reject; }) : catalog; } },
+    });
+    await bridge.load();
+    message(bridge, 1); await flush(); runTurn(codex, 1);
+    bridge.setOptions({ model: null });
+    message(bridge, 2); await flush();
+    assert.equal(lists, 1);
+    bridge.forceStop();
+    fail(new Error('Codex app-server retired: force stop'));
+    await flush();
+    assert.equal(events.some((e) => e.type === 'notice' && e.payload.code === 'options_failed'), false, 'no turn stayed on anything');
+    message(bridge, 3); await flush(); runTurn(codex, 3);
+    assert.deepEqual(codex.clients.flatMap(sentOn), ['gpt-a/low', 'gpt-b/low']);
+    assertValid(events);
+  }
+});
+
+test('a new model takes its own default effort unless one was chosen: the config\'s, or the operator\'s', async () => {
+  const sentOn = (c) => c.params('turn/start').map((p) => `${p.model}/${p.effort}`);
+  const catalog = { data: [
+    { id: 'gpt-a', model: 'gpt-a', isDefault: true, defaultReasoningEffort: 'medium' },
+    { id: 'gpt-b', model: 'gpt-b', isDefault: false, defaultReasoningEffort: 'low' },
+  ], nextCursor: null };
+  const loadedAs = (p) => ({ thread: { id: p.threadId || THREAD }, model: 'gpt-a', reasoningEffort: 'xhigh', cwd: p.cwd, modelProvider: 'openai' });
+  const answers = (config = {}) => ({
+    'config/read': () => ({ config }), 'model/list': () => catalog, 'thread/start': loadedAs, 'thread/resume': loadedAs,
+  });
+  // Nobody chose an effort: the thread's xhigh was gpt-a's, and gpt-b runs at its own.
+  {
+    const { bridge, codex } = makeBridge({ answers: answers() });
+    await bridge.load();
+    message(bridge, 1); await flush(); runTurn(codex, 1);
+    bridge.setOptions({ model: 'gpt-b' });
+    message(bridge, 2); await flush(); runTurn(codex, 2);
+    // Back on gpt-a: what Codex loaded the new thread with, Crow naming nothing, is gpt-a's default.
+    bridge.setOptions({ model: 'gpt-a' });
+    message(bridge, 3); await flush(); runTurn(codex, 3);
+    // A reload between the change and the turn doesn't put the thread's effort back (the resume says xhigh).
+    bridge.setOptions({ model: 'gpt-b' });
+    bridge.forceStop();
+    message(bridge, 4); await flush(); runTurn(codex, 4);
+    assert.deepEqual(codex.clients.flatMap(sentOn), ['gpt-a/xhigh', 'gpt-b/low', 'gpt-a/xhigh', 'gpt-b/low']);
+  }
+  // The effort set back to the default, then the model changed: the new model's default.
+  {
+    const { bridge, codex } = makeBridge({ answers: answers() });
+    await bridge.load();
+    message(bridge, 1); await flush(); runTurn(codex, 1);
+    bridge.setOptions({ effort: null });
+    message(bridge, 2); await flush(); runTurn(codex, 2);
+    bridge.setOptions({ model: 'gpt-b' });
+    message(bridge, 3); await flush(); runTurn(codex, 3);
+    assert.deepEqual(sentOn(codex.last), ['gpt-a/xhigh', 'gpt-a/xhigh', 'gpt-b/low']);
+  }
+  // An effort the operator chose stays (crowd resets one the new model lacks).
+  {
+    const { bridge, codex } = makeBridge({ answers: answers() });
+    await bridge.load();
+    bridge.setOptions({ effort: 'high' });
+    message(bridge, 1); await flush(); runTurn(codex, 1);
+    bridge.setOptions({ model: 'gpt-b' });
+    message(bridge, 2); await flush(); runTurn(codex, 2);
+    assert.deepEqual(sentOn(codex.last), ['gpt-a/high', 'gpt-b/high']);
+  }
+  {
+    const { bridge, codex } = makeBridge({ options: { effort: 'minimal' }, answers: answers() });
+    await bridge.load();
+    bridge.setOptions({ model: 'gpt-b' });
+    message(bridge, 1); await flush(); runTurn(codex, 1);
+    assert.deepEqual(sentOn(codex.last), ['gpt-b/minimal'], 'chosen at start');
+  }
+  // So does the user's config's.
+  {
+    const { bridge, codex } = makeBridge({ answers: answers({ model_reasoning_effort: 'high' }) });
+    await bridge.load();
+    message(bridge, 1); await flush(); runTurn(codex, 1);
+    bridge.setOptions({ model: 'gpt-b' });
+    message(bridge, 2); await flush(); runTurn(codex, 2);
+    assert.deepEqual(sentOn(codex.last), ['gpt-a/xhigh', 'gpt-b/high']);
+    assert.equal(codex.last.params('model/list').length, 0);
   }
 });
 
