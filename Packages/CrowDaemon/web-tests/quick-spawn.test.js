@@ -23,8 +23,9 @@ const { loadClientSource } = require('./load-client');
 //   - a refusal keeps the text and shows crowd's message, in the draft or on
 //     a Couldn't start row that puts it back; a background refusal never
 //     undoes a picker changed since;
-//   - a lost answer (the socket closed, or the call timed out) is not a
-//     refusal: the prompt leaves the draft so Enter can't start it twice, a
+//   - a lost answer (the socket closed, even for another message's size, or
+//     the call timed out) is not a refusal: the prompt leaves the draft so
+//     Enter can't start it twice, a
 //     Lost touch row stays under Starting until its session arrives or a
 //     late answer settles it, and putting it back asks first;
 //   - two background starts in one repo each keep their own Starting row
@@ -97,6 +98,8 @@ window.WebSocket = function () {
   return { send() {}, close() {},
     set onopen(v) {}, set onmessage(v) {}, set onclose(v) {}, set onerror(v) {} };
 };
+// Browsers have it; jsdom's context doesn't.
+window.TextEncoder = require('util').TextEncoder;
 window.setInterval = () => 0;
 window.setTimeout = () => 0;
 window.clearTimeout = () => {};
@@ -1043,6 +1046,45 @@ async function closeDialog() {
       ta().value === 'Trim the logs' && repoSel().value === 'api' && !/started after all/.test(errorBox().textContent));
     type('');
     choose(repoSel(), 'widgets');
+    check('nothing but spawn-child was called', neverCalled());
+  }
+
+  console.log('\nA connection closed for another message\'s size is a lost answer, not a refusal');
+  {
+    const lost = () => sidebar.querySelector('.quick-spawn-row.qs-lost');
+    const failedRow = () => sidebar.querySelector('.quick-spawn-row.qs-failed');
+    // What rpc.js rejects every call still out with after a 1009 close.
+    const tooLarge = () => {
+      const e = new Error('rpc: spawn-child was too large for the daemon, which closed the connection (1009)');
+      e.rpcTooLarge = true;
+      e.rpcMethod = 'spawn-child';
+      return e;
+    };
+    if (T.board !== 'new-session') { plus().click(); await drain(); }
+    choose(repoSel(), 'widgets');
+    await drain();
+    calls.length = 0;
+    const r = deferred();
+    server['spawn-child'] = () => r.promise;
+    type('Bump the cache size');
+    key(ta(), { metaKey: true });
+    await drain();
+    r.reject(tooLarge());
+    await drain();
+    check('a small start caught by it shows Lost touch, not Couldn\'t start', !!lost() && !failedRow());
+    currentSessions = currentSessions.concat([row('big-1', { name: 'widgets-' + T.slug('Bump the cache size'), repo: 'widgets' })]);
+    await T.refreshSessions();
+    check('and its session arriving settles it', !lost() && T.pending.length === 0 && rowIds().includes('big-1'));
+
+    // A prompt too big to fit was the message itself: crowd never read it.
+    const huge = 'Paste: ' + 'x'.repeat(1 << 20);
+    server['spawn-child'] = () => Promise.reject(tooLarge());
+    type(huge);
+    key(ta());
+    await drain();
+    check('a start whose own prompt is over the limit is refused, with the message, and keeps its text',
+      ta().value === huge && /was too large/.test(errorBox().textContent) && !lost() && T.pending.length === 0);
+    type('');
     check('nothing but spawn-child was called', neverCalled());
   }
 

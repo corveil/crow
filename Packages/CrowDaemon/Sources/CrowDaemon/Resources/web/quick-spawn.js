@@ -479,8 +479,9 @@ async function quickSpawnSend(opts) {
 
   let result = null;
   let failure = null;
+  const params = { workspace: pending.workspace, repo: pending.repo, task: prompt };
   try {
-    result = await rpc('spawn-child', { workspace: pending.workspace, repo: pending.repo, task: prompt }, {
+    result = await rpc('spawn-child', params, {
       // Past the deadline crowd may still answer: that settles it.
       onLate: (late, err) => quickSpawnLate(pending, late, err),
     });
@@ -490,7 +491,7 @@ async function quickSpawnSend(opts) {
   if (failure) {
     if (d.busy === pending.id) d.busy = null;
     const message = failure.message || String(failure);
-    if (quickSpawnOutcomeUnknown(failure)) quickSpawnLostTouch(pending, message);
+    if (quickSpawnOutcomeUnknown(failure, params)) quickSpawnLostTouch(pending, message);
     else quickSpawnRefused(pending, message);
     return;
   }
@@ -512,10 +513,21 @@ async function quickSpawnSend(opts) {
 // closed after the request went out (no answer comes). crowd's own refusals
 // carry a JSON-RPC code; a call that never left the page (no socket, a dead
 // login) throws before it is sent.
-function quickSpawnOutcomeUnknown(e) {
+function quickSpawnOutcomeUnknown(e, params) {
   if (!e || e.code != null) return false;
   if (e.rpcTimeout) return true;
+  // One message over crowd's limit closes the socket, and rpc.js rejects
+  // every call still out as too large. Only a spawn whose own params can't
+  // fit was that message, and crowd never read it.
+  if (e.rpcTooLarge) return !quickSpawnTooLarge(params);
   return /^rpc: connection closed\b/.test(String(e.message || ''));
+}
+
+// crowd's WebSocket message limit (CrowDaemon.maxWebSocketFrameSize).
+const QUICK_SPAWN_MESSAGE_LIMIT = 1 << 20;
+
+function quickSpawnTooLarge(params) {
+  return new TextEncoder().encode(JSON.stringify(params || {})).length >= QUICK_SPAWN_MESSAGE_LIMIT;
 }
 
 // crowd answered with the session (on time, or late with `open` false unless
