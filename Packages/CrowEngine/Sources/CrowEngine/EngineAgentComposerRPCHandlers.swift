@@ -114,7 +114,7 @@ func makeEngineAgentComposerHandlers(
             // The model the session ends on: the one given, Claude Code's
             // default (its `default` row, when the list has one), or its own.
             let model: String? = change.model.map { $0.isEmpty ? AgentComposerOptions.defaultChoice : $0 }
-                ?? session.agentModel ?? catalog?.model
+                ?? session.currentAgentModel ?? catalog?.model
             if let id = change.model, !id.isEmpty, let catalog, !catalog.models.isEmpty, catalog.model(id) == nil {
                 throw RPCError.invalidParams(
                     "Unknown model \(id). Use one of: \(catalog.models.map(\.value).joined(separator: ", ")), or default.")
@@ -128,8 +128,8 @@ func makeEngineAgentComposerHandlers(
             // list shows it offers that level; else the effort goes back to the
             // model's default, so no start runs a model with a level it lacks.
             var note: String?
-            let modelChanges = change.model.map { ($0.isEmpty ? nil : $0) != session.agentModel } ?? false
-            if modelChanges, change.effort == nil, let effort = session.agentEffort {
+            let modelChanges = change.model.map { ($0.isEmpty ? nil : $0) != session.currentAgentModel } ?? false
+            if modelChanges, change.effort == nil, let effort = session.currentAgentEffort {
                 let info = catalog?.model(model)
                 if info?.supportedEffortLevels.contains(effort) != true {
                     change.effort = ""
@@ -150,8 +150,8 @@ func makeEngineAgentComposerHandlers(
             let updated = await MainActor.run { appState.sessions.first { $0.id == sessionID } } ?? session
             var out: [String: JSONValue] = [
                 "session_id": .string(sessionID.uuidString),
-                "model": updated.agentModel.map { .string($0) } ?? .null,
-                "effort": updated.agentEffort.map { .string($0) } ?? .null,
+                "model": updated.currentAgentModel.map { .string($0) } ?? .null,
+                "effort": updated.currentAgentEffort.map { .string($0) } ?? .null,
                 "permission_mode": (receipt.permissionMode ?? updated.agentPermissionMode).map { .string($0) } ?? .null,
                 "applied": .string(receipt.applied.rawValue),
                 "checked": .bool(!unchecked),
@@ -319,14 +319,16 @@ private func persistAgentOptions(
     _ id: UUID, _ change: AgentRuntimeOptionsChange, appState: AppState, store: JSONStore
 ) {
     guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else { return }
-    if let model = change.model { appState.sessions[idx].agentModel = model.isEmpty ? nil : model }
-    if let effort = change.effort { appState.sessions[idx].agentEffort = effort.isEmpty ? nil : effort }
+    if change.model != nil || change.effort != nil {
+        appState.sessions[idx].chooseAgentOptions(model: change.model, effort: change.effort)
+    }
     if let mode = change.permissionMode { appState.sessions[idx].agentPermissionMode = mode }
     let updated = appState.sessions[idx]
     store.mutate { data in
         guard let i = data.sessions.firstIndex(where: { $0.id == id }) else { return }
         data.sessions[i].agentModel = updated.agentModel
         data.sessions[i].agentEffort = updated.agentEffort
+        data.sessions[i].agentOptionsAgentKind = updated.agentOptionsAgentKind
         data.sessions[i].agentPermissionMode = updated.agentPermissionMode
     }
 }
@@ -337,7 +339,8 @@ func agentOptionsJSON(
     session: Session, info: AgentRunnerInfo, catalog: AgentRuntimeCatalog?, source: String, coderAuto: Bool,
     managerAuto: Bool = true
 ) -> [String: JSONValue] {
-    let model = session.agentModel ?? catalog?.model
+    // Only what was chosen for this session's agent (crow#1872).
+    let model = session.currentAgentModel ?? catalog?.model
     let chosen = catalog?.model(model)
     let mode = session.agentPermissionMode
         ?? AgentRuntimePermissionMode.initial(
@@ -357,10 +360,10 @@ func agentOptionsJSON(
         "session_id": .string(session.id.uuidString),
         "model": model.map { .string($0) } ?? .null,
         "model_display_name": chosen.map { .string($0.displayName) } ?? .null,
-        "effort": session.agentEffort.map { .string($0) } ?? .null,
+        "effort": session.currentAgentEffort.map { .string($0) } ?? .null,
         // None chosen: Claude Code's default model, the model's default effort.
-        "model_default": .bool(session.agentModel == nil),
-        "effort_default": .bool(session.agentEffort == nil),
+        "model_default": .bool(session.currentAgentModel == nil),
+        "effort_default": .bool(session.currentAgentEffort == nil),
         "effort_levels": .array(effortLevels.map { .string($0) }),
         "permission_mode": .string(mode),
         "permission_mode_label": .string(AgentComposerOptions.label(forMode: mode)),

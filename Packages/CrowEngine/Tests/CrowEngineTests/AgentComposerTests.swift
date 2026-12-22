@@ -637,8 +637,7 @@ struct AgentComposerRPCTests {
         f.runtime.onSetOptions = { id, change in
             await MainActor.run {
                 guard let i = appState.sessions.firstIndex(where: { $0.id == id }) else { return }
-                if let model = change.model { appState.sessions[i].agentModel = model.isEmpty ? nil : model }
-                if let effort = change.effort { appState.sessions[i].agentEffort = effort.isEmpty ? nil : effort }
+                appState.sessions[i].chooseAgentOptions(model: change.model, effort: change.effort)
             }
         }
         _ = try await call(f, "set-agent-options", ["model": .string("opus"), "effort": .string("max")])
@@ -684,6 +683,42 @@ struct AgentComposerRPCTests {
         #expect(blind["effort"] == .null)
         #expect(blind["note"] == .string(
             "Effort is back to the default: the effort levels this model offers aren't known yet."))
+    }
+
+    /// crow#1872: a Codex model and effort left on a session handed to Claude
+    /// Code are neither reported back nor used to judge the next change.
+    @Test("After a handoff, set-agent-options neither reports nor weighs the other agent's model and effort")
+    func setOptionsAfterHandoff() async throws {
+        let f = try Self.fixture()
+        var handed = Session(name: "handed", kind: .work, agentKind: .codex, agentRuntime: .sdk)
+        handed.chooseAgentOptions(model: "gpt-5.5", effort: "minimal")
+        _ = handed.applyAgentKind(.claudeCode)
+        f.base.appState.sessions.append(handed)
+        f.runtime.catalogValue = AgentComposerTests.catalog
+        f.runtime.attach(handed.id, turn: "idle")
+        // What the supervisor keeps on the session.
+        let appState = f.base.appState
+        f.runtime.onSetOptions = { id, change in
+            await MainActor.run {
+                guard change.model != nil || change.effort != nil,
+                      let i = appState.sessions.firstIndex(where: { $0.id == id }) else { return }
+                appState.sessions[i].chooseAgentOptions(model: change.model, effort: change.effort)
+            }
+        }
+        let id = JSONValue.string(handed.id.uuidString)
+
+        let mode = try await call(f, "set-agent-options", ["session_id": id, "permission_mode": .string("acceptEdits")])
+        #expect(mode["model"] == .null)
+        #expect(mode["effort"] == .null)
+        // Opus doesn't offer minimal, but minimal was Codex's: nothing to reset.
+        let opus = try await call(f, "set-agent-options", ["session_id": id, "model": .string("opus")])
+        #expect(f.runtime.options.last == AgentRuntimeOptionsChange(model: "opus"))
+        #expect(opus["model"] == .string("opus"))
+        #expect(opus["effort"] == .null)
+        #expect(opus["note"] == nil)
+        let kept = try #require(appState.sessions.first { $0.id == handed.id })
+        #expect(kept.agentOptionsAgentKind == .claudeCode)
+        #expect(kept.agentEffort == nil, "Codex's effort is dropped once Claude Code's options are chosen")
     }
 
     @Test("Claude Code's default model is its `default` row when the list has one")
@@ -846,7 +881,7 @@ struct AgentComposerHarnessTests {
     @Test("get-agent-options offers a Codex session Codex's levels and Auto, with no model list")
     func codexOptionsJSON() {
         var session = Session(name: "c", kind: .work, agentKind: .codex, agentRuntime: .sdk)
-        session.agentEffort = "minimal"
+        session.chooseAgentOptions(model: nil, effort: "minimal")
         let json = agentOptionsJSON(
             session: session, info: AgentRunnerInfo(state: .running, connected: true), catalog: nil,
             source: "none", coderAuto: false)
@@ -866,5 +901,18 @@ struct AgentComposerHarnessTests {
             $0.objectValue?["value"]?.stringValue
         }
         #expect(!claudeModes.contains("auto"))
+
+        // Handed to Claude Code, the session shows Claude Code's defaults,
+        // not the Codex effort and model it had (crow#1872 review).
+        session.chooseAgentOptions(model: "gpt-5.5", effort: nil)
+        session.applyAgentKind(.claudeCode)
+        let handedOff = agentOptionsJSON(
+            session: session, info: AgentRunnerInfo(state: .running, connected: true), catalog: nil,
+            source: "none", coderAuto: false)
+        #expect(handedOff["model"] == .null && handedOff["effort"] == .null)
+        #expect(handedOff["model_default"] == .bool(true) && handedOff["effort_default"] == .bool(true))
+        #expect(AgentMessageQueue.optionsField(for: session) == .object([
+            "model": .null, "effort": .null, "permission_mode": .null,
+        ]))
     }
 }

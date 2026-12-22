@@ -129,6 +129,7 @@ A Codex work session on the SDK runs `codex app-server` in a runner, one per ses
 - **Its environment** is `crowd`'s own, with your login shell's `PATH`, as every runner's is. Crow removes the parent-session, host-terminal and gateway variables, adds `CROW_SESSION_ID` and `CROW_ARTIFACTS_DIR`, and adds none of the variables it sets for Claude Code. Anything else in `crowd`'s environment passes through, an `ANTHROPIC_API_KEY` included. Codex signs in from that environment's `CODEX_HOME` (`~/.codex` when unset), the folder Crow writes its trust, hooks setting and MCP mirror to before the runner starts.
 - **Resume.** The session's conversation id is the Codex thread id, recorded when the thread starts; the next start resumes it.
 - **Permission modes and effort** are checked against Codex's: the same five modes, and Codex's effort levels (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`).
+- **A model and effort belong to the agent they were chosen for.** After `crow handoff-agent` moves the session to another agent, the new one starts on its own defaults, the pickers show them, and a child spawned from it takes none. Choosing a model or effort for the new agent replaces the old pair.
 - **Usage limits** come from the runner, as for Claude Code: Crow's terminal Codex usage-limit watcher skips SDK sessions.
 
 ## Reviews

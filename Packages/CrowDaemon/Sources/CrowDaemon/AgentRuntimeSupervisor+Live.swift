@@ -108,13 +108,14 @@ extension AgentRuntimeSupervisor.Sessions {
             setModelAndEffort: { id, model, effort in
                 await MainActor.run {
                     guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else { return }
-                    if let model { appState.sessions[idx].agentModel = model.isEmpty ? nil : model }
-                    if let effort { appState.sessions[idx].agentEffort = effort.isEmpty ? nil : effort }
+                    guard model != nil || effort != nil else { return }
+                    appState.sessions[idx].chooseAgentOptions(model: model, effort: effort)
                     let updated = appState.sessions[idx]
                     store.mutate { data in
                         if let i = data.sessions.firstIndex(where: { $0.id == id }) {
                             data.sessions[i].agentModel = updated.agentModel
                             data.sessions[i].agentEffort = updated.agentEffort
+                            data.sessions[i].agentOptionsAgentKind = updated.agentOptionsAgentKind
                         }
                     }
                 }

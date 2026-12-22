@@ -509,8 +509,8 @@ struct AgentRuntimeSupervisorTests {
             session.status = status
             session.harnessConversationID = conversation
             session.agentPermissionMode = mode
-            session.agentModel = model
-            session.agentEffort = effort
+            // Chosen for the session's own agent, as crowd records it (crow#1872).
+            if model != nil || effort != nil { session.chooseAgentOptions(model: model, effort: effort) }
             update { $0.sessions[session.id] = session }
             return session
         }
@@ -547,8 +547,9 @@ struct AgentRuntimeSupervisorTests {
                 setModelAndEffort: { id, model, effort in
                     self.update {
                         // As crowd's: empty is back to the default.
-                        if let model { $0.sessions[id]?.agentModel = model.isEmpty ? nil : model }
-                        if let effort { $0.sessions[id]?.agentEffort = effort.isEmpty ? nil : effort }
+                        if model != nil || effort != nil {
+                            $0.sessions[id]?.chooseAgentOptions(model: model, effort: effort)
+                        }
                     }
                 },
                 turnCompleted: { id, status in
@@ -3433,6 +3434,31 @@ struct AgentRuntimeSupervisorTests {
         runner.emit(f.event("session.started", ["conversation_id": .string("thread-2"), "harness": .string("codex")]))
         #expect(await Self.eventually { f.sessions.read { $0.conversations[session.id] } == ["thread-2"] })
         #expect(f.sessions.read { $0.sessions[session.id]?.harnessConversationID } == "thread-2")
+    }
+
+    /// crow#1872 review: the reviewer's reproduction. A model and effort
+    /// chosen for Codex stay behind when the session is handed to Claude
+    /// Code, and the reverse: a start sends the harness its defaults instead.
+    @Test("after a handoff, a start sends neither the model nor the effort chosen for the other harness")
+    func handoffLeavesTheOptionsBehind() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "codex"] }
+        let codex = f.sessions.add(agent: .codex, model: "gpt-5.5", effort: "minimal")
+        let claude = f.sessions.add(agent: .claudeCode, model: "opus", effort: "high")
+        f.sessions.update {
+            $0.sessions[codex.id]?.applyAgentKind(.claudeCode)
+            $0.sessions[claude.id]?.applyAgentKind(.codex)
+        }
+        let supervisor = codexSupervisor(f)
+        for (session, harness) in [(codex, "claude"), (claude, "codex")] {
+            _ = try await supervisor.start(session: session.id)
+            let runner = try #require(f.world.read { $0.runners.last })
+            let options = try #require(runner.frames("start").first?["options"]?.objectValue)
+            #expect(options["harness"]?.stringValue == harness)
+            #expect(options["model"] == nil, "\(harness)")
+            #expect(options["effort"] == nil, "\(harness)")
+        }
     }
 
     @Test("a runner whose welcome doesn't list codex refuses a Codex session and is stopped before start")

@@ -1123,8 +1123,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         if let resume { options["resume"] = .string(resume) }
         // The model and effort chosen for this session (crow#1631); unset,
         // the runner runs the harness's defaults, as the terminal launch does.
-        if let model = session.agentModel, !model.isEmpty { options["model"] = .string(model) }
-        if let effort = session.agentEffort,
+        // Only those chosen for the agent it runs now: after a handoff, the
+        // other harness's choice stays behind (crow#1872).
+        if let model = session.currentAgentModel, !model.isEmpty { options["model"] = .string(model) }
+        if let effort = session.currentAgentEffort,
            AgentComposerOptions.effortLevels(for: session.agentKind).contains(effort) {
             options["effort"] = .string(effort)
         }
