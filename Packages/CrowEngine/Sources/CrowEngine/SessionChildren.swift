@@ -12,7 +12,7 @@ import Foundation
 /// - the parent's `list-sessions` row carries `children` (``attach(to:appState:)``),
 ///   which the web sidebar row and session header draw as chips, and from which
 ///   an SDK parent whose own run ended draws **Waiting on N**;
-/// - auto-complete holds a parent while any child is live
+/// - auto-complete on a parent's own PR or ticket waits while any child is live (not a review's verdict or a job's run)
 ///   (``SessionCompletionController/decideSessionCompletions(candidateSessions:linksBySessionID:openIssueURLs:closedIssueURLs:prsByURL:prDataComplete:childrenByParentID:)``);
 /// - `crow set-status <id> completed` says how many children are still live.
 ///
