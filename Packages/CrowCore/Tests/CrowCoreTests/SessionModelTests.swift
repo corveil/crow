@@ -261,6 +261,51 @@ import Testing
     #expect(session.harnessConversationID == nil)
 }
 
+/// crow#1872 review: a model and effort belong to the agent they were chosen
+/// for. A handoff leaves them stored but out of use, and choosing again under
+/// the new agent drops them, so one never reaches the other harness.
+@Test func agentOptionsFollowTheAgentTheyWereChosenFor() throws {
+    var session = Session(name: "c", kind: .work, agentKind: .codex, agentRuntime: .sdk)
+    session.chooseAgentOptions(model: "gpt-5.5", effort: "minimal")
+    #expect(session.agentOptionsAgentKind == .codex)
+    #expect(session.currentAgentModel == "gpt-5.5" && session.currentAgentEffort == "minimal")
+
+    // Kept across a store round trip.
+    let decoded = try JSONDecoder().decode(Session.self, from: JSONEncoder().encode(session))
+    #expect(decoded.agentOptionsAgentKind == .codex && decoded.currentAgentModel == "gpt-5.5")
+
+    // Handed to Claude Code: still stored, no longer used.
+    session.applyAgentKind(.claudeCode)
+    #expect(!session.agentOptionsAreCurrent)
+    #expect(session.currentAgentModel == nil && session.currentAgentEffort == nil)
+    #expect(session.agentModel == "gpt-5.5")
+
+    // An effort chosen for Claude Code drops Codex's model rather than revive it.
+    session.chooseAgentOptions(model: nil, effort: "high")
+    #expect(session.agentOptionsAgentKind == .claudeCode)
+    #expect(session.currentAgentModel == nil && session.currentAgentEffort == "high")
+    #expect(session.agentModel == nil)
+    // Empty goes back to the default; nil leaves a value as it is.
+    session.chooseAgentOptions(model: "opus", effort: nil)
+    session.chooseAgentOptions(model: nil, effort: "")
+    #expect(session.currentAgentModel == "opus" && session.currentAgentEffort == nil)
+
+    // Back to Codex: Claude Code's choice stays behind too.
+    session.applyAgentKind(.codex)
+    #expect(session.currentAgentModel == nil)
+}
+
+/// Options stored before crow#1872 recorded no agent: they were Claude
+/// Code's, the only agent the SDK ran, so they don't apply to a session that
+/// runs Codex now.
+@Test func untaggedAgentOptionsAreClaudeCodes() {
+    var claude = Session(name: "w", agentKind: .claudeCode, agentModel: "opus", agentEffort: "high")
+    #expect(claude.agentOptionsAgentKind == nil)
+    #expect(claude.currentAgentModel == "opus" && claude.currentAgentEffort == "high")
+    claude.applyAgentKind(.codex)
+    #expect(claude.currentAgentModel == nil && claude.currentAgentEffort == nil)
+}
+
 @Test func sessionHarnessConversationIDDefaultsNilOnLegacyJSON() throws {
     let id = UUID()
     let date = Date()

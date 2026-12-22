@@ -1,6 +1,6 @@
 # The SDK runtime
 
-A Claude Code work session, PR review, a scheduled job's run, or a Manager can run its agent on Crow's **SDK runtime** instead of in a tmux terminal. Crow drives your own installed Claude Code through the Claude Agent SDK, in a runner process that outlives `crowd`, and shows the session in its own view: a live timeline, approvals and questions you answer with buttons, Stop that works, and a status you can trust. The terminal runtime stays the default, and nothing about it changes.
+A Claude Code work session, PR review, a scheduled job's run, or a Manager, or a Codex work session, can run its agent on Crow's **SDK runtime** instead of in a tmux terminal. Crow drives your own installed Claude Code through the Claude Agent SDK, in a runner process that outlives `crowd`, and shows the session in its own view: a live timeline, approvals and questions you answer with buttons, Stop that works, and a status you can trust. The terminal runtime stays the default, and nothing about it changes.
 
 The SDK runtime is **experimental and off by default**. You turn it on for this Crow, then each session runs on one runtime or the other, and you can move a session between them without losing its conversation. The design is [ADR 0035](adr/0035-sdk-runtime-for-claude-sessions.md).
 
@@ -9,6 +9,7 @@ The SDK runtime is **experimental and off by default**. You turn it on for this 
 - [Turn it on](#turn-it-on)
 - [Sign-in](#sign-in)
 - [Start a session](#start-a-session)
+- [Codex](#codex)
 - [Reviews](#reviews)
 - [The SDK view](#the-sdk-view)
 - [The Inbox](#the-inbox)
@@ -25,7 +26,7 @@ The SDK runtime is **experimental and off by default**. You turn it on for this 
 
 ## What it is
 
-- **Claude Code only.** This release runs Claude Code work sessions, PR reviews ([Reviews](#reviews)), [scheduled job runs](#scheduled-jobs) and [Managers](#managers). Every other agent still runs in a terminal.
+- **Claude Code, and Codex for work sessions.** This release runs Claude Code work sessions, PR reviews ([Reviews](#reviews)), [scheduled job runs](#scheduled-jobs) and [Managers](#managers), and Codex work sessions ([Codex](#codex)) once its runner starts Codex ([crow#1870](https://github.com/corveil/crow/issues/1870)). Codex reviews, jobs and Managers, and every other agent, still run in a terminal.
 - **No tmux window for the agent.** `crowd` starts one detached runner per SDK session (`node agent-runner.mjs`). The runner runs your `claude` through the Agent SDK and reports what happens as typed events. The session's Shell tabs are still tmux terminals.
 - **Events, not screen scraping.** `crowd` stores the runner's events in a SQLite event store and folds them into the session's state: its turns, its tool calls, the requests it waits on and its status. The web UI renders those events. Hooks still fire for SDK sessions, but they no longer decide the session's status.
 - **One conversation, one owner.** Claude Code's JSONL transcript stays the conversation's record, as it is for a terminal session. Only one runtime runs a conversation at a time, so two Claude Code processes never write one transcript.
@@ -35,15 +36,16 @@ The SDK runtime is **experimental and off by default**. You turn it on for this 
 
 - **Node 18.14.0 or newer** on the machine that runs `crowd`. Crow doesn't ship Node. `crowd` uses `CROW_AGENT_SDK_NODE` if it is set in its environment, otherwise the first `node` on your login shell's `PATH`.
 - **Claude Code 2.1.327 or newer, installed and signed in.** The SDK runtime runs the same `claude` your terminal sessions run, so `defaults.binaries.claude-code` applies. The runtime hands Claude Code its settings over stdin, not on its command line, which 2.1.327 added; an older one can't start a session, so Crow reports it as not ready and starts none (crow#1759). One between 2.1.327 and the version the bundle was built for (2.1.348 for Agent SDK 0.3.348) works, with a warning.
+- **For Codex work sessions: Codex 0.171.0 or newer, installed and signed in, and a runtime bundle whose runner starts Codex.** The runner runs `codex app-server` with the same `codex` your terminal sessions run, so `defaults.binaries.codex` applies ([ADR 0042](adr/0042-codex-on-the-sdk-runtime.md)). A host needs Claude Code or Codex, not both: with one, only that agent's sessions start on the SDK. The bundle lists the harnesses its runner starts (`bundle.harnesses` below). One that doesn't list `codex`, as no release does until [crow#1870](https://github.com/corveil/crow/issues/1870) ships, keeps every Codex session in a terminal, and so does a `codex` that is missing or older than the floor.
 - **A `crowd` with the runtime bundle.** Release builds include it. A `crowd` built from source has it when `npm` was available to `make daemon`.
 
 Check the host from the CLI or from **Settings → Experimental → Agent SDK host check** (its **Recheck** button runs the checks again):
 
 ```bash
-crow agents runtime-status --refresh | jq '{ready, node: .node.version, claude: .claude.version, bundle: .bundle.sdk_version}'
+crow agents runtime-status --refresh | jq '{ready, harnesses, node: .node.version, claude: .claude.version, codex: .codex.version, bundle: .bundle.sdk_version}'
 ```
 
-`ready: true` means the bundle is there and speaks this `crowd`'s protocol, and both Node and Claude Code passed. `crowd` checks at startup (without delaying it) and whenever `config.json` changes.
+`ready: true` means the bundle is there and speaks this `crowd`'s protocol, Node passed, and Claude Code or Codex did. `harnesses` says which of the two this host can start (`{"claude": true, "codex": false}`): the binary passed and the bundle's runner starts it. `bundle.harnesses` is what the runner starts (`["claude"]`), or `null` for a bundle built before it listed them, whose runner starts Claude Code only. `crowd` checks at startup (without delaying it) and whenever `config.json` changes.
 
 ## Turn it on
 
@@ -109,10 +111,26 @@ crow add-worktree --session <uuid> --repo repo --repo-path "$DEV_ROOT/Workspace/
 crow start-agent --session <uuid> --prompt-file brief.md
 ```
 
-- `crow new-session --runtime sdk` is refused, with no session created, while the SDK runtime is off, for an agent other than Claude Code, and for a Manager (make one with `crow create-manager --runtime sdk`, [Managers](#managers)).
+- A Codex work session is the same with `--agent codex` (`setup.sh --runtime sdk` takes the agent from `--agent` or **Coding sessions**, as for a terminal).
+- `crow new-session --runtime sdk` is refused, with no session created, while the SDK runtime is off, for an agent other than Claude Code and Codex, for Codex when this host can't start it on the SDK (`harnesses.codex` is false: the runner doesn't start Codex, or `codex` is missing or too old), with the host check's reason ("The SDK runtime can't start codex here: … Create the session with --runtime terminal."), and for a Manager (make one with `crow create-manager --runtime sdk`, [Managers](#managers)).
+- With no `--runtime`, a Codex session takes **New coding sessions run in** only while `harnesses.codex` is true, and otherwise stays in a terminal. A Codex session can't switch runtimes yet ([crow#1874](https://github.com/corveil/crow/issues/1874)), so the default never puts one on a runtime that can't start it. A Claude Code session takes the default whatever the host check says: its start says what the host lacks, and `crow set-runtime --session <uuid> terminal` moves it back.
 - `crow start-agent` starts the runner in the session's primary worktree and sends the prompt as the first message. It returns once the runner has taken the prompt, or fails after 60 seconds naming the step that didn't finish. Running it again after a failure finishes that launch, without delivering the prompt twice.
 - A work session starts in plan mode, or in auto mode when **Settings → Automation → Coder Views: launch new coder views in auto permission mode** is on: the same mode a terminal launch uses. You can change it per session ([pickers](#the-composer)).
 - Remote control and `--agent-binary` / `--claude-binary` overrides don't apply to SDK sessions.
+
+## Codex
+
+A Codex work session on the SDK runs `codex app-server` in a runner, one per session, instead of `codex` in a terminal ([ADR 0042](adr/0042-codex-on-the-sdk-runtime.md)). Start one with `--agent codex` as above, or set **Coding sessions** to Codex with **New coding sessions run in** at **Agent SDK**.
+
+**Not until the runner starts Codex.** This release prepares a Codex SDK session, and the runner that starts one is [crow#1870](https://github.com/corveil/crow/issues/1870). Until a Crow whose bundle lists `codex` in `bundle.harnesses`, Codex sessions stay in a terminal: `harnesses.codex` is false, the SDK default keeps them there, and `--runtime sdk --agent codex` is refused before anything is created. Nothing needs turning on when it ships; from then on the same holds on a host whose `codex` is missing or older than the floor.
+
+- **What its terminal gets, it gets.** Before its runner starts, Crow writes what a terminal Codex launch writes: Crow's hooks in the worktree's `.codex/hooks.json` with their trust, Codex's folder trust, `{devRoot}/AGENTS.md`, and your Claude Code MCP servers mirrored into `$CODEX_HOME/config.toml` (`defaults.mirrorClaudeMCPToCodex`). It writes none of Claude Code's settings, and clears a gateway `env` block a Claude launch left in `.claude/settings.local.json`, which Codex also reads.
+- **The gateway.** When the session's workspace gateway routes Codex (Corveil with `codexUpstream` set, [ADR 0030](adr/0030-codex-through-the-workspace-gateway.md)), the runner gets the provider in its `start` options (base URL, upstream, and the names of the header variables) and the key only in its environment, which the runner keeps out of every command Codex runs. `auto` is resolved by asking Codex how it is signed in.
+- **Its environment** is `crowd`'s own, with your login shell's `PATH`, as every runner's is. Crow removes the parent-session, host-terminal and gateway variables, adds `CROW_SESSION_ID` and `CROW_ARTIFACTS_DIR`, and adds none of the variables it sets for Claude Code. Anything else in `crowd`'s environment passes through, an `ANTHROPIC_API_KEY` included. Codex signs in from that environment's `CODEX_HOME` (`~/.codex` when unset), the folder Crow writes its trust, hooks setting and MCP mirror to before the runner starts.
+- **Resume.** The session's conversation id is the Codex thread id, recorded when the thread starts; the next start resumes it.
+- **Permission modes and effort** are checked against Codex's: the same five modes, and Codex's effort levels (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`). Auto is offered and taken on every Codex model, since Codex's Auto is its own reviewer, not a model feature (`auto_per_model: false` in `get-agent-options`).
+- **A model and effort belong to the agent they were chosen for.** After `crow handoff-agent` moves the session to another agent, the new one starts on its own defaults, the pickers show them, and a child spawned from it takes none. Choosing a model or effort for the new agent replaces the old pair.
+- **Usage limits** come from the runner, as for Claude Code: Crow's terminal Codex usage-limit watcher skips SDK sessions.
 
 ## Reviews
 
@@ -294,7 +312,7 @@ Or click the header's **Terminal** / **SDK** pill, or use **Switch to SDK runtim
   - **Once.** Turns are read back only while Crow has none of the session's: never on a reconnect, a restart or the next switch. Turns you run in a terminal after the session has been on the SDK aren't added when you switch back; they stay in the transcript, and the agent still remembers them.
   - **When the transcript can't be read,** a notice says so, and the session starts anyway, on the same conversation. A transcript that holds Claude's messages but reads as no turns, the sign that a Claude Code update changed how it writes transcripts, gets a notice of its own (code `transcript_format`).
 - **One agent at a time.** If the runner fails to start, the session stays on a terminal that resumes the conversation.
-- **Refused, with nothing changed,** for `sdk` while the SDK runtime is off, for a job session or an agent other than Claude Code, for a session with no conversation yet, and mid-turn without `--force`. Background work counts as mid-turn: stopping the runner would end it ([Background work](#background-work)). `--force` ends it, and records it as interrupted. Managers switch too: see [Managers](#managers).
+- **Refused, with nothing changed,** for `sdk` while the SDK runtime is off, for a job session or an agent other than Claude Code (moving a Codex session between runtimes is [crow#1874](https://github.com/corveil/crow/issues/1874)), for a session with no conversation yet, and mid-turn without `--force`. Background work counts as mid-turn: stopping the runner would end it ([Background work](#background-work)). `--force` ends it, and records it as interrupted. Managers switch too: see [Managers](#managers).
 - **A review** is made safe for the terminal before its agent starts there ([Move a review to a terminal](#move-a-review-to-a-terminal)).
 - A completed or archived session switches without opening a terminal. `crow` and the web wait up to 90 seconds for a switch.
 - While a session is on the SDK, `crow relaunch-agent` and `crow new-terminal --managed` are refused, so no terminal agent runs next to the runner. `crow handoff-agent` moves the session to the terminal first.
@@ -398,6 +416,8 @@ Each SDK runner and its `claude` process hold about 350 MB for as long as the se
 |---|---|
 | Node missing or too old | `crow agents runtime-status` shows `node.ok: false`, and a start is refused ("No node to run the SDK runtime with."). Install Node 18.14.0 or newer where your login shell finds it, or start `crowd` with `CROW_AGENT_SDK_NODE=/path/to/node`, then **Recheck** in Settings → Experimental. |
 | `claude` missing | `claude.found: false`. Install Claude Code, or set `defaults.binaries.claude-code` to its path ([configuration](configuration.md#agent-selection)). |
+| `codex` missing or older than 0.171.0 | `codex.found: false`, or `codex.ok: false` with a `codex.problem`, and `harnesses.codex` is false: new Codex sessions stay in a terminal, and `new-session --runtime sdk` or a Codex session's start is refused ("The SDK runtime can't start codex here: …"). Install or update Codex, or set `defaults.binaries.codex`, then **Recheck**. Claude Code sessions are unaffected. |
+| "This Crow's SDK runtime runner can't start codex (it runs claude)" | This Crow's runner doesn't start Codex yet ([crow#1870](https://github.com/corveil/crow/issues/1870)), so there is nothing to install or rebuild: run Codex in a terminal (`--runtime terminal`, or leave `--runtime` off and the default keeps it there). `new-session` says it ("The SDK runtime can't start codex here: …") before creating anything, and Settings → Experimental shows it as a warning beside a working Claude Code. A start that says it adding "Its bundle and versions.json disagree" means the runner's files changed under `crowd`: rebuild with `make daemon`, or reinstall Crow. |
 | Claude Code older than the bundle's | `claude.warning` is set and `ready` stays true. Sessions run; update Claude Code when you can. |
 | Claude Code older than 2.1.327 | `claude.ok: false` with a `claude.problem`, and `ready` is false: a start is refused ("The SDK runtime can't run on this host: Claude Code … is older than 2.1.327…"). Update Claude Code, then **Recheck** in Settings → Experimental. |
 | Bundle missing or the wrong protocol | `bundle.present: false`, or a `bundle.problem`: `crowd` and its runtime bundle come from different builds. Rebuild with `make daemon` (it needs `npm`), or reinstall the release. A runner left by an older `crowd` finishes its turn, then a new runner resumes the conversation. |
@@ -415,8 +435,8 @@ Each SDK runner and its `claude` process hold about 350 MB for as long as the se
 ## Not in v1
 
 - **Plan mode's own plan card, and checkpoints with rewind.** A session can plan, and its plan arrives as an approval (Keep planning or Approve), but there is no plan card that follows it, and no rewind.
-- **Other agents.** The SDK runtime runs Claude Code only. Other agents may join later through the same event contract.
-- **Reviews by other agents.** Only a Claude Code review runs on the SDK.
+- **Other agents.** The SDK runtime runs Claude Code and Codex only. Other agents may join later through the same event contract.
+- **Codex beyond work sessions.** Only a Claude Code review, job run or Manager runs on the SDK ([crow#1875](https://github.com/corveil/crow/issues/1875)), and a Codex session can't yet switch runtimes ([crow#1874](https://github.com/corveil/crow/issues/1874)).
 - **Auto-compact.** Crow's opt-in compaction before the prompt cache expires ([context-compaction.md](context-compaction.md)) skips SDK sessions.
 
 ## Check it works

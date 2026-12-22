@@ -52,9 +52,9 @@ Don't pass `--unattended` to `setup.sh`.
 
 When the invocation includes `--runtime sdk` or `--runtime terminal`, pass it
 to every `setup.sh` call, as `--explore` is. Without it, pass none: each
-session gets the configured default. `--runtime sdk` runs Claude Code on the
-Agent SDK runtime with no terminal (`crow start-agent` instead of a managed
-terminal); a workspace whose agent isn't Claude Code fails at `parse_args`
+session gets the configured default. `--runtime sdk` runs Claude Code or
+Codex on the Agent SDK runtime with no terminal (`crow start-agent` instead of
+a managed terminal); a workspace whose agent is neither fails at `parse_args`
 and the others go on. See `/crow-workspace` **Runtime** for the full contract.
 
 ## Concurrency Safety

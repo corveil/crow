@@ -152,10 +152,11 @@ extension ChildSpawn {
     }
 
     /// The model and effort the child inherits: the parent's, when the parent
-    /// runs Claude Code; nil (the work session default) otherwise.
+    /// runs Claude Code and chose them for it (not for Codex before a
+    /// handoff, crow#1872); nil (the work session default) otherwise.
     public static func inheritedOptions(parent: Session?) -> (model: String?, effort: String?) {
         guard let parent, parent.agentKind == .claudeCode else { return (nil, nil) }
-        return (parent.agentModel, parent.agentEffort)
+        return (parent.currentAgentModel, parent.currentAgentEffort)
     }
 }
 

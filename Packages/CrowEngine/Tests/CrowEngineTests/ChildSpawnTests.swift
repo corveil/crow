@@ -123,6 +123,12 @@ struct ChildSpawnTests {
         let codex = session("p", agent: .codex, model: "gpt-x", effort: "high")
         #expect(ChildSpawn.inheritedOptions(parent: codex) == (nil, nil))
         #expect(ChildSpawn.inheritedOptions(parent: nil) == (nil, nil))
+        // A Claude Code parent whose model was chosen for Codex before a
+        // handoff passes none on (crow#1872 review).
+        var handedOff = session("p", agent: .codex)
+        handedOff.chooseAgentOptions(model: "gpt-5.5", effort: "minimal")
+        handedOff.applyAgentKind(.claudeCode)
+        #expect(ChildSpawn.inheritedOptions(parent: handedOff) == (nil, nil))
     }
 
     // MARK: Cap

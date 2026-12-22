@@ -62,9 +62,11 @@ struct UsageLimitMonitorTests {
         }
     }
 
-    func fixture(agent: AgentKind = .codex, conversationID: String? = "thread-1") -> Fixture {
+    func fixture(
+        agent: AgentKind = .codex, runtime: AgentRuntime = .terminal, conversationID: String? = "thread-1"
+    ) -> Fixture {
         let appState = AppState()
-        var session = Session(name: "codex-work", agentKind: agent)
+        var session = Session(name: "codex-work", agentKind: agent, agentRuntime: runtime)
         session.harnessConversationID = conversationID
         appState.sessions.append(session)
         let terminal = SessionTerminal(sessionID: session.id, name: "Codex", cwd: "/work", isManaged: true)
@@ -225,6 +227,34 @@ struct UsageLimitMonitorTests {
         f.monitor.tick()
         #expect(f.state.usageLimit == nil)
         #expect(f.state.activityState == .idle)
+    }
+
+    /// crow#1872: a Codex session on the SDK runtime has no pane, and its
+    /// runner reports its own limit: the monitor never reads its rollout.
+    @Test func anSDKCodexSessionIsNotWatched() {
+        let f = fixture(runtime: .sdk)
+        #expect(!UsageLimitMonitor.watches(f.session))
+        #expect(UsageLimitMonitor.watches(fixture().session))
+        f.monitor.tick()
+        #expect(f.state.usageLimit == nil)
+        #expect(f.rig.keys.isEmpty)
+    }
+
+    /// A terminal Codex session switched to the SDK drops the limit this
+    /// monitor applied; one the runtime reported stays.
+    @Test func switchingToTheSDKClearsTheTerminalLimitOnly() {
+        let f = fixture()
+        f.monitor.tick()
+        #expect(f.state.usageLimit?.source == .transcript)
+        f.appState.sessions[0].agentRuntime = .sdk
+        f.monitor.tick()
+        #expect(f.state.usageLimit == nil)
+        #expect(f.state.activityState == .idle)
+
+        let runtime = fixture(runtime: .sdk)
+        runtime.state.usageLimit = AgentUsageLimit(detectedAt: runtime.rig.now, resetsAt: Self.reset, source: .runtime)
+        runtime.monitor.tick()
+        #expect(runtime.state.usageLimit?.source == .runtime)
     }
 
     /// Review of #1581: the first read happens in `start`, before the loop's

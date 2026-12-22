@@ -539,7 +539,7 @@ public enum CrowDaemon {
                 telemetryPort: telemetryPort, devRoot: options.devRoot, eventHub: eventHub,
                 autoRespond: autoRespond, agentEvents: agentEventHub,
                 agentEventStore: agentEventStore.store),
-            tools: { await AgentRuntimeSupervisor.liveTools(status: agentRuntimeStatus) },
+            tools: { await AgentRuntimeSupervisor.liveTools(status: agentRuntimeStatus, harness: $0) },
             crowdVersion: buildInfo.version,
             log: { CrowLog.info("[crowd] \($0)") })
         // Restart recovery (crow#1625): a session whose runner is gone has what

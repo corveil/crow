@@ -150,6 +150,19 @@ check_rc "the real bundle, when built" 0 bash -c '
   agent_runtime_smoke "$dir" "$(v protocol)" "$(v sdk_version)" "$(v node_min)" agent-runner.mjs
 ' bash "$SCRIPT_DIR"
 
+echo "agent_runtime_runner_harnesses"
+mkdir -p "$TMP/harnesses/two" "$TMP/harnesses/none" "$TMP/harnesses/fails" "$TMP/harnesses/bad"
+printf '%s\n' 'if (process.argv[2] !== "--check") process.exit(9);
+console.log(JSON.stringify({type: "hello", harnesses: ["claude", "codex"]}));' > "$TMP/harnesses/two/agent-runner.mjs"
+printf '%s\n' 'console.log(JSON.stringify({type: "hello"}));' > "$TMP/harnesses/none/agent-runner.mjs"
+printf '%s\n' 'process.exit(3);' > "$TMP/harnesses/fails/agent-runner.mjs"
+printf '%s\n' 'console.log(JSON.stringify({type: "hello", harnesses: ["claude", "../codex"]}));' > "$TMP/harnesses/bad/agent-runner.mjs"
+check "the list --check gives, as JSON" '["claude","codex"]' "$(agent_runtime_runner_harnesses "$TMP/harnesses/two")"
+check "a runner that names none: nothing" "" "$(agent_runtime_runner_harnesses "$TMP/harnesses/none")"
+check "a runner that fails: nothing" "" "$(agent_runtime_runner_harnesses "$TMP/harnesses/fails")"
+check "a name that isn't a harness name: nothing" "" "$(agent_runtime_runner_harnesses "$TMP/harnesses/bad")"
+check "no runner: nothing" "" "$(agent_runtime_runner_harnesses "$TMP/harnesses/missing")"
+
 echo "agent_runtime_install_output"
 STAGE="$TMP/stage"
 mkdir -p "$STAGE/THIRD_PARTY_LICENSES" "$TMP/dest/THIRD_PARTY_LICENSES"

@@ -206,7 +206,39 @@ public enum AgentComposerOptions {
     /// its own feature; full access (`bypassPermissions`) is never offered,
     /// as no Crow launch uses it.
     public static let pickerModes = ["default", "acceptEdits", "auto"]
+    /// Claude Code's effort levels.
     public static let effortLevels = ["low", "medium", "high", "xhigh", "max"]
+    /// Codex's reasoning efforts (crow#1872): `model_reasoning_effort`'s
+    /// values. The app-server protocol leaves the field an open string, and
+    /// each model advertises its own subset, so this only keeps out a value
+    /// no Codex model takes.
+    public static let codexEffortLevels = ["none", "minimal", "low", "medium", "high", "xhigh"]
+
+    /// The effort levels `agent`'s SDK session takes; none for an agent the
+    /// runtime doesn't run.
+    public static func effortLevels(for agent: AgentKind) -> [String] {
+        switch agent {
+        case .claudeCode: effortLevels
+        case .codex: codexEffortLevels
+        default: []
+        }
+    }
+
+    /// The modes the picker offers `agent`'s SDK session: ``pickerModes``,
+    /// for Codex as for Claude Code (ADR 0042, decision 4).
+    public static func pickerModes(for agent: AgentKind) -> [String] {
+        let modes = AgentRuntimePermissionMode.modes(for: agent)
+        return pickerModes.filter(modes.contains)
+    }
+
+    /// Whether `agent`'s Auto mode depends on the model: Claude Code's runs
+    /// only on a model that `supportsAutoMode`. Codex's is its own reviewer
+    /// (ADR 0042), so every Codex model takes it (crow#1872). Offering and
+    /// setting Auto both follow this, so neither refuses what the other offers.
+    public static func autoModePerModel(for agent: AgentKind) -> Bool {
+        agent != .codex
+    }
+
     /// What `--model` and `--effort` take to go back to Claude Code's
     /// default. Claude Code's model list may also name its default model
     /// with a `default` row.
@@ -235,10 +267,12 @@ public enum AgentComposerOptions {
     }
 
     /// Why `change` doesn't fit the model it ends on, nil when it does: an
-    /// effort level the model lacks, or auto mode on a model without it.
+    /// effort level the model lacks, or auto mode on a model without it
+    /// when `agent`'s Auto depends on the model (``autoModePerModel(for:)``).
     /// Unknown models (or an empty catalog) aren't checked.
     public static func refusal(
-        model: String?, effort: String?, permissionMode: String?, catalog: AgentRuntimeCatalog?
+        model: String?, effort: String?, permissionMode: String?, catalog: AgentRuntimeCatalog?,
+        agent: AgentKind = .claudeCode
     ) -> String? {
         guard let catalog, let info = catalog.model(model) else { return nil }
         if let effort {
@@ -250,7 +284,7 @@ public enum AgentComposerOptions {
                     + info.supportedEffortLevels.joined(separator: ", ") + "."
             }
         }
-        if permissionMode == "auto", !info.supportsAutoMode {
+        if permissionMode == "auto", autoModePerModel(for: agent), !info.supportsAutoMode {
             return "\(info.displayName) doesn't support Auto mode. Use default or acceptEdits."
         }
         return nil
@@ -399,7 +433,19 @@ public struct AgentContextUsage: Sendable, Equatable {
 /// The permission modes an SDK session may run in. Crow never runs an agent
 /// with permissions bypassed.
 public enum AgentRuntimePermissionMode {
+    /// Every mode the runtime knows, for any harness.
     public static let all: [String] = ["default", "acceptEdits", "plan", "auto", "dontAsk"]
+
+    /// The modes `agent`'s SDK session may run in (crow#1872): all five for
+    /// Claude Code, and for Codex, whose runner maps each to an approval
+    /// policy, a reviewer and a sandbox (ADR 0042, decision 4). None for an
+    /// agent the runtime doesn't run.
+    public static func modes(for agent: AgentKind) -> [String] {
+        switch agent {
+        case .claudeCode, .codex: all
+        default: []
+        }
+    }
 
     /// The mode a session's first SDK start uses: what its terminal launch
     /// would use (D12). A work session starts in `plan`, or `auto` when
@@ -607,11 +653,12 @@ public protocol AgentRuntimeControl: AnyObject, Sendable {
     /// The catalog this session's runner reported, without asking it again.
     /// Nil until one has. Only this list may refuse an option.
     func cachedCatalog(session: UUID) -> AgentRuntimeCatalog?
-    /// The catalog any session's runner reported last: what the pickers
-    /// show until this session's own is known. Never used to refuse an
-    /// option, since another workspace's Claude Code (another account or
-    /// gateway) may offer other models.
-    func latestCatalog() -> AgentRuntimeCatalog?
+    /// The catalog the runner of any session on `agent` reported last: what
+    /// the pickers show until this session's own is known. Only the same
+    /// agent's, so a Codex session never offers Claude Code's models
+    /// (crow#1872). Never used to refuse an option, since another
+    /// workspace's agent (another account or gateway) may offer other models.
+    func latestCatalog(agent: AgentKind) -> AgentRuntimeCatalog?
     /// Stop the runner. When it returns, no process holds the conversation's
     /// transcript, so the session can resume it elsewhere.
     func stop(session: UUID, reason: String) async throws
@@ -636,7 +683,7 @@ extension AgentRuntimeControl {
     }
 
     /// No other session's catalog to show.
-    public func latestCatalog() -> AgentRuntimeCatalog? { nil }
+    public func latestCatalog(agent: AgentKind) -> AgentRuntimeCatalog? { nil }
 
     /// A runtime that can't stop a task.
     public func stopTask(session: UUID, taskID: String?, commandID: String) async throws -> [AgentTaskStopOutcome] {

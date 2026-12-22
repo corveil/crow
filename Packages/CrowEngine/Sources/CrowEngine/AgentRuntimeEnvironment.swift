@@ -1,5 +1,7 @@
 import CrowClaude
+import CrowCodex
 import CrowCore
+import CrowIPC
 import CrowPersistence
 import Foundation
 
@@ -37,11 +39,17 @@ import Foundation
 /// follows a terminal launch; the detached runners (#1618) must write the
 /// file themselves before they start a child.
 ///
-/// Every runtime child starts from ``claudeProcessEnvironment(account:base:home:readFile:)``
+/// Every Claude runtime child starts from ``claudeProcessEnvironment(account:base:home:readFile:)``
 /// (crow#1616), the same environment `claude auth` and the account probe get:
 /// the parent-session, host-terminal and gateway variables removed,
 /// `CLAUDE_CODE_ENTRYPOINT=crow`, and `CLAUDE_CONFIG_DIR` for a non-default
 /// Claude account.
+///
+/// A Codex session's runner (crow#1872) starts from
+/// ``codexProcessEnvironment(sessionID:base:devRoot:)`` instead: the same
+/// removals, `CROW_SESSION_ID` and `CROW_ARTIFACTS_DIR`, and none of the
+/// variables crowd adds for Claude. Its gateway key goes in by
+/// ``applyCodexGateway(_:key:sessionID:crowVersion:)`` on the launch path.
 public enum AgentRuntimeEnvironment {
     /// The gateway's header block, which holds the key.
     public static let customHeadersKey = "ANTHROPIC_CUSTOM_HEADERS"
@@ -137,10 +145,110 @@ public enum AgentRuntimeEnvironment {
         devRoot: String? = nil,
         readFile: (String) -> Data? = liveReadFile
     ) -> [String: String] {
+        if session.agentKind == .codex {
+            return codexProcessEnvironment(sessionID: session.id, base: base, devRoot: devRoot)
+        }
         let account = account(for: session.kind, match: match, workspaces: workspaces, loginEnv: base, home: home)
         return build(
             sessionID: session.id, base: base, telemetryPort: telemetryPort, gateway: match?.gateway,
             account: account, home: home, devRoot: devRoot, readFile: readFile)
+    }
+
+    // MARK: - A Codex runner (crow#1872)
+
+    /// The variables a routed Codex runner carries for its gateway: the key,
+    /// and the values of `X-Crow-Version` and `X-Crow-Session`. Its thread's
+    /// provider names them in `env_http_headers` (ADR 0030, ADR 0042).
+    public static let codexGatewayVariables: [String] = [
+        CodexGatewayArgs.keyEnvVar, CodexGatewayArgs.crowVersionEnvVar, CodexGatewayArgs.crowSessionEnvVar,
+    ]
+
+    /// The secrets crowd puts in a Codex runner's environment. `codex
+    /// app-server` passes its whole environment to the commands it runs, so
+    /// the runner adds each to its thread's `shell_environment_policy.exclude`
+    /// (ADR 0042, decision 3), sent as the `exclude_env` start option. Every
+    /// secret ``applyCodexGateway(_:key:sessionID:crowVersion:)`` sets must be
+    /// here; a test pins the two together.
+    public static let codexSecretVariables: [String] = [CodexGatewayArgs.keyEnvVar]
+
+    /// The environment of a Codex session's runner: `base` (crowd's own
+    /// environment with the login shell's `PATH`, `ShellEnvironment.shared.env`)
+    /// with the parent-session, host-terminal and gateway variables (Claude's
+    /// and Codex's) removed, and `CROW_SESSION_ID` and `CROW_ARTIFACTS_DIR`,
+    /// as its terminal gets them. crowd adds no OTEL variables (Codex has no
+    /// OTLP exporter Crow drives) and none of the ones it adds for Claude
+    /// (`CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CONFIG_DIR`, the gateway's
+    /// `ANTHROPIC_*`); any other variable in `base` passes through, whatever
+    /// its name. `CODEX_HOME` is `base`'s, the folder
+    /// `prepareCodexRuntimeLaunch` writes trust, the hooks feature and the MCP
+    /// mirror to (`CodexHome.path`), so the runner's Codex reads what crowd
+    /// prepared.
+    public static func codexProcessEnvironment(
+        sessionID: UUID, base: [String: String], devRoot: String? = nil
+    ) -> [String: String] {
+        var env = base
+        for key in parentSessionVariables + gatewayVariables + codexGatewayVariables { env[key] = nil }
+        for key in env.keys where isHostTerminalVariable(key) { env[key] = nil }
+        for (key, value) in SessionSurfaceController.artifactsEnv(sessionID: sessionID, devRoot: devRoot) {
+            env[key] = value
+        }
+        return env
+    }
+
+    /// A Codex runner's gateway variables: with `key` (its gateway routes
+    /// Codex), the key and the two Crow header values, as the terminal's
+    /// `CodexGatewayArgs.keyExportPrefix` exports them; without, all three
+    /// removed. A key with a control character goes in empty, as on the
+    /// terminal path: Codex then omits the header and Corveil refuses loudly.
+    /// Never logged.
+    public static func applyCodexGateway(
+        _ env: inout [String: String], key: String?, sessionID: UUID,
+        crowVersion: String? = CrowVersionHeader.current
+    ) {
+        guard let key else {
+            for name in codexGatewayVariables { env[name] = nil }
+            return
+        }
+        let safe = key.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil ? key : ""
+        env[CodexGatewayArgs.keyEnvVar] = safe
+        env[CodexGatewayArgs.crowVersionEnvVar] = crowVersion
+        env[CodexGatewayArgs.crowSessionEnvVar] = CrowSessionHeader.value(for: sessionID)
+    }
+
+    /// A Codex runner's own `start` options for its workspace's `gateway`
+    /// (crow#1872): `exclude_env`, the secrets crowd may put in its
+    /// environment, which the runner keeps out of every command Codex runs
+    /// (ADR 0042, decision 3); and `gateway` (``codexGatewayOption(_:)``)
+    /// when that gateway routes Codex. Pure: the key is never in them.
+    public static func codexStartOptions(gateway: WorkspaceGateway?) -> [String: JSONValue] {
+        var options: [String: JSONValue] = ["exclude_env": .array(codexSecretVariables.map { .string($0) })]
+        if case .success(let route) = CodexGatewayArgs.runtimeRoute(for: gateway) {
+            options["gateway"] = codexGatewayOption(route)
+        }
+        return options
+    }
+
+    /// The `gateway` start option for a Codex runner whose gateway routes it
+    /// (ADR 0042, decision 3): the `crow-corveil` provider entry the runner
+    /// puts in its thread's `config`, with ADR 0030's fields. `upstream` is
+    /// the gateway's `codexUpstream` as configured; the runner resolves
+    /// `auto` with Codex's `account/read` and sends the result as
+    /// `X-Corveil-Upstream`. `env_http_headers` names variables in the
+    /// runner's environment, never their values: the key is never here.
+    public static func codexGatewayOption(_ route: CodexGatewayArgs.RuntimeRoute) -> JSONValue {
+        .object([
+            "provider": .string(CodexGatewayArgs.providerID),
+            "name": .string("Corveil"),
+            "base_url": .string(route.baseURL),
+            "wire_api": .string("responses"),
+            "requires_openai_auth": .bool(true),
+            "upstream": .string(route.upstream.rawValue),
+            "env_http_headers": .object([
+                CodexGatewayArgs.keyHeader: .string(CodexGatewayArgs.keyEnvVar),
+                CrowVersionHeader.name: .string(CodexGatewayArgs.crowVersionEnvVar),
+                CrowSessionHeader.name: .string(CodexGatewayArgs.crowSessionEnvVar),
+            ]),
+        ])
     }
 
     /// The Claude account a session's runtime child runs as (crow#1616): the

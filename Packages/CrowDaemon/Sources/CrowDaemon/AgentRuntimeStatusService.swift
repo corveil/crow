@@ -1,10 +1,11 @@
 import CrowClaude
+import CrowCodex
 import CrowCore
 import CrowIPC
 import Foundation
 
 /// crowd's Agent SDK runtime host check (crow#1615): is the bundle there, and
-/// do this host's `node` and `claude` run it?
+/// do this host's `node`, `claude` and `codex` (crow#1872) run it?
 ///
 /// Runs once off the startup path, again when `configReloaded` fires, and on
 /// `agent-runtime-status` with `refresh: true`; otherwise answers from the
@@ -22,12 +23,16 @@ actor AgentRuntimeStatusService {
         /// The `claude` it would pass as `--claude` (the Claude agent's
         /// `launchBinary()`, so `defaults.binaries` applies).
         var findClaude: @Sendable () -> String?
+        /// The `codex` a Codex runner would start (the Codex agent's
+        /// `launchBinary()`, so `defaults.binaries` applies), crow#1872.
+        var findCodex: @Sendable () -> String? = { nil }
         var run: Runner
 
         static let live = Host(
             loadBundle: { AgentRuntimeBundle.load() },
             findNode: { liveNode() },
             findClaude: { ClaudeCodeAgent().launchBinary() },
+            findCodex: { OpenAICodexAgent().launchBinary() },
             run: { binary, arg, timeout in
                 let c = timeout.components
                 let nanos = UInt64(c.seconds) * 1_000_000_000 + UInt64(c.attoseconds / 1_000_000_000)
@@ -85,14 +90,18 @@ actor AgentRuntimeStatusService {
         let versions = try? loaded.get().versions
         let nodeMin = versions.flatMap { AgentRuntimeVersion($0.nodeMin) } ?? AgentRuntimeHost.defaultNodeMinimum
         let expectedClaude = versions.flatMap { AgentRuntimeVersion($0.claudeCodeVersion) }
+        let codexMin = versions?.codexFloor ?? AgentRuntimeHost.codexMinimum
 
         let nodePath = host.findNode()
         let claudePath = host.findClaude()
+        let codexPath = host.findCodex()
         async let nodeOut = version(nodePath, host, AgentRuntimeHost.nodeTimeout)
         async let claudeOut = version(claudePath, host, AgentRuntimeHost.claudeTimeout)
+        async let codexOut = version(codexPath, host, AgentRuntimeHost.codexTimeout)
         let node = AgentRuntimeHost.checkNode(path: nodePath, output: await nodeOut, minimum: nodeMin)
         let claude = AgentRuntimeHost.checkClaude(path: claudePath, output: await claudeOut, expected: expectedClaude)
-        return AgentRuntimeStatus(bundle: bundle, node: node, claude: claude)
+        let codex = AgentRuntimeHost.checkCodex(path: codexPath, output: await codexOut, minimum: codexMin)
+        return AgentRuntimeStatus(bundle: bundle, node: node, claude: claude, codex: codex)
     }
 
     private static func version(_ path: String?, _ host: Host, _ timeout: Duration) async -> String? {
@@ -114,9 +123,10 @@ actor AgentRuntimeStatusService {
         guard status.ready else {
             return "WARNING: Agent SDK runtime not ready: " + status.problems.joined(separator: " ") + warnings
         }
+        let codex = status.codex.ok ? ", Codex \(status.codex.version ?? "?")" : ""
         return "Agent SDK runtime ready: protocol \(status.bundle.protocolVersion ?? 0), "
             + "SDK \(status.bundle.sdkVersion ?? "?"), Node \(status.node.version ?? "?"), "
-            + "Claude Code \(status.claude.version ?? "?")." + warnings
+            + "Claude Code \(status.claude.ok ? status.claude.version ?? "?" : "not ready")\(codex)." + warnings
     }
 }
 
@@ -137,11 +147,23 @@ extension AgentRuntimeStatus {
                 "sdk_version": str(bundle.sdkVersion),
                 "claude_code_version": str(bundle.claudeCodeVersion),
                 "node_min": str(bundle.nodeMin),
+                "codex_min": str(bundle.codexMin),
+                // What the bundle's runner starts (crow#1872); null from a
+                // bundle built before it, whose runner starts claude only.
+                "harnesses": bundle.harnesses.map { .array($0.map { .string($0) }) } ?? .null,
                 "problem": str(bundle.problem),
             ]),
             "node": component(node),
             "claude": component(claude),
+            "codex": component(codex),
             "ready": .bool(ready),
+            // Which harnesses this host can start (crow#1872): the binary
+            // passes and the bundle's runner starts it. The runner a start
+            // spawns says so again in its welcome.
+            "harnesses": .object([
+                AgentRuntimeHarness.claude.rawValue: .bool(ready(for: .claude)),
+                AgentRuntimeHarness.codex.rawValue: .bool(ready(for: .codex)),
+            ]),
         ]
     }
 }

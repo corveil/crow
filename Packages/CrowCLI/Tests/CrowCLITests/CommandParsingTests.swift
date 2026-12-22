@@ -126,6 +126,23 @@ private let validUUID = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
     }
 }
 
+/// crow#1872 review: every effort crowd takes, Codex's `none` and `minimal`
+/// included, reaches crowd, which checks it against the session's agent.
+@Test func setAgentOptionsPassesEveryAgentsEffortToCrowd() throws {
+    let codex = ["none", "minimal", "low", "medium", "high", "xhigh"]
+    let claude = ["low", "medium", "high", "xhigh", "max"]
+    for effort in Set(codex + claude + ["default"]) {
+        let cmd = try SetAgentOptions.parse(["--session", validUUID, "--effort", effort])
+        #expect(cmd.params["effort"] == .string(effort))
+    }
+    #expect(SetAgentOptions.helpMessage(columns: 1000).contains("none, minimal, low, medium, high or xhigh"))
+    #expect(throws: (any Error).self) { _ = try SetAgentOptions.parse(["--session", validUUID, "--effort", " "]) }
+    #expect(throws: (any Error).self) { _ = try SetAgentOptions.parse(["--session", validUUID]) }
+    #expect(throws: (any Error).self) {
+        _ = try SetAgentOptions.parse(["--session", validUUID, "--permission-mode", "plan"])
+    }
+}
+
 @Test func setStatusParsesArgs() throws {
     let cmd = try SetStatus.parse(["--session", validUUID, "active"])
     #expect(cmd.session == validUUID)

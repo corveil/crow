@@ -105,7 +105,9 @@ public struct GetAgentOptions: ParsableCommand {
             starts it. Until this session's list is known, another session's is shown \
             ("cached"); with neither the list is empty ("none"). "model_default" and \
             "effort_default" are true when none was chosen (Claude Code's default model, the \
-            model's default effort). "context_window" is the current model's window in tokens.
+            model's default effort). "auto_per_model" is false when Auto doesn't depend on \
+            the model (Codex, whose Auto is its own reviewer). "context_window" is the current \
+            model's window in tokens.
             """)
     @Option(name: .long, help: "Session UUID") var session: String
 
@@ -122,7 +124,6 @@ public struct GetAgentOptions: ParsableCommand {
 
 public struct SetAgentOptions: ParsableCommand {
     static let modes = ["default", "acceptEdits", "auto"]
-    static let effortLevels = ["low", "medium", "high", "xhigh", "max"]
 
     public static let configuration = CommandConfiguration(
         commandName: "set-agent-options",
@@ -132,8 +133,10 @@ public struct SetAgentOptions: ParsableCommand {
             runner uses it. The running agent gets it now when no turn runs ("applied": \
             "now"), or when the running turn ends ("after_turn"); with no runner it applies \
             at the next start ("next_start"). --permission-mode is default (Supervised), \
-            acceptEdits (Auto-accept edits) or auto (Auto, on models that have it). A model \
-            this session's Claude Code doesn't offer, an effort level the model doesn't \
+            acceptEdits (Auto-accept edits) or auto (Auto; on Claude Code, on models that have it). \
+            --effort is a level of the session's agent: Claude Code's low, medium, high, xhigh \
+            or max, or Codex's none, minimal, low, medium, high or xhigh. Another level, a \
+            model this session's agent doesn't offer, an effort level the model doesn't \
             support, or Auto on a model without it, is refused. When that list isn't known \
             (the session's Claude Code isn't running and hasn't reported it), the change is \
             saved unchecked: "checked" is false and "warning" says so. --model default and \
@@ -144,7 +147,7 @@ public struct SetAgentOptions: ParsableCommand {
             """)
     @Option(name: .long, help: "Session UUID") var session: String
     @Option(name: .long, help: "Model id (get-agent-options lists them), or default") var model: String?
-    @Option(name: .long, help: "Effort: low, medium, high, xhigh, max, or default") var effort: String?
+    @Option(name: .long, help: "Effort: a level of the session's agent (above), or default") var effort: String?
     @Option(name: .customLong("permission-mode"), help: "default, acceptEdits or auto")
     var permissionMode: String?
 
@@ -158,8 +161,10 @@ public struct SetAgentOptions: ParsableCommand {
         if let model, model.trimmingCharacters(in: .whitespaces).isEmpty {
             throw ValidationError("--model must not be empty.")
         }
-        if let effort, !Self.effortLevels.contains(effort), effort != "default" {
-            throw ValidationError("--effort must be one of: \(Self.effortLevels.joined(separator: ", ")), or default.")
+        // The levels depend on the session's agent, which only crowd knows:
+        // it refuses a level that agent lacks, naming its levels (crow#1872).
+        if let effort, effort.trimmingCharacters(in: .whitespaces).isEmpty {
+            throw ValidationError("--effort must not be empty.")
         }
         if let permissionMode, !Self.modes.contains(permissionMode) {
             throw ValidationError("--permission-mode must be one of: \(Self.modes.joined(separator: ", ")).")

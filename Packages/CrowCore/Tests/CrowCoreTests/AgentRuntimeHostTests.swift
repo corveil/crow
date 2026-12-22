@@ -128,4 +128,95 @@ struct AgentRuntimeHostTests {
         mismatch.problem = "protocol 2"
         #expect(!AgentRuntimeStatus(bundle: mismatch, node: ok, claude: ok).ready)
     }
+
+    @Test("codex --version is judged against ADR 0042's floor (crow#1872)")
+    func codex() {
+        #expect(AgentRuntimeHost.codexMinimum == AgentRuntimeVersion("0.171.0"))
+        let current = AgentRuntimeHost.checkCodex(path: "/x", output: "codex-cli 0.179.0\n")
+        #expect(current == AgentRuntimeComponentStatus(found: true, version: "0.179.0", ok: true))
+        #expect(AgentRuntimeHost.checkCodex(path: "/x", output: "codex-cli 0.171.0").ok)
+        let old = AgentRuntimeHost.checkCodex(path: "/x", output: "codex-cli 0.170.2")
+        #expect(!old.ok && old.found && old.version == "0.170.2")
+        #expect(old.problem == "Codex 0.170.2 is older than 0.171.0, the oldest the Agent SDK runtime can start. Update Codex.")
+        // A bundle whose client wants more raises the floor.
+        let floor = AgentRuntimeVersion(major: 0, minor: 180, patch: 0)
+        #expect(!AgentRuntimeHost.checkCodex(path: "/x", output: "codex-cli 0.179.0", minimum: floor).ok)
+        let silent = AgentRuntimeHost.checkCodex(path: "/x", output: "")
+        #expect(silent.found && !silent.ok && silent.problem?.contains("reported no version") == true)
+        let missing = AgentRuntimeHost.checkCodex(path: nil, output: nil)
+        #expect(!missing.found && !missing.ok && missing.problem?.hasPrefix("Codex (`codex`) was not found") == true)
+    }
+
+    @Test("Each harness is ready on its own; a host with Codex and no Claude Code runs Codex (crow#1872)")
+    func readyPerHarness() {
+        // A runner that starts both.
+        let bundle = AgentRuntimeBundleStatus(
+            present: true, protocolVersion: 1, sdkVersion: "0.3.332", harnesses: ["claude", "codex"])
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        let noClaude = AgentRuntimeComponentStatus(found: false, ok: false, problem: "no claude")
+        let oldCodex = AgentRuntimeComponentStatus(found: true, version: "0.160.0", ok: false, problem: "old codex")
+        let noCodex = AgentRuntimeHost.checkCodex(path: nil, output: nil)
+
+        let codexOnly = AgentRuntimeStatus(bundle: bundle, node: ok, claude: noClaude, codex: ok)
+        #expect(codexOnly.ready)
+        #expect(codexOnly.ready(for: .codex))
+        #expect(!codexOnly.ready(for: .claude))
+        #expect(codexOnly.problems.isEmpty)
+        #expect(codexOnly.problems(for: .claude) == ["no claude"])
+        #expect(codexOnly.problems(for: .codex).isEmpty)
+
+        let claudeOnly = AgentRuntimeStatus(bundle: bundle, node: ok, claude: ok)
+        #expect(claudeOnly.codex == noCodex, "no codex by default")
+        #expect(claudeOnly.ready && claudeOnly.ready(for: .claude) && !claudeOnly.ready(for: .codex))
+        #expect(claudeOnly.warnings.isEmpty, "a codex that isn't installed is no warning")
+        #expect(claudeOnly.problems(for: .codex) == [noCodex.problem!])
+
+        // An installed Codex below the floor is worth a warning while Claude Code runs.
+        let stale = AgentRuntimeStatus(bundle: bundle, node: ok, claude: ok, codex: oldCodex)
+        #expect(stale.ready && stale.warnings == ["old codex"])
+
+        // Neither: Claude Code's problem, and Codex's only when one was found.
+        #expect(AgentRuntimeStatus(bundle: bundle, node: ok, claude: noClaude).problems == ["no claude"])
+        #expect(AgentRuntimeStatus(bundle: bundle, node: ok, claude: noClaude, codex: oldCodex).problems
+            == ["no claude", "old codex"])
+
+        // The bundle and Node gate every harness.
+        let missing = AgentRuntimeBundleStatus(present: false, problem: "bundle missing")
+        let noBundle = AgentRuntimeStatus(bundle: missing, node: ok, claude: ok, codex: ok)
+        #expect(!noBundle.ready(for: .codex) && !noBundle.ready(for: .claude))
+        #expect(noBundle.problems(for: .codex) == ["bundle missing"])
+        #expect(!codexOnly.ready(for: .unknown("opencode")))
+        #expect(codexOnly.problems(for: .unknown("opencode")) == ["The SDK runtime doesn't run opencode."])
+    }
+
+    /// crow#1872 review: a Codex on the host is no use while the bundle's
+    /// runner can't start it, so the status says Codex can't run, and why.
+    @Test("A runner that starts Claude only keeps Codex from being ready, whatever the host's codex")
+    func runnerHarnessesGateTheHost() {
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        let noClaude = AgentRuntimeComponentStatus(found: false, ok: false, problem: "no claude")
+        let refusal = "This Crow's SDK runtime runner can't start codex (it runs claude)."
+        #expect(AgentRuntimeHarness.runnerRefusal(.codex, runs: ["claude"]) == refusal)
+
+        // A bundle built before crow#1872 names none: claude only.
+        for listed in [nil, ["claude"]] as [[String]?] {
+            let bundle = AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: listed)
+            #expect(bundle.runnerHarnesses == ["claude"])
+            #expect(bundle.runs(.claude) && !bundle.runs(.codex))
+
+            let both = AgentRuntimeStatus(bundle: bundle, node: ok, claude: ok, codex: ok)
+            #expect(both.ready && both.ready(for: .claude) && !both.ready(for: .codex))
+            #expect(both.problems(for: .codex) == [refusal])
+            // An installed Codex that can't run yet is a warning beside Claude Code.
+            #expect(both.warnings == [refusal])
+
+            let codexOnly = AgentRuntimeStatus(bundle: bundle, node: ok, claude: noClaude, codex: ok)
+            #expect(!codexOnly.ready)
+            #expect(codexOnly.problems == ["no claude", refusal])
+        }
+        // A bundle that is missing says only that.
+        let missing = AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: false, problem: "bundle missing"), node: ok, claude: ok, codex: ok)
+        #expect(missing.problems(for: .codex) == ["bundle missing"])
+    }
 }

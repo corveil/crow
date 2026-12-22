@@ -1085,6 +1085,10 @@ struct RuntimeSwitchControllerTests {
             try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
         }
         #expect(f.current.agentRuntime == .terminal)
+        // A Codex work session can start on the SDK (crow#1872): the refusal
+        // is about switching, not about what the SDK runs.
+        #expect(RuntimeSwitchError.notClaude(name: "switchy", agent: "codex").errorDescription
+            == "Only Claude Code sessions switch runtimes in this release; switchy uses codex.")
     }
 
     @Test func theFlagOffReconcilerCoversAClosedSDKManager() async throws {

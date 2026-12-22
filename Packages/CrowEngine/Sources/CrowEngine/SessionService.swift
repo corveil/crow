@@ -141,6 +141,13 @@ public final class SessionService {
     /// it so a cold start never writes the user's trust stores or MCP bridges,
     /// or resolves the live Manager gateway (ADR 0012).
     var managerLaunchPreparer: (@MainActor (Session, String) -> Void)?
+    /// Replaces an SDK Codex work session's launch writes (crow#1872): folder
+    /// and hook trust in `$CODEX_HOME/config.toml`, the worktree's
+    /// `.codex/hooks.json`, and `AGENTS.md` and the MCP mirror
+    /// (`CodexSharedSetup`). Called with the session and its worktree. Nil
+    /// runs the real writes. Tests set it so a launch never writes the user's
+    /// Codex config (ADR 0012).
+    var codexRuntimeLaunchPreparer: (@MainActor (Session, String) -> Void)?
     /// The development root Managers run against: `rebuildAllSurfaces` moves
     /// a shared-cwd extra Manager out of it and a primary saved elsewhere back
     /// to it (CROW-1281, crow#1348), an extra's `--add-dir` is built from it
