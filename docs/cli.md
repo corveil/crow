@@ -4949,7 +4949,7 @@ List the repos cloned in a workspace's folder.
 crow workspace repos --workspace <workspace>
 ```
 
-Lists each repository cloned directly in {devRoot}/{workspace}/, sorted by name, as {name, path}. Worktrees in the folder are not listed. These are the repos `crow spawn-child --repo` takes in that workspace.
+Lists each repository cloned directly in {devRoot}/{workspace}/, sorted by name, as {name, path}, as Crow's repo discovery finds them. Worktrees in the folder are not listed. `crow spawn-child --repo` takes any of these; it also finds a repo through a worktree in the folder whose clone lives elsewhere, which this list leaves out.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

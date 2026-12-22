@@ -48,7 +48,7 @@ const quickSpawnDraft = {
   busy: null,             // the id of a start in flight from Enter
 };
 // Spawns sent and not yet seen through, oldest first:
-// { id, workspace, repo, prompt, background, state, error, knownIds, draftNote }.
+// { id, workspace, repo, prompt, background, state, error, knownIds, nameBase, draftNote }.
 // `state` is 'starting' (crowd has it), 'unknown' (its answer was lost) or
 // 'failed' (crowd refused it).
 let quickSpawnPending = [];
@@ -419,8 +419,10 @@ async function quickSpawnSend(opts) {
   const pending = {
     id: 'qs-' + (++quickSpawnSeq), workspace: d.workspace, repo: d.repo, prompt, background,
     state: 'starting', error: '', draftNote: '',
-    // Its row stands in until a session it didn't know of arrives (quickSpawnShown).
+    // Its row stands in until a session it didn't know of, named as crowd
+    // names this start's, arrives (quickSpawnClaims).
     knownIds: new Set((typeof sessions !== 'undefined' ? sessions : []).map((s) => s.id)),
+    nameBase: quickSpawnNameBase(d.repo, prompt),
   };
   quickSpawnPending.push(pending);
   quickSpawnRemember(d.workspace, d.repo);
@@ -560,12 +562,14 @@ function quickSpawnRefused(pending, message) {
 // The sidebar's Starting rows
 // ---------------------------------------------------------------------------
 
-// The session each pending spawn's row gives way to, by pending id: the first
-// one that wasn't there when it was sent, is a work session in its repo with
-// no ticket and no parent, and isn't another start's (an answered one's, or
-// one an older pending start took). That is its own row, so the two never
-// show at once, and two starts in one repo each wait for a session of their
-// own.
+// The session each pending spawn's row gives way to, by pending id: one
+// that wasn't there when it was sent, is a work session in its repo with no
+// ticket and no parent, is named as crowd names this start's session, and
+// isn't another start's (an answered one's, or one an older pending start
+// took). That is its own row, so the two never show at once. The name keeps
+// one start's row, a lost one's above all, from being taken by another
+// start's session in the same repo: a lost start that made no session keeps
+// its row, and its prompt, until you dismiss it.
 function quickSpawnClaims(list) {
   const taken = new Set();
   const claims = new Map();
@@ -573,10 +577,56 @@ function quickSpawnClaims(list) {
     if (p.state === 'failed') continue;
     const mine = (list || []).find((s) => !taken.has(s.id) && !quickSpawnOwned.has(s.id) && !p.knownIds.has(s.id)
       && s.kind === 'work' && !s.ticket_url && !s.parent_session_id
-      && String(s.repo || '').toLowerCase() === p.repo.toLowerCase());
+      && String(s.repo || '').toLowerCase() === p.repo.toLowerCase()
+      && quickSpawnNamedFor(s.name, p.nameBase));
     if (mine) { taken.add(mine.id); claims.set(p.id, mine.id); }
   }
   return claims;
+}
+
+// crowd names a task's session `{repo}-{slug}`, or `{repo}-{slug}-{n}` (n from
+// 2 to 50) when that name is taken (ChildSpawn.taskNames, .suffixed).
+function quickSpawnNameBase(repo, prompt) {
+  return String(repo || '').toLowerCase() + '-' + quickSpawnTaskSlug(prompt);
+}
+
+function quickSpawnNamedFor(name, base) {
+  const n = String(name || '').toLowerCase();
+  if (n === base) return true;
+  if (!n.startsWith(base + '-')) return false;
+  const rest = n.slice(base.length + 1);
+  return /^[0-9]+$/.test(rest) && Number(rest) >= 2 && Number(rest) <= 50;
+}
+
+// A task's slug, as crowd makes it: ChildSpawn.taskSlug and
+// StartWork.slug(fromTitle:), ported. Fold accents and width, lowercase,
+// drop apostrophes, break words at anything not ASCII alphanumeric, drop
+// stopwords, keep the first four words, joined by "-", within 40
+// characters; "task" when none is left. fixtures/task-slugs.json holds both
+// to the same cases (quick-spawn.test.js, ChildSpawnTaskSlugParityTests).
+const QUICK_SPAWN_STOPWORDS = new Set((
+  'a an the and or but nor so of to in on at by for from with into onto over via as is are was were be been '
+  + 'being it its this that these those when while if then than should must can could would will shall may do '
+  + 'does did has have had we our you your i my they their there here which who what where why how').split(' '));
+
+function quickSpawnTaskSlug(task) {
+  let text = String(task || '');
+  if (text.startsWith('[via MCP:') && text.indexOf(']') >= 0) text = text.slice(text.indexOf(']') + 1);
+  const folded = text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  let cleaned = '';
+  for (const ch of folded) {
+    if ('\'\u2019\u2018\u02bc`'.includes(ch)) continue;
+    cleaned += /^[a-z0-9]$/.test(ch) ? ch : ' ';
+  }
+  const words = cleaned.split(' ').filter((w) => w && !QUICK_SPAWN_STOPWORDS.has(w));
+  let slug = '';
+  for (const w of words.slice(0, 4)) {
+    const next = slug ? slug + '-' + w : w;
+    if (next.length > 40) break;
+    slug = next;
+  }
+  if (!slug && words.length) slug = words[0].slice(0, 40);
+  return slug || 'task';
 }
 
 // The pending spawns the sidebar shows.
@@ -586,7 +636,7 @@ function quickSpawnShown(list) {
 }
 
 // On every sessions refresh (sidebar.js): a start whose answer was lost is
-// settled once its session arrives, since no answer will.
+// settled once its own session arrives, since no answer will.
 function quickSpawnOnSessions(list) {
   const claims = quickSpawnClaims(list);
   for (const p of quickSpawnPending.slice()) {

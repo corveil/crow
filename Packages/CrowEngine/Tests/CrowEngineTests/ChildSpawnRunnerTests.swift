@@ -461,6 +461,43 @@ final class ChildSpawnRunnerTests {
         #expect(appState.sessions.contains { $0.id == spawned.sessionID })
     }
 
+    /// A fetch stuck on a dead connection is stopped at the gate's limit: its
+    /// spawn is refused saying so, and the next start in the clone isn't held.
+    @Test func aStuckFetchIsRefusedAndDoesNotHoldTheNextStart() async throws {
+        let fetches = FetchOverlap()
+        let r = runner(
+            config(flag: false, quickSpawn: true),
+            git: { args, cwd in
+                if args.first == "fetch" {
+                    fetches.begin()
+                    defer { fetches.end() }
+                    if fetches.started == 1 {
+                        try? await Task.sleep(nanoseconds: 30_000_000_000)
+                        return .success("")
+                    }
+                }
+                return await StartWorkProcess.output(["git"] + args, cwd: cwd)
+            },
+            fetchGate: ChildSpawnFetchGate(retryDelayNanoseconds: 0, limitNanoseconds: 500_000_000))
+        let appState = self.appState
+        let store = self.store
+        let started = Date()
+        let stuck = Task { try await r.run(self.topLevelTask("Fix the font on the login page"), appState: appState, store: store) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let next = Task { try await r.run(self.topLevelTask("Add a dark mode toggle"), appState: appState, store: store) }
+
+        do {
+            _ = try await stuck.value
+            Issue.record("expected the stuck fetch's spawn to be refused")
+        } catch let refusal as ChildSpawnRefusal {
+            #expect(refusal.code == "git")
+            #expect(refusal.message.contains("had no answer after 1s, so it was stopped"))
+        }
+        let spawned = try await next.value
+        #expect(appState.sessions.contains { $0.id == spawned.sessionID })
+        #expect(Date().timeIntervalSince(started) < 20)
+    }
+
     /// Any other fetch failure is a refusal at once, not tried again.
     @Test func aFetchThatFailsForAnotherReasonIsRefusedWithoutARetry() async {
         let before = appState.sessions.count

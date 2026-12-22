@@ -3242,7 +3242,7 @@ Returns:
 
 ### `crow workspace repos`
 
-List the repos cloned directly in a workspace's folder, `{devRoot}/{workspace}/` ([crow#1834](https://github.com/corveil/crow/issues/1834)). The web sidebar's new-session draft picks its repo from this list, and these are the repos `crow spawn-child --repo` takes in that workspace.
+List the repos cloned directly in a workspace's folder, `{devRoot}/{workspace}/` ([crow#1834](https://github.com/corveil/crow/issues/1834)). The web sidebar's new-session draft picks its repo from this list. It is the clones Crow's repo discovery (`GitManager.discoverRepos`) finds in that folder; worktrees are not listed. `crow spawn-child --repo` takes any of these. It also finds a repo through a worktree in the folder whose clone lives elsewhere, which this list leaves out, so a workspace holding only such worktrees lists none here though `crow spawn-child --repo` works in it.
 
 ```bash
 crow workspace repos --workspace Corveil

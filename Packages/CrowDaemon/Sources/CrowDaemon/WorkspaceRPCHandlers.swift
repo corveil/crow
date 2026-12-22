@@ -42,7 +42,9 @@ func makeWorkspaceHandlers(
         },
         // The repos cloned directly in one workspace's folder (crow#1834):
         // the web sidebar's new-session draft picks its repo from these, and
-        // `spawn-child` takes any of them. Worktrees are not listed.
+        // `spawn-child` takes any of them. Worktrees are not listed, so a repo
+        // `spawn-child` finds only through a worktree here (its clone lives
+        // elsewhere) isn't either.
         "workspace-repos": { params in
             try await mapRPCError {
                 let ref = try workspaceRefParam(params)

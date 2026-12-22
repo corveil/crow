@@ -1,4 +1,6 @@
 const { JSDOM } = require('jsdom');
+const fs = require('fs');
+const path = require('path');
 const vm = require('vm');
 const { loadClientSource } = require('./load-client');
 
@@ -26,7 +28,10 @@ const { loadClientSource } = require('./load-client');
 //     Lost touch row stays under Starting until its session arrives or a
 //     late answer settles it, and putting it back asks first;
 //   - two background starts in one repo each keep their own Starting row
-//     until their own session arrives;
+//     until their own session arrives, told apart by the name crowd gives
+//     it (`{repo}-{slug}`, the slug from fixtures/task-slugs.json's rule);
+//     a lost start that made no session keeps its row and its prompt when
+//     another start's session arrives;
 //   - in a session's composer, ⌘/Ctrl+Enter still queues.
 const epilogue = `
 ;globalThis.__t = {
@@ -37,6 +42,7 @@ const epilogue = `
   get draft(){ return quickSpawnDraft; },
   get pending(){ return quickSpawnPending; },
   shown(list){ return quickSpawnShown(list); },
+  slug(task){ return quickSpawnTaskSlug(task); },
   refreshSessions(){ return refreshSessions(); },
   opened: [],
   agentSends: [],
@@ -363,17 +369,24 @@ async function closeDialog() {
 
   console.log('\nA Starting row gives way only to its own session');
   {
-    const p = { id: 'qs-x', workspace: 'Corveil', repo: 'widgets', prompt: 'x', state: 'starting', error: '',
-      knownIds: new window.Set(['a']) };
+    const p = { id: 'qs-x', workspace: 'Corveil', repo: 'widgets', prompt: 'Fix the font', state: 'starting',
+      error: '', knownIds: new window.Set(['a']), nameBase: 'widgets-fix-font' };
     const keep = T.pending.slice();
     T.pending.length = 0;
     T.pending.push(p);
-    check('not to a session it already knew', T.shown([row('a', { repo: 'widgets' })]).length === 1);
-    check('not to one in another repo', T.shown([row('b', { repo: 'api' })]).length === 1);
+    const mineNamed = (id, extra) => row(id, Object.assign({ name: 'widgets-fix-font', repo: 'widgets' }, extra || {}));
+    check('not to a session it already knew', T.shown([mineNamed('a')]).length === 1);
+    check('not to one in another repo', T.shown([mineNamed('b', { repo: 'api' })]).length === 1);
     check('not to one with a ticket or a parent',
-      T.shown([row('c', { repo: 'widgets', ticket_url: 'https://x/1' }), row('d', { repo: 'widgets', parent_session_id: 'a' })])
+      T.shown([mineNamed('c', { ticket_url: 'https://x/1' }), mineNamed('d', { parent_session_id: 'a' })]).length === 1);
+    check('not to one named for another prompt',
+      T.shown([mineNamed('f', { name: 'widgets-add-dark-mode' }), mineNamed('g', { name: 'widgets-fix-font-extra' })])
         .length === 1);
-    check('to a new ticketless top-level session in its repo', T.shown([row('e', { repo: 'Widgets' })]).length === 0);
+    check('to a new ticketless top-level session in its repo, named for it',
+      T.shown([mineNamed('e', { repo: 'Widgets' })]).length === 0);
+    check('or with the suffix crowd adds when the name is taken',
+      T.shown([mineNamed('h', { name: 'widgets-fix-font-3' })]).length === 0
+      && T.shown([mineNamed('i', { name: 'widgets-fix-font-51' })]).length === 1);
     T.pending.length = 0;
     keep.forEach((q) => T.pending.push(q));
   }
@@ -535,12 +548,12 @@ async function closeDialog() {
     key(ta(), { metaKey: true });
     await drain();
     check('two Starting rows', startingRows().length === 2);
-    currentSessions = currentSessions.concat([row('s-1', { repo: 'widgets' })]);
+    currentSessions = currentSessions.concat([row('s-1', { name: 'widgets-first-thing', repo: 'widgets' })]);
     a.resolve({ session_id: 's-1', agent_started: true });
     await drain();
     check('the first answering leaves the second\'s row',
       startingRows().length === 1 && /Second thing/.test(startingRows()[0].textContent));
-    currentSessions = currentSessions.concat([row('s-2', { repo: 'widgets' })]);
+    currentSessions = currentSessions.concat([row('s-2', { name: 'widgets-second-thing', repo: 'widgets' })]);
     await T.refreshSessions();
     check('the second\'s own session clears it', startingRows().length === 0);
     b.resolve({ session_id: 's-2', agent_started: true });
@@ -557,17 +570,63 @@ async function closeDialog() {
     type('Fourth thing');
     key(ta(), { metaKey: true });
     await drain();
-    currentSessions = currentSessions.concat([row('s-4', { repo: 'widgets' })]);
+    currentSessions = currentSessions.concat([row('s-4', { name: 'widgets-fourth-thing', repo: 'widgets' })]);
     await T.refreshSessions();
-    check('one session arrived: one Starting row is left', startingRows().length === 1);
+    check('the second\'s session arrived first: the first\'s row is the one left',
+      startingRows().length === 1 && /Third thing/.test(startingRows()[0].textContent));
     c.resolve({ session_id: 's-3', agent_started: true });
     await drain();
-    check('the first answers with a session not listed yet: the listed one is the second\'s',
-      startingRows().length === 0);
-    currentSessions = currentSessions.concat([row('s-3', { repo: 'widgets' })]);
+    check('the first answers with a session not listed yet: no row is left', startingRows().length === 0);
+    currentSessions = currentSessions.concat([row('s-3', { name: 'widgets-third-thing', repo: 'widgets' })]);
     d.resolve({ session_id: 's-4', agent_started: true });
     await drain();
     check('both settle', startingRows().length === 0 && T.pending.length === 0 && T.opened.length === 0);
+  }
+
+  console.log('\nA lost start keeps its row when another start\'s session arrives');
+  {
+    calls.length = 0;
+    T.opened.length = 0;
+    const lost = () => sidebar.querySelector('.quick-spawn-row.qs-lost');
+    // A: Enter, then the socket closes; crowd never made its session.
+    type('Rotate the signing keys');
+    const a = deferred();
+    server['spawn-child'] = () => a.promise;
+    key(ta());
+    await drain();
+    a.reject(new Error('rpc: connection closed'));
+    await drain();
+    check('A shows Lost touch', !!lost() && /Rotate the signing keys/.test(lost().textContent));
+    // B: ⌘+Enter in the same repo; its session arrives before its answer.
+    const b = deferred();
+    server['spawn-child'] = () => b.promise;
+    type('Trim the log output');
+    key(ta(), { metaKey: true });
+    await drain();
+    currentSessions = currentSessions.concat([row('s-b', { name: 'widgets-trim-log-output', repo: 'widgets' })]);
+    await T.refreshSessions();
+    check('B\'s session doesn\'t settle A: A\'s row stays',
+      !!lost() && /Rotate the signing keys/.test(lost().textContent));
+    check('and B\'s own row gave way to it', startingRows().length === 1 && rowIds().includes('s-b'));
+    b.resolve({ session_id: 's-b', name: 'widgets-trim-log-output', agent_started: true });
+    await drain();
+    check('B\'s answer leaves A\'s row and prompt',
+      !!lost() && /Rotate the signing keys/.test(lost().textContent) && T.pending.length === 1);
+    lost().click();
+    await drain();
+    doc.querySelector('.modal-dialog-backdrop .text-prompt-btn.primary').click();
+    await drain();
+    check('A\'s prompt can still be put back', ta().value === 'Rotate the signing keys' && !lost());
+    type('');
+  }
+
+  console.log('\nThe draft names a start\'s session as crowd does (fixtures/task-slugs.json)');
+  {
+    const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'task-slugs.json'), 'utf8'));
+    const wrong = fixture.cases.filter((c) => T.slug(c.task) !== c.slug);
+    check('every fixture prompt gets crowd\'s slug (' + fixture.cases.length + ' cases)',
+      fixture.cases.length >= 10 && wrong.length === 0);
+    for (const c of wrong) console.log('    ' + JSON.stringify(c.task) + ': ' + T.slug(c.task) + ' != ' + c.slug);
   }
 
   console.log('\nIn a session\'s composer, ⌘/Ctrl+Enter still queues');

@@ -55,7 +55,13 @@ public struct ChildSpawnIO: Sendable {
     /// The real IO: `git` and `gh` (direct argv), and the workspace folders.
     public static func live() -> ChildSpawnIO {
         ChildSpawnIO(
-            git: { args, cwd in await StartWorkProcess.output(["git"] + args, cwd: cwd) },
+            // No terminal prompts, as SharedJobStore's git. A fetch is killed
+            // when its task is cancelled: ChildSpawnFetchGate cancels one that
+            // runs past its limit.
+            git: { args, cwd in
+                await StartWorkProcess.output(
+                    ["git"] + args, env: ["GIT_TERMINAL_PROMPT": "0"], cwd: cwd, killOnCancel: args.first == "fetch")
+            },
             fetchPR: { slug, number in
                 let result = await StartWorkProcess.output(
                     ["gh", "pr", "view", String(number), "--repo", slug, "--json",

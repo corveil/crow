@@ -1,0 +1,82 @@
+import Foundation
+import Testing
+@testable import CrowEngine
+
+/// crow#1834: `ChildSpawnFetchGate` runs spawn-child's fetches one at a time
+/// per clone, and never lets one stuck fetch hold the queue.
+@Suite("Spawn child: fetch gate (crow#1834)")
+struct ChildSpawnFetchGateTests {
+    /// A fetch stuck on a dead connection is stopped at the limit, its spawn
+    /// gets a failure that says so, and the fetch queued behind it runs.
+    @Test func aFetchThatHangsIsStoppedAndTheNextOneGoesAhead() async {
+        let gate = ChildSpawnFetchGate(retryDelayNanoseconds: 0, limitNanoseconds: 300_000_000)
+        let seen = HangLog()
+        let git: WorktreeSessionSettings.Git = { args, _ in
+            if args.last == "stuck" {
+                // Twenty seconds, unless its task is cancelled.
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                seen.ended(cancelled: Task.isCancelled)
+                return .success("")
+            }
+            return .success("fetched")
+        }
+        let started = Date()
+        let stuck = Task { await gate.fetch(["fetch", "origin", "stuck"], in: "/clone", git: git) }
+        // Queued behind it, in the same clone.
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        let next = Task { await gate.fetch(["fetch", "origin"], in: "/clone", git: git) }
+
+        let stuckResult = await stuck.value
+        let nextResult = await next.value
+        guard case .failure(let error) = stuckResult else {
+            Issue.record("the stuck fetch should fail")
+            return
+        }
+        #expect(error.description.contains("had no answer after 1s, so it was stopped"))
+        #expect(nextResult == .success("fetched"))
+        // Well short of the stuck fetch's twenty seconds.
+        #expect(Date().timeIntervalSince(started) < 10)
+        // Its task was cancelled, which kills a live git.
+        #expect(await seen.waitForEnd() == true)
+    }
+
+    /// A fetch that answers in time is returned as it is.
+    @Test func aFetchWithinTheLimitIsReturnedAsItIs() async {
+        let gate = ChildSpawnFetchGate(retryDelayNanoseconds: 0, limitNanoseconds: 5_000_000_000)
+        let result = await gate.fetch(["fetch", "origin"], in: "/clone") { _, _ in
+            .failure(StartWorkIOError("git exited 128: fatal: Could not read from remote repository."))
+        }
+        #expect(result == .failure(StartWorkIOError("git exited 128: fatal: Could not read from remote repository.")))
+    }
+
+    /// The live git a cancelled fetch runs is killed, not left running.
+    @Test func cancellingARunWithKillOnCancelStopsItsProcess() async {
+        let started = Date()
+        let run = Task { await StartWorkProcess.run(["sleep", "30"], cwd: nil, killOnCancel: true) }
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        run.cancel()
+        let result = await run.value
+        #expect(result.exitCode != 0)
+        #expect(Date().timeIntervalSince(started) < 15)
+    }
+}
+
+/// Whether the stuck fetch ended, and whether it was cancelled.
+private actor HangLog {
+    private var cancelled: Bool?
+
+    nonisolated func ended(cancelled: Bool) {
+        Task { await self.record(cancelled) }
+    }
+
+    private func record(_ value: Bool) { cancelled = value }
+
+    /// Waits up to ten seconds for the stuck fetch to end.
+    func waitForEnd() async -> Bool? {
+        for _ in 0..<100 {
+            if let cancelled { return cancelled }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return cancelled
+    }
+}
