@@ -18,7 +18,9 @@ import Foundation
 /// worktree waits: a child can't take the worktree its parent works in, so
 /// it is handed over again on a later poll, once the parent has switched
 /// back. A spawn that is refused leaves its offer in the Inbox. An offer
-/// skipped or deferred without a spawn isn't counted as tried.
+/// skipped or deferred without a spawn isn't counted as tried, and neither
+/// is a refusal that can pass (a failed `gh` read or `git` step, a path
+/// another spawn holds), up to ``temporaryRetries`` times per run of crowd.
 @MainActor
 final class SecondPRAutoAdopter {
     /// What became of one offer.
@@ -26,7 +28,9 @@ final class SecondPRAutoAdopter {
         /// Not spawned: why (a setting off, the offer gone, no PR of its
         /// session's own yet). It is handed over again once that changes.
         case skipped(String)
-        /// Not spawned yet: why. It is handed over again on a later poll.
+        /// Not spawned yet: why (its branch in the parent's primary
+        /// worktree, or a refusal that can pass). It is handed over again on
+        /// a later poll.
         case deferred(String)
         /// Spawned. `agentStarted` false means the child exists with no agent
         /// (its `warning` says how to start it); `parentNotice` is nil with
@@ -48,6 +52,15 @@ final class SecondPRAutoAdopter {
     private var tail: Task<Void, Never>?
     /// Offers already logged as waiting on the parent's primary worktree.
     private var loggedWaiting: Set<String> = []
+    /// How many temporary refusals each offer has had this run of crowd.
+    private var temporaryFailures: [String: Int] = [:]
+
+    /// How often an offer is tried again after a refusal that can pass.
+    static let temporaryRetries = 3
+
+    /// `spawn-child`'s refusal codes for what can pass on its own: a failed
+    /// `gh` read of the PR, a failed `git` step, a path another spawn holds.
+    static let temporaryRefusalCodes: Set<String> = ["pr_fetch", "git", "busy"]
 
     init(
         appState: AppState, loadConfig: @escaping @Sendable () -> AppConfig?, spawn: @escaping Spawn,
@@ -88,8 +101,9 @@ final class SecondPRAutoAdopter {
     }
 
     /// One offer: `spawn-child` with the parent and the PR, logged either way.
-    /// Only a spawn uses up the offer's one try in this run of crowd: an
-    /// offer skipped or deferred without one is handed back through
+    /// Only a spawn that adopts it, or is refused for good, uses up the
+    /// offer's one try in this run of crowd: an offer skipped or deferred
+    /// (a refusal that can pass included) is handed back through
     /// `retryLater`, so the next poll hands it over again if it still
     /// qualifies (a setting turned back on, the session's own PR linked
     /// again, the parent's primary worktree switched back).
@@ -132,6 +146,16 @@ final class SecondPRAutoAdopter {
                 ChildSpawnRequest(parentSessionID: offer.sessionID, work: .pr(url: offer.url)), config)
         } catch {
             let message = String(error.localizedDescription.prefix(300))
+            let key = "\(parent)#\(offer.url)"
+            if let refusal = error as? ChildSpawnRefusal, Self.temporaryRefusalCodes.contains(refusal.code),
+               temporaryFailures[key, default: 0] < Self.temporaryRetries {
+                temporaryFailures[key, default: 0] += 1
+                CrowLog.automation(
+                    "pr-offer: auto-adopt of \(offer.url) from session=\(parent) failed for now "
+                    + "(\(refusal.code), try \(temporaryFailures[key] ?? 0) of \(Self.temporaryRetries + 1)); "
+                    + "tried again on a later poll: \(message)")
+                return .deferred(message)
+            }
             CrowLog.automation(
                 "pr-offer: auto-adopt of \(offer.url) from session=\(parent) refused; still offered: \(message)")
             return .refused(message)

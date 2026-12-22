@@ -270,6 +270,36 @@ struct SecondPRAutoAdoptTests {
         #expect(f.retried.offers.isEmpty)
     }
 
+    /// A refusal that can pass (here a failed `gh` read of the PR) is tried
+    /// again on later polls, a few times; then it counts as a refusal.
+    @Test func aTemporaryRefusalIsTriedAgainAFewTimes() async throws {
+        let f = fixture()
+        let offer = try #require(f.appState.prOffers[f.parent.id]?.first)
+        f.spawn.answer = { _ in throw ChildSpawnRefusal("pr_fetch", "Could not read acme/infra#42: timed out") }
+        for attempt in 1...SecondPRAutoAdopter.temporaryRetries {
+            let outcome = await f.adopter.adopt(offer)
+            #expect(outcome == .deferred("Could not read acme/infra#42: timed out"), "attempt \(attempt)")
+            #expect(f.retried.offers.count == attempt)
+        }
+        guard case .refused = await f.adopter.adopt(offer) else {
+            Issue.record("expected a refusal once the retries are used up")
+            return
+        }
+        #expect(f.retried.offers.count == SecondPRAutoAdopter.temporaryRetries)
+        #expect(f.spawn.requests.count == SecondPRAutoAdopter.temporaryRetries + 1)
+    }
+
+    @Test func aRefusalThatWontPassIsNotTriedAgain() async throws {
+        let f = fixture()
+        let offer = try #require(f.appState.prOffers[f.parent.id]?.first)
+        f.spawn.answer = { _ in throw ChildSpawnRefusal("pr_held", "PR #42 is already infra-work's PR.") }
+        guard case .refused = await f.adopter.adopt(offer) else {
+            Issue.record("expected a refusal")
+            return
+        }
+        #expect(f.retried.offers.isEmpty)
+    }
+
     @Test func aChildWhoseAgentDidntStartIsNotACleanAdoption() async throws {
         let f = fixture()
         let offer = try #require(f.appState.prOffers[f.parent.id]?.first)

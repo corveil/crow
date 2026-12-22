@@ -102,7 +102,10 @@ func runSpawnChild(
         spawned = try await runner.run(request, appState: appState, store: store)
     } catch let refusal as ChildSpawnRefusal {
         CrowLog.automation("spawn-child: refused (\(refusal.code)): \(refusal.message.prefix(300))")
-        throw RPCError.applicationError(refusal.message)
+        // Thrown as it is: callers read it by its message (`mapRPCError`
+        // makes it the RPC's application error), and auto-adopt by its code
+        // (crow#1833: a temporary one is tried again).
+        throw refusal
     }
     var result = spawned.result
     let id = spawned.sessionID.uuidString
