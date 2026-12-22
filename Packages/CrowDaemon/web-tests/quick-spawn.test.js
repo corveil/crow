@@ -45,6 +45,8 @@ const { loadClientSource } = require('./load-client');
 //     likewise;
 //   - Enter can't send a started prompt again while the draft still shows
 //     it, and a late answer clears the draft only when it holds that start;
+//   - an agent that didn't start is said, even when crowd's answer comes
+//     after the row settled on its session;
 //   - in a session's composer, ⌘/Ctrl+Enter still queues.
 const epilogue = `
 ;globalThis.__t = {
@@ -1085,6 +1087,51 @@ async function closeDialog() {
     check('a start whose own prompt is over the limit is refused, with the message, and keeps its text',
       ta().value === huge && /was too large/.test(errorBox().textContent) && !lost() && T.pending.length === 0);
     type('');
+    check('nothing but spawn-child was called', neverCalled());
+  }
+
+  console.log('\nAn agent that didn\'t start is said, even when its answer comes after the row settled');
+  {
+    const lost = () => sidebar.querySelector('.quick-spawn-row.qs-lost');
+    const modal = () => doc.querySelector('.modal-dialog-backdrop');
+    const closeModal = async () => { if (modal()) modal().__finish(); await drain(); };
+    const warning = 'The agent runner did not come up. Retry with crow start-agent --session <id>.';
+    if (T.board !== 'new-session') { plus().click(); await drain(); }
+    choose(repoSel(), 'widgets');
+    await drain();
+    calls.length = 0;
+
+    // On time.
+    server['spawn-child'] = () => ({ session_id: 'na-1', name: 'widgets-' + T.slug('Pin the node version'),
+      agent_started: false, warning });
+    type('Pin the node version');
+    key(ta(), { metaKey: true });
+    await drain();
+    check('an answer on time shows the warning',
+      !!modal() && /agent didn’t start/.test(modal().textContent) && modal().textContent.includes(warning));
+    await closeModal();
+
+    // The call times out; crowd has listed the session, so the row settles on
+    // it; then crowd answers that its agent didn't start.
+    let late = null;
+    server['spawn-child'] = (params, opts) => {
+      late = opts && opts.onLate;
+      const e = new Error('rpc timeout: spawn-child (no response in 180s)');
+      e.rpcTimeout = true;
+      return Promise.reject(e);
+    };
+    const name = 'widgets-' + T.slug('Pin the python version');
+    type('Pin the python version');
+    key(ta(), { metaKey: true });
+    await drain();
+    currentSessions = currentSessions.concat([row('na-2', { name, repo: 'widgets' })]);
+    await T.refreshSessions();
+    check('the row settles on the session', !lost() && T.pending.length === 0 && !modal());
+    late({ session_id: 'na-2', name, agent_started: false, warning }, null);
+    await drain();
+    check('the late answer still shows the warning',
+      !!modal() && /agent didn’t start/.test(modal().textContent) && modal().textContent.includes(warning));
+    await closeModal();
     check('nothing but spawn-child was called', neverCalled());
   }
 

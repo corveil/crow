@@ -545,6 +545,12 @@ async function quickSpawnStarted(pending, result, open) {
   if (typeof renderSidebar === 'function') renderSidebar();
   if (open && id && quickSpawnOnDraft()) selectSession(id);
   else quickSpawnRerender();
+  quickSpawnWarnAgent(result);
+}
+
+// crowd made the session but its agent didn't start: say why, and how to
+// retry (the warning names `crow start-agent`).
+function quickSpawnWarnAgent(result) {
   if (result && result.agent_started === false && result.warning) {
     alertModal((result.name || 'The session') + ' was created, but its agent didn’t start. ' + result.warning,
       { title: 'New session' });
@@ -588,6 +594,9 @@ function quickSpawnLate(pending, result, err) {
     }
     if (typeof refreshSessions === 'function') refreshSessions();
     quickSpawnRerender();
+    // Its row settled on the session alone; only this answer says whether
+    // the agent started.
+    quickSpawnWarnAgent(result);
     return;
   }
   if (err) {
