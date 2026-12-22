@@ -628,6 +628,8 @@ div.agent-row.agent-row-flat { padding: 0; }
 .agent-request-reason {
   font-size: 12px; color: var(--text-secondary);
   border-left: 3px solid var(--border-strong); padding-left: 8px;
+  /* A reason of several lines (Codex's) keeps them. */
+  white-space: pre-line; overflow-wrap: anywhere;
 }
 .agent-request-plan {
   max-height: min(50vh, 420px); overflow-y: auto; overscroll-behavior: contain;

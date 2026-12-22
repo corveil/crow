@@ -1908,6 +1908,7 @@ test('a stdin or subcommand approval is about a command already running: its row
   const req = opened(events)[0];
   assert.equal(req.item_id, dev);
   assert.equal(req.tool_name, 'write_stdin');
+  assert.equal(req.command, 'npm run dev', 'the running process it writes to (crow#1873)');
   assert.equal(rowOf(events, dev).status, 'running', 'the process runs: nothing holds it');
   assert.equal(respond(bridge, req.request_id, 'decline'), null);
   assert.deepEqual(await stdin, { decision: 'decline' });
@@ -1919,6 +1920,8 @@ test('a stdin or subcommand approval is about a command already running: its row
   });
   await flush();
   assert.equal(rowOf(events, dev).status, 'running');
+  assert.equal(opened(events)[1].item_id, dev);
+  assert.equal(opened(events)[1].command, 'curl https://x.example', 'the subcommand asked about, not its item\'s (crow#1873)');
   c.notify('turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
   assert.deepEqual(await sub, { decision: 'cancel' });
   assert.equal(resolved(events)[1].status, 'cancelled');

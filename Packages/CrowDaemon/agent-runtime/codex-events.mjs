@@ -1886,6 +1886,8 @@ export function createCodexTranslator(deps) {
     const toolName = (call && call.snap.tool_name) || desc.toolName;
     if (toolName) req.tool_name = toolName;
     if (desc.reason) req.reason = desc.reason;
+    if (desc.command) req.command = desc.command;
+    if (desc.cwd) req.cwd = desc.cwd;
     if (desc.blockedPath) req.blocked_path = desc.blockedPath;
     if (desc.offered) req.offered_decisions = [...desc.offered];
     if (desc.questions) req.questions = desc.questions.map((q) => ({ ...q, options: q.options.map((o) => ({ ...o })) }));

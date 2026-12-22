@@ -192,7 +192,11 @@
       },
       "output_text": "cli.ts\nroutes.ts\n",
       "is_error": false,
-      "completed_at": "2026-12-22T07:52:34.471Z"
+      "completed_at": "2026-12-22T07:52:34.471Z",
+      "result": {
+        "type": "command",
+        "exit_code": 0
+      }
     }
   },
   {
@@ -318,7 +322,11 @@
       },
       "output_text": "TAP version 13\n# Subtest: lowercases\nok 1 - lowercases\n  ---\n  duration_ms: 0.376291\n  type: 'test'\n  ...\n# Subtest: hyphenates spaces\nok 2 - hyphenates spaces\n  ---\n  duration_ms: 0.0845\n  type: 'test'\n  ...\n# Subtest: keeps hyphens\nok 3 - keeps hyphens\n  ---\n  duration_ms: 0.04825\n  type: 'test'\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 58.112292\n",
       "is_error": false,
-      "completed_at": "2026-12-22T07:52:36.320Z"
+      "completed_at": "2026-12-22T07:52:36.320Z",
+      "result": {
+        "type": "command",
+        "exit_code": 0
+      }
     }
   },
   {

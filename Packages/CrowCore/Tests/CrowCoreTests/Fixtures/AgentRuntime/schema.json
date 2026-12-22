@@ -534,6 +534,14 @@
         "resolved_at": { "$ref": "#/$defs/timestamp" },
         "tool_name": { "type": "string", "minLength": 1 },
         "reason": { "type": "string" },
+        "command": {
+          "description": "command: the command the operator is asked to approve, as the harness sent it (secrets redacted), when it can differ from its item's: Codex asks about one subcommand of a running item, and a stdin approval names the running process it writes to. Left out, the item's input is what is asked about (crow#1873).",
+          "type": "string"
+        },
+        "cwd": {
+          "description": "command: that command's working directory, when the harness names it.",
+          "type": "string"
+        },
         "blocked_path": { "type": "string" },
         "offered_decisions": {
           "type": "array",

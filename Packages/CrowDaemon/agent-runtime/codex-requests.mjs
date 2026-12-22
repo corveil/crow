@@ -358,6 +358,16 @@ function firstPath(p) {
 }
 
 /**
+ * A request's `command` field (crow#1873): the command as Codex sent it,
+ * secrets redacted, its first REQUEST_COMMAND_MAX characters (the reason's
+ * `Command` line says how many it left out), or undefined.
+ */
+function requestCommand(command) {
+  const text = redactSecrets(command).trim();
+  return text ? text.slice(0, REQUEST_COMMAND_MAX) : undefined;
+}
+
+/**
  * A command line for a request: `Command: …` with its line breaks kept, the
  * first REQUEST_COMMAND_MAX characters of a longer one saying so.
  */
@@ -425,7 +435,7 @@ function cancelByCodex(decision) {
  * Codex takes. Null for a method Crow doesn't answer (the bridge refuses it).
  *
  * Returns `{method, kind, thread, nativeTurnId, nativeItemId, approvalId,
- * mcp, toolName, reason, blockedPath, offered, supportsFeedback, questions,
+ * mcp, toolName, reason, command, cwd, blockedPath, offered, supportsFeedback, questions,
  * waitItem, answer(decision, {feedback, answers})}`. `answer` returns
  * `{result, decision, feedback, answers, interrupt, codexInterrupts}` or
  * `{error}`: `result` is Codex's response, `decision`, `feedback` and
@@ -453,6 +463,10 @@ export function describeCodexRequest(method, params) {
           commandShown(commandLine({ command: str(p.command) })),
           cwdShown(p.cwd),
         ),
+        // The command this approval is about, which the card leads with: with
+        // an `approvalId` it isn't its item's, and a stdin approval's is the
+        // running process it writes to (crow#1873).
+        command: requestCommand(commandLine({ command: str(p.command) })), cwd: str(p.cwd) || undefined,
         blockedPath: firstPath(p.additionalPermissions),
         // Only a command's own approval comes before it runs. A human
         // checkpoint starts no item; a stdin or subcommand approval
@@ -507,6 +521,7 @@ export function describeCodexRequest(method, params) {
       return {
         ...base, kind: 'command', thread: str(p.conversationId), nativeTurnId: null, nativeItemId: str(p.callId) || null,
         toolName: 'shell', reason: lines(sentence(str(p.reason)), commandShown(argvCommand(p.command)), cwdShown(p.cwd)),
+        command: requestCommand(argvCommand(p.command)), cwd: str(p.cwd) || undefined,
         offered: [...ALL_OFFERED], supportsFeedback: true,
         answer: (decision, { feedback } = {}) => legacyAnswer(decision, feedback),
       };

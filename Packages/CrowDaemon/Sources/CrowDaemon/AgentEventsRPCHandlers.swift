@@ -157,7 +157,10 @@ enum AgentEventsRPC {
     /// and its subagent from them. Room for them is kept whether or not the
     /// page holds them, up to a quarter of the frame: a request's own call
     /// first, then the other files of a change split into one call per file
-    /// (crow#1873), then the calls above it. `usage_total` is `{tokens}`,
+    /// (crow#1873), then the calls above it. `request_items_left_out` names
+    /// the ones that didn't fit and the page doesn't hold either, so a reader
+    /// says a change's file list is incomplete instead of drawing fewer
+    /// files as if they were all. `usage_total` is `{tokens}`,
     /// what every turn of the session used (crow#1873), on the newest page
     /// only: the SDK view's header shows the session's tokens whatever page
     /// is loaded.
@@ -184,6 +187,7 @@ enum AgentEventsRPC {
             "tasks": .array(snapshot.tasks.map(taskJSON)),
             "thread_id": snapshot.threadID.map { .string($0) } ?? .null,
             "request_items": .array([]),
+            "request_items_left_out": .array([]),
             "usage_total": snapshot.totalTokens.map { .object(["tokens": .int(Int($0))]) } ?? .null,
         ]
         // Counted in the envelope below, unless it alone would crowd out the
@@ -211,8 +215,11 @@ enum AgentEventsRPC {
             chosen.insert(item.item.itemID)
         }
         let carried = snapshot.requestItems.filter { chosen.contains($0.item.itemID) }
+        // Named, at most, are the ones not carried: counted before the page is cut.
+        let notCarried = snapshot.requestItems.map(\.item.itemID).filter { !chosen.contains($0) }
+        let leftOutBytes = encodedSize(.array(notCarried.map { .string($0) }))
         // The envelope around the snapshot: the response and subscribe fields.
-        let overhead = encodedSize(.object(shape)) + carriedBytes + 512
+        let overhead = encodedSize(.object(shape)) + carriedBytes + leftOutBytes + 512
         var first = 0
         var total = overhead + sizes.reduce(0, +)
         while first < items.count, total > frameBytes, !(keepOne && first == items.count - 1) {
@@ -226,6 +233,7 @@ enum AgentEventsRPC {
         shape["items"] = .array(Array(items[first...]))
         shape["turns"] = .array(keptTurns.map(json))
         shape["request_items"] = .array(carried.filter { !keptItemIDs.contains($0.item.itemID) }.map(json))
+        shape["request_items_left_out"] = .array(notCarried.filter { !keptItemIDs.contains($0) }.map { .string($0) })
         if first > 0 {
             let launched = keptItemIDs.union(carried.map(\.item.itemID))
             let woke = Set(keptTurns.compactMap { $0.cause?.taskID })

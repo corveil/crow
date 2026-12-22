@@ -126,7 +126,7 @@ extension AgentRuntimeContractTests {
         let fullRequest = AgentRuntimeRequest(
             requestID: request, itemID: item, turnID: turn, kind: .userInput, status: .resolved,
             responseCapability: .live(supportsFeedback: true), createdAt: at, resolvedAt: at,
-            toolName: "AskUserQuestion", reason: "r", blockedPath: "/tmp/x",
+            toolName: "AskUserQuestion", reason: "r", command: "git push", cwd: "/w", blockedPath: "/tmp/x",
             offeredDecisions: [.accept, .decline], questions: [question], decision: .accept,
             feedback: "f", answers: ["q1": ["Yes"]]
         )

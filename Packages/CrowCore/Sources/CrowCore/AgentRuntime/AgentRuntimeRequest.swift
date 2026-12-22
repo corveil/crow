@@ -247,6 +247,13 @@ public struct AgentRuntimeRequest: Sendable, Equatable, Codable {
     public var toolName: String?
     /// Why the harness asks, in its words, when it says.
     public var reason: String?
+    /// `command`: the command the operator is asked to approve, when it can
+    /// differ from its item's input (a Codex subcommand's approval, or a
+    /// stdin approval naming the running process it writes to). Nil: the
+    /// item's input is what is asked about (crow#1873).
+    public var command: String?
+    /// `command`: that command's working directory, when the harness names it.
+    public var cwd: String?
     /// The path outside the allowed directories that triggered the request,
     /// when that is why it asks.
     public var blockedPath: String?
@@ -268,6 +275,7 @@ public struct AgentRuntimeRequest: Sendable, Equatable, Codable {
         kind: AgentRequestKind, status: AgentRequestStatus,
         responseCapability: AgentRequestResponseCapability, createdAt: String,
         resolvedAt: String? = nil, toolName: String? = nil, reason: String? = nil,
+        command: String? = nil, cwd: String? = nil,
         blockedPath: String? = nil, offeredDecisions: [AgentRequestDecision]? = nil,
         questions: [AgentRuntimeQuestion]? = nil, decision: AgentRequestDecision? = nil,
         feedback: String? = nil, answers: [String: [String]]? = nil
@@ -282,6 +290,8 @@ public struct AgentRuntimeRequest: Sendable, Equatable, Codable {
         self.resolvedAt = resolvedAt
         self.toolName = toolName
         self.reason = reason
+        self.command = command
+        self.cwd = cwd
         self.blockedPath = blockedPath
         self.offeredDecisions = offeredDecisions
         self.questions = questions
@@ -301,6 +311,8 @@ public struct AgentRuntimeRequest: Sendable, Equatable, Codable {
         case resolvedAt = "resolved_at"
         case toolName = "tool_name"
         case reason
+        case command
+        case cwd
         case blockedPath = "blocked_path"
         case offeredDecisions = "offered_decisions"
         case questions

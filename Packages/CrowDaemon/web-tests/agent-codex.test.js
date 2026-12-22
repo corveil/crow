@@ -18,11 +18,14 @@ const { loadClientSource, WEB } = require('./load-client');
 //     search in one; "server · tool" for MCP and dynamic tools;
 //   - codex-subagent, codex-plan-update: the subagent row, `wait` on the
 //     generic row, the task list;
-//   - approval cards built from the request's kind and the item it is about
-//     (contract-shaped Codex requests, until crow#1871's goldens): a command
-//     with its directory, a file change with its diff, an MCP server request,
-//     a permission as JSON, no plan card, and no decline-with-feedback when
-//     the request takes none;
+//   - approval cards from crow#1871's request goldens (codex-command-
+//     approval, -file-change-approval, -elicitation, -question,
+//     -interrupt-approval): a command with its directory and why, a
+//     subcommand's or stdin approval leading with the command the request
+//     names, a file change with its diff, an MCP server request with its
+//     server and what it asks, Codex's question panel, a cancelled request;
+//     a permission as JSON and no plan card (no golden asks those); no
+//     decline-with-feedback when the request takes none;
 //   - capabilities: Steer hidden (Queue) without active steering, no Send
 //     mid-turn with neither, no attach button without images; and every
 //     other route the same: a paste anywhere on the page, the attach sink,
@@ -42,8 +45,8 @@ const epilogue = `
   sendAgentMessage: (o) => sendAgentMessage(o),
   agentComposerRender: () => agentComposerRender(),
   agentRequestTitle: (r, i, h) => agentRequestTitle(r, i, h),
-  agentRequestDetails: (r, i, h, l) => agentRequestDetails(r, i, h, l),
-  inboxApprovalBody: (c, s, r, i, h, items) => inboxApprovalBody(c, s, r, i, h, items),
+  agentRequestDetails: (r, i, h, l, o) => agentRequestDetails(r, i, h, l, o),
+  inboxApprovalBody: (c, s, r, i, h, items, o) => inboxApprovalBody(c, s, r, i, h, items, o),
   agentTypedToolKind: (i, h) => agentTypedToolKind(i, h),
   agentFileDiff: (i, h) => agentFileDiff(i, h),
   agentComposerAddFiles: (f) => agentComposerAddFiles(f),
@@ -244,6 +247,15 @@ function withCapabilities(events, patch) {
   });
 }
 
+// A golden's requests, as each first opened.
+const requestsOf = (events) => events.filter((e) => e.type === 'request.opened').map((e) => e.payload);
+// A golden up to and with its `n`th request.opened: that request still open.
+const upToRequest = (events, n) => {
+  let seen = -1;
+  const at = events.findIndex((e) => e.type === 'request.opened' && ++seen === n);
+  return events.slice(0, at + 1);
+};
+
 let seq = 100000;
 const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq: ++seq, at: '2026-12-22T03:47:00.000Z', type, payload });
 
@@ -379,62 +391,130 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
   }
 
   // -------------------------------------------------------------------------
-  console.log('\nApproval cards, by request kind:');
+  console.log('\nApproval cards, by request kind (crow#1871\'s goldens):');
   {
-    const events = golden('codex-command');
+    // codex-command-approval, up to its first request: what Codex asks is the
+    // command, its directory and why.
+    const events = golden('codex-command-approval');
     const s = events[0].session_id;
-    const upto = events.findIndex((e) => e.type === 'turn.started');
-    const T = await open(events.slice(0, upto + 1));
-    const turn = events[upto].payload.turn_id;
-    const cmd = { item_id: 'item:codex:t:exec-ask', turn_id: turn, kind: 'tool_call', status: 'waiting',
-      started_at: '2026-12-22T03:47:00.000Z', tool_name: 'shell', tool_kind: 'command',
-      input: { command: 'curl -sS https://registry.npmjs.org/express', cwd: ROOT } };
-    const req = { request_id: 'request:codex:t:1', item_id: cmd.item_id, turn_id: turn, kind: 'command', status: 'pending',
-      response_capability: { type: 'live', supports_feedback: false }, created_at: '2026-12-22T03:47:00.000Z',
-      tool_name: 'shell', reason: 'Network access is outside the sandbox', offered_decisions: ['accept', 'decline', 'cancel'] };
-    live(T.stream(), ev(s, 'item.upserted', cmd));
-    live(T.stream(), ev(s, 'request.opened', req));
-    T.flushFrames();
-    const card = T.$('#agent-log .agent-approval');
+    const T = await open(upToRequest(events, 0));
+    const req = requestsOf(events)[0];
+    const card = T.$('#agent-log .agent-approval[data-request="' + req.request_id + '"]');
     eq('a command request is a Command approval', text(card.querySelector('.agent-request-title')), 'Command approval');
-    eq('with the command', text(card.querySelector('.agent-request-code')), 'curl -sS https://registry.npmjs.org/express');
+    eq('with the command', text(card.querySelector('.agent-request-code')), 'git push origin HEAD');
     eq('its directory', [...card.querySelectorAll('.agent-request-field')].map(reqField), [['Directory', ROOT]]);
-    eq('and why Codex asks', text(card.querySelector('.agent-request-reason')), 'Network access is outside the sandbox');
+    eq('and why Codex asks, without the command and directory again', card.querySelector('.agent-request-reason').textContent,
+      'Push the fix so CI runs on it.');
     eq('no Always allow when it isn\'t offered', [...card.querySelectorAll('[data-decision]')].map((b) => b.dataset.decision),
       ['menu', 'cancel', 'decline', 'accept']);
-    eq('the bar summarizes the command', text(T.$('#agent-request-bar .agent-request-summary')),
-      'curl -sS https://registry.npmjs.org/express');
+    eq('the bar summarizes the command', text(T.$('#agent-request-bar .agent-request-summary')), 'git push origin HEAD');
     // No feedback: the composer keeps sending messages (queued, with the request open).
     eq('no decline-with-feedback when the request takes none', T.doc.getElementById('agent-input').placeholder, 'Message the agent…');
     T.type('use the cached copy');
     eq('Send queues instead of declining', T.doc.getElementById('agent-send').textContent, 'Queue');
+    const inbox = T.doc.createElement('div');
+    T.inboxApprovalBody(inbox, T.sessions[0], req, T.agentView.items.get(req.item_id), 'codex', new Map());
+    eq('the Inbox card leads with the same command', text(inbox.querySelector('.agent-request-code')), 'git push origin HEAD');
 
-    const [, routes] = calls(golden('codex-multi-file-edit'), 'apply_patch');
-    const patch = Object.assign({}, routes, { item_id: 'item:codex:t:patch-ask', turn_id: turn, status: 'waiting' });
-    const fileReq = { request_id: 'request:codex:t:2', item_id: patch.item_id, turn_id: turn, kind: 'file_change', status: 'pending',
-      response_capability: { type: 'live', supports_feedback: true }, created_at: '2026-12-22T03:47:01.000Z', tool_name: 'apply_patch',
-      offered_decisions: ['accept', 'accept_for_session', 'decline', 'cancel'] };
-    live(T.stream(), ev(s, 'item.upserted', patch));
-    live(T.stream(), ev(s, 'request.opened', fileReq));
-    T.flushFrames();
-    const fcard = T.$('#agent-log .agent-approval[data-request="request:codex:t:2"]');
+    // A subcommand's approval (crow#1873 review): Codex asks about one
+    // command its running call starts (`approvalId`), and the request names
+    // it. The card and the bar lead with it, not with the call's command.
+    const sub = Object.assign({}, req, { request_id: req.request_id + '#sub-1', command: 'npm publish',
+      reason: 'Publish the release.\nCommand: npm publish\nWorking directory: ' + ROOT + '/pkg', cwd: ROOT + '/pkg' });
+    const T2 = await open(upToRequest(events, 0).filter((e) => e.type !== 'request.opened'));
+    live(T2.stream(), ev(s, 'item.upserted', Object.assign({}, T.agentView.items.get(req.item_id), { status: 'running' })));
+    live(T2.stream(), ev(s, 'request.opened', sub));
+    T2.flushFrames();
+    const subCard = T2.$('#agent-log .agent-approval[data-request="' + sub.request_id + '"]');
+    eq('a subcommand\'s card leads with the command asked about', text(subCard.querySelector('.agent-request-code')), 'npm publish');
+    eq('in its own directory, saying which command it runs inside', [...subCard.querySelectorAll('.agent-request-field')].map(reqField),
+      [['Directory', ROOT + '/pkg'], ['Runs inside', 'git push origin HEAD']]);
+    eq('and the reason is only why', subCard.querySelector('.agent-request-reason').textContent, 'Publish the release.');
+    eq('the bar, where Approve is, names it too', text(T2.$('#agent-request-bar .agent-request-summary')), 'npm publish');
+    // A stdin approval is about input to the running process, not running it.
+    const stdin = Object.assign({}, req, { request_id: req.request_id + '#stdin-1', tool_name: 'write_stdin',
+      command: 'git push origin HEAD', reason: 'Command: git push origin HEAD\nWorking directory: ' + ROOT, cwd: ROOT });
+    const stdinCard = T2.agentRequestDetails(stdin, T.agentView.items.get(req.item_id), 'codex');
+    eq('a stdin approval says it sends input to the running command', [...stdinCard.querySelectorAll('.agent-request-field')].map(reqField),
+      [['Asks to', 'Send input to this running command'], ['Directory', ROOT]]);
+    eq('naming that command', text(stdinCard.querySelector('.agent-request-code')), 'git push origin HEAD');
+    check('with no reason left to repeat', !stdinCard.querySelector('.agent-request-reason'));
+
+    // A reason that is more than the command keeps its line breaks.
+    const kept = T2.agentRequestDetails(Object.assign({}, req, {
+      reason: 'Push the fix so CI runs on it.\nNetwork access to github.com (https).\nCommand: git push origin HEAD' }), null, 'codex');
+    const reasonNode = kept.querySelector('.agent-request-reason');
+    eq('a reason of several lines keeps them', reasonNode.textContent, 'Push the fix so CI runs on it.\nNetwork access to github.com (https).');
+    T2.doc.body.appendChild(kept);
+    eq('and the card shows them as lines', T2.window.getComputedStyle(reasonNode).whiteSpace, 'pre-line');
+  }
+
+  {
+    // codex-interrupt-approval: a request a Stop cancels reads Cancelled.
+    const events = golden('codex-interrupt-approval');
+    const T = await open(events);
+    const req = requestsOf(events)[0];
+    const row = rowOf(T, req.item_id);
+    check('a request the turn\'s stop cancelled is no longer a card', !T.$('#agent-log .agent-approval[data-request="' + req.request_id + '"]'));
+    eq('its call\'s row reads Cancelled', row && [text(row.querySelector('.agent-row-label')), text(row.querySelector('.agent-row-preview')),
+      text(row.querySelector('.agent-chip-outcome'))], ['Command approval', 'git push --force origin HEAD', 'Cancelled']);
+    check('and the bar is gone', T.$('#agent-request-bar').hidden);
+  }
+
+  {
+    // codex-file-change-approval: a file outside the workspace, its diff,
+    // and Always allow (Codex offers it).
+    const events = golden('codex-file-change-approval');
+    const T = await open(upToRequest(events, 0));
+    const req = requestsOf(events)[0];
+    const fcard = T.$('#agent-log .agent-approval[data-request="' + req.request_id + '"]');
     eq('a file change request is a File change approval', text(fcard.querySelector('.agent-request-title')), 'File change approval');
-    eq('with its file', reqField(fcard.querySelector('.agent-request-field')), ['File', ROOT + '/src/routes.ts']);
-    check('and its diff', fcard.querySelectorAll('.agent-diff-line.add').length === 1 && fcard.querySelectorAll('.agent-diff-line.del').length === 2);
+    eq('with its file and what happens to it', [...fcard.querySelectorAll('.agent-request-field')].map(reqField),
+      [['File', '/home/replay-user/.config/acme/deploy.json'], ['Change', 'Create the file']]);
+    eq('and its diff', fcard.querySelectorAll('.agent-diff-line.add').length, 1);
     check('Always allow where it is offered', !!fcard.querySelector('[data-decision="accept_for_session"]'));
+    eq('the bar names the file', text(T.$('#agent-request-bar .agent-request-summary')), '/home/replay-user/.config/acme/deploy.json');
+  }
 
+  {
+    // codex-elicitation: an MCP server's form, then an MCP tool's approval.
+    const events = golden('codex-elicitation');
+    const [form, tool] = requestsOf(events);
+    const T = await open(upToRequest(events, 0));
+    const card = T.$('#agent-log .agent-approval[data-request="' + form.request_id + '"]');
+    eq('an MCP elicitation is an MCP server request', text(card.querySelector('.agent-request-title')), 'MCP server request');
+    eq('it names its server, and lists what it asks', [...card.querySelectorAll('.agent-request-field')].map(reqField),
+      [['Server', 'linear'], ['Team', 'Platform, Web, Mobile']]);
+    eq('with the server\'s message and what Approve sends, as lines', card.querySelector('.agent-request-reason').textContent,
+      'Which team should own the new issue?\nApprove sends team = "Platform".');
+    eq('the bar reads the message', text(T.$('#agent-request-bar .agent-request-summary')),
+      'Which team should own the new issue? Approve sends team = "Platform".');
+    const T2 = await open(upToRequest(events, 1));
+    const toolCard = T2.$('#agent-log .agent-approval[data-request="' + tool.request_id + '"]');
+    eq('an MCP tool\'s approval names its server', reqField(toolCard.querySelector('.agent-request-field')), ['Server', 'linear']);
+    check('and offers Always allow', !!toolCard.querySelector('[data-decision="accept_for_session"]'));
+    // One that names no tool comes as `mcp__<server>`.
+    const bare = T2.agentRequestDetails(Object.assign({}, form, { tool_name: 'mcp__linear' }), null, 'codex');
+    eq('a server\'s request that names no tool still reads its server', reqField(bare.querySelector('.agent-request-field')), ['Server', 'linear']);
+  }
+
+  {
+    // codex-question: Codex's question is the question panel, each question
+    // with its header and choices.
+    const events = golden('codex-question');
+    const T = await open(upToRequest(events, 0));
+    eq('it asks the first question', text(T.$('.agent-question-text')), 'Where should short links be stored?');
+    eq('under its header', text(T.$('.agent-question-header')), 'Store');
+    eq('with its choices', T.$$('.agent-question-option-label').map(text), ['Postgres (Recommended)', 'SQLite']);
+    eq('and no approval bar', T.$('#agent-request-bar').hidden, true);
+  }
+
+  {
+    // Kinds the goldens have no request for.
+    const T = await open(upToRequest(golden('codex-command-approval'), 0));
     const h = 'codex';
     const t = (r, i) => T.agentRequestTitle(r, i, h);
-    eq('an MCP elicitation', t({ kind: 'mcp_elicitation', tool_name: 'linear' }), 'MCP server request');
-    const el = T.agentRequestDetails({ kind: 'mcp_elicitation', tool_name: 'linear', reason: 'Pick a team' }, null, h);
-    eq('names the server and its message', [reqField(el.querySelector('.agent-request-field')), text(el.querySelector('.agent-request-reason'))],
-      [['Server', 'linear'], 'Pick a team']);
-    // As #1900 sends one: the MCP tool's name, and what the server asks.
-    const asks = T.agentRequestDetails({ kind: 'mcp_elicitation', tool_name: 'mcp__linear__pick_team', reason: 'Pick a team',
-      questions: [{ id: 'team', header: 'Team', question: 'Which team?', multi_select: false,
-        options: [{ label: 'Platform' }, { label: 'Web' }, { label: 'Mobile' }] }] }, null, h);
-    eq('an MCP tool\'s request names its server, and lists what it asks', [...asks.querySelectorAll('.agent-request-field')].map(reqField),
-      [['Server', 'linear'], ['Team', 'Platform, Web, Mobile']]);
+    const cmd = { kind: 'tool_call', tool_name: 'shell', tool_kind: 'command', input: { command: 'ls' } };
     const perm = T.agentRequestDetails({ kind: 'permission', tool_name: 'request_permissions' },
       { kind: 'tool_call', tool_name: 'request_permissions', tool_kind: 'other', input: { network: true } }, h);
     eq('a permission shows its input as JSON', JSON.parse(perm.querySelector('.agent-request-code').textContent), { network: true });
@@ -485,6 +565,53 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     const again = T.$('#agent-log .agent-approval[data-request="request:codex:t:patch"]');
     eq('a file that comes later joins it', reqField(again.querySelector('.agent-request-body > .agent-request-field')),
       ['Files', '4, one approval for all of them']);
+
+    // A frame too tight for every file (crow#1873 review): crowd names the
+    // ones it left out, and the card counts them instead of showing fewer
+    // files as if they were all. Here the Inbox got the first and the last.
+    const partial = T.doc.createElement('div');
+    T.inboxApprovalBody(partial, T.sessions[0], req, files[0], 'codex',
+      new Map([files[0], files[2]].map((f) => [f.item_id, f])), new Set([files[1].item_id]));
+    eq('the Inbox card counts every file of the change', reqField(partial.querySelector('.agent-request-body > .agent-request-field')),
+      ['Files', '3, one approval for all of them']);
+    eq('shows the ones it has', filesOf(partial).filter(([l]) => l === 'File').map(([, v]) => v), [ROOT + '/NOTES.old', ROOT + '/src/slug.ts']);
+    eq('and says how many it couldn\'t load', text(partial.querySelector('.agent-request-missing')),
+      '1 more file of this change couldn’t be loaded.');
+    const alone = T.doc.createElement('div');
+    T.inboxApprovalBody(alone, T.sessions[0], req, files[0], 'codex', new Map([[files[0].item_id, files[0]]]),
+      new Set([files[1].item_id, files[2].item_id]));
+    eq('one file and two left out is still a change to three', [reqField(alone.querySelector('.agent-request-body > .agent-request-field')),
+      text(alone.querySelector('.agent-request-missing'))],
+      [['Files', '3, one approval for all of them'], '2 more files of this change couldn’t be loaded.']);
+  }
+
+  {
+    // The same in the open view, from a snapshot whose frame carried only
+    // the request's own call: the card and the bar say two files are
+    // missing, until one arrives.
+    const events = golden('codex-command');
+    const s = events[0].session_id;
+    const upto = events.findIndex((e) => e.type === 'turn.started');
+    const T = await open(events.slice(0, upto + 1));
+    const turn = events[upto].payload.turn_id;
+    const files = calls(golden('codex-multi-file-edit'), 'apply_patch')
+      .map((f) => Object.assign({}, f, { turn_id: turn, status: 'waiting', completed_at: null }));
+    const req = { request_id: 'request:codex:t:patch', item_id: files[0].item_id, turn_id: turn, kind: 'file_change',
+      status: 'pending', response_capability: { type: 'live', supports_feedback: true }, created_at: '2026-12-22T03:47:02.000Z',
+      tool_name: 'apply_patch', offered_decisions: ['accept', 'accept_for_session', 'decline', 'cancel'] };
+    snapshot(T.stream(), { status: null, items: [], turns: [], tasks: [], has_more_before: false, snapshot_session_seq: seq,
+      open_requests: [req], request_items: [{ item: files[0] }], request_items_left_out: [files[1].item_id, files[2].item_id] });
+    T.flushFrames();
+    eq('the bar counts the files it can\'t name', text(T.$('#agent-request-bar .agent-request-summary')),
+      '3 files: NOTES.old and 2 not loaded');
+    const card = () => T.$('#agent-log .agent-approval[data-request="request:codex:t:patch"]');
+    eq('the card says so', text(card().querySelector('.agent-request-missing')), '2 more files of this change couldn’t be loaded.');
+    live(T.stream(), ev(s, 'item.upserted', files[1]));
+    T.flushFrames();
+    eq('a file that arrives is named', text(T.$('#agent-request-bar .agent-request-summary')),
+      '3 files: NOTES.old, src/routes.ts and 1 not loaded');
+    eq('and the card counts one fewer missing', text(card().querySelector('.agent-request-missing')),
+      '1 more file of this change couldn’t be loaded.');
   }
 
   // -------------------------------------------------------------------------

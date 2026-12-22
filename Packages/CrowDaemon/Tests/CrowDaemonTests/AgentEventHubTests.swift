@@ -485,7 +485,7 @@ struct AgentEventHubTests {
             requestID: "request:codex:th:call_patch", itemID: base, turnID: "t1", kind: .fileChange, status: .pending,
             responseCapability: .live(supportsFeedback: true), createdAt: "2026-12-22T18:00:00.000Z",
             toolName: "apply_patch")
-        func carried(frameBytes: Int) async throws -> [String] {
+        func carried(frameBytes: Int) async throws -> (carried: [String], leftOut: [String]) {
             let temp = try TempStore()
             try await Self.append(temp.store, session, [
                 .turnStarted(AgentRuntimeTurnStarted(turnID: "t1", status: .running)),
@@ -499,13 +499,19 @@ struct AgentEventHubTests {
             await Self.subscribe(hub, wire, connection: UUID(), session: session)
             let snapshot = try #require(wire.result(id: 1)?["snapshot"]?.objectValue)
             await temp.cleanUp()
-            return (snapshot["request_items"]?.arrayValue ?? [])
-                .compactMap { $0.objectValue?["item"]?.objectValue?["item_id"]?.stringValue }
+            return ((snapshot["request_items"]?.arrayValue ?? [])
+                .compactMap { $0.objectValue?["item"]?.objectValue?["item_id"]?.stringValue },
+                (snapshot["request_items_left_out"]?.arrayValue ?? []).compactMap(\.stringValue))
         }
-        #expect(try await carried(frameBytes: 1_048_576) == [base, "\(base)#1", "\(base)#2"], "every file, oldest first")
+        let roomy = try await carried(frameBytes: 1_048_576)
+        #expect(roomy.carried == [base, "\(base)#1", "\(base)#2"], "every file, oldest first")
+        #expect(roomy.leftOut.isEmpty)
         // Room for one call (about 3.2 KB each, a quarter of the frame): the
-        // request's own, not the newest file.
-        #expect(try await carried(frameBytes: 16_000) == [base])
+        // request's own, not the newest file. The files left out are named, so
+        // the card says its list is incomplete.
+        let tight = try await carried(frameBytes: 16_000)
+        #expect(tight.carried == [base])
+        #expect(tight.leftOut == ["\(base)#1", "\(base)#2"])
     }
 
     @Test("a snapshot carries each open request's call and the calls above it, wherever they sit (crow#1732)")

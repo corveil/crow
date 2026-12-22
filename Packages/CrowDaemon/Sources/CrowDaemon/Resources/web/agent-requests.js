@@ -288,24 +288,37 @@ function agentRequestEntries(view, entries) {
 // makes to several files at once is one `file_change` call per file: the
 // first keeps the change's id and the rest add `#1`, `#2`… (Codex,
 // AgentRuntimeID.file), and a request names the first. crowd sends the rest
-// beside the request's own call (`request_items`). `lookup(id)` finds a call
-// the reader holds: the open view's by default. `[item]` for any other call.
-function agentRequestFiles(item, lookup) {
-  if (!item) return [];
-  if (item.kind !== 'tool_call' || item.tool_kind !== 'file_change') return [item];
+// beside the request's own call (`request_items`), and names the ones that
+// didn't fit (`request_items_left_out`). `lookup(id)` finds a call the reader
+// holds, and `leftOut` is the set crowd named: the open view's by default.
+// `[item]` for any other call. The list's `missing` counts the files left
+// out, so a card says its list is incomplete instead of showing fewer files.
+function agentRequestFiles(item, lookup, leftOut) {
+  const out = [];
+  out.missing = 0;
+  if (!item) return out;
+  out.push(item);
+  if (item.kind !== 'tool_call' || item.tool_kind !== 'file_change') return out;
   const find = lookup || ((id) => (agentView && agentView.items.get(id)) || null);
-  const out = [item];
+  const absent = leftOut || (!lookup && agentView && agentView.requestItemsLeftOut) || null;
   for (let n = 1; n < 256; n++) {
-    const f = find(item.item_id + '#' + n);
+    const id = item.item_id + '#' + n;
+    const f = find(id);
+    if (!f && absent && absent.has(id)) { out.missing++; continue; }
     if (!f || f.kind !== 'tool_call' || f.tool_kind !== 'file_change' || f.turn_id !== item.turn_id) break;
     out.push(f);
   }
   return out;
 }
 
+// "2 more files of this change couldn't be loaded", for a list missing some.
+function agentRequestMissingText(missing) {
+  return missing + ' more ' + (missing === 1 ? 'file' : 'files') + ' of this change couldn’t be loaded.';
+}
+
 // One line of what a request asks to do. `harness` as for agentToolReader;
-// `lookup` as for agentRequestFiles.
-function agentRequestSummary(req, item, harness, lookup) {
+// `lookup` and `leftOut` as for agentRequestFiles.
+function agentRequestSummary(req, item, harness, lookup, leftOut) {
   const input = item && item.input && typeof item.input === 'object' ? item.input : {};
   const name = (req && req.tool_name) || (item && item.tool_name) || '';
   let text = '';
@@ -322,13 +335,20 @@ function agentRequestSummary(req, item, harness, lookup) {
     }
   } else {
     switch (agentRequestKind(req, item, harness)) {
-      case 'command': text = input.command; break;
+      case 'command': {
+        // What the request asks about (crow#1873), not always its call's.
+        const command = agentRequestCommand(req, item);
+        text = agentRequestIsStdin(req) ? 'Input to ' + command : command;
+        break;
+      }
       case 'file_change': {
         // Every file the approval covers, relative to the worktree.
-        const files = agentRequestFiles(item, lookup);
+        const files = agentRequestFiles(item, lookup, leftOut);
         const root = agentView && agentView.root;
-        text = files.length > 1
-          ? files.length + ' files: ' + files.map((f) => agentRelPath(agentRequestFilePath(f, harness), root)).join(', ')
+        text = files.length + files.missing > 1
+          ? (files.length + files.missing) + ' files: '
+            + files.map((f) => agentRelPath(agentRequestFilePath(f, harness), root)).join(', ')
+            + (files.missing ? ' and ' + files.missing + ' not loaded' : '')
           : input.file_path || input.path;
         break;
       }
@@ -359,8 +379,8 @@ function agentRequestCode(label, text) {
 // proposed text, the URL, the plan, or the input as indented JSON. A
 // session whose harness isn't Claude reads the request's kind and the
 // contract's fields instead (agentRequestDetailsByKind). `harness` as for
-// agentToolReader; `lookup` as for agentRequestFiles.
-function agentRequestDetails(req, item, harness, lookup) {
+// agentToolReader; `lookup` and `leftOut` as for agentRequestFiles.
+function agentRequestDetails(req, item, harness, lookup, leftOut) {
   const body = el('div', 'agent-request-body');
   const input = item && item.input && typeof item.input === 'object' ? item.input : {};
   const name = (req && req.tool_name) || (item && item.tool_name) || '';
@@ -418,7 +438,7 @@ function agentRequestDetails(req, item, harness, lookup) {
       break;
     }
     case null:
-      agentRequestDetailsByKind(body, req, item, harness, lookup);
+      agentRequestDetailsByKind(body, req, item, harness, lookup, leftOut);
       break;
     default:
       agentRequestJson(body, input);
@@ -426,12 +446,53 @@ function agentRequestDetails(req, item, harness, lookup) {
   if (item && item.input_truncated) body.appendChild(el('div', 'agent-call-note', 'The input was cut short.'));
   if (req && req.blocked_path) body.appendChild(agentRequestField('Outside the allowed folders', req.blocked_path, true));
   // The harness's reason, when it says more than the description already
-  // does.
-  const reason = req && typeof req.reason === 'string' ? req.reason.trim() : '';
+  // does, less the lines that repeat the command and directory drawn above.
+  const reason = agentReasonWithout(req && typeof req.reason === 'string' ? req.reason : '',
+    [agentStr(req && req.command), agentStr(req && req.cwd)]);
   if (reason && reason !== String(input.description || '').trim() && reason !== agentRequestTitle(req, item, harness)) {
     body.appendChild(el('div', 'agent-request-reason', reason));
   }
   return body;
+}
+
+// `reason` less each `Label: value` line whose value is one of `values`: a
+// harness that names what it asks about in its reason (Codex's `Command: …`
+// and `Working directory: …`) and in the request's own fields says it twice.
+// A line it doesn't match exactly stays, as does one whose label says more
+// (`Command (the first 8000 of its 9000 characters): …`).
+function agentReasonWithout(reason, values) {
+  let out = String(reason || '').trim();
+  for (const v of values) {
+    if (!v) continue;
+    for (let from = 0; ;) {
+      const at = out.indexOf(': ' + v, from);
+      if (at < 0) break;
+      const start = out.lastIndexOf('\n', at) + 1;
+      const end = at + 2 + v.length;
+      const label = out.slice(start, at);
+      if ((end === out.length || out[end] === '\n') && label && label.length <= 40 && !/[:(\n]/.test(label)) {
+        out = (out.slice(0, start) + out.slice(end + 1)).trim();
+        break;
+      }
+      from = at + 1;
+    }
+  }
+  return out;
+}
+
+// The command a `command` request asks about: the request's own when it
+// names one (crow#1873: a Codex subcommand's approval is about one command
+// its running call starts, and a stdin approval about the running process it
+// writes to), else its call's.
+function agentRequestCommand(req, item) {
+  const input = item && item.input && typeof item.input === 'object' ? item.input : {};
+  return agentStr(req && req.command) || agentStr(input.command);
+}
+
+// A request to send input to a command already running (Codex's stdin
+// approval), not to run one.
+function agentRequestIsStdin(req) {
+  return !!req && req.tool_name === 'write_stdin';
 }
 
 function agentRequestJson(body, input) {
@@ -445,27 +506,42 @@ function agentRequestJson(body, input) {
 // holds it before the change is made), every file of a change to several
 // (crow#1873), a file read, an MCP server's request with what it asks (its
 // message is the reason, below), else the call's input as JSON.
-function agentRequestDetailsByKind(body, req, item, harness, lookup) {
+function agentRequestDetailsByKind(body, req, item, harness, lookup, leftOut) {
   const input = item && item.input && typeof item.input === 'object' ? item.input : {};
   const str = (v) => (typeof v === 'string' ? v : '');
   switch (agentRequestKind(req, item, harness)) {
     case 'command': {
-      body.appendChild(agentRequestCode(null, str(input.command)));
-      if (str(input.cwd)) body.appendChild(agentRequestField('Directory', input.cwd, true));
+      // The command the request asks about leads (crow#1873); its call's, when
+      // that is another, says where it runs.
+      const command = agentRequestCommand(req, item);
+      const stdin = agentRequestIsStdin(req);
+      if (stdin) body.appendChild(agentRequestField('Asks to', 'Send input to this running command'));
+      body.appendChild(agentRequestCode(null, command));
+      const cwd = str(req && req.cwd) || str(input.cwd);
+      if (cwd) body.appendChild(agentRequestField('Directory', cwd, true));
+      if (!stdin && str(input.command) && str(input.command) !== command) {
+        body.appendChild(agentRequestField('Runs inside', input.command, true));
+      }
       return;
     }
     case 'file_change': {
-      const files = agentRequestFiles(item, lookup);
-      if (files.length < 2) {
+      const files = agentRequestFiles(item, lookup, leftOut);
+      if (files.length + files.missing < 2) {
         agentRequestFileChange(body, item, harness);
         return;
       }
-      // One approval for them all: say so, then each file as its own.
-      body.appendChild(agentRequestField('Files', files.length + ', one approval for all of them'));
+      // One approval for them all: say so, then each file as its own, and
+      // how many couldn't be loaded.
+      body.appendChild(agentRequestField('Files', (files.length + files.missing) + ', one approval for all of them'));
       for (const f of files) {
         const part = el('div', 'agent-request-file');
         agentRequestFileChange(part, f, harness);
         body.appendChild(part);
+      }
+      if (files.missing) {
+        const note = el('div', 'agent-call-note agent-request-missing', agentRequestMissingText(files.missing));
+        note.setAttribute('role', 'note');
+        body.appendChild(note);
       }
       return;
     }
@@ -507,11 +583,14 @@ function agentRequestFileChange(body, item, harness) {
 }
 
 // The MCP server a request is from: an MCP tool's server
-// (`mcp__<server>__<tool>`), else the name the request gives.
+// (`mcp__<server>__<tool>`), the server an elicitation that names no tool
+// gives (`mcp__<server>`), else the name the request gives.
 function agentRequestServer(req, item) {
   const name = (req && req.tool_name) || (item && item.tool_name) || '';
   const mcp = typeof agentMcpName === 'function' ? agentMcpName(name) : null;
-  return (mcp && mcp.server) || name;
+  if (mcp) return mcp.server;
+  const bare = /^mcp__([^_].*)$/.exec(name);
+  return bare && !bare[1].includes('__') ? bare[1] : name;
 }
 
 // What an MCP server's request asks (its `questions`), each with its
@@ -715,7 +794,7 @@ function agentRequestDoneRow(row, ctx, outcome) {
 // covers (crow#1873), changes.
 agentRowSigs.request = (row) => {
   const files = row.item.tool ? agentRequestFiles(row.item.tool) : [];
-  return [agentStamp(row.item), !!row.live, !!row.streaming, files.map(agentStamp).join(',')].join('|');
+  return [agentStamp(row.item), !!row.live, !!row.streaming, files.map(agentStamp).join(','), files.missing || 0].join('|');
 };
 
 agentRowRenderers.request = (row, ctx) => {
@@ -781,8 +860,9 @@ function renderAgentRequestBar(view, bar) {
   const approvals = agentPendingApprovals(view);
   const req = approvals[0] || null;
   const from = req ? agentRequestFrom(req) : null;
+  const files = req ? agentRequestFiles(view.items.get(req.item_id) || null) : [];
   const sig = req ? [req.request_id, JSON.stringify(req.response_capability), approvals.length,
-    agentRequestFiles(view.items.get(req.item_id) || null).map(agentStamp).join(','), from].join('|') : '';
+    files.map(agentStamp).join(','), files.missing || 0, from].join('|') : '';
   if (bar.__sig === sig) return;
   bar.__sig = sig;
   bar.textContent = '';
