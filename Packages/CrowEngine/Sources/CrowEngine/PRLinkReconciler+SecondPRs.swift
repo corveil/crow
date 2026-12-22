@@ -69,4 +69,29 @@ extension SecondPROffers {
         if removed > 0 { appState.prOffers = offers }
         return removed
     }
+
+    /// Whether `offer`'s PR is still offered to its session: not dismissed,
+    /// and not withdrawn because a child took it. Auto-adopt asks before
+    /// each spawn, since the operator can answer while an earlier one runs.
+    @MainActor
+    public static func isStillOffered(_ offer: SessionPROffer, appState: AppState) -> Bool {
+        guard let key = key(offer.url),
+              appState.prOffers[offer.sessionID]?.contains(where: { Self.key($0.url) == key }) == true else {
+            return false
+        }
+        let session = appState.sessions.first { $0.id == offer.sessionID }
+        return session?.prOfferDismissals.contains(key) != true
+    }
+
+    /// What a parent's agent is told when a child it didn't spawn itself took
+    /// over one of its worktrees (crow#1833): the Inbox's **Spawn a child**
+    /// and auto-adopt run `spawn-child` for it, so the answer's `warning`
+    /// never reaches it. One line, as Crow's other notices are.
+    public static func takeoverNotice(childName: String, prURL: String, worktreePath: String, branch: String) -> String {
+        let pr = prURL.isEmpty ? "a PR" : "PR \(prURL)"
+        let branchText = branch.isEmpty ? "its branch" : "its branch `\(branch)`"
+        return "Crow gave \(pr) to a child session, \(childName), which now owns the worktree \(worktreePath) "
+            + "and \(branchText). Stop working there: don't edit, commit or push in that worktree. "
+            + "Keep to this session's own PR.\n"
+    }
 }

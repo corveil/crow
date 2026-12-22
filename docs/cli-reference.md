@@ -3601,14 +3601,14 @@ crow pr-offer dismiss --session 3f2c9a10-1111-4222-8333-444455556666 --url "http
 | `dismiss` | `--session` | yes      | The session the PR is offered to |
 | `dismiss` | `--url`     | yes      | The PR's GitHub URL, in any case, with or without `/files` |
 
-To accept an offer, run `crow spawn-child --parent <uuid> --pr <url>`: the child takes the PR (and the worktree its branch is checked out in), and the offer is gone. `dismiss` is **Not separate work**: the PR is never offered to that session again, whether the trial is on or off. `list` answers `{"flag_on": bool, "offers": [{"session_id", "session_name", "url", "number", "repo", "branch", "reasons", "since", "headline"}]}`, oldest first; with the trial off it is empty. The same offers are on `crow list-sessions` and `crow get-session` rows as `pr_offers`, and on the web Inbox as **Second PR** cards with **Spawn a child** and **Not separate work**.
+To accept an offer, run `crow spawn-child --parent <uuid> --pr <url>`: the child takes the PR (and the worktree its branch is checked out in), and the offer is gone. `dismiss` is **Not separate work**: the PR is never offered to that session again, whether the trial is on or off. `list` answers `{"flag_on": bool, "offers": [{"session_id", "session_name", "url", "number", "repo", "branch", "reasons", "since", "headline"}]}`, oldest first; with the trial off it is empty. The same offers are on `crow list-sessions` and `crow get-session` rows as `pr_offers`, and on the web Inbox as **Second PR** cards with **Spawn a child** and **Not separate work**. **Spawn a child** calls the `spawn-child` RPC with `notify_parent: true`: the parent's agent didn't run it, so when the child takes over one of its worktrees, crowd tells that agent to stop working there and answers `parent_notified` (false when the agent isn't running or can't take a message now). The card's dialog shows the answer's `warning`.
 
 ```json
 {"flag_on": true, "offers": [{"session_id": "…", "session_name": "crow-1833-catch-second-pr", "url": "https://github.com/corveil/crow/pull/1870", "number": 1870, "repo": "corveil/crow", "branch": "fix-flaky-upload", "reasons": ["worktree"], "since": "2026-12-22T15:04:05Z", "headline": "PR #1870 in corveil/crow isn't watched. Give it its own session?"}]}
 {"session_id": "…", "url": "https://github.com/corveil/crow/pull/1870", "dismissed": true, "already_dismissed": false, "withdrawn": 1}
 ```
 
-With `crow automation set --children-auto-adopt true` (off by default), Crow skips the question and runs `spawn-child --pr` for each new offer itself, once per session and PR; a refusal is logged to `crowd.log` and the card stays.
+With `crow automation set --children-auto-adopt true` (off by default), Crow skips the question and runs `spawn-child --pr` for each new offer itself, once per session and PR, telling the parent's agent about a takeover the same way; a refusal is logged to `crowd-automation.log` and the card stays.
 
 ### `crow dispatch-log`
 

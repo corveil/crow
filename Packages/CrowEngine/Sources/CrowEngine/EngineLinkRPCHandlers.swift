@@ -218,14 +218,18 @@ func samePR(_ a: String, _ b: String) -> Bool {
 }
 
 /// What `add-link --type pr` adds to its skip for a second PR (crow#1833):
-/// the reason, the way out, and the session's own PR. Records `url` on the
-/// session (``Session/prLinkSkips``), so the PR-link pass offers it a child
-/// once it shows among the viewer's open PRs.
+/// the reason, the way out, and the session's own PR. A GitHub PR's `url` is
+/// recorded on the session (``Session/prLinkSkips``), so the PR-link pass
+/// offers it a child once it shows among the viewer's open PRs. Anything
+/// else (a GitLab merge request) is neither recorded nor sent to
+/// `spawn-child`, which takes only GitHub PRs: its hint says to link it as
+/// `custom`.
 @MainActor
 private func secondPRSkip(
     sessionID: UUID, url: String, sessionPR: String, appState: AppState, store: JSONStore
 ) -> [String: JSONValue] {
-    if let idx = appState.sessions.firstIndex(where: { $0.id == sessionID }),
+    if SecondPROffers.key(url) != nil,
+       let idx = appState.sessions.firstIndex(where: { $0.id == sessionID }),
        appState.sessions[idx].recordPRLinkSkip(url) {
         let session = appState.sessions[idx]
         store.mutate { data in
@@ -240,9 +244,16 @@ private func secondPRSkip(
     ]
 }
 
-/// The `hint` of a `session_has_pr` skip.
+/// The `hint` of a `session_has_pr` skip. Only a GitHub pull request is
+/// sent to `spawn-child`; for anything else (a GitLab merge request), a
+/// `custom` link is the way to record it, and the summary says so.
 func secondPRHint(_ url: String) -> String {
-    "One session, one PR: Crow watches only this session's first PR. Run `crow spawn-child --pr \(url)` "
+    guard SecondPROffers.key(url) != nil else {
+        return "One session, one PR: Crow watches only this session's first PR. `crow spawn-child` takes only "
+            + "GitHub pull requests, so link this one with `crow add-link --type custom` and say in your summary "
+            + "that nothing watches it."
+    }
+    return "One session, one PR: Crow watches only this session's first PR. Run `crow spawn-child --pr \(url)` "
         + "to give this PR its own session. Don't link it as custom."
 }
 

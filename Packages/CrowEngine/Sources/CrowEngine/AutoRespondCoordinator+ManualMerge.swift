@@ -123,22 +123,31 @@ extension AutoRespondCoordinator {
     }
 
     /// Type ``ManualMergePolicy/agentNotice(prNumber:prURL:branch:)`` into the
-    /// session's agent, only when it is running and can take text now. A
-    /// shell would run the line as a command, and a usage-limited agent loses
-    /// it, so those get nothing: the notice is a courtesy, not a task.
-    ///
-    /// An SDK session (crow#1623) gets it as a queued message, held like any
-    /// Crow prompt until its runner can take it. True only when it went now.
+    /// session's agent (``notifyAgent(sessionID:key:text:)``). True only when
+    /// it went now.
     func notifyAgentOfMerge(sessionID: UUID, prNumber: Int, prURL: String, branch: String) -> Bool {
+        notifyAgent(
+            sessionID: sessionID, key: "mergeNotice|\(prURL)",
+            text: ManualMergePolicy.agentNotice(prNumber: prNumber, prURL: prURL, branch: branch))
+    }
+
+    /// Type a one-line Crow notice into the session's agent, only when it is
+    /// running and can take text now. A shell would run the line as a
+    /// command, and a usage-limited agent loses it, so those get nothing: a
+    /// notice is a courtesy, not a task. The merge notice above and a child's
+    /// worktree takeover (crow#1833) use it.
+    ///
+    /// An SDK session (crow#1623) gets it as a queued message under `key`,
+    /// held like any Crow prompt until its runner can take it. True only when
+    /// it went now.
+    public func notifyAgent(sessionID: UUID, key: String, text: String) -> Bool {
         let terminal: SessionTerminal
         switch inputRoute(sessionID) {
         case .unavailable:
             return false
         case .runtime:
-            let notice = ManualMergePolicy.agentNotice(prNumber: prNumber, prURL: prURL, branch: branch)
             let held = sendOrHoldForRuntime(
-                HeldPrompt(key: "mergeNotice|\(prURL)", text: notice, heldAt: Date()),
-                sessionID: sessionID, origin: .mergeNotice)
+                HeldPrompt(key: key, text: text, heldAt: Date()), sessionID: sessionID, origin: .mergeNotice)
             return held == nil || held == .queuedBehind
         case .terminal(let managed):
             terminal = managed
@@ -148,10 +157,10 @@ extension AutoRespondCoordinator {
               !isUsageLimited(sessionID) else { return false }
         if let command = delivery.paneCommand(terminal), AgentReadiness.paneIsShell(command) { return false }
         do {
-            try delivery.deliver(terminal, ManualMergePolicy.agentNotice(prNumber: prNumber, prURL: prURL, branch: branch))
+            try delivery.deliver(terminal, text)
             return true
         } catch {
-            CrowLog.info("[QuickAction] Merge notice for session \(sessionID.uuidString) not delivered: \(error)")
+            CrowLog.info("[AutoRespond] Notice \(key) for session \(sessionID.uuidString) not delivered: \(error)")
             return false
         }
     }

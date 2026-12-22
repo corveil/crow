@@ -197,7 +197,7 @@ func makeCommandRouter(
     handlers.merge(
         makeChildSpawnHandlers(
             appState: appState, store: store, devRoot: devRoot, agentRuntime: agentRuntime,
-            sessionService: sessionService)
+            sessionService: sessionService, notifyAgent: agentNotifier(autoRespond))
     ) { existing, _ in existing }
     handlers.merge(makeDispatchLogHandlers(log: dispatchLog, devRoot: devRoot)) { existing, _ in existing }
     return CommandRouter(handlers: handlers, fallback: fallback)

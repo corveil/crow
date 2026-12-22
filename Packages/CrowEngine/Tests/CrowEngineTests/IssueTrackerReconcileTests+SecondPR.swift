@@ -346,4 +346,31 @@ struct IssueTrackerSecondPRPassTests {
         #expect(SecondPROffers.withdraw(key: key, sessionID: s.id, appState: state) == 1)
         #expect(state.prOffers.isEmpty)
     }
+
+    @Test func anOfferIsStillOfferedUntilDismissedOrWithdrawn() throws {
+        let (tracker, state, s) = Self.harness()
+        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true))
+        let offer = try #require(state.prOffers[s.id]?.first)
+        #expect(SecondPROffers.isStillOffered(offer, appState: state))
+        // A dismissal the offer list hasn't caught up with yet still counts.
+        let key = try #require(SecondPROffers.key(offer.url))
+        state.sessions[0].prOfferDismissals = [key]
+        #expect(!SecondPROffers.isStillOffered(offer, appState: state))
+        state.sessions[0].prOfferDismissals = []
+        SecondPROffers.withdraw(key: key, appState: state)
+        #expect(!SecondPROffers.isStillOffered(offer, appState: state))
+    }
+
+    @Test func theTakeoverNoticeIsOneLineNamingTheWorktreeAndTheChild() {
+        let notice = SecondPROffers.takeoverNotice(
+            childName: "infra-pr-42", prURL: IssueTrackerReconcileSecondPRTests.infra,
+            worktreePath: "/dev/Corveil/infra-side", branch: "feature/infra")
+        #expect(notice.hasSuffix("\n"))
+        #expect(notice.dropLast().contains("\n") == false)
+        #expect(notice.contains("infra-pr-42"))
+        #expect(notice.contains("/dev/Corveil/infra-side"))
+        #expect(notice.contains("`feature/infra`"))
+        #expect(notice.contains("Stop working there"))
+        #expect(notice.contains(IssueTrackerReconcileSecondPRTests.infra))
+    }
 }

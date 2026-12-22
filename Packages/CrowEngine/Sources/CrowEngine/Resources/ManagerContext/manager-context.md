@@ -47,7 +47,7 @@ crow create-manager [--agent KIND] [--workspace NAME] [--name "..."] [--prompt "
 crow todo add "text" / crow todo list
 ```
 
-`crow send` writes text to the terminal as one bracketed paste; newlines become Enter, so end with a newline to submit. It errors instead of printing `"sent": true` when the text can't be delivered. `add-link --type pr` is idempotent: it skips when the session already has a PR link. One session, one PR: hand a second PR to a child session with `crow spawn-child --pr <url>`, and never link it as `custom`. If `spawn-child` refuses because the `threads.children` trial is off, link it as `custom` and say so in the session's summary.
+`crow send` writes text to the terminal as one bracketed paste; newlines become Enter, so end with a newline to submit. It errors instead of printing `"sent": true` when the text can't be delivered. `add-link --type pr` is idempotent: it skips when the session already has a PR link. One session, one PR: hand a second PR to a child session with `crow spawn-child --pr <url>`, and never link it as `custom`. If `spawn-child` can't take it (the `threads.children` trial is off, or it is a GitLab MR), link it as `custom` and say so in the session's summary.
 
 To hand work to a new Manager, do it in one call: `crow create-manager --workspace <ws> --name "<short-title>" --prompt-file <brief.md>`. The brief is its first prompt (argv, nothing pasted), `seeded: true` confirms it rode the launch, and the name means it skips the rename step above. Don't poll `list-terminals` and `crow send` the brief afterwards.
 

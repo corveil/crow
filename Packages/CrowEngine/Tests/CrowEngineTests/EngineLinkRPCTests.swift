@@ -164,6 +164,31 @@ struct EngineLinkRPCTests {
         #expect(appState.sessions.first?.prLinkSkips == [])
     }
 
+    /// `spawn-child` takes only GitHub PRs, so a GitLab merge request is
+    /// never sent there: its hint keeps `custom` as the way to record it.
+    @Test("with threads.children on, a second GitLab MR skips with a custom-link hint and isn't recorded")
+    func secondGitLabMRIsNotSentToSpawnChild() async throws {
+        let (router, appState, _, sessionID) = try harness(config: Self.childrenOn())
+        let own = "https://gitlab.com/acme/app/-/merge_requests/1"
+        let second = "https://gitlab.com/acme/infra/-/merge_requests/2"
+        _ = await add(router, sessionID: sessionID, label: "MR !1", url: own, type: "pr")
+        let skip = await add(router, sessionID: sessionID, label: "MR !2", url: second, type: "pr")
+        #expect(skip.result?["skipped"] == .bool(true))
+        #expect(skip.result?["reason"] == .string("session_has_pr"))
+        let hint = try #require(skip.result?["hint"]?.stringValue)
+        #expect(!hint.contains("spawn-child --pr"))
+        #expect(hint.contains("crow add-link --type custom"))
+        #expect(appState.sessions.first?.prLinkSkips == [])
+        // A GitHub second PR on a GitLab session is still sent to spawn-child.
+        let github = await add(
+            router, sessionID: sessionID, label: "PR #3", url: "https://github.com/acme/infra/pull/3", type: "pr")
+        #expect(github.result?["hint"]?.stringValue?.contains("crow spawn-child --pr") == true)
+        #expect(appState.sessions.first?.prLinkSkips == ["https://github.com/acme/infra/pull/3"])
+        // The session's own MR is the plain skip.
+        let again = await add(router, sessionID: sessionID, label: "MR !1", url: own, type: "pr")
+        #expect(again.result?["reason"] == nil && again.result?["hint"] == nil)
+    }
+
     @Test("non-PR links with distinct URLs still append")
     func customLinksAreNotCollapsed() async throws {
         let (router, appState, _, sessionID) = try harness()

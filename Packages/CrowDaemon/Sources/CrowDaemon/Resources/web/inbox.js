@@ -1002,9 +1002,13 @@ async function answerInboxOffer(sessionId, url, answer) {
   inboxOfferErrors.delete(key);
   inboxChanged();
   let ok = false;
+  let notice = '';
   try {
     if (answer === 'spawn') {
-      await rpc('spawn-child', { parent_session_id: sessionId, pr_url: url });
+      // `notify_parent`: the parent's agent didn't run this spawn, so crowd
+      // tells it itself when the child takes over one of its worktrees.
+      const res = await rpc('spawn-child', { parent_session_id: sessionId, pr_url: url, notify_parent: true });
+      notice = inboxSpawnNotice(res);
     } else {
       await rpc('pr-offer-dismiss', { session_id: sessionId, url });
     }
@@ -1017,5 +1021,24 @@ async function answerInboxOffer(sessionId, url, answer) {
   }
   if (ok) inboxOfferSettled.add(key);
   inboxChanged();
+  // The card is gone, so what the operator still needs to know (a worktree
+  // taken over, an agent that didn't start) goes in a dialog, as the session
+  // menu shows an RPC's `warning`.
+  if (notice && typeof alertModal === 'function') alertModal(notice, { title: 'Child session started' });
   return ok;
+}
+
+// What a Spawn a child answer leaves the operator to know: spawn-child's
+// `warning` (a takeover of the parent's worktree, an agent that didn't
+// start and how to start it), and whether crowd could tell the parent's
+// agent about the takeover. Empty for a clean spawn.
+function inboxSpawnNotice(res) {
+  const warning = res && typeof res.warning === 'string' ? res.warning.trim() : '';
+  if (!warning) return '';
+  if (res.parent_notified === true) return warning + ' Crow told the parent session\u2019s agent.';
+  if (res.parent_notified === false) {
+    return warning + ' Crow couldn\u2019t tell the parent session\u2019s agent (it isn\u2019t running or can\u2019t '
+      + 'take a message now): tell it before it works there again.';
+  }
+  return warning;
 }

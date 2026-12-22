@@ -814,7 +814,7 @@ public enum CrowDaemon {
             // `threads.children` and `threads.children.autoAdopt`.
             wireSecondPRAutoAdopt(
                 tracker: tracker, appState: appState, store: store, devRoot: options.devRoot,
-                agentRuntime: agentRuntimeSupervisor, sessionService: sessionService)
+                agentRuntime: agentRuntimeSupervisor, sessionService: sessionService, autoRespond: autoRespond)
         }
 
         // Wire the automations that DO need a terminal / SessionService to act:
