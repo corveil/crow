@@ -77,10 +77,14 @@ struct ChildSpawnFetchGateTests {
         #expect(await StartWorkProcess.run(["git", "init", "-q", repo], cwd: nil).exitCode == 0)
 
         let started = Date()
+        // Through the run's own environment, which wins over what it
+        // inherits: git prefers GIT_SSH_COMMAND to core.sshCommand, so one
+        // set in the caller's shell would skip a stand-in given as config.
         let run = Task {
             await StartWorkProcess.run(
-                ["git", "-c", "core.sshCommand=\(stub)", "fetch", "ssh://example.invalid/r.git"],
-                env: ["GIT_TERMINAL_PROMPT": "0"], cwd: repo, killOnCancel: true)
+                ["git", "fetch", "ssh://example.invalid/r.git"],
+                env: ["GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": stub, "GIT_SSH_VARIANT": "ssh"],
+                cwd: repo, killOnCancel: true)
         }
         var sshPid: pid_t = 0
         for _ in 0..<100 where sshPid == 0 {
