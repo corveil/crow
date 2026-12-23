@@ -8,9 +8,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import {
-  BRIEF_ENTRY_MAX_BYTES, CODEX_MODE_POLICIES, GATEWAY_KEY_ENV, GATEWAY_SESSION_ENV, GATEWAY_VERSION_ENV, LOAD_TIMEOUT_MS, RETIRED_EXIT_WAIT_MS,
+  BRIEF_ENTRY_MAX_BYTES, CLOSING_WAIT_MS, CODEX_MODE_POLICIES, GATEWAY_KEY_ENV, GATEWAY_SESSION_ENV, GATEWAY_VERSION_ENV, LOAD_TIMEOUT_MS, RETIRED_EXIT_WAIT_MS,
   briefEntries, codexSandboxPolicy, codexStartProblem, codexThreadConfig, codexUserInput, createCodexBridge, enabledProjectLayers,
-  reviewIsolationConfig, upstreamForAccount,
+  resumeRefusal, reviewIsolationConfig, upstreamForAccount,
 } from './codex-bridge.mjs';
 import {
   MAX_CLOSED_TURNS, MAX_HELD_FRAMES, MAX_HELD_KEYS, MAX_KEPT_SUBAGENTS, classifyCodexError, codexIds, codexRateLimits, codexTodos, codexTurnUsage, commandLine,
@@ -82,7 +82,9 @@ test('a golden\'s ids come from the thread id and Codex\'s own ids', () => {
     }
     assert.equal(started.payload.harness, 'codex');
     assert.equal(events.filter((e) => e.type === 'session.started').length, 1);
-    if (events[0].type !== 'session.started') assert.equal(events[0].type, 'notice', name);
+    // Earlier turns read back on a resume (crow#1874) come first, as Claude's do.
+    const live = events.filter((e) => !(e.payload.imported || (e.payload.turn_id && events.some((t) => t.type === 'turn.started' && t.payload.imported && t.payload.turn_id === e.payload.turn_id))));
+    if (live[0].type !== 'session.started') assert.equal(live[0].type, 'notice', name);
     assert.equal('cost_usd' in (events.at(-1).payload.usage || {}), false, 'Codex reports no cost');
   }
 });
@@ -770,6 +772,8 @@ test('codexStartProblem checks the effort, the model and the gateway, and refuse
   assert.match(codexStartProblem({ writable_roots: '/dev/root' }, {}), /writable_roots must be a list of absolute folders/);
   assert.match(codexStartProblem({ writable_roots: ['dev/root'] }, {}), /writable_roots must be a list of absolute folders/);
   assert.match(codexStartProblem({ review_isolation: 'yes' }, {}), /review_isolation must be true or false/);
+  // Both harnesses read their earlier turns back (crow#1874).
+  assert.equal(codexStartProblem({ resume: THREAD, import_history: true }, {}), null);
   assert.equal(codexStartProblem({ mcp_servers: { crow: { command: '/bin/crow-mcp' }, docs: { url: 'https://mcp.example.test' } } }, {}), null);
   assert.match(codexStartProblem({ mcp_servers: ['crow'] }, {}), /must map a name/);
   assert.match(codexStartProblem({ mcp_servers: { 'a.b': { command: 'x' } } }, {}), /isn't a server name/);
@@ -1118,6 +1122,113 @@ test('a resume loads the stored thread without its turns, and fails loudly rathe
   assert.equal(lost.codex.last.params('thread/start').length, 0, 'never a new thread in its place');
   assert.ok(lost.codex.last.retired);
   assert.equal(lost.events.length, 0);
+});
+
+// What Codex refuses a resume with (crow#1874), handled as T3 Code handles it
+// (CodexAdapter.ts at 92faad2271), in Codex 0.171.0's words.
+const ARCHIVED = `session ${THREAD} is archived. Run \`codex unarchive ${THREAD}\` to unarchive it first.`;
+const CLOSING = `thread ${THREAD} is closing; retry thread/resume after the thread is closed`;
+const WRITER = `thread ${THREAD} already has an active writer`;
+const PROVIDER = "failed to load configuration: Cannot change this thread's model provider from `openai` to `crow-corveil` on resume.";
+const refuseOnce = (message) => {
+  let refused = false;
+  return (p) => {
+    if (!refused) { refused = true; throw Object.assign(new Error(message), { code: -32600 }); }
+    return { thread: { id: p.threadId }, model: 'gpt-test', reasoningEffort: 'medium', cwd: p.cwd, modelProvider: 'openai' };
+  };
+};
+
+test('an archived thread is unarchived, then resumed', async () => {
+  const { bridge, codex } = makeBridge({ options: { resume: THREAD }, answers: { 'thread/resume': refuseOnce(ARCHIVED), 'thread/unarchive': () => ({ thread: { id: THREAD } }) } });
+  await bridge.load();
+  assert.deepEqual(codex.last.methods(), ['initialize', 'config/read', 'thread/resume', 'thread/unarchive', 'thread/resume']);
+  assert.deepEqual(codex.last.params('thread/unarchive')[0], { threadId: THREAD });
+  assert.equal(bridge.conversationId, THREAD);
+  await bridge.close();
+
+  // Once: a thread still archived after it fails the load with what to do.
+  const stuck = makeBridge({ options: { resume: THREAD }, answers: {
+    'thread/resume': () => { throw new Error(ARCHIVED); }, 'thread/unarchive': () => ({ thread: { id: THREAD } }),
+  } });
+  await assert.rejects(stuck.bridge.load(), /is archived/);
+  assert.equal(stuck.codex.last.params('thread/unarchive').length, 1);
+  assert.equal(stuck.codex.last.params('thread/start').length, 0, 'never a new thread in its place');
+
+  const refused = makeBridge({ options: { resume: THREAD }, answers: {
+    'thread/resume': refuseOnce(ARCHIVED), 'thread/unarchive': () => { throw new Error('permission denied'); },
+  } });
+  await assert.rejects(refused.bridge.load(), new RegExp(`it is archived, and Codex didn't unarchive it: permission denied Run codex unarchive ${THREAD}, then send the message again`));
+});
+
+test('a thread Codex is still closing is resumed once it has closed, or after CLOSING_WAIT_MS', async () => {
+  const { bridge, codex } = makeBridge({ options: { resume: THREAD }, answers: { 'thread/resume': refuseOnce(CLOSING) } });
+  const loading = bridge.load();
+  await flush();
+  assert.equal(codex.last.params('thread/resume').length, 1, 'it waits');
+  codex.last.notify('thread/closed', {});
+  await loading;
+  assert.equal(codex.last.params('thread/resume').length, 2);
+  await bridge.close();
+
+  const quiet = makeBridge({ options: { resume: THREAD }, answers: { 'thread/resume': refuseOnce(CLOSING) } });
+  const later = quiet.bridge.load();
+  await flush();
+  quiet.clock.advance(CLOSING_WAIT_MS - 1);
+  await flush();
+  assert.equal(quiet.codex.last.params('thread/resume').length, 1);
+  quiet.clock.advance(1);
+  await later;
+  assert.equal(quiet.codex.last.params('thread/resume').length, 2);
+  await quiet.bridge.close();
+
+  const still = makeBridge({ options: { resume: THREAD }, answers: { 'thread/resume': () => { throw new Error(CLOSING); } } });
+  const failing = still.bridge.load();
+  await flush();
+  still.codex.last.notify('thread/closed', {});
+  await assert.rejects(failing, /Codex was still closing it\. Send the message again in a moment\./);
+});
+
+test('another writer and a changed provider fail the load with what to do', async () => {
+  const writer = makeBridge({ options: { resume: THREAD }, answers: { 'thread/resume': () => { throw Object.assign(new Error(WRITER), { code: -32600 }); } } });
+  await assert.rejects(writer.bridge.load(), (e) => {
+    assert.match(e.message, new RegExp(`^Codex couldn't resume conversation ${THREAD}: thread ${THREAD} already has an active writer`));
+    assert.match(e.message, /a codex in a terminal, the Codex app or an IDE/);
+    assert.match(e.message, /Quit it, then send the message again\.$/);
+    return true;
+  });
+  assert.equal(writer.codex.last.params('thread/resume').length, 1, 'never resumed again: the other writer holds it');
+  assert.equal(writer.codex.last.params('thread/start').length, 0);
+
+  const provider = makeBridge({ options: { resume: THREAD }, answers: { 'thread/resume': () => { throw new Error(PROVIDER); } } });
+  await assert.rejects(provider.bridge.load(), /only under the model provider it was recorded under/);
+  assert.equal(resumeRefusal(THREAD, 'no rollout found for thread id'), `Codex couldn't resume conversation ${THREAD}: no rollout found for thread id`);
+});
+
+test('importHistory reads the resumed thread\'s turns from its own app-server', async () => {
+  const turns = [
+    { id: 'H1', status: 'completed', startedAt: 1798000000, completedAt: 1798000002, durationMs: 2000, itemsView: 'full', items: [
+      { type: 'userMessage', id: 'u1', clientId: uuid(1), content: [{ type: 'text', text: 'run the tests' }], startedAtMs: 1798000000000 },
+      { type: 'agentMessage', id: 'm1', text: 'All pass.', startedAtMs: 1798000001000, completedAtMs: 1798000001500 },
+    ] },
+  ];
+  const { bridge, codex, events } = makeBridge({ options: { resume: THREAD }, answers: {
+    'thread/turns/list': (p) => ({ data: p.cursor ? [] : [...turns].reverse(), nextCursor: null }),
+  } });
+  await bridge.load();
+  const history = await bridge.importHistory();
+  assert.deepEqual(codex.last.params('thread/turns/list')[0], { threadId: THREAD, cursor: null, limit: 25, sortDirection: 'desc', itemsView: 'full' });
+  assertValid(history.events);
+  assert.deepEqual([history.turnsShown, history.turnsTotal, history.partial], [1, 1, false]);
+  assert.equal(history.events.find((e) => e.type === 'turn.started').payload.turn_id, codexIds.turn('H1'));
+  assert.equal(history.events.find((e) => e.payload.kind === 'user_message').payload.item_id, codexIds.item(THREAD, uuid(1)));
+  assert.equal(events.filter((e) => e.payload && e.payload.imported).length, 0, 'it returns them; the runner sends them');
+  await bridge.close();
+
+  // A new thread has no earlier turns to read.
+  const fresh = makeBridge();
+  await fresh.bridge.load();
+  await assert.rejects(fresh.bridge.importHistory(), /no resumed conversation is loaded/);
+  await fresh.bridge.close();
 });
 
 /**
@@ -2502,6 +2613,66 @@ async function command(r, cmd) {
   for (let i = 0; i < 200 && !r.result(cmd.command_id); i += 1) await tick();
   return r.result(cmd.command_id);
 }
+
+// Forty minutes before the runner's clock (codexRunner's 16:00).
+const EARLIER_TURN = { id: 'H1', status: 'completed', startedAt: 1797780000, completedAt: 1797780002, durationMs: 2000, itemsView: 'full', items: [
+  { type: 'userMessage', id: 'u1', clientId: null, content: [{ type: 'text', text: 'run the tests' }], startedAtMs: 1797780000000 },
+  { type: 'commandExecution', id: 'c1', command: 'npm test', cwd: '/work/acme', status: 'completed', aggregatedOutput: 'ok\n', exitCode: 0, commandActions: [], startedAtMs: 1797780000500, completedAtMs: 1797780001000 },
+  { type: 'agentMessage', id: 'm1', text: 'All pass.', startedAtMs: 1797780001500, completedAtMs: 1797780001800 },
+] };
+const RESUME_START = { type: 'start', command_id: 's1', options: { cwd: '/work/acme', harness: 'codex', binary: '/opt/codex/bin/codex', resume: THREAD, import_history: true } };
+
+test('a codex start with import_history sends the thread\'s earlier turns first, then the session it resumes, then its result', async () => {
+  const r = codexRunner({ answers: { 'thread/turns/list': () => ({ data: [EARLIER_TURN], nextCursor: null }) } });
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  const start = await command(r, RESUME_START);
+  assert.equal(start.ok, true, start.error);
+  const events = r.events();
+  assertValid(events);
+  // The earlier turns are older than the load: an event stream's `at` never goes back.
+  assert.deepEqual(events.map((e) => `${e.type} ${e.payload.kind || e.payload.status || ''}`.trim()), [
+    'item.upserted user_message', 'turn.started completed', 'item.upserted tool_call',
+    'item.upserted assistant_message', 'turn.completed completed', 'session.started',
+  ]);
+  assert.deepEqual(events.map((e) => e.runner_seq), [1, 2, 3, 4, 5, 6], 'numbered as the runner sends them');
+  assert.ok(events.slice(0, 5).every((e) => e.type === 'item.upserted' || e.payload.imported === true));
+  const times = events.map((e) => Date.parse(e.at));
+  assert.deepEqual(times, [...times].sort((a, b) => a - b));
+  const resultAt = r.frames.indexOf(start);
+  const lastImported = r.frames.findLastIndex((f) => f.type === 'event');
+  assert.ok(lastImported < resultAt, 'the earlier turns go out before the start answers');
+
+  // The live turn comes after them.
+  await command(r, { type: 'message', command_id: uuid(2), text: 'and now?' });
+  await flush();
+  assert.equal(r.codex.last.params('turn/start')[0].threadId, THREAD);
+});
+
+test('a codex start whose earlier turns can\'t be read still resumes, and a notice says why they aren\'t shown', async () => {
+  const r = codexRunner({ answers: { 'thread/turns/list': () => { throw Object.assign(new Error('thread not loaded: x'), { code: -32600 }); } } });
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  const start = await command(r, RESUME_START);
+  assert.equal(start.ok, true, start.error);
+  assert.deepEqual(r.events().map((e) => e.type), ['session.started', 'notice'], 'the notice after what the load sent');
+  const notice = r.events().find((e) => e.type === 'notice');
+  assert.equal(notice.payload.level, 'warning');
+  assert.equal(notice.payload.code, 'history_unavailable');
+  assert.equal(notice.payload.text, 'The conversation\'s earlier turns couldn\'t be read from Codex, so they aren\'t shown here.');
+  assert.match(notice.payload.data.error, /thread not loaded/);
+  assertValid(r.events());
+
+  // Without import_history, or without a resume, nothing is read.
+  for (const options of [{ ...RESUME_START.options, import_history: false }, { ...RESUME_START.options, resume: undefined }]) {
+    const quiet = codexRunner({ answers: { 'thread/turns/list': () => { throw new Error('not asked'); } } });
+    quiet.runner.handleFrame(quiet.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+    await flush();
+    const ok = await command(quiet, { ...RESUME_START, options });
+    assert.equal(ok.ok, true, ok.error);
+    assert.equal(quiet.codex.last.params('thread/turns/list').length, 0);
+  }
+});
 
 test('the runner starts codex: session.started names it, and set_options and options are Codex\'s', async () => {
   const r = codexRunner();

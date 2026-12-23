@@ -20,7 +20,8 @@
 // tools, one of which asks for a form, and one that writes). Nothing reads
 // ~/.codex. The resume scenario goes through the gateway (`options.gateway`,
 // a fake key) to a second mock, which checks the gateway's headers on every
-// request.
+// request. resume-history reads the earlier turns back (`import_history`,
+// crow#1874) after the load, as the runner does.
 //
 // A scenario that does more than send messages (crow#1871) has a `drive`:
 // it plays crowd, steering, answering Codex's requests, interrupting and
@@ -570,6 +571,36 @@ const MODEL_SCRIPTS = {
       : message('msg_opt_1', 'It lowercases a name and joins its words with hyphens.')], { input: 5300, cached: 4096, output: 30 }) };
   },
 
+  // Two earlier turns, then a new runner resumes the thread and reads them
+  // back (crow#1874) before a turn of its own.
+  'resume-history': ({ step, input }) => {
+    const text = JSON.stringify(input);
+    if (text.includes('Which test failed, and why?')) {
+      // The resumed thread carries both earlier turns, or the resume lost them.
+      if (!text.includes('redirects to /p/:slug') || !text.includes('assert.equal')) throw new Error('the resumed thread does not hold the earlier turns');
+      return { events: responseEvents('resp_hist_2', [
+        message('msg_hist_2', '"redirects to /p/:slug" fails: the test still expects the old `/s/` prefix.'),
+      ], { input: 9800, cached: 8192, output: 40 }) };
+    }
+    if (text.includes('Show me that test.')) {
+      return [
+        () => ({ events: responseEvents('resp_hist_1a', [run('call_hist_cat', 'cat test/routes.test.mjs')], { input: 7400, cached: 6144, output: 20 }) }),
+        () => ({ events: responseEvents('resp_hist_1b', [
+          message('msg_hist_1', 'It compares `/s/my-page` with `/p/my-page`, so it fails until the redirect uses `/p/`.'),
+        ], { input: 7900, cached: 7168, output: 30 }) }),
+      ][step]();
+    }
+    return [
+      () => ({ events: responseEvents('resp_hist_0a', [
+        reasoning('rs_hist_0', 'Run the suite first, then read what fails.'),
+        run('call_hist_test', 'node --test'),
+      ], { input: 5600, cached: 4096, output: 40 }) }),
+      () => ({ events: responseEvents('resp_hist_0b', [
+        message('msg_hist_0', 'One test fails: `test/routes.test.mjs` > "redirects to /p/:slug".'),
+      ], { input: 6900, cached: 5120, output: 30 }) }),
+    ][step]();
+  },
+
   resume: ({ step, input }) => {
     const text = JSON.stringify(input);
     if (text.includes('Run the tests and tell me what fails.') && !text.includes('Pick up where we left off')) {
@@ -769,6 +800,14 @@ const SCENARIOS = {
     before: ['Run the tests and tell me what fails.'],
     messages: ['Pick up where we left off: what was the last failing test?'],
   },
+  'resume-history': {
+    n: 18,
+    description: 'A thread with two earlier turns is resumed, and its turns are read back (thread/turns/list) before a turn on it.',
+    files: FAILING_TEST,
+    before: ['Run the tests and tell me what fails.', 'Show me that test.'],
+    importHistory: true,
+    messages: ['Which test failed, and why?'],
+  },
 };
 
 export function configToml({ ws, home, mockPort, features = [], warehouse = false }) {
@@ -960,6 +999,11 @@ export async function recordScenario(name, { codexPath, keep = false, log = () =
     const bridge = bridgeFor({ resume, events, frames });
     const crowd = [];
     await bridge.load();
+    // As the runner does with `import_history` (runner-core.mjs `importOwnHistory`).
+    if (plan.importHistory) {
+      const history = await bridge.importHistory();
+      if (history.turnsShown !== plan.before.length) throw new Error(`thread/turns/list gave ${history.turnsShown} earlier turns, not ${plan.before.length}`);
+    }
     if (plan.drive) await plan.drive(crowdDriver({ bridge, events, frames, crowd, n: plan.n }));
     else await runMessages(bridge, events, plan.messages, plan.messages.map((_, i) => commandId(plan.n, i)));
     // What Codex says after the last turn (its thread going idle, a subagent's end).
@@ -980,6 +1024,7 @@ export async function recordScenario(name, { codexPath, keep = false, log = () =
     const clean = sanitizeFrames(scrubbed, { workspaces: [], home: os.homedir(), hostname: os.hostname() });
     const start = {
       cwd: REPLAY_PATHS.workspace, resume, permission_mode: 'default',
+      ...(plan.importHistory ? { import_history: true } : {}),
       ...(gatewayOption ? { gateway: { base_url: `${REPLAY_PATHS.gateway}/v1`, upstream: 'auto' }, env: { CROW_CORVEIL_GATEWAY_KEY: FAKE_GATEWAY_KEY } } : {}),
       at,
     };

@@ -39,7 +39,8 @@
 //                (prompt_suggestions: false turns off the suggested next message,
 //                on when absent; crow#1734)
 //                (import_history with resume: the conversation's earlier turns, read
-//                from its transcript, go out as events before the result; crow#1686)
+//                from its transcript, go out as events before the result; crow#1686.
+//                Codex reads them back with `thread/turns/list`, crow#1874)
 //     message    {command_id (a UUID), content:[blocks] | text, mode: start|steer|queue,
 //                 attachments?: [{path, name}]}
 //     respond    {command_id, request_id, decision: accept|accept_for_session|decline|cancel,
@@ -669,8 +670,19 @@ export function createRunner(deps) {
     const problem = startProblem(o, env);
     if (problem) return fail(problem);
     const name = HARNESS_NAMES[harness] || harness;
+    const importing = o.import_history === true && typeof o.resume === 'string' && !!o.resume;
+    // With an import, what the bridge sends while it loads (session.started,
+    // its warnings) waits for the earlier turns (crow#1874): those are older,
+    // and an event stream's `at` never goes back. Claude's go out before its
+    // session.started too.
+    let held = importing ? [] : null;
+    const release = () => {
+      const waiting = held || [];
+      held = null;
+      for (const event of waiting) onBridgeEvent(event);
+    };
     const b = sdk.createBridge({
-      sessionId, emit: onBridgeEvent, env, log,
+      sessionId, emit: (event) => { if (held) held.push(event); else onBridgeEvent(event); }, env, log,
       clock: { now, setTimeout: setTimer, clearTimeout: clearTimer },
       crowVersion: versions.bundle || null,
       options: {
@@ -680,17 +692,19 @@ export function createRunner(deps) {
         gateway: o.gateway || null, excludeEnv: o.exclude_env || [], mcpServers: o.mcp_servers || null,
         writableRoots: o.writable_roots || [], reviewIsolation: o.review_isolation === true,
       },
-      onFatal: (why) => crashed(name, why),
+      onFatal: (why) => { release(); crashed(name, why); },
     });
     try {
       await b.load();
     } catch (e) {
       const why = oneLine(String((e && e.message) || e), 1000);
       log(`couldn't start ${harness}: ${why}`);
+      release();
       b.close();
       return fail(`${name} didn't start: ${why}`);
     }
     if (closing) {
+      release();
       b.close();
       return fail('the runner is shutting down');
     }
@@ -700,9 +714,37 @@ export function createRunner(deps) {
     if (o.resume) sdkSessionId = o.resume;
     log(`started ${harness} in ${o.cwd} (${b.permissionMode}${o.resume ? ', resuming ' + o.resume : ''}`
       + `${o.gateway ? ', through the gateway' : ''}${b.reviewIsolation ? ', clone config kept out' : ''})`);
+    if (importing && typeof b.importHistory === 'function') await importOwnHistory(b, name, release);
+    release();
     // A review's isolation, as applied, so crowd can tell a runner that keeps
     // the clone's config out from an older one that would load it (crow#1875).
     return ok(b.reviewIsolation ? { harness, review_isolation: true } : { harness });
+  }
+
+  /**
+   * A harness with its own bridge reads the conversation's earlier turns
+   * back itself (Codex: `thread/turns/list`, crow#1874) and they go out before the
+   * start's result, as Claude's do (importEarlierTurns), and before what the
+   * bridge sent while it loaded (`release` sends that). A read that fails
+   * leaves the thread loaded and says so in a notice, after the load's
+   * events: the conversation goes on, only its earlier turns aren't drawn.
+   */
+  async function importOwnHistory(b, name, release) {
+    let history;
+    try {
+      history = await b.importHistory();
+    } catch (e) {
+      const why = oneLine(String((e && e.message) || e), 300);
+      log(`earlier turns not imported: ${why}`);
+      release();
+      notice('warning', 'history_unavailable',
+        `The conversation's earlier turns couldn't be read from ${name}, so they aren't shown here.`, { error: why });
+      return;
+    }
+    for (const event of history.events) publish(event);
+    release();
+    const total = history.turnsTotal === null ? 'more' : history.turnsTotal;
+    log(`imported ${history.turnsShown} of ${total} earlier turns (${history.events.length} events)`);
   }
 
   /**

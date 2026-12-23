@@ -450,6 +450,41 @@ struct AgentRuntimeEnvironmentTests {
         }
     }
 
+    /// crow#1874: a Codex thread moves between runtimes only under the
+    /// `model_provider` it was recorded under. For every gateway a workspace
+    /// can have, the SDK runner (its start options' `gateway.provider`, else
+    /// config.toml's) and the terminal launch (`CodexThreadProvider.launchProvider`
+    /// over its route) pick the same one, and `set-runtime` checks threads
+    /// against it (`CodexThreadProvider.threadProvider`).
+    @Test("The SDK runner and the terminal run a Codex thread under the same model provider")
+    func codexRuntimesAgreeOnTheProvider() {
+        let key = ["x-citadel-api-key": "sk-citadel-TESTTESTTEST"]
+        let gateways: [WorkspaceGateway?] = [
+            nil,
+            WorkspaceGateway(baseURL: "", customHeaders: [:]),
+            WorkspaceGateway(baseURL: "https://corveil.io", customHeaders: key),
+            WorkspaceGateway(baseURL: "https://gw.example.test", customHeaders: ["Authorization": "Bearer x"], codexUpstream: .auto),
+            WorkspaceGateway(baseURL: "https://x/$(id)", customHeaders: key, codexUpstream: .auto),
+            WorkspaceGateway(baseURL: "https://corveil.io", customHeaders: key, codexUpstream: .auto),
+            WorkspaceGateway(baseURL: "https://corveil.io/v1/", customHeaders: key, codexUpstream: .chatgptCodex),
+            WorkspaceGateway(baseURL: "https://corveil.io", customHeaders: key, codexUpstream: .openaiAPI),
+        ]
+        let configured = { "mock-provider" }
+        var routed = 0
+        for gateway in gateways {
+            let sdk = AgentRuntimeEnvironment.codexStartOptions(gateway: gateway)["gateway"]?.objectValue?["provider"]
+                .flatMap { if case .string(let p) = $0 { return p } else { return nil } } ?? configured()
+            for auth in [CodexGatewayArgs.AuthMode?.none, .apiKey, .chatgpt] {
+                let route = try? CodexGatewayArgs.route(for: gateway, authMode: { auth }).get()
+                let terminal = CodexThreadProvider.launchProvider(route: route, configured: configured)
+                #expect(sdk == terminal, "\(String(describing: gateway)) signed in as \(String(describing: auth))")
+            }
+            #expect(CodexThreadProvider.threadProvider(gateway: gateway, configured: configured) == sdk)
+            if sdk == CodexGatewayArgs.providerID { routed += 1 }
+        }
+        #expect(routed == 3, "the three opted-in Corveil gateways route; the rest use config.toml's")
+    }
+
     @Test("The gateway start option names the provider and env variables, never the key")
     func codexGatewayOption() throws {
         let route = CodexGatewayArgs.RuntimeRoute(baseURL: "https://corveil.io/v1", upstream: .auto)

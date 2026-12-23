@@ -54,6 +54,7 @@ import { realpathSync } from 'node:fs';
 import { INTERRUPT_TIMEOUT_MS, attachmentContent, parseMessageContent, stripInheritedSession } from './bridge.mjs';
 import { CodexRpcError, KILL_GRACE_MS, RPC_ERRORS } from './codex-app-server.mjs';
 import { createCodexTranslator } from './codex-events.mjs';
+import { importCodexHistory } from './codex-history.mjs';
 import { CODEX_DECISIONS, describeCodexRequest, normalizeCodexDecision } from './codex-requests.mjs';
 import { codexBrief } from './question-brief.mjs';
 import { oneLine } from './runtime-events.mjs';
@@ -79,6 +80,46 @@ const MAX_LOAD_FRAMES = 256;
 const LOAD_WARNINGS = new Set(['configWarning', 'deprecationNotice', 'mcpServer/startupStatus/updated', 'warning']);
 /** Each `additionalContext` entry's cap, in UTF-8 bytes (ADR 0042, decision 5). */
 export const BRIEF_ENTRY_MAX_BYTES = 4000;
+/**
+ * How long a resume waits for a thread Codex is still closing to close
+ * (`thread/closed`) before it tries again, as T3 Code waits
+ * (CodexAdapter.ts at 92faad2271).
+ */
+export const CLOSING_WAIT_MS = 10_000;
+
+/**
+ * What Codex says when it won't resume a thread (crow#1874), from 0.171.0
+ * (probed) and T3 Code's handling of the same messages. An archived thread
+ * is unarchived and resumed again, and one Codex is still closing is resumed
+ * once it has closed. Another process holding the thread, or a thread
+ * recorded under another model provider, fails the load with what to do.
+ */
+export const RESUME_REFUSALS = Object.freeze({
+  archived: /\bsession \S+ is archived\b|\bcodex unarchive\b/i,
+  closing: /\bthread \S+ is closing\b/i,
+  activeWriter: /already has an active writer/i,
+  provider: /change this thread's model provider|modelProviderNotConfigured|model provider \S+ is not configured/i,
+});
+
+/**
+ * The load's error for a resume Codex refused: Codex's own words, then what
+ * the operator can do. Never a new thread in its place: the conversation is
+ * the session's (ADR 0042, decision 3).
+ */
+export function resumeRefusal(threadId, why) {
+  const said = oneLine(String(why || ''), 600) || 'Codex refused it';
+  let next = '';
+  if (RESUME_REFUSALS.activeWriter.test(said)) {
+    next = ' Another Codex process has this conversation open: a codex in a terminal, the Codex app or an IDE.'
+      + ' Codex lets one process write to a conversation at a time. Quit it, then send the message again.';
+  } else if (RESUME_REFUSALS.provider.test(said)) {
+    next = ' Codex resumes a conversation only under the model provider it was recorded under, and this session\'s'
+      + ' gateway routing for Codex has changed since. Route the workspace\'s gateway for Codex as it was, or start a new session.';
+  } else if (RESUME_REFUSALS.closing.test(said)) {
+    next = ' Codex was still closing it. Send the message again in a moment.';
+  }
+  return `Codex couldn't resume conversation ${threadId}: ${said}${next}`;
+}
 
 /** The per-thread model provider for a gateway (ADR 0030's, as `CodexGatewayArgs` builds it for a terminal). */
 export const GATEWAY_PROVIDER = 'crow-corveil';
@@ -182,7 +223,8 @@ export function codexStartProblem(o, env = process.env) {
   if (o.review_isolation != null && typeof o.review_isolation !== 'boolean') {
     return 'options.review_isolation must be true or false';
   }
-  for (const key of ['setting_sources', 'settings', 'additional_directories', 'chrome', 'import_history', 'prompt_suggestions']) {
+  // `import_history` is both harnesses' (crow#1874): Codex reads the earlier turns back with `thread/turns/list`.
+  for (const key of ['setting_sources', 'settings', 'additional_directories', 'chrome', 'prompt_suggestions']) {
     if (o[key] != null) return `options.${key} is Claude Code's; Codex doesn't take it`;
   }
   return null;
@@ -517,8 +559,21 @@ export function createCodexBridge(deps) {
     const step = (p) => Promise.race([p, deadline]);
     /** What Codex says while it loads (config warnings come with `initialize`), kept for when the load ends. */
     const early = [];
+    /** A resume waiting for Codex to close the thread (resumeThread), and whether it said so already. */
+    let onClosed = null;
+    let closedSeen = false;
+    const closed = (waitMs) => new Promise((resolve) => {
+      if (closedSeen) { resolve(); return; }
+      const done = () => { clock.clearTimeout(timer); onClosed = null; resolve(); };
+      const timer = clock.setTimeout(done, waitMs);
+      onClosed = done;
+    });
     c.onNotification('*', (params, message) => {
       const method = message && message.method;
+      if (method === 'thread/closed' && isRecord(params) && params.threadId === threadId) {
+        closedSeen = true;
+        if (onClosed) onClosed();
+      }
       if (c === client) translator.notification(method, params);
       else if (c === loadingClient) {
         if (early.length < MAX_LOAD_FRAMES) early.push([method, params]);
@@ -567,12 +622,7 @@ export function createCodexBridge(deps) {
       if (model) params.model = model;
       let result;
       if (resuming) {
-        try {
-          result = await step(c.request('thread/resume', { threadId, ...params, excludeTurns: true }, { timeoutMs: left() }));
-        } catch (e) {
-          // Never a new thread in its place: the conversation is the session's (ADR 0042, decision 3).
-          throw new Error(`Codex couldn't resume conversation ${threadId}: ${(e && e.message) || e}`);
-        }
+        result = await resumeThread(c, { threadId, ...params, excludeTurns: true }, { step, left, closed });
       } else {
         result = await step(c.request('thread/start', params, { timeoutMs: left() }));
       }
@@ -610,6 +660,46 @@ export function createCodexBridge(deps) {
         loadFrames(early, { warningsOnly: true });
       }
       throw new Error(oneLine(String((e && e.message) || e), 1000));
+    }
+  }
+
+  /**
+   * `thread/resume`, with what Codex refuses handled as T3 Code handles it
+   * (CodexAdapter.ts at 92faad2271; crow#1874): an archived thread is
+   * unarchived (`thread/unarchive`) and resumed again, and one Codex is still
+   * closing is resumed again once `thread/closed` says it closed, or
+   * CLOSING_WAIT_MS later. Each happens once. Anything else fails the load
+   * with Codex's words and what to do (resumeRefusal): never a new thread in
+   * its place, since the conversation is the session's (ADR 0042, decision 3).
+   */
+  async function resumeThread(c, params, { step, left, closed }) {
+    let unarchived = false;
+    let waited = false;
+    for (;;) {
+      let why;
+      try {
+        return await step(c.request('thread/resume', params, { timeoutMs: left() }));
+      } catch (e) {
+        why = (e && e.message) || String(e);
+      }
+      if (!unarchived && RESUME_REFUSALS.archived.test(why)) {
+        unarchived = true;
+        log(`codex: conversation ${params.threadId} is archived; unarchiving it to resume it`);
+        try {
+          await step(c.request('thread/unarchive', { threadId: params.threadId }, { timeoutMs: left() }));
+        } catch (e) {
+          throw new Error(`Codex couldn't resume conversation ${params.threadId}: it is archived, and Codex didn't unarchive it: `
+            + `${oneLine(String((e && e.message) || e), 600)} Run codex unarchive ${params.threadId}, then send the message again.`);
+        }
+        continue;
+      }
+      if (!waited && RESUME_REFUSALS.closing.test(why)) {
+        waited = true;
+        log(`codex: conversation ${params.threadId} is closing; resuming it once it has closed`);
+        await step(closed(Math.min(CLOSING_WAIT_MS, left())));
+        continue;
+      }
+      throw new Error(resumeRefusal(params.threadId, why));
     }
   }
 
@@ -1197,10 +1287,24 @@ export function createCodexBridge(deps) {
     return closing;
   }
 
+  /**
+   * The loaded thread's earlier turns as events (crow#1874,
+   * codex-history.mjs), read from this app-server with `thread/turns/list`. The
+   * runner sends them when crowd's store holds nothing of the conversation
+   * (`import_history`). Throws when no resumed thread is loaded, or Codex
+   * can't read its turns.
+   */
+  async function importHistory() {
+    const c = client;
+    if (!c || !threadId || threadId !== resumeId) throw new Error('no resumed conversation is loaded');
+    return importCodexHistory({ client: c, sessionId, threadId, limits, clock });
+  }
+
   return {
     translator,
     handle,
     load,
+    importHistory,
     forceStop,
     setOptions,
     close,

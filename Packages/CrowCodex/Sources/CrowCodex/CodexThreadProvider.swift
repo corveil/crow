@@ -64,6 +64,19 @@ public enum CodexThreadProvider {
         route == nil ? configured() : CodexGatewayArgs.providerID
     }
 
+    /// The provider a work session's Codex thread runs under on either
+    /// runtime (crow#1874): `crow-corveil` when `gateway` routes Codex, else
+    /// `configured()`. The terminal routes when
+    /// ``CodexGatewayArgs/route(for:authMode:)`` succeeds, the SDK runner when
+    /// ``CodexGatewayArgs/runtimeRoute(for:)`` does, and the first is the
+    /// second plus the upstream mapping: both decide alike, so a thread one
+    /// runtime recorded resumes on the other. `set-runtime` checks a thread's
+    /// recorded provider against this before it moves a session.
+    public static func threadProvider(gateway: WorkspaceGateway?, configured: () -> String) -> String {
+        if case .success = CodexGatewayArgs.runtimeRoute(for: gateway) { return CodexGatewayArgs.providerID }
+        return configured()
+    }
+
     // MARK: Recorded provider (rollout)
 
     /// The `model_provider` the thread `conversationID` was recorded under, or

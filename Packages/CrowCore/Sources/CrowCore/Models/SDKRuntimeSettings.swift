@@ -189,8 +189,10 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
 
     /// Whether a new session on `agent` takes the SDK only when this host can
     /// start it there (``newSessionRuntime(requested:kind:agent:host:)``'s
-    /// `host`): an agent that can't switch back to a terminal once it is on
-    /// the SDK. Codex, until `set-runtime` moves it (crow#1874). Claude Code
+    /// `host`). Codex: `set-runtime` moves a Codex work session back to the
+    /// terminal on its thread (crow#1874), but a session whose runner never
+    /// started has no thread to move, so a host that can't run Codex's
+    /// app-server keeps new Codex sessions on the terminal. Claude Code
     /// isn't held back: its start says what the host lacks, and
     /// `crow set-runtime terminal` moves it back.
     public static func needsHostCheck(agent: AgentKind) -> Bool {

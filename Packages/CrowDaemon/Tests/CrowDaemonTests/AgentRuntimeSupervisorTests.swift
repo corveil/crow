@@ -2475,6 +2475,36 @@ struct AgentRuntimeSupervisorTests {
         #expect(startOptions(3)?["import_history"] == nil)
     }
 
+    /// crow#1874: a Codex session switched from the terminal reads its
+    /// thread's earlier turns back too, under the same rule as Claude's.
+    @Test("a Codex start asks for the earlier turns only when it resumes a thread the store has no item of")
+    func codexImportHistoryOnlyWhenResumingIntoAnEmptyStore() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "codex"] }
+        let switched = f.sessions.add(agent: .codex, conversation: "thread-switched")
+        let fresh = f.sessions.add(agent: .codex)
+        let seen = f.sessions.add(agent: .codex, conversation: "thread-seen")
+        await f.sink.submit(AgentRuntimeStoredEvent(
+            sessionID: seen.id, eventID: "old-runner:1", runnerID: "old-runner", runnerSeq: 1,
+            event: f.event("item.upserted", ["item_id": .string("item:codex:t:a"), "kind": .string("user_message")])))
+        let supervisor = codexSupervisor(f, asks: HarnessAsks())
+        func startOptions(_ index: Int) -> [String: JSONValue]? {
+            f.world.read { $0.runners }[index].frames("start").first?["options"]?.objectValue
+        }
+
+        _ = try await supervisor.start(session: switched.id)
+        #expect(startOptions(0)?["harness"]?.stringValue == "codex")
+        #expect(startOptions(0)?["resume"]?.stringValue == "thread-switched")
+        #expect(startOptions(0)?["import_history"] == .bool(true))
+        _ = try await supervisor.start(session: fresh.id)
+        #expect(startOptions(1)?["resume"] == nil)
+        #expect(startOptions(1)?["import_history"] == nil)
+        _ = try await supervisor.start(session: seen.id)
+        #expect(startOptions(2)?["resume"]?.stringValue == "thread-seen")
+        #expect(startOptions(2)?["import_history"] == nil)
+    }
+
     /// crow#1686: an imported turn arrives already over. It never reads as
     /// running, and the message queue never hears of it.
     @Test("imported turns leave the turn state and the message queue alone")
@@ -3561,8 +3591,11 @@ struct AgentRuntimeSupervisorTests {
         #expect(options["effort"]?.stringValue == "minimal")
         #expect(options["gateway"] == gateway)
         #expect(options["exclude_env"] == .array([.string("CROW_CORVEIL_GATEWAY_KEY")]))
+        // A thread the store has nothing of (switched from the terminal,
+        // crow#1874): the runner reads its earlier turns back from Codex.
+        #expect(options["import_history"] == .bool(true))
         // Claude Code's own options stay off a Codex start.
-        for key in ["claude", "import_history", "prompt_suggestions", "additional_directories"] {
+        for key in ["claude", "prompt_suggestions", "additional_directories"] {
             #expect(options[key] == nil, "\(key)")
         }
 
