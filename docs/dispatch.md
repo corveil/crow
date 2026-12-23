@@ -302,6 +302,134 @@ its own key, and the first that knows the run answers: a gateway that
 doesn't answer, or whose `op://` key can't be read, neither ends the search
 nor holds it up. `crow machines list` also asks every gateway at once.
 
+## Picking the machine
+
+With the `machines.picker` [trial flag](trial-flags.md) on (crow#1832, off by
+default), you can say which machine a new Manager runs on, or let Crow pick
+the least-loaded one. The New Manager dialog gets a **Host** select (This
+machine, each of your other machines, and Automatic; `⌘⇧H` cycles it), and
+`crow create-manager` takes `--host this|<machine>|auto`. This machine starts
+the Manager as before. Another machine gets it through dispatch, pinned to
+it, with your first message as its brief, so it must take dispatch for the
+workspace, and a first message (of up to 16 KB) is required. With the trial
+on, `crow dispatch --host auto` uses the same scorer instead of leaving the
+run to whichever machine polls first, unless no machine it can confirm takes
+the run (below).
+
+```bash
+crow machines list --workspace Acme --mode manager   # each machine's load, weight, score or skip reason, and Automatic's pick
+crow create-manager --workspace Acme --host auto --prompt "Triage the inbox"
+crow create-manager --workspace Acme --host "Mac mini" --prompt-file brief.md
+crow machines weight "Mac mini" prefer               # prefer, normal, less or manual
+crow machine set --always-on false                   # this machine sleeps at night
+crow machines picks --days 7                         # each machine's share of the picks
+```
+
+**What it reads.** While the flag is on, each heartbeat carries this
+machine's `resources`: its cores, the CPU averaged over the last minute,
+total and available memory, and when they were sampled (`host_statistics`
+and `sysctl` on macOS, `/proc` on Linux). On macOS, available memory is the
+empty pages plus the file-backed ones, each page counted once. The heartbeat also says whether the
+machine stays up: by default one with no battery does, and `crow machine set
+--always-on` overrides that. With the flag off, the heartbeat carries no
+`resources`.
+
+**How it scores.** The candidates are this machine, scored from a sample
+taken there and then, and each machine the workspace's gateway lists that is
+online, advertises the workspace (and the agent, when one is named), and
+hasn't turned dispatch off. Before `crow dispatch --host auto` pins a run to
+this machine, it asks this machine's own dispatch policy, the checks the run
+meets when it arrives, about the run as it would be sent: the agent, the
+issue's repo tracked and cloned so it opens in the workspace, a ticketless
+run's trial and clone, `--autonomy`'s trial, and the hourly budget. A run it
+would refuse isn't pinned here (`refused_here`, with the policy's words in
+`refusal`), since a pinned run that fails a check is claimed and failed.
+`crow machines list` is told only the agent, so it checks that alone.
+Another machine's policy runs where the run lands. A machine is passed over when its sample is more
+than 90 s old or more than 5 s in the future, its CPU is 95% or more, 5% or
+less of its memory is free, or its weight is Manual only. A sample's age
+counts from the earlier of its own stamp and Corveil's receipt of its
+heartbeat, so a machine whose clock runs ahead isn't passed over for it.
+
+**A machine whose opt-in isn't known.** Corveil keeps a heartbeat's
+workspaces and agents, but not its dispatch block, so whether another
+machine takes dispatch is unknown here. A machine that hasn't opted in never
+polls: a run pinned to it would wait, unclaimed, until it expires. So
+Automatic never picks such a machine (`dispatch not confirmed` in the dialog,
+`dispatch_unconfirmed` in `crow machines list`); you can still pick it by
+hand, and the reply's warning then names the run that `crow dispatch-status`
+follows. The New Manager dialog says when Automatic kept a Manager here
+because of it. `crow dispatch --host auto` never pins a run to such a
+machine; when one would rank first, it doesn't pin the run to the next best
+either, which would take that machine away from `auto`. The run goes to
+Corveil's routing, as with the trial off (the first opted-in machine to poll
+takes it, this one included), and the reply names the machine passed over.
+A machine whose opt-in isn't known and that sends no fresh load sample
+(`machines.picker` off there, or an older Crow) can't be scored, so it might
+rank first too: `crow dispatch --host auto` leaves the run to Corveil's
+routing for it as well, unless the best machine that can take the run stays
+up and it doesn't. Its reason is the sample's (`no load sample`), and
+`dispatch_confirmed: false` on its row in `crow machines list` says the
+opt-in is unknown. Once Corveil returns a machine's dispatch block, it is
+checked like this machine's. The rest score
+weight × cores × (1 − CPU) × free memory. A machine that stays up beats one
+that doesn't, whatever the score; among equals the higher score wins, and a
+tie goes to this machine. The weights are Prefer (100), Normal (50, the
+default), Less often (25) and Manual only (0). Each crowd keeps its own, in
+`machine.json`, and sets them in Settings → Integrations → Machines or with
+`crow machines weight`. A run left to Corveil's routing isn't scored, so no
+weight applies to it: the first opted-in machine to poll takes it, even one
+set to Manual only or busy.
+
+**Picking by hand.** In the dialog, another machine that can't take the
+session is greyed out with the reason: offline, over 95% CPU, low memory,
+workspace missing, or dispatch off. One set to Manual only, without a fresh
+sample, or whose opt-in isn't known can still be picked by hand; Automatic
+won't pick it. Another machine also needs a first message of up to 16 KB,
+which Create asks for. The dialog asks for the machines again when the first
+message goes from blank to typed (or past 16 KB) and back, so its note, the
+greyed machines and Automatic say what Create will do with the message as
+typed. A host you picked stays picked: if that answer greys it out or leaves
+it out (the gateway didn't answer), Create waits and says why until you pick
+another, and each Create asks for the machines again, so it goes ahead once
+that host can take it. If Create fails, the dialog stays open with the
+reason and the message kept. If the browser stops waiting first (Automatic or another
+machine allows 90 s, for the gateway's key and machines), or its connection
+to Crow closes, it says the Manager may still start, so check the sidebar
+here and on your other machines before creating another. If Corveil doesn't
+answer the send itself, or a proxy in front of it answers 502 or 504, the
+run may be queued all the same, and the dialog says so, naming the
+machine. This machine is
+never greyed out: it starts the session itself, so its load is shown beside
+it but not held against you. Automatic still passes it over for an agent
+that isn't installed here. When the workspace's gateway can't be asked (a
+locked key, a timeout), the note says the other machines couldn't be listed
+and why, and the toast and the pick log say Automatic chose among this
+machine alone. `crow create-manager --host` refuses a machine
+the dialog greys out, with the same reason. When Automatic finds no machine, the error names each
+one and why it was skipped, and nothing is started. A remote browser can
+start a Manager only on this machine: sending one elsewhere spends the
+workspace gateway's Corveil key, so it is local-only, like `crow dispatch`.
+
+**The pick log.** Every pick, by hand or automatic, through the dialog,
+`crow create-manager --host` or `crow dispatch`, goes to
+`{devRoot}/.claude/machine-picks.jsonl`: when, the workspace and kind, the
+machine chosen, each candidate's weight, CPU, free memory, score or skip
+reason, and whether the session started, was queued or failed. `crow machines
+picks --days N` sums it: each machine's share of the picks that landed, how
+many no machine could take or failed, and how many dispatch runs were left
+to Corveil's routing. A Manager started without a host (the sidebar's **+**)
+isn't a pick.
+
+`machines.picker` is a one-week trial owned by `dhilgaertner`. It is
+measured by the always-on Mac mini's share of the sessions the picker
+placed, from the pick log (`crow machines picks --days 7` on the MacBook;
+before the trial, every Manager started on the MacBook). Automatic never
+picks a machine that is offline, over 95% CPU or low on memory, so no
+automatic pick can land on one. Until Corveil returns the Mac mini's dispatch opt-in,
+Automatic keeps Managers on the MacBook, so the Mac mini's share comes from
+picks made by hand.
+
 ## The trial
 
 `machines.dispatch` is a one-week trial owned by `dhilgaertner`, measured by

@@ -77,6 +77,70 @@ public enum MachineHost {
         #endif
     }
 
+    /// Logical cores (crow#1832).
+    public static func cores() -> Int {
+        ProcessInfo.processInfo.activeProcessorCount
+    }
+
+    /// The CPU counters since boot, summed over every core (crow#1832):
+    /// `host_statistics(HOST_CPU_LOAD_INFO)` on macOS, the `cpu` line of
+    /// `/proc/stat` on Linux. Nil when they can't be read.
+    public static func cpuTicks() -> CPUTicks? {
+        #if canImport(Darwin)
+        var info = host_cpu_load_info()
+        var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.stride / MemoryLayout<integer_t>.stride)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                host_statistics(machHost, HOST_CPU_LOAD_INFO, $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        let user = UInt64(info.cpu_ticks.0), system = UInt64(info.cpu_ticks.1)
+        let idle = UInt64(info.cpu_ticks.2), nice = UInt64(info.cpu_ticks.3)
+        let busy = user + system + nice
+        return CPUTicks(busy: busy, total: busy + idle)
+        #else
+        guard let text = try? String(contentsOfFile: "/proc/stat", encoding: .utf8) else { return nil }
+        return HostResourceParsing.procStat(text)
+        #endif
+    }
+
+    /// Total and available memory (crow#1832). macOS: the total from `sysctl
+    /// hw.memsize`; available is the empty and file-backed pages, each
+    /// counted once (``HostResourceParsing/darwinAvailable(freeCount:speculativeCount:externalPageCount:pageSize:total:)``),
+    /// the memory the system can hand out without swapping. Linux:
+    /// `MemTotal` and `MemAvailable` from `/proc/meminfo`. Nil when they
+    /// can't be read.
+    public static func memory() -> MemoryReading? {
+        #if canImport(Darwin)
+        var total: UInt64 = 0
+        var size = MemoryLayout<UInt64>.size
+        guard sysctlbyname("hw.memsize", &total, &size, nil, 0) == 0, total > 0 else { return nil }
+        var stats = vm_statistics64()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
+        let result = withUnsafeMutablePointer(to: &stats) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                host_statistics64(machHost, HOST_VM_INFO64, $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        let available = HostResourceParsing.darwinAvailable(
+            freeCount: UInt64(stats.free_count), speculativeCount: UInt64(stats.speculative_count),
+            externalPageCount: UInt64(stats.external_page_count),
+            pageSize: UInt64(max(0, sysconf(_SC_PAGESIZE))), total: total)
+        return MemoryReading(total: Int64(clamping: total), available: Int64(clamping: available))
+        #else
+        guard let text = try? String(contentsOfFile: "/proc/meminfo", encoding: .utf8) else { return nil }
+        return HostResourceParsing.meminfo(text)
+        #endif
+    }
+
+    #if canImport(Darwin)
+    /// One send right to the host port, kept: `mach_host_self()` hands out a
+    /// new reference on every call.
+    private static let machHost = mach_host_self()
+    #endif
+
     /// The short host name: the default label.
     public static func shortHostName() -> String {
         var buffer = [CChar](repeating: 0, count: 256)
@@ -174,6 +238,33 @@ public final class MachineIdentityStore: @unchecked Sendable {
         return record
     }
 
+    /// Say whether this machine stays up (crow#1832), overriding the battery
+    /// rule; nil goes back to it. `crow machine set --always-on`.
+    @discardableResult
+    public func setAlwaysOn(_ value: Bool?) throws -> MachineIdentityRecord {
+        lock.lock(); defer { lock.unlock() }
+        var record = cached ?? loadLocked()
+        record.alwaysOn = value
+        try write(record)
+        cached = record
+        return record
+    }
+
+    /// Set this crowd's weight for the machine `machineID` (crow#1832). Normal
+    /// or nil removes it: a machine with none is Normal.
+    @discardableResult
+    public func setWeight(_ weight: MachineWeight?, for machineID: String) throws -> MachineIdentityRecord {
+        let key = machineID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        lock.lock(); defer { lock.unlock() }
+        var record = cached ?? loadLocked()
+        var weights = record.weights ?? [:]
+        if let weight, weight != .normal { weights[key] = weight } else { weights[key] = nil }
+        record.weights = weights.isEmpty ? nil : weights
+        try write(record)
+        cached = record
+        return record
+    }
+
     private func loadLocked() -> MachineIdentityRecord {
         let exists = FileManager.default.fileExists(atPath: url.path)
         let stored = exists
@@ -225,5 +316,13 @@ public final class MachineIdentityStore: @unchecked Sendable {
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
         try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+}
+
+extension HostResourceSampler {
+    /// A sampler over this machine's own counters (crow#1832).
+    public static func live() -> HostResourceSampler {
+        HostResourceSampler(cores: { MachineHost.cores() }, ticks: { MachineHost.cpuTicks() },
+                            memory: { MachineHost.memory() })
     }
 }

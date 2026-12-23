@@ -175,6 +175,7 @@ public enum ParityLedger {
         "corveil-detect-gateways",
         "corveil-link-gateway",
         "machine-set-label",
+        "machine-set",
         "machine-fleet-preview",
         "machine-dispatch-set",
         "dispatch-send",
@@ -682,6 +683,17 @@ public enum ParityLedger {
         .read("machines-list", cli: "machines list"),
         .write("dispatch-send", cli: "dispatch"),
         .read("dispatch-get", cli: "dispatch-status"),
+
+        // crow#1832: picking the machine a session runs on. `machine-set`
+        // (whether this machine stays up) is local-only, like the label. The
+        // weights are this crowd's own preferences and carry no secret, so
+        // Settings sets them from any signed-in browser; the pick log is a
+        // read. `create-manager --host` is a param of `create-manager`, gated
+        // local-only on /rpc when it names another machine or `auto`. None is
+        // exported over MCP.
+        .write("machine-set", cli: "machine set"),
+        .write("machines-weight-set", cli: "machines weight"),
+        .read("machines-picks-get", cli: "machines picks"),
 
         // Jobs
         .read("job-list", cli: "job list"),

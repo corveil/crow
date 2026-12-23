@@ -85,3 +85,46 @@ func dispatchRefusesBadArguments(args: [String]) {
         "autonomy_error": .string("couldn't set full-stop"), "start_warning": .string("its agent didn't start"),
     ]) == "the session started without the autonomy you asked for: couldn't set full-stop; its agent didn't start")
 }
+
+@Test func theWaitsWarningKeepsTheSendsOwn() {
+    // crow#1832: why the run wasn't pinned matters most when nothing takes it.
+    var routed: [String: JSONValue] = ["warning": .string("Mini's dispatch opt-in is unknown, so the run isn't pinned")]
+    DispatchSend.add(warning: "still waiting after 900 s: crow dispatch-status r1", to: &routed)
+    #expect(routed["warning"] == .string(
+        "Mini's dispatch opt-in is unknown, so the run isn't pinned; still waiting after 900 s: crow dispatch-status r1"))
+    var bare: [String: JSONValue] = [:]
+    DispatchSend.add(warning: "its agent didn't start", to: &bare)
+    #expect(bare["warning"] == .string("its agent didn't start"))
+}
+
+// crow#1832: the machine picker's verbs.
+
+@Test func machinesGroupRoutesToThePickerVerbs() throws {
+    #expect(try Machines.parseAsRoot(["weight", "Mini", "prefer"]) is MachinesWeight)
+    #expect(try Machines.parseAsRoot(["picks"]) is MachinesPicks)
+}
+
+@Test func machinesListSendsOnlyTheScoringFiltersGiven() throws {
+    #expect(try MachinesList.parse([]).params() == [:])
+    #expect(try MachinesList.parse(["--workspace", "Acme", "--agent", "codex", "--mode", "Manager"]).params() == [
+        "workspace": .string("Acme"), "agent": .string("codex"), "mode": .string("manager"),
+    ])
+    #expect(throws: (any Error).self) { try MachinesList.parse(["--mode", "deploy"]) }
+}
+
+@Test func machinesWeightTakesEachWeightByItsName() throws {
+    for (arg, sent) in [("prefer", "prefer"), ("Normal", "normal"), ("less", "less"), ("less-often", "less"),
+                        ("manual", "manual"), ("manual-only", "manual")] {
+        #expect(try MachinesWeight.parse(["Mini", arg]).params() == ["machine": .string("Mini"), "weight": .string(sent)])
+    }
+    #expect(throws: (any Error).self) { try MachinesWeight.parse(["Mini", "high"]) }
+    #expect(throws: (any Error).self) { try MachinesWeight.parse(["Mini"]) }
+}
+
+@Test func machinesPicksTakesDaysInRange() throws {
+    #expect(try MachinesPicks.parse([]).days == 7)
+    #expect(try MachinesPicks.parse(["--days", "30"]).days == 30)
+    for days in ["0", "366"] {
+        #expect(throws: (any Error).self) { try MachinesPicks.parse(["--days", days]) }
+    }
+}

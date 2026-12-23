@@ -10,17 +10,25 @@ import Foundation
 enum DaemonRPCError: Error, LocalizedError, RPCErrorCoded {
     case invalidParams(String)
     case applicationError(String)
+    /// The call may have done what it was asked, its answer lost: the caller
+    /// checks before trying again (``outcomeUnknownCode``).
+    case outcomeUnknown(String)
+
+    /// `outcomeUnknown`'s JSON-RPC code, a server error in the spec's
+    /// reserved range. `machine-picker.js` reads it.
+    static let outcomeUnknownCode = -32010
 
     var rpcErrorCode: Int {
         switch self {
         case .invalidParams: return RPCErrorCode.invalidParams
         case .applicationError: return RPCErrorCode.applicationError
+        case .outcomeUnknown: return Self.outcomeUnknownCode
         }
     }
 
     var errorDescription: String? {
         switch self {
-        case let .invalidParams(message), let .applicationError(message):
+        case let .invalidParams(message), let .applicationError(message), let .outcomeUnknown(message):
             return message
         }
     }

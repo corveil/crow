@@ -438,6 +438,15 @@
 @media (max-width: 720px) {
   .st-machine-label-row .st-input { flex-basis: 100%; font-size: 16px; }
 }
+/* Integrations — Machines (crow#1832): one row per machine, its weight select
+   at the end; the save status sits under the row and takes no room empty. */
+.st-machine-weight-select { flex: 0 0 auto; width: auto; min-width: 120px; }
+.st-machine-weight-status { margin: -2px 0 6px 10px; }
+.st-machine-weight-status:empty { display: none; }
+@media (max-width: 720px) {
+  .st-machine-weight { flex-wrap: wrap; }
+  .st-machine-weight-select { flex-basis: 100%; font-size: 16px; }
+}
 
 /* Manual-gateway fallback under the org picker (corveil/crow#1123). */
 .st-advanced-gateway { margin-top: 10px; border-top: 1px solid var(--border-subtle); padding-top: 8px; }

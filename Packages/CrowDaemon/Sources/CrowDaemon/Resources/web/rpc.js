@@ -209,7 +209,14 @@ function rpcConnect() {
       rpcState.pending.forEach((w) => {
         if (w.timer) clearTimeout(w.timer);
         if (w.settled) return;
-        if (!tooLarge) { w.reject(new Error('rpc: connection closed')); return; }
+        if (!tooLarge) {
+          const closed = new Error('rpc: connection closed');
+          // Tagged too: crowd may have acted on the call before it went away.
+          closed.rpcClosed = true;
+          closed.rpcMethod = w.method;
+          w.reject(closed);
+          return;
+        }
         const err = new Error(
           'rpc: ' + w.method
           + ' was too large for the daemon, which closed the connection (1009)');

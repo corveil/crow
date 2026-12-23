@@ -490,9 +490,17 @@ async function openNewManagerDialog(opts) {
     focusEl.focus();
   }
   let submit = close;
+  // The Host field (crow#1832), when the dialog has one: ⌘⇧H cycles it.
+  let host = null;
   function onKey(e) {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
-    else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); submit(); }
+    else if (host && (e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'h' || e.key === 'H' || e.code === 'KeyH')) {
+      e.preventDefault(); e.stopPropagation(); host.cycle();
+    } else if (e.key === 'Enter') {
+      // Enter in the first message is a new line; ⌘↩ still creates.
+      if (e.target && e.target.tagName === 'TEXTAREA' && !(e.metaKey || e.ctrlKey)) return;
+      e.preventDefault(); e.stopPropagation(); submit();
+    }
   }
 
   if (!workspaces.length) {
@@ -548,6 +556,14 @@ async function openNewManagerDialog(opts) {
   card.appendChild(field('Workspace', wsSel));
   card.appendChild(el('div', 'new-manager-hint',
     'A workspace sets this Manager’s AI gateway, transcript upload and starting context. It can’t be changed later.'));
+  // Which machine it runs on (crow#1832): the plain dialog only, while the
+  // machines.picker trial is on. A dialog for a job keeps its own params.
+  if (typeof machinesPickerOn !== 'undefined' && machinesPickerOn && !opts.params && !opts.onCreated) {
+    host = machineHostField(() => ({ workspace: wsSel.value, agent: agentSel.value }));
+    card.appendChild(field('Host', host.select));
+    card.appendChild(host.note);
+    card.appendChild(field('First message', host.prompt));
+  }
   const makeDefault = el('input');
   makeDefault.type = 'checkbox';
   const check = el('label', 'new-manager-check');
@@ -562,20 +578,51 @@ async function openNewManagerDialog(opts) {
   backdrop.appendChild(card);
 
   const syncOk = () => { ok.disabled = !wsSel.value; };
-  wsSel.onchange = syncOk;
+  wsSel.onchange = () => { syncOk(); if (host) host.refresh(); };
+  agentSel.onchange = () => { if (host) host.refresh(); };
   syncOk();
+  if (host) host.refresh();
+  async function saveDefaults(agent, workspace) {
+    if (!makeDefault.checked) return;
+    try {
+      await rpc('defaults-set', { manager_workspace: workspace });
+      if (agent && agent !== defaultAgent) await rpc('agents-set', { by_kind: { manager: agent } });
+    } catch (e) { alertModal('Could not save the defaults: ' + (e.message || e)); }
+  }
+  let creating = false;
   submit = async function () {
-    if (done) return;
+    if (done || creating) return;
     const agent = agentSel.value || undefined;
     const workspace = wsSel.value;
     if (!workspace) { wsSel.focus(); return; }
-    close();
-    if (makeDefault.checked) {
-      try {
-        await rpc('defaults-set', { manager_workspace: workspace });
-        if (agent && agent !== defaultAgent) await rpc('agents-set', { by_kind: { manager: agent } });
-      } catch (e) { alertModal('Could not save the defaults: ' + (e.message || e)); }
+    if (host) {
+      // With a Host, the dialog stays open until the Manager is made, so a
+      // machine that can't take it says why where the choice is, and the
+      // first message typed isn't lost.
+      const problem = host.problem();
+      if (problem) { host.showProblem(problem); return; }
+      creating = true;
+      ok.disabled = true;
+      const params = Object.assign({ workspace }, host.params());
+      if (agent) params.agent_kind = agent;
+      let result = null;
+      try { result = await rpc('create-manager', params, { timeoutMs: machineHostCreateTimeoutMs(params) }); }
+      catch (e) {
+        creating = false;
+        syncOk();
+        const message = machineCreateFailureText(e, params);
+        // Closed while it was being made: say so the way the plain path does.
+        if (done) alertModal(message); else host.showProblem(message);
+        return;
+      }
+      creating = false;
+      close();
+      await saveDefaults(agent, workspace);
+      showMachinePickToast(result);
+      return;
     }
+    close();
+    await saveDefaults(agent, workspace);
     const result = await createManager(agent, workspace, opts.params);
     if (result && opts.onCreated) opts.onCreated(result);
   };

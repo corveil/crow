@@ -140,9 +140,12 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow machine dispatch show`](#crow-machine-dispatch-show) | Show the opt-in, the poller's state, runs waiting for approval and recent runs |
 | [`crow machine fleet-preview`](#crow-machine-fleet-preview) | Print exactly what the next live-state push to Corveil would send, without sending it |
 | [`crow machine label`](#crow-machine-label) | Name this machine in Corveil, or go back to the host name |
+| [`crow machine set`](#crow-machine-set) | Say whether this machine stays up, for the machine picker |
 | [`crow machine show`](#crow-machine-show) | Show the machine id, the label and each heartbeat destination's last result |
-| [`crow machines`](#crow-machines) | Your machines registered in Corveil |
+| [`crow machines`](#crow-machines) | Your machines registered in Corveil, and how the machine picker weighs them |
 | [`crow machines list`](#crow-machines-list) | List your registered machines: online, workspaces, agents and whether each takes dispatch |
+| [`crow machines picks`](#crow-machines-picks) | Sum the machine picks of the last few days: each machine's share |
+| [`crow machines weight`](#crow-machines-weight) | Set how much this machine's picker likes sending work to a machine |
 | [`crow mark-in-review`](#crow-mark-in-review) | Move a session to In Review |
 | [`crow mark-issue-done`](#crow-mark-issue-done) | Close the session's linked issue and complete the session |
 | [`crow mark-session-visited`](#crow-mark-session-visited) | Record that a session was opened (clears an SDK session's unseen_completion) |
@@ -1281,7 +1284,7 @@ Prints `{"ok": true|false, "message": "…", "path": "…"}`. Branch on `ok`, no
 Create an additional Manager session.
 
 ```
-crow create-manager [--agent <agent>] [--runtime <terminal|sdk>] [--workspace <workspace>] [--name <name>] [--prompt <prompt>] [--prompt-file <prompt-file>]
+crow create-manager [--agent <agent>] [--runtime <terminal|sdk>] [--workspace <workspace>] [--name <name>] [--prompt <prompt>] [--prompt-file <prompt-file>] [--host <machine|auto>]
 ```
 
 --workspace tags the new Manager with a workspace for its whole life: it launches with that workspace's AI gateway (and with none when the workspace has none; it never uses the Manager gateway), ships its transcripts when the workspace has session-log upload on, and starts with the workspace's provider, repos and custom instructions. Every extra Manager needs one. Omitted, it comes from the tagged Manager this runs in ($CROW_SESSION_ID), then `defaults.managerWorkspace` (`crow defaults set --manager-workspace`); if neither resolves, the command fails rather than guess. The tag cannot be changed later, and the primary Manager is never tagged.
@@ -1289,6 +1292,8 @@ crow create-manager [--agent <agent>] [--runtime <terminal|sdk>] [--workspace <w
 --prompt / --prompt-file hand the new Manager a brief in the same call: the text is written to a brief file and passed to the agent as its first prompt on launch (argv, nothing pasted), after the workspace brief. --prompt-file - reads stdin. The response's `seeded` says whether it rode the launch. --name names the Manager at creation (same rules as rename-session), so it never comes up as "Manager N" and skips the Manager context's rename step.
 
 --runtime terminal|sdk picks how the Manager's agent runs; omitted, it is the configured runtime for new Managers (`crow agents set --manager-runtime`). sdk needs the SDK runtime on (`crow agents set --sdk-runtime true`) and Claude Code or Codex (Codex where this host can start it on the SDK); an explicit sdk the Manager can't use is refused, and no Manager is created. An SDK Manager has no terminal: it opens in the session view, its prompt is its first message, and `seeded` says whether the agent acknowledged it.
+
+--host (the machines.picker trial) picks the machine it runs on: this (here, as without it), another of your machines by id or label, or auto for the least-loaded one that can take it (crow machines list --workspace shows the scores). Another machine gets it through Corveil dispatch, pinned to it, and must have taken dispatch for the workspace (crow machine dispatch enable there); it needs --prompt (up to 16 KB), which becomes its first message, and it names and runs the Manager by its own defaults. Automatic never picks a machine whose opt-in Corveil doesn't report; picked by hand, the reply's warning says so. The reply then has dispatched, run_id and host (crow dispatch-status <run_id> follows it). Every pick is logged (crow machines picks). Local-only for another machine or auto.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1298,6 +1303,7 @@ crow create-manager [--agent <agent>] [--runtime <terminal|sdk>] [--workspace <w
 | `--name` | `<name>` | no | Session name (same rules as rename-session); the lowest unused "Manager N" when omitted |
 | `--prompt` | `<prompt>` | no | First prompt for the new Manager, passed as argv on launch |
 | `--prompt-file` | `<prompt-file>` | no | Read the first prompt from a file ('-' for stdin) |
+| `--host` | `<machine\|auto>` | no | The machine it runs on: this, a machine id or label, or auto (machines.picker trial) |
 
 ---
 
@@ -1394,7 +1400,7 @@ Send a session to another of your machines through Corveil.
 crow dispatch [--host <host>] --workspace <workspace> [--url <url>] [--prompt <prompt>] [--repo <repo>] [--mode <mode>] [--agent <agent>] [--autonomy <autonomy>] [--expires-in <expires-in>] [--no-wait] [--wait-seconds <wait-seconds>]
 ```
 
-Queues a crow-session run in Corveil for the machine --host names (its machine id or label, or auto for any of your machines that has the workspace and is online), then waits for that machine to start it and prints the session id. --url takes an issue (work, explore) or a pull request (review); --prompt starts a Manager, or with --repo a ticketless work session on that repo (the receiving machine needs the threads.children trial on). --mode defaults from the URL. --autonomy (full-send or full-stop) is for work sessions; a mode the machine couldn't put in force comes back as output.autonomy_error, and a session whose agent didn't start or a Manager that didn't get its prompt as output.start_warning, both printed as a warning. The run goes only through --workspace's own Corveil gateway, so the workspace must be configured here. The receiving machine checks the run against its own allowlist (crow machine dispatch enable). Local-only.
+Queues a crow-session run in Corveil for the machine --host names (its machine id or label, or auto for any of your machines that has the workspace and is online), then waits for that machine to start it and prints the session id. With the machines.picker trial on, auto runs the picker (crow machines list --workspace --mode work shows the scores): the run is pinned to the best machine that can take it and has confirmed it takes dispatch (this one only if its own dispatch policy would take the run as sent). When the best one is a machine whose opt-in Corveil doesn't report, or such a machine sends no load sample and so might be the best, the run isn't pinned: it is left to Corveil's routing, as with the trial off (routing: corveil, best_unconfirmed and a warning name the machine passed over). When none fits, the error says why each was skipped and nothing is sent. --url takes an issue (work, explore) or a pull request (review); --prompt starts a Manager, or with --repo a ticketless work session on that repo (the receiving machine needs the threads.children trial on). --mode defaults from the URL. --autonomy (full-send or full-stop) is for work sessions; a mode the machine couldn't put in force comes back as output.autonomy_error, and a session whose agent didn't start or a Manager that didn't get its prompt as output.start_warning, both printed as a warning. The run goes only through --workspace's own Corveil gateway, so the workspace must be configured here. The receiving machine checks the run against its own allowlist (crow machine dispatch enable). Local-only.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -2314,12 +2320,12 @@ Live: the collector re-reads config each tick, so changes apply within a few min
 This machine's identity: its machine id, its label and its Corveil heartbeat.
 
 ```
-crow machine <show|label|fleet-preview|dispatch>
+crow machine <show|label|set|fleet-preview|dispatch>
 ```
 
 crowd mints a machine id once per install and keeps it in machine.json in Application Support, checked against a hash of this machine's hardware UUID on every start: a copy from another machine gets a new id. The raw hardware UUID is never stored or sent. While the machines.identity trial flag is on (crow flag on machines.identity), crowd registers the machine with each Corveil destination of the workspaces that upload session logs, with a heartbeat every 30 s, and each session-log upload carries the machine id.
 
-Subcommands: [`show`](#crow-machine-show), [`label`](#crow-machine-label), [`fleet-preview`](#crow-machine-fleet-preview), [`dispatch`](#crow-machine-dispatch).
+Subcommands: [`show`](#crow-machine-show), [`label`](#crow-machine-label), [`set`](#crow-machine-set), [`fleet-preview`](#crow-machine-fleet-preview), [`dispatch`](#crow-machine-dispatch).
 
 ---
 
@@ -2444,6 +2450,22 @@ The label is what Corveil shows for this machine; it rides on the next heartbeat
 
 ---
 
+## `crow machine set`
+
+Say whether this machine stays up, for the machine picker.
+
+```
+crow machine set --always-on <true|false|auto>
+```
+
+--always-on true or false overrides the rule the heartbeat follows (a machine with no battery stays up); auto goes back to it. The machine picker (the machines.picker trial) prefers a machine that stays up over one that doesn't, whatever their load: a laptop can leave in the middle of the work it is given. Prints what crow machine show prints. Local-only: run it on the machine itself.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--always-on` | `<true\|false\|auto>` | yes | Whether this machine stays up: true, false, or auto for the battery rule |
+
+---
+
 ## `crow machine show`
 
 Show the machine id, the label and each heartbeat destination's last result.
@@ -2452,19 +2474,19 @@ Show the machine id, the label and each heartbeat destination's last result.
 crow machine show
 ```
 
-Prints {machine_id, label, label_source, flag, interval_seconds, destinations}. label_source is host_name until crow machine label sets one. destinations is empty while machines.identity is off; each entry has base_url, workspaces, last_ok_at, last_attempt_at, last_error, consecutive_failures, next_attempt_at and paused (feature_disabled when the organization doesn't have machine registration, conflict when another member registered this id). A paused destination waits until the flag or its own workspaces' config changes, or crowd restarts; a feature_disabled one is also checked once an hour.
+Prints {machine_id, label, label_source, always_on, always_on_source, flag, interval_seconds, destinations}. label_source is host_name until crow machine label sets one. always_on is what the heartbeat says: true for a machine with no battery, unless crow machine set --always-on overrides it (always_on_source custom). destinations is empty while machines.identity is off; each entry has base_url, workspaces, last_ok_at, last_attempt_at, last_error, consecutive_failures, next_attempt_at and paused (feature_disabled when the organization doesn't have machine registration, conflict when another member registered this id). A paused destination waits until the flag or its own workspaces' config changes, or crowd restarts; a feature_disabled one is also checked once an hour.
 
 ---
 
 ## `crow machines`
 
-Your machines registered in Corveil.
+Your machines registered in Corveil, and how the machine picker weighs them.
 
 ```
-crow machines <list>
+crow machines <list|weight|picks>
 ```
 
-Subcommands: [`list`](#crow-machines-list).
+Subcommands: [`list`](#crow-machines-list), [`weight`](#crow-machines-weight), [`picks`](#crow-machines-picks).
 
 ---
 
@@ -2473,10 +2495,51 @@ Subcommands: [`list`](#crow-machines-list).
 List your registered machines: online, workspaces, agents and whether each takes dispatch.
 
 ```
-crow machines list
+crow machines list [--workspace <workspace>] [--agent <agent>] [--mode <mode>]
 ```
 
 Prints {machines, errors}. Each machine has id, machine_uid, label, os, arch, crow_version, always_on, online, last_seen_at, workspaces, agent_kinds, dispatch (null when Corveil doesn't report it), this_machine and base_url. Asks each Corveil destination of the workspaces that upload session logs; one that fails is listed in errors.
+
+With the machines.picker trial on, each machine also has its score inputs (cores, cpu, free_memory, sampled_at, weight, always_on) and its score, or skip with the reason the picker passes it over (offline, busy, low_memory, stale_sample, manual_only, dispatch_unconfirmed, …), pickable (whether you can still pick it by hand) and dispatch_confirmed. Automatic never picks a machine whose dispatch opt-in Corveil doesn't report (dispatch_confirmed false); you still can. This machine is listed from its own sample, even when no gateway answers. --workspace asks only that workspace's gateway, scores each machine for a session there (--agent and --mode narrow it), and adds auto: the machine Automatic would pick now, or auto_error when none fits, and best_unconfirmed when it passed over a better machine whose opt-in is unknown. --mode work, explore or review scores this machine as crow dispatch does, through its own opt-in, so auto is what crow dispatch --host auto picks; auto_routing corveil means it would leave the run to Corveil's routing.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--workspace` | `<workspace>` | no | Score for a session in this workspace (machines.picker) |
+| `--agent` | `<agent>` | no | Score for a session with this agent kind (machines.picker) |
+| `--mode` | `<mode>` | no | work, explore, review or manager (machines.picker) |
+
+---
+
+## `crow machines picks`
+
+Sum the machine picks of the last few days: each machine's share.
+
+```
+crow machines picks [--days <days>]
+```
+
+Reads {devRoot}/.claude/machine-picks.jsonl, where crowd logs every pick (crow create-manager --host, the New Manager dialog's Host, crow dispatch with machines.picker on): when, manual or automatic, the machine chosen and every candidate's score or skip reason. Prints {days, since, total, landed, automatic, manual, no_fit, corveil_routed, failed, others_unasked, machines: [{machine_uid, label, this_machine, picks, automatic, manual, share}], log}. share is each machine's part of the landed picks; no_fit counts picks no machine could take, and failed those whose start or send failed; corveil_routed counts crow dispatch --host auto runs left to Corveil's routing; others_unasked counts picks made among this machine alone because the workspace's gateway couldn't be asked. A Manager started without a host isn't a pick.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--days` | `<days>` | no | How many days back (1–365, default 7). Default: `7`. |
+
+---
+
+## `crow machines weight`
+
+Set how much this machine's picker likes sending work to a machine.
+
+```
+crow machines weight <machine> <weight>
+```
+
+prefer (100), normal (50, a machine with none set), less (25) or manual (0: Automatic never picks it, but you still can). The picker's score is weight × cores × (1 − CPU) × free memory. A run crow dispatch --host auto leaves to Corveil's routing (when the best machine's opt-in is unknown) isn't scored: the first opted-in machine to poll takes it, whatever its weight or load. The weights are this crowd's own, kept in machine.json, so each of your machines weighs the others its own way. <machine> is a machine id, a label (looked up among your registered machines) or this. Prints {machine_uid, label, weight, weight_value, weights}.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| _(positional)_ | `<machine>` | yes | A machine id or label, or this |
+| _(positional)_ | `<weight>` | yes | prefer, normal, less or manual |
 
 ---
 

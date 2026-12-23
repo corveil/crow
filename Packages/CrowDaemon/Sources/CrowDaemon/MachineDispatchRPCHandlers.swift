@@ -19,9 +19,11 @@ import FoundationNetworking
 ///   card. Open to a signed-in browser, like answering any Inbox card; not
 ///   exported over MCP.
 /// - `machines-list` (read, `crow machines list`): the owner's machines in
-///   Corveil.
+///   Corveil. With `machines.picker` on (crow#1832), each one's score inputs
+///   and score (``machinesListWithScores``).
 /// - `dispatch-send` (write, `crow dispatch`): queue a session for one of
-///   them. Local-only: it spends the Corveil key.
+///   them. Local-only: it spends the Corveil key. With `machines.picker` on,
+///   `--host auto` is picked by the scorer, and every send is logged as a pick.
 /// - `dispatch-get` (read, `crow dispatch-status`): a queued run's state.
 func makeMachineDispatchHandlers(
     identity: MachineIdentityStore = .shared,
@@ -31,11 +33,22 @@ func makeMachineDispatchHandlers(
     loadConfig: @escaping @Sendable (String) -> AppConfig? = { ConfigStore.loadConfig(devRoot: $0) },
     resolveSecret: @escaping @Sendable (String) -> String? = { GatewayResolver.opRead($0) },
     defaultLabel: @escaping @Sendable () -> String = { MachineHost.shortHostName() },
-    now: @escaping @Sendable () -> Date = { Date() }
+    now: @escaping @Sendable () -> Date = { Date() },
+    // The machine picker (crow#1832), shared with the `create-manager` host
+    // route. Nil: one built from the parameters above.
+    picker: MachineHostPicker? = nil,
+    // Where a session would land here, for asking this machine's policy
+    // about a run before `--host auto` pins it here (crow#1832).
+    placement: @escaping @Sendable (_ devRoot: String, _ config: AppConfig) -> DispatchPlacement = {
+        DispatchPlacement.live(devRoot: $0, config: $1)
+    }
 ) -> [String: CommandRouter.Handler] {
+    let picker = picker ?? MachineHostPicker(
+        devRoot: devRoot, identity: identity, transport: transport, loadConfig: loadConfig,
+        resolveSecret: resolveSecret, defaultLabel: defaultLabel, now: now)
     // `crow dispatch` asks `dispatch-get` every 5 s while it waits, and each
     // call needs the keys of the gateway the run was queued on.
-    let secrets = DispatchSecretCache(resolve: resolveSecret, now: now)
+    let secrets = picker.secrets
     @Sendable func status() async -> [String: JSONValue] {
         let config = loadConfig(devRoot)
         let record = identity.current()
@@ -73,49 +86,26 @@ func makeMachineDispatchHandlers(
                 + "Turn on session-log upload for a workspace on a Corveil gateway.")
     }
 
-    /// The destinations of one key group (``dispatchKeyGroups(_:baseURL:)``),
-    /// its `op://` references read off the cooperative pool: `op read` blocks
-    /// for up to its timeout. Each group's are read in the group's own task,
-    /// so a slow or locked reference holds up no other gateway's request.
+    // The Corveil calls, the picker's: the destinations of one key group
+    // (its `op://` references read off the cooperative pool, each group in
+    // its own task, so a slow or locked reference holds up no other gateway's
+    // request), a request, an error, and one destination's machines.
     @Sendable func destinations(of group: AppConfig) async
         -> (list: [MachineHeartbeatService.Destination], unresolved: Bool) {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let (list, unresolved) = MachineHeartbeatService.destinations(
-                    in: group, resolveSecret: secrets.resolveSecret)
-                continuation.resume(returning: (list, unresolved))
-            }
-        }
+        await picker.destinations(of: group)
     }
 
     @Sendable func perform(_ request: URLRequest?, _ d: MachineHeartbeatService.Destination) async throws
         -> CorveilReply {
-        guard let request else {
-            throw RPCError.applicationError("the gateway's base URL is not an http(s) URL")
-        }
-        do {
-            let (status, body) = try await transport.perform(request)
-            return CorveilReply(status: status, body: body)
-        } catch {
-            throw RPCError.applicationError(
-                "\(d.baseURL) didn't answer: \(MachineHeartbeatService.describe(error))")
-        }
+        try await picker.perform(request, d)
     }
 
     @Sendable func corveilError(_ reply: CorveilReply, _ d: MachineHeartbeatService.Destination) -> RPCError {
-        let text = MachineHeartbeat.redacting(reply.errorText, [d.apiKey])
-        if reply.featureDisabled {
-            return .applicationError("Corveil's dispatch is off for this org (\(text))")
-        }
-        return .applicationError("\(d.baseURL) answered \(text)")
+        picker.corveilError(reply, d)
     }
 
-    /// The owner's machines from one destination.
     @Sendable func machines(_ d: MachineHeartbeatService.Destination) async throws -> [[String: Any]] {
-        let reply = try await perform(CorveilDispatchAPI.machines(baseURL: d.baseURL, apiKey: d.apiKey), d)
-        guard reply.ok else { throw corveilError(reply, d) }
-        let object = try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any]
-        return (object?["machines"] as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
+        try await picker.machines(d)
     }
 
     return [
@@ -222,44 +212,23 @@ func makeMachineDispatchHandlers(
             }
         },
 
-        "machines-list": { _ in
+        "machines-list": { params in
             try await mapRPCError {
                 let me = identity.current().machineID.lowercased()
                 guard let config = loadConfig(devRoot) else {
                     throw RPCError.applicationError("config.json couldn't be read")
                 }
+                // crow#1832: score inputs, scores and Automatic's pick.
+                if picker.isOn(config) {
+                    return try await machinesListWithScores(picker: picker, params: params, config: config)
+                }
                 // Every gateway at once, each reading its own key: one that
                 // is slow, locked or silent costs the listing its own wait,
                 // not one on top of every other's.
-                let seen = DispatchSeenDestinations()
-                let tasks = dispatchKeyGroups(config).map { group in
-                    Task { () -> (rows: [JSONValue], errors: [JSONValue], asked: Int, unresolved: Bool) in
-                        let (list, unresolved) = await destinations(of: group)
-                        var rows: [JSONValue] = [], errors: [JSONValue] = [], asked = 0
-                        for d in list where seen.first(d.id) {
-                            asked += 1
-                            do {
-                                for m in try await machines(d) {
-                                    rows.append(machineRowJSON(m, baseURL: d.baseURL, thisMachineID: me))
-                                }
-                            } catch {
-                                errors.append(.object([
-                                    "base_url": .string(d.baseURL), "error": .string(error.localizedDescription),
-                                ]))
-                            }
-                        }
-                        return (rows, errors, asked, unresolved)
-                    }
-                }
-                var rows: [JSONValue] = [], errors: [JSONValue] = [], asked = 0, unresolved = false
-                for task in tasks {
-                    let result = await task.value
-                    rows += result.rows
-                    errors += result.errors
-                    asked += result.asked
-                    unresolved = unresolved || result.unresolved
-                }
-                guard asked > 0 else { throw noDestination(unresolved: unresolved) }
+                let all = await picker.allRows(config)
+                let rows = all.rows.map { machineRowJSON($0.machine, baseURL: $0.baseURL, thisMachineID: me) }
+                let errors = all.errors, unresolved = all.unresolved
+                guard all.asked > 0 else { throw noDestination(unresolved: unresolved) }
                 var out: [String: JSONValue] = ["machines": .array(rows), "errors": .array(errors)]
                 if unresolved {
                     out["warning"] = .string("a workspace's Corveil key is an op:// reference that didn't resolve, "
@@ -311,8 +280,55 @@ func makeMachineDispatchHandlers(
                 let (workspaceName, d) = try dispatchSendDestination(
                     workspace: workspace, config: config, resolveSecret: secrets.resolveSecret)
                 let host = params["host"]?.stringValue?.trimmingCharacters(in: .whitespaces) ?? "auto"
+                // crow#1832: with the picker on, `auto` is the scorer's pick
+                // among the machines this gateway lists (this one included,
+                // if it takes dispatch), and every send is logged as a pick.
+                let pickerOn = picker.isOn(config)
+                let pickRequest = MachinePickRequest(
+                    workspace: workspaceName, agent: params["agent"]?.stringValue,
+                    mode: mode.flatMap(MachineDispatchMode.init(rawValue:)), hasPrompt: prompt != nil,
+                    promptBytes: prompt?.utf8.count)
+                var pickRows: [[String: Any]]?
+                var picked: MachineHostPicker.Resolution?
+                // The best machine was passed over only because Corveil
+                // doesn't report its opt-in: the run goes to Corveil's
+                // routing, as before the picker, not pinned to the next best
+                // (which would take that machine away from `auto`).
+                var leftToCorveil: MachinePick?
                 let target: String
-                if host.isEmpty || host.lowercased() == "auto" {
+                if pickerOn, host.isEmpty || host.lowercased() == "auto" {
+                    let rows = try await machines(d)
+                    pickRows = rows
+                    // This machine is asked as the run would meet it here, so
+                    // a run its own policy refuses isn't pinned to it.
+                    var here = picker.thisMachine(route: .dispatch, config: config)
+                    let record = picker.identity.current()
+                    if let settings = record.dispatch, settings.enabled {
+                        let run = CrowSessionRun(
+                            id: UUID().uuidString, workspace: workspaceName, mode: mode,
+                            ticketURL: mode == "review" ? nil : url, prURL: mode == "review" ? url : nil,
+                            prompt: prompt, repo: repo, agent: params["agent"]?.stringValue,
+                            autonomyJSON: autonomy.flatMap(jsonText))
+                        here.dispatchRefusal = policyRefusalHere(
+                            run, settings: settings, machineID: record.machineID, destination: d, config: config,
+                            placement: placement(devRoot, config), installedAgents: picker.agentKinds(),
+                            startsLastHour: service?.ledger.budgetCount(
+                                since: now().addingTimeInterval(-DispatchLedger.budgetWindow),
+                                destinationID: d.id) ?? 0)
+                    }
+                    let candidates = dispatchCandidates(picker: picker, rows: rows, config: config, here: here)
+                    let pick = MachinePicker.pick(candidates, for: pickRequest, now: picker.now())
+                    if pick.leftToCorveil {
+                        leftToCorveil = pick
+                    } else if let chosen = pick.chosen {
+                        picked = .init(chosen: chosen, automatic: true, evaluations: pick.evaluations)
+                    } else {
+                        picker.record(via: "dispatch", automatic: true, request: pickRequest, chosen: nil,
+                                      evaluations: pick.evaluations, outcome: "no_fit", error: pick.noFitMessage)
+                        throw RPCError.applicationError(pick.noFitMessage + ". Nothing was sent.")
+                    }
+                    target = picked?.chosen.candidate.machineUID ?? "auto"
+                } else if host.isEmpty || host.lowercased() == "auto" {
                     target = "auto"
                 } else {
                     // A machine id or a label, looked up among the machines
@@ -320,7 +336,9 @@ func makeMachineDispatchHandlers(
                     // Corveil stores the id, which it matches by exact text:
                     // an id typed in another case still reaches the machine.
                     let isID = UUID(uuidString: host) != nil
-                    let matches = try await machines(d).filter { machine in
+                    let rows = try await machines(d)
+                    pickRows = rows
+                    let matches = rows.filter { machine in
                         let fields = isID ? ["machine_uid", "id"] : ["label"]
                         return fields.contains { (machine[$0] as? String)?.caseInsensitiveCompare(host) == .orderedSame }
                     }
@@ -343,11 +361,53 @@ func makeMachineDispatchHandlers(
                     prompt: prompt, repo: repo,
                     agent: params["agent"]?.stringValue, autonomy: autonomy,
                     target: target, expiresIn: params["expires_in"]?.stringValue)
-                let reply = try await perform(
-                    CorveilDispatchAPI.enqueue(baseURL: d.baseURL, apiKey: d.apiKey, body: body), d)
-                guard reply.ok else { throw corveilError(reply, d) }
+                // The pick as logged: the scorer's, or the machine named by
+                // hand, scored for the record but never refused here.
+                func recordPick(_ outcome: String, error: String? = nil, runID: String? = nil) {
+                    guard pickerOn, let rows = pickRows else { return }
+                    if let leftToCorveil {
+                        picker.record(via: "dispatch", automatic: true, request: pickRequest, chosen: nil,
+                                      evaluations: leftToCorveil.evaluations, outcome: outcome, error: error,
+                                      runID: runID)
+                        return
+                    }
+                    let candidates = dispatchCandidates(picker: picker, rows: rows, config: config)
+                    let evaluations = picked?.evaluations
+                        ?? candidates.map { MachinePicker.evaluate($0, for: pickRequest, now: picker.now()) }
+                    let chosen = picked?.chosen.candidate ?? candidates.first {
+                        $0.machineUID.caseInsensitiveCompare(target) == .orderedSame
+                    }
+                    picker.record(via: "dispatch", automatic: picked != nil, request: pickRequest, chosen: chosen,
+                                  evaluations: evaluations, outcome: outcome, error: error, runID: runID)
+                }
+                let reply: CorveilReply
+                do {
+                    reply = try await perform(
+                        CorveilDispatchAPI.enqueue(baseURL: d.baseURL, apiKey: d.apiKey, body: body), d)
+                } catch {
+                    recordPick("failed", error: error.localizedDescription)
+                    throw error
+                }
+                guard reply.ok else {
+                    let error = corveilError(reply, d)
+                    recordPick("failed", error: error.localizedDescription)
+                    throw error
+                }
                 var out = (try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any])
                     .map(dispatchJSONObject) ?? [:]
+                recordPick("queued", runID: out["run_id"]?.stringValue)
+                if let picked {
+                    out["host"] = MachineHostPicker.hostJSON(picked.chosen.candidate, automatic: true)
+                } else if let pick = leftToCorveil, let best = pick.unconfirmedBest {
+                    out["routing"] = .string("corveil")
+                    out["best_unconfirmed"] = MachineHostPicker.unconfirmedJSON(best)
+                    let next = pick.chosen.map {
+                        ", \($0.candidate.label)\($0.candidate.isThisMachine ? " (this machine)" : "") included"
+                    } ?? ""
+                    out["warning"] = .string(MachineHostPicker.unconfirmedPhrase(best)
+                        + ", so the run isn't pinned: Corveil routes it to the first "
+                        + "opted-in machine to poll\(next). crow dispatch-status shows which, or that none has")
+                }
                 out["base_url"] = .string(d.baseURL)
                 CrowLog.info("[dispatch] queued run \(out["run_id"]?.stringValue ?? "?") for \(target): "
                     + "\(mode ?? "work") in workspace \(workspaceName)")
@@ -601,4 +661,60 @@ final class DispatchSecretCache: @unchecked Sendable {
         lock.withLock { reads[reference] = (value, at) }
         return value
     }
+}
+
+/// Why this machine's own dispatch policy would refuse `run`, the run `crow
+/// dispatch` is about to send, or nil (crow#1832). The policy is asked
+/// itself, with the facts it reads when a run arrives, so `--host auto`
+/// never pins a run here that this machine would claim and fail. The sender
+/// is the owner, as for any run it sends; the run is its own request.
+func policyRefusalHere(
+    _ run: CrowSessionRun, settings: MachineDispatchSettings, machineID: String,
+    destination d: MachineHeartbeatService.Destination, config: AppConfig, placement: DispatchPlacement,
+    installedAgents: [String], startsLastHour: Int
+) -> String? {
+    var asSent = run
+    asSent.hasInput = true
+    asSent.requestedBy = "sender"
+    asSent.source = MachineDispatchPolicy.interactiveSource
+    let context = DispatchPolicyContext(
+        machineID: machineID, settings: settings, userID: "sender", destinationWorkspaces: d.workspaces,
+        config: config, placement: placement, installedAgents: installedAgents, startsLastHour: startsLastHour)
+    if case .refuse(_, let reason) = MachineDispatchPolicy.decide(asSent, context: context) { return reason }
+    return nil
+}
+
+/// A value as compact JSON text, as Corveil passes a run's `autonomy` on.
+private func jsonText(_ value: String) -> String? {
+    (try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]))
+        .flatMap { String(data: $0, encoding: .utf8) }
+}
+
+/// The machines `crow dispatch` may send to (crow#1832): every machine the
+/// workspace's gateway lists, all reached through Corveil. This machine is
+/// one of them only as far as its own opt-in takes the run, and is scored
+/// from a sample taken now (or `here`, built by the caller with route
+/// `.dispatch`, so `crow machines list --mode work` scores what dispatch does).
+func dispatchCandidates(
+    picker: MachineHostPicker, rows: [[String: Any]], config: AppConfig, here prebuilt: MachineCandidate? = nil
+) -> [MachineCandidate] {
+    let record = picker.identity.current()
+    let me = record.machineID.lowercased()
+    var list: [MachineCandidate] = []
+    var sawThis = false
+    for row in rows {
+        if (row["machine_uid"] as? String)?.lowercased() == me {
+            guard !sawThis else { continue }
+            sawThis = true
+            var here = prebuilt ?? picker.thisMachine(route: .dispatch, config: config)
+            // As Corveil registered it: the run is addressed to that id.
+            if let uid = row["machine_uid"] as? String { here.machineUID = uid }
+            here.online = jsonBool(row["online"]) ?? false
+            list.append(here)
+        } else if let candidate = picker.candidate(fromRow: row, record: record) {
+            list.append(candidate)
+        }
+    }
+    // This machine first, so it wins a tie, as in the New Manager dialog.
+    return list.filter(\.isThisMachine) + list.filter { !$0.isThisMachine }
 }

@@ -198,6 +198,16 @@ private let prURL = "https://github.com/corveil/crow/pull/842"
     #expect(cmd.agent == "some-future-agent")
 }
 
+// MARK: create-manager --host (crow#1832)
+
+@Test func createManagerParsesHost() throws {
+    #expect(try CreateManager.parse([]).host == nil)
+    for host in ["auto", "this", "Mac mini", "BBBB0000-0000-4000-8000-0000000000B1"] {
+        #expect(try CreateManager.parse(["--host", host]).host == host)
+    }
+    #expect(throws: (any Error).self) { _ = try CreateManager.parse(["--host", "  "]) }
+}
+
 // MARK: create-manager --runtime (crow#1634)
 
 @Test func createManagerParsesRuntime() throws {
@@ -208,6 +218,13 @@ private let prURL = "https://github.com/corveil/crow/pull/842"
     #expect(throws: (any Error).self) { _ = try CreateManager.parse(["--runtime", "rocket"]) }
     // Longer than the daemon's own wait for an SDK Manager's runner.
     #expect(createManagerTimeout > 40)
+    // A host that asks the gateway (its key and machines, 15 s each) waits
+    // that much longer; this machine asks it nothing (crow#1832).
+    #expect(createManagerTimeout(host: "auto") >= 40 + 15 + 15 + 15)
+    #expect(createManagerTimeout(host: "Mini") == createManagerTimeout(host: "auto"))
+    #expect(createManagerTimeout(host: "this") == createManagerTimeout)
+    #expect(createManagerTimeout(host: " Local ") == createManagerTimeout)
+    #expect(createManagerTimeout(host: nil) == createManagerTimeout)
 }
 
 // MARK: create-manager --name / --prompt / --prompt-file (CROW-1474)

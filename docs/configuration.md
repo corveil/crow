@@ -40,6 +40,7 @@ All persistent state lives under `~/Library/Application Support/crow/` (see `Pac
 | `{devRoot}/.claude/skills/crow-release-review/release.sh`             | Scope, ids, item check, build, readback, Markdown report, the daily check's `compare` / `advance` / `retire`, and shared-job `state` |
 | `{devRoot}/.claude/release-review/`                                   | One dossier folder per slug: scope, study, items, built page, its `published/items.json` ([decision-page contract](decision-pages.md)), URL, read-back |
 | `{devRoot}/.claude/pages.json`                                        | Decision-page registry: every page this machine published, written by `crow page register` ([docs](decision-pages.md#the-page-registry)) |
+| `{devRoot}/.claude/machine-picks.jsonl`                               | One line per machine pick while `machines.picker` is on: the machine chosen and every candidate's score or skip reason; kept to its newest 2,000 lines past 4 MB ([docs](dispatch.md#picking-the-machine)) |
 | `{devRoot}/.claude/skills/crow-control-room/SKILL.md`                 | Control room skill invoked via `/crow-control-room`           |
 | `{devRoot}/.claude/skills/crow-control-room/page.html`                | Page template that `control-room.sh build` fills from `crow page list` |
 | `{devRoot}/.claude/skills/crow-control-room/control-room.sh`          | Reads the registry and builds the control room page          |
@@ -402,6 +403,7 @@ Each install of Crow has a stable **machine id** (crow#1821), minted once and ke
 - **Live state.** Only while the `machines.fleet` trial flag is on (off by default; it needs `machines.identity` on): crowd sends each of those destinations a snapshot of its own workspaces' live sessions, for Corveil's Crows page, within 15 s of a change and every 5 minutes. Sessions of any other workspace, and the primary Manager, are never sent. `crow machine fleet-preview` prints the exact body without sending it. Every field is listed in the [session-log collector](session-log-collector.md#live-state-crow1825) doc.
 - **Read it** with `crow machine show` or Settings → Integrations → This machine.
 - **Dispatch opt-in.** `crow machine dispatch enable` (crow#1824) stores this machine's dispatch allowlists in `machine.json` too, as `dispatch: {enabled, workspaces, kinds, agents, max_concurrent, per_hour, require_approval}`, so they never travel with a copied `config.json`. A file copied to other hardware gets a new id and loses them. The runs it claimed are kept in `dispatch-runs.json` beside it. See [Dispatch](dispatch.md).
+- **Always on and weights.** `crow machine set --always-on true|false` (crow#1832) stores `always_on`, which the heartbeat sends instead of the battery rule (a machine with no battery stays up); `auto` removes it. `crow machines weight <machine> prefer|less|manual` stores this machine's weight for another (or itself) in `weights: {"<machine id>": "prefer"|"less"|"manual"}`; `normal` is the default and isn't stored. Both stay with the machine id, so a copy to other hardware loses them. See [picking the machine](dispatch.md#picking-the-machine).
 
 ## Jira MCP
 

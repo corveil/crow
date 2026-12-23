@@ -110,8 +110,15 @@ func makeCommandRouter(
     // answer with an application error, and `machine-dispatch-get` reports
     // the opt-in with no poller state.
     machineDispatch: MachineDispatchService? = nil,
+    // This machine's host sampler (crow#1832), shared with the heartbeat.
+    // Nil, the default: the picker scores this machine with no sample, so
+    // Automatic passes it over.
+    hostSampler: HostResourceSampler? = nil,
     fallback: CommandRouter? = nil
 ) -> CommandRouter {
+    // The machine picker (crow#1832): `machines-list`, `dispatch-send`, its own
+    // verbs and `create-manager --host` share its key cache and pick log.
+    let machinePicker = MachineHostPicker(devRoot: devRoot, sampler: hostSampler)
     // First-wins on a key collision. Groups are disjoint today; the uniquing
     // closure is the same one the pre-split merges used, so a future overlap
     // keeps the earlier registration rather than silently swapping bodies.
@@ -195,7 +202,10 @@ func makeCommandRouter(
     handlers.merge(makeCIQueueHandlers(controller: ciQueue, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeFlagHandlers(appState: appState, store: store, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeMachineHandlers(heartbeat: machineHeartbeat, fleet: fleetPush, devRoot: devRoot)) { existing, _ in existing }
-    handlers.merge(makeMachineDispatchHandlers(service: machineDispatch, devRoot: devRoot)) { existing, _ in existing }
+    handlers.merge(
+        makeMachineDispatchHandlers(service: machineDispatch, devRoot: devRoot, picker: machinePicker)
+    ) { existing, _ in existing }
+    handlers.merge(makeMachinePickerHandlers(picker: machinePicker)) { existing, _ in existing }
     handlers.merge(makeWebDiagHandlers(log: webDiag)) { existing, _ in existing }
     handlers.merge(makeStartWorkHandlers(devRoot: devRoot)) { existing, _ in existing }
     // crow#1823: a ticketless child session that owns its next PR.
@@ -205,5 +215,17 @@ func makeCommandRouter(
             sessionService: sessionService, notifyAgent: agentNotifier(autoRespond))
     ) { existing, _ in existing }
     handlers.merge(makeDispatchLogHandlers(log: dispatchLog, devRoot: devRoot)) { existing, _ in existing }
+    // crow#1832: `create-manager` with `host` starts the Manager on the
+    // machine it names or the picker chooses; without it, as before.
+    if let createManager = handlers["create-manager"] {
+        handlers["create-manager"] = makeCreateManagerHostRoute(
+            original: createManager, picker: machinePicker,
+            workspaceContext: { raw in
+                guard let raw, let id = UUID(uuidString: raw) else { return nil }
+                return await MainActor.run {
+                    appState.sessions.first { $0.id == id }?.managerWorkspaceTag?.uuidString
+                }
+            })
+    }
     return CommandRouter(handlers: handlers, fallback: fallback)
 }

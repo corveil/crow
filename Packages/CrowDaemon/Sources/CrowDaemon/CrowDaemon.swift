@@ -779,7 +779,14 @@ public enum CrowDaemon {
         // The machine heartbeat (crow#1821). Idle until `machines.identity` is
         // on; then it registers this machine with each Corveil destination log
         // sync uploads to, every 30 s.
-        let machineHeartbeat = MachineHeartbeatService(devRoot: options.devRoot)
+        // This machine's cores, CPU and memory (crow#1832): sent with the
+        // heartbeat while `machines.picker` is on, and read by the picker when
+        // it scores this machine. Primed now, so the first sample has a span
+        // to average CPU over.
+        let hostSampler = HostResourceSampler.live()
+        hostSampler.prime()
+        let machineHeartbeat = MachineHeartbeatService(
+            devRoot: options.devRoot, resources: { hostSampler.sample() })
         _ = machineHeartbeat.start()
 
         // The live-state push (crow#1825). Idle until `machines.fleet` and
@@ -1023,6 +1030,7 @@ public enum CrowDaemon {
             machineHeartbeat: machineHeartbeat,
             fleetPush: fleetPush,
             machineDispatch: machineDispatch,
+            hostSampler: hostSampler,
             fallback: engineFallback)
         dispatchRouter.router = commandRouter
         _ = machineDispatch.start()
