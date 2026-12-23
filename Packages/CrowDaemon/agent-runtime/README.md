@@ -47,15 +47,17 @@ The options match the terminal agent (the `claude_code` prompt; user, project an
 
 `zod` is a dependency (the SDK's peer); `@modelcontextprotocol/sdk` is a dev dependency, for the test that connects a real MCP client to the server.
 
-### The Agent SDK version (crow#1759)
+### The Agent SDK version (crow#1759, crow#1930)
 
-`package.json` pins `@anthropic-ai/claude-agent-sdk` exactly: **0.3.348**, built for Claude Code 2.1.348. A bump is checked against the SDK's changelog from the pinned version on, under [ADR 0015](../../../docs/adr/0015-harness-capability-tiers.md)'s audit.
+`package.json` pins `@anthropic-ai/claude-agent-sdk` exactly: **0.3.357**, built for Claude Code 2.1.357. A bump is checked against the SDK's changelog from the pinned version on, under [ADR 0015](../../../docs/adr/0015-harness-capability-tiers.md)'s audit.
 
 - **Settings go over stdin.** Every query sets `settingsDelivery: 'initialize'` (`SETTINGS_DELIVERY` in `bridge.mjs`): inline `settings` (the hook switch-off, a review's hook block and allowlist) reach Claude Code once it has started, not as `--settings` on a command line that any user of the machine can read. 0.3.345 deprecated leaving it unset, and a later release makes it the default. `mcpServers` already go that way by default (0.3.333); the runner and the probes pass only the in-process `crow_session_view` server or none, which it doesn't affect.
-- **Claude Code 2.1.327 or newer** (`CLAUDE_CODE_MIN`). An older one can't read settings on stdin and exits at startup, so crowd's host check reports it as a problem and starts no runner (`AgentRuntimeHost.claudeMinimum`; a test keeps the two equal). Older than the bundle's own Claude Code (2.1.348) is still only a warning.
-- **MCP SDK v1.** 0.3.340 deprecated the `@modelcontextprotocol/sdk` (v1) peer; a later 0.3.x release swaps it for `@modelcontextprotocol/server ^2.3.0`, and `createSdkMcpServer().instance` becomes a v2 server. 0.3.348 still peers v1, so the pin stays below the swap and `components.test.mjs` keeps its v1 `Client` and `InMemoryTransport`. The runtime itself imports nothing from the MCP SDK (`createSdkMcpServer({ name, tools })` and `tool()` keep their arguments), so the bump that crosses the swap moves only that test to v2.
+- **Claude Code 2.1.327 or newer** (`CLAUDE_CODE_MIN`). An older one can't read settings on stdin and exits at startup, so crowd's host check reports it as a problem and starts no runner (`AgentRuntimeHost.claudeMinimum`; a test keeps the two equal). Older than the bundle's own Claude Code (2.1.357) is still only a warning.
+- **MCP SDK v1.** 0.3.340 deprecated the `@modelcontextprotocol/sdk` (v1) peer; a later 0.3.x release swaps it for `@modelcontextprotocol/server ^2.3.0`, and `createSdkMcpServer().instance` becomes a v2 server. 0.3.357 still peers v1, so the pin stays below the swap and `components.test.mjs` keeps its v1 `Client` and `InMemoryTransport`. The runtime itself imports nothing from the MCP SDK (`createSdkMcpServer({ name, tools })` and `tool()` keep their arguments), so the bump that crosses the swap moves only that test to v2.
 - **Prompt stream.** 0.3.346 refuses control messages in a prompt stream with a `TypeError` that ends the query, and 0.3.345 deprecates `assistant` and `compact_boundary` messages there. The bridge pushes only `user` messages (`deliver`); the history import (crow#1686) publishes events and never touches the stream.
-- **`spawnClaudeCodeProcess`** must end every stdout line with a newline (0.3.347). The runner's returns the child itself (`claude-process.mjs`: `sh` execs `claude`), so the stream is Claude Code's own.
+- **`spawnClaudeCodeProcess`** must end every stdout line with a newline (0.3.347). The runner's returns the child itself (`claude-process.mjs`: `sh` execs `claude`), so the stream is Claude Code's own. A session the SDK refuses aborts `SpawnOptions.signal` (0.3.349); the child is spawned with that signal, and its exit takes the rest of its process group with it.
+- **Options are copied** (0.3.349). `query()` keeps its own copy of what it is sent, in-process MCP servers aside. Each query gets a new options object, and nothing changes one after the call: a model, effort or mode change goes through `setModel`, `applyFlagSettings` and `setPermissionMode`.
+- **Suggestions back off** (0.3.349). In a run of turns with no action by the operator, only the first 8, the 16th, the 32nd and so on get a `prompt_suggestion`; an answer from `canUseTool` counts as an action. That saves model calls nobody reads, so the runtime never sets `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true`, which lifts the limit.
 
 New SDK fields, mapped or dropped on purpose:
 
@@ -67,6 +69,12 @@ New SDK fields, mapped or dropped on purpose:
 | `task_notification.duration_ms` for shells (0.3.334) | Already the task's `usage.duration_ms`. |
 | `utilization_precise` in the usage answer (0.3.335) | `used_percent`, to one decimal. Whether a window is `rejected` still comes from `utilization`, as the SDK says to. |
 | `tool_progress.description` (0.3.333) | Dropped. It lets a host that connects mid-call say what runs; the runner owns its query from the start and already has the call's input. |
+| `terminal_reason: "conversation_ended"` (0.3.357's types) | Claude closed the conversation with its EndConversation tool, and Claude Code sends no further request for it. The turn fails whatever `is_error` says: class `unknown`, code `conversation_ended`, not retryable, "Claude ended this conversation. Start a new session, or send /clear, to continue." |
+| `tool_use_result` on a nested subagent's result (0.3.353) | Read as a top-level one is: a background launch by a subagent now keeps its row running until its own task ends. |
+| `stoppedByMessage`, and `timedOut` for an interrupted search (Grep, Glob; 0.3.354) | Dropped. A search row has no structured result; it shows the result text. |
+| `openBlockers` on TaskUpdate results (0.3.353) | Dropped. It is set only with agent teams on, and the to-do list has no blockers. |
+| `id` on `/context` categories (0.3.352) | Dropped. The runtime doesn't read that breakdown. |
+| AskUserQuestion's `unanswered: "replied_in_chat"` (0.3.349) | Never sent. Text typed while a question is open is that question's own answer, so it goes in `answers`; `crow send` is refused then, or with `--queue` waits its turn and leaves the question open. A question whose runner is gone is answered with a message, but its call ended with the process, so there is nothing left to mark. |
 | The `Interrupt` hook (0.3.335) | Not registered. The bridge calls `interrupt()` itself and runs its own watchdog on it. |
 
 ## The detached runner (crow#1618)

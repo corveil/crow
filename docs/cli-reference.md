@@ -1513,15 +1513,15 @@ crow agents runtime-status | jq '.codex_account | {state, method, plan_type, usa
   "bundle": {
     "present": true,
     "protocol": 1,
-    "sdk_version": "0.3.348",
-    "claude_code_version": "2.1.348",
+    "sdk_version": "0.3.357",
+    "claude_code_version": "2.1.357",
     "node_min": "18.14.0",
     "codex_min": "0.171.0",
     "harnesses": ["claude"],
     "problem": null
   },
   "node": { "found": true, "version": "v22.11.0", "ok": true, "warning": null, "problem": null },
-  "claude": { "found": true, "version": "2.1.348", "ok": true, "warning": null, "problem": null },
+  "claude": { "found": true, "version": "2.1.357", "ok": true, "warning": null, "problem": null },
   "codex": { "found": true, "version": "0.171.0", "ok": true, "warning": null, "problem": null },
   "ready": true,
   "harnesses": { "claude": true, "codex": false },
