@@ -356,15 +356,14 @@ extension ManagerSessionController {
 
     /// The Manager can't run on the SDK: put it on the terminal runtime and
     /// open its terminal, seeded with `brief` as a terminal Manager is. The
-    /// operator is told, and told when a terminal Codex can't resume its
-    /// thread (crow#1874), so that terminal doesn't continue the conversation.
+    /// operator is told, and told when its terminal Codex can't resume its
+    /// thread (crow#1874), so that terminal doesn't continue the conversation
+    /// (`RuntimeSwitchController.codexManagerNotice(for:)`).
     private func moveToTerminal(_ id: UUID, why: String, brief: String?) -> ManagerSDKLaunchOutcome {
         guard let session = appState.sessions.first(where: { $0.id == id }) else { return .failed(why) }
         guard session.agentRuntime == .sdk else { return .movedToTerminal(why) }
         CrowLog.info("[Manager] \(session.name) can't run on the SDK runtime (\(why)); moving it to a terminal")
-        let notice = owner.runtimeSwitch.codexTerminalRefusal(session).flatMap {
-            RuntimeSwitchController.codexManagerNotice($0)
-        }
+        let notice = owner.runtimeSwitch.codexManagerNotice(for: session)
         do {
             try owner.runtimeSwitch.finishOnTerminal(id, openTerminal: false)
             if session.status != .completed, session.status != .archived {

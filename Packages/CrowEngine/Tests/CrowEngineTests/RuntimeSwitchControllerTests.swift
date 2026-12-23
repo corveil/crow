@@ -1487,6 +1487,74 @@ struct RuntimeSwitchControllerTests {
         }
     }
 
+    /// A Codex Manager's notice follows its own launch (crow#1874 review round
+    /// 9). That launch resumes by id whenever the rollout in `sessions`
+    /// records the provider its Codex runs under now, whatever folder or
+    /// source it records (`OpenAICodexAgent.resumableThreadID`, CROW-1409). So
+    /// a thread `checkSwitch` refuses for its folder or source alone is
+    /// resumed in the Manager's terminal, and the operator isn't told it
+    /// wasn't. One refused for its folder whose terminal doesn't resume it is
+    /// named for the launch's reason, its provider or Codex's archive.
+    @Test func aCodexManagersNoticeSaysWhatItsTerminalDoes() async throws {
+        /// A Codex SDK Manager whose thread was recorded in another folder,
+        /// or in its own by a subagent.
+        func manager(provider: String = "openai", subagent: Bool = false) throws -> Fixture {
+            let f = fixture(runtime: .sdk, kind: .manager, agent: .codex, conversation: codexThread)
+            f.service.managerDevRoot = { f.root.appendingPathComponent("devroot").path }
+            let folder = try #require(f.service.managerRunnerCwd(f.current))
+            f.host.codexThreads[codexThread] = CodexRolloutMeta(
+                id: codexThread, cwd: subagent ? folder : "/elsewhere", modelProvider: provider,
+                isSubagent: subagent, createdAt: nil)
+            return f
+        }
+
+        // Another folder, or a subagent's, under the provider it runs under:
+        // its terminal resumes it, so no path says otherwise.
+        for subagent in [false, true] {
+            let fallback = try manager(subagent: subagent)
+            defer { cleanUp(fallback) }
+            #expect(fallback.service.runtimeSwitch.codexTerminalRefusal(fallback.current) != nil,
+                    "checkSwitch still refuses it")
+            #expect(fallback.service.runtimeSwitch.codexManagerNotice(for: fallback.current) == nil)
+            #expect(fallback.service.fallBackToTerminalRuntime(sessionID: fallback.session.id) == nil)
+            #expect(fallback.log.all.last == "open", "\(fallback.log.all)")
+
+            let flagOff = try manager(subagent: subagent)
+            defer { cleanUp(flagOff) }
+            flagOff.host.flag = false
+            await flagOff.service.reconcileSDKRuntimeFlag()
+            #expect(flagOff.current.agentRuntime == .terminal)
+            #expect(flagOff.log.all.last == "open", "\(flagOff.log.all)")
+            #expect(flagOff.host.problems.isEmpty, "\(flagOff.host.problems)")
+        }
+
+        // Another folder under another provider: the provider is why.
+        let moved = try manager(provider: "crow-corveil")
+        defer { cleanUp(moved) }
+        let note = try #require(moved.service.fallBackToTerminalRuntime(sessionID: moved.session.id))
+        #expect(note == "Crow moved this Manager to the terminal runtime, but a terminal Codex can't resume its "
+            + "conversation \(codexThread) (it was recorded under the model provider 'crow-corveil', and its Codex "
+            + "runs under 'openai' now), so the agent in its terminal doesn't continue that conversation.")
+        #expect(moved.log.all.last == "open")
+
+        // Another folder, archived: the archive is why, with the provider
+        // change when there is one.
+        for provider in ["openai", "crow-corveil"] {
+            let archived = try manager()
+            defer { cleanUp(archived) }
+            archiveCodexThread(archived, cwd: "/elsewhere", provider: provider)
+            #expect(archived.service.runtimeSwitch.codexTerminalRefusal(archived.current)
+                == .codexThreadUnresumable(name: "switchy", conversationID: codexThread, why: "recorded for another cwd"))
+            let notice = try #require(archived.service.runtimeSwitch.codexManagerNotice(for: archived.current))
+            if provider == "openai" {
+                #expect(notice.contains("conversation \(codexThread) (Codex has archived it)"), "\(notice)")
+            } else {
+                #expect(notice.contains("(Codex has archived it, and it was recorded under the model provider "
+                    + "'crow-corveil' while its Codex runs under 'openai' now)"), "\(notice)")
+            }
+        }
+    }
+
     /// The ticket's comment: turning the SDK runtime off moves a Codex SDK
     /// work session through the same switch, onto a terminal that resumes its
     /// thread, not stopped with no terminal.
