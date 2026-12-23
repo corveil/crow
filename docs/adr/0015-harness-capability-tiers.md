@@ -54,7 +54,7 @@ the SDK path it should check:
 1. **The Claude Agent SDK's changelog**, from the version Crow bundles
    (`@anthropic-ai/claude-agent-sdk` in
    `Packages/CrowDaemon/agent-runtime/package.json`; 0.3.332 at the freeze,
-   0.3.348 since #1759).
+   0.3.348 since #1759, 0.3.357 since #1930).
    Look for changes to what the sidecar maps onto the contract: message types,
    `canUseTool` permission requests, `AskUserQuestion`, `interrupt()`,
    `setPermissionMode` and `setModel`, hooks, `settingSources`, resume by

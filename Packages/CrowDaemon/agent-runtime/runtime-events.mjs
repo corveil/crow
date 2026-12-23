@@ -626,6 +626,15 @@ function uncheckedMessage(denials) {
 }
 
 /**
+ * `terminal_reason: 'conversation_ended'` (Agent SDK 0.3.357's types): Claude
+ * closed the conversation with its EndConversation tool, and Claude Code sends
+ * no further request for it. The turn fails with this text whatever `is_error`
+ * or a pending interrupt says: read as completed, a job would look done and
+ * the next message would go nowhere with no reason given.
+ */
+const CONVERSATION_ENDED = 'Claude ended this conversation. Start a new session, or send /clear, to continue.';
+
+/**
  * How a `result` ends its turn: `{status, failure?}`. `facts` is what the turn
  * saw before it: an interrupt the operator asked for, a plan limit that
  * blocked it (`blockedResetAt`), and the error a synthetic assistant message
@@ -633,6 +642,9 @@ function uncheckedMessage(denials) {
  */
 export function classifyResult(result, facts = {}) {
   const r = result || {};
+  if (r.terminal_reason === 'conversation_ended') {
+    return { status: 'failed', failure: { class: 'unknown', message: CONVERSATION_ENDED, code: 'conversation_ended', retryable: false } };
+  }
   if (facts.interruptRequested && r.terminal_reason !== 'completed') return { status: 'interrupted' };
   const status = typeof r.api_error_status === 'number' ? r.api_error_status : null;
   const assistantError = facts.assistantError || null;

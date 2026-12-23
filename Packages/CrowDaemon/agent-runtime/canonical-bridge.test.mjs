@@ -641,6 +641,27 @@ test('a background subagent that stops mid-stream finishes its thread, and is fo
   assertValid(runner.events);
 });
 
+test('a background subagent that a subagent launched runs until its own task ends (Agent SDK 0.3.353)', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  const latest = (id) => payloads(runner.events, 'item.upserted').filter((p) => p.item_id === `item:claude:${id}`).at(-1);
+  await runner.fake.push(sdk.assistant('m1', [sdk.toolUse('toolu_outer', 'Agent', { description: 'outer', prompt: 'p', run_in_background: false })]));
+  await runner.fake.push(sdk.system('task_started', { task_id: 'k1', tool_use_id: 'toolu_outer' }));
+  await runner.fake.push(sdk.assistant('c1', [sdk.toolUse('toolu_inner', 'Agent', { description: 'inner', prompt: 'p' })], 'toolu_outer', { agent_id: 'a' }));
+  await runner.fake.push(sdk.system('task_started', { task_id: 'k2', tool_use_id: 'toolu_inner' }));
+  // Since 0.3.353 a nested launch's result carries `tool_use_result` too.
+  await runner.fake.push(sdk.toolResult('toolu_inner', 'Async agent launched successfully.',
+    { tool_use_result: { status: 'async_launched', agentId: 'b' } }, 'toolu_outer'));
+  assert.equal(latest('toolu_inner').status, 'running', 'launched, not finished');
+  await runner.fake.push(sdk.system('task_notification', { task_id: 'k2', tool_use_id: 'toolu_inner', status: 'completed', summary: 'found it', output_file: '' }));
+  assert.equal(latest('toolu_inner').status, 'completed');
+  await runner.fake.push(sdk.toolResult('toolu_outer', [{ type: 'text', text: 'done' }], { tool_use_result: { status: 'completed', agentId: 'a', content: [] } }));
+  await runner.fake.push(sdk.result());
+  assert.equal(latest('toolu_outer').status, 'completed');
+  assert.deepEqual(runner.bridge.translator.held, { items: 0, requests: 0, streams: 0 });
+  assertValid(runner.events);
+});
+
 test('an agent launched in the foreground finishes with its result', async () => {
   const runner = createRunner();
   await startTurn(runner);

@@ -1079,6 +1079,21 @@ test('results are classified into the contract\'s failure classes', () => {
   assert.equal(oneLine('Authorization: Bearer abcdefghijkl'), 'Authorization: [redacted]');
 });
 
+test('a turn in which Claude ended the conversation fails and says so (Agent SDK 0.3.357)', async () => {
+  const failure = { class: 'unknown', code: 'conversation_ended', retryable: false,
+    message: 'Claude ended this conversation. Start a new session, or send /clear, to continue.' };
+  const runner = createRunner();
+  await startTurn(runner);
+  await runner.fake.push(sdk.result({ subtype: 'success', is_error: false, terminal_reason: 'conversation_ended', result: 'Goodbye.' }));
+  const [done] = payloads(runner.events, 'turn.completed');
+  assert.deepEqual([done.status, done.failure], ['failed', failure]);
+  assertValid(runner.events);
+  // The same however Claude Code flags it, and when an interrupt was on its way.
+  const ended = { subtype: 'success', is_error: true, terminal_reason: 'conversation_ended', result: '' };
+  assert.deepEqual(classifyResult(ended), { status: 'failed', failure });
+  assert.deepEqual(classifyResult(ended, { interruptRequested: true }), { status: 'failed', failure });
+});
+
 test('a turn auto mode ended because it could not check an action fails as a permission error that says so (Claude Code 2.1.337)', () => {
   const one = classifyResult({ subtype: 'success', is_error: true, terminal_reason: 'completed', result: 'I could not run it.',
     permission_denials: [{ tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: { command: 'ls' }, auto_mode_unchecked: 'no_verdict' }] });

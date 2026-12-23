@@ -1662,6 +1662,25 @@ test('claude\'s exit takes the rest of its group with it', { timeout: 20000 }, a
   assert.equal(await until(() => !alive(pid)), true, `pid ${pid} outlived claude`);
 });
 
+test('the SDK aborting its spawn signal stops claude and its group (Agent SDK 0.3.349)', { timeout: 20000 }, async () => {
+  const abort = new AbortController();
+  let out = '';
+  let child;
+  const exited = new Promise((resolve) => {
+    ({ child } = spawnClaudeGroup({
+      command: '/bin/sh', args: ['-c', '/bin/sleep 60 & echo $!; wait'], cwd: '/', env: process.env, signal: abort.signal,
+    }, { onExit: resolve }));
+    child.stdout.on('data', (d) => { out += d; });
+  });
+  assert.equal(await until(() => out.endsWith('\n')), true, 'claude started');
+  abort.abort();
+  await exited;
+  const pid = Number(out.trim());
+  assert.ok(pid > 1);
+  assert.equal(await until(() => !alive(pid)), true, `pid ${pid} outlived the refused session`);
+  assert.equal(await until(() => !alive(child.pid)), true);
+});
+
 // --- The real runner.mjs over its socket -----------------------------------------
 
 test('runner.mjs serves the socket, then stops and removes its files', { timeout: 20000 }, async () => {
