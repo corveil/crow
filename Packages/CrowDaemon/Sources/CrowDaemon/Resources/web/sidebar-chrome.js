@@ -78,7 +78,8 @@ function onLoopbackHost() {
 // /auth/check, which the auth middleware answers 204 when authorized, 401 when the
 // session cookie is invalid, and 403 when no web password is set (remote access is
 // off). Returns 'expired', 'off' or null. Null means keep reconnecting: a thrown
-// fetch is crowd being down, not an auth failure (CROW-593). Loopback is always
+// fetch is crowd being down, not an auth failure (CROW-593), and a 403 without
+// crowd's own `remote_access_off` body is the proxy's. Loopback is always
 // authorized, so it never probes. It doesn't ask uiConfig.webPasswordSet: that
 // turns false in an open tab when the password is removed, the case 'off' is for.
 async function webAccessLost() {
@@ -86,7 +87,8 @@ async function webAccessLost() {
   try {
     const res = await fetch('/auth/check', { cache: 'no-store', headers: { Accept: 'application/json' } });
     if (res.status === 401) return 'expired';
-    return res.status === 403 ? 'off' : null;
+    if (res.status !== 403) return null;
+    return (await res.json()).error === 'remote_access_off' ? 'off' : null;
   } catch (_) {
     return null;
   }

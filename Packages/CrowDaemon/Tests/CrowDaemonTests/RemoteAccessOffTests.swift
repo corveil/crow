@@ -6,8 +6,6 @@ import HTTPTypes
 import Hummingbird
 import HummingbirdTesting
 import HummingbirdWebSocket
-import HummingbirdWSClient
-import HummingbirdWSTesting
 import NIOCore
 import Testing
 
@@ -156,15 +154,25 @@ struct RemoteAccessOffTests {
 
     // MARK: - WebSocket upgrades
 
-    /// Whether the server accepted a WebSocket upgrade on `path`.
-    private func upgrades(_ path: String, headers: HTTPFields, devRoot: String, sessions: SessionStore) async throws -> Bool {
-        let config = WebSocketClientConfiguration(additionalHeaders: headers, closeTimeout: .seconds(5))
+    /// The status a WebSocket upgrade request on `path` is answered with: 101 when
+    /// the server accepts it, and Hummingbird's bare 400 when a route refuses it.
+    ///
+    /// Sent with a plain HTTP client, which closes its connection whatever the
+    /// answer; `client.ws` throws on a refusal without closing.
+    private func upgradeStatus(
+        _ path: String, headers: HTTPFields, devRoot: String, sessions: SessionStore
+    ) async throws -> HTTPResponse.Status {
+        var fields = headers
+        fields[.connection] = "Upgrade"
+        fields[.upgrade] = "websocket"
+        fields[.secWebSocketVersion] = "13"
+        fields[.secWebSocketKey] = "dGhlIHNhbXBsZSBub25jZQ=="
+        let request = TestClient.Request(path, method: .get, authority: "localhost", headers: fields)
         return try await makeApp(devRoot: devRoot, sessions: sessions).test(.live) { client in
-            do {
-                _ = try await client.ws(path, configuration: config) { _, _, _ in }
-                return true
-            } catch let error as WebSocketClientError where error == .webSocketUpgradeFailed {
-                return false
+            try await client.finishConnecting()
+            let port = try #require(client.port)
+            return try await TestClient.withClient(host: "localhost", port: port) {
+                try await $0.execute(request).status
             }
         }
     }
@@ -175,20 +183,21 @@ struct RemoteAccessOffTests {
         let sessions = SessionStore()
         var headers = Self.proxied
         headers[.cookie] = "crow_session=\(sessions.issue())"
-        #expect(try await !upgrades(path, headers: Self.proxied, devRoot: tempDevRoot(), sessions: sessions))
-        #expect(try await !upgrades(path, headers: headers, devRoot: tempDevRoot(), sessions: sessions))
+        #expect(try await upgradeStatus(path, headers: Self.proxied, devRoot: tempDevRoot(), sessions: sessions) == .badRequest)
+        #expect(try await upgradeStatus(path, headers: headers, devRoot: tempDevRoot(), sessions: sessions) == .badRequest)
     }
 
-    /// The control for the test above: the same client does get in once the reason
+    /// The control for the test above: the same request does upgrade once the reason
     /// to refuse it is gone, so a refusal there is the guard's.
     @Test("The /rpc upgrade works local-direct, and proxied with a password and a session")
     func allowedUpgradesStillWork() async throws {
         let sessions = SessionStore()
         var headers = Self.proxied
         headers[.cookie] = "crow_session=\(sessions.issue())"
-        #expect(try await upgrades("/rpc", headers: [:], devRoot: tempDevRoot(), sessions: sessions))
-        #expect(try await upgrades("/rpc", headers: headers, devRoot: tempDevRoot(webPassword: "pw"), sessions: sessions))
-        #expect(try await !upgrades("/rpc", headers: Self.proxied, devRoot: tempDevRoot(webPassword: "pw"), sessions: sessions))
+        let withPassword = try tempDevRoot(webPassword: "pw")
+        #expect(try await upgradeStatus("/rpc", headers: [:], devRoot: tempDevRoot(), sessions: sessions) == .switchingProtocols)
+        #expect(try await upgradeStatus("/rpc", headers: headers, devRoot: withPassword, sessions: sessions) == .switchingProtocols)
+        #expect(try await upgradeStatus("/rpc", headers: Self.proxied, devRoot: withPassword, sessions: sessions) == .badRequest)
     }
 
     // MARK: - Startup log
@@ -201,6 +210,7 @@ struct RemoteAccessOffTests {
             let line = CrowDaemon.webAccessStartupLine(config: config)
             #expect(line.contains("remote web access is off"))
             #expect(line.contains("crow web-password set"))
+            #expect(line.contains("X-Forwarded-For"))
         }
         #expect(CrowDaemon.webAccessStartupLine(config: withPassword).contains("X-Forwarded-For"))
 

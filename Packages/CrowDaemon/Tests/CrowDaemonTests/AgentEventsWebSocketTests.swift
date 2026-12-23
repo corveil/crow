@@ -119,6 +119,7 @@ struct AgentEventsWebSocketTests {
         let live = 12
 
         try await Self.makeApp(router: router, hub: hub, devRoot: devRoot).test(.live) { client in
+            try await client.finishConnecting()
             _ = try await client.ws("/rpc", configuration: Self.clientConfig) { inbound, outbound, _ in
                 var frames = inbound.messages(maxSize: CrowDaemon.maxWebSocketFrameSize).makeAsyncIterator()
                 try await outbound.write(.text(Self.request(1, AgentEventHub.subscribeMethod, session)))
@@ -192,6 +193,7 @@ struct AgentEventsWebSocketTests {
         let log = Log()
 
         try await Self.makeApp(router: router, hub: hub, devRoot: devRoot).test(.live) { client in
+            try await client.finishConnecting()
             _ = try await client.ws("/rpc", configuration: Self.clientConfig) { inbound, outbound, _ in
                 var frames = inbound.messages(maxSize: CrowDaemon.maxWebSocketFrameSize).makeAsyncIterator()
                 try await outbound.write(.text(Self.request(1, AgentEventHub.subscribeMethod, session)))

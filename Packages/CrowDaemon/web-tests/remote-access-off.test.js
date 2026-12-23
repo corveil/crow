@@ -64,9 +64,10 @@ window.WebSocket = function (url) {
 };
 window.WebSocket.OPEN = 1;
 let authStatus = 204;
+let authBody = '';
 let probes = 0;
 window.fetch = async (url) => {
-  if (String(url).startsWith('/auth/check')) { probes++; return { status: authStatus, ok: authStatus < 300 }; }
+  if (String(url).startsWith('/auth/check')) { probes++; return { status: authStatus, ok: authStatus < 300, json: async () => JSON.parse(authBody) }; }
   throw new Error('offline');
 };
 
@@ -95,9 +96,10 @@ const drop = async () => { curRpc().close(); for (let i = 0; i < 5; i++) await f
   T.uiConfig.webPasswordSet = false;
   T.sessions = [{ id: 'a', name: 'secret-session' }];
 
-  console.log('A drop with the probe answering 204 or 502 keeps reconnecting:');
-  for (const status of [204, 502]) {
+  console.log("A drop keeps reconnecting on a 204, a 502, or a 403 that isn't crowd's:");
+  for (const [status, body] of [[204, ''], [502, ''], [403, '<h1>Forbidden</h1>'], [403, '{"error":"denied"}']]) {
     authStatus = status;
+    authBody = body;
     const before = rpcSockets().length;
     await drop();
     check(status + ': session not dead', T.sessionDead === false);
@@ -108,8 +110,9 @@ const drop = async () => { curRpc().close(); for (let i = 0; i < 5; i++) await f
     await flush();
   }
 
-  console.log('\nA 403 is final:');
+  console.log("\nCrowd's own 403 is final:");
   authStatus = 403;
+  authBody = '{"error":"remote_access_off","message":"Remote access is off: no web password is set."}';
   const socketsBefore = rpcSockets().length;
   const probesBefore = probes;
   await drop();

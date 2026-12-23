@@ -101,8 +101,8 @@ struct WebAuthMiddleware<Context: RemoteAddressRequestContext>: RouterMiddleware
     }
 
     /// The 403 for a request that isn't a page load (`fetch`, `POST /rpc`,
-    /// `/auth/check`) while remote access is off. The web client treats a 403 from
-    /// `/auth/check` as final and stops reconnecting.
+    /// `/auth/check`) while remote access is off. The web client looks for this
+    /// `error` in a 403 from `/auth/check`, and then stops reconnecting for good.
     static func remoteAccessOffJSON() -> Response {
         let body = #"{"error":"remote_access_off","message":"Remote access is off: no web password is set. "#
             + #"Run crow web-password set on the machine that runs crowd."}"#

@@ -273,8 +273,8 @@ enum RPCWebSocketHandler {
     ///
     /// - `run-setup`: write+re-exec of an arbitrary `dev_root`.
     /// - `set-config` when `defaults.binaries` change: absolute local binary paths
-    ///   that execute at the next agent launch (persistent RCE on an
-    ///   unauthenticated non-loopback bind). Other `set-config` fields flow through.
+    ///   that execute at the next agent launch (a remote web session must not
+    ///   choose what runs on the host). Other `set-config` fields flow through.
     /// - `open-in-vscode` / `open-terminal`: launch a GUI app on the daemon host
     ///   at the worktree path — a remote peer must not spawn host processes (CROW-749).
     /// - `gateway-*` / `web-password-*`: the CLI's route to the same secret

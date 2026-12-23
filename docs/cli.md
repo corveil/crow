@@ -4788,7 +4788,7 @@ Remove the web-access password.
 crow web-password clear
 ```
 
-With no password set, remote web access is off: crowd refuses every web request that doesn't come from the machine it runs on. Set a password again to turn it back on.
+With no password set, remote web access is off: crowd refuses every new web request that doesn't come from the machine it runs on. A remote tab that is already connected keeps its connection until it drops; restart crowd to end it now. Set a password again to turn remote access back on.
 
 ---
 

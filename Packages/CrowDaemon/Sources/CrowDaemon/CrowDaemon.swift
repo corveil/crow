@@ -1349,16 +1349,18 @@ extension CrowDaemon {
             + "password and put an HTTPS proxy (such as tailscale serve) in front of crowd on loopback."
     }
 
-    /// The startup line on remote web access: off with no web password; with one,
-    /// a warning that a loopback forwarder which omits X-Forwarded-For (ssh -L /
-    /// socat / cloud port-forward) presents as a trusted local peer and bypasses it
-    /// (review #1; `WebAuthGuard.authorize`).
+    /// The startup line on remote web access: off with no web password, or on with
+    /// one. Either way it warns that a loopback forwarder which omits
+    /// X-Forwarded-For (ssh -L / socat / cloud port-forward) presents as a trusted
+    /// local peer and gets in (review #1; `WebAuthGuard.authorize`).
     static func webAccessStartupLine(config: AppConfig?) -> String {
+        let forwarder = "a loopback forwarder that omits X-Forwarded-For (ssh -L, socat, cloud port-forward) "
+            + "is trusted as local and bypasses"
         guard WebAuthGuard.hasPassword(config) else {
-            return "remote web access is off: no web password is set (run `crow web-password set` to turn it on)"
+            return "remote web access is off: no web password is set (run `crow web-password set` to turn it on). "
+                + "Note: \(forwarder) this."
         }
-        return "WARNING: a web password is set, but a loopback forwarder that omits X-Forwarded-For (ssh -L, socat, "
-            + "cloud port-forward) is trusted as local and bypasses it — make sure your proxy sets X-Forwarded-For."
+        return "WARNING: a web password is set, but \(forwarder) it — make sure your proxy sets X-Forwarded-For."
     }
 
     /// `" (workspace overrides: A=merge, B=rebase)"` for the startup line, or

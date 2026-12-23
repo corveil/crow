@@ -70,8 +70,8 @@ when an exported method is local-only.
 socket with no token: a caller who can run it can already run every `crow` verb, so a
 token would gate nothing. `POST /mcp` requires a scoped bearer token that expires by
 default. The endpoint is exempt from `WebAuthMiddleware` and authenticates itself,
-which is *stricter* than the middleware — that gate is opt-in and inert when no web
-password is set, while `/mcp` never has a tokenless path.
+which is *stricter* than the middleware — that gate trusts any request from the
+machine itself, while `/mcp` never has a tokenless path.
 
 *Amended by CROW-1465:* `POST /mcp` also accepts OAuth access tokens, a third
 credential path for clients that cannot send a fixed header. See
@@ -152,9 +152,9 @@ third credential path beside stdio (locality) and minted tokens:
   never grow `config.json`. Client ID Metadata Documents are not supported, because
   they would have the daemon fetch an arbitrary URL on an unauthenticated request.
 - **Consent is the gate, and it requires the web password.** Once the OAuth paths
-  are public, consent is the only check between a stranger and a token. Web auth is
-  opt-in, so a consent that leaned on `WebAuthMiddleware` would approve anyone on a
-  daemon with no password. The consent POST therefore always verifies the web
+  are public, consent is the only check between a stranger and a token.
+  `WebAuthMiddleware` trusts any request from the machine itself, so a consent that
+  leaned on it could be approved there without a password. The consent POST therefore always verifies the web
   password, from loopback too, and with none configured it refuses and issues
   nothing. It has its own rate limit, separate from `/login`'s, so a stranger
   hammering the public consent page cannot lock the operator out of the web UI.
@@ -835,8 +835,8 @@ that converts inward at one point is smaller and safer.
 **Gating MCP behind the web password instead of tokens.** One credential, already
 built. Rejected because it is all-or-nothing (no scopes, no expiry, no revoking one
 client), because the cookie is a browser affordance a bot would have to emulate, and
-because it is opt-in — a daemon with no web password would serve MCP to anyone who
-could reach it.
+because it would make every MCP client depend on a web password: without one, remote
+web requests are refused.
 
 ## References
 
