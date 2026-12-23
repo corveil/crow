@@ -47,6 +47,10 @@ public struct ScorecardDTO: Codable, Sendable, Equatable {
     /// does). Its keys are snake_case, as `crow get-scorecard | jq .attention`
     /// reads them. Nil from a builder that has no attention data.
     public let attention: AttentionScorecard?
+    /// PRs by review and fix rounds (crow#1912). Nil, with no key on the
+    /// wire, while the `reviews.history` trial flag is off. Its keys are
+    /// snake_case, as `crow get-review-history` prints them.
+    public let reviewHistory: ReviewHistory?
 
     // Live telemetry capture health (#745), for the header status line and the
     // empty state's "why is this empty" copy. `telemetryCapturing == false`
@@ -68,8 +72,10 @@ public struct ScorecardDTO: Codable, Sendable, Equatable {
         managerUsage: [ManagerWeeklyUsage] = [],
         managerNames: [UUID: String] = [:],
         captureStatus: TelemetryCaptureStatus? = nil,
-        attention: AttentionScorecard? = nil
+        attention: AttentionScorecard? = nil,
+        reviewHistory: ReviewHistory? = nil
     ) {
+        self.reviewHistory = reviewHistory
         self.attention = attention
         self.telemetryEnabled = telemetryEnabled
         self.snapshotCount = snapshotCount

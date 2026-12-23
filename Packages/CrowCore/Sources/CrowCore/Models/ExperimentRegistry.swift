@@ -195,6 +195,19 @@ extension ExperimentSpec {
             + "later reverses (target 0)",
         scope: .global,
         issue: 1829)
+
+    /// The Scorecard's Review loops section (crow#1912): PRs by how many
+    /// review and fix rounds they took (``ReviewHistory``). It gates that
+    /// section only: the counts are recorded, and `crow get-review-history`
+    /// prints them, either way.
+    public static let reviewsHistory = ExperimentSpec(
+        key: "reviews.history",
+        summary: "Show a Review loops section on the Scorecard: PRs by review rounds, with fix rounds, agent turns "
+            + "and state, including PRs whose sessions are gone.",
+        owner: "dgershman",
+        metric: "Share of merged PRs that took 4 or more review rounds, before and during the trial",
+        scope: .global,
+        issue: 1912)
 }
 
 /// Every trial flag this build of Crow knows (crow#1810).
@@ -208,6 +221,7 @@ public enum ExperimentRegistry {
     public static let all: [ExperimentSpec] = [
         .threadsInbox, .threadsIdlePark, .threadsLineage, .machinesIdentity, .machinesFleet, .sessionAutonomy,
         .threadsSettle, .threadsGroups, .threadsSnooze, .threadsChildren, .machinesDispatch, .skillsCatchUp,
+        .reviewsHistory,
     ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it

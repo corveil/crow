@@ -119,6 +119,7 @@ public struct CrowCommand: ParsableCommand {
             TransitionTicket.self,
             ResyncJira.self,
             GetScorecard.self,
+            GetReviewHistory.self,
             RebuildScorecard.self,
             GetState.self,
             ListArtifacts.self,

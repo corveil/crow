@@ -91,6 +91,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow gateway set`](#crow-gateway-set) | Set a gateway's base URL and headers |
 | [`crow generate-docs`](#crow-generate-docs) | Regenerate the generated CLI reference from ArgumentParser metadata |
 | [`crow get-agent-options`](#crow-get-agent-options) | Show the model, effort and permission mode an SDK session runs with |
+| [`crow get-review-history`](#crow-get-review-history) | List PRs by review and fix rounds as JSON |
 | [`crow get-scorecard`](#crow-get-scorecard) | Print the efficiency scorecard as JSON |
 | [`crow get-session`](#crow-get-session) | Get session details |
 | [`crow get-state`](#crow-get-state) | Print the daemon's full render-state snapshot as JSON |
@@ -1692,6 +1693,18 @@ Also lists what it can change to: "models" (each with its effort levels and whet
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
+
+---
+
+## `crow get-review-history`
+
+List PRs by review and fix rounds as JSON.
+
+```
+crow get-review-history
+```
+
+Every PR Crow has counted rounds or agent turns for, most review rounds first, including PRs whose sessions are deleted. A count or state Crow has no record of is null, never 0. This is the list behind the Scorecard's Review loops section, and it prints whether or not that section's trial flag (reviews.history) is on.
 
 ---
 

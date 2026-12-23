@@ -362,5 +362,53 @@ console.log('\nAttention card, a daemon without the block:');
 render([managerWeek()]);
 check('no Attention card', q('.score-attention').length === 0);
 
+console.log('\nReview loops (crow#1912):');
+const loopPR = (over) => Object.assign({ pr_url: 'https://github.com/acme/api/pull/88', repo: 'acme/api', number: 88,
+  review_rounds: 7, fix_rounds: 5, review_turns: 9, work_turns: 14, state: 'merged', merged_at_millis: MONDAY }, over || {});
+function renderLoops(prs, summary) {
+  T.boardData.scorecard = Object.assign(payload([managerWeek()]), { reviewHistory: { prs, summary: Object.assign(
+    { reviewed_prs: prs.length, median_review_rounds: 2.5, long_loop_prs: 1, long_loop_rounds: 4 }, summary || {}) } });
+  T.selectedBoard = 'scorecard';
+  T.renderBoard();
+}
+const loopText = () => Array.from(q('.score-review-loops')).map((n) => n.textContent).join(' ');
+const loopCounts = (i) => Array.from(q('.review-loop')[i].querySelectorAll('.review-loop-count')).map((n) => n.textContent).join('|');
+
+render([managerWeek()]);
+check('flag off (no block): no section', q('.score-review-loops').length === 0 && !/Review loops/.test(board.textContent));
+
+renderLoops([loopPR(), loopPR({ pr_url: 'https://github.com/acme/api/pull/9', number: 9, review_rounds: 1,
+  fix_rounds: null, review_turns: null, work_turns: null, state: null, merged_at_millis: null })]);
+check('rows keep the daemon order', textOf('.review-loop-pr').join() === 'acme/api#88,acme/api#9');
+check('the PR is a link', q('.review-loop-pr')[0].href === 'https://github.com/acme/api/pull/88');
+check('labelled counts', loopCounts(0) === 'Review rounds 7|Fix rounds 5|Review turns 9|Work turns 14');
+check('unknown counts read –, never 0', loopCounts(1) === 'Review rounds 1|Fix rounds –|Review turns –|Work turns –');
+check('states, unknown as –', textOf('.review-loop-state').join() === 'merged,–');
+check('summary line', textOf('.review-loops-summary')[0] === 'Median 2.5 review rounds · 1 of 2 PRs took 4 or more');
+check('no tooltips', q('.score-review-loops [title]').length === 0);
+check('a short list has no Show all', q('.review-loops-more').length === 0);
+
+renderLoops([loopPR({ pr_url: 'javascript:alert(1)', repo: null, number: null })]);
+check('a non-http URL is not a link', q('a.review-loop-pr').length === 0 && q('.review-loop-pr').length === 1);
+
+renderLoops([], { reviewed_prs: 0, median_review_rounds: null, long_loop_prs: 0 });
+check('empty state', /No review rounds recorded yet/.test(loopText()) && q('.review-loop').length === 0);
+
+renderLoops([loopPR({ review_rounds: null })], { reviewed_prs: 0, median_review_rounds: null, long_loop_prs: 0 });
+check('no known rounds: no zero median', textOf('.review-loops-summary')[0] === 'No review rounds recorded yet.');
+
+renderLoops(Array.from({ length: 25 }, (_, i) => loopPR({ number: i + 1 })));
+check('a long list shows 20', q('.review-loop').length === 20);
+check('Show all names the total', q('.review-loops-more')[0].textContent === 'Show all 25');
+q('.review-loops-more')[0].click();
+check('Show all shows the rest', q('.review-loop').length === 25);
+q('.review-loops-more')[0].click();
+check('Show fewer folds it again', q('.review-loop').length === 20);
+
+T.boardData.scorecard = Object.assign(payload([]), { reviewHistory: { prs: [loopPR()], summary: {
+  reviewed_prs: 1, median_review_rounds: 7, long_loop_prs: 1, long_loop_rounds: 4 } } });
+T.renderBoard();
+check('shows under the no-telemetry empty state', q('.score-empty-msg').length === 1 && q('.review-loop').length === 1);
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

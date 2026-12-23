@@ -2801,6 +2801,39 @@ crow get-scorecard | jq '.attention.weeks[-1]'
 | `baseline` | The median of each rate over the prior four weeks that had merges, with `weeks_available` (0 to 4) |
 | `coverage` | What is measured: SDK sessions only |
 
+While the `reviews.history` [trial flag](trial-flags.md) is on, the result also has `reviewHistory`: what `crow get-review-history` prints, for the Scorecard's **Review loops** section.
+
+### `crow get-review-history`
+
+List PRs by how many review and fix rounds they took, most review rounds first (crow#1912).
+
+```bash
+crow get-review-history | jq '.summary'
+# → {"reviewed_prs": 100, "median_review_rounds": 2, "long_loop_prs": 31, "long_loop_rounds": 4}
+crow get-review-history | jq '.prs[0]'
+# → {"pr_url": "https://github.com/acme/api/pull/88", "repo": "acme/api", "number": 88, "review_rounds": 7,
+#    "fix_rounds": 5, "review_turns": 9, "work_turns": 14, "state": "merged", "merged_at_millis": 1797206400000}
+```
+
+Takes no flags, and prints the list whether or not the `reviews.history` trial flag is on: the flag only shows it on the Scorecard. PRs stay listed after their sessions are deleted.
+
+| Key | Meaning |
+| --- | ------- |
+| `summary.reviewed_prs` | PRs with a recorded review round count. The rest of the summary is over these |
+| `summary.median_review_rounds` | Their median, `null` when there are none |
+| `summary.long_loop_prs` | How many of them took `long_loop_rounds` (4) or more |
+| `prs[].review_rounds` | Review rounds Crow started on the PR |
+| `prs[].fix_rounds` | Failing verdicts (change requests, failed self-reviews) Crow prompted a session to fix |
+| `prs[].review_turns`, `work_turns` | Agent turns on each side. Only [SDK runtime](agent-runtime.md) sessions report them |
+| `prs[].state` | `open`, `merged` or `closed`, as Crow last saw it |
+| `prs[].merged_at_millis` | When Crow first saw it merged |
+
+`null` means Crow has no record, never zero. State is often `null` for a PR with no session left: Crow keeps it only for PRs whose commits it read `Crow-Session:` trailers from. The `reviews.history` trial's metric, over the merged PRs whose state is known:
+
+```bash
+crow get-review-history | jq '[.prs[] | select(.state == "merged" and .review_rounds != null)]
+  | {merged: length, long: map(select(.review_rounds >= 4)) | length}'
+```
 
 ### `crow rebuild-scorecard`
 

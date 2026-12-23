@@ -26,6 +26,26 @@ public struct GetScorecard: ParsableCommand {
     }
 }
 
+public struct GetReviewHistory: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "get-review-history",
+        abstract: "List PRs by review and fix rounds as JSON",
+        discussion: """
+        Every PR Crow has counted rounds or agent turns for, most review rounds \
+        first, including PRs whose sessions are deleted. A count or state Crow \
+        has no record of is null, never 0. This is the list behind the \
+        Scorecard's Review loops section, and it prints whether or not that \
+        section's trial flag (reviews.history) is on.
+        """
+    )
+
+    public init() {}
+
+    public func run() throws {
+        printJSON(try rpc("get-review-history"))
+    }
+}
+
 public struct RebuildScorecard: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "rebuild-scorecard",

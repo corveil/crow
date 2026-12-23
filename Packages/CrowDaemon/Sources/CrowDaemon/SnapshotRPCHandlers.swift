@@ -92,10 +92,10 @@ func makeSnapshotHandlers(
                     now: now,
                     calendar: .current
                 )
-                let telemetryEnabled = ConfigStore.loadConfig(devRoot: devRoot)?.telemetry.enabled ?? false
+                let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
                 return ScorecardDTO(
                     model,
-                    telemetryEnabled: telemetryEnabled,
+                    telemetryEnabled: config.telemetry.enabled,
                     snapshotCount: appState.analyticsSnapshots.count,
                     // Manager rollups ride alongside the model rather than
                     // through it (#767) — see `ScorecardDTO.managerWeeks`.
@@ -107,7 +107,10 @@ func makeSnapshotHandlers(
                         appState.managerSessions.map { ($0.id, $0.name) },
                         uniquingKeysWith: { first, _ in first }),
                     captureStatus: appState.telemetryCaptureStatus,
-                    attention: attention
+                    attention: attention,
+                    // The Review loops section (crow#1912), a trial.
+                    reviewHistory: ExperimentFlags.isOn(.reviewsHistory, in: config)
+                        ? reviewHistory(from: appState, stored: store.data) : nil
                 )
             }
             do {
@@ -120,6 +123,16 @@ func makeSnapshotHandlers(
             } catch {
                 throw DaemonRPCError.applicationError("Failed to encode scorecard: \(error)")
             }
+        },
+
+        // PRs by review and fix rounds (crow#1912): what the Scorecard's Review
+        // loops section shows, whether or not its trial flag is on.
+        "get-review-history": { _ in
+            let history = await MainActor.run { reviewHistory(from: appState, stored: store.data) }
+            guard case .object(let dict) = try JSONValue(encoding: history) else {
+                throw DaemonRPCError.applicationError("review history did not encode to an object")
+            }
+            return dict
         },
 
         // Manual scorecard rebuild (#745, #767) — backs the web Rebuild button,
@@ -364,6 +377,24 @@ struct LiveSessionSnapshot: Sendable {
     /// (crow#1911). Nil when none is recorded. Sent whatever debug mode says;
     /// only the badge that draws it is gated.
     var prRounds: PRRoundSummary? = nil
+}
+
+/// Every PR's rounds and turns (crow#1912), from the store's per-PR records.
+/// Sessions that still link a PR add its live state, and a round ledger that
+/// only their link holds.
+@MainActor
+func reviewHistory(from appState: AppState, stored: StoreData) -> ReviewHistory {
+    var ledgers = stored.reviewRounds ?? [:]
+    var live: [String: PRStatus] = [:]
+    for session in appState.sessions {
+        guard let link = appState.links(for: session.id).first(where: { $0.linkType == .pr }) else { continue }
+        if ledgers[link.url] == nil, let ledger = link.reviewRounds { ledgers[link.url] = ledger }
+        // Sessions on one PR can lag each other: keep a finished state.
+        if let status = appState.prStatus[session.id], live[link.url]?.isOpen ?? true { live[link.url] = status }
+    }
+    return ReviewHistory(
+        history: stored.prRoundHistory ?? [:], ledgers: ledgers,
+        attributions: appState.prAttributions, live: live)
 }
 
 /// Walk `appState.sessions` and copy every field the live payload needs.

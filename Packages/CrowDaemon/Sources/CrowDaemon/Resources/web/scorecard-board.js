@@ -125,6 +125,7 @@ function renderScorecard(root) {
     // The Attention card needs no telemetry (crow#1812): it is built from PR
     // attributions and the sessions' attention records, so it shows here too.
     if (data.attention) root.appendChild(attentionCardEl(data.attention, data));
+    if (data.reviewHistory) root.appendChild(reviewLoopsCardEl(data.reviewHistory));
     return;
   }
 
@@ -138,6 +139,8 @@ function renderScorecard(root) {
   wrap.appendChild(baselineCardEl(data));
   // Tolerates a daemon predating crow#1812, whose `get-scorecard` has no such block.
   if (data.attention) wrap.appendChild(attentionCardEl(data.attention, data));
+  // Sent only while the reviews.history trial flag is on (crow#1912).
+  if (data.reviewHistory) wrap.appendChild(reviewLoopsCardEl(data.reviewHistory));
   wrap.appendChild(displayedStatsEl(data.currentWeek));
   if (manager.length) wrap.appendChild(managerUsageEl(manager));
   if (data.priorWeeks.length) wrap.appendChild(priorWeeksEl(data.priorWeeks));
@@ -364,6 +367,66 @@ function attentionCardEl(att, data) {
   const card = scoreCard(body);
   card.classList.add('score-attention');
   return card;
+}
+
+// ===== Review loops (crow#1912, trial flag reviews.history) =====
+// PRs by review rounds, as crowd's `ReviewHistory` sorts them (snake_case
+// keys, as `crow get-review-history` prints them). A null is "not recorded"
+// and reads "–", never 0. Every number has a visible label: a phone never
+// shows a tooltip.
+const REVIEW_LOOPS_SHOWN = 20;
+let reviewLoopsShowAll = false;
+
+function orDash(n) { return n == null ? '–' : String(n); }
+
+function reviewLoopsCardEl(history) {
+  const prs = history.prs || [];
+  const s = history.summary || {};
+  const body = [scoreLabel('Review loops')];
+  if (!prs.length) {
+    body.push(el('div', 'score-muted', 'No review rounds recorded yet. A PR shows here once Crow starts a review on it.'));
+  } else {
+    const n = s.reviewed_prs || 0;
+    body.push(el('div', 'review-loops-summary', n
+      ? 'Median ' + fmtTouches(s.median_review_rounds) + ' review round' + (s.median_review_rounds === 1 ? '' : 's') +
+        ' · ' + s.long_loop_prs + ' of ' + n + ' PR' + (n === 1 ? '' : 's') + ' took ' + s.long_loop_rounds + ' or more'
+      : 'No review rounds recorded yet.'));
+    const list = el('div', 'review-loops');
+    for (const pr of reviewLoopsShowAll ? prs : prs.slice(0, REVIEW_LOOPS_SHOWN)) list.appendChild(reviewLoopRowEl(pr));
+    body.push(list);
+    if (prs.length > REVIEW_LOOPS_SHOWN) {
+      const more = el('button', 'action-btn review-loops-more',
+        reviewLoopsShowAll ? 'Show fewer' : 'Show all ' + prs.length);
+      more.onclick = () => { reviewLoopsShowAll = !reviewLoopsShowAll; renderBoard(); };
+      body.push(more);
+    }
+    body.push(el('div', 'score-muted', '– means not recorded. Turns are counted for SDK sessions only.'));
+  }
+  const card = scoreCard(body);
+  card.classList.add('score-review-loops');
+  return card;
+}
+
+function reviewLoopRowEl(pr) {
+  const row = el('div', 'review-loop');
+  const head = el('div', 'review-loop-head');
+  const name = pr.repo && pr.number != null ? pr.repo + '#' + pr.number : pr.pr_url;
+  // Only an http(s) URL becomes a link, as in linkChip.
+  const safe = /^https?:\/\//i.test(pr.pr_url || '');
+  const link = el(safe ? 'a' : 'span', 'review-loop-pr', name);
+  if (safe) { link.href = pr.pr_url; link.target = '_blank'; link.rel = 'noopener'; }
+  head.appendChild(link);
+  head.appendChild(el('span', 'review-loop-state', pr.state || '–'));
+  row.appendChild(head);
+  const counts = el('div', 'review-loop-counts');
+  for (const [label, value] of [['Review rounds', pr.review_rounds], ['Fix rounds', pr.fix_rounds],
+    ['Review turns', pr.review_turns], ['Work turns', pr.work_turns]]) {
+    const item = el('span', 'review-loop-count', label + ' ');
+    item.appendChild(el('b', null, orDash(value)));
+    counts.appendChild(item);
+  }
+  row.appendChild(counts);
+  return row;
 }
 
 function displayedStatsEl(week) {

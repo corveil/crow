@@ -121,6 +121,7 @@ SUBCOMMANDS:
   transition-ticket       Transition a session's ticket to a pipeline status
   resync-jira             Re-sync Jira ticket statuses from Crow session state
   get-scorecard           Print the efficiency scorecard as JSON
+  get-review-history      List PRs by review and fix rounds as JSON
   rebuild-scorecard       Backfill analytics snapshots and recompute the
                           scorecard
   get-state               Print the daemon's full render-state snapshot as JSON
