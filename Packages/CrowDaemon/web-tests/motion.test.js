@@ -97,8 +97,9 @@ console.log('\nThe rules cover elements and pseudo-elements this sample does not
   const style = doc.querySelector('style');
   style.textContent = read('app.css');
   const blocks = Array.from(style.sheet.cssRules).filter((r) => r.media);
+  // jsdom 31 serializes `*::before` as `::before`; 24 keeps the star.
   const has = (query, prop) => blocks.some((b) => b.media.mediaText.split(',').some((q) => q.trim() === query)
-    && Array.from(b.cssRules).some((r) => r.selectorText.replace(/\s/g, '') === '*,*::before,*::after'
+    && Array.from(b.cssRules).some((r) => r.selectorText.replace(/\s|\*(?=::)/g, '') === '*,::before,::after'
       && r.style.getPropertyValue(prop) === 'none' && r.style.getPropertyPriority(prop) === 'important'));
   check('animations off on touch', has(TOUCH[0], 'animation'));
   check('animations off with reduced motion', has(REDUCED[0], 'animation'));
