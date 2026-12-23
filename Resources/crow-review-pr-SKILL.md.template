@@ -21,7 +21,7 @@ All `gh` and `git` commands require `dangerouslyDisableSandbox: true` because th
 `$ARGUMENTS` is the raw argument string. **Parse it — never paste it whole into a command.** A Crow review session passes just the PR reference, but a manual `/crow-review-pr` invocation may append flags (`/crow-review-pr 2437 --no-post`), and pasting the whole string makes step 1 `gh pr checkout 2437 --no-post` fail on an unknown flag.
 
 - **PR reference** (required) — the first URL or number token in `$ARGUMENTS` (e.g. `2437` or `https://github.com/org/repo/pull/2437`). Every command below writes it as `$PR`; set `PR` to it in Step 0 and pass `"$PR"` to `gh`/`git`, never the raw `$ARGUMENTS`.
-- **`--no-post`** / **`--dry-run`** (optional) — render the review to stdout and **skip Step 5** (do not post). Use it when you are the PR author in a repo no workspace opts into self-review (GitHub rejects a verdict on your own PR; see **Self-review check** in Step 1), when iterating on this skill, or when you want to read the findings before deciding to post. Sets `POST=false`; otherwise `POST=true`.
+- **`--no-post`** / **`--dry-run`** (optional) — render the review to stdout and **skip Step 5** (do not post). It is a person's choice: to review their own PR in a repo where self-review is off (GitHub rejects a verdict on your own PR), to iterate on this skill, or to read the findings before deciding to post. Never add it yourself to get past the **Self-review check** in Step 1. Sets `POST=false`; otherwise `POST=true`.
 - **`--round N/M`**, **`--diff D`**, **`--baseline L@R`**, **`--growth-stop`** (optional) — what Crow tells a review round about itself when it starts one (crow#1816). `--round 2/3` is round 2 of a budget of 3; `--round 2` is round 2 in a repo with no round budget. `--diff 190` is the PR's diff size now in changed lines. `--baseline 120@1` is the size the growth stop measures from, 120 lines in round 1. `--growth-stop` means the diff has grown past the stop since then. Crow measures and decides all of them; you only read them. See **Step 2b**.
 
 ## Activation
@@ -68,7 +68,7 @@ If any of those paths appear in the PR's changed-files list, inspect them with `
 
 #### Self-review check (CROW-1766)
 
-GitHub refuses `--approve` and `--request-changes` from a PR's own author. For a repo a workspace opts in (`crow workspace edit --self-review-repo`), a review of a PR the `gh` viewer wrote posts its body as a comment review instead, and records the verdict as the `crow/review` commit status on the commit the review read. Find out now, before you read any code. Skip this check when `POST=false`: a dry run posts nothing, so it must not set a status either.
+GitHub refuses `--approve` and `--request-changes` from a PR's own author. In a repo where the operator turned self-review on, a review of a PR the `gh` viewer wrote posts its body as a comment review instead, and records the verdict as the `crow/review` commit status on the commit the review read. Find out now, before you read any code. Skip this check when `POST=false`: a dry run posts nothing, so it must not set a status either.
 
 Each of these is its own Bash call. Print the PR's URL, then the commit you are about to read:
 
@@ -87,7 +87,8 @@ crow review self-start --pr "<PR URL>" --head-sha "<HEAD_SHA>"
 ```
 
 - It prints `"self_review" : true`: set `SELF_REVIEW=true`. Crow has set `crow/review` to `pending` on `HEAD_SHA`. Step 5 posts through the self-review path, with this same `HEAD_SHA`, even if the author pushes during the review: the verdict belongs to the commit you read.
-- It prints `"self_review" : false`: set `SELF_REVIEW=false` and review as usual. Its `reason` says why (someone else wrote the PR, or no workspace opts the repo in). If you are the PR's author and the repo isn't opted in, a verdict can't post: render the review to stdout as `--no-post` does, and pass on the reason, which names the opt-in command.
+- It prints `"self_review" : false` and `"own_pr" : false`: someone else wrote the PR. Set `SELF_REVIEW=false` and review as usual.
+- It prints `"own_pr" : true`: you wrote this PR, and self-review is off for its repo. **Stop the review here** (crow#1916). Read no code, print no review and post nothing. Tell the operator `Review stopped: <the reason it printed>`. Whether to turn self-review on is their decision: don't change the setting, and don't start the review another way.
 - It exits non-zero: stop the review and tell the operator `Review stopped: crow review self-start failed: <the error it printed>`.
 
 ### Step 2: Gather PR Information
@@ -106,13 +107,14 @@ A workspace can turn on a round budget; it is off by default. With it off, `ROUN
 
 With it on, Crow starts at most **3** review rounds on a PR by itself, unless the workspace sets another number; `ROUND_BUDGET` is always the one in force. Past the budget it starts no automatic round (and refuses an agent's MCP `start_review`), says so once in a comment on the PR, and leaves `crow/review` unset: hitting the limit is never an approval. A round the operator starts by hand still runs, so `ROUND` can be larger than `ROUND_BUDGET`; review such a round as usual.
 
-Crow also measures the PR's diff each round, as lines added plus lines deleted against the merge-base with the base branch (what `git diff --shortstat "origin/<baseRefName>...HEAD"` counts), and keeps the size from the first round it measured as the baseline. A round the operator starts by hand replaces the baseline with its own size: starting it accepts the change as it is now, so that round never gets the growth stop. When the diff has grown more than **25%** and by at least **40** lines since then, the review loop is growing the change instead of closing it, and Crow passes `--growth-stop`. Don't measure or recompute any of it, and don't read sizes from the PR body: Crow's numbers are the ones that count.
+Crow also measures the PR's diff each round, as lines added plus lines deleted against the merge-base with the base branch (what `git diff --shortstat "origin/<baseRefName>...HEAD"` counts), and keeps the size from the first round it measured as the baseline. A round the operator starts by hand, on the Crow that reviews the PR, replaces the baseline with its own size: starting it accepts the change as it is now, so that round never gets the growth stop. When the diff has grown more than **25%** and by at least **40** lines since then, the review loop is growing the change instead of closing it, and Crow passes `--growth-stop`. Don't measure or recompute any of it, and don't read sizes from the PR body: Crow's numbers are the ones that count.
 
 **Growth stop** (`GROWTH_STOP=true`):
 
 - Review the diff as usual and grade every finding as usual.
 - The recommendation is **Request Changes** whatever the grades: a growth stop is not an approval. Write the line as `**Recommendation:** Request Changes — growth stop; driven by [N Red, M Yellow, K Green] findings.`
-- List it under **Needs a human**: `Diff grew from <lines in BASELINE> changed lines in round <round in BASELINE> to <DIFF> — a person decides whether this is still the change the PR set out to make. Starting the next round by hand with `crow start-review --url <PR>` accepts this size as the new baseline.`
+- List it under **Needs a human**: `Diff grew from <lines in BASELINE> changed lines in round <round in BASELINE> to <DIFF> — a person decides whether this is still the change the PR set out to make. Only the reviewer can accept this size, on their own Crow.`
+- Don't start another round to clear the stop, and don't tell the author's agent to. The baseline lives on the reviewer's Crow, so a round anywhere else can't clear it.
 
 **No baseline.** When `ROUND` is 2 or more, the growth stop may not have been checked this round. Say which in the body, above the recommendation. It is not "no growth".
 

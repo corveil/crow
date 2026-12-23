@@ -27,6 +27,15 @@ public enum SessionLineage {
         return caller
     }
 
+    /// Whether `caller` is a work, review or job session: an agent acting on
+    /// its own task, not the operator (crow#1916). A Manager session acts for
+    /// the operator. No caller, or one that names no session in `sessions`,
+    /// reads as the operator's own terminal. Doesn't depend on the trial flag.
+    public static func isAgentSession(_ caller: UUID?, sessions: [Session]) -> Bool {
+        guard let caller, let session = sessions.first(where: { $0.id == caller }) else { return false }
+        return !session.isManager
+    }
+
     /// Whether the trial is on: whether crowd records parents and log sync
     /// sends the lineage hints.
     public static func isOn(_ config: AppConfig) -> Bool {

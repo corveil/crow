@@ -254,7 +254,7 @@ extension ReviewSessionController {
         do {
             try await backend.commentOnPR(
                 prURL: prURL,
-                body: ReviewRoundBudget.spentComment(prURL: prURL, started: started, budget: budget))
+                body: ReviewRoundBudget.spentComment(started: started, budget: budget))
         } catch {
             CrowLog.automation(
                 "[ReviewBudget] \(prURL) comment failed, trying again in "

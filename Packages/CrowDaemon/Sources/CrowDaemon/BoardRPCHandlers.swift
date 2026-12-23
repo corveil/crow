@@ -209,21 +209,34 @@ func makeBoardHandlers(
             // `from_session` from `crow start-review`. Resolved now, so it
             // names a session that exists when the review is asked for.
             let caller = EngineMCPGuard.lineageCaller(origin: origin, params: params)
-            let parent = await MainActor.run {
-                SessionLineage.parent(of: caller, sessions: appState.sessions, config: config)
+            // Who asked decides what the round may do (crow#1916): a work,
+            // review or job session's agent is not the operator, so the budget
+            // binds it and the growth baseline stays where it is.
+            let (parent, kickoffOrigin) = await MainActor.run {
+                (SessionLineage.parent(of: caller, sessions: appState.sessions, config: config),
+                 ReviewKickoffOrigin.forCaller(caller, sessions: appState.sessions))
             }
+            // The serializer hands back only the id, so the reason a kickoff
+            // started nothing rides beside it (crow#1863).
+            let failure = KickoffFailureBox()
             // MCP `start_review` (CROW-1563): only a tracked GitHub pull
             // request, by its canonical URL. See `EngineMCPGuard.startReview`.
             // An agent asking is not the operator: the review round budget
             // binds it (crow#1816).
             if let origin {
                 return try await EngineMCPGuard.startReview(
-                    origin: origin, params: params, config: config, limiter: .shared
+                    origin: origin, params: params, config: config, limiter: .shared,
+                    refusal: { failure.value }
                 ) { url in
                     let task = await reviewSerializer.enqueue(url: url) {
-                        await sessionService.createReviewSession(
+                        switch await sessionService.startReviewSession(
                             prURL: url, selectAfterCreate: false, runtime: runtime, origin: .mcp,
-                            parentSessionID: parent)
+                            parentSessionID: parent) {
+                        case .success(let id): return id
+                        case .failure(let reason):
+                            if reason.isSelfReviewRefusal { failure.set(reason) }
+                            return nil
+                        }
                     }
                     return await task.value
                 }
@@ -231,12 +244,10 @@ func makeBoardHandlers(
             guard let url = params["url"]?.stringValue, !url.isEmpty else {
                 throw DaemonRPCError.invalidParams("url required")
             }
-            // The serializer hands back only the id, so the reason a kickoff
-            // started nothing rides beside it (crow#1863).
-            let failure = KickoffFailureBox()
             let task = await reviewSerializer.enqueue(url: url) {
                 switch await sessionService.startReviewSession(
-                    prURL: url, selectAfterCreate: false, runtime: runtime, parentSessionID: parent) {
+                    prURL: url, selectAfterCreate: false, runtime: runtime, origin: kickoffOrigin,
+                    parentSessionID: parent) {
                 case .success(let id): return id
                 case .failure(let reason):
                     failure.set(reason)

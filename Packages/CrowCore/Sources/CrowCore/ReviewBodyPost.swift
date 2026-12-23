@@ -405,13 +405,20 @@ public enum ReviewBodyPost {
     public enum NotSelfReview: Equatable, Sendable {
         /// No workspace's `selfReviewRepos` matches the PR's repo.
         case notOptedIn(repo: String)
+        /// The `gh` viewer wrote the PR, and no workspace's `selfReviewRepos`
+        /// matches its repo: this review must not go on (crow#1916).
+        case ownPRNotOptedIn(repo: String)
         /// The `gh` viewer didn't write the PR.
         case notAuthor(author: String, viewer: String)
 
+        /// Agents read this, so it names no command that turns self-review on:
+        /// that is the operator's decision (crow#1916).
         public var reason: String {
             switch self {
             case .notOptedIn(let repo):
-                return "no workspace opts \(repo) into self-review (crow workspace edit --workspace <name> --self-review-repo \(repo))"
+                return "self-review is off for \(repo)"
+            case .ownPRNotOptedIn(let repo):
+                return "you wrote this PR, and self-review is off for \(repo)"
             case .notAuthor(let author, let viewer):
                 return "the PR was written by \(author), not by the gh viewer \(viewer); a self-review is only for your own PRs"
             }
@@ -434,15 +441,22 @@ public enum ReviewBodyPost {
         guard selfReviewOptedIn(repoSlug: target.repoSlug, patterns: selfReviewRepos) else {
             return .failure(NotSelfReviewError(.notOptedIn(repo: target.repoSlug)))
         }
-        let viewer = try ghLine(gh, ["api", "--hostname", target.host, "user", "--jq", ".login"],
-                                what: "the gh viewer's login")
-        let author = try ghLine(gh, ["pr", "view", target.url, "--json", "author", "--jq", ".author.login"],
-                                what: "the PR's author")
+        let (viewer, author) = try viewerAndAuthor(target: target, gh: gh)
         // GitHub logins are case-insensitive.
         guard viewer.lowercased() == author.lowercased() else {
             return .failure(NotSelfReviewError(.notAuthor(author: author, viewer: viewer)))
         }
         return .success(SelfReviewIdentity(viewer: viewer, author: author))
+    }
+
+    /// The `gh` viewer's login and the PR's author. Throws a ``Refusal`` when
+    /// `gh` can't answer.
+    private static func viewerAndAuthor(target: Target, gh: String) throws -> (viewer: String, author: String) {
+        let viewer = try ghLine(gh, ["api", "--hostname", target.host, "user", "--jq", ".login"],
+                                what: "the gh viewer's login")
+        let author = try ghLine(gh, ["pr", "view", target.url, "--json", "author", "--jq", ".author.login"],
+                                what: "the PR's author")
+        return (viewer, author)
     }
 
     /// ``NotSelfReview`` as an `Error`, for `Result`.
@@ -493,7 +507,8 @@ public enum ReviewBodyPost {
     public enum SelfReviewStart: Equatable, Sendable {
         /// `crow/review` is now `pending` on the SHA.
         case started(SelfReviewIdentity, headSHA: String)
-        /// Not a self-review; nothing was set. Post with a verdict as usual.
+        /// Not a self-review; nothing was set. Post with a verdict as usual,
+        /// except for ``NotSelfReview/ownPRNotOptedIn(repo:)``: stop there.
         case notSelfReview(NotSelfReview)
     }
 
@@ -508,7 +523,13 @@ public enum ReviewBodyPost {
         }
         switch try requireSelfReview(target: target, selfReviewRepos: selfReviewRepos, gh: gh) {
         case .failure(let not):
-            return .notSelfReview(not.why)
+            guard case .notOptedIn(let repo) = not.why else { return .notSelfReview(not.why) }
+            // Off for the repo: whose PR it is decides whether the review may
+            // go on at all (crow#1916).
+            let (viewer, author) = try viewerAndAuthor(target: target, gh: gh)
+            return .notSelfReview(
+                viewer.lowercased() == author.lowercased()
+                    ? .ownPRNotOptedIn(repo: repo) : .notAuthor(author: author, viewer: viewer))
         case .success(let identity):
             try setStatus(target: target, sha: sha, state: .pending, description: pendingDescription, gh: gh)
             return .started(identity, headSHA: sha)

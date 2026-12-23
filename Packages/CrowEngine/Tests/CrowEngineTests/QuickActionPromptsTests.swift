@@ -83,6 +83,8 @@ struct ReReviewPromptTests {
         // new head pending and posts through the self-review path.
         #expect(prompt.contains("crow review self-start --pr https://github.com/corveil/crow/pull/753 --head-sha <that SHA>"))
         #expect(prompt.contains("add `--self-review --head-sha <that SHA>`"))
+        // crow#1916: your own PR with self-review off stops the re-review.
+        #expect(prompt.contains("If it prints `\"own_pr\" : true`, self-review is off for the repo: stop"))
         // Single-line contract.
         #expect(prompt.hasSuffix("\n"))
         #expect(!prompt.dropLast().contains("\n"))

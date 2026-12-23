@@ -39,6 +39,7 @@ struct ReviewRoundBudgetTests {
         #expect(ReviewKickoffOrigin.requested.isBoundByBudget)
         #expect(ReviewKickoffOrigin.selfReview.isBoundByBudget)
         #expect(ReviewKickoffOrigin.mcp.isBoundByBudget)
+        #expect(ReviewKickoffOrigin.agent.isBoundByBudget)
         #expect(!ReviewKickoffOrigin.operator.isBoundByBudget)
     }
 
@@ -54,6 +55,22 @@ struct ReviewRoundBudgetTests {
         #expect(!ReviewKickoffOrigin.requested.resetsGrowthBaseline)
         #expect(!ReviewKickoffOrigin.selfReview.resetsGrowthBaseline)
         #expect(!ReviewKickoffOrigin.mcp.resetsGrowthBaseline)
+        #expect(!ReviewKickoffOrigin.agent.resetsGrowthBaseline)
+    }
+
+    /// crow#1916: only a work, review or job session's `start-review` is an
+    /// agent's. A Manager's, one with no session, and a stale id are the
+    /// operator's.
+    @Test func theCallerDecidesTheOrigin() {
+        let manager = Session(name: "Manager 2", kind: .manager)
+        let agents = [SessionKind.work, .review, .job].map { Session(name: "s", kind: $0) }
+        let all = agents + [manager]
+        for session in agents {
+            #expect(ReviewKickoffOrigin.forCaller(session.id, sessions: all) == .agent)
+        }
+        for caller in [manager.id, nil, UUID()] {
+            #expect(ReviewKickoffOrigin.forCaller(caller, sessions: all) == .operator)
+        }
     }
 
     // MARK: - Held (the watcher's no-fetch skip)
@@ -200,15 +217,15 @@ struct ReviewRoundBudgetTests {
     }
 
     @Test func spentCommentSaysItIsNotAnApproval() {
-        let url = "https://github.com/acme/app/pull/9"
-        let body = ReviewRoundBudget.spentComment(prURL: url, started: 3, budget: 3)
+        let body = ReviewRoundBudget.spentComment(started: 3, budget: 3)
         #expect(body.contains("budget spent"))
         #expect(body.contains("3 review rounds"))
         #expect(body.contains("**This is not an approval.**"))
         #expect(body.contains("`crow/review`"))
         // It names no label: Crow adds none.
         #expect(!body.localizedCaseInsensitiveContains("label"))
-        #expect(body.contains("crow start-review --url \(url)"))
+        #expect(body.contains("on their own Crow"))
+        #expect(!body.contains("crow start-review"), "agents read it (crow#1916)")
         #expect(body.contains("the size the growth stop measures from"))
         #expect(body.contains(ReviewRoundBudget.spentCommentMarker))
     }

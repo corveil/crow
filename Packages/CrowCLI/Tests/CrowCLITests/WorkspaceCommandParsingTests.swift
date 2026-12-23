@@ -106,6 +106,15 @@ import Testing
     #expect(params["self_review_repos"] == .array([.string("dgershman/pndr"), .string("solo/*")]))
     #expect(params["clear_self_review_repos"] == nil)
 
+    // crow#1916: inside a Crow session both verbs name it, so crowd can refuse.
+    let caller = UUID().uuidString
+    let add = try WorkspaceAdd.parse(["--name", "rm", "--self-review-repo", "a/b"])
+    let edit = try WorkspaceEdit.parse(["--workspace", "rm", "--self-review-repo", "a/b"])
+    for sent in [add.sentParams, edit.sentParams] {
+        #expect(try sent(["CROW_SESSION_ID": caller])["from_session"] == .string(caller))
+        #expect(try sent([:])["from_session"] == nil)
+    }
+
     let clear = try WorkspaceEdit.parse(["--workspace", "rm", "--clear-self-review-repos"])
     #expect(clear.fields.hasAnyField)
     let clearParams = try clear.fields.paramsJSON()

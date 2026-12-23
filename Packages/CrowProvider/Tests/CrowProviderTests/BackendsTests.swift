@@ -27,6 +27,23 @@ final class FakeShellRunner: ShellRunner, @unchecked Sendable {
 }
 
 final class BackendsTests: XCTestCase {
+    // MARK: - The viewer's login (crow#1916)
+
+    func testViewerLoginAsksThePRsOwnHost() async throws {
+        let fake = FakeShellRunner()
+        // stderr is merged in: a notice must not become part of the login.
+        fake.responses = [.success("A new release of gh is available\ncrow-viewer:octocat\n"), .success("just a notice\n")]
+        let backend = GitHubCodeBackend(shellRunner: fake)
+        let login = try await backend.viewerLogin(prURL: "https://ghe.example.com/acme/api/pull/1")
+        XCTAssertEqual(login, "octocat")
+        XCTAssertEqual(
+            fake.calls.first?.args, ["gh", "api", "--hostname", "ghe.example.com", "user", "--jq", #""crow-viewer:" + .login"#])
+        do {
+            _ = try await backend.viewerLogin(prURL: "https://github.com/acme/api/pull/1")
+            XCTFail("expected throw with no login")
+        } catch {}
+    }
+
     // MARK: - GitHubTaskBackend
 
     func testGitHubTaskBackendDeclaresCapabilities() {

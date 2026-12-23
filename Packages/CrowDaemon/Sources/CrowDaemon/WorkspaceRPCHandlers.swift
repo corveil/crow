@@ -41,6 +41,7 @@ func makeWorkspaceHandlers(
         },
         "workspace-add": { params in
             try await mapRPCError {
+                try await refuseSelfReviewChangeFromAgent(params, appState: appState)
                 guard let rawName = try WorkspaceRPC.patchString(params, "name") else {
                     throw RPCError.invalidParams("name is required")
                 }
@@ -75,6 +76,7 @@ func makeWorkspaceHandlers(
                 guard WorkspaceRPC.hasAnyField(params) else {
                     throw RPCError.invalidParams("Nothing to edit — provide at least one field")
                 }
+                try await refuseSelfReviewChangeFromAgent(params, appState: appState)
                 let force = try WorkspaceRPC.flag(params, "force")
 
                 // The rename guard needs AppState (session worktrees), which is
@@ -278,4 +280,23 @@ private func workspaceReferenceDenial(
         parts.append("\(references.jobs) job\(references.jobs == 1 ? "" : "s")")
     }
     return "\(verb) '\(name)' orphans \(parts.joined(separator: " and ")). Re-run with force to proceed anyway."
+}
+
+/// Refuse a `self_review_repos` change from a work, review or job session
+/// (crow#1916): an agent could otherwise turn on reviews of its own PR. The
+/// CLI names its `$CROW_SESSION_ID` as `from_session`; Settings, the operator's
+/// terminal and Manager sessions pass. The text names no way round it.
+private func refuseSelfReviewChangeFromAgent(
+    _ params: [String: JSONValue], appState: AppState
+) async throws {
+    guard WorkspaceRPC.changesSelfReviewRepos(params) else { return }
+    let caller = SessionLineage.callerID(params["from_session"]?.stringValue)
+    let isAgent = await MainActor.run {
+        SessionLineage.isAgentSession(caller, sessions: appState.sessions)
+    }
+    guard !isAgent else {
+        throw RPCError.applicationError(
+            "Refused: a work, review or job session can't change which repos allow self-review. "
+            + "That is the operator's choice.")
+    }
 }

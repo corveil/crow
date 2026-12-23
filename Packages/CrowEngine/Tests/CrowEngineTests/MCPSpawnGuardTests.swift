@@ -176,6 +176,18 @@ struct MCPSpawnGuardTests {
         } catch {
             #expect(error.localizedDescription.contains("Could not start a review"))
         }
+        // crow#1916: the self-review refusal reaches the caller.
+        do {
+            _ = try await EngineMCPGuard.startReview(
+                origin: Self.parsedOrigin("start_review"),
+                params: ["url": .string("https://github.com/corveil/crow/pull/1")],
+                config: Self.config, limiter: MCPRateLimiter(),
+                refusal: { ReviewKickoffFailure(reason: "self-review is off", isSelfReviewRefusal: true) }
+            ) { _ in nil }
+            Issue.record("expected a refusal")
+        } catch {
+            #expect(error.localizedDescription.contains("pull/1: self-review is off"))
+        }
     }
 
     // MARK: - create_manager
