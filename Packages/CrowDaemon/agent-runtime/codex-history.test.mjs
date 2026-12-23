@@ -270,7 +270,16 @@ test('a page after the first that fails, or comes too late, ends the read with t
   const late = await readCodexTurns({ client: slow, threadId: THREAD, pageTurns: 4, timeoutMs: 4000, clock });
   assert.equal(late.older, true);
   assert.equal(slow.sent.length, 2, 'the second page took the rest of the time');
-  assert.ok(slow.sent[1][2].timeoutMs <= 1500, 'each page gets only what is left');
+  // A request's deadline would retire Codex (codex-app-server.mjs): the read keeps its own.
+  assert.deepEqual(slow.sent.map(([, , opts]) => opts), [{ timeoutMs: null }, { timeoutMs: null }]);
+  assert.equal(clock.pendingTimers, 0, 'no timer outlives the read');
+
+  // A first page that never comes fails the read once the time is up.
+  const silentClock = fakeClock(Date.parse('2026-12-22T10:00:00.000Z'));
+  const silent = { request: () => new Promise(() => {}) };
+  const failed = readCodexTurns({ client: silent, threadId: THREAD, timeoutMs: 4000, clock: silentClock });
+  silentClock.advance(4000);
+  await assert.rejects(failed, /didn't list the thread's turns in 4 s/);
 
   const none = pagingClient(turns, { fail: () => Object.assign(new Error('thread not loaded: x'), { code: -32600 }) });
   await assert.rejects(readCodexTurns({ client: none, threadId: THREAD }), /thread not loaded/);

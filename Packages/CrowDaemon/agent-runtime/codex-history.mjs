@@ -55,6 +55,11 @@ export const HISTORY_PAGE_TURNS = 25;
 export const HISTORY_MAX_PAGES = 40;
 
 const IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const realClock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (timer) => clearTimeout(timer),
+};
 const FINAL_TURN = new Set(['completed', 'interrupted', 'failed']);
 
 function isRecord(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
@@ -255,17 +260,43 @@ export function translateCodexHistory({
 }
 
 /**
+ * What `request()` resolves to, or a rejection with `late()` once `ms` have
+ * passed on `clock`, whichever comes first.
+ */
+function withinBudget(clock, ms, request, late) {
+  return new Promise((resolve, reject) => {
+    const timer = clock.setTimeout(() => reject(late()), ms);
+    let answer;
+    try {
+      answer = request();
+    } catch (e) {
+      answer = Promise.reject(e);
+    }
+    Promise.resolve(answer).then(
+      (value) => { clock.clearTimeout(timer); resolve(value); },
+      (error) => { clock.clearTimeout(timer); reject(error); },
+    );
+  });
+}
+
+/**
  * Read `threadId`'s turns from Codex, newest first, a page of `pageTurns` at
  * a time (`thread/turns/list`, every item), until there are none left or the
  * pages hold more than `maxEvents` or `maxBytes` could show. Within
- * `timeoutMs` in all: a page that fails or doesn't come in time after the
- * first ends the read with the newer turns it has.
+ * `timeoutMs` in all, on `clock`: a first page that fails or doesn't come in
+ * time fails the read, and a later one ends it with the newer turns it has.
+ *
+ * The time limit is the read's own, never the request's: codex-app-server.mjs
+ * retires (kills) a process whose request outlives its deadline, since an
+ * unanswered request's outcome is unknown. A read changes nothing, so the
+ * pages go without a deadline and an answer that comes too late is dropped;
+ * Codex lives on to run the session (crow#1874 review).
  *
  * Returns `{turns, older}`: the turns oldest first, and whether older ones
  * weren't read.
  */
 export async function readCodexTurns({
-  client, threadId, timeoutMs = HISTORY_READ_TIMEOUT_MS, clock = { now: () => Date.now() },
+  client, threadId, timeoutMs = HISTORY_READ_TIMEOUT_MS, clock = realClock,
   maxEvents = HISTORY_MAX_EVENTS, maxBytes = HISTORY_MAX_BYTES, pageTurns = HISTORY_PAGE_TURNS, maxPages = HISTORY_MAX_PAGES,
 }) {
   const started = clock.now();
@@ -273,17 +304,18 @@ export async function readCodexTurns({
   let cursor = null;
   let events = 0;
   let bytes = 0;
+  const tooLate = () => new Error(`Codex didn't list the thread's turns in ${Math.round(timeoutMs / 1000)} s`);
   for (let page = 0; page < maxPages; page++) {
     const left = timeoutMs - (clock.now() - started);
     if (left <= 0) {
-      if (!newestFirst.length) throw new Error(`Codex didn't list the thread's turns in ${Math.round(timeoutMs / 1000)} s`);
+      if (!newestFirst.length) throw tooLate();
       return { turns: newestFirst.reverse(), older: true };
     }
     let answer;
     try {
-      answer = await client.request('thread/turns/list', {
+      answer = await withinBudget(clock, left, () => client.request('thread/turns/list', {
         threadId, cursor, limit: pageTurns, sortDirection: 'desc', itemsView: 'full',
-      }, { timeoutMs: left });
+      }, { timeoutMs: null }), tooLate);
       if (!isRecord(answer) || !Array.isArray(answer.data)) throw new Error('Codex answered thread/turns/list without its turns');
     } catch (e) {
       if (!newestFirst.length) throw e;

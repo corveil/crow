@@ -101,22 +101,29 @@ export const RESUME_REFUSALS = Object.freeze({
   provider: /change this thread's model provider|modelProviderNotConfigured|model provider \S+ is not configured/i,
 });
 
+/** `text` ending as a sentence does, so what follows it reads as the next one. */
+function asSentence(text) {
+  return !text || /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
 /**
  * The load's error for a resume Codex refused: Codex's own words, then what
  * the operator can do. Never a new thread in its place: the conversation is
- * the session's (ADR 0042, decision 3).
+ * the session's (ADR 0042, decision 3). "Try again" covers both ways a load
+ * fails: a message to an SDK session, and a switch from the terminal
+ * (`set-runtime`), which leaves the session on its terminal.
  */
 export function resumeRefusal(threadId, why) {
-  const said = oneLine(String(why || ''), 600) || 'Codex refused it';
+  const said = asSentence(oneLine(String(why || ''), 600) || 'Codex refused it');
   let next = '';
   if (RESUME_REFUSALS.activeWriter.test(said)) {
     next = ' Another Codex process has this conversation open: a codex in a terminal, the Codex app or an IDE.'
-      + ' Codex lets one process write to a conversation at a time. Quit it, then send the message again.';
+      + ' Codex lets one process write to a conversation at a time. Quit it, then try again.';
   } else if (RESUME_REFUSALS.provider.test(said)) {
     next = ' Codex resumes a conversation only under the model provider it was recorded under, and this session\'s'
       + ' gateway routing for Codex has changed since. Route the workspace\'s gateway for Codex as it was, or start a new session.';
   } else if (RESUME_REFUSALS.closing.test(said)) {
-    next = ' Codex was still closing it. Send the message again in a moment.';
+    next = ' Codex was still closing it. Try again in a moment.';
   }
   return `Codex couldn't resume conversation ${threadId}: ${said}${next}`;
 }
@@ -689,7 +696,7 @@ export function createCodexBridge(deps) {
           await step(c.request('thread/unarchive', { threadId: params.threadId }, { timeoutMs: left() }));
         } catch (e) {
           throw new Error(`Codex couldn't resume conversation ${params.threadId}: it is archived, and Codex didn't unarchive it: `
-            + `${oneLine(String((e && e.message) || e), 600)} Run codex unarchive ${params.threadId}, then send the message again.`);
+            + `${asSentence(oneLine(String((e && e.message) || e), 600))} Run codex unarchive ${params.threadId}, then try again.`);
         }
         continue;
       }

@@ -198,6 +198,8 @@ struct RuntimeSwitchControllerTests {
         /// Each Codex thread's rollout `session_meta` (crow#1874), and the
         /// provider the session's Codex runs under on either runtime.
         var codexThreads: [String: CodexRolloutMeta] = [:]
+        /// Threads Codex archived: their rollout is in `archived_sessions`.
+        var codexArchived: [String: CodexRolloutMeta] = [:]
         var codexProvider = "openai"
         /// The harness each transcript lookup asked for.
         var transcriptAgents: [AgentKind] = []
@@ -294,6 +296,7 @@ struct RuntimeSwitchControllerTests {
                 if let why = host.reviewPrepFailure { throw ReviewTerminalPrepError(why) }
             },
             codexRollout: { host.codexThreads[$0] },
+            codexArchivedRollout: { host.codexArchived[$0] },
             codexProvider: { _, _ in host.codexProvider })
         return Fixture(
             service: service, appState: appState, store: store, runtime: fake, world: world, host: host,
@@ -866,10 +869,14 @@ struct RuntimeSwitchControllerTests {
 
     /// Write `id`'s rollout under `sessionsDir`, as Codex lays it out:
     /// `YYYY/MM/DD/rollout-<ts>-<id>.jsonl`, its first line the `session_meta`.
+    /// `archived`: directly in `sessionsDir`, as Codex keeps an archived
+    /// thread's rollout in `archived_sessions` (0.171.0, probed).
     private func writeCodexRollout(
-        _ id: String, sessionsDir: String, cwd: String, provider: String, source: String = "cli"
+        _ id: String, sessionsDir: String, cwd: String, provider: String, source: String = "cli",
+        archived: Bool = false
     ) throws {
-        let day = URL(fileURLWithPath: sessionsDir).appendingPathComponent("2026/12/22", isDirectory: true)
+        let base = URL(fileURLWithPath: sessionsDir, isDirectory: true)
+        let day = archived ? base : base.appendingPathComponent("2026/12/22", isDirectory: true)
         try FileManager.default.createDirectory(at: day, withIntermediateDirectories: true)
         let meta: [String: Any] = [
             "type": "session_meta",
@@ -1016,6 +1023,97 @@ struct RuntimeSwitchControllerTests {
         }
     }
 
+    /// Move a Codex fixture's thread to `archived_sessions`, as `codex
+    /// archive` does: the transcript lookup no longer finds it.
+    private func archiveCodexThread(_ f: Fixture, cwd: String? = nil, provider: String? = nil) {
+        let worktree = f.appState.primaryWorktree(for: f.session.id)?.worktreePath
+        f.host.transcripts.remove(codexThread)
+        f.host.codexThreads[codexThread] = nil
+        f.host.codexArchived[codexThread] = CodexRolloutMeta(
+            id: codexThread, cwd: cwd ?? worktree, modelProvider: provider ?? f.host.codexProvider,
+            isSubagent: false, createdAt: nil)
+    }
+
+    /// An archived Codex thread (crow#1874): its rollout is in
+    /// `archived_sessions`, where the transcript lookup doesn't look. It moves
+    /// to the SDK, whose runner unarchives it before it resumes it
+    /// (`codex-bridge.mjs`, `resumeThread`), checked like any thread from
+    /// that rollout. Read from real files, as the live ports read them.
+    @Test func anArchivedCodexThreadMovesToTheSDK() async throws {
+        let f = fixture(runtime: .terminal, agent: .codex, conversation: codexThread, mode: nil)
+        defer { cleanUp(f) }
+        let roots = transcriptRoots(f)
+        let archivedDir = f.root.appendingPathComponent("harness-logs/codex-archived").path
+        let worktree = try #require(f.appState.primaryWorktree(for: f.session.id)?.worktreePath)
+        useRealTranscriptLookup(f, roots: roots)
+        f.service.runtimeSwitch.ports.codexRollout = { id in
+            CodexSessionThread.meta(conversationID: id, sessionsDir: roots.codexSessionsDir)
+        }
+        f.service.runtimeSwitch.ports.codexArchivedRollout = { id in
+            CodexSessionThread.archivedMeta(conversationID: id, archivedDir: archivedDir)
+        }
+        try writeCodexRollout(codexThread, sessionsDir: archivedDir, cwd: worktree, provider: "openai", archived: true)
+        let (agent, shell) = addTerminals(f, panePID: 200)
+        f.host.paneCommands?[agent.id] = "codex"
+        f.world.add(200, exitsAt: 0.2)
+
+        let result = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+
+        #expect(result == RuntimeSwitchResult(
+            sessionID: f.session.id, runtime: .sdk, conversationID: codexThread, changed: true))
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(f.current.harnessConversationID == codexThread)
+        #expect(f.runtime.recorded == ["start"])
+        #expect(f.terminals.map(\.id) == [shell.id])
+
+        // An archived thread under another provider, or from another folder,
+        // is refused as any thread is, before anything stops.
+        for (cwd, provider, expected) in [
+            (nil as String?, "crow-corveil", RuntimeSwitchError.codexProviderMismatch(
+                name: "switchy", conversationID: codexThread, recorded: "crow-corveil", current: "openai")),
+            ("/elsewhere", nil as String?, RuntimeSwitchError.codexThreadUnresumable(
+                name: "switchy", conversationID: codexThread, why: "recorded for another cwd")),
+        ] {
+            let refused = fixture(runtime: .terminal, agent: .codex, conversation: codexThread, mode: nil)
+            defer { cleanUp(refused) }
+            archiveCodexThread(refused, cwd: cwd, provider: provider)
+            let (tui, _) = addTerminals(refused, panePID: 300)
+            refused.world.add(300, exitsAt: nil)
+            await #expect(throws: expected) {
+                try await refused.service.setRuntime(sessionID: refused.session.id, to: .sdk)
+            }
+            #expect(refused.host.destroyed.isEmpty, "the TUI keeps running")
+            #expect(refused.terminals.contains { $0.id == tui.id })
+            #expect(refused.runtime.recorded.isEmpty)
+        }
+    }
+
+    /// To the terminal, an archived thread is refused with what to run: the
+    /// terminal restart (`CodexSessionThread.resumeID`) reads only `sessions`
+    /// and would start another thread in its place.
+    @Test func anArchivedCodexThreadIsRefusedForTheTerminalWithWhatToRun() async throws {
+        let f = fixture(runtime: .sdk, agent: .codex, conversation: codexThread)
+        defer { cleanUp(f) }
+        archiveCodexThread(f)
+        let expected = RuntimeSwitchError.codexThreadArchived(name: "switchy", conversationID: codexThread)
+        await #expect(throws: expected) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        }
+        #expect(f.runtime.recorded.isEmpty, "the runner still runs")
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(f.managed.isEmpty)
+        let message = try #require(expected.errorDescription)
+        #expect(message.contains("is archived"))
+        #expect(message.contains("Nothing changed."))
+        #expect(message.contains("Run codex unarchive \(codexThread), then switch again."))
+
+        // With no rollout in either folder, it is the missing transcript.
+        f.host.codexArchived = [:]
+        await #expect(throws: RuntimeSwitchError.noTranscript(name: "switchy", conversationID: codexThread)) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        }
+    }
+
     /// Only Codex work sessions switch: reviews, Managers and jobs are
     /// crow#1875's.
     @Test func aCodexReviewOrManagerIsRefused() async throws {
@@ -1079,6 +1177,43 @@ struct RuntimeSwitchControllerTests {
         let notice = try #require(moved.host.problems.first?.1)
         #expect(notice.contains("recorded under the model provider 'openai'"))
         #expect(notice.contains("crow relaunch-agent --session \(moved.session.id.uuidString)"))
+
+        // So does one Codex archived, or one recorded in another folder, a
+        // subagent's or unreadable: each with why and what to run.
+        let unreadable: (Fixture) -> Void = { $0.host.codexThreads[self.codexThread] = nil }
+        let elsewhere: (Fixture) -> Void = {
+            $0.host.codexThreads[self.codexThread] = CodexRolloutMeta(
+                id: self.codexThread, cwd: "/elsewhere", modelProvider: "openai", isSubagent: false, createdAt: nil)
+        }
+        let cases: [((Fixture) -> Void, [String])] = [
+            ({ self.archiveCodexThread($0) }, ["Codex has archived its conversation", "Run codex unarchive \(codexThread), then crow relaunch-agent"]),
+            (elsewhere, ["can't resume its conversation \(codexThread) (recorded for another cwd)", "to start its agent on a new conversation"]),
+            (unreadable, ["(its rollout has no session_meta line Crow can read)"]),
+        ]
+        for (setUp, says) in cases {
+            let other = fixture(runtime: .sdk, agent: .codex, conversation: codexThread)
+            defer { cleanUp(other) }
+            other.host.flag = false
+            setUp(other)
+            await other.service.reconcileSDKRuntimeFlag()
+            #expect(other.current.agentRuntime == .terminal)
+            #expect(other.managed.isEmpty, "no terminal to start another thread in")
+            #expect(other.runtime.recorded.contains("stop flipped"))
+            #expect(other.host.problems.count == 1)
+            let body = try #require(other.host.problems.first?.1)
+            for text in says { #expect(body.contains(text), "\(body)") }
+            #expect(body.contains("crow relaunch-agent --session \(other.session.id.uuidString)"))
+        }
+
+        // A session with no rollout anywhere has nothing to bring back: it
+        // moves stopped, as a Claude session with no transcript does.
+        let gone = fixture(runtime: .sdk, agent: .codex, conversation: codexThread)
+        defer { cleanUp(gone) }
+        gone.host.flag = false
+        gone.host.transcripts = []
+        await gone.service.reconcileSDKRuntimeFlag()
+        #expect(gone.current.agentRuntime == .terminal)
+        #expect(gone.host.problems.isEmpty)
     }
 
     /// The pill follows `runtimeSwitchable` (crow#1873): Codex work sessions

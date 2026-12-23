@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
+import { PassThrough } from 'node:stream';
 import {
   BRIEF_ENTRY_MAX_BYTES, CLOSING_WAIT_MS, CODEX_MODE_POLICIES, GATEWAY_KEY_ENV, GATEWAY_SESSION_ENV, GATEWAY_VERSION_ENV, LOAD_TIMEOUT_MS, RETIRED_EXIT_WAIT_MS,
   briefEntries, codexSandboxPolicy, codexStartProblem, codexThreadConfig, codexUserInput, createCodexBridge, enabledProjectLayers,
@@ -17,7 +18,8 @@ import {
   PROGRESS_FLUSH_MS, createCodexTranslator, fileChangeOf, unifiedDiffHunks, usageDelta,
 } from './codex-events.mjs';
 import { MAX_TOOL_PROGRESS_CHARS } from './runtime-events.mjs';
-import { RPC_ERRORS } from './codex-app-server.mjs';
+import { RPC_ERRORS, createCodexAppServerClient } from './codex-app-server.mjs';
+import { HISTORY_READ_TIMEOUT_MS } from './codex-history.mjs';
 import { REQUEST_COMMAND_MAX, describeCodexRequest, formContent, formQuestions, permissionsAsked } from './codex-requests.mjs';
 import { CODEX_QUESTION_BRIEF, codexBrief } from './question-brief.mjs';
 import { createRunner } from './runner-core.mjs';
@@ -1157,7 +1159,7 @@ test('an archived thread is unarchived, then resumed', async () => {
   const refused = makeBridge({ options: { resume: THREAD }, answers: {
     'thread/resume': refuseOnce(ARCHIVED), 'thread/unarchive': () => { throw new Error('permission denied'); },
   } });
-  await assert.rejects(refused.bridge.load(), new RegExp(`it is archived, and Codex didn't unarchive it: permission denied Run codex unarchive ${THREAD}, then send the message again`));
+  await assert.rejects(refused.bridge.load(), new RegExp(`it is archived, and Codex didn't unarchive it: permission denied\\. Run codex unarchive ${THREAD}, then try again\\.$`));
 });
 
 test('a thread Codex is still closing is resumed once it has closed, or after CLOSING_WAIT_MS', async () => {
@@ -1185,15 +1187,15 @@ test('a thread Codex is still closing is resumed once it has closed, or after CL
   const failing = still.bridge.load();
   await flush();
   still.codex.last.notify('thread/closed', {});
-  await assert.rejects(failing, /Codex was still closing it\. Send the message again in a moment\./);
+  await assert.rejects(failing, /Codex was still closing it\. Try again in a moment\./);
 });
 
 test('another writer and a changed provider fail the load with what to do', async () => {
   const writer = makeBridge({ options: { resume: THREAD }, answers: { 'thread/resume': () => { throw Object.assign(new Error(WRITER), { code: -32600 }); } } });
   await assert.rejects(writer.bridge.load(), (e) => {
-    assert.match(e.message, new RegExp(`^Codex couldn't resume conversation ${THREAD}: thread ${THREAD} already has an active writer`));
+    assert.match(e.message, new RegExp(`^Codex couldn't resume conversation ${THREAD}: thread ${THREAD} already has an active writer\\. Another Codex process`));
     assert.match(e.message, /a codex in a terminal, the Codex app or an IDE/);
-    assert.match(e.message, /Quit it, then send the message again\.$/);
+    assert.match(e.message, /Quit it, then try again\.$/);
     return true;
   });
   assert.equal(writer.codex.last.params('thread/resume').length, 1, 'never resumed again: the other writer holds it');
@@ -1201,7 +1203,7 @@ test('another writer and a changed provider fail the load with what to do', asyn
 
   const provider = makeBridge({ options: { resume: THREAD }, answers: { 'thread/resume': () => { throw new Error(PROVIDER); } } });
   await assert.rejects(provider.bridge.load(), /only under the model provider it was recorded under/);
-  assert.equal(resumeRefusal(THREAD, 'no rollout found for thread id'), `Codex couldn't resume conversation ${THREAD}: no rollout found for thread id`);
+  assert.equal(resumeRefusal(THREAD, 'no rollout found for thread id'), `Codex couldn't resume conversation ${THREAD}: no rollout found for thread id.`);
 });
 
 test('importHistory reads the resumed thread\'s turns from its own app-server', async () => {
@@ -2564,7 +2566,8 @@ test('bridge commands: a respond has nothing to answer, and a bad message is ref
 
 // --- The runner with the codex harness -----------------------------------------
 
-function codexRunner({ answers, env = { PATH: '/bin' } } = {}) {
+/** `spawn`: an app-server other than fakeCodex's (memoryCodex's real client). */
+function codexRunner({ answers, env = { PATH: '/bin' }, spawn = null } = {}) {
   const codex = fakeCodex(answers);
   const clock = fakeClock(Date.parse('2026-12-20T16:00:00.000Z'));
   const exits = [];
@@ -2574,7 +2577,7 @@ function codexRunner({ answers, env = { PATH: '/bin' } } = {}) {
     journal: createJournal({ path: null }),
     harnesses: {
       claude: async () => { throw new Error('no claude in this test'); },
-      codex: async () => ({ startProblem: codexStartProblem, createBridge: (deps) => createCodexBridge({ ...deps, spawnAppServer: codex.spawn }) }),
+      codex: async () => ({ startProblem: codexStartProblem, createBridge: (deps) => createCodexBridge({ ...deps, spawnAppServer: spawn || codex.spawn }) }),
     },
     spawnClaude: () => { throw new Error('no claude in this test'); },
     killGroup: () => true,
@@ -2672,6 +2675,135 @@ test('a codex start whose earlier turns can\'t be read still resumes, and a noti
     assert.equal(ok.ok, true, ok.error);
     assert.equal(quiet.codex.last.params('thread/turns/list').length, 0);
   }
+});
+
+/**
+ * codex-app-server.mjs's real client over in-memory streams, for what only it
+ * does: a request past its deadline retires the process, killing it. Codex's
+ * side is `answer(method, params, reply)`: `reply(result)` or
+ * `reply(undefined, error)`, at once, later or never. Unanswered `mock/*`
+ * defaults cover the load.
+ */
+function memoryCodex(answer) {
+  const spawned = [];
+  function spawn(opts) {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const kills = [];
+    const received = [];
+    let resolveExited;
+    const exited = new Promise((resolve) => { resolveExited = resolve; });
+    const end = (status) => { if (!stdout.writableEnded) stdout.end(); resolveExited(status); };
+    const write = (frame) => { if (!stdout.writableEnded) stdout.write(`${JSON.stringify(frame)}\n`); };
+    let buffer = '';
+    stdin.setEncoding('utf8');
+    stdin.on('data', (chunk) => {
+      buffer += chunk;
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (!line) continue;
+        const frame = JSON.parse(line);
+        if (!frame.method || !('id' in frame)) continue;
+        received.push(frame);
+        const reply = (result, error) => write(error ? { id: frame.id, error } : { id: frame.id, result });
+        const params = frame.params || {};
+        switch (frame.method) {
+          case 'initialize':
+            reply({ userAgent: 'crow/0.171.0 (Mac OS 26.4.0; arm64) dumb (crow; 0.0.0)', codexHome: '/home/u/.codex', platformFamily: 'unix', platformOs: 'macos' });
+            break;
+          case 'config/read': reply({ config: {} }); break;
+          case 'account/read': reply({ account: { type: 'chatgpt' }, requiresOpenaiAuth: true }); break;
+          case 'thread/resume':
+            reply({ thread: { id: params.threadId }, model: 'gpt-test', reasoningEffort: 'medium', cwd: params.cwd, modelProvider: 'openai' });
+            break;
+          case 'turn/start': reply({ turn: { id: 'T1', status: 'inProgress', items: [] } }); break;
+          default:
+            if (!answer(frame.method, params, reply)) reply(undefined, { code: -32601, message: `no answer for ${frame.method}` });
+        }
+      }
+    });
+    stdin.on('end', () => end({ code: 0, signal: null }));
+    const client = createCodexAppServerClient({
+      stdin, stdout, exited, clock: opts.clock, log: () => {},
+      kill: (signal) => { kills.push(signal); end({ code: null, signal }); },
+    });
+    spawned.push({ client, kills, received });
+    return client;
+  }
+  return { spawn, spawned, get last() { return spawned.at(-1); } };
+}
+
+const sentOf = (codex, method) => codex.spawned.flatMap((s) => s.received).filter((f) => f.method === method);
+
+async function untilSent(codex, method, n = 1) {
+  for (let i = 0; i < 400 && sentOf(codex, method).length < n; i += 1) await tick();
+  assert.equal(sentOf(codex, method).length, n, `${method} was sent`);
+}
+
+test('earlier turns Codex doesn\'t list in time leave a notice: the read never retires Codex, and the session goes on', async () => {
+  // The real client retires a process whose request outlives its deadline
+  // (codex-app-server.mjs). The history read gives up on its own instead.
+  let late = null;
+  const codex = memoryCodex((method, _params, reply) => {
+    if (method !== 'thread/turns/list') return false;
+    late = reply; // Codex answers long after the read gave up.
+    return true;
+  });
+  const r = codexRunner({ spawn: codex.spawn });
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  r.runner.handleFrame(r.conn, RESUME_START);
+  await untilSent(codex, 'thread/turns/list');
+  r.clock.advance(HISTORY_READ_TIMEOUT_MS + 1);
+  for (let i = 0; i < 400 && !r.result('s1'); i += 1) await tick();
+  const start = r.result('s1');
+  assert.ok(start, 'the start answers');
+  assert.equal(start.ok, true, start.error);
+  assert.deepEqual(r.events().map((e) => e.type), ['session.started', 'notice']);
+  const notice = r.events().at(-1);
+  assert.equal(notice.payload.code, 'history_unavailable');
+  assert.match(notice.payload.data.error, /didn't list the thread's turns in 4 s/);
+  assert.deepEqual(codex.last.kills, [], 'Codex lives on');
+  assert.equal(codex.last.client.terminationError, null);
+  assert.equal(r.exits.length, 0);
+
+  // Its answer, when it comes, is dropped, and the session takes its turn on the same Codex.
+  late({ data: [EARLIER_TURN], nextCursor: null });
+  await flush();
+  await command(r, { type: 'message', command_id: uuid(2), text: 'and now?' });
+  await untilSent(codex, 'turn/start');
+  assert.equal(codex.spawned.length, 1);
+  assert.equal(r.events().some((e) => e.payload && e.payload.imported), false);
+  assert.equal(r.events().some((e) => e.type === 'session.ended'), false);
+  assertValid(r.events());
+});
+
+test('a later page Codex doesn\'t list in time keeps the newer turns, and Codex lives on', async () => {
+  const codex = memoryCodex((method, params, reply) => {
+    if (method !== 'thread/turns/list') return false;
+    if (!params.cursor) reply({ data: [EARLIER_TURN], nextCursor: 'older' });
+    return true; // the older page never comes
+  });
+  const r = codexRunner({ spawn: codex.spawn });
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  r.runner.handleFrame(r.conn, RESUME_START);
+  await untilSent(codex, 'thread/turns/list', 2);
+  r.clock.advance(HISTORY_READ_TIMEOUT_MS + 1);
+  for (let i = 0; i < 400 && !r.result('s1'); i += 1) await tick();
+  const start = r.result('s1');
+  assert.ok(start, 'the start answers');
+  assert.equal(start.ok, true, start.error);
+  const events = r.events();
+  assertValid(events);
+  assert.equal(events.at(-1).type, 'session.started');
+  const partial = events.find((e) => e.type === 'notice' && e.payload.code === 'history_partial');
+  assert.deepEqual(partial.payload.data, { turns_shown: 1 }, 'how many turns there are is unknown');
+  assert.equal(events.filter((e) => e.type === 'turn.completed' && e.payload.imported).length, 1);
+  assert.deepEqual(codex.last.kills, [], 'Codex lives on');
+  assert.equal(codex.last.client.terminationError, null);
+  assert.equal(events.some((e) => e.type === 'session.ended'), false);
 });
 
 test('the runner starts codex: session.started names it, and set_options and options are Codex\'s', async () => {

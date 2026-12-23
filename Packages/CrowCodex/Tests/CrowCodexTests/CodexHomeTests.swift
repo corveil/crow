@@ -7,6 +7,7 @@ import Testing
         let env = ["CODEX_HOME": "/custom/codex"]
         #expect(CodexHome.path(environment: env) == "/custom/codex")
         #expect(CodexHome.sessionsDir(environment: env) == "/custom/codex/sessions")
+        #expect(CodexHome.archivedSessionsDir(environment: env) == "/custom/codex/archived_sessions")
     }
 
     @Test func emptyCodexHomeIsTreatedAsUnset() {

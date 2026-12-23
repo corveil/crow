@@ -72,6 +72,16 @@ public enum CodexSessionThread {
         return CodexRolloutMeta(sessionMetaLine: line)
     }
 
+    /// The `session_meta` of `conversationID`'s rollout when Codex has
+    /// archived the thread (`CodexRollout.archivedPath`), or nil. A terminal
+    /// restart never resumes one: ``resumeID`` reads only `sessions`.
+    public static func archivedMeta(conversationID: String, archivedDir: String) -> CodexRolloutMeta? {
+        guard let path = CodexRollout.archivedPath(conversationID: conversationID, archivedDir: archivedDir),
+              let line = CodexRollout.firstLine(atPath: path)
+        else { return nil }
+        return CodexRolloutMeta(sessionMetaLine: line)
+    }
+
     /// The most recently written eligible rollout for `cwd`, or nil.
     ///
     /// Candidates come from day directories on or after the day before
