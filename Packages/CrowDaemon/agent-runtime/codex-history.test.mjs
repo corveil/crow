@@ -271,7 +271,7 @@ test('a page after the first that fails, or comes too late, ends the read with t
   assert.equal(late.older, true);
   assert.equal(slow.sent.length, 2, 'the second page took the rest of the time');
   // A request's deadline would retire Codex (codex-app-server.mjs): the read keeps its own.
-  assert.deepEqual(slow.sent.map(([, , opts]) => opts), [{ timeoutMs: null }, { timeoutMs: null }]);
+  assert.deepEqual(slow.sent.map(([, , opts]) => opts), [{ timeoutMs: null, dropOversized: true }, { timeoutMs: null, dropOversized: true }]);
   assert.equal(clock.pendingTimers, 0, 'no timer outlives the read');
 
   // A first page that never comes fails the read once the time is up.

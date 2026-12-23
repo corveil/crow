@@ -290,7 +290,9 @@ function withinBudget(clock, ms, request, late) {
  * retires (kills) a process whose request outlives its deadline, since an
  * unanswered request's outcome is unknown. A read changes nothing, so the
  * pages go without a deadline and an answer that comes too late is dropped;
- * Codex lives on to run the session (crow#1874 review).
+ * Codex lives on to run the session (crow#1874 review). So does a page over
+ * the client's 128 MiB cap (inline images, say): sent with `dropOversized`,
+ * it fails the page, not the process.
  *
  * Returns `{turns, older}`: the turns oldest first, and whether older ones
  * weren't read.
@@ -315,7 +317,7 @@ export async function readCodexTurns({
     try {
       answer = await withinBudget(clock, left, () => client.request('thread/turns/list', {
         threadId, cursor, limit: pageTurns, sortDirection: 'desc', itemsView: 'full',
-      }, { timeoutMs: null }), tooLate);
+      }, { timeoutMs: null, dropOversized: true }), tooLate);
       if (!isRecord(answer) || !Array.isArray(answer.data)) throw new Error('Codex answered thread/turns/list without its turns');
     } catch (e) {
       if (!newestFirst.length) throw e;

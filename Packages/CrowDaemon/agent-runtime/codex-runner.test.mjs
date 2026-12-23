@@ -2684,7 +2684,7 @@ test('a codex start whose earlier turns can\'t be read still resumes, and a noti
  * `reply(undefined, error)`, at once, later or never. Defaults cover the
  * load. A spawned entry's `die()` ends the process as a crash would.
  */
-function memoryCodex(answer) {
+function memoryCodex(answer, { maxMessageBytes } = {}) {
   const spawned = [];
   function spawn(opts) {
     const stdin = new PassThrough();
@@ -2725,7 +2725,7 @@ function memoryCodex(answer) {
     });
     stdin.on('end', () => end({ code: 0, signal: null }));
     const client = createCodexAppServerClient({
-      stdin, stdout, exited, clock: opts.clock, log: () => {},
+      stdin, stdout, exited, clock: opts.clock, log: () => {}, ...(maxMessageBytes ? { maxMessageBytes } : {}),
       kill: (signal) => { kills.push(signal); end({ code: null, signal }); },
     });
     spawned.push({ client, kills, received, die: () => end({ code: 1, signal: null }) });
@@ -2775,6 +2775,37 @@ test('earlier turns Codex doesn\'t list in time leave a notice: the read never r
   await untilSent(codex, 'turn/start');
   assert.equal(codex.spawned.length, 1);
   assert.equal(r.events().some((e) => e.payload && e.payload.imported), false);
+  assert.equal(r.events().some((e) => e.type === 'session.ended'), false);
+  assertValid(r.events());
+});
+
+test('a page over the client\'s message cap leaves a notice: Codex lives on, and the session goes on (crow#1874 review)', async () => {
+  // Inline images can make one page of full items larger than the cap the
+  // client holds every line to; that ends the connection for any other answer.
+  const big = { ...EARLIER_TURN, items: [{ type: 'agentMessage', id: 'm9', text: 'x'.repeat(8192) }] };
+  const codex = memoryCodex((method, _params, reply) => {
+    if (method !== 'thread/turns/list') return false;
+    reply({ data: [big], nextCursor: null });
+    return true;
+  }, { maxMessageBytes: 4096 });
+  const r = codexRunner({ spawn: codex.spawn });
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  r.runner.handleFrame(r.conn, RESUME_START);
+  for (let i = 0; i < 400 && !r.result('s1'); i += 1) await tick();
+  const start = r.result('s1');
+  assert.ok(start, 'the start answers');
+  assert.equal(start.ok, true, start.error);
+  assert.deepEqual(r.events().map((e) => e.type), ['session.started', 'notice']);
+  const notice = r.events().at(-1);
+  assert.equal(notice.payload.code, 'history_unavailable');
+  assert.match(notice.payload.data.error, /exceeded 4096 bytes/);
+  assert.deepEqual(codex.last.kills, [], 'Codex lives on');
+  assert.equal(codex.last.client.terminationError, null);
+
+  await command(r, { type: 'message', command_id: uuid(2), text: 'and now?' });
+  await untilSent(codex, 'turn/start');
+  assert.equal(codex.spawned.length, 1);
   assert.equal(r.events().some((e) => e.type === 'session.ended'), false);
   assertValid(r.events());
 });

@@ -1180,6 +1180,49 @@ struct RuntimeSwitchControllerTests {
         #expect(live.managed.count == 1)
     }
 
+    /// The fallback asks the same of a Codex review and a Codex Manager, which
+    /// run on the SDK since crow#1875 (crow#1874 review), each in its own
+    /// folder. A review with an archived thread moves without a terminal, and
+    /// the notice says what to run. A Manager still gets its terminal, since
+    /// no verb would open one later, and the notice says that terminal
+    /// doesn't continue the conversation instead of "resumes" it.
+    @Test func theFallbackOfACodexReviewOrManagerSaysWhenATerminalCantResume() async throws {
+        let review = fixture(runtime: .sdk, kind: .review, agent: .codex, conversation: codexThread, mode: "auto")
+        defer { cleanUp(review) }
+        archiveCodexThread(review)
+        let reviewNote = try #require(review.service.fallBackToTerminalRuntime(sessionID: review.session.id))
+        #expect(review.current.agentRuntime == .terminal)
+        #expect(review.managed.isEmpty)
+        #expect(reviewNote.hasPrefix("Crow moved this session to the terminal runtime without opening a terminal:"))
+        #expect(reviewNote.contains("Run codex unarchive \(codexThread), then crow relaunch-agent --session \(review.session.id.uuidString)"))
+
+        let manager = fixture(runtime: .sdk, kind: .manager, agent: .codex, conversation: codexThread)
+        defer { cleanUp(manager) }
+        manager.service.managerDevRoot = { manager.root.appendingPathComponent("devroot").path }
+        let folder = try #require(manager.service.managerRuntimeCwd(manager.current))
+        archiveCodexThread(manager, cwd: folder)
+        let managerNote = try #require(manager.service.fallBackToTerminalRuntime(sessionID: manager.session.id))
+        #expect(manager.current.agentRuntime == .terminal)
+        #expect(manager.log.all.contains("open"), "a Manager keeps its terminal: \(manager.log.all)")
+        #expect(managerNote.hasPrefix("Crow moved this Manager to the terminal runtime, but a terminal Codex can't resume"))
+        #expect(managerNote.contains("conversation \(codexThread) (Codex has archived it)"))
+        #expect(!managerNote.contains("relaunch-agent"))
+
+        // Live threads in their own folders: each resumes in its terminal, as before.
+        for kind in [SessionKind.review, .manager] {
+            let live = fixture(runtime: .sdk, kind: kind, agent: .codex, conversation: codexThread, mode: "auto")
+            defer { cleanUp(live) }
+            live.service.managerDevRoot = { live.root.appendingPathComponent("devroot").path }
+            if kind == .manager {
+                live.host.codexThreads[codexThread] = CodexRolloutMeta(
+                    id: codexThread, cwd: live.service.managerRuntimeCwd(live.current), modelProvider: "openai",
+                    isSubagent: false, createdAt: nil)
+            }
+            #expect(live.service.fallBackToTerminalRuntime(sessionID: live.session.id) == nil, "\(kind)")
+            #expect(live.log.all.contains("open"), "\(kind): \(live.log.all)")
+        }
+    }
+
     /// To the terminal, an archived thread is refused with what to run: the
     /// terminal restart (`CodexSessionThread.resumeID`) reads only `sessions`
     /// and would start another thread in its place.
