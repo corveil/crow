@@ -11,23 +11,27 @@ import Testing
 @testable import CrowDaemon
 
 /// One-shot `POST /rpc` (CROW-1220): Origin, JSON-RPC dispatch, local-only gate.
+/// These run `.live`, over loopback: a `.router` test has no peer address, so
+/// `WebAuthMiddleware` refuses it before `/rpc` is reached.
 @Suite("POST /rpc")
 struct RPCHTTPHandlerTests {
-    private func tempDevRoot() throws -> String {
+    private func tempDevRoot(webPassword: String? = nil) throws -> String {
         let dir = (NSTemporaryDirectory() as NSString)
             .appendingPathComponent("crowd-rpc-http-\(UUID().uuidString)")
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        try ConfigStore.saveConfig(AppConfig(), devRoot: dir)
+        var config = AppConfig()
+        if let webPassword { config.webAuth = PasswordHash.make(password: webPassword, iterations: 1000) }
+        try ConfigStore.saveConfig(config, devRoot: dir)
         return dir
     }
 
-    private func makeApp(devRoot: String, router: CommandRouter? = nil) -> some ApplicationProtocol {
+    private func makeApp(devRoot: String, sessions: SessionStore = SessionStore()) -> some ApplicationProtocol {
         let http = Router(context: CrowHTTPContext.self)
         http.add(middleware: WebAuthMiddleware<CrowHTTPContext>(
-            sessions: SessionStore(), devRoot: devRoot, webDir: nil))
+            sessions: sessions, devRoot: devRoot, webDir: nil))
         RPCHTTPHandler.mount(
             on: http,
-            commandRouter: router ?? stubRouter(),
+            commandRouter: stubRouter(),
             boundHost: "127.0.0.1",
             devRoot: devRoot)
         return Application(router: http)
@@ -57,7 +61,7 @@ struct RPCHTTPHandlerTests {
     @Test("a missing Origin round-trips add-link")
     func missingOriginRoundTrips() async throws {
         let devRoot = try tempDevRoot()
-        try await makeApp(devRoot: devRoot).test(.router) { client in
+        try await makeApp(devRoot: devRoot).test(.live) { client in
             try await client.execute(
                 uri: "/rpc", method: .post,
                 headers: [.contentType: "application/json"],
@@ -81,7 +85,7 @@ struct RPCHTTPHandlerTests {
     @Test("a cross-site Origin is forbidden")
     func evilOriginIsForbidden() async throws {
         let devRoot = try tempDevRoot()
-        try await makeApp(devRoot: devRoot).test(.router) { client in
+        try await makeApp(devRoot: devRoot).test(.live) { client in
             var headers = HTTPFields()
             headers[.contentType] = "application/json"
             headers[.origin] = "https://evil.example"
@@ -97,7 +101,7 @@ struct RPCHTTPHandlerTests {
     @Test("a loopback Origin is allowed")
     func loopbackOriginIsAllowed() async throws {
         let devRoot = try tempDevRoot()
-        try await makeApp(devRoot: devRoot).test(.router) { client in
+        try await makeApp(devRoot: devRoot).test(.live) { client in
             var headers = HTTPFields()
             headers[.contentType] = "application/json"
             headers[.origin] = "http://127.0.0.1:8787"
@@ -116,7 +120,7 @@ struct RPCHTTPHandlerTests {
     @Test("malformed JSON is 400")
     func malformedBodyIsBadRequest() async throws {
         let devRoot = try tempDevRoot()
-        try await makeApp(devRoot: devRoot).test(.router) { client in
+        try await makeApp(devRoot: devRoot).test(.live) { client in
             try await client.execute(
                 uri: "/rpc", method: .post,
                 headers: [.contentType: "application/json"],
@@ -131,13 +135,20 @@ struct RPCHTTPHandlerTests {
 
     @Test("local-only methods are refused for a non-local peer")
     func hookEventIsLocalOnly() async throws {
-        // `.router` tests have a nil remoteAddress, so isLocalDirect is false —
-        // the same decision a remote `/rpc` peer would see.
-        let devRoot = try tempDevRoot()
-        try await makeApp(devRoot: devRoot).test(.router) { client in
+        // A remote user behind a local HTTPS proxy, signed in with the web password:
+        // authorized for `/rpc`, but not local-direct.
+        let sessions = SessionStore()
+        let headers: HTTPFields = [
+            .contentType: "application/json",
+            .cookie: "crow_session=\(sessions.issue())",
+            HTTPField.Name("x-forwarded-for")!: "203.0.113.9",
+            HTTPField.Name("x-forwarded-proto")!: "https",
+        ]
+        let devRoot = try tempDevRoot(webPassword: "pw")
+        try await makeApp(devRoot: devRoot, sessions: sessions).test(.live) { client in
             try await client.execute(
                 uri: "/rpc", method: .post,
-                headers: [.contentType: "application/json"],
+                headers: headers,
                 body: rpcBody("hook-event", params: [
                     "event_name": .string("Stop"),
                     "payload": .object([:]),

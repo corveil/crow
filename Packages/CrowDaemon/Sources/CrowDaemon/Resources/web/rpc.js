@@ -106,6 +106,10 @@ let wsConnected = false;
 // disconnect + /auth/check probe confirms 401 (a crowd restart wiped its in-memory
 // sessions). Stops the reconnect loop and flips the status bar to "Log in" (CROW-593).
 let sessionDead = false;
+// Set along with sessionDead when the probe answers 403: the web password was
+// removed, so remote access is off and there is nothing to log in to. The scrim
+// and status bar then say so and offer a reload instead of "Log in".
+let remoteAccessOff = false;
 // True once any /rpc socket has closed — a drop, or a boot connect that failed
 // while crowd was down — so the next open must re-fetch. A first connect that
 // simply succeeds needs nothing: boot already queued its own fetches.
@@ -257,7 +261,7 @@ function rpcConnect() {
 async function rpc(method, params, opts) {
   // Session is dead (cookie invalid): don't spin up doomed reconnects — fail fast so
   // background pollers stop churning and the "Log in" affordance stands (CROW-593).
-  if (sessionDead) throw new Error('session expired — log in');
+  if (sessionDead) throw new Error(remoteAccessOff ? 'remote access is off' : 'session expired — log in');
   if (!rpcState.ready) rpcState.ready = rpcConnect();
   const ws = await rpcState.ready;
   const id = rpcState.nextId++;

@@ -61,8 +61,8 @@ enum RPCWebSocketHandler {
             return (originOK && auth.isAuthorized) ? .upgrade() : .dontUpgrade
         } onUpgrade: { inbound, outbound, wsContext in
             // Captured at upgrade: first-run `run-setup` is a write+re-exec and
-            // must stay local-direct (loopback, no XFF) like SecretRoutes — on a
-            // non-loopback bind with auth still inert, Origin alone isn't enough
+            // must stay local-direct (loopback, no XFF) like SecretRoutes — a
+            // remote client with a valid session may use `/rpc`, but not this
             // (review Yellow / CROW-605).
             let localDirect = WebAuthGuard.isLocalDirect(
                 remoteAddress: wsContext.requestContext.remoteAddress,

@@ -927,9 +927,10 @@ What happens when you add the connector:
 ### Set a web password first
 
 Once these endpoints are public, the consent page is the only thing between a
-stranger and a token. Web auth is opt-in, so the consent page does not rely on it:
-it **always** asks for the web password, from localhost too. If no web password is
-set, it says "Set a web password first" and issues nothing.
+stranger and a token. It does not rely on the web UI's own gate, which trusts
+requests from the machine itself: it **always** asks for the web password, from
+localhost too. If no web password is set, it says "Set a web password first" and
+issues nothing.
 
 ```bash
 crow web-password set

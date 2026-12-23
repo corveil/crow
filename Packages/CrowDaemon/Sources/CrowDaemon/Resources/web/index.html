@@ -101,7 +101,8 @@
   <!-- Session-expired scrim (#679): on a confirmed 401 (sessionDead) this blocks
        all interaction with #app until re-login. Opaque (CROW-1460) so nothing
        behind it can be read; #statusbar is lifted above it so its Log in stays
-       reachable. -->
+       reachable. On a 403 (no web password: remote access is off) sidebar-chrome.js
+       rewords it and offers a reload. -->
   <div id="session-scrim" class="app-cover" hidden>
     <div class="scrim-card" role="alertdialog" aria-label="Session expired">
       <div class="scrim-title">Session expired</div>

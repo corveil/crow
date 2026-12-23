@@ -4080,7 +4080,7 @@ crow web-password clear
 | ---------- | ---------- | -------------------------------------------- |
 | `--stdin`  | set        | Read the password from stdin instead of prompting |
 
-There is deliberately **no `--password` flag** — a plaintext password in `argv` lands in shell history and is visible to any local `ps`. Changing the password does not require the old one; the local-only gate is the control, matching the web UI. Clearing it means remote web clients are no longer challenged, so check how `crowd` is bound first.
+There is deliberately **no `--password` flag** — a plaintext password in `argv` lands in shell history and is visible to any local `ps`. Changing the password does not require the old one; the local-only gate is the control, matching the web UI. Clearing it turns remote web access off: until a password is set again, `crowd` refuses every web request that doesn't come from its own machine. `/mcp` takes a bearer token instead of the password, so it isn't affected.
 
 `status` returns `{"password_set": true, "iterations": 210000}` — never the hash or salt. `set` / `clear` return `{"saved": true, "password_set": <bool>}`.
 

@@ -4788,7 +4788,7 @@ Remove the web-access password.
 crow web-password clear
 ```
 
-With no password set, remote web clients are no longer challenged — check how the daemon is bound before clearing it.
+With no password set, remote web access is off: crowd refuses every web request that doesn't come from the machine it runs on. Set a password again to turn it back on.
 
 ---
 

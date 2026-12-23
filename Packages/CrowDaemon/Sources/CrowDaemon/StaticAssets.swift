@@ -105,8 +105,9 @@ enum StaticAssets {
         // stays buildable without it — CROW-581).
         router.get("/version.json") { req, _ in webResponse("version.json", webDir: webDir, request: req) }
         // Session-validity probe, gated by WebAuthMiddleware: 204 when the session
-        // cookie is valid (or loopback), 401 when it isn't. The web UI polls this on
-        // disconnect to tell "session expired" from "crowd is down" (CROW-593).
+        // cookie is valid (or loopback), 401 when it isn't, 403 when no web password
+        // is set and the peer is remote. The web UI polls this on disconnect to tell
+        // "session expired" and "remote access is off" from "crowd is down" (CROW-593).
         router.get("/auth/check") { _, _ in Response(status: .noContent) }
         // The standalone single-terminal page from M1, kept for debugging.
         router.get("/terminal.html") { req, _ in webResponse("terminal.html", webDir: webDir, request: req) }
@@ -163,6 +164,27 @@ enum StaticAssets {
     /// when the caller has one, lets the response answer a conditional GET.
     static func loginPage(webDir: String?, request: Request? = nil) -> Response {
         webResponse("login.html", webDir: webDir, request: request)
+    }
+
+    /// The "Remote access is off" page as a 403: what a remote page load gets while
+    /// no web password is set. Never cached, so the reload after setting a password
+    /// reaches the login page.
+    static func remoteAccessOffPage(webDir: String?) -> Response {
+        let page = webResponse("remote-off.html", webDir: webDir)
+        guard page.status == .ok else {
+            return Response(
+                status: .forbidden,
+                headers: [.contentType: "text/plain; charset=utf-8", .cacheControl: "no-store"],
+                body: .init(byteBuffer: ByteBuffer(string: "Remote access is off. This Crow has no web password.\n")))
+        }
+        return Response(
+            status: .forbidden,
+            headers: [
+                .contentType: "text/html; charset=utf-8",
+                .xContentTypeOptions: "nosniff",
+                .cacheControl: "no-store",
+            ],
+            body: page.body)
     }
 
     /// Load a web UI file — from `webDir` on disk when set (live/hot-reload),
