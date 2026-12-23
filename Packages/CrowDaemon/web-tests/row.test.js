@@ -546,6 +546,35 @@ console.log('\nPR rounds badge (crow#1911):');
     !T.sessionRow({ ...failed, review_failure: null }).querySelector('.review-failed-badge'));
 }
 
+// crow#1919: Crow stopped prompting about a review, so the row waits on you.
+{
+  console.log('\nreview prompts stopped (crow#1919)');
+  const stop = { message: 'Crow has stopped asking.', since: '2026-12-23T00:00:00Z' };
+  const stopped = { ...SESSION, status: 'inReview', activity: 'done', review_prompt_stop: stop };
+  const row = T.sessionRow(stopped);
+  const badge = row.querySelector('.review-stopped-badge');
+  check('an in-review row says it needs you', !!badge && badge.textContent === 'Review needs you');
+  check('its tooltip gives the reason', !!badge && badge.title === stop.message);
+  check('its dot is orange', T.activityIndicator(stopped).color === 'var(--orange)');
+  check('its accent is orange', row.style.borderLeftColor === 'var(--orange)');
+  // An active SDK row draws its dot from its pill, not from activityIndicator.
+  for (const unseen of [false, true]) {
+    const sdk = { ...stopped, status: 'active', agent_runtime: 'sdk', activity: 'idle', unseen_completion: unseen };
+    const sdkRow = T.sessionRow(sdk);
+    const dot = sdkRow.querySelector('.dot');
+    const which = 'an active SDK row' + (unseen ? ' with an unseen completion' : '');
+    check(which + ' has the orange pulsing dot',
+      dot.style.background === 'var(--orange)' && dot.classList.contains('pulse'));
+    check(which + ' has the badge', !!sdkRow.querySelector('.review-stopped-badge'));
+    check(which + ' without a stop does not',
+      T.sessionRow({ ...sdk, review_prompt_stop: null }).querySelector('.dot').style.background !== 'var(--orange)');
+  }
+  check('a row with no stop has no badge',
+    !T.sessionRow({ ...stopped, review_prompt_stop: null }).querySelector('.review-stopped-badge'));
+  check('an exited agent is named instead',
+    !T.sessionRow({ ...stopped, agent_state: 'exited' }).querySelector('.review-stopped-badge'));
+}
+
 // #1627: an active SDK session's row draws one status pill from #1621's
 // `list-sessions` fields. Terminal rows keep `activityIndicator`.
 {

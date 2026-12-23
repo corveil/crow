@@ -123,6 +123,9 @@ const GROUP_PILL_RANK = {
 // review or Paused SDK member can only be waiting on its children (crow#1830).
 function groupMemberPill(s) {
   if (!s || s.kind === 'manager') return null;
+  if (reviewPromptStopped(s)) {
+    return { kind: 'question', label: 'Needs you', color: 'var(--orange)', pulse: true, title: s.review_prompt_stop.message };
+  }
   if (s.status !== 'active') return waitingOnChildrenPillOf(s);
   if (usesSdkPill(s)) return sdkStatusPill(s);
   const inbox = threadsInboxOn;

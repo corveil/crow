@@ -476,6 +476,8 @@ crow list-sessions | jq '.sessions[] | select(.settled_at != null) | .name'
 
 The same three carry `review_failure`: why a review ended without a verdict, or `null` (crow#1921). Crow sets it, and completes the session, when the review's checkout was deleted before it posted.
 
+They also carry `review_prompt_stop`: `{message, since}` while the session waits on you because Crow prompted its agent twice about a "changes requested" review and no commit followed, or `null` ([the limit](automation.md#at-most-two-prompts-per-review-crow1919)). It is `null` while the agent works.
+
 With the flag on, auto-settle settles an active, paused or in-review session idle for 7 days (since the latest of its creation, last prompt, latest run's end and `unsettled_at`), unless an approval or question is open, a turn or background task runs, Crow holds a prompt for it, its PR is open, or it is the primary Manager or a job.
 
 ### Snooze: `crow snooze-session`, `crow unsnooze-session`

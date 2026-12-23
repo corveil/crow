@@ -633,7 +633,9 @@ struct NeedsRefineGateTests {
         isReviewSession: Bool = false,
         firstObservation: Bool = false,
         terminalIdle: Bool = true,
-        cooldownElapsed: Bool = true
+        cooldownElapsed: Bool = true,
+        promptQueued: Bool = false,
+        promptsForReview: Int = 0
     ) -> IssueTracker.NeedsRefineGate? {
         IssueTracker.needsRefineGate(
             status: status,
@@ -641,7 +643,9 @@ struct NeedsRefineGateTests {
             isReviewSession: isReviewSession,
             firstObservation: firstObservation,
             terminalIdle: terminalIdle,
-            cooldownElapsed: cooldownElapsed
+            cooldownElapsed: cooldownElapsed,
+            promptQueued: promptQueued,
+            promptsForReview: promptsForReview
         )
     }
 
@@ -659,6 +663,11 @@ struct NeedsRefineGateTests {
         #expect(gate(stalled, firstObservation: true) == .firstObservation)
         #expect(gate(stalled, terminalIdle: false) == .agentBusy)
         #expect(gate(stalled, cooldownElapsed: false) == .cooldown)
+        #expect(gate(stalled, promptQueued: true) == .promptQueued)
+        #expect(gate(stalled, promptsForReview: 1) == nil)
+        #expect(gate(stalled, promptsForReview: 2) == .promptLimit)
+        // The last prompt gets its whole cooldown before the stop.
+        #expect(gate(stalled, cooldownElapsed: false, promptsForReview: 2) == .cooldown)
         #expect(gate(status(review: .approved)) == .notChangesRequested)
         #expect(gate(status(lastChangesRequestedAt: nil)) == .notChangesRequested)
     }
@@ -683,6 +692,7 @@ struct NeedsRefineGateTests {
         #expect(IssueTracker.NeedsRefineGate.awaitingReRequest.rawValue == "awaiting-re-request")
         #expect(IssueTracker.NeedsRefineGate.awaitingReviewer.rawValue == "awaiting-reviewer")
         #expect(IssueTracker.NeedsRefineGate.agentBusy.rawValue == "agent-busy")
+        #expect(IssueTracker.NeedsRefineGate.promptLimit.rawValue == "prompt-limit")
         #expect(IssueTracker.AutoReReviewSkipReason.noReviewers.rawValue
             == "no-changes-requested-reviewers")
         #expect(IssueTracker.AutoReReviewSkipReason.notAwaitingReRequest.rawValue

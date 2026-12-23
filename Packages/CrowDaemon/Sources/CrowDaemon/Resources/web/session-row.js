@@ -8,6 +8,8 @@ function activityIndicator(s) {
   // A review that ended without a verdict (crow#1921). Crow completed it, so
   // the status alone would read as done.
   if (s.review_failure) return { color: 'var(--red)' };
+  // Its review waits on the operator (crow#1919), in review as in Active.
+  if (reviewPromptStopped(s)) return { color: 'var(--orange)', pulse: true };
   if (s.status !== 'active') {
     return { color: STATUS_COLOR[s.status] || 'var(--text-muted)' };
   }
@@ -30,6 +32,13 @@ function activityIndicator(s) {
     case 'done': return { color: 'var(--accent)', label: 'Done' };
     default: return { color: 'var(--green)' };
   }
+}
+
+// Crow prompted the agent twice about a "changes requested" review, no commit
+// followed, and it stopped (crow#1919). The states that say why the agent can't
+// act come first.
+function reviewPromptStopped(s) {
+  return !!s.review_prompt_stop && !s.attention && !s.pending_request && !s.usage_limit && !agentExited(s);
 }
 
 // `agent_state` from `list-sessions` (CROW-1475) says the session's agent is
@@ -630,7 +639,10 @@ function sessionRowPill(s) {
   const sdk = usesSdkPill(s);
   const termPill = !sdk && usesTerminalPill(s) ? terminalStatusPill(s) : null;
   const pill = sdk ? sdkStatusPill(s) : (termPill || waitingOnChildrenPillOf(s));
-  const ind = sdk ? (pill || { color: 'var(--green)' }) : (termPill || activityIndicator(s));
+  // A review that waits on the operator (crow#1919) colors the dot of every
+  // row, an active SDK row's included, whatever its pill says.
+  const ind = reviewPromptStopped(s) ? activityIndicator(s)
+    : sdk ? (pill || { color: 'var(--green)' }) : (termPill || activityIndicator(s));
   return { sdk, termPill, pill, ind };
 }
 
@@ -664,6 +676,7 @@ function sessionRowSignature(s) {
     s.usage_limit || null, s.agent_state || null, !!s.parked_at, s.agent_runtime || null,
     pr ? [pr.kind, pr.tool_name || null] : null,
     s.last_error_class || null, s.unseen_completion === true,
+    reviewPromptStopped(s) ? s.review_prompt_stop.message : null,
     pill ? [pill.kind, pill.label, pill.color, !!pill.pulse, pill.since || null] : null,
     termPill ? 1 : 0, [ind.color, !!ind.pulse, ind.label || null],
     !!s.locked, isPrimaryManager(s), !!live.remote_control_active,
@@ -749,6 +762,7 @@ function sessionRow(s) {
     : (s.usage_limit ? 'var(--red)' : (done ? 'var(--green)' : 'var(--border-subtle)'));
   let wash = s.attention ? 'var(--attention-wash)' : (done ? 'var(--bg-done)' : '');
   if (sdk) ({ accent, wash } = sdkRowTone(pill));
+  if (reviewPromptStopped(s)) { accent = 'var(--orange)'; wash = 'var(--attention-wash)'; }
   row.style.borderLeftColor = accent;
   // Full-card background tint by state, matching the desktop rowBackgroundColor
   // (orange tint on attention, green tint when done). Left unset when the row is
@@ -866,6 +880,12 @@ function sessionRow(s) {
     const rf = el('span', 'badge review-failed-badge', 'Review failed');
     rf.title = s.review_failure + '.\nNo verdict was posted. Start the review again.';
     badges.appendChild(rf);
+  }
+  // Crow stopped prompting about its review (crow#1919).
+  if (reviewPromptStopped(s)) {
+    const rs = el('span', 'badge review-stopped-badge', 'Review needs you');
+    rs.title = s.review_prompt_stop.message;
+    badges.appendChild(rs);
   }
   if (s.is_explore) {
     const exp = el('span', 'explore-badge', 'Exploring');

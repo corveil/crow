@@ -31,6 +31,11 @@ public struct SessionLink: Identifiable, Codable, Sendable {
     /// a `crowd` restart can't reset the count. Optional so older
     /// `store.json` files still decode.
     public var reviewRounds: ReviewRoundLedger?
+    /// The prompts Crow has sent about this PR's latest "changes requested"
+    /// review (crow#1919). Only ever set on a `.pr` link, and kept in
+    /// `store.json` so a `crowd` restart can't start the count again. Optional
+    /// so older `store.json` files still decode.
+    public var changesRequestedPrompts: ChangesRequestedPrompts?
     /// `secondary` for a page the session produced or pointed at (crow#1757).
     /// Nil means primary, which is what every link stored before then is.
     public var role: LinkRole?
@@ -50,6 +55,7 @@ public struct SessionLink: Identifiable, Codable, Sendable {
         autoRebaseConflictHandoff: AutoRebaseConflictHandoff? = nil,
         autoRebaseModernizeHandoff: AutoRebaseModernizeHandoff? = nil,
         reviewRounds: ReviewRoundLedger? = nil,
+        changesRequestedPrompts: ChangesRequestedPrompts? = nil,
         role: LinkRole? = nil,
         pinned: Bool? = nil,
         hidden: Bool? = nil
@@ -62,6 +68,7 @@ public struct SessionLink: Identifiable, Codable, Sendable {
         self.autoRebaseConflictHandoff = autoRebaseConflictHandoff
         self.autoRebaseModernizeHandoff = autoRebaseModernizeHandoff
         self.reviewRounds = reviewRounds
+        self.changesRequestedPrompts = changesRequestedPrompts
         self.role = role
         self.pinned = pinned
         self.hidden = hidden
@@ -73,6 +80,76 @@ public struct SessionLink: Identifiable, Codable, Sendable {
     public var isSecondary: Bool { role == .secondary }
     public var isPinned: Bool { pinned == true }
     public var isHidden: Bool { hidden == true }
+}
+
+/// How many times Crow has prompted an agent about one "changes requested"
+/// review (crow#1919).
+///
+/// The record is per review submission, told apart by when it was submitted:
+/// a later review starts the count again. An earlier one doesn't. It shows up
+/// when the latest review is dismissed, and it is no new request.
+public struct ChangesRequestedPrompts: Codable, Sendable, Equatable {
+    /// The prompts one review submission gets: the first, and one retry for an
+    /// agent that stalled on it.
+    public static let limit = 2
+
+    /// When the review was submitted (`PRStatus.lastChangesRequestedAt`).
+    public var reviewedAt: Date
+    /// Prompts the agent was given for it, sent or held.
+    public var prompts: Int
+    /// When the last of them was given.
+    public var lastPromptAt: Date
+    /// Whether the operator was told that Crow stopped prompting.
+    public var operatorNotified: Bool
+
+    public init(reviewedAt: Date, prompts: Int, lastPromptAt: Date, operatorNotified: Bool = false) {
+        self.reviewedAt = reviewedAt
+        self.prompts = prompts
+        self.lastPromptAt = lastPromptAt
+        self.operatorNotified = operatorNotified
+    }
+
+    /// Whether the record already covers a review submitted at `date`. Whole
+    /// seconds, which is what `store.json` keeps.
+    public func covers(reviewAt date: Date) -> Bool {
+        date.timeIntervalSince1970.rounded(.down) <= reviewedAt.timeIntervalSince1970.rounded(.down)
+    }
+
+    /// The record after one more prompt, about the review submitted at `date`.
+    public static func adding(
+        promptAt now: Date, forReviewAt date: Date, to record: ChangesRequestedPrompts?
+    ) -> ChangesRequestedPrompts {
+        guard var record, record.covers(reviewAt: date) else {
+            return ChangesRequestedPrompts(reviewedAt: date, prompts: 1, lastPromptAt: now)
+        }
+        record.prompts += 1
+        record.lastPromptAt = now
+        return record
+    }
+
+    /// The record with one prompt taken off, for one that never reached the
+    /// agent. Nil when the record is about a later review than `date`'s, or
+    /// counts none. `lastPromptAt` stays, so the cooldown still holds.
+    public func removingPrompt(forReviewAt date: Date) -> ChangesRequestedPrompts? {
+        guard prompts > 0, Int(date.timeIntervalSince1970) >= Int(reviewedAt.timeIntervalSince1970) else { return nil }
+        var record = self
+        record.prompts -= 1
+        return record
+    }
+}
+
+/// Crow stopped prompting a session about a "changes requested" review its
+/// agent left as it was, so the session waits on the operator (crow#1919).
+public struct ReviewPromptStop: Sendable, Equatable {
+    /// The daemon's own sentence, shown verbatim.
+    public var message: String
+    /// When the last prompt went out.
+    public var since: Date
+
+    public init(message: String, since: Date) {
+        self.message = message
+        self.since = since
+    }
 }
 
 /// How many times the auto-rebase watcher has handed one PR head's merge

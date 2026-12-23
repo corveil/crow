@@ -40,6 +40,15 @@ struct MCPStuckSessionTests {
         #expect(reasons(row: ["attention": .string("permission_prompt")]) == ["waiting_on_input"])
     }
 
+    /// crow#1919: Crow stopped prompting about a review, so the session waits
+    /// on the operator. It is one reason, never on top of an open request.
+    @Test func aStoppedReviewPromptWaitsOnInput() {
+        let stop = JSONValue.object(["message": .string("Crow has stopped asking."), "since": .string("2026-12-23T00:00:00Z")])
+        #expect(reasons(row: ["activity": .string("done"), "review_prompt_stop": stop]) == ["waiting_on_input"])
+        #expect(reasons(row: ["attention": .string("question"), "review_prompt_stop": stop]) == ["waiting_on_input"])
+        #expect(reasons(row: ["activity": .string("done"), "review_prompt_stop": .null]).isEmpty)
+    }
+
     @Test("An empty attention string does not count")
     func emptyAttentionIsIgnored() {
         #expect(reasons(row: ["attention": .string("")]).isEmpty)

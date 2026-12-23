@@ -238,7 +238,9 @@ or `null`, and whether auto-settle may (crow#1827, [Settling sessions](automatio
 and the snooze fields `snoozed_until`, `snoozed_at`, `snooze_wake_on`, `last_snooze_wake_at`,
 `last_snooze_wake_reason` and `snooze_woke` (crow#1828; see
 [Snooze](cli-reference.md#snooze-crow-snooze-session-crow-unsnooze-session)), and
-`review_failure`: why a review ended without a verdict, or `null` (crow#1921). There is no MCP tool
+`review_failure`: why a review ended without a verdict, or `null` (crow#1921), and
+`review_prompt_stop`: `{message, since}` when Crow stopped prompting the agent about a
+"changes requested" review, or `null` (crow#1919). There is no MCP tool
 to snooze a session. An SDK-runtime
 session's row also has `pending_request`, `doing_now`, `running_subagents`,
 `background_tasks`, `last_error_class`, `working_since`, `latest_run_completed_at`,

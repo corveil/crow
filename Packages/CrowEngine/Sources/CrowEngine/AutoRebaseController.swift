@@ -1113,7 +1113,7 @@ final class AutoRebaseController {
         setLinkRecord(\.autoRebaseModernizeHandoff, handoff, sessionID: sessionID, linkID: linkID)
     }
 
-    // MARK: - Link records, shared by both hand-offs
+    // MARK: - Link records, shared by both hand-offs and the review prompt count
 
     private func clearLinkRecords<Record>(
         _ field: WritableKeyPath<SessionLink, Record?>, where predicate: (SessionLink) -> Bool
@@ -1138,7 +1138,7 @@ final class AutoRebaseController {
         }
     }
 
-    private func setLinkRecord<Record: Equatable>(
+    func setLinkRecord<Record: Equatable>(
         _ field: WritableKeyPath<SessionLink, Record?>, _ value: Record?, sessionID: UUID, linkID: UUID
     ) {
         guard var links = appState.links[sessionID],

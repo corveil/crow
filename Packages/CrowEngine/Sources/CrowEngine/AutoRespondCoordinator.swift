@@ -176,6 +176,10 @@ public final class AutoRespondCoordinator {
         /// wasn't applied, and the runner replays its refusal for the id, so
         /// that retry gets a new one.
         public var commandID = UUID()
+        /// The PR transition auto-respond built it for. Nil for every other
+        /// prompt. A change request's prompt that is dropped before it reached
+        /// the agent is reported with it (``onChangesRequestedPromptLost``).
+        public var transition: PRStatusTransition?
     }
 
     /// Refusals from an attached runner before a prompt is dropped.
@@ -210,6 +214,33 @@ public final class AutoRespondCoordinator {
     /// self-review, and on the "address changes" quick action. It fires again
     /// for a verdict prompted again; the receiver counts each once.
     public var onFixPrompted: (@MainActor (_ prURL: String, _ verdict: PRFixVerdict) -> Void)?
+
+    /// Called when auto-respond gave a session a prompt for a change request,
+    /// sent or held. Unlike ``onFixPrompted`` it leaves out the operator's own
+    /// quick action: crowd counts these against the limit per review (crow#1919).
+    public var onChangesRequestedPrompted: (@MainActor (PRStatusTransition) -> Void)?
+
+    /// Called when a prompt reported to ``onChangesRequestedPrompted`` was
+    /// dropped without reaching the agent: the SDK runtime kept refusing it,
+    /// or it was held and then dropped. crowd takes it off the review's count
+    /// again (crow#1919).
+    public var onChangesRequestedPromptLost: (@MainActor (PRStatusTransition) -> Void)?
+
+    private func notePromptLost(_ prompt: HeldPrompt) {
+        guard let transition = prompt.transition, transition.kind == .changesRequested else { return }
+        onChangesRequestedPromptLost?(transition)
+    }
+
+    /// Whether auto-respond's change-request prompt for `prURL` still waits
+    /// for `sessionID`'s agent (``isPromptQueued(sessionID:key:)``).
+    public func isChangesRequestedPromptQueued(sessionID: UUID, prURL: String) -> Bool {
+        isPromptQueued(sessionID: sessionID, key: Self.promptKey(.changesRequested, prURL: prURL))
+    }
+
+    /// The dedupe key of auto-respond's prompt for a transition.
+    private static func promptKey(_ kind: PRStatusTransition.Kind, prURL: String) -> String {
+        "\(kind.rawValue)|\(prURL)"
+    }
 
     /// Whether a prompt with `key` is still waiting for `sessionID`'s agent:
     /// held, or delivered and not yet settled. Held prompts live in memory, so
@@ -283,7 +314,9 @@ public final class AutoRespondCoordinator {
             // crow#1623: an SDK session gets it as a queued message, or holds it.
             let prompt = AutoRespondPrompts.build(for: transition, codeBackend: resolveCodeBackend(forSessionID: transition.sessionID))
             sendOrHoldForRuntime(
-                HeldPrompt(key: "\(transition.kind.rawValue)|\(transition.prURL)", text: prompt, heldAt: Date()),
+                HeldPrompt(
+                    key: Self.promptKey(transition.kind, prURL: transition.prURL), text: prompt, heldAt: Date(),
+                    transition: transition),
                 sessionID: transition.sessionID, origin: .autoRespond)
             noteFixPrompted(transition)
             return
@@ -299,15 +332,16 @@ public final class AutoRespondCoordinator {
         // CROW-1540: a shell would run the prompt (backticks and all).
         if agentNotRunning(sessionID: transition.sessionID, terminal: terminal) {
             hold(HeldPrompt(
-                key: "\(transition.kind.rawValue)|\(transition.prURL)", text: prompt, heldAt: Date(),
-                reason: .agentExited),
+                key: Self.promptKey(transition.kind, prURL: transition.prURL), text: prompt, heldAt: Date(),
+                reason: .agentExited, transition: transition),
                 sessionID: transition.sessionID)
             noteFixPrompted(transition)
             return
         }
         if isUsageLimited(transition.sessionID) {
             hold(HeldPrompt(
-                key: "\(transition.kind.rawValue)|\(transition.prURL)", text: prompt, heldAt: Date()),
+                key: Self.promptKey(transition.kind, prURL: transition.prURL), text: prompt, heldAt: Date(),
+                transition: transition),
                 sessionID: transition.sessionID)
             noteFixPrompted(transition)
             return
@@ -327,6 +361,7 @@ public final class AutoRespondCoordinator {
     }
 
     private func noteFixPrompted(_ transition: PRStatusTransition) {
+        if transition.kind == .changesRequested { onChangesRequestedPrompted?(transition) }
         guard let verdict = transition.fixVerdict else { return }
         onFixPrompted?(transition.prURL, verdict)
     }
@@ -574,6 +609,8 @@ public final class AutoRespondCoordinator {
     /// is already in flight is dropped as a duplicate.
     func hold(_ prompt: HeldPrompt, sessionID: UUID) {
         if inFlight[sessionID]?.prompt.key == prompt.key {
+            // The one in flight now stands for this transition too.
+            if let transition = prompt.transition { inFlight[sessionID]?.prompt.transition = transition }
             CrowLog.info("[AutoRespond] Not holding \(prompt.key) for session \(sessionID.uuidString): the same prompt is already in flight")
             return
         }
@@ -748,6 +785,7 @@ public final class AutoRespondCoordinator {
     /// Forget everything held for a session that no longer exists, or only
     /// what was held for `reason`.
     public func dropHeld(sessionID: UUID, reason: HoldReason? = nil) {
+        for prompt in held[sessionID] ?? [] where reason == nil || prompt.reason == reason { notePromptLost(prompt) }
         guard let reason else {
             held[sessionID] = nil
             inFlight[sessionID] = nil
@@ -850,6 +888,7 @@ public final class AutoRespondCoordinator {
             abandonInFlight(
                 sessionID: sessionID,
                 reason: "the SDK runtime refused it \(attempts) times (last: \(error.localizedDescription))")
+            notePromptLost(flight.prompt)
             return
         }
         inFlight[sessionID]?.prompt.runtimeAttempts = attempts

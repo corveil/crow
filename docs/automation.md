@@ -102,10 +102,18 @@ Note the row labels say *the blocking reviewer*, not *anyone*. Review requests a
 
 Doing it from the daemon rather than through the agent is what makes it reliable — a one-line API call routed through an agent turn costs a full turn's tokens, can't be verified, and would re-inherit the terminal gate that caused the dead-end. The prompt hint stays as belt-and-braces; re-requesting a reviewer who is already requested is a host-side no-op.
 
+#### At most two prompts per review (crow#1919)
+
+An agent can be right to push nothing: it disputes a finding in a reply, the review has only Greens, or the [growth stop](#review-rounds-and-the-growth-stop) applies. The PR then stays in the first row of the table, so Crow limits how often it asks. Each "changes requested" review gets one prompt, and one retry if the PR is still in that state after the 7-minute cooldown and the agent is idle, for an agent that stalled before it acted.
+
+After the retry, Crow stops. Once the retry's own cooldown is over and the agent is idle, the session's row reads **Review needs you**, `list_stuck_sessions` lists it as `waiting_on_input`, and you get one **Agent Waiting** notification for that review. A later review starts the count again. Your own **Address Review** button is never limited and doesn't count.
+
+The count is kept with the PR's link in `store.json`, so restarting `crowd` neither starts it again nor repeats the notification. Only a prompt that reached the agent, or that Crow holds for it, counts: one the SDK runtime keeps refusing is taken off the count when Crow drops it. While one is held (a usage limit, an exited agent), Crow neither repeats it nor gives up. Prompts for failing checks and failed self-reviews aren't part of this limit.
+
 Two supporting details:
 
 - **The commit anchor is the author date, not the committer date.** A rebase replays the feature commits with their committer date rewritten to ~now, which used to read as "the agent pushed a fix". Author dates survive a rebase, so a rebase-only advance no longer fires a no-op review round — or suppresses a genuine needs-refine. (`git commit --amend` and `cherry-pick` also preserve author dates, so an amend-delivered fix is indistinguishable from a rebase by dates alone; both failure directions are the safe one — Crow nudges the agent rather than pinging a reviewer.)
-- **Every suppressed needs-refine evaluation is logged.** `crowd-automation.log` gets a `needs-refine: #N gated (reason=…, state=…, lastCR=…, lastCommit=…, reviewerReRequested=…, idle=…, cooldown=…)` line naming which gate held, emitted when the reason changes and at most hourly otherwise. Previously only *firing* was logged, so a stuck PR left no trace at all. The auto-re-request watcher's own skip and failure lines share that limiter, and its retries are capped — the inputs to a re-request are fixed for the life of a round, so a failure that isn't transient never becomes one.
+- **Every suppressed needs-refine evaluation is logged.** `crowd-automation.log` gets a `needs-refine: #N gated (reason=…, state=…, lastCR=…, lastCommit=…, reviewerReRequested=…, idle=…, cooldown=…)` line naming which gate held (`reason=prompt-limit` once Crow has stopped, `reason=prompt-queued` while a prompt is held), emitted when the reason changes and at most hourly otherwise. Previously only *firing* was logged, so a stuck PR left no trace at all. The auto-re-request watcher's own skip and failure lines share that limiter, and its retries are capped — the inputs to a re-request are fixed for the life of a round, so a failure that isn't transient never becomes one.
 
 #### Behind-ness is measured, not inferred (#944)
 
