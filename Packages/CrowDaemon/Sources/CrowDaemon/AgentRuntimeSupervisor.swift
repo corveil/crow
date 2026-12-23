@@ -211,6 +211,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var exitHandled = false
         var expectedExit = false
         var replaceAfterExit = false
+        /// It runs another agent than the session's now (crow#1875): a
+        /// refused replacement moves the session to the terminal runtime, as
+        /// a refused Manager launch does, instead of leaving it with neither.
+        var replacesAnotherAgent = false
         var sawEnded = false
         var conversationID: String?
         var turnState: String?
@@ -866,6 +870,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
                 if let why = Self.agentChange(slot.record, session: await sessions.session(id)) {
                     log("agent runner for \(id.uuidString): \(why); replacing it once idle")
                     replaceWhenIdle(slot)
+                    slot.replacesAnotherAgent = true
                 }
                 return info(slot)
             case .starting, .reconnecting, .replacing:
@@ -1368,6 +1373,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             // starts the agent the session runs now, with its own conversation.
             log("agent runner for \(id.uuidString): \(why); replacing it once idle")
             replaceWhenIdle(slot)
+            slot.replacesAnotherAgent = true
             return slot
         }
         setState(slot, welcome.closing ? .stopping : .running)
@@ -2091,9 +2097,12 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             log("agent runner for \(id.uuidString) stopped")
         }
         if slot.replaceAfterExit, !detached {
+            let anotherAgent = slot.replacesAnotherAgent
             Task {
                 do {
                     _ = try await self.start(session: id)
+                } catch AgentRuntimeError.refused(let why) where anotherAgent {
+                    await self.fallBackAfterAgentChange(id, why: why)
                 } catch {
                     self.log("agent runner for \(id.uuidString): no replacement: \(error.localizedDescription)")
                 }
@@ -2190,6 +2199,26 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         guard list.count >= timing.crashLimit else { return }
         failures[id] = nil
         await fallBack(id, why: why)
+    }
+
+    /// The runner that outlived the session's agent change is gone, and the
+    /// SDK runtime refused the new agent's (one it doesn't run, or a Codex
+    /// this host can't start): the session goes to the terminal runtime, as a
+    /// Manager launch whose SDK start is refused does (crow#1875). The agent
+    /// change cleared its conversation, so the terminal starts a new one.
+    private func fallBackAfterAgentChange(_ id: UUID, why: String) async {
+        let name = await sessions.session(id)?.name ?? id.uuidString
+        log("agent runner for \(id.uuidString) (\(name)): the SDK runtime refused its new agent (\(why)); "
+            + "falling back to the terminal runtime")
+        let lead = "This session's agent changed, and the SDK runtime didn't start the new one (\(why))"
+        let text: String
+        if let stayed = await sessions.fallBackToTerminal(id) {
+            text = "\(lead). \(stayed)"
+        } else {
+            text = "\(lead), so Crow moved it to the terminal runtime."
+        }
+        await storeCrowdEvent(id, .notice(AgentRuntimeNotice(level: .error, code: "runtime_fallback", text: text)))
+        await sessions.notifyFallback(id, text)
     }
 
     private func fallBack(_ id: UUID, why: String) async {

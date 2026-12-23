@@ -510,6 +510,29 @@ public struct Session: Identifiable, Codable, Sendable {
         return recordHarnessConversationID(raw, at: now)
     }
 
+    /// ``recordHarnessConversationID(_:at:)`` for an id a hook reports
+    /// (`hook-event`, CROW-1281). Nothing, and false:
+    /// - when the hook names an agent (`agent`, as Codex's do) the session
+    ///   doesn't run now;
+    /// - on the SDK runtime, for any id but the session's current one. There
+    ///   the runner's `session.started` sets the conversation, again after a
+    ///   `/clear` (``recordHarnessConversationID(_:from:at:)``, checked
+    ///   against the runner's agent), so a hook only refreshes its activity.
+    ///   A runner that outlived the session's agent change keeps firing
+    ///   Crow's hooks until it is replaced, and its id must never come back
+    ///   (crow#1875).
+    @discardableResult
+    public mutating func recordHookConversationID(
+        _ raw: String, agent: AgentKind? = nil, at now: Date = Date()
+    ) -> Bool {
+        if let agent, agent != agentKind { return false }
+        if agentRuntime == .sdk {
+            guard let current = harnessConversationID,
+                  HarnessConversationID.sanitize(raw, rejecting: id) == current else { return false }
+        }
+        return recordHarnessConversationID(raw, at: now)
+    }
+
     /// Every agent conversation this session has run, oldest first: the
     /// recorded history plus the current id when the history predates it (a
     /// session whose last hook fired before its kind recorded history). The

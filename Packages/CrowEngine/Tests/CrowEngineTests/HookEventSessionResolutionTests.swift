@@ -300,6 +300,65 @@ struct HookEventSessionResolutionTests {
         #expect(store.data.sessions.first { $0.id == session.id }?.harnessConversationID == claudeID)
     }
 
+    /// crow#1875 review round 7: the primary Manager changed from Claude Code
+    /// to Codex on the SDK runtime, and its old Claude runner, finishing its
+    /// turn before it is replaced, still fires Crow's hooks.
+    @Test("an SDK session's hooks never set its conversation, only refresh the one its runner reported")
+    func sdkSessionHooksDontSetTheConversation() async throws {
+        let tmp = tempDir()
+        let appState = AppState()
+        let store = JSONStore(directory: tmp)
+        let session = Session(name: "Manager", kind: .manager, agentKind: .codex, agentRuntime: .sdk)
+        appState.sessions.append(session)
+        store.mutate { $0.sessions.append(session) }
+        let router = makeRouter(appState, store, devRoot: tmp.path)
+        func hook(_ event: String, _ conversation: String, agent: String? = nil) async {
+            var params: [String: JSONValue] = [
+                "session_id": .string(session.id.uuidString),
+                "event_name": .string(event),
+                "payload": .object(["cwd": .string(tmp.path), "session_id": .string(conversation)]),
+            ]
+            if let agent { params["agent_kind"] = .string(agent) }
+            let response = await router.handle(request: JSONRPCRequest(id: 1, method: "hook-event", params: params))
+            #expect(response.error == nil)
+        }
+        let claudeID = "dfb5e99e-3195-4342-89fd-4025f1b7f09e"
+        func current() -> String? { appState.sessions.first { $0.id == session.id }?.harnessConversationID }
+        await hook("PostToolUse", claudeID)
+        await hook("Stop", claudeID)
+        #expect(current() == nil, "the old Claude runner's id isn't the Codex Manager's")
+        #expect(store.data.sessions.first { $0.id == session.id }?.harnessConversationID == nil)
+        #expect(appState.sessions.first { $0.id == session.id }?.harnessConversationHistory.isEmpty == true)
+
+        // The Codex runner's session.started set it; hooks keep it, and never replace it.
+        if let i = appState.sessions.firstIndex(where: { $0.id == session.id }) {
+            appState.sessions[i].recordHarnessConversationID("thread-1", from: .codex)
+        }
+        await hook("Stop", claudeID)
+        #expect(current() == "thread-1")
+        await hook("Stop", "thread-1", agent: "codex")
+        #expect(current() == "thread-1")
+    }
+
+    @Test("a hook that names another agent than the session's records no conversation")
+    func hookOfAnotherAgentRecordsNothing() async throws {
+        let tmp = tempDir()
+        let appState = AppState()
+        let store = JSONStore(directory: tmp)
+        let session = Session(name: "Manager 2", kind: .manager, agentKind: .claudeCode)
+        appState.sessions.append(session)
+        store.mutate { $0.sessions.append(session) }
+        let router = makeRouter(appState, store, devRoot: tmp.path)
+        _ = await router.handle(request: JSONRPCRequest(
+            id: 1, method: "hook-event", params: [
+                "session_id": .string(session.id.uuidString),
+                "event_name": .string("SessionStart"),
+                "agent_kind": .string("codex"),
+                "payload": .object(["cwd": .string(tmp.path), "session_id": .string("thread-9")]),
+            ]))
+        #expect(appState.sessions.first { $0.id == session.id }?.harnessConversationID == nil)
+    }
+
     @Test("payload session_id equal to Crow UUID is not persisted as a harness id")
     func crowSessionUUIDIsNotAHarnessID() async throws {
         let tmp = tempDir()

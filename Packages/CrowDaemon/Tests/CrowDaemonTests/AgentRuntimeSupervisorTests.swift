@@ -2321,6 +2321,37 @@ struct AgentRuntimeSupervisorTests {
         #expect(options["resume"] == nil, "a new Codex thread")
     }
 
+    /// crow#1875 review round 7: the new agent's runner can be refused (an
+    /// agent the SDK runtime doesn't run, a Codex this host can't start). The
+    /// Manager launch that reattached the old runner has already returned, so
+    /// the supervisor moves the session to the terminal itself.
+    @Test("a refused replacement for the new agent moves the session to the terminal runtime")
+    func refusedReplacementFallsBackToTheTerminal() async throws {
+        let noCodex: Result<AgentRuntimeSupervisor.Tools, AgentRuntimeError> = .failure(
+            .refused("Codex (codex) was not found on the machine running crowd."))
+        for (agent, codex) in [(AgentKind.cursor, nil), (.codex, noCodex)] as [(AgentKind, Result<AgentRuntimeSupervisor.Tools, AgentRuntimeError>?)] {
+            let f = try Fixture()
+            defer { f.cleanUp() }
+            let session = f.sessions.add(kind: .manager, agent: agent)
+            let record = try f.record(session.id, pid: 7_005, startTime: 9)
+            let old = f.world.adopt(record, socket: f.directory.socketPath(session.id), recordPath: f.directory.recordPath(session.id))
+            old.started = true
+            old.turnRunning = true
+            let supervisor = codexSupervisor(f, codex: codex)
+            await supervisor.bootstrap()
+            #expect(supervisor.runnerInfo(session: session.id).state == .replacing, "\(agent)")
+            #expect(f.sessions.read { $0.fallbacks }.isEmpty, "not while the old runner finishes its turn")
+
+            old.turnEnded()
+            #expect(await Self.eventually { f.sessions.read { $0.fallbacks } == [session.id] }, "\(agent)")
+            #expect(f.sessions.read { $0.sessions[session.id]?.agentRuntime } == .terminal)
+            #expect(f.world.read { $0.launches.isEmpty }, "no runner for an agent it can't start")
+            let notice = await f.stored(session.id).compactMap { $0.event.objectValue?["payload"]?.objectValue }
+                .first { $0["code"]?.stringValue == "runtime_fallback" }
+            #expect(notice?["text"]?.stringValue?.contains("agent changed") == true, "\(agent)")
+        }
+    }
+
     @Test("when the agent changes after the reattach, the old runner's ids aren't recorded and the next start replaces it")
     func agentChangeAfterTheReattach() async throws {
         let f = try Fixture()
