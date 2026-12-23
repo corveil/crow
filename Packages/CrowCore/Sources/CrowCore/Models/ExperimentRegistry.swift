@@ -199,6 +199,22 @@ extension ExperimentSpec {
             + "later reverses (target 0)",
         scope: .global,
         issue: 1829)
+
+    /// Start a coding session from the web sidebar with no ticket and no
+    /// Manager turn (crow#1834). With it on, a plain click on the sidebar's
+    /// "+" opens a new-session draft (workspace, repo, prompt) instead of
+    /// creating a Manager, and sending it calls `spawn-child` with no parent.
+    /// A `spawn-child` with no parent passes on this flag as well as on
+    /// ``threadsChildren``, so the draft needs only this one. Off, "+" is the
+    /// New Manager it was. Global: the sidebar is one view for everyone.
+    public static let threadsQuickSpawn = ExperimentSpec(
+        key: "threads.quickSpawn",
+        summary: "The sidebar's + opens a new-session draft: pick a repo, type what to do, and Enter starts a "
+            + "ticketless work session on it with no Manager turn (Cmd+Enter starts it and opens another draft).",
+        owner: "dhilgaertner",
+        metric: "Ticketless sessions started per day, and the share of them that reach a PR.",
+        scope: .global,
+        issue: 1834)
 }
 
 /// Every trial flag this build of Crow knows (crow#1810).
@@ -212,6 +228,7 @@ public enum ExperimentRegistry {
     public static let all: [ExperimentSpec] = [
         .threadsInbox, .threadsIdlePark, .threadsLineage, .machinesIdentity, .machinesFleet, .sessionAutonomy,
         .threadsSettle, .threadsGroups, .threadsSnooze, .threadsChildren, .machinesDispatch, .skillsCatchUp,
+        .threadsQuickSpawn,
     ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it

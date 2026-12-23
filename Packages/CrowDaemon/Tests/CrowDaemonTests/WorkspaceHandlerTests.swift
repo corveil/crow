@@ -83,6 +83,54 @@ import CrowPersistence
         #expect(resp.error?.message.contains("workspace is required") == true)
     }
 
+    // MARK: - repos (crow#1834)
+
+    /// `workspace-repos` lists the clones directly in the workspace's folder,
+    /// sorted by name: not its worktrees, and not another workspace's clones.
+    @Test @MainActor func reposListsTheWorkspaceClonesAndNoWorktrees() async throws {
+        let devRoot = tempDevRoot()
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+        let acme = WorkspaceInfo(name: "Acme")
+        try ConfigStore.saveConfig(AppConfig(workspaces: [acme, WorkspaceInfo(name: "Other")]), devRoot: devRoot)
+        let fm = FileManager.default
+        for clone in ["Acme/widgets/.git", "Acme/api/.git", "Other/elsewhere/.git"] {
+            try fm.createDirectory(atPath: "\(devRoot)/\(clone)", withIntermediateDirectories: true)
+        }
+        try fm.createDirectory(atPath: "\(devRoot)/Acme/widgets-fix-font", withIntermediateDirectories: true)
+        try "gitdir: \(devRoot)/Acme/widgets/.git/worktrees/widgets-fix-font"
+            .write(toFile: "\(devRoot)/Acme/widgets-fix-font/.git", atomically: true, encoding: .utf8)
+
+        for ref in ["acme", acme.id.uuidString] {
+            let resp = await call("workspace-repos", ["workspace": .string(ref)], devRoot: devRoot)
+            #expect(resp.result?["workspace"] == .string("Acme"))
+            #expect(resp.result?["workspace_id"] == .string(acme.id.uuidString))
+            #expect(resp.result?["path"] == .string("\(devRoot)/Acme"))
+            let repos = resp.result?["repos"]?.arrayValue ?? []
+            #expect(repos.compactMap { $0.objectValue?["name"]?.stringValue } == ["api", "widgets"])
+            #expect(repos.first?.objectValue?["path"] == .string("\(devRoot)/Acme/api"))
+        }
+    }
+
+    @Test @MainActor func reposOfAWorkspaceWithNoFolderIsEmpty() async throws {
+        let devRoot = tempDevRoot()
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+        try ConfigStore.saveConfig(AppConfig(workspaces: [WorkspaceInfo(name: "Acme")]), devRoot: devRoot)
+
+        let resp = await call("workspace-repos", ["workspace": .string("Acme")], devRoot: devRoot)
+        #expect(resp.result?["repos"] == .array([]))
+    }
+
+    @Test @MainActor func reposRefusesAnUnknownOrMissingWorkspace() async throws {
+        let devRoot = tempDevRoot()
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+        try ConfigStore.saveConfig(AppConfig(workspaces: [WorkspaceInfo(name: "Acme")]), devRoot: devRoot)
+
+        let missing = await call("workspace-repos", ["workspace": .string("Nope")], devRoot: devRoot)
+        #expect(missing.error?.message.contains("Unknown workspace") == true)
+        let blank = await call("workspace-repos", [:], devRoot: devRoot)
+        #expect(blank.error?.message.contains("workspace is required") == true)
+    }
+
     // MARK: - add
 
     @Test @MainActor func addPersistsAWorkspaceWithEveryField() async throws {

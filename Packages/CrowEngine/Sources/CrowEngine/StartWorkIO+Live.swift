@@ -272,7 +272,53 @@ enum StartWorkLiveParse {
 enum StartWorkProcess {
     private final class DataBox: @unchecked Sendable { var data = Data() }
 
-    static func run(_ args: [String], env: [String: String] = [:], cwd: String?) async -> StartWorkSetupRun {
+    /// The process a run started, so a cancelled task can stop it.
+    private final class Stopper: @unchecked Sendable {
+        private let lock = NSLock()
+        private var process: Process?
+        private var stopped = false
+
+        var isStopped: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return stopped
+        }
+
+        /// Called once the process runs. False when the run was cancelled
+        /// meanwhile: the caller stops it.
+        func started(_ process: Process) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard !stopped else { return false }
+            self.process = process
+            return true
+        }
+
+        func stop() {
+            lock.lock(); defer { lock.unlock() }
+            stopped = true
+            // `terminate()`, not a SIGTERM to the pid: it stops what the
+            // process started too, such as the `ssh` of a fetch over SSH,
+            // which outlives a git sent SIGTERM alone (crow#1834).
+            if let process, process.isRunning { process.terminate() }
+        }
+    }
+
+    /// `killOnCancel`: cancelling the calling task terminates the process (a
+    /// run cancelled before it starts doesn't start). Off by default: most
+    /// callers mean their commands to finish.
+    static func run(
+        _ args: [String], env: [String: String] = [:], cwd: String?, killOnCancel: Bool = false
+    ) async -> StartWorkSetupRun {
+        let stopper = Stopper()
+        return await withTaskCancellationHandler {
+            await runUntilExit(args, env: env, cwd: cwd, stopper: stopper)
+        } onCancel: {
+            if killOnCancel { stopper.stop() }
+        }
+    }
+
+    private static func runUntilExit(
+        _ args: [String], env: [String: String], cwd: String?, stopper: Stopper
+    ) async -> StartWorkSetupRun {
         await withCheckedContinuation { (continuation: CheckedContinuation<StartWorkSetupRun, Never>) in
             // A Thread, not the cooperative pool: `setup.sh` can run for a
             // minute, and the drains must not starve (see ReviewBodyPost).
@@ -287,11 +333,16 @@ enum StartWorkProcess {
                 process.standardError = err
                 process.standardInput = FileHandle.nullDevice
                 do {
+                    if stopper.isStopped {
+                        continuation.resume(returning: StartWorkSetupRun(exitCode: -1, stdout: "", stderr: "cancelled"))
+                        return
+                    }
                     try process.run()
                 } catch {
                     continuation.resume(returning: StartWorkSetupRun(exitCode: -1, stdout: "", stderr: "\(error)"))
                     return
                 }
+                if !stopper.started(process) { process.terminate() }
                 let errBox = DataBox()
                 let drained = DispatchSemaphore(value: 0)
                 let reader = err.fileHandleForReading
@@ -311,8 +362,10 @@ enum StartWorkProcess {
     }
 
     /// stdout on a zero exit; otherwise the error with stderr's tail.
-    static func output(_ args: [String], env: [String: String] = [:], cwd: String?) async -> Result<String, StartWorkIOError> {
-        let run = await run(args, env: env, cwd: cwd)
+    static func output(
+        _ args: [String], env: [String: String] = [:], cwd: String?, killOnCancel: Bool = false
+    ) async -> Result<String, StartWorkIOError> {
+        let run = await run(args, env: env, cwd: cwd, killOnCancel: killOnCancel)
         guard run.exitCode == 0 else {
             let detail = run.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             return .failure(StartWorkIOError("\(args.first ?? "") exited \(run.exitCode): \(String(detail.suffix(300)))"))

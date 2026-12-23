@@ -30,6 +30,7 @@ public struct Workspace: ParsableCommand {
         subcommands: [
             WorkspaceList.self,
             WorkspaceGet.self,
+            WorkspaceRepos.self,
             WorkspaceAdd.self,
             WorkspaceEdit.self,
             WorkspaceRemove.self,
@@ -73,6 +74,36 @@ public struct WorkspaceGet: ParsableCommand {
 
     public func run() throws {
         let result = try rpc("workspace-get", params: ["workspace": .string(workspace)])
+        printJSON(result)
+    }
+}
+
+/// `crow workspace repos` (crow#1834): the repos cloned directly in one
+/// workspace's folder, the list the web sidebar's new-session draft picks from.
+public struct WorkspaceRepos: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "repos",
+        abstract: "List the repos cloned in a workspace's folder",
+        discussion: """
+        Lists each repository cloned directly in {devRoot}/{workspace}/, sorted \
+        by name, as {name, path}, as Crow's repo discovery finds them. Worktrees \
+        in the folder are not listed. `crow spawn-child --repo` takes any of \
+        these; it also finds a repo through a worktree in the folder whose clone \
+        lives elsewhere, which this list leaves out.
+        """)
+
+    @Option(name: .long, help: "Workspace name or UUID") var workspace: String
+
+    public init() {}
+
+    public func validate() throws {
+        guard !workspace.trimmingCharacters(in: .whitespaces).isEmpty else {
+            throw ValidationError("--workspace must not be blank.")
+        }
+    }
+
+    public func run() throws {
+        let result = try rpc("workspace-repos", params: ["workspace": .string(workspace)])
         printJSON(result)
     }
 }

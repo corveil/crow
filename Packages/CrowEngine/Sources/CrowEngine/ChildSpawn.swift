@@ -81,6 +81,25 @@ public struct ChildSpawnRefusal: Error, LocalizedError, Equatable, Sendable {
         "flag_off",
         "spawn-child is behind the threads.children trial flag, which is off. "
             + "Turn it on with: crow flag on threads.children")
+
+    /// Both flags that let a spawn with no parent through are off
+    /// (crow#1834). Names them.
+    public static let topLevelFlagOff = ChildSpawnRefusal(
+        "flag_off",
+        "Starting a session with no parent is behind the threads.quickSpawn trial flag (or threads.children), "
+            + "and both are off. Turn it on with: crow flag on threads.quickSpawn")
+}
+
+extension ChildSpawn {
+    /// The trial refusal for `request`, or nil when it may go ahead. A spawn
+    /// under a parent needs `threads.children`. One with no parent, a session
+    /// started from nothing such as the web sidebar's new-session draft
+    /// (crow#1834), passes on `threads.quickSpawn` too.
+    public static func flagRefusal(_ request: ChildSpawnRequest, config: AppConfig) -> ChildSpawnRefusal? {
+        if ExperimentFlags.isOn(.threadsChildren, in: config) { return nil }
+        guard request.parentSessionID == nil else { return .flagOff }
+        return ExperimentFlags.isOn(.threadsQuickSpawn, in: config) ? nil : .topLevelFlagOff
+    }
 }
 
 // MARK: - Live children and held PRs
@@ -251,20 +270,33 @@ extension ChildSpawn {
 // MARK: - First message
 
 extension ChildSpawn {
-    /// The rule every child's first message ends with.
-    public static func onePRRule(repo: String) -> String {
-        """
-        One session, one PR. Open at most one pull request from this session: Crow watches only one per \
-        session. If the work needs another (a second repo, or a separate change), don't open it here. \
-        Start a child session for it with `crow spawn-child --repo <repo> --task "<what it should do>"` \
-        (for example `--repo \(repo)`), or `crow spawn-child --pr <url>` for a pull request that already \
-        exists. Each child gets its own worktree, owns its own PR, and runs with your session as its parent.
-        """
+    /// The rule every child's first message ends with. `canSpawnChildren`
+    /// is whether `threads.children` is on: without it a spawn with a parent
+    /// is refused (`flagRefusal`), so a session that a parentless spawn let
+    /// through on `threads.quickSpawn` alone (crow#1834) is told to hand the
+    /// second PR to a person, not to start a child.
+    public static func onePRRule(repo: String, canSpawnChildren: Bool) -> String {
+        let limit = """
+            One session, one PR. Open at most one pull request from this session: Crow watches only one per \
+            session. If the work needs another (a second repo, or a separate change), don't open it here.
+            """
+        guard canSpawnChildren else {
+            return limit + """
+                 Don't start another session or turn on a trial flag for it either: say in your final message \
+                what the other change is and why, so the operator can start it as its own session.
+                """
+        }
+        return limit + """
+             Start a child session for it with `crow spawn-child --repo <repo> --task "<what it should do>"` \
+            (for example `--repo \(repo)`), or `crow spawn-child --pr <url>` for a pull request that already \
+            exists. Each child gets its own worktree, owns its own PR, and runs with your session as its parent.
+            """
     }
 
     /// The first message of a child started on a task.
     public static func taskPrompt(
-        task: String, parentName: String?, repo: String, worktreePath: String, branch: String, base: String
+        task: String, parentName: String?, repo: String, worktreePath: String, branch: String, base: String,
+        canSpawnChildren: Bool
     ) -> String {
         let origin = parentName.map { "Session \"\($0)\" started you as a child session" }
             ?? "Crow started you as a session"
@@ -281,7 +313,7 @@ extension ChildSpawn {
 
         \(prBodyRule)
 
-        \(onePRRule(repo: repo))
+        \(onePRRule(repo: repo, canSpawnChildren: canSpawnChildren))
         """
     }
 
@@ -297,7 +329,7 @@ extension ChildSpawn {
     /// The first message of a child started on a PR.
     public static func prPrompt(
         number: Int, title: String, url: String, branch: String, parentName: String?, repo: String,
-        worktreePath: String
+        worktreePath: String, canSpawnChildren: Bool
     ) -> String {
         let origin = parentName.map { "Session \"\($0)\" started you as a child session" }
             ?? "Crow started you as a session"
@@ -312,7 +344,7 @@ extension ChildSpawn {
 
         Start by reading where it stands: `gh pr view \(url) --comments` and `gh pr checks \(url)`.
 
-        \(onePRRule(repo: repo))
+        \(onePRRule(repo: repo, canSpawnChildren: canSpawnChildren))
         """
     }
 }
