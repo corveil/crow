@@ -103,6 +103,8 @@ public final class IssueTracker {
     /// Callback fired to delete a session during auto-cleanup.
     /// Wired in AppDelegate to call `appState.onDeleteSession`.
     public var onDeleteSession: ((UUID) async -> Void)?
+    /// Fail the open reviews whose clone was deleted (crow#1921), each poll.
+    public var onCheckReviewClones: (() -> Void)?
 
     /// Fired after every write to the PR attributions, once
     /// `appState.prAttributions` holds it. crowd snapshots the attention
@@ -554,6 +556,10 @@ public final class IssueTracker {
         // sessions that actually need it. Safe for GitLab-only or no-GitHub
         // workspaces — the GitHub branch is gated by candidate count.
         await reconciler.reconcileMissingPRLinks()
+
+        // Reviews whose clone was deleted under them (crow#1921). After
+        // auto-complete, so a round whose verdict just landed completes on it.
+        onCheckReviewClones?()
 
         // Auto-cleanup expired completed/archived sessions. Runs outside
         // the ghResult block so it fires even without GitHub data. Placed

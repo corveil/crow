@@ -16,6 +16,10 @@ final class AutoReviewKickoffQueue: @unchecked Sendable {
     let serializer: ReviewKickoffSerializer
     private let lock = NSLock()
     private var fingerprints: Set<String> = []
+    /// The fingerprint each PR URL was last enqueued with.
+    private var lastByURL: [String: String] = [:]
+    /// Fingerprints ``allowRetry(url:)`` already gave a second round.
+    private var retried: Set<String> = []
 
     init(serializer: ReviewKickoffSerializer) {
         self.serializer = serializer
@@ -53,7 +57,7 @@ final class AutoReviewKickoffQueue: @unchecked Sendable {
         kickoff: @escaping @Sendable (String) async -> UUID?
     ) {
         let fingerprint = Self.fingerprint(id: id, head: head)
-        guard insert(fingerprint) else { return }
+        guard insert(fingerprint, url: url) else { return }
         let serializer = self.serializer
         Task {
             let task = await serializer.enqueue(url: url) { await kickoff(url) }
@@ -73,9 +77,20 @@ final class AutoReviewKickoffQueue: @unchecked Sendable {
         "\(id)\n\(head ?? "")"
     }
 
-    private func insert(_ fingerprint: String) -> Bool {
+    /// Let `url`'s head be enqueued again: its round died without a verdict
+    /// because its clone was deleted (crow#1921). Once per head, so a clone
+    /// that keeps vanishing doesn't start rounds forever.
+    func allowRetry(url: String) {
         lock.lock()
         defer { lock.unlock() }
+        guard let fingerprint = lastByURL[url], retried.insert(fingerprint).inserted else { return }
+        fingerprints.remove(fingerprint)
+    }
+
+    private func insert(_ fingerprint: String, url: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        lastByURL[url] = fingerprint
         return fingerprints.insert(fingerprint).inserted
     }
 

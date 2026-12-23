@@ -99,12 +99,33 @@ final class SessionDeletionController {
             await logUploadBeforeDeleteProvider(id)
         }
 
+        // Every round of a PR shares one clone, so a review removes it only
+        // when no other session has it and no round is preparing it
+        // (crow#1921). Decided here, right before the disk work and with no
+        // suspension in between, so a kickoff can't slip past the check.
+        var removable = items
+        if isReview {
+            removable = items.filter { item in
+                let mayRemove = owner.cloneClaims.beginRemoval(
+                    path: item.worktreePath, sessionID: id, appState: appState)
+                if !mayRemove {
+                    CrowLog.info("[SessionService] Keeping review clone \(item.worktreePath): another review is using it")
+                }
+                return mayRemove
+            }
+        }
+        defer { if isReview { owner.cloneClaims.endDeletion(sessionID: id) } }
+
         // Slow git + filesystem work runs on a background thread so the main actor
         // stays free to render the spinner and respond to other input.
+        let itemsToRemove = removable
         let cleanupError: String? = await Task.detached(priority: .utility) {
             Self.performDiskCleanup(
-                items: items, isReview: isReview, ownership: ownershipAfterDelete)
+                items: itemsToRemove, isReview: isReview, ownership: ownershipAfterDelete)
         }.value
+        if isReview {
+            for item in itemsToRemove { owner.cloneClaims.endRemoval(path: item.worktreePath) }
+        }
 
         if let cleanupError {
             // Leave session, terminals, and persisted state intact so the user can

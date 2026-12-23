@@ -3,11 +3,11 @@ import Testing
 @testable import CrowCore
 
 @Test func notificationEventAllCasesCount() {
-    // 5 agent/PR events + 10 automation events (CROW-768, plus autoMergeBlocked
+    // 5 agent/PR events + 12 automation events (CROW-768, plus autoMergeBlocked
     // in #888, autoRebaseStuck in #944, claudeOutsideReadsBlocked in CROW-1527,
     // agentExited in CROW-1540, agentRuntimeFallback in crow#1618 and
-    // ciQueueDecision in crow#1787).
-    #expect(NotificationEvent.allCases.count == 16)
+    // ciQueueDecision in crow#1787 and reviewFailed in crow#1921).
+    #expect(NotificationEvent.allCases.count == 17)
 }
 
 @Test func autoMergeBlockedIsAnAutomationEvent() {
@@ -95,7 +95,7 @@ import Testing
     let automation: [NotificationEvent] = [
         .autoWorkspaceCreated, .autoMergeEnabled, .autoMergeBlocked, .autoRebasePushed,
         .autoRebaseConflicts, .autoRebaseStuck, .claudeOutsideReadsBlocked, .agentExited,
-        .agentRuntimeFallback, .ciQueueDecision, .configReloaded,
+        .agentRuntimeFallback, .ciQueueDecision, .reviewFailed, .configReloaded,
     ]
     for event in automation {
         #expect(NotificationEvent.allCases.contains(event))

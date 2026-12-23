@@ -196,6 +196,14 @@ public final class SessionService {
     /// tests and on hosts with no notification channel; the log line is written
     /// either way.
     public var onClaudeOutsideReadsBlocked: (@MainActor (Session, ClaudeOutsideReadsBlock.Finding) -> Void)?
+    /// Called when Crow fails a review whose clone was deleted (crow#1921),
+    /// with the session and its PR's URL. The daemon wires it to the
+    /// `reviewFailed` notification and lets the PR's automatic review start
+    /// again. Nil in tests that don't check it.
+    public var onReviewFailed: (@MainActor (Session, String?) -> Void)?
+    /// Which review clones are in use, being prepared or being removed
+    /// (crow#1921). Shared by the review kickoff and the delete.
+    let cloneClaims = ReviewCloneClaims()
     /// crowd's SDK runtime supervisor (crow#1618), set once crowd builds it.
     /// A runtime switch stops and starts SDK runners through it (crow#1624).
     /// Nil in the app and in tests that don't switch runtimes.
@@ -748,11 +756,14 @@ public final class SessionService {
         if let idx = appState.sessions.firstIndex(where: { $0.id == id }) {
             appState.sessions[idx].status = status
             appState.sessions[idx].updatedAt = Date()
+            // Reopened by hand: no longer a failed review (crow#1921).
+            if status == .active { appState.sessions[idx].reviewFailure = nil }
         }
 
         store.mutate { data in
             if let idx = data.sessions.firstIndex(where: { $0.id == id }) {
                 data.sessions[idx].status = status
+                if status == .active { data.sessions[idx].reviewFailure = nil }
                 data.sessions[idx].updatedAt = Date()
             }
         }

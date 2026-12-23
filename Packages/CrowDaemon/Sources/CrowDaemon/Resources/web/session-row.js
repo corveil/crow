@@ -5,6 +5,9 @@
 // sessions the dot is driven by hook activity (working / needs-attention /
 // done); otherwise by session status.
 function activityIndicator(s) {
+  // A review that ended without a verdict (crow#1921). Crow completed it, so
+  // the status alone would read as done.
+  if (s.review_failure) return { color: 'var(--red)' };
   if (s.status !== 'active') {
     return { color: STATUS_COLOR[s.status] || 'var(--text-muted)' };
   }
@@ -857,6 +860,12 @@ function sessionRow(s) {
     ex.title = 'The agent is not running: its terminal is back at a shell.'
       + '\nCrow holds automated prompts, and crow send refuses, until it is relaunched.';
     badges.appendChild(ex);
+  }
+  // The review ended without a verdict (crow#1921): its clone was deleted.
+  if (s.review_failure) {
+    const rf = el('span', 'badge review-failed-badge', 'Review failed');
+    rf.title = s.review_failure + '.\nNo verdict was posted. Start the review again.';
+    badges.appendChild(rf);
   }
   if (s.is_explore) {
     const exp = el('span', 'explore-badge', 'Exploring');

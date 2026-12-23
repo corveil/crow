@@ -356,7 +356,7 @@ public enum MergeGate {
         if rules.selfReview {
             switch f.selfReviewState {
             case .passing: break
-            case .missing: reasons.append(.selfReviewMissing)
+            case .missing, .errored: reasons.append(.selfReviewMissing)
             case .pending: reasons.append(.selfReviewPending)
             case .failing: reasons.append(.selfReviewFailing)
             }

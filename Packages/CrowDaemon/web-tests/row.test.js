@@ -534,6 +534,18 @@ console.log('\nPR rounds badge (crow#1911):');
   check('an idle agent shows no badge', !idle.querySelector('.agent-exited-badge'));
 }
 
+// crow#1921: a review whose clone was deleted is completed, but not done.
+{
+  console.log('\nreview failed (crow#1921)');
+  const failed = { ...SESSION, kind: 'review', status: 'completed', review_failure: 'Its checkout was deleted' };
+  const badge = T.sessionRow(failed).querySelector('.review-failed-badge');
+  check('a failed review says so in text', !!badge && badge.textContent === 'Review failed');
+  check('its tooltip gives the reason', !!badge && badge.title.startsWith('Its checkout was deleted'));
+  check('its dot is red', T.activityIndicator(failed).color === 'var(--red)');
+  check('any other completed review has no badge',
+    !T.sessionRow({ ...failed, review_failure: null }).querySelector('.review-failed-badge'));
+}
+
 // #1627: an active SDK session's row draws one status pill from #1621's
 // `list-sessions` fields. Terminal rows keep `activityIndicator`.
 {

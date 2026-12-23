@@ -17,7 +17,7 @@ struct SelfReviewStateTests {
         #expect(SelfReviewState.from(statusState: "SUCCESS") == .passing)
         #expect(SelfReviewState.from(statusState: "success") == .passing)
         #expect(SelfReviewState.from(statusState: "FAILURE") == .failing)
-        #expect(SelfReviewState.from(statusState: "ERROR") == .failing)
+        #expect(SelfReviewState.from(statusState: "ERROR") == .errored)
         // Unknown is not a pass and not a verdict.
         #expect(SelfReviewState.from(statusState: "SOMETHING_NEW") == .pending)
     }
@@ -46,9 +46,11 @@ struct SelfReviewStateTests {
     }
 
     @Test func doesNotFireOtherwise() {
-        for state in [SelfReviewState.missing, .pending, .passing] {
+        for state in [SelfReviewState.missing, .pending, .passing, .errored] {
             #expect(kinds(from: status(.failing), to: status(state)).isEmpty)
         }
+        // A review that died asks for no changes (crow#1921).
+        #expect(kinds(from: status(.pending), to: status(.errored)).isEmpty)
         #expect(kinds(from: status(.pending), to: status(.failing, isOpen: false)).isEmpty)
     }
 

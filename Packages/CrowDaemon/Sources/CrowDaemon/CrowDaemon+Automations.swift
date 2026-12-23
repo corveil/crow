@@ -409,6 +409,9 @@ extension CrowDaemon {
             await sessionService.deleteSession(id: id)
         }
 
+        // Each poll, fail the reviews whose clone was deleted (crow#1921).
+        tracker.onCheckReviewClones = { sessionService.failReviewsWithLostClone() }
+
         // Auto-settle (crow#1827): the tracker's pass decides, the session
         // service settles. A session auto-respond holds a prompt for, or has
         // one in flight to, is left alone.
@@ -453,6 +456,15 @@ extension CrowDaemon {
         // otherwise its nil kickoff would clear the fingerprint and fetch the
         // PR again on every poll, only to stop again.
         let kickoffs = AutoReviewKickoffQueue(serializer: reviewSerializer)
+        // A review whose clone was deleted (crow#1921): say so, and let the
+        // watchers start the PR's next round on the same head.
+        sessionService.onReviewFailed = { session, prURL in
+            if let prURL { kickoffs.allowRetry(url: prURL) }
+            notify(.reviewFailed, key: session.id.uuidString,
+                   title: "Review failed — \(session.name)",
+                   body: "Its checkout was deleted before the review was posted. "
+                       + "Start it again, unless Crow reviews this repo automatically.")
+        }
         /// The review round budget for a PR URL's repo (crow#1885), nil when it
         /// is off (crow#1894).
         func roundBudget(_ cfg: AppConfig?, _ prURL: String) -> Int? {

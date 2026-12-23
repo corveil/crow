@@ -237,7 +237,8 @@ and `auto_settle`: when the operator or auto-settle set the session aside as don
 or `null`, and whether auto-settle may (crow#1827, [Settling sessions](automation.md#settling-sessions-trial)),
 and the snooze fields `snoozed_until`, `snoozed_at`, `snooze_wake_on`, `last_snooze_wake_at`,
 `last_snooze_wake_reason` and `snooze_woke` (crow#1828; see
-[Snooze](cli-reference.md#snooze-crow-snooze-session-crow-unsnooze-session)). There is no MCP tool
+[Snooze](cli-reference.md#snooze-crow-snooze-session-crow-unsnooze-session)), and
+`review_failure`: why a review ended without a verdict, or `null` (crow#1921). There is no MCP tool
 to snooze a session. An SDK-runtime
 session's row also has `pending_request`, `doing_now`, `running_subagents`,
 `background_tasks`, `last_error_class`, `working_since`, `latest_run_completed_at`,
