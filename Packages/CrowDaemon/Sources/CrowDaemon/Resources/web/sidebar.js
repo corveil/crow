@@ -469,6 +469,11 @@ function setSettledExpanded(expanded) {
 // as it was.
 const SNOOZE_FLAG_KEY = 'threads.snooze';
 let threadsSnoozeOn = false;
+// The `threads.children` trial (crow#1831): with it on, a Stop on a session
+// whose children are working asks whether they stop too (agent-composer.js).
+// It changes nothing in the sidebar.
+const CHILDREN_FLAG_KEY = 'threads.children';
+let threadsChildrenOn = false;
 const SNOOZED_TITLE = 'Snoozed';
 // Folded unless this browser unfolded it.
 const SNOOZED_EXPANDED_KEY = 'crow.sidebar.snoozedExpanded';
@@ -624,6 +629,7 @@ async function refreshSessions() {
     if (typeof skillsCatchUpOn !== 'undefined') {
       skillsCatchUpOn = !!(res.flags && res.flags[CATCH_UP_FLAG_KEY] === true);
     }
+    threadsChildrenOn = !!(res.flags && res.flags[CHILDREN_FLAG_KEY] === true);
     applySessionGroups(nextGroupsOn, nextGroups);
     sessionsLoaded = true;
     if (changed) persistSidebarCache();

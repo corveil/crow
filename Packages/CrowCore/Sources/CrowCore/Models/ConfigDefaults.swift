@@ -80,6 +80,19 @@ public struct ConfigDefaults: Codable, Sendable, Equatable {
     /// decodes as the default.
     public static let maxLiveChildrenRange = 1...50
 
+    /// The fewest minutes between two lines about one child in its parent's
+    /// child notices (crow#1831, behind the `threads.children` trial flag).
+    /// News a child has sooner waits for the next notice after that. Set with
+    /// `crow defaults set --child-notice-minutes N`, within
+    /// ``childNoticeMinutesRange``.
+    public var childNoticeMinutes: Int
+
+    /// The default for ``childNoticeMinutes``.
+    public static let defaultChildNoticeMinutes = 10
+    /// The values ``childNoticeMinutes`` accepts: a minute to a day. A stored
+    /// value outside it decodes as the default.
+    public static let childNoticeMinutesRange = 1...1440
+
     /// Forge providers the Settings → Workspaces picker offers.
     ///
     /// Lives on the model, not in the CLI or the RPC layer, so `crow defaults
@@ -176,7 +189,8 @@ public struct ConfigDefaults: Codable, Sendable, Equatable {
         corveilAutoUpdateOptOut: Bool = false,
         corveilVersion: String = ConfigDefaults.corveilVersionLatest,
         managerWorkspace: String? = nil,
-        maxLiveChildren: Int = ConfigDefaults.defaultMaxLiveChildren
+        maxLiveChildren: Int = ConfigDefaults.defaultMaxLiveChildren,
+        childNoticeMinutes: Int = ConfigDefaults.defaultChildNoticeMinutes
     ) {
         self.provider = provider
         self.cli = cli
@@ -193,6 +207,8 @@ public struct ConfigDefaults: Codable, Sendable, Equatable {
         self.managerWorkspace = managerWorkspace
         self.maxLiveChildren = Self.maxLiveChildrenRange.contains(maxLiveChildren)
             ? maxLiveChildren : Self.defaultMaxLiveChildren
+        self.childNoticeMinutes = Self.childNoticeMinutesRange.contains(childNoticeMinutes)
+            ? childNoticeMinutes : Self.defaultChildNoticeMinutes
     }
 
     public init(from decoder: Decoder) throws {
@@ -219,10 +235,13 @@ public struct ConfigDefaults: Codable, Sendable, Equatable {
         let children = (try? container.decodeIfPresent(Int.self, forKey: .maxLiveChildren)) ?? nil
         maxLiveChildren = children.flatMap { Self.maxLiveChildrenRange.contains($0) ? $0 : nil }
             ?? Self.defaultMaxLiveChildren
+        let noticeMinutes = (try? container.decodeIfPresent(Int.self, forKey: .childNoticeMinutes)) ?? nil
+        childNoticeMinutes = noticeMinutes.flatMap { Self.childNoticeMinutesRange.contains($0) ? $0 : nil }
+            ?? Self.defaultChildNoticeMinutes
     }
 
     private enum CodingKeys: String, CodingKey {
-        case provider, cli, branchPrefix, excludeDirs, excludeReviewRepos, excludeTicketRepos, ignoreReviewLabels, binaries, mirrorClaudeMCPToCodex, corveilAutoUpdate, corveilAutoUpdateOptOut, corveilVersion, managerWorkspace, maxLiveChildren
+        case provider, cli, branchPrefix, excludeDirs, excludeReviewRepos, excludeTicketRepos, ignoreReviewLabels, binaries, mirrorClaudeMCPToCodex, corveilAutoUpdate, corveilAutoUpdateOptOut, corveilVersion, managerWorkspace, maxLiveChildren, childNoticeMinutes
     }
 
     /// Sticky OR for ``corveilAutoUpdateOptOut`` across a `set-config` replace

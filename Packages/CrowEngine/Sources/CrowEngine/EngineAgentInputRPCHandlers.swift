@@ -13,12 +13,17 @@ import Foundation
 /// when the params carry `mcp_origin`, with the ADR 0019 guards and an audit
 /// line. Widening the agent's permissions (`accept-for-session`) and killing
 /// its process (`force`) stay with the operator: the MCP mode refuses both.
+///
+/// `interrupt` takes `with_children` (crow#1831, behind the
+/// `threads.children` trial flag): the session's live children's running
+/// turns stop too. `childrenEnabled` reads the flag.
 @MainActor
 func makeEngineAgentInputHandlers(
     inputRouter: AgentInputRouter,
     // The SDK message queue a Stop holds (crow#1631).
     queue: AgentMessageQueue? = nil,
-    mcpRateLimiter: MCPRateLimiter = .shared
+    mcpRateLimiter: MCPRateLimiter = .shared,
+    childrenEnabled: @escaping @Sendable () async -> Bool = { false }
 ) -> [String: CommandRouter.Handler] {
     let router = inputRouter
     let appState = inputRouter.appState
@@ -29,7 +34,8 @@ func makeEngineAgentInputHandlers(
 
         "interrupt": { @Sendable params in
             try await interruptTurn(
-                params: params, appState: appState, router: router, queue: queue, limiter: mcpRateLimiter)
+                params: params, appState: appState, router: router, queue: queue, limiter: mcpRateLimiter,
+                childrenEnabled: childrenEnabled)
         },
 
         "stop-agent-task": { @Sendable params in
@@ -354,12 +360,16 @@ func runtimeAnswers(
 
 private func interruptTurn(
     params: [String: JSONValue], appState: AppState, router: AgentInputRouter, queue: AgentMessageQueue?,
-    limiter: MCPRateLimiter
+    limiter: MCPRateLimiter, childrenEnabled: @Sendable () async -> Bool
 ) async throws -> [String: JSONValue] {
     guard let idStr = params["session_id"]?.stringValue, let sessionID = UUID(uuidString: idStr) else {
         throw RPCError.invalidParams("session_id required")
     }
     let force = params["force"]?.boolValue == true
+    let withChildren: Bool
+    do { withChildren = try ChildSpawn.withChildren(params) } catch let refusal as ChildSpawnRefusal {
+        throw RPCError.invalidParams(refusal.message)
+    }
     // The caller's id for this stop (crow#1631): a repeat is applied once.
     let commandID = try parseAnswerCommandID(params)
     let origin: MCPWriteOrigin?
@@ -377,38 +387,37 @@ private func interruptTurn(
                     throw EngineMCPGuard.Refusal(message:
                         "interrupt_session has no force stop: killing the agent's process stays with the operator.")
                 }
+                if withChildren {
+                    throw EngineMCPGuard.Refusal(message:
+                        "interrupt_session stops one session: stopping its children too stays with the operator.")
+                }
             }
         }
-        // Nothing queued starts on its own after a Stop or Force stop. The
-        // hold goes on first, so a turn that ends by itself while the stop
-        // is on its way doesn't send the next message either.
-        let held = await MainActor.run { () -> Bool in
-            guard let queue, !queue.state(sessionID).paused else { return false }
-            queue.hold(sessionID: sessionID, reason: "stopped")
-            return queue.state(sessionID).paused
+        if withChildren, !(await childrenEnabled()) {
+            throw RPCError.applicationError(ChildSpawn.withChildrenFlagOff)
         }
         let outcome: AgentInterruptOutcome
         do {
-            outcome = try await router.interrupt(
-                sessionID: sessionID, force: force, origin: origin == nil ? .operatorSend : .mcp, commandID: commandID)
+            outcome = try await stopTurn(
+                sessionID: sessionID, force: force, origin: origin == nil ? .operatorSend : .mcp,
+                commandID: commandID, router: router, queue: queue)
         } catch {
-            if held { await MainActor.run { queue?.resume(sessionID: sessionID) } }
             throw RPCError.applicationError(error.localizedDescription)
-        }
-        if outcome == .idle, held, let queue {
-            // Nothing was running: the queue is as it was.
-            await MainActor.run { queue.resume(sessionID: sessionID) }
-            await queue.pump(sessionID)
         }
         if let origin {
             EngineMCPGuard.audit(origin, sessionID: sessionID, text: nil, outcome: outcome.rawValue, extra: extra)
         }
-        return [
+        var result: [String: JSONValue] = [
             "session_id": .string(sessionID.uuidString),
             "outcome": .string(outcome.rawValue),
             "interrupted": .bool(outcome != .idle),
             "force": .bool(force),
         ]
+        if withChildren {
+            result["children"] = .array(
+                await interruptChildren(of: sessionID, force: force, appState: appState, router: router, queue: queue))
+        }
+        return result
     } catch {
         if let origin {
             EngineMCPGuard.audit(
@@ -416,6 +425,82 @@ private func interruptTurn(
         }
         throw error
     }
+}
+
+/// Stop one SDK session's running turn, holding its message queue first:
+/// nothing queued starts on its own after a Stop or Force stop. The hold
+/// goes on first, so a turn that ends by itself while the stop is on its way
+/// doesn't send the next message either. A session with nothing running
+/// keeps its queue as it was.
+private func stopTurn(
+    sessionID: UUID, force: Bool, origin: AgentInputOrigin, commandID: String?, router: AgentInputRouter,
+    queue: AgentMessageQueue?
+) async throws -> AgentInterruptOutcome {
+    // A repeat of a stop already applied (Stop all sends its Stop again): the
+    // queue stays as later input left it.
+    if let earlier = await MainActor.run(body: { router.appliedStop(sessionID: sessionID, commandID: commandID) }) {
+        return earlier
+    }
+    let held = await MainActor.run { () -> Bool in
+        guard let queue, !queue.state(sessionID).paused else { return false }
+        queue.hold(sessionID: sessionID, reason: "stopped")
+        return queue.state(sessionID).paused
+    }
+    let outcome: AgentInterruptOutcome
+    do {
+        outcome = try await router.interrupt(sessionID: sessionID, force: force, origin: origin, commandID: commandID)
+    } catch {
+        if held { await MainActor.run { queue?.resume(sessionID: sessionID) } }
+        throw error
+    }
+    if outcome == .idle, held, let queue {
+        // Nothing was running: the queue is as it was.
+        await MainActor.run { queue.resume(sessionID: sessionID) }
+        await queue.pump(sessionID)
+    }
+    return outcome
+}
+
+/// `with_children` (crow#1831): stop the running turn of each of the
+/// parent's live children `spawn-child` started
+/// (``ChildSpawn/spawnedLiveChildren(of:in:)``) on the SDK
+/// runtime, as the operator's own Stop would. A child with no turn running
+/// is left alone (`idle`), even with `force`; a terminal child is `skipped`.
+/// One child's failure doesn't stop the others: each gets `{session_id,
+/// name, outcome}`, with `error` when its stop failed or was skipped.
+private func interruptChildren(
+    of parentID: UUID, force: Bool, appState: AppState, router: AgentInputRouter, queue: AgentMessageQueue?
+) async -> [JSONValue] {
+    let children = await MainActor.run { ChildSpawn.spawnedLiveChildren(of: parentID, in: appState.sessions) }
+    var out: [JSONValue] = []
+    for child in children {
+        var row: [String: JSONValue] = ["session_id": .string(child.id.uuidString), "name": .string(child.name)]
+        guard child.agentRuntime == .sdk else {
+            // `interrupt` stops SDK sessions only; a terminal child is left to its pane.
+            row["outcome"] = .string("skipped")
+            row["error"] = .string("it runs in a terminal: Stop applies to SDK sessions only")
+            out.append(.object(row))
+            continue
+        }
+        let running = await MainActor.run { router.runnerInfo(child.id).turnState == "running" }
+        guard running else {
+            row["outcome"] = .string(AgentInterruptOutcome.idle.rawValue)
+            out.append(.object(row))
+            continue
+        }
+        do {
+            let outcome = try await stopTurn(
+                sessionID: child.id, force: force, origin: .operatorSend, commandID: nil, router: router, queue: queue)
+            row["outcome"] = .string(outcome.rawValue)
+        } catch {
+            row["outcome"] = .string("error")
+            row["error"] = .string(error.localizedDescription)
+        }
+        out.append(.object(row))
+    }
+    CrowLog.info("[AgentInput] stopped the children of \(parentID.uuidString) with it: "
+        + out.compactMap { $0.objectValue?["outcome"]?.stringValue }.joined(separator: ","))
+    return out
 }
 
 // MARK: - stop-agent-task

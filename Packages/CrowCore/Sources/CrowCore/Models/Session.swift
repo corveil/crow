@@ -281,6 +281,16 @@ public struct Session: Identifiable, Codable, Sendable {
     // exists as none.
     public let parentSessionID: UUID?
 
+    // Whether crowd tells the parent about this child (crow#1831, the
+    // `threads.children` trial): a child notice when its run ends, its PR
+    // merges or closes, or it opens a question or an approval. Set once by
+    // `spawn-child` for a child it starts with a parent: true by default,
+    // false with `--no-notify` (`notify: false`). Nil for every other
+    // session, a child `threads.lineage` alone recorded included, for every
+    // row written before it existed, and for any read as a wrong type: those
+    // send no notices. Read it through ``notifiesParent``.
+    public var notifyParent: Bool?
+
     // The Corveil dispatch run that started this session (crow#1824): the
     // `crow-session` worker run's id, and the Corveil user who asked for it
     // (`requested_by`, always this machine's owner). Set by crowd's dispatch
@@ -309,6 +319,17 @@ public struct Session: Identifiable, Codable, Sendable {
         guard kind == .manager, id != AppState.managerSessionID else { return nil }
         return workspaceID
     }
+
+    /// Whether crowd sends this session's parent child notices (crow#1831): a
+    /// child `spawn-child` started with a parent, and without `--no-notify`.
+    public var notifiesParent: Bool { parentSessionID != nil && notifyParent == true }
+
+    /// Whether `spawn-child` started this session under a parent (crow#1831):
+    /// it stored `notifyParent`, true or false. Stopping or archiving a parent
+    /// `--with-children` reaches these only, not a session `threads.lineage`
+    /// alone recorded a parent for (`start-work`, `new-session`,
+    /// `create-manager` …), nor a child spawned before notices existed.
+    public var isSpawnedChild: Bool { parentSessionID != nil && notifyParent != nil }
 
     /// Whether this session is a Manager (orchestration) session. Managers run
     /// Claude Code in the devRoot and are excluded from PR/issue tracking.
@@ -579,6 +600,7 @@ public struct Session: Identifiable, Codable, Sendable {
         lastSnoozeWakeAt: Date? = nil,
         lastSnoozeWakeReason: SnoozeWakeReason? = nil,
         parentSessionID: UUID? = nil,
+        notifyParent: Bool? = nil,
         dispatchRunID: String? = nil,
         dispatchRequestedBy: String? = nil
     ) {
@@ -632,6 +654,7 @@ public struct Session: Identifiable, Codable, Sendable {
         self.lastSnoozeWakeAt = lastSnoozeWakeAt
         self.lastSnoozeWakeReason = lastSnoozeWakeReason
         self.parentSessionID = parentSessionID
+        self.notifyParent = notifyParent
         self.dispatchRunID = dispatchRunID
         self.dispatchRequestedBy = dispatchRequestedBy
     }
@@ -715,6 +738,8 @@ public struct Session: Identifiable, Codable, Sendable {
             .flatMap(SnoozeWakeReason.init(rawValue:))
         // Tolerant: absent or a wrong type reads as no parent (crow#1820).
         parentSessionID = (try? container.decodeIfPresent(UUID.self, forKey: .parentSessionID)) ?? nil
+        // Tolerant: absent or a wrong type reads as no notices (crow#1831).
+        notifyParent = (try? container.decodeIfPresent(Bool.self, forKey: .notifyParent)) ?? nil
         // Tolerant: absent or a wrong type reads as not dispatched (crow#1824).
         dispatchRunID = (try? container.decodeIfPresent(String.self, forKey: .dispatchRunID)) ?? nil
         dispatchRequestedBy = (try? container.decodeIfPresent(String.self, forKey: .dispatchRequestedBy)) ?? nil

@@ -671,6 +671,32 @@ public enum CrowDaemon {
             autoRespond.startRuntimeReleaseLoop()
         }
 
+        // Child notices (crow#1831, the `threads.children` trial): a child's
+        // run ending or request opening (from the committed batches) and its
+        // PR merging or closing (from the board poll's completion) become one
+        // coalesced message to its parent, sent through the same input route
+        // once the parent can take it. The flag and the per-child cap are read
+        // from config.json at each use, and only while news waits.
+        let childNoticeDevRoot = options.devRoot
+        let childNotices = await MainActor.run { () -> ChildNoticeController in
+            let config: @MainActor () -> AppConfig? = {
+                ConfigStore.loadConfig(devRoot: ConfigStore.loadDevRoot() ?? childNoticeDevRoot)
+            }
+            let controller = ChildNoticeController(
+                appState: appState,
+                router: AgentInputRouter(
+                    appState: appState, runtime: agentRuntimeSupervisor, requests: agentRequests,
+                    attention: sessionService?.attention),
+                isEnabled: { config().map { ExperimentFlags.isOn(.threadsChildren, in: $0) } ?? false },
+                intervalMinutes: { config()?.defaults.childNoticeMinutes ?? ConfigDefaults.defaultChildNoticeMinutes })
+            tracker.onSessionPRFinished = { [weak controller] id, merged, number in
+                controller?.notePRFinished(childID: id, merged: merged, prNumber: number)
+            }
+            controller.start()
+            return controller
+        }
+        Task.detached { await ChildNoticeController.follow(runtimeEventStore, controller: childNotices) }
+
         // Write-actions that mutate session state run locally on the daemon's
         // own SessionService / store — the sole authority (ADR 0007).
 

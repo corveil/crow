@@ -114,7 +114,7 @@ crow mark-session-visited --session <uuid>
 
 ### `crow list-sessions`
 
-Print all sessions. Each row includes `is_explore` (`true` when launched with Start Exploring / `crow:explore`), `agent_runtime` (`terminal` or `sdk`), `agent_runner`, `agent_conversations`, `context` and `parent_session_id`, the same values `crow get-session` returns.
+Print all sessions. Each row includes `is_explore` (`true` when launched with Start Exploring / `crow:explore`), `agent_runtime` (`terminal` or `sdk`), `agent_runner`, `agent_conversations`, `context`, `parent_session_id` and `notify_parent`, the same values `crow get-session` returns.
 
 Each row also carries `inbox_at` (crow#1819): when the session last came back to you, as ISO 8601 with milliseconds. It is the latest of the session's creation, the last prompt it was sent (for an SDK session, the start of its current run), the end of its latest run and the opening of the request it waits on. The web sidebar sorts by it while the `threads.inbox` trial flag is on ([Working shelf and inbox order](automation.md#working-shelf-and-inbox-order-trial)). Beside `sessions`, `flags` maps each global [trial flag](trial-flags.md) to whether it is on, so the web UI follows `crow flag on|off` within one poll.
 
@@ -202,7 +202,7 @@ These are the **redacted** subset — a set flag and the non-secret base URL, ne
 
 `context` is how much context the agent carries and whether its prompt cache has likely expired (CROW-1493), read from the latest model call in its transcript: `{"tokens":512004,"max_tokens":1000000,"model":"claude-opus-5-5","last_request_at":"…","idle_seconds":4210,"cache_ttl_seconds":3600,"cache_expired":true,"large":true,"compacted_at":null}`. `cache_expired: true` means the next message will likely re-write the whole context at the cache-write price. `large` compares `tokens` with `contextCompaction.minContextTokens`. It is `null` for a harness other than Claude Code or Codex, and until the agent's first hook reports its conversation id. Every field is described in [Context size and compaction](context-compaction.md).
 
-`parent_session_id` is the session that spawned this one, or `null` (crow#1820). See [Session lineage](#session-lineage).
+`parent_session_id` is the session that spawned this one, or `null` (crow#1820). See [Session lineage](#session-lineage). `notify_parent` is `true` or `false` for a child [`crow spawn-child`](#crow-spawn-child) started (whether its parent gets [child notices](automation.md#child-notices) from it), and `null` for every other session (crow#1831).
 
 #### Session lineage
 
@@ -250,12 +250,21 @@ crow set-status --session <uuid> paused
 crow set-status --session <uuid> inReview
 crow set-status --session <uuid> completed
 crow set-status --session <uuid> archived
+crow set-status --session <uuid> archived --with-children
 ```
 
 | Arg / Flag                | Required | Description                                             |
 | ------------------------- | -------- | ------------------------------------------------------- |
 | `--session`               | yes      | Session UUID                                            |
 | *(positional)* `STATUS`   | yes      | `active`, `paused`, `inReview`, `completed`, `archived` |
+| `--with-children`         | no       | With `archived`: archive the session's live children too (`threads.children` trial) |
+
+With the `threads.children` [trial flag](trial-flags.md) on, archiving a session that still has live children (sessions [`crow spawn-child`](#crow-spawn-child) started from it, not completed or archived; not a session that only records it as parent under `threads.lineage`, nor a child spawned before child notices) archives the session alone and asks about them: the answer carries `live_children` and a `warning`, printed on stderr, that names them and gives the command that archives them too. `--with-children` is that command: it archives the session and each live child, and lists them under `children` (`session_id`, `name`, and `status`, or `error` for one that couldn't be archived). It goes with `archived` only, and is refused with the trial off. Archiving a child never touches its parent ([crow#1831](https://github.com/corveil/crow/issues/1831)).
+
+```json
+{"session_id": "…", "status": "archived", "live_children": 2, "warning": "Session api-work is archived, and its 2 children still run: api-retry-backoff (…), infra-terraform (…). Also archive its 2 children? Run: crow set-status --session … archived --with-children"}
+{"session_id": "…", "status": "archived", "children": [{"session_id": "…", "name": "api-retry-backoff", "status": "archived"}, {"session_id": "…", "name": "infra-terraform", "status": "archived"}]}
+```
 
 ### `crow set-locked`
 
@@ -888,6 +897,7 @@ crow defaults set --corveil-auto-update true --corveil-version latest
 crow defaults set --manager-workspace Corveil
 crow defaults set --manager-workspace ''                   # clear it
 crow defaults set --max-live-children 8
+crow defaults set --child-notice-minutes 30
 ```
 
 | Flag                             | Required | Description                                                                 |
@@ -900,6 +910,7 @@ crow defaults set --max-live-children 8
 | `--corveil-version`             | no¹      | Tag to keep linked: `latest` or a pin like `v0.4.32`                      |
 | `--manager-workspace`            | no¹      | Workspace new extra Managers are tagged with when `create-manager` names none (name or UUID); `''` clears. Stored by name — a workspace rename rewrites it and a removal clears it. Unset, `create-manager` without `--workspace` fails and the web "+" opens the workspace dialog. Also tags a failed [deterministic dispatch](automation.md#deterministic-dispatch-experimental)'s fallback Manager when no workspace claims the repo; unset, that failure creates no session. Never applies to the primary Manager |
 | `--max-live-children`            | no¹      | Live children a parent session may have through [`crow spawn-child`](#crow-spawn-child), 1 to 50 (default 5) |
+| `--child-notice-minutes`         | no¹      | Fewest minutes between two lines about one child in its parent's [child notices](automation.md#child-notices), 1 to 1440 (default 10) |
 | `--add-exclude-review-repo`      | no¹      | Hide a repo from the review board, repeatable; one `*` wildcard allowed     |
 | `--remove-exclude-review-repo`   | no¹      | Stop hiding a repo from the review board, repeatable                        |
 | `--clear-exclude-review-repos`   | no¹      | Empty the review-board repo exclusions                                      |
@@ -2494,6 +2505,14 @@ It stops the turn only: background commands, Monitors and subagents keep running
 | ------------ | -------- | ----------- |
 | `--session`  | yes      | Session UUID |
 | `--force`    | no       | Kill the agent instead of asking it to stop |
+| `--with-children` | no  | Also stop the running turn of each of the session's live children (`threads.children` trial) |
+
+`--with-children` ([crow#1831](https://github.com/corveil/crow/issues/1831), behind the `threads.children` [trial flag](trial-flags.md)) also stops each live child the session started with [`crow spawn-child`](#crow-spawn-child), as the web's **Stop all** does (a session that only records it as parent under `threads.lineage` is left alone). Each gets a row under `children` with its `outcome`: `interrupt_requested` (or `force_stopped` with `--force`), `idle` for a child with no turn running, which is left alone even with `--force`, `skipped` for a child that runs in a terminal, or `error` with the reason. The command waits for the session's own turn only. Without the flag only the session stops, and the children run on. MCP's `interrupt_session` refuses it: stopping a session's children stays with the operator. A stopped session's [child notices](automation.md#child-notices) wait for its next message, so a notice doesn't start the turn you stopped.
+
+```bash
+crow interrupt --session <uuid> --with-children
+# → {"outcome": "interrupt_requested", "children": [{"session_id": "…", "name": "api-retry-backoff", "outcome": "interrupt_requested"}, {"session_id": "…", "name": "docs-pass", "outcome": "idle"}], "…": "…"}
+```
 
 A Stop or a Force stop also pauses the session's message queue when it has messages: nothing queued starts on its own until you send a message or run [`crow queue send-now`](#crow-queue-send-now). The pause goes on before the stop is sent, so a turn that ends by itself meanwhile doesn't start the next message either; with nothing running (`idle`) the queue is left as it was. An empty queue is never paused. While a stop is in progress, `agent_runner.stop` in `get-session` shows its `phase`: `stopping`, `closing` (the interrupt got no answer in 10 s and the runner is closing the query), `unresponsive` (nothing ended the turn 20 s after the Stop: use `--force`) or `force_stopping`. It is null again once the turn ends.
 
@@ -3523,6 +3542,7 @@ crow flag on threads.children
 crow spawn-child --repo crow --task "Split the settings migration into its own PR"
 crow spawn-child --pr "https://github.com/corveil/crow/pull/1870"
 crow spawn-child --parent 3f2c9a10-1111-4222-8333-444455556666 --repo crow --task "Bump the SDK" --base-branch release/2.4 --name sdk-bump
+crow spawn-child --repo crow --task "Regenerate the fixtures" --no-notify
 ```
 
 | Flag            | Required | Description |
@@ -3534,6 +3554,7 @@ crow spawn-child --parent 3f2c9a10-1111-4222-8333-444455556666 --repo crow --tas
 | `--workspace`   | no       | Workspace name or UUID. Default: the parent's (its Manager tag, else the folder its primary worktree sits in); for `--pr`, the workspace that tracks the repo |
 | `--name`        | no       | Session name, which no other session may have. Default: the worktree folder's |
 | `--base-branch` | no       | With `--task`: the branch to start from, which must exist on `origin`. Default: the repo's default branch |
+| `--no-notify`   | no       | Send the parent no [child notices](automation.md#child-notices) about this child. Default: notices on |
 
 **`--task`** makes `{devRoot}/{workspace}/{repo}-{slug}` on `feature/{slug}`, the slug made from the task as `start-work` makes one from a title, with `-2`, `-3` … when the folder, the branch or the session name is taken. The repo must be cloned in the workspace folder; otherwise it is refused, naming the path it looked for. The PR the child opens is linked to it by its branch. The first message asks the child to write that PR's body itself, not with `gh pr create --fill`, giving the task (or a summary of it) and how it verified the change: with no ticket, the body is the PR's only why ([ADR 0039](adr/0039-a-thread-needs-no-ticket.md) rule 5).
 
@@ -3547,6 +3568,8 @@ A parent may have `defaults.maxLiveChildren` live children (5; [`crow defaults s
 {"session_id": "…", "name": "crow-split-settings-migration-own", "worktree_path": "/Users/me/Dev/Corveil/crow-split-settings-migration-own", "branch": "feature/split-settings-migration-own", "workspace": "Corveil", "repo": "crow", "parent_session_id": "…", "permission_mode": "plan", "took_over_worktree": false, "agent_started": true}
 {"session_id": "…", "name": "crow-pr-1870-fix-flaky-upload", "branch": "fix-flaky-upload", "pr_url": "https://github.com/corveil/crow/pull/1870", "pr_number": 1870, "pr_link_id": "…", "took_over_worktree": true, "agent_started": true, "…": "…"}
 ```
+
+The child tells its parent when its run ends, when its PR merges or closes, and when it waits on a question or an approval: crowd types a [child notice](automation.md#child-notices) into the parent's conversation (`notify_parent: true` in the answer). `--no-notify` (`notify: false` on the RPC and the MCP tool) turns that off for this child.
 
 When the session is created but its agent doesn't start, the answer says `agent_started: false` and its `warning` gives the `crow start-agent --session <id> --prompt-file <path>` that starts it. `prompt_path` is `null` when the prompt file couldn't be written; the warning then says to pass the brief with `--prompt`.
 

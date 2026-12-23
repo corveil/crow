@@ -54,7 +54,7 @@ import CrowPersistence
         #expect(defaults?["branch_prefix"] == .string("feature/"))
         #expect(defaults?["exclude_review_repos"] == .array([]))
         #expect(defaults?["binaries"] == .object([:]))
-        // Echoes all thirteen even though `set` writes eleven — hiding the two
+        // Echoes all fourteen even though `set` writes twelve — hiding the two
         // without a CLI flag would make `get` a worse answer to "what is my
         // config?", and neither has a web editor either.
         #expect(defaults?["mirror_claude_mcp_to_codex"] == .bool(true))
@@ -64,7 +64,9 @@ import CrowPersistence
         #expect(defaults?["manager_workspace"] == .null)
         // crow#1823: a parent's live-children cap.
         #expect(defaults?["max_live_children"] == .int(5))
-        #expect(defaults?.count == 13)
+        // crow#1831: one child's line in its parent's notices, at most every N minutes.
+        #expect(defaults?["child_notice_minutes"] == .int(10))
+        #expect(defaults?.count == 14)
         // No config on disk, so the defaults genuinely do apply.
         #expect(resp.result?["config_readable"] == .bool(true))
     }
@@ -106,6 +108,24 @@ import CrowPersistence
         let cleared = await call("defaults-set", ["manager_workspace": .string("")], devRoot: devRoot)
         #expect(cleared.error == nil)
         #expect(try #require(ConfigStore.loadConfig(devRoot: devRoot)).defaults.managerWorkspace == nil)
+    }
+
+    // crow#1831: how often one child may add a line to its parent's notices.
+    @Test @MainActor func setChildNoticeMinutesStoresInRangeAndRefusesOutOfRange() async throws {
+        let devRoot = tempDevRoot()
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+        try ConfigStore.saveConfig(AppConfig(), devRoot: devRoot)
+
+        let set = await call("defaults-set", ["child_notice_minutes": .int(30)], devRoot: devRoot)
+        #expect(set.error == nil)
+        #expect(set.result?["defaults"]?.objectValue?["child_notice_minutes"] == .int(30))
+        #expect(try #require(ConfigStore.loadConfig(devRoot: devRoot)).defaults.childNoticeMinutes == 30)
+
+        for bad: JSONValue in [.int(0), .int(1441), .string("ten")] {
+            let resp = await call("defaults-set", ["child_notice_minutes": bad], devRoot: devRoot)
+            #expect(resp.error != nil, "\(bad) should be refused")
+        }
+        #expect(try #require(ConfigStore.loadConfig(devRoot: devRoot)).defaults.childNoticeMinutes == 30)
     }
 
     @Test @MainActor func setManagerWorkspaceRejectsUnknownWorkspaceWithoutWriting() async throws {

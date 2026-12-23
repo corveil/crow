@@ -1126,6 +1126,9 @@ public enum ParityLedger {
         .field("defaults.managerWorkspace", read: "defaults get", write: "defaults set"),
         // The live-children cap `spawn-child` enforces (crow#1823).
         .field("defaults.maxLiveChildren", read: "defaults get", write: "defaults set"),
+        // How often one child may add a line to its parent's child notices
+        // (crow#1831).
+        .field("defaults.childNoticeMinutes", read: "defaults get", write: "defaults set"),
         .field(
             "defaults.corveilAutoUpdateOptOut",
             noCLI: """

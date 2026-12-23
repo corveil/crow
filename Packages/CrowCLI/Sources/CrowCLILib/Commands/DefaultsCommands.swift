@@ -101,6 +101,11 @@ public struct DefaultsSet: ParsableCommand {
         archived) one session may have at once through `crow spawn-child` \
         (crow#1823, behind the threads.children trial flag): 1 to 50, \
         default 5. The next spawn is refused and lists the live ones.
+
+        --child-notice-minutes is the fewest minutes between two lines about \
+        one child in its parent's child notices (crow#1831, behind the \
+        threads.children trial flag): 1 to 1440, default 10. Newer news from \
+        that child waits for the next notice after it.
         """
     )
 
@@ -139,6 +144,11 @@ public struct DefaultsSet: ParsableCommand {
         name: .customLong("max-live-children"),
         help: "Live children one session may have at once through spawn-child (1-50; default 5)")
     var maxLiveChildren: Int?
+
+    @Option(
+        name: .customLong("child-notice-minutes"),
+        help: "Fewest minutes between two lines about one child in its parent's notices (1-1440; default 10)")
+    var childNoticeMinutes: Int?
 
     @Option(
         name: .customLong("add-exclude-review-repo"), parsing: .singleValue,
@@ -202,13 +212,18 @@ public struct DefaultsSet: ParsableCommand {
     public func validate() throws {
         guard provider != nil || cli != nil || branchPrefix != nil || !binary.isEmpty
                 || hasListEdit || corveilAutoUpdate != nil || corveilVersion != nil
-                || managerWorkspace != nil || maxLiveChildren != nil else {
+                || managerWorkspace != nil || maxLiveChildren != nil || childNoticeMinutes != nil else {
             throw ValidationError(
-                "Nothing to set — provide at least one of --provider, --cli, --branch-prefix, --binary, --corveil-auto-update, --corveil-version, --manager-workspace, --max-live-children, or an --add-/--remove-/--clear- flag for a list.")
+                "Nothing to set — provide at least one of --provider, --cli, --branch-prefix, --binary, --corveil-auto-update, --corveil-version, --manager-workspace, --max-live-children, --child-notice-minutes, or an --add-/--remove-/--clear- flag for a list.")
         }
         if let maxLiveChildren, !ConfigDefaults.maxLiveChildrenRange.contains(maxLiveChildren) {
             let range = ConfigDefaults.maxLiveChildrenRange
             throw ValidationError("--max-live-children must be between \(range.lowerBound) and \(range.upperBound).")
+        }
+        if let childNoticeMinutes, !ConfigDefaults.childNoticeMinutesRange.contains(childNoticeMinutes) {
+            let range = ConfigDefaults.childNoticeMinutesRange
+            throw ValidationError(
+                "--child-notice-minutes must be between \(range.lowerBound) and \(range.upperBound).")
         }
         if let provider { try validateProvider(provider) }
         if let cli { try validateForgeCLI(cli) }
@@ -246,6 +261,7 @@ public struct DefaultsSet: ParsableCommand {
         if let corveilVersion { params["corveil_version"] = .string(corveilVersion) }
         if let managerWorkspace { params["manager_workspace"] = .string(managerWorkspace) }
         if let maxLiveChildren { params["max_live_children"] = .int(maxLiveChildren) }
+        if let childNoticeMinutes { params["child_notice_minutes"] = .int(childNoticeMinutes) }
         for edit in listEdits {
             if !edit.add.isEmpty {
                 params["add_\(edit.field)"] = .array(

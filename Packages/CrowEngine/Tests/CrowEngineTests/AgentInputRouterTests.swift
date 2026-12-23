@@ -1226,6 +1226,127 @@ struct AgentInputRouterRPCTests {
         #expect(result["outcome"] == .string("interrupt_requested"))
     }
 
+    // MARK: interrupt --with-children (crow#1831)
+
+    struct Family {
+        let base: AgentInputRouterTests.Fixture
+        let handlers: [String: CommandRouter.Handler]
+        let working: Session
+        let idle: Session
+        let terminal: Session
+        let done: Session
+        let stranger: Session
+        let lineageOnly: Session
+        var parent: Session { base.sdk }
+        var runtime: FakeAgentRuntime { base.runtime }
+    }
+
+    static func family(trial: Bool = true) -> Family {
+        let base = AgentInputRouterTests.fixture()
+        let handlers = makeEngineAgentInputHandlers(
+            inputRouter: base.router, mcpRateLimiter: MCPRateLimiter(), childrenEnabled: { trial })
+        let parent = base.sdk.id
+        // `spawn-child` children store notifyParent, true or false.
+        let working = Session(name: "working", agentRuntime: .sdk, parentSessionID: parent, notifyParent: true)
+        let idle = Session(name: "resting", agentRuntime: .sdk, parentSessionID: parent, notifyParent: false)
+        let terminal = Session(name: "in-a-terminal", agentRuntime: .terminal, parentSessionID: parent, notifyParent: true)
+        let done = Session(name: "done", status: .completed, agentRuntime: .sdk, parentSessionID: parent, notifyParent: true)
+        let stranger = Session(name: "stranger", agentRuntime: .sdk)
+        // threads.lineage alone recorded its parent: not a spawn-child child.
+        let lineageOnly = Session(name: "started-by-start-work", agentRuntime: .sdk, parentSessionID: parent)
+        base.appState.sessions += [working, idle, terminal, done, stranger, lineageOnly]
+        base.runtime.attach(parent, turn: "running")
+        base.runtime.attach(working.id, turn: "running")
+        base.runtime.attach(idle.id, turn: "idle")
+        base.runtime.attach(done.id, turn: "running")
+        base.runtime.attach(stranger.id, turn: "running")
+        base.runtime.attach(lineageOnly.id, turn: "running")
+        return Family(base: base, handlers: handlers, working: working, idle: idle, terminal: terminal, done: done,
+                      stranger: stranger, lineageOnly: lineageOnly)
+    }
+
+    @Test("interrupt --with-children stops the parent and each live spawn-child child whose turn runs, and says so per child")
+    func interruptWithChildren() async throws {
+        let f = Self.family()
+        let result = try await f.handlers["interrupt"]!([
+            "session_id": .string(f.parent.id.uuidString), "with_children": .bool(true),
+        ])
+        #expect(result["outcome"] == .string("interrupt_requested"))
+        #expect(Set(f.runtime.interrupts) == [f.parent.id, f.working.id],
+                "nobody else's turn, no finished child's, and no session that only records the parent")
+        let rows = try #require(result["children"]?.arrayValue).compactMap(\.objectValue)
+        func outcome(_ s: Session) -> String? {
+            rows.first { $0["session_id"]?.stringValue == s.id.uuidString }?["outcome"]?.stringValue
+        }
+        #expect(rows.count == 3, "the live children: \(rows)")
+        #expect(outcome(f.working) == "interrupt_requested")
+        #expect(outcome(f.idle) == "idle")
+        #expect(outcome(f.terminal) == "skipped")
+        #expect(outcome(f.done) == nil)
+        #expect(outcome(f.stranger) == nil)
+        #expect(outcome(f.lineageOnly) == nil)
+    }
+
+    @Test("Stop all: the parent's Stop sent again under its id stops the children, not the parent's newer turn")
+    func stopAllRepeatsTheParentsStop() async throws {
+        let f = Self.family()
+        let stopID = "6f1d3c2a-9b8e-4c7d-a6f5-e4d3c2b1a098"
+        _ = try await f.handlers["interrupt"]!([
+            "session_id": .string(f.parent.id.uuidString), "command_id": .string(stopID),
+        ])
+        f.runtime.attach(f.parent.id, turn: "running")  // a turn someone started while the prompt was open
+        f.base.appState.agentStoppedAt[f.parent.id] = nil  // their message ended the Stop
+        let result = try await f.handlers["interrupt"]!([
+            "session_id": .string(f.parent.id.uuidString), "command_id": .string(stopID), "with_children": .bool(true),
+        ])
+        #expect(result["outcome"] == .string("interrupt_requested"))
+        #expect(f.runtime.interrupts == [f.parent.id, f.working.id], "the parent once, then its working child")
+        #expect(f.base.appState.agentStoppedAt[f.parent.id] == nil)
+    }
+
+    @Test("Without --with-children, interrupt stops the parent alone")
+    func interruptParentOnly() async throws {
+        let f = Self.family()
+        let result = try await f.handlers["interrupt"]!(["session_id": .string(f.parent.id.uuidString)])
+        #expect(result["children"] == nil)
+        #expect(f.runtime.interrupts == [f.parent.id])
+    }
+
+    @Test("interrupt --with-children is refused with the trial off, for a non-boolean, and over MCP")
+    func interruptWithChildrenRefused() async throws {
+        let off = Self.family(trial: false)
+        let params: [String: JSONValue] = [
+            "session_id": .string(off.parent.id.uuidString), "with_children": .bool(true),
+        ]
+        await #expect(throws: (any Error).self) { _ = try await off.handlers["interrupt"]!(params) }
+        do {
+            _ = try await off.handlers["interrupt"]!(params)
+        } catch {
+            #expect(error.localizedDescription.contains("crow flag on threads.children"))
+        }
+        #expect(off.runtime.interrupts.isEmpty, "a refused stop stops nothing, the parent included")
+
+        let f = Self.family()
+        do {
+            _ = try await f.handlers["interrupt"]!([
+                "session_id": .string(f.parent.id.uuidString), "with_children": .string("yes"),
+            ])
+            Issue.record("expected a refusal")
+        } catch {
+            #expect(error.localizedDescription.contains("with_children must be true or false"))
+        }
+        var mcp = params
+        mcp["session_id"] = .string(f.parent.id.uuidString)
+        mcp[MCPWriteOrigin.paramKey] = MCPWriteOrigin(caller: Self.caller, tool: "interrupt_session").json
+        do {
+            _ = try await f.handlers["interrupt"]!(mcp)
+            Issue.record("expected a refusal")
+        } catch {
+            #expect(error.localizedDescription.contains("stays with the operator"))
+        }
+        #expect(f.runtime.interrupts.isEmpty)
+    }
+
     // MARK: stop-agent-task (crow#1697)
 
     private static func task(_ id: String, _ status: AgentTaskStatus = .running, kind: AgentTaskKind = .shell) -> AgentRuntimeTask {

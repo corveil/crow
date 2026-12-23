@@ -27,6 +27,45 @@ struct ChildSpawnTests {
         #expect(pr == ChildSpawnRequest(parentSessionID: nil, work: .pr(url: "https://github.com/acme/widgets/pull/7")))
     }
 
+    // crow#1831: `notify` defaults to true; only a boolean is taken.
+    @Test func notifyDefaultsOnAndTakesABoolean() throws {
+        let base: [String: JSONValue] = ["task": .string("x"), "repo": .string("crow")]
+        #expect(try ChildSpawn.request(from: base).notifyParent)
+        var quiet = base
+        quiet["notify"] = .bool(false)
+        #expect(try !ChildSpawn.request(from: quiet).notifyParent)
+        quiet["notify"] = .null
+        #expect(try ChildSpawn.request(from: quiet).notifyParent)
+        quiet["notify"] = .string("no")
+        #expect(throws: ChildSpawnRefusal.self) { _ = try ChildSpawn.request(from: quiet) }
+    }
+
+    // Review of #1906: `--with-children` reaches spawn-child children only.
+    @Test func onlySpawnChildChildrenAreReachedWithTheParent() {
+        let parent = UUID()
+        let spawned = Session(name: "a", parentSessionID: parent, notifyParent: true)
+        let quiet = Session(name: "b", parentSessionID: parent, notifyParent: false)
+        let lineage = Session(name: "c", parentSessionID: parent)
+        let archived = Session(name: "d", status: .archived, parentSessionID: parent, notifyParent: true)
+        let all = [spawned, quiet, lineage, archived]
+        #expect(spawned.isSpawnedChild && quiet.isSpawnedChild && !lineage.isSpawnedChild)
+        #expect(ChildSpawn.spawnedLiveChildren(of: parent, in: all).map(\.id) == [spawned.id, quiet.id])
+        #expect(ChildSpawn.liveChildren(of: parent, in: all).count == 3, "the spawn cap still counts every live child")
+    }
+
+    @Test func withChildrenAndTheArchiveQuestion() throws {
+        #expect(try !ChildSpawn.withChildren([:]))
+        #expect(try ChildSpawn.withChildren(["with_children": .bool(true)]))
+        #expect(throws: ChildSpawnRefusal.self) { _ = try ChildSpawn.withChildren(["with_children": .int(1)]) }
+        let parent = Session(name: "api-work")
+        let one = [Session(name: "api-retry-backoff", parentSessionID: parent.id)]
+        let two = one + [Session(name: "infra-terraform", parentSessionID: parent.id)]
+        #expect(ChildSpawn.archiveWarning(parent: parent, children: one).contains("its 1 child still runs"))
+        let warning = ChildSpawn.archiveWarning(parent: parent, children: two)
+        #expect(warning.contains("its 2 children still run: api-retry-backoff ("))
+        #expect(warning.hasSuffix("crow set-status --session \(parent.id.uuidString) archived --with-children"))
+    }
+
     @Test(arguments: [
         (["task": JSONValue.string("x")], "task needs repo"),
         (["pr_url": .string("https://github.com/a/b/pull/1"), "repo": .string("b")], "repo goes with task"),

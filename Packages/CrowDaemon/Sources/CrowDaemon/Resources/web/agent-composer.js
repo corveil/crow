@@ -764,11 +764,15 @@ async function agentComposerStopClick() {
   if (!state || state.stopInFlight) return;
   // A double click lands twice: the second within 500 ms of the first does nothing.
   if (state.stopLandedAt && Date.now() - state.stopLandedAt < AGENT_STOP_REPEAT_MS) return;
+  const firstStop = !state.stop;
   if (!state.stop) state.stop = { requested_at: new Date(Date.now()).toISOString() };
   state.stopInFlight = true;
   agentComposerRender();
+  const commandId = agentComposerNewId();
+  let stopped = false;
   try {
-    await rpc('interrupt', { session_id: state.sessionId, command_id: agentComposerNewId() });
+    await rpc('interrupt', { session_id: state.sessionId, command_id: commandId });
+    stopped = true;
   } catch (e) {
     agentComposerError('Couldn’t stop: ' + ((e && e.message) || String(e)));
     if (agentComposerOpenState === state) state.stop = null;
@@ -777,6 +781,54 @@ async function agentComposerStopClick() {
     state.stopLandedAt = Date.now();
   }
   agentComposerRender();
+  if (stopped && firstStop) await agentComposerOfferChildStop(state.sessionId, commandId);
+}
+
+// crow#1831, behind the `threads.children` trial: the children `spawn-child`
+// started from this session whose turn runs, which its Stop offers to stop
+// too. A `spawn-child` child's row has `notify_parent` true or false; a
+// session that only records its parent (`threads.lineage`) has null, and is
+// never asked about. SDK children only: `interrupt` stops nothing else.
+function agentComposerWorkingChildren(parentId) {
+  if (typeof threadsChildrenOn === 'undefined' || !threadsChildrenOn) return [];
+  if (typeof sessions === 'undefined' || !Array.isArray(sessions)) return [];
+  const id = String(parentId).toLowerCase();
+  return sessions.filter((c) => c && c.parent_session_id && String(c.parent_session_id).toLowerCase() === id
+    && typeof c.notify_parent === 'boolean'
+    && c.status !== 'completed' && c.status !== 'archived'
+    && c.agent_runtime === 'sdk' && agentComposerTurnRunning(null, c));
+}
+
+function agentComposerChildCount(n) {
+  return n === 1 ? '1 child' : n + ' children';
+}
+
+// The parent's Stop went out as always; then, when some of its children are
+// working, ask whether they stop too. Stop all sends the parent's interrupt
+// again under the same command id with `with_children`: crowd and the runner
+// apply a repeat once, so a turn the parent started since keeps running.
+// Only this one, Esc or a click outside leaves them running.
+async function agentComposerOfferChildStop(parentId, commandId) {
+  const children = agentComposerWorkingChildren(parentId);
+  if (!children.length || typeof modalDialog !== 'function') return;
+  const count = agentComposerChildCount(children.length);
+  const all = await modalDialog({
+    title: 'Also stop its ' + count + '?',
+    body: 'Still working: ' + children.map((c) => c.name || c.id).join(', ') + '.',
+    okLabel: 'Stop all',
+    cancelLabel: 'Only this one',
+  });
+  if (!all) return;
+  try {
+    const res = await rpc('interrupt', { session_id: parentId, command_id: commandId, with_children: true });
+    const failed = ((res && res.children) || []).filter((c) => c && c.outcome === 'error');
+    if (failed.length) {
+      agentComposerError('Couldn’t stop ' + failed.map((c) => c.name || c.session_id).join(', ')
+        + ': ' + (failed[0].error || 'the runtime didn’t take it'));
+    }
+  } catch (e) {
+    agentComposerError('Couldn’t stop its children: ' + ((e && e.message) || String(e)));
+  }
 }
 
 async function agentComposerForceStop() {

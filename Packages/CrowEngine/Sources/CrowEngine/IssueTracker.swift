@@ -80,6 +80,11 @@ public final class IssueTracker {
     /// transition, after dedupe. Wired in AppDelegate to drive notifications
     /// and the auto-respond coordinator.
     public var onPRStatusTransitions: (([PRStatusTransition]) -> Void)?
+    /// A session's PR merged (`true`) or closed without merging, as the board
+    /// poll completes the session for it: the session, how it ended, and the
+    /// PR's number when the poll read it. crowd sends a child's parent a
+    /// child notice from it (crow#1831).
+    public var onSessionPRFinished: ((UUID, Bool, Int?) -> Void)?
 
     /// Callback fired to delete a session during auto-cleanup.
     /// Wired in AppDelegate to call `appState.onDeleteSession`.

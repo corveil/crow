@@ -1324,7 +1324,7 @@ Echoes the whole defaults block, including `exclude_dirs` and `mirror_claude_mcp
 Change workspace and automation defaults.
 
 ```
-crow defaults set [--provider <provider>] [--cli <cli>] [--branch-prefix <branch-prefix>] [--binary <binary> ...] [--corveil-auto-update <corveil-auto-update>] [--corveil-version <corveil-version>] [--manager-workspace <manager-workspace>] [--max-live-children <max-live-children>] [--add-exclude-review-repo <add-exclude-review-repo> ...] [--remove-exclude-review-repo <remove-exclude-review-repo> ...] [--clear-exclude-review-repos] [--add-exclude-ticket-repo <add-exclude-ticket-repo> ...] [--remove-exclude-ticket-repo <remove-exclude-ticket-repo> ...] [--clear-exclude-ticket-repos] [--add-ignore-review-label <add-ignore-review-label> ...] [--remove-ignore-review-label <remove-ignore-review-label> ...] [--clear-ignore-review-labels]
+crow defaults set [--provider <provider>] [--cli <cli>] [--branch-prefix <branch-prefix>] [--binary <binary> ...] [--corveil-auto-update <corveil-auto-update>] [--corveil-version <corveil-version>] [--manager-workspace <manager-workspace>] [--max-live-children <max-live-children>] [--child-notice-minutes <child-notice-minutes>] [--add-exclude-review-repo <add-exclude-review-repo> ...] [--remove-exclude-review-repo <remove-exclude-review-repo> ...] [--clear-exclude-review-repos] [--add-exclude-ticket-repo <add-exclude-ticket-repo> ...] [--remove-exclude-ticket-repo <remove-exclude-ticket-repo> ...] [--clear-exclude-ticket-repos] [--add-ignore-review-label <add-ignore-review-label> ...] [--remove-ignore-review-label <remove-ignore-review-label> ...] [--clear-ignore-review-labels]
 ```
 
 Only the flags you pass change; at least one is required.
@@ -1337,6 +1337,8 @@ Most of these are live. The provider and CLI are re-read on each repo scan, the 
 
 --max-live-children is how many live children (not completed or archived) one session may have at once through `crow spawn-child` (crow#1823, behind the threads.children trial flag): 1 to 50, default 5. The next spawn is refused and lists the live ones.
 
+--child-notice-minutes is the fewest minutes between two lines about one child in its parent's child notices (crow#1831, behind the threads.children trial flag): 1 to 1440, default 10. Newer news from that child waits for the next notice after it.
+
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--provider` | `<provider>` | no | Forge for new workspaces (github or gitlab) |
@@ -1347,6 +1349,7 @@ Most of these are live. The provider and CLI are re-read on each repo scan, the 
 | `--corveil-version` | `<corveil-version>` | no | corveil-releases tag to keep linked: 'latest' or a pin like v0.4.32 |
 | `--manager-workspace` | `<manager-workspace>` | no | Workspace new extra Managers are tagged with when create-manager names none (name or UUID; '' clears) |
 | `--max-live-children` | `<max-live-children>` | no | Live children one session may have at once through spawn-child (1-50; default 5) |
+| `--child-notice-minutes` | `<child-notice-minutes>` | no | Fewest minutes between two lines about one child in its parent's notices (1-1440; default 10) |
 | `--add-exclude-review-repo` | `<add-exclude-review-repo>` _(repeatable)_ | no | Repo to hide from the review board; supports one wildcard, e.g. 'owner/*' (repeatable) |
 | `--remove-exclude-review-repo` | `<remove-exclude-review-repo>` _(repeatable)_ | no | Repo to stop hiding from the review board (repeatable) |
 | `--clear-exclude-review-repos` | — | no | Empty the review-board repo exclusions |
@@ -1877,15 +1880,16 @@ crow hook-event [--session <session>] --event <event> [--agent <agent>]
 Stop an SDK session's running turn.
 
 ```
-crow interrupt --session <session> [--force]
+crow interrupt --session <session> [--force] [--with-children]
 ```
 
-For a session on the SDK runtime. Asks the agent to stop its turn, then waits (polling get-session) up to 20 seconds for it to stop working, and prints "stopped". If it still runs, it says so and exits non-zero: use --force, which kills the agent's process group at once (the runner stays, and the next message starts it again). Interrupting a session with no turn running does nothing and exits 0. --force kills the agent whenever a runner is attached, turn or no turn: it is the way out when the agent is stuck whatever state it reports.
+For a session on the SDK runtime. Asks the agent to stop its turn, then waits (polling get-session) up to 20 seconds for it to stop working, and prints "stopped". If it still runs, it says so and exits non-zero: use --force, which kills the agent's process group at once (the runner stays, and the next message starts it again). Interrupting a session with no turn running does nothing and exits 0. --force kills the agent whenever a runner is attached, turn or no turn: it is the way out when the agent is stuck whatever state it reports. --with-children (threads.children trial) also stops the running turn of each of the session's live children, the sessions crow spawn-child started from it, and lists them under children; it waits for the session itself only. Without it, only the session stops.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
 | `--force` | — | no | Kill the agent's process group now instead of asking it to stop |
+| `--with-children` | — | no | Also stop the running turns of the session's live children |
 
 ---
 
@@ -3586,13 +3590,16 @@ crow set-session-active --session <session>
 Set session status.
 
 ```
-crow set-status --session <session> <status>
+crow set-status --session <session> <status> [--with-children]
 ```
+
+With the threads.children trial on, archiving a session that has live children (sessions crow spawn-child started from it, not completed or archived) leaves them running and says so in a warning. --with-children archives them too; it goes with archived only. Archiving a child never touches its parent.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
 | _(positional)_ | `<status>` | yes | Status: active, paused, inReview, completed, archived |
+| `--with-children` | — | no | With archived: archive the session's live children too |
 
 ---
 
@@ -3829,7 +3836,7 @@ Give one of --until (ISO 8601; with no zone it is local time), --for (90m, 3h, 1
 Start a ticketless child session that owns one PR (threads.children trial).
 
 ```
-crow spawn-child [--parent <parent>] [--repo <repo>] [--task <task>] [--pr <pr>] [--workspace <workspace>] [--name <name>] [--base-branch <base-branch>]
+crow spawn-child [--parent <parent>] [--repo <repo>] [--task <task>] [--pr <pr>] [--workspace <workspace>] [--name <name>] [--base-branch <base-branch>] [--no-notify]
 ```
 
 One session, one PR: Crow's automation watches one PR per session. When the work needs a second PR, start a child for it instead of opening it in this session. The child is a work session with no ticket, running Claude Code on the SDK runtime, with this session as its parent.
@@ -3840,7 +3847,9 @@ One session, one PR: Crow's automation watches one PR per session. When the work
 
 --parent defaults to $CROW_SESSION_ID, so a session's agent spawns its own child with no extra flags; --workspace defaults to the parent's. The child inherits the parent's model and effort, and never starts in auto permission mode unless the parent is in it. A parent may have defaults.maxLiveChildren live children (5; crow defaults set --max-live-children). Needs the trial on (crow flag on threads.children) and the SDK runtime on for work sessions.
 
-The output is the new session: session_id, name, worktree_path, branch, parent_session_id, permission_mode, agent_started and, with --pr, pr_url and pr_link_id.
+Crow tells the parent about the child with one "[crow] Child ..." line in a message when the child's run ends, its PR merges or closes, or it opens a question or an approval, at most one line per child every defaults.childNoticeMinutes (10). A parent that is working gets it after its turn; one whose runner is stopped is resumed for it. --no-notify turns that off for this child.
+
+The output is the new session: session_id, name, worktree_path, branch, parent_session_id, notify_parent, permission_mode, agent_started and, with --pr, pr_url and pr_link_id.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -3851,6 +3860,7 @@ The output is the new session: session_id, name, worktree_path, branch, parent_s
 | `--workspace` | `<workspace>` | no | Workspace name or UUID (default: the parent's) |
 | `--name` | `<name>` | no | Session name (default: the worktree folder's) |
 | `--base-branch` | `<base-branch>` | no | Branch a --task starts from (default: the repo's default branch) |
+| `--no-notify` | — | no | Don't tell the parent when this child's run ends, its PR merges or closes, or it needs a person |
 
 ---
 
