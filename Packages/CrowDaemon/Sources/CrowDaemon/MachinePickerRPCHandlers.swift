@@ -166,11 +166,18 @@ final class MachineHostPicker: @unchecked Sendable {
         }
     }
 
-    /// A first message as another machine gets it: Windows and old Mac line
-    /// endings become newlines, since its dispatch policy
-    /// (`MCPSpawnGuard.promptProblem`) refuses a carriage return.
+    /// A first message as another machine gets it: each line break (`\r\n`,
+    /// a lone `\r`, or a Unicode line or paragraph separator) becomes `\n`,
+    /// since its dispatch policy (`MCPSpawnGuard.promptProblem`) refuses the
+    /// others.
     static func dispatchPrompt(_ prompt: String) -> String {
-        prompt.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let scalars = prompt.replacingOccurrences(of: "\r\n", with: "\n").unicodeScalars.map { s -> Unicode.Scalar in
+            switch s.properties.generalCategory {
+            case .lineSeparator, .paragraphSeparator: return "\n"
+            default: return s == "\r" ? "\n" : s
+            }
+        }
+        return String(String.UnicodeScalarView(scalars))
     }
 
     /// A request Corveil didn't answer.

@@ -492,18 +492,21 @@ struct MachinePickerDaemonTests {
     }
 
     @Test func anotherMachineGetsAFirstMessageItsPolicyTakes() async throws {
-        // A brief with Windows and old Mac line endings: the Mini's dispatch
-        // policy refuses a carriage return, so it gets newlines.
+        // A brief with Windows and old Mac line endings, and text pasted with
+        // Unicode line and paragraph separators (a text box keeps those): the
+        // Mini's dispatch policy refuses each, so it gets newlines.
         let rows = Self.machines([Self.row()])
         let f = try fixture(cpu: 0.5, answers: [.status(200, rows), .status(201, Self.queued)])
-        let brief = "line one\r\nline two\rline three"
+        let lineSeparator = String(Unicode.Scalar(0x2028)!), paragraphSeparator = String(Unicode.Scalar(0x2029)!)
+        let brief = "line one\r\nline two\rline three" + lineSeparator + "line four" + paragraphSeparator + "line five"
         #expect(MCPSpawnGuard.promptProblem(brief) != nil)
         _ = try await f.createManager([
             "workspace": .string("Acme"), "host": .string("auto"), "prompt": .string(brief),
         ])
         let sent = try #require(try f.body(f.transport.requests.last)["prompt"] as? String)
-        #expect(sent == "line one\nline two\nline three")
+        #expect(sent == "line one\nline two\nline three\nline four\nline five")
         #expect(MCPSpawnGuard.promptProblem(sent) == nil)
+        #expect(MachineHostPicker.dispatchPrompt("café 👩‍💻\ttab") == "café 👩‍💻\ttab")
 
         // Any other control character it refuses is refused here, with its
         // words, and nothing is queued.
