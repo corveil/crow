@@ -2681,8 +2681,8 @@ test('a codex start whose earlier turns can\'t be read still resumes, and a noti
  * codex-app-server.mjs's real client over in-memory streams, for what only it
  * does: a request past its deadline retires the process, killing it. Codex's
  * side is `answer(method, params, reply)`: `reply(result)` or
- * `reply(undefined, error)`, at once, later or never. Unanswered `mock/*`
- * defaults cover the load.
+ * `reply(undefined, error)`, at once, later or never. Defaults cover the
+ * load. A spawned entry's `die()` ends the process as a crash would.
  */
 function memoryCodex(answer) {
   const spawned = [];
@@ -2728,7 +2728,7 @@ function memoryCodex(answer) {
       stdin, stdout, exited, clock: opts.clock, log: () => {},
       kill: (signal) => { kills.push(signal); end({ code: null, signal }); },
     });
-    spawned.push({ client, kills, received });
+    spawned.push({ client, kills, received, die: () => end({ code: 1, signal: null }) });
     return client;
   }
   return { spawn, spawned, get last() { return spawned.at(-1); } };
@@ -2804,6 +2804,68 @@ test('a later page Codex doesn\'t list in time keeps the newer turns, and Codex 
   assert.deepEqual(codex.last.kills, [], 'Codex lives on');
   assert.equal(codex.last.client.terminationError, null);
   assert.equal(events.some((e) => e.type === 'session.ended'), false);
+});
+
+/**
+ * A start answers once the earlier turns are read. Codex dying, or the runner
+ * stopping, by then fails it as a failed load does: crowd stops the runner,
+ * and a switch rolls back to the terminal. What was read is dropped, so
+ * nothing follows the session's end and the next start reads it again.
+ */
+async function startThatEndsDuringTheImport(pages, end) {
+  const codex = memoryCodex((method, params, reply) => {
+    if (method !== 'thread/turns/list') return false;
+    const page = pages[params.cursor || 'first'];
+    if (page) reply(page);
+    return true; // the rest never come
+  });
+  const r = codexRunner({ spawn: codex.spawn });
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  r.runner.handleFrame(r.conn, RESUME_START);
+  await untilSent(codex, 'thread/turns/list', Object.keys(pages).length + 1);
+  end(r, codex);
+  for (let i = 0; i < 400 && !r.result('s1'); i += 1) await tick();
+  const start = r.result('s1');
+  assert.ok(start, 'the start answers');
+  return { r, codex, start };
+}
+
+test('Codex dying while its earlier turns are read fails the start, which nothing imported follows', async () => {
+  for (const pages of [{}, { first: { data: [EARLIER_TURN], nextCursor: 'older' } }]) {
+    const { r, start } = await startThatEndsDuringTheImport(pages, (_r, codex) => codex.last.die());
+    assert.equal(start.ok, false);
+    assert.match(start.error, /^Codex didn't start: Codex app-server exited with code 1/);
+    const events = r.events();
+    assertValid(events);
+    assert.equal(events.some((e) => e.payload && e.payload.imported), false, 'what was read is dropped');
+    assert.equal(events.some((e) => e.type === 'notice' && /^history_/.test(e.payload.code)), false);
+    assert.equal(events.some((e) => e.type === 'session.ended'), false, 'the start failed: the session didn\'t crash');
+    assert.ok(events.some((e) => e.type === 'notice' && e.payload.code === 'codex_exited'));
+    assert.deepEqual(r.exits, []);
+
+    // crowd stops a runner whose start failed: the session ends last.
+    await command(r, { type: 'shutdown', command_id: 'sd', reason: 'stopped' });
+    for (let i = 0; i < 400 && !r.events().some((e) => e.type === 'session.ended'); i += 1) await tick();
+    assert.equal(r.events().at(-1).type, 'session.ended');
+    assert.equal(r.events().at(-1).payload.reason, 'stopped');
+    assertValid(r.events());
+  }
+});
+
+test('a runner stopped while the earlier turns are read fails the start, and its end comes last', async () => {
+  for (const pages of [{}, { first: { data: [EARLIER_TURN], nextCursor: 'older' } }]) {
+    const { r, codex, start } = await startThatEndsDuringTheImport(pages, (runner) => {
+      runner.runner.handleFrame(runner.conn, { type: 'shutdown', command_id: 'sd', reason: 'stopped' });
+    });
+    assert.equal(start.ok, false);
+    assert.equal(start.error, 'the runner is shutting down');
+    for (let i = 0; i < 400 && !r.events().some((e) => e.type === 'session.ended'); i += 1) await tick();
+    const events = r.events();
+    assertValid(events);
+    assert.deepEqual(events.map((e) => e.type), ['session.started', 'session.ended']);
+    assert.deepEqual(codex.last.kills, [], 'closed, not killed');
+  }
 });
 
 test('the runner starts codex: session.started names it, and set_options and options are Codex\'s', async () => {

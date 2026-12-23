@@ -458,11 +458,8 @@ function promptTitle(prompt) {
  * @param {object}  [deps.limits]         `{maxToolInputBytes, maxToolOutputTextBytes, maxToolResultBytes, maxToolItemBytes}`.
  * @param {Function} [deps.onTurnClosed]  `(turnId, status) => void`.
  * @param {Function} [deps.log]
- */
-/**
- * @param {object}   deps
- * @param {boolean}  [deps.imported]  A translator for a thread's earlier turns, read back from Codex
- *   (`thread/read`, crow#1874; codex-history.mjs): its turns are opened and closed with
+ * @param {boolean}  [deps.imported]      A translator for a thread's earlier turns, read back from
+ *   Codex (`thread/turns/list`, crow#1874; codex-history.mjs): its turns are opened and closed with
  *   `importedTurnStarted` and `importedTurnEnded`, already at their final status, both turn events
  *   carry `imported: true`, and nothing outlives its turn: no Codex process runs what it holds.
  */
@@ -1778,7 +1775,7 @@ export function createCodexTranslator(deps) {
   // --- earlier turns, read back (crow#1874) ---
 
   /**
-   * An earlier turn read back from Codex (`thread/read`) opens, already at
+   * An earlier turn read back from Codex (`thread/turns/list`) opens, already at
    * its final `status`, with `message` (a userMessage made with
    * `delivery: 'start'`) as its user item when one opened it. Its items
    * follow as `item/completed` notifications, and importedTurnEnded closes

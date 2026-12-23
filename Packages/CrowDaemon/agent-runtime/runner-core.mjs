@@ -663,7 +663,9 @@ export function createRunner(deps) {
    * its own options; the start answers once the harness has loaded the
    * conversation, so one that can't start or resume fails the start with its
    * reason, and crowd stops the runner. Its process dying on its own later
-   * ends the session as crashed (`crashed`).
+   * ends the session as crashed (`crashed`); dying, or the runner starting to
+   * stop, while the earlier turns are read fails the start as a failed load
+   * does (crow#1874).
    */
   async function startOwnBridge(harness, o, binary, sdk) {
     const startProblem = typeof sdk.startProblem === 'function' ? sdk.startProblem : () => null;
@@ -681,8 +683,19 @@ export function createRunner(deps) {
       held = null;
       for (const event of waiting) onBridgeEvent(event);
     };
+    // Until the start answers, Codex dying ends the start, not the session:
+    // it fails, as a load that failed does, so crowd stops the runner and a
+    // switch rolls back to the terminal. It can die then only while the
+    // earlier turns are read: the bridge reports an exit once it has loaded.
+    let answered = false;
+    let diedStarting = null;
     const b = sdk.createBridge({
-      sessionId, emit: (event) => { if (held) held.push(event); else onBridgeEvent(event); }, env, log,
+      sessionId, env, log,
+      emit: (event) => {
+        // A shutdown during the import sends what waited first, then its end.
+        if (held && closing) release();
+        if (held) held.push(event); else onBridgeEvent(event);
+      },
       clock: { now, setTimeout: setTimer, clearTimeout: clearTimer },
       crowVersion: versions.bundle || null,
       options: {
@@ -692,7 +705,11 @@ export function createRunner(deps) {
         gateway: o.gateway || null, excludeEnv: o.exclude_env || [], mcpServers: o.mcp_servers || null,
         writableRoots: o.writable_roots || [], reviewIsolation: o.review_isolation === true,
       },
-      onFatal: (why) => { release(); crashed(name, why); },
+      onFatal: (why) => {
+        if (!answered) { diedStarting = why; return; }
+        release();
+        crashed(name, why);
+      },
     });
     try {
       await b.load();
@@ -714,8 +731,22 @@ export function createRunner(deps) {
     if (o.resume) sdkSessionId = o.resume;
     log(`started ${harness} in ${o.cwd} (${b.permissionMode}${o.resume ? ', resuming ' + o.resume : ''}`
       + `${o.gateway ? ', through the gateway' : ''}${b.reviewIsolation ? ', clone config kept out' : ''})`);
-    if (importing && typeof b.importHistory === 'function') await importOwnHistory(b, name, release);
+    const read = importing && typeof b.importHistory === 'function' ? await readOwnHistory(b) : null;
+    if (diedStarting || closing) {
+      // What was read is dropped: it would follow the session's end, and an
+      // empty store has the next start read it again.
+      if (read && read.history) log(`dropped ${read.history.events.length} earlier events: the start failed`);
+      bridge = null;
+      own = null;
+      release();
+      b.close();
+      if (closing) return fail('the runner is shutting down');
+      log(`couldn't start ${harness}: ${diedStarting}`);
+      return fail(`${name} didn't start: ${diedStarting}`);
+    }
+    if (read) publishOwnHistory(read, name, release);
     release();
+    answered = true;
     // A review's isolation, as applied, so crowd can tell a runner that keeps
     // the clone's config out from an older one that would load it (crow#1875).
     return ok(b.reviewIsolation ? { harness, review_isolation: true } : { harness });
@@ -723,22 +754,30 @@ export function createRunner(deps) {
 
   /**
    * A harness with its own bridge reads the conversation's earlier turns
-   * back itself (Codex: `thread/turns/list`, crow#1874) and they go out before the
-   * start's result, as Claude's do (importEarlierTurns), and before what the
-   * bridge sent while it loaded (`release` sends that). A read that fails
-   * leaves the thread loaded and says so in a notice, after the load's
-   * events: the conversation goes on, only its earlier turns aren't drawn.
+   * back itself (Codex: `thread/turns/list`, crow#1874). Returns
+   * `{history}`, or `{error}` when they can't be read.
    */
-  async function importOwnHistory(b, name, release) {
-    let history;
+  async function readOwnHistory(b) {
     try {
-      history = await b.importHistory();
+      return { history: await b.importHistory() };
     } catch (e) {
-      const why = oneLine(String((e && e.message) || e), 300);
-      log(`earlier turns not imported: ${why}`);
+      return { error: oneLine(String((e && e.message) || e), 300) };
+    }
+  }
+
+  /**
+   * The earlier turns go out before the start's result, as Claude's do
+   * (importEarlierTurns), and before what the bridge sent while it loaded
+   * (`release` sends that). A read that failed leaves the thread loaded and
+   * says so in a notice, after the load's events: the conversation goes on,
+   * only its earlier turns aren't drawn.
+   */
+  function publishOwnHistory({ history, error }, name, release) {
+    if (!history) {
+      log(`earlier turns not imported: ${error}`);
       release();
       notice('warning', 'history_unavailable',
-        `The conversation's earlier turns couldn't be read from ${name}, so they aren't shown here.`, { error: why });
+        `The conversation's earlier turns couldn't be read from ${name}, so they aren't shown here.`, { error });
       return;
     }
     for (const event of history.events) publish(event);
