@@ -164,13 +164,6 @@ public protocol CodeBackend: Sendable {
     /// `gh pr view` / `glab mr view` call.
     func fetchPRMetadata(prURL: String) async throws -> PRMetadata
 
-    /// Ensure a label exists in `repo`. A label that already exists is
-    /// success. Used to say a PR's review round budget is spent (crow#1816).
-    func ensureLabel(repo: String, name: String, color: String, description: String) async throws
-
-    /// Add the label `name` to the PR at `prURL` (crow#1816).
-    func addLabel(prURL: String, name: String) async throws
-
     /// Post `body` as a comment on the PR at `prURL` (crow#1816).
     func commentOnPR(prURL: String, body: String) async throws
 
@@ -279,14 +272,6 @@ public extension CodeBackend {
 
     func listOpenReviewingLabels() async throws -> ReviewingLabelListing {
         throw ProviderError.unimplemented("listOpenReviewingLabels not supported by \(provider)")
-    }
-
-    func ensureLabel(repo: String, name: String, color: String, description: String) async throws {
-        throw ProviderError.unimplemented("ensureLabel not supported by \(provider)")
-    }
-
-    func addLabel(prURL: String, name: String) async throws {
-        throw ProviderError.unimplemented("addLabel not supported by \(provider)")
     }
 
     func commentOnPR(prURL: String, body: String) async throws {

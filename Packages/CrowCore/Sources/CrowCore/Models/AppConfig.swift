@@ -324,12 +324,12 @@ public struct AppConfig: Codable, Sendable, Equatable {
         return globMatch
     }
 
-    /// The review round budgets for a PR in `slug` (crow#1885): those of the
+    /// The review round budget for a PR in `slug` (crow#1885): that of the
     /// workspace that claims the repo (``workspace(forRepoSlug:)``). Nil, no
     /// budget, when that workspace has it off or no workspace claims the repo
     /// (crow#1894).
-    public func reviewRoundLimits(forRepoSlug slug: String) -> ReviewRoundBudget.Limits? {
-        workspace(forRepoSlug: slug)?.reviewRoundLimits
+    public func reviewRoundBudget(forRepoSlug slug: String) -> Int? {
+        workspace(forRepoSlug: slug)?.effectiveReviewRoundBudget
     }
 
     public init(

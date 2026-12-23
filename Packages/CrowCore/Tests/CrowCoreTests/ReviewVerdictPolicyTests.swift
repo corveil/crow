@@ -302,12 +302,13 @@ struct ReviewVerdictPolicyTests {
 
     /// CROW-1511: what keeps a disputed finding from looping forever is a
     /// two-round hand-off to a human, not a Green cap. The reviewer stops
-    /// re-blocking, labels the PR `crow:needs-human`, and says so in the body.
+    /// re-blocking and leaves the finding, with both cases, in the body.
     @Test func twoRoundsOfDisagreementHandTheFindingToAHuman() throws {
         let line = try #require(Self.ruleLine(Self.declinedRule, in: ReviewVerdictPolicy.gradingGuidanceBlock))
         #expect(line.contains("After **two** rounds of disagreement on the same finding"))
         #expect(line.contains("stop re-blocking it on your own judgment"))
-        #expect(line.contains("add the `crow:needs-human` label (Step 5d)"))
+        #expect(line.contains("take it out of the verdict by recording it as **Green (needs a human)**"))
+        #expect(!line.contains("label"))
         #expect(line.contains("list it under **Needs a human** in the review body"))
         // The cross-tenant finding is restated at Red every round instead.
         #expect(line.contains("restated at **Red** every round until it is fixed or clears the deferral bar"))
@@ -456,7 +457,7 @@ struct ReviewVerdictPolicyTests {
         let standDownMarkers = [
             "Green", "rather than blocking", "instead of holding up", "not permitted",
             // CROW-1511: the declined-finding rule's ways of standing down.
-            "drop the finding", "lower its grade", "stop re-blocking", "needs-human",
+            "drop the finding", "lower its grade", "stop re-blocking", "needs a human",
         ]
 
         for cap in [Self.consequenceRule, Self.acceptedRiskRule, Self.declinedRule] {
@@ -594,8 +595,8 @@ struct ReviewVerdictPolicyTests {
 
     /// The template trims what repeats every review: no Summary Table, a
     /// one-line Tenant effect when tenancy is n/a (Step 5a still requires the
-    /// section), optional Strengths. A disputed finding gets its own section and
-    /// the `crow:needs-human` step, and so does a growth stop (crow#1816).
+    /// section), optional Strengths. A disputed finding gets its own section,
+    /// and so does a growth stop (crow#1816); neither adds a label (crow#1914).
     @Test func expandedSkillTrimsTheFixedTemplateSections() throws {
         let skill = try Self.realSkill()
         let expanded = ReviewVerdictPolicy.expand(skill, blocking: ReviewSeverity.defaultBlocking)
@@ -606,8 +607,10 @@ struct ReviewVerdictPolicyTests {
         #expect(expanded.contains("- **Strengths:** [optional — only when something is worth calling out]"))
         #expect(!expanded.contains("**Strengths:**\n- [Positive security aspects]"))
         #expect(expanded.contains("### Needs a human (only when a finding is handed off, or on a growth stop)"))
-        #expect(expanded.contains("### Step 5d: Add `crow:needs-human` after a hand-off (CROW-1511)"))
-        #expect(expanded.contains("gh label create \"crow:needs-human\" --repo \"$REPO\""))
-        #expect(expanded.contains("gh pr edit \"$PR\" --add-label \"crow:needs-human\""))
+        #expect(expanded.contains("### Step 5d: The review line (crow#1816)"))
+        #expect(expanded.contains("The recommendation is **Request Changes** whatever the grades: a growth stop is not an approval."))
+        // `ci:full` is the only label the skill adds.
+        #expect(expanded.components(separatedBy: "--add-label \"").count == 2)
+        #expect(expanded.contains("--add-label \"ci:full\""))
     }
 }

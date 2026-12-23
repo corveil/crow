@@ -232,16 +232,15 @@ import Testing
     #expect(cmd.fields.hasAnyField)
 }
 
-// MARK: - review round budgets (crow#1885)
+// MARK: - review round budget (crow#1885)
 
-@Test func workspaceReviewRoundBudgetFlagsSendIntegers() throws {
+@Test func workspaceReviewRoundBudgetFlagSendsAnInteger() throws {
     let cmd = try WorkspaceEdit.parse([
-        "--workspace", "Acme", "--review-round-budget", "2", "--review-high-risk-round-budget", "6",
+        "--workspace", "Acme", "--review-round-budget", "2",
     ])
     #expect(cmd.fields.hasAnyField)
     let params = try cmd.fields.paramsJSON()
     #expect(params["review_round_budget"] == .int(2))
-    #expect(params["review_high_risk_round_budget"] == .int(6))
     #expect(params["clear_review_round_budget"] == nil)
 }
 
@@ -259,22 +258,19 @@ import Testing
     }
 }
 
-@Test func workspaceClearReviewRoundBudgetsSendTheirClearKeys() throws {
+@Test func workspaceClearReviewRoundBudgetSendsItsClearKey() throws {
     let cmd = try WorkspaceEdit.parse([
-        "--workspace", "Acme", "--clear-review-round-budget", "--clear-review-high-risk-round-budget",
+        "--workspace", "Acme", "--clear-review-round-budget",
     ])
     #expect(cmd.fields.hasAnyField)
     let params = try cmd.fields.paramsJSON()
     #expect(params["clear_review_round_budget"] == .bool(true))
-    #expect(params["clear_review_high_risk_round_budget"] == .bool(true))
     #expect(params["review_round_budget"] == nil)
-    #expect(params["review_high_risk_round_budget"] == nil)
 }
 
-@Test func workspaceReviewRoundBudgetsRejectOutOfRangeValues() {
+@Test func workspaceReviewRoundBudgetRejectsOutOfRangeValues() {
     for args in [
         ["--review-round-budget", "0"], ["--review-round-budget", "21"],
-        ["--review-high-risk-round-budget", "0"], ["--review-high-risk-round-budget", "21"],
         ["--review-round-budget", "two"],
     ] {
         #expect(throws: (any Error).self, "\(args)") {
@@ -283,18 +279,13 @@ import Testing
     }
     // The range's ends are accepted.
     #expect((try? WorkspaceEdit.parse(["--workspace", "Acme", "--review-round-budget", "1"])) != nil)
-    #expect((try? WorkspaceEdit.parse(["--workspace", "Acme", "--review-high-risk-round-budget", "20"])) != nil)
+    #expect((try? WorkspaceEdit.parse(["--workspace", "Acme", "--review-round-budget", "20"])) != nil)
 }
 
 @Test func workspaceReviewRoundBudgetAndItsClearAreExclusive() {
     #expect(throws: (any Error).self) {
         try WorkspaceEdit.parse([
             "--workspace", "Acme", "--review-round-budget", "2", "--clear-review-round-budget",
-        ])
-    }
-    #expect(throws: (any Error).self) {
-        try WorkspaceAdd.parse([
-            "--name", "Acme", "--review-high-risk-round-budget", "2", "--clear-review-high-risk-round-budget",
         ])
     }
 }

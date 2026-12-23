@@ -326,12 +326,12 @@ const check = (name, cond) => {
     const cb = row && row.querySelector('input');
     const numbers = () => Array.from(h.window.document.querySelectorAll('input[type="number"][max="20"]'));
     check('the switch is off for a workspace that only set a number', !!cb && cb.checked === false);
-    check('both number fields are disabled while it is off',
-      numbers().length === 2 && numbers().every((i) => i.disabled));
+    check('the one number field is disabled while it is off',
+      numbers().length === 1 && numbers().every((i) => i.disabled));
     check('the stored number is kept', numbers()[0].value === '2');
     cb.checked = true;
     cb.onchange();
-    check('turning it on enables both fields', numbers().every((i) => !i.disabled));
+    check('turning it on enables the field', numbers().every((i) => !i.disabled));
     cb.checked = false;
     cb.onchange();
     check('turning it off again keeps the number',

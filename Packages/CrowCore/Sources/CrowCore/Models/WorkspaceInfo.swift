@@ -100,21 +100,16 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
     public var reviewBlockingSeverities: [ReviewSeverity]?
     /// Whether Crow caps the review rounds it starts by itself on a PR in this
     /// workspace's repos (crow#1894). Off by default, also for a config that
-    /// already sets a number below: the number is kept and takes effect when
+    /// already sets ``reviewRoundBudget``: the number is kept and takes effect when
     /// this is turned on.
     public var reviewRoundBudgetEnabled: Bool
     /// How many review rounds Crow starts by itself on a PR in this
     /// workspace's repos (crow#1885), when ``reviewRoundBudgetEnabled``. `nil` means Crow's default,
     /// ``ReviewRoundBudget/standardBudget``. Resolved by repo slug, like
-    /// ``reviewBlockingSeverities``, into ``reviewRoundLimits``. Writes accept
+    /// ``reviewBlockingSeverities``, into ``effectiveReviewRoundBudget``. Writes accept
     /// ``ReviewRoundBudget/configurableRange`` only, and clearing removes the
     /// key rather than storing null.
     public var reviewRoundBudget: Int?
-    /// The budget for this workspace's PRs that carry `crow:high-risk`
-    /// (crow#1885). `nil` means Crow's default,
-    /// ``ReviewRoundBudget/highRiskBudget``. Never in force below the
-    /// effective ``reviewRoundBudget`` (``ReviewRoundBudget/Limits``).
-    public var reviewHighRiskRoundBudget: Int?
     /// Optional AI gateway. When set, `claude` launches into this workspace
     /// inherit `ANTHROPIC_BASE_URL`/`ANTHROPIC_CUSTOM_HEADERS` derived from it;
     /// when nil, those env vars are explicitly unset so a global `~/.zshrc`
@@ -200,12 +195,11 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         reviewBlockingSeverities ?? ReviewSeverity.defaultBlocking
     }
 
-    /// The review round budgets in force for this workspace's PRs (crow#1885):
-    /// its own where set, Crow's defaults where not. Nil while
+    /// The review round budget in force for this workspace's PRs (crow#1885):
+    /// its own number, or Crow's default. Nil while
     /// ``reviewRoundBudgetEnabled`` is off: no budget (crow#1894).
-    public var reviewRoundLimits: ReviewRoundBudget.Limits? {
-        guard reviewRoundBudgetEnabled else { return nil }
-        return ReviewRoundBudget.Limits(standard: reviewRoundBudget, highRisk: reviewHighRiskRoundBudget)
+    public var effectiveReviewRoundBudget: Int? {
+        reviewRoundBudgetEnabled ? reviewRoundBudget ?? ReviewRoundBudget.standardBudget : nil
     }
 
     public init(
@@ -227,7 +221,6 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         reviewBlockingSeverities: [ReviewSeverity]? = nil,
         reviewRoundBudgetEnabled: Bool = false,
         reviewRoundBudget: Int? = nil,
-        reviewHighRiskRoundBudget: Int? = nil,
         taskProvider: String? = nil,
         jiraProjectKey: String? = nil,
         jiraJQL: String? = nil,
@@ -256,7 +249,6 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.reviewBlockingSeverities = reviewBlockingSeverities.map(ReviewSeverity.canonicalize)
         self.reviewRoundBudgetEnabled = reviewRoundBudgetEnabled
         self.reviewRoundBudget = reviewRoundBudget
-        self.reviewHighRiskRoundBudget = reviewHighRiskRoundBudget
         self.taskProvider = taskProvider
         self.jiraProjectKey = jiraProjectKey
         self.jiraJQL = jiraJQL
@@ -317,15 +309,14 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
             }
             .flatMap { $0.isEmpty ? nil : $0 }
         // Absent in every config written before crow#1894: off, whatever
-        // numbers the workspace set. A wrong-typed value reads as off too.
+        // number the workspace set. A wrong-typed value reads as off too.
         reviewRoundBudgetEnabled =
             (try? container.decodeIfPresent(Bool.self, forKey: .reviewRoundBudgetEnabled)) ?? false
         // Absent in every config written before crow#1885: Crow's default
-        // budgets. `try?` and the range check: a wrong-typed or out-of-range
+        // budget. `try?` and the range check: a wrong-typed or out-of-range
         // value (a hand edit) reads as unset rather than failing the whole
         // config, the same reason `reviewBlockingSeverities` decodes leniently.
         reviewRoundBudget = Self.decodeRoundBudget(container, .reviewRoundBudget)
-        reviewHighRiskRoundBudget = Self.decodeRoundBudget(container, .reviewHighRiskRoundBudget)
         taskProvider = try container.decodeIfPresent(String.self, forKey: .taskProvider)
         // CROW-1068: the `corveil` task provider was removed with `CorveilTaskBackend`
         // (the Corveil Tasks API it wrapped was retired, corveil/corveil#2440). A
@@ -364,7 +355,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         case id, name, provider, cli, host, alwaysInclude, autoReviewRepos, excludeReviewRepos, customInstructions
         case reviewInstructions, reviewBlockingSeverities, mergeWithoutReviewRepos, selfReviewRepos, crossModelReview
         case fullSendRepos, holdMergeForSelfReview
-        case reviewRoundBudgetEnabled, reviewRoundBudget, reviewHighRiskRoundBudget
+        case reviewRoundBudgetEnabled, reviewRoundBudget
         case taskProvider, jiraProjectKey, jiraJQL, jiraSite, jiraStatusMap, sessionEnv, uploadSessionLogs, gateway
         case prUpdateStrategy
     }

@@ -453,21 +453,20 @@ extension CrowDaemon {
         // otherwise its nil kickoff would clear the fingerprint and fetch the
         // PR again on every poll, only to stop again.
         let kickoffs = AutoReviewKickoffQueue(serializer: reviewSerializer)
-        /// The review round budgets for a PR URL's repo (crow#1885), nil when
-        /// its budget is off (crow#1894).
-        func roundLimits(_ cfg: AppConfig?, _ prURL: String) -> ReviewRoundBudget.Limits? {
+        /// The review round budget for a PR URL's repo (crow#1885), nil when it
+        /// is off (crow#1894).
+        func roundBudget(_ cfg: AppConfig?, _ prURL: String) -> Int? {
             guard let cfg, let parsed = Session.parseReviewPR(url: prURL) else { return nil }
-            return cfg.reviewRoundLimits(forRepoSlug: "\(parsed.owner)/\(parsed.repo)")
+            return cfg.reviewRoundBudget(forRepoSlug: "\(parsed.owner)/\(parsed.repo)")
         }
-        // Each PR is held against its own workspace's budgets (crow#1885),
+        // Each PR is held against its own workspace's budget (crow#1885),
         // read from the config this poll loads once.
         tracker.onReviewRequestsRefreshed = { requests in
             let cfg = config()
             let patterns = (cfg?.workspaces ?? []).flatMap { $0.autoReviewRepos }
             guard !patterns.isEmpty else { return }
             let open = requests.filter {
-                !sessionService.automaticReviewHeld(
-                    prURL: $0.url, labels: $0.labels.map(\.name), limits: roundLimits(cfg, $0.url))
+                !sessionService.automaticReviewHeld(prURL: $0.url, budget: roundBudget(cfg, $0.url))
             }
             kickoffs.schedule(requests: open, patterns: patterns) { url in
                 await sessionService.createReviewSession(prURL: url, selectAfterCreate: false, origin: .requested)
@@ -483,8 +482,7 @@ extension CrowDaemon {
         tracker.onSelfReviewCandidates = { candidates in
             let cfg = config()
             let open = candidates.filter {
-                !sessionService.automaticReviewHeld(
-                    prURL: $0.url, labels: $0.labels, limits: roundLimits(cfg, $0.url))
+                !sessionService.automaticReviewHeld(prURL: $0.url, budget: roundBudget(cfg, $0.url))
             }
             guard !open.isEmpty else { return }
             kickoffs.schedule(selfReviews: open) { url in

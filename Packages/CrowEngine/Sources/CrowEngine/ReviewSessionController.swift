@@ -151,11 +151,11 @@ final class ReviewSessionController {
         // is read — `customInstructions` is work-session guidance and must never
         // reach a reviewer.
         let (reviewBlocking, reviewInstructions) = Self.workspaceReviewPolicy(repoSlug: repoSlug, devRoot: devRoot)
-        // The workspace's review round budgets (crow#1885), by the same repo
+        // The workspace's review round budget (crow#1885), by the same repo
         // slug lookup and from the same config sample. Nil means no budget: the
         // workspace has it off (the default, crow#1894), none claims the repo,
         // or there is no config.
-        let roundLimits = config?.reviewRoundLimits(forRepoSlug: repoSlug)
+        let workspaceRoundBudget = config?.reviewRoundBudget(forRepoSlug: repoSlug)
         let env = ShellEnvironment.shared.env
 
         // Fetch PR metadata via the GitHub CodeBackend (ADR 0005) before
@@ -217,11 +217,9 @@ final class ReviewSessionController {
         // which may reuse a live round (no new round, nothing counted), and
         // before the stale round is retired: an automatic kickoff past the
         // budget starts nothing, so it must not end the round that is there.
-        // `openReviewRound` keeps that order and is what the tests drive. The
-        // labels are the PR's own, fetched just now, so a `crow:high-risk` the
-        // review added in round 1 counts.
+        // `openReviewRound` keeps that order and is what the tests drive.
         guard let opened = await openReviewRound(
-            prURL: prURL, repoSlug: repoSlug, labels: prMetadata.labels, origin: origin, limits: roundLimits,
+            prURL: prURL, origin: origin, budget: workspaceRoundBudget,
             backend: providerManager?.codeBackend(for: .github),
             retireStaleRound: {
                 guard let staleID = staleRoundID else { return }

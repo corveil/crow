@@ -315,8 +315,8 @@ done
 # CROW-1511: Step 3 spends the review on finding defects (three likeliest
 # production failures, checked), states findings rather than fixes, and
 # re-reviews the whole diff fresh. A finding disputed for two rounds goes to a
-# human through `crow:needs-human` (Step 5d). The static Summary Table legend is
-# gone; its placeholder must not come back.
+# human in the review body. The static Summary Table legend is gone; its
+# placeholder must not come back.
 # shellcheck disable=SC2016  # the commands are literal needles, not expansion
 for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.template; do
     require "$f" \
@@ -325,22 +325,19 @@ for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.templa
         "**State findings, not fixes:**" \
         "patches, diffs or code blocks of the fix" \
         "**whole PR diff**, as if you were seeing it for the first time" \
-        "### Step 5d: Add \`crow:needs-human\` after a hand-off (CROW-1511)" \
-        'gh label create "crow:needs-human" --repo "$REPO"' \
-        'gh pr edit "$PR" --add-label "crow:needs-human"'
+        "### Needs a human (only when a finding is handed off, or on a growth stop)"
     if grep -Fq "### Summary Table" "$f" || grep -Fq "{{CROW_REVIEW_VERDICT_TABLE}}" "$f"; then
         echo "DRIFT: $f still renders the Summary Table legend (CROW-1511)" >&2
         fail=1
     fi
 done
 
-# crow#1816: Crow starts a bounded number of review rounds per PR (3, or 5 with
-# `crow:high-risk`) and passes `--round N/M`, the diff size, the growth stop's
-# baseline and `--growth-stop`, all decided in crowd. The skill owns the
-# judgment half: the risk label in round 1, obeying the growth stop (which
-# never approves), and saying when there is no baseline. An operator round
-# re-baselines, so the skill must tell the person that this is the way past a
-# stop. The review line is
+# crow#1816: Crow starts a bounded number of review rounds per PR when its
+# workspace turns the budget on, and passes `--round N/M`, the diff size, the
+# growth stop's baseline and `--growth-stop`, all decided in crowd. The skill
+# owns the judgment half: obeying the growth stop (which never approves), and
+# saying when there is no baseline. An operator round re-baselines, so the skill
+# must tell the person that this is the way past a stop. The review line is
 # written by `crow review line`, never by the model copying the PR body back:
 # the body is the author's, and nothing may read Crow's state from it.
 # Pin it in both halves.
@@ -356,8 +353,7 @@ for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.templa
         "A round the operator starts by hand replaces the baseline with its own size" \
         "accepts this size as the new baseline." \
         "so it was not checked this round." \
-        "### Step 5e: Risk label and the review line (crow#1816)" \
-        'gh pr edit "$PR" --add-label "crow:high-risk"' \
+        "### Step 5d: The review line (crow#1816)" \
         'crow review line --pr "$PR"' \
         "Never edit the PR body yourself."
     if grep -Fq -- '--body-file "<dir>/pr-body.md"' "$f"; then

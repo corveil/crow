@@ -142,7 +142,7 @@ public enum ReviewLineUpdate {
     /// the body when it changed. The budget in the line is `budget`, the `M`
     /// of the `--round N/M` crowd passed the review, which carries the PR's
     /// workspace budget (crow#1885). Nil, from `--round N`, means the repo has
-    /// no budget: the line gets no "of M", never a guessed 3 or 5 (crow#1894).
+    /// no budget: the line gets no "of M", never a guessed 3 (crow#1894).
     ///
     /// Throws a ``ReviewBodyPost/Refusal`` when `gh` fails, for example when
     /// the viewer may not edit the PR.

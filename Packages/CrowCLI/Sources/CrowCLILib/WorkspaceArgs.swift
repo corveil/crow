@@ -146,12 +146,6 @@ struct WorkspaceFieldArgs: ParsableArguments {
     @Flag(name: .customLong("clear-review-round-budget"),
           help: "Drop this workspace's review round budget so it uses Crow's default (3)")
     var clearReviewRoundBudget: Bool = false
-    @Option(name: .customLong("review-high-risk-round-budget"),
-            help: "Review round budget for this workspace's crow:high-risk PRs, 1-20 (default 5; never below --review-round-budget). Applies while --review-round-budget-enabled is true")
-    var reviewHighRiskRoundBudget: Int?
-    @Flag(name: .customLong("clear-review-high-risk-round-budget"),
-          help: "Drop this workspace's high-risk review round budget so it uses Crow's default (5)")
-    var clearReviewHighRiskRoundBudget: Bool = false
 
     @Option(name: .customLong("pr-update-strategy"),
             help: "How this workspace's behind or conflicting PRs are updated: rebase (rebase + force-with-lease) or merge (merge the base in, push without force). Overrides `crow automation set --pr-update-strategy`")
@@ -188,8 +182,8 @@ struct WorkspaceFieldArgs: ParsableArguments {
             || clearMergeWithoutReviewRepos || clearSelfReviewRepos || clearFullSendRepos
             || clearJiraStatusMap || clearSessionEnv || clearReviewBlockingSeverities
             || clearPRUpdateStrategy
-            || reviewRoundBudgetEnabled != nil || reviewRoundBudget != nil || reviewHighRiskRoundBudget != nil
-            || clearReviewRoundBudget || clearReviewHighRiskRoundBudget
+            || reviewRoundBudgetEnabled != nil || reviewRoundBudget != nil
+            || clearReviewRoundBudget
     }
 
     func validate() throws {
@@ -214,19 +208,12 @@ struct WorkspaceFieldArgs: ParsableArguments {
         }
         // crow#1885. The RPC checks the range too; failing here names the flag.
         let range = ReviewRoundBudget.configurableRange
-        for (flag, value) in [("--review-round-budget", reviewRoundBudget),
-                              ("--review-high-risk-round-budget", reviewHighRiskRoundBudget)] {
-            if let value, !range.contains(value) {
-                throw ValidationError(
-                    "\(flag) must be between \(range.lowerBound) and \(range.upperBound) (got \(value)).")
-            }
+        if let reviewRoundBudget, !range.contains(reviewRoundBudget) {
+            throw ValidationError(
+                "--review-round-budget must be between \(range.lowerBound) and \(range.upperBound) (got \(reviewRoundBudget)).")
         }
         guard reviewRoundBudget == nil || !clearReviewRoundBudget else {
             throw ValidationError("--review-round-budget and --clear-review-round-budget are mutually exclusive.")
-        }
-        guard reviewHighRiskRoundBudget == nil || !clearReviewHighRiskRoundBudget else {
-            throw ValidationError(
-                "--review-high-risk-round-budget and --clear-review-high-risk-round-budget are mutually exclusive.")
         }
     }
 
@@ -308,10 +295,6 @@ struct WorkspaceFieldArgs: ParsableArguments {
         }
         if let reviewRoundBudget { params["review_round_budget"] = .int(reviewRoundBudget) }
         if clearReviewRoundBudget { params["clear_review_round_budget"] = .bool(true) }
-        if let reviewHighRiskRoundBudget {
-            params["review_high_risk_round_budget"] = .int(reviewHighRiskRoundBudget)
-        }
-        if clearReviewHighRiskRoundBudget { params["clear_review_high_risk_round_budget"] = .bool(true) }
         return params
     }
 
