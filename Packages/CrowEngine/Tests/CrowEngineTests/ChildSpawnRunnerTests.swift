@@ -355,7 +355,8 @@ final class ChildSpawnRunnerTests {
         // The work default is auto, but the parent is in plan.
         #expect(spawned.result["permission_mode"] == .string("plan"))
         #expect(spawned.prompt.hasPrefix("Split the settings migration"))
-        #expect(spawned.prompt.contains("One session, one PR."))
+        // threads.children is on, so the rule offers a child for a second PR.
+        #expect(spawned.prompt.hasSuffix(ChildSpawn.onePRRule(repo: "widgets", canSpawnChildren: true)))
 
         let child = try #require(appState.sessions.first { $0.id == spawned.sessionID })
         #expect(child.kind == .work)
@@ -397,7 +398,10 @@ final class ChildSpawnRunnerTests {
         #expect(spawned.result["parent_session_id"] == .null)
         #expect(spawned.result["name"] == .string("widgets-\(slug)"))
         #expect(spawned.prompt.hasPrefix("Fix the font on the login page\n"))
-        #expect(spawned.prompt.contains("One session, one PR."))
+        // With threads.children off a child would be refused, so the rule
+        // hands a second PR to a person instead.
+        #expect(spawned.prompt.hasSuffix(ChildSpawn.onePRRule(repo: "widgets", canSpawnChildren: false)))
+        #expect(!spawned.prompt.contains("crow spawn-child --"))
         let session = try #require(appState.sessions.first { $0.id == spawned.sessionID })
         #expect(session.kind == .work)
         #expect(session.ticketURL == nil)

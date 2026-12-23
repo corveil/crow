@@ -454,7 +454,8 @@ public struct ChildSpawnRunner: Sendable {
             sessionName: request.name ?? chosen.directory, checkout: .newBranch(base: base), pr: nil,
             prompt: ChildSpawn.taskPrompt(
                 task: task, parentName: parent?.name, repo: clone.name, worktreePath: chosen.path,
-                branch: chosen.branch, base: base),
+                branch: chosen.branch, base: base,
+                canSpawnChildren: ExperimentFlags.isOn(.threadsChildren, in: config)),
             permissionMode: ChildSpawn.permissionMode(parent: parent, config: config),
             model: options.model, effort: options.effort)
     }
@@ -557,7 +558,8 @@ public struct ChildSpawnRunner: Sendable {
                 sessionName: sessionName, checkout: checkout, pr: resolvedPR,
                 prompt: ChildSpawn.prPrompt(
                     number: pr.number, title: pr.title, url: canonical, branch: pr.headRefName,
-                    parentName: parent?.name, repo: clone.name, worktreePath: path),
+                    parentName: parent?.name, repo: clone.name, worktreePath: path,
+                    canSpawnChildren: ExperimentFlags.isOn(.threadsChildren, in: config)),
                 permissionMode: ChildSpawn.permissionMode(parent: parent, config: config),
                 model: options.model, effort: options.effort)
         }
