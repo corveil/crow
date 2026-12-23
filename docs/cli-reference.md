@@ -262,17 +262,17 @@ crow set-status --session <uuid> archived --with-children
 | *(positional)* `STATUS`   | yes      | `active`, `paused`, `inReview`, `completed`, `archived` |
 | `--with-children`         | no       | With `archived`: archive the session's live children too (`threads.children` trial) |
 
+Prints `{session_id, status}`. While the `threads.children` trial flag is on (crow#1830), completing a session also prints `live_children`: how many of its children are still live (not completed or archived). That counts every session that names it as parent, `threads.lineage` ones included, as auto-complete's hold does. They keep running; auto-complete would have waited for them ([Child sessions](automation.md#child-sessions)).
+
+```bash
+crow set-status --session <uuid> completed | jq .live_children
+```
+
 With the `threads.children` [trial flag](trial-flags.md) on, archiving a session that still has live children (sessions [`crow spawn-child`](#crow-spawn-child) started from it, not completed or archived; not a session that only records it as parent under `threads.lineage`, nor a child spawned before child notices) archives the session alone and asks about them: the answer carries `live_children` and a `warning`, printed on stderr, that names them and gives the command that archives them too. `--with-children` is that command: it archives the session and each live child, and lists them under `children` (`session_id`, `name`, and `status`, or `error` for one that couldn't be archived). It goes with `archived` only, and is refused with the trial off. Archiving a child never touches its parent ([crow#1831](https://github.com/corveil/crow/issues/1831)).
 
 ```json
 {"session_id": "…", "status": "archived", "live_children": 2, "warning": "Session api-work is archived, and its 2 children still run: api-retry-backoff (…), infra-terraform (…). Also archive its 2 children? Run: crow set-status --session … archived --with-children"}
 {"session_id": "…", "status": "archived", "children": [{"session_id": "…", "name": "api-retry-backoff", "status": "archived"}, {"session_id": "…", "name": "infra-terraform", "status": "archived"}]}
-```
-
-Prints `{session_id, status}`. While the `threads.children` trial flag is on (crow#1830), completing a session also prints `live_children`: how many of its children are still live (not completed or archived). They keep running; auto-complete would have waited for them ([Child sessions](automation.md#child-sessions)).
-
-```bash
-crow set-status --session <uuid> completed | jq .live_children
 ```
 
 ### `crow set-locked`

@@ -583,9 +583,10 @@ func makeSessionHandlers(
         // running, so its side effects run and its newer state isn't clobbered;
         // handled locally only when the app is off (daemon owns the store then).
         "set-status": { params in
-            // A parent completed by hand (crow#1830, `threads.children`) says
-            // how many of its children are still live. Read once, off the
-            // main actor, as `list-sessions` does.
+            // The `threads.children` trial flag, read once off the main actor
+            // as `list-sessions` reads it: a parent completed by hand says how
+            // many of its children are still live (crow#1830), and archiving
+            // one goes to its children too (crow#1831, below).
             let childrenOn = SessionChildren.isOn(ConfigStore.loadConfig(devRoot: devRoot))
             @Sendable func write(_ id: UUID, _ status: SessionStatus) async throws -> [String: JSONValue] {
                 try await MainActor.run {
@@ -641,8 +642,6 @@ func makeSessionHandlers(
             do { withChildren = try ChildSpawn.withChildren(params) } catch let refusal as ChildSpawnRefusal {
                 throw DaemonRPCError.invalidParams(refusal.message)
             }
-            let childrenOn = ConfigStore.loadConfig(devRoot: devRoot)
-                .map { ExperimentFlags.isOn(.threadsChildren, in: $0) } ?? false
             if withChildren {
                 guard status == .archived else {
                     throw DaemonRPCError.invalidParams(
