@@ -199,6 +199,10 @@ function buildHeader(root, s) {
     const reviewing = reviewingBadge(pr.reviewing_by);
     if (reviewing) headerRow.appendChild(reviewing);
   }
+  // Its children's chips, after its own PR (crow#1830): the same chips as its
+  // sidebar row, each opening its child.
+  const kids = childChips(s);
+  if (kids) headerRow.appendChild(kids);
 
   // Right-aligned action cluster. Managers lead with Mark Scratch Done (when a
   // linked item is still open) and Delete, then Reload. Everyone else leads with

@@ -299,7 +299,8 @@ function groupSessions(list, now) {
 // ---------------------------------------------------------------------------
 // With the flag on, a work or review row whose agent is working, and that
 // waits on nothing, leaves Active, In Review or Reviews for a collapsible
-// Working section below Active. When it finishes, fails or asks, it goes back
+// Working section below Active. So does an SDK parent waiting on its children
+// (crow#1830, `threads.children`). When it finishes, fails or asks, it goes back
 // to its own section, which sorts by `inbox_at` (newest first), so it lands at
 // the top. Jobs keep their section and extra Managers their drag order. With
 // the flag off none of this runs, and the sidebar is as it was.
@@ -355,8 +356,17 @@ function workingNow(s) {
 }
 
 function onWorkingShelf(s, now) {
-  if (workingNow(s)) return true;
+  if (workingNow(s) || waitingOnChildren(s)) return true;
   return s.agent_runtime !== 'sdk' && (shelfHoldUntil.get(s.id) || 0) > now;
+}
+
+// An SDK parent whose own run ended while a child is live: its row reads
+// Waiting on N (crow#1830), and it stays on the shelf with the work it waits
+// on, from Active or In Review alike. It comes back when the last child
+// finishes, or at once when it needs you, fails, or its agent exits, as
+// sdkStatusPill decides.
+function waitingOnChildren(s) {
+  return !!waitingOnChildrenPillOf(s);
 }
 
 function shelfSection(s) {

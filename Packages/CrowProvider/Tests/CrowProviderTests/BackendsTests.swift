@@ -67,6 +67,34 @@ final class BackendsTests: XCTestCase {
         }
     }
 
+    /// crow#1830: auto-complete reads a held parent's ticket state directly
+    /// once the ticket has left the recently-closed search.
+    func testGitHubTaskBackendIssueStateReadsGhIssueView() async throws {
+        let fake = FakeShellRunner()
+        fake.responses = [.success(#"{"state":"CLOSED"}"#), .success(#"{"state":"OPEN"}"#), .success("not json")]
+        let backend = GitHubTaskBackend(shellRunner: fake)
+        let url = "https://github.com/acme/api/issues/42"
+        let closed = try await backend.issueState(url: url)
+        let open = try await backend.issueState(url: url)
+        let unreadable = try await backend.issueState(url: url)
+        XCTAssertEqual(closed, "closed")
+        XCTAssertEqual(open, "open")
+        XCTAssertNil(unreadable)
+        XCTAssertEqual(fake.calls.first?.args, ["gh", "issue", "view", url, "--json", "state"])
+    }
+
+    func testGitHubTaskBackendIssueStateRejectsPullRequestURL() async {
+        let fake = FakeShellRunner()
+        do {
+            _ = try await GitHubTaskBackend(shellRunner: fake).issueState(url: "https://github.com/acme/api/pull/7")
+            XCTFail("expected throw for PR URL")
+        } catch ProviderError.invalidURL {
+            XCTAssertTrue(fake.calls.isEmpty)
+        } catch {
+            XCTFail("expected invalidURL, got \(error)")
+        }
+    }
+
     func testGitHubTaskBackendSetLabelsAddsAndRemovesLabels() async throws {
         let fake = FakeShellRunner()
         let backend = GitHubTaskBackend(shellRunner: fake)

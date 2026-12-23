@@ -734,6 +734,62 @@ const groupsAt = (list, now) => {
     fold('Threads epic', 'Active');
   }
 
+  console.log('\ncrow#1830 a parent waiting on its children, in its group\'s heading');
+  {
+    const pillOf = (rows) => { const p = T.groupPill(rows); return p ? p.label : null; };
+    const child = (id, status, pill) => ({ id, name: id, status, pill, pr: null });
+    // The parent's run ended with one child live; the child is in its group.
+    const parent = sdk('p', { group_id: 'g-1', activity: 'done', unseen_completion: true,
+      children: [child('c1', 'active', 'question'), child('c0', 'completed', null)] });
+    const asking = sdk('c1', { group_id: 'g-1', parent_session_id: 'p', activity: 'waiting',
+      pending_request: { id: 'r', kind: 'user_input', tool_name: 'AskUserQuestion' } });
+    const workingChild = sdk('c1', Object.assign({ group_id: 'g-1', parent_session_id: 'p' }, WORKING_SDK));
+    check('alone, the parent\'s Waiting on N stands in for its unread completion', pillOf([parent]) === 'Waiting on 1');
+    check('a child\'s Awaiting input outranks the parent\'s Waiting on N', pillOf([parent, asking]) === 'Awaiting input');
+    check('…and a child\'s approval does too', pillOf([parent, sdk('c2', { activity: 'waiting',
+      pending_request: { id: 'r', kind: 'command', tool_name: 'Bash' } })]) === 'Pending approval');
+    check('a working child outranks it too', pillOf([parent, workingChild]) === 'Working');
+    check('Waiting on N outranks another member\'s unread completion',
+      pillOf([sdk('u', { activity: 'done', unseen_completion: true }), parent]) === 'Waiting on 1');
+    check('an In review or Paused parent waiting on its children says so too',
+      pillOf([Object.assign({}, parent, { status: 'inReview' })]) === 'Waiting on 1'
+      && pillOf([Object.assign({}, parent, { status: 'paused' })]) === 'Waiting on 1');
+    check('…and its child\'s Awaiting input still outranks it',
+      pillOf([Object.assign({}, parent, { status: 'inReview' }), asking]) === 'Awaiting input');
+    check('a completed parent draws nothing', pillOf([Object.assign({}, parent, { status: 'completed' })]) === null);
+
+    T.render([parent, asking]);
+    fold('Threads epic', 'Active');
+    check('a folded parent group shows its most urgent child through the heading',
+      outline() === 'D:Active | G:Threads epic 2 Awaiting input folded');
+    fold('Threads epic', 'Active');
+  }
+
+  console.log('\ncrow#1830 with threads.inbox on, a parent waiting on its children sits in Working');
+  {
+    T.inbox = true;
+    const kids = [{ id: 'k', name: 'k', status: 'active', pill: 'working', pr: null }];
+    const waiting = sdk('wp', { activity: 'done', unseen_completion: true, children: kids });
+    const done = sdk('dp', { activity: 'done', unseen_completion: true,
+      children: [{ id: 'k2', name: 'k2', status: 'completed', pill: null, pr: null }] });
+    const asking = sdk('ap', { activity: 'waiting', children: kids,
+      pending_request: { id: 'r', kind: 'command', tool_name: 'Bash' } });
+    const terminalParent = term('tp', { children: kids });
+    const g = groupsAt([waiting, done, asking, terminalParent], T0);
+    check('a waiting parent is in Working', (g.Working || []).includes('wp') && !(g.Active || []).includes('wp'));
+    check('one whose children all finished is back in Active', (g.Active || []).includes('dp'));
+    check('one that needs you is in Active', (g.Active || []).includes('ap'));
+    check('a terminal parent keeps its place', (g.Active || []).includes('tp'));
+    const inReview = sdk('rp', { status: 'inReview', activity: 'done', unseen_completion: true, children: kids });
+    const paused = sdk('pp', { status: 'paused', activity: 'done', unseen_completion: true, children: kids });
+    const g2 = groupsAt([inReview, paused], T0);
+    check('an In review parent waiting on its children is in Working too',
+      (g2.Working || []).includes('rp') && !(g2['In Review'] || []).includes('rp'));
+    check('a Paused one stays in Paused, which the shelf doesn\'t draw from', (g2.Paused || []).includes('pp'));
+    T.inbox = false;
+    check('flag off: no Working section', !('Working' in groupsAt([waiting], T0)));
+  }
+
   console.log('\ncrow#1826 group state is in the signature: joins, renames and folds repaint, idle polls don\'t');
   {
     T.render(grouped());

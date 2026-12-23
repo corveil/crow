@@ -118,11 +118,14 @@ Print all sessions. Each row includes `is_explore` (`true` when launched with St
 
 Each row also carries `inbox_at` (crow#1819): when the session last came back to you, as ISO 8601 with milliseconds. It is the latest of the session's creation, the last prompt it was sent (for an SDK session, the start of its current run), the end of its latest run and the opening of the request it waits on. The web sidebar sorts by it while the `threads.inbox` trial flag is on ([Working shelf and inbox order](automation.md#working-shelf-and-inbox-order-trial)). Beside `sessions`, `flags` maps each global [trial flag](trial-flags.md) to whether it is on, so the web UI follows `crow flag on|off` within one poll.
 
+While the `threads.children` trial flag is on (crow#1830), a parent's row carries `children`, oldest first: one entry per session whose `parent_session_id` is that row's `id` (the primary Manager excepted), with its `id`, `name`, `status`, `pill` and `pr`. `pill` is the kind of status pill the child's own row draws, in the web's order: `approval`, `question`, `working`, `exited`, `usage_limit`, `failed`, `waiting_children` (Waiting on N: its own run ended while children of its own are live), `completed`, or null. An active child can draw any of them; an In review or Paused SDK child draws only `waiting_children`. `pr` is null with no PR link, else its `label` and `url` and, once Crow has read the PR, the state its badge draws: `state` (`open`, `merged` or `closed`), `checks`, `review`, `merge`, `ready_to_merge`, `has_blockers` and `failed_checks` (`state` is null until then). A session with no children has no `children` key, and with the flag off no row does. See [Child sessions](automation.md#child-sessions).
+
 Each row carries `group_id` (crow#1826): the [sidebar group](#crow-group-list--create--rename--delete--add--remove) the session is in, or null. Beside `sessions`, `groups` lists every group's `id`, `name` and `origin`, which the web sidebar draws its headings from. Each call first places the sessions that qualify while the `threads.groups` trial flag is on, so `group_id` here and `crow group list` always agree.
 
 ```bash
 crow list-sessions
 crow list-sessions | jq '.sessions | sort_by(.inbox_at) | reverse | .[].name'   # newest first
+crow list-sessions | jq '[.sessions[] | select(.children) | {name, children: [.children[] | {name, status, pill, pr: .pr.label}]}]'
 crow list-sessions | jq '.flags["threads.inbox"]'
 crow list-sessions | jq '[.sessions[] | select(.group_id != null) | {id, group_id}]'
 ```
@@ -258,6 +261,12 @@ crow set-status --session <uuid> archived --with-children
 | `--session`               | yes      | Session UUID                                            |
 | *(positional)* `STATUS`   | yes      | `active`, `paused`, `inReview`, `completed`, `archived` |
 | `--with-children`         | no       | With `archived`: archive the session's live children too (`threads.children` trial) |
+
+Prints `{session_id, status}`. While the `threads.children` trial flag is on (crow#1830), completing a session also prints `live_children`: how many of its children are still live (not completed or archived). That counts every session that names it as parent, `threads.lineage` ones included, as auto-complete's hold does. They keep running; auto-complete would have waited for them ([Child sessions](automation.md#child-sessions)).
+
+```bash
+crow set-status --session <uuid> completed | jq .live_children
+```
 
 With the `threads.children` [trial flag](trial-flags.md) on, archiving a session that still has live children (sessions [`crow spawn-child`](#crow-spawn-child) started from it, not completed or archived; not a session that only records it as parent under `threads.lineage`, nor a child spawned before child notices) archives the session alone and asks about them: the answer carries `live_children` and a `warning`, printed on stderr, that names them and gives the command that archives them too. `--with-children` is that command: it archives the session and each live child, and lists them under `children` (`session_id`, `name`, and `status`, or `error` for one that couldn't be archived). It goes with `archived` only, and is refused with the trial off. Archiving a child never touches its parent ([crow#1831](https://github.com/corveil/crow/issues/1831)).
 

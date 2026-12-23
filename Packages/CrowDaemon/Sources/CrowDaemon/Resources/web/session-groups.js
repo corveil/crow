@@ -111,14 +111,19 @@ function sectionRowsInGroupOrder(rows) {
 // ---- A folded heading's pill ----------------------------------------------
 
 // The order sdkStatusPill decides in: a request (an approval or a plan, then
-// a question), Working, then the red states, then an unseen completion.
+// a question), Working, then the red states, then a parent waiting on its
+// children (crow#1830), then an unseen completion. A child that needs you
+// outranks its parent's Waiting on N, so a folded parent group says so.
 const GROUP_PILL_RANK = {
-  plan: 0, approval: 0, question: 1, working: 2, exited: 3, usage_limit: 4, failed: 5, completed: 6,
+  plan: 0, approval: 0, question: 1, working: 2, exited: 3, usage_limit: 4, failed: 5,
+  waiting_children: 6, completed: 7,
 };
 
-// A member's state as sdkStatusPill names it, for a terminal row too.
+// A member's state as sdkStatusPill names it, for a terminal row too. An In
+// review or Paused SDK member can only be waiting on its children (crow#1830).
 function groupMemberPill(s) {
-  if (!s || s.status !== 'active' || s.kind === 'manager') return null;
+  if (!s || s.kind === 'manager') return null;
+  if (s.status !== 'active') return waitingOnChildrenPillOf(s);
   if (usesSdkPill(s)) return sdkStatusPill(s);
   const inbox = threadsInboxOn;
   if (agentExited(s)) return { kind: 'exited', label: 'Agent exited', color: 'var(--red)', title: 'The agent is not running' };
