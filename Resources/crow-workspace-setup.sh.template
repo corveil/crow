@@ -940,7 +940,7 @@ fetch_origin_or_die() {
     output=$(scrub_url_credentials <<< "$output")
     log "git fetch origin failed (attempt $attempt of 2): $output"
     if [[ "$attempt" == 1 ]]; then
-      RETRIES='"git-fetch"'
+      RETRIES="${RETRIES:+$RETRIES, }\"git-fetch\""
       sleep "$FETCH_RETRY_DELAY"
     fi
   done

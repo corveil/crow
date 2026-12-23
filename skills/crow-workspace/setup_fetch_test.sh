@@ -171,6 +171,71 @@ out=$(setup "$TMP/one" i)
 contains "a long error keeps its end" "$out" "fatal: the end"
 check "and is cut" "yes" "$([[ ${#out} -lt 700 ]] && echo yes || echo no)"
 
+reset_fake
+echo 1 > "$FAKE/fail"
+echo "error: x" > "$FAKE/stderr"
+out=$(RETRIES='"other"'; setup "$TMP/one" m)
+contains "a retry of another kind is kept beside it" "$out" '"retries": ["other", "git-fetch"]'
+
+echo "== no flock(1), no perl, no lock file: the fetch still runs =="
+mkdir -p "$TMP/noflock" "$TMP/noperl"
+printf '#!/bin/sh\ntouch "%s/flock-used"\nexit 127\n' "$TMP" > "$TMP/noflock/flock"
+printf '#!/bin/sh\ntouch "%s/perl-tried"\nexit 127\n' "$TMP" > "$TMP/noperl/perl"
+chmod +x "$TMP/noflock/flock" "$TMP/noperl/perl"
+
+lockless() { # lockless <description> <id>: moves origin, sets up, checks the ref
+  reset_fake
+  move_origin one
+  contains "$1: ends ok" "$(setup "$TMP/one" "$2")" '"status":"ok"'
+  check "$1: fetched once" "1" "$(grep -c start "$FAKE/log")"
+  check "$1: origin/main moved" "$("$REAL_GIT" -C "$TMP/one.git" rev-parse main)" \
+    "$("$REAL_GIT" -C "$TMP/one" rev-parse origin/main)"
+}
+OLD_PATH="$PATH"
+PATH="$TMP/noflock:$OLD_PATH"; lockless "no flock(1)" n
+check "flock(1) is never called" "no" "$([[ -e "$TMP/flock-used" ]] && echo yes || echo no)"
+PATH="$TMP/noperl:$OLD_PATH"; lockless "no usable perl" o
+check "the broken perl was the one found" "yes" "$([[ -e "$TMP/perl-tried" ]] && echo yes || echo no)"
+PATH="$OLD_PATH"
+rm -f "$TMP/one/.git/crow-fetch.lock"
+mkdir "$TMP/one/.git/crow-fetch.lock"
+lockless "a lock file that can't be opened" p
+rmdir "$TMP/one/.git/crow-fetch.lock"
+
+echo "== a lone setup, deterministic dispatch off: as before the lock =="
+# The whole script, run as /crow-workspace and /crow-batch-workspace run it: no
+# dispatch setting in the config (off is the default). The expected result is
+# what setup.sh printed before crow#1934, byte for byte.
+reset_fake
+new_clone lone
+move_origin lone
+mkdir -p "$TMP/dev/.claude/bin" "$TMP/dev/Acme" "$TMP/home" "$TMP/nosleep"
+echo '{"workspaces":[{"name":"Acme"}]}' > "$TMP/dev/.claude/config.json"
+cat > "$TMP/dev/.claude/bin/crow" <<'SH'
+#!/bin/sh
+case "$1" in
+  new-session) echo '{"session_id":"11112222-3333-4444-5555-666677778888","agent_runtime":"terminal"}' ;;
+  *) echo '{}' ;;
+esac
+SH
+printf '#!/bin/sh\necho "$@" >> "%s/slept"\n' "$TMP" > "$TMP/nosleep/sleep"
+chmod +x "$TMP/dev/.claude/bin/crow" "$TMP/nosleep/sleep"
+began=$SECONDS
+out=$(HOME="$TMP/home" PATH="$TMP/nosleep:$PATH" bash "$SETUP_SH" \
+  --dev-root "$TMP/dev" --workspace Acme --repo lone --repo-path "$TMP/lone" \
+  --slug 1-x --branch feature/lone-1-x --worktree-path "$TMP/dev/Acme/lone-1-x" \
+  --session-name lone-1-x --provider github --cli gh --base-branch main \
+  --skip-launch --skip-assign --skip-project-status 2>"$TMP/err-lone")
+check "same result, field for field" \
+  "{\"status\":\"ok\",\"session_id\":\"11112222-3333-4444-5555-666677778888\",\"runtime\":\"terminal\",\"worktree_path\":\"$TMP/dev/Acme/lone-1-x\",\"branch\":\"feature/lone-1-x\"}" \
+  "$out"
+check "one fetch" "1" "$(grep -c start "$FAKE/log")"
+check "no pause was added" "" "$(cat "$TMP/slept" 2>/dev/null)"
+check "nor a wait for the lock" "yes" "$([[ $((SECONDS-began)) -lt 20 ]] && echo yes || echo no)"
+check "the worktree starts at the fetched origin/main" \
+  "$("$REAL_GIT" -C "$TMP/lone.git" rev-parse main)" \
+  "$("$REAL_GIT" -C "$TMP/dev/Acme/lone-1-x" rev-parse HEAD)"
+
 echo "== a holder that dies, or hangs, doesn't block later setups =="
 reset_fake
 touch "$FAKE/hang"
