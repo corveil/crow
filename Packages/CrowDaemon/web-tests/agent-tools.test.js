@@ -291,7 +291,7 @@ const tool = (id, name, input, extra) => Object.assign({ item_id: 'item:claude:'
     T.flushFrames();
     eq('after a redraw it stays shown', row(T, 'big1').querySelector('pre.agent-output').textContent.split('\n').length, 1000);
     const css = T.window.getComputedStyle(row(T, 'big1').querySelector('pre.agent-output'));
-    eq('the output box is capped at 20rem', css.maxHeight, '20rem');
+    eq('the output box is capped at 20rem', css.maxHeight, '320px'); // computed at 16px per rem
     eq('and scrolls inside the row', [css.overflow || css.overflowY, css.whiteSpace], ['auto', 'pre']);
   }
 
