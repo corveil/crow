@@ -793,6 +793,17 @@ mounted at boot while the cover is hidden, and each appearance through the real
 crow) on the same context, three cycles without a new one; a re-sync that
 doesn't change visibility doesn't replay; pink recolors it; reduced motion
 shows it formed and still; without WebGL its boot-time `/brand.svg` img stays.
+On a touch device (`any-pointer: coarse`) no canvas or WebGL context is ever
+made, and the static fallbacks stay (crow#1922).
+
+## `motion.test.js` — no CSS animations on touch or with reduced motion (crow#1922)
+
+Applies the matching `@media` blocks of the real `app.css`, `agent-view.css` and
+`settings.css` (jsdom evaluates neither these queries nor `!important`) and reads
+computed styles. Coverage: desktop keeps its animations; on a touch device and
+with `prefers-reduced-motion: reduce` nothing animates, the live "Thinking" label
+is solid text, and a working dot has a still ring that an idle one lacks; the
+rules use `*`, so new animations are covered too.
 
 ## Run
 

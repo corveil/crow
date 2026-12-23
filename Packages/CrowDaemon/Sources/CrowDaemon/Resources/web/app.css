@@ -2792,3 +2792,27 @@ select.text-prompt-input { cursor: pointer; }
 .dispatch-entry-detail { margin-top: 4px; color: var(--text-secondary); }
 .dispatch-message { color: var(--text-muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
 .dispatch-session-link { color: var(--accent); }
+
+/* ---- No motion on touch devices, or when the OS asks for less (crow#1922) ----
+   Keep this block last. On an iPad, running CSS animations made the whole UI
+   flicker and drop text; turning them all off stopped it. `any-pointer` keeps
+   matching an iPad with a trackpad attached (and matches a touchscreen laptop).
+   The !important rules also cover agent-view.css and settings.css, which load
+   after this file. What an animation said must still be readable without it:
+   - an active dot gets a still ring, since a working and an idle terminal row
+     (and the Manager pill) are otherwise the same green dot;
+   - the live "Thinking" label is solid text, not a gradient clipped to it. */
+@media (any-pointer: coarse), (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; }
+  .dot.pulse, .pill-dot.pulse {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot-color, currentColor) 35%, transparent);
+  }
+  .agent-thinking-live.shimmer .agent-row-label {
+    -webkit-background-clip: border-box !important; background-clip: border-box !important;
+    background: none !important; color: var(--text-secondary) !important;
+  }
+  .skel { background: var(--skel-still); }
+}
+@media (any-pointer: coarse) {
+  *, *::before, *::after { transition: none !important; }
+}

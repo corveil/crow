@@ -64,7 +64,7 @@ const COVER = (() => {
   return m[0].replace(/<!--[\s\S]*?-->/g, '') + '</div></div>';
 })();
 
-function boot({ webgl = true, reducedMotion = false, emptyState = true, cover = false, chat = false } = {}) {
+function boot({ webgl = true, reducedMotion = false, touch = false, emptyState = true, cover = false, chat = false } = {}) {
   const dom = new JSDOM(
     `<!doctype html><html><head>
        <link rel="icon" type="image/svg+xml" href="/brand.svg">
@@ -91,7 +91,7 @@ function boot({ webgl = true, reducedMotion = false, emptyState = true, cover = 
   window.document.getElementById = (id) => realGet(id) || window.document.createElement('div');
   // A live media query: setReduced() flips it and fires 'change' like the OS toggle.
   const mq = { matches: reducedMotion, listeners: [], addEventListener(_, fn) { this.listeners.push(fn); } };
-  window.matchMedia = () => mq;
+  window.matchMedia = (q) => (/any-pointer:\s*coarse/.test(q) ? { matches: touch, addEventListener() {} } : mq);
   const setReduced = (v) => { mq.matches = v; for (const fn of mq.listeners) fn({ matches: v }); };
   // jsdom does no layout: give every element a size so marks can size their canvas.
   Object.defineProperty(window.HTMLElement.prototype, 'clientWidth', { get() { return 120; } });
@@ -234,6 +234,25 @@ function finish() {
     check('loop does not re-arm', b.frames.length === 0);
     b.brand.setColor('pink');
     check('a recolor paints one more frame', b.runFrames(2000) === 1 && b.frames.length === 0);
+  }
+
+  console.log('\nTouch device: static fallbacks, no canvas (crow#1922):');
+  {
+    const b = boot({ touch: true, cover: true, chat: true });
+    b.T.renderSidebar();
+    b.brand.setColor('gold');
+    b.brand.setColor('pink');
+    b.T.cover(true);
+    b.T.chatStatus(true);
+    b.runFrames(1000);
+    const doc = b.window.document;
+    check('no WebGL context, canvas or frame loop', b.contexts.webgl === 0
+      && doc.querySelectorAll('canvas').length === 0 && b.frames.length === 0);
+    check('no mark goes live, so the imgs and dots stay visible', !doc.querySelector('.brand-mark.live')
+      && !!doc.querySelector('#empty-brand img') && !!doc.querySelector('#conn-cover-brand .conn-cover-dot')
+      && !!doc.querySelector('#chat-status .conn-cover-dot'));
+    check('the static crow still follows the color setting',
+      doc.querySelector('#empty-brand img').getAttribute('src') === '/brand.svg?color=pink');
   }
 
   console.log('\nReduced motion turned on mid-formation settles on the formed crow:');
