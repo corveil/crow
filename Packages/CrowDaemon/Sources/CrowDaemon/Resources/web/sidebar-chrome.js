@@ -320,6 +320,7 @@ function sidebarLeftStack() {
     const ind = activityIndicator(primaryManager);
     const dot = el('span', 'pill-dot' + (ind.pulse ? ' pulse' : ''));
     dot.style.background = ind.color;
+    dot.style.setProperty('--dot-color', ind.color); // the still ring (app.css, crow#1922)
     mgr.insertBefore(dot, mgr.firstChild);
     if (liveFor(primaryManager.id).remote_control_active) mgr.appendChild(rcGlyph());
     // The primary never uploads transcripts (by design), so only its

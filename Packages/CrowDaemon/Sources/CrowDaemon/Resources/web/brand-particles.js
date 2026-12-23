@@ -27,6 +27,9 @@
 //   mark is on screen (IntersectionObserver) and stops itself otherwise.
 // - prefers-reduced-motion: the formed crow (a pulse mark: the still sphere),
 //   drawn once, no loop.
+// - Touch devices (any-pointer: coarse) get no canvas at all: the static img, or
+//   the pulse marks' plain dot. An iPad flickered with CSS animations running
+//   (crow#1922), and particles are not yet shown to be safe there.
 // - setColor('gold'|'pink') recolors in place: the WebGL palette, the fallback
 //   imgs, the SVG favicon and any other `img[data-brand-static]`.
 (function () {
@@ -78,6 +81,10 @@
     // land on the formed crow, not freeze a half-formed one. A pulse mark has
     // no formation; draw() keeps it on the sphere.
     motionQuery.addEventListener('change', () => { for (const m of marks) { if (!m.pulsing) { m.anim = null; m.morph = 1; } } kick(); });
+  }
+
+  function touchDevice() {
+    return !!(window.matchMedia && window.matchMedia('(any-pointer: coarse)').matches);
   }
 
   function hash(i, salt, k) { const x = Math.sin((i + 1) * 12.9898 + salt * 78.233 + k * 37.719) * 43758.5453; return x - Math.floor(x); }
@@ -359,9 +366,9 @@
     if (byHost.has(host)) return byHost.get(host);
     const img = host.querySelector('img');
     if (img) img.setAttribute('data-brand-static', '');
-    const m = new Mark(host);
-    const live = m.gl ? m : null;
-    byHost.set(host, live); // a failed mount stays failed: no retry loop of new contexts
+    const m = touchDevice() ? null : new Mark(host);
+    const live = m && m.gl ? m : null;
+    byHost.set(host, live); // a failed or skipped mount stays that way: no retry loop of new contexts
     if (live) { marks.add(live); kick(); }
     return live;
   }
