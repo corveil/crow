@@ -2,7 +2,8 @@
 // Crow web UI — which machine a new Manager runs on (crow#1832), behind the
 // `machines.picker` trial flag: the New Manager dialog's Host field
 // (sidebar-chrome.js builds the dialog, this file the field), ⌘⇧H to cycle
-// it, and the toast naming the machine the Manager went to.
+// it, and the toast naming the machine the Manager went to. The new-session
+// draft (quick-spawn.js) gets the same field for `spawn-child` (crow#1941).
 //
 // The flag's state rides `list-sessions` (`flags['machines.picker']`), so
 // `crow flag on|off` shows within one poll. Off, the dialog is as it was.
@@ -10,7 +11,10 @@ const MACHINES_PICKER_FLAG_KEY = 'machines.picker';
 let machinesPickerOn = false;
 
 function machinePickerOnFlags(flags) {
+  const was = machinesPickerOn;
   machinesPickerOn = !!(flags && flags[MACHINES_PICKER_FLAG_KEY] === true);
+  // The new-session draft's Host select comes and goes with it (crow#1941).
+  if (was !== machinesPickerOn && typeof quickSpawnRerender === 'function') quickSpawnRerender();
 }
 
 // Sending a Manager to another machine spends the workspace gateway's Corveil
@@ -89,14 +93,31 @@ function machineHostOptions(list, isLocal) {
 // first message as typed (none, up to 16 KB, or longer), so the note, the
 // greyed-out machines and Automatic match what Create will do. Typing that
 // moves the message across one of those lines asks again.
-function machineHostField(context) {
+//
+// `cfg` fits it to the new-session draft (crow#1941):
+//   - `prompt`: the draft's own prompt box, read as the first message, in
+//     place of a box of the field's own;
+//   - `listParams`: what `machines-list` is asked besides the workspace, the
+//     agent and the message (default `{ mode: 'manager' }`);
+//   - `noun`, `action`: what the button makes and its label ('Manager',
+//     'Create' by default);
+//   - `ticketless`: a ticketless session, which Automatic never sends to
+//     another machine, and which one picked by hand starts only with what it
+//     doesn't advertise.
+function machineHostField(context, cfg) {
+  const c = cfg || {};
+  const noun = c.noun || 'Manager';
+  const action = c.action || 'Create';
   const isLocal = typeof uiConfig !== 'undefined' && !!(uiConfig && uiConfig.isLocal);
   const select = el('select', 'text-prompt-input machine-host-select');
   select.setAttribute('aria-label', 'Host');
   const note = el('div', 'new-manager-hint machine-host-note');
-  const prompt = el('textarea', 'text-prompt-input machine-host-prompt');
-  prompt.rows = 3;
-  prompt.placeholder = 'What the Manager starts on. Another machine needs one.';
+  const ownPrompt = !c.prompt;
+  const prompt = c.prompt || el('textarea', 'text-prompt-input machine-host-prompt');
+  if (ownPrompt) {
+    prompt.rows = 3;
+    prompt.placeholder = 'What the Manager starts on. Another machine needs one.';
+  }
   let list = null;
   let listError = null;
   let options = machineHostOptions(null, isLocal);
@@ -136,7 +157,7 @@ function machineHostField(context) {
   function unavailable(o) {
     const why = o.value === 'auto' && list && list.auto_error ? list.auto_error
       : o.label + ' isn’t available now (' + (o.reason || 'unavailable') + ')';
-    return why + '. Pick another host, or press Create to ask again.';
+    return why + '. Pick another host, or press ' + action + ' to ask again.';
   }
 
   function paint() {
@@ -177,15 +198,21 @@ function machineHostField(context) {
       const auto = list && list.auto;
       if (answered !== null && answered !== messageState()) {
         // Asked again; until it answers, say nothing that may not hold.
-        text += 'Automatic picks the least-loaded machine that can take it when you create it.';
+        text += 'Automatic picks the least-loaded machine that can take it when you ' + action.toLowerCase() + ' it.';
       } else if (auto && !auto.this_machine) {
         text += 'Automatic picks ' + auto.label + ' now, through Corveil dispatch.';
       } else if (auto) {
         const waiting = blank && list && Array.isArray(list.machines)
           && list.machines.some((m) => m.skip === 'needs_prompt');
         const passed = list && list.best_unconfirmed;
+        // A ticketless session: Automatic doesn't send it elsewhere at all.
+        const kept = c.ticketless && list && Array.isArray(list.machines)
+          && list.machines.some((m) => m.skip === 'ticketless_unconfirmed');
         text += 'Automatic keeps it on this machine now';
-        if (passed) {
+        if (kept) {
+          text += ': Crow can’t see whether your other machines can start a ticketless session, so it doesn’t '
+            + 'send one there. Pick one by hand to send it there.';
+        } else if (passed) {
           // It would have picked that one, but can't tell whether it takes dispatch.
           const who = passed.label || 'another machine';
           text += passed.sampled === false
@@ -197,7 +224,14 @@ function machineHostField(context) {
       } else if (list && list.auto_error) {
         text += list.auto_error + '.';
       } else {
-        text += 'Automatic picks the least-loaded machine that can take it when you create it.';
+        text += 'Automatic picks the least-loaded machine that can take it when you ' + action.toLowerCase() + ' it.';
+      }
+    } else if (remote(o) && c.ticketless) {
+      text += o.label + ' gets it through Corveil dispatch and starts it on a branch of its own. It needs the '
+        + 'threads.children trial, the SDK runtime for work sessions and the repo tracked by this workspace '
+        + 'there, which Crow can’t see from here.';
+      if (o.machine && o.machine.dispatch_confirmed === false) {
+        text += ' Corveil doesn’t say whether it takes dispatch: if it’s off there, nothing starts.';
       }
     } else if (remote(o)) {
       text += o.label + ' gets it through Corveil dispatch and names and runs it by its own defaults.';
@@ -222,7 +256,8 @@ function machineHostField(context) {
     }
     const state = messageState();
     asked = state;
-    const params = { workspace: ctx.workspace, mode: 'manager', has_prompt: state !== 'none' };
+    const params = Object.assign({ workspace: ctx.workspace }, c.listParams || { mode: 'manager' },
+      { has_prompt: state !== 'none' });
     if (state !== 'none') params.prompt_bytes = machinePromptBytes(prompt.value.trim());
     if (ctx.agent) params.agent = ctx.agent;
     let res = null;
@@ -257,7 +292,7 @@ function machineHostField(context) {
     if (!o) return 'Pick a host.';
     if (o.disabled) return unavailable(o);
     if (remote(o) && !prompt.value.trim()) {
-      return o.label + ' needs a first message: Corveil sends the Manager with one.';
+      return o.label + ' needs a first message: Corveil sends the ' + noun + ' with one.';
     }
     if (remote(o) && messageState() === 'long') {
       return o.label + ' takes a first message of up to 16 KB: Corveil’s dispatch limit.';
@@ -265,21 +300,24 @@ function machineHostField(context) {
     return null;
   }
 
-  // The `create-manager` params this field adds.
+  // The `create-manager` params this field adds: the host, and the first
+  // message from its own box. A box it was given is its owner's to send.
   function params() {
     const out = { host: select.value };
     const text = prompt.value.trim();
-    if (text) out.prompt = text;
+    if (text && ownPrompt) out.prompt = text;
     return out;
   }
 
   select.onchange = () => { choose(); sayNote(); };
-  prompt.oninput = () => {
+  function onPrompt() {
     // Across blank or 16 KB since the last ask: ask again (not asked at all
     // yet means there is no workspace to ask for).
     if (asked !== null && asked !== messageState()) refresh();
     sayNote();
-  };
+  }
+  if (ownPrompt) prompt.oninput = onPrompt;
+  else prompt.addEventListener('input', onPrompt);
   paint();
   return {
     select, note, prompt, refresh, cycle, problem, params,
@@ -299,17 +337,19 @@ function machineHostField(context) {
 // The toast after a Manager went where the Host said: which machine, and
 // whether Automatic chose it, and the warning crowd gave (a machine whose
 // dispatch opt-in Corveil doesn't report names the run to check with `crow
-// dispatch-status`). Nothing for a Manager you started here yourself.
-function machinePickToastText(result) {
+// dispatch-status`). Nothing for a Manager you started here yourself. `noun`
+// is what went ('Manager' by default; the new-session draft's 'session').
+function machinePickToastText(result, noun) {
+  const what = noun || 'Manager';
   const host = result && result.host;
   if (!host) return null;
   if (host.this_machine) {
     if (!host.automatic) return null;
-    return 'Automatic kept the Manager on this machine.' + (result.warning ? ' ' + result.warning + '.' : '');
+    return 'Automatic kept the ' + what + ' on this machine.' + (result.warning ? ' ' + result.warning + '.' : '');
   }
   const where = host.label || host.machine_uid || 'another machine';
   let text = (host.automatic ? 'Automatic picked ' + where : 'Sent to ' + where)
-    + ': the Manager is queued there.';
+    + ': the ' + what + ' is queued there.';
   if (result.warning) text += ' ' + result.warning + '.';
   return text;
 }
@@ -353,8 +393,8 @@ function dismissMachinePickToast() {
   machinePickToast = null;
 }
 
-function showMachinePickToast(result) {
-  const text = machinePickToastText(result);
+function showMachinePickToast(result, noun) {
+  const text = machinePickToastText(result, noun);
   if (!text) return;
   dismissMachinePickToast();
   const node = el('div', 'settle-toast machine-pick-toast');

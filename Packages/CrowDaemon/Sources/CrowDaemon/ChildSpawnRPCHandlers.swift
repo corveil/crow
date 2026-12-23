@@ -33,6 +33,10 @@ import Foundation
 /// not `notify` (`false` turns the child's notices off, crow#1831), nor
 /// the answer's `notify_parent` (whether those notices are on).
 ///
+/// `host` (crow#1941: which machine a session with no parent runs on) is
+/// taken by ``makeSpawnChildHostRoute(original:picker:repoSlug:)``, wired
+/// over this handler; it calls this one, without `host`, for this machine.
+///
 /// Lane: on `parent_session_id` (`RPCLanePolicy`), so two spawns from one
 /// parent can't both pass its cap.
 func makeChildSpawnHandlers(

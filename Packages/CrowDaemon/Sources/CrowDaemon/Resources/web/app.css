@@ -2827,6 +2827,8 @@ select.text-prompt-input { cursor: pointer; }
 .qs-send { display: inline-flex; align-items: center; gap: 6px; }
 .quick-spawn .text-prompt-btn:disabled { opacity: 0.5; cursor: default; }
 .qs-note[hidden], .qs-error[hidden] { display: none; }
+/* The Host select's note (crow#1941, machine-picker.js), under the pickers. */
+.quick-spawn .qs-host-note { margin: -4px 0 0; font-size: 12px; line-height: 1.45; }
 .quick-spawn-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .quick-spawn-row:not(.qs-failed):not(.qs-lost) { cursor: default; }
 .qs-row-status { font-size: 11px; color: var(--text-muted); margin-top: 2px; overflow-wrap: anywhere; }

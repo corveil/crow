@@ -227,5 +227,10 @@ func makeCommandRouter(
                 }
             })
     }
+    // crow#1941: `spawn-child` with `host` starts a session with no parent
+    // on the machine it names; without it, as before.
+    if let spawnChild = handlers["spawn-child"] {
+        handlers["spawn-child"] = makeSpawnChildHostRoute(original: spawnChild, picker: machinePicker)
+    }
     return CommandRouter(handlers: handlers, fallback: fallback)
 }

@@ -689,8 +689,9 @@ public enum ParityLedger {
         // weights are this crowd's own preferences and carry no secret, so
         // Settings sets them from any signed-in browser; the pick log is a
         // read. `create-manager --host` is a param of `create-manager`, gated
-        // local-only on /rpc when it names another machine or `auto`. None is
-        // exported over MCP.
+        // local-only on /rpc when it names another machine or `auto`, and so is
+        // `spawn-child --host` (crow#1941) of `spawn-child`. None is exported
+        // over MCP, and both params are refused over it.
         .write("machine-set", cli: "machine set"),
         .write("machines-weight-set", cli: "machines weight"),
         .read("machines-picks-get", cli: "machines picks"),

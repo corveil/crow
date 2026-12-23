@@ -352,8 +352,49 @@ struct MachinePickerTests {
         #expect(!MachinePicker.evaluate(here, for: .init(), now: now).pickable)
     }
 
+    @Test func automaticNeverSendsATicketlessSessionToAnotherMachine() {
+        // crow#1941: whether another machine can start one (threads.children,
+        // the SDK runtime for work, the repo tracked) isn't advertised.
+        var here = machine("laptop", resources: sample(cpu: 0.6))
+        here.isThisMachine = true
+        let request = MachinePickRequest(
+            workspace: "Crow", agent: "claude-code", mode: .work, hasPrompt: true, promptBytes: 40, ticketless: true)
+        // An idle, always-on, confirmed Mini would win anything else.
+        let mini = remote(alwaysOn: true, resources: sample(cpu: 0.0))
+        let p = MachinePicker.pick([here, mini], for: request, now: now)
+        #expect(p.chosen?.candidate.label == "laptop")
+        #expect(p.evaluations[1].skip == .ticketlessUnconfirmed)
+        #expect(p.evaluations[1].score != nil)
+        // Still yours to pick.
+        #expect(p.evaluations[1].pickable)
+        // Not a machine that might have ranked first: Automatic wouldn't send
+        // it there whatever its opt-in or sample.
+        #expect(p.unconfirmedBest == nil)
+        let unknown = MachinePicker.pick(
+            [here, remote(alwaysOn: true, resources: HostResources(
+                cores: nil, cpuUtilization: nil, memoryTotalBytes: nil, memoryAvailableBytes: nil, sampledAt: nil),
+                dispatch: nil)],
+            for: request, now: now)
+        #expect(unknown.evaluations[1].skip == .ticketlessUnconfirmed)
+        #expect(unknown.evaluations[1].dispatchUnconfirmed)
+        #expect(unknown.unconfirmedBest == nil)
+        // What rules a machine out still shows first, and still blocks a pick by hand.
+        let busy = MachinePicker.evaluate(remote(resources: sample(cpu: 0.99)), for: request, now: now)
+        #expect(busy.skip == .busy)
+        #expect(!busy.pickable)
+        #expect(MachinePicker.evaluate(remote(online: false), for: request, now: now).skip == .offline)
+        // This machine starts it itself: unaffected.
+        #expect(p.evaluations[0].skip == nil)
+        // Without `ticketless`, a work session goes to the Mini as before.
+        var plain = request
+        plain.ticketless = false
+        #expect(MachinePicker.pick([here, mini], for: plain, now: now).chosen?.candidate.label == "mini")
+    }
+
     @Test func onlyTheSampleWeightAndOptInReasonsLeaveAMachinePickableByHand() {
-        let byHand: Set<MachineSkip> = [.manualOnly, .dispatchUnconfirmed, .noSample, .staleSample, .futureSample]
+        let byHand: Set<MachineSkip> = [
+            .manualOnly, .ticketlessUnconfirmed, .dispatchUnconfirmed, .noSample, .staleSample, .futureSample,
+        ]
         for skip in MachineSkip.allCases {
             #expect(skip.blocksManualPick == !byHand.contains(skip))
             #expect(!skip.text.isEmpty)
