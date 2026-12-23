@@ -348,6 +348,27 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
         + 'check the sidebar before you create another.');
   }
 
+  console.log('The connection to crowd closes during Create: the dialog says the Manager may still start:');
+  {
+    const closed = new Error('rpc: connection closed');
+    closed.rpcClosed = true;
+    const h = load({ handler: (m) => (m === 'create-manager' ? Promise.reject(closed) : Promise.reject(new Error(m))) });
+    const card = await openDialog(h);
+    card.querySelector('.machine-host-prompt').value = 'Triage the inbox';
+    buttonByText(card, 'Create').click();
+    await settle();
+    check('not "failed", and a second Create is warned off, here and on the other machines',
+      card.querySelector('.machine-host-note').textContent === 'The connection to Crow closed before it confirmed '
+        + 'the new Manager, but it may still start: check the sidebar here and on your other machines before you '
+        + 'create another.');
+    check('the dialog stays open with the message kept',
+      h.doc.querySelector('.new-manager-card') === card
+        && card.querySelector('.machine-host-prompt').value === 'Triage the inbox');
+    check('this machine by hand: only the sidebar here',
+      h.T.failureText(closed, { host: 'this' }) === 'The connection to Crow closed before it confirmed the new '
+        + 'Manager, but it may still start: check the sidebar before you create another.');
+  }
+
   console.log('Corveil doesn\'t answer the send: the dialog says the Manager may still be queued:');
   {
     const lost = new Error('Crow didn\'t hear back from https://corveil.example (timed out), so the Manager may '

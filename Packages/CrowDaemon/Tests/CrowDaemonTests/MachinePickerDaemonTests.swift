@@ -491,6 +491,29 @@ struct MachinePickerDaemonTests {
         }
     }
 
+    @Test(arguments: [(502, true), (504, true), (503, false), (500, false)])
+    func aSendAProxyAnswersSaysWhetherTheManagerMayBeQueued(status: Int, mayBeQueued: Bool) async throws {
+        // A 502 or 504 is a proxy in front of Corveil that lost its answer:
+        // Corveil may have queued the run. Corveil's own errors are failures.
+        let f = try fixture(cpu: 0.5, answers: [.status(200, Self.machines([Self.row()])), .status(status, "<html></html>")])
+        do {
+            _ = try await f.createManager([
+                "workspace": .string("Acme"), "host": .string("auto"), "prompt": .string("Triage the inbox"),
+            ])
+            Issue.record("an error reply should throw")
+        } catch let error as DaemonRPCError {
+            #expect(error.rpcErrorCode == (mayBeQueued ? DaemonRPCError.outcomeUnknownCode : RPCErrorCode.applicationError))
+            let message = error.localizedDescription
+            let answered = "https://corveil.example answered HTTP \(status)"
+            #expect(message == (mayBeQueued
+                ? answered + ", so the Manager may still be queued for Mini: check Mini's sidebar before you create another"
+                : answered), "\(message)")
+            let pick = try #require(f.picks().last)
+            #expect(pick.outcome == "failed")
+            #expect(pick.error == message)
+        }
+    }
+
     @Test func anotherMachineGetsAFirstMessageItsPolicyTakes() async throws {
         // A brief with Windows and old Mac line endings, and text pasted with
         // Unicode line and paragraph separators (a text box keeps those): the

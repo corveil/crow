@@ -291,14 +291,16 @@ function machineHostCreateTimeoutMs(params) {
 // Corveil didn't answer the send, so the Manager may be queued anyway.
 const MACHINE_OUTCOME_UNKNOWN_CODE = -32010;
 
-// Why Create failed, for the dialog. Giving up waiting isn't a failure: the
-// Manager may still start, and a second Create would start another.
+// Why Create failed, for the dialog. Giving up waiting, or losing the
+// connection to crowd, isn't a failure: the Manager may still start, and a
+// second Create would start another.
 function machineCreateFailureText(e, params) {
   if (e && e.code === MACHINE_OUTCOME_UNKNOWN_CODE) return e.message + '.';
-  if (e && e.rpcTimeout) {
+  if (e && (e.rpcTimeout || e.rpcClosed)) {
     const where = machineHostCreateTimeoutMs(params) ? 'the sidebar here and on your other machines' : 'the sidebar';
-    return 'Crow stopped waiting for the new Manager, but it may still start: check ' + where + ' before you '
-      + 'create another.';
+    const lost = e.rpcTimeout ? 'Crow stopped waiting for the new Manager'
+      : 'The connection to Crow closed before it confirmed the new Manager';
+    return lost + ', but it may still start: check ' + where + ' before you create another.';
   }
   return 'New manager failed: ' + ((e && e.message) || e);
 }

@@ -202,6 +202,13 @@ final class MachineHostPicker: @unchecked Sendable {
         return !neverSent.contains(code)
     }
 
+    /// Whether an error reply leaves the request's fate unknown: a 502 or 504
+    /// comes from a proxy in front of Corveil that lost Corveil's answer, not
+    /// from Corveil.
+    static func mayHaveArrived(_ reply: CorveilReply) -> Bool {
+        reply.status == 502 || reply.status == 504
+    }
+
     func corveilError(_ reply: CorveilReply, _ d: Destination) -> RPCError {
         let text = MachineHeartbeat.redacting(reply.errorText, [d.apiKey])
         if reply.featureDisabled {
@@ -805,6 +812,12 @@ func makeCreateManagerHostRoute(
             }
             guard reply.ok else {
                 let error = picker.corveilError(reply, d)
+                if MachineHostPicker.mayHaveArrived(reply) {
+                    let text = "\(error.localizedDescription), so the Manager may still be queued for \(chosen.label): "
+                        + "check \(chosen.label)'s sidebar before you create another"
+                    record("failed", error: text)
+                    throw DaemonRPCError.outcomeUnknown(text)
+                }
                 record("failed", error: error.localizedDescription)
                 throw error
             }
