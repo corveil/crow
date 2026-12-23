@@ -15,12 +15,17 @@ const { loadClientSource } = require('./load-client');
 //   - another machine picked by hand gets spawn-child with its host; the row
 //     says it is sending, then goes, nothing opens, the draft is fresh, and a
 //     toast names the machine and the run; the host stays picked;
+//   - the host picked by hand outlives the draft's card: left for another
+//     board or a session and opened again, it is still the host (greyed out,
+//     and Start waiting, until the listing answers), and Start sends it;
 //   - a refused pick puts the text back with crowd's reason; a host the next
 //     listing greys out holds Start back and says why;
 //   - crowd's "may still be queued" (-32010) is a lost answer: the prompt
 //     leaves the draft and its row stays, for another machine, until dismissed;
 //   - This machine starts it here and opens it, with no toast;
 //   - a remote browser gets This machine only;
+//   - a draft drawn before loadUIConfig knows the browser is local offers the
+//     other machines once it does, with no "+" in between;
 //   - list-sessions turning machines.picker off takes the select away and
 //     keeps the text.
 const epilogue = `
@@ -31,12 +36,16 @@ const epilogue = `
   set picker(v){ machinesPickerOn = v; quickSpawnRerender(); },
   get picker(){ return machinesPickerOn; },
   set local(v){ uiConfig.isLocal = v; },
+  get local(){ return uiConfig.isLocal; },
   onFlags(flags){ machinePickerOnFlags(flags); },
   get board(){ return selectedBoard; },
   get draft(){ return quickSpawnDraft; },
   get pending(){ return quickSpawnPending; },
   shown(list){ return quickSpawnShown(list); },
   refreshSessions(){ return refreshSessions(); },
+  openBoard(key){ selectBoard(key); },
+  openSession(id){ selectSession(id); },
+  loadUIConfig(){ return loadUIConfig(); },
   opened: [],
   stub(){
     const t = globalThis.__t;
@@ -271,6 +280,45 @@ async function openDraft() {
     check('the host picked by hand stays picked', hostSel().value === MINI);
     await openDraft();
     check('and stays picked when the draft opens again', hostSel().value === MINI);
+    toast() && toast().remove();
+  }
+
+  console.log('\nThe host picked by hand outlives the draft\'s card');
+  {
+    type('Left and come back to');
+    T.openBoard('inbox');
+    await drain();
+    check('another board takes the pane', T.board === 'inbox' && !hostSel());
+    const listing = deferred();
+    machinesAnswer = () => listing.promise;
+    await openDraft();
+    check('back on the draft, the text is kept', ta().value === 'Left and come back to');
+    check('and Mini is still the host, greyed out until the listing answers',
+      hostSel().value === MINI && optionFor(MINI).disabled && optionFor(MINI).textContent === 'Mini — checking');
+    calls.length = 0;
+    enter();
+    await drain();
+    check('Start waits for the listing, saying so',
+      called('spawn-child').length === 0
+      && hostNote().textContent === 'Asking whether Mini can take it. Press Start again in a moment.');
+    listing.resolve(machines());
+    await drain();
+    check('once it answers, Mini can take it, and is still the host',
+      !optionFor(MINI).disabled && hostSel().value === MINI && ta().value === 'Left and come back to');
+    machinesAnswer = () => machines();
+    T.openSession('elsewhere');
+    await drain();
+    check('a session takes the pane', T.board !== 'new-session' && !hostSel());
+    await openDraft();
+    check('back again, Mini is still the host', hostSel().value === MINI);
+    calls.length = 0;
+    enter();
+    await drain();
+    check('and Start sends it to Mini',
+      !!lastSpawn() && lastSpawn().params.host === MINI && lastSpawn().params.task === 'Left and come back to');
+    check('which queues it there', !!toast() && toast().textContent.startsWith('Sent to Mini'));
+    toast() && toast().remove();
+    T.opened.length = 1;
   }
 
   console.log('\nA refused pick keeps the text');
@@ -352,7 +400,28 @@ async function openDraft() {
     enter();
     await drain();
     check('Start sends host this', !!lastSpawn() && lastSpawn().params.host === 'this');
-    T.local = true;
+  }
+
+  console.log('\nThe browser turns out to be local after the draft is drawn');
+  {
+    // Drawn with isLocal still false, as during a page load whose
+    // /auth/context hasn't answered. Then loadUIConfig learns it is local.
+    await openDraft();
+    check('drawn as remote', optionFor(MINI).disabled && optionFor('auto').disabled);
+    window.fetch = async (url) => ({ ok: String(url) === '/auth/context', json: async () => ({ local: true }) });
+    calls.length = 0;
+    await T.loadUIConfig();
+    await drain();
+    check('loadUIConfig knows it is local', T.local === true);
+    check('Automatic and Mini can be picked, with no "+" in between',
+      T.board === 'new-session' && !optionFor('auto').disabled && !optionFor(MINI).disabled
+      && optionFor(MINI).textContent === 'Mini — ticketless sessions not confirmed');
+    check('the note no longer says another machine is local-only',
+      !hostNote().textContent.includes('only from a browser on this machine'));
+    check('a host picked by hand is kept', hostSel().value === 'this');
+    choose(hostSel(), MINI);
+    check('and Mini can be picked', hostSel().value === MINI && !hostSel().selectedOptions[0].disabled);
+    choose(hostSel(), 'this');
   }
 
   console.log('\nlist-sessions turning machines.picker off');

@@ -103,12 +103,20 @@ function machineHostOptions(list, isLocal) {
 //     'Create' by default);
 //   - `ticketless`: a ticketless session, which Automatic never sends to
 //     another machine, and which one picked by hand starts only with what it
-//     doesn't advertise.
+//     doesn't advertise;
+//   - `picked`, `onPick`: a host picked by hand that outlives the field. The
+//     draft's card is built again whenever its pane is (crow#1941), so it
+//     keeps the pick (`{ value, label, machine }`) and hands it back.
+//
+// Whether this browser is local is read when the options are worked out, not
+// once: the draft can be drawn before `loadUIConfig` knows, and `sync()`
+// works them out again once it does.
 function machineHostField(context, cfg) {
   const c = cfg || {};
   const noun = c.noun || 'Manager';
   const action = c.action || 'Create';
-  const isLocal = typeof uiConfig !== 'undefined' && !!(uiConfig && uiConfig.isLocal);
+  const localNow = () => typeof uiConfig !== 'undefined' && !!(uiConfig && uiConfig.isLocal);
+  let isLocal = localNow();  // what `options` were worked out for
   const select = el('select', 'text-prompt-input machine-host-select');
   select.setAttribute('aria-label', 'Host');
   const note = el('div', 'new-manager-hint machine-host-note');
@@ -120,28 +128,40 @@ function machineHostField(context, cfg) {
   }
   let list = null;
   let listError = null;
-  let options = machineHostOptions(null, isLocal);
   let seq = 0;
   let asked = null;     // the message's state last asked for
   let answered = null;  // the message's state `list` answers for
-  let userPicked = false;  // a host chosen by hand stays chosen
-  let picked = null;       // that host's option, for when an answer leaves it out
+  const seed = c.picked && c.picked.value ? c.picked : null;
+  let userPicked = !!seed;  // a host chosen by hand stays chosen
+  // That host's option, for when an answer leaves it out.
+  let picked = seed ? { value: seed.value, label: seed.label || seed.value, machine: seed.machine } : null;
+  let options = optionsFor(null);
 
   // A host chosen by hand that an answer doesn't list (the gateway didn't
   // answer, or the machine went away) stays in the select, greyed out, so it
-  // is never swapped for another without you choosing again.
+  // is never swapped for another without you choosing again. Until a listing
+  // answers, it is being asked for, not missing from one.
   function keepPicked(opts) {
     if (!userPicked || !picked || opts.some((o) => o.value === picked.value)) return opts;
+    const checking = answered === null && !listError;
+    const reason = checking ? 'checking' : 'not listed';
     return opts.concat([{
-      value: picked.value, label: picked.label, disabled: true, reason: 'not listed', title: 'not listed',
+      value: picked.value, label: picked.label, disabled: true, reason, title: reason, checking,
       machine: picked.machine,
     }]);
+  }
+
+  // The options for `res` (null: none yet), as this browser is now.
+  function optionsFor(res) {
+    isLocal = localNow();
+    return keepPicked(machineHostOptions(res, isLocal));
   }
 
   function choose() {
     userPicked = true;
     const o = selected();
     picked = o ? { value: o.value, label: o.label, machine: o.machine } : null;
+    if (c.onPick) c.onPick(picked);
   }
 
   // What the server needs to know about the first message.
@@ -155,13 +175,15 @@ function machineHostField(context, cfg) {
   function remote(o) { return !!o && o.value !== 'auto' && o.value !== 'this'; }
   // Why Create waits for a host chosen by hand that can't take it now.
   function unavailable(o) {
+    if (o.checking) return 'Asking whether ' + o.label + ' can take it. Press ' + action + ' again in a moment.';
     const why = o.value === 'auto' && list && list.auto_error ? list.auto_error
       : o.label + ' isn’t available now (' + (o.reason || 'unavailable') + ')';
     return why + '. Pick another host, or press ' + action + ' to ask again.';
   }
 
   function paint() {
-    const keep = select.value;
+    // A pick handed in (`cfg.picked`) is the select's before its first paint.
+    const keep = userPicked && picked ? picked.value : select.value;
     select.replaceChildren();
     for (const o of options) {
       const opt = el('option', null, o.label + (o.reason ? ' — ' + o.reason : ''));
@@ -250,7 +272,7 @@ function machineHostField(context, cfg) {
     const mine = ++seq;
     if (!ctx.workspace) {
       list = null; listError = null; asked = null; answered = null;
-      options = keepPicked(machineHostOptions(null, isLocal));
+      options = optionsFor(null);
       paint();
       return;
     }
@@ -272,7 +294,16 @@ function machineHostField(context, cfg) {
     const unasked = res && Array.isArray(res.errors)
       ? res.errors.map((e) => e && e.error).filter(Boolean).join('; ') : '';
     listError = err || unasked || null;
-    options = keepPicked(machineHostOptions(res, isLocal));
+    options = optionsFor(res);
+    paint();
+  }
+
+  // Whether this browser is local changed since the options were worked out
+  // (`loadUIConfig` answered after the field was built): work them out again
+  // from the listing it has.
+  function sync() {
+    if (localNow() === isLocal) return;
+    options = optionsFor(list);
     paint();
   }
 
@@ -320,7 +351,7 @@ function machineHostField(context, cfg) {
   else prompt.addEventListener('input', onPrompt);
   paint();
   return {
-    select, note, prompt, refresh, cycle, problem, params,
+    select, note, prompt, refresh, sync, cycle, problem, params,
     // Say why Create waits, and put the cursor where the fix goes.
     showProblem(text) {
       sayNote(text);

@@ -543,6 +543,9 @@ async function loadUIConfig() {
   if (window.crowBrand) window.crowBrand.setColor(uiConfig.brandmarkColor);
   renderSidebar();
   renderStatusBar();
+  // A new-session draft drawn before `isLocal` was known offers the other
+  // machines now (crow#1941).
+  if (typeof quickSpawnRerender === 'function') quickSpawnRerender();
   // An open SDK session isn't Chat's to re-apply (agent-view.js, crow#1626);
   // its header still follows the config.
   const open = selectedId && !selectedBoard ? sessions.find((x) => x.id === selectedId) : null;

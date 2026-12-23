@@ -50,6 +50,10 @@ const quickSpawnDraft = {
   workspace: null,        // the chosen workspace's name
   repos: {},              // workspace name, lowercased → { repos, path } or { error }
   repo: null,             // the chosen repo's name
+  // The host picked by hand in the Host select (crow#1941), { value, label,
+  // machine }, or null for Automatic. Kept here, as the text is: the card,
+  // and the field in it, is built again whenever the pane is.
+  host: null,
   text: '',
   error: '',              // crowd's refusal, or what is missing
   loadError: '',
@@ -323,6 +327,7 @@ function quickSpawnCard(hostOn) {
     }), {
       prompt: ta, noun: 'session', action: 'Start', ticketless: true,
       listParams: { mode: 'work', route: 'local', ticketless: true, agent: 'claude-code' },
+      picked: d.host, onPick: (picked) => { d.host = picked; },
     });
     card.__host = host;
     const hostLabel = el('label', 'qs-field qs-host');
@@ -481,9 +486,11 @@ function quickSpawnUpdate(card) {
   ta.readOnly = busy;
 
   // The Host select asks for the machines for this workspace: on every open,
-  // and when the workspace changes.
+  // and when the workspace changes. It follows whether this browser is local,
+  // which `loadUIConfig` may learn after the draft is drawn.
   const host = card.__host;
   if (host) {
+    host.sync();
     const hostWorkspace = d.workspace && !wsGone ? d.workspace : null;
     if (quickSpawnHostStale || card.__hostWorkspace !== hostWorkspace) {
       quickSpawnHostStale = false;
