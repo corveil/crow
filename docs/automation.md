@@ -108,7 +108,7 @@ An agent can be right to push nothing: it disputes a finding in a reply, the rev
 
 After the retry, Crow stops. Once the retry's own cooldown is over and the agent is idle, the session's row reads **Review needs you**, `list_stuck_sessions` lists it as `waiting_on_input`, and you get one **Agent Waiting** notification for that review. A later review starts the count again. Your own **Address Review** button is never limited and doesn't count.
 
-The count is kept with the PR's link in `store.json`, so restarting `crowd` neither starts it again nor repeats the notification. Only a prompt that reached the agent, or that Crow holds for it, counts. While one is held (a usage limit, an exited agent), Crow neither repeats it nor gives up. Prompts for failing checks and failed self-reviews aren't part of this limit.
+The count is kept with the PR's link in `store.json`, so restarting `crowd` neither starts it again nor repeats the notification. Only a prompt that reached the agent, or that Crow holds for it, counts: one the SDK runtime keeps refusing is taken off the count when Crow drops it. While one is held (a usage limit, an exited agent), Crow neither repeats it nor gives up. Prompts for failing checks and failed self-reviews aren't part of this limit.
 
 Two supporting details:
 

@@ -110,6 +110,18 @@ final class PRStatusController {
             + "lastCR=\(Self.iso(record.reviewedAt))")
     }
 
+    /// See ``IssueTracker/noteChangesRequestedPromptLost(_:)``.
+    func noteChangesRequestedPromptLost(_ transition: PRStatusTransition) {
+        guard transition.kind == .changesRequested, let reviewedAt = transition.changesRequestedAt,
+              let record = changesRequestedPrompts(prURL: transition.prURL),
+              let updated = record.removingPrompt(forReviewAt: reviewedAt) else { return }
+        setChangesRequestedPrompts(updated, prURL: transition.prURL)
+        CrowLog.automation(
+            "auto-respond: needs-refine prompt never reached the agent, not counted "
+            + "— session=\(transition.sessionID.uuidString), pr=\(transition.prURL), "
+            + "now \(updated.prompts)/\(ChangesRequestedPrompts.limit)")
+    }
+
     /// Show the session as waiting on the operator, or take that back
     /// (`stopped` false), and tell the operator once per review.
     private func publishReviewPromptStop(

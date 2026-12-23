@@ -20,6 +20,9 @@ struct ChangesRequestedPromptLimitTests {
             var delivered: [String] = []
             var command = "claude"
             var refuses = false
+            /// The SDK runtime's answers: refuse this many sends, then accept.
+            var runtimeRefusals = 0
+            var runtimeHold: AgentInputHold?
         }
         struct Refused: Error {}
 
@@ -33,10 +36,12 @@ struct ChangesRequestedPromptLimitTests {
 
         /// A crowd on `dir`. A second one on the same `dir` is a restart: it
         /// has only what `store.json` kept.
-        init(dir: URL) {
+        /// `sdk` sends prompts to a fake SDK runtime instead of the pane.
+        init(dir: URL, sdk: Bool = false) {
             store = JSONStore(directory: dir)
             if store.data.sessions.isEmpty {
-                let session = Session(name: "work", kind: .work)
+                let session = sdk
+                    ? Session(name: "work", kind: .work, agentRuntime: .sdk) : Session(name: "work", kind: .work)
                 store.mutate {
                     $0.sessions = [session]
                     $0.links = [SessionLink(
@@ -51,8 +56,14 @@ struct ChangesRequestedPromptLimitTests {
             appState.terminals[session.id] = [terminal]
             appState.terminalReadiness[terminal.id] = .agentLaunched
             appState.hookState(for: session.id).activityState = .done
+            if sdk {
+                appState.hookState(for: session.id).runtimeStatus = RuntimeSessionStatus(
+                    runner: .live, activity: .done, agentState: .idle)
+            }
 
             tracker = IssueTracker(appState: appState, providerManager: ProviderManager(), store: store)
+            var route: (@MainActor (UUID) -> AgentInputRoute)?
+            if sdk { route = { _ in .runtime } }
             coordinator = AutoRespondCoordinator(
                 appState: appState, providerManager: ProviderManager(),
                 settingsProvider: { AutoRespondSettings(respondToChangesRequested: true, respondToFailedChecks: true) },
@@ -62,10 +73,20 @@ struct ChangesRequestedPromptLimitTests {
                         if pane.refuses { throw Refused() }
                         pane.delivered.append(text)
                     },
-                    paneCommand: { [pane] _ in pane.command }))
+                    paneCommand: { [pane] _ in pane.command },
+                    route: route,
+                    runtimeHold: { [pane] _ in pane.runtimeHold },
+                    sendToRuntime: { [pane] _, text, _, _ in
+                        if pane.runtimeRefusals > 0 {
+                            pane.runtimeRefusals -= 1
+                            throw Refused()
+                        }
+                        pane.delivered.append(text)
+                    }))
             tracker.respondToChangesRequestedProvider = { true }
             tracker.onPRStatusTransitions = { [coordinator] in coordinator.handle($0) }
             coordinator.onChangesRequestedPrompted = { [weak tracker] in tracker?.noteChangesRequestedPrompt($0) }
+            coordinator.onChangesRequestedPromptLost = { [weak tracker] in tracker?.noteChangesRequestedPromptLost($0) }
             tracker.changesRequestedPromptQueuedProvider = { [coordinator] in
                 coordinator.isChangesRequestedPromptQueued(sessionID: $0, prURL: $1)
             }
@@ -91,6 +112,17 @@ struct ChangesRequestedPromptLimitTests {
                 if cooldownOver { endCooldown() }
                 tracker.applyPRStatuses(viewerPRs: [pr])
             }
+        }
+
+        /// Let the runtime sends finish, releasing requeued ones as crowd's
+        /// 2 s loop does, until nothing is held or in flight.
+        func drain() async {
+            for _ in 0..<500 {
+                if coordinator.sessionsWithHeldPrompts.isEmpty { return }
+                coordinator.releaseRuntimeHolds()
+                try? await Task.sleep(nanoseconds: 1_000_000)
+            }
+            Issue.record("the runtime sends never settled")
         }
 
         private func endCooldown() {
@@ -193,6 +225,54 @@ struct ChangesRequestedPromptLimitTests {
         crowd.pane.refuses = false
         crowd.poll(10)
         #expect(crowd.pane.delivered.count == 2)
+    }
+
+    // MARK: - SDK sessions
+
+    @Test func anSDKPromptTheRuntimeAcceptsIsCounted() async {
+        let crowd = Crowd(dir: tempDir(), sdk: true)
+        for _ in 0..<10 {
+            crowd.poll()
+            await crowd.drain()
+        }
+        #expect(crowd.pane.delivered.count == 2)
+        #expect(crowd.record?.prompts == 2)
+        #expect(crowd.stops.count == 1)
+    }
+
+    /// `held`: the first prompt waits for the runner before it is refused.
+    @Test(arguments: [false, true])
+    func anSDKPromptTheRuntimeKeepsRefusingIsNotCounted(held: Bool) async {
+        let crowd = Crowd(dir: tempDir(), sdk: true)
+        crowd.poll()
+        crowd.pane.runtimeRefusals = 2 * AutoRespondCoordinator.maxRuntimeAttempts
+        if held { crowd.pane.runtimeHold = .runnerDetached }
+        for _ in 0..<2 {
+            crowd.poll()
+            #expect(crowd.record?.prompts == 1)
+            crowd.pane.runtimeHold = nil
+            await crowd.drain()
+            #expect(crowd.record?.prompts == 0, "given up on, so taken off the count")
+        }
+        #expect(crowd.pane.runtimeRefusals == 0)
+        #expect(crowd.pane.delivered.isEmpty)
+        #expect(crowd.stops.isEmpty)
+
+        // The runtime takes messages again: the review still gets both prompts.
+        for _ in 0..<10 {
+            crowd.poll()
+            await crowd.drain()
+        }
+        #expect(crowd.pane.delivered.count == 2)
+        #expect(crowd.stops.count == 1)
+    }
+
+    @Test func aLostPromptOfAnEarlierReviewLeavesALaterOnesCountAlone() {
+        let later = Self.reviewAt.addingTimeInterval(3600)
+        let record = ChangesRequestedPrompts(reviewedAt: later, prompts: 1, lastPromptAt: later)
+        #expect(record.removingPrompt(forReviewAt: Self.reviewAt) == nil)
+        #expect(record.removingPrompt(forReviewAt: later)?.prompts == 0)
+        #expect(record.removingPrompt(forReviewAt: later)?.removingPrompt(forReviewAt: later) == nil)
     }
 
     @Test func aHeldPromptIsNeitherRepeatedNorGivenUpOn() {

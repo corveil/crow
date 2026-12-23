@@ -112,6 +112,13 @@ public final class IssueTracker {
     public func noteChangesRequestedPrompt(_ transition: PRStatusTransition, now: Date = Date()) {
         prStatus.noteChangesRequestedPrompt(transition, now: now)
     }
+
+    /// A counted "changes requested" prompt was dropped without reaching the
+    /// agent: take it off its review's count, so it doesn't use up the retry
+    /// (crow#1919).
+    public func noteChangesRequestedPromptLost(_ transition: PRStatusTransition) {
+        prStatus.noteChangesRequestedPromptLost(transition)
+    }
     /// A session's PR merged (`true`) or closed without merging, as the board
     /// poll completes the session for it: the session, how it ended, and the
     /// PR's number when the poll read it. crowd sends a child's parent a

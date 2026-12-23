@@ -126,6 +126,16 @@ public struct ChangesRequestedPrompts: Codable, Sendable, Equatable {
         record.lastPromptAt = now
         return record
     }
+
+    /// The record with one prompt taken off, for one that never reached the
+    /// agent. Nil when the record is about a later review than `date`'s, or
+    /// counts none. `lastPromptAt` stays, so the cooldown still holds.
+    public func removingPrompt(forReviewAt date: Date) -> ChangesRequestedPrompts? {
+        guard prompts > 0, Int(date.timeIntervalSince1970) >= Int(reviewedAt.timeIntervalSince1970) else { return nil }
+        var record = self
+        record.prompts -= 1
+        return record
+    }
 }
 
 /// Crow stopped prompting a session about a "changes requested" review its

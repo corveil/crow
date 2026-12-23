@@ -390,6 +390,7 @@ extension CrowDaemon {
             // The limit on prompts per review (crow#1919) counts what reached
             // an agent, or is held for one.
             autoRespond.onChangesRequestedPrompted = { [weak tracker] in tracker?.noteChangesRequestedPrompt($0) }
+            autoRespond.onChangesRequestedPromptLost = { [weak tracker] in tracker?.noteChangesRequestedPromptLost($0) }
             tracker.changesRequestedPromptQueuedProvider = {
                 autoRespond.isChangesRequestedPromptQueued(sessionID: $0, prURL: $1)
             }
