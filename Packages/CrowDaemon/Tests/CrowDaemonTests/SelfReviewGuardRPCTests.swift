@@ -121,7 +121,7 @@ struct SelfReviewGuardRPCTests {
             }
             // Any other field is still theirs to change.
             _ = try await handlers["workspace-edit"]!([
-                "workspace": .string("Acme"), "jira_jql": .string("x\(agent.kind.rawValue)"),
+                "workspace": .string("Acme"), "custom_instructions": .string("x\(agent.kind.rawValue)"),
                 "from_session": .string(agent.id.uuidString)])
         }
         #expect(repos() == [])
