@@ -308,8 +308,13 @@ for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.templa
         'crow review self-start --pr "<PR URL>" --head-sha "<HEAD_SHA>"' \
         'crow review post --pr "<PR URL>" --body-file "<body_file>" --approve --self-review --head-sha "<HEAD_SHA>"' \
         'crow review post --pr "<PR URL>" --body-file "<body_file>" --request-changes --self-review --head-sha "<HEAD_SHA>"' \
+        '`"own_pr" : true`: you wrote this PR, and self-review is off for its repo. **Stop the review here**' \
         "The one exception is a self-review" \
         "A self-review's \`--approve --self-review\` counts"
+    if grep -Fq -- "--self-review-repo" "$f"; then
+        echo "DRIFT: $f names the self-review opt-in command (crow#1916)" >&2
+        fail=1
+    fi
 done
 
 # CROW-1511: Step 3 spends the review on finding defects (three likeliest
@@ -336,8 +341,9 @@ done
 # workspace turns the budget on, and passes `--round N/M`, the diff size, the
 # growth stop's baseline and `--growth-stop`, all decided in crowd. The skill
 # owns the judgment half: obeying the growth stop (which never approves), and
-# saying when there is no baseline. An operator round re-baselines, so the skill
-# must tell the person that this is the way past a stop. The review line is
+# saying when there is no baseline. The stop's text says a person decides and
+# names no command: agents on the author's machine ran the one it used to name
+# (crow#1916). The review line is
 # written by `crow review line`, never by the model copying the PR body back:
 # the body is the author's, and nothing may read Crow's state from it.
 # Pin it in both halves.
@@ -350,12 +356,16 @@ for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.templa
         "don't read sizes from the PR body" \
         "a growth stop is not an approval" \
         "so the growth stop was not checked." \
-        "A round the operator starts by hand replaces the baseline with its own size" \
-        "accepts this size as the new baseline." \
+        "A round the operator starts by hand, on the Crow that reviews the PR, replaces the baseline with its own size" \
+        "Only the reviewer can accept this size, on their own Crow." \
         "so it was not checked this round." \
         "### Step 5d: The review line (crow#1816)" \
         'crow review line --pr "$PR"' \
         "Never edit the PR body yourself."
+    if grep -Fq "crow start-review" "$f"; then
+        echo "DRIFT: $f names crow start-review, which agents run (crow#1916)" >&2
+        fail=1
+    fi
     if grep -Fq -- '--body-file "<dir>/pr-body.md"' "$f"; then
         echo "DRIFT: $f has the model rewrite the PR body again (crow#1816: use crow review line)" >&2
         fail=1

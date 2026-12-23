@@ -257,8 +257,10 @@ public struct ReviewSelfStart: ParsableCommand {
             wrote the PR, it sets the crow/review commit status to pending on that \
             SHA and prints "self_review": true; post the review later with \
             `crow review post --self-review --head-sha <the same SHA>`. Otherwise \
-            it sets nothing and prints "self_review": false with the reason; post \
-            with --approve or --request-changes as usual. If gh or the daemon \
+            it sets nothing and prints "self_review": false with the reason. With \
+            "own_pr": false, someone else wrote the PR: post with --approve or \
+            --request-changes as usual. With "own_pr": true, the viewer wrote it \
+            and self-review is off for the repo: stop the review. If gh or the daemon \
             can't answer, or the status can't be set, it exits non-zero.
             """
     )
@@ -293,8 +295,11 @@ public struct ReviewSelfStart: ParsableCommand {
                     "status_state": .string(ReviewBodyPost.StatusState.pending.rawValue),
                 ])
             case .notSelfReview(let why):
+                var ownPR = false
+                if case .ownPRNotOptedIn = why { ownPR = true }
                 printJSON([
                     "self_review": .bool(false),
+                    "own_pr": .bool(ownPR),
                     "target": .string(target.ref),
                     "reason": .string(why.reason),
                 ])

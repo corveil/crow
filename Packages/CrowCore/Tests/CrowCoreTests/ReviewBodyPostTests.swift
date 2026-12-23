@@ -533,8 +533,8 @@ struct ReviewSelfReviewPostTests {
     @Test func refusesARepoNoWorkspaceOptsIn() throws {
         let s = try SelfScratch()
         let file = try s.bodyFile(for: urlA, text: body("acme/api#4173", "Approve"))
-        try expectRefused(s, file: file, repos: [], "no workspace opts acme/api into self-review")
-        try expectRefused(s, file: file, repos: ["other/*", "acme/web"], "--self-review-repo acme/api")
+        try expectRefused(s, file: file, repos: [], "self-review is off for acme/api")
+        try expectRefused(s, file: file, repos: ["other/*", "acme/web"], "self-review is off for acme/api")
         #expect(s.callLog.isEmpty)
     }
 
@@ -609,8 +609,22 @@ struct ReviewSelfReviewPostTests {
         let s = try SelfScratch()
         let unlisted = try ReviewBodyPost.startSelfReview(
             target: target(urlA), headSHA: headSHA, selfReviewRepos: [], gh: s.gh)
-        #expect(unlisted == .notSelfReview(.notOptedIn(repo: "acme/api")))
-        #expect(s.callLog.isEmpty, "no gh call for a repo nobody opted in")
+        #expect(unlisted == .notSelfReview(.ownPRNotOptedIn(repo: "acme/api")))
+        #expect(!s.callLog.contains { $0.contains("/statuses/") })
+
+        // Someone else's PR in an unlisted repo is an ordinary review.
+        let ordinary = try ReviewBodyPost.startSelfReview(
+            target: target(urlA), headSHA: headSHA, selfReviewRepos: [], gh: other.gh)
+        #expect(ordinary == .notSelfReview(.notAuthor(author: "dhilgaertner", viewer: "dgershman")))
+    }
+
+    /// crow#1916: agents read these, so neither names the opt-in command.
+    @Test func theOffReasonsNameNoWayToTurnItOn() {
+        for why in [ReviewBodyPost.NotSelfReview.notOptedIn(repo: "acme/api"), .ownPRNotOptedIn(repo: "acme/api")] {
+            #expect(why.reason.contains("self-review is off for acme/api"))
+            #expect(!why.reason.contains("crow workspace"))
+            #expect(!why.reason.contains("--self-review-repo"))
+        }
     }
 
     @Test func selfStartFailsWhenThePendingStatusCantBeSet() throws {

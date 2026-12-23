@@ -108,10 +108,18 @@ public struct WorkspaceAdd: ParsableCommand {
         try fields.validate()
     }
 
-    public func run() throws {
+    /// The `workspace-add` payload. Run inside a Crow session, it names that
+    /// session as `from_session`: crowd refuses a self-review change from a
+    /// work, review or job session (crow#1916).
+    func sentParams(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> [String: JSONValue] {
         var params = try fields.paramsJSON()
         params["name"] = .string(name)
-        let result = try rpc("workspace-add", params: params)
+        if let caller = callerSession(environment) { params["from_session"] = caller }
+        return params
+    }
+
+    public func run() throws {
+        let result = try rpc("workspace-add", params: sentParams())
         printJSON(result)
     }
 }
@@ -159,12 +167,19 @@ public struct WorkspaceEdit: ParsableCommand {
         try fields.validate()
     }
 
-    public func run() throws {
+    /// The `workspace-edit` payload, naming the calling session as
+    /// `workspace-add` does.
+    func sentParams(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> [String: JSONValue] {
         var params = try fields.paramsJSON()
         params["workspace"] = .string(workspace)
         if let name { params["name"] = .string(name) }
         if force { params["force"] = .bool(true) }
-        let result = try rpc("workspace-edit", params: params)
+        if let caller = callerSession(environment) { params["from_session"] = caller }
+        return params
+    }
+
+    public func run() throws {
+        let result = try rpc("workspace-edit", params: sentParams())
         printJSON(result)
         if result["saved"]?.boolValue == false {
             warn("no field changed — config.json was left untouched.")

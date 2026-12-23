@@ -85,7 +85,7 @@ struct WorkspaceReviewRoundBudgetTests {
 
     @Test func theSpentCommentNamesTheWorkspaceBudget() {
         let body = ReviewRoundBudget.spentComment(
-            prURL: "https://github.com/acme/app/pull/9", started: 2, budget: 2)
+            started: 2, budget: 2)
         #expect(body.contains("Crow has started 2 review rounds on this pull request, and its budget is 2."))
     }
 

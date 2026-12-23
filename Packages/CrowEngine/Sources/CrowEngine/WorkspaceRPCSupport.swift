@@ -52,6 +52,11 @@ public enum WorkspaceRPC {
         "review_round_budget_enabled", "review_round_budget", "clear_review_round_budget",
     ]
 
+    /// Whether the params set or clear `self_review_repos` (crow#1916).
+    public static func changesSelfReviewRepos(_ params: [String: JSONValue]) -> Bool {
+        (params["self_review_repos"] ?? .null) != .null || params["clear_self_review_repos"]?.boolValue == true
+    }
+
     /// Whether the params name at least one field to write. A `clear_*` sent as
     /// `false` doesn't count — it asks for nothing.
     public static func hasAnyField(_ params: [String: JSONValue]) -> Bool {

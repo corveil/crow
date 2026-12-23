@@ -198,8 +198,17 @@ public enum ReviewKickoffOrigin: String, Sendable, Equatable {
     /// An agent through the Crow MCP server's `start_review` tool. An agent
     /// asking is not the operator deciding, so the budget binds it.
     case mcp
-    /// The operator: `crow start-review` or the Reviews board.
+    /// An agent in a work, review or job session, through `crow start-review`
+    /// (crow#1916). Bound like `mcp`, for the same reason.
+    case agent
+    /// The operator: `crow start-review` from their own terminal or a Manager
+    /// session, or the Reviews board.
     case `operator`
+
+    /// Who a `start-review` request comes from, by the session that sent it.
+    public static func forCaller(_ caller: UUID?, sessions: [Session]) -> ReviewKickoffOrigin {
+        SessionLineage.isAgentSession(caller, sessions: sessions) ? .agent : .operator
+    }
 
     /// Whether the budget can stop the round: every origin but the operator.
     public var isBoundByBudget: Bool { self != .operator }
@@ -279,15 +288,16 @@ public enum ReviewRoundBudget {
 
     /// The comment Crow posts on a PR whose budget is spent. It is Crow's
     /// verdict on the loop, not on the code, and it says plainly that it is
-    /// not an approval.
-    public static func spentComment(prURL: String, started: Int, budget: Int) -> String {
+    /// not an approval. It names no command: agents on the author's machine read
+    /// it too, and ran the one it used to name (crow#1916).
+    public static func spentComment(started: Int, budget: Int) -> String {
         let rounds = started == 1 ? "1 review round" : "\(started) review rounds"
         return """
         ## Crow review: budget spent
 
         Crow has started \(rounds) on this pull request, and its budget is \(budget). It will not start another review by itself.
 
-        **This is not an approval.** Crow has not set `crow/review` for this head: a person decides what happens next. Review it yourself, or start one more round by hand with `crow start-review --url \(prURL)`. A round you start by hand also takes the diff as it is now as the size the growth stop measures from, so that round can approve.
+        **This is not an approval.** Crow has not set `crow/review` for this head: a person decides what happens next. The reviewer can review it themselves, or start one more round by hand on their own Crow. That round also takes the diff as it is now as the size the growth stop measures from, so it can approve.
 
         \(spentCommentMarker)
         """

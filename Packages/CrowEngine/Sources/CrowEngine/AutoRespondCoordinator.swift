@@ -1207,7 +1207,7 @@ public enum QuickActionPrompts {
     /// review of the viewer's own PR posts a comment review plus the
     /// `crow/review` status, on the commit this round reads. GitHub only.
     static func selfReviewHint(prURL: String) -> String {
-        "Before reading code, run `git rev-parse HEAD`, then `crow review self-start --pr \(prURL) --head-sha <that SHA>` (each its own Bash call, sandbox disabled). If it prints `\"self_review\" : true` (your own PR, in a self-review repo), add `--self-review --head-sha <that SHA>` to the `crow review post` command, which then posts a comment review and sets the `crow/review` status: GitHub refuses a verdict from the PR's author. If it exits non-zero, stop and report the error."
+        "Before reading code, run `git rev-parse HEAD`, then `crow review self-start --pr \(prURL) --head-sha <that SHA>` (each its own Bash call, sandbox disabled). If it prints `\"self_review\" : true` (your own PR, in a self-review repo), add `--self-review --head-sha <that SHA>` to the `crow review post` command, which then posts a comment review and sets the `crow/review` status: GitHub refuses a verdict from the PR's author. If it prints `\"own_pr\" : true`, self-review is off for the repo: stop, review and post nothing, and report the reason. If it exits non-zero, stop and report the error."
     }
 
     /// Extract the trailing numeric segment from a PR/MR URL (e.g.

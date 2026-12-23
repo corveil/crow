@@ -650,6 +650,30 @@ public struct GitHubCodeBackend: CodeBackend {
         )
     }
 
+    /// `gh api user` on the PR's own host: a GitHub Enterprise PR has a
+    /// different viewer from github.com. The login's line is marked, because
+    /// the runner merges stderr in: a `gh` notice beside a bare login would
+    /// read as somebody else's.
+    public func viewerLogin(prURL: String) async throws -> String {
+        guard let host = URL(string: prURL)?.host, !host.isEmpty else {
+            throw ProviderError.commandFailed("viewerLogin: no host in \(prURL)")
+        }
+        let output = try await shellRunner.run(
+            args: ["gh", "api", "--hostname", host, "user", "--jq", "\"\(Self.viewerMark)\" + .login"],
+            env: [:],
+            cwd: NSTemporaryDirectory()
+        )
+        let logins = output.split(whereSeparator: \.isNewline)
+            .filter { $0.hasPrefix(Self.viewerMark) }
+            .map { $0.dropFirst(Self.viewerMark.count).trimmingCharacters(in: .whitespaces) }
+        guard logins.count == 1, let login = logins.first, !login.isEmpty else {
+            throw ProviderError.commandFailed("viewerLogin: gh printed no login")
+        }
+        return login
+    }
+
+    private static let viewerMark = "crow-viewer:"
+
     // MARK: - Review round budget (crow#1816)
 
     public func commentOnPR(prURL: String, body: String) async throws {

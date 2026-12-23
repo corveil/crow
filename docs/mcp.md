@@ -687,7 +687,11 @@ It clones the pull request and starts a review session, like `crow start-review`
 returns `{session_id, url}`. If a review of that pull request is already open, it
 returns that session's id.
 
-Unlike `crow start-review`, it is bound by the pull request's review round budget,
+A pull request the operator's own `gh` account wrote is refused unless a workspace lists
+its repo as a self-review repo (crow#1916;
+[Reviewing your own PRs](automation.md#reviewing-your-own-prs)).
+
+Unlike the operator's own `crow start-review`, it is bound by the pull request's review round budget,
 when its workspace has one turned on (off by default;
 crow#1816; [Review round budget](automation.md#review-round-budget)): an agent asking
 for a review is not the operator deciding to have one. Past the budget it starts

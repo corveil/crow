@@ -3433,7 +3433,7 @@ If this review is of your own PR in a self-review repo, set crow/review to pendi
 crow review self-start --pr <pr> --head-sha <head-sha>
 ```
 
-Run after `gh pr checkout` and `crow review restrip`, with --head-sha set to the commit the review will read (`git rev-parse HEAD`). When a workspace opts the repo in with --self-review-repo and the gh viewer wrote the PR, it sets the crow/review commit status to pending on that SHA and prints "self_review": true; post the review later with `crow review post --self-review --head-sha <the same SHA>`. Otherwise it sets nothing and prints "self_review": false with the reason; post with --approve or --request-changes as usual. If gh or the daemon can't answer, or the status can't be set, it exits non-zero.
+Run after `gh pr checkout` and `crow review restrip`, with --head-sha set to the commit the review will read (`git rev-parse HEAD`). When a workspace opts the repo in with --self-review-repo and the gh viewer wrote the PR, it sets the crow/review commit status to pending on that SHA and prints "self_review": true; post the review later with `crow review post --self-review --head-sha <the same SHA>`. Otherwise it sets nothing and prints "self_review": false with the reason. With "own_pr": false, someone else wrote the PR: post with --approve or --request-changes as usual. With "own_pr": true, the viewer wrote it and self-review is off for the repo: stop the review. If gh or the daemon can't answer, or the status can't be set, it exits non-zero.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -3945,6 +3945,8 @@ Start a review session for a pull request.
 ```
 crow start-review --url <url> [--runtime <runtime>]
 ```
+
+Refuses a pull request the gh account wrote unless a workspace lists its repo as a self-review repo: nothing is cloned, no session is created, and it exits non-zero with the reason. From a work, review or job session the round is an agent's, not the operator's: the review round budget binds it and the growth stop's baseline stays.
 
 --runtime picks where the review agent runs: terminal (a tmux pane) or sdk (Crow's SDK runtime, whose agent loads none of the pull request's own .claude/ config, CLAUDE.md or .mcp.json). Without it, the review gets the runtime set for reviews (crow agents set --review-runtime). sdk needs the SDK runtime on (crow agents set --sdk-runtime true) and Claude Code as the review agent; otherwise it is refused and nothing is cloned.
 

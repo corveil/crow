@@ -306,11 +306,14 @@ extension EngineMCPGuard {
     /// in a tracked repository, opened by its canonical URL. `start` is the
     /// handler's kickoff, which clones the pull request and spawns the review
     /// agent, and returns its session id (or nil when it couldn't).
+    /// `refusal` is asked after a nil: the kickoff's reason, when it is one the
+    /// caller may read (``ReviewKickoffFailure/isSelfReviewRefusal``).
     public nonisolated static func startReview(
         origin: MCPWriteOrigin,
         params: [String: JSONValue],
         config: AppConfig,
         limiter: MCPRateLimiter,
+        refusal: @Sendable () -> ReviewKickoffFailure? = { nil },
         start: @Sendable (String) async -> UUID?
     ) async throws -> [String: JSONValue] {
         var canonical: String?
@@ -319,7 +322,7 @@ extension EngineMCPGuard {
             let url = try spawnURL(params, expecting: .pullRequest, config: config).canonical
             canonical = url
             guard let id = await start(url) else {
-                throw Refusal(message: "Could not start a review for \(url)")
+                throw Refusal(message: ReviewKickoffFailure.message(prURL: url, failure: refusal()))
             }
             audit(origin, sessionID: id, text: nil, outcome: "started", extra: [("url", url)])
             return ["session_id": .string(id.uuidString), "url": .string(url)]

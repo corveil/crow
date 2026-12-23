@@ -164,6 +164,10 @@ public protocol CodeBackend: Sendable {
     /// `gh pr view` / `glab mr view` call.
     func fetchPRMetadata(prURL: String) async throws -> PRMetadata
 
+    /// The login the backend's CLI is signed in as on `prURL`'s host. Crow
+    /// compares it with the PR's author to tell a self-review (crow#1916).
+    func viewerLogin(prURL: String) async throws -> String
+
     /// Post `body` as a comment on the PR at `prURL` (crow#1816).
     func commentOnPR(prURL: String, body: String) async throws
 
@@ -272,6 +276,11 @@ public extension CodeBackend {
 
     func listOpenReviewingLabels() async throws -> ReviewingLabelListing {
         throw ProviderError.unimplemented("listOpenReviewingLabels not supported by \(provider)")
+    }
+
+    /// Default: unknown, so a caller must treat the viewer as undetermined.
+    func viewerLogin(prURL: String) async throws -> String {
+        throw ProviderError.unimplemented("viewerLogin not supported by \(provider)")
     }
 
     func commentOnPR(prURL: String, body: String) async throws {

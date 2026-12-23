@@ -40,6 +40,8 @@ final class ReviewSessionController {
         guard let devRoot = ConfigStore.loadDevRoot() else { return (ReviewSeverity.defaultBlocking, nil) }
         return ReviewSessionController.workspaceReviewPolicy(repoSlug: slug, devRoot: devRoot)
     }
+    /// The dev root a kickoff runs under. Tests inject one (ADR 0012).
+    var devRootProvider: () -> String? = { ConfigStore.loadDevRoot() }
     private var providerManager: ProviderManager? { owner.providerManager }
     private var telemetryPort: UInt16? { owner.telemetryPort }
 
@@ -61,8 +63,11 @@ final class ReviewSessionController {
     /// An explicit `sdk` it can't use creates nothing (the RPCs refuse it
     /// first, with the reason: `SessionService.reviewRuntime(requested:settings:)`).
     ///
+    /// A PR the `gh` viewer wrote starts nothing, whatever the `origin`,
+    /// unless a workspace opts its repo into self-review (crow#1916).
+    ///
     /// `origin` says who asked (crow#1816). A kickoff the budget binds (a
-    /// requested review, a self-review, or MCP `start_review`) starts no
+    /// requested review, a self-review, or an agent's) starts no
     /// round past the PR's review round budget: it says so on the PR and
     /// returns nil. The operator's own request (the default) always runs, and
     /// takes the PR's size now as the growth stop's new baseline.
@@ -107,7 +112,7 @@ final class ReviewSessionController {
         let repoSlug = "\(owner)/\(repoName)"
 
         // Determine clone path
-        guard let devRoot = ConfigStore.loadDevRoot() else {
+        guard let devRoot = devRootProvider() else {
             return fail("no devRoot")
         }
 
@@ -171,6 +176,16 @@ final class ReviewSessionController {
             prMetadata = try await backend.fetchPRMetadata(prURL: prURL)
         } catch {
             return fail(error.localizedDescription)
+        }
+
+        // Never a self-review unless the repo is opted in, whoever asked
+        // (crow#1916). Before anything below reuses, retires or counts a
+        // round, clones, or labels the PR.
+        if let refusal = await selfReviewRefusal(
+            prURL: prURL, repoSlug: repoSlug, author: prMetadata.author, config: config,
+            backend: providerManager?.codeBackend(for: .github)) {
+            Self.logKickoff("error", "\(prURL) \(refusal)")
+            return .failure(ReviewKickoffFailure(reason: refusal, isSelfReviewRefusal: true))
         }
 
         // Duplicate/round guard — the *one* kickoff decision, run through the
@@ -406,6 +421,36 @@ final class ReviewSessionController {
         return .success(session.id)
     }
 
+    /// Why a kickoff on `prURL` may not start, or nil when it may (crow#1916).
+    ///
+    /// A PR the `gh` viewer wrote is reviewed only in a repo some workspace
+    /// lists in ``WorkspaceInfo/selfReviewRepos``. In any other repo an unknown
+    /// author or viewer is refused too: Crow can't tell that it isn't a
+    /// self-review. An opted-in repo costs no call. The text reaches agents, so
+    /// it names no command that turns self-review on, and no `gh` output.
+    func selfReviewRefusal(
+        prURL: String, repoSlug: String, author: String, config: AppConfig?, backend: CodeBackend?
+    ) async -> String? {
+        if config?.selfReviews(repoSlug: repoSlug) == true { return nil }
+        let author = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !author.isEmpty else {
+            return "self-review is off for \(repoSlug), and Crow could not read who wrote this PR"
+        }
+        var viewer = ""
+        do {
+            viewer = try await backend?.viewerLogin(prURL: prURL)
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        } catch {
+            CrowLog.automation("[ReviewKickoff] \(prURL) gh viewer lookup failed: \(error.localizedDescription)")
+        }
+        guard !viewer.isEmpty else {
+            return "self-review is off for \(repoSlug), and Crow could not read which account gh is signed in as"
+        }
+        // GitHub logins are case-insensitive.
+        guard viewer.lowercased() == author.lowercased() else { return nil }
+        return "\(author) wrote this PR, and self-review is off for \(repoSlug)"
+    }
+
     /// Kickoff decisions go to `crowd-automation.log`, not only stdout.
     /// Desktop-launched `crowd` leaves stdout on a TTY nobody tails, which
     /// is why a 10-hour wedge left no review-kickoff line (CROW-1323).
@@ -437,9 +482,14 @@ final class ReviewSessionController {
 /// `crowd-automation.log` records for it, for the RPC error.
 public struct ReviewKickoffFailure: Error, Sendable, Equatable {
     public let reason: String
+    /// Whether the self-review rule refused it (crow#1916). That reason is
+    /// Crow's own text, so an MCP caller may read it; other reasons can carry
+    /// `gh` output or local paths.
+    public let isSelfReviewRefusal: Bool
 
-    public init(reason: String) {
+    public init(reason: String, isSelfReviewRefusal: Bool = false) {
         self.reason = reason
+        self.isSelfReviewRefusal = isSelfReviewRefusal
     }
 
     /// `start-review`'s error: `Could not start a review for <url>: <reason>`,
