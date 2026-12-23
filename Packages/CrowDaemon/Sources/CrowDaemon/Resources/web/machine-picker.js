@@ -104,6 +104,24 @@ function machineHostField(context) {
   let asked = null;     // the message's state last asked for
   let answered = null;  // the message's state `list` answers for
   let userPicked = false;  // a host chosen by hand stays chosen
+  let picked = null;       // that host's option, for when an answer leaves it out
+
+  // A host chosen by hand that an answer doesn't list (the gateway didn't
+  // answer, or the machine went away) stays in the select, greyed out, so it
+  // is never swapped for another without you choosing again.
+  function keepPicked(opts) {
+    if (!userPicked || !picked || opts.some((o) => o.value === picked.value)) return opts;
+    return opts.concat([{
+      value: picked.value, label: picked.label, disabled: true, reason: 'not listed', title: 'not listed',
+      machine: picked.machine,
+    }]);
+  }
+
+  function choose() {
+    userPicked = true;
+    const o = selected();
+    picked = o ? { value: o.value, label: o.label, machine: o.machine } : null;
+  }
 
   // What the server needs to know about the first message.
   function messageState() {
@@ -114,6 +132,12 @@ function machineHostField(context) {
 
   function selected() { return options.find((o) => o.value === select.value) || null; }
   function remote(o) { return !!o && o.value !== 'auto' && o.value !== 'this'; }
+  // Why Create waits for a host chosen by hand that can't take it now.
+  function unavailable(o) {
+    const why = o.value === 'auto' && list && list.auto_error ? list.auto_error
+      : o.label + ' isn’t available now (' + (o.reason || 'unavailable') + ')';
+    return why + '. Pick another host, or press Create to ask again.';
+  }
 
   function paint() {
     const keep = select.value;
@@ -125,22 +149,31 @@ function machineHostField(context) {
       if (o.title) opt.title = o.title;
       select.appendChild(opt);
     }
-    const still = options.find((o) => o.value === keep && !o.disabled);
+    const kept = options.find((o) => o.value === keep);
+    const still = kept && !kept.disabled ? kept : null;
     const auto = options.find((o) => o.value === 'auto' && !o.disabled);
-    // Automatic is the default: back to it once it can take the Manager
-    // again, unless a host was chosen by hand.
-    select.value = still && (userPicked || !auto) ? still.value : (auto ? 'auto' : 'this');
+    if (userPicked && kept) {
+      // Chosen by hand: it stays, greyed out if it can't take it now, and
+      // Create waits until you pick again or it can.
+      select.value = kept.value;
+    } else {
+      // Automatic is the default: back to it once it can take the Manager.
+      select.value = still && !auto ? still.value : (auto ? 'auto' : 'this');
+    }
     sayNote();
   }
 
   function sayNote(problem) {
-    note.classList.toggle('machine-host-problem', !!problem);
-    if (problem) { note.textContent = problem; return; }
     const o = selected();
+    const stuck = !!o && !!o.disabled;
+    note.classList.toggle('machine-host-problem', !!problem || stuck);
+    if (problem) { note.textContent = problem; return; }
     const blank = !prompt.value.trim();
     let text = '';
     if (listError) text = 'Couldn’t list your other machines: ' + listError + '. ';
-    if (o && o.value === 'auto') {
+    if (stuck) {
+      text += unavailable(o);
+    } else if (o && o.value === 'auto') {
       const auto = list && list.auto;
       if (answered !== null && answered !== messageState()) {
         // Asked again; until it answers, say nothing that may not hold.
@@ -183,7 +216,7 @@ function machineHostField(context) {
     const mine = ++seq;
     if (!ctx.workspace) {
       list = null; listError = null; asked = null; answered = null;
-      options = machineHostOptions(null, isLocal);
+      options = keepPicked(machineHostOptions(null, isLocal));
       paint();
       return;
     }
@@ -204,7 +237,7 @@ function machineHostField(context) {
     const unasked = res && Array.isArray(res.errors)
       ? res.errors.map((e) => e && e.error).filter(Boolean).join('; ') : '';
     listError = err || unasked || null;
-    options = machineHostOptions(res, isLocal);
+    options = keepPicked(machineHostOptions(res, isLocal));
     paint();
   }
 
@@ -214,7 +247,7 @@ function machineHostField(context) {
     if (!usable.length) return;
     const at = usable.findIndex((o) => o.value === select.value);
     select.value = usable[(at + 1) % usable.length].value;
-    userPicked = true;
+    choose();
     sayNote();
   }
 
@@ -222,7 +255,7 @@ function machineHostField(context) {
   function problem() {
     const o = selected();
     if (!o) return 'Pick a host.';
-    if (o.disabled) return o.label + ' can’t take it: ' + (o.reason || 'unavailable') + '.';
+    if (o.disabled) return unavailable(o);
     if (remote(o) && !prompt.value.trim()) {
       return o.label + ' needs a first message: Corveil sends the Manager with one.';
     }
@@ -240,7 +273,7 @@ function machineHostField(context) {
     return out;
   }
 
-  select.onchange = () => { userPicked = true; sayNote(); };
+  select.onchange = () => { choose(); sayNote(); };
   prompt.oninput = () => {
     // Across blank or 16 KB since the last ask: ask again (not asked at all
     // yet means there is no workspace to ask for).
@@ -255,6 +288,9 @@ function machineHostField(context) {
       sayNote(text);
       const o = selected();
       (remote(o) && !o.disabled && messageState() !== 'ok' ? prompt : select).focus();
+      // A host chosen by hand that can't take it now: ask again, so the next
+      // Create goes ahead if it can by then.
+      if (o && o.disabled) refresh();
     },
     get options() { return options; },
   };

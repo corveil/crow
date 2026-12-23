@@ -17,6 +17,8 @@ const { loadClientSource, loadSettingsSource } = require('./load-client');
 //     machines and Automatic say what Create will do;
 //   - another machine needs a first message (of up to 16 KB); then
 //     create-manager goes with host and prompt, and a toast names the machine;
+//   - a machine picked by hand that the next answer greys out or leaves out
+//     stays picked: Create waits and asks again, and never sends Automatic;
 //   - a machine whose dispatch opt-in Corveil doesn't report can be picked by
 //     hand, with a warning in the note and the toast;
 //   - a create-manager error (no machine fits) shows its reasons in the
@@ -491,6 +493,114 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     check('the toast carries the warning and the run to check',
       !!toast && toast.textContent.startsWith('Sent to Mini: the Manager is queued there. Corveil doesn\'t say')
       && toast.textContent.includes('crow dispatch-status r3'));
+  }
+
+  console.log('A machine picked by hand that can\'t take it on the next ask stays picked, and Create waits:');
+  {
+    // The gateway answers the first ask (no message yet) and times out on
+    // the one the first message's first character makes.
+    const why = 'timed out';
+    const alone = Object.assign({}, LIST, {
+      machines: [row({ machine_uid: ME, label: 'laptop', this_machine: true, cpu: 0.5, score: 100 })],
+      auto: { machine_uid: ME, label: 'laptop', this_machine: true, automatic: true },
+      errors: [{ base_url: 'https://corveil.example', error: why }],
+    });
+    let answer = null;  // null: as listFor answers
+    const h = load({
+      list: (params) => answer || listFor(params),
+      handler: (m) => (m === 'create-manager'
+        ? Promise.resolve({ run_id: 'r1', status: 'queued', dispatched: true,
+          host: { machine_uid: MINI, label: 'Mini', this_machine: false, automatic: false } })
+        : Promise.reject(new Error(m))),
+    });
+    const card = await openDialog(h);
+    hostSelect(card).value = MINI;
+    hostSelect(card).onchange();
+    answer = alone;
+    const prompt = card.querySelector('.machine-host-prompt');
+    prompt.value = 'Triage the inbox';
+    prompt.oninput();
+    await settle();
+    const note = card.querySelector('.machine-host-note');
+    const mini = options(card).find((o) => o.value === MINI);
+    check('the gateway times out: the Mini stays picked, greyed out',
+      hostSelect(card).value === MINI && !!mini && mini.disabled && mini.text === 'Mini — not listed');
+    check('the note says why Create waits, in red',
+      note.textContent === 'Couldn’t list your other machines: ' + why + '. Mini isn’t available now (not listed). '
+        + 'Pick another host, or press Create to ask again.' && note.classList.contains('machine-host-problem'));
+    const asks = h.calls.filter((c) => c.method === 'machines-list').length;
+    buttonByText(card, 'Create').click();
+    await settle();
+    check('Create sends nothing', !h.calls.some((c) => c.method === 'create-manager'));
+    check('and asks for the machines again', h.calls.filter((c) => c.method === 'machines-list').length === asks + 1);
+    check('the message is kept', prompt.value === 'Triage the inbox');
+
+    // The gateway answers again: the Mini is back, still picked, and Create sends it there.
+    answer = null;
+    buttonByText(card, 'Create').click();
+    await settle();
+    check('still the Mini, now available', hostSelect(card).value === MINI
+      && !options(card).find((o) => o.value === MINI).disabled);
+    buttonByText(card, 'Create').click();
+    await settle();
+    const creates = h.calls.filter((c) => c.method === 'create-manager');
+    check('Create sends it to the Mini, never Automatic', creates.length === 1 && creates[0].params.host === MINI);
+  }
+  {
+    // The Mini goes over 95% CPU between the two asks.
+    let answer = null;
+    const h = load({
+      list: (params) => answer || listFor(params),
+      handler: (m) => (m === 'create-manager'
+        ? Promise.resolve({ session_id: 's', host: { this_machine: true, automatic: true } })
+        : Promise.reject(new Error(m))),
+    });
+    const card = await openDialog(h);
+    hostSelect(card).value = MINI;
+    hostSelect(card).onchange();
+    answer = withMini({ cpu: 0.97, score: null, skip: 'busy', skip_text: 'over 95% CPU', pickable: false });
+    const prompt = card.querySelector('.machine-host-prompt');
+    prompt.value = 'Triage the inbox';
+    prompt.oninput();
+    await settle();
+    const note = card.querySelector('.machine-host-note');
+    check('the Mini goes busy: it stays picked, greyed out with its reason',
+      hostSelect(card).value === MINI && options(card).find((o) => o.value === MINI).text === 'Mini — over 95% CPU');
+    check('the note names the Mini and why, not Automatic',
+      note.textContent === 'Mini isn’t available now (over 95% CPU). Pick another host, or press Create to ask again.');
+    buttonByText(card, 'Create').click();
+    await settle();
+    check('Create sends nothing', !h.calls.some((c) => c.method === 'create-manager'));
+    // Choosing Automatic is yours to do.
+    hostSelect(card).value = 'auto';
+    hostSelect(card).onchange();
+    buttonByText(card, 'Create').click();
+    await settle();
+    const creates = h.calls.filter((c) => c.method === 'create-manager');
+    check('once you pick Automatic, Create sends that', creates.length === 1 && creates[0].params.host === 'auto');
+  }
+  {
+    // Automatic picked by hand, and no machine fits on the next ask: it
+    // stays, with crowd's reasons, rather than becoming this machine.
+    const noFit = 'No machine can take it: laptop (over 95% CPU), Mini (offline)';
+    let answer = null;
+    const h = load({ list: (params) => answer || listFor(params) });
+    const card = await openDialog(h);
+    hostSelect(card).value = MINI;
+    hostSelect(card).onchange();
+    hostSelect(card).value = 'auto';
+    hostSelect(card).onchange();
+    answer = Object.assign({}, LIST, { auto: null, auto_error: noFit });
+    const prompt = card.querySelector('.machine-host-prompt');
+    prompt.value = 'Triage the inbox';
+    prompt.oninput();
+    await settle();
+    check('Automatic picked by hand stays picked when nothing fits', hostSelect(card).value === 'auto');
+    check('the note gives crowd\'s reasons',
+      card.querySelector('.machine-host-note').textContent === noFit + '. Pick another host, or press Create to ask again.');
+    buttonByText(card, 'Create').click();
+    await settle();
+    check('Create sends nothing', !h.calls.some((c) => c.method === 'create-manager'));
   }
 
   console.log('The workspace\'s gateway can\'t be asked: the dialog says so:');

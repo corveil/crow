@@ -389,8 +389,11 @@ won't pick it. Another machine also needs a first message of up to 16 KB,
 which Create asks for. The dialog asks for the machines again when the first
 message goes from blank to typed (or past 16 KB) and back, so its note, the
 greyed machines and Automatic say what Create will do with the message as
-typed. If Create fails, the dialog stays open with the reason and the
-message kept. If the browser stops waiting first (Automatic or another
+typed. A host you picked stays picked: if that answer greys it out or leaves
+it out (the gateway didn't answer), Create waits and says why until you pick
+another, and each Create asks for the machines again, so it goes ahead once
+that host can take it. If Create fails, the dialog stays open with the
+reason and the message kept. If the browser stops waiting first (Automatic or another
 machine allows 90 s, for the gateway's key and machines), or its connection
 to Crow closes, it says the Manager may still start, so check the sidebar
 here and on your other machines before creating another. If Corveil doesn't
