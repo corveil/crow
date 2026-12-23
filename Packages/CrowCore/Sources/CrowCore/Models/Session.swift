@@ -281,6 +281,13 @@ public struct Session: Identifiable, Codable, Sendable {
     // exists as none.
     public let parentSessionID: UUID?
 
+    // The key `new-session` was called with (crow#1935): one per setup.sh
+    // attempt, so a repeat after a lost reply gets this session instead of a
+    // second one. Stored, so it also holds when crowd restarted in between.
+    // Set once at creation. Nil for every session created without one, for
+    // every row written before it existed, and for any read as a wrong type.
+    public let creationKey: UUID?
+
     // Whether crowd tells the parent about this child (crow#1831, the
     // `threads.children` trial): a child notice when its run ends, its PR
     // merges or closes, or it opens a question or an approval. Set once by
@@ -657,6 +664,7 @@ public struct Session: Identifiable, Codable, Sendable {
         lastSnoozeWakeAt: Date? = nil,
         lastSnoozeWakeReason: SnoozeWakeReason? = nil,
         parentSessionID: UUID? = nil,
+        creationKey: UUID? = nil,
         notifyParent: Bool? = nil,
         dispatchRunID: String? = nil,
         dispatchRequestedBy: String? = nil,
@@ -714,6 +722,7 @@ public struct Session: Identifiable, Codable, Sendable {
         self.lastSnoozeWakeAt = lastSnoozeWakeAt
         self.lastSnoozeWakeReason = lastSnoozeWakeReason
         self.parentSessionID = parentSessionID
+        self.creationKey = creationKey
         self.notifyParent = notifyParent
         self.dispatchRunID = dispatchRunID
         self.dispatchRequestedBy = dispatchRequestedBy
@@ -801,6 +810,8 @@ public struct Session: Identifiable, Codable, Sendable {
             .flatMap(SnoozeWakeReason.init(rawValue:))
         // Tolerant: absent or a wrong type reads as no parent (crow#1820).
         parentSessionID = (try? container.decodeIfPresent(UUID.self, forKey: .parentSessionID)) ?? nil
+        // Tolerant: absent or a wrong type reads as no key (crow#1935).
+        creationKey = (try? container.decodeIfPresent(UUID.self, forKey: .creationKey)) ?? nil
         // Tolerant: absent or a wrong type reads as no notices (crow#1831).
         notifyParent = (try? container.decodeIfPresent(Bool.self, forKey: .notifyParent)) ?? nil
         // Tolerant: absent or a wrong type reads as not dispatched (crow#1824).

@@ -57,6 +57,32 @@ struct RPCFallbackErrorTests {
         #expect(result["session_id"] == .string("abc"))
     }
 
+    /// crow#1935: a lost answer is told apart from a refusal, so only the
+    /// first is ever repeated.
+    @Test func aLostAnswerIsToldFromARefusal() throws {
+        func outcome(
+            _ socket: () throws -> JSONRPCResponse, _ http: () throws -> JSONRPCResponse = { throw HTTPJSONRPCError.timeout },
+            fallback: Bool = true
+        ) -> (any Error)? {
+            do { _ = try rpcTellingNoAnswer(socketSend: socket, httpSend: http, shouldFallback: { fallback }); return nil } catch { return error }
+        }
+        let refusal: () throws -> JSONRPCResponse = { .error(id: 1, code: -32000, message: "The SDK runtime is off") }
+        let closedEarly: () throws -> JSONRPCResponse = { try JSONDecoder().decode(JSONRPCResponse.self, from: Data()) }
+
+        #expect(outcome({ throw SocketError.timeout }) is RPCNoAnswerError)
+        #expect(outcome({ throw SocketError.readFailed(ECONNRESET) }) is RPCNoAnswerError)
+        #expect(outcome(closedEarly) is RPCNoAnswerError)
+        #expect(outcome(Self.refused, fallback: false) is RPCNoAnswerError)
+        // The observed failure: the socket refused, the HTTP request timed out.
+        let both = outcome(Self.refused, { throw HTTPJSONRPCError.connectionFailed("The request timed out.") })
+        #expect((both as? RPCNoAnswerError)?.message.contains("The request timed out.") == true)
+
+        #expect(outcome(refusal) is ValidationError)
+        #expect(outcome(Self.refused, refusal) is ValidationError)
+        #expect(outcome(Self.refused, { throw HTTPJSONRPCError.httpStatus(403) }) is ValidationError)
+        #expect(outcome({ .success(id: 1, result: [:]) }) == nil)
+    }
+
     /// `errorText` reads a `ValidationError`'s own message; its
     /// `localizedDescription` is Foundation's generic text.
     @Test func errorTextUsesValidationMessage() {

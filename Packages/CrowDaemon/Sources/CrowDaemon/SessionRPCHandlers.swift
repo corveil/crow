@@ -18,6 +18,25 @@ private func optionalUUIDParam(_ params: [String: JSONValue], _ key: String) thr
     return id
 }
 
+/// What `new-session` answers, for a session it just created or one an
+/// earlier call with the same `request_key` did (crow#1935).
+private func newSessionReply(_ session: Session) -> [String: JSONValue] {
+    var body: [String: JSONValue] = [
+        "session_id": .string(session.id.uuidString),
+        "name": .string(session.name),
+        "agent_kind": .string(session.agentKind.rawValue),
+        "agent_runtime": .string(session.agentRuntime.rawValue),
+    ]
+    if let autonomy = session.autonomy {
+        body["autonomy"] = .string(autonomy.rawValue)
+        // The mode's contract. crowd gives it to the session's agent
+        // itself once the agent is up (`deliverAutonomySeeds`), so a
+        // caller needn't pass it on.
+        body["seed"] = .string(autonomy.seed)
+    }
+    return body
+}
+
 /// Open Scratch items keyed by the Manager session they link. A done item is
 /// dropped so the header control disappears after "Mark Scratch Done". When
 /// several open items point at one session, the newest `updatedAt` wins; ties
@@ -99,6 +118,9 @@ func makeSessionHandlers(
             // The merge mode at creation (crow#1817): `send` or `stop`.
             // Absent: none of its own, so `SessionAutonomy.resolve` derives it.
             let autonomy = try parseAutonomyParam(params["autonomy"])
+            // One per caller's attempt (crow#1935): a repeat with the same key
+            // gets the session the first call created.
+            let requestKey = try optionalUUIDParam(params, "request_key")
             // Read once, off the main actor, as `list-sessions` does.
             let config = ConfigStore.loadConfig(devRoot: devRoot)
             let sdkRuntime = config?.sdkRuntime ?? SDKRuntimeSettings()
@@ -117,6 +139,13 @@ func makeSessionHandlers(
             let host = sdkRuntime.enabled && SDKRuntimeSettings.needsHostCheck(agent: agentKind)
                 ? await sdkHost() : nil
             return try await MainActor.run {
+                // Looked up in the same main-actor block that appends, so two
+                // calls with one key can't both create. The key alone
+                // decides: names aren't unique (crow#1935).
+                if let requestKey,
+                   let existing = appState.sessions.first(where: { $0.creationKey == requestKey }) {
+                    return newSessionReply(existing)
+                }
                 // Refused before anything is created: an explicit `sdk` the
                 // session can't run on never becomes a terminal session.
                 let runtime: AgentRuntime
@@ -130,23 +159,10 @@ func makeSessionHandlers(
                     of: caller, sessions: appState.sessions, config: config ?? AppConfig())
                 let session = Session(name: name, kind: .work, agentKind: agentKind,
                                       agentRuntime: runtime, isExplore: isExplore, autonomy: autonomy,
-                                      parentSessionID: parent)
+                                      parentSessionID: parent, creationKey: requestKey)
                 appState.sessions.append(session)
                 store.mutate { $0.sessions.append(session) }
-                var body: [String: JSONValue] = [
-                    "session_id": .string(session.id.uuidString),
-                    "name": .string(session.name),
-                    "agent_kind": .string(session.agentKind.rawValue),
-                    "agent_runtime": .string(session.agentRuntime.rawValue),
-                ]
-                if let autonomy {
-                    body["autonomy"] = .string(autonomy.rawValue)
-                    // The mode's contract. crowd gives it to the session's agent
-                    // itself once the agent is up (`deliverAutonomySeeds`), so a
-                    // caller needn't pass it on.
-                    body["seed"] = .string(autonomy.seed)
-                }
-                return body
+                return newSessionReply(session)
             }
         },
 

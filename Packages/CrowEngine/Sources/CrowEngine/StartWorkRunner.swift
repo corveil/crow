@@ -180,7 +180,8 @@ public struct StartWorkRunner: Sendable {
 
     public var scriptPath: String { "\(devRoot)/.claude/skills/crow-workspace/setup.sh" }
 
-    /// The known errors `start-work` retries, each at most once per run.
+    /// The known errors `start-work` or its `setup.sh` retries, each at most
+    /// once per run.
     public enum Retry: String, Sendable, CaseIterable {
         /// CROW-1218: `add-worktree` succeeded but `list-worktrees` was still
         /// empty at launch. Retried with `--session-id`.
@@ -191,6 +192,10 @@ public struct StartWorkRunner: Sendable {
         /// A session was created before a step that can pass on a second try
         /// (`set_ticket`, `add_worktree`, `new_terminal`, reading the runtime).
         case partialSession = "partial-session"
+        /// crow#1935: crowd didn't answer `new-session`. `setup.sh` retries it
+        /// itself, with the same request key, and reports it in its own
+        /// `retries`; the runner only passes the name on.
+        case newSessionReplyLost = "new-session-reply-lost"
     }
 
     /// The steps a partial session resumes from with `--session-id`.
@@ -454,6 +459,9 @@ public struct StartWorkRunner: Sendable {
                     "setup", "setup.sh printed no result (exit \(run.exitCode)): \(String(log.suffix(400)))",
                     sessionID: sessionID)
             }
+            for retry in Self.scriptRetries(result) where !retries.contains(retry) {
+                retries.append(retry)
+            }
             if result["status"]?.stringValue == "ok" {
                 var ok = result
                 ok["retries"] = .array(retries.map { .string($0.rawValue) })
@@ -531,6 +539,12 @@ public struct StartWorkRunner: Sendable {
             return object
         }
         return nil
+    }
+
+    /// The retries `setup.sh` made itself, from its result.
+    static func scriptRetries(_ result: [String: JSONValue]) -> [Retry] {
+        guard case .array(let names)? = result["retries"] else { return [] }
+        return names.compactMap { $0.stringValue.flatMap(Retry.init(rawValue:)) }
     }
 
     static func errorJSON(_ failure: StartWorkFailure, retries: [Retry]) -> [String: JSONValue] {

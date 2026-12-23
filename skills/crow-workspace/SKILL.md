@@ -863,6 +863,7 @@ If `setup.sh` returns a JSON error (`"status": "error"`):
 | `git_fetch` — git fetch failed | Check repo path exists and has remote configured |
 | `git_worktree_add` — worktree creation failed | Branch may exist; script auto-retries after cleanup |
 | `new_session` — crow new-session failed | Crow app may not be running. Inform user. |
+| `new_session` — `crow new-session got no answer` | crowd stopped answering, and the session may exist. With `partial.session_id`, re-run with `--session-id`. Otherwise do what `message` says once crowd answers: find the session with `crow find-session --request-key …`, or look for its name in `crow list-sessions` when crowd is older. Re-run without `--session-id` only when there is none, or you make a second session. |
 | `set_ticket` — crow set-ticket failed | Ticket metadata is required. Read `message` for the RPC error; retry with `--session-id` from `partial.session_id`. A ticket link is not a substitute — do not continue. |
 | `add_worktree` — crow add-worktree failed | Worktree registration is required for PR auto-link. Read `message` for the RPC error; retry with `--session-id`. A git checkout is not a substitute — do not continue into `new-terminal` / launch. |
 | `launch_agent` — no registered worktree | `crow list-worktrees` was empty. Call `crow add-worktree` (the first worktree is primary even without `--primary`) and re-run setup with `--session-id`. Do not launch. |
