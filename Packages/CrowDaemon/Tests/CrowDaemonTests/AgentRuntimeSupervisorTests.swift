@@ -2329,7 +2329,12 @@ struct AgentRuntimeSupervisorTests {
     func refusedReplacementFallsBackToTheTerminal() async throws {
         let noCodex: Result<AgentRuntimeSupervisor.Tools, AgentRuntimeError> = .failure(
             .refused("Codex (codex) was not found on the machine running crowd."))
-        for (agent, codex) in [(AgentKind.cursor, nil), (.codex, noCodex)] as [(AgentKind, Result<AgentRuntimeSupervisor.Tools, AgentRuntimeError>?)] {
+        // The last case's runner also speaks another protocol (review round 8):
+        // it is replaced for that, and the agent change still falls back.
+        let cases: [(AgentKind, Result<AgentRuntimeSupervisor.Tools, AgentRuntimeError>?, Int)] = [
+            (.cursor, nil, 1), (.codex, noCodex, 1), (.cursor, nil, 99),
+        ]
+        for (agent, codex, protocolVersion) in cases {
             let f = try Fixture()
             defer { f.cleanUp() }
             let session = f.sessions.add(kind: .manager, agent: agent)
@@ -2337,6 +2342,7 @@ struct AgentRuntimeSupervisorTests {
             let old = f.world.adopt(record, socket: f.directory.socketPath(session.id), recordPath: f.directory.recordPath(session.id))
             old.started = true
             old.turnRunning = true
+            old.protocolVersion = protocolVersion
             let supervisor = codexSupervisor(f, codex: codex)
             await supervisor.bootstrap()
             #expect(supervisor.runnerInfo(session: session.id).state == .replacing, "\(agent)")
@@ -2346,9 +2352,13 @@ struct AgentRuntimeSupervisorTests {
             #expect(await Self.eventually { f.sessions.read { $0.fallbacks } == [session.id] }, "\(agent)")
             #expect(f.sessions.read { $0.sessions[session.id]?.agentRuntime } == .terminal)
             #expect(f.world.read { $0.launches.isEmpty }, "no runner for an agent it can't start")
-            let notice = await f.stored(session.id).compactMap { $0.event.objectValue?["payload"]?.objectValue }
-                .first { $0["code"]?.stringValue == "runtime_fallback" }
-            #expect(notice?["text"]?.stringValue?.contains("agent changed") == true, "\(agent)")
+            // The notice is stored after the move: wait for it too (review round 8).
+            func notice() async -> String? {
+                await f.stored(session.id).compactMap { $0.event.objectValue?["payload"]?.objectValue }
+                    .first { $0["code"]?.stringValue == "runtime_fallback" }?["text"]?.stringValue
+            }
+            #expect(await Self.eventually { await notice() != nil }, "\(agent), protocol \(protocolVersion)")
+            #expect(await notice()?.contains("agent changed") == true, "\(agent)")
         }
     }
 
@@ -3194,9 +3204,14 @@ struct AgentRuntimeSupervisorTests {
         let atFallback = try #require(seen.lock.withLock { seen.value })
         #expect(atFallback.exited)
         #expect(atFallback.state == .stopped)
-        let notice = await f.stored(session.id).last { $0.event.objectValue?["type"]?.stringValue == "notice" }
-        let text = notice?.event.objectValue?["payload"]?.objectValue?["text"]?.stringValue ?? ""
-        #expect(text.contains("resumes the same conversation"))
+        // The notice is stored after the move: wait for it, not just the move
+        // (it lost that race in 2 of 16 runs, crow#1875 review round 8).
+        func notice() async -> String? {
+            await f.stored(session.id).compactMap { $0.event.objectValue?["payload"]?.objectValue }
+                .last { $0["code"]?.stringValue == "runtime_fallback" }?["text"]?.stringValue
+        }
+        #expect(await Self.eventually { await notice() != nil })
+        #expect(await notice()?.contains("resumes the same conversation") == true)
     }
 
     @Test("a runner's visible changes are announced; the flag-off reconciler waits on them")

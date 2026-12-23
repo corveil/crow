@@ -863,17 +863,21 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private func startNow(_ id: UUID) async throws -> AgentRunnerInfo {
         if let slot = slots[id] {
             switch slot.state {
-            case .running:
+            case .running, .replacing:
                 // A runner that outlived the session's agent change finishes
                 // its turn and goes; the next runner starts the agent the
-                // session runs now (crow#1875).
+                // session runs now, or the session goes to a terminal if the
+                // SDK runtime refuses it (crow#1875). One already being
+                // replaced (another protocol) only needs the second part.
                 if let why = Self.agentChange(slot.record, session: await sessions.session(id)) {
-                    log("agent runner for \(id.uuidString): \(why); replacing it once idle")
-                    replaceWhenIdle(slot)
+                    if slot.state == .running {
+                        log("agent runner for \(id.uuidString): \(why); replacing it once idle")
+                        replaceWhenIdle(slot)
+                    }
                     slot.replacesAnotherAgent = true
                 }
                 return info(slot)
-            case .starting, .reconnecting, .replacing:
+            case .starting, .reconnecting:
                 return info(slot)
             case .stopping, .stopped:
                 guard await waitExit(slot, timing.startWait) else {
@@ -1352,13 +1356,17 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         // Not recorded when the session runs another agent now
         // (`recordConversationID`, crow#1875).
         if let conversation = welcome.sdkSessionID { await noteConversation(slot, conversation) }
+        let agentChange = Self.agentChange(record, session: await sessions.session(id))
 
         if !Self.runnerProtocols.contains(welcome.protocolVersion) {
             // A runner from another crowd version: it finishes what it is
-            // doing, then a fresh runner resumes the conversation by id.
+            // doing, then a fresh runner resumes the conversation by id. One
+            // that also outlived the session's agent change falls back to the
+            // terminal when the new agent's is refused, as below.
             log("agent runner for \(id.uuidString) speaks protocol \(welcome.protocolVersion), "
                 + "not \(Self.runnerProtocols); replacing it once idle")
             replaceWhenIdle(slot)
+            slot.replacesAnotherAgent = agentChange != nil
             return slot
         }
         if !welcome.started {
@@ -1367,7 +1375,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             await stopRunner(slot, reason: "stopped")
             return nil
         }
-        if !welcome.closing, let why = Self.agentChange(record, session: await sessions.session(id)) {
+        if !welcome.closing, let why = agentChange {
             // The primary Manager's agent changed while this runner lived
             // (crow#1875): it finishes what it is doing, then a fresh runner
             // starts the agent the session runs now, with its own conversation.
