@@ -98,18 +98,6 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
     /// sees the call and cannot validate the posted verdict against this policy.
     /// The field configures a prompt, not a gate.
     public var reviewBlockingSeverities: [ReviewSeverity]?
-    /// Whether Crow caps the review rounds it starts by itself on a PR in this
-    /// workspace's repos (crow#1894). Off by default, also for a config that
-    /// already sets ``reviewRoundBudget``: the number is kept and takes effect when
-    /// this is turned on.
-    public var reviewRoundBudgetEnabled: Bool
-    /// How many review rounds Crow starts by itself on a PR in this
-    /// workspace's repos (crow#1885), when ``reviewRoundBudgetEnabled``. `nil` means Crow's default,
-    /// ``ReviewRoundBudget/standardBudget``. Resolved by repo slug, like
-    /// ``reviewBlockingSeverities``, into ``effectiveReviewRoundBudget``. Writes accept
-    /// ``ReviewRoundBudget/configurableRange`` only, and clearing removes the
-    /// key rather than storing null.
-    public var reviewRoundBudget: Int?
     /// Optional AI gateway. When set, `claude` launches into this workspace
     /// inherit `ANTHROPIC_BASE_URL`/`ANTHROPIC_CUSTOM_HEADERS` derived from it;
     /// when nil, those env vars are explicitly unset so a global `~/.zshrc`
@@ -195,13 +183,6 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         reviewBlockingSeverities ?? ReviewSeverity.defaultBlocking
     }
 
-    /// The review round budget in force for this workspace's PRs (crow#1885):
-    /// its own number, or Crow's default. Nil while
-    /// ``reviewRoundBudgetEnabled`` is off: no budget (crow#1894).
-    public var effectiveReviewRoundBudget: Int? {
-        reviewRoundBudgetEnabled ? reviewRoundBudget ?? ReviewRoundBudget.standardBudget : nil
-    }
-
     public init(
         id: UUID = UUID(),
         name: String,
@@ -219,8 +200,6 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         customInstructions: String? = nil,
         reviewInstructions: String? = nil,
         reviewBlockingSeverities: [ReviewSeverity]? = nil,
-        reviewRoundBudgetEnabled: Bool = false,
-        reviewRoundBudget: Int? = nil,
         taskProvider: String? = nil,
         jiraProjectKey: String? = nil,
         jiraJQL: String? = nil,
@@ -247,8 +226,6 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.customInstructions = customInstructions
         self.reviewInstructions = reviewInstructions
         self.reviewBlockingSeverities = reviewBlockingSeverities.map(ReviewSeverity.canonicalize)
-        self.reviewRoundBudgetEnabled = reviewRoundBudgetEnabled
-        self.reviewRoundBudget = reviewRoundBudget
         self.taskProvider = taskProvider
         self.jiraProjectKey = jiraProjectKey
         self.jiraJQL = jiraJQL
@@ -308,15 +285,6 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
                 })
             }
             .flatMap { $0.isEmpty ? nil : $0 }
-        // Absent in every config written before crow#1894: off, whatever
-        // number the workspace set. A wrong-typed value reads as off too.
-        reviewRoundBudgetEnabled =
-            (try? container.decodeIfPresent(Bool.self, forKey: .reviewRoundBudgetEnabled)) ?? false
-        // Absent in every config written before crow#1885: Crow's default
-        // budget. `try?` and the range check: a wrong-typed or out-of-range
-        // value (a hand edit) reads as unset rather than failing the whole
-        // config, the same reason `reviewBlockingSeverities` decodes leniently.
-        reviewRoundBudget = Self.decodeRoundBudget(container, .reviewRoundBudget)
         taskProvider = try container.decodeIfPresent(String.self, forKey: .taskProvider)
         // CROW-1068: the `corveil` task provider was removed with `CorveilTaskBackend`
         // (the Corveil Tasks API it wrapped was retired, corveil/corveil#2440). A
@@ -338,16 +306,6 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
             lenient: try? container.decodeIfPresent(String.self, forKey: .prUpdateStrategy))
     }
 
-    /// A round budget key, or nil when it is absent, not an integer, or
-    /// outside ``ReviewRoundBudget/configurableRange``.
-    private static func decodeRoundBudget(
-        _ container: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys
-    ) -> Int? {
-        guard let value = (try? container.decodeIfPresent(Int.self, forKey: key)) ?? nil,
-              ReviewRoundBudget.configurableRange.contains(value) else { return nil }
-        return value
-    }
-
     // `encode(to:)` is synthesized from this list, so a key missing here is a
     // key *deleted* from config.json on the next save — not merely one the app
     // ignores. That is how `sessionEnv` was being dropped (CROW-809).
@@ -355,7 +313,6 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         case id, name, provider, cli, host, alwaysInclude, autoReviewRepos, excludeReviewRepos, customInstructions
         case reviewInstructions, reviewBlockingSeverities, mergeWithoutReviewRepos, selfReviewRepos, crossModelReview
         case fullSendRepos, holdMergeForSelfReview
-        case reviewRoundBudgetEnabled, reviewRoundBudget
         case taskProvider, jiraProjectKey, jiraJQL, jiraSite, jiraStatusMap, sessionEnv, uploadSessionLogs, gateway
         case prUpdateStrategy
     }

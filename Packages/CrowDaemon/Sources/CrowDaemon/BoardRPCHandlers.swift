@@ -210,8 +210,8 @@ func makeBoardHandlers(
             // names a session that exists when the review is asked for.
             let caller = EngineMCPGuard.lineageCaller(origin: origin, params: params)
             // Who asked decides what the round may do (crow#1916): a work,
-            // review or job session's agent is not the operator, so the budget
-            // binds it and the growth baseline stays where it is.
+            // review or job session's agent is not the operator, so the
+            // growth stop's baseline stays where it is.
             let (parent, kickoffOrigin) = await MainActor.run {
                 (SessionLineage.parent(of: caller, sessions: appState.sessions, config: config),
                  ReviewKickoffOrigin.forCaller(caller, sessions: appState.sessions))
@@ -221,8 +221,8 @@ func makeBoardHandlers(
             let failure = KickoffFailureBox()
             // MCP `start_review` (CROW-1563): only a tracked GitHub pull
             // request, by its canonical URL. See `EngineMCPGuard.startReview`.
-            // An agent asking is not the operator: the review round budget
-            // binds it (crow#1816).
+            // An agent asking is not the operator, so the round leaves
+            // the growth stop's baseline alone (crow#1816).
             if let origin {
                 return try await EngineMCPGuard.startReview(
                     origin: origin, params: params, config: config, limiter: .shared,

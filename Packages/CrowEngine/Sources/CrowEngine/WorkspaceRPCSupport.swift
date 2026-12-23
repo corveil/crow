@@ -49,7 +49,6 @@ public enum WorkspaceRPC {
         "clear_always_include", "clear_auto_review_repos", "clear_exclude_review_repos",
         "clear_merge_without_review_repos", "clear_self_review_repos", "clear_full_send_repos", "clear_jira_status_map", "clear_session_env", "clear_review_blocking_severities",
         "clear_pr_update_strategy",
-        "review_round_budget_enabled", "review_round_budget", "clear_review_round_budget",
     ]
 
     /// Whether the params set or clear `self_review_repos` (crow#1916).
@@ -461,20 +460,6 @@ public enum WorkspaceRPC {
             workspace.prUpdateStrategy = strategy
         }
 
-        // The review round budget's switch (crow#1894), off by default. The
-        // number below is kept either way.
-        if let enabled = try patchBool(params, "review_round_budget_enabled") {
-            workspace.reviewRoundBudgetEnabled = enabled
-        }
-        // Review round budget (crow#1885). Clearing removes the key, so the
-        // workspace takes Crow's default again (3); a value outside 1…20 is an
-        // error, never stored.
-        if try flag(params, "clear_review_round_budget") { workspace.reviewRoundBudget = nil }
-        if let budget = try SettingsRPC.patchInt(
-            params, "review_round_budget", in: ReviewRoundBudget.configurableRange) {
-            workspace.reviewRoundBudget = budget
-        }
-
         try validateCoherence(workspace, params: params)
         return workspace != before
     }
@@ -584,12 +569,6 @@ public enum WorkspaceRPC {
         object["upload_session_logs"] = .bool(workspace.uploadSessionLogs)
         object["cross_model_review"] = .bool(workspace.crossModelReview)
         object["hold_merge_for_self_review"] = .bool(workspace.holdMergeForSelfReview)
-        // Review round budget (crow#1885): the stored value (null = Crow's
-        // default) and the budget in force, null while the switch is off
-        // (crow#1894).
-        object["review_round_budget_enabled"] = .bool(workspace.reviewRoundBudgetEnabled)
-        object["review_round_budget"] = workspace.reviewRoundBudget.map { .int($0) } ?? .null
-        object["review_round_budget_effective"] = workspace.effectiveReviewRoundBudget.map { .int($0) } ?? .null
         // The override only (CROW-1544): null means "follows the global
         // `auto_respond.pr_update_strategy`", which `automation get` reports.
         object["pr_update_strategy"] = workspace.prUpdateStrategy.map { .string($0.rawValue) } ?? .null

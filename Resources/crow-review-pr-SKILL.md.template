@@ -22,7 +22,7 @@ All `gh` and `git` commands require `dangerouslyDisableSandbox: true` because th
 
 - **PR reference** (required) — the first URL or number token in `$ARGUMENTS` (e.g. `2437` or `https://github.com/org/repo/pull/2437`). Every command below writes it as `$PR`; set `PR` to it in Step 0 and pass `"$PR"` to `gh`/`git`, never the raw `$ARGUMENTS`.
 - **`--no-post`** / **`--dry-run`** (optional) — render the review to stdout and **skip Step 5** (do not post). It is a person's choice: to review their own PR in a repo where self-review is off (GitHub rejects a verdict on your own PR), to iterate on this skill, or to read the findings before deciding to post. Never add it yourself to get past the **Self-review check** in Step 1. Sets `POST=false`; otherwise `POST=true`.
-- **`--round N/M`**, **`--diff D`**, **`--baseline L@R`**, **`--growth-stop`** (optional) — what Crow tells a review round about itself when it starts one (crow#1816). `--round 2/3` is round 2 of a budget of 3; `--round 2` is round 2 in a repo with no round budget. `--diff 190` is the PR's diff size now in changed lines. `--baseline 120@1` is the size the growth stop measures from, 120 lines in round 1. `--growth-stop` means the diff has grown past the stop since then. Crow measures and decides all of them; you only read them. See **Step 2b**.
+- **`--round N`**, **`--diff D`**, **`--baseline L@R`**, **`--growth-stop`** (optional) — what Crow tells a review round about itself when it starts one (crow#1816). `--round 2` is the PR's second round. `--diff 190` is the PR's diff size now in changed lines. `--baseline 120@1` is the size the growth stop measures from, 120 lines in round 1. `--growth-stop` means the diff has grown past the stop since then. Crow measures and decides all of them; you only read them. See **Step 2b**.
 
 ## Activation
 
@@ -41,7 +41,7 @@ Split `$ARGUMENTS` (see **Arguments** above) before running anything:
 
 - `PR` — the PR URL or number. Use `"$PR"` in every `gh`/`git` command below; a stray `--no-post` reaching `gh pr checkout` fails at the first command.
 - `POST` — `false` if `$ARGUMENTS` contains `--no-post` or `--dry-run`, otherwise `true`. Gates Step 5.
-- `ROUND` and `ROUND_BUDGET` — the two numbers of `--round N/M` (`--round 2/3` sets `ROUND=2`, `ROUND_BUDGET=3`). `--round 2`, with no `/M`, sets `ROUND=2` and `ROUND_BUDGET=none`: the PR's repo has no round budget. Without `--round`, set both to `n/a`.
+- `ROUND` — the number of `--round N`. Without `--round`, set it to `n/a`.
 - `DIFF` — the number after `--diff`, or `unknown` without it.
 - `BASELINE` — the text after `--baseline` exactly as given (`120@1`), or `none` without it.
 - `GROWTH_STOP` — `true` if `$ARGUMENTS` contains `--growth-stop`, otherwise `false`.
@@ -101,13 +101,9 @@ gh pr view "$PR" --json title,body,headRefName,baseRefName,additions,deletions,c
 
 Do **not** read the PR's earlier reviews yet. On a re-review you read them only after your fresh pass (see **Re-reviews** in Step 3), so they cannot anchor your findings.
 
-### Step 2b: Round budget and growth stop (crow#1816)
+### Step 2b: Growth stop (crow#1816)
 
-A workspace can turn on a round budget; it is off by default. With it off, `ROUND_BUDGET` is `none`: Crow starts a round for each new head however many there have been, and nothing below about a budget or a last round applies. Never supply a number of your own. The growth stop works either way.
-
-With it on, Crow starts at most **3** review rounds on a PR by itself, unless the workspace sets another number; `ROUND_BUDGET` is always the one in force. Past the budget it starts no automatic round (and refuses an agent's MCP `start_review`), says so once in a comment on the PR, and leaves `crow/review` unset: hitting the limit is never an approval. A round the operator starts by hand still runs, so `ROUND` can be larger than `ROUND_BUDGET`; review such a round as usual.
-
-Crow also measures the PR's diff each round, as lines added plus lines deleted against the merge-base with the base branch (what `git diff --shortstat "origin/<baseRefName>...HEAD"` counts), and keeps the size from the first round it measured as the baseline. A round the operator starts by hand, on the Crow that reviews the PR, replaces the baseline with its own size: starting it accepts the change as it is now, so that round never gets the growth stop. When the diff has grown more than **25%** and by at least **40** lines since then, the review loop is growing the change instead of closing it, and Crow passes `--growth-stop`. Don't measure or recompute any of it, and don't read sizes from the PR body: Crow's numbers are the ones that count.
+Crow measures the PR's diff each round, as lines added plus lines deleted against the merge-base with the base branch (what `git diff --shortstat "origin/<baseRefName>...HEAD"` counts), and keeps the size from the first round it measured as the baseline. A round the operator starts by hand, on the Crow that reviews the PR, replaces the baseline with its own size: starting it accepts the change as it is now, so that round never gets the growth stop. When the diff has grown more than **25%** and by at least **40** lines since then, the review loop is growing the change instead of closing it, and Crow passes `--growth-stop`. Don't measure or recompute any of it, and don't read sizes from the PR body: Crow's numbers are the ones that count.
 
 **Growth stop** (`GROWTH_STOP=true`):
 
@@ -120,8 +116,6 @@ Crow also measures the PR's diff each round, as lines added plus lines deleted a
 
 - `BASELINE` is `none`: Crow has no size to compare with. Write `Crow has no diff size for this PR, so the growth stop was not checked.`
 - `BASELINE`'s round is this round: this round's size is the baseline, because the operator started the round by hand or Crow measured this PR for the first time. Write `The growth stop measures from this round's size, so it was not checked this round.`
-
-**Last round.** When `ROUND_BUDGET` is a number, `ROUND` equals it and you request changes, say so in the body, above the recommendation: `This was round <ROUND> of <ROUND_BUDGET>: Crow will not review this PR again by itself. A person decides what happens next.`
 
 ### Step 3: Review the Code
 
@@ -498,15 +492,13 @@ If creating or adding the label fails for a reason other than the label already 
 
 Run this step after the review posts, whatever the verdict. `--no-post` / `--dry-run` skips it.
 
-The PR body keeps one line, starting `<!-- crow:review-line -->`, that says where the review loop stands: the reviewing agent, round N of M (just round N with no budget), the diff size, the baseline and the verdict. Write it with one Bash call, passing `--round` and `--baseline` exactly as Crow gave them to you (leave out a flag you weren't given), and the verdict as `--approve`, `--request-changes`, or `--growth-stop` when `GROWTH_STOP=true`:
+The PR body keeps one line, starting `<!-- crow:review-line -->`, that says where the review loop stands: the reviewing agent, round N, the diff size, the baseline and the verdict. Write it with one Bash call, passing `--round` and `--baseline` exactly as Crow gave them to you (leave out a flag you weren't given), and the verdict as `--approve`, `--request-changes`, or `--growth-stop` when `GROWTH_STOP=true`:
 
 ```bash
-crow review line --pr "$PR" --round <ROUND>/<ROUND_BUDGET> --baseline <BASELINE> --request-changes
+crow review line --pr "$PR" --round <ROUND> --baseline <BASELINE> --request-changes
 ```
 
-When `ROUND_BUDGET` is `none`, pass `--round <ROUND>` alone, without a `/`.
-
-It reads the PR, swaps that one line (or adds it at the end), and saves the body, changing nothing else. It measures the diff itself and takes the budget from `--round`. Never edit the PR body yourself.
+It reads the PR, swaps that one line (or adds it at the end), and saves the body, changing nothing else. It measures the diff itself. Never edit the PR body yourself.
 
 If `crow review line` fails (you may not be allowed to edit another person's PR), report it and stop. The review has posted either way, and Crow's round count and baseline don't depend on the line.
 

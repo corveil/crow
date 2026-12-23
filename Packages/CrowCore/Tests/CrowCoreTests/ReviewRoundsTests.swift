@@ -2,53 +2,12 @@ import Foundation
 import Testing
 @testable import CrowCore
 
-/// The pure rules of crow#1816: which agent reviews a PR, how many review
-/// rounds Crow starts on it by itself, and what it says when it stops.
-@Suite("Cross-model review and the review round budget")
-struct ReviewRoundBudgetTests {
+/// The pure rules of crow#1816: which agent reviews a PR, what a
+/// round is told about itself, and when a growing diff stops the loop.
+@Suite("Cross-model review and review rounds")
+struct ReviewRoundsTests {
 
-    // MARK: - Gate
-
-    /// Round 1 of a PR nobody has reviewed yet.
-    @Test func firstRoundStartsAsRoundOne() {
-        #expect(ReviewRoundBudget.gate(started: 0, origin: .requested) == .start(round: 1, budget: 3))
-    }
-
-    /// An automatic review (a requested review in an `autoReviewRepos` repo)
-    /// stops at the budget.
-    @Test func automaticReviewStopsAtTheBudget() {
-        #expect(ReviewRoundBudget.gate(started: 2, origin: .requested) == .start(round: 3, budget: 3))
-        #expect(ReviewRoundBudget.gate(started: 3, origin: .requested) == .spent(started: 3, budget: 3))
-        #expect(ReviewRoundBudget.gate(started: 4, origin: .requested) == .spent(started: 4, budget: 3))
-    }
-
-    /// A self-review (the viewer's own PR in a `selfReviewRepos` repo) stops
-    /// at the same budget.
-    @Test func selfReviewStopsAtTheBudget() {
-        #expect(ReviewRoundBudget.gate(started: 3, origin: .selfReview) == .spent(started: 3, budget: 3))
-    }
-
-    /// `crow start-review` by the operator still starts a round past the
-    /// budget, numbered past it.
-    @Test func operatorRoundRunsPastTheBudget() {
-        #expect(ReviewRoundBudget.gate(started: 3, origin: .operator) == .start(round: 4, budget: 3))
-        #expect(ReviewRoundBudget.gate(started: 9, origin: .operator) == .start(round: 10, budget: 3))
-    }
-
-    @Test func onlyTheOperatorIsNotBoundByTheBudget() {
-        #expect(ReviewKickoffOrigin.requested.isBoundByBudget)
-        #expect(ReviewKickoffOrigin.selfReview.isBoundByBudget)
-        #expect(ReviewKickoffOrigin.mcp.isBoundByBudget)
-        #expect(ReviewKickoffOrigin.agent.isBoundByBudget)
-        #expect(!ReviewKickoffOrigin.operator.isBoundByBudget)
-    }
-
-    /// An agent's MCP `start_review` is not the operator: the budget stops
-    /// it like an automatic round.
-    @Test func mcpRoundStopsAtTheBudget() {
-        #expect(ReviewRoundBudget.gate(started: 2, origin: .mcp) == .start(round: 3, budget: 3))
-        #expect(ReviewRoundBudget.gate(started: 3, origin: .mcp) == .spent(started: 3, budget: 3))
-    }
+    // MARK: - Who asked
 
     @Test func onlyTheOperatorResetsTheGrowthBaseline() {
         #expect(ReviewKickoffOrigin.operator.resetsGrowthBaseline)
@@ -73,47 +32,14 @@ struct ReviewRoundBudgetTests {
         }
     }
 
-    // MARK: - Held (the watcher's no-fetch skip)
-
-    @Test func heldOnlyOnceTheSpentBudgetWasAnnounced() {
-        // No ledger: nothing started, nothing held.
-        #expect(!ReviewRoundBudget.isHeld(ledger: nil))
-        // Spent but not yet announced: the kickoff must go through to say so.
-        #expect(!ReviewRoundBudget.isHeld(ledger: ReviewRoundLedger(started: 3)))
-        // Spent and announced for this budget: held.
-        #expect(ReviewRoundBudget.isHeld(ledger: ReviewRoundLedger(started: 3, spentNoticeBudget: 3)))
-        // An operator round past the budget keeps it held.
-        #expect(ReviewRoundBudget.isHeld(ledger: ReviewRoundLedger(started: 4, spentNoticeBudget: 3)))
-    }
-
-    /// A budget the workspace raises after the notice releases the hold: the
-    /// kickoff goes through to decide again.
-    @Test func aRaisedBudgetReleasesTheHold() {
-        let ledger = ReviewRoundLedger(started: 3, spentNoticeBudget: 3)
-        #expect(!ReviewRoundBudget.isHeld(ledger: ledger, budget: 4))
-    }
-
-    /// A notice that failed to post holds the PR until its retry time, then
-    /// lets the kickoff through to try again.
-    @Test func failedNoticeHoldsUntilItsRetry() {
-        let now = Date(timeIntervalSince1970: 1_000_000)
-        let spent = ReviewRoundLedger(started: 3)
-        #expect(ReviewRoundBudget.isHeld(
-            ledger: spent, noticeRetryAfter: now.addingTimeInterval(60), now: now))
-        #expect(!ReviewRoundBudget.isHeld(ledger: spent, noticeRetryAfter: now, now: now))
-        // A retry never holds a PR whose budget isn't spent.
-        #expect(!ReviewRoundBudget.isHeld(
-            ledger: ReviewRoundLedger(started: 2), noticeRetryAfter: now.addingTimeInterval(60), now: now))
-    }
-
     // MARK: - What Crow says
 
     @Test func roundArgumentsRenderWhatCrowKnows() {
         let full = ReviewRoundArguments(
-            round: 2, budget: 3, diffLines: 190, baseline: ReviewDiffBaseline(round: 1, lines: 120), growthStop: true)
-        #expect(full.rendered == "--round 2/3 --diff 190 --baseline 120@1 --growth-stop")
-        let bare = ReviewRoundArguments(round: 1, budget: 5, diffLines: nil, baseline: nil, growthStop: false)
-        #expect(bare.rendered == "--round 1/5")
+            round: 2, diffLines: 190, baseline: ReviewDiffBaseline(round: 1, lines: 120), growthStop: true)
+        #expect(full.rendered == "--round 2 --diff 190 --baseline 120@1 --growth-stop")
+        let bare = ReviewRoundArguments(round: 1, diffLines: nil, baseline: nil, growthStop: false)
+        #expect(bare.rendered == "--round 1")
     }
 
     // MARK: - The growth stop (crow#1816)
@@ -140,13 +66,13 @@ struct ReviewRoundBudgetTests {
     @Test func roundArgumentsFromTheLedgerTakeTheBaselineFromRoundOne() {
         let ledger = ReviewRoundLedger(started: 1, baseline: ReviewDiffBaseline(round: 1, lines: 120))
         for origin in [ReviewKickoffOrigin.requested, .selfReview, .mcp] {
-            let args = ReviewRoundArguments(round: 2, budget: 3, diffLines: 200, ledger: ledger, origin: origin)
+            let args = ReviewRoundArguments(round: 2, diffLines: 200, ledger: ledger, origin: origin)
             #expect(args.baseline == ReviewDiffBaseline(round: 1, lines: 120))
             #expect(args.growthStop)
             #expect(!args.replacesBaseline)
         }
         // No ledger yet: this round is the baseline, and nothing stops.
-        let first = ReviewRoundArguments(round: 1, budget: 3, diffLines: 200, ledger: nil, origin: .requested)
+        let first = ReviewRoundArguments(round: 1, diffLines: 200, ledger: nil, origin: .requested)
         #expect(first.baseline == ReviewDiffBaseline(round: 1, lines: 200))
         #expect(!first.growthStop)
         #expect(!first.replacesBaseline)
@@ -157,14 +83,14 @@ struct ReviewRoundBudgetTests {
     /// the ledger's.
     @Test func operatorRoundMeasuresFromItsOwnSize() {
         let ledger = ReviewRoundLedger(started: 3, baseline: ReviewDiffBaseline(round: 1, lines: 120))
-        let args = ReviewRoundArguments(round: 4, budget: 3, diffLines: 400, ledger: ledger, origin: .operator)
+        let args = ReviewRoundArguments(round: 4, diffLines: 400, ledger: ledger, origin: .operator)
         #expect(args.baseline == ReviewDiffBaseline(round: 4, lines: 400))
         #expect(!args.growthStop)
         #expect(args.replacesBaseline)
-        #expect(args.rendered == "--round 4/3 --diff 400 --baseline 400@4")
+        #expect(args.rendered == "--round 4 --diff 400 --baseline 400@4")
         // With no size from GitHub there is nothing to re-baseline at: the
         // ledger's stands, and with no size the stop can't fire either.
-        let unmeasured = ReviewRoundArguments(round: 4, budget: 3, diffLines: nil, ledger: ledger, origin: .operator)
+        let unmeasured = ReviewRoundArguments(round: 4, diffLines: nil, ledger: ledger, origin: .operator)
         #expect(unmeasured.baseline == ReviewDiffBaseline(round: 1, lines: 120))
         #expect(!unmeasured.growthStop)
         #expect(!unmeasured.replacesBaseline)
@@ -188,17 +114,17 @@ struct ReviewRoundBudgetTests {
         let stale = ReviewRoundLedger(
             started: 5, baseline: ReviewDiffBaseline(round: 1, lines: 120), updatedAt: earlier)
         let newest = ReviewRoundLedger(
-            started: 4, spentNoticeBudget: 3, baseline: ReviewDiffBaseline(round: 4, lines: 300), updatedAt: later)
+            started: 4, baseline: ReviewDiffBaseline(round: 4, lines: 300), updatedAt: later)
         let merged = ReviewRoundLedger(
-            started: 5, spentNoticeBudget: 3, baseline: ReviewDiffBaseline(round: 4, lines: 300), updatedAt: later)
+            started: 5, baseline: ReviewDiffBaseline(round: 4, lines: 300), updatedAt: later)
         #expect(stale.merging(newest) == merged)
         #expect(newest.merging(stale) == merged)
         // A copy with no date counts as the older; the newer fills in
         // nothing it lacks from it.
-        let undated = ReviewRoundLedger(started: 1, spentNoticeBudget: 5, baseline: ReviewDiffBaseline(round: 1, lines: 9))
+        let undated = ReviewRoundLedger(started: 1, baseline: ReviewDiffBaseline(round: 1, lines: 9))
         let dated = ReviewRoundLedger(started: 2, updatedAt: later)
         #expect(undated.merging(dated) == ReviewRoundLedger(
-            started: 2, spentNoticeBudget: 5, baseline: ReviewDiffBaseline(round: 1, lines: 9), updatedAt: later))
+            started: 2, baseline: ReviewDiffBaseline(round: 1, lines: 9), updatedAt: later))
     }
 
     /// The store's per-PR map keeps a PR for 90 days after Crow last wrote
@@ -214,20 +140,6 @@ struct ReviewRoundBudgetTests {
         ]
         #expect(Set(ReviewRoundLedger.pruned(map, now: now).keys) == ["recent", "edge", "undated"])
         #expect(ReviewRoundLedger.retention == 90 * day)
-    }
-
-    @Test func spentCommentSaysItIsNotAnApproval() {
-        let body = ReviewRoundBudget.spentComment(started: 3, budget: 3)
-        #expect(body.contains("budget spent"))
-        #expect(body.contains("3 review rounds"))
-        #expect(body.contains("**This is not an approval.**"))
-        #expect(body.contains("`crow/review`"))
-        // It names no label: Crow adds none.
-        #expect(!body.localizedCaseInsensitiveContains("label"))
-        #expect(body.contains("on their own Crow"))
-        #expect(!body.contains("crow start-review"), "agents read it (crow#1916)")
-        #expect(body.contains("the size the growth stop measures from"))
-        #expect(body.contains(ReviewRoundBudget.spentCommentMarker))
     }
 
     // MARK: - Cross-model choice
@@ -303,7 +215,7 @@ struct ReviewRoundBudgetTests {
     @Test func linkLedgerRoundTripsAndOlderLinksDecodeWithout() throws {
         let link = SessionLink(
             sessionID: UUID(), label: "PR #9", url: "https://github.com/acme/app/pull/9", linkType: .pr,
-            reviewRounds: ReviewRoundLedger(started: 2, spentNoticeBudget: nil))
+            reviewRounds: ReviewRoundLedger(started: 2))
         let decoded = try JSONDecoder().decode(SessionLink.self, from: JSONEncoder().encode(link))
         #expect(decoded.reviewRounds == ReviewRoundLedger(started: 2))
 
@@ -315,14 +227,35 @@ struct ReviewRoundBudgetTests {
     }
 
     /// A ledger written before the baseline and its date existed still
-    /// decodes.
-    @Test func ledgerWithoutABaselineDecodes() throws {
-        let legacy = #"{"started": 2, "spentNoticeBudget": 3}"#.data(using: .utf8)!
-        #expect(try JSONDecoder().decode(ReviewRoundLedger.self, from: legacy)
-            == ReviewRoundLedger(started: 2, spentNoticeBudget: 3))
+    /// decodes. So does one that still has crow#1917's removed
+    /// `spentNoticeBudget`: it keeps its count and baseline, and the next save
+    /// drops the key.
+    @Test func olderLedgersDecode() throws {
+        #expect(try JSONDecoder().decode(ReviewRoundLedger.self, from: Data(#"{"started": 2}"#.utf8))
+            == ReviewRoundLedger(started: 2))
+        let budgeted = #"{"started": 4, "spentNoticeBudget": 3, "baseline": {"round": 1, "lines": 120}}"#
+        let decoded = try JSONDecoder().decode(ReviewRoundLedger.self, from: Data(budgeted.utf8))
+        #expect(decoded == ReviewRoundLedger(started: 4, baseline: ReviewDiffBaseline(round: 1, lines: 120)))
+        #expect(!String(decoding: try JSONEncoder().encode(decoded), as: UTF8.self).contains("spentNotice"))
         let full = ReviewRoundLedger(
             started: 1, baseline: ReviewDiffBaseline(round: 1, lines: 120),
             updatedAt: Date(timeIntervalSince1970: 1_000_000))
         #expect(try JSONDecoder().decode(ReviewRoundLedger.self, from: JSONEncoder().encode(full)) == full)
+    }
+
+    /// crow#1917 removed the round budget (and crow#1914 its high-risk one). A
+    /// config that still sets the keys, to any value, loads with them ignored,
+    /// and the next save drops them.
+    @Test(arguments: ["2", "21", "true", "\"two\"", "null"])
+    func removedBudgetKeysAreIgnored(value: String) throws {
+        let json = """
+        {"workspaces": [{"id": "00000000-0000-0000-0000-000000000001", "name": "rm", "provider": "github", "cli": "gh",
+          "crossModelReview": true, "reviewRoundBudgetEnabled": \(value), "reviewRoundBudget": \(value),
+          "reviewHighRiskRoundBudget": \(value)}]}
+        """
+        let config = try JSONDecoder().decode(AppConfig.self, from: Data(json.utf8))
+        #expect(config.workspaces.map(\.name) == ["rm"])
+        #expect(config.workspaces[0].crossModelReview)
+        #expect(!String(decoding: try JSONEncoder().encode(config), as: UTF8.self).contains("RoundBudget"))
     }
 }

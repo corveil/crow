@@ -1436,17 +1436,6 @@ final class BackendsTests: XCTestCase {
         XCTAssertTrue(args.contains("additions,deletions"), args)
     }
 
-    /// The budget-spent notice goes to `gh` as direct argv.
-    func testGitHubCodeBackendCommentArgv() async throws {
-        let fake = FakeShellRunner()
-        fake.responses = [.success("")]
-        let backend = GitHubCodeBackend(shellRunner: fake)
-        let url = "https://github.com/a/b/pull/7"
-        try await backend.commentOnPR(prURL: url, body: "body with `code` and $(x)")
-        XCTAssertEqual(fake.calls.count, 1)
-        XCTAssertEqual(fake.calls[0].args, ["gh", "pr", "comment", url, "--body", "body with `code` and $(x)"])
-    }
-
     /// A dead review's `pending` turns to `error` (crow#1921), and only the
     /// viewer's own `pending`.
     func testGitHubCodeBackendFailPendingSelfReview() async throws {

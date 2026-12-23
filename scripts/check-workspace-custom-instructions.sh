@@ -337,8 +337,7 @@ for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.templa
     fi
 done
 
-# crow#1816: Crow starts a bounded number of review rounds per PR when its
-# workspace turns the budget on, and passes `--round N/M`, the diff size, the
+# crow#1816: Crow numbers a PR's review rounds and passes `--round N`, the diff size, the
 # growth stop's baseline and `--growth-stop`, all decided in crowd. The skill
 # owns the judgment half: obeying the growth stop (which never approves), and
 # saying when there is no baseline. The stop's text says a person decides and
@@ -350,8 +349,8 @@ done
 # shellcheck disable=SC2016  # the needles are literal, not expansion
 for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.template; do
     require "$f" \
-        "**\`--round N/M\`**, **\`--diff D\`**, **\`--baseline L@R\`**, **\`--growth-stop\`** (optional)" \
-        "### Step 2b: Round budget and growth stop (crow#1816)" \
+        "**\`--round N\`**, **\`--diff D\`**, **\`--baseline L@R\`**, **\`--growth-stop\`** (optional)" \
+        "### Step 2b: Growth stop (crow#1816)" \
         "Crow measures and decides all of them; you only read them." \
         "don't read sizes from the PR body" \
         "a growth stop is not an approval" \

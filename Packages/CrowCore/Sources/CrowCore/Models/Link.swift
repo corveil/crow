@@ -28,7 +28,7 @@ public struct SessionLink: Identifiable, Codable, Sendable {
     /// The review rounds Crow has started on this PR (crow#1816). Only ever
     /// set on a `.pr` link: the owning work session's and each review
     /// session's. Kept in `store.json`, like ``autoRebaseConflictHandoff``, so
-    /// a `crowd` restart can't reset the round budget. Optional so older
+    /// a `crowd` restart can't reset the count. Optional so older
     /// `store.json` files still decode.
     public var reviewRounds: ReviewRoundLedger?
     /// `secondary` for a page the session produced or pointed at (crow#1757).

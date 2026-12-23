@@ -12,28 +12,28 @@ struct ReviewLineTests {
 
     @Test func lineSaysAgentRoundDiffBaselineAndVerdict() {
         let line = ReviewLine.compose(
-            agent: "Codex", round: 2, budget: 3,
+            agent: "Codex", round: 2, 
             size: ReviewLine.DiffSize(files: 4, additions: 150, deletions: 40),
             baseline: ReviewDiffBaseline(round: 1, lines: 120), verdict: .requestChanges)
-        #expect(line == "<!-- crow:review-line --> **Crow review:** Codex · round 2 of 3 · diff 4 files, +150 −40 (round 1: 120 lines) · Request Changes")
+        #expect(line == "<!-- crow:review-line --> **Crow review:** Codex · round 2 · diff 4 files, +150 −40 (round 1: 120 lines) · Request Changes")
     }
 
     @Test func lineSaysWhatItDoesNotKnow() {
         let line = ReviewLine.compose(
-            agent: "Claude Code", round: nil, budget: 3, size: nil, baseline: nil, verdict: .growthStop)
+            agent: "Claude Code", round: nil, size: nil, baseline: nil, verdict: .growthStop)
         #expect(line == "<!-- crow:review-line --> **Crow review:** Claude Code · round n/a · diff size unknown (no baseline) · Request Changes (growth stop)")
     }
 
     /// An agent name can't break the line onto a second one.
     @Test func agentNameStaysOnOneLine() {
         let line = ReviewLine.compose(
-            agent: "Codex\nInjected", round: 1, budget: 3,
+            agent: "Codex\nInjected", round: 1, 
             size: ReviewLine.DiffSize(files: 1, additions: 1, deletions: 0),
             baseline: ReviewDiffBaseline(round: 1, lines: 1), verdict: .approve)
         #expect(!line.contains("\n"))
-        #expect(line.contains("Codex Injected · round 1 of 3 · diff 1 file, +1 −0"))
+        #expect(line.contains("Codex Injected · round 1 · diff 1 file, +1 −0"))
         let crlf = ReviewLine.compose(
-            agent: "Codex\r\nInjected", round: nil, budget: 3, size: nil, baseline: nil, verdict: .approve)
+            agent: "Codex\r\nInjected", round: nil, size: nil, baseline: nil, verdict: .approve)
         #expect(!crlf.utf8.contains(UInt8(ascii: "\n")) && !crlf.utf8.contains(UInt8(ascii: "\r")))
     }
 
@@ -83,10 +83,10 @@ struct ReviewLineTests {
         let scratch = try FakeGH(view: #"{"body":"Closes #9\n\n<!-- crow:review-line --> old","additions":150,"deletions":40,"changedFiles":4}"#)
         let target = try #require(ReviewBodyPost.Target(prURL: url))
         let updated = try ReviewLineUpdate.update(
-            target: target, round: 1, budget: 5, baseline: ReviewDiffBaseline(round: 1, lines: 190), verdict: .approve,
+            target: target, round: 1, baseline: ReviewDiffBaseline(round: 1, lines: 190), verdict: .approve,
             agent: "Codex", gh: scratch.gh, tmpParent: scratch.tmp)
         #expect(updated.changed)
-        #expect(updated.line.contains("round 1 of 5"))
+        #expect(updated.line.contains("round 1 ·"))
         #expect(scratch.saved == "Closes #9\n\n\(updated.line)")
         #expect(scratch.calls.first == "pr view \(url) --json body,additions,deletions,changedFiles")
         #expect(scratch.calls.last?.hasPrefix("pr edit \(url) --body-file ") == true)
@@ -94,32 +94,24 @@ struct ReviewLineTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.tmp).isEmpty)
     }
 
-    /// crow#1885: the `M` of `--round N/M` carries the workspace budget, so
-    /// the line uses it.
-    @Test func updateUsesTheBudgetCrowPassed() throws {
-        let scratch = try FakeGH(view: #"{"body":"Closes #9","additions":10,"deletions":2,"changedFiles":1}"#)
-        let target = try #require(ReviewBodyPost.Target(prURL: url))
+    /// A line from when rounds had a budget, "round N of M" (crow#1917), is
+    /// found and replaced like any other.
+    @Test func updateReplacesARoundNOfMLine() throws {
+        let old = "<!-- crow:review-line --> **Crow review:** Codex · round 2 of 3 · diff 1 file, +9 −2 (no baseline) · Request Changes"
+        let json = String(data: try JSONSerialization.data(withJSONObject: [
+            "body": "Closes #9\n\n\(old)\n\nTail", "additions": 10, "deletions": 2, "changedFiles": 1,
+        ]), encoding: .utf8)!
+        let scratch = try FakeGH(view: json)
         let updated = try ReviewLineUpdate.update(
-            target: target, round: 2, budget: 2, baseline: nil, verdict: .requestChanges,
+            target: try #require(ReviewBodyPost.Target(prURL: url)), round: 3, baseline: nil, verdict: .approve,
             agent: "Codex", gh: scratch.gh, tmpParent: scratch.tmp)
-        #expect(updated.line.contains("round 2 of 2"))
-    }
-
-    /// crow#1894: a repo with no round budget. The line says "round N", never
-    /// a guessed "of 3" or "of 5".
-    @Test func updateWithNoBudgetSaysOnlyTheRound() throws {
-        let scratch = try FakeGH(view: #"{"body":"Closes #9","additions":10,"deletions":2,"changedFiles":1}"#)
-        let target = try #require(ReviewBodyPost.Target(prURL: url))
-        let updated = try ReviewLineUpdate.update(
-            target: target, round: 6, baseline: nil, verdict: .approve,
-            agent: "Codex", gh: scratch.gh, tmpParent: scratch.tmp)
-        #expect(updated.line.contains("Codex · round 6 · diff 1 file"))
-        #expect(!updated.line.contains(" of "))
+        #expect(updated.line.contains("Codex · round 3 · diff 1 file"))
+        #expect(scratch.saved == "Closes #9\n\n\(updated.line)\n\nTail")
     }
 
     @Test func updateSavesNothingWhenTheLineIsAlreadyThere() throws {
         let line = ReviewLine.compose(
-            agent: "Codex", round: 2, budget: 3, size: ReviewLine.DiffSize(files: 4, additions: 150, deletions: 40),
+            agent: "Codex", round: 2, size: ReviewLine.DiffSize(files: 4, additions: 150, deletions: 40),
             baseline: ReviewDiffBaseline(round: 1, lines: 120), verdict: .approve)
         let body = "Closes #9\n\n\(line)"
         let json = String(data: try JSONSerialization.data(withJSONObject: [
@@ -127,7 +119,7 @@ struct ReviewLineTests {
         ]), encoding: .utf8)!
         let scratch = try FakeGH(view: json)
         let updated = try ReviewLineUpdate.update(
-            target: try #require(ReviewBodyPost.Target(prURL: url)), round: 2, budget: 3,
+            target: try #require(ReviewBodyPost.Target(prURL: url)), round: 2, 
             baseline: ReviewDiffBaseline(round: 1, lines: 120), verdict: .approve,
             agent: "Codex", gh: scratch.gh, tmpParent: scratch.tmp)
         #expect(!updated.changed)

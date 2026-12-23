@@ -250,7 +250,7 @@ struct PRRoundHistoryRecorderTests {
 
     // MARK: - Review rounds
 
-    /// The budget's ledger drops a PR after 90 days; its history doesn't.
+    /// The kickoff's ledger drops a PR after 90 days; its history doesn't.
     @Test func theHistoryOutlivesTheLedgersPrune() {
         let service = SessionService(store: JSONStore(directory: tempDir()), appState: AppState())
         let old = "https://github.com/acme/app/pull/1"
@@ -263,7 +263,7 @@ struct PRRoundHistoryRecorderTests {
         #expect(service.store.data.prRoundHistory?[old] == PRRoundHistory(reviewRounds: 3))
         #expect(service.store.data.prRoundHistory?[prURL] == PRRoundHistory(reviewRounds: 1))
 
-        // The budget starts over on it, as before; the history adds up.
+        // The ledger starts over on it, as before; the history adds up.
         service.review.recordReviewRoundStarted(prURL: old, round: 1, now: now)
         #expect(service.review.reviewRoundLedger(forPRURL: old)?.started == 1)
         #expect(service.store.data.prRoundHistory?[old]?.reviewRounds == 4)

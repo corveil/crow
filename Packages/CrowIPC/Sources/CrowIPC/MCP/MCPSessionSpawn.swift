@@ -189,10 +189,7 @@ extension MCPToolCatalog {
             /files suffix is dropped. Rate limited to 3 starts an hour per grant, \
             shared with every sessions:spawn tool. \
             Returns the review's session_id; if a review of that pull request is \
-            already open, that session's id. Bound by the pull request's review \
-            round budget when its workspace turns one on: past it, it starts \
-            nothing and is refused; only the operator's own crow start-review \
-            runs another round. runtime picks where the review agent \
+            already open, that session's id. runtime picks where the review agent \
             runs: terminal (a tmux pane) or sdk (Crow's SDK runtime, which loads \
             none of the pull request's own .claude/ config); omitted, the \
             operator's default for reviews applies.
