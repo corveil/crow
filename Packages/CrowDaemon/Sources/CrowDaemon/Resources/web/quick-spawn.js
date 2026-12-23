@@ -203,6 +203,19 @@ async function quickSpawnLoadRepos(workspace, gen) {
   quickSpawnRerender();
 }
 
+// An open draft whose workspaces, or whose workspace's repos, didn't load
+// tries again: when /rpc is back after a drop (onServerChanged, rpc.js) and
+// on the boards' 20 s poll (app.js). Otherwise a draft opened or reloaded
+// while crowd restarts stays disabled after it is back. A draft that loaded
+// is left as it is.
+function quickSpawnRetryFailedLoad() {
+  if (!quickSpawnOnDraft()) return;
+  const d = quickSpawnDraft;
+  if (d.loadError) { refreshQuickSpawnDraft(); return; }
+  const entry = d.workspace && !quickSpawnWorkspaceGone(d) ? d.repos[d.workspace.toLowerCase()] : null;
+  if (entry && entry.error) quickSpawnLoadRepos(d.workspace, quickSpawnLoadGen);
+}
+
 function quickSpawnOnDraft() {
   return typeof selectedBoard !== 'undefined' && selectedBoard === QUICK_SPAWN_BOARD;
 }
@@ -377,7 +390,9 @@ function quickSpawnUpdate(card) {
   const note = card.querySelector('.qs-note');
   let noteText = '';
   let noteAction = null;
-  if (d.loadError) noteText = d.loadError;
+  // A failed load is tried again once crowd is back, or now from the button.
+  const retry = ['Try again', () => quickSpawnRetryFailedLoad()];
+  if (d.loadError) { noteText = d.loadError; noteAction = retry; }
   else if (typeof sessionsLoaded !== 'undefined' && sessionsLoaded && !quickSpawnOffered()) {
     noteText = 'Starting a session from the sidebar is a trial that is off: turn on threads.quickSpawn '
       + '(crow flag on threads.quickSpawn, or Settings → Experimental → Trials).';
@@ -386,7 +401,7 @@ function quickSpawnUpdate(card) {
     noteAction = ['Open Settings → Workspaces', () => { if (window.openSettings) window.openSettings('workspaces'); }];
   } else if (wsGone) {
     noteText = d.workspace + ' is no longer a configured workspace. Pick a workspace.';
-  } else if (entry && entry.error) noteText = entry.error;
+  } else if (entry && entry.error) { noteText = entry.error; noteAction = retry; }
   else if (entry && !repos.length) {
     noteText = 'No repos are cloned in ' + d.workspace + (entry.path ? ' (' + entry.path + ')' : '')
       + '. Clone one there, or pick another workspace.';

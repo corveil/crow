@@ -301,6 +301,8 @@ function onServerChanged() {
     refreshLive();
     refreshBoard('tickets');
     refreshBoard('reviews');
+    // crow#1834: an open new-session draft whose load failed tries again.
+    if (typeof quickSpawnRetryFailedLoad === 'function') quickSpawnRetryFailedLoad();
     if (selectedId) refreshArtifacts(selectedId);
     refreshVersionUpdateBanner();
   }, 50);

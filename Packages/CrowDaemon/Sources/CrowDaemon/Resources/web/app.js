@@ -98,6 +98,8 @@ setInterval(() => {
   }
   // The Inbox follows list-sessions; only its waiting times move here.
   if (selectedBoard === 'inbox') tickInboxWaited();
+  // An open new-session draft whose load failed tries again (crow#1834).
+  if (typeof quickSpawnRetryFailedLoad === 'function') quickSpawnRetryFailedLoad();
 }, 20000);
 // Poll the selected session's images — new files aren't store-backed, so no
 // `changed` nudge fires for them; a light 5s scan makes drops appear live.

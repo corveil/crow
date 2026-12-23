@@ -47,6 +47,8 @@ const { loadClientSource } = require('./load-client');
 //     it, and a late answer clears the draft only when it holds that start;
 //   - an agent that didn't start is said, even when crowd's answer comes
 //     after the row settled on its session;
+//   - a draft whose workspaces or repos didn't load tries again when /rpc
+//     is back, on the 20 s poll, and from its Try again button;
 //   - in a session's composer, ⌘/Ctrl+Enter still queues.
 const epilogue = `
 ;globalThis.__t = {
@@ -69,6 +71,8 @@ const epilogue = `
   shown(list){ return quickSpawnShown(list); },
   slug(task){ return quickSpawnTaskSlug(task); },
   refreshSessions(){ return refreshSessions(); },
+  // /rpc dropping and opening again, as the socket's onclose and onopen report it.
+  reconnect(){ setWsConnected(false); setWsConnected(true); },
   opened: [],
   agentSends: [],
   stub(){
@@ -102,7 +106,9 @@ window.WebSocket = function () {
 };
 // Browsers have it; jsdom's context doesn't.
 window.TextEncoder = require('util').TextEncoder;
-window.setInterval = () => 0;
+// Kept, not run: a test runs the boards' 20 s poll itself.
+const intervals = [];
+window.setInterval = (fn, ms) => { intervals.push({ fn, ms }); return 0; };
 window.setTimeout = () => 0;
 window.clearTimeout = () => {};
 window.requestAnimationFrame = () => 0;
@@ -1133,6 +1139,75 @@ async function closeDialog() {
       !!modal() && /agent didn’t start/.test(modal().textContent) && modal().textContent.includes(warning));
     await closeModal();
     check('nothing but spawn-child was called', neverCalled());
+  }
+
+  console.log('\nA draft whose load failed tries again once crowd is back');
+  {
+    const note = () => board.querySelector('.qs-note');
+    const retryBtn = () => Array.from(note().querySelectorAll('button')).find((b) => b.textContent === 'Try again');
+    const sendBtn = () => board.querySelector('.qs-send');
+    const polls = intervals.filter((i) => i.ms === 20000);
+    const poll = async () => { for (const i of polls) i.fn(); await drain(); };
+    // /rpc drops and opens again; its deferred refresh runs at once here.
+    const reconnect = async () => {
+      window.setTimeout = (fn) => { fn(); return 0; };
+      try { T.reconnect(); } finally { window.setTimeout = () => 0; }
+      await drain();
+    };
+    const realWs = server['workspace-list'];
+    const realRepos = server['workspace-repos'];
+    const down = () => { throw new Error('rpc: socket closed before open'); };
+    // The draft opened (or #/new-session reloaded) while crowd restarts: it
+    // has loaded nothing yet.
+    const openWhileDown = async () => {
+      Object.assign(T.draft, { workspaces: null, workspace: null, repo: null, repos: {}, loadError: '', text: '' });
+      server['workspace-list'] = down;
+      plus().click();
+      await drain();
+    };
+    const recovered = () => !note().textContent && note().hidden && wsSel().value === 'Corveil'
+      && !wsSel().disabled && !repoSel().disabled && /widgets/.test(repoSel().textContent) && !sendBtn().disabled;
+    check('there is a 20 s boards poll to run', polls.length > 0);
+
+    await openWhileDown();
+    check('a failed load says so, offers Try again, and the draft is disabled',
+      /Could not load workspaces: rpc: socket closed before open/.test(note().textContent) && !!retryBtn()
+      && wsSel().disabled && /Loading…/.test(wsSel().textContent) && sendBtn().disabled);
+    calls.length = 0;
+    await poll();
+    check('a poll while crowd is down tries again and still says so',
+      called('workspace-list').length === 1 && /Could not load workspaces/.test(note().textContent));
+    server['workspace-list'] = realWs;
+    await reconnect();
+    check('when /rpc is back, the draft loads and can start', recovered());
+
+    await openWhileDown();
+    server['workspace-list'] = realWs;
+    await poll();
+    check('crowd back with no drop seen: the next poll loads it', recovered());
+
+    await openWhileDown();
+    server['workspace-list'] = realWs;
+    retryBtn().click();
+    await drain();
+    check('Try again loads it at once', recovered());
+
+    // The workspaces load, but the workspace's repos don't.
+    server['workspace-repos'] = down;
+    plus().click();
+    await drain();
+    check('a failed repo listing says so and offers Try again',
+      /Could not list the repos in Corveil/.test(note().textContent) && !!retryBtn() && repoSel().disabled);
+    server['workspace-repos'] = realRepos;
+    await reconnect();
+    check('when /rpc is back, the repos load', recovered());
+
+    calls.length = 0;
+    await poll();
+    await reconnect();
+    check('a draft that loaded is not loaded again by a poll or a reconnect',
+      !called('workspace-list').length && !called('workspace-repos').length);
+    check('nothing but reads was called', neverCalled() && !called('spawn-child').length);
   }
 
   console.log('\nIn a session\'s composer, ⌘/Ctrl+Enter still queues');
