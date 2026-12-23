@@ -95,11 +95,15 @@ case "$1" in
   list-links) f="$FIX/links-$3.json"; if [[ -f "$f" ]]; then cat "$f"; else echo '{"links":[]}'; fi ;;
   # crowd's CI queue controller (crow#1787): on only when the test says so.
   # FAKE_CROW_CI_QUEUE_ON_AFTER=N turns it on after N reads, as if the
-  # operator flipped the toggle while a watcher was running.
+  # operator flipped the toggle while a watcher was running. Reads are counted
+  # only then: the "one watcher per repo" tests run two queues at once, and
+  # their unlocked writes could leave a count that failed every later read.
   ci-queue)
-    calls=$(( $(cat "$FIX/ci-queue-calls" 2>/dev/null || echo 0) + 1 )); echo "$calls" > "$FIX/ci-queue-calls"
     on="${FAKE_CROW_CI_QUEUE_ON:-}"
-    if [[ -n "${FAKE_CROW_CI_QUEUE_ON_AFTER:-}" ]] && (( calls > FAKE_CROW_CI_QUEUE_ON_AFTER )); then on=1; fi
+    if [[ -n "${FAKE_CROW_CI_QUEUE_ON_AFTER:-}" ]]; then
+      calls=$(( $(cat "$FIX/ci-queue-calls" 2>/dev/null || echo 0) + 1 )); echo "$calls" > "$FIX/ci-queue-calls"
+      if (( calls > FAKE_CROW_CI_QUEUE_ON_AFTER )); then on=1; fi
+    fi
     if [[ -n "$on" ]]; then echo '{"enabled": true, "repos": []}'; else echo '{"enabled": false, "repos": []}'; fi ;;
   # The merge gate (crow#1817): $FIX/merge-gate-<number>.json when the test
   # wrote one, else a crowd without the verb.
