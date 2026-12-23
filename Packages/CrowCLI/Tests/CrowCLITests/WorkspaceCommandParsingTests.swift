@@ -10,9 +10,18 @@ import Testing
 @Test func workspaceGroupRoutesToSubcommands() throws {
     #expect(try Workspace.parseAsRoot(["list"]) is WorkspaceList)
     #expect(try Workspace.parseAsRoot(["get", "--workspace", "Acme"]) is WorkspaceGet)
+    #expect(try Workspace.parseAsRoot(["repos", "--workspace", "Acme"]) is WorkspaceRepos)
     #expect(try Workspace.parseAsRoot(["add", "--name", "Acme"]) is WorkspaceAdd)
     #expect(try Workspace.parseAsRoot(["edit", "--workspace", "Acme", "--jira-jql", "x"]) is WorkspaceEdit)
     #expect(try Workspace.parseAsRoot(["remove", "--workspace", "Acme"]) is WorkspaceRemove)
+}
+
+// MARK: - repos (crow#1834)
+
+@Test func workspaceReposRequiresAWorkspace() throws {
+    #expect(try WorkspaceRepos.parse(["--workspace", "Acme"]).workspace == "Acme")
+    #expect(throws: (any Error).self) { _ = try WorkspaceRepos.parse([]) }
+    #expect(throws: (any Error).self) { _ = try WorkspaceRepos.parse(["--workspace", "  "]) }
 }
 
 // MARK: - add

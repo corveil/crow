@@ -222,17 +222,39 @@ struct ChildSpawnTests {
     @Test func bothFirstMessagesCarryTheOnePRRule() {
         let task = ChildSpawn.taskPrompt(
             task: "Bump the SDK", parentName: "crow-1823", repo: "crow", worktreePath: "/dev/ws/crow-bump",
-            branch: "feature/bump", base: "main")
+            branch: "feature/bump", base: "main", canSpawnChildren: true)
         #expect(task.hasPrefix("Bump the SDK"))
         #expect(task.contains("crow-1823"))
         let pr = ChildSpawn.prPrompt(
             number: 7, title: "Fix it", url: "https://github.com/acme/widgets/pull/7", branch: "fix-it",
-            parentName: nil, repo: "widgets", worktreePath: "/dev/ws/widgets-pr-7-fix")
+            parentName: nil, repo: "widgets", worktreePath: "/dev/ws/widgets-pr-7-fix", canSpawnChildren: true)
         #expect(pr.hasPrefix("You own PR #7"))
         #expect(pr.contains("Keep it green and answer its reviews"))
         for prompt in [task, pr] {
             #expect(prompt.contains("One session, one PR."))
-            #expect(prompt.contains("crow spawn-child"))
+            #expect(prompt.contains("crow spawn-child --repo <repo>"))
+        }
+    }
+
+    /// Without `threads.children` a spawn with a parent is refused, so a
+    /// session let through on `threads.quickSpawn` alone (crow#1834) is never
+    /// told to start a child, or to turn a flag on for one.
+    @Test func withoutChildrenTheOnePRRuleHandsTheSecondPRToAPerson() {
+        let rule = ChildSpawn.onePRRule(repo: "widgets", canSpawnChildren: false)
+        #expect(rule.hasPrefix("One session, one PR."))
+        #expect(rule.contains("don't open it here. Don't start another session or turn on a trial flag"))
+        #expect(rule.contains("say in your final message what the other change is and why"))
+        #expect(!rule.contains("spawn-child"))
+        #expect(!rule.contains("crow flag on"))
+        let task = ChildSpawn.taskPrompt(
+            task: "Bump the SDK", parentName: nil, repo: "widgets", worktreePath: "/dev/ws/widgets-bump",
+            branch: "feature/bump", base: "main", canSpawnChildren: false)
+        let pr = ChildSpawn.prPrompt(
+            number: 7, title: "Fix it", url: "https://github.com/acme/widgets/pull/7", branch: "fix-it",
+            parentName: nil, repo: "widgets", worktreePath: "/dev/ws/widgets-pr-7-fix", canSpawnChildren: false)
+        for prompt in [task, pr] {
+            #expect(prompt.hasSuffix(rule))
+            #expect(!prompt.contains("crow spawn-child --"))
         }
     }
 
@@ -242,7 +264,7 @@ struct ChildSpawnTests {
     @Test func aTaskChildIsToldItsPRBodyMustCarryTheBriefAndTheVerification() {
         let task = ChildSpawn.taskPrompt(
             task: "Bump the SDK", parentName: nil, repo: "crow", worktreePath: "/dev/ws/crow-bump",
-            branch: "feature/bump", base: "main")
+            branch: "feature/bump", base: "main", canSpawnChildren: true)
         #expect(task.contains(ChildSpawn.prBodyRule))
         #expect(task.contains("give the brief above"))
         #expect(task.contains("how you verified the change"))

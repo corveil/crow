@@ -1,5 +1,6 @@
 import CrowCore
 import CrowEngine
+import CrowGit
 import CrowIPC
 import CrowPersistence
 import Foundation
@@ -37,6 +38,19 @@ func makeWorkspaceHandlers(
                 let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
                 let index = try WorkspaceRPC.resolveIndex(ref, in: config)
                 return ["workspace": WorkspaceRPC.workspaceJSON(config.workspaces[index])]
+            }
+        },
+        // The repos cloned directly in one workspace's folder (crow#1834):
+        // the web sidebar's new-session draft picks its repo from these, and
+        // `spawn-child` takes any of them. Worktrees are not listed, so a repo
+        // `spawn-child` finds only through a worktree here (its clone lives
+        // elsewhere) isn't either.
+        "workspace-repos": { params in
+            try await mapRPCError {
+                let ref = try workspaceRefParam(params)
+                let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
+                let workspace = config.workspaces[try WorkspaceRPC.resolveIndex(ref, in: config)]
+                return WorkspaceRPC.reposJSON(workspace, devRoot: devRoot)
             }
         },
         "workspace-add": { params in
@@ -280,6 +294,24 @@ private func workspaceReferenceDenial(
         parts.append("\(references.jobs) job\(references.jobs == 1 ? "" : "s")")
     }
     return "\(verb) '\(name)' orphans \(parts.joined(separator: " and ")). Re-run with force to proceed anyway."
+}
+
+extension WorkspaceRPC {
+    /// `workspace-repos`' answer (crow#1834): the workspace, its folder, and
+    /// the repos cloned directly in it (``GitManager/repos(inWorkspaceFolder:workspace:provider:cli:host:)``),
+    /// each as `{name, path}`, sorted by name.
+    static func reposJSON(_ workspace: WorkspaceInfo, devRoot: String) -> [String: JSONValue] {
+        let folder = (devRoot as NSString).appendingPathComponent(workspace.name)
+        let repos = GitManager.repos(
+            inWorkspaceFolder: folder, workspace: workspace.name, provider: workspace.provider,
+            cli: workspace.cli, host: workspace.host)
+        return [
+            "workspace": .string(workspace.name),
+            "workspace_id": .string(workspace.id.uuidString),
+            "path": .string(folder),
+            "repos": .array(repos.map { .object(["name": .string($0.name), "path": .string($0.path)]) }),
+        ]
+    }
 }
 
 /// Refuse a `self_review_repos` change from a work, review or job session

@@ -21,12 +21,13 @@
 //                                          subagent's task tool call)
 //   #/tickets  #/reviews  #/scorecard  #/scratch  #/inbox
 //   #/dispatch-log  (the locked primary Manager's view, crow#1805)
+//   #/new-session   (the new-session draft, crow#1834)
 //   #/settings/:tab
 //
 // Only the addressable view lives in the URL — scroll position, open menus,
 // selection mode and board filters stay out of it on purpose.
 // ---------------------------------------------------------------------------
-const ROUTE_BOARDS = ['tickets', 'reviews', 'scorecard', 'scratch', 'inbox', 'dispatch-log'];
+const ROUTE_BOARDS = ['tickets', 'reviews', 'scorecard', 'scratch', 'inbox', 'dispatch-log', 'new-session'];
 // Mirrors TABS in settings.js. An unknown tab degrades to 'general' rather than
 // 404ing, so a link from an older/newer build still opens Settings.
 const ROUTE_SETTINGS_TABS = [

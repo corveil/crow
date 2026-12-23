@@ -55,7 +55,13 @@ public struct ChildSpawnIO: Sendable {
     /// The real IO: `git` and `gh` (direct argv), and the workspace folders.
     public static func live() -> ChildSpawnIO {
         ChildSpawnIO(
-            git: { args, cwd in await StartWorkProcess.output(["git"] + args, cwd: cwd) },
+            // No terminal prompts, as SharedJobStore's git. A fetch is killed,
+            // with the `ssh` it started, when its task is cancelled:
+            // ChildSpawnFetchGate cancels one that runs past its limit.
+            git: { args, cwd in
+                await StartWorkProcess.output(
+                    ["git"] + args, env: ["GIT_TERMINAL_PROMPT": "0"], cwd: cwd, killOnCancel: args.first == "fetch")
+            },
             fetchPR: { slug, number in
                 let result = await StartWorkProcess.output(
                     ["gh", "pr", "view", String(number), "--repo", slug, "--json",
@@ -171,12 +177,18 @@ public struct ChildSpawnRunner: Sendable {
     public let config: AppConfig
     public let io: ChildSpawnIO
     let claims: StartWorkClaims
+    /// Fetches in one clone, one at a time (crow#1834).
+    let fetchGate: ChildSpawnFetchGate
 
-    public init(devRoot: String, config: AppConfig, io: ChildSpawnIO, claims: StartWorkClaims = .shared) {
+    public init(
+        devRoot: String, config: AppConfig, io: ChildSpawnIO, claims: StartWorkClaims = .shared,
+        fetchGate: ChildSpawnFetchGate = .shared
+    ) {
         self.devRoot = devRoot.hasSuffix("/") ? String(devRoot.dropLast()) : devRoot
         self.config = config
         self.io = io
         self.claims = claims
+        self.fetchGate = fetchGate
     }
 
     // MARK: Run
@@ -280,7 +292,7 @@ public struct ChildSpawnRunner: Sendable {
     // MARK: Plan
 
     public func prepare(_ request: ChildSpawnRequest, snapshot: ChildSpawnSnapshot) async throws -> ChildSpawnPlan {
-        guard ExperimentFlags.isOn(.threadsChildren, in: config) else { throw ChildSpawnRefusal.flagOff }
+        if let refusal = ChildSpawn.flagRefusal(request, config: config) { throw refusal }
 
         var parent: Session?
         if let id = request.parentSessionID {
@@ -407,7 +419,7 @@ public struct ChildSpawnRunner: Sendable {
                     + "Clone it there first, or name the workspace that has it with --workspace.")
         }
 
-        if case .failure(let error) = await io.git(["fetch", "origin"], clone.path) {
+        if case .failure(let error) = await fetchGate.fetch(["fetch", "origin"], in: clone.path, git: io.git) {
             throw ChildSpawnRefusal("git", "git fetch origin failed in \(clone.path): \(error.description)")
         }
         let base = try await baseBranch(request.baseBranch, clone: clone.path)
@@ -442,7 +454,8 @@ public struct ChildSpawnRunner: Sendable {
             sessionName: request.name ?? chosen.directory, checkout: .newBranch(base: base), pr: nil,
             prompt: ChildSpawn.taskPrompt(
                 task: task, parentName: parent?.name, repo: clone.name, worktreePath: chosen.path,
-                branch: chosen.branch, base: base),
+                branch: chosen.branch, base: base,
+                canSpawnChildren: ExperimentFlags.isOn(.threadsChildren, in: config)),
             permissionMode: ChildSpawn.permissionMode(parent: parent, config: config),
             model: options.model, effort: options.effort)
     }
@@ -545,7 +558,8 @@ public struct ChildSpawnRunner: Sendable {
                 sessionName: sessionName, checkout: checkout, pr: resolvedPR,
                 prompt: ChildSpawn.prPrompt(
                     number: pr.number, title: pr.title, url: canonical, branch: pr.headRefName,
-                    parentName: parent?.name, repo: clone.name, worktreePath: path),
+                    parentName: parent?.name, repo: clone.name, worktreePath: path,
+                    canSpawnChildren: ExperimentFlags.isOn(.threadsChildren, in: config)),
                 permissionMode: ChildSpawn.permissionMode(parent: parent, config: config),
                 model: options.model, effort: options.effort)
         }
@@ -589,7 +603,8 @@ public struct ChildSpawnRunner: Sendable {
         }
         var keepClaim = false
         defer { if !keepClaim { claims.release(path) } }
-        if case .failure(let error) = await io.git(["fetch", "origin", pr.headRefName], clone.path) {
+        if case .failure(let error) = await fetchGate.fetch(
+            ["fetch", "origin", pr.headRefName], in: clone.path, git: io.git) {
             throw ChildSpawnRefusal(
                 "git", "git fetch origin \(pr.headRefName) failed in \(clone.path): \(error.description)")
         }

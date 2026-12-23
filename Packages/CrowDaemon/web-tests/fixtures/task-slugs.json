@@ -1,0 +1,89 @@
+{
+  "_comment": "crow#1834: prompts and the slug crowd names a spawned session with ({repo}-{slug}). ChildSpawn.taskSlug (Swift, ChildSpawnRunnerTests) and quickSpawnTaskSlug (quick-spawn.js, quick-spawn.test.js) are both checked against this file, so the draft's port can't drift from crowd's rule.",
+  "cases": [
+    {
+      "task": "Fix the font on the login page",
+      "slug": "fix-font-login-page"
+    },
+    {
+      "task": "Add a dark mode toggle",
+      "slug": "add-dark-mode-toggle"
+    },
+    {
+      "task": "Tidy the README",
+      "slug": "tidy-readme"
+    },
+    {
+      "task": "Don’t crash when the upload is empty",
+      "slug": "dont-crash-upload-empty"
+    },
+    {
+      "task": "Café crème: résumé parsing",
+      "slug": "cafe-creme-resume-parsing"
+    },
+    {
+      "task": "Ｆｕｌｌｗｉｄｔｈ ＡＢＣ fix",
+      "slug": "fullwidth-abc-fix"
+    },
+    {
+      "task": "Bump eslint to 9.12",
+      "slug": "bump-eslint-9-12"
+    },
+    {
+      "task": "Rename the bucket\n\nAnd update the docs",
+      "slug": "rename-bucket-update-docs"
+    },
+    {
+      "task": "[via MCP: crow] Split the settings migration",
+      "slug": "split-settings-migration"
+    },
+    {
+      "task": "the a an",
+      "slug": "task"
+    },
+    {
+      "task": "日本語のタイトル",
+      "slug": "task"
+    },
+    {
+      "task": "Supercalifragilisticexpialidocious antidisestablishmentarianism words here",
+      "slug": "supercalifragilisticexpialidocious"
+    },
+    {
+      "task": "Pneumonoultramicroscopicsilicovolcanoconiosis-x",
+      "slug": "pneumonoultramicroscopicsilicovolcanocon"
+    },
+    {
+      "task": "  Wire up   the uploader  ",
+      "slug": "wire-up-uploader"
+    },
+    {
+      "task": "Don't use `eval` in the parser",
+      "slug": "dont-use-eval-parser"
+    },
+    {
+      "task": "Straße fix for the GROSSE ẞ case",
+      "slug": "strasse-fix-grosse-ss"
+    },
+    {
+      "task": "Foo™ and mc² by ½ ① step",
+      "slug": "foo-mc-step"
+    },
+    {
+      "task": "ﬁx the ﬂow ﬆate",
+      "slug": "fix-flow-state"
+    },
+    {
+      "task": "Smørrebrød and łódź",
+      "slug": "sm-rrebr-d-odz"
+    },
+    {
+      "task": "ıdle check",
+      "slug": "dle-check"
+    },
+    {
+      "task": "𝐁old math letters",
+      "slug": "old-math-letters"
+    }
+  ]
+}

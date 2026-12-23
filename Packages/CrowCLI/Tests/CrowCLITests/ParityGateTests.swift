@@ -341,6 +341,10 @@ struct ParityGateTests {
         // a read — but `corveil-list-orgs` is neither `list-`-prefixed nor
         // `-list`-suffixed, so the heuristic presumes a write (CROW-1121).
         "corveil-list-orgs",
+        // `workspace-repos` lists the repos cloned in one workspace — a read,
+        // no mutation — named after its CLI path `crow workspace repos`, so
+        // the heuristic presumes a write (crow#1834).
+        "workspace-repos",
         // `corveil-detect-gateways` reports manual x-citadel-api-key gateways — a
         // read of config, no mutation — but `detect-` isn't `get-`/`list-` shaped,
         // so the heuristic presumes a write (CROW-1126).

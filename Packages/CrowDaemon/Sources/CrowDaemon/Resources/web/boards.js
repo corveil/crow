@@ -36,6 +36,8 @@ function selectBoard(key) {
 async function refreshBoard(key) {
   // The Inbox reads each waiting session's requests itself (inbox.js).
   if (key === 'inbox') { refreshInbox(); return; }
+  // The new-session draft loads its workspaces and repos (quick-spawn.js).
+  if (key === 'new-session') { refreshQuickSpawnDraft(); return; }
   const method = key === 'tickets' ? 'list-tickets'
     : key === 'reviews' ? 'list-reviews'
     : key === 'scratch' ? 'todo-list'
@@ -67,6 +69,8 @@ function renderBoard() {
   // The Inbox keeps its cards across renders, so a half-typed answer
   // survives a poll (inbox.js).
   if (selectedBoard === 'inbox') { renderInboxBoard(root); return; }
+  // So does the new-session draft, so a poll never drops what is typed.
+  if (selectedBoard === 'new-session') { renderQuickSpawnDraft(root); return; }
   root.innerHTML = '';
   if (selectedBoard === 'tickets') renderTicketBoard(root);
   else if (selectedBoard === 'reviews') renderReviewBoard(root);

@@ -1537,7 +1537,9 @@ import CrowPersistence
         defer { try? FileManager.default.removeItem(atPath: devRoot) }
         try ConfigStore.saveConfig(AppConfig(), devRoot: devRoot)
 
-        for method in ["workspace-list", "workspace-get", "workspace-add",
+        // `workspace-repos` (crow#1834) too: the web sidebar's new-session
+        // draft, used from a phone, picks its repo from it.
+        for method in ["workspace-list", "workspace-get", "workspace-repos", "workspace-add",
                        "workspace-edit", "workspace-remove"] {
             let req = JSONRPCRequest(id: 1, method: method, params: [
                 "workspace": .string("Acme"), "name": .string("Acme"),
