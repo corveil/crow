@@ -56,8 +56,9 @@ public struct StartWorkIO: Sendable {
     public var signedInLogin: @Sendable (_ code: StartWorkCodeRepo) async -> String?
     /// The repo's default branch (`defaultBranchRef`); nil when unreadable.
     public var defaultBranch: @Sendable (_ code: StartWorkCodeRepo) async -> String?
-    /// Open PRs (MRs) the search term finds, newest first.
-    public var openPRs: @Sendable (_ code: StartWorkCodeRepo, _ search: String) async -> Result<[StartWorkPR], StartWorkIOError>
+    /// Open PRs (MRs) that may be the ticket's: those its number or key finds,
+    /// and those that close it. ``StartWork/selectPR(_:ticketToken:)`` decides.
+    public var openPRs: @Sendable (_ code: StartWorkCodeRepo, _ ticket: StartWorkTicket) async -> Result<[StartWorkPR], StartWorkIOError>
     /// A PR's title, body and author, with its comments and reviews when asked.
     public var fetchPR: @Sendable (_ code: StartWorkCodeRepo, _ number: Int, _ comments: Bool) async -> Result<StartWorkIssue, StartWorkIOError>
     /// The main clones a workspace folder leads to, in it or through its
@@ -79,7 +80,7 @@ public struct StartWorkIO: Sendable {
         fetchIssue: @escaping @Sendable (StartWorkTicket, Bool) async -> Result<StartWorkIssue, StartWorkIOError>,
         signedInLogin: @escaping @Sendable (StartWorkCodeRepo) async -> String?,
         defaultBranch: @escaping @Sendable (StartWorkCodeRepo) async -> String?,
-        openPRs: @escaping @Sendable (StartWorkCodeRepo, String) async -> Result<[StartWorkPR], StartWorkIOError>,
+        openPRs: @escaping @Sendable (StartWorkCodeRepo, StartWorkTicket) async -> Result<[StartWorkPR], StartWorkIOError>,
         fetchPR: @escaping @Sendable (StartWorkCodeRepo, Int, Bool) async -> Result<StartWorkIssue, StartWorkIOError>,
         listClones: @escaping @Sendable (String) -> [StartWorkClone],
         readFile: @escaping @Sendable (String) -> String?,
@@ -296,7 +297,7 @@ public struct StartWorkRunner: Sendable {
         let base = baseBranch.flatMap { Self.isSafeRef($0) ? $0 : nil } ?? "main"
 
         let found: [StartWorkPR]
-        switch await io.openPRs(code, ticket.jiraKey ?? String(ticket.number)) {
+        switch await io.openPRs(code, ticket) {
         case .success(let prs): found = prs
         case .failure(let error):
             throw StartWorkFailure(

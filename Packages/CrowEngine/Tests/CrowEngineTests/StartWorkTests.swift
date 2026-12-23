@@ -232,8 +232,31 @@ struct StartWorkTests {
         #expect(StartWork.selectPR(prs, ticketToken: "1803")?.number == 2)
     }
 
-    @Test func oneFoundPRIsUsedEvenWithoutTheNumber() {
-        #expect(StartWork.selectPR([pr(9, "feature/something")], ticketToken: "1803")?.number == 9)
+    @Test func aLonePRThatOnlyMentionsTheTicketIsNotUsed() {
+        // corveil/crow#1935 started on PR #1907 (its text says "1935 tests").
+        #expect(StartWork.selectPR([pr(1907, "feature/crow-1832-pick-session-machine")], ticketToken: "1935") == nil)
+        // A PR that says "follow-up filed as #1183".
+        #expect(StartWork.selectPR([pr(1184, "tanzaterra-1077-toilet-clog-scenarios")], ticketToken: "1183") == nil)
+        #expect(StartWork.selectPR([pr(9, "feature/max-12-x")], ticketToken: "maxx-6859") == nil)
+    }
+
+    @Test func aPRThatClosesTheTicketIsUsedWhateverItsBranch() {
+        var closing = pr(9, "feature/something")
+        closing.closesTicket = true
+        #expect(StartWork.selectPR([closing], ticketToken: "1803")?.number == 9)
+        // It beats a branch that only holds the number; doing both beats it.
+        #expect(StartWork.selectPR([pr(1, "deps/foo-1803.0"), closing], ticketToken: "1803")?.number == 9)
+        var both = pr(10, "feature/crow-1803-x")
+        both.closesTicket = true
+        #expect(StartWork.selectPR([closing, both], ticketToken: "1803")?.number == 10)
+    }
+
+    @Test func aForksPRIsNotUsed() {
+        var fork = pr(9, "main")
+        fork.closesTicket = true
+        fork.isFromFork = true
+        #expect(StartWork.selectPR([fork], ticketToken: "1803") == nil)
+        #expect(StartWork.selectPR([fork, pr(2, "fix-1803")], ticketToken: "1803")?.number == 2)
     }
 
     @Test func severalPRsNoneNamingTheIssueMeansNewBranch() {

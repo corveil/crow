@@ -273,28 +273,47 @@ public struct StartWorkPR: Equatable, Sendable {
     public var title: String
     public var headRefName: String
     public var url: String
+    /// The code host says merging it closes this ticket, matched on repo and
+    /// number (``StartWorkPRSearch``). A mention in its text doesn't count.
+    public var closesTicket: Bool
+    /// Its branch is in another repo (a fork), so `origin` doesn't have it.
+    public var isFromFork: Bool
 
-    public init(number: Int, title: String, headRefName: String, url: String) {
+    public init(
+        number: Int, title: String, headRefName: String, url: String,
+        closesTicket: Bool = false, isFromFork: Bool = false
+    ) {
         self.number = number
         self.title = title
         self.headRefName = headRefName
         self.url = url
+        self.closesTicket = closesTicket
+        self.isFromFork = isFromFork
     }
 }
 
 extension StartWork {
-    /// The skill's Selection Logic: of several PRs, the first whose
-    /// `headRefName` contains the ticket's number; one PR alone is used as is;
-    /// none (or several, none naming the ticket) means a new branch.
+    /// The skill's Selection Logic: reuse an open PR only when it belongs to
+    /// the ticket. It does when the code host says it closes the ticket, or
+    /// when its `headRefName` contains the ticket's number. Anything else,
+    /// even the only PR found, means a new branch: the search is full text,
+    /// so an unrelated PR that says "1935 tests" is a hit too (crow#1940).
+    ///
+    /// Of several, one that does both wins, then one that closes the ticket,
+    /// then one whose branch names it (a number in a branch can be a version).
+    /// A fork's PR is never reused: its branch isn't on `origin`, and one from
+    /// the fork's `main` would put the session on ours.
     ///
     /// "Contains" is a whole token: `1803` matches `feature/crow-1803-x` but
     /// not `feature/crow-18030-x` or `v1803`. A Jira ticket matches on its
-    /// key, case-insensitively.
+    /// key, case-insensitively, and has no closing link.
     public static func selectPR(_ prs: [StartWorkPR], ticketToken: String) -> StartWorkPR? {
-        if let named = prs.first(where: { branch($0.headRefName, containsToken: ticketToken) }) {
-            return named
+        let own = prs.filter { !$0.isFromFork }
+        let closing = own.filter(\.closesTicket)
+        func named(_ prs: [StartWorkPR]) -> StartWorkPR? {
+            prs.first { branch($0.headRefName, containsToken: ticketToken) }
         }
-        return prs.count == 1 ? prs[0] : nil
+        return named(closing) ?? closing.first ?? named(own)
     }
 
     static func branch(_ branch: String, containsToken token: String) -> Bool {
