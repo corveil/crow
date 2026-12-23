@@ -5,8 +5,8 @@ import Testing
 /// Manager default. Before crowd's first host check answers, that default
 /// waits for the check where it decides the runtime (a Codex Manager on the
 /// SDK); otherwise "not checked yet" would read as "can't start", and the
-/// Manager would get a terminal it can't leave: `set-runtime` moves a Codex
-/// work session only (crow#1874), not a Codex Manager.
+/// Manager would get a terminal in place of the SDK its default names, which
+/// only a `set-runtime` by hand would change (crow#1874).
 ///
 /// `createManagerSession` itself is synchronous, so the wait is the caller's.
 /// Each call in crowd and the engine therefore passes `runtime:` (it chose

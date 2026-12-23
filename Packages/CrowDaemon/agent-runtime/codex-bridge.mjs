@@ -121,7 +121,8 @@ export function resumeRefusal(threadId, why) {
       + ' Codex lets one process write to a conversation at a time. Quit it, then try again.';
   } else if (RESUME_REFUSALS.provider.test(said)) {
     next = ' Codex resumes a conversation only under the model provider it was recorded under, and this session\'s'
-      + ' gateway routing for Codex has changed since. Route the workspace\'s gateway for Codex as it was, or start a new session.';
+      + ' gateway routing for Codex has changed since. Route that gateway for Codex as it was (a Manager\'s is its'
+      + ' workspace\'s if it is tagged with one, else the Manager gateway), or start a new session.';
   } else if (RESUME_REFUSALS.closing.test(said)) {
     next = ' Codex was still closing it. Try again in a moment.';
   }

@@ -207,6 +207,18 @@ extension SessionService {
             paneCwd: pane?.cwd, devRoot: managerDevRoot())
     }
 
+    /// The folder ``managerRuntimeCwd(_:)`` gives once the Manager's agent
+    /// pane has closed: where its runner starts after `set-runtime` closes
+    /// that pane (crow#1874), and where its terminal opens when it leaves the
+    /// SDK. An extra Manager's pane may have had a folder of its own (a
+    /// Manager job's), which neither takes. A Codex thread resumes only in
+    /// the folder it was recorded in, so the switch checks it against this.
+    func managerRunnerCwd(_ session: Session) -> String? {
+        ManagerIdentity.runtimeCwd(
+            sessionID: session.id, isPrimary: session.id == AppState.managerSessionID,
+            paneCwd: nil, devRoot: managerDevRoot())
+    }
+
     /// An SDK Manager's launch: the hook config, folder trust and gateway env
     /// its terminal launch writes (`SessionSurfaceController.prepareManagerLaunch`),
     /// in its own folder. Returns that folder.

@@ -1202,7 +1202,12 @@ test('another writer and a changed provider fail the load with what to do', asyn
   assert.equal(writer.codex.last.params('thread/start').length, 0);
 
   const provider = makeBridge({ options: { resume: THREAD }, answers: { 'thread/resume': () => { throw new Error(PROVIDER); } } });
-  await assert.rejects(provider.bridge.load(), /only under the model provider it was recorded under/);
+  await assert.rejects(provider.bridge.load(), (e) => {
+    assert.match(e.message, /only under the model provider it was recorded under/);
+    // A Manager's gateway may be the Manager gateway, not a workspace's (crow#1874).
+    assert.match(e.message, /Route that gateway for Codex as it was \(a Manager's is its workspace's if it is tagged with one, else the Manager gateway\), or start a new session\.$/);
+    return true;
+  });
   assert.equal(resumeRefusal(THREAD, 'no rollout found for thread id'), `Codex couldn't resume conversation ${THREAD}: no rollout found for thread id.`);
 });
 

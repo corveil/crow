@@ -518,8 +518,8 @@ public struct SetRuntime: ParsableCommand {
         discussion: """
         Stops the session's agent on one runtime and resumes the same conversation by id on \
         the other. Refused (and nothing changes) for a session mid-turn unless --force is \
-        given, for sessions other than a Claude Code work session, review or Manager or a \
-        Codex work session, for a session with no conversation to resume, for a Codex thread \
+        given, for sessions other than a Claude Code or Codex work session, review or \
+        Manager, for a session with no conversation to resume, for a Codex thread \
         recorded in another folder or under another model provider, for terminal when Codex \
         has archived the thread (run codex unarchive first), and for sdk while the SDK \
         runtime flag is off. Switching to the runtime the session already uses prints \

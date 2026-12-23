@@ -485,6 +485,46 @@ struct AgentRuntimeEnvironmentTests {
         #expect(routed == 3, "the three opted-in Corveil gateways route; the rest use config.toml's")
     }
 
+    /// crow#1874: a Codex Manager switches runtimes too, and both of its
+    /// runtimes read the Manager rule's gateway (`codexCandidateGateway`): an
+    /// untagged Manager's `managerGateway`, a tagged one's workspace's, or
+    /// none when that workspace has none or is gone (CROW-1478). So its
+    /// terminal and its runner run its thread under one provider, and a
+    /// tagged Manager in a workspace without a gateway runs under
+    /// config.toml's on both, never under the Manager gateway's.
+    @Test("A Codex Manager's terminal and runner run its thread under one provider, by the Manager rule")
+    func codexManagerRuntimesAgreeOnTheProvider() {
+        let key = ["x-citadel-api-key": "sk-citadel-TESTTESTTEST"]
+        let routedGateway = WorkspaceGateway(baseURL: "https://corveil.io", customHeaders: key, codexUpstream: .auto)
+        let routedWork = WorkspaceInfo(name: "Work", gateway: routedGateway)
+        let bare = WorkspaceInfo(name: "Plain")
+        var config = AppConfig()
+        config.managerGateway = routedGateway
+        config.workspaces = [routedWork, bare]
+        var noManagerGateway = config
+        noManagerGateway.managerGateway = nil
+        let configured = { "mock-provider" }
+        let cases: [(AppConfig, UUID?, String)] = [
+            (config, nil, CodexGatewayArgs.providerID),
+            (noManagerGateway, nil, "mock-provider"),
+            (noManagerGateway, routedWork.id, CodexGatewayArgs.providerID),
+            (config, bare.id, "mock-provider"),
+            (config, UUID(), "mock-provider"),
+        ]
+        for (config, tag, expected) in cases {
+            let gateway = ManagerSessionController.managerGatewayMatch(workspaceTag: tag, config: config).gateway
+            let sdk = AgentRuntimeEnvironment.codexStartOptions(gateway: gateway)["gateway"]?.objectValue?["provider"]
+                .flatMap { if case .string(let p) = $0 { return p } else { return nil } } ?? configured()
+            let label = "tag \(String(describing: tag)), manager gateway \(config.managerGateway != nil)"
+            #expect(sdk == expected, "\(label)")
+            for auth in [CodexGatewayArgs.AuthMode?.none, .apiKey, .chatgpt] {
+                let route = try? CodexGatewayArgs.route(for: gateway, authMode: { auth }).get()
+                #expect(CodexThreadProvider.launchProvider(route: route, configured: configured) == expected, "\(label)")
+            }
+            #expect(CodexThreadProvider.threadProvider(gateway: gateway, configured: configured) == expected, "\(label)")
+        }
+    }
+
     @Test("The gateway start option names the provider and env variables, never the key")
     func codexGatewayOption() throws {
         let route = CodexGatewayArgs.RuntimeRoute(baseURL: "https://corveil.io/v1", upstream: .auto)
