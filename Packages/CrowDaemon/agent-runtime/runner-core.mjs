@@ -305,8 +305,6 @@ export function createRunner(deps) {
   let pendingOptions = null;
   /** A change on its way to the live query: `options` waits for it. */
   let applyingOptions = null;
-  /** The model went back to the default: the last turn's no longer names it. */
-  let modelReset = false;
   /** The SDK's `query`, for `readIdle`. */
   let claudeQuery = null;
   /** The last `readIdle`: {key, at, promise}. */
@@ -963,7 +961,6 @@ export function createRunner(deps) {
       if (value) queryOptions[key] = value;
       else delete queryOptions[key];
     }
-    if ('model' in change) modelReset = !change.model;
     // … and for the live one, now or once the turn ends. crowd keeps the
     // mode asked for from here on; it hears again only of another one.
     if (busy()) {
@@ -1001,12 +998,18 @@ export function createRunner(deps) {
   /** Model first (it decides the effort levels and auto mode), then effort, then mode. */
   async function applyChange(change, { report = false } = {}) {
     const q = bridge && bridge.query;
-    if (!q) return ok({ applied: 'next_query' });
+    // The model Claude Code reported last was the old one.
+    const modelChanged = () => { if (bridge && 'model' in change) bridge.translator.forgetModel(); };
+    if (!q) {
+      modelChanged();
+      return ok({ applied: 'next_query' });
+    }
     let mode = null;
     try {
       // No model is Claude Code's default model; a null effort level, the
       // model's default effort.
       if ('model' in change && typeof q.setModel === 'function') await q.setModel(change.model || undefined);
+      modelChanged();
       if ('effort' in change && typeof q.applyFlagSettings === 'function') {
         await q.applyFlagSettings({ effortLevel: change.effort || null });
       }
@@ -1068,10 +1071,9 @@ export function createRunner(deps) {
     // in effect isn't what the session will run with: leave it unnamed.
     const waits = pendingOptions || {};
     const applied = read.applied || {};
-    const reported = modelReset ? null : bridge.translator.model;
     return ok({
       models: modelCatalog(read.init),
-      model: queryOptions.model || ('model' in waits ? null : applied.model || reported) || null,
+      model: queryOptions.model || ('model' in waits ? null : applied.model || bridge.translator.model) || null,
       effort: queryOptions.effort || ('model' in waits || 'effort' in waits ? null : applied.effort) || null,
       permission_mode: reportedMode || queryOptions.permissionMode,
       defaults: true,

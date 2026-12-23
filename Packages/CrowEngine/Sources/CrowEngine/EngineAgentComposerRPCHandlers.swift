@@ -117,7 +117,7 @@ func makeEngineAgentComposerHandlers(
             // The model the session ends on: the one given, Claude Code's
             // default (its `default` row, when the list has one), or its own.
             let model: String? = change.model.map { $0.isEmpty ? AgentComposerOptions.defaultChoice : $0 }
-                ?? session.currentAgentModel ?? catalog?.model
+                ?? session.currentAgentModel ?? catalog?.model ?? AgentComposerOptions.defaultChoice
             if let id = change.model, !id.isEmpty, let catalog, !catalog.models.isEmpty, catalog.model(id) == nil {
                 throw RPCError.invalidParams(
                     "Unknown model \(id). Use one of: \(catalog.models.map(\.value).joined(separator: ", ")), or default.")
@@ -351,7 +351,9 @@ func agentOptionsJSON(
     // What was chosen for this session's agent (crow#1872), else what its
     // runner says is in effect.
     let model = session.currentAgentModel ?? catalog?.model
-    let chosen = catalog?.model(model)
+    // A default the runner can't name now (a change back to it waits for the
+    // turn to end) still offers what the list's own `default` row does.
+    let chosen = catalog?.model(model ?? AgentComposerOptions.defaultChoice)
     let mode = session.agentPermissionMode
         ?? AgentRuntimePermissionMode.initial(
             for: session.kind, coderViewAutoPermissionMode: coderAuto, managerAutoPermissionMode: managerAuto)

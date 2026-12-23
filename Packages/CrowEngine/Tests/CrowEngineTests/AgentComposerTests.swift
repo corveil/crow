@@ -914,6 +914,26 @@ extension AgentComposerRPCTests {
         f.runtime.catalogValue = list
         #expect(try await call(f, "get-agent-options")["model"] == .string("claude-sonnet-5-6"))
 
+        // A change back to the default waits for the turn to end: unnamed,
+        // but the pickers keep its effort levels and Auto, and a change is
+        // checked against the same row.
+        list.model = nil
+        list.effort = nil
+        list.models[0].supportsAutoMode = true
+        f.runtime.catalogValue = list
+        let unnamed = try await call(f, "get-agent-options")
+        #expect(unnamed["model"] == .null)
+        #expect(unnamed["model_default"] == .bool(true))
+        #expect(unnamed["effort"] == .null)
+        #expect(unnamed["effort_levels"] == .array([.string("low"), .string("high")]))
+        let modes = try #require(unnamed["permission_modes"]?.arrayValue).compactMap { $0.objectValue?["value"] }
+        #expect(modes == [.string("default"), .string("acceptEdits"), .string("auto")])
+        await expectError(f, "set-agent-options", ["effort": .string("max")], containing: "doesn't support effort max")
+        list.model = "claude-sonnet-5-6"
+        list.effort = "low"
+        f.runtime.catalogValue = list
+        _ = try await call(f, "get-agent-options")
+
         // The runner can't say: what it said last.
         f.runtime.catalogValue = nil
         let kept = try await call(f, "get-agent-options")

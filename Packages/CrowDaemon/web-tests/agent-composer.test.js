@@ -691,11 +691,12 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     T5.$('agent-model').value = 'default';
     T5.$('agent-model').dispatchEvent(new T5.window.Event('change'));
     await settle();
-    answer5 = inEffect({ model: null, model_display_name: null, effort: null });
+    answer5 = inEffect({ model: null, effort: null });
     T5.row().agent_runner.turn_state = 'running';
     T5.agentComposerOnSessions();
     await settle();
     eq('a default not in effect yet is unnamed', labelsOf(T5, 'agent-model')[0], 'Default (recommended)');
+    eq('and keeps its effort picker', labelsOf(T5, 'agent-effort'), ['Default effort', 'Low', 'High', 'Extra high']);
     answer5 = inEffect();
     T5.row().agent_runner.turn_state = 'idle';
     T5.agentComposerOnSessions();

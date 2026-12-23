@@ -1092,7 +1092,7 @@ test('options leaves the default unnamed while the change to it waits for the tu
   assert.deepEqual([after.model, after.effort], ['claude-opus-5-6', 'high']);
 });
 
-test('without getSettings, options names the model Claude Code reported, until a reset makes it the old one', async () => {
+test('without getSettings, options names the model Claude Code reported, and after a reset the one it reports next', async () => {
   for (const applied of [undefined, new Error('Unsupported control request subtype: get_settings')]) {
     const env = setup();
     const { runner, fake } = env;
@@ -1104,6 +1104,12 @@ test('without getSettings, options names the model Claude Code reported, until a
     assert.equal((await command(runner, c, { type: 'options', command_id: 'o1' })).model, model);
     await command(runner, c, { type: 'set_options', command_id: 's1', options: { model: null } });
     assert.equal((await command(runner, c, { type: 'options', command_id: 'o2' })).model, null);
+    // A turn on the default: Claude Code says which model that is.
+    await command(runner, c, { type: 'message', command_id: uuid(2), text: 'again' });
+    await fake.push(sdk.init({ model: 'claude-opus-5-6' }));
+    await fake.push(sdk.result());
+    await flush();
+    assert.equal((await command(runner, c, { type: 'options', command_id: 'o3' })).model, 'claude-opus-5-6');
   }
 });
 
