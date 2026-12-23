@@ -137,16 +137,6 @@ struct WorkspaceFieldArgs: ParsableArguments {
           help: "Restore the default review blocking set (red + yellow)")
     var clearReviewBlockingSeverities: Bool = false
 
-    @Option(name: .customLong("review-round-budget-enabled"),
-            help: "Cap the review rounds Crow starts by itself on a PR in this workspace's repos: true or false (default false, no cap)")
-    var reviewRoundBudgetEnabled: Bool?
-    @Option(name: .customLong("review-round-budget"),
-            help: "Review rounds Crow starts by itself on a PR in this workspace's repos, 1-20 (default 3). Applies while --review-round-budget-enabled is true")
-    var reviewRoundBudget: Int?
-    @Flag(name: .customLong("clear-review-round-budget"),
-          help: "Drop this workspace's review round budget so it uses Crow's default (3)")
-    var clearReviewRoundBudget: Bool = false
-
     @Option(name: .customLong("pr-update-strategy"),
             help: "How this workspace's behind or conflicting PRs are updated: rebase (rebase + force-with-lease) or merge (merge the base in, push without force). Overrides `crow automation set --pr-update-strategy`")
     var prUpdateStrategy: PRUpdateStrategy?
@@ -182,8 +172,6 @@ struct WorkspaceFieldArgs: ParsableArguments {
             || clearMergeWithoutReviewRepos || clearSelfReviewRepos || clearFullSendRepos
             || clearJiraStatusMap || clearSessionEnv || clearReviewBlockingSeverities
             || clearPRUpdateStrategy
-            || reviewRoundBudgetEnabled != nil || reviewRoundBudget != nil
-            || clearReviewRoundBudget
     }
 
     func validate() throws {
@@ -205,15 +193,6 @@ struct WorkspaceFieldArgs: ParsableArguments {
         }
         guard prUpdateStrategy == nil || !clearPRUpdateStrategy else {
             throw ValidationError("--pr-update-strategy and --clear-pr-update-strategy are mutually exclusive.")
-        }
-        // crow#1885. The RPC checks the range too; failing here names the flag.
-        let range = ReviewRoundBudget.configurableRange
-        if let reviewRoundBudget, !range.contains(reviewRoundBudget) {
-            throw ValidationError(
-                "--review-round-budget must be between \(range.lowerBound) and \(range.upperBound) (got \(reviewRoundBudget)).")
-        }
-        guard reviewRoundBudget == nil || !clearReviewRoundBudget else {
-            throw ValidationError("--review-round-budget and --clear-review-round-budget are mutually exclusive.")
         }
     }
 
@@ -290,11 +269,6 @@ struct WorkspaceFieldArgs: ParsableArguments {
         }
         if let prUpdateStrategy { params["pr_update_strategy"] = .string(prUpdateStrategy.rawValue) }
         if clearPRUpdateStrategy { params["clear_pr_update_strategy"] = .bool(true) }
-        if let reviewRoundBudgetEnabled {
-            params["review_round_budget_enabled"] = .bool(reviewRoundBudgetEnabled)
-        }
-        if let reviewRoundBudget { params["review_round_budget"] = .int(reviewRoundBudget) }
-        if clearReviewRoundBudget { params["clear_review_round_budget"] = .bool(true) }
         return params
     }
 

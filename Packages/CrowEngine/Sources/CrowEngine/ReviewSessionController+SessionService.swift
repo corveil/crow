@@ -28,18 +28,6 @@ extension SessionService {
             parentSessionID: parentSessionID)
     }
 
-    /// Whether an automatic review kickoff of `prURL` can be dropped without
-    /// a fetch: its review round budget is spent, and Crow has said so on the
-    /// PR or is waiting to try a failed notice again (crow#1816). `budget` is
-    /// that of the workspace that claims its repo
-    /// (``AppConfig/reviewRoundBudget(forRepoSlug:)``, crow#1885), nil when it
-    /// is off.
-    public func automaticReviewHeld(
-        prURL: String, budget: Int? = ReviewRoundBudget.standardBudget
-    ) -> Bool {
-        review.automaticReviewHeld(prURL: prURL, budget: budget)
-    }
-
     /// Filename of the launcher's initial prompt file for a session kind
     /// (see `ReviewSessionController.initialPromptFileName`).
     nonisolated static func initialPromptFileName(for kind: SessionKind) -> String? {

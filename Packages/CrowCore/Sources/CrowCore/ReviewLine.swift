@@ -8,8 +8,8 @@ import Glibc
 /// The review line (crow#1816): one marked line in a PR's body that says where
 /// Crow's review loop stands, rewritten after every round.
 ///
-/// `<!-- crow:review-line --> **Crow review:** Codex · round 2 of 3 · diff 4
-/// files, +150 −40 (round 1: 120 lines) · Request Changes`
+/// `<!-- crow:review-line --> **Crow review:** Codex · round 2 · diff 4 files,
+/// +150 −40 (round 1: 120 lines) · Request Changes`
 ///
 /// It is for people reading the PR. Nothing reads it back: crowd keeps the
 /// round count and the growth stop's baseline in its own ledger
@@ -48,18 +48,15 @@ public enum ReviewLine {
     }
 
     /// The line for one round. `round` is nil for a review Crow didn't
-    /// number; `budget` nil when the repo has no round budget (crow#1894), and
-    /// the line then says "round N" alone; `size` nil when GitHub didn't report one; `baseline` nil when
+    /// number; `size` nil when GitHub didn't report one; `baseline` nil when
     /// Crow has none.
     public static func compose(
-        agent: String, round: Int?, budget: Int?, size: DiffSize?, baseline: ReviewDiffBaseline?, verdict: Verdict
+        agent: String, round: Int?, size: DiffSize?, baseline: ReviewDiffBaseline?, verdict: Verdict
     ) -> String {
         // Per scalar, not per Character: `\r\n` is one Character (see `replacing`).
         let flattened = agent.unicodeScalars.map { CharacterSet.newlines.contains($0) ? " " : $0 }
         let name = String(String.UnicodeScalarView(flattened)).trimmingCharacters(in: .whitespaces)
-        let roundText = round.map { round in
-            budget.map { "round \(round) of \($0)" } ?? "round \(round)"
-        } ?? "round n/a"
+        let roundText = round.map { "round \($0)" } ?? "round n/a"
         let sizeText = size.map {
             "diff \($0.files) \($0.files == 1 ? "file" : "files"), +\($0.additions) −\($0.deletions)"
         } ?? "diff size unknown"
@@ -139,15 +136,12 @@ public enum ReviewLineUpdate {
     }
 
     /// Reads the PR, writes the line for this round into its body, and saves
-    /// the body when it changed. The budget in the line is `budget`, the `M`
-    /// of the `--round N/M` crowd passed the review, which carries the PR's
-    /// workspace budget (crow#1885). Nil, from `--round N`, means the repo has
-    /// no budget: the line gets no "of M", never a guessed 3 (crow#1894).
+    /// the body when it changed.
     ///
     /// Throws a ``ReviewBodyPost/Refusal`` when `gh` fails, for example when
     /// the viewer may not edit the PR.
     public static func update(
-        target: ReviewBodyPost.Target, round: Int?, budget: Int? = nil, baseline: ReviewDiffBaseline?,
+        target: ReviewBodyPost.Target, round: Int?, baseline: ReviewDiffBaseline?,
         verdict: ReviewLine.Verdict, agent: String, gh: String, tmpParent: String
     ) throws -> Updated {
         let viewed: (status: Int32, stdout: String, stderr: String)
@@ -164,8 +158,7 @@ public enum ReviewLineUpdate {
             throw ReviewBodyPost.Refusal("gh pr view printed something that isn't the PR's JSON")
         }
         let line = ReviewLine.compose(
-            agent: agent, round: round, budget: budget, size: view.size,
-            baseline: baseline, verdict: verdict)
+            agent: agent, round: round, size: view.size, baseline: baseline, verdict: verdict)
         let body = ReviewLine.replacing(in: view.body, with: line)
         guard body != view.body else { return Updated(line: line, changed: false) }
         try save(body: body, target: target, gh: gh, tmpParent: tmpParent)

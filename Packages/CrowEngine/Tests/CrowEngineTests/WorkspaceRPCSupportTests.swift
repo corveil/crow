@@ -375,64 +375,6 @@ struct WorkspaceRPCSupportTests {
         }
     }
 
-    // MARK: - Review round budgets (crow#1885)
-
-    /// crow#1894: off by default, with a null effective budget; the stored
-    /// number survives the switch going on and off.
-    @Test func applyPatchTurnsTheReviewRoundBudgetOnAndOff() throws {
-        var target = WorkspaceInfo(name: "Acme", reviewRoundBudget: 2)
-        #expect(WorkspaceRPC.hasAnyField(["review_round_budget_enabled": .bool(false)]))
-        let off = try #require(WorkspaceRPC.workspaceJSON(target).objectValue)
-        #expect(off["review_round_budget_enabled"] == .bool(false))
-        #expect(off["review_round_budget"] == .int(2))
-        #expect(off["review_round_budget_effective"] == .null)
-
-        #expect(try WorkspaceRPC.applyPatch(["review_round_budget_enabled": .bool(true)], to: &target))
-        let on = try #require(WorkspaceRPC.workspaceJSON(target).objectValue)
-        #expect(on["review_round_budget_enabled"] == .bool(true))
-        #expect(on["review_round_budget_effective"] == .int(2))
-
-        #expect(try WorkspaceRPC.applyPatch(["review_round_budget_enabled": .bool(false)], to: &target))
-        #expect(target.effectiveReviewRoundBudget == nil)
-        #expect(target.reviewRoundBudget == 2)
-        #expect(throws: RPCError.self) {
-            _ = try WorkspaceRPC.applyPatch(["review_round_budget_enabled": .string("true")], to: &target)
-        }
-    }
-
-    @Test func applyPatchSetsAndClearsTheReviewRoundBudget() throws {
-        var target = WorkspaceInfo(name: "Acme", reviewRoundBudgetEnabled: true)
-        #expect(WorkspaceRPC.hasAnyField(["review_round_budget": .int(2)]))
-        #expect(WorkspaceRPC.hasAnyField(["clear_review_round_budget": .bool(true)]))
-        try WorkspaceRPC.applyPatch(["review_round_budget": .int(2)], to: &target)
-        #expect(target.reviewRoundBudget == 2)
-
-        let set = try #require(WorkspaceRPC.workspaceJSON(target).objectValue)
-        #expect(set["review_round_budget"] == .int(2))
-        #expect(set["review_round_budget_effective"] == .int(2))
-
-        // Clearing removes the key: the JSON shows null and Crow's default.
-        try WorkspaceRPC.applyPatch(["clear_review_round_budget": .bool(true)], to: &target)
-        #expect(target.reviewRoundBudget == nil)
-        let cleared = try #require(WorkspaceRPC.workspaceJSON(target).objectValue)
-        #expect(cleared["review_round_budget"] == .null)
-        #expect(cleared["review_round_budget_effective"] == .int(3))
-    }
-
-    @Test func applyPatchRejectsOutOfRangeOrWrongTypedRoundBudgets() {
-        let bad: [[String: JSONValue]] = [
-            ["review_round_budget": .int(0)],
-            ["review_round_budget": .int(21)],
-            ["review_round_budget": .int(-1)],
-            ["review_round_budget": .string("5")],
-        ]
-        for params in bad {
-            var target = WorkspaceInfo(name: "Acme", reviewRoundBudget: 4)
-            #expect(throws: RPCError.self) { _ = try WorkspaceRPC.applyPatch(params, to: &target) }
-            #expect(target.reviewRoundBudget == 4, "a rejected patch must store nothing")
-        }
-    }
-
     // MARK: - Review blocking severities (CROW-963)
 
     @Test func applyPatchReplacesReviewBlockingSeverities() throws {

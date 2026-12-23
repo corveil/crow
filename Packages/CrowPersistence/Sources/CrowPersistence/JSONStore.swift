@@ -51,7 +51,7 @@ public struct StoreData: Codable, Sendable {
     /// `hookStates`. The same ledger rides on the PR's `.pr` links; this copy
     /// deliberately outlives session deletion, so the retention reaper
     /// removing every review session of somebody else's PR can't reset its
-    /// round budget.
+    /// count.
     public var reviewRounds: [String: ReviewRoundLedger]?
     /// Each PR's review rounds, fix rounds and agent turns, keyed by PR URL
     /// (crow#1911). Optional for the same backward-compat reason as

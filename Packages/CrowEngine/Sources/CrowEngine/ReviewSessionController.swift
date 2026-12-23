@@ -30,10 +30,6 @@ final class ReviewSessionController {
     /// SDK reviews whose kickoff (runner start and first message) is running
     /// now, so the startup re-drive never doubles one (crow#1635).
     var sdkKickoffsInFlight: Set<UUID> = []
-    /// "Budget spent" notices that failed to post (crow#1816), keyed by
-    /// ``ReviewSessionController/spentNoticeKey(prURL:budget:)``: when Crow
-    /// tries the PR again. In memory only: a `crowd` restart tries at once.
-    var spentNoticeRetryAfter: [String: Date] = [:]
     /// The review policy of the workspace claiming a repo slug, as a re-driven
     /// kickoff renders it (crow#1635). Tests inject one (ADR 0012).
     var reviewPolicy: (String) -> (blocking: [ReviewSeverity], instructions: String?) = { slug in
@@ -66,11 +62,8 @@ final class ReviewSessionController {
     /// A PR the `gh` viewer wrote starts nothing, whatever the `origin`,
     /// unless a workspace opts its repo into self-review (crow#1916).
     ///
-    /// `origin` says who asked (crow#1816). A kickoff the budget binds (a
-    /// requested review, a self-review, or an agent's) starts no
-    /// round past the PR's review round budget: it says so on the PR and
-    /// returns nil. The operator's own request (the default) always runs, and
-    /// takes the PR's size now as the growth stop's new baseline.
+    /// `origin` says who asked (crow#1816). Only the operator's own request
+    /// (the default) takes the PR's size now as the growth stop's new baseline.
     ///
     /// `parentSessionID` is the session that asked for the review, already
     /// resolved by `SessionLineage.parent` (crow#1820). It is recorded only
@@ -156,11 +149,6 @@ final class ReviewSessionController {
         // is read — `customInstructions` is work-session guidance and must never
         // reach a reviewer.
         let (reviewBlocking, reviewInstructions) = Self.workspaceReviewPolicy(repoSlug: repoSlug, devRoot: devRoot)
-        // The workspace's review round budget (crow#1885), by the same repo
-        // slug lookup and from the same config sample. Nil means no budget: the
-        // workspace has it off (the default, crow#1894), none claims the repo,
-        // or there is no config.
-        let workspaceRoundBudget = config?.reviewRoundBudget(forRepoSlug: repoSlug)
         let env = ShellEnvironment.shared.env
 
         // Fetch PR metadata via the GitHub CodeBackend (ADR 0005) before
@@ -206,7 +194,6 @@ final class ReviewSessionController {
         // are serialized on the review kickoff queue, so this is belt and
         // braces.) The fetch is not extra work — the clone below needs it
         // regardless.
-        var staleRoundID: UUID?
         if let existing = appState.existingReviewSession(forPRURL: prURL) {
             let action = IssueTracker.reviewKickoffAction(
                 reviewSessionID: existing.id,
@@ -223,21 +210,6 @@ final class ReviewSessionController {
                 if selectAfterCreate { appState.selectedSessionID = existing.id }
                 return .success(existing.id)
             case .reReview(let staleID):
-                // Retired below, once the round budget lets a new round start.
-                staleRoundID = staleID
-            }
-        }
-
-        // The review round budget (crow#1816). Decided after the round guard,
-        // which may reuse a live round (no new round, nothing counted), and
-        // before the stale round is retired: an automatic kickoff past the
-        // budget starts nothing, so it must not end the round that is there.
-        // `openReviewRound` keeps that order and is what the tests drive.
-        guard let opened = await openReviewRound(
-            prURL: prURL, origin: origin, budget: workspaceRoundBudget,
-            backend: providerManager?.codeBackend(for: .github),
-            retireStaleRound: {
-                guard let staleID = staleRoundID else { return }
                 // Retire the stale round before creating the new one. Called
                 // directly rather than through `appState.onCompleteSession`:
                 // that callback is optional and only CrowDaemon wires it, so a
@@ -254,18 +226,16 @@ final class ReviewSessionController {
                 // it because the old session is already gone.
                 Self.logKickoff("reReview", "\(prURL) retiring \(staleID)")
                 self.owner.completeSession(id: staleID, keepReviewingLabel: true)
-            })
-        else {
-            // `openReviewRound` logged it as `budgetSpent`, not an error.
-            return .failure(ReviewKickoffFailure(reason: "its review round budget is spent"))
+            }
         }
-        let (round, roundBudget) = opened
+
+        let round = nextReviewRound(forPRURL: prURL)
         // What the round is told about itself: its number, the diff size, the
         // growth stop's baseline and whether the stop fired, all from crowd's
         // ledger and this fetch, never from the PR body. An operator round
         // measures from its own size.
         let roundArguments = reviewRoundArguments(
-            prURL: prURL, round: round, budget: roundBudget, diffLines: prMetadata.diffLines, origin: origin)
+            prURL: prURL, round: round, diffLines: prMetadata.diffLines, origin: origin)
         if roundArguments.growthStop {
             Self.logKickoff("growthStop", "\(prURL) round \(round): \(roundArguments.rendered)")
         }
@@ -397,7 +367,7 @@ final class ReviewSessionController {
         // round replaces it.
         recordReviewRoundStarted(
             prURL: prURL, round: round, baseline: roundArguments.baseline,
-            replacingBaseline: roundArguments.replacesBaseline, budgeted: roundBudget != nil)
+            replacingBaseline: roundArguments.replacesBaseline)
 
         // Select the new session
         if selectAfterCreate {
@@ -407,7 +377,7 @@ final class ReviewSessionController {
         Self.logKickoff(
             "create",
             "\(prURL) session \(session.id) runtime \(runtime.rawValue) agent \(reviewAgentKind.rawValue) "
-                + "round \(round) of \(roundBudget) (\(origin.rawValue))")
+                + "round \(round) (\(origin.rawValue))")
         if runtime == .sdk {
             // Not awaited: the runner coming up and taking the first message
             // can take a while, and the kickoff serializer moves on. The
@@ -461,9 +431,8 @@ final class ReviewSessionController {
     /// Kickoff decisions go to `crowd-automation.log`, not only stdout.
     /// Desktop-launched `crowd` leaves stdout on a TTY nobody tails, which
     /// is why a 10-hour wedge left no review-kickoff line (CROW-1323).
-    /// `decision` is `create`, `reReview`, `skip`, `budgetSpent` and
-    /// `growthStop` (crow#1816), or `error`. Timeout is
-    /// logged by `ReviewKickoffSerializer`.
+    /// `decision` is `create`, `reReview`, `skip`, `growthStop` (crow#1816)
+    /// or `error`. Timeout is logged by `ReviewKickoffSerializer`.
     static func logKickoff(_ decision: String, _ detail: String) {
         CrowLog.automation("[ReviewKickoff] \(decision) \(detail)")
     }

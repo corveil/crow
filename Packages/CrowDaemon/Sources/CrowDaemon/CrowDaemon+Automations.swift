@@ -450,11 +450,8 @@ extension CrowDaemon {
         // (CROW-1323). In-memory only — a daemon restart can re-ask, and
         // `createReviewSession` still refuses to duplicate a live round.
         //
-        // Both automatic paths pass their origin, so a PR past its review
-        // round budget starts no round (crow#1816), and both drop a PR whose
-        // budget is spent and already announced before it reaches the queue:
-        // otherwise its nil kickoff would clear the fingerprint and fetch the
-        // PR again on every poll, only to stop again.
+        // Both automatic paths pass their origin, so neither moves the growth
+        // stop's baseline (crow#1816).
         let kickoffs = AutoReviewKickoffQueue(serializer: reviewSerializer)
         // A review whose clone was deleted (crow#1921): say so, and let the
         // watchers start the PR's next round on the same head.
@@ -465,22 +462,10 @@ extension CrowDaemon {
                    body: "Its checkout was deleted before the review was posted. "
                        + "Start it again, unless Crow reviews this repo automatically.")
         }
-        /// The review round budget for a PR URL's repo (crow#1885), nil when it
-        /// is off (crow#1894).
-        func roundBudget(_ cfg: AppConfig?, _ prURL: String) -> Int? {
-            guard let cfg, let parsed = Session.parseReviewPR(url: prURL) else { return nil }
-            return cfg.reviewRoundBudget(forRepoSlug: "\(parsed.owner)/\(parsed.repo)")
-        }
-        // Each PR is held against its own workspace's budget (crow#1885),
-        // read from the config this poll loads once.
         tracker.onReviewRequestsRefreshed = { requests in
-            let cfg = config()
-            let patterns = (cfg?.workspaces ?? []).flatMap { $0.autoReviewRepos }
+            let patterns = (config()?.workspaces ?? []).flatMap { $0.autoReviewRepos }
             guard !patterns.isEmpty else { return }
-            let open = requests.filter {
-                !sessionService.automaticReviewHeld(prURL: $0.url, budget: roundBudget(cfg, $0.url))
-            }
-            kickoffs.schedule(requests: open, patterns: patterns) { url in
+            kickoffs.schedule(requests: requests, patterns: patterns) { url in
                 await sessionService.createReviewSession(prURL: url, selectAfterCreate: false, origin: .requested)
             }
         }
@@ -492,12 +477,8 @@ extension CrowDaemon {
         // added: the review session finds it is a self-review on its own
         // (`crow review self-start`, CROW-1766).
         tracker.onSelfReviewCandidates = { candidates in
-            let cfg = config()
-            let open = candidates.filter {
-                !sessionService.automaticReviewHeld(prURL: $0.url, budget: roundBudget(cfg, $0.url))
-            }
-            guard !open.isEmpty else { return }
-            kickoffs.schedule(selfReviews: open) { url in
+            guard !candidates.isEmpty else { return }
+            kickoffs.schedule(selfReviews: candidates) { url in
                 await sessionService.createReviewSession(prURL: url, selectAfterCreate: false, origin: .selfReview)
             }
         }

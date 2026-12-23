@@ -316,7 +316,7 @@ public struct ReviewSelfStart: ParsableCommand {
 /// CLI-local like `body-dir` and `post`: the agent's own `gh` reads the PR and
 /// saves the body, behind `ReviewLineUpdate`. The values are crowd's, passed
 /// through from the review's own arguments; the command measures the diff
-/// itself and takes the budget from `--round`.
+/// itself.
 public struct ReviewLineCommand: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "line",
@@ -325,16 +325,14 @@ public struct ReviewLineCommand: ParsableCommand {
             Reads the PR with `gh pr view`, replaces the line that starts with \
             `<!-- crow:review-line -->` (or adds one at the end), and saves the body \
             with `gh pr edit --body-file`, changing nothing else. The line names the \
-            reviewing agent, the round and the PR's round budget (the M of --round \
-            N/M, which carries the workspace's budget; --round N, with no M, means the \
-            repo has no budget and the line says "round N"), the diff size, the growth stop's \
-            baseline and the verdict. Pass --round and --baseline exactly as Crow passed them to \
+            reviewing agent, the round, the diff size, the growth stop's baseline and the \
+            verdict. Pass --round and --baseline exactly as Crow passed them to \
             the review. Nothing reads the line back: Crow keeps the round count and \
             the baseline itself. Exits non-zero when gh can't read or save the PR.
             """
     )
     @Option(name: .long, help: "Pull request URL (https://<host>/<owner>/<repo>/pull/<N>)") var pr: String
-    @Option(name: .long, help: "The round Crow passed to the review: N/M with a round budget, N without one") var round: String?
+    @Option(name: .long, help: "The round Crow passed to the review, a number") var round: String?
     @Option(name: .long, help: "The baseline Crow passed to the review, <lines>@<round>") var baseline: String?
     @Flag(help: "The round's verdict") var verdict: Verdict
     @Option(name: .long, help: "The reviewing agent's name (default: from CROW_AGENT_DISPLAY_NAME / CROW_AGENT_KIND)")
@@ -356,23 +354,9 @@ public struct ReviewLineCommand: ParsableCommand {
 
     public init() {}
 
-    /// The round number from `N/M` or `N`, or nil when `text` is neither.
+    /// The round number, or nil when `text` isn't a whole number from 1 up.
     static func roundNumber(_ text: String) -> Int? {
-        roundAndBudget(text)?.round
-    }
-
-    /// The budget from `N/M` (crow#1885), or nil for `N`, a round with no
-    /// budget (crow#1894), and for anything else.
-    static func roundBudget(_ text: String) -> Int? {
-        roundAndBudget(text)?.budget
-    }
-
-    private static func roundAndBudget(_ text: String) -> (round: Int, budget: Int?)? {
-        let parts = text.split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count <= 2, let round = Int(parts[0]), round >= 1 else { return nil }
-        guard parts.count == 2 else { return (round, nil) }
-        guard let budget = Int(parts[1]), budget >= 1 else { return nil }
-        return (round, budget)
+        Int(text).flatMap { $0 >= 1 ? $0 : nil }
     }
 
     public func validate() throws {
@@ -380,7 +364,7 @@ public struct ReviewLineCommand: ParsableCommand {
             throw ValidationError("--pr must be a pull request URL, https://<host>/<owner>/<repo>/pull/<N>")
         }
         if let round, Self.roundNumber(round) == nil {
-            throw ValidationError("--round must be N/M or N, as Crow passed it (e.g. 2/3, or 2 with no budget)")
+            throw ValidationError("--round must be the round's number, as Crow passed it (e.g. 2)")
         }
         if let baseline, ReviewDiffBaseline(token: baseline) == nil {
             throw ValidationError("--baseline must be <lines>@<round>, as Crow passed it (e.g. 120@1)")
@@ -396,7 +380,7 @@ public struct ReviewLineCommand: ParsableCommand {
         do {
             guard let gh = ReviewBodyPost.findGH() else { throw ReviewBodyPost.Refusal("gh is not on PATH") }
             let updated = try ReviewLineUpdate.update(
-                target: target, round: round.flatMap(Self.roundNumber), budget: round.flatMap(Self.roundBudget),
+                target: target, round: round.flatMap(Self.roundNumber),
                 baseline: baseline.flatMap { ReviewDiffBaseline(token: $0) }, verdict: verdict.line,
                 agent: name, gh: gh, tmpParent: parent)
             printJSON([

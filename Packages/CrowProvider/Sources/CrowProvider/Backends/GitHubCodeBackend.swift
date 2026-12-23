@@ -674,26 +674,13 @@ public struct GitHubCodeBackend: CodeBackend {
 
     private static let viewerMark = "crow-viewer:"
 
-    // MARK: - Review round budget (crow#1816)
-
-    public func commentOnPR(prURL: String, body: String) async throws {
-        // Direct argv, never a shell: the body goes to `gh` as one argument.
-        // From a temp directory, like `addReviewingLabel`: the review clone is
-        // untrusted PR code, and the daemon never comments from it.
-        _ = try await shellRunner.run(
-            args: ["gh", "pr", "comment", prURL, "--body", body],
-            env: [:],
-            cwd: NSTemporaryDirectory()
-        )
-    }
-
     // MARK: - A review that can't finish (crow#1921)
 
     public func failPendingSelfReview(
         prURL: String, shas: [String], description: String
     ) async throws -> [String] {
         guard let target = ReviewBodyPost.Target(prURL: prURL) else { return [] }
-        // Direct argv from a temp directory, like `commentOnPR`.
+        // Direct argv from a temp directory, like `addReviewingLabel`.
         func gh(_ args: [String]) async throws -> String {
             try await shellRunner.run(args: ["gh"] + args, env: [:], cwd: NSTemporaryDirectory())
                 .trimmingCharacters(in: .whitespacesAndNewlines)

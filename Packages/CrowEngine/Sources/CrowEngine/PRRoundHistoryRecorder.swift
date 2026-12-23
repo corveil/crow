@@ -5,7 +5,7 @@ import CrowPersistence
 /// Writes each PR's ``PRRoundHistory`` (crow#1911): the fix rounds, as
 /// auto-respond and the quick action hand the work session a prompt, and each
 /// side's agent turns, from the SDK event store. Review rounds are written with
-/// the round budget's ledger (`ReviewSessionController.updateReviewRounds`).
+/// the kickoff's ledger (`ReviewSessionController.updateReviewRounds`).
 /// Always on: debug mode only decides whether a row shows the counts.
 @MainActor
 public final class PRRoundHistoryRecorder {

@@ -2,46 +2,9 @@ import Foundation
 import Testing
 import CrowCore
 import CrowPersistence
-import CrowProvider
 @testable import CrowEngine
 
-/// Records the comment the budget-spent notice posts. The rest of
-/// `CodeBackend` is unused. It has no status call at all: crowd never
-/// sets `crow/review` when the budget is spent.
-private struct RecordingBudgetBackend: CodeBackend, @unchecked Sendable {
-    let provider: Provider = .github
-    let cliName: String = "gh"
-    let capabilities: Set<CodeCapability> = []
-
-    final class Log: @unchecked Sendable {
-        var calls: [String] = []
-        var comments: [String] = []
-        var failComment = false
-    }
-    struct Refused: Error {}
-    let log = Log()
-
-    func linkedPR(repo: String, branch: String) async throws -> LinkedPR? { nil }
-    func ensureMergeLabel(repo: String) async throws {}
-    func listMonitoredPRs() async throws -> MonitoredPRListing {
-        MonitoredPRListing(viewerPRs: [], reviewRequests: [], viewerLogin: "")
-    }
-    func prStates(refs: [PRRef], viewerLogin: String?) async throws -> [PRRef: PRRecord] { [:] }
-    func fetchCrowAuthoredCommits(prURL: String, repoSlug: String, prNumber: Int) async throws -> [CommitInfo] { [] }
-    func findRecentPRsForBranches(_ candidates: [BranchCandidate]) async throws -> [BranchPRMatch] { [] }
-    func enableAutoMerge(prURL: String) async throws {}
-    func updateBranch(prURL: String) async throws {}
-    func fetchPRMetadata(prURL: String) async throws -> PRMetadata {
-        PRMetadata(title: "", number: 0, headRefName: "", headRefOid: "", baseRefName: "")
-    }
-    func commentOnPR(prURL: String, body: String) async throws {
-        log.calls.append("comment")
-        if log.failComment { throw Refused() }
-        log.comments.append(body)
-    }
-}
-
-@Suite("Cross-model review and the round budget in crowd (crow#1816)", .serialized)
+@Suite("Cross-model review and review rounds in crowd (crow#1816)", .serialized)
 @MainActor
 struct ReviewRoundsTests {
     private static let devRoot = "/Users/dev/Dev"
@@ -94,7 +57,7 @@ struct ReviewRoundsTests {
     }
 
     /// A counterpart that can't launch here (Codex not installed) leaves the
-    /// configured agent, so the round isn't spent on a review that can't start.
+    /// configured agent, so no round is counted for a review that can't start.
     @Test func aCounterpartThatCantLaunchKeepsTheConfiguredAgent() {
         let appState = AppState()
         addWorkSession(appState, agent: .claudeCode, prURL: prURL)
@@ -182,8 +145,7 @@ struct ReviewRoundsTests {
         let restarted = SessionService(store: reloaded, appState: restartedState)
         #expect(reloaded.data.reviewRounds?[prURL]?.started == 2)
         #expect(restarted.review.reviewRoundLedger(forPRURL: prURL)?.started == 2)
-        #expect(restarted.review.reviewRoundGate(prURL: prURL, origin: .requested)
-            == .start(round: 3, budget: 3))
+        #expect(restarted.review.nextReviewRound(forPRURL: prURL) == 3)
         // The controllers hold their services `unowned`.
         withExtendedLifetime((svc, restarted)) {}
     }
@@ -227,8 +189,7 @@ struct ReviewRoundsTests {
             data.sessions.removeAll()
             data.links.removeAll()
         }
-        #expect(svc.review.reviewRoundGate(prURL: prURL, origin: .requested)
-            == .spent(started: 3, budget: 3))
+        #expect(svc.review.nextReviewRound(forPRURL: prURL) == 4)
 
         // And after a restart.
         let restarted = SessionService(store: JSONStore(directory: dir), appState: AppState())
@@ -245,20 +206,20 @@ struct ReviewRoundsTests {
         addWorkSession(appState, agent: .claudeCode, prURL: prURL)
         let svc = service(appState)
         let first = svc.review.reviewRoundArguments(
-            prURL: prURL, round: 1, budget: 3, diffLines: 120, origin: .requested)
+            prURL: prURL, round: 1, diffLines: 120, origin: .requested)
         #expect(first.baseline == ReviewDiffBaseline(round: 1, lines: 120))
         #expect(!first.growthStop)
         svc.review.recordReviewRoundStarted(prURL: prURL, round: 1, baseline: first.baseline)
 
         let calm = svc.review.reviewRoundArguments(
-            prURL: prURL, round: 2, budget: 3, diffLines: 140, origin: .requested)
+            prURL: prURL, round: 2, diffLines: 140, origin: .requested)
         #expect(calm.baseline == ReviewDiffBaseline(round: 1, lines: 120))
         #expect(!calm.growthStop)
 
         let grown = svc.review.reviewRoundArguments(
-            prURL: prURL, round: 2, budget: 3, diffLines: 190, origin: .requested)
+            prURL: prURL, round: 2, diffLines: 190, origin: .requested)
         #expect(grown.growthStop)
-        #expect(grown.rendered == "--round 2/3 --diff 190 --baseline 120@1 --growth-stop")
+        #expect(grown.rendered == "--round 2 --diff 190 --baseline 120@1 --growth-stop")
 
         // An automatic round never moves the baseline.
         svc.review.recordReviewRoundStarted(prURL: prURL, round: 2, baseline: grown.baseline)
@@ -278,15 +239,15 @@ struct ReviewRoundsTests {
         svc.review.recordReviewRoundStarted(
             prURL: prURL, round: 1, baseline: ReviewDiffBaseline(round: 1, lines: 120))
         let stopped = svc.review.reviewRoundArguments(
-            prURL: prURL, round: 2, budget: 3, diffLines: 190, origin: .requested)
+            prURL: prURL, round: 2, diffLines: 190, origin: .requested)
         #expect(stopped.growthStop)
         svc.review.recordReviewRoundStarted(
             prURL: prURL, round: 2, baseline: stopped.baseline, replacingBaseline: stopped.replacesBaseline)
 
         let byHand = svc.review.reviewRoundArguments(
-            prURL: prURL, round: 3, budget: 3, diffLines: 190, origin: .operator)
+            prURL: prURL, round: 3, diffLines: 190, origin: .operator)
         #expect(!byHand.growthStop)
-        #expect(byHand.rendered == "--round 3/3 --diff 190 --baseline 190@3")
+        #expect(byHand.rendered == "--round 3 --diff 190 --baseline 190@3")
         svc.review.recordReviewRoundStarted(
             prURL: prURL, round: 3, baseline: byHand.baseline, replacingBaseline: byHand.replacesBaseline)
         #expect(svc.review.reviewRoundLedger(forPRURL: prURL)?.baseline == ReviewDiffBaseline(round: 3, lines: 190))
@@ -294,9 +255,9 @@ struct ReviewRoundsTests {
         // Later rounds measure from the operator's round: +30 lines is calm,
         // +50 lines (26%) stops again. An MCP round doesn't re-baseline.
         let calm = svc.review.reviewRoundArguments(
-            prURL: prURL, round: 4, budget: 5, diffLines: 220, origin: .requested)
+            prURL: prURL, round: 4, diffLines: 220, origin: .requested)
         #expect(!calm.growthStop)
-        let regrown = svc.review.reviewRoundArguments(prURL: prURL, round: 4, budget: 5, diffLines: 240, origin: .mcp)
+        let regrown = svc.review.reviewRoundArguments(prURL: prURL, round: 4, diffLines: 240, origin: .mcp)
         #expect(regrown.growthStop)
         #expect(regrown.baseline == ReviewDiffBaseline(round: 3, lines: 190))
         #expect(!regrown.replacesBaseline)
@@ -333,326 +294,52 @@ struct ReviewRoundsTests {
         let svc = service(appState)
         svc.review.recordReviewRoundStarted(prURL: prURL, round: 1)
         let second = svc.review.reviewRoundArguments(
-            prURL: prURL, round: 2, budget: 3, diffLines: 500, origin: .requested)
+            prURL: prURL, round: 2, diffLines: 500, origin: .requested)
         #expect(second.baseline == ReviewDiffBaseline(round: 2, lines: 500))
         #expect(!second.growthStop)
-        #expect(second.rendered == "--round 2/3 --diff 500 --baseline 500@2")
+        #expect(second.rendered == "--round 2 --diff 500 --baseline 500@2")
 
         // GitHub didn't report a size: no --diff, no --baseline, no stop.
         let unknown = svc.review.reviewRoundArguments(
-            prURL: prURL, round: 2, budget: 3, diffLines: nil, origin: .requested)
-        #expect(unknown.rendered == "--round 2/3")
+            prURL: prURL, round: 2, diffLines: nil, origin: .requested)
+        #expect(unknown.rendered == "--round 2")
         withExtendedLifetime(svc) {}
     }
 
-    // MARK: - Gate, then retire (what createReviewSession calls)
-
-    /// Past the budget, an automatic kickoff says so and does not retire the
-    /// round that is there.
-    @Test func aRefusedKickoffDoesNotRetireTheStaleRound() async {
-        let appState = AppState()
-        addWorkSession(appState, agent: .claudeCode, prURL: prURL)
-        let svc = service(appState)
-        for round in 1...3 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round) }
-        let backend = RecordingBudgetBackend()
-        var retired = 0
-        let opened = await svc.review.openReviewRound(
-            prURL: prURL, origin: .requested, backend: backend,
-            retireStaleRound: { retired += 1 })
-        #expect(opened == nil)
-        #expect(retired == 0)
-        #expect(backend.log.calls == ["comment"])
-        withExtendedLifetime(svc) {}
-    }
-
-    /// Within the budget, and for the operator past it, the stale round is
-    /// retired and the next round returned. Opening counts nothing: the
-    /// round is recorded only once its session exists.
-    @Test func anOpenedRoundRetiresTheStaleRound() async {
-        let appState = AppState()
-        addWorkSession(appState, agent: .claudeCode, prURL: prURL)
-        let svc = service(appState)
-        svc.review.recordReviewRoundStarted(prURL: prURL, round: 1)
-        var retired = 0
-        let opened = await svc.review.openReviewRound(
-            prURL: prURL, origin: .requested, backend: nil,
-            retireStaleRound: { retired += 1 })
-        #expect(opened?.round == 2)
-        #expect(opened?.budget == 3)
-        #expect(retired == 1)
-        #expect(svc.review.reviewRoundLedger(forPRURL: prURL)?.started == 1)
-
-        for round in 2...3 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round) }
-        let byHand = await svc.review.openReviewRound(
-            prURL: prURL, origin: .operator, backend: nil,
-            retireStaleRound: { retired += 1 })
-        #expect(byHand?.round == 4)
-        #expect(retired == 2)
-        withExtendedLifetime(svc) {}
-    }
-
-    /// crow#1885: a workspace with `--review-round-budget 2` refuses the
-    /// third automatic round, and the comment says 2 rounds.
-    @Test func aWorkspaceBudgetOfTwoRefusesTheThirdAutomaticRound() async {
-        let appState = AppState()
-        addWorkSession(appState, agent: .claudeCode, prURL: prURL)
-        let svc = service(appState)
-        let backend = RecordingBudgetBackend()
-        var retired = 0
-        svc.review.recordReviewRoundStarted(prURL: prURL, round: 1)
-        let second = await svc.review.openReviewRound(
-            prURL: prURL, origin: .requested, budget: 2,
-            backend: backend, retireStaleRound: { retired += 1 })
-        #expect(second?.round == 2)
-        #expect(second?.budget == 2)
-        svc.review.recordReviewRoundStarted(prURL: prURL, round: 2)
-
-        let third = await svc.review.openReviewRound(
-            prURL: prURL, origin: .selfReview, budget: 2,
-            backend: backend, retireStaleRound: { retired += 1 })
-        #expect(third == nil)
-        #expect(retired == 1)
-        #expect(backend.log.calls == ["comment"])
-        #expect(backend.log.comments.first?.contains("has started 2 review rounds on this pull request, and its budget is 2") == true)
-        #expect(svc.review.reviewRoundLedger(forPRURL: prURL)?.spentNoticeBudget == 2)
-        // Held under the workspace's budget, not under Crow's default.
-        #expect(svc.review.automaticReviewHeld(prURL: prURL, budget: 2))
-        #expect(!svc.review.automaticReviewHeld(prURL: prURL))
-
-        // The operator's rounds stay unbound.
-        let byHand = await svc.review.openReviewRound(
-            prURL: prURL, origin: .operator, budget: 2,
-            backend: backend, retireStaleRound: { retired += 1 })
-        #expect(byHand?.round == 3)
-        withExtendedLifetime(svc) {}
-    }
-
-    // MARK: - The budget is off (crow#1894)
-
-    /// With no budget (the workspace has it off, or none claims the repo),
-    /// every origin starts a round, however many have run, with no hold and no
-    /// comment.
-    @Test(arguments: [ReviewKickoffOrigin.requested, .selfReview, .mcp])
-    func withTheBudgetOffEveryRoundStarts(origin: ReviewKickoffOrigin) async {
-        let config = AppConfig(workspaces: [
-            WorkspaceInfo(name: "Acme", alwaysInclude: ["acme/app"], reviewRoundBudget: 2),
-        ])
-        for (slug, started) in [("acme/app", 3), ("acme/app", 5), ("nobody/claims", 3)] {
-            let appState = AppState()
-            addWorkSession(appState, agent: .claudeCode, prURL: prURL)
-            let svc = service(appState)
-            for round in 1...started {
-                svc.review.recordReviewRoundStarted(prURL: prURL, round: round, budgeted: false)
-            }
-            let budget = config.reviewRoundBudget(forRepoSlug: slug)
-            let backend = RecordingBudgetBackend()
-            #expect(!svc.automaticReviewHeld(prURL: prURL, budget: budget))
-            let opened = await svc.review.openReviewRound(
-                prURL: prURL, origin: origin, budget: budget,
-                backend: backend, retireStaleRound: {})
-            #expect(opened?.round == started + 1)
-            #expect(opened != nil && opened?.budget == nil)
-            #expect(backend.log.calls.isEmpty)
-            withExtendedLifetime(svc) {}
+    /// crow#1917: nothing caps the rounds. However many a PR has had, also one
+    /// the removed budget had stopped, the next one starts and is told only
+    /// its number.
+    @Test(arguments: [3, 50])
+    func everyRoundStartsHoweverManyAPRHasHad(started: Int) throws {
+        let dir = tempStoreDir()
+        let stored = Data(#"{"started": \#(started), "spentNoticeBudget": 3, "baseline": {"round": 1, "lines": 120}}"#.utf8)
+        let ledger = try JSONDecoder().decode(ReviewRoundLedger.self, from: stored)
+        let svc = service(AppState(), dir: dir)
+        svc.store.mutate { $0.reviewRounds = [prURL: ledger] }
+        let round = svc.review.nextReviewRound(forPRURL: prURL)
+        #expect(round == started + 1)
+        for origin in [ReviewKickoffOrigin.requested, .selfReview, .mcp, .agent] {
+            let arguments = svc.review.reviewRoundArguments(
+                prURL: prURL, round: round, diffLines: 130, origin: origin)
+            #expect(arguments.rendered == "--round \(started + 1) --diff 130 --baseline 120@1")
         }
-    }
-
-    /// Rounds count while the budget is off, so turning it on refuses the
-    /// next automatic round of a PR that has already used it.
-    @Test func turningTheBudgetOnCountsTheRoundsAPRHasHad() async {
-        let appState = AppState()
-        addWorkSession(appState, agent: .claudeCode, prURL: prURL)
-        let svc = service(appState)
-        for round in 1...4 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round, budgeted: false) }
-        let on = WorkspaceInfo(name: "Acme", reviewRoundBudgetEnabled: true).effectiveReviewRoundBudget
-        let backend = RecordingBudgetBackend()
-        let opened = await svc.review.openReviewRound(
-            prURL: prURL, origin: .requested, budget: on,
-            backend: backend, retireStaleRound: {})
-        #expect(opened == nil)
-        #expect(backend.log.calls == ["comment"])
         withExtendedLifetime(svc) {}
     }
 
-    /// Turning it off frees a PR held as spent. If it comes back on after more
-    /// rounds, Crow says the budget is spent again instead of stopping in
-    /// silence.
-    @Test func turningTheBudgetOffFreesAHeldPR() async {
-        let appState = AppState()
-        addWorkSession(appState, agent: .claudeCode, prURL: prURL)
-        let svc = service(appState)
-        for round in 1...3 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round) }
-        let backend = RecordingBudgetBackend()
-        await svc.review.announceReviewBudgetSpent(
-            prURL: prURL, started: 3, budget: 3, backend: backend)
-        #expect(svc.automaticReviewHeld(prURL: prURL, budget: 3))
-
-        #expect(!svc.automaticReviewHeld(prURL: prURL, budget: nil))
-        let opened = await svc.review.openReviewRound(
-            prURL: prURL, origin: .requested, budget: nil,
-            backend: backend, retireStaleRound: {})
-        #expect(opened?.round == 4)
-        #expect(backend.log.comments.count == 1)
-        svc.review.recordReviewRoundStarted(prURL: prURL, round: 4, budgeted: false)
-
-        #expect(!svc.automaticReviewHeld(prURL: prURL, budget: 3))
-        let refused = await svc.review.openReviewRound(
-            prURL: prURL, origin: .requested, budget: 3,
-            backend: backend, retireStaleRound: {})
-        #expect(refused == nil)
-        #expect(backend.log.comments.count == 2)
-        #expect(backend.log.comments.last?.contains("has started 4 review rounds") == true)
-        withExtendedLifetime(svc) {}
-    }
-
-    // MARK: - Reaching the budget
-
-    /// An automatic review that reaches the budget starts nothing.
-    @Test func automaticReviewReachesTheBudget() {
-        let appState = AppState()
-        addWorkSession(appState, agent: .claudeCode, prURL: prURL)
-        let svc = service(appState)
-        for round in 1...3 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round) }
-        #expect(svc.review.reviewRoundGate(prURL: prURL, origin: .requested)
-            == .spent(started: 3, budget: 3))
-        withExtendedLifetime(svc) {}
-    }
-
-    /// An agent's MCP `start_review` is bound too: past the budget it starts
-    /// nothing, retires nothing, and says so on the PR.
-    @Test func anMCPKickoffIsBoundByTheBudget() async {
-        let appState = AppState()
-        addWorkSession(appState, agent: .claudeCode, prURL: prURL)
-        let svc = service(appState)
-        for round in 1...3 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round) }
-        let backend = RecordingBudgetBackend()
-        var retired = 0
-        let opened = await svc.review.openReviewRound(
-            prURL: prURL, origin: .mcp, backend: backend,
-            retireStaleRound: { retired += 1 })
-        #expect(opened == nil)
-        #expect(retired == 0)
-        #expect(backend.log.calls.contains("comment"))
-        withExtendedLifetime(svc) {}
-    }
-
-    /// So does a self-review.
-    @Test func selfReviewReachesTheBudget() {
-        let appState = AppState()
-        addWorkSession(appState, agent: .claudeCode, prURL: prURL)
-        let svc = service(appState)
-        for round in 1...3 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round) }
-        #expect(svc.review.reviewRoundGate(prURL: prURL, origin: .selfReview)
-            == .spent(started: 3, budget: 3))
-        withExtendedLifetime(svc) {}
-    }
-
-    /// `crow start-review` by the operator still starts a round past it.
-    @Test func operatorStartsARoundPastTheBudget() {
-        let appState = AppState()
-        addWorkSession(appState, agent: .claudeCode, prURL: prURL)
-        let svc = service(appState)
-        for round in 1...3 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round) }
-        #expect(svc.review.reviewRoundGate(prURL: prURL, origin: .operator)
-            == .start(round: 4, budget: 3))
-        withExtendedLifetime(svc) {}
-    }
-
-    // MARK: - Saying the budget is spent
-
-    /// Past the budget crowd posts the "budget spent" comment, once, and
-    /// nothing else: no label, and no status call (the backend has none), so
-    /// `crow/review` stays unset and the merge gate shut.
-    @Test func aSpentBudgetCommentsOnce() async {
-        let appState = AppState()
-        addWorkSession(appState, agent: .claudeCode, prURL: prURL)
-        let svc = service(appState)
-        for round in 1...3 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round) }
-        let backend = RecordingBudgetBackend()
-
-        #expect(!svc.automaticReviewHeld(prURL: prURL))
-        await svc.review.announceReviewBudgetSpent(
-            prURL: prURL, started: 3, budget: 3, backend: backend)
-        #expect(backend.log.calls == ["comment"])
-        #expect(backend.log.comments.first?.contains("**This is not an approval.**") == true)
-        #expect(svc.review.reviewRoundLedger(forPRURL: prURL)?.started == 3)
-        #expect(svc.review.reviewRoundLedger(forPRURL: prURL)?.spentNoticeBudget == 3)
-
-        // The watcher now drops the PR without a fetch, and a second notice
-        // for the same budget posts nothing.
-        #expect(svc.automaticReviewHeld(prURL: prURL))
-        await svc.review.announceReviewBudgetSpent(
-            prURL: prURL, started: 3, budget: 3, backend: backend)
-        #expect(backend.log.calls.count == 1)
-
-        // The workspace raises its budget, so the PR is let through again.
-        #expect(!svc.automaticReviewHeld(prURL: prURL, budget: 5))
-        withExtendedLifetime(svc) {}
-    }
-
-    /// A comment that fails to post isn't recorded as said: the PR is held
-    /// for an hour so the poll doesn't hammer `gh`, then the notice is tried
-    /// again, and recorded once it posts.
-    @Test func aFailedNoticeIsRetriedAndHoldsMeanwhile() async {
-        let appState = AppState()
-        addWorkSession(appState, agent: .claudeCode, prURL: prURL)
-        let svc = service(appState)
-        for round in 1...3 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round) }
-        let backend = RecordingBudgetBackend()
-        backend.log.failComment = true
-        let start = Date()
-        let interval = ReviewRoundBudget.noticeRetryInterval
-
-        await svc.review.announceReviewBudgetSpent(
-            prURL: prURL, started: 3, budget: 3, backend: backend, now: start)
-        #expect(backend.log.calls == ["comment"])
-        #expect(svc.review.reviewRoundLedger(forPRURL: prURL)?.spentNoticeBudget == nil)
-        // Held until the retry, and a kickoff meanwhile calls nothing.
-        #expect(svc.review.automaticReviewHeld(prURL: prURL, now: start.addingTimeInterval(60)))
-        await svc.review.announceReviewBudgetSpent(
-            prURL: prURL, started: 3, budget: 3, backend: backend,
-            now: start.addingTimeInterval(60))
-        #expect(backend.log.calls.count == 1)
-
-        // After the retry time the kickoff goes through and tries again.
-        let later = start.addingTimeInterval(interval + 1)
-        #expect(!svc.review.automaticReviewHeld(prURL: prURL, now: later))
-        backend.log.failComment = false
-        await svc.review.announceReviewBudgetSpent(
-            prURL: prURL, started: 3, budget: 3, backend: backend, now: later)
-        #expect(backend.log.calls.count == 2)
-        #expect(backend.log.comments.count == 1)
-        #expect(svc.review.reviewRoundLedger(forPRURL: prURL)?.spentNoticeBudget == 3)
-        #expect(svc.review.automaticReviewHeld(prURL: prURL, now: later))
-        withExtendedLifetime(svc) {}
-    }
-
-    /// With no code backend nothing could ever post, so the notice is
-    /// recorded at once rather than retried forever.
-    @Test func noBackendRecordsTheNotice() async {
-        let appState = AppState()
-        let svc = service(appState)
-        for round in 1...3 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round) }
-        await svc.review.announceReviewBudgetSpent(
-            prURL: prURL, started: 3, budget: 3, backend: nil)
-        #expect(svc.review.reviewRoundLedger(forPRURL: prURL)?.spentNoticeBudget == 3)
-        withExtendedLifetime(svc) {}
-    }
-
-    // MARK: - Round N of M in the prompt
+    // MARK: - The round in the prompt
 
     @Test func claudePromptCarriesTheRound() {
         let prompt = ReviewSessionController.buildReviewPrompt(
             prURL: prURL, prTitle: "Fix", repoSlug: "acme/app", prNumber: 9, agentKind: .claudeCode,
-            roundArguments: "--round 2/3 --diff 190 --baseline 120@1 --growth-stop")
-        #expect(prompt == "/crow-review-pr \(prURL) --round 2/3 --diff 190 --baseline 120@1 --growth-stop")
+            roundArguments: "--round 2 --diff 190 --baseline 120@1 --growth-stop")
+        #expect(prompt == "/crow-review-pr \(prURL) --round 2 --diff 190 --baseline 120@1 --growth-stop")
     }
 
     @Test func inlinedCodexPromptCarriesTheRound() {
         let prompt = ReviewSessionController.buildReviewPrompt(
             prURL: prURL, prTitle: "Fix", repoSlug: "acme/app", prNumber: 9, agentKind: .codex,
-            skillBody: "Review PR $ARGUMENTS now.", roundArguments: "--round 1/5 --diff 80 --baseline 80@1")
-        #expect(prompt.contains("Review PR \(prURL) --round 1/5 --diff 80 --baseline 80@1 now."))
+            skillBody: "Review PR $ARGUMENTS now.", roundArguments: "--round 1 --diff 80 --baseline 80@1")
+        #expect(prompt.contains("Review PR \(prURL) --round 1 --diff 80 --baseline 80@1 now."))
     }
 
     @Test func noRoundLeavesThePromptAsBefore() {
@@ -666,7 +353,7 @@ struct ReviewRoundsTests {
         let brief = ReviewSessionController.clonePrompt(
             prURL: prURL, prTitle: "Fix", repoSlug: "acme/app", prNumber: 9, agentKind: .claudeCode,
             reviewBlocking: ReviewSeverity.defaultBlocking, reviewInstructions: nil, inlineSkill: true,
-            roundArguments: "--round 3/3", bundledSkill: "Review PR $ARGUMENTS now.")
-        #expect(brief.contains("Review PR \(prURL) --round 3/3 now."))
+            roundArguments: "--round 3", bundledSkill: "Review PR $ARGUMENTS now.")
+        #expect(brief.contains("Review PR \(prURL) --round 3 now."))
     }
 }

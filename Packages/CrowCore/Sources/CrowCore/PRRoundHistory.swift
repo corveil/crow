@@ -6,7 +6,7 @@ import Foundation
 ///
 /// It lives in the store's per-PR map (`StoreData.prRoundHistory`), written
 /// whether or not debug mode shows it, and nothing prunes it.
-/// ``ReviewRoundLedger`` stays the round budget's own record, with its own
+/// ``ReviewRoundLedger`` stays the kickoff's own record, with its own
 /// 90-day retention; this one decides nothing. Every field is optional: nil is
 /// "not recorded" (a PR from before Crow counted it), never zero.
 public struct PRRoundHistory: Codable, Sendable, Equatable {
@@ -122,8 +122,8 @@ public struct PRRoundSummary: Sendable, Equatable {
     public var reviewTurns: Int?
     public var workTurns: Int?
 
-    /// Nil when nothing is recorded for the PR. `ledger` is the round
-    /// budget's record, read for a PR whose rounds all came before the
+    /// Nil when nothing is recorded for the PR. `ledger` is the
+    /// kickoff's record, read for a PR whose rounds all came before the
     /// history existed.
     public init?(history: PRRoundHistory?, ledger: ReviewRoundLedger?) {
         let started = ledger.map(\.started).flatMap { $0 > 0 ? $0 : nil }

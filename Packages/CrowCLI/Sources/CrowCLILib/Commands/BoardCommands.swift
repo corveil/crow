@@ -189,8 +189,7 @@ public struct StartReview: ParsableCommand {
         Refuses a pull request the gh account wrote unless a workspace lists its \
         repo as a self-review repo: nothing is cloned, no session is created, and \
         it exits non-zero with the reason. From a work, review or job session the \
-        round is an agent's, not the operator's: the review round budget binds it \
-        and the growth stop's baseline stays.
+        round is an agent's, not the operator's: the growth stop's baseline stays.
 
         --runtime picks where the review agent runs: terminal (a tmux pane) or sdk \
         (Crow's SDK runtime, whose agent loads none of the pull request's own \

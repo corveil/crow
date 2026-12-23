@@ -24,7 +24,6 @@ struct SelfReviewGuardRPCTests {
                 return #"{"title":"t","number":9,"headRefName":"b","headRefOid":"abc","baseRefName":"main","author":{"login":"\#(author)"}}"#
             }
             if args.starts(with: ["gh", "api"]) { return "crow-viewer:octocat" }
-            if args.starts(with: ["gh", "pr", "comment"]) { return "" }
             Issue.record("unexpected call: \(args)")
             return ""
         }
@@ -63,37 +62,6 @@ struct SelfReviewGuardRPCTests {
         // The batch isn't awaited: chain behind it.
         _ = await serializer.enqueue(url: Self.prURL) { nil }.value
         #expect(appState.sessions.isEmpty)
-    }
-
-    /// The handler takes a work, review or job session's call as an agent's:
-    /// a spent budget stops it, which never stops the operator.
-    @Test func aSessionsStartReviewIsNotTheOperators() async throws {
-        let root = try devRoot()
-        try ConfigStore.saveConfig(
-            AppConfig(workspaces: [WorkspaceInfo(
-                name: "Acme", alwaysInclude: ["acme/app"], reviewRoundBudgetEnabled: true, reviewRoundBudget: 1)]),
-            devRoot: root)
-        let appState = AppState()
-        let agents = [SessionKind.work, .review, .job].map { Session(name: "s", kind: $0) }
-        appState.sessions = agents
-        let service = SessionService(
-            store: JSONStore.temporary(), appState: appState,
-            providerManager: ProviderManager(shellRunner: PRHost(author: "hubot")))
-        service.review.devRootProvider = { root }
-        service.review.recordReviewRoundStarted(prURL: Self.prURL, round: 1)
-        let handlers = makeBoardHandlers(
-            appState: appState, tracker: nil, sessionService: service,
-            reviewSerializer: ReviewKickoffSerializer(), devRoot: root)
-        for agent in agents {
-            do {
-                _ = try await handlers["start-review"]!([
-                    "url": .string(Self.prURL), "from_session": .string(agent.id.uuidString)])
-                Issue.record("\(agent.kind) started a round as the operator")
-            } catch {
-                #expect(error.localizedDescription.contains("budget is spent"))
-            }
-        }
-        #expect(appState.sessions.count == agents.count)
     }
 
     @Test func onlyTheOperatorAndAManagerChangeTheSelfReviewRepos() async throws {

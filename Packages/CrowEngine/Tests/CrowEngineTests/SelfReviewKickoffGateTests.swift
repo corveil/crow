@@ -146,11 +146,11 @@ struct SelfReviewKickoffGateTests {
         review.recordReviewRoundStarted(
             prURL: Self.prURL, round: 1, baseline: ReviewDiffBaseline(round: 1, lines: 120))
         let agent = review.reviewRoundArguments(
-            prURL: Self.prURL, round: 2, budget: nil, diffLines: 400, origin: .agent)
+            prURL: Self.prURL, round: 2, diffLines: 400, origin: .agent)
         #expect(agent.growthStop)
         #expect(!agent.replacesBaseline)
         let byHand = review.reviewRoundArguments(
-            prURL: Self.prURL, round: 2, budget: nil, diffLines: 400, origin: .operator)
+            prURL: Self.prURL, round: 2, diffLines: 400, origin: .operator)
         #expect(!byHand.growthStop)
         #expect(byHand.replacesBaseline)
     }
