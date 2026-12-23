@@ -154,7 +154,8 @@ write_test_prompt() {
 
 prompt_dest() { echo "$DEV/.claude/prompts/crow-prompt-crow-1622-test.md"; }
 
-new_session_line() { grep '^new-session' "$CROW_LOG"; }
+# Without the request key, random per run (setup_lost_reply_test.sh covers it).
+new_session_line() { grep '^new-session' "$CROW_LOG" | sed -E 's/ --request-key [0-9A-Fa-f-]{36}//'; }
 
 echo "== --runtime sdk: new-session asks for sdk + claude-code, start-agent gets the prompt, no terminal =="
 reset_run --runtime sdk

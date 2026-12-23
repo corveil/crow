@@ -68,6 +68,7 @@ crow new-session --name "feature-name"
 crow new-session --name "crow-1149-explore-jwt" --explore
 crow new-session --name "crow-1622-sdk-launch" --runtime sdk --agent claude-code
 crow new-session --name "docs-typo-sweep" --autonomy send
+crow new-session --name "feature-name" --request-key "$(uuidgen)"
 ```
 
 | Flag        | Required | Description                                                                 |
@@ -78,10 +79,13 @@ crow new-session --name "docs-typo-sweep" --autonomy send
 | `--explore` | no       | Stamp the session as exploration (read/explain only). Invalid with `--kind manager`. |
 | `--runtime` | no       | How the agent runs: `terminal` or `sdk`. Defaults to the configured runtime (see below). Any other value is rejected. |
 | `--autonomy` | no      | The session's merge mode, `send` or `stop` (crow#1817, see [Merge modes](#merge-modes-crow-merge-gate-crow-set-autonomy-crow-mark-wip)). The reply then also carries `autonomy` and `seed`, the mode's contract, which crowd gives the session's agent itself once the agent is up. Invalid with `--kind manager`. |
+| `--request-key` | no   | A UUID you generate for this session, so the command can be repeated safely (see below). |
 
 Returns `{"session_id": "<uuid>", "name": "...", "agent_kind": "...", "agent_runtime": "terminal"|"sdk"}`. The `isExplore` tag is what the board/sidebar "Exploring" badge reads. `setup.sh --explore` passes this flag.
 
 **The runtime.** An explicit `--runtime` wins. Without one, a work session gets `sdk` only when the SDK runtime is on (`crow agents set --sdk-runtime true`), its work runtime is `sdk` (`--work-runtime sdk`), the session's agent is `claude-code` or `codex` (crow#1872), and, for Codex, this host can start it on the SDK (`harnesses.codex` in [`crow agents runtime-status`](#crow-agents-runtime-status): the runner starts Codex and the host's `codex` passes); otherwise `terminal`. So a configured default never fails a create, and never puts a Codex session, which can't switch runtimes yet (crow#1874), on a runtime that can't start it: with another agent, or with Codex while the runner starts Claude Code only (until [crow#1870](https://github.com/corveil/crow/issues/1870)) or the host's `codex` is missing or too old, it falls back to `terminal`. A Claude Code session isn't held back by the host check: its start says what the host lacks. An explicit `--runtime sdk` is refused, and no session is created, when the SDK runtime is off ("The SDK runtime is off: crow agents set --sdk-runtime true"), when the agent is neither Claude Code nor Codex ("The SDK runtime runs Claude Code and Codex only"), for Codex when `harnesses.codex` is false, with the host check's reason ("The SDK runtime can't start codex here: This Crow's SDK runtime runner can't start codex (it runs claude). Create the session with --runtime terminal."), or for a Manager (`new-session` creates work sessions only; a Manager on the SDK comes from [`crow create-manager --runtime sdk`](#crow-create-manager)). Creating a session starts nothing: an SDK session's agent starts with [`crow start-agent`](#crow-start-agent), a terminal session's with a managed terminal (`setup.sh` does both).
+
+**Repeating it safely** (crow#1935). When crowd doesn't answer (no connection, a timeout, or a connection closed before the reply), `new-session` exits `75`, and the session may or may not exist. Run it again with the same `--request-key`: a session already created with that key is returned as it is, whatever the other flags say, and otherwise one is created. Only the key is matched, never the name. The key is stored with the session, so this also holds after crowd restarts. A refusal from crowd never exits `75`. `setup.sh` generates a key for each run and does this once by itself, after waiting up to about a minute for crowd to answer `crow find-session --request-key`. A crowd from before the key ignores it, so against one that refuses that lookup `setup.sh` doesn't repeat the request; with a `crow` CLI from before it, `setup.sh` creates the session without a key and never repeats it.
 
 **The parent** (crow#1820). Run inside a Crow session, `new-session` sends `$CROW_SESSION_ID` as `from_session`, and the new session records that session as its `parent_session_id` (see [Session lineage](#session-lineage)). `setup.sh` runs `new-session` with the `CROW_SESSION_ID` of the agent that ran `/crow-workspace`: its own shell's in the full flow, and the one `crow start-work` passes to the `setup.sh` crowd runs on the fast path. So a work session a Manager sets up records that Manager.
 
@@ -234,6 +238,7 @@ crow list-sessions | jq -r '.sessions[] | select(.parent_session_id != null) | "
 crow find-session --agent-session 0b1e2d3c-1111-4222-8333-444455556666
 crow find-session --agent-session 0b1e2d3c
 crow find-session --agent-session ~/.claude/projects/-Users-me-dev-repo/0b1e2d3c-1111-4222-8333-444455556666.jsonl
+crow find-session --request-key 6f9619ff-8b86-4011-b42d-00c04fc964ff
 ```
 
 The reverse of `agent_conversations`: from an agent's conversation id to the Crow session that ran it (CROW-1476). `--agent-session` takes the full id, a unique prefix of at least 4 characters (compared case-insensitively), or a transcript path, which is reduced to its file name without `.jsonl`. It returns:
@@ -243,7 +248,7 @@ The reverse of `agent_conversations`: from an agent's conversation id to the Cro
  "conversation":{"id":"0b1e2d3c-…","agent_kind":"claude-code","started_at":"…","last_active_at":"…"}}
 ```
 
-An exact id wins over longer ids it prefixes. A prefix that matches more than one conversation fails and lists up to five of them; so does an id no session has run. The gateway side of the same mapping is the `X-Crow-Session` header ([configuration.md](configuration.md#crow-session-header)).
+An exact id wins over longer ids it prefixes. A prefix that matches more than one conversation fails and lists up to five of them; so does an id no session has run. `--request-key` instead takes the key a [`crow new-session`](#crow-new-session) was given (crow#1935) and prints `{"request_key", "session_id", "name"}`, the last two `null` when no session has it; it exits `75` when crowd doesn't answer. The gateway side of the `--agent-session` mapping is the `X-Crow-Session` header ([configuration.md](configuration.md#crow-session-header)).
 
 ### `crow set-status`
 
@@ -3666,7 +3671,7 @@ With no clone and no worktree of the repo anywhere, the error says how to add on
 
 `partial.session_id` is the session `setup.sh` created before it failed, and `partial.workspace` the workspace `start-work` resolved, once it got past that step (crow#1806). With [deterministic dispatch](automation.md#deterministic-dispatch-experimental) on, a dispatch that fails opens a Manager tagged with that workspace to finish the setup. `/crow-workspace <url>` calls this verb and stops when it succeeds.
 
-Steps of its own are `parse_url`, `parse_args`, `resolve_workspace`, `fetch_ticket`, `resolve_names`, `write_prompt` and `setup` (no JSON from the script); the rest are `setup.sh`'s. Each known error is retried once and named in `retries`: `crow-1218-missing-worktree` (re-run with `--session-id`), `branch-checked-out` (the other worktree is clean and matches origin, so it is switched to a detached HEAD first), `partial-session` (resume with `--session-id` after `set_ticket`, `add_worktree` or `new_terminal`), `git-fetch` (`setup.sh` ran a failed `git fetch origin` again; if that fails too, the `git_fetch` error's `message` ends with git's own error, with credentials removed from URLs). Setups in one clone fetch one at a time. Jira tickets are read over its REST API with the credential from Settings → Automation, and only from the matched workspace's Jira site: a browse URL on any other host is refused. A GitLab URL binds a clone only when the clone's `origin` is on the URL's host, and `glab` is aimed at that host.
+Steps of its own are `parse_url`, `parse_args`, `resolve_workspace`, `fetch_ticket`, `resolve_names`, `write_prompt` and `setup` (no JSON from the script); the rest are `setup.sh`'s. Each known error is retried once and named in `retries`: `crow-1218-missing-worktree` (re-run with `--session-id`), `branch-checked-out` (the other worktree is clean and matches origin, so it is switched to a detached HEAD first), `partial-session` (resume with `--session-id` after `set_ticket`, `add_worktree` or `new_terminal`), `git-fetch` (`setup.sh` ran a failed `git fetch origin` again; if that fails too, the `git_fetch` error's `message` ends with git's own error, with credentials removed from URLs), `new-session-reply-lost` (crowd didn't answer `new-session`; once it answered again, the same request key got the session the first request had created, or created it, crow#1935). When crowd stays unreachable, the `new_session` error's `message` has the `crow find-session --request-key` command that finds the session, and `partial.session_id` is set when crowd could still say which it is. A crowd or `crow` CLI from before request keys is never asked twice. Setups in one clone fetch one at a time. Jira tickets are read over its REST API with the credential from Settings → Automation, and only from the matched workspace's Jira site: a browse URL on any other host is refused. A GitLab URL binds a clone only when the clone's `origin` is on the URL's host, and `glab` is aimed at that host.
 
 ### `crow spawn-child`
 

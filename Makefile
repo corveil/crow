@@ -199,6 +199,9 @@ parity:
 	@bash scripts/check-workspace-custom-instructions.sh
 	@echo "==> setup.sh set-ticket / worktree launch gate (CROW-1166 / CROW-1218)..."
 	@bash skills/crow-workspace/setup_session_test.sh
+	@echo "==> setup.sh recovers a new-session whose reply was lost (crow#1935)..."
+	@bash skills/crow-workspace/setup_lost_reply_test.sh
+	@SETUP_SH="$(CURDIR)/Resources/crow-workspace-setup.sh.template" bash skills/crow-workspace/setup_lost_reply_test.sh
 	@echo "==> setup.sh runtime choice / SDK launch via start-agent (#1622)..."
 	@bash skills/crow-workspace/setup_runtime_test.sh
 	@echo "==> setup.sh worktree-path placement (CROW-1396)..."

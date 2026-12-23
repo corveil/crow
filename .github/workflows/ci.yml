@@ -152,6 +152,12 @@ jobs:
       - name: setup.sh set-ticket / worktree launch gate (CROW-1166 / CROW-1218)
         run: bash skills/crow-workspace/setup_session_test.sh
 
+      # Both copies: release builds scaffold setup.sh from the Resources/ twin.
+      - name: setup.sh recovers a new-session whose reply was lost (crow#1935)
+        run: |
+          bash skills/crow-workspace/setup_lost_reply_test.sh
+          SETUP_SH="$PWD/Resources/crow-workspace-setup.sh.template" bash skills/crow-workspace/setup_lost_reply_test.sh
+
       - name: setup.sh runtime choice / SDK launch via start-agent (#1622)
         run: bash skills/crow-workspace/setup_runtime_test.sh
 

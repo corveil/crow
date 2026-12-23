@@ -78,7 +78,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow dispatch-status`](#crow-dispatch-status) | Show a dispatched run's state, and its session once started |
 | [`crow edit-link`](#crow-edit-link) | Edit a link's label, URL, type, pin or visibility in place |
 | [`crow explore-issue`](#crow-explore-issue) | Start exploring a ticket (types /crow-workspace --explore into the Manager) |
-| [`crow find-session`](#crow-find-session) | Find the Crow session that ran an agent conversation |
+| [`crow find-session`](#crow-find-session) | Find the Crow session that ran an agent conversation, or that a request key created |
 | [`crow flag`](#crow-flag) | Trial flags: one-week trials with an owner, a metric and a keep-or-kill verdict |
 | [`crow flag clear`](#crow-flag-clear) | Remove one session's override, so it follows the global state again |
 | [`crow flag list`](#crow-flag-list) | List every trial flag: owner, metric, scope, state, dates, days left, verdict |
@@ -1489,17 +1489,20 @@ With `crow automation set --deterministic-dispatch true` (experimental), crowd r
 
 ## `crow find-session`
 
-Find the Crow session that ran an agent conversation.
+Find the Crow session that ran an agent conversation, or that a request key created.
 
 ```
-crow find-session --agent-session <agent-session>
+crow find-session [--agent-session <agent-session>] [--request-key <uuid>]
 ```
 
 --agent-session takes the agent's own conversation id (a Claude Code session id, a Codex thread id, a Cursor chat id, …): the full id, a unique prefix of at least 4 characters, or a transcript path such as ~/.claude/projects/<dir>/<id>.jsonl. Prints {session_id, name, status, kind, agent_kind, conversation}. Fails when nothing matches or the prefix matches more than one conversation.
 
+--request-key takes the key a crow new-session was given and prints {request_key, session_id, name}, the last two null when no session has it. Exits 75 when crowd didn't answer.
+
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
-| `--agent-session` | `<agent-session>` | yes | Agent conversation id, unique prefix, or transcript path |
+| `--agent-session` | `<agent-session>` | no | Agent conversation id, unique prefix, or transcript path |
+| `--request-key` | `<uuid>` | no | The key crow new-session was given |
 
 ---
 
@@ -2815,10 +2818,12 @@ Prints {pass, reasons, codes, review: {pass, rule, reasons}} plus the PR, its se
 Create a new session.
 
 ```
-crow new-session --name <name> [--kind <kind>] [--agent <agent>] [--explore] [--runtime <terminal|sdk>] [--autonomy <send|stop>]
+crow new-session --name <name> [--kind <kind>] [--agent <agent>] [--explore] [--runtime <terminal|sdk>] [--autonomy <send|stop>] [--request-key <uuid>]
 ```
 
 Run inside a Crow session, it sends $CROW_SESSION_ID as from_session, and while the threads.lineage trial flag is on the new session records that session as its parent_session_id (crow get-session). setup.sh runs it with the CROW_SESSION_ID of the agent that ran /crow-workspace (crow start-work passes it on), so a work session a Manager sets up records that Manager. A missing, stale or unknown $CROW_SESSION_ID records none and is never an error.
+
+Exits 75 when crowd didn't answer (no connection, a timeout, or a connection closed before the reply): the session may exist. Run it again with the same --request-key to get that session, or to create it if the first request never arrived.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -2828,6 +2833,7 @@ Run inside a Crow session, it sends $CROW_SESSION_ID as from_session, and while 
 | `--explore` | — | no | Mark this as an exploration session (read/explain only; no build) |
 | `--runtime` | `<terminal\|sdk>` | no | How the agent runs: terminal or sdk. Defaults to the configured runtime for work sessions. |
 | `--autonomy` | `<send\|stop>` | no | The session's merge mode (crow#1817): send (full-send) or stop (full-stop). |
+| `--request-key` | `<uuid>` | no | A UUID you generate for this session, so the command can be repeated safely. |
 
 ---
 

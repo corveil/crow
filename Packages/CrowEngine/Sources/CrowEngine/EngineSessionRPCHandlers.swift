@@ -243,6 +243,22 @@ func makeEngineSessionHandlers(
         // conversation id (a full id, a unique prefix, or a transcript path)
         // to the Crow session that ran it.
         "find-session": { @Sendable params in
+            // By `new-session`'s request key (crow#1935). No match is an
+            // answer, `session_id: null`, not an error: a crowd from before
+            // the key fails this call, which is how setup.sh tells them apart.
+            if let value = params["request_key"] {
+                guard let key = value.stringValue.flatMap(UUID.init(uuidString:)) else {
+                    throw RPCError.invalidParams("request_key must be a UUID")
+                }
+                return await MainActor.run {
+                    let found = capturedAppState.sessions.first { $0.creationKey == key }
+                    return [
+                        "request_key": .string(key.uuidString),
+                        "session_id": found.map { .string($0.id.uuidString) } ?? .null,
+                        "name": found.map { .string($0.name) } ?? .null,
+                    ]
+                }
+            }
             let raw = params["agent_session"]?.stringValue
             return try await MainActor.run {
                 try AgentConversationRPC.findSession(agentSession: raw, in: capturedAppState.sessions)

@@ -24,6 +24,11 @@ public struct NewSession: ParsableCommand {
             start-work passes it on), so a work session a Manager sets up records \
             that Manager. A missing, stale or unknown \
             $CROW_SESSION_ID records none and is never an error.
+
+            Exits 75 when crowd didn't answer (no connection, a timeout, or a \
+            connection closed before the reply): the session may exist. Run it \
+            again with the same --request-key to get that session, or to create \
+            it if the first request never arrived.
             """)
     @Option(name: .long, help: "Session name") var name: String
     @Option(name: .long, help: "Session kind: work (default) or manager") var kind: String?
@@ -44,10 +49,18 @@ public struct NewSession: ParsableCommand {
             + "with a ticket keeps the crow:merge label rule.",
         valueName: "send|stop"))
     var autonomy: String?
+    @Option(name: .long, help: ArgumentHelp(
+        "A UUID you generate for this session, so the command can be repeated safely.",
+        discussion: "A session already created with the key is returned as it is, and none is created.",
+        valueName: "uuid"))
+    var requestKey: String?
 
     public init() {}
 
     public func validate() throws {
+        if let requestKey, UUID(uuidString: requestKey) == nil {
+            throw ValidationError("--request-key must be a UUID")
+        }
         if let kind, !["work", "manager"].contains(kind) {
             throw ValidationError("kind must be one of: work, manager")
         }
@@ -82,13 +95,13 @@ public struct NewSession: ParsableCommand {
         if let mode = autonomy.flatMap(SessionAutonomy.init(argument:)) {
             params["autonomy"] = .string(mode.rawValue)
         }
+        if let requestKey { params["request_key"] = .string(requestKey) }
         if let caller = callerSession(environment) { params["from_session"] = caller }
         return params
     }
 
     public func run() throws {
-        let result = try rpc("new-session", params: sentParams())
-        printJSON(result)
+        printJSON(try rpcExitingOnNoAnswer("new-session", params: sentParams()))
     }
 }
 
@@ -253,7 +266,7 @@ public struct GetSession: ParsableCommand {
 public struct FindSession: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "find-session",
-        abstract: "Find the Crow session that ran an agent conversation",
+        abstract: "Find the Crow session that ran an agent conversation, or that a request key created",
         discussion: """
             --agent-session takes the agent's own conversation id (a Claude Code \
             session id, a Codex thread id, a Cursor chat id, …): the full id, a \
@@ -261,22 +274,37 @@ public struct FindSession: ParsableCommand {
             ~/.claude/projects/<dir>/<id>.jsonl. Prints {session_id, name, status, \
             kind, agent_kind, conversation}. Fails when nothing matches or the \
             prefix matches more than one conversation.
+
+            --request-key takes the key a crow new-session was given and prints \
+            {request_key, session_id, name}, the last two null when no session \
+            has it. Exits 75 when crowd didn't answer.
             """
     )
     @Option(name: .customLong("agent-session"), help: "Agent conversation id, unique prefix, or transcript path")
-    var agentSession: String
+    var agentSession: String?
+    @Option(name: .long, help: ArgumentHelp("The key crow new-session was given", valueName: "uuid"))
+    var requestKey: String?
 
     public init() {}
 
     public func validate() throws {
-        guard !agentSession.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard (agentSession == nil) != (requestKey == nil) else {
+            throw ValidationError("Pass one of --agent-session and --request-key")
+        }
+        if let requestKey, UUID(uuidString: requestKey) == nil {
+            throw ValidationError("--request-key must be a UUID")
+        }
+        guard agentSession.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true else {
             throw ValidationError("--agent-session must not be empty")
         }
     }
 
     public func run() throws {
-        let result = try rpc("find-session", params: ["agent_session": .string(agentSession)])
-        printJSON(result)
+        if let requestKey {
+            printJSON(try rpcExitingOnNoAnswer("find-session", params: ["request_key": .string(requestKey)]))
+        } else {
+            printJSON(try rpc("find-session", params: ["agent_session": .string(agentSession ?? "")]))
+        }
     }
 }
 

@@ -61,6 +61,11 @@ CROW_BIN=""
 # go out as `retries` in the result; `crow start-work` adds its own to them.
 RETRIES=""
 
+# After a `new-session` crowd didn't answer (crow#1935): how long to wait for
+# it to answer again, and the pause between checks, in seconds.
+CROWD_WAIT=60
+CROWD_POLL=2
+
 # One `git fetch` at a time per clone (crow#1934): how long to wait for the
 # clone's lock, and the pause before a failed fetch's one retry, in seconds.
 FETCH_LOCK_WAIT=60
@@ -1237,6 +1242,26 @@ link_url_key() {
   printf '%s' "$url" | tr '[:upper:]' '[:lower:]'
 }
 
+# A fresh UUID, or nothing when this host can't make one.
+new_request_key() {
+  uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null || true
+}
+
+# Ask crowd about this run's request key until it answers, for up to CROWD_WAIT
+# seconds (a check already under way finishes first). Prints its answer.
+# 0: crowd knows request keys, so sending new-session again is safe.
+# 75: crowd never answered. Anything else: it answered but doesn't know request
+# keys (an older crowd), and would create a second session.
+find_by_request_key() {
+  local key="$1" deadline=$((SECONDS + CROWD_WAIT)) status
+  while true; do
+    status=0
+    "$CROW_BIN" find-session --request-key "$key" 2>/dev/null || status=$?
+    [[ "$status" -eq 75 && $SECONDS -lt $deadline ]] || return "$status"
+    sleep "$CROWD_POLL"
+  done
+}
+
 create_session() {
   # Step 1: Create session (or use existing)
   if [[ -z "$SESSION_ID" ]]; then
@@ -1254,7 +1279,42 @@ create_session() {
       [[ -n "$RUNTIME" ]] && ns_args+=(--runtime "$RUNTIME")
       [[ -n "$AGENT_KIND" ]] && ns_args+=(--agent "$AGENT_KIND")
     fi
-    if ! result=$("${ns_args[@]}" 2>&1); then
+    # crowd may create the session and its reply still get lost (crow#1935).
+    # The key is this run's own: sent again, it returns the session the first
+    # request created, or creates it if that one never arrived.
+    local request_key status=0
+    local keyed_args=("${ns_args[@]}")
+    request_key=$(new_request_key)
+    [[ -n "$request_key" ]] && keyed_args+=(--request-key "$request_key")
+    result=$("${keyed_args[@]}" 2>&1) || status=$?
+    # A crow CLI from before the key refuses the flag without asking crowd
+    # anything: create the session as that CLI always has, with no retry.
+    if [[ "$status" -ne 0 && "$result" == *"Unknown option '--request-key'"* ]]; then
+      log "This crow CLI has no --request-key; creating the session without one"
+      status=0
+      result=$("${ns_args[@]}" 2>&1) || status=$?
+      request_key=""
+    fi
+    # 75: crowd didn't answer. Any other failure is a refusal, and stays one.
+    if [[ "$status" -eq 75 && -n "$request_key" ]]; then
+      log "crowd didn't answer new-session; checking whether it can be sent again: $result"
+      local find_status=0
+      find_by_request_key "$request_key" >/dev/null || find_status=$?
+      if [[ "$find_status" -eq 0 ]]; then
+        RETRIES="${RETRIES:+$RETRIES, }\"new-session-reply-lost\""
+        status=0
+        result=$("${keyed_args[@]}" 2>&1) || status=$?
+      elif [[ "$find_status" -ne 75 ]]; then
+        die "new_session" "crow new-session got no answer: $result. It wasn't sent again, because this crowd is older than request keys and could create a second session. Look for '$SESSION_NAME' in crow list-sessions before creating another."
+      fi
+      if [[ "$status" -eq 75 ]]; then
+        # One look, so the error names the session when crowd can say.
+        CROWD_WAIT=0
+        SESSION_ID=$(find_by_request_key "$request_key" | json_val "session_id") || true
+        die "new_session" "crow new-session got no answer: $result. The session may exist: once crowd answers, 'crow find-session --request-key $request_key' says whether it does. Pass its session_id as --session-id."
+      fi
+    fi
+    if [[ "$status" -ne 0 ]]; then
       die "new_session" "crow new-session failed: $result"
     fi
     SESSION_ID=$(json_val "session_id" <<< "$result")

@@ -90,6 +90,14 @@ private let validUUID = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
     #expect(cmd.sentParams(environment: ["CROW_SESSION_ID": "stale"])["from_session"] == nil)
 }
 
+/// crow#1935: the key that makes `new-session` safe to repeat.
+@Test func newSessionSendsItsRequestKey() throws {
+    let key = "6F9619FF-8B86-D011-B42D-00C04FC964FF"
+    let cmd = try NewSession.parse(["--name", "x", "--request-key", key])
+    #expect(cmd.sentParams(environment: [:]) == ["name": .string("x"), "request_key": .string(key)])
+    #expect(throws: (any Error).self) { try NewSession.parse(["--name", "x", "--request-key", "again"]) }
+}
+
 @Test func newSessionRejectsOtherRuntimes() {
     for runtime in ["tmux", "SDK", ""] {
         #expect(throws: (any Error).self) {
@@ -454,4 +462,14 @@ private let otherUUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 @Test func findSessionRequiresANonEmptyAgentSession() {
     #expect(throws: (any Error).self) { _ = try FindSession.parse([]) }
     #expect(throws: (any Error).self) { _ = try FindSession.parse(["--agent-session", "  "]) }
+    #expect(throws: (any Error).self) { _ = try FindSession.parse(["--request-key", "again"]) }
+    #expect(throws: (any Error).self) {
+        _ = try FindSession.parse(["--agent-session", "0b1e2d3c", "--request-key", UUID().uuidString])
+    }
+}
+
+/// setup.sh's lookup after a lost `new-session` reply (crow#1935).
+@Test func findSessionParsesARequestKey() throws {
+    let key = UUID().uuidString
+    #expect(try FindSession.parse(["--request-key", key]).requestKey == key)
 }

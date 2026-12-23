@@ -531,6 +531,38 @@ struct StartWorkRunnerTests {
         #expect(Self.value(fake.call(1), "--session-id") == "S9")
     }
 
+    /// crow#1935: setup.sh repeats a `new-session` crowd didn't answer by
+    /// itself; the runner passes the name on, and keeps it across a re-run.
+    @Test func aRetrySetupMadeItselfIsNamed() async {
+        let fake = FakeStartWorkIO()
+        fake.setupResults = [Self.ok.dropLast() + #","retries":["new-session-reply-lost"]}"#]
+        let result = await runner(fake).run(StartWorkRequest(url: Self.url))
+        #expect(result["status"] == .string("ok"))
+        #expect(result["retries"] == .array([.string("new-session-reply-lost")]))
+        #expect(fake.setupCalls.count == 1)
+
+        let resumed = FakeStartWorkIO()
+        resumed.setupResults = [
+            #"{"status":"error","step":"add_worktree","message":"timeout","partial":{"session_id":"S9"},"retries":["new-session-reply-lost"]}"#,
+            Self.ok,
+        ]
+        let second = await runner(resumed).run(StartWorkRequest(url: Self.url))
+        #expect(second["status"] == .string("ok"))
+        #expect(second["retries"] == .array([.string("new-session-reply-lost"), .string("partial-session")]))
+        #expect(Self.value(resumed.call(1), "--session-id") == "S9")
+    }
+
+    /// A `new_session` error is final for the runner: setup.sh already
+    /// repeated it if that was safe.
+    @Test func aNewSessionErrorIsNotRunAgain() async {
+        let fake = FakeStartWorkIO()
+        fake.setupResults = [#"{"status":"error","step":"new_session","message":"crow new-session got no answer"}"#]
+        let result = await runner(fake).run(StartWorkRequest(url: Self.url))
+        #expect(result["step"] == .string("new_session"))
+        #expect(result["retries"] == .array([]))
+        #expect(fake.setupCalls.count == 1)
+    }
+
     /// crow#1934: `setup.sh` retries the fetch itself and says so; the runner
     /// keeps the name beside its own retries and doesn't run setup again.
     @Test func aFetchRetriedBySetupIsNamedInRetries() async {
