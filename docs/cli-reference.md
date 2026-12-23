@@ -612,7 +612,7 @@ crow set-runtime --session <uuid> terminal --force   # interrupt a running turn 
 
 - **Managers (crow#1634):** `terminal` stops the Manager's runner and opens its agent terminal, launched with `--resume <id>`; `sdk` closes that terminal (Shell tabs stay) and starts a runner on the same conversation. The primary Manager switches the same way, and `crow restart-manager` on an SDK primary restarts its runner. With the flag off, SDK Managers move back like any SDK session; one with no conversation to resume gets a fresh terminal.
 
-The web UI shows the same switch as a **Terminal / SDK** pill in a work session's or Manager's header (while the flag is on, or for a session already on the SDK), and as **Switch to SDK runtime** / **Switch to terminal runtime** in the session menu.
+The web UI shows the same switch as a **Terminal / SDK** pill in a work session's, review's or Manager's header (while the flag is on, or for a session already on the SDK), and as **Switch to SDK runtime** / **Switch to terminal runtime** in the session menu.
 
 ### `crow delete-session`
 

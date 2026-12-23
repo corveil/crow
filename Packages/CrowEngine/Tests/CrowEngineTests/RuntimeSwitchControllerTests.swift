@@ -1435,12 +1435,35 @@ struct RuntimeSwitchControllerTests {
         #expect(f.log.all.last == "open", "the Manager keeps a terminal: \(f.log.all)")
     }
 
-    /// The flag-off move of a Codex Manager (crow#1874): a live thread goes
-    /// through the switch onto its terminal; one a terminal Codex can't
-    /// resume still gets its terminal (`moveToTerminalStopped`), and the
-    /// notice says it doesn't continue the conversation, naming no command.
-    @Test func flagOffMovesACodexManagerToItsTerminalAndSaysWhenItsANewConversation() async throws {
+    /// The flag-off move of a Codex review or Manager (crow#1874 review round
+    /// 8): each goes through the switch, as a work session does, never
+    /// stopped with only a log line. A live thread gets a terminal on it. One
+    /// a terminal Codex can't resume (archived here) leaves a review on the
+    /// terminal runtime without a terminal, with what to run; a Manager gets
+    /// its terminal (`moveToTerminalStopped`), and the notice says it doesn't
+    /// continue the conversation, naming no command.
+    @Test func flagOffMovesACodexReviewOrManagerThroughTheSwitch() async throws {
         for archived in [false, true] {
+            let review = fixture(runtime: .sdk, kind: .review, agent: .codex, conversation: codexThread, mode: "auto")
+            defer { cleanUp(review) }
+            if archived { archiveCodexThread(review) }
+            review.host.flag = false
+            await review.service.reconcileSDKRuntimeFlag()
+            #expect(review.current.agentRuntime == .terminal)
+            #expect(review.runtime.recorded.contains("stop flipped"))
+            #expect(review.log.all.contains("review prep clone"), "made safe first: \(review.log.all)")
+            if archived {
+                #expect(review.managed.isEmpty, "no terminal to start another thread in")
+                let notice = try #require(review.host.problems.first?.1)
+                #expect(notice.hasPrefix("The SDK runtime is off, so Crow moved this session to the terminal runtime "
+                    + "without opening a terminal:"))
+                #expect(notice.contains("Run codex unarchive \(codexThread), then crow relaunch-agent --session "
+                    + review.session.id.uuidString))
+            } else {
+                #expect(review.managed.count == 1, "a terminal on its thread")
+                #expect(review.host.problems.isEmpty)
+            }
+
             let f = fixture(runtime: .sdk, kind: .manager, agent: .codex, conversation: codexThread)
             defer { cleanUp(f) }
             f.service.managerDevRoot = { f.root.appendingPathComponent("devroot").path }
