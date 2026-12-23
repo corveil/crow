@@ -1447,6 +1447,27 @@ final class BackendsTests: XCTestCase {
         XCTAssertEqual(fake.calls[0].args, ["gh", "pr", "comment", url, "--body", "body with `code` and $(x)"])
     }
 
+    /// A dead review's `pending` turns to `error` (crow#1921), and only the
+    /// viewer's own `pending`.
+    func testGitHubCodeBackendFailPendingSelfReview() async throws {
+        let a = String(repeating: "a", count: 40), b = String(repeating: "b", count: 40)
+        let c = String(repeating: "c", count: 40)
+        let url = "https://github.com/a/b/pull/7"
+        let fake = FakeShellRunner()
+        fake.responses = [
+            .success("Me\n"), .success(b), .success("pending me\n"), .success("{}"),
+            .success("pending other"), .success("success me"),
+        ]
+        let changed = try await GitHubCodeBackend(shellRunner: fake)
+            .failPendingSelfReview(prURL: url, shas: [a, a, c, "short"], description: "stopped")
+        XCTAssertEqual(changed, [a])
+        XCTAssertEqual(fake.calls.count, 6)
+        XCTAssertEqual(fake.calls[3].args, [
+            "gh", "api", "--hostname", "github.com", "--method", "POST", "repos/a/b/statuses/\(a)",
+            "-f", "state=error", "-f", "context=crow/review", "-f", "description=stopped", "-f", "target_url=\(url)",
+        ])
+    }
+
     func testGitHubCodeBackendFindRecentPRsForBranchesParses() async throws {
         let fake = FakeShellRunner()
         let json = """

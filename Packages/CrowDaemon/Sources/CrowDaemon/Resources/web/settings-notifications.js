@@ -20,6 +20,7 @@
     agentExited: 'Agent Exited',
     agentRuntimeFallback: 'SDK Runtime Fell Back',
     ciQueueDecision: 'CI Queue Needs You',
+    reviewFailed: 'Review Failed',
     configReloaded: 'Config Reloaded',
   };
   // One-line "what fires this" hint per event, so the automation entries aren't
@@ -40,18 +41,19 @@
     agentExited: "A work session's agent exited and its terminal fell back to a shell, or a relaunch never brought it up. Crow holds automated prompts until it is relaunched.",
     agentRuntimeFallback: "An SDK session's runner, or the Claude Code it starts, failed three times in ten minutes. Crow moved the session back to the terminal runtime, where it resumes the same conversation. Also sent when the SDK runtime is turned off and Crow can't finish moving a session to the terminal.",
     ciQueueDecision: 'The experimental CI queue (Settings → Experimental) needs a decision: a holder lost ci:full, a failure got no fix, a session PR has no crow:merge, a green PR won\'t merge, or it stripped a PR you may have labeled by hand. The notification has the buttons.',
+    reviewFailed: "A review's checkout was deleted before it posted a verdict. Crow marks the session failed and completes it, so a new round can start.",
     configReloaded: 'Crow picked up a change to config.json.',
   };
   // Canonical NotificationEvent set + defaults (CrowCore NotificationEvent) —
   // the config only stores events the user has touched, so we render all of them
   // and materialize any missing ones with their default sound (CROW-593). The
-  // trailing eleven are Crow's own automation events (CROW-768, #888, #944,
-  // CROW-1527, CROW-1540, crow#1618, crow#1787).
+  // trailing twelve are Crow's own automation events (CROW-768, #888, #944,
+  // CROW-1527, CROW-1540, crow#1618, crow#1787, crow#1921).
   const EVENT_ORDER = [
     'taskComplete', 'agentWaiting', 'reviewRequested', 'changesRequested', 'checksFailing',
     'autoWorkspaceCreated', 'autoMergeEnabled', 'autoMergeBlocked', 'autoRebasePushed',
     'autoRebaseConflicts', 'autoRebaseStuck', 'claudeOutsideReadsBlocked', 'agentExited',
-    'agentRuntimeFallback', 'ciQueueDecision', 'configReloaded',
+    'agentRuntimeFallback', 'ciQueueDecision', 'reviewFailed', 'configReloaded',
   ];
   const EVENT_DEFAULT_SOUND = {
     taskComplete: 'Glass', agentWaiting: 'Funk', reviewRequested: 'Glass',
@@ -62,6 +64,7 @@
     agentExited: 'Basso',
     agentRuntimeFallback: 'Basso',
     ciQueueDecision: 'Funk',
+    reviewFailed: 'Basso',
     configReloaded: 'Tink',
   };
   const BUILT_IN_SOUNDS = [

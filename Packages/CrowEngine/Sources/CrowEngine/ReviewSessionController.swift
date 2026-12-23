@@ -275,6 +275,13 @@ final class ReviewSessionController {
         ReviewingLabelService.hold(prURL)
         defer { ReviewingLabelService.release(prURL) }
 
+        // The clone is in use from here on, though the session isn't registered
+        // until it is ready (crow#1921): deleting an older round of this PR
+        // must keep the folder. Waits for a removal that is already running.
+        let clonePath = Self.reviewClonePath(devRoot: devRoot, repoName: repoName, prNumber: prNumber)
+        await self.owner.cloneClaims.beginKickoff(path: clonePath)
+        defer { self.owner.cloneClaims.endKickoff(path: clonePath) }
+
         let prep: ReviewClonePrep
         // Detached so the clone stays off the main actor. Cancellation does
         // not cross `Task.detached` on its own — a kickoff timeout cancels

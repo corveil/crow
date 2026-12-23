@@ -687,6 +687,41 @@ public struct GitHubCodeBackend: CodeBackend {
         )
     }
 
+    // MARK: - A review that can't finish (crow#1921)
+
+    public func failPendingSelfReview(
+        prURL: String, shas: [String], description: String
+    ) async throws -> [String] {
+        guard let target = ReviewBodyPost.Target(prURL: prURL) else { return [] }
+        // Direct argv from a temp directory, like `commentOnPR`.
+        func gh(_ args: [String]) async throws -> String {
+            try await shellRunner.run(args: ["gh"] + args, env: [:], cwd: NSTemporaryDirectory())
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let api = ["api", "--hostname", target.host]
+        let viewer = try await gh(api + ["user", "--jq", ".login"])
+        // The round may have read a commit pushed after it started.
+        let head = try await gh(["pr", "view", prURL, "--json", "headRefOid", "--jq", ".headRefOid"])
+        var seen: Set<String> = []
+        var changed: [String] = []
+        for sha in (shas + [head]).compactMap(ReviewBodyPost.normalizedHeadSHA) where seen.insert(sha).inserted {
+            // Newest first, so the first `crow/review` is the one that counts.
+            let latest = try await gh(api + [
+                "repos/\(target.repoSlug)/commits/\(sha)/statuses?per_page=100",
+                "--jq", "[.[] | select(.context == \"\(ReviewBodyPost.selfReviewContext)\")][0] "
+                    + "| select(. != null) | .state + \" \" + (.creator.login // \"\")",
+            ])
+            guard !viewer.isEmpty, latest.lowercased() == "pending \(viewer.lowercased())" else { continue }
+            _ = try await gh(api + [
+                "--method", "POST", "repos/\(target.repoSlug)/statuses/\(sha)",
+                "-f", "state=error", "-f", "context=\(ReviewBodyPost.selfReviewContext)",
+                "-f", "description=\(description)", "-f", "target_url=\(target.url)",
+            ])
+            changed.append(sha)
+        }
+        return changed
+    }
+
     // MARK: - Session merge modes (crow#1817)
 
     /// `gh pr edit --remove-label`, direct argv from `$TMPDIR` like

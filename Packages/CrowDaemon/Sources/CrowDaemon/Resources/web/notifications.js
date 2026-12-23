@@ -25,6 +25,7 @@ const DEFAULT_EVENT_SOUND = {
   agentExited: 'Basso',
   agentRuntimeFallback: 'Basso',
   ciQueueDecision: 'Funk',
+  reviewFailed: 'Basso',
   configReloaded: 'Tink',
 };
 
@@ -42,6 +43,7 @@ const EVENT_LABEL = {
   agentExited: 'Agent Exited',
   agentRuntimeFallback: 'SDK Runtime Fell Back',
   ciQueueDecision: 'CI Queue Needs You',
+  reviewFailed: 'Review Failed',
   configReloaded: 'Config Reloaded',
 };
 const EVENT_DESC = {
@@ -60,6 +62,7 @@ const EVENT_DESC = {
   agentExited: "A session's agent exited and its terminal is back at a shell",
   agentRuntimeFallback: 'An SDK session kept crashing, so Crow moved it back to the terminal',
   ciQueueDecision: 'The CI queue is waiting on a decision only you can make',
+  reviewFailed: 'A review stopped before it posted a verdict',
   configReloaded: 'Crow reloaded its configuration',
 };
 
@@ -68,7 +71,7 @@ const EVENT_DESC = {
 const AUTOMATION_EVENTS = [
   'autoWorkspaceCreated', 'autoMergeEnabled', 'autoMergeBlocked', 'autoRebasePushed',
   'autoRebaseConflicts', 'autoRebaseStuck', 'claudeOutsideReadsBlocked', 'agentExited',
-  'agentRuntimeFallback', 'ciQueueDecision', 'configReloaded',
+  'agentRuntimeFallback', 'ciQueueDecision', 'reviewFailed', 'configReloaded',
 ];
 // Every event the notification layer knows about, in the Settings tab's order.
 const ALL_EVENTS = [
@@ -380,6 +383,7 @@ const VOICE_DEFAULTS = {
   agentExited: { enabled: true, template: 'Agent exited on {session}' },
   agentRuntimeFallback: { enabled: true, template: '{session} fell back to the terminal' },
   ciQueueDecision: { enabled: true, template: 'The CI queue needs you' },
+  reviewFailed: { enabled: true, template: '{session} failed' },
   configReloaded: { enabled: false, template: 'Config reloaded' },
 };
 // What a burst of 3+ of the same event says instead of reading each one.

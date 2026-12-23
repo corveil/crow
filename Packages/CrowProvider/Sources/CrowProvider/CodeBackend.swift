@@ -171,6 +171,12 @@ public protocol CodeBackend: Sendable {
     /// Post `body` as a comment on the PR at `prURL` (crow#1816).
     func commentOnPR(prURL: String, body: String) async throws
 
+    /// Set `crow/review` to `error` where the viewer left it `pending`: on
+    /// each of `shas` and on the PR's current head. Any other state stands, as
+    /// does somebody else's `pending`. Returns the commits it changed. Used
+    /// when a review can't finish (crow#1921).
+    func failPendingSelfReview(prURL: String, shas: [String], description: String) async throws -> [String]
+
     /// Remove the label `name` from the PR at `prURL`. A label the PR doesn't
     /// carry is success. Used when a session turns full-stop (crow#1817).
     func removeLabel(prURL: String, name: String) async throws
@@ -285,6 +291,10 @@ public extension CodeBackend {
 
     func commentOnPR(prURL: String, body: String) async throws {
         throw ProviderError.unimplemented("commentOnPR not supported by \(provider)")
+    }
+
+    func failPendingSelfReview(prURL: String, shas: [String], description: String) async throws -> [String] {
+        []
     }
 
     func removeLabel(prURL: String, name: String) async throws {

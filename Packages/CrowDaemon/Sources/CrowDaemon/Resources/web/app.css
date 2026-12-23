@@ -335,7 +335,7 @@ body.mgr-reordering, body.mgr-reordering * { cursor: grabbing; }
 .badge-closed { color: var(--purple); background: color-mix(in srgb, var(--purple) 14%, transparent); }
 .usage-limit-badge { color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
 /* The session's agent exited to a shell (CROW-1540). */
-.agent-exited-badge { color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
+.agent-exited-badge, .review-failed-badge { color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
 /* Snooze (crow#1828): a snoozed row's wake time, and the Woke pill a woken
    session carries until it is opened. */
 .snooze-badge { color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }

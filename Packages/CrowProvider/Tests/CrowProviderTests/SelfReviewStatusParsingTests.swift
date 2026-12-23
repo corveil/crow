@@ -38,7 +38,7 @@ final class SelfReviewStatusParsingTests: XCTestCase {
     func testEachStatusStateMaps() throws {
         let cases: [(String, SelfReviewState)] = [
             ("PENDING", .pending), ("EXPECTED", .pending), ("SUCCESS", .passing),
-            ("FAILURE", .failing), ("ERROR", .failing),
+            ("FAILURE", .failing), ("ERROR", .errored),
         ]
         for (state, expected) in cases {
             let rec = try XCTUnwrap(GitHubCodeBackend.parsePRNode(prNode(

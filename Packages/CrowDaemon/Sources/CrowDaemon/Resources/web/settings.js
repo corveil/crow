@@ -98,7 +98,7 @@
       'Browser notifications', 'Custom sounds', 'Voice', 'Speak notifications', 'Rate', 'Volume',
       'Chime before speaking', 'Task Complete', 'Agent Waiting', 'Review Requested', 'Changes Requested',
       'CI Failing', 'Auto-Workspace Created', 'Auto-Merge Enabled', 'Auto-Merge Blocked',
-      'Branch Rebased', 'Rebase Conflicts', 'Rebase Stuck', 'Claude Outside Reads Blocked', 'CI Queue Needs You',
+      'Branch Rebased', 'Rebase Conflicts', 'Rebase Stuck', 'Claude Outside Reads Blocked', 'CI Queue Needs You', 'Review Failed',
       'Agent Exited', 'SDK Runtime Fell Back', 'Config Reloaded', 'Play sound', 'System notification',
       'Spoken text'],
     webaccess: ['Web access password', 'Password', 'Session', 'Sign out', 'Connect an MCP client', 'MCP',

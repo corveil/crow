@@ -48,7 +48,8 @@ public enum SelfReviewKickoff {
     /// its head has no `crow/review` verdict yet. A `passing` or `failing`
     /// status means this head was already reviewed: skipping it keeps a daemon
     /// restart, which forgets the queue's in-memory dedup, from reviewing it
-    /// again. `missing` and `pending` (a review that may have died) go to
+    /// again. `missing`, `pending` (a review that may have died) and `errored`
+    /// (one that did, crow#1921) go to
     /// `createReviewSession`, which reuses a live round on the same head.
     public static func candidates(
         viewerPRs: [PRRecord],
@@ -59,7 +60,7 @@ public enum SelfReviewKickoff {
         return viewerPRs.compactMap { pr in
             guard pr.state == "OPEN", !pr.isDraft, !pr.headRefOid.isEmpty,
                   workSessionPRURLs.contains(pr.url),
-                  pr.selfReviewState == .missing || pr.selfReviewState == .pending,
+                  [.missing, .pending, .errored].contains(pr.selfReviewState),
                   let parsed = gitHubPR(url: pr.url) else { return nil }
             let repo = pr.repoNameWithOwner.isEmpty ? parsed.repo : pr.repoNameWithOwner
             guard selfReviews(repo), seen.insert(pr.url).inserted else { return nil }

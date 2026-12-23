@@ -474,6 +474,8 @@ crow list-sessions | jq '.sessions[] | select(.settled_at != null) | .name'
 
 `get-session`, `list-sessions` and MCP's `list_sessions` carry `settled_at` (when it was settled, or `null`), `auto_settle` (`false` after `set-auto-settle off`), and, on the first two, `unsettled_at` (when it last came back, or `null`). `settled_at` is cleared only by an unsettle, so a session that completes while settled keeps it: read it with `status`.
 
+The same three carry `review_failure`: why a review ended without a verdict, or `null` (crow#1921). Crow sets it, and completes the session, when the review's checkout was deleted before it posted.
+
 With the flag on, auto-settle settles an active, paused or in-review session idle for 7 days (since the latest of its creation, last prompt, latest run's end and `unsettled_at`), unless an approval or question is open, a turn or background task runs, Crow holds a prompt for it, its PR is open, or it is the primary Manager or a job.
 
 ### Snooze: `crow snooze-session`, `crow unsnooze-session`
@@ -2919,7 +2921,7 @@ Read and write `AppConfig.notifications` — the same settings the web Settings 
 
 Notifications cascade: one fires only if `globalMute` is off, the matching global category toggle is on, **and** the per-event toggle is on.
 
-The fourteen events are `taskComplete`, `agentWaiting`, `reviewRequested`, `changesRequested`, `checksFailing`, `autoWorkspaceCreated`, `autoMergeEnabled`, `autoMergeBlocked`, `autoRebasePushed`, `autoRebaseConflicts`, `autoRebaseStuck`, `claudeOutsideReadsBlocked`, `agentExited`, and `configReloaded`.
+The seventeen events are `taskComplete`, `agentWaiting`, `reviewRequested`, `changesRequested`, `checksFailing`, `autoWorkspaceCreated`, `autoMergeEnabled`, `autoMergeBlocked`, `autoRebasePushed`, `autoRebaseConflicts`, `autoRebaseStuck`, `claudeOutsideReadsBlocked`, `agentExited`, `agentRuntimeFallback`, `ciQueueDecision`, `reviewFailed`, and `configReloaded`.
 
 ### `crow notifications get`
 

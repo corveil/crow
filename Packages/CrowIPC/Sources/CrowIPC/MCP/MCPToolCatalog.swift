@@ -797,6 +797,8 @@ public enum MCPToolCatalog {
         // The session's snooze (crow#1828): every kind's row carries these.
         "snoozed_until", "snoozed_at", "snooze_wake_on", "last_snooze_wake_at", "last_snooze_wake_reason",
         "snooze_woke",
+        // Why a review ended without a verdict (crow#1921); null otherwise.
+        "review_failure",
     ]
 
     /// Every `list-tickets` field except `body`.

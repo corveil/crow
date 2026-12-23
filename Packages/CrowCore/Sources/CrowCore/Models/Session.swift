@@ -310,6 +310,12 @@ public struct Session: Identifiable, Codable, Sendable {
     // written before they existed, and a wrong-typed value reads as empty.
     public var prLinkSkips: [String]
     public var prOfferDismissals: [String]
+
+    // Why this review ended without a verdict (crow#1921): its clone was
+    // deleted under it. Crow completes the session when it sets this, so a new
+    // round can start, and the row shows it as failed. Cleared when the
+    // session is made active again. Nil on every other session.
+    public var reviewFailure: String?
     /// Most conversations `harnessConversationHistory` keeps. Older entries
     /// drop off the front; a Manager that clears this often has long since
     /// shipped (or given up on) the early ones.
@@ -614,7 +620,8 @@ public struct Session: Identifiable, Codable, Sendable {
         dispatchRunID: String? = nil,
         dispatchRequestedBy: String? = nil,
         prLinkSkips: [String] = [],
-        prOfferDismissals: [String] = []
+        prOfferDismissals: [String] = [],
+        reviewFailure: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -671,6 +678,7 @@ public struct Session: Identifiable, Codable, Sendable {
         self.dispatchRequestedBy = dispatchRequestedBy
         self.prLinkSkips = prLinkSkips
         self.prOfferDismissals = prOfferDismissals
+        self.reviewFailure = reviewFailure
     }
 
     /// Parse a GitHub PR URL (`https://github.com/<owner>/<repo>/pull/<number>`)
@@ -760,6 +768,8 @@ public struct Session: Identifiable, Codable, Sendable {
         // Tolerant: absent or a wrong type reads as empty (crow#1833).
         prLinkSkips = ((try? container.decodeIfPresent([String].self, forKey: .prLinkSkips)) ?? nil) ?? []
         prOfferDismissals = ((try? container.decodeIfPresent([String].self, forKey: .prOfferDismissals)) ?? nil) ?? []
+        // Tolerant: absent or a wrong type reads as not failed (crow#1921).
+        reviewFailure = (try? container.decodeIfPresent(String.self, forKey: .reviewFailure)) ?? nil
         mcpWritesBlocked = try container.decodeIfPresent(Bool.self, forKey: .mcpWritesBlocked) ?? false
         // CROW-573 renamed `pinned` → `locked`. Prefer the new key, but fall
         // back to the legacy `pinned` key so sessions locked under CROW-569

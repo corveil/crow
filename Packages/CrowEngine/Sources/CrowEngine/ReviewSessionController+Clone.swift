@@ -11,6 +11,12 @@ import CrowProvider
 // `settings.json` (removed first, fail-closed). Clone failure and a missing
 // prompt file throw; `git fetch` / `checkout` / `pull` stay `try?`-swallowed.
 extension ReviewSessionController {
+    /// The clone every review round of a PR shares.
+    nonisolated static func reviewClonePath(devRoot: String, repoName: String, prNumber: Int) -> String {
+        (DevRootLayout.reviewsDir(devRoot: devRoot) as NSString)
+            .appendingPathComponent("\(repoName)-pr-\(prNumber)")
+    }
+
     /// Off-main-actor preparation for a review session: fetch PR metadata,
     /// clone the repo (if needed), check out the PR branch, and stage the
     /// review prompt / skill / settings files. Returns the metadata the
@@ -49,8 +55,7 @@ extension ReviewSessionController {
         let headRefOid: String? = prMetadata.headRefOid.isEmpty ? nil : prMetadata.headRefOid
 
         let reviewsDir = DevRootLayout.reviewsDir(devRoot: devRoot)
-        let cloneDirName = "\(repoName)-pr-\(prNumber)"
-        let clonePath = (reviewsDir as NSString).appendingPathComponent(cloneDirName)
+        let clonePath = reviewClonePath(devRoot: devRoot, repoName: repoName, prNumber: prNumber)
 
         let fm = FileManager.default
 

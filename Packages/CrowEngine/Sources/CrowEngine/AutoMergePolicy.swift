@@ -398,6 +398,8 @@ extension AutoMergeController {
         switch hold {
         case .missing:
             return "Held on crow/review: no self-review has reported on this commit yet."
+        case .errored:
+            return "Held on crow/review: the self-review of this commit stopped before a verdict."
         case .pending:
             return "Held on crow/review: the self-review of this commit is still running."
         case .failing:

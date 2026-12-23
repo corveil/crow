@@ -528,7 +528,8 @@ final class PRStatusController {
             // answered by the `.selfReviewFailed` prompt, so it must not also
             // read as failing CI and fire respond-to-failed-checks with nothing
             // to fix.
-            let onlySelfReviewRed = pr.selfReviewState == .failing
+            // An errored one (crow#1921) is no verdict, and no failing CI either.
+            let onlySelfReviewRed = (pr.selfReviewState == .failing || pr.selfReviewState == .errored)
                 && pr.failedCheckNames.isEmpty && !pr.hasNonGateTerminalNonSuccess
             // The label persists through the in-flight window even when the
             // dependent `CI Gate` check run doesn't exist yet, so either signal
