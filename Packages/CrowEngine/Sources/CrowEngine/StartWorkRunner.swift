@@ -191,6 +191,10 @@ public struct StartWorkRunner: Sendable {
         /// A session was created before a step that can pass on a second try
         /// (`set_ticket`, `add_worktree`, `new_terminal`, reading the runtime).
         case partialSession = "partial-session"
+        /// `git fetch origin` failed, such as when another fetch in the clone
+        /// moved the same ref (crow#1934). `setup.sh` retries this one itself,
+        /// so its other callers get it too, and reports it in its result.
+        case gitFetch = "git-fetch"
     }
 
     /// The steps a partial session resumes from with `--session-id`.
@@ -454,6 +458,9 @@ public struct StartWorkRunner: Sendable {
                     "setup", "setup.sh printed no result (exit \(run.exitCode)): \(String(log.suffix(400)))",
                     sessionID: sessionID)
             }
+            for retry in Self.scriptRetries(result) where !retries.contains(retry) {
+                retries.append(retry)
+            }
             if result["status"]?.stringValue == "ok" {
                 var ok = result
                 ok["retries"] = .array(retries.map { .string($0.rawValue) })
@@ -531,6 +538,12 @@ public struct StartWorkRunner: Sendable {
             return object
         }
         return nil
+    }
+
+    /// The retries `setup.sh` made itself, from its result.
+    static func scriptRetries(_ result: [String: JSONValue]) -> [Retry] {
+        guard case .array(let names)? = result["retries"] else { return [] }
+        return names.compactMap { $0.stringValue.flatMap(Retry.init(rawValue:)) }
     }
 
     static func errorJSON(_ failure: StartWorkFailure, retries: [Retry]) -> [String: JSONValue] {

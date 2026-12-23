@@ -860,7 +860,7 @@ If `setup.sh` returns a JSON error (`"status": "error"`):
 | Error | Response |
 |-------|----------|
 | `parse_args` — Missing required arguments | Check that all required flags are provided |
-| `git_fetch` — git fetch failed | Check repo path exists and has remote configured |
+| `git_fetch` — git fetch failed | Already retried once (`retries` names `git-fetch`). `message` ends with git's own error: fix what it names (repo path, remote, network, sign-in) before re-running |
 | `git_worktree_add` — worktree creation failed | Branch may exist; script auto-retries after cleanup |
 | `new_session` — crow new-session failed | Crow app may not be running. Inform user. |
 | `set_ticket` — crow set-ticket failed | Ticket metadata is required. Read `message` for the RPC error; retry with `--session-id` from `partial.session_id`. A ticket link is not a substitute — do not continue. |
