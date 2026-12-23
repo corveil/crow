@@ -166,6 +166,13 @@ final class MachineHostPicker: @unchecked Sendable {
         }
     }
 
+    /// A first message as another machine gets it: Windows and old Mac line
+    /// endings become newlines, since its dispatch policy
+    /// (`MCPSpawnGuard.promptProblem`) refuses a carriage return.
+    static func dispatchPrompt(_ prompt: String) -> String {
+        prompt.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
+
     /// A request Corveil didn't answer.
     struct Unanswered: LocalizedError {
         let baseURL: String
@@ -703,10 +710,12 @@ func makeCreateManagerHostRoute(
             } catch let error as ManagerCreation.InvalidRequest {
                 throw RPCError.invalidParams(error.description)
             }
+            // As another machine would get it. This machine gets it as typed.
+            let sendable = prompt.map(MachineHostPicker.dispatchPrompt)
             let agent = (params["agent_kind"]?.stringValue).flatMap { $0.isEmpty ? nil : $0 }
             let request = MachinePickRequest(
                 workspace: tag.workspaceName, agent: agent, mode: .manager, hasPrompt: prompt != nil,
-                promptBytes: prompt?.utf8.count)
+                promptBytes: sendable?.utf8.count)
             // This machine by hand needs nothing from the gateway: no answer
             // could change the choice, and a silent one would hold up a start
             // here. The pick log then lists only this machine.
@@ -762,8 +771,15 @@ func makeCreateManagerHostRoute(
             guard let d = found.destination else {
                 throw RPCError.applicationError("workspace \(tag.workspaceName)'s Corveil gateway can't be used")
             }
+            // Its dispatch policy refuses what `promptProblem` refuses: say so
+            // now, rather than queue a run that can only be refused there.
+            if let sendable, let problem = MCPSpawnGuard.promptProblem(sendable) {
+                let text = "\(chosen.label) would refuse it: \(problem)"
+                record("failed", error: text)
+                throw RPCError.invalidParams(text)
+            }
             let body = CorveilDispatchAPI.EnqueueBody(
-                workspace: tag.workspaceName, mode: MachineDispatchMode.manager.rawValue, prompt: prompt,
+                workspace: tag.workspaceName, mode: MachineDispatchMode.manager.rawValue, prompt: sendable,
                 agent: agent, target: chosen.machineUID)
             let reply: CorveilReply
             do {

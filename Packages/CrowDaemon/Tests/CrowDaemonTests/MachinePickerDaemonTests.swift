@@ -491,6 +491,39 @@ struct MachinePickerDaemonTests {
         }
     }
 
+    @Test func anotherMachineGetsAFirstMessageItsPolicyTakes() async throws {
+        // A brief with Windows and old Mac line endings: the Mini's dispatch
+        // policy refuses a carriage return, so it gets newlines.
+        let rows = Self.machines([Self.row()])
+        let f = try fixture(cpu: 0.5, answers: [.status(200, rows), .status(201, Self.queued)])
+        let brief = "line one\r\nline two\rline three"
+        #expect(MCPSpawnGuard.promptProblem(brief) != nil)
+        _ = try await f.createManager([
+            "workspace": .string("Acme"), "host": .string("auto"), "prompt": .string(brief),
+        ])
+        let sent = try #require(try f.body(f.transport.requests.last)["prompt"] as? String)
+        #expect(sent == "line one\nline two\nline three")
+        #expect(MCPSpawnGuard.promptProblem(sent) == nil)
+
+        // Any other control character it refuses is refused here, with its
+        // words, and nothing is queued.
+        f.transport.script([.status(200, rows)])
+        let escape = String(UnicodeScalar(UInt8(27)))
+        do {
+            _ = try await f.createManager([
+                "workspace": .string("Acme"), "host": .string("Mini"), "prompt": .string("Hello" + escape + "[31m"),
+            ])
+            Issue.record("a first message the Mini would refuse should be refused here")
+        } catch {
+            #expect(error.localizedDescription
+                == "Mini would refuse it: prompt can't contain control characters other than newlines and tabs")
+        }
+        #expect(f.paths().last == "/api/crow/machines")
+        let pick = try #require(f.picks().last)
+        #expect(pick.chosen?.label == "Mini")
+        #expect(pick.outcome == "failed")
+    }
+
     @Test func automaticDoesntKeepAManagerHereForAnAgentThatIsntInstalledHere() async throws {
         // This machine has Claude Code and Codex, at 10% CPU; the confirmed
         // Mini has Cursor, at 60%. create-manager here would start its

@@ -628,7 +628,7 @@ crow machines picks [--days 7]                  → {total, landed, automatic, m
 crow dispatch --host auto …                     → with the trial on, pinned to the scorer's pick (reply adds host); an unconfirmed machine ranking first (or unsampled, so it might) → not pinned: routing: corveil, best_unconfirmed, warning
 ```
 
-- Another machine gets the Manager through dispatch: it must take dispatch for the workspace, and it needs `--prompt` of up to 16 KB (without one, another machine can't take it). `--name` and `--runtime` aren't sent. Picked by hand with its opt-in unknown, the reply's `warning` names the run for `crow dispatch-status`. Another machine or `auto` is local-only; `--host` is refused over MCP and with the trial off.
+- Another machine gets the Manager through dispatch: it must take dispatch for the workspace, and it needs `--prompt` of up to 16 KB (without one, another machine can't take it). Its line endings are sent as newlines; any other control character is refused before sending. `--name` and `--runtime` aren't sent. Picked by hand with its opt-in unknown, the reply's `warning` names the run for `crow dispatch-status`. Another machine or `auto` is local-only; `--host` is refused over MCP and with the trial off.
 - Another machine named by hand that can't take it is refused with the reason; Manual only, a missing sample, and this machine's own load don't block a pick by hand. No fit: the error lists each machine's skip reason and nothing starts. Every pick is logged to `{devRoot}/.claude/machine-picks.jsonl`.
 
 ## Session Backfill
