@@ -215,6 +215,25 @@ public final class SessionService {
     /// can't move back to a terminal yet (crow#1874). crowd sets it; nil (no
     /// check has run, the app, tests) keeps them in a terminal.
     public var sdkHostStatus: @MainActor () -> AgentRuntimeStatus? = { nil }
+    /// Runs this host's SDK runtime check, or joins the one under way, and
+    /// returns its answer (the check behind ``sdkHostStatus``, without the
+    /// sign-in probe: 20 s at most). crowd sets it; nil-returning elsewhere.
+    public var sdkHostCheck: @Sendable () async -> AgentRuntimeStatus? = { nil }
+
+    /// The host check that a default runtime pick reads (crow#1875 review
+    /// round 3): ``sdkHostStatus``'s last answer. Before the first check has
+    /// answered, it waits for that check, but only when `wanted` is the SDK
+    /// and `agent` is one the check holds back
+    /// (``SDKRuntimeSettings/needsHostCheck(agent:)``: Codex). Otherwise "not
+    /// checked yet" would read as "can't start here", and a Codex Manager,
+    /// job or review created right after crowd starts would get a terminal
+    /// it can't leave until crow#1874. Claude Code and terminal defaults
+    /// never wait.
+    public func sdkHost(forDefault wanted: AgentRuntime, agent: AgentKind) async -> AgentRuntimeStatus? {
+        if let latest = sdkHostStatus() { return latest }
+        guard wanted == .sdk, SDKRuntimeSettings.needsHostCheck(agent: agent) else { return nil }
+        return await sdkHostCheck()
+    }
     /// crowd's SDK message queue (crow#1631), set with ``agentRuntime``: the
     /// RPCs and the supervisor's turn-ended callback share it. Nil in the app
     /// and in tests that don't queue.

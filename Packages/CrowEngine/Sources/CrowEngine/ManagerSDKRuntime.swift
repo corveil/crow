@@ -122,16 +122,43 @@ extension ManagerSessionController {
     /// The runtime a new Manager gets: `sdkRuntime.byKind.manager` while the
     /// flag is on, for an agent the SDK runs Managers on (Claude Code, and
     /// Codex since crow#1875 on a host whose check says Codex starts there,
-    /// ``SessionService/sdkHostStatus``), a terminal otherwise. Only where
-    /// crowd runs the SDK runtime: without a supervisor nothing could start
-    /// the runner. An explicit `requested` was checked by its RPC.
-    func newManagerRuntime(agentKind: AgentKind, requested: AgentRuntime? = nil) -> AgentRuntime {
+    /// `host`, else ``SessionService/sdkHostStatus``), a terminal otherwise.
+    /// Only where crowd runs the SDK runtime: without a supervisor nothing
+    /// could start the runner. An explicit `requested` was checked by its RPC.
+    /// A default the host check holds back is logged, with the check's reason.
+    func newManagerRuntime(
+        agentKind: AgentKind, requested: AgentRuntime? = nil, host: AgentRuntimeStatus? = nil
+    ) -> AgentRuntime {
         guard owner.agentRuntime != nil, SDKRuntimeSettings.supports(agent: agentKind, kind: .manager) else {
             return .terminal
         }
         if let requested { return requested }
-        return (try? sdkSettings().newSessionRuntime(
-            requested: nil, kind: .manager, agent: agentKind, host: owner.sdkHostStatus())) ?? .terminal
+        let settings = sdkSettings()
+        let host = host ?? owner.sdkHostStatus()
+        if let why = settings.heldBackDefaultReason(kind: .manager, agent: agentKind, host: host) {
+            CrowLog.info("[Manager] WARNING: a new \(agentKind.rawValue) Manager: \(why)")
+        }
+        return (try? settings.newSessionRuntime(
+            requested: nil, kind: .manager, agent: agentKind, host: host)) ?? .terminal
+    }
+
+    /// The host check a new Manager on `agentKind` with no `--runtime`
+    /// reads (``SessionService/sdkHost(forDefault:agent:)``): it waits for
+    /// crowd's first check only where the Manager default wants the SDK for
+    /// an agent the check holds back (crow#1875 review round 3).
+    func sdkHostForNewManager(agentKind: AgentKind) async -> AgentRuntimeStatus? {
+        guard owner.agentRuntime != nil, SDKRuntimeSettings.supports(agent: agentKind, kind: .manager) else {
+            return nil
+        }
+        return await owner.sdkHost(forDefault: sdkSettings().runtime(for: .manager), agent: agentKind)
+    }
+
+    /// The same, for the primary Manager `ensureManagerSession` would create:
+    /// nil at once when the primary already exists, so a crowd restart never
+    /// waits on the check.
+    func sdkHostForNewPrimaryManager() async -> AgentRuntimeStatus? {
+        guard !appState.sessions.contains(where: { $0.id == AppState.managerSessionID }) else { return nil }
+        return await sdkHostForNewManager(agentKind: appState.agentKind(for: .manager))
     }
 
     func usesSDK(_ sessionID: UUID) -> Bool {

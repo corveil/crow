@@ -73,8 +73,20 @@ func makeLifecycleHandlers(
             try ManagerWorkspaceTag.resolve(requested: requestedWorkspace, context: context, config: config)
         }
         // Whether this host can start a Codex Manager on the SDK (crow#1875),
-        // asked before the Manager is created, as `new-session` asks.
-        let host = requestedRuntime == .sdk ? await sdkHost() : nil
+        // asked before the Manager is created, as `new-session` asks. With no
+        // `runtime`, the Manager default decides, and where it wants the SDK
+        // for Codex it waits for crowd's first host check rather than read
+        // "not checked yet" as "can't start".
+        let host: AgentRuntimeStatus?
+        switch requestedRuntime {
+        case .sdk?: host = await sdkHost()
+        case .terminal?: host = nil
+        case nil:
+            let agentKind = await MainActor.run {
+                AgentRegistry.shared.registeredKind(requestedAgentKind) ?? appState.agentKind(for: .manager)
+            }
+            host = await sessionService.sdkHostForNewManager(agentKind: agentKind)
+        }
         let created = try await MainActor.run { () throws -> (id: UUID, name: String, sdk: Bool) in
             // An explicit `sdk` the Manager can't run on is refused before
             // anything is created, as `new-session` refuses it (crow#1634).
@@ -99,7 +111,8 @@ func makeLifecycleHandlers(
             let id = sessionService.createManagerSession(
                 name: name, cwd: devRoot, agentKind: requestedAgentKind,
                 initialPrompt: prompt, workspaceID: tag.workspaceID, runtime: requestedRuntime,
-                parentSessionID: SessionLineage.parent(of: caller, sessions: appState.sessions, config: config))
+                parentSessionID: SessionLineage.parent(of: caller, sessions: appState.sessions, config: config),
+                sdkHost: host)
             return (id, name, sessionService.isSDKManager(id))
         }
         let id = created.id

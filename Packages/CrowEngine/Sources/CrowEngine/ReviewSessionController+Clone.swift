@@ -121,10 +121,17 @@ extension ReviewSessionController {
         // reviewing a stale head. With `pull.rebase=true` any unstaged deletion
         // makes it refuse ("cannot pull with rebase: You have unstaged
         // changes"), whatever the new head touches. Restoring before the pull
-        // keeps the tree clean; the strip below re-applies afterward (#843
-        // review round 6). The list is the strip's own, so `.agents/` (crow#1875)
-        // is restored too. One `checkout` per path: a single call fails whole
-        // when one pathspec isn't tracked.
+        // takes the strip's own deletions out of the pull's way; the strip
+        // below re-applies afterward (#843 review round 6). The list is the
+        // strip's own, so `.agents/` (crow#1875) is restored too. One
+        // `checkout` per path: a single call fails whole when one pathspec
+        // isn't tracked.
+        //
+        // It doesn't leave every tree clean. A repo that tracks
+        // `.claude/settings.json` still has a change there, because every prep
+        // rewrites that file (`writeBundledReviewSettings` below) and only a
+        // Grok review restores it. With `pull.rebase=true` that pull refuses
+        // too. This predates crow#1875 and holds for every agent but Grok.
         if reviewAgentKind == .codex {
             for path in Self.codexReviewCloneStripPaths {
                 try await bestEffortGit("git", "-C", clonePath, "checkout", "--", path)

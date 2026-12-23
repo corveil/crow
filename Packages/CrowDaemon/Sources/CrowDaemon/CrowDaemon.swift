@@ -608,8 +608,10 @@ public enum CrowDaemon {
             sessionService?.agentRuntime = agentRuntimeSupervisor
             sessionService?.agentRecords = runtimeEventStore
             // A new Codex Manager, job or review takes the SDK only where the
-            // host check says Codex starts (crow#1875): its last answer.
+            // host check says Codex starts (crow#1875): its last answer, and
+            // before the first one, a default that wants the SDK waits for it.
             sessionService?.sdkHostStatus = { agentRuntimeStatus.latest }
+            sessionService?.sdkHostCheck = { await agentRuntimeStatus.status() }
         }
         // Scheduled jobs on the SDK runtime (crow#1633): one turn per prompt,
         // read from the event store's turns and receipts. It needs the store

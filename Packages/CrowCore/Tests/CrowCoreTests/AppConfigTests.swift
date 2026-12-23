@@ -1783,6 +1783,25 @@ import Testing
         == "The SDK runtime runs codex for job, manager, review, work only in this release, not review sessions.")
 }
 
+/// crow#1875 review round 3: the log line for a default the host check holds
+/// back. Only a default that names the SDK, for an agent the check holds
+/// back, on a host that can't start it, has one.
+@Test func sdkRuntimeSaysWhyAHeldBackDefaultGetsATerminal() {
+    let codex = AgentKind(rawValue: "codex")
+    let on = SDKRuntimeSettings(enabled: true, byKind: ["manager": .sdk, "review": .terminal])
+    #expect(on.heldBackDefaultReason(kind: .manager, agent: codex, host: nil)
+        == "the SDK runtime can't start codex on this host (Crow hasn't checked its host), so it gets a terminal")
+    let tooOld = AgentRuntimeHost.checkCodex(path: "/opt/codex", output: "codex-cli 0.166.0\n")
+    let why = on.heldBackDefaultReason(kind: .manager, agent: codex, host: codexHost(codex: tooOld))
+    #expect(why?.hasPrefix("the SDK runtime can't start codex on this host (") == true)
+    #expect(why?.contains("Crow hasn't checked") == false, "names the check's own reason")
+    #expect(on.heldBackDefaultReason(kind: .manager, agent: codex, host: codexHost()) == nil)
+    #expect(on.heldBackDefaultReason(kind: .manager, agent: .claudeCode, host: nil) == nil)
+    #expect(on.heldBackDefaultReason(kind: .review, agent: codex, host: nil) == nil, "the default is a terminal")
+    #expect(SDKRuntimeSettings(enabled: false, byKind: ["manager": .sdk])
+        .heldBackDefaultReason(kind: .manager, agent: codex, host: nil) == nil)
+}
+
 /// The one predicate the create paths, the supervisor and `setup.sh` share
 /// (crow#1872): Claude Code and Codex for every SDK kind (Codex's Managers,
 /// jobs and reviews since crow#1875).

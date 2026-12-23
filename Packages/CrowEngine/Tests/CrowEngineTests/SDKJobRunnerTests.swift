@@ -729,7 +729,18 @@ struct SDKJobRunnerTests {
         await #expect(throws: JobScheduler.RunNowError.launchFailed) { _ = try await scheduler.runNowReporting(job.id) }
         #expect(launched.map(\.0) == [.terminal] && launched.map(\.1) == [.codex])
 
+        // crowd's first check, still running (crow#1875 review round 3): the
+        // run waits for its answer rather than read "not checked yet" as
+        // "can't start".
+        let ready = Self.codexHost()
+        service.sdkHostCheck = { ready }
+        launched = []
+        let early = try await scheduler.runNowReporting(job.id)
+        #expect(launched.map(\.0) == [.sdk] && launched.map(\.1) == [.codex])
+        #expect(early.runtime == .sdk)
+
         // The session service's host check, as crowd wires it.
+        service.sdkHostCheck = { nil }
         service.sdkHostStatus = { Self.codexHost() }
         launched = []
         let launch = try await scheduler.runNowReporting(job.id)

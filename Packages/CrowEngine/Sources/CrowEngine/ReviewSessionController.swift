@@ -125,16 +125,7 @@ final class ReviewSessionController {
         // (crow#1816), so it is resolved per PR, not once for every review.
         let config = ConfigStore.loadConfig(devRoot: devRoot)
         let reviewAgentKind = reviewAgentKind(forPRURL: prURL, config: config, devRoot: devRoot)
-        // The runtime, sampled with the agent for the same reason: the clone's
-        // prompt form and the session's launch must agree (crow#1635).
-        let runtime: AgentRuntime
-        do {
-            runtime = try Self.reviewRuntime(
-                requested: requestedRuntime, agent: reviewAgentKind,
-                settings: config?.sdkRuntime ?? SDKRuntimeSettings(), host: self.owner.sdkHostStatus())
-        } catch {
-            return fail(error.localizedDescription)
-        }
+        let sdkSettings = config?.sdkRuntime ?? SDKRuntimeSettings()
         // Which severities gate this review's verdict (CROW-963). Resolved by repo
         // slug, NOT by worktree path: a review clone lives at
         // `{devRoot}/crow-reviews/…`, whose first path component matches no
@@ -151,6 +142,26 @@ final class ReviewSessionController {
         // reach a reviewer.
         let (reviewBlocking, reviewInstructions) = Self.workspaceReviewPolicy(repoSlug: repoSlug, devRoot: devRoot)
         let env = ShellEnvironment.shared.env
+
+        // The runtime, from the same config as the agent: the clone's prompt
+        // form and the session's launch must agree (crow#1635). Its host check
+        // is the first `await`, after everything above is sampled. Before
+        // crowd's first check answers, a review the default puts on the SDK
+        // for Codex waits for it, rather than take a terminal it can't leave
+        // (crow#1875). A default the check holds back is logged with why.
+        let host = await self.owner.sdkHost(
+            forDefault: requestedRuntime ?? sdkSettings.runtime(for: .review), agent: reviewAgentKind)
+        if requestedRuntime == nil,
+           let why = sdkSettings.heldBackDefaultReason(kind: .review, agent: reviewAgentKind, host: host) {
+            Self.logKickoff("terminal", "\(prURL) \(why)")
+        }
+        let runtime: AgentRuntime
+        do {
+            runtime = try Self.reviewRuntime(
+                requested: requestedRuntime, agent: reviewAgentKind, settings: sdkSettings, host: host)
+        } catch {
+            return fail(error.localizedDescription)
+        }
 
         // Fetch PR metadata via the GitHub CodeBackend (ADR 0005) before
         // dispatching the heavyweight clone work to a detached task. Done

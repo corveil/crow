@@ -93,10 +93,12 @@ public final class JobScheduler {
 
     /// The SDK runtime settings (`AppConfig.sdkRuntime`), read at each run.
     public var sdkRuntimeProvider: () -> SDKRuntimeSettings = { SDKRuntimeSettings() }
-    /// This host's last runtime check, read at each run: a Codex job takes
-    /// the SDK only when it says Codex starts here (crow#1875). Defaults to
-    /// the session service's (``SessionService/sdkHostStatus``).
-    public var sdkHostProvider: () -> AgentRuntimeStatus? = { nil }
+    /// This host's runtime check, read at each run for the runtime the job
+    /// wants and its agent: a Codex job takes the SDK only when it says Codex
+    /// starts here (crow#1875). Defaults to the session service's
+    /// (``SessionService/sdkHost(forDefault:agent:)``), which waits for
+    /// crowd's first check when a Codex job wants the SDK before it answered.
+    public var sdkHostProvider: (AgentRuntime, AgentKind) async -> AgentRuntimeStatus? = { _, _ in nil }
     /// Drives SDK job runs (crow#1633). Nil where crowd runs no SDK runtime
     /// or has no event store: every run is a terminal run then.
     public var sdkJobs: SDKJobRunner?
@@ -123,7 +125,9 @@ public final class JobScheduler {
         self.launchJob = { [unowned sessionService] job, devRoot, runtime, agent in
             await sessionService.runJob(job, devRoot: devRoot, runtime: runtime, agent: agent)
         }
-        self.sdkHostProvider = { [unowned sessionService] in sessionService.sdkHostStatus() }
+        self.sdkHostProvider = { [unowned sessionService] wanted, agent in
+            await sessionService.sdkHost(forDefault: wanted, agent: agent)
+        }
         self.managerJobs = ManagerJobRunner(
             appState: appState,
             io: managerIO ?? .live,
@@ -401,9 +405,10 @@ public final class JobScheduler {
         // The job agent, read once: the runtime is chosen for it, and the run's
         // session is created with it (crow#1875).
         let agent = appState.agentKind(for: .job)
+        let settings = sdkRuntimeProvider()
+        let host = await sdkHostProvider(Self.wantedRuntime(job: job, settings: settings), agent)
         let choice = Self.runRuntime(
-            job: job, settings: sdkRuntimeProvider(), agent: agent, sdkAvailable: sdkJobs != nil,
-            host: sdkHostProvider())
+            job: job, settings: settings, agent: agent, sdkAvailable: sdkJobs != nil, host: host)
         if let warning = choice.warning {
             CrowLog.info("[JobScheduler] WARNING: job '\(job.name)': \(warning)")
         }
@@ -459,9 +464,7 @@ public final class JobScheduler {
         job: JobConfig, settings: SDKRuntimeSettings, agent: AgentKind, sdkAvailable: Bool,
         host: AgentRuntimeStatus? = nil
     ) -> (runtime: AgentRuntime, warning: String?) {
-        guard !job.target.isManager, settings.enabled else { return (.terminal, nil) }
-        let wanted = job.agentRuntime ?? settings.runtime(for: .job)
-        guard wanted == .sdk else { return (.terminal, nil) }
+        guard wantedRuntime(job: job, settings: settings) == .sdk else { return (.terminal, nil) }
         guard SDKRuntimeSettings.supports(agent: agent, kind: .job) else {
             return (.terminal, "the SDK runtime runs \(SDKRuntimeSettings.supportedAgentsDescription) only and the "
                 + "job agent is \(agent.rawValue), so this run uses a terminal")
@@ -477,6 +480,14 @@ public final class JobScheduler {
                 + "after turning the SDK runtime on), so this run uses a terminal")
         }
         return (.sdk, nil)
+    }
+
+    /// The runtime a run of `job` asks for, before the agent and the host
+    /// have their say: the job's own, else the jobs default, while the flag
+    /// is on. A Manager job always types into a terminal.
+    nonisolated static func wantedRuntime(job: JobConfig, settings: SDKRuntimeSettings) -> AgentRuntime {
+        guard !job.target.isManager, settings.enabled else { return .terminal }
+        return job.agentRuntime ?? settings.runtime(for: .job)
     }
 
     /// A Manager job's run (CROW-1606). Every outcome of a local job is
