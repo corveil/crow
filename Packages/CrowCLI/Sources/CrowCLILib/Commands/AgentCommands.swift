@@ -105,7 +105,8 @@ public struct AgentsRuntimeStatus: ParsableCommand {
 
         crowd checks at startup and when config.json changes, and answers from \
         that cache. --refresh checks again now (`claude --version` and \
-        `codex --version` can take up to 20 seconds).
+        `codex --version` can take up to 20 seconds, and Codex's sign-in up to \
+        15 more). Whether a session can start never waits on the sign-in.
         """
     )
 
@@ -116,8 +117,9 @@ public struct AgentsRuntimeStatus: ParsableCommand {
 
     public func run() throws {
         let params: [String: JSONValue] = refresh ? ["refresh": .bool(true)] : [:]
-        // node --version (5 s), claude --version and codex --version (20 s each) run in parallel.
-        printJSON(try rpc("agent-runtime-status", params: params, timeoutSeconds: 45))
+        // node --version (5 s), claude --version and codex --version (20 s
+        // each) run in parallel, then Codex's sign-in probe (15 s, crow#1875).
+        printJSON(try rpc("agent-runtime-status", params: params, timeoutSeconds: 60))
     }
 }
 

@@ -103,7 +103,7 @@ test('a Codex that refuses, fails or never answers is ok: false with why, and is
   const broken = await probeCodexAccount({ codexPath: '/c', spawnAppServer: () => { throw new Error('spawn ENOENT'); } });
   assert.equal(broken.ok, false);
   assert.match(broken.problem, /ENOENT/);
-  assert.ok(ACCOUNT_PROBE_TIMEOUT_MS <= 20_000, 'inside crowd\'s wait for it');
+  assert.ok(ACCOUNT_PROBE_TIMEOUT_MS < 15_000, 'inside crowd\'s wait for it (codexAccountTimeout)');
 });
 
 test('the account\'s state and windows from the raw answers', () => {

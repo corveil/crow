@@ -271,14 +271,23 @@ extension ManagerSessionController {
     }
 
     private func reportRefusedStart(_ id: UUID, why: String) -> ManagerSDKLaunchOutcome {
-        let text = "The SDK runtime didn't start this Manager (\(why)), and its previous runner may still be "
-            + "running, so it stays on the SDK runtime. Send it a message to try again, or move it to a terminal "
-            + "with crow set-runtime --session \(id.uuidString) terminal."
+        let agent = appState.sessions.first(where: { $0.id == id })?.agentKind ?? .claudeCode
+        let text = Self.refusedStartText(id, why: why, agent: agent)
         CrowLog.info("[Manager] \(text)")
         if let session = appState.sessions.first(where: { $0.id == id }) {
             owner.onRuntimeSwitchProblem?(session, text)
         }
         return .failed(text)
+    }
+
+    /// What a refused start says. Only an agent `crow set-runtime` can move
+    /// is offered the move (crow#1875 review): a Codex Manager can't switch
+    /// runtimes until crow#1874.
+    nonisolated static func refusedStartText(_ id: UUID, why: String, agent: AgentKind) -> String {
+        let lead = "The SDK runtime didn't start this Manager (\(why)), and its previous runner may still be "
+            + "running, so it stays on the SDK runtime. Send it a message to try again"
+        guard RuntimeSwitchController.switchableAgents.contains(agent) else { return lead + "." }
+        return lead + ", or move it to a terminal with crow set-runtime --session \(id.uuidString) terminal."
     }
 
     /// Send the brief once, as the Manager's first message, and record that

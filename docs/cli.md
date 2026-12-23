@@ -433,7 +433,7 @@ crow agents runtime-status [--refresh]
 
 `codex_account` is Codex's sign-in (signed_in, signed_out or not_required) and its 5-hour and weekly usage, asked of Codex itself (`account/read`); Crow never reads Codex's credential files. Signed out, run `codex login`.
 
-crowd checks at startup and when config.json changes, and answers from that cache. --refresh checks again now (`claude --version` and `codex --version` can take up to 20 seconds).
+crowd checks at startup and when config.json changes, and answers from that cache. --refresh checks again now (`claude --version` and `codex --version` can take up to 20 seconds, and Codex's sign-in up to 15 more). Whether a session can start never waits on the sign-in.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -3950,7 +3950,7 @@ crow start-review --url <url> [--runtime <runtime>]
 
 Refuses a pull request the gh account wrote unless a workspace lists its repo as a self-review repo: nothing is cloned, no session is created, and it exits non-zero with the reason. From a work, review or job session the round is an agent's, not the operator's: the growth stop's baseline stays.
 
---runtime picks where the review agent runs: terminal (a tmux pane) or sdk (Crow's SDK runtime, whose agent loads none of the pull request's own .claude/ config, CLAUDE.md or .mcp.json, nor its .codex/ or AGENTS.md). Without it, the review gets the runtime set for reviews (crow agents set --review-runtime). sdk needs the SDK runtime on (crow agents set --sdk-runtime true) and Claude Code or Codex as the review agent, Codex only where this host can start it on the SDK; otherwise it is refused and nothing is cloned.
+--runtime picks where the review agent runs: terminal (a tmux pane) or sdk (Crow's SDK runtime, whose agent loads none of the pull request's own .claude/ config, CLAUDE.md or .mcp.json, nor its .codex/, AGENTS.md or .agents/ skills, which Crow strips; a PR's skills can come back only between gh pr checkout and crow review restrip). Without it, the review gets the runtime set for reviews (crow agents set --review-runtime). sdk needs the SDK runtime on (crow agents set --sdk-runtime true) and Claude Code or Codex as the review agent, Codex only where this host can start it on the SDK; otherwise it is refused and nothing is cloned.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

@@ -232,11 +232,13 @@ export function reviewIsolationConfig(folders) {
 /**
  * The project layers `config/read` (with `includeLayers`) says Codex would
  * load for the cwd: a `project` layer with no `disabledReason`. Codex lists
- * an untrusted folder's `.codex/` with the reason it isn't loaded.
+ * an untrusted folder's `.codex/` with the reason it isn't loaded. Null when
+ * the answer lists no layers at all: Codex didn't say, so a review can't
+ * tell, and fails closed (crow#1875 review). 0.171.0 lists them (probed).
  */
 export function enabledProjectLayers(read) {
-  const layers = isRecord(read) && Array.isArray(read.layers) ? read.layers : [];
-  return layers.filter((l) => isRecord(l) && isRecord(l.name) && l.name.type === 'project' && !l.disabledReason)
+  if (!isRecord(read) || !Array.isArray(read.layers)) return null;
+  return read.layers.filter((l) => isRecord(l) && isRecord(l.name) && l.name.type === 'project' && !l.disabledReason)
     .map((l) => (typeof l.name.dotCodexFolder === 'string' ? l.name.dotCodexFolder : '.codex'));
 }
 
@@ -532,10 +534,15 @@ export function createCodexBridge(deps) {
         // The thread's config keeps a project layer out (reviewIsolationConfig);
         // one Codex would load anyway means a clone the operator trusted holds a
         // `.codex/` again, so fail closed rather than trust the override alone.
+        // An answer that lists no layers can't show that, so it fails closed too.
         const loaded = enabledProjectLayers(read);
+        if (loaded === null) {
+          throw new Error(`Crow won't run this review: Codex didn't list the config layers it loads for ${cwd}, `
+            + 'so Crow can\'t confirm the pull request\'s own config stays out. Update Codex, then start the review again.');
+        }
         if (loaded.length) {
           throw new Error(`Crow won't run this review: Codex would load the pull request's own config from ${loaded.join(', ')}, `
-            + `because your Codex config trusts ${cwd}. Remove that folder's [projects] entry from config.toml, or move the review to a terminal.`);
+            + `because your Codex config trusts ${cwd}. Remove that folder's [projects] entry from config.toml, then start the review again.`);
         }
       }
       const config = isRecord(read) && isRecord(read.config) ? read.config : {};

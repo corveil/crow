@@ -37,15 +37,28 @@ extension ReviewSessionController {
     }
 
     /// Remove a review clone's committed `.codex/` (project `config.toml`,
-    /// `hooks.json`, exec-policy rules). Working-tree removal only: the index
-    /// entry survives, and `prepareReviewClone` restores it before its next
-    /// `git pull`. Shared by `prepareReviewClone` and
+    /// `hooks.json`, exec-policy rules, `.codex/skills/`) and `.agents/`
+    /// (project skills, `.agents/skills/`). Working-tree removal only: the
+    /// index entry survives, and `prepareReviewClone` restores it before its
+    /// next `git pull`. Shared by `prepareReviewClone` and
     /// `prepareWorktreeForAgentLaunch`, which runs before Crow rewrites its own
     /// `.codex/hooks.json`. Idempotent, and a real removal failure is audible.
+    ///
+    /// `.agents/` since crow#1875's review: Codex lists a project's skills
+    /// even in an untrusted folder, so the SDK review's untrusted thread
+    /// config doesn't keep them out. Probed on 0.171.0 with `skills/list` on
+    /// an untrusted clone: `.agents/skills/` and `.codex/skills/` are listed
+    /// (`.claude/skills/`, a root `skills/` and a nested `sub/.agents/` are
+    /// not), and with both folders stripped none is. `crow review restrip`
+    /// removes both again after `gh pr checkout` (``ReviewCloneRestrip/paths``).
     nonisolated static func stripCodexConfigFromReviewClone(clonePath: String) {
+        let base = clonePath as NSString
         removeReviewCloneConfig(
-            (clonePath as NSString).appendingPathComponent(".codex"),
+            base.appendingPathComponent(".codex"),
             label: ".codex/", clonePath: clonePath)
+        removeReviewCloneConfig(
+            base.appendingPathComponent(".agents"),
+            label: ".agents/", clonePath: clonePath)
     }
 
     /// Whether Cursor is about to open a `.review` clone and must therefore strip

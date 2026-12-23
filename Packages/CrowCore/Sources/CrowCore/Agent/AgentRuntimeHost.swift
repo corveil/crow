@@ -260,9 +260,11 @@ public enum AgentRuntimeHost {
     /// Node first: as long as `claude`'s.
     public static let codexTimeout: Duration = .seconds(20)
     /// The Codex sign-in probe (crow#1875): Node, then a `codex app-server`
-    /// asked two questions. The probe bounds itself at 20 s; this is the
-    /// host check's own backstop.
-    public static let codexAccountTimeout: Duration = .seconds(25)
+    /// asked two questions. The probe bounds itself at 12 s; this is crowd's
+    /// own backstop. It runs after the host check, never inside it, so only
+    /// `agent-runtime-status` waits on it: at most the check's 20 s plus
+    /// this, inside every caller's wait (the CLI and the web give it 60 s).
+    public static let codexAccountTimeout: Duration = .seconds(15)
 
     /// The `node` the runtime would run: `CROW_AGENT_SDK_NODE`, else the first
     /// `node` on the login-shell PATH.

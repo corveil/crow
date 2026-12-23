@@ -161,7 +161,7 @@ A Codex session on the SDK runs `codex app-server` in a runner, one per session,
 
 ## Reviews
 
-A PR review by Claude Code or Codex can run on the SDK runtime. On the SDK, the review's agent **loads none of the pull request's own config**: hooks, an MCP server, a `CLAUDE.md`, subagents or slash commands committed to the PR can't reach the agent that reviews it, nor, for Codex, its `.codex/` or `AGENTS.md` ([Codex reviews](#codex-reviews)).
+A PR review by Claude Code or Codex can run on the SDK runtime. On the SDK, the review's agent **loads none of the pull request's own config**: hooks, an MCP server, a `CLAUDE.md`, subagents or slash commands committed to the PR can't reach the agent that reviews it, nor, for Codex, its `.codex/`, `AGENTS.md` or `.agents/skills/`. One window remains for Codex: Codex lists a project's skills even in an untrusted folder and watches for new ones, so a PR's skills could be offered in the moment between the brief's `gh pr checkout` and the `crow review restrip` right after it. See [Codex reviews](#codex-reviews).
 
 ### Start one
 
@@ -199,10 +199,12 @@ A Codex review on the SDK keeps the PR's Codex config out the same way ([crow#18
 
 - Its thread marks the clone, by its path and its real path, as an untrusted project and sets `project_doc_max_bytes = 0`. Codex then loads none of the clone's `.codex/` (config, hooks, exec policies) and not its `AGENTS.md`, even in a clone you trusted from a terminal. Your own `$CODEX_HOME/config.toml` and `$CODEX_HOME/AGENTS.md` still load.
 - Before each load the runner asks Codex for its config layers and refuses to start the review if a project layer would load anyway, and `crowd` refuses a runner that doesn't confirm it applied this.
-- Crow writes no hooks or trust for the clone, and strips a committed `.codex/` as for a terminal review (CROW-1406).
+- Crow writes no hooks or trust for the clone, and strips a committed `.codex/` and `.agents/` before every launch (CROW-1406), as Muse and Antigravity reviews strip `.agents/`.
 - It gets none of Claude Code's gateway variables: `codex app-server` hands its environment to every command it runs. A gateway that routes Codex ([ADR 0030](adr/0030-codex-through-the-workspace-gateway.md)) reaches it as for any Codex session.
 - In Auto, approvals go to Codex's auto-reviewer, as they do for a terminal Codex review.
-- One gap: Codex still offers skills in an untrusted folder, so a PR's `.agents/skills` can reach the model.
+- **Skills.** Codex lists a project's skills (`.agents/skills/`, `.codex/skills/`) even in an untrusted folder, and no thread setting stops it, so those folders are stripped instead. One window remains: Codex lists a project's skills even in an untrusted folder and watches for new ones, so a PR's skills could be offered in the moment between the brief's `gh pr checkout` and the `crow review restrip` right after it.
+- If Codex's answer lists no config layers, the review doesn't start: Crow can't confirm the PR's config stays out.
+- If its runner doesn't start, the review starts in a terminal instead, with the clone re-stripped and Codex's own hooks only.
 - A Codex review can't move to a terminal yet ([crow#1874](https://github.com/corveil/crow/issues/1874)).
 
 ### Permission mode

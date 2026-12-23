@@ -385,6 +385,17 @@ struct ManagerSDKRuntimeTests {
     /// its runner gets the development root as a writable root of its
     /// sandbox (the supervisor's `writable_roots`); a terminal Codex Manager
     /// gets no `--add-dir`, which Codex doesn't take.
+    /// crow#1875 review: a refused start offers `crow set-runtime` only to a
+    /// Manager whose agent can switch runtimes; a Codex one can't yet (crow#1874).
+    @Test func aRefusedStartOffersTheTerminalOnlyWhereTheManagerCanMove() {
+        let id = UUID()
+        let claude = ManagerSessionController.refusedStartText(id, why: "busy", agent: .claudeCode)
+        #expect(claude.contains("crow set-runtime --session \(id.uuidString) terminal"))
+        let codex = ManagerSessionController.refusedStartText(id, why: "busy", agent: .codex)
+        #expect(!codex.contains("set-runtime") && !codex.contains("terminal."))
+        #expect(codex.hasSuffix("Send it a message to try again."))
+    }
+
     @Test func anExtraCodexManagerGetsTheDevelopmentRootAsAWritableRoot() throws {
         let f = fixture()
         defer { cleanUp(f) }

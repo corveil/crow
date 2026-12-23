@@ -608,8 +608,10 @@ test('a review\'s thread config marks the clone untrusted and drops its AGENTS.m
   const trusted = { ...untrusted, disabledReason: null };
   assert.deepEqual(enabledProjectLayers({ layers: [untrusted, user] }), []);
   assert.deepEqual(enabledProjectLayers({ layers: [trusted, user] }), ['/r/.codex']);
-  assert.deepEqual(enabledProjectLayers({ config: {} }), [], 'no layers listed, none loaded');
-  assert.deepEqual(enabledProjectLayers(null), []);
+  assert.deepEqual(enabledProjectLayers({ config: {}, layers: [] }), []);
+  // No layers listed: Codex didn't say, so a review can't tell (crow#1875 review).
+  assert.equal(enabledProjectLayers({ config: {} }), null);
+  assert.equal(enabledProjectLayers(null), null);
 });
 
 /** The `gateway` start option as crowd sends it (AgentRuntimeEnvironment.codexGatewayOption, crow#1872). */
@@ -720,7 +722,8 @@ function fakeCodex(answers = {}, { holdExit = false } = {}) {
   const clients = [];
   let turns = 0;
   const defaults = {
-    'config/read': () => ({ config: {} }),
+    // As 0.171.0: the layers only when asked for them (crow#1875).
+    'config/read': (p) => ({ config: {}, ...(p && p.includeLayers ? { layers: [] } : {}) }),
     'account/read': () => ({ account: { type: 'chatgpt' }, requiresOpenaiAuth: true }),
     'thread/start': (p) => ({ thread: { id: THREAD }, model: 'gpt-test', reasoningEffort: 'medium', cwd: p.cwd, modelProvider: 'openai' }),
     'thread/resume': (p) => ({ thread: { id: p.threadId }, model: 'gpt-test', reasoningEffort: 'medium', cwd: p.cwd, modelProvider: 'openai' }),
@@ -928,6 +931,13 @@ test('a review loads none of the clone\'s config, on every load, and refuses one
   await assert.rejects(bridge.load(), /Crow won't run this review: Codex would load the pull request's own config from \/dev\/crow-reviews\/acme-42\/\.codex/);
   const refused = codex.last;
   assert.deepEqual(refused.methods(), ['initialize', 'config/read']);
+
+  // An answer with no layers at all can't show what loads: refused too.
+  const saved = layers.current;
+  layers.current = undefined;
+  await assert.rejects(bridge.load(), /Crow won't run this review: Codex didn't list the config layers it loads/);
+  assert.deepEqual(codex.last.methods(), ['initialize', 'config/read']);
+  layers.current = saved;
 
   // An untrusted .codex/ is listed with why it isn't loaded: the resume goes ahead, isolated again.
   layers.current = [{ ...layers.current[0], disabledReason: 'To load project-local config, hooks, and exec policies, add it as a trusted project.' }];

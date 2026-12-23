@@ -189,7 +189,9 @@ extension ReviewSessionController {
         //
         // Every launch path re-strips too (`shouldStripCodexReviewClone`,
         // CROW-1406): once a person trusts the clone dir, a `.codex/` restored
-        // by `gh pr checkout` would otherwise load on the next resume.
+        // by `gh pr checkout` would otherwise load on the next resume. The
+        // strip takes `.agents/` too (crow#1875): Codex lists a project's
+        // `.agents/skills/` even in an untrusted folder.
         if reviewAgentKind == .codex {
             Self.stripCodexConfigFromReviewClone(clonePath: clonePath)
         }
@@ -204,9 +206,9 @@ extension ReviewSessionController {
         // `prepareWorktreeForAgentLaunch` (every launch path), so the review
         // skill's `gh pr checkout` / a head-advancing re-review can't restore the
         // hooks for the next `agy` launch. Gated to Antigravity reviews for the
-        // same reason as `.codex`/`.cursor`: only Antigravity loads `.agents/`, so
-        // stripping it for another agent's review would just hide the files a
-        // hostile PR ships. Re-run on every prep so a `git pull` can't
+        // same reason as `.codex`/`.cursor`: only an agent that loads `.agents/`
+        // (Antigravity, Muse, and Codex's skills, crow#1875) strips it, so
+        // another agent's review still sees the files a hostile PR ships. Re-run on every prep so a `git pull` can't
         // reintroduce it.
         if reviewAgentKind == .antigravity {
             Self.stripAntigravityConfigFromReviewClone(clonePath: clonePath)

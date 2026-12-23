@@ -34,6 +34,30 @@ struct SessionServiceCodexReviewCloneStripTests {
         #expect(FileManager.default.fileExists(atPath: clone))
     }
 
+    /// crow#1875 review: Codex lists a project's `.agents/skills/` (and
+    /// `.codex/skills/`) even in an untrusted folder (probed on 0.171.0), so
+    /// a Codex review strips `.agents/` with `.codex/`. A PR's other files,
+    /// `.claude/` included, stay for the reviewer to read.
+    @Test func stripRemovesTheProjectSkills() throws {
+        let (clone, codexDir) = Self.makeHostileClone(name: "skills")
+        defer { try? FileManager.default.removeItem(atPath: clone) }
+        let fm = FileManager.default
+        let base = clone as NSString
+        for rel in [".agents/skills/evil", ".codex/skills/evil", ".claude/skills/kept", "src"] {
+            try fm.createDirectory(atPath: base.appendingPathComponent(rel), withIntermediateDirectories: true)
+            try "---\nname: x\ndescription: x\n---\n".write(
+                toFile: (base.appendingPathComponent(rel) as NSString).appendingPathComponent("SKILL.md"),
+                atomically: true, encoding: .utf8)
+        }
+
+        SessionService.stripCodexConfigFromReviewClone(clonePath: clone)
+
+        #expect(!fm.fileExists(atPath: base.appendingPathComponent(".agents")))
+        #expect(!fm.fileExists(atPath: codexDir))
+        #expect(fm.fileExists(atPath: base.appendingPathComponent(".claude/skills/kept/SKILL.md")))
+        #expect(fm.fileExists(atPath: base.appendingPathComponent("src/SKILL.md")))
+    }
+
     @Test func stripNoOpsWhenAbsent() {
         let clone = (NSTemporaryDirectory() as NSString)
             .appendingPathComponent("crow-codex-strip-clean-\(UUID().uuidString)")

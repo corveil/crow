@@ -97,7 +97,7 @@
     ], { help: 'Applies to new coding sessions by Claude Code or Codex while the toggle above is on; another agent runs in a terminal. CLI: crow agents set --work-runtime terminal|sdk.' });
     const reviewSelect = S.selectField('New reviews run in', rt.byKind, 'review', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to new PR reviews by Claude Code, and by Codex where the host check says Codex starts, while the toggle above is on. On the Agent SDK, the review loads none of the pull request\'s own config: no .claude/ settings, CLAUDE.md or .mcp.json, and no .codex/, hooks or AGENTS.md. CLI: crow agents set --review-runtime terminal|sdk.' });
+    ], { help: 'Applies to new PR reviews by Claude Code, and by Codex where the host check says Codex starts, while the toggle above is on. On the Agent SDK, the review loads none of the pull request\'s own config: no .claude/ settings, CLAUDE.md or .mcp.json, and no .codex/, hooks or AGENTS.md. A Codex review\'s project skills (.agents/) are stripped, since Codex lists them even untrusted: they can come back only between the review\'s gh pr checkout and its re-strip. CLI: crow agents set --review-runtime terminal|sdk.' });
     // Scheduled jobs (crow#1633): the default for jobs that don't pick their
     // own runtime in Settings → Jobs.
     const jobSelect = S.selectField('Scheduled jobs run in', rt.byKind, 'job', [

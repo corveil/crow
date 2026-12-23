@@ -762,7 +762,10 @@ describes what the UI claims, not what Crow can do.
   and Codex's `auto` is on-request approvals with the auto-reviewer, as
   CROW-1406's terminal launch. Its thread `config` marks the clone untrusted with
   `project_doc_max_bytes = 0`, so the PR's `.codex/`, hooks and `AGENTS.md`
-  never load even in a clone a person once trusted. The runner checks
+  never load even in a clone a person once trusted. Codex lists a project's
+  skills even untrusted, so every Codex review (terminal or SDK) strips
+  `.agents/` with `.codex/`; a PR's skills can come back only between the
+  brief's `gh pr checkout` and the `crow review restrip` after it. The runner checks
   `config/read`'s layers on every load, and crowd refuses a review runner
   whose `start` answer doesn't echo `review_isolation`. A Codex SDK job never
   runs `-a never`: it takes the jobs mode, `auto` or `default`

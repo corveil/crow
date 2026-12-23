@@ -179,7 +179,7 @@ struct AgentRuntimeStatusTests {
         claude: String? = "/Users/op/.local/bin/claude", claudeVersion: String = "2.1.332 (Claude Code)\n",
         codex: String? = nil, codexVersion: String = "codex-cli 0.171.0\n",
         account: String = Self.signedOut,
-        calls: Calls = Calls(), gate: Gate? = nil
+        calls: Calls = Calls(), gate: Gate? = nil, probeGate: Gate? = nil
     ) -> AgentRuntimeStatusService.Host {
         AgentRuntimeStatusService.Host(
             loadBundle: { bundle },
@@ -197,6 +197,7 @@ struct AgentRuntimeStatusTests {
             },
             probeCodexAccount: { node, runner, codex, timeout in
                 calls.add("probe \(node) \(runner) --codex-account \(codex) \(timeout.components.seconds)")
+                await probeGate?.wait()
                 return account
             })
     }
@@ -306,16 +307,17 @@ struct AgentRuntimeStatusTests {
                 bundle: .success(Self.codexBundle), codex: "/Users/op/.local/bin/codex", account: Self.signedIn,
                 calls: calls),
             log: { lines.add($0) })
-        let status = await service.status()
+        let status = await service.statusWithAccount()
         #expect(status.ready && status.ready(for: .claude) && status.ready(for: .codex))
         #expect(status.codex.version == "0.171.0" && status.codex.ok)
         #expect(Set(calls.runs) == [
             "node --version 5", "claude --version 20", "codex --version 20",
-            // Then its sign-in (crow#1875).
-            "probe /usr/local/bin/node /crowd/agent-runtime/agent-runner.mjs --codex-account /Users/op/.local/bin/codex 25",
+            // Then its sign-in (crow#1875), after the check.
+            "probe /usr/local/bin/node /crowd/agent-runtime/agent-runner.mjs --codex-account /Users/op/.local/bin/codex 15",
         ])
         #expect(lines.all == [
-            "Agent SDK runtime ready: protocol 1, SDK 0.3.332, Node v22.11.0, Claude Code 2.1.332, Codex 0.171.0 (signed in).",
+            "Agent SDK runtime ready: protocol 1, SDK 0.3.332, Node v22.11.0, Claude Code 2.1.332, Codex 0.171.0.",
+            "Codex sign-in: signed in (chatgpt).",
         ])
         let json = status.json
         #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(true)]))
@@ -331,14 +333,15 @@ struct AgentRuntimeStatusTests {
     func codexWithoutClaude() async {
         let lines = Lines()
         let status = await AgentRuntimeStatusService(
-            host: host(bundle: .success(Self.codexBundle), claude: nil, codex: "/opt/codex"), log: { lines.add($0) }).status()
+            host: host(bundle: .success(Self.codexBundle), claude: nil, codex: "/opt/codex"), log: { lines.add($0) })
+            .statusWithAccount()
         #expect(status.ready)
         #expect(status.ready(for: .codex) && !status.ready(for: .claude))
         #expect(status.problems.isEmpty)
         #expect(status.problems(for: .claude).contains { $0.contains("`claude`") })
         #expect(lines.all == [
-            "Agent SDK runtime ready: protocol 1, SDK 0.3.332, Node v22.11.0, Claude Code not ready, Codex 0.171.0 "
-                + "(signed out). Warning: " + CodexAccountStatus.signedOutWarning,
+            "Agent SDK runtime ready: protocol 1, SDK 0.3.332, Node v22.11.0, Claude Code not ready, Codex 0.171.0.",
+            "WARNING: " + CodexAccountStatus.signedOutWarning,
         ])
     }
 
@@ -395,7 +398,7 @@ struct AgentRuntimeStatusTests {
 
     // MARK: - Codex sign-in and usage (crow#1875)
 
-    @Test("A Codex it can start is asked for its sign-in by the bundle's runner, within 25 s")
+    @Test("A Codex it can start is asked for its sign-in by the bundle's runner, within 15 s")
     func codexAccountSignedIn() async throws {
         let calls = Calls()
         let lines = Lines()
@@ -403,15 +406,16 @@ struct AgentRuntimeStatusTests {
         let service = AgentRuntimeStatusService(
             host: host(bundle: .success(Self.codexBundle), codex: "/opt/codex", account: Self.signedIn, calls: calls),
             codexUsage: ledger, log: { lines.add($0) })
-        let status = await service.status()
+        let status = await service.statusWithAccount()
         #expect(calls.runs.contains(
-            "probe /usr/local/bin/node /crowd/agent-runtime/agent-runner.mjs --codex-account /opt/codex 25"))
+            "probe /usr/local/bin/node /crowd/agent-runtime/agent-runner.mjs --codex-account /opt/codex 15"))
         let account = try #require(status.codexAccount)
         #expect(account.state == .signedIn && account.method == "chatgpt" && account.planType == "pro")
         #expect(account.warning == nil)
         #expect(status.warnings.isEmpty)
         #expect(lines.all == [
-            "Agent SDK runtime ready: protocol 1, SDK 0.3.332, Node v22.11.0, Claude Code 2.1.332, Codex 0.171.0 (signed in).",
+            "Agent SDK runtime ready: protocol 1, SDK 0.3.332, Node v22.11.0, Claude Code 2.1.332, Codex 0.171.0.",
+            "Codex sign-in: signed in (chatgpt).",
         ])
         // The probe's windows are the ledger's first readings.
         #expect(ledger.snapshot().map(\.limit.window) == ["five_hour", "seven_day"])
@@ -435,7 +439,8 @@ struct AgentRuntimeStatusTests {
         // A window an earlier sign-in reported.
         ledger.record([AgentRuntimeRateLimit(window: "five_hour", status: .allowed, usedPercent: 10)], at: Date())
         let status = await AgentRuntimeStatusService(
-            host: host(bundle: .success(Self.codexBundle), codex: "/opt/codex"), codexUsage: ledger, log: { _ in }).status()
+            host: host(bundle: .success(Self.codexBundle), codex: "/opt/codex"), codexUsage: ledger, log: { _ in })
+            .statusWithAccount()
         #expect(status.ready(for: .codex))
         #expect(status.codexAccount?.state == .signedOut)
         #expect(status.warnings == [CodexAccountStatus.signedOutWarning])
@@ -453,7 +458,7 @@ struct AgentRuntimeStatusTests {
         let ledger = CodexUsageLedger()
         let keyed = await AgentRuntimeStatusService(
             host: host(bundle: .success(Self.codexBundle), codex: "/opt/codex", account: Self.apiKey),
-            codexUsage: ledger, log: { _ in }).status()
+            codexUsage: ledger, log: { _ in }).statusWithAccount()
         #expect(keyed.codexAccount?.state == .signedIn && keyed.codexAccount?.method == "apiKey")
         #expect(keyed.codexAccount?.hasPlanWindows == false)
         #expect(keyed.warnings.isEmpty)
@@ -464,7 +469,7 @@ struct AgentRuntimeStatusTests {
         ] {
             let status = await AgentRuntimeStatusService(
                 host: host(bundle: .success(Self.codexBundle), codex: "/opt/codex", account: answer),
-                codexUsage: ledger, log: { _ in }).status()
+                codexUsage: ledger, log: { _ in }).statusWithAccount()
             #expect(status.ready(for: .codex))
             let account = try #require(status.codexAccount)
             #expect(account.state == nil)
@@ -492,11 +497,41 @@ struct AgentRuntimeStatusTests {
                 calls.add("probe")
                 return await probe(node, runner, codex, timeout)
             }
-            let status = await AgentRuntimeStatusService(host: counted, log: { _ in }).status()
+            let status = await AgentRuntimeStatusService(host: counted, log: { _ in }).statusWithAccount()
             #expect(calls.runs.isEmpty)
             #expect(status.codexAccount == nil)
             #expect(status.json["codex_account"] == .null)
         }
+    }
+
+    /// crow#1875 review: a session's start asks `status()`, which must not
+    /// wait on Codex's sign-in (an app-server start and a network read).
+    @Test("A session's start never waits on Codex's sign-in; agent-runtime-status does, and the answer carries over")
+    func codexAccountOffTheCheckPath() async throws {
+        let probeGate = Gate()
+        let calls = Calls()
+        let service = AgentRuntimeStatusService(
+            host: host(
+                bundle: .success(Self.codexBundle), codex: "/opt/codex", account: Self.signedIn, calls: calls,
+                probeGate: probeGate),
+            log: { _ in })
+        // The probe is held, and the check answers anyway (as `liveTools`,
+        // which asks `status()`, gets it): both harnesses can start.
+        let status = await service.status()
+        #expect(status.ready(for: .claude) && status.ready(for: .codex))
+        #expect(status.codexAccount == nil)
+        // agent-runtime-status waits for the probe that check started.
+        let rpc = Task { await service.statusWithAccount() }
+        for _ in 0..<1000 where !calls.runs.contains(where: { $0.hasPrefix("probe ") }) {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        await probeGate.release()
+        #expect(await rpc.value.codexAccount?.state == .signedIn)
+        // A recheck starts at once with the last answer, until its own probe answers.
+        let again = await service.status(refresh: true)
+        #expect(again.codexAccount?.state == .signedIn)
+        #expect(await service.statusWithAccount().codexAccount?.state == .signedIn)
+        #expect(calls.runs.filter { $0.hasPrefix("probe ") }.count == 2)
     }
 
     @Test("agent-runtime-status carries the windows Codex sessions reported since the check")
@@ -505,7 +540,7 @@ struct AgentRuntimeStatusTests {
         let service = AgentRuntimeStatusService(
             host: host(bundle: .success(Self.codexBundle), codex: "/opt/codex", account: Self.signedIn),
             codexUsage: ledger, log: { _ in })
-        _ = await service.status()
+        _ = await service.statusWithAccount()
         // A Codex session's usage.updated, as the supervisor records it.
         ledger.record([AgentRuntimeRateLimit(window: "five_hour", status: .rejected, usedPercent: 100)], at: Date())
         let appState = await MainActor.run { AppState() }

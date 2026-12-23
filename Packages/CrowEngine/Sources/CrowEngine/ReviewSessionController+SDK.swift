@@ -174,8 +174,15 @@ extension ReviewSessionController {
     ///    through a symlinked parent);
     /// 2. Crow's bundled `.claude/settings.json`, written again (removed
     ///    first, so a failed write leaves none);
-    /// 3. Crow's hooks for the session, written again into
-    ///    `.claude/settings.local.json` (the re-strip removed it).
+    /// 3. for a Claude Code review, Crow's hooks for the session, written
+    ///    again into `.claude/settings.local.json` (the re-strip removed it).
+    ///
+    /// A review on another agent (a Codex SDK review whose runner didn't
+    /// start, crow#1875) gets no Claude hooks: its terminal launch writes its
+    /// own agent's (Codex: `.codex/hooks.json`), as any terminal review of
+    /// that agent gets. Codex also reads `.claude/settings.local.json`
+    /// (``AgentLaunchController/readsClaudeCompatSettings(_:)``), so both
+    /// sets there could report every event twice.
     ///
     /// Throws, having stopped at the first step that failed. The terminal
     /// launch adds the gateway's `env` block to `settings.local.json` itself.
@@ -195,7 +202,7 @@ extension ReviewSessionController {
         guard writeBundledReviewSettings(clonePath: clone, content: bundledSettings) else {
             throw ReviewTerminalPrepError("Crow couldn't write its .claude/settings.json into \(clone).")
         }
-        guard let crowPath else { return }
+        guard let crowPath, session.agentKind == .claudeCode else { return }
         do {
             try ClaudeHookConfigWriter().writeHookConfig(worktreePath: clone, sessionID: session.id, crowPath: crowPath)
         } catch {

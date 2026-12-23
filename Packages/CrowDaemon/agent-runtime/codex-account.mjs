@@ -17,8 +17,8 @@
 import { codexRateLimits } from './codex-events.mjs';
 import { oneLine } from './runtime-events.mjs';
 
-/** How long the whole probe may take: inside crowd's own wait for it. */
-export const ACCOUNT_PROBE_TIMEOUT_MS = 20_000;
+/** How long the whole probe may take: inside crowd's own wait for it (15 s, `codexAccountTimeout`). */
+export const ACCOUNT_PROBE_TIMEOUT_MS = 12_000;
 /** How long the usage read may take before the probe answers without it. */
 export const USAGE_READ_TIMEOUT_MS = 5_000;
 /** How long the probe's app-server gets to exit once stdin closes. */
