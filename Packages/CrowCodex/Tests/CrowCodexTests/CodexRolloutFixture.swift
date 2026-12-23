@@ -8,6 +8,7 @@ import Foundation
 final class CodexRolloutFixture {
     let root: URL
     var sessionsDir: String { root.appendingPathComponent("sessions").path }
+    var archivedDir: String { root.appendingPathComponent("archived_sessions").path }
 
     init() {
         root = FileManager.default.temporaryDirectory
@@ -82,6 +83,15 @@ final class CodexRolloutFixture {
         try! FileManager.default.setAttributes(
             [.modificationDate: modified ?? created], ofItemAtPath: file.path)
         return id
+    }
+
+    /// Archive thread `id` as Codex 0.171.0 does (probed for crow#1874): its
+    /// rollout moves out of the date tree into one flat `archived_sessions`.
+    func archive(_ id: String) {
+        guard let path = CodexRollout.path(conversationID: id, sessionsDir: sessionsDir) else { return }
+        try? FileManager.default.createDirectory(atPath: archivedDir, withIntermediateDirectories: true)
+        try! FileManager.default.moveItem(
+            atPath: path, toPath: (archivedDir as NSString).appendingPathComponent((path as NSString).lastPathComponent))
     }
 
     private static var iso: ISO8601DateFormatter {

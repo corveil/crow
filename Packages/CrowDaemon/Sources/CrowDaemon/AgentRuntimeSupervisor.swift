@@ -126,9 +126,12 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var turnCompleted: @Sendable (UUID, _ status: String) async -> Void = { _, _ in }
         /// Put the session back on the terminal runtime. Called once its
         /// runner has stopped: crowd opens a terminal that resumes the same
-        /// conversation (crow#1624). Returns why the session stayed on the
-        /// SDK runtime instead (a review whose clone can't be made safe for a
-        /// terminal agent, crow#1635), nil when it moved.
+        /// conversation (crow#1624). Returns what happened instead, for the
+        /// notice, nil when it moved so: a review whose clone can't be made
+        /// safe for a terminal agent stays on the SDK runtime (crow#1635), and
+        /// a Codex thread a terminal Codex can't take back moves with no
+        /// terminal, or for a Manager onto a terminal that doesn't continue
+        /// it (crow#1874).
         var fallBackToTerminal: @Sendable (UUID) async -> String?
         /// Push an `agentRuntimeFallback` notification.
         var notifyFallback: @Sendable (_ session: UUID, _ body: String) async -> Void
@@ -1177,12 +1180,14 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     ///
     /// Both harnesses get `cwd`, `harness`, the permission mode, `resume`
     /// (the session's conversation id: Claude's SDK session id, Codex's
-    /// thread id), and the model and effort chosen for the session when its
-    /// harness takes them. Then each harness's own:
+    /// thread id), the model and effort chosen for the session when its
+    /// harness takes them, and `import_history` when the store holds nothing
+    /// of the conversation it resumes (crow#1686; Codex's since crow#1874).
+    /// Then each harness's own:
     ///
     /// - **Claude Code** (crow#1618): its executable as `claude`, which every
     ///   runner reads, so a bundle older than crow#1868 still starts;
-    ///   `import_history`, `prompt_suggestions` and `additional_directories`.
+    ///   `prompt_suggestions` and `additional_directories`.
     /// - **Codex** (crow#1872): its executable as `binary`; an extra
     ///   Manager's development root as `writable_roots` (crow#1875), Codex's
     ///   form of `additional_directories`; and what `sessions.startOptions`
@@ -1212,6 +1217,12 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
            AgentComposerOptions.effortLevels(for: session.agentKind).contains(effort) {
             options["effort"] = .string(effort)
         }
+        // A conversation the store has nothing of (a session switched from
+        // the terminal): the runner reads its earlier turns back, Claude's
+        // from the transcript (crow#1686), Codex's from Codex with
+        // `thread/turns/list` (crow#1874), so the view starts with them.
+        // Never once the store has items: that would draw them twice.
+        if resume != nil, await !sink.hasItems(session: id) { options["import_history"] = .bool(true) }
         switch tools.harness {
         case .codex:
             options["binary"] = .string(tools.binaryPath)
@@ -1219,12 +1230,6 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             if !extra.isEmpty { options["writable_roots"] = .array(extra.map { .string($0) }) }
         default:
             options["claude"] = .string(tools.binaryPath)
-            // A conversation the store has nothing of (a session switched from
-            // the terminal, crow#1686): the runner reads its earlier turns
-            // back from the transcript, so the view starts with them. Never
-            // once the store has items: that would draw them twice. Claude
-            // only: reading a Codex rollout back is crow#1874's.
-            if resume != nil, await !sink.hasItems(session: id) { options["import_history"] = .bool(true) }
             // Suggested next messages (#1734), always sent so the runner never
             // guesses. Read per start: a change applies to runners started after it.
             options["prompt_suggestions"] = .bool(await sessions.promptSuggestions())
@@ -2237,9 +2242,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         // conversation never runs beside it (crow#1624).
         if slots[id] != nil { try? await stop(session: id, reason: "stopped") }
         let text: String
-        if let stayed = await sessions.fallBackToTerminal(id) {
-            log("agent runner for \(id.uuidString) (\(name)): stays on the SDK runtime, stopped. \(stayed)")
-            text = "\(failed). \(stayed) Last failure: \(why)"
+        if let instead = await sessions.fallBackToTerminal(id) {
+            log("agent runner for \(id.uuidString) (\(name)): not resumed in a terminal. \(instead)")
+            text = "\(failed). \(instead) Last failure: \(why)"
         } else {
             text = "\(failed), so Crow moved this session back to the terminal runtime, where it resumes the same "
                 + "conversation. Last failure: \(why)"

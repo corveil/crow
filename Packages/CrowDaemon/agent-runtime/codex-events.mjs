@@ -458,10 +458,15 @@ function promptTitle(prompt) {
  * @param {object}  [deps.limits]         `{maxToolInputBytes, maxToolOutputTextBytes, maxToolResultBytes, maxToolItemBytes}`.
  * @param {Function} [deps.onTurnClosed]  `(turnId, status) => void`.
  * @param {Function} [deps.log]
+ * @param {boolean}  [deps.imported]      A translator for a thread's earlier turns, read back from
+ *   Codex (`thread/turns/list`, crow#1874; codex-history.mjs): its turns are opened and closed with
+ *   `importedTurnStarted` and `importedTurnEnded`, already at their final status, both turn events
+ *   carry `imported: true`, and nothing outlives its turn: no Codex process runs what it holds.
  */
 export function createCodexTranslator(deps) {
   const {
     sessionId, emit, clock = realClock, limits = {}, onTurnClosed = () => {}, onRequestCancelled = () => {}, log = () => {},
+    imported = false,
   } = deps;
   const maxInput = limits.maxToolInputBytes || MAX_TOOL_INPUT_BYTES;
   const maxOutput = limits.maxToolOutputTextBytes || MAX_TOOL_OUTPUT_TEXT_BYTES;
@@ -516,6 +521,8 @@ export function createCodexTranslator(deps) {
   let unannounced = null;
   /** The thread `session.started` last named: one that has run a turn. */
   let announcedThread = null;
+  /** An imported turn's final status, which its `turn.started` already carries (importedTurnStarted). */
+  let importedStatus = null;
 
   // --- emission ---
 
@@ -754,8 +761,9 @@ export function createCodexTranslator(deps) {
       message.turnId = id;
       userItemFor(message, id);
     }
-    const payload = { turn_id: id, status: 'running' };
+    const payload = { turn_id: id, status: imported && importedStatus ? importedStatus : 'running' };
     if (message) payload.user_item_id = message.itemId;
+    if (imported) payload.imported = true;
     emitEvent('turn.started', payload);
     release(`turn:${nativeId}`);
     return turn;
@@ -784,12 +792,20 @@ export function createCodexTranslator(deps) {
       const { kind } = rec.snap;
       // A message queued behind this turn waits for its own; a plan stays as Codex left it.
       if (kind === 'user_message' || kind === 'todo_list') continue;
+      // Read back, a call Codex's history holds no end for never finished,
+      // whatever the turn did, as in Claude's import (crow#1686): no process
+      // runs it now. A subagent's call a later turn reports on is updated
+      // then (agentState).
+      if (imported && kind === 'tool_call') {
+        finish(rec, 'interrupted', at);
+        continue;
+      }
       // A subagent still at work, and what it is doing, outlive the turn
       // that launched it; so does a command still running (outlivesTurn).
       // The main thread's own become tasks; a subagent's do when its turn
       // ends (finishChildItems).
       const child = children.get(rec.meta.thread);
-      if (!processGone && outlivesTurn(rec)) {
+      if (!processGone && !imported && outlivesTurn(rec)) {
         if (!child) becomeTask(rec);
         continue;
       }
@@ -800,8 +816,10 @@ export function createCodexTranslator(deps) {
     }
     const payload = { turn_id: t.id, status, usage: codexTurnUsage(t.usage), duration_ms: 0 };
     if (failure) payload.failure = failure;
+    if (imported) payload.imported = true;
     payload.duration_ms = Math.max(0, Math.round(Number.isFinite(durationMs) && durationMs >= 0 ? durationMs : clock.now() - t.startedMs));
     turn = null;
+    importedStatus = null;
     closedTurns.add(t.nativeId);
     if (closedTurns.size > MAX_CLOSED_TURNS) closedTurns.delete(closedTurns.values().next().value);
     emitEvent('turn.completed', payload);
@@ -1754,6 +1772,34 @@ export function createCodexTranslator(deps) {
   /** The bridge sends `turn/start` for `message`: the next turn Codex starts is its. */
   function expectTurn(message) { expecting = message; }
 
+  // --- earlier turns, read back (crow#1874) ---
+
+  /**
+   * An earlier turn read back from Codex (`thread/turns/list`) opens, already at
+   * its final `status`, with `message` (a userMessage made with
+   * `delivery: 'start'`) as its user item when one opened it. Its items
+   * follow as `item/completed` notifications, and importedTurnEnded closes
+   * it. Only an `imported` translator takes these.
+   */
+  function importedTurnStarted({ nativeTurnId, status = 'completed', message = null }) {
+    if (!imported) throw new Error('importedTurnStarted needs an imported translator');
+    if (turn) closeTurn('interrupted');
+    importedStatus = status;
+    announceSession();
+    openTurn(nativeTurnId, message);
+  }
+
+  /** The read-back turn ends: Codex's own status, duration and error, as `turn/completed` gives them. */
+  function importedTurnEnded({ status = 'completed', durationMs, error } = {}) {
+    if (!turn) return;
+    const duration = Number.isFinite(durationMs) && durationMs >= 0 ? durationMs : undefined;
+    if (status === 'failed') {
+      closeTurn('failed', classifyCodexError(isRecord(error) ? error : { message: 'Codex reported the turn failed.' }), duration);
+    } else {
+      closeTurn(status === 'interrupted' ? 'interrupted' : 'completed', undefined, duration);
+    }
+  }
+
   /** `turn/start` answered: open its turn, unless `turn/started` already did. */
   function turnStarted(nativeId, message) {
     announceSession();
@@ -2000,6 +2046,8 @@ export function createCodexTranslator(deps) {
     announceSession,
     userMessage,
     expectTurn,
+    importedTurnStarted,
+    importedTurnEnded,
     turnStarted,
     turnStartFailed,
     messageCancelled,

@@ -47,6 +47,8 @@ import Testing
         "codex-subagent",
         "codex-usage-limit",
         "codex-resume",
+        // A Codex thread's earlier turns read back on resume (crow#1874).
+        "codex-resume-history",
         // Codex's requests, steers, interrupts and option changes (crow#1871).
         "codex-command-approval",
         "codex-file-change-approval",

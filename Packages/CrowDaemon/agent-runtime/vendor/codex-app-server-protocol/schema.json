@@ -27,6 +27,14 @@
           "params": "#/definitions/v2/ThreadReadParams",
           "result": "#/definitions/v2/ThreadReadResponse"
         },
+        "thread/unarchive": {
+          "params": "#/definitions/v2/ThreadUnarchiveParams",
+          "result": "#/definitions/v2/ThreadUnarchiveResponse"
+        },
+        "thread/turns/list": {
+          "params": "#/definitions/v2/ThreadTurnsListParams",
+          "result": "#/definitions/v2/ThreadTurnsListResponse"
+        },
         "turn/start": {
           "params": "#/definitions/v2/TurnStartParams",
           "result": "#/definitions/v2/TurnStartResponse"
@@ -109,6 +117,9 @@
         },
         "thread/name/updated": {
           "params": "#/definitions/v2/ThreadNameUpdatedNotification"
+        },
+        "thread/closed": {
+          "params": "#/definitions/v2/ThreadClosedNotification"
         },
         "thread/tokenUsage/updated": {
           "params": "#/definitions/v2/ThreadTokenUsageUpdatedNotification"
@@ -8435,6 +8446,19 @@
         ],
         "type": "string"
       },
+      "ThreadClosedNotification": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "threadId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "threadId"
+        ],
+        "title": "ThreadClosedNotification",
+        "type": "object"
+      },
       "ThreadEnvironment": {
         "description": "An environment selected by a loaded thread, independent of connection status.",
         "properties": {
@@ -10375,6 +10399,113 @@
           "turnId"
         ],
         "title": "ThreadTokenUsageUpdatedNotification",
+        "type": "object"
+      },
+      "ThreadTurnsListParams": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "cursor": {
+            "description": "Opaque cursor to pass to the next call to continue after the last turn.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "itemsView": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/v2/TurnItemsView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How much item detail to include for each returned turn; defaults to summary."
+          },
+          "limit": {
+            "description": "Optional turn page size.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sortDirection": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/v2/SortDirection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional turn pagination direction; defaults to descending."
+          },
+          "threadId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "threadId"
+        ],
+        "title": "ThreadTurnsListParams",
+        "type": "object"
+      },
+      "ThreadTurnsListResponse": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "backwardsCursor": {
+            "description": "Opaque cursor to pass as `cursor` when reversing `sortDirection`. This is only populated when the page contains at least one turn. Use it with the opposite `sortDirection` to include the anchor turn again and catch updates to that turn.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "data": {
+            "items": {
+              "$ref": "#/definitions/v2/Turn"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor to pass to the next call to continue after the last turn. if None, there are no more turns to return.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "ThreadTurnsListResponse",
+        "type": "object"
+      },
+      "ThreadUnarchiveParams": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "threadId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "threadId"
+        ],
+        "title": "ThreadUnarchiveParams",
+        "type": "object"
+      },
+      "ThreadUnarchiveResponse": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "thread": {
+            "$ref": "#/definitions/v2/Thread"
+          }
+        },
+        "required": [
+          "thread"
+        ],
+        "title": "ThreadUnarchiveResponse",
         "type": "object"
       },
       "ThreadUnreadPosition": {

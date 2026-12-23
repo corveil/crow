@@ -4,6 +4,7 @@ import Glibc
 import Darwin
 #endif
 import CrowClaude
+import CrowCodex
 import CrowCore
 import CrowIPC
 import CrowPersistence
@@ -25,6 +26,18 @@ import Foundation
 // and row menu, `handoff-agent` on an SDK session, the SDK runner's
 // crash-loop fallback, and the reconciler that moves SDK sessions back to the
 // terminal when the global flag is turned off.
+//
+// Claude Code and Codex work sessions, reviews and Managers switch (Codex:
+// crow#1874). A Codex thread is resumed by id on either runtime (`codex
+// resume <id>` in the terminal, `thread/resume` in the runner), and Codex
+// resumes it only in the folder and under the `model_provider` it was
+// recorded with: the switch reads the thread's rollout and refuses one the
+// other runtime would refuse, before anything stops. Both runtimes pick the
+// provider alike (`CodexThreadProvider.threadProvider`) from the same
+// gateway (`SessionService.codexCandidateGateway`: a Manager's by the Manager
+// rule, any other session's by its workspace), so a thread either one
+// recorded passes. On the SDK the runner reads the thread's earlier turns
+// back from Codex when crowd's store has none (`import_history`).
 
 /// Why a runtime switch was refused or failed. A refusal changes nothing.
 public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded {
@@ -35,7 +48,24 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
     /// A review clone couldn't be made safe for a terminal agent (crow#1635).
     /// The review stays on the SDK runtime.
     case reviewCloneUnsafe(name: String, why: String)
-    case notClaude(name: String, agent: String)
+    /// The session's harness doesn't switch runtimes: Claude Code and Codex do.
+    case agentNotSwitchable(name: String, agent: String)
+    /// The Codex thread was recorded under another `model_provider` than the
+    /// one the session's Codex runs under now (crow#1874): Codex resumes a
+    /// thread only under its own. `gateway` names the gateway that routes the
+    /// session's Codex (``RuntimeSwitchController/codexGateway(of:)``).
+    case codexProviderMismatch(
+        name: String, conversationID: String, recorded: String, current: String,
+        gateway: String = CodexProviderChange.workspaceGateway)
+    /// The Codex thread's rollout says the other runtime can't resume it here:
+    /// recorded in another folder, a subagent's thread, or no provider.
+    case codexThreadUnresumable(name: String, conversationID: String, why: String)
+    /// Codex has archived the thread (its rollout is in `archived_sessions`),
+    /// and the switch is to the terminal, whose restart resumes only a thread
+    /// that isn't (crow#1874). To the SDK, the runner unarchives it.
+    /// `providerChange` is set when the thread was also recorded under another
+    /// `model_provider`, which the operator must route back too.
+    case codexThreadArchived(name: String, conversationID: String, providerChange: CodexProviderChange? = nil)
     /// A completed or archived session can't start on the SDK runtime.
     case sessionClosed(name: String, status: String)
     case noWorktree(name: String)
@@ -56,6 +86,14 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
     /// The SDK runtime didn't start; the session is back on its terminal,
     /// resuming the same conversation.
     case startFailed(String)
+    /// The SDK runtime didn't start, and a terminal Codex couldn't take the
+    /// thread back (crow#1874: archived since, say): the session is on the
+    /// terminal runtime with no terminal, and `advice` says why and what to run.
+    case startFailedWithoutTerminal(why: String, advice: String)
+    /// The same for a Codex Manager, which gets its terminal anyway (no verb
+    /// would open one later): `notice` says that terminal doesn't continue
+    /// the conversation, and why.
+    case startFailedOnANewConversation(why: String, notice: String)
     /// No terminal could be opened for the session.
     case terminalUnavailable(sessionID: UUID, why: String)
 
@@ -69,10 +107,24 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
             "Only work sessions, reviews and Managers switch runtimes in this release; \(name) is a \(kind) session."
         case .reviewCloneUnsafe(let name, let why):
             "Crow couldn't make \(name)'s review clone safe for a terminal agent: \(why) It stays on the SDK runtime."
-        case .notClaude(let name, let agent):
-            // Not "the SDK runs Claude Code only": a Codex work session can
-            // start on it (crow#1872), but switching one is crow#1874's.
-            "Only Claude Code sessions switch runtimes in this release; \(name) uses \(agent)."
+        case .agentNotSwitchable(let name, let agent):
+            "Only Claude Code and Codex sessions switch runtimes in this release; \(name) uses \(agent)."
+        case .codexProviderMismatch(let name, let id, let recorded, let current, let gateway):
+            "\(name)'s Codex conversation \(id) was recorded under the model provider '\(recorded)', but its Codex "
+                + "runs under '\(current)' now, and Codex resumes a conversation only under the provider it was "
+                + "recorded under. Nothing changed. Route \(gateway) for Codex as it was when the "
+                + "conversation started, then switch again."
+        case .codexThreadUnresumable(let name, let id, let why):
+            "Crow can't resume \(name)'s Codex conversation \(id) on the other runtime: \(why). Nothing changed."
+        case .codexThreadArchived(let name, let id, nil):
+            "\(name)'s Codex conversation \(id) is archived, and a terminal Codex resumes only a conversation that "
+                + "isn't. Nothing changed. Run codex unarchive \(id), then switch again."
+        case .codexThreadArchived(let name, let id, let change?):
+            "\(name)'s Codex conversation \(id) is archived, and a terminal Codex resumes only a conversation that "
+                + "isn't. It was also recorded under the model provider '\(change.recorded)', but its Codex runs "
+                + "under '\(change.current)' now, and Codex resumes a conversation only under the provider it was "
+                + "recorded under. Nothing changed. Run codex unarchive \(id) and route \(change.gateway) for "
+                + "Codex as it was when the conversation started, then switch again."
         case .sessionClosed(let name, let status):
             "\(name) is \(status), so it can't start on the SDK runtime."
         case .noWorktree(let name):
@@ -97,6 +149,11 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
             "The SDK runtime didn't stop: \(why)"
         case .startFailed(let why):
             "The SDK runtime didn't start: \(why) The session stays on the terminal runtime and resumes its conversation there."
+        case .startFailedWithoutTerminal(let why, let advice):
+            "The SDK runtime didn't start: \(why) Crow put the session back on the terminal runtime without opening a "
+                + "terminal: \(advice)"
+        case .startFailedOnANewConversation(let why, let notice):
+            "The SDK runtime didn't start: \(why) Crow put the Manager back on the terminal runtime, but \(notice)"
         case .terminalUnavailable(let id, let why):
             "\(why) Crow couldn't open a terminal for the session either: run crow relaunch-agent --session \(id.uuidString)."
         }
@@ -104,6 +161,24 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
 
     public var rpcErrorCode: Int {
         self == .sessionNotFound ? RPCErrorCode.invalidParams : RPCErrorCode.applicationError
+    }
+}
+
+/// A Codex thread's recorded `model_provider` and the one the session's Codex
+/// runs under now, when they differ (crow#1874), and the gateway that routes
+/// the session's Codex (``RuntimeSwitchController/codexGateway(of:)``).
+public struct CodexProviderChange: Sendable, Equatable {
+    public var recorded: String
+    public var current: String
+    public var gateway: String
+
+    /// What routes a work session's or a review's Codex.
+    public static let workspaceGateway = "the workspace's gateway"
+
+    public init(recorded: String, current: String, gateway: String = CodexProviderChange.workspaceGateway) {
+        self.recorded = recorded
+        self.current = current
+        self.gateway = gateway
     }
 }
 
@@ -137,8 +212,10 @@ final class RuntimeSwitchController {
     struct Ports {
         /// `AppConfig.sdkRuntime.enabled`.
         var sdkRuntimeEnabled: @MainActor () -> Bool
-        /// The conversation's transcript is on disk for this worktree.
-        var transcriptExists: @MainActor (_ conversationID: String, _ cwd: String) -> Bool
+        /// The conversation's transcript is on disk for this worktree, as the
+        /// session's own harness writes it (`HarnessTranscriptLocator`):
+        /// Claude Code's JSONL, Codex's rollout (crow#1874).
+        var transcriptExists: @MainActor (_ agent: AgentKind, _ conversationID: String, _ cwd: String) -> Bool
         /// The shell pid in a terminal's pane.
         var panePID: @MainActor (SessionTerminal) -> Int32?
         var destroyTerminal: @MainActor (SessionTerminal) -> Void
@@ -155,14 +232,30 @@ final class RuntimeSwitchController {
                 session: session, worktree: worktree, devRoot: ConfigStore.loadDevRoot(),
                 crowPath: ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot()))
         }
+        /// A Codex thread's `session_meta` (crow#1874): the folder, provider
+        /// and source its rollout records, as the terminal restart reads them
+        /// (`CodexSessionThread`).
+        var codexRollout: @MainActor (_ conversationID: String) -> CodexRolloutMeta? = { id in
+            CodexSessionThread.meta(conversationID: id, sessionsDir: CodexHome.sessionsDir())
+        }
+        /// The same, for a thread Codex has archived: its rollout is in
+        /// `archived_sessions`, where ``transcriptExists`` doesn't look.
+        var codexArchivedRollout: @MainActor (_ conversationID: String) -> CodexRolloutMeta? = { id in
+            CodexSessionThread.archivedMeta(conversationID: id, archivedDir: CodexHome.archivedSessionsDir())
+        }
+        /// The `model_provider` a Codex session's thread runs under on either
+        /// runtime (`SessionService.codexThreadProvider(for:)`).
+        var codexProvider: @MainActor (SessionService, Session) -> String = { owner, session in
+            owner.codexThreadProvider(for: session)
+        }
 
         static var live: Ports {
             Ports(
                 sdkRuntimeEnabled: {
                     ConfigStore.loadDevRoot().flatMap { ConfigStore.loadConfig(devRoot: $0) }?.sdkRuntime.enabled ?? false
                 },
-                transcriptExists: { id, cwd in
-                    HarnessTranscriptLocator.path(kind: .claudeCode, conversationID: id, cwd: cwd) != nil
+                transcriptExists: { agent, id, cwd in
+                    HarnessTranscriptLocator.path(kind: agent, conversationID: id, cwd: cwd) != nil
                 },
                 panePID: { TerminalRouter.panePID($0) },
                 destroyTerminal: { TerminalRouter.destroy($0) },
@@ -256,16 +349,17 @@ final class RuntimeSwitchController {
         return result
     }
 
-    /// The session kinds `set-runtime` moves: work sessions, reviews
-    /// (crow#1635) and Managers (crow#1634), which run in their own folder,
-    /// not a worktree. A scheduled job runs on the SDK (#1633) but doesn't
-    /// switch: its runner sends one prompt per turn.
+    /// The session kinds `set-runtime` moves for some harness: work sessions,
+    /// reviews (crow#1635) and Managers (crow#1634), which run in their own
+    /// folder, not a worktree. A scheduled job runs on the SDK (#1633) but
+    /// doesn't switch: its runner sends one prompt per turn.
     nonisolated static let switchableKinds: Set<SessionKind> = [.work, .review, .manager]
 
-    /// The harnesses `set-runtime` moves: Claude Code. Codex joins when its
-    /// switch lands (crow#1874); the web UI's pill follows this set through
-    /// `Session.runtimeSwitchable` (crow#1873).
-    nonisolated static let switchableAgents: Set<AgentKind> = [.claudeCode]
+    /// The harnesses `set-runtime` moves, each for every kind in
+    /// ``switchableKinds``: Claude Code, and Codex (crow#1874), whose
+    /// reviews, Managers and jobs run on the SDK too (crow#1875). The web
+    /// UI's pill follows this through `Session.runtimeSwitchable` (crow#1873).
+    nonisolated static let switchableAgents: Set<AgentKind> = [.claudeCode, .codex]
 
     /// Whether a switch runs for the session now.
     func isSwitching(_ id: UUID) -> Bool { switching.contains(id) }
@@ -277,13 +371,16 @@ final class RuntimeSwitchController {
             throw RuntimeSwitchError.notWorkSession(name: session.name, kind: session.kind.rawValue)
         }
         guard Self.switchableAgents.contains(session.agentKind) else {
-            throw RuntimeSwitchError.notClaude(name: session.name, agent: session.agentKind.rawValue)
+            throw RuntimeSwitchError.agentNotSwitchable(name: session.name, agent: session.agentKind.rawValue)
         }
         if target == .sdk, session.status == .completed || session.status == .archived {
             throw RuntimeSwitchError.sessionClosed(name: session.name, status: session.status.rawValue)
         }
+        // A Codex thread resumes only in its own folder, so a Codex Manager's
+        // is checked against the folder its runner or terminal will run in
+        // (`managerRunnerCwd`), not one its agent pane had of its own.
         let folder = session.isManager
-            ? owner.managerRuntimeCwd(session)
+            ? (session.agentKind == .codex ? owner.managerRunnerCwd(session) : owner.managerRuntimeCwd(session))
             : appState.primaryWorktree(for: session.id)?.worktreePath
         guard let folder else {
             throw RuntimeSwitchError.noWorktree(name: session.name)
@@ -295,10 +392,118 @@ final class RuntimeSwitchController {
         // isn't under `folder`'s: a conversation that ran elsewhere (the
         // primary Manager before it moved to the development root, crow#1348)
         // keeps its transcript there, and Claude Code resumes it by id.
-        guard ports.transcriptExists(conversation, folder) else {
+        if session.agentKind == .codex {
+            try checkCodexConversation(session, conversationID: conversation, folder: folder, to: target)
+            return conversation
+        }
+        guard ports.transcriptExists(session.agentKind, conversation, folder) else {
             throw RuntimeSwitchError.noTranscript(name: session.name, conversationID: conversation)
         }
         return conversation
+    }
+
+    /// A Codex conversation's rollout, and whether the `target` runtime can
+    /// resume it (crow#1874). One Codex has archived is in
+    /// `archived_sessions`: the runner's resume unarchives it, as T3 Code's
+    /// does, but a terminal restart (`CodexSessionThread.resumeID`) reads only
+    /// `sessions` and would start another thread, so that way the operator
+    /// unarchives it first. The rollout is checked as any other first, so the
+    /// refusal names everything that stands in the way: one a terminal couldn't
+    /// resume unarchived either says so, and one under another provider names
+    /// that change with the unarchive.
+    private func checkCodexConversation(
+        _ session: Session, conversationID: String, folder: String, to target: AgentRuntime
+    ) throws {
+        guard ports.transcriptExists(.codex, conversationID, folder) else {
+            guard let archived = ports.codexArchivedRollout(conversationID) else {
+                throw RuntimeSwitchError.noTranscript(name: session.name, conversationID: conversationID)
+            }
+            guard target == .terminal else {
+                try checkCodexThread(session, conversationID: conversationID, folder: folder, meta: archived)
+                return
+            }
+            var change: CodexProviderChange?
+            do {
+                try checkCodexThread(session, conversationID: conversationID, folder: folder, meta: archived)
+            } catch RuntimeSwitchError.codexProviderMismatch(_, _, let recorded, let current, let gateway) {
+                change = CodexProviderChange(recorded: recorded, current: current, gateway: gateway)
+            }
+            throw RuntimeSwitchError.codexThreadArchived(
+                name: session.name, conversationID: conversationID, providerChange: change)
+        }
+        guard let meta = ports.codexRollout(conversationID) else {
+            throw RuntimeSwitchError.codexThreadUnresumable(
+                name: session.name, conversationID: conversationID,
+                why: "its rollout has no session_meta line Crow can read")
+        }
+        try checkCodexThread(session, conversationID: conversationID, folder: folder, meta: meta)
+    }
+
+    /// Why a terminal Codex can't take a Codex session's thread back now, as
+    /// ``codexTerminalAdvice(_:sessionID:)`` names it, or nil when it can or
+    /// the session isn't one (crow#1874). The paths that open a terminal
+    /// without `checkSwitch` (a failed start's rollback, the crash-loop
+    /// fallback, a Manager's refused start) ask first: that terminal would
+    /// start or adopt another thread while Crow says it resumed this one.
+    /// That covers every kind that switches, each checked in its own folder as
+    /// `checkSwitch` would. A work session or a review then gets no terminal;
+    /// a Manager gets its terminal anyway, since no verb would open one later
+    /// (`relaunch-agent` refuses Managers, `restart-manager` takes only the
+    /// primary), and its notice says that terminal doesn't continue the
+    /// conversation when it doesn't: a Manager's launch resumes some threads
+    /// this refuses (``codexManagerNotice(_:for:)``). A rollout gone from both
+    /// folders isn't one of these: as for Claude Code, there is nothing to
+    /// take back.
+    func codexTerminalRefusal(_ session: Session) -> RuntimeSwitchError? {
+        let folder = session.isManager
+            ? owner.managerRunnerCwd(session)
+            : appState.primaryWorktree(for: session.id)?.worktreePath
+        guard session.agentKind == .codex, Self.switchableKinds.contains(session.kind),
+              let conversation = HarnessConversationID.sanitize(session.harnessConversationID, rejecting: session.id),
+              let folder
+        else { return nil }
+        do {
+            try checkCodexConversation(session, conversationID: conversation, folder: folder, to: .terminal)
+            return nil
+        } catch let refusal as RuntimeSwitchError where Self.codexTerminalAdvice(refusal, sessionID: session.id) != nil {
+            return refusal
+        } catch {
+            return nil
+        }
+    }
+
+    /// A Codex thread resumes on the other runtime only where Codex would
+    /// take it (crow#1874): recorded in this worktree, a root thread rather
+    /// than a subagent's, and under the `model_provider` the session's Codex
+    /// runs under on either runtime. Refused here, nothing has stopped. The
+    /// terminal restart (`CodexSessionThread.resumeID`) would otherwise start
+    /// a fresh thread or pick another, and the runner's `thread/resume` would
+    /// fail ("Cannot change this thread's model provider"). The provider is
+    /// named only when it is all that stands in the way, so routing the
+    /// gateway as it was then resumes the thread. The refusal names that
+    /// gateway (``codexGateway(of:)``).
+    private func checkCodexThread(
+        _ session: Session, conversationID: String, folder: String, meta: CodexRolloutMeta
+    ) throws {
+        let provider = ports.codexProvider(owner, session)
+        guard let why = CodexSessionThread.ineligibility(meta, cwd: folder, provider: provider) else { return }
+        if let recorded = meta.modelProvider, recorded != provider,
+           CodexSessionThread.ineligibility(meta, cwd: folder, provider: recorded) == nil {
+            throw RuntimeSwitchError.codexProviderMismatch(
+                name: session.name, conversationID: conversationID, recorded: recorded, current: provider,
+                gateway: Self.codexGateway(of: session))
+        }
+        throw RuntimeSwitchError.codexThreadUnresumable(name: session.name, conversationID: conversationID, why: why)
+    }
+
+    /// The gateway that routes `session`'s Codex on either runtime, as a
+    /// refusal names it (`SessionService.codexCandidateGateway`): a work
+    /// session's or a review's workspace's, an untagged Manager's the Manager
+    /// gateway, a tagged one's its workspace's (CROW-1478).
+    nonisolated static func codexGateway(of session: Session) -> String {
+        guard session.isManager else { return CodexProviderChange.workspaceGateway }
+        return session.managerWorkspaceTag == nil
+            ? "the Manager gateway (crow gateway set --manager)" : "its workspace's gateway"
     }
 
     /// Why the session's agent is mid-turn, or nil when it isn't. An SDK
@@ -513,8 +718,14 @@ final class RuntimeSwitchController {
         } catch {
             let why = error.localizedDescription
             CrowLog.info("[RuntimeSwitch] session \(id.uuidString): the SDK runtime didn't start (\(why)); back to the terminal")
+            // A Codex thread a terminal Codex can't take back (Codex archived
+            // it, and the runner failed before it unarchived it) gets no
+            // terminal, which would start another thread (crow#1874). A
+            // Manager gets its terminal anyway, and the error says so.
+            let refusal = self.session(id).flatMap { codexTerminalRefusal($0) }
             do {
-                try finishOnTerminal(id, openTerminal: true, permissionMode: .restore(modeBefore))
+                try finishOnTerminal(
+                    id, openTerminal: refusal == nil || session.isManager, permissionMode: .restore(modeBefore))
             } catch RuntimeSwitchError.terminalUnavailable(_, let terminalWhy) {
                 throw RuntimeSwitchError.terminalUnavailable(
                     sessionID: id, why: "The SDK runtime didn't start: \(why) \(terminalWhy)")
@@ -523,6 +734,15 @@ final class RuntimeSwitchController {
                 // on the SDK runtime, stopped, until the clone is fixed.
                 throw RuntimeSwitchError.reviewCloneUnsafe(
                     name: name, why: "The SDK runtime didn't start (\(why)), and \(prepWhy)")
+            }
+            if session.isManager {
+                if let refusal, let notice = codexManagerNotice(refusal, for: self.session(id) ?? session) {
+                    CrowLog.info("[RuntimeSwitch] session \(id.uuidString): a new conversation: \(refusal.localizedDescription)")
+                    throw RuntimeSwitchError.startFailedOnANewConversation(why: why, notice: notice)
+                }
+            } else if let refusal, let advice = Self.codexTerminalAdvice(refusal, sessionID: id) {
+                CrowLog.info("[RuntimeSwitch] session \(id.uuidString): no terminal: \(refusal.localizedDescription)")
+                throw RuntimeSwitchError.startFailedWithoutTerminal(why: why, advice: advice)
             }
             throw RuntimeSwitchError.startFailed(why)
         }
@@ -607,17 +827,32 @@ final class RuntimeSwitchController {
     /// terminal back, so the primary Manager is never left unusable
     /// (crow#1634).
     ///
-    /// Returns why the session stayed on the SDK runtime, for the operator's
-    /// notice: a review whose clone can't be made safe for a terminal agent
-    /// (crow#1635). Nil when it moved.
+    /// Returns what the operator's notice says in place of "moved back to the
+    /// terminal runtime, where it resumes the same conversation", nil when
+    /// that is what happened: a review whose clone can't be made safe for a
+    /// terminal agent stays on the SDK runtime (crow#1635), and a Codex thread
+    /// a terminal Codex can't take back moves without a terminal (crow#1874).
+    /// A Codex Manager's still gets its terminal (``codexTerminalRefusal(_:)``),
+    /// and its own folder holds no other session's thread; when that terminal
+    /// doesn't resume the conversation either, the notice says so
+    /// (``codexManagerNotice(_:for:)``).
     @discardableResult
     func fallBackToTerminal(sessionID: UUID) -> String? {
         guard let session = session(sessionID) else { return nil }
         let open = Self.switchableKinds.contains(session.kind) && !Self.isClosed(session)
+        let refusal = open ? codexTerminalRefusal(session) : nil
         do {
-            let terminal = try finishOnTerminal(sessionID, openTerminal: open)
+            let terminal = try finishOnTerminal(
+                sessionID, openTerminal: open && (refusal == nil || session.isManager))
             CrowLog.info("[CrowTelemetry runtime:switch] session=\(sessionID.uuidString) to=terminal reason=fallback "
                 + "terminal=\(terminal?.uuidString ?? "-")")
+            if session.isManager {
+                if let notice = codexManagerNotice(refusal, for: session) {
+                    return "Crow moved this Manager to the terminal runtime, but \(notice)"
+                }
+            } else if let refusal, let advice = Self.codexTerminalAdvice(refusal, sessionID: sessionID) {
+                return "Crow moved this session to the terminal runtime without opening a terminal: \(advice)"
+            }
         } catch RuntimeSwitchError.reviewCloneUnsafe(_, let why) {
             CrowLog.info("[RuntimeSwitch] session \(sessionID.uuidString): fallback refused, the review clone isn't safe: \(why)")
             return "Crow couldn't make this review's clone safe for a terminal agent (\(why)), so the review stays on "
@@ -695,12 +930,143 @@ final class RuntimeSwitchController {
         } catch RuntimeSwitchError.reviewCloneUnsafe(_, let why) {
             keepUnsafeReviewOnSDK(id, why)
         } catch {
-            // Nothing to resume (no conversation, no transcript, not a Claude
-            // work session): stop what runs and put it on the terminal runtime
-            // without a terminal. `crow relaunch-agent` starts one.
+            // Nothing to resume (no conversation, no transcript, a harness or
+            // kind that doesn't switch, a Codex thread a terminal Codex can't
+            // resume): stop what runs and put it on the terminal runtime
+            // without a terminal, or a Manager with its terminal. `crow
+            // relaunch-agent` starts one. A Codex thread a terminal would
+            // replace with another (crow#1874) is the operator's to bring
+            // back, so they hear why and what to run; a Codex Manager's
+            // operator hears when its terminal doesn't continue it.
             CrowLog.info("[RuntimeSwitch] session \(id.uuidString): the SDK runtime flag is off and "
                 + "\(error.localizedDescription) Moving it to the terminal runtime, stopped.")
             await moveToTerminalStopped(id)
+            if let refusal = error as? RuntimeSwitchError, let moved = self.session(id),
+               let notice = flagOffCodexNotice(refusal, session: moved) {
+                report(id, notice)
+            }
+        }
+    }
+
+    /// What the operator hears when the SDK runtime flag is off and a Codex
+    /// session moves to the terminal runtime, because a terminal Codex can't
+    /// resume its thread (crow#1874): a work session or a review moves
+    /// without a terminal, and hears why and what to run to get it going
+    /// again; a Manager gets its terminal (`moveToTerminalStopped`), and hears
+    /// that it doesn't continue the conversation when it doesn't
+    /// (``codexManagerNotice(_:for:)``). Nil for any other refusal.
+    func flagOffCodexNotice(_ error: RuntimeSwitchError, session: Session) -> String? {
+        if session.isManager {
+            return codexManagerNotice(error, for: session).map {
+                "The SDK runtime is off, so Crow moved this Manager to the terminal runtime, but \($0)"
+            }
+        }
+        return Self.codexTerminalAdvice(error, sessionID: session.id).map {
+            "The SDK runtime is off, so Crow moved this session to the terminal runtime without opening a terminal: \($0)"
+        }
+    }
+
+    /// What a Codex Manager's notice says once it is on its terminal after
+    /// `refusal` (crow#1874), or nil when that terminal resumes the
+    /// conversation after all. The Manager's launch has its own rule
+    /// (`OpenAICodexAgent.resumableThreadID`, CROW-1409): it resumes by id
+    /// whenever the thread's rollout in `sessions` records the provider its
+    /// Codex runs under now, whatever folder or source the rollout records.
+    /// So a thread refused for its folder or source alone is resumed there
+    /// (Codex may ask which folder to continue in) and gets no notice, and
+    /// one refused for those whose rollout isn't one the launch resumes is
+    /// named for the launch's reason: its provider, or Codex's archive
+    /// (review round 9).
+    func codexManagerNotice(_ refusal: RuntimeSwitchError?, for session: Session) -> String? {
+        guard let refusal else { return nil }
+        guard case .codexThreadUnresumable(let name, let conversation, _) = refusal else {
+            return Self.codexManagerNotice(refusal)
+        }
+        let current = ports.codexProvider(owner, session)
+        let gateway = Self.codexGateway(of: session)
+        if let meta = ports.codexRollout(conversation) {
+            guard let recorded = meta.modelProvider else {
+                return Self.codexManagerNotice(.codexThreadUnresumable(
+                    name: name, conversationID: conversation, why: "its rollout records no model provider"))
+            }
+            guard recorded != current else { return nil }
+            return Self.codexManagerNotice(.codexProviderMismatch(
+                name: name, conversationID: conversation, recorded: recorded, current: current, gateway: gateway))
+        }
+        if let archived = ports.codexArchivedRollout(conversation) {
+            let change = archived.modelProvider.flatMap {
+                $0 == current ? nil : CodexProviderChange(recorded: $0, current: current, gateway: gateway)
+            }
+            return Self.codexManagerNotice(.codexThreadArchived(
+                name: name, conversationID: conversation, providerChange: change))
+        }
+        return Self.codexManagerNotice(refusal)
+    }
+
+    /// The notice for a Codex Manager on its terminal now, from its thread
+    /// as ``codexTerminalRefusal(_:)`` finds it: nil when that terminal
+    /// resumes the conversation.
+    func codexManagerNotice(for session: Session) -> String? {
+        codexManagerNotice(codexTerminalRefusal(session), for: session)
+    }
+
+    /// The text of a Codex Manager's notice once it is on a terminal whose
+    /// Codex can't resume its thread (crow#1874), after the clause that says
+    /// how it got there: which conversation, why, and that the agent in that
+    /// terminal doesn't continue it. It names no command: none brings that
+    /// conversation back to a Manager's terminal. Nil for any other refusal.
+    /// Ask ``codexManagerNotice(_:for:)`` first: a Manager's terminal
+    /// resumes some threads `checkSwitch` refuses.
+    nonisolated static func codexManagerNotice(_ error: RuntimeSwitchError) -> String? {
+        codexTerminalWhy(error).map {
+            "a terminal Codex can't resume its conversation \($0.conversation) (\($0.reason)), so the agent in its "
+                + "terminal doesn't continue that conversation."
+        }
+    }
+
+    /// The conversation a terminal Codex can't take back, and why. Nil for
+    /// any other refusal.
+    nonisolated static func codexTerminalWhy(_ error: RuntimeSwitchError) -> (conversation: String, reason: String)? {
+        switch error {
+        case .codexProviderMismatch(_, let conversation, let recorded, let current, _):
+            return (conversation, "it was recorded under the model provider '\(recorded)', and its Codex runs under "
+                + "'\(current)' now")
+        case .codexThreadArchived(_, let conversation, nil):
+            return (conversation, "Codex has archived it")
+        case .codexThreadArchived(_, let conversation, let change?):
+            return (conversation, "Codex has archived it, and it was recorded under the model provider "
+                + "'\(change.recorded)' while its Codex runs under '\(change.current)' now")
+        case .codexThreadUnresumable(_, let conversation, let why):
+            return (conversation, why)
+        default:
+            return nil
+        }
+    }
+
+    /// Why a terminal Codex can't take a session's thread back, and what to
+    /// run (crow#1874), for every path that leaves a work session or a review
+    /// on the terminal runtime without a terminal instead. Nil for any other
+    /// refusal.
+    nonisolated static func codexTerminalAdvice(_ error: RuntimeSwitchError, sessionID id: UUID) -> String? {
+        let relaunch = "crow relaunch-agent --session \(id.uuidString)"
+        switch error {
+        case .codexProviderMismatch(_, let conversation, let recorded, let current, let gateway):
+            return "its Codex conversation \(conversation) was recorded under the model provider "
+                + "'\(recorded)', and its Codex runs under '\(current)' now, so a terminal Codex would start a new "
+                + "conversation. Route \(gateway) for Codex as it was, then run \(relaunch) to resume it."
+        case .codexThreadArchived(_, let conversation, nil):
+            return "Codex has archived its conversation \(conversation), and a terminal Codex resumes only a "
+                + "conversation that isn't. Run codex unarchive \(conversation), then \(relaunch) to resume it."
+        case .codexThreadArchived(_, let conversation, let change?):
+            return "Codex has archived its conversation \(conversation), and a terminal Codex resumes only a "
+                + "conversation that isn't. It was also recorded under the model provider '\(change.recorded)', "
+                + "and its Codex runs under '\(change.current)' now. Run codex unarchive \(conversation) and route "
+                + "\(change.gateway) for Codex as it was, then run \(relaunch) to resume it."
+        case .codexThreadUnresumable(_, let conversation, let why):
+            return "a terminal Codex can't resume its conversation \(conversation) (\(why)), so it would start "
+                + "a new one. Run \(relaunch) to start its agent on a new conversation."
+        default:
+            return nil
         }
     }
 
@@ -802,13 +1168,18 @@ final class RuntimeSwitchController {
 // MARK: - SessionService facades
 
 extension SessionService {
-    /// Switch a work session's runtime, keeping its conversation (crow#1624).
+    /// Switch a Claude Code or Codex work session's, review's or Manager's
+    /// runtime, keeping its conversation (crow#1624, crow#1874).
     public func setRuntime(sessionID: UUID, to runtime: AgentRuntime, force: Bool = false) async throws -> RuntimeSwitchResult {
         try await runtimeSwitch.setRuntime(sessionID: sessionID, to: runtime, force: force)
     }
 
     /// The SDK runner's crash-loop fallback hands the session to the terminal.
-    /// Returns why it stayed on the SDK runtime, nil when it moved.
+    /// Returns what the operator's notice says when the session didn't simply
+    /// resume its conversation in a terminal, nil when it did: why a review
+    /// stayed on the SDK runtime, why a Codex session moved without a
+    /// terminal and what to run, or that a Codex Manager's terminal doesn't
+    /// continue its conversation (``RuntimeSwitchController/fallBackToTerminal(sessionID:)``).
     @discardableResult
     public func fallBackToTerminalRuntime(sessionID: UUID) -> String? {
         runtimeSwitch.fallBackToTerminal(sessionID: sessionID)

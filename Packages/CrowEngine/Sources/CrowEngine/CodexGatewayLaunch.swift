@@ -34,6 +34,15 @@ extension SessionService {
         return workspaceGatewayMatch(for: session.id)?.gateway
     }
 
+    /// The `model_provider` `session`'s Codex thread runs under on either
+    /// runtime (crow#1874, ``CodexThreadProvider/threadProvider(gateway:configured:)``),
+    /// from the gateway the terminal launch reads. A work session's SDK runner
+    /// reads the same one (`agentRuntimeStartOptions`). A config read only.
+    func codexThreadProvider(for session: Session) -> String {
+        CodexThreadProvider.threadProvider(
+            gateway: codexCandidateGateway(for: session), configured: { CodexThreadProvider.configuredProvider() })
+    }
+
     /// Where `session`'s Codex launch routes, or nil to launch Codex exactly as
     /// before. Logs one line whenever the session has a gateway, naming the
     /// outcome, so a Codex session that bypasses Corveil says why. Header names

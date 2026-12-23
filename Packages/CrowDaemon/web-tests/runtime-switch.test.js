@@ -145,6 +145,31 @@ const switches = (calls) => calls.filter((c) => c.method === 'set-runtime');
     check('never for another coding agent', pill() === null);
   }
 
+  console.log('\nA Codex work session, review or Manager has the pill, as crowd says (crow#1874):');
+  {
+    setup({ flag: true, row: work({ agent_kind: 'codex', runtime_switchable: true }) });
+    check('a terminal Codex work session reads Terminal while the flag is on', pillLabel() === 'Terminal');
+    setup({ flag: false, row: work({ agent_kind: 'codex', runtime_switchable: true, agent_runtime: 'sdk' }) });
+    check('an SDK Codex work session reads SDK with the flag off, so it can come back', pillLabel() === 'SDK');
+    setup({ flag: true, row: work({ kind: 'review', agent_kind: 'codex', runtime_switchable: true }) });
+    check('a terminal Codex review reads Terminal', pillLabel() === 'Terminal');
+    setup({ flag: false, row: work({ kind: 'manager', agent_kind: 'codex', runtime_switchable: true, agent_runtime: 'sdk', worktree_path: null }) });
+    check('an SDK Codex Manager reads SDK with the flag off, so it can come back', pillLabel() === 'SDK');
+    setup({ flag: true, row: work({ kind: 'review', agent_kind: 'codex', runtime_switchable: false }) });
+    check('a session crowd says can\'t switch has none', pill() === null);
+    const { calls } = setup({
+      flag: true, row: work({ agent_kind: 'codex', runtime_switchable: true }),
+      reply: () => Promise.resolve({ session_id: ID, agent_runtime: 'sdk', conversation_id: 't', changed: true }),
+    });
+    pill().click();
+    await settle();
+    dialogButton('Switch').click();
+    await settle();
+    const sent = switches(calls);
+    check('its click sends set-runtime to the SDK', sent.length === 1 && sent[0].params.runtime === 'sdk');
+    closeDialogs();
+  }
+
   console.log('\nA click confirms, then switches and refreshes:');
   {
     let release;

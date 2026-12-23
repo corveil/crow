@@ -9,7 +9,8 @@ import CrowProvider
 /// host's check. Before crowd's first check has answered, a Codex review that
 /// the default puts on the SDK waits for that check. Otherwise "not checked
 /// yet" would read as "can't start here", and the review would get a terminal
-/// it can't leave until crow#1874.
+/// in place of the SDK its default names, which only a `set-runtime` by hand
+/// would change (crow#1874).
 ///
 /// Driven through `startReviewSession` with a scripted `gh`. A review is
 /// already open on the PR's head, so the kickoff reuses it and nothing clones.

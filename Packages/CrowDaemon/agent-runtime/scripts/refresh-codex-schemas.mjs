@@ -44,11 +44,11 @@ export const DEFAULT_TAG = 'rust-v0.171.0';
 const RAW = 'https://raw.githubusercontent.com/openai/codex';
 const BUNDLE_PATH = 'codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.schemas.json';
 
-/** The methods the runner sends, answers and reads (epic #1866: T4, T5, T9). */
+/** The methods the runner sends, answers and reads (epic #1866: T4, T5, T8, T9). */
 export const RUNNER_METHODS = {
   clientRequests: [
     'initialize',
-    'thread/start', 'thread/resume', 'thread/read',
+    'thread/start', 'thread/resume', 'thread/read', 'thread/unarchive', 'thread/turns/list',
     'turn/start', 'turn/steer', 'turn/interrupt',
     'model/list', 'config/read',
     'account/read', 'account/rateLimits/read',
@@ -65,7 +65,7 @@ export const RUNNER_METHODS = {
   ],
   serverNotifications: [
     'error', 'warning', 'configWarning', 'deprecationNotice',
-    'thread/started', 'thread/status/changed', 'thread/name/updated',
+    'thread/started', 'thread/status/changed', 'thread/name/updated', 'thread/closed',
     'thread/tokenUsage/updated', 'thread/compacted',
     'turn/started', 'turn/completed', 'turn/plan/updated', 'turn/diff/updated',
     'item/started', 'item/completed',

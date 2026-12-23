@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import CrowClaude
+import CrowCodex
 import CrowCore
 import CrowPersistence
 @testable import CrowEngine
@@ -192,7 +193,8 @@ struct ManagerSDKRuntimeTests {
     /// crow#1875 review round 3: a Codex Manager made by default before
     /// crowd's first host check has answered waits for that check. Otherwise
     /// "not checked yet" would read as "can't start", and the Manager would get
-    /// a terminal it can't leave until crow#1874. It waits only where the
+    /// a terminal in place of the SDK its default names, which only a
+    /// `set-runtime` by hand would change (crow#1874). It waits only where the
     /// answer decides something: Claude Code, a terminal default and an
     /// existing primary never wait.
     @Test func aCodexManagerMadeBeforeTheFirstHostCheckWaitsForIt() async throws {
@@ -472,14 +474,55 @@ struct ManagerSDKRuntimeTests {
     /// sandbox (the supervisor's `writable_roots`); a terminal Codex Manager
     /// gets no `--add-dir`, which Codex doesn't take.
     /// crow#1875 review: a refused start offers `crow set-runtime` only to a
-    /// Manager whose agent can switch runtimes; a Codex one can't yet (crow#1874).
+    /// Manager `set-runtime` can move: Claude Code's, and Codex's since
+    /// crow#1874.
     @Test func aRefusedStartOffersTheTerminalOnlyWhereTheManagerCanMove() {
         let id = UUID()
-        let claude = ManagerSessionController.refusedStartText(id, why: "busy", agent: .claudeCode)
-        #expect(claude.contains("crow set-runtime --session \(id.uuidString) terminal"))
-        let codex = ManagerSessionController.refusedStartText(id, why: "busy", agent: .codex)
-        #expect(!codex.contains("set-runtime") && !codex.contains("terminal."))
-        #expect(codex.hasSuffix("Send it a message to try again."))
+        for agent in [AgentKind.claudeCode, .codex] {
+            let text = ManagerSessionController.refusedStartText(id, why: "busy", agent: agent)
+            #expect(text.contains("crow set-runtime --session \(id.uuidString) terminal"), "\(agent)")
+        }
+        let cursor = ManagerSessionController.refusedStartText(id, why: "busy", agent: .cursor)
+        #expect(!cursor.contains("set-runtime") && !cursor.contains("terminal."))
+        #expect(cursor.hasSuffix("Send it a message to try again."))
+    }
+
+    /// A Codex Manager the SDK won't start moves to its terminal (crow#1874),
+    /// and when a terminal Codex can't resume its thread (archived here) the
+    /// notice says that terminal doesn't continue the conversation, rather
+    /// than that it resumes it. Codex's rollouts are read through test ports,
+    /// never `~/.codex` (ADR 0012).
+    @Test func aCodexManagerMovedToItsTerminalHearsWhenItsANewConversation() async throws {
+        for archived in [false, true] {
+            let f = fixture(withRuntime: false)
+            defer { cleanUp(f) }
+            let problems = Problems()
+            f.service.onRuntimeSwitchProblem = { _, text in problems.texts.append(text) }
+            var session = Session(name: "codex", kind: .manager, agentKind: .codex, agentRuntime: .sdk)
+            session.harnessConversationID = "thread-1"
+            f.appState.sessions.append(session)
+            let folder = try #require(f.service.managerRunnerCwd(session))
+            let meta = CodexRolloutMeta(
+                id: "thread-1", cwd: folder, modelProvider: "openai", isSubagent: false, createdAt: nil)
+            f.service.runtimeSwitch.ports.transcriptExists = { _, _, _ in !archived }
+            f.service.runtimeSwitch.ports.codexRollout = { _ in archived ? nil : meta }
+            f.service.runtimeSwitch.ports.codexArchivedRollout = { _ in archived ? meta : nil }
+            f.service.runtimeSwitch.ports.codexProvider = { _, _ in "openai" }
+
+            let outcome = await f.service.manager.launchSDKManager(session.id, brief: nil).value
+            #expect(outcome == .movedToTerminal("This Crow process doesn't run the SDK runtime."))
+            #expect(f.session(session.id)?.agentRuntime == .terminal)
+            #expect(f.opened.ids.count == 1, "it keeps a terminal")
+            let text = try #require(problems.texts.first)
+            if archived {
+                #expect(text == "The SDK runtime didn't start for this Manager (This Crow process doesn't run the SDK "
+                    + "runtime.), so it runs in a terminal again, but a terminal Codex can't resume its conversation "
+                    + "thread-1 (Codex has archived it), so the agent in its terminal doesn't continue that "
+                    + "conversation.")
+            } else {
+                #expect(text.contains("resuming its conversation"))
+            }
+        }
     }
 
     @Test func anExtraCodexManagerGetsTheDevelopmentRootAsAWritableRoot() throws {

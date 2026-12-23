@@ -308,8 +308,8 @@ extension ManagerSessionController {
     }
 
     /// What a refused start says. Only an agent `crow set-runtime` can move
-    /// is offered the move (crow#1875 review): a Codex Manager can't switch
-    /// runtimes until crow#1874.
+    /// is offered the move (crow#1875 review): Claude Code and Codex
+    /// (crow#1874).
     nonisolated static func refusedStartText(_ id: UUID, why: String, agent: AgentKind) -> String {
         let lead = "The SDK runtime didn't start this Manager (\(why)), and its previous runner may still be "
             + "running, so it stays on the SDK runtime. Send it a message to try again"
@@ -356,11 +356,14 @@ extension ManagerSessionController {
 
     /// The Manager can't run on the SDK: put it on the terminal runtime and
     /// open its terminal, seeded with `brief` as a terminal Manager is. The
-    /// operator is told.
+    /// operator is told, and told when its terminal Codex can't resume its
+    /// thread (crow#1874), so that terminal doesn't continue the conversation
+    /// (`RuntimeSwitchController.codexManagerNotice(for:)`).
     private func moveToTerminal(_ id: UUID, why: String, brief: String?) -> ManagerSDKLaunchOutcome {
         guard let session = appState.sessions.first(where: { $0.id == id }) else { return .failed(why) }
         guard session.agentRuntime == .sdk else { return .movedToTerminal(why) }
         CrowLog.info("[Manager] \(session.name) can't run on the SDK runtime (\(why)); moving it to a terminal")
+        let notice = owner.runtimeSwitch.codexManagerNotice(for: session)
         do {
             try owner.runtimeSwitch.finishOnTerminal(id, openTerminal: false)
             if session.status != .completed, session.status != .archived {
@@ -371,6 +374,12 @@ extension ManagerSessionController {
                 + "either: \(error.localizedDescription)"
             owner.onRuntimeSwitchProblem?(session, text)
             return .failed(text)
+        }
+        if let notice {
+            owner.onRuntimeSwitchProblem?(
+                session, "The SDK runtime didn't start for this Manager (\(why)), so it runs in a terminal again, but "
+                    + notice)
+            return .movedToTerminal(why)
         }
         owner.onRuntimeSwitchProblem?(
             session, "The SDK runtime didn't start for this Manager, so it runs in a terminal again, resuming its "

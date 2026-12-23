@@ -478,6 +478,40 @@ test('message cap: a line over the cap ends the connection; one at the cap is re
   assert.deepEqual(peer.kills, ['SIGTERM']);
 });
 
+test('message cap: with only dropOversized requests pending, a line over the cap fails them and is skipped; Codex lives on (crow#1874)', async () => {
+  const peer = memoryPeer();
+  const { client, warnings } = memoryClient(peer, { maxMessageBytes: 256 }); // over initialize's answer
+  await initialized(peer, client);
+  const page = client.request('thread/turns/list', { threadId: 't' }, { timeoutMs: null, dropOversized: true });
+  await settle();
+  // The answer is over the cap, in two chunks: the line is dropped up to its newline.
+  peer.emit(`{"id":${peer.requests('thread/turns/list')[0].id},"result":{"data":["${'x'.repeat(200)}`);
+  peer.emit(`${'y'.repeat(200)}"]}}\n`);
+  const error = await caught(page);
+  assert.equal(error.kind, 'transport');
+  assert.match(error.message, /exceeded 256 bytes/);
+  await settle();
+  assert.equal(client.terminationError, null);
+  assert.deepEqual(peer.kills, []);
+  assert.ok(warnings().some((w) => /skipped it, and failed thread\/turns\/list/.test(w)), warnings().join('\n'));
+  // What follows the skipped line is read as before.
+  const next = client.request('model/list', {});
+  await settle();
+  peer.emit({ id: peer.requests('model/list')[0].id, result: { data: [] } });
+  assert.deepEqual(await next, { data: [] });
+
+  // With any other request pending, the line could be its answer: the connection ends as before.
+  const listed = caught(client.request('thread/turns/list', { threadId: 't' }, { timeoutMs: null, dropOversized: true }));
+  const other = caught(client.request('model/list', {}));
+  await settle();
+  peer.emit('z'.repeat(257));
+  const ended = await client.closed;
+  assert.equal(ended.kind, 'transport');
+  assert.deepEqual(peer.kills, ['SIGTERM']);
+  assert.equal((await listed).kind, 'transport');
+  assert.equal((await other).kind, 'transport');
+});
+
 test('stray lines: each costs only itself; 101 in a row end the connection, and a real frame resets the count', async () => {
   const peer = memoryPeer();
   const { client, warnings } = memoryClient(peer);

@@ -64,6 +64,19 @@ public enum CodexThreadProvider {
         route == nil ? configured() : CodexGatewayArgs.providerID
     }
 
+    /// The provider a work session's Codex thread runs under on either
+    /// runtime (crow#1874): `crow-corveil` when `gateway` routes Codex, else
+    /// `configured()`. The terminal routes when
+    /// ``CodexGatewayArgs/route(for:authMode:)`` succeeds, the SDK runner when
+    /// ``CodexGatewayArgs/runtimeRoute(for:)`` does, and the first is the
+    /// second plus the upstream mapping: both decide alike, so a thread one
+    /// runtime recorded resumes on the other. `set-runtime` checks a thread's
+    /// recorded provider against this before it moves a session.
+    public static func threadProvider(gateway: WorkspaceGateway?, configured: () -> String) -> String {
+        if case .success = CodexGatewayArgs.runtimeRoute(for: gateway) { return CodexGatewayArgs.providerID }
+        return configured()
+    }
+
     // MARK: Recorded provider (rollout)
 
     /// The `model_provider` the thread `conversationID` was recorded under, or
@@ -213,40 +226,59 @@ public enum CodexRollout {
     /// The newest `rollout-<ts>-<id>.jsonl` for `conversationID` under
     /// `sessionsDir/YYYY/MM/DD/`, walking days newest-first, or nil.
     public static func path(conversationID: String, sessionsDir: String) -> String? {
-        guard let id = HarnessConversationID.sanitize(conversationID),
-              !id.contains("/"), !id.contains("\\"), !id.contains("..")
-        else { return nil }
-        let wanted = id.lowercased()
-        let fm = FileManager.default
+        guard let wanted = wantedID(conversationID) else { return nil }
         for year in subdirectories(of: sessionsDir) {
             for month in subdirectories(of: year) {
                 for day in subdirectories(of: month) {
-                    guard let files = try? fm.contentsOfDirectory(atPath: day) else { continue }
-                    let matches = files.filter { name in
-                        // `rollout-<ts>-<uuid>.jsonl`: the uuid is the last five
-                        // hyphen groups of the stem (`BackfillScanner.codexUID`).
-                        // A reverted thread's rollout is
-                        // `rollout-<ts>-<threadId>_<rolloutId>.jsonl` (codex-rs
-                        // `RolloutFileName::parse`, rust-v0.166.0): the thread
-                        // id is what precedes the `_`.
-                        guard name.lowercased().hasPrefix("rollout-"),
-                              name.hasSuffix(".jsonl") else { return false }
-                        let stem = String(name.dropLast(".jsonl".count))
-                        let threadPart = stem.split(separator: "_", maxSplits: 1).first.map(String.init) ?? stem
-                        let groups = threadPart.split(separator: "-")
-                        guard groups.count >= 5 else { return false }
-                        return groups.suffix(5).joined(separator: "-").lowercased() == wanted
-                    }
-                    guard let name = matches.max() else { continue }
-                    let file = (day as NSString).appendingPathComponent(name)
-                    var isDir: ObjCBool = false
-                    if fm.fileExists(atPath: file, isDirectory: &isDir), !isDir.boolValue {
-                        return file
-                    }
+                    if let file = newestRollout(in: day, thread: wanted) { return file }
                 }
             }
         }
         return nil
+    }
+
+    /// The newest `rollout-<ts>-<id>.jsonl` for `conversationID` in
+    /// `archivedDir`, or nil. Archiving a thread moves its rollout out of the
+    /// date tree into this one flat folder, and `thread/unarchive` moves it
+    /// back (Codex 0.171.0, probed for crow#1874; codex-rs
+    /// `ARCHIVED_SESSIONS_SUBDIR`).
+    public static func archivedPath(conversationID: String, archivedDir: String) -> String? {
+        guard let wanted = wantedID(conversationID) else { return nil }
+        return newestRollout(in: archivedDir, thread: wanted)
+    }
+
+    /// `conversationID` lowercased, or nil when it isn't one path component.
+    private static func wantedID(_ conversationID: String) -> String? {
+        guard let id = HarnessConversationID.sanitize(conversationID),
+              !id.contains("/"), !id.contains("\\"), !id.contains("..")
+        else { return nil }
+        return id.lowercased()
+    }
+
+    /// The newest regular rollout file of thread `wanted` directly in `dir`.
+    private static func newestRollout(in dir: String, thread wanted: String) -> String? {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(atPath: dir) else { return nil }
+        let matches = files.filter { name in
+            // `rollout-<ts>-<uuid>.jsonl`: the uuid is the last five
+            // hyphen groups of the stem (`BackfillScanner.codexUID`).
+            // A reverted thread's rollout is
+            // `rollout-<ts>-<threadId>_<rolloutId>.jsonl` (codex-rs
+            // `RolloutFileName::parse`, rust-v0.166.0): the thread
+            // id is what precedes the `_`.
+            guard name.lowercased().hasPrefix("rollout-"),
+                  name.hasSuffix(".jsonl") else { return false }
+            let stem = String(name.dropLast(".jsonl".count))
+            let threadPart = stem.split(separator: "_", maxSplits: 1).first.map(String.init) ?? stem
+            let groups = threadPart.split(separator: "-")
+            guard groups.count >= 5 else { return false }
+            return groups.suffix(5).joined(separator: "-").lowercased() == wanted
+        }
+        guard let name = matches.max() else { return nil }
+        let file = (dir as NSString).appendingPathComponent(name)
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: file, isDirectory: &isDir), !isDir.boolValue else { return nil }
+        return file
     }
 
     /// The first line of `path`, read in chunks and capped at `limit` bytes.
