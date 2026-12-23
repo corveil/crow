@@ -466,6 +466,31 @@ struct MachinePickerDaemonTests {
         #expect(summary["others_unasked"] == .int(1))
     }
 
+    @Test(arguments: [
+        (URLError.Code.timedOut, true), (.networkConnectionLost, true), (.cannotConnectToHost, false),
+    ])
+    func aSendCorveilDoesntAnswerSaysWhetherTheManagerMayBeQueued(code: URLError.Code, mayBeQueued: Bool) async throws {
+        // The Mini wins; the listing answers, the send doesn't.
+        let f = try fixture(cpu: 0.5, answers: [.status(200, Self.machines([Self.row()])), .failure(code)])
+        do {
+            _ = try await f.createManager([
+                "workspace": .string("Acme"), "host": .string("auto"), "prompt": .string("Triage the inbox"),
+            ])
+            Issue.record("a send with no answer should throw")
+        } catch let error as DaemonRPCError {
+            // Sent and unanswered, Corveil may have queued it: its own code,
+            // which the dialog reads. Never sent, it failed.
+            #expect(error.rpcErrorCode == (mayBeQueued ? DaemonRPCError.outcomeUnknownCode : RPCErrorCode.applicationError))
+            let message = error.localizedDescription
+            #expect(message.contains("may still be queued for Mini: check Mini's sidebar") == mayBeQueued, "\(message)")
+            if !mayBeQueued { #expect(message == "https://corveil.example didn't answer: could not connect") }
+            let pick = try #require(f.picks().last)
+            #expect(pick.chosen?.label == "Mini")
+            #expect(pick.outcome == "failed")
+            #expect(pick.error == message)
+        }
+    }
+
     @Test func automaticDoesntKeepAManagerHereForAnAgentThatIsntInstalledHere() async throws {
         // This machine has Claude Code and Codex, at 10% CPU; the confirmed
         // Mini has Cursor, at 60%. create-manager here would start its

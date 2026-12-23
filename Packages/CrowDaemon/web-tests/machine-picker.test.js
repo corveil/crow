@@ -36,6 +36,7 @@ const epilogue = `
   options(list, local) { return machineHostOptions(list, local); },
   onFlags(flags) { machinePickerOnFlags(flags); },
   toastText(result) { return machinePickToastText(result); },
+  failureText(e, params) { return machineCreateFailureText(e, params); },
   promptBytes(text) { return machinePromptBytes(text); },
   openSettings: (tab) => window.openSettings(tab),
 };
@@ -339,9 +340,29 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     card.querySelector('.machine-host-prompt').value = 'Triage the inbox';
     buttonByText(card, 'Create').click();
     await settle();
-    check('not "failed", and a second Create is warned off',
+    check('not "failed", and a second Create is warned off, here and on the other machines',
       card.querySelector('.machine-host-note').textContent === 'Crow stopped waiting for the new Manager, but it '
-        + 'may still start: check the sidebar before you create another.');
+        + 'may still start: check the sidebar here and on your other machines before you create another.');
+    check('this machine by hand: only the sidebar here',
+      h.T.failureText(late, { host: 'this' }) === 'Crow stopped waiting for the new Manager, but it may still start: '
+        + 'check the sidebar before you create another.');
+  }
+
+  console.log('Corveil doesn\'t answer the send: the dialog says the Manager may still be queued:');
+  {
+    const lost = new Error('Crow didn\'t hear back from https://corveil.example (timed out), so the Manager may '
+      + 'still be queued for Mini: check Mini\'s sidebar before you create another');
+    lost.code = -32010;
+    const h = load({ handler: (m) => (m === 'create-manager' ? Promise.reject(lost) : Promise.reject(new Error(m))) });
+    const card = await openDialog(h);
+    card.querySelector('.machine-host-prompt').value = 'Triage the inbox';
+    buttonByText(card, 'Create').click();
+    await settle();
+    check('not "failed": the note is crowd\'s own words',
+      card.querySelector('.machine-host-note').textContent === lost.message + '.');
+    check('the dialog stays open with the message kept',
+      h.doc.querySelector('.new-manager-card') === card
+        && card.querySelector('.machine-host-prompt').value === 'Triage the inbox');
   }
 
   console.log('This machine by hand asks the gateway nothing, so keeps the usual wait:');

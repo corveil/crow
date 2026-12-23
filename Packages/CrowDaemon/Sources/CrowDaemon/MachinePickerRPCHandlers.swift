@@ -161,8 +161,31 @@ final class MachineHostPicker: @unchecked Sendable {
             let (status, body) = try await transport.perform(request)
             return CorveilReply(status: status, body: body)
         } catch {
-            throw RPCError.applicationError("\(d.baseURL) didn't answer: \(MachineHeartbeatService.describe(error))")
+            throw Unanswered(baseURL: d.baseURL, reason: MachineHeartbeatService.describe(error),
+                             mayHaveArrived: Self.mayHaveArrived(error))
         }
+    }
+
+    /// A request Corveil didn't answer.
+    struct Unanswered: LocalizedError {
+        let baseURL: String
+        let reason: String
+        /// False only when the request never left this machine. Otherwise
+        /// Corveil may have acted on it, its answer lost.
+        let mayHaveArrived: Bool
+        var errorDescription: String? { "\(baseURL) didn't answer: \(reason)" }
+    }
+
+    /// Whether a transport error leaves the request's fate unknown: not when
+    /// the host wasn't found, there was no connection, or TLS refused it.
+    static func mayHaveArrived(_ error: Error) -> Bool {
+        guard let code = (error as? URLError)?.code else { return true }
+        let neverSent: Set<URLError.Code> = [
+            .badURL, .unsupportedURL, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost,
+            .notConnectedToInternet, .secureConnectionFailed, .serverCertificateUntrusted,
+            .serverCertificateHasBadDate, .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot,
+        ]
+        return !neverSent.contains(code)
     }
 
     func corveilError(_ reply: CorveilReply, _ d: Destination) -> RPCError {
@@ -746,6 +769,14 @@ func makeCreateManagerHostRoute(
             do {
                 reply = try await picker.perform(
                     CorveilDispatchAPI.enqueue(baseURL: d.baseURL, apiKey: d.apiKey, body: body), d)
+            } catch let lost as MachineHostPicker.Unanswered where lost.mayHaveArrived {
+                // Corveil may have queued it, its answer lost: a second Create
+                // would queue another. The log counts it as failed, since the
+                // trial's shares count only picks known to have landed.
+                let text = "Crow didn't hear back from \(lost.baseURL) (\(lost.reason)), so the Manager may still be "
+                    + "queued for \(chosen.label): check \(chosen.label)'s sidebar before you create another"
+                record("failed", error: text)
+                throw DaemonRPCError.outcomeUnknown(text)
             } catch {
                 record("failed", error: error.localizedDescription)
                 throw error

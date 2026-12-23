@@ -610,7 +610,7 @@ async function openNewManagerDialog(opts) {
       catch (e) {
         creating = false;
         syncOk();
-        const message = machineCreateFailureText(e);
+        const message = machineCreateFailureText(e, params);
         // Closed while it was being made: say so the way the plain path does.
         if (done) alertModal(message); else host.showProblem(message);
         return;

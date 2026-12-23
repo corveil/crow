@@ -392,7 +392,10 @@ greyed machines and Automatic say what Create will do with the message as
 typed. If Create fails, the dialog stays open with the reason and the
 message kept. If the browser stops waiting first (Automatic or another
 machine allows 90 s, for the gateway's key and machines), it says the
-Manager may still start, so check the sidebar before creating another. This machine is
+Manager may still start, so check the sidebar here and on your other
+machines before creating another. If Corveil doesn't answer the send itself,
+the run may be queued all the same, and the dialog says so, naming the
+machine. This machine is
 never greyed out: it starts the session itself, so its load is shown beside
 it but not held against you. Automatic still passes it over for an agent
 that isn't installed here. When the workspace's gateway can't be asked (a

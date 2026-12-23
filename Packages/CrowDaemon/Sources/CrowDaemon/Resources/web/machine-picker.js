@@ -287,11 +287,17 @@ function machineHostCreateTimeoutMs(params) {
   return host && host !== 'this' && host !== 'local' ? MACHINE_HOST_CREATE_TIMEOUT_MS : undefined;
 }
 
+// crowd's code for a call whose outcome is unknown (`DaemonRPCError.outcomeUnknown`):
+// Corveil didn't answer the send, so the Manager may be queued anyway.
+const MACHINE_OUTCOME_UNKNOWN_CODE = -32010;
+
 // Why Create failed, for the dialog. Giving up waiting isn't a failure: the
 // Manager may still start, and a second Create would start another.
-function machineCreateFailureText(e) {
+function machineCreateFailureText(e, params) {
+  if (e && e.code === MACHINE_OUTCOME_UNKNOWN_CODE) return e.message + '.';
   if (e && e.rpcTimeout) {
-    return 'Crow stopped waiting for the new Manager, but it may still start: check the sidebar before you '
+    const where = machineHostCreateTimeoutMs(params) ? 'the sidebar here and on your other machines' : 'the sidebar';
+    return 'Crow stopped waiting for the new Manager, but it may still start: check ' + where + ' before you '
       + 'create another.';
   }
   return 'New manager failed: ' + ((e && e.message) || e);
