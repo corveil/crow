@@ -314,6 +314,15 @@ public struct StartWork: ParsableCommand {
 /// to take its prompt (crow#1634).
 let createManagerTimeout = 75
 
+/// `create-manager`'s wait with `--host`: a host other than this machine asks
+/// the workspace's gateway first, for its key (up to 15 s) and its machines
+/// (15 s), before the start's own wait (crow#1832).
+func createManagerTimeout(host: String?) -> Int {
+    guard let host = host?.trimmingCharacters(in: .whitespaces).lowercased(), !host.isEmpty,
+          host != "this", host != "local" else { return createManagerTimeout }
+    return createManagerTimeout + 30
+}
+
 public struct CreateManager: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "create-manager",
@@ -449,7 +458,7 @@ public struct CreateManager: ParsableCommand {
         }
         // Spawns a tmux window and launches the agent in it, or (SDK) starts
         // its runner and waits up to 40 s for it to take the prompt.
-        let result = try rpc("create-manager", params: params, timeoutSeconds: createManagerTimeout)
+        let result = try rpc("create-manager", params: params, timeoutSeconds: createManagerTimeout(host: host))
         printJSON(result)
     }
 }

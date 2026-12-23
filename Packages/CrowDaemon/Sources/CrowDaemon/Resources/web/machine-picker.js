@@ -278,6 +278,25 @@ function machinePickToastText(result) {
   return text;
 }
 
+// create-manager with a host asks the workspace's gateway first, for its key
+// (up to 15 s) and its machines (15 s), before the start's own 60 s. This
+// machine picked by hand asks it nothing.
+const MACHINE_HOST_CREATE_TIMEOUT_MS = 90000;
+function machineHostCreateTimeoutMs(params) {
+  const host = params && params.host;
+  return host && host !== 'this' && host !== 'local' ? MACHINE_HOST_CREATE_TIMEOUT_MS : undefined;
+}
+
+// Why Create failed, for the dialog. Giving up waiting isn't a failure: the
+// Manager may still start, and a second Create would start another.
+function machineCreateFailureText(e) {
+  if (e && e.rpcTimeout) {
+    return 'Crow stopped waiting for the new Manager, but it may still start: check the sidebar before you '
+      + 'create another.';
+  }
+  return 'New manager failed: ' + ((e && e.message) || e);
+}
+
 const MACHINE_PICK_TOAST_MS = 6000;
 // Long enough to read a warning and the run id it names.
 const MACHINE_PICK_TOAST_WARNING_MS = 20000;

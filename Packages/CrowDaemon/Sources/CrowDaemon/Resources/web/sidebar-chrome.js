@@ -606,11 +606,11 @@ async function openNewManagerDialog(opts) {
       const params = Object.assign({ workspace }, host.params());
       if (agent) params.agent_kind = agent;
       let result = null;
-      try { result = await rpc('create-manager', params); }
+      try { result = await rpc('create-manager', params, { timeoutMs: machineHostCreateTimeoutMs(params) }); }
       catch (e) {
         creating = false;
         syncOk();
-        const message = 'New manager failed: ' + (e.message || e);
+        const message = machineCreateFailureText(e);
         // Closed while it was being made: say so the way the plain path does.
         if (done) alertModal(message); else host.showProblem(message);
         return;

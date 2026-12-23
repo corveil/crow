@@ -140,8 +140,8 @@ function load({
   const T = ctx.__t;
   if (!T) throw new Error('epilogue did not run');
   const calls = [];
-  T.setRpc((method, params) => {
-    calls.push({ method, params });
+  T.setRpc((method, params, opts) => {
+    calls.push({ method, params, opts });
     if (method === 'get-config') return Promise.resolve({ config: '{}', dev_root: '/dev' });
     if (method === 'list-agents') {
       return Promise.resolve({ agents: [{ kind: 'claude-code', name: 'Claude Code', default: true }, { kind: 'codex', name: 'Codex' }] });
@@ -325,6 +325,37 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     check('no alert over it', h.doc.querySelectorAll('.text-prompt-body').length === 0);
     check('Create can be pressed again', !buttonByText(card, 'Create').disabled);
     check('no toast', h.doc.querySelector('.machine-pick-toast') === null);
+    const sent = h.calls.find((c) => c.method === 'create-manager');
+    check('Automatic waits 90 s: the gateway\'s key and machines come first',
+      sent.opts && sent.opts.timeoutMs === 90000);
+  }
+
+  console.log('The browser stops waiting: the dialog says the Manager may still start:');
+  {
+    const late = new Error('rpc timeout: create-manager (no response in 90s)');
+    late.rpcTimeout = true;
+    const h = load({ handler: (m) => (m === 'create-manager' ? Promise.reject(late) : Promise.reject(new Error(m))) });
+    const card = await openDialog(h);
+    card.querySelector('.machine-host-prompt').value = 'Triage the inbox';
+    buttonByText(card, 'Create').click();
+    await settle();
+    check('not "failed", and a second Create is warned off',
+      card.querySelector('.machine-host-note').textContent === 'Crow stopped waiting for the new Manager, but it '
+        + 'may still start: check the sidebar before you create another.');
+  }
+
+  console.log('This machine by hand asks the gateway nothing, so keeps the usual wait:');
+  {
+    const h = load({ handler: (m) => (m === 'create-manager'
+      ? Promise.resolve({ session_id: 's', host: { this_machine: true, automatic: false } })
+      : Promise.reject(new Error(m))) });
+    const card = await openDialog(h);
+    hostSelect(card).value = 'this';
+    hostSelect(card).onchange();
+    buttonByText(card, 'Create').click();
+    await settle();
+    const sent = h.calls.find((c) => c.method === 'create-manager');
+    check('the per-method limit applies', sent.params.host === 'this' && sent.opts.timeoutMs === undefined);
   }
 
   console.log('This machine busy and no first message: the dialog says what Create will do:');
