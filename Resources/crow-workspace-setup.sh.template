@@ -66,6 +66,11 @@ RETRIES=""
 CROWD_WAIT=60
 CROWD_POLL=2
 
+# One `git fetch` at a time per clone (crow#1934): how long to wait for the
+# clone's lock, and the pause before a failed fetch's one retry, in seconds.
+FETCH_LOCK_WAIT=60
+FETCH_RETRY_DELAY=1
+
 # Cached login-shell PATH (mirrors ShellEnvironment in Packages/CrowCore).
 LOGIN_PATH=""
 LOGIN_PATH_RESOLVED=false
@@ -877,11 +882,80 @@ resolve_base_branch() {
   fi
 }
 
+# Remove credentials from the URLs in a tool's output: everything between
+# `://` and the last `@` of that word, and an http(s) URL's query. Greedy on
+# purpose, since a raw password can itself hold `/` or `@`.
+scrub_url_credentials() {
+  LC_ALL=C sed -E \
+    -e "s#://[^[:space:]'\"]*@#://#g" \
+    -e "s#(https?://[^[:space:]'\"?]*)\?[^[:space:]'\"]*#\1#g"
+}
+
+# `git fetch origin` in $REPO_PATH, one at a time per clone (crow#1934). When a
+# remote ref has moved, concurrent fetches in one clone race to update it and
+# the losers exit 1 with "cannot lock ref". The lock file sits in the git common
+# dir, so linked worktrees share it and other clones don't.
+#
+# macOS has no flock(1), so perl takes the flock(2). The kernel drops it when
+# perl exits, however it exits, so a setup that dies leaves no stale lock. git
+# doesn't inherit the descriptor (perl opens it close-on-exec), so a background
+# `git maintenance` or ssh master can't keep it. The wait is bounded: past
+# FETCH_LOCK_WAIT, or with no usable perl or lock file, the fetch just runs,
+# and setup_worktree's retry covers a lost race.
+fetch_origin() {
+  local fetch=(git -C "$REPO_PATH" fetch --quiet origin)
+  local common_dir=""
+  common_dir=$(cd "$REPO_PATH" 2>/dev/null \
+    && dir=$(git rev-parse --git-common-dir 2>/dev/null) \
+    && cd "$dir" 2>/dev/null && pwd -P) || common_dir=""
+  if [[ -z "$common_dir" ]] || ! perl -MFcntl=:flock -MErrno -e 1 >/dev/null 2>&1; then
+    "${fetch[@]}"
+    return
+  fi
+  # shellcheck disable=SC2016  # perl's variables, not the shell's
+  perl -MFcntl=:flock -MErrno -e '
+    my ($path, $wait) = splice(@ARGV, 0, 2);
+    my $lock;
+    if (open($lock, ">>", $path)) {
+      my $deadline = time + $wait;
+      until (flock($lock, LOCK_EX | LOCK_NB)) {
+        last unless $!{EWOULDBLOCK} || $!{EINTR};
+        if (time >= $deadline) {
+          print STDERR "another fetch held $path for ${wait}s; fetching anyway\n";
+          last;
+        }
+        select(undef, undef, undef, 0.1);
+      }
+    }
+    my $status = system { $ARGV[0] } @ARGV;
+    exit($status == -1 ? 127 : $status & 127 ? 128 + ($status & 127) : $status >> 8);
+  ' "$common_dir/crow-fetch.lock" "$FETCH_LOCK_WAIT" "${fetch[@]}"
+}
+
+# Fetch origin, retrying a failure once: a fetch outside setup.sh (an agent's,
+# the operator's) doesn't take our lock. A second failure ends the run with the
+# tail of git's own error.
+fetch_origin_or_die() {
+  local output attempt
+  for attempt in 1 2; do
+    if output=$(fetch_origin 2>&1); then
+      [[ -z "$output" ]] || scrub_url_credentials <<< "$output" >&2
+      return 0
+    fi
+    output=$(scrub_url_credentials <<< "$output")
+    log "git fetch origin failed (attempt $attempt of 2): $output"
+    if [[ "$attempt" == 1 ]]; then
+      RETRIES="${RETRIES:+$RETRIES, }\"git-fetch\""
+      sleep "$FETCH_RETRY_DELAY"
+    fi
+  done
+  if [[ ${#output} -gt 400 ]]; then output="...${output: -400}"; fi
+  die "git_fetch" "git fetch origin failed: ${output:-git printed no error}"
+}
+
 setup_worktree() {
   log "Fetching origin..."
-  if ! git -C "$REPO_PATH" fetch origin >&2 2>&1; then
-    die "git_fetch" "git fetch origin failed"
-  fi
+  fetch_origin_or_die
 
   resolve_base_branch
 

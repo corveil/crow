@@ -206,6 +206,9 @@ parity:
 	@bash skills/crow-workspace/setup_runtime_test.sh
 	@echo "==> setup.sh worktree-path placement (CROW-1396)..."
 	@bash skills/crow-workspace/setup_worktree_path_test.sh
+	@echo "==> setup.sh one fetch per clone, one retry (crow#1934)..."
+	@bash skills/crow-workspace/setup_fetch_test.sh
+	@SETUP_SH="$(CURDIR)/Resources/crow-workspace-setup.sh.template" bash skills/crow-workspace/setup_fetch_test.sh
 	@echo "==> setup.sh Grok Build 2.x ask-mode pin (CROW-1572)..."
 	@bash skills/crow-workspace/setup_grok_launch_test.sh
 	@echo "==> crow-cascade-epic wave planner / merge-gate watcher (CROW-1312)..."

@@ -563,6 +563,31 @@ struct StartWorkRunnerTests {
         #expect(fake.setupCalls.count == 1)
     }
 
+    /// crow#1934: `setup.sh` retries the fetch itself and says so; the runner
+    /// keeps the name beside its own retries and doesn't run setup again.
+    @Test func aFetchRetriedBySetupIsNamedInRetries() async {
+        let fake = FakeStartWorkIO()
+        fake.setupResults = [
+            #"{"status":"error","step":"add_worktree","message":"timeout","partial":{"session_id":"S9"}, "retries": ["git-fetch"]}"#,
+            #"{"status":"ok","session_id":"S9","worktree_path":"/x","branch":"b", "retries": ["git-fetch"]}"#,
+        ]
+        let result = await runner(fake).run(StartWorkRequest(url: Self.url))
+        #expect(result["status"] == .string("ok"))
+        #expect(result["retries"] == .array([.string("git-fetch"), .string("partial-session")]))
+    }
+
+    @Test func aFetchThatKeepsFailingEndsWithGitsError() async {
+        let fake = FakeStartWorkIO()
+        fake.setupResults = [
+            #"{"status":"error","step":"git_fetch","message":"git fetch origin failed: fatal: no route", "retries": ["git-fetch"]}"#,
+        ]
+        let result = await runner(fake).run(StartWorkRequest(url: Self.url))
+        #expect(result["step"] == .string("git_fetch"))
+        #expect(result["message"] == .string("git fetch origin failed: fatal: no route"))
+        #expect(result["retries"] == .array([.string("git-fetch")]))
+        #expect(fake.setupCalls.count == 1)
+    }
+
     @Test func anUnknownErrorIsReturnedStructured() async {
         let fake = FakeStartWorkIO()
         fake.setupResults = [

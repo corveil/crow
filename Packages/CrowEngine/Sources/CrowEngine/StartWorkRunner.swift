@@ -196,6 +196,10 @@ public struct StartWorkRunner: Sendable {
         /// itself, with the same request key, and reports it in its own
         /// `retries`; the runner only passes the name on.
         case newSessionReplyLost = "new-session-reply-lost"
+        /// `git fetch origin` failed, such as when another fetch in the clone
+        /// moved the same ref (crow#1934). `setup.sh` retries this one itself,
+        /// so its other callers get it too, and reports it in its result.
+        case gitFetch = "git-fetch"
     }
 
     /// The steps a partial session resumes from with `--session-id`.

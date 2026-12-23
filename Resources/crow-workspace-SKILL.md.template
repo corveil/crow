@@ -860,7 +860,7 @@ If `setup.sh` returns a JSON error (`"status": "error"`):
 | Error | Response |
 |-------|----------|
 | `parse_args` — Missing required arguments | Check that all required flags are provided |
-| `git_fetch` — git fetch failed | Check repo path exists and has remote configured |
+| `git_fetch` — git fetch failed | Already retried once (`retries` names `git-fetch`). `message` ends with git's own error: fix what it names (repo path, remote, network, sign-in) before re-running |
 | `git_worktree_add` — worktree creation failed | Branch may exist; script auto-retries after cleanup |
 | `new_session` — crow new-session failed | Crow app may not be running. Inform user. |
 | `new_session` — `crow new-session got no answer` | crowd stopped answering, and the session may exist. With `partial.session_id`, re-run with `--session-id`. Otherwise do what `message` says once crowd answers: find the session with `crow find-session --request-key …`, or look for its name in `crow list-sessions` when crowd is older. Re-run without `--session-id` only when there is none, or you make a second session. |

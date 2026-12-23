@@ -94,7 +94,7 @@ run_setup() {
   local mode
   for mode in "$@"; do
     case "$mode" in
-      down|old-cli|old-crowd) : > "$DB/$mode" ;;
+      down|old-cli|old-crowd|fetch-fails-once) : > "$DB/$mode" ;;
       # Someone else's session, under the name this setup will use.
       same-name) echo "99999999-9999-9999-9999-999999999999 other-key api-1-x" >> "$DB/sessions" ;;
       *) echo "$mode" >> "$DB/mode" ;;
@@ -109,7 +109,10 @@ run_setup() {
   git -C "$root/dev/Acme/api" push -q origin main
   WT="$root/dev/Acme/api-1-x"
   OUT=$(FAKE_CROW="$FAKE_CROW" CROW_SESSION_ID="" \
-    bash -c 'source "$1"; shift; resolve_crow_binary() { CROW_BIN="$FAKE_CROW"; }; CROWD_WAIT=1; CROWD_POLL=1; main "$@"' _ "$SETUP_SH" \
+    bash -c 'source "$1"; shift; resolve_crow_binary() { CROW_BIN="$FAKE_CROW"; }; CROWD_WAIT=1; CROWD_POLL=1; FETCH_RETRY_DELAY=0
+    eval "real_$(declare -f fetch_origin)"
+    fetch_origin() { if [[ -f "$DB/fetch-fails-once" ]]; then rm "$DB/fetch-fails-once"; echo "fatal: ref moved" >&2; return 1; fi; real_fetch_origin; }
+    main "$@"' _ "$SETUP_SH" \
     --dev-root "$root/dev" --workspace Acme --repo api --repo-path "$root/dev/Acme/api" \
     --slug x --branch feature/api-1-x --worktree-path "$WT" --base-branch main \
     --session-name api-1-x --provider github --cli true --runtime sdk \
@@ -151,6 +154,12 @@ names_retry
 check "exactly one session" "1" "$(lines "$DB/sessions")"
 check "two requests, one key" "1" \
   "$(grep '^new-session' "$DB/log" | grep -o -- '--request-key .*' | sort -u | wc -l | tr -d ' ')"
+
+echo "== a failed fetch (crow#1934) and a lost reply in one run are both named =="
+run_setup fetch-fails-once reply-lost
+check "ends ok" "ok" "$(jq -r .status <<< "$OUT")"
+check "both retries, in order" '["git-fetch","new-session-reply-lost"]' "$(jq -c .retries <<< "$OUT")"
+check "exactly one session" "1" "$(lines "$DB/sessions")"
 
 echo "== an unrelated session with the same name isn't adopted =="
 run_setup same-name reply-lost
