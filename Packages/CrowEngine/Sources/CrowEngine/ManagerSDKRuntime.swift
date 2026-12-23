@@ -7,9 +7,10 @@ import Foundation
 //
 // A Manager runs on the SDK when the global flag is on, its `agentRuntime` is
 // `sdk` (a new one takes `sdkRuntime.byKind.manager`) and its agent is Claude
-// Code. It then has no tmux terminal: its agent runs in a detached runner,
-// started at crowd start and on demand, resumed by its conversation id. Its
-// first message is its brief, and `seeded` means the runner acknowledged it.
+// Code, or Codex on a host that can start it (crow#1875). It then has no tmux
+// terminal: its agent runs in a detached runner, started at crowd start and on
+// demand, resumed by its conversation id. Its first message is its brief, and
+// `seeded` means the runner acknowledged it.
 // Every Crow-generated input reaches it as a queued turn through
 // `AgentInputRouter`, never as keystrokes. Nothing starts a runner before
 // crowd has reattached the ones a previous crowd left. If a runner still can't
@@ -118,13 +119,19 @@ extension ManagerSessionController {
         "seed:\(sessionID.uuidString.lowercased())"
     }
 
-    /// The runtime a new Manager gets: `sdkRuntime.byKind.manager` for Claude
-    /// Code while the flag is on, a terminal otherwise. Only where crowd runs
-    /// the SDK runtime: without a supervisor nothing could start the runner.
+    /// The runtime a new Manager gets: `sdkRuntime.byKind.manager` while the
+    /// flag is on, for an agent the SDK runs Managers on (Claude Code, and
+    /// Codex since crow#1875 on a host whose check says Codex starts there,
+    /// ``SessionService/sdkHostStatus``), a terminal otherwise. Only where
+    /// crowd runs the SDK runtime: without a supervisor nothing could start
+    /// the runner. An explicit `requested` was checked by its RPC.
     func newManagerRuntime(agentKind: AgentKind, requested: AgentRuntime? = nil) -> AgentRuntime {
-        guard owner.agentRuntime != nil, agentKind == .claudeCode else { return .terminal }
+        guard owner.agentRuntime != nil, SDKRuntimeSettings.supports(agent: agentKind, kind: .manager) else {
+            return .terminal
+        }
         if let requested { return requested }
-        return (try? sdkSettings().newSessionRuntime(requested: nil, kind: .manager, agent: agentKind)) ?? .terminal
+        return (try? sdkSettings().newSessionRuntime(
+            requested: nil, kind: .manager, agent: agentKind, host: owner.sdkHostStatus())) ?? .terminal
     }
 
     func usesSDK(_ sessionID: UUID) -> Bool {

@@ -546,6 +546,8 @@ public enum CrowDaemon {
                 agentEventStore: agentEventStore.store),
             tools: { await AgentRuntimeSupervisor.liveTools(status: agentRuntimeStatus, harness: $0) },
             crowdVersion: buildInfo.version,
+            // Codex sessions' plan windows, for the runtime status (crow#1875).
+            codexUsage: agentRuntimeStatus.codexUsage,
             log: { CrowLog.info("[crowd] \($0)") })
         // Restart recovery (crow#1625): a session whose runner is gone has what
         // it left open settled, is resumed by id, and its cut turn continued.
@@ -605,6 +607,9 @@ public enum CrowDaemon {
         await MainActor.run {
             sessionService?.agentRuntime = agentRuntimeSupervisor
             sessionService?.agentRecords = runtimeEventStore
+            // A new Codex Manager, job or review takes the SDK only where the
+            // host check says Codex starts (crow#1875): its last answer.
+            sessionService?.sdkHostStatus = { agentRuntimeStatus.latest }
         }
         // Scheduled jobs on the SDK runtime (crow#1633): one turn per prompt,
         // read from the event store's turns and receipts. It needs the store

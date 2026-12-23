@@ -252,7 +252,17 @@ struct SDKJobRunnerTests {
 
     // MARK: - Which runtime a run uses
 
-    @Test("the runtime choice: SDK only with the flag on, sdk asked for, Claude Code, and a driver")
+    /// A host check whose Node, Claude Code and runner pass; `codex` as given.
+    static func codexHost(
+        codex: AgentRuntimeComponentStatus = AgentRuntimeComponentStatus(found: true, version: "0.171.0", ok: true)
+    ) -> AgentRuntimeStatus {
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        return AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude", "codex"]),
+            node: ok, claude: ok, codex: codex)
+    }
+
+    @Test("the runtime choice: SDK only with the flag on, sdk asked for, an agent it runs, and a driver")
     func runtimeChoice() {
         let codex = AgentKind(rawValue: "codex")
         let on = SDKRuntimeSettings(enabled: true)
@@ -278,11 +288,31 @@ struct SDKJobRunnerTests {
         #expect(choose(job(.terminal), onJobSDK) == .terminal)
         #expect(choose(job(nil), onJobSDK) == .sdk)
         #expect(choose(job(nil), on) == .terminal, "no per-kind default is a terminal")
-        // Claude Code only: any other agent runs in a terminal, with a warning.
-        let other = JobScheduler.runRuntime(job: job(.sdk), settings: on, agent: codex, sdkAvailable: true)
+        // Claude Code and Codex only: any other agent runs in a terminal, with a warning.
+        let other = JobScheduler.runRuntime(job: job(.sdk), settings: on, agent: .cursor, sdkAvailable: true)
         #expect(other.runtime == .terminal)
-        #expect(other.warning?.contains("Claude Code only") == true)
-        #expect(choose(job(nil), onJobSDK, agent: codex) == .terminal)
+        #expect(other.warning?.contains("Claude Code and Codex only") == true)
+        #expect(other.warning?.contains("job agent is cursor") == true)
+        #expect(choose(job(nil), onJobSDK, agent: .cursor) == .terminal)
+        // Codex (crow#1875): the SDK on a host that can start it, the job's own
+        // choice or the per-kind default.
+        let ready = Self.codexHost()
+        for wanted in [job(.sdk), job(nil)] {
+            let choice = JobScheduler.runRuntime(
+                job: wanted, settings: onJobSDK, agent: codex, sdkAvailable: true, host: ready)
+            #expect(choice.runtime == .sdk && choice.warning == nil)
+        }
+        // A host that can't start it, or no check yet: a terminal, saying why.
+        let old = Self.codexHost(codex: AgentRuntimeHost.checkCodex(path: "/opt/codex", output: "codex-cli 0.166.0\n"))
+        for (host, why) in [(old, "0.166.0 is older than"), (nil, "hasn't checked its host yet")] as [(AgentRuntimeStatus?, String)] {
+            let held = JobScheduler.runRuntime(job: job(.sdk), settings: on, agent: codex, sdkAvailable: true, host: host)
+            #expect(held.runtime == .terminal)
+            #expect(held.warning?.contains("can't start codex on this host") == true)
+            #expect(held.warning?.contains(why) == true, "\(held.warning ?? "nil")")
+        }
+        // Claude Code isn't held back by the host check.
+        #expect(JobScheduler.runRuntime(job: job(.sdk), settings: on, agent: .claudeCode, sdkAvailable: true, host: nil)
+            .runtime == .sdk)
         // No driver in this process (no event store).
         let unavailable = JobScheduler.runRuntime(job: job(.sdk), settings: on, agent: .claudeCode, sdkAvailable: false)
         #expect(unavailable.runtime == .terminal)
@@ -415,7 +445,7 @@ struct SDKJobRunnerTests {
         scheduler.sdkJobs = runner
         let appState = f.appState
         let runtime = f.runtime
-        scheduler.launchJob = { job, _, chosen in
+        scheduler.launchJob = { job, _, chosen, _ in
             let session = Session(
                 name: "job-j", kind: .job, agentRuntime: chosen, jobPrompts: SDKJobRunner.prompts(of: job))
             appState.sessions.append(session)
@@ -642,7 +672,7 @@ struct SDKJobRunnerTests {
         var launchedOn: [AgentRuntime] = []
         let appState = f.appState
         let runtime = f.runtime
-        scheduler.launchJob = { job, _, chosen in
+        scheduler.launchJob = { job, _, chosen, _ in
             launchedOn.append(chosen)
             // As `JobRunner` makes it: no terminal, the prompts kept.
             let session = Session(
@@ -662,6 +692,71 @@ struct SDKJobRunnerTests {
         #expect(scheduler.sdkJobs?.isWatching(launch.sessionID) == true)
     }
 
+    /// crow#1875: the scheduler chooses the runtime for the job agent and
+    /// hands that agent to the launch, so a Codex job's SDK run is a Codex
+    /// session, in the jobs mode: never approvals off with full access.
+    @Test("a Codex job's SDK run: the job agent is passed through, in the jobs mode")
+    func schedulerLaunchesACodexSDKRun() async throws {
+        let f = try Fixture()
+        f.appState.sessions = []
+        f.appState.agentsByKind = [SessionKind.job.rawValue: .codex]
+        let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("crow-1875-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = SessionService(store: JSONStore(directory: root), appState: f.appState)
+        let scheduler = JobScheduler(appState: f.appState, sessionService: service)
+        let job = JobConfig(
+            name: "codex-job-check", workspace: "w", repo: "o/r", prompts: ["Say one"],
+            schedule: .interval(seconds: 86400), agentRuntime: .sdk)
+        scheduler.jobsProvider = { [job] }
+        scheduler.devRootProvider = { root.path }
+        scheduler.sdkRuntimeProvider = { SDKRuntimeSettings(enabled: true) }
+        scheduler.sdkJobs = f.runner()
+        var launched: [(AgentRuntime, AgentKind)] = []
+        let appState = f.appState
+        let runtime = f.runtime
+        scheduler.launchJob = { job, _, chosen, agent in
+            launched.append((chosen, agent))
+            guard chosen == .sdk else { return nil }
+            let session = Session(
+                name: "job-codex", kind: .job, agentKind: agent, agentRuntime: chosen,
+                jobPrompts: SDKJobRunner.prompts(of: job))
+            appState.sessions.append(session)
+            runtime.attach(session.id)
+            return JobLaunch(sessionID: session.id, terminalID: nil, runtime: chosen)
+        }
+
+        // No host check yet: the run goes to a terminal, on Codex still.
+        await #expect(throws: JobScheduler.RunNowError.launchFailed) { _ = try await scheduler.runNowReporting(job.id) }
+        #expect(launched.map(\.0) == [.terminal] && launched.map(\.1) == [.codex])
+
+        // The session service's host check, as crowd wires it.
+        service.sdkHostStatus = { Self.codexHost() }
+        launched = []
+        let launch = try await scheduler.runNowReporting(job.id)
+        #expect(launched.map(\.0) == [.sdk] && launched.map(\.1) == [.codex])
+        #expect(launch.runtime == .sdk)
+        #expect(f.runtime.sent.map(\.text).last == "Say one")
+    }
+
+    /// crow#1875: `JobRunner` makes an SDK run's session with the job agent
+    /// it was handed, in the jobs mode (`auto` while
+    /// `jobsAutoPermissionMode` is on, else `default`), never `dontAsk`.
+    @Test("an SDK job session is created on the agent it was handed, in the jobs mode")
+    func sdkJobSessionTakesTheAgentAndTheJobsMode() {
+        let job = JobConfig(
+            name: "codex job", workspace: "w", repo: "o/r", prompts: ["Say one", " ", "Say two"],
+            schedule: .interval(seconds: 86400), agentRuntime: .sdk)
+        for agent in [AgentKind.codex, .claudeCode] {
+            for (auto, mode) in [(true, "auto"), (false, "default")] {
+                let session = JobRunner.sdkSession(job, name: "job-x", agent: agent, jobsAutoPermissionMode: auto)
+                #expect(session.agentKind == agent && session.agentRuntime == .sdk && session.kind == .job)
+                #expect(session.agentPermissionMode == mode)
+                #expect(session.agentPermissionMode != "dontAsk" && session.agentPermissionMode != "bypassPermissions")
+                #expect(session.jobPrompts == SDKJobRunner.prompts(of: job))
+            }
+        }
+    }
+
     @Test("with the flag off the same job runs in a terminal")
     func schedulerFallsBackToTheTerminal() async throws {
         let f = try Fixture()
@@ -677,7 +772,7 @@ struct SDKJobRunnerTests {
         scheduler.sdkRuntimeProvider = { SDKRuntimeSettings(enabled: false) }
         scheduler.sdkJobs = f.runner()
         var launchedOn: [AgentRuntime] = []
-        scheduler.launchJob = { _, _, chosen in
+        scheduler.launchJob = { _, _, chosen, _ in
             launchedOn.append(chosen)
             return nil
         }

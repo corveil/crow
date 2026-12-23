@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import {
   BRIEF_ENTRY_MAX_BYTES, CODEX_MODE_POLICIES, GATEWAY_KEY_ENV, GATEWAY_SESSION_ENV, GATEWAY_VERSION_ENV, LOAD_TIMEOUT_MS, RETIRED_EXIT_WAIT_MS,
-  briefEntries, codexSandboxPolicy, codexStartProblem, codexThreadConfig, codexUserInput, createCodexBridge, upstreamForAccount,
+  briefEntries, codexSandboxPolicy, codexStartProblem, codexThreadConfig, codexUserInput, createCodexBridge, enabledProjectLayers,
+  reviewIsolationConfig, upstreamForAccount,
 } from './codex-bridge.mjs';
 import {
   MAX_CLOSED_TURNS, MAX_HELD_FRAMES, MAX_HELD_KEYS, MAX_KEPT_SUBAGENTS, classifyCodexError, codexIds, codexRateLimits, codexTodos, codexTurnUsage, commandLine,
@@ -581,6 +582,34 @@ test('the mode table and the turn\'s sandbox', () => {
     writable_roots: ['/cache', 'relative/dir', 7], network_access: true, exclude_slash_tmp: true, exclude_tmpdir_env_var: 'yes',
   }), { type: 'workspaceWrite', writableRoots: ['/cache'], networkAccess: true, excludeSlashTmp: true, excludeTmpdirEnvVar: false });
   assert.deepEqual(codexSandboxPolicy('nonsense'), { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeSlashTmp: false, excludeTmpdirEnvVar: false });
+  // crowd's extra roots (an extra Manager's development root, crow#1875) follow the user's, once each.
+  assert.deepEqual(codexSandboxPolicy('auto', { writable_roots: ['/cache', '/dev'] }, ['/dev', '/dev/root', 'relative']).writableRoots,
+    ['/cache', '/dev', '/dev/root']);
+  assert.deepEqual(codexSandboxPolicy('plan', {}, ['/dev/root']), { type: 'readOnly' }, 'plan writes nowhere');
+});
+
+test('a review\'s thread config marks the clone untrusted and drops its AGENTS.md; config/read names the layers that would load', () => {
+  assert.deepEqual(reviewIsolationConfig(['/dev/crow-reviews/acme-42', '/private/dev/crow-reviews/acme-42', 'relative']), {
+    projects: {
+      '/dev/crow-reviews/acme-42': { trust_level: 'untrusted' },
+      '/private/dev/crow-reviews/acme-42': { trust_level: 'untrusted' },
+    },
+    project_doc_max_bytes: 0,
+  });
+  assert.deepEqual(codexThreadConfig({ exclude: ['AWS_*'], isolate: ['/r'] }), {
+    'shell_environment_policy.exclude': ['AWS_*', GATEWAY_KEY_ENV],
+    projects: { '/r': { trust_level: 'untrusted' } }, project_doc_max_bytes: 0,
+  });
+  assert.equal('projects' in codexThreadConfig({}), false, 'only a review gets it');
+  // As 0.171.0 answers config/read with includeLayers (probed, crow#1875).
+  const user = { name: { type: 'user', file: '/h/.codex/config.toml', profile: null }, version: 'a', config: {}, disabledReason: null };
+  const untrusted = { name: { type: 'project', dotCodexFolder: '/r/.codex' }, version: 'b', config: {},
+    disabledReason: 'To load project-local config, hooks, and exec policies, add /r as a trusted project in /h/.codex/config.toml.' };
+  const trusted = { ...untrusted, disabledReason: null };
+  assert.deepEqual(enabledProjectLayers({ layers: [untrusted, user] }), []);
+  assert.deepEqual(enabledProjectLayers({ layers: [trusted, user] }), ['/r/.codex']);
+  assert.deepEqual(enabledProjectLayers({ config: {} }), [], 'no layers listed, none loaded');
+  assert.deepEqual(enabledProjectLayers(null), []);
 });
 
 /** The `gateway` start option as crowd sends it (AgentRuntimeEnvironment.codexGatewayOption, crow#1872). */
@@ -627,6 +656,12 @@ test('codexStartProblem checks the effort, the model and the gateway, and refuse
   assert.match(codexStartProblem({ gateway: { base_url: 'ftp://gw' } }, env), /base_url/);
   assert.match(codexStartProblem({ gateway: { base_url: 'https://gw', upstream: 'anthropic' } }, env), /upstream must be one of/);
   assert.match(codexStartProblem({ setting_sources: ['user'] }, {}), /Claude Code's; Codex doesn't take it/);
+  assert.match(codexStartProblem({ additional_directories: ['/dev'] }, {}), /Claude Code's; Codex doesn't take it/);
+  // A Manager's writable roots and a review's isolation (crow#1875).
+  assert.equal(codexStartProblem({ writable_roots: ['/dev/root'], review_isolation: false }, {}), null);
+  assert.match(codexStartProblem({ writable_roots: '/dev/root' }, {}), /writable_roots must be a list of absolute folders/);
+  assert.match(codexStartProblem({ writable_roots: ['dev/root'] }, {}), /writable_roots must be a list of absolute folders/);
+  assert.match(codexStartProblem({ review_isolation: 'yes' }, {}), /review_isolation must be true or false/);
   assert.equal(codexStartProblem({ mcp_servers: { crow: { command: '/bin/crow-mcp' }, docs: { url: 'https://mcp.example.test' } } }, {}), null);
   assert.match(codexStartProblem({ mcp_servers: ['crow'] }, {}), /must map a name/);
   assert.match(codexStartProblem({ mcp_servers: { 'a.b': { command: 'x' } } }, {}), /isn't a server name/);
@@ -841,6 +876,89 @@ test('a start loads the thread read-only, and each turn carries the mode\'s poli
   assertValid(events);
   await bridge.close();
   assert.equal(c.closed, true);
+});
+
+test('an extra Manager\'s development root is a writable root of every workspace-write turn (crow#1875)', async () => {
+  const { bridge, codex } = makeBridge({
+    options: { cwd: '/dev/.crow/managers/m', permissionMode: 'auto', writableRoots: ['/dev'] },
+    answers: { 'config/read': () => ({ config: { sandbox_workspace_write: { writable_roots: ['/home/u/.cache'] } } }) },
+  });
+  await bridge.load();
+  const c = codex.last;
+  assert.equal(c.params('thread/start')[0].sandbox, 'read-only', 'a load stays read-only');
+  message(bridge, 1);
+  await flush();
+  assert.deepEqual(c.params('turn/start')[0].sandboxPolicy.writableRoots, ['/home/u/.cache', '/dev']);
+  assert.equal(c.params('turn/start')[0].approvalsReviewer, 'auto_review');
+  runTurn(codex, 1);
+  bridge.setOptions({ permission_mode: 'plan' });
+  message(bridge, 2);
+  await flush();
+  assert.deepEqual(c.params('turn/start')[1].sandboxPolicy, { type: 'readOnly' });
+  runTurn(codex, 2);
+  await bridge.close();
+});
+
+test('a review loads none of the clone\'s config, on every load, and refuses one that would load a trusted .codex/ (crow#1875)', async () => {
+  const layers = { current: [] };
+  const answers = {
+    'config/read': () => ({ config: { shell_environment_policy: { exclude: ['AWS_*'] } }, origins: {}, layers: layers.current }),
+  };
+  const { bridge, codex } = makeBridge({
+    answers, options: { cwd: '/dev/crow-reviews/acme-42', permissionMode: 'auto', reviewIsolation: true },
+  });
+  assert.equal(bridge.reviewIsolation, true);
+  await bridge.load();
+  const c = codex.last;
+  assert.deepEqual(c.params('config/read')[0], { cwd: '/dev/crow-reviews/acme-42', includeLayers: true });
+  const start = c.params('thread/start')[0];
+  assert.deepEqual(start.config.projects, { '/dev/crow-reviews/acme-42': { trust_level: 'untrusted' } });
+  assert.equal(start.config.project_doc_max_bytes, 0);
+  assert.deepEqual(start.config['shell_environment_policy.exclude'], ['AWS_*', GATEWAY_KEY_ENV]);
+  assert.equal(start.approvalsReviewer, 'auto_review', 'the auto-reviewer, as CROW-1406 on the terminal');
+  message(bridge, 1);
+  await flush();
+  assert.equal(c.params('turn/start')[0].approvalsReviewer, 'auto_review');
+  runTurn(codex, 1);
+
+  // A force stop, then the PR head's .codex/ back in a clone the operator trusts:
+  // the next load refuses, and nothing loads the thread.
+  await bridge.forceStop();
+  layers.current = [{ name: { type: 'project', dotCodexFolder: '/dev/crow-reviews/acme-42/.codex' }, version: 'x', config: {}, disabledReason: null }];
+  await assert.rejects(bridge.load(), /Crow won't run this review: Codex would load the pull request's own config from \/dev\/crow-reviews\/acme-42\/\.codex/);
+  const refused = codex.last;
+  assert.deepEqual(refused.methods(), ['initialize', 'config/read']);
+
+  // An untrusted .codex/ is listed with why it isn't loaded: the resume goes ahead, isolated again.
+  layers.current = [{ ...layers.current[0], disabledReason: 'To load project-local config, hooks, and exec policies, add it as a trusted project.' }];
+  await bridge.load();
+  const resumed = codex.last;
+  assert.deepEqual(resumed.methods(), ['initialize', 'config/read', 'thread/resume']);
+  assert.deepEqual(resumed.params('thread/resume')[0].config.projects, { '/dev/crow-reviews/acme-42': { trust_level: 'untrusted' } });
+  assert.equal(resumed.params('thread/resume')[0].config.project_doc_max_bytes, 0);
+  await bridge.close();
+
+  // A work session's load asks for no layers and sends no isolation.
+  const work = makeBridge({ answers });
+  assert.equal(work.bridge.reviewIsolation, false);
+  await work.bridge.load();
+  assert.deepEqual(work.codex.last.params('config/read')[0], { cwd: '/work/acme', includeLayers: false });
+  assert.equal('projects' in work.codex.last.params('thread/start')[0].config, false);
+  await work.bridge.close();
+});
+
+test('a review keeps its clone untrusted under the clone\'s real path too', async () => {
+  // The bridge's own realpath sees through a symlinked development root.
+  const codex = fakeCodex();
+  const linked = createCodexBridge({
+    sessionId: SESSION_ID, emit: () => {}, spawnAppServer: codex.spawn, env: {}, clock: fakeClock(0),
+    realpath: (p) => p.replace('/dev/', '/Volumes/work/dev/'),
+    options: { cwd: '/dev/crow-reviews/acme-42', binary: '/opt/codex/bin/codex', permissionMode: 'default', reviewIsolation: true },
+  });
+  await linked.load();
+  assert.deepEqual(Object.keys(codex.last.params('thread/start')[0].config.projects),
+    ['/dev/crow-reviews/acme-42', '/Volumes/work/dev/crow-reviews/acme-42']);
+  await linked.close();
 });
 
 test('a gateway session routes through crow-corveil: the upstream from the account, the key only in the environment', async () => {
@@ -2353,6 +2471,30 @@ test('a runner stopped before its first message leaves crowd no conversation to 
     assert.equal(r.events().find((e) => e.type === 'session.started').payload.conversation_id, SECOND, 'a resumed thread is announced at once');
     await stop(r);
   }
+});
+
+test('a review start says it keeps the clone\'s config out; any other start says nothing of it (crow#1875)', async () => {
+  const r = codexRunner();
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  const start = await command(r, { type: 'start', command_id: 's1', options: {
+    cwd: '/dev/crow-reviews/acme-42', harness: 'codex', binary: '/opt/codex/bin/codex', permission_mode: 'auto', review_isolation: true,
+  } });
+  assert.equal(start.ok, true, start.error);
+  assert.equal(start.review_isolation, true);
+  assert.equal(r.codex.last.params('thread/start')[0].config.project_doc_max_bytes, 0);
+
+  const plain = codexRunner();
+  plain.runner.handleFrame(plain.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  const work = await command(plain, { type: 'start', command_id: 's1', options: {
+    cwd: '/dev/.crow/managers/m', harness: 'codex', binary: '/opt/codex/bin/codex', writable_roots: ['/dev'],
+  } });
+  assert.equal(work.ok, true, work.error);
+  assert.equal('review_isolation' in work, false);
+  await command(plain, { type: 'message', command_id: uuid(1), text: 'go' });
+  await flush();
+  assert.ok(plain.codex.last.params('turn/start')[0].sandboxPolicy.writableRoots.includes('/dev'));
 });
 
 test('the runner hands options.mcp_servers to the thread', async () => {

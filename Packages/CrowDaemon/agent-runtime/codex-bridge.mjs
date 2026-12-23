@@ -19,6 +19,16 @@
 //   sandbox), with the user's own `[sandbox_workspace_write]` settings in a
 //   `workspaceWrite` policy, an explicit model and effort, and Crow's brief as
 //   `additionalContext` when it is new or has changed.
+// - A Manager's extra folders (`options.writableRoots`, crowd's
+//   `writable_roots`: an extra Manager's development root, crow#1875) join
+//   the turn's `workspaceWrite` roots, Codex's form of Claude's `--add-dir`.
+// - A review (`options.reviewIsolation`, crowd's `review_isolation`,
+//   crow#1875) loads none of the clone's own config: the thread's `config`
+//   marks the clone untrusted, so Codex loads no project `.codex/` layer, no
+//   project hooks and no exec policies, even in a clone the operator once
+//   trusted, and sets `project_doc_max_bytes = 0`, so the PR's `AGENTS.md`
+//   never reaches the model. Every load first asks `config/read` for the
+//   clone's layers and refuses one that would load a project layer anyway.
 //
 // What Codex asks (crow#1871): every server request it waits on, an
 // approval, a permission, an MCP elicitation or a question, opens a live
@@ -40,6 +50,7 @@
 // its process group on purpose: the turn ends interrupted, and the next
 // message starts a new app-server that resumes the thread.
 
+import { realpathSync } from 'node:fs';
 import { INTERRUPT_TIMEOUT_MS, attachmentContent, parseMessageContent, stripInheritedSession } from './bridge.mjs';
 import { CodexRpcError, KILL_GRACE_MS, RPC_ERRORS } from './codex-app-server.mjs';
 import { createCodexTranslator } from './codex-events.mjs';
@@ -100,6 +111,8 @@ const MCP_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /** An HTTP header's name (a gateway's `env_http_headers`). */
 const HEADER_NAME_RE = /^[A-Za-z0-9-]{1,64}$/;
+/** How many extra writable roots a start may name: crowd sends one (an extra Manager's development root). */
+const MAX_WRITABLE_ROOTS = 16;
 
 const realClock = {
   now: () => Date.now(),
@@ -109,6 +122,9 @@ const realClock = {
 
 function isRecord(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
 function isAbsolutePath(p) { return typeof p === 'string' && p.startsWith('/'); }
+function defaultRealpath(p) {
+  try { return realpathSync(p); } catch { return p; }
+}
 
 /**
  * What is wrong with a Codex `start`'s own options, or null: the effort's
@@ -157,24 +173,71 @@ export function codexStartProblem(o, env = process.env) {
       }
     }
   }
+  if (o.writable_roots != null) {
+    const roots = o.writable_roots;
+    if (!Array.isArray(roots) || roots.length > MAX_WRITABLE_ROOTS || !roots.every(isAbsolutePath)) {
+      return 'options.writable_roots must be a list of absolute folders';
+    }
+  }
+  if (o.review_isolation != null && typeof o.review_isolation !== 'boolean') {
+    return 'options.review_isolation must be true or false';
+  }
   for (const key of ['setting_sources', 'settings', 'additional_directories', 'chrome', 'import_history', 'prompt_suggestions']) {
     if (o[key] != null) return `options.${key} is Claude Code's; Codex doesn't take it`;
   }
   return null;
 }
 
-/** The turn's sandbox for `mode`: a `workspaceWrite` one carries the user's `[sandbox_workspace_write]`. */
-export function codexSandboxPolicy(mode, workspaceWrite = {}) {
+/**
+ * The turn's sandbox for `mode`: a `workspaceWrite` one carries the user's
+ * `[sandbox_workspace_write]`, with crowd's `extraRoots` (a Manager's
+ * development root, crow#1875) after the user's own. A `readOnly` one has
+ * no roots to add.
+ */
+export function codexSandboxPolicy(mode, workspaceWrite = {}, extraRoots = []) {
   const row = CODEX_MODE_POLICIES[mode] || CODEX_MODE_POLICIES.default;
   if (row.sandbox === 'readOnly') return { type: 'readOnly' };
   const w = isRecord(workspaceWrite) ? workspaceWrite : {};
+  const roots = Array.isArray(w.writable_roots) ? w.writable_roots.filter(isAbsolutePath) : [];
+  for (const root of Array.isArray(extraRoots) ? extraRoots : []) {
+    if (isAbsolutePath(root) && !roots.includes(root)) roots.push(root);
+  }
   return {
     type: 'workspaceWrite',
-    writableRoots: Array.isArray(w.writable_roots) ? w.writable_roots.filter(isAbsolutePath) : [],
+    writableRoots: roots,
     networkAccess: w.network_access === true,
     excludeSlashTmp: w.exclude_slash_tmp === true,
     excludeTmpdirEnvVar: w.exclude_tmpdir_env_var === true,
   };
+}
+
+/**
+ * What a review's thread `config` adds (crow#1875): the clone, under each
+ * name Codex may know it by (`folders`: the cwd and its real path), marked
+ * untrusted, so Codex loads none of its project `.codex/` (config, hooks,
+ * exec policies) even when the operator's config.toml trusts it; and no
+ * project docs, so the PR's `AGENTS.md` isn't the reviewer's instructions.
+ * Probed on 0.171.0: a trusted clone's `.codex/config.toml` model and
+ * developer instructions didn't apply, its hooks didn't run, and the PR's
+ * `AGENTS.md` didn't reach the model; `$CODEX_HOME/AGENTS.md` still did.
+ */
+export function reviewIsolationConfig(folders) {
+  const projects = {};
+  for (const folder of folders) {
+    if (isAbsolutePath(folder)) projects[folder] = { trust_level: 'untrusted' };
+  }
+  return { projects, project_doc_max_bytes: 0 };
+}
+
+/**
+ * The project layers `config/read` (with `includeLayers`) says Codex would
+ * load for the cwd: a `project` layer with no `disabledReason`. Codex lists
+ * an untrusted folder's `.codex/` with the reason it isn't loaded.
+ */
+export function enabledProjectLayers(read) {
+  const layers = isRecord(read) && Array.isArray(read.layers) ? read.layers : [];
+  return layers.filter((l) => isRecord(l) && isRecord(l.name) && l.name.type === 'project' && !l.disabledReason)
+    .map((l) => (typeof l.name.dotCodexFolder === 'string' ? l.name.dotCodexFolder : '.codex'));
 }
 
 /** `account/read`'s answer as the gateway's upstream, for `auto` (ADR 0042, decision 3). */
@@ -194,7 +257,7 @@ export function upstreamForAccount(answer) {
  * environment. The user's own MCP servers load from config.toml, as in a
  * terminal session (ADR 0042): Crow offers Codex none of its own yet.
  */
-export function codexThreadConfig({ gateway = null, upstream = null, exclude = [], excludeEnv = [], mcpServers = null } = {}) {
+export function codexThreadConfig({ gateway = null, upstream = null, exclude = [], excludeEnv = [], mcpServers = null, isolate = null } = {}) {
   const list = (Array.isArray(exclude) ? exclude : []).filter((v) => typeof v === 'string' && v);
   for (const name of [...(Array.isArray(excludeEnv) ? excludeEnv : []), GATEWAY_KEY_ENV]) {
     if (typeof name === 'string' && name && !list.includes(name)) list.push(name);
@@ -205,6 +268,7 @@ export function codexThreadConfig({ gateway = null, upstream = null, exclude = [
       if (isRecord(server)) config[`mcp_servers.${name}`] = server;
     }
   }
+  if (Array.isArray(isolate)) Object.assign(config, reviewIsolationConfig(isolate));
   if (gateway) {
     config.model_provider = GATEWAY_PROVIDER;
     config[`model_providers.${GATEWAY_PROVIDER}`] = {
@@ -273,7 +337,8 @@ export function codexUserInput(blocks) {
  * @param {object} deps
  * @param {string}   deps.sessionId
  * @param {Function} deps.emit            One contract envelope per event.
- * @param {object}   deps.options         `{cwd, binary, resume, permissionMode, model, effort, gateway, excludeEnv, mcpServers}`.
+ * @param {object}   deps.options         `{cwd, binary, resume, permissionMode, model, effort, gateway, excludeEnv, mcpServers,
+ *                                         writableRoots, reviewIsolation}`.
  * @param {Function} deps.spawnAppServer  codex-app-server.mjs `spawnCodexAppServer`.
  * @param {object}   [deps.env]           The runner's environment: the app-server's, less what names another session.
  * @param {Function} [deps.onFatal]       `(message) => void`: the app-server died on its own.
@@ -281,6 +346,7 @@ export function codexUserInput(blocks) {
  * @param {object}   [deps.clock]
  * @param {Function} [deps.log]
  * @param {object}   [deps.files]         attachmentContent's file access, for tests.
+ * @param {Function} [deps.realpath]      The cwd's real path, for a review's untrusted entry (fs.realpathSync).
  * @param {object}   [deps.limits]        The translator's caps.
  * @param {number}   [deps.loadTimeoutMs]
  * @param {number}   [deps.interruptTimeoutMs]  How long an interrupted turn may run on before `interrupt_unresponsive`.
@@ -289,10 +355,14 @@ export function createCodexBridge(deps) {
   const {
     sessionId, emit, options, spawnAppServer, env = process.env, onFatal = () => {}, crowVersion = null,
     clock = realClock, log = () => {}, files = undefined, limits = undefined, loadTimeoutMs = LOAD_TIMEOUT_MS,
-    interruptTimeoutMs = INTERRUPT_TIMEOUT_MS,
+    interruptTimeoutMs = INTERRUPT_TIMEOUT_MS, realpath = defaultRealpath,
   } = deps;
   const cwd = options.cwd;
   const gateway = options.gateway || null;
+  const writableRoots = Array.isArray(options.writableRoots) ? options.writableRoots.filter(isAbsolutePath) : [];
+  /** A review's clone, under each name Codex may know it by: marked untrusted on every load (crow#1875). */
+  const reviewIsolation = options.reviewIsolation === true;
+  const isolatedFolders = reviewIsolation ? [...new Set([cwd, realpath(cwd)].filter(isAbsolutePath))] : null;
 
   /** The live app-server's client, or null between a force stop and the next message. */
   let client = null;
@@ -387,7 +457,9 @@ export function createCodexBridge(deps) {
   }
 
   function threadConfig() {
-    return codexThreadConfig({ gateway, upstream, exclude, excludeEnv: options.excludeEnv, mcpServers: options.mcpServers });
+    return codexThreadConfig({
+      gateway, upstream, exclude, excludeEnv: options.excludeEnv, mcpServers: options.mcpServers, isolate: isolatedFolders,
+    });
   }
 
   function policy() {
@@ -455,7 +527,17 @@ export function createCodexBridge(deps) {
     try {
       const init = await step(c.initialize({ clientInfo: { name: 'crow', title: 'Crow', version: crowVersion || '0.0.0' } }));
       harnessVersion = init.codexVersion || null;
-      const read = await step(c.request('config/read', { cwd, includeLayers: false }, { timeoutMs: left() }));
+      const read = await step(c.request('config/read', { cwd, includeLayers: reviewIsolation }, { timeoutMs: left() }));
+      if (reviewIsolation) {
+        // The thread's config keeps a project layer out (reviewIsolationConfig);
+        // one Codex would load anyway means a clone the operator trusted holds a
+        // `.codex/` again, so fail closed rather than trust the override alone.
+        const loaded = enabledProjectLayers(read);
+        if (loaded.length) {
+          throw new Error(`Crow won't run this review: Codex would load the pull request's own config from ${loaded.join(', ')}, `
+            + `because your Codex config trusts ${cwd}. Remove that folder's [projects] entry from config.toml, or move the review to a terminal.`);
+        }
+      }
       const config = isRecord(read) && isRecord(read.config) ? read.config : {};
       defaults.model = typeof config.model === 'string' && config.model ? config.model : null;
       defaults.effort = typeof config.model_reasoning_effort === 'string' && config.model_reasoning_effort ? config.model_reasoning_effort : null;
@@ -689,7 +771,7 @@ export function createCodexBridge(deps) {
       input: message.input,
       approvalPolicy: row.approvalPolicy,
       approvalsReviewer: row.approvalsReviewer,
-      sandboxPolicy: codexSandboxPolicy(mode, workspaceWrite),
+      sandboxPolicy: codexSandboxPolicy(mode, workspaceWrite, writableRoots),
     };
     if (model || fallback.model) params.model = model || fallback.model;
     if (effort || fallback.effort) params.effort = effort || fallback.effort;
@@ -1140,6 +1222,8 @@ export function createCodexBridge(deps) {
     get model() { return model; },
     get effort() { return effort; },
     get permissionMode() { return mode; },
+    /** Whether every load keeps the clone's own config out (a review, crow#1875): the start reports it to crowd. */
+    get reviewIsolation() { return reviewIsolation; },
     get harnessVersion() { return harnessVersion; },
     get running() { return !!client; },
   };

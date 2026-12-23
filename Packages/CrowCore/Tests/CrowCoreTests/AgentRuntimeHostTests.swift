@@ -220,3 +220,106 @@ struct AgentRuntimeHostTests {
         #expect(missing.problems(for: .codex) == ["bundle missing"])
     }
 }
+
+/// Codex's sign-in and usage (crow#1875): the bundle runner's
+/// `--codex-account` answer, parsed, and the ledger of plan windows that
+/// answer and every Codex session's rate-limit updates feed. The answers are
+/// hand-written: no test signs a Codex in.
+@Suite("CodexAccountStatus")
+struct CodexAccountStatusTests {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    @Test("The probe's last codex_account line is read; a ChatGPT sign-in carries its plan windows")
+    func signedIn() throws {
+        let out = """
+            (node:1) ExperimentalWarning: something Node printed first
+            {"type":"other","ok":true,"state":"signed_out"}
+            {"type":"codex_account","ok":true,"codex_version":"0.171.0","state":"signed_in","method":"chatgpt","plan_type":"plus","requires_openai_auth":true,"usage":{"rate_limits":[{"window":"five_hour","status":"allowed","used_percent":12.5,"resets_at":"2026-12-22T15:00:00Z"}],"rate_limits_available":true},"problem":null}
+
+            """
+        let account = CodexAccountStatus(probeOutput: out, checkedAt: now)
+        #expect(account.state == .signedIn && account.method == "chatgpt" && account.planType == "plus")
+        #expect(account.hasPlanWindows)
+        #expect(account.rateLimits == [
+            AgentRuntimeRateLimit(window: "five_hour", status: .allowed, usedPercent: 12.5, resetsAt: "2026-12-22T15:00:00Z"),
+        ])
+        #expect(account.warning == nil && account.problem == nil)
+        #expect(account.checkedAt == now)
+    }
+
+    @Test("Signed out says to run codex login; an API key or a provider that needs none has no plan windows")
+    func signedOutAndNoPlan() {
+        let out = #"{"type":"codex_account","ok":true,"state":"signed_out","method":null,"plan_type":null,"usage":null,"problem":null}"#
+        let signedOut = CodexAccountStatus(probeOutput: out, checkedAt: now)
+        #expect(signedOut.state == .signedOut && !signedOut.hasPlanWindows)
+        #expect(signedOut.warning == CodexAccountStatus.signedOutWarning)
+        #expect(CodexAccountStatus.signedOutWarning.contains("run `codex login`"))
+        #expect(CodexAccountStatus.signedOutWarning.contains("doesn't sign Codex in or read its credentials"))
+
+        let key = CodexAccountStatus(
+            probeOutput: #"{"type":"codex_account","ok":true,"state":"signed_in","method":"apiKey","usage":{"rate_limits":[]}}"#,
+            checkedAt: now)
+        #expect(key.state == .signedIn && !key.hasPlanWindows && key.rateLimits == nil && key.warning == nil)
+        let none = CodexAccountStatus(
+            probeOutput: #"{"type":"codex_account","ok":true,"state":"not_required"}"#, checkedAt: now)
+        #expect(none.state == .notRequired && none.warning == nil)
+    }
+
+    @Test("A refused probe, garbage, nothing or an unknown state is a problem and a warning, not a state")
+    func failures() {
+        let cases: [(String, String)] = [
+            (#"{"type":"codex_account","ok":false,"state":null,"problem":"Codex's app-server didn't answer account/read in 20 s."}"#,
+             "didn't answer account/read"),
+            (#"{"type":"codex_account","ok":true,"state":"half_signed_in"}"#, "Codex didn't say."),
+            ("", "didn't answer"),
+            ("node: bad option: --codex-account\n", "didn't answer"),
+            ("{not json", "didn't answer"),
+        ]
+        for (out, expected) in cases {
+            let account = CodexAccountStatus(probeOutput: out, checkedAt: now)
+            #expect(account.state == nil, "\(out)")
+            #expect(account.problem?.contains(expected) == true, "\(account.problem ?? "nil")")
+            #expect(account.warning?.hasPrefix("Crow couldn't ask Codex whether it's signed in: ") == true)
+        }
+    }
+
+    @Test("Status warns of a sign-out only for a Codex it can start, and a sign-out never blocks readiness")
+    func statusWarnings() {
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        let bundle = AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude", "codex"])
+        let signedOut = CodexAccountStatus(state: .signedOut, checkedAt: now)
+        let status = AgentRuntimeStatus(bundle: bundle, node: ok, claude: ok, codex: ok, codexAccount: signedOut)
+        #expect(status.ready && status.ready(for: .codex))
+        #expect(status.warnings == [CodexAccountStatus.signedOutWarning])
+        #expect(status.problems(for: .codex).isEmpty)
+
+        // A runner that can't start Codex: its reason, not the sign-in.
+        let claudeOnly = AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude"]),
+            node: ok, claude: ok, codex: ok, codexAccount: signedOut)
+        #expect(!claudeOnly.warnings.contains(CodexAccountStatus.signedOutWarning))
+    }
+
+    @Test("The ledger keeps each window's newest reading, never rolls one back, and lists five_hour and seven_day first")
+    func ledger() {
+        let ledger = CodexUsageLedger()
+        let t0 = now
+        let t1 = now.addingTimeInterval(60)
+        ledger.record([
+            AgentRuntimeRateLimit(window: "seven_day", status: .allowed, usedPercent: 30),
+            AgentRuntimeRateLimit(window: "five_hour", status: .allowed, usedPercent: 10),
+            AgentRuntimeRateLimit(window: "gpt-5-codex:primary", status: .allowed, usedPercent: 1),
+        ], at: t0)
+        // Sparse: an update that names only five_hour leaves seven_day as it was.
+        ledger.record([AgentRuntimeRateLimit(window: "five_hour", status: .rejected, usedPercent: 100)], at: t1)
+        // A late reading from before never rolls five_hour back.
+        ledger.record([AgentRuntimeRateLimit(window: "five_hour", status: .allowed, usedPercent: 5)], at: t0)
+        let readings = ledger.snapshot()
+        #expect(readings.map(\.limit.window) == ["five_hour", "seven_day", "gpt-5-codex:primary"])
+        #expect(readings[0].limit.usedPercent == 100 && readings[0].limit.status == .rejected)
+        #expect(readings[0].observedAt == t1)
+        #expect(readings[1].limit.usedPercent == 30 && readings[1].observedAt == t0)
+        ledger.clear()
+        #expect(ledger.snapshot().isEmpty)
+    }
+}

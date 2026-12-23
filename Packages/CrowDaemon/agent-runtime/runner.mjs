@@ -17,6 +17,10 @@
 // smoke test that the bundled file starts, and its list of the harnesses this
 // build starts (`harnesses`, crow#1872).
 //
+// `node runner.mjs --codex-account <codex>` prints one line and exits 0:
+// Codex's sign-in and usage, from a `codex app-server` of its own
+// (codex-account.mjs, crow#1875). crowd's host check runs it.
+//
 // A harness's SDK is loaded when crowd's `start` names that harness, never
 // before (crow#1868): the Agent SDK is Claude's, and a runner that runs
 // another harness, or is only asked `--check`, never loads it.
@@ -68,6 +72,7 @@ const { values: args } = parseArgs({
     socket: { type: 'string' },
     record: { type: 'string' },
     check: { type: 'boolean' },
+    'codex-account': { type: 'string' },
   },
 });
 
@@ -101,6 +106,18 @@ if (args.check) {
     type: 'hello', role: 'runner', protocol: PROTOCOL_VERSION, runner_protocol: RUNNER_PROTOCOL_VERSION,
     sdk_version: sdkVersion(), node_version: process.version, harnesses: Object.keys(harnesses),
   }) + '\n');
+  process.exit(0);
+}
+
+if (args['codex-account'] != null) {
+  const [{ probeCodexAccount }, { spawnCodexAppServer }] = await Promise.all([
+    import('./codex-account.mjs'), import('./codex-app-server.mjs'),
+  ]);
+  const answer = await probeCodexAccount({
+    codexPath: args['codex-account'], spawnAppServer: spawnCodexAppServer, env: process.env,
+    cwd: process.env.HOME || '/', crowVersion: sdkVersion(),
+  });
+  await new Promise((resolve) => process.stdout.write(JSON.stringify(answer) + '\n', resolve));
   process.exit(0);
 }
 

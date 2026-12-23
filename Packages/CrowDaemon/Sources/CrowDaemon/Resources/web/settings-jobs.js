@@ -59,7 +59,7 @@
     };
     return S.field('Runtime', sel,
       'Agent SDK runs each prompt as one turn, the next sent once the last one finished, and opens the run in the SDK view. '
-        + 'Claude Code only: with another agent the run uses a terminal. CLI: crow job edit --runtime terminal|sdk|default.');
+        + 'Claude Code and Codex only (Codex where the host check says it starts): with another agent the run uses a terminal. CLI: crow job edit --runtime terminal|sdk|default.');
   }
 
   // Manager sessions from the sidebar's list (sidebar.js), for the picker.

@@ -263,6 +263,88 @@ struct ReviewSDKLaunchTests {
         }
     }
 
+    // MARK: - A Codex review (crow#1875)
+
+    /// A Codex review's runner keeps the clone's config out with its own
+    /// option, `review_isolation`, which the supervisor requires. Claude
+    /// Code's settings sources and flag settings are no part of it.
+    @Test func aCodexReviewRunnerKeepsTheClonesConfigOut() throws {
+        let review = AgentRuntimeEnvironment.codexStartOptions(gateway: nil, review: true)
+        #expect(review[ReviewSDKLaunch.codexIsolationOption] == .bool(true))
+        #expect(ReviewSDKLaunch.codexIsolationOption == "review_isolation")
+        #expect(review["exclude_env"] == .array([.string("CROW_CORVEIL_GATEWAY_KEY")]))
+        for key in ["setting_sources", "settings", "chrome"] { #expect(review[key] == nil, "\(key)") }
+        // A routed gateway changes the route, never the isolation.
+        let routed = WorkspaceGateway(
+            baseURL: "https://corveil.io", customHeaders: ["x-citadel-api-key": "sk-citadel-TESTTESTTEST"],
+            codexUpstream: .openaiAPI)
+        let withGateway = AgentRuntimeEnvironment.codexStartOptions(gateway: routed, review: true)
+        #expect(withGateway[ReviewSDKLaunch.codexIsolationOption] == .bool(true) && withGateway["gateway"] != nil)
+        let text = String(decoding: try JSONEncoder().encode(JSONValue.object(withGateway)), as: UTF8.self)
+        #expect(!text.contains("TESTTESTTEST"))
+        // Any other Codex session asks for none.
+        #expect(AgentRuntimeEnvironment.codexStartOptions(gateway: nil)[ReviewSDKLaunch.codexIsolationOption] == nil)
+    }
+
+    /// `codex app-server` passes its environment to every command it runs,
+    /// so a Codex review's runner gets none of Claude's gateway variables:
+    /// they would hand the key to the PR's code. Nothing is resolved for it.
+    @Test func aCodexReviewRunnerGetsNoneOfClaudesGateway() throws {
+        let f = try Self.fixture()
+        defer { f.cleanUp() }
+        var codex = f.session
+        codex.agentKind = .codex
+        f.appState.sessions = [codex]
+        var env: [String: String] = [
+            "PATH": "/bin", "ANTHROPIC_BASE_URL": "https://gw.example.test",
+            "ANTHROPIC_CUSTOM_HEADERS": "Authorization: Bearer sk-citadel-TESTTESTTEST",
+            "CLAUDE_CODE_AUTO_MODE_SERVER": "1", "CLAUDE_ENV_FILE": f.service.toolEnvScriptPath,
+        ]
+        f.service.applyReviewRunnerGateway(&env, sessionID: codex.id)
+        #expect(env == ["PATH": "/bin"])
+        // A Codex work session's environment is left to its own builder.
+        var work = codex
+        work.kind = .work
+        f.appState.sessions = [work]
+        var untouched = ["ANTHROPIC_BASE_URL": "https://x"]
+        f.service.applyReviewRunnerGateway(&untouched, sessionID: work.id)
+        #expect(untouched == ["ANTHROPIC_BASE_URL": "https://x"])
+    }
+
+    /// A host check whose Node, Claude Code and runner pass; `codex` as given.
+    static func codexHost(
+        codex: AgentRuntimeComponentStatus = AgentRuntimeComponentStatus(found: true, version: "0.171.0", ok: true)
+    ) -> AgentRuntimeStatus {
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        return AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude", "codex"]),
+            node: ok, claude: ok, codex: codex)
+    }
+
+    /// A Codex review takes the SDK (its default or an explicit `sdk`) only on
+    /// a host whose check says Codex starts there; otherwise the default
+    /// keeps it in a terminal and an explicit `sdk` is refused with why.
+    @Test func aCodexReviewTakesTheSDKOnlyWhereCodexStarts() throws {
+        let on = SDKRuntimeSettings(enabled: true, byKind: ["review": .sdk])
+        let host = Self.codexHost()
+        #expect(try ReviewSessionController.reviewRuntime(requested: nil, agent: .codex, settings: on, host: host) == .sdk)
+        #expect(try ReviewSessionController.reviewRuntime(requested: .sdk, agent: .codex, settings: on, host: host) == .sdk)
+        #expect(try ReviewSessionController.reviewRuntime(requested: nil, agent: .codex, settings: on) == .terminal)
+        #expect(throws: SDKRuntimeSettings.Refusal.hostCantStart(.codex, problems: [])) {
+            try ReviewSessionController.reviewRuntime(requested: .sdk, agent: .codex, settings: on)
+        }
+        #expect(try ReviewSessionController.reviewRuntime(
+            requested: .terminal, agent: .codex, settings: on, host: host) == .terminal)
+
+        // The session service's form reads the host check crowd wired in.
+        let f = try Self.fixture()
+        defer { f.cleanUp() }
+        f.appState.agentsByKind = [SessionKind.review.rawValue: .codex]
+        #expect(try f.service.reviewRuntime(requested: nil, settings: on) == .terminal)
+        f.service.sdkHostStatus = { host }
+        #expect(try f.service.reviewRuntime(requested: nil, settings: on) == .sdk)
+    }
+
     // MARK: - Flip back (D6)
 
     /// What `crow set-runtime terminal` does to a review's clone before the

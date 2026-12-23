@@ -208,6 +208,13 @@ public final class SessionService {
     /// A runtime switch stops and starts SDK runners through it (crow#1624).
     /// Nil in the app and in tests that don't switch runtimes.
     public var agentRuntime: (any AgentRuntimeControl)?
+    /// This host's last SDK runtime check (`crow agents runtime-status`,
+    /// crow#1615), read without running one. A new Codex Manager, job or
+    /// review takes the SDK only when it says Codex can start here
+    /// (`SDKRuntimeSettings.newSessionRuntime`'s `host`, crow#1875): Codex
+    /// can't move back to a terminal yet (crow#1874). crowd sets it; nil (no
+    /// check has run, the app, tests) keeps them in a terminal.
+    public var sdkHostStatus: @MainActor () -> AgentRuntimeStatus? = { nil }
     /// crowd's SDK message queue (crow#1631), set with ``agentRuntime``: the
     /// RPCs and the supervisor's turn-ended callback share it. Nil in the app
     /// and in tests that don't queue.

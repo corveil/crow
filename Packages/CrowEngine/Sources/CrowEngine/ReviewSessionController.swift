@@ -55,7 +55,8 @@ final class ReviewSessionController {
     ///
     /// `runtime` is the runtime the caller asked for (`crow start-review
     /// --runtime`, crow#1635); nil takes `sdkRuntime.byKind.review`. A review
-    /// runs on the SDK only when the flag is on and its agent is Claude Code.
+    /// runs on the SDK only when the flag is on and its agent is Claude Code,
+    /// or Codex on a host that can start it (crow#1875).
     /// An explicit `sdk` it can't use creates nothing (the RPCs refuse it
     /// first, with the reason: `SessionService.reviewRuntime(requested:settings:)`).
     ///
@@ -130,7 +131,7 @@ final class ReviewSessionController {
         do {
             runtime = try Self.reviewRuntime(
                 requested: requestedRuntime, agent: reviewAgentKind,
-                settings: config?.sdkRuntime ?? SDKRuntimeSettings())
+                settings: config?.sdkRuntime ?? SDKRuntimeSettings(), host: self.owner.sdkHostStatus())
         } catch {
             return fail(error.localizedDescription)
         }

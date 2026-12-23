@@ -13,8 +13,9 @@
 //     hello      {protocol, crowd_version, ack_through}   first, on every connection
 //     start      {command_id, options:{cwd, harness?, binary?, claude?, resume?, permission_mode?,
 //                 model?, effort?, setting_sources?, settings?, additional_directories?, chrome?,
-//                 import_history?, prompt_suggestions?, gateway?, exclude_env?, mcp_servers?}}
-//                → result {harness, setting_sources} (Claude), {harness} (Codex)
+//                 import_history?, prompt_suggestions?, gateway?, exclude_env?, mcp_servers?,
+//                 writable_roots?, review_isolation?}}
+//                → result {harness, setting_sources} (Claude), {harness, review_isolation?} (Codex)
 //                (harness: one the welcome lists, `claude` when absent; binary: the
 //                harness's executable. `claude` is the older name for a Claude start's
 //                binary and is still read; crow#1868. Only the harness started is loaded:
@@ -28,8 +29,13 @@
 //                thread's shell_environment_policy.exclude, as the key always does. The
 //                Claude-only options are refused. mcp_servers {name: {command, args?, env?}
 //                | {url, …}} go in as the thread's `mcp_servers.<name>`, beside the user's
-//                own from config.toml; Claude refuses those three. The start answers once
-//                Codex has loaded the thread, so one that can't start or resume fails it.)
+//                own from config.toml; Claude refuses those three. writable_roots [absolute
+//                folders] join each workspace-write turn's roots (an extra Manager's
+//                development root, crow#1875). review_isolation: true loads none of the
+//                clone's own config (its `.codex/`, hooks, AGENTS.md) on every load, and
+//                the result says review_isolation: true, so crowd can tell a runner that
+//                applies it from an older one. The start answers once Codex has loaded
+//                the thread, so one that can't start or resume fails it.)
 //                (prompt_suggestions: false turns off the suggested next message,
 //                on when absent; crow#1734)
 //                (import_history with resume: the conversation's earlier turns, read
@@ -617,6 +623,8 @@ export function createRunner(deps) {
     if (o.gateway != null) return fail(`options.gateway is Codex's; ${harness} takes its gateway from its settings`);
     if (o.mcp_servers != null) return fail(`options.mcp_servers is Codex's; ${harness} takes its MCP servers from its settings`);
     if (o.exclude_env != null) return fail(`options.exclude_env is Codex's; ${harness} doesn't take it`);
+    if (o.writable_roots != null) return fail(`options.writable_roots is Codex's; ${harness} takes options.additional_directories`);
+    if (o.review_isolation != null) return fail(`options.review_isolation is Codex's; ${harness} takes options.setting_sources`);
     // Claude in Chrome: crowd's choice when it makes one (a review is always
     // off), else what the operator's terminal `claude` does, the global
     // config's "Enabled by default".
@@ -670,6 +678,7 @@ export function createRunner(deps) {
         permissionMode: o.permission_mode || 'default',
         model: typeof o.model === 'string' && o.model ? o.model : null, effort: o.effort || null,
         gateway: o.gateway || null, excludeEnv: o.exclude_env || [], mcpServers: o.mcp_servers || null,
+        writableRoots: o.writable_roots || [], reviewIsolation: o.review_isolation === true,
       },
       onFatal: (why) => crashed(name, why),
     });
@@ -690,8 +699,10 @@ export function createRunner(deps) {
     reportedMode = b.permissionMode;
     if (o.resume) sdkSessionId = o.resume;
     log(`started ${harness} in ${o.cwd} (${b.permissionMode}${o.resume ? ', resuming ' + o.resume : ''}`
-      + `${o.gateway ? ', through the gateway' : ''})`);
-    return ok({ harness });
+      + `${o.gateway ? ', through the gateway' : ''}${b.reviewIsolation ? ', clone config kept out' : ''})`);
+    // A review's isolation, as applied, so crowd can tell a runner that keeps
+    // the clone's config out from an older one that would load it (crow#1875).
+    return ok(b.reviewIsolation ? { harness, review_isolation: true } : { harness });
   }
 
   /**

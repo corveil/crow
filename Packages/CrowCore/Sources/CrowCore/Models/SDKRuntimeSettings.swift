@@ -42,13 +42,14 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     public static let supportedKindsDescription = "work sessions, reviews, scheduled jobs and Managers"
 
     /// The agents that may run on the SDK, each with the session kinds it
-    /// runs there (crow#1872). Claude Code runs every supported kind. Codex
-    /// runs work sessions only: its Managers, jobs and reviews join in
-    /// crow#1875. A kind missing here keeps that agent in a terminal, even
-    /// when a hand-edited config names the SDK for it.
+    /// runs there (crow#1872). Both run every supported kind: Codex work
+    /// sessions joined in crow#1872, and its Managers, jobs and reviews in
+    /// crow#1875 (a review's runner loads none of the clone's `.codex/`). A
+    /// kind missing here keeps that agent in a terminal, even when a
+    /// hand-edited config names the SDK for it.
     public static let supportedAgentKinds: [AgentKind: Set<SessionKind>] = [
         .claudeCode: supportedKinds,
-        .codex: [.work],
+        .codex: supportedKinds,
     ]
 
     /// The agents the SDK runtime runs, in words, for a refusal.
@@ -87,7 +88,8 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
         case unsupportedKind(SessionKind)
         case unsupportedAgent(AgentKind)
         /// An agent the SDK runs, but not for this kind of session yet
-        /// (crow#1872): a Codex review, job or Manager.
+        /// (crow#1872). None today: Claude Code and Codex run every kind
+        /// (crow#1875). Kept for the next harness that joins one kind first.
         case unsupportedAgentKind(AgentKind, SessionKind)
         /// An agent this host can't start on the SDK now, of those
         /// ``needsHostCheck(agent:)`` names (crow#1872: Codex): the runner
@@ -131,9 +133,9 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     /// wins, and an explicit `.sdk` the session can't use is refused rather
     /// than quietly turned into a terminal session. With none, the configured
     /// default for `kind` applies, but only for an agent the SDK runs for
-    /// that kind (``supports(agent:kind:)``: Claude Code, or Codex for a work
-    /// session, crow#1872): a config default never fails a create, so a
-    /// session on any other agent gets `.terminal`.
+    /// that kind (``supports(agent:kind:)``: Claude Code and Codex, crow#1872
+    /// and crow#1875): a config default never fails a create, so a session on
+    /// any other agent gets `.terminal`.
     ///
     /// `host`, this host's runtime check (`crow agents runtime-status`),
     /// holds back an agent that ``needsHostCheck(agent:)`` names unless the

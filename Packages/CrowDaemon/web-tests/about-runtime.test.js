@@ -254,6 +254,40 @@ const check = (name, cond) => {
     check('both rows are marked', stuck.r['Claude Code'].bad && stuck.r.Codex.bad);
   }
 
+  // crow#1875: Codex's sign-in, from `account/read`, asked only of a Codex
+  // that runs here. Hand-written answers: no test signs a Codex in.
+  console.log('\nCodex sign-in (crow#1875):');
+  {
+    const runs = { codex: codexOk, harnesses: { claude: true, codex: true } };
+    const signedIn = await show(host({ ...runs, codex_account: {
+      state: 'signed_in', method: 'chatgpt', plan_type: 'pro', problem: null,
+      checked_at: '2026-12-22T10:00:00Z', usage: [] } }));
+    check('signed in: a Codex sign-in row, unmarked',
+      signedIn.r['Codex sign-in'] && signedIn.r['Codex sign-in'].text === 'signed in (ChatGPT, pro)'
+      && !signedIn.r['Codex sign-in'].bad);
+    check('signed in: no warning', signedIn.warn === '');
+
+    const signedOut = await show(host({ ...runs, codex_account: {
+      state: 'signed_out', method: null, plan_type: null, problem: null,
+      checked_at: '2026-12-22T10:00:00Z', usage: [] } }));
+    check('signed out: still Ready', signedOut.state === 'Ready');
+    check('signed out: the row is marked', signedOut.r['Codex sign-in'].text === 'not signed in'
+      && signedOut.r['Codex sign-in'].bad);
+    check('signed out: the warning says to run codex login', /run `codex login` in a terminal/.test(signedOut.warn)
+      && /doesn't sign Codex in or read its credentials/.test(signedOut.warn));
+
+    const failed = await show(host({ ...runs, codex_account: {
+      state: null, method: null, plan_type: null, problem: "Codex's app-server didn't answer account/read in 20 s.",
+      checked_at: '2026-12-22T10:00:00Z', usage: [] } }));
+    check('a failed ask: the warning names it', /couldn't ask Codex whether it's signed in: Codex's app-server didn't answer/
+      .test(failed.warn));
+    check('a failed ask: the row says unknown, marked', failed.r['Codex sign-in'].text === 'unknown'
+      && failed.r['Codex sign-in'].bad);
+
+    const none = await show(host({ codex_account: null }));
+    check('not asked (no Codex runs here): no sign-in row', !none.r['Codex sign-in']);
+  }
+
   console.log('\nA failed RPC still reports something:');
   {
     const { T, window } = load(() => { throw new Error('boom'); });

@@ -366,6 +366,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private let tools: @Sendable (AgentRuntimeHarness) async -> Result<Tools, AgentRuntimeError>
     private let timing: Timing
     private let crowdVersion: String
+    /// Where a Codex session's plan windows go (crow#1875): the host's
+    /// runtime status reads them. Nil records nothing.
+    private let codexUsage: CodexUsageLedger?
     private let log: @Sendable (String) -> Void
     private let now: @Sendable () -> Date
 
@@ -386,9 +389,11 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         tools: @escaping @Sendable (AgentRuntimeHarness) async -> Result<Tools, AgentRuntimeError>,
         timing: Timing = Timing(),
         crowdVersion: String,
+        codexUsage: CodexUsageLedger? = nil,
         log: @escaping @Sendable (String) -> Void,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
+        self.codexUsage = codexUsage
         self.directory = directory
         self.host = host
         self.sink = sink
@@ -1054,22 +1059,18 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
         let options = await startOptions(session, cwd: cwd, mode: mode, tools: tools)
         do {
-            // A review's runner loads user settings only, always: without
-            // those sources from crowd nothing keeps the clone's config out,
+            // A review's runner loads none of the clone's config, always:
+            // without the isolation option from crowd nothing keeps it out,
             // so the start goes no further.
-            if session.kind == .review, options["setting_sources"] != Self.reviewSettingSources {
-                throw AgentRuntimeError.refused(
-                    "Crow couldn't build this review's runner options, so it won't start a runner that could load "
-                        + "the pull request's own config.")
+            if session.kind == .review, let refusal = Self.reviewOptionsRefusal(tools.harness, options: options) {
+                throw AgentRuntimeError.refused(refusal)
             }
             let reply = try await command(id, "start", ["options": .object(options)], commandID: "start-\(record.runnerID)")
-            // A runner that doesn't report the sources it applied is older
+            // A runner that doesn't report the isolation it applied is older
             // than this crowd and would load the clone's config: never run a
             // review on it.
-            if let sources = options["setting_sources"], reply["setting_sources"] != sources {
-                throw AgentRuntimeError.refused(
-                    "The SDK runtime bundle is older than crowd and can't keep a review's clone config out. "
-                        + "Rebuild it (make daemon) or reinstall Crow.")
+            if let refusal = Self.reviewReplyRefusal(options: options, reply: reply) {
+                throw AgentRuntimeError.refused(refusal)
             }
         } catch {
             await stopRunner(slot, reason: "stopped")
@@ -1081,6 +1082,42 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
     /// The settings sources every review runner starts with (#1635).
     static let reviewSettingSources = JSONValue.array(ReviewSDKLaunch.settingSources.map { .string($0) })
+
+    /// Why a review's runner can't start on `options`, nil when they keep
+    /// the clone's config out: Claude Code's user-only settings sources
+    /// (#1635), Codex's `review_isolation` (crow#1875). Any other harness
+    /// has no isolation Crow knows, so its review never starts.
+    static func reviewOptionsRefusal(_ harness: AgentRuntimeHarness, options: [String: JSONValue]) -> String? {
+        let isolated: Bool
+        switch harness {
+        case .claude: isolated = options["setting_sources"] == reviewSettingSources
+        case .codex: isolated = options["review_isolation"] == .bool(true)
+        case .unknown: isolated = false
+        }
+        guard !isolated else { return nil }
+        return "Crow couldn't build this review's runner options, so it won't start a runner that could load "
+            + "the pull request's own config."
+    }
+
+    /// Why a runner's `start` reply can't run a review, nil when it reports
+    /// the isolation crowd asked for: the settings sources it applied
+    /// (Claude Code), or `review_isolation: true` (Codex). A runner that
+    /// doesn't say is older than this crowd and would load the clone's config.
+    static func reviewReplyRefusal(options: [String: JSONValue], reply: [String: JSONValue]) -> String? {
+        let sources = options["setting_sources"].map { reply["setting_sources"] == $0 } ?? true
+        let isolation = options["review_isolation"] == .bool(true) ? reply["review_isolation"] == .bool(true) : true
+        guard !sources || !isolation else { return nil }
+        return "The SDK runtime bundle is older than crowd and can't keep a review's clone config out. "
+            + "Rebuild it (make daemon) or reinstall Crow."
+    }
+
+    /// One `usage.updated` rate limit, as the contract carries it.
+    static func rateLimit(_ value: JSONValue) -> AgentRuntimeRateLimit? {
+        guard let o = value.objectValue, let window = o["window"]?.stringValue, !window.isEmpty else { return nil }
+        let status = o["status"]?.stringValue.map { AgentRateLimitStatus(rawValue: $0) } ?? .unknown("")
+        let used = o["used_percent"]?.doubleValue ?? o["used_percent"]?.intValue.map(Double.init)
+        return AgentRuntimeRateLimit(window: window, status: status, usedPercent: used, resetsAt: o["resets_at"]?.stringValue)
+    }
 
     /// Why a runner that sent `welcome` can't start `harness`, nil when it
     /// can (crow#1872). A runner older than crow#1868 lists no harnesses and
@@ -1104,8 +1141,11 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     /// - **Claude Code** (crow#1618): its executable as `claude`, which every
     ///   runner reads, so a bundle older than crow#1868 still starts;
     ///   `import_history`, `prompt_suggestions` and `additional_directories`.
-    /// - **Codex** (crow#1872): its executable as `binary`, and what
-    ///   `sessions.startOptions` adds for it (`gateway`, ADR 0042 decision 3).
+    /// - **Codex** (crow#1872): its executable as `binary`; an extra
+    ///   Manager's development root as `writable_roots` (crow#1875), Codex's
+    ///   form of `additional_directories`; and what `sessions.startOptions`
+    ///   adds for it (`gateway`, ADR 0042 decision 3; a review's
+    ///   `review_isolation`, crow#1875).
     ///
     /// What `sessions.startOptions` adds (a review's settings sources and
     /// flag settings, #1635; a Codex session's gateway route) never replaces
@@ -1133,6 +1173,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         switch tools.harness {
         case .codex:
             options["binary"] = .string(tools.binaryPath)
+            let extra = await sessions.additionalDirectories(id)
+            if !extra.isEmpty { options["writable_roots"] = .array(extra.map { .string($0) }) }
         default:
             options["claude"] = .string(tools.binaryPath)
             // A conversation the store has nothing of (a session switched from
@@ -1525,6 +1567,11 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             }
             // Nothing rejected any more: the limit has lifted.
             let limits = payload["rate_limits"]?.arrayValue ?? []
+            // A Codex session's windows are its account's (crow#1875): the
+            // host's runtime status shows the newest of each.
+            if slot.record.codexVersion != nil, let codexUsage, !limits.isEmpty {
+                codexUsage.record(limits.compactMap(Self.rateLimit), at: now())
+            }
             if slot.usageLimit != nil,
                !limits.contains(where: { $0.objectValue?["status"]?.stringValue == "rejected" }) {
                 slot.usageLimit = nil

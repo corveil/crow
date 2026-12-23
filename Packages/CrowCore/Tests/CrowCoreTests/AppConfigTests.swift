@@ -1718,7 +1718,8 @@ import Testing
 /// A new session's runtime (#1622): an explicit choice wins, an explicit `sdk`
 /// the session can't use is refused, and the config default never fails a
 /// create — it falls back to a terminal for any agent the SDK doesn't run
-/// for that kind (Claude Code everywhere; Codex for work sessions, crow#1872).
+/// for that kind (Claude Code and Codex everywhere, crow#1872 and crow#1875;
+/// Codex on a host that can start it).
 @Test func sdkRuntimeResolvesANewSessionsRuntime() throws {
     let on = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk])
     let off = SDKRuntimeSettings(enabled: false, byKind: ["work": .sdk])
@@ -1738,6 +1739,8 @@ import Testing
     #expect(try on.newSessionRuntime(requested: nil, kind: .manager, agent: .claudeCode) == .terminal)
     let managersOn = SDKRuntimeSettings(enabled: true, byKind: ["manager": .sdk])
     #expect(try managersOn.newSessionRuntime(requested: nil, kind: .manager, agent: .claudeCode) == .sdk)
+    // A Codex Manager too (crow#1875), on a host that can start Codex.
+    #expect(try managersOn.newSessionRuntime(requested: nil, kind: .manager, agent: codex, host: codexHost()) == .sdk)
     #expect(try managersOn.newSessionRuntime(requested: nil, kind: .manager, agent: codex) == .terminal)
 
     // An explicit terminal always wins, even over an SDK default.
@@ -1756,9 +1759,11 @@ import Testing
     #expect(throws: SDKRuntimeSettings.Refusal.unsupportedAgent(cursor)) {
         try on.newSessionRuntime(requested: .sdk, kind: .work, agent: cursor)
     }
-    // Codex's Managers, jobs and reviews stay in a terminal until crow#1875.
+    // Codex's Managers, jobs and reviews run on the SDK too (crow#1875),
+    // held to the same host check as its work sessions.
     for kind in [SessionKind.manager, .job, .review] {
-        #expect(throws: SDKRuntimeSettings.Refusal.unsupportedAgentKind(codex, kind)) {
+        #expect(try on.newSessionRuntime(requested: .sdk, kind: kind, agent: codex, host: codexHost()) == .sdk)
+        #expect(throws: SDKRuntimeSettings.Refusal.hostCantStart(.codex, problems: [])) {
             try on.newSessionRuntime(requested: .sdk, kind: kind, agent: codex)
         }
     }
@@ -1773,21 +1778,20 @@ import Testing
         == "The SDK runtime is off: crow agents set --sdk-runtime true")
     #expect(SDKRuntimeSettings.Refusal.unsupportedAgent(cursor).localizedDescription
         == "The SDK runtime runs Claude Code and Codex only; this session's agent is cursor.")
+    // No agent joins one kind at a time today; the words are kept for the next.
     #expect(SDKRuntimeSettings.Refusal.unsupportedAgentKind(codex, .review).localizedDescription
-        == "The SDK runtime runs codex for work sessions only in this release, not review sessions.")
+        == "The SDK runtime runs codex for job, manager, review, work only in this release, not review sessions.")
 }
 
 /// The one predicate the create paths, the supervisor and `setup.sh` share
-/// (crow#1872): Claude Code for every SDK kind, Codex for work sessions.
-@Test func sdkRuntimeSupportsClaudeCodeAndCodexWorkSessions() {
+/// (crow#1872): Claude Code and Codex for every SDK kind (Codex's Managers,
+/// jobs and reviews since crow#1875).
+@Test func sdkRuntimeSupportsClaudeCodeAndCodexEverywhere() {
     for kind in SDKRuntimeSettings.supportedKinds {
-        #expect(SDKRuntimeSettings.supports(agent: .claudeCode, kind: kind))
-        #expect(SDKRuntimeSettings.refusal(agent: .claudeCode, kind: kind) == nil)
-    }
-    #expect(SDKRuntimeSettings.supports(agent: .codex, kind: .work))
-    for kind in [SessionKind.review, .job, .manager] {
-        #expect(!SDKRuntimeSettings.supports(agent: .codex, kind: kind))
-        #expect(SDKRuntimeSettings.refusal(agent: .codex, kind: kind) == .unsupportedAgentKind(.codex, kind))
+        for agent in [AgentKind.claudeCode, .codex] {
+            #expect(SDKRuntimeSettings.supports(agent: agent, kind: kind))
+            #expect(SDKRuntimeSettings.refusal(agent: agent, kind: kind) == nil)
+        }
     }
     for raw in ["cursor", "opencode", "grok", "muse", "antigravity"] {
         let agent = AgentKind(rawValue: raw)
@@ -1857,8 +1861,8 @@ private func codexHost(
     #expect(throws: SDKRuntimeSettings.Refusal.flagOff) {
         try SDKRuntimeSettings().newSessionRuntime(requested: .sdk, kind: .work, agent: .codex, host: nil)
     }
-    #expect(throws: SDKRuntimeSettings.Refusal.unsupportedAgentKind(.codex, .review)) {
-        try SDKRuntimeSettings(enabled: true).newSessionRuntime(requested: .sdk, kind: .review, agent: .codex, host: nil)
+    #expect(throws: SDKRuntimeSettings.Refusal.unsupportedAgent(.cursor)) {
+        try SDKRuntimeSettings(enabled: true).newSessionRuntime(requested: .sdk, kind: .review, agent: .cursor, host: nil)
     }
 }
 

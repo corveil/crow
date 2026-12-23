@@ -129,7 +129,10 @@ func makeCommandRouter(
         makeBoardHandlers(
             appState: appState, tracker: tracker,
             sessionService: sessionService, reviewSerializer: reviewSerializer, devRoot: devRoot,
-            dispatcher: dispatcher)
+            dispatcher: dispatcher,
+            // An explicit `--runtime sdk` for a Codex review asks the host
+            // check first (crow#1875), as `new-session` does.
+            sdkHost: { await agentRuntimeStatus?.status() })
     ) { existing, _ in existing }
     handlers.merge(
         makeSnapshotHandlers(
@@ -139,7 +142,9 @@ func makeCommandRouter(
     handlers.merge(
         makeLifecycleHandlers(
             appState: appState, store: store, sessionService: sessionService,
-            jobScheduler: jobScheduler, sharedJobs: sharedJobs, tracker: tracker, devRoot: devRoot)
+            jobScheduler: jobScheduler, sharedJobs: sharedJobs, tracker: tracker, devRoot: devRoot,
+            // So does `create-manager --runtime sdk` for a Codex Manager.
+            sdkHost: { await agentRuntimeStatus?.status() })
     ) { existing, _ in existing }
     handlers.merge(makeSharedJobHandlers(sharedJobs: sharedJobs, devRoot: devRoot)) { existing, _ in existing }
     // crow#1817: session merge modes and the shared merge gate.

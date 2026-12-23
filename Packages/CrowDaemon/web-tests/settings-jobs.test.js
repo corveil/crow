@@ -153,9 +153,9 @@ function choose(select, value) {
       !!sel && Array.from(sel.options).map((o) => o.value + ':' + o.textContent).join('|')
         === ':Default (Agent SDK)|terminal:Terminal|sdk:Agent SDK');
     check('a job with no choice shows Default', !!sel && sel.value === '');
-    check('its help names the CLI flag and the Claude Code limit',
+    check('its help names the CLI flag and the Claude Code and Codex limit',
       !!sel && /crow job edit --runtime/.test(sel.closest('.st-field').textContent)
-        && /Claude Code only/.test(sel.closest('.st-field').textContent));
+        && /Claude Code and Codex only/.test(sel.closest('.st-field').textContent));
 
     choose(sel, 'sdk');
     await doneAndSave(doc);

@@ -115,12 +115,32 @@ struct ManagerSDKRuntimeTests {
         #expect(f.session(plain)?.parentSessionID == nil)
     }
 
-    @Test func aNewManagerTakesTheManagerRuntimeForClaudeCodeOnly() {
+    /// A host check whose Node, Claude Code and runner pass; `codex` as given.
+    private static func codexHost(
+        codex: AgentRuntimeComponentStatus = AgentRuntimeComponentStatus(found: true, version: "0.171.0", ok: true)
+    ) -> AgentRuntimeStatus {
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        return AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude", "codex"]),
+            node: ok, claude: ok, codex: codex)
+    }
+
+    @Test func aNewManagerTakesTheManagerRuntimeForClaudeCodeAndCodex() {
         let f = fixture()
         defer { cleanUp(f) }
         #expect(f.service.manager.newManagerRuntime(agentKind: .claudeCode) == .sdk)
+        // Codex (crow#1875) only once the host check says it starts here.
         #expect(f.service.manager.newManagerRuntime(agentKind: .codex) == .terminal)
-        #expect(f.service.manager.newManagerRuntime(agentKind: .codex, requested: .sdk) == .terminal)
+        f.service.sdkHostStatus = { Self.codexHost() }
+        #expect(f.service.manager.newManagerRuntime(agentKind: .codex) == .sdk)
+        #expect(f.service.manager.newManagerRuntime(agentKind: .codex, requested: .sdk) == .sdk)
+        #expect(f.service.manager.newManagerRuntime(agentKind: .codex, requested: .terminal) == .terminal)
+        let tooOld = AgentRuntimeHost.checkCodex(path: "/opt/codex", output: "codex-cli 0.166.0\n")
+        f.service.sdkHostStatus = { Self.codexHost(codex: tooOld) }
+        #expect(f.service.manager.newManagerRuntime(agentKind: .codex) == .terminal)
+        #expect(f.service.manager.newManagerRuntime(agentKind: .claudeCode) == .sdk, "Claude Code isn't held back")
+        // An agent the SDK doesn't run: a terminal, even asked for the SDK.
+        #expect(f.service.manager.newManagerRuntime(agentKind: .cursor, requested: .sdk) == .terminal)
         #expect(f.service.manager.newManagerRuntime(agentKind: .claudeCode, requested: .terminal) == .terminal)
 
         let off = fixture(enabled: false)
@@ -359,6 +379,28 @@ struct ManagerSDKRuntimeTests {
         let work = Session(name: "work", kind: .work, agentKind: .claudeCode, agentRuntime: .sdk)
         f.appState.sessions.append(work)
         #expect(f.service.agentRuntimeAdditionalDirectories(sessionID: work.id) == [])
+    }
+
+    /// crow#1875: an extra Codex Manager runs in its identity folder too, so
+    /// its runner gets the development root as a writable root of its
+    /// sandbox (the supervisor's `writable_roots`); a terminal Codex Manager
+    /// gets no `--add-dir`, which Codex doesn't take.
+    @Test func anExtraCodexManagerGetsTheDevelopmentRootAsAWritableRoot() throws {
+        let f = fixture()
+        defer { cleanUp(f) }
+        // Made directly: which agents the shared registry holds depends on
+        // the tests that ran before.
+        let codex = Session(name: "codex", kind: .manager, agentKind: .codex, agentRuntime: .sdk)
+        f.appState.sessions.append(codex)
+        let extra = codex.id
+        let folder = try #require(f.service.prepareAgentRuntimeLaunch(sessionID: extra))
+        #expect(folder == ManagerIdentity.directory(devRoot: f.devRoot, sessionID: extra))
+        #expect(f.service.agentRuntimeAdditionalDirectories(sessionID: extra) == [f.devRoot])
+        let session = try #require(f.session(extra))
+        #expect(ManagerIdentity.additionalDirectory(for: session, cwd: folder, devRoot: f.devRoot) == nil)
+        #expect(ManagerIdentity.extraManagerRoot(for: session, cwd: folder, devRoot: f.devRoot) == f.devRoot)
+        // An extra Manager with a folder of its own gets none.
+        #expect(ManagerIdentity.extraManagerRoot(for: session, cwd: f.root.path, devRoot: f.devRoot) == nil)
     }
 
     @Test func aManagerStartsInAutoModeOrDefaultNeverBypass() {

@@ -178,6 +178,7 @@ struct AgentRuntimeStatusTests {
         node: String? = "/usr/local/bin/node", nodeVersion: String = "v22.11.0\n",
         claude: String? = "/Users/op/.local/bin/claude", claudeVersion: String = "2.1.332 (Claude Code)\n",
         codex: String? = nil, codexVersion: String = "codex-cli 0.171.0\n",
+        account: String = Self.signedOut,
         calls: Calls = Calls(), gate: Gate? = nil
     ) -> AgentRuntimeStatusService.Host {
         AgentRuntimeStatusService.Host(
@@ -193,8 +194,21 @@ struct AgentRuntimeStatusTests {
                 case "codex": return codexVersion
                 default: return claudeVersion
                 }
+            },
+            probeCodexAccount: { node, runner, codex, timeout in
+                calls.add("probe \(node) \(runner) --codex-account \(codex) \(timeout.components.seconds)")
+                return account
             })
     }
+
+    /// The bundle runner's `--codex-account` answers (crow#1875), hand-written
+    /// from the shape a scratch Codex 0.171.0 printed signed out. The signed-in
+    /// and usage answers are hand-written: no test signs a Codex in.
+    static let signedOut = #"{"type":"codex_account","ok":true,"codex_version":"0.171.0","state":"signed_out","method":null,"plan_type":null,"requires_openai_auth":true,"usage":null,"problem":null}"#
+    static let signedIn = "(node:1) ExperimentalWarning: a warning Node printed first\n"
+        + #"{"type":"codex_account","ok":true,"codex_version":"0.171.0","state":"signed_in","method":"chatgpt","plan_type":"pro","requires_openai_auth":true,"usage":{"rate_limits":[{"window":"seven_day","status":"allowed","used_percent":41,"resets_at":"2026-12-28T09:00:00Z"},{"window":"five_hour","status":"allowed","used_percent":82,"resets_at":"2026-12-22T15:00:00Z"}],"rate_limits_available":true},"problem":null}"#
+    static let apiKey = #"{"type":"codex_account","ok":true,"codex_version":"0.171.0","state":"signed_in","method":"apiKey","plan_type":null,"requires_openai_auth":true,"usage":null,"problem":null}"#
+    static let refused = #"{"type":"codex_account","ok":false,"codex_version":null,"state":null,"method":null,"plan_type":null,"requires_openai_auth":null,"usage":null,"problem":"Codex's app-server didn't start: spawn ENOENT"}"#
 
     @Test("A ready host: versions reported, node checked within 5 s and claude within 20 s")
     func ready() async {
@@ -288,14 +302,20 @@ struct AgentRuntimeStatusTests {
         let calls = Calls()
         let lines = Lines()
         let service = AgentRuntimeStatusService(
-            host: host(bundle: .success(Self.codexBundle), codex: "/Users/op/.local/bin/codex", calls: calls),
+            host: host(
+                bundle: .success(Self.codexBundle), codex: "/Users/op/.local/bin/codex", account: Self.signedIn,
+                calls: calls),
             log: { lines.add($0) })
         let status = await service.status()
         #expect(status.ready && status.ready(for: .claude) && status.ready(for: .codex))
         #expect(status.codex.version == "0.171.0" && status.codex.ok)
-        #expect(Set(calls.runs) == ["node --version 5", "claude --version 20", "codex --version 20"])
+        #expect(Set(calls.runs) == [
+            "node --version 5", "claude --version 20", "codex --version 20",
+            // Then its sign-in (crow#1875).
+            "probe /usr/local/bin/node /crowd/agent-runtime/agent-runner.mjs --codex-account /Users/op/.local/bin/codex 25",
+        ])
         #expect(lines.all == [
-            "Agent SDK runtime ready: protocol 1, SDK 0.3.332, Node v22.11.0, Claude Code 2.1.332, Codex 0.171.0.",
+            "Agent SDK runtime ready: protocol 1, SDK 0.3.332, Node v22.11.0, Claude Code 2.1.332, Codex 0.171.0 (signed in).",
         ])
         let json = status.json
         #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(true)]))
@@ -317,7 +337,8 @@ struct AgentRuntimeStatusTests {
         #expect(status.problems.isEmpty)
         #expect(status.problems(for: .claude).contains { $0.contains("`claude`") })
         #expect(lines.all == [
-            "Agent SDK runtime ready: protocol 1, SDK 0.3.332, Node v22.11.0, Claude Code not ready, Codex 0.171.0.",
+            "Agent SDK runtime ready: protocol 1, SDK 0.3.332, Node v22.11.0, Claude Code not ready, Codex 0.171.0 "
+                + "(signed out). Warning: " + CodexAccountStatus.signedOutWarning,
         ])
     }
 
@@ -372,6 +393,135 @@ struct AgentRuntimeStatusTests {
             == .array([.string("claude"), .string("codex")]))
     }
 
+    // MARK: - Codex sign-in and usage (crow#1875)
+
+    @Test("A Codex it can start is asked for its sign-in by the bundle's runner, within 25 s")
+    func codexAccountSignedIn() async throws {
+        let calls = Calls()
+        let lines = Lines()
+        let ledger = CodexUsageLedger()
+        let service = AgentRuntimeStatusService(
+            host: host(bundle: .success(Self.codexBundle), codex: "/opt/codex", account: Self.signedIn, calls: calls),
+            codexUsage: ledger, log: { lines.add($0) })
+        let status = await service.status()
+        #expect(calls.runs.contains(
+            "probe /usr/local/bin/node /crowd/agent-runtime/agent-runner.mjs --codex-account /opt/codex 25"))
+        let account = try #require(status.codexAccount)
+        #expect(account.state == .signedIn && account.method == "chatgpt" && account.planType == "pro")
+        #expect(account.warning == nil)
+        #expect(status.warnings.isEmpty)
+        #expect(lines.all == [
+            "Agent SDK runtime ready: protocol 1, SDK 0.3.332, Node v22.11.0, Claude Code 2.1.332, Codex 0.171.0 (signed in).",
+        ])
+        // The probe's windows are the ledger's first readings.
+        #expect(ledger.snapshot().map(\.limit.window) == ["five_hour", "seven_day"])
+
+        let json = status.json(codexUsage: ledger.snapshot())
+        let payload = try #require(json["codex_account"]?.objectValue)
+        #expect(payload["state"] == .string("signed_in"))
+        #expect(payload["method"] == .string("chatgpt") && payload["plan_type"] == .string("pro"))
+        #expect(payload["problem"] == .null)
+        let usage = try #require(payload["usage"]?.arrayValue).compactMap(\.objectValue)
+        #expect(usage.map { $0["window"] } == [.string("five_hour"), .string("seven_day")])
+        #expect(usage.map { $0["used_percent"] } == [.double(82), .double(41)])
+        #expect(usage.first?["status"] == .string("allowed"))
+        #expect(usage.first?["resets_at"] == .string("2026-12-22T15:00:00Z"))
+        #expect(usage.allSatisfy { $0["observed_at"]?.stringValue != nil })
+    }
+
+    @Test("Signed out is a warning that says to run codex login; Codex stays ready")
+    func codexAccountSignedOut() async throws {
+        let ledger = CodexUsageLedger()
+        // A window an earlier sign-in reported.
+        ledger.record([AgentRuntimeRateLimit(window: "five_hour", status: .allowed, usedPercent: 10)], at: Date())
+        let status = await AgentRuntimeStatusService(
+            host: host(bundle: .success(Self.codexBundle), codex: "/opt/codex"), codexUsage: ledger, log: { _ in }).status()
+        #expect(status.ready(for: .codex))
+        #expect(status.codexAccount?.state == .signedOut)
+        #expect(status.warnings == [CodexAccountStatus.signedOutWarning])
+        #expect(status.warnings.first?.contains("`codex login`") == true)
+        #expect(status.problems(for: .codex).isEmpty)
+        // Signed out there is no plan, so nothing seen before still shows.
+        #expect(ledger.snapshot().isEmpty)
+        let payload = try #require(status.json(codexUsage: ledger.snapshot())["codex_account"]?.objectValue)
+        #expect(payload["state"] == .string("signed_out"))
+        #expect(payload["usage"] == .array([]))
+    }
+
+    @Test("An API key has no plan windows; a probe that fails or says nothing is a warning, and keeps what was seen")
+    func codexAccountApiKeyAndFailures() async throws {
+        let ledger = CodexUsageLedger()
+        let keyed = await AgentRuntimeStatusService(
+            host: host(bundle: .success(Self.codexBundle), codex: "/opt/codex", account: Self.apiKey),
+            codexUsage: ledger, log: { _ in }).status()
+        #expect(keyed.codexAccount?.state == .signedIn && keyed.codexAccount?.method == "apiKey")
+        #expect(keyed.codexAccount?.hasPlanWindows == false)
+        #expect(keyed.warnings.isEmpty)
+
+        ledger.record([AgentRuntimeRateLimit(window: "five_hour", status: .allowed, usedPercent: 10)], at: Date())
+        for (answer, expected) in [
+            (Self.refused, "spawn ENOENT"), ("", "didn't answer"), ("Error: Cannot find module\n", "didn't answer"),
+        ] {
+            let status = await AgentRuntimeStatusService(
+                host: host(bundle: .success(Self.codexBundle), codex: "/opt/codex", account: answer),
+                codexUsage: ledger, log: { _ in }).status()
+            #expect(status.ready(for: .codex))
+            let account = try #require(status.codexAccount)
+            #expect(account.state == nil)
+            #expect(account.problem?.contains(expected) == true, "\(account.problem ?? "nil")")
+            #expect(status.warnings.count == 1)
+            #expect(status.warnings.first?.hasPrefix("Crow couldn't ask Codex whether it's signed in") == true)
+            let payload = try #require(status.json["codex_account"]?.objectValue)
+            #expect(payload["state"] == .null && payload["problem"] != .null)
+        }
+        // A failed ask isn't a sign-out: the window seen before stays.
+        #expect(ledger.snapshot().count == 1)
+    }
+
+    @Test("No Codex, a Codex below the floor, or a runner that can't start Codex: no sign-in probe")
+    func codexAccountNotAsked() async throws {
+        for host in [
+            host(bundle: .success(Self.codexBundle), account: Self.signedIn),
+            host(bundle: .success(Self.codexBundle), codex: "/opt/codex", codexVersion: "codex-cli 0.160.0\n"),
+            host(codex: "/opt/codex", account: Self.signedIn),
+        ] {
+            let calls = Calls()
+            var counted = host
+            let probe = host.probeCodexAccount
+            counted.probeCodexAccount = { node, runner, codex, timeout in
+                calls.add("probe")
+                return await probe(node, runner, codex, timeout)
+            }
+            let status = await AgentRuntimeStatusService(host: counted, log: { _ in }).status()
+            #expect(calls.runs.isEmpty)
+            #expect(status.codexAccount == nil)
+            #expect(status.json["codex_account"] == .null)
+        }
+    }
+
+    @Test("agent-runtime-status carries the windows Codex sessions reported since the check")
+    func codexAccountRPCUsage() async throws {
+        let ledger = CodexUsageLedger()
+        let service = AgentRuntimeStatusService(
+            host: host(bundle: .success(Self.codexBundle), codex: "/opt/codex", account: Self.signedIn),
+            codexUsage: ledger, log: { _ in })
+        _ = await service.status()
+        // A Codex session's usage.updated, as the supervisor records it.
+        ledger.record([AgentRuntimeRateLimit(window: "five_hour", status: .rejected, usedPercent: 100)], at: Date())
+        let appState = await MainActor.run { AppState() }
+        let router = CommandRouter(handlers: makeAgentRuntimeHandlers(
+            status: service, appState: appState, agentRuntime: nil))
+        let reply = await router.handle(request: JSONRPCRequest(id: 1, method: "agent-runtime-status", params: [:]))
+        let payload = try #require(reply.result?["codex_account"]?.objectValue)
+        let usage = try #require(payload["usage"]?.arrayValue).compactMap(\.objectValue)
+        #expect(usage.map { $0["window"] } == [.string("five_hour"), .string("seven_day")])
+        #expect(usage.first?["status"] == .string("rejected") && usage.first?["used_percent"] == .double(100))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let text = String(decoding: try encoder.encode(JSONValue.object(reply.result ?? [:])), as: UTF8.self)
+        #expect(!text.contains("/opt/") && !text.contains("@"))
+    }
+
     @Test("Cached until refresh; concurrent asks share one check; the log repeats only on change")
     func caching() async throws {
         let calls = Calls()
@@ -403,6 +553,8 @@ struct AgentRuntimeStatusTests {
         #expect(bundle["sdk_version"] == .string("0.3.332") && bundle["claude_code_version"] == .string("2.1.332"))
         #expect(bundle["codex_min"] == .null)
         #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(false)]))
+        // Asked only of a Codex the runtime can start (crow#1875).
+        #expect(json["codex_account"] == .null)
         for key in ["node", "claude", "codex"] {
             let c = try #require(json[key]?.objectValue)
             #expect(Set(c.keys) == ["found", "version", "ok", "warning", "problem"])

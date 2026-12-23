@@ -97,16 +97,16 @@
     ], { help: 'Applies to new coding sessions by Claude Code or Codex while the toggle above is on; another agent runs in a terminal. CLI: crow agents set --work-runtime terminal|sdk.' });
     const reviewSelect = S.selectField('New reviews run in', rt.byKind, 'review', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to new PR reviews by Claude Code while the toggle above is on. On the Agent SDK, the review loads none of the pull request\'s own .claude/ settings, CLAUDE.md or .mcp.json. CLI: crow agents set --review-runtime terminal|sdk.' });
+    ], { help: 'Applies to new PR reviews by Claude Code, and by Codex where the host check says Codex starts, while the toggle above is on. On the Agent SDK, the review loads none of the pull request\'s own config: no .claude/ settings, CLAUDE.md or .mcp.json, and no .codex/, hooks or AGENTS.md. CLI: crow agents set --review-runtime terminal|sdk.' });
     // Scheduled jobs (crow#1633): the default for jobs that don't pick their
     // own runtime in Settings → Jobs.
     const jobSelect = S.selectField('Scheduled jobs run in', rt.byKind, 'job', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to scheduled job runs while the toggle above is on, unless the job picks its own runtime in Jobs. On the Agent SDK each prompt is one turn. Claude Code only: jobs with another agent, and Manager jobs, run in a terminal. CLI: crow agents set --job-runtime terminal|sdk.' });
+    ], { help: 'Applies to scheduled job runs while the toggle above is on, unless the job picks its own runtime in Jobs. On the Agent SDK each prompt is one turn. Claude Code and Codex (where the host check says Codex starts) only: jobs with another agent, and Manager jobs, run in a terminal. CLI: crow agents set --job-runtime terminal|sdk.' });
     // Managers (crow#1634).
     const managerSelect = S.selectField('New Managers run in', rt.byKind, 'manager', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to new Managers (New Manager, Scratch, crow:auto) while the toggle above is on, with Claude Code only. Move an existing Manager with its header pill. CLI: crow agents set --manager-runtime terminal|sdk.' });
+    ], { help: 'Applies to new Managers (New Manager, Scratch, crow:auto) while the toggle above is on, with Claude Code, or Codex where the host check says Codex starts. Move an existing Manager with its header pill. CLI: crow agents set --manager-runtime terminal|sdk.' });
     // The suggested next message (crow#1734). On unless stored as false, so
     // toggleField's own `!!value` is corrected below.
     const suggestions = S.toggleField('Suggest your next message', rt, 'promptSuggestions',
@@ -234,7 +234,17 @@
       const unusable = anyHarness
         ? harnesses.filter(([h, name]) => h.found && !usable(h, name)).map(([h, name]) => problemOf(h, name))
         : [];
-      const warnings = [n.warning, c.warning, x.warning].concat(unusable).filter(Boolean);
+      // Codex's sign-in (crow#1875), asked only of a Codex that runs here.
+      // Signed out is a warning, not a problem: Codex still starts, and says
+      // to sign in on its first turn.
+      const acct = s && s.codex_account;
+      let signIn = null;
+      if (acct && acct.state === 'signed_out') {
+        signIn = "Codex isn't signed in: run `codex login` in a terminal. Crow doesn't sign Codex in or read its credentials.";
+      } else if (acct && !acct.state) {
+        signIn = "Crow couldn't ask Codex whether it's signed in: " + (acct.problem || "it didn't answer.");
+      }
+      const warnings = [n.warning, c.warning, x.warning].concat(unusable, [signIn]).filter(Boolean);
       rtWarn.textContent = warnings.join(' ');
       rtWarn.hidden = warnings.length === 0;
       // Red only when it is found but can't run, or when no harness runs.
@@ -250,6 +260,13 @@
         + (b.node_min ? ' (needs ' + b.node_min + ' or newer)' : ''), !!n.ok);
       rtRow('Claude Code', c.version || (c.found ? 'no version' : 'not found'), harnessOk(c, 'claude'));
       rtRow('Codex', x.version || (x.found ? 'no version' : 'not found'), harnessOk(x, 'codex'));
+      if (acct) {
+        const label = { signed_in: 'signed in', signed_out: 'not signed in', not_required: 'no sign-in needed' };
+        const method = { chatgpt: 'ChatGPT', apiKey: 'API key' }[acct.method] || acct.method;
+        const detail = [method, acct.plan_type].filter((v) => typeof v === 'string' && v).join(', ');
+        rtRow('Codex sign-in', (label[acct.state] || 'unknown') + (detail ? ' (' + detail + ')' : ''),
+          acct.state === 'signed_in' || acct.state === 'not_required' ? null : false);
+      }
     }
 
     function loadRuntime(refresh) {
@@ -272,8 +289,9 @@
     };
     body.appendChild(S.field(null, recheckBtn,
       'Whether this host can run the Agent SDK runtime, which "Run sessions on the Agent SDK" '
-      + 'above turns on. It needs Node 18.14.0 or newer and Claude Code. '
-      + 'Recheck runs node --version and claude --version again (up to 20 seconds). '
+      + 'above turns on. It needs Node 18.14.0 or newer and Claude Code or Codex. '
+      + 'Recheck runs node --version, claude --version and codex --version again (up to 20 seconds), '
+      + "and asks a Codex it can run whether it's signed in. "
       + 'CLI: crow agents runtime-status.'));
   }
 
