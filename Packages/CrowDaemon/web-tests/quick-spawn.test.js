@@ -47,8 +47,9 @@ const { loadClientSource } = require('./load-client');
 //     it, and a late answer clears the draft only when it holds that start;
 //   - an agent that didn't start is said, even when crowd's answer comes
 //     after the row settled on its session;
-//   - a draft whose workspaces or repos didn't load tries again when /rpc
-//     is back, on the 20 s poll, and from its Try again button;
+//   - a draft whose workspaces or repos didn't load, or came back empty,
+//     looks again when /rpc is back, on the 20 s poll, and from its note's
+//     button;
 //   - in a session's composer, ⌘/Ctrl+Enter still queues.
 const epilogue = `
 ;globalThis.__t = {
@@ -1201,6 +1202,43 @@ async function closeDialog() {
     server['workspace-repos'] = realRepos;
     await reconnect();
     check('when /rpc is back, the repos load', recovered());
+
+    console.log('\nAn empty draft picks up a workspace or a clone added since');
+    const lookBtn = () => Array.from(note().querySelectorAll('button')).find((b) => b.textContent === 'Look again');
+    const noClones = (p) => ({ workspace: p.workspace, path: '/dev/' + p.workspace, repos: [] });
+    // No workspace yet: the note's Settings link is where one gets added.
+    Object.assign(T.draft, { workspaces: null, workspace: null, repo: null, repos: {}, loadError: '', text: '' });
+    server['workspace-list'] = () => ({ workspaces: [] });
+    plus().click();
+    await drain();
+    check('no workspaces: the note says so, and that one added shows up; Start is off',
+      /No workspaces are configured/.test(note().textContent)
+      && /shows up here once it is added/.test(note().textContent) && sendBtn().disabled);
+    calls.length = 0;
+    await poll();
+    check('a poll while there are still none looks again',
+      called('workspace-list').length === 1 && /No workspaces are configured/.test(note().textContent));
+    server['workspace-list'] = realWs;
+    await poll();
+    check('once one is added, the next poll offers it', recovered());
+
+    // Corveil has no clone yet.
+    server['workspace-repos'] = noClones;
+    plus().click();
+    await drain();
+    check('no clones: the note says so, and that one cloned shows up, with Look again',
+      /No repos are cloned in Corveil/.test(note().textContent)
+      && /shows up here once it is cloned/.test(note().textContent) && !!lookBtn() && repoSel().disabled);
+    server['workspace-repos'] = realRepos;
+    await reconnect();
+    check('once one is cloned, a reconnect offers it', recovered());
+    server['workspace-repos'] = noClones;
+    plus().click();
+    await drain();
+    server['workspace-repos'] = realRepos;
+    lookBtn().click();
+    await drain();
+    check('Look again offers it at once', recovered());
 
     calls.length = 0;
     await poll();

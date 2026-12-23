@@ -203,17 +203,20 @@ async function quickSpawnLoadRepos(workspace, gen) {
   quickSpawnRerender();
 }
 
-// An open draft whose workspaces, or whose workspace's repos, didn't load
-// tries again: when /rpc is back after a drop (onServerChanged, rpc.js) and
-// on the boards' 20 s poll (app.js). Otherwise a draft opened or reloaded
-// while crowd restarts stays disabled after it is back. A draft that loaded
-// is left as it is.
-function quickSpawnRetryFailedLoad() {
+// An open draft that has nothing to offer looks again: when /rpc is back
+// after a drop (onServerChanged, rpc.js) and on the boards' 20 s poll
+// (app.js). That is a workspace list or repo listing that failed (a draft
+// opened or reloaded while crowd restarts), and one that came back empty, so
+// a workspace added from the note's Settings link, or a repo cloned since,
+// shows up. A draft with something to pick is left as it is.
+function quickSpawnRetryLoad() {
   if (!quickSpawnOnDraft()) return;
   const d = quickSpawnDraft;
-  if (d.loadError) { refreshQuickSpawnDraft(); return; }
+  if (d.loadError || (d.workspaces && !d.workspaces.length)) { refreshQuickSpawnDraft(); return; }
   const entry = d.workspace && !quickSpawnWorkspaceGone(d) ? d.repos[d.workspace.toLowerCase()] : null;
-  if (entry && entry.error) quickSpawnLoadRepos(d.workspace, quickSpawnLoadGen);
+  if (entry && (entry.error || (entry.repos && !entry.repos.length))) {
+    quickSpawnLoadRepos(d.workspace, quickSpawnLoadGen);
+  }
 }
 
 function quickSpawnOnDraft() {
@@ -391,20 +394,22 @@ function quickSpawnUpdate(card) {
   let noteText = '';
   let noteAction = null;
   // A failed load is tried again once crowd is back, or now from the button.
-  const retry = ['Try again', () => quickSpawnRetryFailedLoad()];
+  const retry = ['Try again', () => quickSpawnRetryLoad()];
   if (d.loadError) { noteText = d.loadError; noteAction = retry; }
   else if (typeof sessionsLoaded !== 'undefined' && sessionsLoaded && !quickSpawnOffered()) {
     noteText = 'Starting a session from the sidebar is a trial that is off: turn on threads.quickSpawn '
       + '(crow flag on threads.quickSpawn, or Settings → Experimental → Trials).';
   } else if (d.workspaces && !d.workspaces.length) {
-    noteText = 'No workspaces are configured. Add one in Settings → Workspaces, and clone a repo in its folder.';
+    noteText = 'No workspaces are configured. Add one in Settings → Workspaces, and clone a repo in its folder. '
+      + 'It shows up here once it is added.';
     noteAction = ['Open Settings → Workspaces', () => { if (window.openSettings) window.openSettings('workspaces'); }];
   } else if (wsGone) {
     noteText = d.workspace + ' is no longer a configured workspace. Pick a workspace.';
   } else if (entry && entry.error) { noteText = entry.error; noteAction = retry; }
   else if (entry && !repos.length) {
     noteText = 'No repos are cloned in ' + d.workspace + (entry.path ? ' (' + entry.path + ')' : '')
-      + '. Clone one there, or pick another workspace.';
+      + '. Clone one there, or pick another workspace. It shows up here once it is cloned.';
+    noteAction = ['Look again', () => quickSpawnRetryLoad()];
   } else if (gone) {
     noteText = d.repo + ' is no longer cloned in ' + d.workspace + '. Pick a repo, or clone it there again.';
   }
