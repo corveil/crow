@@ -137,15 +137,20 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
     /// The host's `codex` (crow#1872). Not found is no problem for a host
     /// that runs Claude Code only.
     public var codex: AgentRuntimeComponentStatus
+    /// Codex's sign-in, from `account/read` (crow#1875). Nil when it wasn't
+    /// asked: no Codex the runtime can start here.
+    public var codexAccount: CodexAccountStatus?
 
     public init(
         bundle: AgentRuntimeBundleStatus, node: AgentRuntimeComponentStatus, claude: AgentRuntimeComponentStatus,
-        codex: AgentRuntimeComponentStatus = AgentRuntimeHost.checkCodex(path: nil, output: nil)
+        codex: AgentRuntimeComponentStatus = AgentRuntimeHost.checkCodex(path: nil, output: nil),
+        codexAccount: CodexAccountStatus? = nil
     ) {
         self.bundle = bundle
         self.node = node
         self.claude = claude
         self.codex = codex
+        self.codexAccount = codexAccount
     }
 
     /// The bundle and Node: what every harness needs.
@@ -204,6 +209,9 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
     /// Warnings, and the problem of a harness that was found but can't run
     /// while the other can (a Codex older than the floor beside a working
     /// Claude Code). A harness that isn't installed isn't worth a warning.
+    /// A Codex that is signed out says to run `codex login` (crow#1875): a
+    /// warning, not a problem, since its sessions still start and say so
+    /// themselves, and a terminal Codex would be signed out too.
     public var warnings: [String] {
         var out = [node.warning, claude.warning, codex.warning].compactMap { $0 }
         if ready {
@@ -211,6 +219,7 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
                 if !ready(for: harness), let problem = harnessProblem(harness) { out.append(problem) }
             }
         }
+        if ready(for: .codex), let warning = codexAccount?.warning { out.append(warning) }
         return out
     }
 }
@@ -250,6 +259,12 @@ public enum AgentRuntimeHost {
     /// `codex --version` is a native binary's banner, but an npm shim starts
     /// Node first: as long as `claude`'s.
     public static let codexTimeout: Duration = .seconds(20)
+    /// The Codex sign-in probe (crow#1875): Node, then a `codex app-server`
+    /// asked two questions. The probe bounds itself at 12 s; this is crowd's
+    /// own backstop. It runs after the host check, never inside it, so only
+    /// `agent-runtime-status` waits on it: at most the check's 20 s plus
+    /// this, inside every caller's wait (the CLI and the web give it 60 s).
+    public static let codexAccountTimeout: Duration = .seconds(15)
 
     /// The `node` the runtime would run: `CROW_AGENT_SDK_NODE`, else the first
     /// `node` on the login-shell PATH.

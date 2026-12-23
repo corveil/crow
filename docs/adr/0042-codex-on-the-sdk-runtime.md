@@ -1,6 +1,6 @@
 # 0042 — Codex joins the SDK runtime through a per-session `codex app-server`
 
-- **Status:** Accepted
+- **Status:** Accepted. Amended by crow#1875 (sign-in, reviews, Managers and jobs).
 - **Date:** 2026-12-21
 - **Deciders:** Crow maintainers
 
@@ -154,9 +154,21 @@ A small JSON-RPC client in plain JS inside the runner. It is built: `Packages/Cr
 ### 8. Sign-in
 
 - **The operator's own `codex`.** Crow drives the operator's `codex`, resolved as it is for terminal sessions, with its own login under its own `CODEX_HOME`.
-- **Status from `account/read`.** Signing in is `codex login` in a terminal, or `account/login/start` from the SDK view (T9, [#1875](https://github.com/corveil/crow/issues/1875)).
+- **Status from `account/read`.** Signing in is `codex login` in a terminal (T9, [#1875](https://github.com/corveil/crow/issues/1875); see the amendment below).
 - **No credential files.** Crow never reads `~/.codex/auth.json`. On this runtime it doesn't need it for the gateway's upstream either (decision 3).
 - **No managed Codex.** Crow doesn't download or manage a Codex, as T3 does.
+
+*Amended 2026-12-22 (crow#1875):* T9 shipped the status half only. crowd's host check runs the bundle's `node agent-runner.mjs --codex-account <codex>`, which starts a `codex app-server` of its own and asks `account/read` (with `refreshToken: false`) and, for a ChatGPT sign-in, `account/rateLimits/read`. `crow agents runtime-status` and Settings show the state, the method and the plan, never the email. Signed out is a warning that says to run `codex login`. Crow doesn't call `account/login/start`, from the SDK view or anywhere else: a sign-in Crow drives would have to be built against the real service, and `codex login` already works. Codex's 5-hour and weekly windows come from that read and then from every Codex SDK session's `account/rateLimits/updated`, which crowd keeps per window, newest first, for the one account a host has. Signed out or on an API key, the windows seen before are dropped.
+
+### 8a. Reviews, Managers and jobs (crow#1875)
+
+- **A review keeps the clone's config out.** A review clone is the PR head, and Codex loads a project's `.codex/` (config, hooks, exec policies) only when the folder is a trusted project. The review's runner sets that per thread: its `config` marks the clone, by its path and its real path, `trust_level = "untrusted"`, and sets `project_doc_max_bytes = 0`, so the PR's `AGENTS.md` isn't read either. That outranks a `[projects]` entry in the user's `config.toml`. On every load the runner then asks `config/read` with `includeLayers`, and refuses the review if any project layer is enabled. The launch gate still strips the clone's `.codex/` and seeds no trust, as for a terminal review (CROW-1406), and Crow writes no hooks into the clone. crowd sends the start option `review_isolation`, refuses a Codex review without it, and refuses a runner whose `start` reply doesn't report it applied it, as it does Claude Code's `setting_sources` (#1635). Probed on 0.171.0: with the override, a trusted clone's `model` and `developer_instructions` and its `AGENTS.md` never reached the mock model, and neither its `.codex/hooks.json` hooks (which also need a trusted hash) nor its `.claude/settings.json` hooks ran. The user's own `$CODEX_HOME/AGENTS.md` still did.
+- **A review strips the clone's skills.** Codex lists a project's skills even in an untrusted folder, which the thread's `config` can't change. Probed on 0.171.0 with `skills/list` on an untrusted clone: `.agents/skills/` and `.codex/skills/` are listed (`.claude/skills/`, a root `skills/` and a nested `sub/.agents/` are not), and with `.agents/` and `.codex/` stripped none is. So a Codex review strips `.agents/` with `.codex/` (crow#1875 review), at creation and on every launch, as Muse and Antigravity reviews do, and `crow review restrip` removes both after `gh pr checkout`. 0.171.0 has no switch that turns project skills off for one thread (`skip_host_skill_discovery` is under development). One window remains: Codex watches skill files (`skills/changed`), so a PR's skills could be offered between the brief's `gh pr checkout` and the re-strip right after it.
+- **A review uses the auto-reviewer.** A review starts in `auto` when review auto-permission is on (`default` otherwise), and Codex's `auto` row is on-request approvals with `approvalsReviewer: auto_review` (decision 4), the reviewer CROW-1406 turns on for a terminal review.
+- **A review never gets Claude's gateway.** `codex app-server` passes its environment to every command it runs, so a Codex review runner carries none of the `ANTHROPIC_*` variables a Claude Code review gets. Its gateway is Codex's own (decision 3).
+- **An extra Manager's development root is a writable root.** An extra Manager runs in its identity folder (ADR 0028). Claude Code gets the development root as `additional_directories`. A Codex runner gets it as `writable_roots`, added to every workspace-write turn's sandbox after the user's own.
+- **A job runs on the job agent**, in the jobs mode (`auto` or `default`). Never `dontAsk`, and never approvals off with full access.
+- **The host check gates the default.** A Codex Manager, job or review takes the SDK, by default or asked for, only when the host check says Codex starts here, as a Codex work session does (crow#1872). Codex can't move back to a terminal until T8 ([#1874](https://github.com/corveil/crow/issues/1874)). So "not checked yet" isn't read as "can't start": right after `crowd` starts, before its first host check has answered, a default that puts Codex on the SDK waits for that check (20 s at most; `SessionService.sdkHost(forDefault:agent:)`). That covers the primary Manager created on the first board-poll tick. Claude Code, a terminal default and an existing primary never wait. A default the check holds back is logged with its reason.
 
 ### The Codex capability set
 

@@ -643,7 +643,8 @@
         "window": { "type": "string", "minLength": 1 },
         "status": { "$ref": "#/$defs/rate_limit_status" },
         "used_percent": { "type": "number", "minimum": 0, "maximum": 100 },
-        "resets_at": { "$ref": "#/$defs/timestamp" }
+        "resets_at": { "$ref": "#/$defs/timestamp" },
+        "observed_at": { "$ref": "#/$defs/timestamp" }
       }
     },
     "notice": {

@@ -65,6 +65,9 @@ const RPC_TIMEOUTS_MS = {
   // the SDK runner's start. The Inbox's Spawn a child sends it (crow#1833).
   // CLI: 180s.
   'spawn-child': 180000,
+  // The host check runs `claude --version` and `codex --version` (20 s), then
+  // Codex's sign-in probe (15 s, crow#1875). CLI: 60s.
+  'agent-runtime-status': 60000,
 };
 function rpcTimeoutFor(method) {
   const ms = RPC_TIMEOUTS_MS[method];

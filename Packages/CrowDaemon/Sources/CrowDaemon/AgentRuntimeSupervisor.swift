@@ -109,8 +109,13 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// sources and flag settings (`ReviewSDKLaunch`, #1635). Passed to
         /// the runner as they are.
         var startOptions: @Sendable (UUID) async -> [String: JSONValue] = { _ in [:] }
-        /// Persist the SDK conversation id, as a SessionStart hook does.
-        var recordConversationID: @Sendable (UUID, String) async -> Void
+        /// Persist the SDK conversation id a runner of `harness` reports, as
+        /// a SessionStart hook does. Nothing when the session runs another
+        /// agent now: a runner can outlive the primary Manager's agent change,
+        /// and the next start would resume its id with the wrong harness
+        /// (crow#1875). Checked where it is written, so the change can't land
+        /// between a check and the write.
+        var recordConversationID: @Sendable (UUID, String, AgentRuntimeHarness) async -> Void
         var setPermissionMode: @Sendable (UUID, String) async -> Void
         /// Persist the model and effort the session runs with (crow#1631).
         /// Nil leaves a field as it is.
@@ -206,6 +211,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var exitHandled = false
         var expectedExit = false
         var replaceAfterExit = false
+        /// It runs another agent than the session's now (crow#1875): a
+        /// refused replacement moves the session to the terminal runtime, as
+        /// a refused Manager launch does, instead of leaving it with neither.
+        var replacesAnotherAgent = false
         var sawEnded = false
         var conversationID: String?
         var turnState: String?
@@ -366,6 +375,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private let tools: @Sendable (AgentRuntimeHarness) async -> Result<Tools, AgentRuntimeError>
     private let timing: Timing
     private let crowdVersion: String
+    /// Where a Codex session's plan windows go (crow#1875): the host's
+    /// runtime status reads them. Nil records nothing.
+    private let codexUsage: CodexUsageLedger?
     private let log: @Sendable (String) -> Void
     private let now: @Sendable () -> Date
 
@@ -386,9 +398,11 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         tools: @escaping @Sendable (AgentRuntimeHarness) async -> Result<Tools, AgentRuntimeError>,
         timing: Timing = Timing(),
         crowdVersion: String,
+        codexUsage: CodexUsageLedger? = nil,
         log: @escaping @Sendable (String) -> Void,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
+        self.codexUsage = codexUsage
         self.directory = directory
         self.host = host
         self.sink = sink
@@ -849,7 +863,21 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private func startNow(_ id: UUID) async throws -> AgentRunnerInfo {
         if let slot = slots[id] {
             switch slot.state {
-            case .starting, .running, .reconnecting, .replacing:
+            case .running, .replacing:
+                // A runner that outlived the session's agent change finishes
+                // its turn and goes; the next runner starts the agent the
+                // session runs now, or the session goes to a terminal if the
+                // SDK runtime refuses it (crow#1875). One already being
+                // replaced (another protocol) only needs the second part.
+                if let why = Self.agentChange(slot.record, session: await sessions.session(id)) {
+                    if slot.state == .running {
+                        log("agent runner for \(id.uuidString): \(why); replacing it once idle")
+                        replaceWhenIdle(slot)
+                    }
+                    slot.replacesAnotherAgent = true
+                }
+                return info(slot)
+            case .starting, .reconnecting:
                 return info(slot)
             case .stopping, .stopped:
                 guard await waitExit(slot, timing.startWait) else {
@@ -1054,22 +1082,18 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
         let options = await startOptions(session, cwd: cwd, mode: mode, tools: tools)
         do {
-            // A review's runner loads user settings only, always: without
-            // those sources from crowd nothing keeps the clone's config out,
+            // A review's runner loads none of the clone's config, always:
+            // without the isolation option from crowd nothing keeps it out,
             // so the start goes no further.
-            if session.kind == .review, options["setting_sources"] != Self.reviewSettingSources {
-                throw AgentRuntimeError.refused(
-                    "Crow couldn't build this review's runner options, so it won't start a runner that could load "
-                        + "the pull request's own config.")
+            if session.kind == .review, let refusal = Self.reviewOptionsRefusal(tools.harness, options: options) {
+                throw AgentRuntimeError.refused(refusal)
             }
             let reply = try await command(id, "start", ["options": .object(options)], commandID: "start-\(record.runnerID)")
-            // A runner that doesn't report the sources it applied is older
+            // A runner that doesn't report the isolation it applied is older
             // than this crowd and would load the clone's config: never run a
             // review on it.
-            if let sources = options["setting_sources"], reply["setting_sources"] != sources {
-                throw AgentRuntimeError.refused(
-                    "The SDK runtime bundle is older than crowd and can't keep a review's clone config out. "
-                        + "Rebuild it (make daemon) or reinstall Crow.")
+            if let refusal = Self.reviewReplyRefusal(options: options, reply: reply) {
+                throw AgentRuntimeError.refused(refusal)
             }
         } catch {
             await stopRunner(slot, reason: "stopped")
@@ -1081,6 +1105,61 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
     /// The settings sources every review runner starts with (#1635).
     static let reviewSettingSources = JSONValue.array(ReviewSDKLaunch.settingSources.map { .string($0) })
+
+    /// Why a review's runner can't start on `options`, nil when they keep
+    /// the clone's config out: Claude Code's user-only settings sources
+    /// (#1635), Codex's `review_isolation` (crow#1875). Any other harness
+    /// has no isolation Crow knows, so its review never starts.
+    static func reviewOptionsRefusal(_ harness: AgentRuntimeHarness, options: [String: JSONValue]) -> String? {
+        let isolated: Bool
+        switch harness {
+        case .claude: isolated = options["setting_sources"] == reviewSettingSources
+        case .codex: isolated = options["review_isolation"] == .bool(true)
+        case .unknown: isolated = false
+        }
+        guard !isolated else { return nil }
+        return "Crow couldn't build this review's runner options, so it won't start a runner that could load "
+            + "the pull request's own config."
+    }
+
+    /// Why a runner's `start` reply can't run a review, nil when it reports
+    /// the isolation crowd asked for: the settings sources it applied
+    /// (Claude Code), or `review_isolation: true` (Codex). A runner that
+    /// doesn't say is older than this crowd and would load the clone's config.
+    static func reviewReplyRefusal(options: [String: JSONValue], reply: [String: JSONValue]) -> String? {
+        let sources = options["setting_sources"].map { reply["setting_sources"] == $0 } ?? true
+        let isolation = options["review_isolation"] == .bool(true) ? reply["review_isolation"] == .bool(true) : true
+        guard !sources || !isolation else { return nil }
+        return "The SDK runtime bundle is older than crowd and can't keep a review's clone config out. "
+            + "Rebuild it (make daemon) or reinstall Crow."
+    }
+
+    /// One `usage.updated` rate limit, as the contract carries it.
+    static func rateLimit(_ value: JSONValue) -> AgentRuntimeRateLimit? {
+        guard let o = value.objectValue, let window = o["window"]?.stringValue, !window.isEmpty else { return nil }
+        let status = o["status"]?.stringValue.map { AgentRateLimitStatus(rawValue: $0) } ?? .unknown("")
+        let used = o["used_percent"]?.doubleValue ?? o["used_percent"]?.intValue.map(Double.init)
+        return AgentRuntimeRateLimit(
+            window: window, status: status, usedPercent: used, resetsAt: o["resets_at"]?.stringValue,
+            observedAt: o["observed_at"]?.stringValue)
+    }
+
+    /// The harness a runner runs, from its record: a Codex runner's names
+    /// its `codex` (crow#1872), and every other one runs Claude Code.
+    static func harness(of record: AgentRunnerRecord) -> AgentRuntimeHarness {
+        record.codexVersion != nil ? .codex : .claude
+    }
+
+    /// Why a runner can't go on serving `session`, nil when it can: it runs
+    /// another harness than the session's agent now. Only the primary
+    /// Manager's agent changes under a live runner (its setting,
+    /// `reconcilePrimaryManagerAgentKind`); a handoff leaves the SDK first.
+    static func agentChange(_ record: AgentRunnerRecord, session: Session?) -> String? {
+        guard let session else { return nil }
+        let runs = harness(of: record)
+        guard session.sdkHarness != runs else { return nil }
+        return "it runs \(runs.rawValue), and session \(session.name) now runs \(session.agentKind.rawValue)"
+    }
 
     /// Why a runner that sent `welcome` can't start `harness`, nil when it
     /// can (crow#1872). A runner older than crow#1868 lists no harnesses and
@@ -1104,8 +1183,11 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     /// - **Claude Code** (crow#1618): its executable as `claude`, which every
     ///   runner reads, so a bundle older than crow#1868 still starts;
     ///   `import_history`, `prompt_suggestions` and `additional_directories`.
-    /// - **Codex** (crow#1872): its executable as `binary`, and what
-    ///   `sessions.startOptions` adds for it (`gateway`, ADR 0042 decision 3).
+    /// - **Codex** (crow#1872): its executable as `binary`; an extra
+    ///   Manager's development root as `writable_roots` (crow#1875), Codex's
+    ///   form of `additional_directories`; and what `sessions.startOptions`
+    ///   adds for it (`gateway`, ADR 0042 decision 3; a review's
+    ///   `review_isolation`, crow#1875).
     ///
     /// What `sessions.startOptions` adds (a review's settings sources and
     /// flag settings, #1635; a Codex session's gateway route) never replaces
@@ -1133,6 +1215,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         switch tools.harness {
         case .codex:
             options["binary"] = .string(tools.binaryPath)
+            let extra = await sessions.additionalDirectories(id)
+            if !extra.isEmpty { options["writable_roots"] = .array(extra.map { .string($0) }) }
         default:
             options["claude"] = .string(tools.binaryPath)
             // A conversation the store has nothing of (a session switched from
@@ -1269,17 +1353,20 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             slot.record = record
             try? directory.replaceRecord(record)
         }
+        // Not recorded when the session runs another agent now
+        // (`recordConversationID`, crow#1875).
         if let conversation = welcome.sdkSessionID { await noteConversation(slot, conversation) }
+        let agentChange = Self.agentChange(record, session: await sessions.session(id))
 
         if !Self.runnerProtocols.contains(welcome.protocolVersion) {
             // A runner from another crowd version: it finishes what it is
-            // doing, then a fresh runner resumes the conversation by id.
+            // doing, then a fresh runner resumes the conversation by id. One
+            // that also outlived the session's agent change falls back to the
+            // terminal when the new agent's is refused, as below.
             log("agent runner for \(id.uuidString) speaks protocol \(welcome.protocolVersion), "
                 + "not \(Self.runnerProtocols); replacing it once idle")
-            slot.expectedExit = true
-            slot.replaceAfterExit = true
-            setState(slot, .replacing)
-            try? slot.connection?.send(["type": .string("shutdown"), "reason": .string("replaced"), "when": .string("idle")])
+            replaceWhenIdle(slot)
+            slot.replacesAnotherAgent = agentChange != nil
             return slot
         }
         if !welcome.started {
@@ -1287,6 +1374,15 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             log("agent runner for \(id.uuidString) was never started; stopping it")
             await stopRunner(slot, reason: "stopped")
             return nil
+        }
+        if !welcome.closing, let why = agentChange {
+            // The primary Manager's agent changed while this runner lived
+            // (crow#1875): it finishes what it is doing, then a fresh runner
+            // starts the agent the session runs now, with its own conversation.
+            log("agent runner for \(id.uuidString): \(why); replacing it once idle")
+            replaceWhenIdle(slot)
+            slot.replacesAnotherAgent = true
+            return slot
         }
         setState(slot, welcome.closing ? .stopping : .running)
         if welcome.closing {
@@ -1525,6 +1621,17 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             }
             // Nothing rejected any more: the limit has lifted.
             let limits = payload["rate_limits"]?.arrayValue ?? []
+            // A Codex session's windows are its account's (crow#1875): the
+            // host's runtime status shows the newest of each. Each is dated
+            // when Codex reported it, not when this update came: the runner
+            // re-sends every window it has seen, and a re-sent one must not
+            // replace a newer reading from the probe or another session.
+            if slot.record.codexVersion != nil, let codexUsage, !limits.isEmpty {
+                let received = now()
+                for limit in limits.compactMap(Self.rateLimit) {
+                    codexUsage.record([limit], at: limit.observedAtDate ?? received)
+                }
+            }
             if slot.usageLimit != nil,
                !limits.contains(where: { $0.objectValue?["status"]?.stringValue == "rejected" }) {
                 slot.usageLimit = nil
@@ -1623,7 +1730,17 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private func noteConversation(_ slot: Slot, _ id: String) async {
         guard !id.isEmpty, slot.conversationID != id else { return }
         slot.conversationID = id
-        await sessions.recordConversationID(slot.session, id)
+        await sessions.recordConversationID(slot.session, id, Self.harness(of: slot.record))
+    }
+
+    /// Let a runner finish what it is doing, then start a fresh one for the
+    /// session: one from another crowd version, or one that outlived the
+    /// session's agent change.
+    private func replaceWhenIdle(_ slot: Slot) {
+        slot.expectedExit = true
+        slot.replaceAfterExit = true
+        setState(slot, .replacing)
+        try? slot.connection?.send(["type": .string("shutdown"), "reason": .string("replaced"), "when": .string("idle")])
     }
 
     private func connectionClosed(session: UUID, token: UUID, epoch: Int) async {
@@ -1988,9 +2105,12 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             log("agent runner for \(id.uuidString) stopped")
         }
         if slot.replaceAfterExit, !detached {
+            let anotherAgent = slot.replacesAnotherAgent
             Task {
                 do {
                     _ = try await self.start(session: id)
+                } catch AgentRuntimeError.refused(let why) where anotherAgent {
+                    await self.fallBackAfterAgentChange(id, why: why)
                 } catch {
                     self.log("agent runner for \(id.uuidString): no replacement: \(error.localizedDescription)")
                 }
@@ -2087,6 +2207,26 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         guard list.count >= timing.crashLimit else { return }
         failures[id] = nil
         await fallBack(id, why: why)
+    }
+
+    /// The runner that outlived the session's agent change is gone, and the
+    /// SDK runtime refused the new agent's (one it doesn't run, or a Codex
+    /// this host can't start): the session goes to the terminal runtime, as a
+    /// Manager launch whose SDK start is refused does (crow#1875). The agent
+    /// change cleared its conversation, so the terminal starts a new one.
+    private func fallBackAfterAgentChange(_ id: UUID, why: String) async {
+        let name = await sessions.session(id)?.name ?? id.uuidString
+        log("agent runner for \(id.uuidString) (\(name)): the SDK runtime refused its new agent (\(why)); "
+            + "falling back to the terminal runtime")
+        let lead = "This session's agent changed, and the SDK runtime didn't start the new one (\(why))"
+        let text: String
+        if let stayed = await sessions.fallBackToTerminal(id) {
+            text = "\(lead). \(stayed)"
+        } else {
+            text = "\(lead), so Crow moved it to the terminal runtime."
+        }
+        await storeCrowdEvent(id, .notice(AgentRuntimeNotice(level: .error, code: "runtime_fallback", text: text)))
+        await sessions.notifyFallback(id, text)
     }
 
     private func fallBack(_ id: UUID, why: String) async {

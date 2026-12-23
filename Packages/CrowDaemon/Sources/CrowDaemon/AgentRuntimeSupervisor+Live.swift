@@ -80,11 +80,12 @@ extension AgentRuntimeSupervisor.Sessions {
             startOptions: { id in
                 await MainActor.run { sessionService?.agentRuntimeStartOptions(sessionID: id) ?? [:] }
             },
-            recordConversationID: { id, conversation in
-                // The same write a SessionStart hook makes (`hook-event`).
+            recordConversationID: { id, conversation, harness in
+                // The same write a SessionStart hook makes (`hook-event`), for
+                // a runner of the agent the session runs now (crow#1875).
                 await MainActor.run {
                     guard let idx = appState.sessions.firstIndex(where: { $0.id == id }),
-                          appState.sessions[idx].recordHarnessConversationID(conversation) else { return }
+                          appState.sessions[idx].recordHarnessConversationID(conversation, from: harness) else { return }
                     let updated = appState.sessions[idx]
                     store.mutate { data in
                         if let i = data.sessions.firstIndex(where: { $0.id == id }) {

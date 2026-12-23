@@ -1031,7 +1031,7 @@ crow job add --name "sdk-triage" --workspace Corveil --repo corveil/crow \
 
 Returns `{"job": {...}}`.
 
-**The runtime** ([crow#1633](https://github.com/corveil/crow/issues/1633)). A run uses the [SDK runtime](agent-runtime.md#scheduled-jobs) only while it is on (`crow agents set --sdk-runtime true`), the job's `--runtime` (or, for `default`, `--job-runtime`) is `sdk`, and the job agent is Claude Code; otherwise it runs in a terminal, and with another agent `crowd`'s log says so. On the SDK, the run's session has no terminal: the first prompt starts the conversation and each next one is sent only after the last one's turn completed. The session is completed when the last prompt's turn completes with no approval or question open; a failed or stopped turn ends the run and leaves the session active. Over RPC the param is `agent_runtime` (`terminal`, `sdk`, or `default` / `null` to follow the default).
+**The runtime** ([crow#1633](https://github.com/corveil/crow/issues/1633)). A run uses the [SDK runtime](agent-runtime.md#scheduled-jobs) only while it is on (`crow agents set --sdk-runtime true`), the job's `--runtime` (or, for `default`, `--job-runtime`) is `sdk`, and the job agent is Claude Code, or Codex where this host can start it on the SDK (`harnesses.codex` in [`crow agents runtime-status`](#crow-agents-runtime-status), crow#1875); otherwise it runs in a terminal, and `crowd`'s log says why. A run starts in Auto when the jobs auto permission mode is on, else in `default`: a Codex run gets Codex's `auto` row (on-request, with its auto-reviewer), never approvals off with full access. On the SDK, the run's session has no terminal: the first prompt starts the conversation and each next one is sent only after the last one's turn completed. The session is completed when the last prompt's turn completes with no approval or question open; a failed or stopped turn ends the run and leaves the session active. Over RPC the param is `agent_runtime` (`terminal`, `sdk`, or `default` / `null` to follow the default).
 
 ### `crow job edit`
 
@@ -1468,7 +1468,7 @@ crow agents set --sdk-prompt-suggestions false
 | `--work-runtime`  | no       | Runtime for new coding sessions while the flag is on (`terminal\|sdk`) |
 | `--review-runtime` | no      | Runtime for new PR reviews while the flag is on (`terminal\|sdk`) |
 | `--job-runtime`   | no       | Runtime for scheduled job runs while the flag is on (`terminal\|sdk`); a job's own `--runtime` wins |
-| `--manager-runtime` | no     | Runtime for new Managers while the flag is on (`terminal\|sdk`); Claude Code Managers only |
+| `--manager-runtime` | no     | Runtime for new Managers while the flag is on (`terminal\|sdk`); Claude Code and Codex Managers only (Codex where this host can start it) |
 | `--sdk-continue-after-restart` | no | Continue an SDK session's turn after its runner exits mid-turn (`true\|false`, default `true`) |
 | `--sdk-prompt-suggestions` | no | Suggest your next message after each reply in an SDK session (`true\|false`, default `true`) |
 
@@ -1485,20 +1485,21 @@ Notes:
 - `config_readable: false` means `config.json` exists but would not decode. The values shown are then defaults, not your settings.
 - `effective` reports what a new session of each role *would* get. If it names a kind that isn't available — an agent whose binary left `PATH`, say — the CLI warns on stderr: that role's sessions will not launch.
 - `by_kind` echoes the stored map verbatim, including a hand-edited key that isn't a real role. Such a key shows up in `by_kind` and is absent from `effective`; that difference is the tell.
-- **The SDK runtime flag has two layers.** `--sdk-runtime` is the global opt-in; `--work-runtime` and `--review-runtime` are the runtimes new coding sessions and new PR reviews get while it is on, `--job-runtime` the runtime of scheduled job runs whose job says `default` ([Scheduled jobs on the SDK](agent-runtime.md#scheduled-jobs)), and `--manager-runtime` the one new Managers get (crow#1634). Turning the flag off keeps the stored choices, but every role resolves to `terminal` until it is back on, and Crow moves SDK sessions and Managers back to a terminal at their next idle moment. Setting a runtime doesn't move a session that already exists: use `crow set-runtime`. A review resolves to `sdk` only when its review agent (`--review`) is Claude Code. The flag is separate from the Chat view (`crow ui set --chat-view`). Over RPC the params are `sdk_runtime_enabled` (a boolean) and `sdk_runtime_by_kind` (`{"work": "terminal"|"sdk", "review": "terminal"|"sdk", "job": "terminal"|"sdk", "manager": "terminal"|"sdk"}`); all four roles are accepted in this release. A role that isn't a session kind, or a value other than `true`/`false` or `terminal`/`sdk`, is rejected before anything is written.
+- **The SDK runtime flag has two layers.** `--sdk-runtime` is the global opt-in; `--work-runtime` and `--review-runtime` are the runtimes new coding sessions and new PR reviews get while it is on, `--job-runtime` the runtime of scheduled job runs whose job says `default` ([Scheduled jobs on the SDK](agent-runtime.md#scheduled-jobs)), and `--manager-runtime` the one new Managers get (crow#1634). Turning the flag off keeps the stored choices, but every role resolves to `terminal` until it is back on, and Crow moves SDK sessions and Managers back to a terminal at their next idle moment. Setting a runtime doesn't move a session that already exists: use `crow set-runtime`. A review, job run or Manager resolves to `sdk` only when its agent is Claude Code, or Codex where this host can start it (`harnesses.codex`, crow#1875). One that would take Codex onto the SDK before `crowd`'s first host check has answered waits for that check (20 s at most), the primary Manager included; held back, it gets a terminal and the log says why. The flag is separate from the Chat view (`crow ui set --chat-view`). Over RPC the params are `sdk_runtime_enabled` (a boolean) and `sdk_runtime_by_kind` (`{"work": "terminal"|"sdk", "review": "terminal"|"sdk", "job": "terminal"|"sdk", "manager": "terminal"|"sdk"}`); all four roles are accepted in this release. A role that isn't a session kind, or a value other than `true`/`false` or `terminal`/`sdk`, is rejected before anything is written.
 - **`--sdk-continue-after-restart` decides what happens to a turn a runner's exit cut short** ([#1625](https://github.com/corveil/crow/issues/1625)). A `crowd` restart or upgrade alone cuts nothing: the runner outlives `crowd`, which reattaches to it. When the runner itself is gone (it crashed, or the machine rebooted), Crow ends that turn as failed with `runner_exited`, expires its pending approvals, keeps its pending questions answerable by message, and resumes the conversation by its id. With this setting on (the default), Crow then sends the agent a prompt that starts "Continue where you left off." and asks it to check the outcome of any step that changes state before it repeats it. It does so only when no approval or question was open on the turn, the session isn't completed, archived or paused, and fewer than 3 continuations have chained within 5 minutes. Otherwise, or with the setting off, the session posts "Stopped when the runner exited. Send a message to continue." Over RPC the param is `sdk_continue_after_restart` (a boolean).
 - **`--sdk-prompt-suggestions` decides whether an SDK session suggests your next message** ([#1734](https://github.com/corveil/crow/issues/1734)). On (the default), the runner asks Claude Code for a suggestion after each reply, and the SDK view shows it grayed out in the message box (Tab or Option+click uses it). Each suggestion is a small extra model call. A runner reads the setting when it starts, so a change applies to runners started after it; the view hides suggestions at once. Settings → Experimental's **Suggest your next message** writes the same field. Over RPC the param is `sdk_prompt_suggestions` (a boolean).
 - Not to be confused with the older web-facing `list-agents` RPC, whose per-agent `default` flag means the *registry* default (whichever agent registered first). `default_agent_kind` here is the *configured* default; a `known` row deliberately carries no `default` field.
 
 ### `crow agents runtime-status`
 
-Whether this host can run the Agent SDK runtime ([#1615](https://github.com/corveil/crow/issues/1615)): the bundle `crowd` ships, and the host's Node, Claude Code and Codex. Read-only.
+Whether this host can run the Agent SDK runtime ([#1615](https://github.com/corveil/crow/issues/1615)): the bundle `crowd` ships, and the host's Node, Claude Code and Codex. For a Codex it can start, also whether Codex is signed in and how much of its plan is used ([crow#1875](https://github.com/corveil/crow/issues/1875)). Read-only.
 
 ```bash
 crow agents runtime-status
 crow agents runtime-status --refresh | jq '{node: .node.ok, claude: .claude.ok, codex: .codex.ok, ready}'
 crow agents runtime-status | jq '.harnesses'
 crow agents runtime-status | jq '.bundle'
+crow agents runtime-status | jq '.codex_account | {state, method, plan_type, usage: [.usage[] | {window, used_percent}]}'
 ```
 
 | Flag        | Required | Description                                                  |
@@ -1521,7 +1522,26 @@ crow agents runtime-status | jq '.bundle'
   "claude": { "found": true, "version": "2.1.348", "ok": true, "warning": null, "problem": null },
   "codex": { "found": true, "version": "0.171.0", "ok": true, "warning": null, "problem": null },
   "ready": true,
-  "harnesses": { "claude": true, "codex": false }
+  "harnesses": { "claude": true, "codex": false },
+  "codex_account": null
+}
+```
+
+With a runner that starts Codex (`harnesses.codex` true), `codex_account` says whether it is signed in:
+
+```json
+{
+  "codex_account": {
+    "state": "signed_in",
+    "method": "chatgpt",
+    "plan_type": "pro",
+    "problem": null,
+    "checked_at": "2026-12-22T10:00:00Z",
+    "usage": [
+      { "window": "five_hour", "status": "allowed", "used_percent": 82, "resets_at": "2026-12-22T15:00:00Z", "observed_at": "2026-12-22T10:00:00Z" },
+      { "window": "seven_day", "status": "allowed", "used_percent": 41, "resets_at": "2026-12-28T09:00:00Z", "observed_at": "2026-12-22T10:00:00Z" }
+    ]
+  }
 }
 ```
 
@@ -1533,8 +1553,10 @@ Notes:
 - **`codex`** is the Codex agent's own binary (`defaults.binaries` applies), run as `codex --version` (20 s limit). Older than 0.171.0, or than `bundle.codex_min` when that is newer, is a `problem` and `ok: false` (crow#1872, [ADR 0042](adr/0042-codex-on-the-sdk-runtime.md)). `bundle.codex_min` is the floor of the runner's Codex client, null in a bundle built before it.
 - **`bundle.harnesses`** is what the bundle's runner starts, as `agent-runner.mjs --check` listed it when the bundle was built (crow#1872). `null` from a bundle built before it, whose runner starts `claude` only. No release's runner starts `codex` until [crow#1870](https://github.com/corveil/crow/issues/1870), so the example's `codex` passes and `harnesses.codex` is still false.
 - **`ready`** is true when the bundle is present and speaks this `crowd`'s protocol, `node` is `ok`, and `claude` or `codex` is `ok` and in `bundle.harnesses`. **`harnesses`** says which agent's sessions this host can start: the binary is `ok` and the runner starts it. A Codex session's start is refused while `harnesses.codex` is false, a Claude Code session's while `harnesses.claude` is. A harness found but unable to run while the other one runs is a warning in the log line, not a problem.
+- **`codex_account`** is Codex's sign-in (crow#1875, [ADR 0042](adr/0042-codex-on-the-sdk-runtime.md) decision 8), asked only of a Codex in `harnesses`, else null. The bundle's runner starts a `codex app-server` of its own and asks Codex's `account/read`, then, for a ChatGPT sign-in, `account/rateLimits/read` (15 s limit in all). It runs after the host check, never inside it: a session's start never waits on it, and only this verb does (up to the check's 20 s plus those 15 s; the CLI and the web wait 60 s). Until it answers, a new check carries the last answer. Crow never reads Codex's credential files, never signs it in, and never returns the email. `state` is `signed_in`, `signed_out` (the configured provider needs an OpenAI sign-in and has none) or `not_required` (it takes its own key); null with a `problem` when Codex couldn't be asked. `method` is Codex's own word for the sign-in (`chatgpt`, `apiKey`). Signed out is a warning, not a problem: run `codex login` in a terminal, then `--refresh`.
+- **`codex_account.usage`** is the plan's windows, `five_hour` and `seven_day` first: the check's read, kept current by every Codex SDK session's rate-limit updates, each window its newest (`observed_at`). `status` is `rejected` while a window is at its limit, until `resets_at`. A window whose `resets_at` has passed is left out until its next reading: its number is from before the reset. Empty on an API key or signed out.
 - Versions only, never paths, like `agents list`.
-- `crowd` checks at startup (off the startup path; it never blocks or fails it) and again when `config.json` changes, then answers from that cache. It logs one line per distinct result: "Agent SDK runtime ready: …" or "WARNING: Agent SDK runtime not ready: …".
+- `crowd` checks at startup (off the startup path; it never blocks or fails it) and again when `config.json` changes, then answers from that cache. It logs one line per distinct result: "Agent SDK runtime ready: …" or "WARNING: Agent SDK runtime not ready: …". A Codex it can start gets a line of its own for its sign-in, once the probe answers: `Codex sign-in: signed in (chatgpt).`, or a `WARNING:` line that says to run `codex login`.
 
 ### `crow agents auth-status`
 
@@ -3361,7 +3383,7 @@ Notes:
   ```bash
   crow workspace edit --workspace Acme --full-send-repo acme/docs
   ```
-- **`--cross-model-review` reviews a PR with the other model family** (crow#1816). With it on, a review of a PR whose work session runs Claude Code is run by Codex, and one whose work session runs Codex by Claude Code. The workspace that counts is the work session's own, found the way its gateway is (worktree path, then repo slug). A PR with no local work session, or one whose session runs another agent, keeps the review agent from `crow agents set --review` (or the default). Off by default. A Codex review runs in a terminal, because only Claude Code reviews run on the SDK runtime. `crow workspace get` echoes it as `cross_model_review`.
+- **`--cross-model-review` reviews a PR with the other model family** (crow#1816). With it on, a review of a PR whose work session runs Claude Code is run by Codex, and one whose work session runs Codex by Claude Code. The workspace that counts is the work session's own, found the way its gateway is (worktree path, then repo slug). A PR with no local work session, or one whose session runs another agent, keeps the review agent from `crow agents set --review` (or the default). Off by default. A Codex review takes the review runtime like any review: on the SDK where this host can start Codex (crow#1875), else in a terminal. `crow workspace get` echoes it as `cross_model_review`.
 
   ```bash
   crow workspace edit --workspace rm --cross-model-review true
@@ -3506,7 +3528,7 @@ Unlike `work-on-issue`, the URL is only checked for non-emptiness: it goes to `g
 
 **From your own terminal or a Manager session, it is your own round** ([crow#1816](https://github.com/corveil/crow/issues/1816)): the PR's diff size then becomes the [growth stop's](automation.md#review-rounds-and-the-growth-stop) new baseline, so the round never gets `--growth-stop` and can approve. That is the way past a growth stop. The MCP `start_review` tool and `crow start-review` run inside a work, review or job session leave the baseline alone.
 
-**`--runtime sdk`** ([crow#1635](https://github.com/corveil/crow/issues/1635)) runs the review on the [SDK runtime](agent-runtime.md#reviews): its agent loads only your user settings, never the clone's `.claude/` settings, `CLAUDE.md`, `.mcp.json`, subagents or commands, and gets Crow's hooks and allowlist from `crowd`. It is refused before anything is cloned while the SDK runtime is off ("The SDK runtime is off: crow agents set --sdk-runtime true") or when the review agent isn't Claude Code. Without `--runtime`, a review gets `sdk` only when the SDK runtime is on, `--review-runtime` is `sdk` and the review agent is Claude Code; otherwise `terminal`. The `start-review` and `batch-start-review` RPCs take the same `runtime` param (one for the whole batch), and so does the MCP `start_review` tool.
+**`--runtime sdk`** ([crow#1635](https://github.com/corveil/crow/issues/1635)) runs the review on the [SDK runtime](agent-runtime.md#reviews): its agent loads only your user settings, never the clone's `.claude/` settings, `CLAUDE.md`, `.mcp.json`, subagents or commands, and gets Crow's hooks and allowlist from `crowd`. A Codex review on the SDK (crow#1875) loads none of the clone's `.codex/` (config, hooks, exec policies) or its `AGENTS.md`, even in a clone you once trusted, and Crow strips its `.agents/` (project skills, which Codex lists even untrusted); a PR's skills can come back only between `gh pr checkout` and the `crow review restrip` after it, and its approvals go to Codex's auto-reviewer in Auto ([ADR 0042](adr/0042-codex-on-the-sdk-runtime.md)). It is refused before anything is cloned while the SDK runtime is off ("The SDK runtime is off: crow agents set --sdk-runtime true"), when the review agent is neither Claude Code nor Codex, or for Codex when this host can't start it on the SDK ("The SDK runtime can't start codex here: …"). Without `--runtime`, a review gets `sdk` only when the SDK runtime is on, `--review-runtime` is `sdk` and the review agent is Claude Code, or Codex where this host can start it; otherwise `terminal`. The `start-review` and `batch-start-review` RPCs take the same `runtime` param (one for the whole batch), and so does the MCP `start_review` tool.
 
 ### `crow start-work`
 
@@ -3756,7 +3778,7 @@ crow create-manager --workspace Corveil --runtime sdk --prompt "Run /crow-triage
 
 Returns `{"session_id": "...", "name": "...", "workspace_id": "...", "workspace_name": "...", "agent_runtime": "terminal|sdk", "seeded": true|false}`, plus a `warning` when a prompt was given but did not ride the launch.
 
-**On the SDK runtime (crow#1634).** `--runtime sdk` needs the SDK runtime on (`crow agents set --sdk-runtime true`) and Claude Code; an explicit `sdk` the Manager can't use is refused and no Manager is created. Without `--runtime`, a Claude Code Manager gets the `--manager-runtime` setting. An SDK Manager has no terminal: its agent runs in an SDK runner and it opens in the web session view. Its prompt goes as its first message, so `seeded` means the runner acknowledged that message, and the call waits up to 40 seconds for it. A `warning` then points at the session view and `crow send --session <id>`, not at a terminal. See [docs/agent-runtime.md](agent-runtime.md#managers).
+**On the SDK runtime (crow#1634).** `--runtime sdk` needs the SDK runtime on (`crow agents set --sdk-runtime true`) and Claude Code, or Codex where this host can start it on the SDK (crow#1875); an explicit `sdk` the Manager can't use is refused and no Manager is created. Without `--runtime`, a Claude Code Manager gets the `--manager-runtime` setting, and so does a Codex one where this host can start Codex. An extra Codex Manager gets the development root as a sandbox writable root, as a Claude one gets it as an extra directory. An SDK Manager has no terminal: its agent runs in an SDK runner and it opens in the web session view. Its prompt goes as its first message, so `seeded` means the runner acknowledged that message, and the call waits up to 40 seconds for it. A `warning` then points at the session view and `crow send --session <id>`, not at a terminal. See [docs/agent-runtime.md](agent-runtime.md#managers).
 
 **Handing work to a new Manager (CROW-1474).** `--prompt` / `--prompt-file` use the same seeding path as `crow todo explore`: the text is written to a brief file and the agent launches with it as its first prompt, as argv, after the workspace brief. Nothing is pasted into the pane, so there is nothing to wait for and no `crow send` follow-up. `seeded` is `true` when the brief was written and the Manager's pane came up, and `false` when no prompt was given. Blank text and prompts over 64 KiB are refused. The prompt becomes a single argv string, and Linux caps one at 128 KiB, so put a long brief in a file and pass `--prompt "Read and follow the instructions in <path>"`. The 64 KiB cap covers only the caller's prompt. The workspace brief, including that workspace's `customInstructions`, is prepended to it in the same argv string, so a very large `customInstructions` plus a near-limit prompt can still overflow. `seeded` checks that the brief file was written and the pane came up, not that the agent started, so it would not catch that. `crow todo explore` has the same shape.
 

@@ -42,13 +42,14 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     public static let supportedKindsDescription = "work sessions, reviews, scheduled jobs and Managers"
 
     /// The agents that may run on the SDK, each with the session kinds it
-    /// runs there (crow#1872). Claude Code runs every supported kind. Codex
-    /// runs work sessions only: its Managers, jobs and reviews join in
-    /// crow#1875. A kind missing here keeps that agent in a terminal, even
-    /// when a hand-edited config names the SDK for it.
+    /// runs there (crow#1872). Both run every supported kind: Codex work
+    /// sessions joined in crow#1872, and its Managers, jobs and reviews in
+    /// crow#1875 (a review's runner loads none of the clone's `.codex/`). A
+    /// kind missing here keeps that agent in a terminal, even when a
+    /// hand-edited config names the SDK for it.
     public static let supportedAgentKinds: [AgentKind: Set<SessionKind>] = [
         .claudeCode: supportedKinds,
-        .codex: [.work],
+        .codex: supportedKinds,
     ]
 
     /// The agents the SDK runtime runs, in words, for a refusal.
@@ -87,7 +88,8 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
         case unsupportedKind(SessionKind)
         case unsupportedAgent(AgentKind)
         /// An agent the SDK runs, but not for this kind of session yet
-        /// (crow#1872): a Codex review, job or Manager.
+        /// (crow#1872). None today: Claude Code and Codex run every kind
+        /// (crow#1875). Kept for the next harness that joins one kind first.
         case unsupportedAgentKind(AgentKind, SessionKind)
         /// An agent this host can't start on the SDK now, of those
         /// ``needsHostCheck(agent:)`` names (crow#1872: Codex): the runner
@@ -131,9 +133,9 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     /// wins, and an explicit `.sdk` the session can't use is refused rather
     /// than quietly turned into a terminal session. With none, the configured
     /// default for `kind` applies, but only for an agent the SDK runs for
-    /// that kind (``supports(agent:kind:)``: Claude Code, or Codex for a work
-    /// session, crow#1872): a config default never fails a create, so a
-    /// session on any other agent gets `.terminal`.
+    /// that kind (``supports(agent:kind:)``: Claude Code and Codex, crow#1872
+    /// and crow#1875): a config default never fails a create, so a session on
+    /// any other agent gets `.terminal`.
     ///
     /// `host`, this host's runtime check (`crow agents runtime-status`),
     /// holds back an agent that ``needsHostCheck(agent:)`` names unless the
@@ -142,15 +144,13 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     /// leaves the session in a terminal, and an explicit `.sdk` is refused
     /// with the host's reason. So a configured default never moves a Codex
     /// session off a terminal that works onto a runtime it can't start or
-    /// leave (crow#1872). No `host` (no check has run) holds it back too.
+    /// leave (crow#1872). No `host` (no check has run) holds it back too, so
+    /// crowd's default paths wait for the first check before they ask
+    /// (`SessionService.sdkHost(forDefault:agent:)`, crow#1875).
     public func newSessionRuntime(
         requested: AgentRuntime?, kind: SessionKind, agent: AgentKind, host: AgentRuntimeStatus? = nil
     ) throws -> AgentRuntime {
-        var hostRefusal: Refusal?
-        if Self.needsHostCheck(agent: agent), let harness = AgentRuntimeHarness(agent: agent),
-           host?.ready(for: harness) != true {
-            hostRefusal = .hostCantStart(harness, problems: host?.problems(for: harness) ?? [])
-        }
+        let hostRefusal = Self.hostRefusal(agent: agent, host: host)
         switch requested {
         case .terminal:
             return .terminal
@@ -163,6 +163,28 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
             guard Self.supports(agent: agent, kind: kind), hostRefusal == nil else { return .terminal }
             return runtime(for: kind)
         }
+    }
+
+    /// Why ``newSessionRuntime(requested:kind:agent:host:)`` holds back an
+    /// agent that ``needsHostCheck(agent:)`` names: `host` doesn't say this
+    /// host can start it on the SDK. Nil for any other agent, or when it can.
+    static func hostRefusal(agent: AgentKind, host: AgentRuntimeStatus?) -> Refusal? {
+        guard needsHostCheck(agent: agent), let harness = AgentRuntimeHarness(agent: agent),
+              host?.ready(for: harness) != true else { return nil }
+        return .hostCantStart(harness, problems: host?.problems(for: harness) ?? [])
+    }
+
+    /// Why the configured default for `kind` names the SDK, yet a new session
+    /// on `agent` gets a terminal: this host's check holds `agent` back
+    /// (crow#1875). For the log, since a default never fails a create and
+    /// nothing else would say so. Nil when the default isn't the SDK, or the
+    /// host can start `agent` there.
+    public func heldBackDefaultReason(kind: SessionKind, agent: AgentKind, host: AgentRuntimeStatus?) -> String? {
+        guard Self.supports(agent: agent, kind: kind), runtime(for: kind) == .sdk,
+              case .hostCantStart(let harness, let problems)? = Self.hostRefusal(agent: agent, host: host)
+        else { return nil }
+        let why = problems.isEmpty ? "Crow hasn't checked its host" : problems.joined(separator: " ")
+        return "the SDK runtime can't start \(harness.rawValue) on this host (\(why)), so it gets a terminal"
     }
 
     /// Whether a new session on `agent` takes the SDK only when this host can

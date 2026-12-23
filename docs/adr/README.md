@@ -78,4 +78,4 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 | 0039 | [A thread needs no ticket, and a ticket still needs a diagnosis](./0039-a-thread-needs-no-ticket.md) | Accepted | 2026-12-20 |
 | 0040 | [Judgment in skills, mechanics in crowd](./0040-judgment-in-skills-mechanics-in-crowd.md) | Accepted | 2026-12-20 |
 | 0041 | [Deterministic dispatch: a ticket URL becomes a session in crowd, and the primary Manager is not a dispatch target](./0041-deterministic-dispatch-primary-manager-not-a-target.md) | Accepted (experimental) | 2026-12-20 |
-| 0042 | [Codex joins the SDK runtime through a per-session `codex app-server`](./0042-codex-on-the-sdk-runtime.md) | Accepted | 2026-12-21 |
+| 0042 | [Codex joins the SDK runtime through a per-session `codex app-server`](./0042-codex-on-the-sdk-runtime.md) | Accepted (amended by [crow#1875](https://github.com/corveil/crow/issues/1875)) | 2026-12-21 |

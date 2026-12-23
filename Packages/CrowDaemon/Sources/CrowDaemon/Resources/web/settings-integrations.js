@@ -340,6 +340,7 @@
 
   function renderIntegrations(body) {
     renderClaudeCard(body);
+    renderCodexCard(body);
     body.appendChild(S.group('Corveil'));
     body.appendChild(el('div', 'st-help',
       'Connect Crow to your Corveil account to provision AI-gateway keys and ship '
@@ -1000,6 +1001,160 @@
       'Asks Claude Code again; it can take up to a minute.'
       + (checked && !isNaN(checked.getTime()) ? ' Last checked ' + checked.toLocaleTimeString() + '.' : '')));
     return card;
+  }
+
+  // ---- Codex (crow#1875) ---------------------------------------------------
+  //
+  // Which Codex account SDK sessions run as, and its plan's 5-hour and weekly
+  // windows. Both come from `agent-runtime-status`'s `codex_account`: crowd's
+  // host check asks Codex itself (`account/read`, then
+  // `account/rateLimits/read`), and Codex SDK sessions' rate-limit updates
+  // keep the windows current. Crow never reads Codex's credential files and
+  // never signs Codex in, so the card has no Sign in button: signed out, it
+  // says to run `codex login`. Shown beside Claude Code's, while the SDK
+  // runtime is on.
+  let codexStatus = null;        // last agent-runtime-status answer
+  let codexStatusError = '';     // last read failure
+  let codexRechecking = false;   // a Recheck (refresh: true) is in flight
+  let codexCard = null;          // the mounted card, replaced on every repaint
+
+  function renderCodexCard(body) {
+    if (!claudeCardVisible()) { codexCard = null; return; }
+    codexCard = buildCodexCard();
+    body.appendChild(codexCard);
+    loadCodexStatus(false);
+  }
+
+  function paintCodexCard() {
+    const old = codexCard;
+    if (!old || !old.isConnected) return;
+    const next = buildCodexCard();
+    old.replaceWith(next);
+    codexCard = next;
+  }
+
+  async function loadCodexStatus(refresh) {
+    if (refresh) { codexRechecking = true; paintCodexCard(); }
+    try {
+      codexStatus = await rpc('agent-runtime-status', refresh ? { refresh: true } : {},
+        { timeoutMs: CLAUDE_STATUS_TIMEOUT_MS });
+      codexStatusError = '';
+    } catch (e) {
+      codexStatusError = claudeErrText(e);
+    }
+    if (refresh) codexRechecking = false;
+    paintCodexCard();
+  }
+
+  // Codex's window names (codexRateLimits in the runtime): its 300-minute
+  // window is `five_hour` and its 10080-minute one `seven_day`.
+  const CODEX_WINDOWS = [['five_hour', '5-hour'], ['seven_day', 'Weekly']];
+  function isoTime(value) {
+    const d = value ? new Date(value) : null;
+    return d && !isNaN(d.getTime()) ? d : null;
+  }
+  // A window that has reset since its reading is left out: Codex counts it
+  // afresh, so its number and a "limit reached" are stale (crow#1875). crowd
+  // leaves it out of runtime-status too; this covers a page left open across
+  // the reset. The line ends with when the oldest reading shown was taken,
+  // which isn't the check's time: a running session's update can be newer.
+  function codexUsageText(usage, now) {
+    const at = typeof now === 'number' ? now : Date.now();
+    const windows = Array.isArray(usage) ? usage : [];
+    const parts = [];
+    let oldest = null;
+    let reset = false;
+    for (const [key, label] of CODEX_WINDOWS) {
+      const w = windows.find((x) => x && x.window === key);
+      const u = w && typeof w.used_percent === 'number' && isFinite(w.used_percent) ? w.used_percent : null;
+      if (u == null) continue;
+      const resets = isoTime(w.resets_at);
+      if (resets && resets.getTime() <= at) { reset = true; continue; }
+      let part = label + ': ' + Math.round(u) + '% used';
+      if (w.status === 'rejected' && resets) {
+        part += ' (limit reached until ' + resets.toLocaleString() + ')';
+      }
+      parts.push(part);
+      const seen = isoTime(w.observed_at);
+      if (seen && (!oldest || seen < oldest)) oldest = seen;
+    }
+    if (!parts.length) {
+      return reset ? 'Usage has reset since the last reading. Recheck to read it again.' : 'Usage unavailable';
+    }
+    return parts.join(' · ') + (oldest ? ' · as of ' + oldest.toLocaleTimeString() : '');
+  }
+
+  const CODEX_METHODS = { chatgpt: 'ChatGPT', apiKey: 'API key' };
+
+  function buildCodexCard() {
+    const card = el('div', 'st-claude st-codex');
+    card.appendChild(S.group('Codex'));
+    card.appendChild(el('div', 'st-help',
+      "The Codex account Agent SDK sessions run as. Crow asks Codex itself; it never reads Codex's "
+      + 'credential files and never signs Codex in.'));
+
+    const st = codexStatus;
+    if (!st) {
+      card.appendChild(el('div', 'st-perm-status st-claude-status', codexStatusError
+        ? 'Could not read the Codex sign-in status: ' + codexStatusError
+        : 'Checking…'));
+    } else {
+      if (codexRechecking) {
+        card.appendChild(el('div', 'st-perm-status st-claude-status', 'Checking…'));
+      } else if (codexStatusError) {
+        card.appendChild(el('div', 'st-perm-status st-claude-status',
+          'Could not refresh the sign-in status: ' + codexStatusError));
+      }
+      card.appendChild(codexAccountRow(st));
+    }
+
+    const recheck = claudeButton(codexRechecking ? 'Checking…' : 'Recheck', null, null);
+    recheck.disabled = codexRechecking;
+    recheck.onclick = () => loadCodexStatus(true);
+    const acct = st && st.codex_account;
+    const checked = acct && acct.checked_at ? new Date(acct.checked_at) : null;
+    card.appendChild(S.field(null, recheck,
+      'Checks this host and asks Codex again (up to 35 seconds).'
+      + (checked && !isNaN(checked.getTime()) ? ' Last checked ' + checked.toLocaleTimeString() + '.' : '')));
+    return card;
+  }
+
+  function codexAccountRow(st) {
+    const row = el('div', 'st-claude-account');
+    const acct = st.codex_account;
+    const head = el('div', 'st-claude-head');
+    const signedIn = !!acct && acct.state === 'signed_in';
+    head.appendChild(el('span', 'st-claude-dot' + (signedIn ? ' on' : '')));
+    head.appendChild(el('span', 'st-claude-name', 'Codex'));
+    let state = 'Not checked';
+    if (acct && acct.state === 'signed_in') state = 'Signed in';
+    else if (acct && acct.state === 'signed_out') state = 'Not signed in';
+    else if (acct && acct.state === 'not_required') state = 'No sign-in needed';
+    else if (acct) state = 'Unknown';
+    head.appendChild(el('span', 'st-claude-state', state));
+    row.appendChild(head);
+
+    if (!acct) {
+      // Asked only of a Codex the SDK runtime can start here.
+      const x = st.codex || {};
+      const why = x.problem || (x.found ? "The SDK runtime can't start this Codex here." : null);
+      row.appendChild(el('div', 'st-claude-note', why
+        ? why + ' Crow asks for the sign-in once it can.'
+        : 'Codex (`codex`) was not found on the machine running crowd.'));
+      return row;
+    }
+    const who = [CODEX_METHODS[acct.method] || acct.method, acct.plan_type]
+      .filter((v) => typeof v === 'string' && v.trim()).join(' · ');
+    if (who) row.appendChild(el('div', 'st-claude-sub', who));
+    if (signedIn && acct.method === 'chatgpt') row.appendChild(el('div', 'st-claude-usage', codexUsageText(acct.usage)));
+    if (acct.state === 'signed_out') {
+      row.appendChild(el('div', 'st-claude-note',
+        'Run `codex login` in a terminal on the machine running crowd, then Recheck.'));
+    } else if (acct.state === 'not_required') {
+      row.appendChild(el('div', 'st-claude-note', "Codex's configured provider needs no OpenAI sign-in."));
+    }
+    if (acct.problem) row.appendChild(el('div', 'st-claude-problem', String(acct.problem)));
+    return row;
   }
 
   // "5-hour: 42% used · 7-day: 10% used" from the rate-limit windows that have a

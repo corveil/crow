@@ -13,7 +13,8 @@ func makeBoardHandlers(
     sessionService: SessionService?,
     reviewSerializer: ReviewKickoffSerializer,
     devRoot: String,
-    dispatcher: DeterministicDispatcher? = nil
+    dispatcher: DeterministicDispatcher? = nil,
+    sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil }
 ) -> [String: CommandRouter.Handler] {
     // The explicit annotation is load-bearing, not decoration: a large
     // dictionary of closures without a contextual type blows Swift's
@@ -202,7 +203,7 @@ func makeBoardHandlers(
             // `terminal` or `sdk` (crow#1635); absent takes
             // `sdkRuntime.byKind.review`. An explicit `sdk` the review can't
             // run on is refused before anything is cloned.
-            let runtime = try await reviewRuntimeParam(params, sessionService: sessionService, devRoot: devRoot)
+            let runtime = try await reviewRuntimeParam(params, sessionService: sessionService, devRoot: devRoot, sdkHost: sdkHost)
             let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
             let origin = try daemonMCPOrigin(params)
             // The session that asked (crow#1820): the stdio caller's over MCP,
@@ -296,7 +297,7 @@ func makeBoardHandlers(
                 throw DaemonRPCError.invalidParams("urls must be well-formed http(s) URLs with no control characters")
             }
             // One runtime for the batch (crow#1635), checked before any kickoff.
-            let runtime = try await reviewRuntimeParam(params, sessionService: sessionService, devRoot: devRoot)
+            let runtime = try await reviewRuntimeParam(params, sessionService: sessionService, devRoot: devRoot, sdkHost: sdkHost)
             for url in valid {
                 _ = await reviewSerializer.enqueue(url: url) {
                     await sessionService.createReviewSession(prURL: url, selectAfterCreate: false, runtime: runtime)
@@ -324,7 +325,8 @@ func makeBoardHandlers(
 /// resolved at kickoff). An explicit `sdk` is checked now, against the flag and
 /// the review agent, so a refusal reaches the caller before anything is cloned.
 func reviewRuntimeParam(
-    _ params: [String: JSONValue], sessionService: SessionService, devRoot: String
+    _ params: [String: JSONValue], sessionService: SessionService, devRoot: String,
+    sdkHost: @Sendable () async -> AgentRuntimeStatus? = { nil }
 ) async throws -> AgentRuntime? {
     let requested: AgentRuntime
     switch params["runtime"] {
@@ -336,9 +338,12 @@ func reviewRuntimeParam(
         requested = runtime
     }
     let settings = ConfigStore.loadConfig(devRoot: devRoot)?.sdkRuntime ?? SDKRuntimeSettings()
+    // Whether this host can start the review agent on the SDK: asked only
+    // of an agent the check holds back (crow#1875: Codex).
+    let host = requested == .sdk ? await sdkHost() : nil
     return try await MainActor.run {
         do {
-            return try sessionService.reviewRuntime(requested: requested, settings: settings)
+            return try sessionService.reviewRuntime(requested: requested, settings: settings, host: host)
         } catch {
             throw DaemonRPCError.applicationError(error.localizedDescription)
         }

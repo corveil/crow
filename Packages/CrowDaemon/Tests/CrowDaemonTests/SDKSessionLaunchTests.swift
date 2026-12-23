@@ -257,10 +257,24 @@ struct SDKSessionLaunchTests {
         let off = await refusal(.string("sdk"), SDKRuntimeSettings(enabled: false))
         #expect(off?.code == RPCErrorCode.applicationError)
         #expect(off?.message == "The SDK runtime is off: crow agents set --sdk-runtime true")
-        // Codex runs work sessions only on the SDK in this release (crow#1872).
+        // A Codex review takes the SDK where the host check says Codex starts
+        // (crow#1875), and is refused, naming why, where it hasn't said so.
         let codex = await refusal(.string("sdk"), on, reviewAgent: .codex)
         #expect(codex?.code == RPCErrorCode.applicationError)
-        #expect(codex?.message.hasPrefix("The SDK runtime runs codex for work sessions only") == true)
+        #expect(codex?.message.hasPrefix("The SDK runtime can't start codex here") == true)
+        let codexService = await MainActor.run { () -> SessionService in
+            let appState = AppState()
+            appState.agentsByKind = [SessionKind.review.rawValue: .codex]
+            return SessionService(store: JSONStore.temporary(), appState: appState)
+        }
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        let codexHost = AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude", "codex"]),
+            node: ok, claude: ok,
+            codex: AgentRuntimeComponentStatus(found: true, version: "0.171.0", ok: true))
+        #expect(try await reviewRuntimeParam(
+            ["url": .string("https://github.com/acme/widgets/pull/7"), "runtime": .string("sdk")],
+            sessionService: codexService, devRoot: try devRoot(on), sdkHost: { codexHost }) == .sdk)
         let cursor = await refusal(.string("sdk"), on, reviewAgent: .cursor)
         #expect(cursor?.message.hasPrefix("The SDK runtime runs Claude Code and Codex only") == true)
         for bad: JSONValue in [.string("tmux"), .string(""), .bool(true)] {

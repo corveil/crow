@@ -232,7 +232,7 @@ test('start never passes continue, whatever crowd sends, and the query resumes b
   assert.equal(c.of('welcome')[0].sdk_session_id, null);
 });
 
-test('a Claude start refuses Codex\'s gateway, MCP server and exclude_env options', async () => {
+test('a Claude start refuses Codex\'s gateway, MCP server, exclude_env, writable_roots and review_isolation options', async () => {
   const { runner } = setup();
   const c = await connect(runner);
   const gateway = await command(runner, c, { type: 'start', command_id: 'c1', options: { cwd: '/w', claude: '/c', gateway: { base_url: 'https://gw.example.test' } } });
@@ -241,6 +241,11 @@ test('a Claude start refuses Codex\'s gateway, MCP server and exclude_env option
   assert.match(mcp.error, /options.mcp_servers is Codex's/);
   const exclude = await command(runner, c, { type: 'start', command_id: 'c3', options: { cwd: '/w', claude: '/c', exclude_env: ['CROW_CORVEIL_GATEWAY_KEY'] } });
   assert.match(exclude.error, /options.exclude_env is Codex's/);
+  // crow#1875: a Codex Manager's roots and a Codex review's isolation are Codex's words for Claude's own.
+  const roots = await command(runner, c, { type: 'start', command_id: 'c5', options: { cwd: '/w', claude: '/c', writable_roots: ['/dev'] } });
+  assert.match(roots.error, /options.writable_roots is Codex's; claude takes options.additional_directories/);
+  const isolation = await command(runner, c, { type: 'start', command_id: 'c6', options: { cwd: '/w', claude: '/c', review_isolation: true } });
+  assert.match(isolation.error, /options.review_isolation is Codex's; claude takes options.setting_sources/);
   assert.equal((await command(runner, c, { type: 'start', command_id: 'c4', options: { cwd: '/w', claude: '/c' } })).ok, true);
 });
 

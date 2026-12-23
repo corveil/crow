@@ -12,12 +12,14 @@ import Foundation
 extension ReviewSessionController {
     /// The runtime a new review gets: `SDKRuntimeSettings.newSessionRuntime`
     /// for the review kind. An explicit `sdk` is refused while the flag is off
-    /// or the review agent isn't Claude Code; with no choice, `byKind.review`
-    /// applies, and only to Claude Code.
+    /// or the review agent isn't one the SDK runs; with no choice,
+    /// `byKind.review` applies, only to Claude Code and Codex. A Codex review
+    /// (crow#1875) also needs `host`, this host's runtime check, to say Codex
+    /// starts here; its runner loads none of the clone's config.
     nonisolated static func reviewRuntime(
-        requested: AgentRuntime?, agent: AgentKind, settings: SDKRuntimeSettings
+        requested: AgentRuntime?, agent: AgentKind, settings: SDKRuntimeSettings, host: AgentRuntimeStatus? = nil
     ) throws -> AgentRuntime {
-        try settings.newSessionRuntime(requested: requested, kind: .review, agent: agent)
+        try settings.newSessionRuntime(requested: requested, kind: .review, agent: agent, host: host)
     }
 
     /// How many times a review's first message is sent again. Only an
@@ -172,8 +174,15 @@ extension ReviewSessionController {
     ///    through a symlinked parent);
     /// 2. Crow's bundled `.claude/settings.json`, written again (removed
     ///    first, so a failed write leaves none);
-    /// 3. Crow's hooks for the session, written again into
-    ///    `.claude/settings.local.json` (the re-strip removed it).
+    /// 3. for a Claude Code review, Crow's hooks for the session, written
+    ///    again into `.claude/settings.local.json` (the re-strip removed it).
+    ///
+    /// A review on another agent (a Codex SDK review whose runner didn't
+    /// start, crow#1875) gets no Claude hooks: its terminal launch writes its
+    /// own agent's (Codex: `.codex/hooks.json`), as any terminal review of
+    /// that agent gets. Codex also reads `.claude/settings.local.json`
+    /// (``AgentLaunchController/readsClaudeCompatSettings(_:)``), so both
+    /// sets there could report every event twice.
     ///
     /// Throws, having stopped at the first step that failed. The terminal
     /// launch adds the gateway's `env` block to `settings.local.json` itself.
@@ -193,7 +202,7 @@ extension ReviewSessionController {
         guard writeBundledReviewSettings(clonePath: clone, content: bundledSettings) else {
             throw ReviewTerminalPrepError("Crow couldn't write its .claude/settings.json into \(clone).")
         }
-        guard let crowPath else { return }
+        guard let crowPath, session.agentKind == .claudeCode else { return }
         do {
             try ClaudeHookConfigWriter().writeHookConfig(worktreePath: clone, sessionID: session.id, crowPath: crowPath)
         } catch {
@@ -213,8 +222,11 @@ extension SessionService {
     /// The runtime a new review would get (crow#1635), or the reason an
     /// explicit `sdk` is refused. The `start-review` RPCs check it before
     /// anything is cloned.
-    public func reviewRuntime(requested: AgentRuntime?, settings: SDKRuntimeSettings) throws -> AgentRuntime {
+    public func reviewRuntime(
+        requested: AgentRuntime?, settings: SDKRuntimeSettings, host: AgentRuntimeStatus? = nil
+    ) throws -> AgentRuntime {
         try ReviewSessionController.reviewRuntime(
-            requested: requested, agent: appState.agentKind(for: .review), settings: settings)
+            requested: requested, agent: appState.agentKind(for: .review), settings: settings,
+            host: host ?? sdkHostStatus())
     }
 }

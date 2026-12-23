@@ -306,6 +306,52 @@ import Testing
     #expect(claude.currentAgentModel == nil && claude.currentAgentEffort == nil)
 }
 
+/// crow#1875 review round 6: a Claude runner that outlived the primary
+/// Manager's change to Codex reports its Claude id. It isn't the session's
+/// to resume, so it isn't recorded; the Codex runner's is.
+@Test func aRunnersConversationIsRecordedOnlyForTheAgentTheSessionRuns() {
+    var session = Session(name: "Manager", kind: .manager, agentKind: .claudeCode)
+    #expect(session.sdkHarness == .claude)
+    let claudeRecorded = session.recordHarnessConversationID("claude-1", from: .claude)
+    #expect(claudeRecorded)
+    session.applyAgentKind(.codex)
+    #expect(session.sdkHarness == .codex)
+    #expect(session.harnessConversationID == nil)
+    let staleRecorded = session.recordHarnessConversationID("claude-2", from: .claude)
+    #expect(!staleRecorded)
+    #expect(session.harnessConversationID == nil)
+    let codexRecorded = session.recordHarnessConversationID("thread-1", from: .codex)
+    #expect(codexRecorded)
+    #expect(session.harnessConversationID == "thread-1")
+    // An agent the SDK runtime doesn't run records no runner's id.
+    session.applyAgentKind(.cursor)
+    #expect(session.sdkHarness == nil)
+    let cursorRecorded = session.recordHarnessConversationID("thread-2", from: .codex)
+    #expect(!cursorRecorded)
+}
+
+/// crow#1875 review round 7: what a hook may record. On a terminal, a hook
+/// sets the conversation (CROW-1281); on the SDK runtime only the runner's
+/// `session.started` does, and a hook refreshes it.
+@Test func aHookSetsATerminalSessionsConversationAndOnlyRefreshesAnSDKSessions() {
+    var terminal = Session(name: "w", agentKind: .claudeCode)
+    let set = terminal.recordHookConversationID("claude-1")
+    #expect(set && terminal.harnessConversationID == "claude-1")
+    let otherAgent = terminal.recordHookConversationID("thread-1", agent: .codex)
+    #expect(!otherAgent && terminal.harnessConversationID == "claude-1")
+
+    var sdk = Session(name: "Manager", kind: .manager, agentKind: .codex, agentRuntime: .sdk)
+    let unset = sdk.recordHookConversationID("claude-2")
+    #expect(!unset && sdk.harnessConversationID == nil)
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    _ = sdk.recordHarnessConversationID("thread-1", from: .codex, at: t0)
+    let replaced = sdk.recordHookConversationID("claude-2")
+    #expect(!replaced && sdk.harnessConversationID == "thread-1")
+    let refreshed = sdk.recordHookConversationID("thread-1", agent: .codex, at: t0.addingTimeInterval(600))
+    #expect(refreshed, "its activity is stamped")
+    #expect(sdk.harnessConversationHistory.last?.lastActiveAt == t0.addingTimeInterval(600))
+}
+
 @Test func sessionHarnessConversationIDDefaultsNilOnLegacyJSON() throws {
     let id = UUID()
     let date = Date()

@@ -98,9 +98,15 @@ public struct AgentsRuntimeStatus: ParsableCommand {
         must be 18.14.0 or newer and Codex 0.171.0 or newer. A Claude Code \
         older than the SDK's version is a warning, not a failure.
 
+        `codex_account` is Codex's sign-in (signed_in, signed_out or \
+        not_required) and its 5-hour and weekly usage, asked of Codex itself \
+        (`account/read`); Crow never reads Codex's credential files. Signed \
+        out, run `codex login`.
+
         crowd checks at startup and when config.json changes, and answers from \
         that cache. --refresh checks again now (`claude --version` and \
-        `codex --version` can take up to 20 seconds).
+        `codex --version` can take up to 20 seconds, and Codex's sign-in up to \
+        15 more). Whether a session can start never waits on the sign-in.
         """
     )
 
@@ -111,8 +117,9 @@ public struct AgentsRuntimeStatus: ParsableCommand {
 
     public func run() throws {
         let params: [String: JSONValue] = refresh ? ["refresh": .bool(true)] : [:]
-        // node --version (5 s), claude --version and codex --version (20 s each) run in parallel.
-        printJSON(try rpc("agent-runtime-status", params: params, timeoutSeconds: 45))
+        // node --version (5 s), claude --version and codex --version (20 s
+        // each) run in parallel, then Codex's sign-in probe (15 s, crow#1875).
+        printJSON(try rpc("agent-runtime-status", params: params, timeoutSeconds: 60))
     }
 }
 
@@ -167,8 +174,9 @@ public struct AgentsSet: ParsableCommand {
         --runtime`), and --manager-runtime terminal|sdk the one new Managers \
         (the primary Manager, when it is first created, included) get. Coding \
         sessions, reviews, scheduled jobs and Managers can run on the SDK in \
-        this release with Claude Code, and coding sessions with Codex too; \
-        anything else stays in a terminal. --sdk-continue-after-restart true|false decides whether, \
+        this release with Claude Code or Codex (Codex where `crow agents \
+        runtime-status` says this host can start it); anything else stays in \
+        a terminal. --sdk-continue-after-restart true|false decides whether, \
         after an SDK session's runner exits mid-turn and Crow resumes the \
         conversation, Crow asks the agent to continue the cut turn (on by \
         default; at most 3 times in 5 minutes). Off, the session waits for your \

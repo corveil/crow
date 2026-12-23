@@ -87,11 +87,18 @@ public final class JobScheduler {
     /// its period, or the period would be spent on a launch that can't work.
     public var canRunProvider: (JobConfig) -> Bool = { _ in true }
     /// Creates the worktree, session and agent terminal for a run, on the
-    /// runtime given. Defaults to `SessionService.runJob`; tests swap in a stub.
-    public var launchJob: (JobConfig, String, AgentRuntime) async -> JobLaunch?
+    /// runtime given, with the job agent the runtime was chosen for (crow#1875).
+    /// Defaults to `SessionService.runJob`; tests swap in a stub.
+    public var launchJob: (JobConfig, String, AgentRuntime, AgentKind) async -> JobLaunch?
 
     /// The SDK runtime settings (`AppConfig.sdkRuntime`), read at each run.
     public var sdkRuntimeProvider: () -> SDKRuntimeSettings = { SDKRuntimeSettings() }
+    /// This host's runtime check, read at each run for the runtime the job
+    /// wants and its agent: a Codex job takes the SDK only when it says Codex
+    /// starts here (crow#1875). Defaults to the session service's
+    /// (``SessionService/sdkHost(forDefault:agent:)``), which waits for
+    /// crowd's first check when a Codex job wants the SDK before it answered.
+    public var sdkHostProvider: (AgentRuntime, AgentKind) async -> AgentRuntimeStatus? = { _, _ in nil }
     /// Drives SDK job runs (crow#1633). Nil where crowd runs no SDK runtime
     /// or has no event store: every run is a terminal run then.
     public var sdkJobs: SDKJobRunner?
@@ -115,8 +122,11 @@ public final class JobScheduler {
     public init(appState: AppState, sessionService: SessionService, managerIO: ManagerJobIO? = nil) {
         self.appState = appState
         self.sessionService = sessionService
-        self.launchJob = { [unowned sessionService] job, devRoot, runtime in
-            await sessionService.runJob(job, devRoot: devRoot, runtime: runtime)
+        self.launchJob = { [unowned sessionService] job, devRoot, runtime, agent in
+            await sessionService.runJob(job, devRoot: devRoot, runtime: runtime, agent: agent)
+        }
+        self.sdkHostProvider = { [unowned sessionService] wanted, agent in
+            await sessionService.sdkHost(forDefault: wanted, agent: agent)
         }
         self.managerJobs = ManagerJobRunner(
             appState: appState,
@@ -392,15 +402,19 @@ public final class JobScheduler {
         if job.target.isManager {
             return try await launchManagerJob(job, devRoot: devRoot, manual: manual)
         }
+        // The job agent, read once: the runtime is chosen for it, and the run's
+        // session is created with it (crow#1875).
+        let agent = appState.agentKind(for: .job)
+        let settings = sdkRuntimeProvider()
+        let host = await sdkHostProvider(Self.wantedRuntime(job: job, settings: settings), agent)
         let choice = Self.runRuntime(
-            job: job, settings: sdkRuntimeProvider(), agent: appState.agentKind(for: .job),
-            sdkAvailable: sdkJobs != nil)
+            job: job, settings: settings, agent: agent, sdkAvailable: sdkJobs != nil, host: host)
         if let warning = choice.warning {
             CrowLog.info("[JobScheduler] WARNING: job '\(job.name)': \(warning)")
         }
         // A shared job's run is its claim, already published (ADR 0036), so
         // it gets no record here.
-        guard let result = await launchJob(job, devRoot, choice.runtime) else {
+        guard let result = await launchJob(job, devRoot, choice.runtime, agent) else {
             // Not advancing the schedule keeps the old retry-next-tick
             // behavior; `recordRun` keeps one record for a failing streak.
             if !job.shared {
@@ -436,25 +450,44 @@ public final class JobScheduler {
     /// unit-testable.
     ///
     /// The SDK only when all hold: the global flag is on, the job's own
-    /// choice (else `sdkRuntime.byKind.job`) is `sdk`, the job agent is
-    /// Claude Code, and this process drives SDK jobs. Otherwise a terminal,
-    /// as before. A Manager job types into a Manager's terminal whatever it
-    /// says.
+    /// choice (else `sdkRuntime.byKind.job`) is `sdk`, the job agent is one
+    /// the SDK runs jobs on (Claude Code, and Codex since crow#1875), `host`
+    /// (this host's runtime check) says it can start Codex when that is the
+    /// agent, and this process drives SDK jobs. Otherwise a terminal, as
+    /// before. A Manager job types into a Manager's terminal whatever it says.
+    ///
+    /// On the SDK the run's mode is the jobs mode (D12, ADR 0042): `auto`
+    /// while `jobsAutoPermissionMode` is on, else `default`. A terminal run
+    /// keeps its own launch (Codex: `-a never -s workspace-write`). Neither
+    /// turns approvals off with full access.
     public nonisolated static func runRuntime(
-        job: JobConfig, settings: SDKRuntimeSettings, agent: AgentKind, sdkAvailable: Bool
+        job: JobConfig, settings: SDKRuntimeSettings, agent: AgentKind, sdkAvailable: Bool,
+        host: AgentRuntimeStatus? = nil
     ) -> (runtime: AgentRuntime, warning: String?) {
-        guard !job.target.isManager, settings.enabled else { return (.terminal, nil) }
-        let wanted = job.agentRuntime ?? settings.runtime(for: .job)
-        guard wanted == .sdk else { return (.terminal, nil) }
-        guard agent == .claudeCode else {
-            return (.terminal, "the SDK runtime runs Claude Code only and the job agent is "
-                + "\(agent.rawValue), so this run uses a terminal")
+        guard wantedRuntime(job: job, settings: settings) == .sdk else { return (.terminal, nil) }
+        guard SDKRuntimeSettings.supports(agent: agent, kind: .job) else {
+            return (.terminal, "the SDK runtime runs \(SDKRuntimeSettings.supportedAgentsDescription) only and the "
+                + "job agent is \(agent.rawValue), so this run uses a terminal")
+        }
+        if SDKRuntimeSettings.needsHostCheck(agent: agent), let harness = AgentRuntimeHarness(agent: agent),
+           host?.ready(for: harness) != true {
+            let why = host?.problems(for: harness).joined(separator: " ") ?? ""
+            return (.terminal, "the SDK runtime can't start \(harness.rawValue) on this host ("
+                + (why.isEmpty ? "Crow hasn't checked its host yet" : why) + "), so this run uses a terminal")
         }
         guard sdkAvailable else {
             return (.terminal, "this Crow process can't run jobs on the SDK runtime (no event store: restart Crow "
                 + "after turning the SDK runtime on), so this run uses a terminal")
         }
         return (.sdk, nil)
+    }
+
+    /// The runtime a run of `job` asks for, before the agent and the host
+    /// have their say: the job's own, else the jobs default, while the flag
+    /// is on. A Manager job always types into a terminal.
+    nonisolated static func wantedRuntime(job: JobConfig, settings: SDKRuntimeSettings) -> AgentRuntime {
+        guard !job.target.isManager, settings.enabled else { return .terminal }
+        return job.agentRuntime ?? settings.runtime(for: .job)
     }
 
     /// A Manager job's run (CROW-1606). Every outcome of a local job is

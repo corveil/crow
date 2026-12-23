@@ -5,7 +5,14 @@ import CrowIPC
 import Foundation
 
 /// crowd's Agent SDK runtime host check (crow#1615): is the bundle there, and
-/// do this host's `node`, `claude` and `codex` (crow#1872) run it?
+/// do this host's `node`, `claude` and `codex` (crow#1872) run it? For a
+/// Codex it can start, is Codex signed in, and how much of its plan is used
+/// (crow#1875): the bundle's runner asks a `codex app-server` of its own.
+///
+/// The sign-in probe runs after the host check, on its own: whether a
+/// harness can start never waits on it (``status(refresh:)``), and only
+/// `agent-runtime-status` does (``statusWithAccount(refresh:)``), for at
+/// most ``AgentRuntimeHost/codexAccountTimeout`` past the check.
 ///
 /// Runs once off the startup path, again when `configReloaded` fires, and on
 /// `agent-runtime-status` with `refresh: true`; otherwise answers from the
@@ -14,6 +21,9 @@ import Foundation
 actor AgentRuntimeStatusService {
     /// Runs `<binary> <arg>` and returns its output, or "" on failure or timeout.
     typealias Runner = @Sendable (_ binary: String, _ arg: String, _ timeout: Duration) async -> String
+    /// Runs `<node> <runner> --codex-account <codex>` and returns its output,
+    /// or "" on failure or timeout (crow#1875).
+    typealias AccountProbe = @Sendable (_ node: String, _ runner: String, _ codex: String, _ timeout: Duration) async -> String
 
     /// What the check reads from the host. Injected so tests never run a process.
     struct Host: Sendable {
@@ -27,6 +37,9 @@ actor AgentRuntimeStatusService {
         /// `launchBinary()`, so `defaults.binaries` applies), crow#1872.
         var findCodex: @Sendable () -> String? = { nil }
         var run: Runner
+        /// Codex's sign-in and usage (crow#1875). Never a credential file:
+        /// the probe asks Codex's `account/read`.
+        var probeCodexAccount: AccountProbe = { _, _, _, _ in "" }
 
         static let live = Host(
             loadBundle: { AgentRuntimeBundle.load() },
@@ -34,10 +47,18 @@ actor AgentRuntimeStatusService {
             findClaude: { ClaudeCodeAgent().launchBinary() },
             findCodex: { OpenAICodexAgent().launchBinary() },
             run: { binary, arg, timeout in
-                let c = timeout.components
-                let nanos = UInt64(c.seconds) * 1_000_000_000 + UInt64(c.attoseconds / 1_000_000_000)
-                return await BinaryIdentityProbe.run(binary, arg, runner: ProcessShellRunner(), timeoutNanos: nanos)
+                await BinaryIdentityProbe.run(binary, arg, runner: ProcessShellRunner(), timeoutNanos: nanos(timeout))
+            },
+            probeCodexAccount: { node, runner, codex, timeout in
+                await BinaryIdentityProbe.run(
+                    arguments: [node, runner, "--codex-account", codex], runner: ProcessShellRunner(),
+                    timeoutNanos: nanos(timeout))
             })
+
+        private static func nanos(_ timeout: Duration) -> UInt64 {
+            let c = timeout.components
+            return UInt64(c.seconds) * 1_000_000_000 + UInt64(c.attoseconds / 1_000_000_000)
+        }
 
         /// The same lookup the runner's launch uses, so the check judges the `node` it runs.
         static func liveNode() -> String? {
@@ -50,19 +71,43 @@ actor AgentRuntimeStatusService {
 
     private let host: Host
     private let log: @Sendable (String) -> Void
-    private var cached: AgentRuntimeStatus?
+    /// Codex's plan windows: the probe's read, and every Codex SDK session's
+    /// rate-limit updates, which the supervisor records (crow#1875).
+    nonisolated let codexUsage: CodexUsageLedger
+    private var cached: AgentRuntimeStatus? {
+        didSet { latestBox.set(cached) }
+    }
+    /// ``cached``, readable without awaiting the actor (crow#1875): the
+    /// engine's choice of runtime for a new Codex Manager, job or review is
+    /// synchronous, and reads the last check rather than running one.
+    private nonisolated let latestBox = LatestStatus()
     private var inFlight: Task<AgentRuntimeStatus, Never>?
+    /// The last sign-in probe's answer, carried into each new check's status
+    /// until the probe that check starts answers (crow#1875).
+    private var account: CodexAccountStatus?
+    /// The sign-in probe running, if any. A newer check's probe replaces it.
+    private var accountInFlight: Task<Void, Never>?
+    private var accountGeneration = 0
     private var lastLogged: String?
+    private var lastAccountLogged: String?
     /// Asks that joined a check already running (tests observe the coalescing).
     private(set) var joinedChecks = 0
 
-    init(host: Host = .live, log: @escaping @Sendable (String) -> Void) {
+    init(
+        host: Host = .live, codexUsage: CodexUsageLedger = CodexUsageLedger(),
+        log: @escaping @Sendable (String) -> Void
+    ) {
         self.host = host
+        self.codexUsage = codexUsage
         self.log = log
     }
 
     /// The cached result, or a fresh check when there is none yet or `refresh`
     /// asks for one. A check already running is joined, not repeated.
+    ///
+    /// Never waits on Codex's sign-in probe (crow#1875 review): a session's
+    /// start asks this, and whether a harness can start doesn't depend on the
+    /// sign-in. Its `codexAccount` is the last probe's answer.
     func status(refresh: Bool = false) async -> AgentRuntimeStatus {
         if let inFlight {
             joinedChecks += 1
@@ -70,13 +115,77 @@ actor AgentRuntimeStatusService {
         }
         if !refresh, let cached { return cached }
         let host = self.host
-        let task = Task { await Self.check(host) }
+        // The task finishes the check on the actor before it returns, so a
+        // caller that joined it finds the sign-in probe it started.
+        let task = Task { self.finishCheck(await Self.check(host), host: host) }
         inFlight = task
-        let result = await task.value
+        return await task.value
+    }
+
+    /// ``status(refresh:)``, then Codex's sign-in as of the probe running
+    /// (the one that check started, or one already going): what
+    /// `agent-runtime-status` answers. At most the check's 20 s plus
+    /// ``AgentRuntimeHost/codexAccountTimeout``.
+    func statusWithAccount(refresh: Bool = false) async -> AgentRuntimeStatus {
+        let checked = await status(refresh: refresh)
+        // A newer check may replace the probe while this waits: wait for that one.
+        while let pending = accountInFlight { await pending.value }
+        return cached ?? checked
+    }
+
+    private func finishCheck(_ checked: Checked, host: Host) -> AgentRuntimeStatus {
         inFlight = nil
-        cached = result
-        report(result)
-        return result
+        report(checked.status)
+        var status = checked.status
+        if status.ready(for: .codex) {
+            status.codexAccount = account
+        } else {
+            account = nil
+            accountGeneration += 1
+            accountInFlight = nil
+        }
+        cached = status
+        if let probe = checked.accountProbe { startAccountProbe(probe, host: host) }
+        return status
+    }
+
+    /// Ask Codex for its sign-in, off the check's path (crow#1875).
+    private func startAccountProbe(_ probe: Checked.AccountProbe, host: Host) {
+        accountGeneration += 1
+        let generation = accountGeneration
+        accountInFlight = Task {
+            let out = await host.probeCodexAccount(
+                probe.node, probe.runner, probe.codex, AgentRuntimeHost.codexAccountTimeout)
+            self.finishAccountProbe(CodexAccountStatus(probeOutput: out, checkedAt: Date()), generation: generation)
+        }
+    }
+
+    private func finishAccountProbe(_ answer: CodexAccountStatus, generation: Int) {
+        // A newer check started its own probe, or found no Codex to ask.
+        guard generation == accountGeneration else { return }
+        accountInFlight = nil
+        account = answer
+        if let limits = answer.rateLimits { codexUsage.record(limits, at: answer.checkedAt) }
+        // Signed out or on an API key: no plan, so no windows to show, not
+        // even another sign-in's. A failed ask keeps what was seen.
+        if answer.state != nil, !answer.hasPlanWindows { codexUsage.clear() }
+        if var status = cached, status.ready(for: .codex) {
+            status.codexAccount = answer
+            cached = status
+        }
+        reportAccount(answer)
+    }
+
+    /// The last check's result, nil before the first one finishes. Never
+    /// runs a check.
+    nonisolated var latest: AgentRuntimeStatus? { latestBox.get() }
+
+    /// `NSLock`, not `OSAllocatedUnfairLock`, which Linux doesn't have.
+    private final class LatestStatus: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: AgentRuntimeStatus?
+        func get() -> AgentRuntimeStatus? { lock.withLock { value } }
+        func set(_ status: AgentRuntimeStatus?) { lock.withLock { value = status } }
     }
 
     /// Start a check without waiting for it (startup, `configReloaded`).
@@ -84,7 +193,16 @@ actor AgentRuntimeStatusService {
         Task { _ = await self.status(refresh: true) }
     }
 
-    static func check(_ host: Host) async -> AgentRuntimeStatus {
+    /// A host check's result, and what its sign-in probe would run: set only
+    /// for a Codex the runtime can start here, since its runner is the one
+    /// that asks, through the same client a session uses.
+    struct Checked: Sendable {
+        struct AccountProbe: Sendable { var node: String; var runner: String; var codex: String }
+        var status: AgentRuntimeStatus
+        var accountProbe: AccountProbe?
+    }
+
+    static func check(_ host: Host) async -> Checked {
         let loaded = host.loadBundle()
         let bundle = AgentRuntimeBundle.status(loaded)
         let versions = try? loaded.get().versions
@@ -101,7 +219,10 @@ actor AgentRuntimeStatusService {
         let node = AgentRuntimeHost.checkNode(path: nodePath, output: await nodeOut, minimum: nodeMin)
         let claude = AgentRuntimeHost.checkClaude(path: claudePath, output: await claudeOut, expected: expectedClaude)
         let codex = AgentRuntimeHost.checkCodex(path: codexPath, output: await codexOut, minimum: codexMin)
-        return AgentRuntimeStatus(bundle: bundle, node: node, claude: claude, codex: codex)
+        let status = AgentRuntimeStatus(bundle: bundle, node: node, claude: claude, codex: codex)
+        guard status.ready(for: .codex), let nodePath, let codexPath, let runner = try? loaded.get().runnerScript.path
+        else { return Checked(status: status) }
+        return Checked(status: status, accountProbe: .init(node: nodePath, runner: runner, codex: codexPath))
     }
 
     private static func version(_ path: String?, _ host: Host, _ timeout: Duration) async -> String? {
@@ -118,6 +239,16 @@ actor AgentRuntimeStatusService {
         log(line)
     }
 
+    /// One line per distinct sign-in answer, after the host check's own.
+    private func reportAccount(_ account: CodexAccountStatus) {
+        let line = Self.accountLogLine(account)
+        guard line != lastAccountLogged else { return }
+        lastAccountLogged = line
+        log(line)
+    }
+
+    /// The host check's line. Codex's sign-in has its own
+    /// (``accountLogLine(_:)``): it answers later.
     static func logLine(_ status: AgentRuntimeStatus) -> String {
         let warnings = status.warnings.isEmpty ? "" : " Warning: " + status.warnings.joined(separator: " ")
         guard status.ready else {
@@ -128,11 +259,28 @@ actor AgentRuntimeStatusService {
             + "SDK \(status.bundle.sdkVersion ?? "?"), Node \(status.node.version ?? "?"), "
             + "Claude Code \(status.claude.ok ? status.claude.version ?? "?" : "not ready")\(codex)." + warnings
     }
+
+    /// Codex's sign-in, in words: the state and method, never the plan's
+    /// owner. A signed-out or failed answer is a warning.
+    static func accountLogLine(_ account: CodexAccountStatus) -> String {
+        if let warning = account.warning { return "WARNING: " + warning }
+        switch account.state {
+        case .signedIn?: return "Codex sign-in: signed in" + (account.method.map { " (\($0))" } ?? "") + "."
+        case .notRequired?: return "Codex sign-in: none needed (its provider has its own key)."
+        case .signedOut?, nil: return "Codex sign-in: signed out."
+        }
+    }
 }
 
 extension AgentRuntimeStatus {
     /// The `agent-runtime-status` payload. No absolute paths, like `agents list`.
-    var json: [String: JSONValue] {
+    var json: [String: JSONValue] { json(codexUsage: []) }
+
+    /// The payload, with Codex's latest plan windows (crow#1875) under
+    /// `codex_account.usage`: the probe's read merged with what Codex SDK
+    /// sessions reported since, each window its newest. Never an email,
+    /// a token or a path.
+    func json(codexUsage: [CodexUsageLedger.Reading]) -> [String: JSONValue] {
         func str(_ s: String?) -> JSONValue { s.map { .string($0) } ?? .null }
         func component(_ c: AgentRuntimeComponentStatus) -> JSONValue {
             .object([
@@ -164,6 +312,29 @@ extension AgentRuntimeStatus {
                 AgentRuntimeHarness.claude.rawValue: .bool(ready(for: .claude)),
                 AgentRuntimeHarness.codex.rawValue: .bool(ready(for: .codex)),
             ]),
+            "codex_account": codexAccount.map { Self.accountJSON($0, usage: codexUsage) } ?? .null,
         ]
+    }
+
+    private static func accountJSON(_ account: CodexAccountStatus, usage: [CodexUsageLedger.Reading]) -> JSONValue {
+        func str(_ s: String?) -> JSONValue { s.map { .string($0) } ?? .null }
+        let iso = ISO8601DateFormatter()
+        let windows: [JSONValue] = usage.map { reading in
+            .object([
+                "window": .string(reading.limit.window),
+                "status": .string(reading.limit.status.rawValue),
+                "used_percent": reading.limit.usedPercent.map { .double($0) } ?? .null,
+                "resets_at": str(reading.limit.resetsAt),
+                "observed_at": .string(iso.string(from: reading.observedAt)),
+            ])
+        }
+        return .object([
+            "state": str(account.state?.rawValue),
+            "method": str(account.method),
+            "plan_type": str(account.planType),
+            "problem": str(account.problem),
+            "checked_at": .string(iso.string(from: account.checkedAt)),
+            "usage": .array(windows),
+        ])
     }
 }

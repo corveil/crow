@@ -140,6 +140,8 @@ const deliver = (msg) => cur().deliver(msg);
   check('send 90s', T.rpcTimeoutFor('send') === 90000);
   // crow#1697: a task stop may wait behind a runner start, then ~5 s for the task.
   check('stop-agent-task 90s', T.rpcTimeoutFor('stop-agent-task') === 90000);
+  // crow#1875: the host check (20 s) then Codex's sign-in probe (15 s).
+  check('agent-runtime-status 60s', T.rpcTimeoutFor('agent-runtime-status') === 60000);
 
   console.log('\nTimeout rejects tagged and RETAINS the pending entry:');
   await reset();

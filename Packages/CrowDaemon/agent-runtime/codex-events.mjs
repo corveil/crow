@@ -1532,7 +1532,12 @@ export function createCodexTranslator(deps) {
   function onRateLimits(params) {
     const limits = codexRateLimits(params && params.rateLimits);
     if (!limits.length) return;
+    // Codex's update is sparse and each flush re-sends every window seen, so
+    // a window carries when Codex reported it: crowd keeps the newest reading
+    // of each across sessions (crow#1875), and a re-sent one isn't newer.
+    const at = nowIso();
     for (const limit of limits) {
+      limit.observed_at = at;
       rateLimits.delete(limit.window);
       rateLimits.set(limit.window, limit);
     }

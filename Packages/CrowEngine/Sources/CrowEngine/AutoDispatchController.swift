@@ -89,8 +89,12 @@ public final class AutoDispatchController {
     public struct IO {
         public var send: @MainActor (SessionTerminal, String) -> Void
         public var paneCommands: @MainActor () -> [UUID: String]?
-        /// Create an extra Manager seeded with `prompt` as its first message.
-        public var createManager: @MainActor (_ name: String, _ prompt: String, _ workspaceID: UUID) -> UUID
+        /// Create an extra Manager seeded with `prompt` as its first message,
+        /// on the Manager default runtime
+        /// (`SessionService.createManagerSessionOnTheDefaultRuntime`, which
+        /// waits for crowd's first host check where that decides it,
+        /// crow#1875).
+        public var createManager: @MainActor (_ name: String, _ prompt: String, _ workspaceID: UUID) async -> UUID
         /// Send a line to a Manager on the SDK runtime as one queued turn,
         /// under `commandID` (crow#1634). Throws when it can't take it now.
         /// Nil where crowd runs no SDK runtime.
@@ -102,7 +106,7 @@ public final class AutoDispatchController {
         public init(
             send: @escaping @MainActor (SessionTerminal, String) -> Void,
             paneCommands: @escaping @MainActor () -> [UUID: String]?,
-            createManager: @escaping @MainActor (String, String, UUID) -> UUID,
+            createManager: @escaping @MainActor (String, String, UUID) async -> UUID,
             deliverToRuntime: (@MainActor (UUID, String, UUID) async throws -> Void)? = nil,
             holdRetry: Duration = .seconds(5),
             sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
@@ -264,7 +268,7 @@ public final class AutoDispatchController {
                     guard !group.isEmpty else { continue }
                     let urls = group.map(\.url)
                     let name = Self.freshName(existing: Set(appState.managerSessions.map(\.name)))
-                    let id = io.createManager(name, Self.freshPrompt(launchCommand(urls, explore)), workspaceID)
+                    let id = await io.createManager(name, Self.freshPrompt(launchCommand(urls, explore)), workspaceID)
                     CrowLog.automation("crow:auto: primary Manager is cold and large (\(why)); started \(name) for \(urls.joined(separator: " "))")
                     out.append(Dispatch(requests: group, target: .fresh, sessionID: id))
                 }

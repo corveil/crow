@@ -113,15 +113,29 @@ extension ReviewSessionController {
         // on `pull` shouldn't abort the launch — the agent can resume from the
         // local state.
         //
-        // Restore `.codex` first, but only for Codex reviews (see the strip
-        // below): a *re-prep* of this same clone dir starts with the prior
-        // prep's `.codex` strip still applied as an unstaged deletion of tracked
-        // files, which would make `git pull` refuse ("local changes would be
-        // overwritten") if the new head touches `.codex/` — silently reviewing a
-        // stale head. Restoring before the pull keeps the tree clean; the strip
-        // below re-applies afterward (#843 review round 6).
+        // Restore what the Codex strip removed first, but only for Codex
+        // reviews (see the strip below): a *re-prep* of this same clone dir
+        // starts with the prior prep's strip still applied as an unstaged
+        // deletion of tracked files, which would make `git pull` refuse ("local
+        // changes would be overwritten") if the new head touches them — silently
+        // reviewing a stale head. With `pull.rebase=true` any unstaged deletion
+        // makes it refuse ("cannot pull with rebase: You have unstaged
+        // changes"), whatever the new head touches. Restoring before the pull
+        // takes the strip's own deletions out of the pull's way; the strip
+        // below re-applies afterward (#843 review round 6). The list is the
+        // strip's own, so `.agents/` (crow#1875) is restored too. One
+        // `checkout` per path: a single call fails whole when one pathspec
+        // isn't tracked.
+        //
+        // It doesn't leave every tree clean. A repo that tracks
+        // `.claude/settings.json` still has a change there, because every prep
+        // rewrites that file (`writeBundledReviewSettings` below) and only a
+        // Grok review restores it. With `pull.rebase=true` that pull refuses
+        // too. This predates crow#1875 and holds for every agent but Grok.
         if reviewAgentKind == .codex {
-            try await bestEffortGit("git", "-C", clonePath, "checkout", "--", ".codex")
+            for path in Self.codexReviewCloneStripPaths {
+                try await bestEffortGit("git", "-C", clonePath, "checkout", "--", path)
+            }
         }
         // Same restore-before-pull for Cursor reviews (#829 review round 9):
         // the `.cursor/` strip below applies as an unstaged deletion of tracked
@@ -189,7 +203,9 @@ extension ReviewSessionController {
         //
         // Every launch path re-strips too (`shouldStripCodexReviewClone`,
         // CROW-1406): once a person trusts the clone dir, a `.codex/` restored
-        // by `gh pr checkout` would otherwise load on the next resume.
+        // by `gh pr checkout` would otherwise load on the next resume. The
+        // strip takes `.agents/` too (crow#1875): Codex lists a project's
+        // `.agents/skills/` even in an untrusted folder.
         if reviewAgentKind == .codex {
             Self.stripCodexConfigFromReviewClone(clonePath: clonePath)
         }
@@ -204,9 +220,9 @@ extension ReviewSessionController {
         // `prepareWorktreeForAgentLaunch` (every launch path), so the review
         // skill's `gh pr checkout` / a head-advancing re-review can't restore the
         // hooks for the next `agy` launch. Gated to Antigravity reviews for the
-        // same reason as `.codex`/`.cursor`: only Antigravity loads `.agents/`, so
-        // stripping it for another agent's review would just hide the files a
-        // hostile PR ships. Re-run on every prep so a `git pull` can't
+        // same reason as `.codex`/`.cursor`: only an agent that loads `.agents/`
+        // (Antigravity, Muse, and Codex's skills, crow#1875) strips it, so
+        // another agent's review still sees the files a hostile PR ships. Re-run on every prep so a `git pull` can't
         // reintroduce it.
         if reviewAgentKind == .antigravity {
             Self.stripAntigravityConfigFromReviewClone(clonePath: clonePath)

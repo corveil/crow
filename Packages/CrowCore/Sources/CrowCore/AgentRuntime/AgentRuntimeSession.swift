@@ -258,15 +258,35 @@ public struct AgentRuntimeRateLimit: Sendable, Equatable, Codable {
     public var usedPercent: Double?
     /// When the window resets: ISO-8601 in UTC.
     public var resetsAt: String?
+    /// When the harness reported this window, ISO-8601 in UTC, where it
+    /// says (crow#1875). Codex sends its windows sparsely and its runner
+    /// re-sends each one it has seen on every update, so an update's own
+    /// time isn't each window's. Nil means the update's time.
+    public var observedAt: String?
 
     public init(
         window: String, status: AgentRateLimitStatus, usedPercent: Double? = nil,
-        resetsAt: String? = nil
+        resetsAt: String? = nil, observedAt: String? = nil
     ) {
         self.window = window
         self.status = status
         self.usedPercent = usedPercent
         self.resetsAt = resetsAt
+        self.observedAt = observedAt
+    }
+
+    /// ``resetsAt`` as a date; nil when absent or not ISO-8601.
+    public var resetsAtDate: Date? { resetsAt.flatMap(Self.date) }
+
+    /// ``observedAt`` as a date; nil when absent or not ISO-8601.
+    public var observedAtDate: Date? { observedAt.flatMap(Self.date) }
+
+    /// An ISO-8601 time as the runner writes it (`toISOString()`, with
+    /// milliseconds), or without them.
+    public static func date(_ text: String) -> Date? {
+        let withFraction = ISO8601DateFormatter()
+        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return withFraction.date(from: text) ?? ISO8601DateFormatter().date(from: text)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -274,5 +294,6 @@ public struct AgentRuntimeRateLimit: Sendable, Equatable, Codable {
         case status
         case usedPercent = "used_percent"
         case resetsAt = "resets_at"
+        case observedAt = "observed_at"
     }
 }

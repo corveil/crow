@@ -113,13 +113,15 @@
           "window": "five_hour",
           "status": "rejected",
           "used_percent": 100,
-          "resets_at": "2026-12-22T06:03:09.000Z"
+          "resets_at": "2026-12-22T06:03:09.000Z",
+          "observed_at": "2026-12-22T03:46:09.196Z"
         },
         {
           "window": "seven_day",
           "status": "allowed",
           "used_percent": 41,
-          "resets_at": "2026-12-26T06:03:09.000Z"
+          "resets_at": "2026-12-26T06:03:09.000Z",
+          "observed_at": "2026-12-22T03:46:09.196Z"
         }
       ],
       "rate_limits_available": true,

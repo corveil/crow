@@ -66,6 +66,17 @@ public enum BinaryIdentityProbe {
         runner: any ShellRunner,
         timeoutNanos: UInt64 = defaultTimeoutNanos
     ) async -> String {
+        await run(arguments: [binary, arg], runner: runner, timeoutNanos: timeoutNanos)
+    }
+
+    /// The same bounded run for a whole command line (`arguments[0]` is the
+    /// binary): the SDK runtime's Codex sign-in probe runs
+    /// `node <runner> --codex-account <codex>` this way (crow#1875).
+    public static func run(
+        arguments: [String],
+        runner: any ShellRunner,
+        timeoutNanos: UInt64 = defaultTimeoutNanos
+    ) async -> String {
         let gate = ResumeOnceGate()
         return await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
             @Sendable func finish(_ result: String) {
@@ -74,7 +85,7 @@ public enum BinaryIdentityProbe {
             let work = Task {
                 let out: String
                 do {
-                    out = try await runner.run(args: [binary, arg], env: [:], cwd: nil)
+                    out = try await runner.run(args: arguments, env: [:], cwd: nil)
                 } catch let ShellRunnerError.nonZeroExit(_, output) {
                     out = output
                 } catch {

@@ -115,12 +115,32 @@ struct ManagerSDKRuntimeTests {
         #expect(f.session(plain)?.parentSessionID == nil)
     }
 
-    @Test func aNewManagerTakesTheManagerRuntimeForClaudeCodeOnly() {
+    /// A host check whose Node, Claude Code and runner pass; `codex` as given.
+    private static func codexHost(
+        codex: AgentRuntimeComponentStatus = AgentRuntimeComponentStatus(found: true, version: "0.171.0", ok: true)
+    ) -> AgentRuntimeStatus {
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        return AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude", "codex"]),
+            node: ok, claude: ok, codex: codex)
+    }
+
+    @Test func aNewManagerTakesTheManagerRuntimeForClaudeCodeAndCodex() {
         let f = fixture()
         defer { cleanUp(f) }
         #expect(f.service.manager.newManagerRuntime(agentKind: .claudeCode) == .sdk)
+        // Codex (crow#1875) only once the host check says it starts here.
         #expect(f.service.manager.newManagerRuntime(agentKind: .codex) == .terminal)
-        #expect(f.service.manager.newManagerRuntime(agentKind: .codex, requested: .sdk) == .terminal)
+        f.service.sdkHostStatus = { Self.codexHost() }
+        #expect(f.service.manager.newManagerRuntime(agentKind: .codex) == .sdk)
+        #expect(f.service.manager.newManagerRuntime(agentKind: .codex, requested: .sdk) == .sdk)
+        #expect(f.service.manager.newManagerRuntime(agentKind: .codex, requested: .terminal) == .terminal)
+        let tooOld = AgentRuntimeHost.checkCodex(path: "/opt/codex", output: "codex-cli 0.166.0\n")
+        f.service.sdkHostStatus = { Self.codexHost(codex: tooOld) }
+        #expect(f.service.manager.newManagerRuntime(agentKind: .codex) == .terminal)
+        #expect(f.service.manager.newManagerRuntime(agentKind: .claudeCode) == .sdk, "Claude Code isn't held back")
+        // An agent the SDK doesn't run: a terminal, even asked for the SDK.
+        #expect(f.service.manager.newManagerRuntime(agentKind: .cursor, requested: .sdk) == .terminal)
         #expect(f.service.manager.newManagerRuntime(agentKind: .claudeCode, requested: .terminal) == .terminal)
 
         let off = fixture(enabled: false)
@@ -136,6 +156,92 @@ struct ManagerSDKRuntimeTests {
         let none = fixture(withRuntime: false)
         defer { cleanUp(none) }
         #expect(none.service.manager.newManagerRuntime(agentKind: .claudeCode, requested: .sdk) == .terminal)
+    }
+
+    final class Checks: @unchecked Sendable {
+        private let lock = NSLock()
+        private var n = 0
+        var count: Int { lock.withLock { n } }
+        func bump() { lock.withLock { n += 1 } }
+    }
+
+    /// crow#1875 review round 5: the creation every other default caller uses
+    /// (Explore and Ticket on a to-do, a `crow:auto` Manager, a failed
+    /// dispatch's Manager) waits the same way, and only where it decides.
+    @Test func aManagerOnTheDefaultRuntimeWaitsForTheFirstHostCheck() async throws {
+        let f = fixture()
+        defer { cleanUp(f) }
+        let checks = Checks()
+        let ready = Self.codexHost()
+        f.service.sdkHostCheck = { checks.bump(); return ready }
+
+        f.appState.agentsByKind = [SessionKind.manager.rawValue: .claudeCode]
+        let claude = await f.service.createManagerSessionOnTheDefaultRuntime(
+            name: "explore", cwd: f.devRoot, initialPrompt: "Explore it.")
+        #expect(f.session(claude)?.agentRuntime == .sdk && checks.count == 0, "Claude Code never waits")
+
+        f.appState.agentsByKind = [SessionKind.manager.rawValue: .codex]
+        let codex = await f.service.createManagerSessionOnTheDefaultRuntime(
+            name: "auto-dispatch", cwd: f.devRoot, initialPrompt: "Work on it.")
+        #expect(f.session(codex)?.agentKind == .codex && f.session(codex)?.agentRuntime == .sdk)
+        #expect(checks.count == 1)
+        _ = await f.service.awaitManagerLaunch(sessionID: claude)
+        _ = await f.service.awaitManagerLaunch(sessionID: codex)
+    }
+
+    /// crow#1875 review round 3: a Codex Manager made by default before
+    /// crowd's first host check has answered waits for that check. Otherwise
+    /// "not checked yet" would read as "can't start", and the Manager would get
+    /// a terminal it can't leave until crow#1874. It waits only where the
+    /// answer decides something: Claude Code, a terminal default and an
+    /// existing primary never wait.
+    @Test func aCodexManagerMadeBeforeTheFirstHostCheckWaitsForIt() async throws {
+        let f = fixture()
+        defer { cleanUp(f) }
+        let checks = Checks()
+        let ready = Self.codexHost()
+        // crowd's first check, still running: `sdkHostStatus` has no answer.
+        f.service.sdkHostCheck = { checks.bump(); return ready }
+        f.appState.agentsByKind = [SessionKind.manager.rawValue: .codex]
+
+        #expect(await f.service.sdkHostForNewManager(agentKind: .claudeCode) == nil)
+        #expect(checks.count == 0, "Claude Code isn't held back, so it never waits")
+
+        // `create-manager` with no `--runtime`.
+        let host = try #require(await f.service.sdkHostForNewManager(agentKind: .codex))
+        #expect(checks.count == 1)
+        let extra = f.service.createManagerSession(name: "codex", cwd: f.devRoot, sdkHost: host)
+        #expect(f.session(extra)?.agentKind == .codex && f.session(extra)?.agentRuntime == .sdk)
+
+        // The primary, as crowd's first board-poll tick makes it.
+        let primaryHost = await f.service.sdkHostForNewPrimaryManager()
+        #expect(primaryHost != nil && checks.count == 2)
+        f.service.ensureManagerSession(devRoot: f.devRoot, sdkHost: primaryHost)
+        let primary = try #require(f.session(AppState.managerSessionID))
+        #expect(primary.agentKind == .codex && primary.agentRuntime == .sdk)
+        _ = await f.service.awaitManagerLaunch(sessionID: AppState.managerSessionID)
+        _ = await f.service.awaitManagerLaunch(sessionID: extra)
+        #expect(f.appState.terminals(for: AppState.managerSessionID).isEmpty)
+        // Once the primary exists, a crowd restart never waits.
+        #expect(await f.service.sdkHostForNewPrimaryManager() == nil && checks.count == 2)
+
+        // A terminal default never waits either.
+        let terminalDefault = fixture(byKind: ["manager": .terminal])
+        defer { cleanUp(terminalDefault) }
+        terminalDefault.service.sdkHostCheck = { checks.bump(); return ready }
+        #expect(await terminalDefault.service.sdkHostForNewManager(agentKind: .codex) == nil)
+        #expect(checks.count == 2)
+
+        // A first check that says Codex can't start keeps it in a terminal.
+        let tooOld = AgentRuntimeHost.checkCodex(path: "/opt/codex", output: "codex-cli 0.166.0\n")
+        let old = fixture()
+        defer { cleanUp(old) }
+        let oldCheck = Self.codexHost(codex: tooOld)
+        old.service.sdkHostCheck = { oldCheck }
+        let oldHost = try #require(await old.service.sdkHostForNewManager(agentKind: .codex))
+        #expect(old.service.manager.newManagerRuntime(agentKind: .codex, host: oldHost) == .terminal)
+        #expect(old.service.manager.sdkSettings().heldBackDefaultReason(kind: .manager, agent: .codex, host: oldHost)?
+            .contains("so it gets a terminal") == true)
     }
 
     // MARK: - Startup
@@ -359,6 +465,39 @@ struct ManagerSDKRuntimeTests {
         let work = Session(name: "work", kind: .work, agentKind: .claudeCode, agentRuntime: .sdk)
         f.appState.sessions.append(work)
         #expect(f.service.agentRuntimeAdditionalDirectories(sessionID: work.id) == [])
+    }
+
+    /// crow#1875: an extra Codex Manager runs in its identity folder too, so
+    /// its runner gets the development root as a writable root of its
+    /// sandbox (the supervisor's `writable_roots`); a terminal Codex Manager
+    /// gets no `--add-dir`, which Codex doesn't take.
+    /// crow#1875 review: a refused start offers `crow set-runtime` only to a
+    /// Manager whose agent can switch runtimes; a Codex one can't yet (crow#1874).
+    @Test func aRefusedStartOffersTheTerminalOnlyWhereTheManagerCanMove() {
+        let id = UUID()
+        let claude = ManagerSessionController.refusedStartText(id, why: "busy", agent: .claudeCode)
+        #expect(claude.contains("crow set-runtime --session \(id.uuidString) terminal"))
+        let codex = ManagerSessionController.refusedStartText(id, why: "busy", agent: .codex)
+        #expect(!codex.contains("set-runtime") && !codex.contains("terminal."))
+        #expect(codex.hasSuffix("Send it a message to try again."))
+    }
+
+    @Test func anExtraCodexManagerGetsTheDevelopmentRootAsAWritableRoot() throws {
+        let f = fixture()
+        defer { cleanUp(f) }
+        // Made directly: which agents the shared registry holds depends on
+        // the tests that ran before.
+        let codex = Session(name: "codex", kind: .manager, agentKind: .codex, agentRuntime: .sdk)
+        f.appState.sessions.append(codex)
+        let extra = codex.id
+        let folder = try #require(f.service.prepareAgentRuntimeLaunch(sessionID: extra))
+        #expect(folder == ManagerIdentity.directory(devRoot: f.devRoot, sessionID: extra))
+        #expect(f.service.agentRuntimeAdditionalDirectories(sessionID: extra) == [f.devRoot])
+        let session = try #require(f.session(extra))
+        #expect(ManagerIdentity.additionalDirectory(for: session, cwd: folder, devRoot: f.devRoot) == nil)
+        #expect(ManagerIdentity.extraManagerRoot(for: session, cwd: folder, devRoot: f.devRoot) == f.devRoot)
+        // An extra Manager with a folder of its own gets none.
+        #expect(ManagerIdentity.extraManagerRoot(for: session, cwd: f.root.path, devRoot: f.devRoot) == nil)
     }
 
     @Test func aManagerStartsInAutoModeOrDefaultNeverBypass() {
