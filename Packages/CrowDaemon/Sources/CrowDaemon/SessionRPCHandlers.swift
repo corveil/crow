@@ -291,6 +291,8 @@ func makeSessionHandlers(
                     object.merge(SessionSettlement.fields(for: session), uniquingKeysWith: { _, new in new })
                     // Why a review ended without a verdict (crow#1921).
                     object["review_failure"] = session.reviewFailure.map { .string($0) } ?? .null
+                    // Crow stopped prompting about its review (crow#1919).
+                    object["review_prompt_stop"] = ReviewPromptStopJSON.field(for: session, appState: appState)
                     if let worktree = appState.primaryWorktree(for: session.id) {
                         object["repo"] = .string(worktree.repoName)
                         object["branch"] = .string(worktree.branch)

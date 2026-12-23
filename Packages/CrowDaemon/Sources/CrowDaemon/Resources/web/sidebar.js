@@ -340,9 +340,10 @@ function setWorkingCollapsed(collapsed) {
   renderSidebar();
 }
 
-// Something waits on the operator: a question or an approval.
+// Something waits on the operator: a question, an approval, or a review Crow
+// stopped prompting about (crow#1919).
 function needsYou(s) {
-  return !!(s.attention || s.pending_request);
+  return !!(s.attention || s.pending_request) || reviewPromptStopped(s);
 }
 
 // The agent is running a turn and waits on nothing. An SDK session whose

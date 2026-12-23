@@ -211,6 +211,22 @@ public final class AutoRespondCoordinator {
     /// for a verdict prompted again; the receiver counts each once.
     public var onFixPrompted: (@MainActor (_ prURL: String, _ verdict: PRFixVerdict) -> Void)?
 
+    /// Called when auto-respond gave a session a prompt for a change request,
+    /// sent or held. Unlike ``onFixPrompted`` it leaves out the operator's own
+    /// quick action: crowd counts these against the limit per review (crow#1919).
+    public var onChangesRequestedPrompted: (@MainActor (PRStatusTransition) -> Void)?
+
+    /// Whether auto-respond's change-request prompt for `prURL` still waits
+    /// for `sessionID`'s agent (``isPromptQueued(sessionID:key:)``).
+    public func isChangesRequestedPromptQueued(sessionID: UUID, prURL: String) -> Bool {
+        isPromptQueued(sessionID: sessionID, key: Self.promptKey(.changesRequested, prURL: prURL))
+    }
+
+    /// The dedupe key of auto-respond's prompt for a transition.
+    private static func promptKey(_ kind: PRStatusTransition.Kind, prURL: String) -> String {
+        "\(kind.rawValue)|\(prURL)"
+    }
+
     /// Whether a prompt with `key` is still waiting for `sessionID`'s agent:
     /// held, or delivered and not yet settled. Held prompts live in memory, so
     /// after a restart this is false for all of them.
@@ -283,7 +299,7 @@ public final class AutoRespondCoordinator {
             // crow#1623: an SDK session gets it as a queued message, or holds it.
             let prompt = AutoRespondPrompts.build(for: transition, codeBackend: resolveCodeBackend(forSessionID: transition.sessionID))
             sendOrHoldForRuntime(
-                HeldPrompt(key: "\(transition.kind.rawValue)|\(transition.prURL)", text: prompt, heldAt: Date()),
+                HeldPrompt(key: Self.promptKey(transition.kind, prURL: transition.prURL), text: prompt, heldAt: Date()),
                 sessionID: transition.sessionID, origin: .autoRespond)
             noteFixPrompted(transition)
             return
@@ -299,7 +315,7 @@ public final class AutoRespondCoordinator {
         // CROW-1540: a shell would run the prompt (backticks and all).
         if agentNotRunning(sessionID: transition.sessionID, terminal: terminal) {
             hold(HeldPrompt(
-                key: "\(transition.kind.rawValue)|\(transition.prURL)", text: prompt, heldAt: Date(),
+                key: Self.promptKey(transition.kind, prURL: transition.prURL), text: prompt, heldAt: Date(),
                 reason: .agentExited),
                 sessionID: transition.sessionID)
             noteFixPrompted(transition)
@@ -307,7 +323,7 @@ public final class AutoRespondCoordinator {
         }
         if isUsageLimited(transition.sessionID) {
             hold(HeldPrompt(
-                key: "\(transition.kind.rawValue)|\(transition.prURL)", text: prompt, heldAt: Date()),
+                key: Self.promptKey(transition.kind, prURL: transition.prURL), text: prompt, heldAt: Date()),
                 sessionID: transition.sessionID)
             noteFixPrompted(transition)
             return
@@ -327,6 +343,7 @@ public final class AutoRespondCoordinator {
     }
 
     private func noteFixPrompted(_ transition: PRStatusTransition) {
+        if transition.kind == .changesRequested { onChangesRequestedPrompted?(transition) }
         guard let verdict = transition.fixVerdict else { return }
         onFixPrompted?(transition.prURL, verdict)
     }

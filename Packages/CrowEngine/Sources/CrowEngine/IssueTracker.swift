@@ -94,6 +94,24 @@ public final class IssueTracker {
     /// transition, after dedupe. Wired in AppDelegate to drive notifications
     /// and the auto-respond coordinator.
     public var onPRStatusTransitions: (([PRStatusTransition]) -> Void)?
+
+    /// Whether auto-respond still holds a "changes requested" prompt for
+    /// `(sessionID, prURL)`, or has one in flight. That prompt hasn't had its
+    /// chance yet, so it is neither repeated nor given up on (crow#1919).
+    /// Defaults to `false`.
+    public var changesRequestedPromptQueuedProvider: (UUID, String) -> Bool = { _, _ in false }
+
+    /// Crow stopped prompting about a "changes requested" review: the session,
+    /// the PR's number and the sentence to show. Fires once per review
+    /// submission, restarts included (crow#1919).
+    public var onReviewPromptsStopped: ((UUID, Int, ReviewPromptStop) -> Void)?
+
+    /// An agent was given a "changes requested" prompt, sent or held: count
+    /// it against its review (crow#1919). A prompt that reached no agent isn't
+    /// reported here, so it doesn't use up the retry.
+    public func noteChangesRequestedPrompt(_ transition: PRStatusTransition, now: Date = Date()) {
+        prStatus.noteChangesRequestedPrompt(transition, now: now)
+    }
     /// A session's PR merged (`true`) or closed without merging, as the board
     /// poll completes the session for it: the session, how it ended, and the
     /// PR's number when the poll read it. crowd sends a child's parent a

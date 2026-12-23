@@ -309,6 +309,12 @@ public final class AppState {
     /// session is deleted (see `SessionService.deleteSession`).
     public var autoRebaseState: [UUID: AutoRebaseState] = [:]
 
+    /// Sessions whose "changes requested" review Crow has stopped prompting
+    /// about (crow#1919), so they wait on the operator. In-memory only: each
+    /// poll derives it again from the PR and the count kept on its link.
+    /// Cleared alongside `prStatus` when a session is deleted.
+    public var reviewPromptStops: [UUID: ReviewPromptStop] = [:]
+
     // MARK: - Review Requests
 
     /// PRs where the current user has been requested as a reviewer.

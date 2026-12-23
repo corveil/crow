@@ -11,7 +11,7 @@ crow start-agent --session <uuid> [--prompt-file <path>|- | --prompt "..."] → 
 crow rename-session --session <uuid> "new-name" → {"session_id":"...","name":"..."}
 crow select-session --session <uuid>            → {"session_id":"..."}
 crow mark-session-visited --session <uuid>      → {"session_id":"...","visited_at":"..."}  (clears an SDK session's unseen_completion)
-crow list-sessions                              → {"sessions":[...]}  (`review_failure`: why a review ended without a verdict, or null)
+crow list-sessions                              → {"sessions":[...]}  (`review_failure`: why a review ended without a verdict, or null; `review_prompt_stop`: {message, since} when Crow stopped prompting about a changes-requested review and the operator must act, or null)
 crow get-session --session <uuid>               → {id, name, status, kind, ticket_url, agent_state, last_prompt_at, agent_terminal_id, ..., agent_conversations:[{id, agent_kind, started_at, last_active_at}], context:{tokens, max_tokens, idle_seconds, cache_ttl_seconds, cache_expired, large, compacted_at, …}|null, parent_session_id:"<uuid>"|null, notify_parent:true|false|null}
 crow find-session --agent-session <id|prefix|transcript path> → {session_id, name, status, kind, agent_kind, conversation:{…}}  agent conversation id → Crow session
 crow wait --session <uuid> --until idle|working|waiting_permission|usage_limited|starting|exited [--timeout 60] → blocks; errors on exit/timeout

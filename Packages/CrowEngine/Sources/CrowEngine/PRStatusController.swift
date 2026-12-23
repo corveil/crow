@@ -41,9 +41,9 @@ final class PRStatusController {
 
     /// Per-PR cooldown clock for "needs refine" dispatches. Keyed by PR URL
     /// rather than session UUID so that two sessions linked to the same PR
-    /// can't both burn through the cooldown. Ephemeral by design — surviving
-    /// a restart isn't worth the persistence cost (worst case after restart
-    /// is one extra prompt, then the cooldown re-applies).
+    /// can't both burn through the cooldown. Ephemeral; after a restart the
+    /// cooldown runs from the last prompt recorded on the PR's link instead
+    /// (`ChangesRequestedPrompts.lastPromptAt`, crow#1919).
     var lastRefineDispatchAt: [String: Date] = [:]
 
     /// Per-PR record of the `lastChangesRequestedAt` we most recently posted
@@ -78,6 +78,57 @@ final class PRStatusController {
     /// at most hourly otherwise — the same rate-limiting shape
     /// `lastAutoRebaseIdleLogAt` uses. Ephemeral; pruned to live PR URLs.
     var steadyStateLogDedupe: [String: (message: String, at: Date)] = [:]
+
+    /// The prompts recorded for `prURL`'s latest "changes requested" review.
+    /// Per PR, not per session: two sessions on one PR share it, as they share
+    /// the cooldown.
+    private func changesRequestedPrompts(prURL: String) -> ChangesRequestedPrompts? {
+        prLinks(url: prURL).compactMap(\.changesRequestedPrompts)
+            .max { ($0.reviewedAt, $0.prompts) < ($1.reviewedAt, $1.prompts) }
+    }
+
+    private func prLinks(url: String) -> [SessionLink] {
+        appState.links.values.joined().filter { $0.linkType == .pr && $0.url == url }
+    }
+
+    private func setChangesRequestedPrompts(_ record: ChangesRequestedPrompts, prURL: String) {
+        for link in prLinks(url: prURL) {
+            owner.autoRebase.setLinkRecord(
+                \.changesRequestedPrompts, record, sessionID: link.sessionID, linkID: link.id)
+        }
+    }
+
+    /// See ``IssueTracker/noteChangesRequestedPrompt(_:now:)``.
+    func noteChangesRequestedPrompt(_ transition: PRStatusTransition, now: Date) {
+        guard transition.kind == .changesRequested, let reviewedAt = transition.changesRequestedAt else { return }
+        let record = ChangesRequestedPrompts.adding(
+            promptAt: now, forReviewAt: reviewedAt, to: changesRequestedPrompts(prURL: transition.prURL))
+        setChangesRequestedPrompts(record, prURL: transition.prURL)
+        CrowLog.automation(
+            "auto-respond: needs-refine prompt \(record.prompts)/\(ChangesRequestedPrompts.limit) for this review "
+            + "— session=\(transition.sessionID.uuidString), pr=\(transition.prURL), "
+            + "lastCR=\(Self.iso(record.reviewedAt))")
+    }
+
+    /// Show the session as waiting on the operator, or take that back
+    /// (`stopped` false), and tell the operator once per review.
+    private func publishReviewPromptStop(
+        stopped: Bool, record: ChangesRequestedPrompts?, sessionID: UUID, prURL: String, prNumber: Int
+    ) {
+        guard stopped, var record else {
+            if appState.reviewPromptStops[sessionID] != nil { appState.reviewPromptStops[sessionID] = nil }
+            return
+        }
+        let stop = ReviewPromptStop(
+            message: "Crow asked the agent \(record.prompts) times to address the changes requested on this PR, "
+                + "and no new commit followed. Crow has stopped asking until there is a new review.",
+            since: record.lastPromptAt)
+        if appState.reviewPromptStops[sessionID] != stop { appState.reviewPromptStops[sessionID] = stop }
+        guard !record.operatorNotified else { return }
+        record.operatorNotified = true
+        setChangesRequestedPrompts(record, prURL: prURL)
+        owner.onReviewPromptsStopped?(sessionID, prNumber, stop)
+    }
 
     /// Re-emit an unchanged steady-state line at most this often.
     nonisolated static let steadyStateLogHeartbeat: TimeInterval = 3600
@@ -117,7 +168,9 @@ final class PRStatusController {
     ///   latest substantive (non-merge, non-rebase) commit timestamp; emits
     ///   when the review is newer, gated by managed-terminal-idle, the
     ///   `respondToChangesRequested` user setting, the first-observation
-    ///   skip (a PR's first poll never dispatches), and a per-PR cooldown.
+    ///   skip (a PR's first poll never dispatches), a per-PR cooldown, and a
+    ///   limit of `ChangesRequestedPrompts.limit` prompts per review
+    ///   submission, after which the session waits on the operator (crow#1919).
     func applyPRStatuses(viewerPRs: [ViewerPR]) {
         guard !viewerPRs.isEmpty else { return }
         let byURL = Dictionary(viewerPRs.map { ($0.url, $0) }, uniquingKeysWith: IssueTracker.mergePRRecords)
@@ -144,7 +197,10 @@ final class PRStatusController {
         var livePRURLs: Set<String> = []
         for session in sessionsWithPRs {
             let links = appState.links(for: session.id)
-            guard let prLink = links.first(where: { $0.linkType == .pr }) else { continue }
+            guard let prLink = links.first(where: { $0.linkType == .pr }) else {
+                publishReviewPromptStop(stopped: false, record: nil, sessionID: session.id, prURL: "", prNumber: 0)
+                continue
+            }
             guard let pr = byURL[prLink.url] else { continue }
             livePRURLs.insert(prLink.url)
 
@@ -191,15 +247,32 @@ final class PRStatusController {
             // a PR can't race each other through the gate.
             let terminalIdle = isManagedTerminalIdle(sessionID: session.id)
             let firstObservation = !seenPRsAtStart.contains(prLink.url)
-            let cooldownOK = cooldownElapsed(prURL: prLink.url, now: now)
+            // The prompts this review submission has had (crow#1919). A newer
+            // review isn't covered by the record, so it starts at zero.
+            let promptRecord = changesRequestedPrompts(prURL: prLink.url)
+            let reviewRecord = newStatus.lastChangesRequestedAt.flatMap { at in
+                promptRecord.flatMap { $0.covers(reviewAt: at) ? $0 : nil }
+            }
+            // A prompt still held for the agent hasn't had its chance: the
+            // cooldown before its retry starts once it is out.
+            let promptQueued = reviewRecord != nil
+                && owner.changesRequestedPromptQueuedProvider(session.id, prLink.url)
+            if promptQueued { lastRefineDispatchAt[prLink.url] = now }
+            let cooldownOK = cooldownElapsed(
+                prURL: prLink.url, lastPromptAt: promptRecord?.lastPromptAt, now: now)
             let refineGate = Self.needsRefineGate(
                 status: newStatus,
                 toggleOn: respondToChangesRequested,
                 isReviewSession: session.kind == .review,
                 firstObservation: firstObservation,
                 terminalIdle: terminalIdle,
-                cooldownElapsed: cooldownOK
+                cooldownElapsed: cooldownOK,
+                promptQueued: promptQueued,
+                promptsForReview: reviewRecord?.prompts ?? 0
             )
+            publishReviewPromptStop(
+                stopped: refineGate == .promptLimit, record: reviewRecord,
+                sessionID: session.id, prURL: prLink.url, prNumber: pr.number)
             if refineGate == nil {
                 lastRefineDispatchAt[prLink.url] = now
                 // Same-review cooldown re-fire suppresses the macOS
@@ -328,14 +401,18 @@ final class PRStatusController {
     ///
     /// Checked in the order a reader would ask the questions: is the feature
     /// on, is this session even eligible, have we seen the PR before, what
-    /// state is the PR in, is the agent free, has the cooldown elapsed.
+    /// state is the PR in, is the agent free, has the cooldown elapsed, has
+    /// this review had all its prompts. The limit comes last, so the last
+    /// prompt gets its whole cooldown before the session is called stopped.
     nonisolated static func needsRefineGate(
         status: PRStatus,
         toggleOn: Bool,
         isReviewSession: Bool,
         firstObservation: Bool,
         terminalIdle: Bool,
-        cooldownElapsed: Bool
+        cooldownElapsed: Bool,
+        promptQueued: Bool = false,
+        promptsForReview: Int = 0
     ) -> NeedsRefineGate? {
         if !toggleOn { return .toggleOff }
         if isReviewSession { return .reviewSession }
@@ -347,8 +424,10 @@ final class PRStatusController {
         case .awaitingReRequest: return .awaitingReRequest
         case .needsRefine: break
         }
+        if promptQueued { return .promptQueued }
         if !terminalIdle { return .agentBusy }
         if !cooldownElapsed { return .cooldown }
+        if promptsForReview >= ChangesRequestedPrompts.limit { return .promptLimit }
         return nil
     }
 
@@ -362,6 +441,11 @@ final class PRStatusController {
         case awaitingReRequest = "awaiting-re-request"
         case agentBusy = "agent-busy"
         case cooldown = "cooldown"
+        /// Auto-respond still holds this review's last prompt (crow#1919).
+        case promptQueued = "prompt-queued"
+        /// This review has had its prompt and its retry: Crow has stopped, and
+        /// the session waits on the operator (crow#1919).
+        case promptLimit = "prompt-limit"
     }
 
     /// Forget the last gated line for a PR so the next suppression logs
@@ -490,8 +574,9 @@ final class PRStatusController {
 
     /// True when no prior dispatch is recorded for this PR or the cooldown
     /// has elapsed since the last one. Driven by `needsRefineCooldown`.
-    private func cooldownElapsed(prURL: String, now: Date) -> Bool {
-        guard let last = lastRefineDispatchAt[prURL] else { return true }
+    /// `lastPromptAt`, from the PR's link, stands in after a restart.
+    private func cooldownElapsed(prURL: String, lastPromptAt: Date?, now: Date) -> Bool {
+        guard let last = lastRefineDispatchAt[prURL] ?? lastPromptAt else { return true }
         return now.timeIntervalSince(last) >= Self.needsRefineCooldown
     }
 
@@ -637,7 +722,9 @@ extension IssueTracker {
         isReviewSession: Bool,
         firstObservation: Bool,
         terminalIdle: Bool,
-        cooldownElapsed: Bool
+        cooldownElapsed: Bool,
+        promptQueued: Bool = false,
+        promptsForReview: Int = 0
     ) -> NeedsRefineGate? {
         PRStatusController.needsRefineGate(
             status: status,
@@ -645,7 +732,9 @@ extension IssueTracker {
             isReviewSession: isReviewSession,
             firstObservation: firstObservation,
             terminalIdle: terminalIdle,
-            cooldownElapsed: cooldownElapsed
+            cooldownElapsed: cooldownElapsed,
+            promptQueued: promptQueued,
+            promptsForReview: promptsForReview
         )
     }
 

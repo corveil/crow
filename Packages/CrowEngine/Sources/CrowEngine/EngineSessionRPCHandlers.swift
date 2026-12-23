@@ -226,6 +226,8 @@ func makeEngineSessionHandlers(
                 result.merge(SessionSettlement.fields(for: s), uniquingKeysWith: { _, new in new })
                 // Why a review ended without a verdict (crow#1921).
                 result["review_failure"] = s.reviewFailure.map { .string($0) } ?? .null
+                // Crow stopped prompting about its review (crow#1919).
+                result["review_prompt_stop"] = ReviewPromptStopJSON.field(for: s, appState: capturedAppState)
                 // Can the agent take input, and when did it last accept a
                 // prompt (CROW-1475)? One tmux read for the pane command.
                 result.merge(

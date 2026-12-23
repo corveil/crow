@@ -799,6 +799,8 @@ public enum MCPToolCatalog {
         "snooze_woke",
         // Why a review ended without a verdict (crow#1921); null otherwise.
         "review_failure",
+        // Crow stopped prompting about its review (crow#1919); null otherwise.
+        "review_prompt_stop",
     ]
 
     /// Every `list-tickets` field except `body`.
@@ -940,6 +942,15 @@ public enum MCPToolCatalog {
                     "since": .string(since),
                 ])
             }
+        }
+
+        // Crow stopped prompting the agent about a review (crow#1919). An open
+        // request above already says the session waits on the operator.
+        if reasons.isEmpty, let stop = row["review_prompt_stop"]?.objectValue {
+            var reason: [String: JSONValue] = ["reason": .string("waiting_on_input")]
+            reason["detail"] = stop["message"]
+            reason["since"] = stop["since"]
+            reasons.append(reason)
         }
 
         if let pr = live["pr"]?.objectValue, pr["has_pr"]?.boolValue == true {

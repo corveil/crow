@@ -163,6 +163,13 @@ extension CrowDaemon {
             guard key.hasPrefix(prefix) else { return }
             tracker?.markModernizePromptDelivered(sessionID: sessionID, prURL: String(key.dropFirst(prefix.count)))
         }
+        // Two prompts about one review and no commit (crow#1919): the agent
+        // left it as it was, so only the operator can move it on.
+        tracker.onReviewPromptsStopped = { sessionID, number, stop in
+            notify(.agentWaiting, key: sessionID.uuidString,
+                   title: "Review needs you — \(sessionName(sessionID))",
+                   body: "PR #\(number): \(stop.message)")
+        }
         // The third auto-rebase outcome, and the one with no automated next
         // step: a dirty worktree, or a branch holding commits `origin` doesn't.
         // Deliberately no `dispatchManual` — there are no conflicts to resolve,
@@ -379,6 +386,12 @@ extension CrowDaemon {
         if let autoRespond {
             tracker.onPRStatusTransitions = { transitions in
                 autoRespond.handle(transitions)
+            }
+            // The limit on prompts per review (crow#1919) counts what reached
+            // an agent, or is held for one.
+            autoRespond.onChangesRequestedPrompted = { [weak tracker] in tracker?.noteChangesRequestedPrompt($0) }
+            tracker.changesRequestedPromptQueuedProvider = {
+                autoRespond.isChangesRequestedPromptQueued(sessionID: $0, prURL: $1)
             }
         }
         // Note: the auto-rebase/auto-merge OUTCOME hooks (onAutoRebasePushed,
