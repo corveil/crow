@@ -29,7 +29,8 @@
   <main class="card">
     <div class="brand"><img src="/brand.svg" alt=""><h1>Remote access is off</h1></div>
     <p>This Crow has no web password.</p>
-    <p>On the machine that runs crowd, run <code>crow web-password set</code> (or open Settings → Web access in a browser on that machine), then reload.</p>
+    <p>On the machine that runs crowd, run <code>crow web-password set</code> (or open Settings → Web access in a browser on that machine).</p>
+    <p>Then, if this page's address starts with <code>https://</code>, reload it. If it starts with <code>http://</code>, a password won't help here: remote access works only through an HTTPS proxy on that machine, such as <code>tailscale serve</code>.</p>
   </main>
 </body>
 </html>

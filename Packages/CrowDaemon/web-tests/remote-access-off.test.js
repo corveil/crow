@@ -133,6 +133,8 @@ const drop = async () => { curRpc().close(); for (let i = 0; i < 5; i++) await f
   check('scrim shown', !scrim.hidden);
   check('title', scrim.querySelector('.scrim-title').textContent === 'Remote access is off');
   check('message names the command', /no web password.*crow web-password set/.test(scrim.querySelector('.scrim-msg').textContent));
+  check('message says a password alone is not enough at an http:// address',
+    /http:\/\/.*won’t help here.*only through an HTTPS proxy/.test(scrim.querySelector('.scrim-msg').textContent));
   check('scrim label for screen readers', scrim.querySelector('.scrim-card').getAttribute('aria-label') === 'Remote access is off');
   check('scrim button reloads instead of logging in', $('scrim-login').textContent === 'Reload');
   const bar = $('statusbar');

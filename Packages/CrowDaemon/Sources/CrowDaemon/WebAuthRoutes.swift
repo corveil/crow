@@ -105,7 +105,8 @@ struct WebAuthMiddleware<Context: RemoteAddressRequestContext>: RouterMiddleware
     /// `error` in a 403 from `/auth/check`, and then stops reconnecting for good.
     static func remoteAccessOffJSON() -> Response {
         let body = #"{"error":"remote_access_off","message":"Remote access is off: no web password is set. "#
-            + #"Run crow web-password set on the machine that runs crowd."}"#
+            + #"Run crow web-password set on the machine that runs crowd, and connect through an HTTPS proxy "#
+            + #"on that machine. Direct connections from other hosts are always refused."}"#
         return Response(
             status: .forbidden,
             headers: [

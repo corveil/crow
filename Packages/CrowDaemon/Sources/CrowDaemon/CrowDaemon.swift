@@ -1357,7 +1357,8 @@ extension CrowDaemon {
         let forwarder = "a loopback forwarder that omits X-Forwarded-For (ssh -L, socat, cloud port-forward) "
             + "is trusted as local and bypasses"
         guard WebAuthGuard.hasPassword(config) else {
-            return "remote web access is off: no web password is set (run `crow web-password set` to turn it on). "
+            return "remote web access is off: no web password is set (to turn it on, run `crow web-password set` "
+                + "and put an HTTPS proxy in front of crowd on this machine). "
                 + "Note: \(forwarder) this."
         }
         return "WARNING: a web password is set, but \(forwarder) it — make sure your proxy sets X-Forwarded-For."

@@ -80,6 +80,9 @@ struct RemoteAccessOffTests {
                     #expect(text.contains("Remote access is off"))
                     #expect(text.contains("This Crow has no web password."))
                     #expect(text.contains("crow web-password set"))
+                    // A direct peer stays refused after a password is set, so the
+                    // page must not promise that a password is enough.
+                    #expect(text.contains("only through an HTTPS proxy on that machine"))
                     #expect(!text.contains("loginForm"), "\(path) must not offer a login that can't work")
                 }
             }
@@ -93,7 +96,8 @@ struct RemoteAccessOffTests {
         let expected = [
             "error": "remote_access_off",
             "message": "Remote access is off: no web password is set. "
-                + "Run crow web-password set on the machine that runs crowd.",
+                + "Run crow web-password set on the machine that runs crowd, and connect through an HTTPS proxy "
+                + "on that machine. Direct connections from other hosts are always refused.",
         ]
         try await makeApp(devRoot: try tempDevRoot()).test(.live) { client in
             func expectOff(_ uri: String, _ method: HTTPRequest.Method, _ headers: HTTPFields, body: ByteBuffer? = nil) async throws {
@@ -210,6 +214,7 @@ struct RemoteAccessOffTests {
             let line = CrowDaemon.webAccessStartupLine(config: config)
             #expect(line.contains("remote web access is off"))
             #expect(line.contains("crow web-password set"))
+            #expect(line.contains("HTTPS proxy"))
             #expect(line.contains("X-Forwarded-For"))
         }
         #expect(CrowDaemon.webAccessStartupLine(config: withPassword).contains("X-Forwarded-For"))

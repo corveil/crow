@@ -197,7 +197,9 @@ function paintRemoteOffScrim(scrim) {
   const msg = scrim.querySelector('.scrim-msg');
   if (msg) {
     msg.textContent = 'This Crow has no web password. On the machine that runs crowd, run '
-      + 'crow web-password set (or open Settings → Web access in a browser on that machine), then reload.';
+      + 'crow web-password set (or open Settings → Web access in a browser on that machine). '
+      + 'Then, if this page’s address starts with https://, reload it. If it starts with http://, a password '
+      + 'won’t help here: remote access works only through an HTTPS proxy on that machine, such as tailscale serve.';
   }
   const btn = scrim.querySelector('.scrim-login');
   if (btn) { btn.textContent = 'Reload'; btn.onclick = () => location.reload(); }
