@@ -277,9 +277,9 @@ const check = (name, cond) => {
       && /doesn't sign Codex in or read its credentials/.test(signedOut.warn));
 
     const failed = await show(host({ ...runs, codex_account: {
-      state: null, method: null, plan_type: null, problem: "Codex's app-server didn't answer account/read in 20 s.",
+      state: null, method: null, plan_type: null, problem: "Codex didn't answer account/read in 12 s",
       checked_at: '2026-12-22T10:00:00Z', usage: [] } }));
-    check('a failed ask: the warning names it', /couldn't ask Codex whether it's signed in: Codex's app-server didn't answer/
+    check('a failed ask: the warning names it', /couldn't ask Codex whether it's signed in: Codex didn't answer account\/read in 12 s/
       .test(failed.warn));
     check('a failed ask: the row says unknown, marked', failed.r['Codex sign-in'].text === 'unknown'
       && failed.r['Codex sign-in'].bad);

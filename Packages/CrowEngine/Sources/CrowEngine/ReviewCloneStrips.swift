@@ -36,11 +36,19 @@ extension ReviewSessionController {
         agentKind == .codex && sessionKind == .review
     }
 
-    /// Remove a review clone's committed `.codex/` (project `config.toml`,
-    /// `hooks.json`, exec-policy rules, `.codex/skills/`) and `.agents/`
-    /// (project skills, `.agents/skills/`). Working-tree removal only: the
-    /// index entry survives, and `prepareReviewClone` restores it before its
-    /// next `git pull`. Shared by `prepareReviewClone` and
+    /// The folders a Codex review clone loses: `.codex/` (project
+    /// `config.toml`, `hooks.json`, exec-policy rules, `.codex/skills/`) and
+    /// `.agents/` (project skills, `.agents/skills/`). The strip removes them
+    /// and `prepareReviewClone` restores them before its `git pull`, both from
+    /// this one list, so a folder can't be stripped without being restored
+    /// (crow#1875 review round 2: with `pull.rebase=true`, one unrestored
+    /// deletion makes the pull refuse and the round reviews the old commit).
+    nonisolated static let codexReviewCloneStripPaths = [".codex", ".agents"]
+
+    /// Remove a review clone's committed ``codexReviewCloneStripPaths``.
+    /// Working-tree removal only: the index entries survive, and
+    /// `prepareReviewClone` restores every one of them before its next
+    /// `git pull`. Shared by `prepareReviewClone` and
     /// `prepareWorktreeForAgentLaunch`, which runs before Crow rewrites its own
     /// `.codex/hooks.json`. Idempotent, and a real removal failure is audible.
     ///
@@ -53,12 +61,11 @@ extension ReviewSessionController {
     /// removes both again after `gh pr checkout` (``ReviewCloneRestrip/paths``).
     nonisolated static func stripCodexConfigFromReviewClone(clonePath: String) {
         let base = clonePath as NSString
-        removeReviewCloneConfig(
-            base.appendingPathComponent(".codex"),
-            label: ".codex/", clonePath: clonePath)
-        removeReviewCloneConfig(
-            base.appendingPathComponent(".agents"),
-            label: ".agents/", clonePath: clonePath)
+        for path in codexReviewCloneStripPaths {
+            removeReviewCloneConfig(
+                base.appendingPathComponent(path),
+                label: "\(path)/", clonePath: clonePath)
+        }
     }
 
     /// Whether Cursor is about to open a `.review` clone and must therefore strip

@@ -188,9 +188,9 @@ const check = (name, cond) => {
       harnesses: { claude: true, codex: false } }) }));
     check('a Codex it can\'t run: its reason', tooOld.textContent.indexOf(old) >= 0);
     const failed = await open(load({ status: runtime(Object.assign({}, SIGNED_OUT, {
-      state: null, problem: "Codex's app-server didn't answer account/read in 20 s." })) }));
+      state: null, problem: "Codex didn't answer account/read in 12 s" })) }));
     check('a failed ask: Unknown, with the problem', text(failed, '.st-claude-state') === 'Unknown'
-      && text(failed, '.st-claude-problem') === "Codex's app-server didn't answer account/read in 20 s.");
+      && text(failed, '.st-claude-problem') === "Codex didn't answer account/read in 12 s");
   }
 
   console.log('\nRecheck asks with refresh:');

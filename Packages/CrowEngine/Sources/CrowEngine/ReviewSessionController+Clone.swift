@@ -113,15 +113,22 @@ extension ReviewSessionController {
         // on `pull` shouldn't abort the launch — the agent can resume from the
         // local state.
         //
-        // Restore `.codex` first, but only for Codex reviews (see the strip
-        // below): a *re-prep* of this same clone dir starts with the prior
-        // prep's `.codex` strip still applied as an unstaged deletion of tracked
-        // files, which would make `git pull` refuse ("local changes would be
-        // overwritten") if the new head touches `.codex/` — silently reviewing a
-        // stale head. Restoring before the pull keeps the tree clean; the strip
-        // below re-applies afterward (#843 review round 6).
+        // Restore what the Codex strip removed first, but only for Codex
+        // reviews (see the strip below): a *re-prep* of this same clone dir
+        // starts with the prior prep's strip still applied as an unstaged
+        // deletion of tracked files, which would make `git pull` refuse ("local
+        // changes would be overwritten") if the new head touches them — silently
+        // reviewing a stale head. With `pull.rebase=true` any unstaged deletion
+        // makes it refuse ("cannot pull with rebase: You have unstaged
+        // changes"), whatever the new head touches. Restoring before the pull
+        // keeps the tree clean; the strip below re-applies afterward (#843
+        // review round 6). The list is the strip's own, so `.agents/` (crow#1875)
+        // is restored too. One `checkout` per path: a single call fails whole
+        // when one pathspec isn't tracked.
         if reviewAgentKind == .codex {
-            try await bestEffortGit("git", "-C", clonePath, "checkout", "--", ".codex")
+            for path in Self.codexReviewCloneStripPaths {
+                try await bestEffortGit("git", "-C", clonePath, "checkout", "--", path)
+            }
         }
         // Same restore-before-pull for Cursor reviews (#829 review round 9):
         // the `.cursor/` strip below applies as an unstaged deletion of tracked

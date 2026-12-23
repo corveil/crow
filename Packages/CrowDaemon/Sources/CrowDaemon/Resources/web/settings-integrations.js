@@ -1096,7 +1096,7 @@
     const acct = st && st.codex_account;
     const checked = acct && acct.checked_at ? new Date(acct.checked_at) : null;
     card.appendChild(S.field(null, recheck,
-      'Asks Codex again (up to 25 seconds).'
+      'Checks this host and asks Codex again (up to 35 seconds).'
       + (checked && !isNaN(checked.getTime()) ? ' Last checked ' + checked.toLocaleTimeString() + '.' : '')));
     return card;
   }

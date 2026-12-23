@@ -268,7 +268,7 @@ struct CodexAccountStatusTests {
     @Test("A refused probe, garbage, nothing or an unknown state is a problem and a warning, not a state")
     func failures() {
         let cases: [(String, String)] = [
-            (#"{"type":"codex_account","ok":false,"state":null,"problem":"Codex's app-server didn't answer account/read in 20 s."}"#,
+            (#"{"type":"codex_account","ok":false,"state":null,"problem":"Codex didn't answer account/read in 12 s"}"#,
              "didn't answer account/read"),
             (#"{"type":"codex_account","ok":true,"state":"half_signed_in"}"#, "Codex didn't say."),
             ("", "didn't answer"),
