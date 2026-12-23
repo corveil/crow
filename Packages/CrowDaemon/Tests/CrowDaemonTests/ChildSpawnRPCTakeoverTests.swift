@@ -8,7 +8,7 @@ import Testing
 
 /// `spawn-child` for a PR whose branch the parent has in another worktree,
 /// run by someone other than the parent's agent (crow#1833): the Inbox's
-/// **Spawn a child** passes `notify_parent`, so crowd tells the parent's
+/// **Spawn a child** passes `notify_takeover`, so crowd tells the parent's
 /// agent about the takeover itself, and the spawn withdraws every session's
 /// offer of the PR. Real git in a temp folder, a faked `gh`, no agent
 /// runtime (ADR 0012).
@@ -127,16 +127,16 @@ final class ChildSpawnRPCTakeoverTests {
             })
     }
 
-    private func spawn(notifyParent: Bool) async throws -> [String: JSONValue] {
+    private func spawn(notifyTakeover: Bool) async throws -> [String: JSONValue] {
         var params: [String: JSONValue] = [
             "parent_session_id": .string(parent.id.uuidString), "pr_url": .string(Self.prURL),
         ]
-        if notifyParent { params["notify_parent"] = .bool(true) }
+        if notifyTakeover { params["notify_takeover"] = .bool(true) }
         return try await handlers()["spawn-child"]!(params)
     }
 
-    @Test func notifyParentTellsTheParentsAgentAboutTheTakeover() async throws {
-        let result = try await spawn(notifyParent: true)
+    @Test func notifyTakeoverTellsTheParentsAgentAboutTheTakeover() async throws {
+        let result = try await spawn(notifyTakeover: true)
         #expect(result["took_over_worktree"] == .bool(true))
         #expect(result["worktree_path"] == .string(side))
         #expect(result["parent_notice"] == .string("sent"))
@@ -154,15 +154,15 @@ final class ChildSpawnRPCTakeoverTests {
 
     @Test func theSpawnWithdrawsEverySessionsOfferOfThePR() async throws {
         #expect(appState.prOffers.count == 2)
-        _ = try await spawn(notifyParent: true)
+        _ = try await spawn(notifyTakeover: true)
         #expect(appState.prOffers.isEmpty)
     }
 
     /// The parent's own agent ran it and reads the warning: no notice. (`crow
-    /// spawn-child` sends `notify_parent` only when `--parent` names another
+    /// spawn-child` sends `notify_takeover` only when `--parent` names another
     /// session than its own.)
-    @Test func withoutNotifyParentNothingIsSent() async throws {
-        let result = try await spawn(notifyParent: false)
+    @Test func withoutNotifyTakeoverNothingIsSent() async throws {
+        let result = try await spawn(notifyTakeover: false)
         #expect(result["took_over_worktree"] == .bool(true))
         #expect(result["parent_notice"] == nil)
         #expect(notices.isEmpty)

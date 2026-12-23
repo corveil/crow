@@ -97,14 +97,14 @@ public struct SpawnChild: ParsableCommand {
     /// Without --parent, the session it runs in ($CROW_SESSION_ID) is the
     /// parent. With a --parent that isn't that session, the parent's agent
     /// didn't run this and won't see the answer's `warning`, so crowd is
-    /// asked to tell it about a takeover (`notify_parent`, crow#1833), as the
+    /// asked to tell it about a takeover (`notify_takeover`, crow#1833), as the
     /// Inbox's Spawn a child does.
     func sentParams(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: JSONValue] {
         var params: [String: JSONValue] = [:]
         if let parent = trimmed(parent) {
             params["parent_session_id"] = .string(parent)
             let own = callerSession(environment)?.stringValue.flatMap(UUID.init(uuidString:))
-            if UUID(uuidString: parent) != own { params["notify_parent"] = .bool(true) }
+            if UUID(uuidString: parent) != own { params["notify_takeover"] = .bool(true) }
         } else if let caller = callerSession(environment) {
             params["parent_session_id"] = caller
         }

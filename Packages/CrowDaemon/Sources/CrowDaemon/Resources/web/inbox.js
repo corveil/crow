@@ -1005,9 +1005,9 @@ async function answerInboxOffer(sessionId, url, answer) {
   let notice = '';
   try {
     if (answer === 'spawn') {
-      // `notify_parent`: the parent's agent didn't run this spawn, so crowd
+      // `notify_takeover`: the parent's agent didn't run this spawn, so crowd
       // tells it itself when the child takes over one of its worktrees.
-      const res = await rpc('spawn-child', { parent_session_id: sessionId, pr_url: url, notify_parent: true });
+      const res = await rpc('spawn-child', { parent_session_id: sessionId, pr_url: url, notify_takeover: true });
       notice = inboxSpawnNotice(res);
     } else {
       await rpc('pr-offer-dismiss', { session_id: sessionId, url });

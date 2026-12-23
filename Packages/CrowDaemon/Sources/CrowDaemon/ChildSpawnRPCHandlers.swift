@@ -26,10 +26,12 @@ import Foundation
 /// start it. A takeover's `warning` tells the parent to stop working in the
 /// worktree it handed over.
 ///
-/// `notify_parent: true` (crow#1833) is for a caller that isn't the parent's
-/// own agent, as the Inbox's **Spawn a child** isn't: the parent's agent
-/// never reads this answer, so on a takeover crowd tells it itself
-/// (``tellParentOfTakeover(_:notify:)``) and adds `parent_notice`.
+/// `notify_takeover: true` (crow#1833) is for a caller that isn't the
+/// parent's own agent, as the Inbox's **Spawn a child** isn't: the parent's
+/// agent never reads this answer, so on a takeover crowd tells it itself
+/// (``tellParentOfTakeover(_:notify:)``) and adds `parent_notice`. It is
+/// not `notify` (`false` turns the child's notices off, crow#1831), nor
+/// the answer's `notify_parent` (whether those notices are on).
 ///
 /// Lane: on `parent_session_id` (`RPCLanePolicy`), so two spawns from one
 /// parent can't both pass its cap.
@@ -81,7 +83,7 @@ func makeChildSpawnHandlers(
                     throw RPCError.invalidParams(refusal.message)
                 }
                 let result = try await spawn(request)
-                guard params["notify_parent"]?.boolValue == true else { return result }
+                guard params["notify_takeover"]?.boolValue == true else { return result }
                 return await tellingTheParent(result)
             }
         },

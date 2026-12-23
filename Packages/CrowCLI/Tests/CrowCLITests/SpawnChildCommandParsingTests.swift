@@ -37,7 +37,7 @@ private func spawnChildParseError(_ args: [String]) -> String {
     ])
     #expect(cmd.sentParams(environment: ["CROW_SESSION_ID": caller]) == [
         "parent_session_id": .string(parent), "pr_url": .string("https://github.com/corveil/crow/pull/1870"),
-        "workspace": .string("Corveil"), "name": .string("crow-pr-1870"), "notify_parent": .bool(true),
+        "workspace": .string("Corveil"), "name": .string("crow-pr-1870"), "notify_takeover": .bool(true),
     ])
 }
 
@@ -47,16 +47,16 @@ private func spawnChildParseError(_ args: [String]) -> String {
 @Test func spawnChildAsksCrowdToTellAParentThatDidntRunIt() throws {
     let pr = "https://github.com/corveil/crow/pull/1870"
     let other = try SpawnChild.parse(["--pr", pr, "--parent", "A1B2C3D4-E5F6-7890-ABCD-EF1234567890"])
-    #expect(other.sentParams(environment: ["CROW_SESSION_ID": caller])["notify_parent"] == .bool(true))
+    #expect(other.sentParams(environment: ["CROW_SESSION_ID": caller])["notify_takeover"] == .bool(true))
     // The Manager's own id, and a terminal outside any session.
-    #expect(other.sentParams(environment: ["CROW_SESSION_ID": "00000000-0000-0000-0000-000000000000"])["notify_parent"]
+    #expect(other.sentParams(environment: ["CROW_SESSION_ID": "00000000-0000-0000-0000-000000000000"])["notify_takeover"]
         == .bool(true))
-    #expect(other.sentParams(environment: [:])["notify_parent"] == .bool(true))
+    #expect(other.sentParams(environment: [:])["notify_takeover"] == .bool(true))
 
     let itself = try SpawnChild.parse(["--pr", pr, "--parent", caller.lowercased()])
-    #expect(itself.sentParams(environment: ["CROW_SESSION_ID": caller])["notify_parent"] == nil)
+    #expect(itself.sentParams(environment: ["CROW_SESSION_ID": caller])["notify_takeover"] == nil)
     let defaulted = try SpawnChild.parse(["--pr", pr])
-    #expect(defaulted.sentParams(environment: ["CROW_SESSION_ID": caller])["notify_parent"] == nil)
+    #expect(defaulted.sentParams(environment: ["CROW_SESSION_ID": caller])["notify_takeover"] == nil)
 }
 
 @Test func spawnChildNeedsExactlyOneOfTaskOrPR() {

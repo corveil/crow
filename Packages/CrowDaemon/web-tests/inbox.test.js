@@ -866,7 +866,7 @@ async function run() {
     T.click(T.button(card, 'Spawn a child'));
     await settle();
     eq('Spawn a child sends spawn-child with the parent and the PR, asking crowd to tell the parent',
-      T.called('spawn-child').map((c) => c.params), [{ parent_session_id: 'P', pr_url: PR, notify_parent: true }]);
+      T.called('spawn-child').map((c) => c.params), [{ parent_session_id: 'P', pr_url: PR, notify_takeover: true }]);
     const busy = T.$('#board .inbox-card[data-offer="' + PR + '"]');
     check('while it goes, its buttons are off',
       [...busy.querySelectorAll('.inbox-offer-dismiss, .inbox-offer-spawn')].every((b) => b.disabled));
@@ -942,7 +942,7 @@ async function run() {
       await settle();
     }
     eq('every spawn asks crowd to tell the parent',
-      T.called('spawn-child').map((c) => c.params.notify_parent), [true, true, true, true]);
+      T.called('spawn-child').map((c) => c.params.notify_takeover), [true, true, true, true]);
     eq('each warning is a dialog', alerts.map((a) => a.title),
       ['Child session started', 'Child session started', 'Child session started', 'Child session started']);
     check('a takeover crowd told the parent about says so',
