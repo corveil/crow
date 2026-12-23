@@ -3718,7 +3718,6 @@ When a workspace opts the repo in and the `gh` viewer wrote the PR, it sets the 
 Write a review round's line into the PR body (crow#1816). The review skill runs it once the review posts, passing `--round` and `--baseline` exactly as Crow passed them to the review.
 
 ```bash
-crow review line --pr "https://github.com/corveil/crow/pull/1582" --round 2/3 --baseline 120@1 --request-changes
 crow review line --pr "https://github.com/corveil/crow/pull/1582" --round 2 --baseline 120@1 --approve
 ```
 
