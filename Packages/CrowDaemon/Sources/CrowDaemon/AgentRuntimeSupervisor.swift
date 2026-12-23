@@ -126,9 +126,11 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var turnCompleted: @Sendable (UUID, _ status: String) async -> Void = { _, _ in }
         /// Put the session back on the terminal runtime. Called once its
         /// runner has stopped: crowd opens a terminal that resumes the same
-        /// conversation (crow#1624). Returns why the session stayed on the
-        /// SDK runtime instead (a review whose clone can't be made safe for a
-        /// terminal agent, crow#1635), nil when it moved.
+        /// conversation (crow#1624). Returns what happened instead, for the
+        /// notice, nil when it moved so: a review whose clone can't be made
+        /// safe for a terminal agent stays on the SDK runtime (crow#1635), and
+        /// a Codex thread a terminal Codex can't take back moves with no
+        /// terminal (crow#1874).
         var fallBackToTerminal: @Sendable (UUID) async -> String?
         /// Push an `agentRuntimeFallback` notification.
         var notifyFallback: @Sendable (_ session: UUID, _ body: String) async -> Void
@@ -2239,9 +2241,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         // conversation never runs beside it (crow#1624).
         if slots[id] != nil { try? await stop(session: id, reason: "stopped") }
         let text: String
-        if let stayed = await sessions.fallBackToTerminal(id) {
-            log("agent runner for \(id.uuidString) (\(name)): stays on the SDK runtime, stopped. \(stayed)")
-            text = "\(failed). \(stayed) Last failure: \(why)"
+        if let instead = await sessions.fallBackToTerminal(id) {
+            log("agent runner for \(id.uuidString) (\(name)): not resumed in a terminal. \(instead)")
+            text = "\(failed). \(instead) Last failure: \(why)"
         } else {
             text = "\(failed), so Crow moved this session back to the terminal runtime, where it resumes the same "
                 + "conversation. Last failure: \(why)"

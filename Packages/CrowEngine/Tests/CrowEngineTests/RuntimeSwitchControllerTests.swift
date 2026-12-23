@@ -1088,6 +1088,84 @@ struct RuntimeSwitchControllerTests {
         }
     }
 
+    /// A failed start of an archived thread's move to the SDK (crow#1874
+    /// review): the runner failed before it unarchived the thread, so a
+    /// terminal would start or adopt another one. The session goes back on
+    /// the terminal runtime with no terminal, and the error says why and what
+    /// to run. Once the runner did unarchive it, the rollback opens the
+    /// terminal that resumes it, as for any thread. Read from real files, as
+    /// the live ports read them.
+    @Test func aFailedSwitchOfAnArchivedCodexThreadOpensNoTerminalThatWouldStartAnother() async throws {
+        for unarchivedFirst in [false, true] {
+            let f = fixture(runtime: .terminal, agent: .codex, conversation: codexThread, mode: nil)
+            defer { cleanUp(f) }
+            let roots = transcriptRoots(f)
+            let archivedDir = f.root.appendingPathComponent("harness-logs/codex-archived").path
+            let worktree = try #require(f.appState.primaryWorktree(for: f.session.id)?.worktreePath)
+            useRealTranscriptLookup(f, roots: roots)
+            f.service.runtimeSwitch.ports.codexRollout = { id in
+                CodexSessionThread.meta(conversationID: id, sessionsDir: roots.codexSessionsDir)
+            }
+            f.service.runtimeSwitch.ports.codexArchivedRollout = { id in
+                CodexSessionThread.archivedMeta(conversationID: id, archivedDir: archivedDir)
+            }
+            try writeCodexRollout(codexThread, sessionsDir: archivedDir, cwd: worktree, provider: "openai", archived: true)
+            addTerminals(f)
+            if unarchivedFirst {
+                // `thread/unarchive` moved the rollout back, then the resume failed.
+                let thread = codexThread
+                f.runtime.onStart = {
+                    await MainActor.run {
+                        try? FileManager.default.removeItem(atPath: archivedDir)
+                        try? self.writeCodexRollout(thread, sessionsDir: roots.codexSessionsDir, cwd: worktree, provider: "openai")
+                    }
+                }
+            }
+            f.runtime.failStart("Codex couldn't resume conversation \(codexThread): it is archived.")
+
+            do {
+                _ = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+                Issue.record("expected an error")
+            } catch let error as RuntimeSwitchError {
+                #expect(f.current.agentRuntime == .terminal)
+                #expect(f.current.harnessConversationID == codexThread)
+                if unarchivedFirst {
+                    #expect(error == .startFailed("Codex couldn't resume conversation \(codexThread): it is archived."))
+                    #expect(f.managed.count == 1, "the terminal resumes the unarchived thread")
+                } else {
+                    guard case .startFailedWithoutTerminal = error else { Issue.record("\(error)"); continue }
+                    #expect(f.managed.isEmpty, "no terminal to start another thread in")
+                    let message = error.localizedDescription
+                    #expect(message.contains("The SDK runtime didn't start: Codex couldn't resume conversation"))
+                    #expect(message.contains("without opening a terminal"))
+                    #expect(message.contains("Run codex unarchive \(codexThread), then crow relaunch-agent --session \(f.session.id.uuidString)"))
+                    #expect(!message.contains("resumes its conversation there"))
+                }
+            }
+        }
+    }
+
+    /// The crash-loop fallback asks the same (crow#1874 review): an archived
+    /// Codex thread moves to the terminal runtime without a terminal, and the
+    /// supervisor's notice says why instead of "resumes the same
+    /// conversation". A thread a terminal can take back gets its terminal.
+    @Test func theFallbackOfAnArchivedCodexThreadOpensNoTerminalAndSaysWhy() async throws {
+        let f = fixture(runtime: .sdk, agent: .codex, conversation: codexThread)
+        defer { cleanUp(f) }
+        archiveCodexThread(f)
+        let note = try #require(f.service.fallBackToTerminalRuntime(sessionID: f.session.id))
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.current.harnessConversationID == codexThread)
+        #expect(f.managed.isEmpty)
+        #expect(note.hasPrefix("Crow moved this session to the terminal runtime without opening a terminal:"))
+        #expect(note.contains("Run codex unarchive \(codexThread)"))
+
+        let live = fixture(runtime: .sdk, agent: .codex, conversation: codexThread)
+        defer { cleanUp(live) }
+        #expect(live.service.fallBackToTerminalRuntime(sessionID: live.session.id) == nil)
+        #expect(live.managed.count == 1)
+    }
+
     /// To the terminal, an archived thread is refused with what to run: the
     /// terminal restart (`CodexSessionThread.resumeID`) reads only `sessions`
     /// and would start another thread in its place.
