@@ -355,6 +355,13 @@ function agentToolLabel(item) {
   return [verb, a.object].filter(Boolean).join(' ');
 }
 
+// What a call still running says it is doing (the item's `progress`: a Codex
+// MCP task's status, crow#1931), as one line; '' for any other call.
+function agentToolProgress(item) {
+  if (!item || item.kind !== 'tool_call' || agentToolState(item) !== 'in_progress') return '';
+  return typeof item.progress === 'string' ? agentFirstLine(item.progress) : '';
+}
+
 const AGENT_TOOL_STATE_LABEL = {
   failed: 'Failed', declined: 'Declined', stopped: 'Stopped',
 };
@@ -540,14 +547,17 @@ function agentGroupRows(entries, ctx) {
       const live = ctx.live && group.some((i) => AGENT_OPEN_ITEM.has(i.status));
       const failed = group.some((i) => i.kind === 'tool_call' && agentToolState(i) === 'failed');
       let header;
+      let progress = '';
       if (live) {
         const current = group.filter((i) => AGENT_OPEN_ITEM.has(i.status)).pop();
-        header = ctx.doingNow || (current.kind === 'reasoning' ? 'Thinking' : agentToolLabel(current));
+        // Progress is this call's own, so the header names the call beside it.
+        progress = agentToolProgress(current);
+        header = (!progress && ctx.doingNow) || (current.kind === 'reasoning' ? 'Thinking' : agentToolLabel(current));
       } else {
         header = agentGroupSummary(group);
       }
       rows.push({
-        type: 'tool-group', key: 'group:' + group[0].item_id, items: group.slice(), live, failed, header,
+        type: 'tool-group', key: 'group:' + group[0].item_id, items: group.slice(), live, failed, header, progress,
         children: group.map((i) => (i.kind === 'reasoning'
           ? { type: 'reasoning', key: i.item_id, item: i, live: ctx.live && AGENT_OPEN_ITEM.has(i.status) }
           : { type: 'call', key: i.item_id, item: i, live: ctx.live && AGENT_OPEN_ITEM.has(i.status) })),
@@ -1011,6 +1021,7 @@ agentRowRenderers['tool-group'] = (row, ctx, extra) => {
   const d = agentDetails('agent-row agent-group' + (row.live ? ' live' : '') + (row.failed ? ' failed' : ''), ctx);
   const sum = el('summary', 'agent-row-summary');
   sum.appendChild(el('span', 'agent-row-label', row.header));
+  if (row.progress) sum.appendChild(el('span', 'agent-row-preview', row.progress));
   if (extra) sum.appendChild(extra);
   sum.appendChild(el('span', 'agent-row-count', String(row.items.length)));
   if (row.failed) sum.appendChild(el('span', 'agent-chip agent-chip-failed', 'Failed'));

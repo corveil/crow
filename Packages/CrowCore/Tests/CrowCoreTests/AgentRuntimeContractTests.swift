@@ -56,6 +56,9 @@ import Testing
         "codex-interrupt",
         "codex-interrupt-approval",
         "codex-set-options",
+        // MCP tasks that say how far they are (crow#1931).
+        "codex-mcp-task",
+        "codex-mcp-task-interrupt",
         // Claude Code's suggested next message after each turn (crow#1734).
         // Last: the projection tests play every scenario in one session and
         // want it to end on a completed turn.

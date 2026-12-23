@@ -7,7 +7,7 @@ import { readdirSync } from 'node:fs';
 import {
   CONTRACT_VERSION, CAPABILITIES, CLAUDE_CAPABILITIES, CODEX_CAPABILITIES, COALESCE_MS, HARNESSES, MAX_BUFFERED_FRAMES, MAX_BUFFERED_PARENTS,
   apiRetryUsageLimit, capToolInput, capOutputText, classifyResult, normalizeTurnUsage, usageResponseRateLimits, toolKind, requestKind, ids, utf8Prefix, oneLine,
-  structuredToolResult, commandResultRepeats, wireBytes, MAX_TOOL_RESULT_BYTES, MAX_TOOL_ITEM_BYTES,
+  structuredToolResult, commandResultRepeats, wireBytes, MAX_TOOL_RESULT_BYTES, MAX_TOOL_ITEM_BYTES, MAX_TOOL_PROGRESS_CHARS,
   TASK_END_GRACE_MS, WAKE_WINDOW_MS, taskKind, commandProgram, MAX_SUGGESTION_CHARS,
 } from './runtime-events.mjs';
 import { PROTOCOL_VERSION } from './bridge.mjs';
@@ -555,6 +555,7 @@ test('structuredToolResult ignores what it does not know', () => {
   assert.deepEqual(structuredToolResult('Bash', { stdout: 'a' }), { type: 'command', stdout: 'a', stderr: '', interrupted: false });
   assert.equal(MAX_TOOL_RESULT_BYTES, 262_144);
   assert.equal(MAX_TOOL_ITEM_BYTES, 917_504);
+  assert.equal(MAX_TOOL_PROGRESS_CHARS, 1_000);
 });
 
 test('subagent frames wait for their task, then land in its thread', async () => {

@@ -533,6 +533,7 @@ public enum AgentProjection {
             // as the sidecar's own settleTaskItem does when it sees the end.
             if let itemID = row.task.itemID, var item = state.items[itemID], isOpen(item.item.status) {
                 item.item.status = .interrupted
+                item.item.progress = nil
                 item.item.completedAt = item.item.completedAt ?? at
                 item.updatedSessionSeq = seq
                 state.items[itemID] = item
