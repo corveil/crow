@@ -306,6 +306,30 @@ import Testing
     #expect(claude.currentAgentModel == nil && claude.currentAgentEffort == nil)
 }
 
+/// crow#1875 review round 6: a Claude runner that outlived the primary
+/// Manager's change to Codex reports its Claude id. It isn't the session's
+/// to resume, so it isn't recorded; the Codex runner's is.
+@Test func aRunnersConversationIsRecordedOnlyForTheAgentTheSessionRuns() {
+    var session = Session(name: "Manager", kind: .manager, agentKind: .claudeCode)
+    #expect(session.sdkHarness == .claude)
+    let claudeRecorded = session.recordHarnessConversationID("claude-1", from: .claude)
+    #expect(claudeRecorded)
+    session.applyAgentKind(.codex)
+    #expect(session.sdkHarness == .codex)
+    #expect(session.harnessConversationID == nil)
+    let staleRecorded = session.recordHarnessConversationID("claude-2", from: .claude)
+    #expect(!staleRecorded)
+    #expect(session.harnessConversationID == nil)
+    let codexRecorded = session.recordHarnessConversationID("thread-1", from: .codex)
+    #expect(codexRecorded)
+    #expect(session.harnessConversationID == "thread-1")
+    // An agent the SDK runtime doesn't run records no runner's id.
+    session.applyAgentKind(.cursor)
+    #expect(session.sdkHarness == nil)
+    let cursorRecorded = session.recordHarnessConversationID("thread-2", from: .codex)
+    #expect(!cursorRecorded)
+}
+
 @Test func sessionHarnessConversationIDDefaultsNilOnLegacyJSON() throws {
     let id = UUID()
     let date = Date()

@@ -109,8 +109,13 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// sources and flag settings (`ReviewSDKLaunch`, #1635). Passed to
         /// the runner as they are.
         var startOptions: @Sendable (UUID) async -> [String: JSONValue] = { _ in [:] }
-        /// Persist the SDK conversation id, as a SessionStart hook does.
-        var recordConversationID: @Sendable (UUID, String) async -> Void
+        /// Persist the SDK conversation id a runner of `harness` reports, as
+        /// a SessionStart hook does. Nothing when the session runs another
+        /// agent now: a runner can outlive the primary Manager's agent change,
+        /// and the next start would resume its id with the wrong harness
+        /// (crow#1875). Checked where it is written, so the change can't land
+        /// between a check and the write.
+        var recordConversationID: @Sendable (UUID, String, AgentRuntimeHarness) async -> Void
         var setPermissionMode: @Sendable (UUID, String) async -> Void
         /// Persist the model and effort the session runs with (crow#1631).
         /// Nil leaves a field as it is.
@@ -854,7 +859,16 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private func startNow(_ id: UUID) async throws -> AgentRunnerInfo {
         if let slot = slots[id] {
             switch slot.state {
-            case .starting, .running, .reconnecting, .replacing:
+            case .running:
+                // A runner that outlived the session's agent change finishes
+                // its turn and goes; the next runner starts the agent the
+                // session runs now (crow#1875).
+                if let why = Self.agentChange(slot.record, session: await sessions.session(id)) {
+                    log("agent runner for \(id.uuidString): \(why); replacing it once idle")
+                    replaceWhenIdle(slot)
+                }
+                return info(slot)
+            case .starting, .reconnecting, .replacing:
                 return info(slot)
             case .stopping, .stopped:
                 guard await waitExit(slot, timing.startWait) else {
@@ -1121,12 +1135,21 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             observedAt: o["observed_at"]?.stringValue)
     }
 
-    /// A rate limit's `observed_at`, as the runner writes it
-    /// (`toISOString()`, with milliseconds), or without them.
-    static func parseObservedAt(_ text: String) -> Date? {
-        let withFraction = ISO8601DateFormatter()
-        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return withFraction.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+    /// The harness a runner runs, from its record: a Codex runner's names
+    /// its `codex` (crow#1872), and every other one runs Claude Code.
+    static func harness(of record: AgentRunnerRecord) -> AgentRuntimeHarness {
+        record.codexVersion != nil ? .codex : .claude
+    }
+
+    /// Why a runner can't go on serving `session`, nil when it can: it runs
+    /// another harness than the session's agent now. Only the primary
+    /// Manager's agent changes under a live runner (its setting,
+    /// `reconcilePrimaryManagerAgentKind`); a handoff leaves the SDK first.
+    static func agentChange(_ record: AgentRunnerRecord, session: Session?) -> String? {
+        guard let session else { return nil }
+        let runs = harness(of: record)
+        guard session.sdkHarness != runs else { return nil }
+        return "it runs \(runs.rawValue), and session \(session.name) now runs \(session.agentKind.rawValue)"
     }
 
     /// Why a runner that sent `welcome` can't start `harness`, nil when it
@@ -1321,6 +1344,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             slot.record = record
             try? directory.replaceRecord(record)
         }
+        // Not recorded when the session runs another agent now
+        // (`recordConversationID`, crow#1875).
         if let conversation = welcome.sdkSessionID { await noteConversation(slot, conversation) }
 
         if !Self.runnerProtocols.contains(welcome.protocolVersion) {
@@ -1328,10 +1353,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             // doing, then a fresh runner resumes the conversation by id.
             log("agent runner for \(id.uuidString) speaks protocol \(welcome.protocolVersion), "
                 + "not \(Self.runnerProtocols); replacing it once idle")
-            slot.expectedExit = true
-            slot.replaceAfterExit = true
-            setState(slot, .replacing)
-            try? slot.connection?.send(["type": .string("shutdown"), "reason": .string("replaced"), "when": .string("idle")])
+            replaceWhenIdle(slot)
             return slot
         }
         if !welcome.started {
@@ -1339,6 +1361,14 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             log("agent runner for \(id.uuidString) was never started; stopping it")
             await stopRunner(slot, reason: "stopped")
             return nil
+        }
+        if !welcome.closing, let why = Self.agentChange(record, session: await sessions.session(id)) {
+            // The primary Manager's agent changed while this runner lived
+            // (crow#1875): it finishes what it is doing, then a fresh runner
+            // starts the agent the session runs now, with its own conversation.
+            log("agent runner for \(id.uuidString): \(why); replacing it once idle")
+            replaceWhenIdle(slot)
+            return slot
         }
         setState(slot, welcome.closing ? .stopping : .running)
         if welcome.closing {
@@ -1585,7 +1615,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             if slot.record.codexVersion != nil, let codexUsage, !limits.isEmpty {
                 let received = now()
                 for limit in limits.compactMap(Self.rateLimit) {
-                    codexUsage.record([limit], at: limit.observedAt.flatMap(Self.parseObservedAt) ?? received)
+                    codexUsage.record([limit], at: limit.observedAtDate ?? received)
                 }
             }
             if slot.usageLimit != nil,
@@ -1686,7 +1716,17 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private func noteConversation(_ slot: Slot, _ id: String) async {
         guard !id.isEmpty, slot.conversationID != id else { return }
         slot.conversationID = id
-        await sessions.recordConversationID(slot.session, id)
+        await sessions.recordConversationID(slot.session, id, Self.harness(of: slot.record))
+    }
+
+    /// Let a runner finish what it is doing, then start a fresh one for the
+    /// session: one from another crowd version, or one that outlived the
+    /// session's agent change.
+    private func replaceWhenIdle(_ slot: Slot) {
+        slot.expectedExit = true
+        slot.replaceAfterExit = true
+        setState(slot, .replacing)
+        try? slot.connection?.send(["type": .string("shutdown"), "reason": .string("replaced"), "when": .string("idle")])
     }
 
     private func connectionClosed(session: UUID, token: UUID, epoch: Int) async {

@@ -498,6 +498,18 @@ public struct Session: Identifiable, Codable, Sendable {
         return changed
     }
 
+    /// ``recordHarnessConversationID(_:at:)`` for an id an SDK runner of
+    /// `harness` reports. Nothing, and false, when this session runs another
+    /// agent now (``sdkHarness``): the runner outlived an agent change, and
+    /// the next start would resume its id with the wrong harness (crow#1875).
+    @discardableResult
+    public mutating func recordHarnessConversationID(
+        _ raw: String, from harness: AgentRuntimeHarness, at now: Date = Date()
+    ) -> Bool {
+        guard sdkHarness == harness else { return false }
+        return recordHarnessConversationID(raw, at: now)
+    }
+
     /// Every agent conversation this session has run, oldest first: the
     /// recorded history plus the current id when the history predates it (a
     /// session whose last hook fired before its kind recorded history). The
@@ -521,6 +533,12 @@ public struct Session: Identifiable, Codable, Sendable {
         harnessConversationID = nil
         return true
     }
+
+    /// The SDK runtime harness this session's agent runs on, nil for an
+    /// agent the SDK runtime doesn't run. A runner of another harness is one
+    /// that outlived an agent change (the primary Manager's setting,
+    /// crow#1875): its conversation id isn't this session's to resume.
+    public var sdkHarness: AgentRuntimeHarness? { AgentRuntimeHarness(agent: agentKind) }
 
     /// Whether ``agentModel`` and ``agentEffort`` were chosen for the agent
     /// this session runs now (crow#1872): not after a handoff to another.

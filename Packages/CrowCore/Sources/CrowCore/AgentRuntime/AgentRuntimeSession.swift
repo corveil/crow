@@ -275,6 +275,20 @@ public struct AgentRuntimeRateLimit: Sendable, Equatable, Codable {
         self.observedAt = observedAt
     }
 
+    /// ``resetsAt`` as a date; nil when absent or not ISO-8601.
+    public var resetsAtDate: Date? { resetsAt.flatMap(Self.date) }
+
+    /// ``observedAt`` as a date; nil when absent or not ISO-8601.
+    public var observedAtDate: Date? { observedAt.flatMap(Self.date) }
+
+    /// An ISO-8601 time as the runner writes it (`toISOString()`, with
+    /// milliseconds), or without them.
+    public static func date(_ text: String) -> Date? {
+        let withFraction = ISO8601DateFormatter()
+        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return withFraction.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+    }
+
     private enum CodingKeys: String, CodingKey {
         case window
         case status

@@ -1049,21 +1049,39 @@
   // Codex's window names (codexRateLimits in the runtime): its 300-minute
   // window is `five_hour` and its 10080-minute one `seven_day`.
   const CODEX_WINDOWS = [['five_hour', '5-hour'], ['seven_day', 'Weekly']];
-  function codexUsageText(usage) {
+  function isoTime(value) {
+    const d = value ? new Date(value) : null;
+    return d && !isNaN(d.getTime()) ? d : null;
+  }
+  // A window that has reset since its reading is left out: Codex counts it
+  // afresh, so its number and a "limit reached" are stale (crow#1875). crowd
+  // leaves it out of runtime-status too; this covers a page left open across
+  // the reset. The line ends with when the oldest reading shown was taken,
+  // which isn't the check's time: a running session's update can be newer.
+  function codexUsageText(usage, now) {
+    const at = typeof now === 'number' ? now : Date.now();
     const windows = Array.isArray(usage) ? usage : [];
     const parts = [];
+    let oldest = null;
+    let reset = false;
     for (const [key, label] of CODEX_WINDOWS) {
       const w = windows.find((x) => x && x.window === key);
       const u = w && typeof w.used_percent === 'number' && isFinite(w.used_percent) ? w.used_percent : null;
       if (u == null) continue;
+      const resets = isoTime(w.resets_at);
+      if (resets && resets.getTime() <= at) { reset = true; continue; }
       let part = label + ': ' + Math.round(u) + '% used';
-      const resets = w.resets_at ? new Date(w.resets_at) : null;
-      if (w.status === 'rejected' && resets && !isNaN(resets.getTime())) {
+      if (w.status === 'rejected' && resets) {
         part += ' (limit reached until ' + resets.toLocaleString() + ')';
       }
       parts.push(part);
+      const seen = isoTime(w.observed_at);
+      if (seen && (!oldest || seen < oldest)) oldest = seen;
     }
-    return parts.length ? parts.join(' · ') : 'Usage unavailable';
+    if (!parts.length) {
+      return reset ? 'Usage has reset since the last reading. Recheck to read it again.' : 'Usage unavailable';
+    }
+    return parts.join(' · ') + (oldest ? ' · as of ' + oldest.toLocaleTimeString() : '');
   }
 
   const CODEX_METHODS = { chatgpt: 'ChatGPT', apiKey: 'API key' };

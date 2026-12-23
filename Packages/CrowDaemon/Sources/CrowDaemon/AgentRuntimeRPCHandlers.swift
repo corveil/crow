@@ -38,9 +38,10 @@ func makeAgentRuntimeHandlers(
                 }
                 // Codex's sign-in as of the probe the check started, and its
                 // windows as of now (crow#1875): the probe's read and every
-                // Codex session's updates since, not the cached check's.
+                // Codex session's updates since, not the cached check's. A
+                // window that has reset since its reading is left out.
                 return await status.statusWithAccount(refresh: params["refresh"]?.boolValue ?? false)
-                    .json(codexUsage: status.codexUsage.snapshot())
+                    .json(codexUsage: status.codexUsage.snapshot(at: Date()))
             }
         },
         "start-agent": { params in

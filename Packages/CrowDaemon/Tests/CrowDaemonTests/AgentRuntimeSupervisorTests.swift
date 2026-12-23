@@ -93,6 +93,8 @@ struct AgentRuntimeSupervisorTests {
         /// The welcome's `harnesses` (crow#1868); nil leaves it out, as a
         /// runner older than that does.
         var harnesses: [String]?
+        /// The welcome's `sdk_session_id`: the conversation it runs.
+        var sdkSessionID: String?
         /// Exit with this status right after answering `start`.
         var crashAfterStart: Int32?
         var failing: [String: String] = [:]
@@ -164,6 +166,7 @@ struct AgentRuntimeSupervisorTests {
                     "closing": .bool(closing || exitWhenIdle),
                 ]
                 if let harnesses { welcome["harnesses"] = .array(harnesses.map { .string($0) }) }
+                if let sdkSessionID { welcome["sdk_session_id"] = .string(sdkSessionID) }
                 let resend = journal.filter { $0.seq > acked }
                 lock.unlock()
                 if let old, old !== conn { old.hangUp() }
@@ -543,8 +546,10 @@ struct AgentRuntimeSupervisorTests {
                 additionalDirectories: { id in self.read { $0.extraDirectories[id] ?? [] } },
                 environment: { _ in self.read { $0.env } },
                 startOptions: { id in self.read { $0.startOptions[id] ?? [:] } },
-                recordConversationID: { id, conversation in
+                recordConversationID: { id, conversation, harness in
                     self.update {
+                        // As crowd's: never for a session that runs another agent now.
+                        if let session = $0.sessions[id], session.sdkHarness != harness { return }
                         $0.conversations[id, default: []].append(conversation)
                         $0.sessions[id]?.harnessConversationID = conversation
                     }
@@ -2283,6 +2288,78 @@ struct AgentRuntimeSupervisorTests {
         #expect(fresh.frames("start").first?["options"]?.objectValue?["resume"]?.stringValue == "conv-old")
     }
 
+    /// crow#1875 review round 6: the reviewer's reproduction. The primary
+    /// Manager's agent changed from Claude Code to Codex (its conversation id
+    /// cleared) while its Claude runner lived on through a crowd restart.
+    @Test("a runner left from before the session's agent changed records no conversation, and a fresh one starts the new agent")
+    func runnerOfTheOldAgentIsReplacedWhenIdle() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "codex"] }
+        let session = f.sessions.add(kind: .manager, agent: .codex)
+        let record = try f.record(session.id, pid: 7_003, startTime: 9)
+        #expect(AgentRuntimeSupervisor.harness(of: record) == .claude)
+        let old = f.world.adopt(record, socket: f.directory.socketPath(session.id), recordPath: f.directory.recordPath(session.id))
+        old.started = true
+        old.turnRunning = true
+        old.sdkSessionID = "claude-conv-1"
+        old.receiveDelay = 0.05
+        let supervisor = codexSupervisor(f)
+        await supervisor.bootstrap()
+        #expect(await Self.eventually { !old.frames("shutdown").isEmpty })
+        #expect(old.frames("shutdown").first?["when"]?.stringValue == "idle", "it finishes its turn first")
+        #expect(supervisor.runnerInfo(session: session.id).state == .replacing)
+        #expect(f.sessions.read { $0.conversations[session.id] } == nil, "the Claude id isn't the Codex session's")
+        #expect(f.sessions.read { $0.sessions[session.id]?.harnessConversationID } == nil)
+
+        old.turnEnded()
+        #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).state == .running })
+        let fresh = try #require(f.world.read { $0.runners.last })
+        #expect(fresh !== old)
+        let options = try #require(fresh.frames("start").first?["options"]?.objectValue)
+        #expect(options["harness"]?.stringValue == "codex")
+        #expect(options["resume"] == nil, "a new Codex thread")
+    }
+
+    @Test("when the agent changes after the reattach, the old runner's ids aren't recorded and the next start replaces it")
+    func agentChangeAfterTheReattach() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "codex"] }
+        let session = f.sessions.add(kind: .manager, agent: .claudeCode, conversation: "claude-conv-1")
+        let record = try f.record(session.id, pid: 7_004, startTime: 9)
+        let old = f.world.adopt(record, socket: f.directory.socketPath(session.id), recordPath: f.directory.recordPath(session.id))
+        old.started = true
+        old.turnRunning = true
+        old.sdkSessionID = "claude-conv-1"
+        let supervisor = codexSupervisor(f)
+        await supervisor.bootstrap()
+        #expect(supervisor.runnerInfo(session: session.id).state == .running, "still Claude Code's: it keeps running")
+
+        // `ensureManagerSession` picks up the new agent setting.
+        f.sessions.update { _ = $0.sessions[session.id]?.applyAgentKind(.codex) }
+        old.emit(f.event("session.started", ["conversation_id": .string("claude-conv-2"), "harness": .string("claude")]))
+        // A connection's frames are handled one after another: once the next
+        // event is stored, session.started has been handled.
+        old.emit(f.event("item.upserted", ["item_id": .string("after")]))
+        #expect(await Self.eventually { await f.storedTypes(session.id).contains("item.upserted") })
+        #expect(f.sessions.read { $0.sessions[session.id]?.harnessConversationID } == nil)
+        #expect(f.sessions.read { $0.conversations[session.id] } == ["claude-conv-1"], "only the id from before the change")
+
+        // The Manager's start, as `startSDKManagers` makes it.
+        _ = try await supervisor.start(session: session.id)
+        #expect(await Self.eventually { !old.frames("shutdown").isEmpty })
+        #expect(old.frames("shutdown").first?["when"]?.stringValue == "idle")
+        old.turnEnded()
+        #expect(await Self.eventually {
+            f.world.read { $0.runners.last } !== old && supervisor.runnerInfo(session: session.id).state == .running
+        })
+        let fresh = try #require(f.world.read { $0.runners.last })
+        let options = try #require(fresh.frames("start").first?["options"]?.objectValue)
+        #expect(options["harness"]?.stringValue == "codex")
+        #expect(options["resume"] == nil)
+    }
+
     @Test("a compatible runner from an older crowd keeps running")
     func compatibleRunnerKeepsRunning() async throws {
         let f = try Fixture()
@@ -3736,8 +3813,8 @@ struct AgentRuntimeSupervisorTests {
         #expect(weekly() == 60, "the newer reading stays")
         let observed = ledger.snapshot().map(\.observedAt)
         #expect(observed == [
-            AgentRuntimeSupervisor.parseObservedAt("2026-12-22T03:10:00.000Z"),
-            AgentRuntimeSupervisor.parseObservedAt("2026-12-22T03:05:00.000Z"),
+            AgentRuntimeRateLimit.date("2026-12-22T03:10:00.000Z"),
+            AgentRuntimeRateLimit.date("2026-12-22T03:05:00.000Z"),
         ].compactMap { $0 })
     }
 

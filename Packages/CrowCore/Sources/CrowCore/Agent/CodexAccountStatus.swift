@@ -136,12 +136,19 @@ public final class CodexUsageLedger: @unchecked Sendable {
     }
 
     /// Every window, Codex's `five_hour` and `seven_day` first, then the
-    /// rest by name.
-    public func snapshot() -> [Reading] {
+    /// rest by name. Given `now`, a window that has reset by then is left
+    /// out: its reading is from before the reset, and Codex counts the window
+    /// afresh, so the number and a "limit reached" are both stale (crow#1875).
+    /// It comes back with the next reading.
+    public func snapshot(at now: Date? = nil) -> [Reading] {
         lock.lock()
         defer { lock.unlock() }
         let order = ["five_hour": 0, "seven_day": 1]
-        return readings.values.sorted {
+        let current = readings.values.filter { reading in
+            guard let now, let resets = reading.limit.resetsAtDate else { return true }
+            return resets > now
+        }
+        return current.sorted {
             let (a, b) = (order[$0.limit.window] ?? 2, order[$1.limit.window] ?? 2)
             return a != b ? a < b : $0.limit.window < $1.limit.window
         }

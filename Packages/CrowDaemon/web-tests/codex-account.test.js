@@ -46,13 +46,17 @@ function runtime(account, over) {
     codex_account: account,
   }, over || {});
 }
+// Reset times ahead of the clock the card reads: a window that has reset is
+// left out (crow#1875).
+const SOON = new Date(Date.now() + 3 * 3600e3).toISOString();
+const LATER = new Date(Date.now() + 5 * 86400e3).toISOString();
 const SIGNED_IN = {
   state: 'signed_in', method: 'chatgpt', plan_type: 'pro', problem: null, checked_at: '2026-12-22T10:00:00Z',
   // Out of order on purpose, and a window the card doesn't name: 5-hour first.
   usage: [
-    { window: 'seven_day', status: 'allowed', used_percent: 41.2, resets_at: '2026-12-28T09:00:00Z', observed_at: 'x' },
+    { window: 'seven_day', status: 'allowed', used_percent: 41.2, resets_at: LATER, observed_at: 'x' },
     { window: 'gpt-5:primary', status: 'allowed', used_percent: 3, resets_at: null, observed_at: 'x' },
-    { window: 'five_hour', status: 'allowed', used_percent: 82.4, resets_at: '2026-12-22T15:00:00Z', observed_at: 'x' },
+    { window: 'five_hour', status: 'allowed', used_percent: 82.4, resets_at: SOON, observed_at: 'x' },
   ],
 };
 const SIGNED_OUT = {
@@ -151,10 +155,31 @@ const check = (name, cond) => {
   console.log('\nA window at its limit:');
   {
     const limited = Object.assign({}, SIGNED_IN, { usage: [
-      { window: 'five_hour', status: 'rejected', used_percent: 100, resets_at: '2026-12-22T15:00:00Z' },
+      { window: 'five_hour', status: 'rejected', used_percent: 100, resets_at: SOON },
     ] });
     const c = await open(load({ status: runtime(limited) }));
     check('says until when', /^5-hour: 100% used \(limit reached until .+\)$/.test(text(c, '.st-claude-usage')));
+  }
+
+  console.log('\nA window that has reset since its reading:');
+  {
+    const past = new Date(Date.now() - 60e3).toISOString();
+    const seen = new Date(Date.now() - 3600e3).toISOString();
+    const stale = Object.assign({}, SIGNED_IN, { usage: [
+      { window: 'five_hour', status: 'rejected', used_percent: 100, resets_at: past, observed_at: seen },
+      { window: 'seven_day', status: 'allowed', used_percent: 41, resets_at: LATER, observed_at: seen },
+    ] });
+    const c = await open(load({ status: runtime(stale) }));
+    const line = text(c, '.st-claude-usage');
+    check('the reset window is left out, with its "limit reached"', !/5-hour|limit reached/.test(line));
+    check('the other window stays, with when it was read',
+      line === 'Weekly: 41% used · as of ' + new Date(seen).toLocaleTimeString());
+    const allReset = Object.assign({}, SIGNED_IN, { usage: [
+      { window: 'five_hour', status: 'allowed', used_percent: 20, resets_at: past, observed_at: seen },
+    ] });
+    const r = await open(load({ status: runtime(allReset) }));
+    check('every shown window reset: says so, and to Recheck',
+      text(r, '.st-claude-usage') === 'Usage has reset since the last reading. Recheck to read it again.');
   }
 
   console.log('\nSigned out:');

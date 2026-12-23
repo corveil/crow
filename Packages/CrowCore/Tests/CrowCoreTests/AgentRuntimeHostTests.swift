@@ -322,4 +322,27 @@ struct CodexAccountStatusTests {
         ledger.clear()
         #expect(ledger.snapshot().isEmpty)
     }
+
+    @Test("A window that has reset since its reading is left out of the ledger's current windows")
+    func ledgerLeavesOutAResetWindow() throws {
+        let ledger = CodexUsageLedger()
+        let reset = "2026-12-22T15:00:00.000Z"
+        let resetAt = try #require(AgentRuntimeRateLimit.date(reset))
+        ledger.record([
+            AgentRuntimeRateLimit(window: "five_hour", status: .rejected, usedPercent: 100, resetsAt: reset),
+            AgentRuntimeRateLimit(window: "seven_day", status: .allowed, usedPercent: 41, resetsAt: "2026-12-28T09:00:00Z"),
+            AgentRuntimeRateLimit(window: "gpt-5-codex:primary", status: .allowed, usedPercent: 1),
+        ], at: resetAt.addingTimeInterval(-3600))
+        #expect(ledger.snapshot(at: resetAt.addingTimeInterval(-1)).map(\.limit.window)
+            == ["five_hour", "seven_day", "gpt-5-codex:primary"])
+        // From its reset on, the 5-hour reading (and its "limit reached") is stale.
+        #expect(ledger.snapshot(at: resetAt).map(\.limit.window) == ["seven_day", "gpt-5-codex:primary"])
+        // A window with no reset time stays; with no time given, every window does.
+        #expect(ledger.snapshot().count == 3)
+        // The next reading brings it back.
+        ledger.record([AgentRuntimeRateLimit(window: "five_hour", status: .allowed, usedPercent: 2,
+                                             resetsAt: "2026-12-22T20:00:00.000Z")], at: resetAt.addingTimeInterval(60))
+        #expect(ledger.snapshot(at: resetAt.addingTimeInterval(120)).first?.limit.usedPercent == 2)
+        #expect(AgentRuntimeRateLimit.date("2026-12-22T15:00:00Z") == resetAt, "with or without milliseconds")
+    }
 }
