@@ -130,7 +130,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// notice, nil when it moved so: a review whose clone can't be made
         /// safe for a terminal agent stays on the SDK runtime (crow#1635), and
         /// a Codex thread a terminal Codex can't take back moves with no
-        /// terminal (crow#1874).
+        /// terminal, or for a Manager onto a terminal that doesn't continue
+        /// it (crow#1874).
         var fallBackToTerminal: @Sendable (UUID) async -> String?
         /// Push an `agentRuntimeFallback` notification.
         var notifyFallback: @Sendable (_ session: UUID, _ body: String) async -> Void

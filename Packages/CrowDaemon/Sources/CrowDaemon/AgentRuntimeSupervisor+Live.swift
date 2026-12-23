@@ -126,10 +126,12 @@ extension AgentRuntimeSupervisor.Sessions {
                 await sessionService?.agentTurnEnded(sessionID: id, status: status)
             },
             fallBackToTerminal: { id in
-                let stayed: String? = await MainActor.run {
+                let notice: String? = await MainActor.run {
                     if let sessionService {
                         // The terminal half of a runtime switch (crow#1624): a
-                        // managed terminal that resumes the conversation by id.
+                        // managed terminal that resumes the conversation by id,
+                        // or the notice for a session that didn't get one
+                        // (crow#1635, crow#1874).
                         return sessionService.fallBackToTerminalRuntime(sessionID: id)
                     }
                     guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else { return nil }
@@ -150,7 +152,7 @@ extension AgentRuntimeSupervisor.Sessions {
                     return nil
                 }
                 await eventHub.broadcast()
-                return stayed
+                return notice
             },
             notifyFallback: { id, body in
                 let name = await MainActor.run { appState.sessions.first { $0.id == id }?.name ?? "session" }

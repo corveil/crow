@@ -1168,13 +1168,18 @@ final class RuntimeSwitchController {
 // MARK: - SessionService facades
 
 extension SessionService {
-    /// Switch a work session's runtime, keeping its conversation (crow#1624).
+    /// Switch a Claude Code or Codex work session's, review's or Manager's
+    /// runtime, keeping its conversation (crow#1624, crow#1874).
     public func setRuntime(sessionID: UUID, to runtime: AgentRuntime, force: Bool = false) async throws -> RuntimeSwitchResult {
         try await runtimeSwitch.setRuntime(sessionID: sessionID, to: runtime, force: force)
     }
 
     /// The SDK runner's crash-loop fallback hands the session to the terminal.
-    /// Returns why it stayed on the SDK runtime, nil when it moved.
+    /// Returns what the operator's notice says when the session didn't simply
+    /// resume its conversation in a terminal, nil when it did: why a review
+    /// stayed on the SDK runtime, why a Codex session moved without a
+    /// terminal and what to run, or that a Codex Manager's terminal doesn't
+    /// continue its conversation (``RuntimeSwitchController/fallBackToTerminal(sessionID:)``).
     @discardableResult
     public func fallBackToTerminalRuntime(sessionID: UUID) -> String? {
         runtimeSwitch.fallBackToTerminal(sessionID: sessionID)
