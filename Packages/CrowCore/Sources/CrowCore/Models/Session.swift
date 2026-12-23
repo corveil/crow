@@ -300,6 +300,16 @@ public struct Session: Identifiable, Codable, Sendable {
     // read as a wrong type.
     public var dispatchRunID: String?
     public var dispatchRequestedBy: String?
+
+    // Second PRs (crow#1833, the `threads.children` trial). `prLinkSkips`:
+    // the URLs `add-link --type pr` skipped because the session already had a
+    // PR, so the PR-link pass can offer each one a child.
+    // `prOfferDismissals`: the PRs (`owner/repo#number`, lowercased) the
+    // operator said aren't separate work, never offered again for this
+    // session. Both bounded by ``prOfferListLimit``; empty on every row
+    // written before they existed, and a wrong-typed value reads as empty.
+    public var prLinkSkips: [String]
+    public var prOfferDismissals: [String]
     /// Most conversations `harnessConversationHistory` keeps. Older entries
     /// drop off the front; a Manager that clears this often has long since
     /// shipped (or given up on) the early ones.
@@ -602,7 +612,9 @@ public struct Session: Identifiable, Codable, Sendable {
         parentSessionID: UUID? = nil,
         notifyParent: Bool? = nil,
         dispatchRunID: String? = nil,
-        dispatchRequestedBy: String? = nil
+        dispatchRequestedBy: String? = nil,
+        prLinkSkips: [String] = [],
+        prOfferDismissals: [String] = []
     ) {
         self.id = id
         self.name = name
@@ -657,6 +669,8 @@ public struct Session: Identifiable, Codable, Sendable {
         self.notifyParent = notifyParent
         self.dispatchRunID = dispatchRunID
         self.dispatchRequestedBy = dispatchRequestedBy
+        self.prLinkSkips = prLinkSkips
+        self.prOfferDismissals = prOfferDismissals
     }
 
     /// Parse a GitHub PR URL (`https://github.com/<owner>/<repo>/pull/<number>`)
@@ -743,6 +757,9 @@ public struct Session: Identifiable, Codable, Sendable {
         // Tolerant: absent or a wrong type reads as not dispatched (crow#1824).
         dispatchRunID = (try? container.decodeIfPresent(String.self, forKey: .dispatchRunID)) ?? nil
         dispatchRequestedBy = (try? container.decodeIfPresent(String.self, forKey: .dispatchRequestedBy)) ?? nil
+        // Tolerant: absent or a wrong type reads as empty (crow#1833).
+        prLinkSkips = ((try? container.decodeIfPresent([String].self, forKey: .prLinkSkips)) ?? nil) ?? []
+        prOfferDismissals = ((try? container.decodeIfPresent([String].self, forKey: .prOfferDismissals)) ?? nil) ?? []
         mcpWritesBlocked = try container.decodeIfPresent(Bool.self, forKey: .mcpWritesBlocked) ?? false
         // CROW-573 renamed `pinned` → `locked`. Prefer the new key, but fall
         // back to the legacy `pinned` key so sessions locked under CROW-569

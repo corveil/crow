@@ -47,7 +47,7 @@ struct FlagRPCHandlerTests {
         }
     }
 
-    func fixture(sessions: [Session] = []) throws -> Fixture {
+    func fixture(sessions: [Session] = [], specs: [ExperimentSpec] = ExperimentRegistry.testSpecs) throws -> Fixture {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("flag-rpc-\(UUID().uuidString)")
         try FileManager.default.createDirectory(
             at: dir.appendingPathComponent(".claude"), withIntermediateDirectories: true)
@@ -58,7 +58,7 @@ struct FlagRPCHandlerTests {
         let clock = Clock(t0)
         let handlers = makeFlagHandlers(
             appState: appState, store: store, devRoot: dir.path,
-            specs: ExperimentRegistry.testSpecs, now: { clock.now })
+            specs: specs, now: { clock.now })
         return Fixture(root: dir.path, appState: appState, store: store, clock: clock, handlers: handlers)
     }
 
@@ -116,6 +116,31 @@ struct FlagRPCHandlerTests {
     }
 
     // MARK: flag-set (global)
+
+    /// crow#1833: second-PR offers exist only while `threads.children` is on.
+    /// Turning it off, or killing it, takes them away at once rather than at
+    /// the next poll; turning another flag on leaves them.
+    @Test func turningThreadsChildrenOffDropsTheSecondPROffers() async throws {
+        let parent = Session(name: "app-work", kind: .work)
+        let children = ExperimentSpec.threadsChildren.key
+        let f = try fixture(sessions: [parent], specs: ExperimentRegistry.testSpecs + [.threadsChildren])
+        let offer = SessionPROffer(
+            sessionID: parent.id, url: "https://github.com/acme/infra/pull/42", number: 42, repo: "acme/infra",
+            branch: "feature/infra", reasons: [.worktree], since: t0)
+
+        _ = try await f.call("flag-set", ["key": .string(children), "enabled": .bool(true)])
+        f.appState.prOffers = [parent.id: [offer]]
+        _ = try await f.call("flag-set", ["key": .string(sample), "enabled": .bool(true)])
+        #expect(f.appState.prOffers[parent.id] == [offer])
+
+        _ = try await f.call("flag-set", ["key": .string(children), "enabled": .bool(false)])
+        #expect(f.appState.prOffers.isEmpty)
+
+        _ = try await f.call("flag-set", ["key": .string(children), "enabled": .bool(true)])
+        f.appState.prOffers = [parent.id: [offer]]
+        _ = try await f.call("flag-verdict", ["key": .string(children), "verdict": .string("kill")])
+        #expect(f.appState.prOffers.isEmpty)
+    }
 
     @Test func onStartsASevenDayTrialAndWritesConfig() async throws {
         let f = try fixture()

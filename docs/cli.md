@@ -172,6 +172,9 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow page list`](#crow-page-list) | List the registered decision pages, newest run first |
 | [`crow page register`](#crow-page-register) | Record a decision page, or update the one at the same URL |
 | [`crow page remove`](#crow-page-remove) | Forget a registered page |
+| [`crow pr-offer`](#crow-pr-offer) | Second PRs a session opened that no session watches (threads.children trial) |
+| [`crow pr-offer dismiss`](#crow-pr-offer-dismiss) | Say a second PR isn't separate work: never offer it to this session again |
+| [`crow pr-offer list`](#crow-pr-offer-list) | List the open second-PR offers, oldest first |
 | [`crow queue`](#crow-queue) | List, remove or send an SDK session's queued messages |
 | [`crow queue list`](#crow-queue-list) | List an SDK session's queued messages, in the order they go |
 | [`crow queue remove`](#crow-queue-remove) | Take a message out of an SDK session's queue |
@@ -575,7 +578,7 @@ config_readable is false when config.json exists but could not be decoded — th
 Change the automation settings.
 
 ```
-crow automation set [--remote-control-enabled <remote-control-enabled>] [--manager-auto-permission-mode <manager-auto-permission-mode>] [--review-auto-permission-mode <review-auto-permission-mode>] [--coder-view-auto-permission-mode <coder-view-auto-permission-mode>] [--jobs-auto-permission-mode <jobs-auto-permission-mode>] [--attribution-trailers <attribution-trailers>] [--attribution-model <attribution-model>] [--auto-create-watcher-enabled <auto-create-watcher-enabled>] [--auto-merge-watcher-enabled <auto-merge-watcher-enabled>] [--review-in-progress-label <review-in-progress-label>] [--respond-to-changes-requested <respond-to-changes-requested>] [--respond-to-failed-checks <respond-to-failed-checks>] [--auto-rebase-and-resolve-conflicts <auto-rebase-and-resolve-conflicts>] [--auto-re-request-review <auto-re-request-review>] [--pr-update-strategy <pr-update-strategy>] [--modernize-after-days <modernize-after-days>] [--auto-compact <auto-compact>] [--auto-compact-min-context-tokens <auto-compact-min-context-tokens>] [--auto-compact-idle-minutes <auto-compact-idle-minutes>] [--auto-kickoff-enabled <auto-kickoff-enabled>] [--auto-kickoff-daily-limit <auto-kickoff-daily-limit>] [--deterministic-dispatch <deterministic-dispatch>]
+crow automation set [--remote-control-enabled <remote-control-enabled>] [--manager-auto-permission-mode <manager-auto-permission-mode>] [--review-auto-permission-mode <review-auto-permission-mode>] [--coder-view-auto-permission-mode <coder-view-auto-permission-mode>] [--jobs-auto-permission-mode <jobs-auto-permission-mode>] [--attribution-trailers <attribution-trailers>] [--attribution-model <attribution-model>] [--auto-create-watcher-enabled <auto-create-watcher-enabled>] [--auto-merge-watcher-enabled <auto-merge-watcher-enabled>] [--review-in-progress-label <review-in-progress-label>] [--respond-to-changes-requested <respond-to-changes-requested>] [--respond-to-failed-checks <respond-to-failed-checks>] [--auto-rebase-and-resolve-conflicts <auto-rebase-and-resolve-conflicts>] [--auto-re-request-review <auto-re-request-review>] [--pr-update-strategy <pr-update-strategy>] [--modernize-after-days <modernize-after-days>] [--auto-compact <auto-compact>] [--auto-compact-min-context-tokens <auto-compact-min-context-tokens>] [--auto-compact-idle-minutes <auto-compact-idle-minutes>] [--auto-kickoff-enabled <auto-kickoff-enabled>] [--auto-kickoff-daily-limit <auto-kickoff-daily-limit>] [--deterministic-dispatch <deterministic-dispatch>] [--children-auto-adopt <children-auto-adopt>]
 ```
 
 Only the flags you pass change; at least one is required.
@@ -591,6 +594,8 @@ Everything here is live within about one board poll (~60s) — the daemon re-rea
 --auto-kickoff-enabled lets a /crow-backlog-brief round label crow:auto on up to --auto-kickoff-daily-limit tickets in any 24 hours that pass the brief's written litmus. The crow:auto watcher (--auto-create-watcher-enabled) starts their work sessions; while it is off the brief labels nothing. Off by default. See docs/automation.md.
 
 --deterministic-dispatch is experimental and off by default. While it is on, every ticket URL dispatch (the board's Start Working and Start Exploring, single and batch; Scratch Work; MCP start_work; the crow:auto and crow:explore watcher) runs crowd's `crow start-work` instead of typing /crow-workspace into the primary Manager. The call answers once the dispatch has started; each one writes a line to crowd-automation.log, and a created session sends the Auto-Workspace Created notification. Label dispatches run --unattended.
+
+--children-auto-adopt is experimental and off by default, and read only while the threads.children trial is on (crow flag on threads.children). While both are on, a second PR a session opened that no session watches gets a child session at once (crow spawn-child --pr), instead of an Inbox offer (crow pr-offer list). The trial's verdict decides whether it becomes the default.
 
 The tab's three board-filter lists (excluded review repos, ignored review labels, excluded ticket repos) are `AppConfig.defaults` fields, so they belong to `crow defaults set` — one writer, one set of semantics. `crow automation get` echoes them read-only for context.
 
@@ -618,6 +623,7 @@ The tab's three board-filter lists (excluded review repos, ignored review labels
 | `--auto-kickoff-enabled` | `<auto-kickoff-enabled>` | no | Let /crow-backlog-brief label crow:auto on tickets that pass its litmus. Needs --auto-create-watcher-enabled to start them (true or false) |
 | `--auto-kickoff-daily-limit` | `<auto-kickoff-daily-limit>` | no | Most tickets the brief labels crow:auto in any 24 hours, across every brief (1-25) |
 | `--deterministic-dispatch` | `<deterministic-dispatch>` | no | Experimental. Set up work sessions for ticket URLs with crowd's start-work, not by typing /crow-workspace into the primary Manager (true or false) |
+| `--children-auto-adopt` | `<children-auto-adopt>` | no | Experimental (threads.children trial). Spawn a child session for a second PR a session opened as soon as Crow finds it, instead of offering it in the Inbox (true or false) |
 
 ---
 
@@ -2989,6 +2995,55 @@ Removes the page from the registry only. The claude.ai page, its decisions and t
 
 ---
 
+## `crow pr-offer`
+
+Second PRs a session opened that no session watches (threads.children trial).
+
+```
+crow pr-offer <list|dismiss>
+```
+
+One session, one PR: Crow's automation watches one PR per session. While the threads.children trial is on, crowd looks at your open PRs on each poll and offers each one that a live work session opened but no session holds as its pr link: the session links it as custom, its branch is checked out in one of the session's worktrees other than the primary, or the session's add-link --type pr was skipped for it. A link the agent only mentioned (a secondary link) doesn't count, nor does a fork's PR.
+
+Each offer shows in the Inbox as "PR #N in owner/repo isn't watched". Accept one with crow spawn-child --parent <session> --pr <url>: a child session takes the PR (and the worktree it is checked out in) and watches it, and crowd tells the session's agent if its worktree was taken over. Dismiss one with crow pr-offer dismiss when it isn't separate work; that PR is never offered to that session again. With crow automation set --children-auto-adopt true, crowd spawns the child without offering.
+
+Subcommands: [`list`](#crow-pr-offer-list), [`dismiss`](#crow-pr-offer-dismiss).
+
+---
+
+## `crow pr-offer dismiss`
+
+Say a second PR isn't separate work: never offer it to this session again.
+
+```
+crow pr-offer dismiss --session <session> --url <url>
+```
+
+Records the PR (by owner/repo and number, so another spelling of the URL matches) on the session, and its offer goes at once. Dismissing a PR twice changes nothing (already_dismissed). Works with the trial off too. To give the PR its own session instead, run crow spawn-child --parent <session> --pr <url>.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | The session the offer is for (session UUID) |
+| `--url` | `<url>` | yes | The pull request's URL |
+
+---
+
+## `crow pr-offer list`
+
+List the open second-PR offers, oldest first.
+
+```
+crow pr-offer list [--session <session>]
+```
+
+Each offer has session_id, session_name, url, number, repo, branch, since and reasons: custom_link (the session links it as custom), worktree (its branch is checked out in a non-primary worktree of the session) and add_link_skip (add-link --type pr skipped it). flag_on says whether the threads.children trial is on; while it is off there are no offers. The same offers ride on each list-sessions row as pr_offers.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | no | Only this session's offers (session UUID) |
+
+---
+
 ## `crow queue`
 
 List, remove or send an SDK session's queued messages.
@@ -3845,7 +3900,7 @@ One session, one PR: Crow's automation watches one PR per session. When the work
 
 --pr URL hands an open pull request to a child: the worktree {devRoot}/{workspace}/{repo}-pr-{number}-{slug} on the PR's branch, and the PR as the child's pr link from the start. If the branch is checked out in one of the parent's other worktrees, the child takes that worktree over. Refused for a fork, a closed PR, a PR another live session already holds, and a branch checked out anywhere else.
 
---parent defaults to $CROW_SESSION_ID, so a session's agent spawns its own child with no extra flags; --workspace defaults to the parent's. The child inherits the parent's model and effort, and never starts in auto permission mode unless the parent is in it. A parent may have defaults.maxLiveChildren live children (5; crow defaults set --max-live-children). Needs the trial on (crow flag on threads.children) and the SDK runtime on for work sessions.
+--parent defaults to $CROW_SESSION_ID, so a session's agent spawns its own child with no extra flags; --workspace defaults to the parent's. When --parent names a session other than the one this runs in (a Manager or the operator accepting a second-PR offer), crowd tells that session's agent when the child takes over one of its worktrees, and the output's parent_notice says whether it was told (sent, queued or not_sent). The child inherits the parent's model and effort, and never starts in auto permission mode unless the parent is in it. A parent may have defaults.maxLiveChildren live children (5; crow defaults set --max-live-children). Needs the trial on (crow flag on threads.children) and the SDK runtime on for work sessions.
 
 Crow tells the parent about the child with one "[crow] Child ..." line in a message when the child's run ends, its PR merges or closes, or it opens a question or an approval, at most one line per child every defaults.childNoticeMinutes (10). A parent that is working gets it after its turn; one whose runner is stopped is resumed for it. --no-notify turns that off for this child.
 

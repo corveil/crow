@@ -60,7 +60,8 @@ public enum AgentInputOrigin: String, Sendable, CaseIterable {
     case quickAction = "quick_action"
     /// A prompt auto-respond held and released.
     case heldPrompt = "held_prompt"
-    /// The notice after a direct merge.
+    /// A Crow notice to a running agent: after a direct merge, or after a
+    /// child took over one of the session's worktrees (crow#1833).
     case mergeNotice = "merge_notice"
     /// A scheduled job's prompt, one turn each (crow#1633).
     case scheduledJob = "job"

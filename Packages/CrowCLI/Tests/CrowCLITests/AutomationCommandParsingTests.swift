@@ -201,6 +201,7 @@ private func setParseError(_ args: [String]) -> String {
         "--auto-kickoff-enabled", "true",
         "--auto-kickoff-daily-limit", "5",
         "--deterministic-dispatch", "true",
+        "--children-auto-adopt", "true",
     ])
 
     #expect(Set(cmd.params.keys) == Set(automationWireKeys))
@@ -241,6 +242,7 @@ let automationWireKeys = [
     "auto_kickoff_enabled",
     "auto_kickoff_daily_limit",
     "deterministic_dispatch",
+    "children_auto_adopt",
 ]
 
 /// The experimental flag (crow#1804) alone is a valid patch, and takes only
@@ -251,4 +253,14 @@ let automationWireKeys = [
     let off = try AutomationSet.parse(["--deterministic-dispatch", "false"])
     #expect(off.params == ["deterministic_dispatch": .bool(false)])
     #expect(throws: (any Error).self) { try AutomationSet.parse(["--deterministic-dispatch", "yes"]) }
+}
+
+/// `threads.children.autoAdopt` (crow#1833) alone is a valid patch, and takes
+/// only the two literals.
+@Test func automationSetTakesChildrenAutoAdoptAlone() throws {
+    let on = try AutomationSet.parse(["--children-auto-adopt", "true"])
+    #expect(on.params == ["children_auto_adopt": .bool(true)])
+    let off = try AutomationSet.parse(["--children-auto-adopt", "false"])
+    #expect(off.params == ["children_auto_adopt": .bool(false)])
+    #expect(throws: (any Error).self) { try AutomationSet.parse(["--children-auto-adopt", "yes"]) }
 }

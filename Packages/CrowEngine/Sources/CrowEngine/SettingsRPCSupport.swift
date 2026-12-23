@@ -134,6 +134,10 @@ public enum SettingsRPC {
             // Experimental (crow#1804): URL dispatches run `start-work`
             // instead of typing into the primary Manager.
             "deterministic_dispatch": .bool(config.deterministicDispatch.enabled),
+            // `threads.children.autoAdopt` (crow#1833): spawn a child for a
+            // second PR without offering it first. Read only while the
+            // threads.children trial is on.
+            "children_auto_adopt": .bool(config.threads.children.autoAdopt),
             "auto_respond": .object([
                 "respond_to_changes_requested":
                     .bool(config.autoRespond.respondToChangesRequested),

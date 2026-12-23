@@ -25,7 +25,14 @@ const { WEB, loadClientSource } = require('./load-client');
 //   - Dispatch cards (crow#1824): read only while `machines.dispatch` is on,
 //     shown with the SDK off, every fact drawn as text and the prompt behind
 //     its marker, Approve and Decline through their RPCs, a failed answer
-//     keeping the card, and the cards gone when the flag goes off.
+//     keeping the card, and the cards gone when the flag goes off;
+//   - second-PR offers (crow#1833): one card per `pr_offers` entry on a live
+//     session's row, shown with no SDK session, the branch drawn as text,
+//     Spawn a child through `spawn-child` (parent and PR) and Not separate
+//     work through `pr-offer-dismiss`, a failed answer keeping the card under
+//     its reason, an answered card staying gone until crowd drops the offer,
+//     and spawn-child's `warning` (a worktree taken over, an agent not
+//     started) shown in a dialog, saying whether the parent's agent was told.
 const epilogue = `
 ;globalThis.__t = {
   get sessions() { return sessions; }, set sessions(v) { sessions = v; },
@@ -52,6 +59,7 @@ const epilogue = `
     selectSession = function (id) { opened.push(id); };
   },
   setRpc(fn) { rpc = fn; },
+  setAlert(fn) { alertModal = fn; },
 };
 `;
 
@@ -800,6 +808,154 @@ async function run() {
     await T.land([PRIMARY]);
     eq('flag off, its cards go', T.$$('#board .inbox-card-dispatch').length, 0);
     eq('…and nothing is read', T.called('machine-dispatch-get').length, reads);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nSecond PRs: offers on list-sessions rows (crow#1833)');
+  {
+    const T = load();
+    const PR = 'https://github.com/acme/infra/pull/42';
+    const PR2 = 'https://github.com/acme/app/pull/77';
+    const PARENT = sdk('P', 'app-work', { agent_runtime: 'terminal', pending_request: null });
+    const offer = (url, number, repo, minutes, extra) => Object.assign({
+      url, number, repo, branch: 'feature/second', reasons: ['custom_link'], since: ago(minutes),
+      headline: 'PR #' + number + ' in ' + repo + ' isn\'t watched. Give it its own session?',
+    }, extra || {});
+    T.sessionsLoaded = true;
+
+    await T.land([PRIMARY, PARENT]);
+    eq('no offers, nothing waits', T.inboxCount(), 0);
+
+    const rows = () => [PRIMARY, Object.assign({}, PARENT, { pr_offers: [
+      offer(PR, 42, 'acme/infra', 6, { reasons: ['custom_link', 'worktree'] }),
+      offer(PR2, 77, 'acme/app', 2, { branch: 'fix/<b>bold</b>', reasons: ['add_link_skip'] }),
+    ] })];
+    await T.land(rows());
+    eq('each offer waits', T.inboxCount(), 2);
+    T.renderSidebar();
+    check('the Inbox pill shows with no SDK session', !!T.pillBadge());
+    eq('…counting them', T.pillBadge().textContent, '2');
+    const archived = Object.assign({}, rows()[1], { status: 'archived' });
+    await T.land([PRIMARY, archived]);
+    eq('an archived session offers nothing', T.inboxCount(), 0);
+    await T.land(rows());
+
+    T.selectBoard('inbox');
+    await settle();
+    const cards = T.$$('#board .inbox-card-offer');
+    eq('two offer cards, oldest first', cards.map((c) => c.dataset.offer), [PR, PR2]);
+    const card = cards[0];
+    eq('the card says Second PR', card.querySelector('.inbox-kind').textContent, 'Second PR');
+    eq('…names the session', card.querySelector('.inbox-session').textContent, 'app-work');
+    eq('…asks the question', card.querySelector('.inbox-offer-text').textContent,
+      'PR #42 in acme/infra isn\u2019t watched. Give it its own session?');
+    eq('…links the PR', card.querySelector('.inbox-offer-link').getAttribute('href'), PR);
+    check('…and says why it counts', /linked as custom, opened from another of its worktrees/
+      .test(card.querySelector('.inbox-offer-why').textContent));
+    check('a branch is drawn as text', !cards[1].querySelector('b')
+      && /fix\/<b>bold<\/b>/.test(cards[1].querySelector('.inbox-offer-why').textContent));
+    eq('each has Open session, Not separate work and Spawn a child',
+      [...card.querySelectorAll('.agent-request-actions > button')].map((b) => b.textContent),
+      ['Open session', 'Not separate work', 'Spawn a child']);
+
+    // Spawn a child: spawn-child with the session as parent and the PR.
+    const alerts = [];
+    T.setAlert((body, opts) => alerts.push({ body, title: opts && opts.title }));
+    let release;
+    T.server['spawn-child'] = (p) => new Promise((r) => { release = () => r({ session_id: 'child', pr_url: p.pr_url }); });
+    T.click(T.button(card, 'Spawn a child'));
+    await settle();
+    eq('Spawn a child sends spawn-child with the parent and the PR, asking crowd to tell the parent',
+      T.called('spawn-child').map((c) => c.params), [{ parent_session_id: 'P', pr_url: PR, notify_takeover: true }]);
+    const busy = T.$('#board .inbox-card[data-offer="' + PR + '"]');
+    check('while it goes, its buttons are off',
+      [...busy.querySelectorAll('.inbox-offer-dismiss, .inbox-offer-spawn')].every((b) => b.disabled));
+    check('…and it says so', /Starting a child/.test(busy.textContent));
+    release();
+    await settle();
+    eq('spawned, it leaves at once', T.$$('#board .inbox-card-offer').map((c) => c.dataset.offer), [PR2]);
+    eq('a clean spawn shows no dialog', alerts, []);
+    await T.land(rows());
+    eq('…and stays gone while crowd still lists it', T.$$('#board .inbox-card-offer').map((c) => c.dataset.offer), [PR2]);
+
+    // Not separate work that fails: the reason shows and the card stays.
+    T.server['pr-offer-dismiss'] = () => { throw new Error('Session not found'); };
+    T.click(T.button(T.$('#board .inbox-card[data-offer="' + PR2 + '"]'), 'Not separate work'));
+    await settle();
+    eq('Not separate work sends pr-offer-dismiss', T.called('pr-offer-dismiss').map((c) => c.params),
+      [{ session_id: 'P', url: PR2 }]);
+    const kept = T.$('#board .inbox-card[data-offer="' + PR2 + '"]');
+    check('a failed dismiss keeps the card', !!kept);
+    eq('…under the reason', kept.querySelector('.agent-request-error').textContent,
+      'Couldn\u2019t dismiss: Session not found');
+    T.server['pr-offer-dismiss'] = (p) => ({ dismissed: true, session_id: p.session_id, url: p.url });
+    T.click(T.button(kept, 'Not separate work'));
+    await settle();
+    eq('dismissed, it leaves', T.$$('#board .inbox-card-offer').length, 0);
+
+    // crowd drops both offers: nothing is held back for later.
+    await T.land([PRIMARY, PARENT]);
+    eq('no offers left, nothing waits', T.inboxCount(), 0);
+    await T.land(rows());
+    eq('an offer listed again after it went is shown again', T.inboxCount(), 2);
+
+    // A failed spawn keeps the card under the reason.
+    T.server['spawn-child'] = () => { throw new Error('PR #42 is held by session other'); };
+    T.click(T.button(T.$('#board .inbox-card[data-offer="' + PR + '"]'), 'Spawn a child'));
+    await settle();
+    eq('a failed spawn keeps the card, under the reason',
+      T.$('#board .inbox-card[data-offer="' + PR + '"] .agent-request-error').textContent,
+      'Couldn\u2019t spawn a child: PR #42 is held by session other');
+
+    // Open session goes to the parent.
+    T.click(T.button(T.$('#board .inbox-card[data-offer="' + PR + '"]'), 'Open session'));
+    eq('Open session opens the parent', T.opened, ['P']);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nSecond PRs: what a spawn leaves the operator to know (crow#1833)');
+  {
+    const T = load();
+    const PARENT = sdk('P', 'app-work', { agent_runtime: 'terminal', pending_request: null });
+    const offer = (n) => ({
+      url: 'https://github.com/acme/infra/pull/' + n, number: n, repo: 'acme/infra', branch: 'b' + n,
+      reasons: ['worktree'], since: ago(n), headline: '',
+    });
+    T.sessionsLoaded = true;
+    await T.land([PRIMARY, Object.assign({}, PARENT, { pr_offers: [offer(1), offer(2), offer(3), offer(4)] })]);
+    T.selectBoard('inbox');
+    await settle();
+    const alerts = [];
+    T.setAlert((body, opts) => alerts.push({ body, title: opts && opts.title }));
+    const TAKEOVER = 'Session app-work handed its worktree /dev/Corveil/infra-side and branch b1 to infra-pr-1, '
+      + 'which owns them from now on. Stop working there: don\'t edit, commit or push in that worktree from app-work.';
+    const answers = {
+      1: { session_id: 'c1', took_over_worktree: true, parent_notice: 'sent', warning: TAKEOVER },
+      2: { session_id: 'c2', took_over_worktree: true, parent_notice: 'not_sent', warning: TAKEOVER },
+      3: { session_id: 'c3', agent_started: false,
+        warning: 'The session was created, but its agent didn\'t start: boom. Start it with: crow start-agent --session c3' },
+      4: { session_id: 'c4', took_over_worktree: true, parent_notice: 'queued', warning: TAKEOVER },
+    };
+    T.server['spawn-child'] = (p) => answers[Number(p.pr_url.split('/').pop())];
+    for (const n of [1, 2, 3, 4]) {
+      T.click(T.button(T.$('#board .inbox-card[data-offer="' + offer(n).url + '"]'), 'Spawn a child'));
+      await settle();
+    }
+    eq('every spawn asks crowd to tell the parent',
+      T.called('spawn-child').map((c) => c.params.notify_takeover), [true, true, true, true]);
+    eq('each warning is a dialog', alerts.map((a) => a.title),
+      ['Child session started', 'Child session started', 'Child session started', 'Child session started']);
+    check('a takeover crowd told the parent about says so',
+      alerts[0].body.startsWith(TAKEOVER) && /Crow told the parent session\u2019s agent\./.test(alerts[0].body));
+    check('a takeover it couldn\'t tell the parent about asks the operator to',
+      alerts[1].body.startsWith(TAKEOVER)
+      && /couldn\u2019t tell the parent session\u2019s agent/.test(alerts[1].body)
+      && /tell it before it works there again/.test(alerts[1].body));
+    eq('an agent that didn\'t start shows the retry as it came', alerts[2].body, answers[3].warning);
+    check('a notice held for an SDK agent says it is on its way, not lost',
+      alerts[3].body.startsWith(TAKEOVER) && /queued the notice/.test(alerts[3].body)
+      && /gets it as soon as it can/.test(alerts[3].body) && !/tell it before/.test(alerts[3].body));
+    eq('all four cards leave', T.$$('#board .inbox-card-offer').length, 0);
   }
 
   // -------------------------------------------------------------------------

@@ -301,7 +301,7 @@ This ticket is **{label} of epic {epic_ref}** ({epic_url}) — wave {wave} of {w
 
 The next wave starts only when this wave's PRs **merge**, so the PR you open is what the cascade waits on:
 
-- **One PR, this ticket only.** Base `{base_branch}`, `Closes {closes_ref}` in the body. Work that belongs to a sibling ticket stays out — mention it in the PR body instead.
+- **One PR, this ticket only.** Base `{base_branch}`, `Closes {closes_ref}` in the body. Work that belongs to a sibling ticket stays out — mention it in the PR body instead. One session, one PR: if this ticket's work needs a second PR (another repo, say), hand it to a child session with `crow spawn-child --pr <url>`, and never link it as `custom`. If its branch is checked out in your primary worktree, switch that worktree back to your own branch first: `spawn-child` can't take the worktree you work in. If `spawn-child` can't take it at all (the `threads.children` trial is off, or it is a GitLab merge request: `spawn-child` takes only GitHub PRs), link it as `custom` and say so in your final summary.
 - **A human reviews it.** Request `@{reviewer}` (step 7). Never approve, merge, or admin-merge your own PR.
 - {gate_rule}
 
@@ -332,6 +332,8 @@ gh pr view --json url,number
 crow add-link --session "$CROW_SESSION_ID" --label "PR #<number>" --url "<pr-url>" --type pr
 gh pr edit <number> --add-reviewer {reviewer}
 ```
+
+A second PR is never a second link: `add-link --type pr` skips it (`"reason": "session_has_pr"`). Give it its own session with `crow spawn-child --pr <url>` (see the Cascade Contract).
 
 8. {gate_step}
 ~~~
@@ -433,7 +435,7 @@ and for the **`auto`** gate (full-send):
 | `has no review request for @{reviewer}` | `gh pr edit {pr} --repo {owner}/{repo} --add-reviewer {reviewer}` |
 | `is missing the crow:merge label (auto gate)` | `crow add-merge-label --session {session_id}` (the ticket's session from `status`). A full-send session gets it from `crowd` on its next poll after the PR leaves draft, so give that a few minutes first. |
 | `is approved by its own author` | Report it to the operator. Don't dismiss reviews yourself. |
-| `N open PRs … exactly one PR per ticket` | Tell the coder, and let the operator pick which PR survives. |
+| `N open PRs … exactly one PR per ticket` | If the extra PR is separate work (another repo, say), hand it to a child: `crow spawn-child --parent {session_id} --pr <url>`, or the Inbox's Spawn a child on its offer. Either way, if the child takes over one of the coder's worktrees, crowd tells the coder's agent to stop working there (`parent_notice` in the answer); if it says `not_sent`, tell the coder yourself. If it duplicates the first, tell the coder, and let the operator pick which PR survives. |
 | `PR #X merged without an approval from anyone but its author (human gate)` | Tell the operator right away: unreviewed code is now on the default branch, and only they can decide whether to revert it. The ticket still counts as merged — its change has landed, and holding dependents wouldn't undo it. (Who clicked merge isn't checked: Crow's auto-merge runs as the author even after a human approves.) |
 | `PR #X still open although #Y already merged this ticket` | The ticket is satisfied and its wave can release, but the stray PR could still merge later. Ask the operator whether to close it or move its work to a new ticket. |
 

@@ -123,36 +123,60 @@ extension AutoRespondCoordinator {
     }
 
     /// Type ``ManualMergePolicy/agentNotice(prNumber:prURL:branch:)`` into the
-    /// session's agent, only when it is running and can take text now. A
-    /// shell would run the line as a command, and a usage-limited agent loses
-    /// it, so those get nothing: the notice is a courtesy, not a task.
-    ///
-    /// An SDK session (crow#1623) gets it as a queued message, held like any
-    /// Crow prompt until its runner can take it. True only when it went now.
+    /// session's agent (``notifyAgent(sessionID:key:text:)``). True only when
+    /// it went now.
     func notifyAgentOfMerge(sessionID: UUID, prNumber: Int, prURL: String, branch: String) -> Bool {
+        notifyAgent(
+            sessionID: sessionID, key: "mergeNotice|\(prURL)",
+            text: ManualMergePolicy.agentNotice(prNumber: prNumber, prURL: prURL, branch: branch)) == .sent
+    }
+
+    /// Type a one-line Crow notice into the session's agent, only when it is
+    /// running and can take text now. A shell would run the line as a
+    /// command, and a usage-limited agent loses it, so those get nothing: a
+    /// notice is a courtesy, not a task. The merge notice above and a child's
+    /// worktree takeover (crow#1833) use it.
+    ///
+    /// An SDK session (crow#1623) gets it as a queued message under `key`.
+    /// It goes now, or behind Crow's older prompts (``AgentNoticeDelivery/sent``),
+    /// or is held until its runner can take it: attached again, past a
+    /// pending request or its usage limit (``AgentNoticeDelivery/queued``).
+    /// A terminal session's agent gets it now or never.
+    public func notifyAgent(sessionID: UUID, key: String, text: String) -> AgentNoticeDelivery {
         let terminal: SessionTerminal
         switch inputRoute(sessionID) {
         case .unavailable:
-            return false
+            return .notSent
         case .runtime:
-            let notice = ManualMergePolicy.agentNotice(prNumber: prNumber, prURL: prURL, branch: branch)
             let held = sendOrHoldForRuntime(
-                HeldPrompt(key: "mergeNotice|\(prURL)", text: notice, heldAt: Date()),
-                sessionID: sessionID, origin: .mergeNotice)
-            return held == nil || held == .queuedBehind
+                HeldPrompt(key: key, text: text, heldAt: Date()), sessionID: sessionID, origin: .mergeNotice)
+            return held == nil || held == .queuedBehind ? .sent : .queued
         case .terminal(let managed):
             terminal = managed
         }
         guard delivery.canSend(terminal),
               appState.agentExitedTerminals[terminal.id] == nil,
-              !isUsageLimited(sessionID) else { return false }
-        if let command = delivery.paneCommand(terminal), AgentReadiness.paneIsShell(command) { return false }
+              !isUsageLimited(sessionID) else { return .notSent }
+        if let command = delivery.paneCommand(terminal), AgentReadiness.paneIsShell(command) { return .notSent }
         do {
-            try delivery.deliver(terminal, ManualMergePolicy.agentNotice(prNumber: prNumber, prURL: prURL, branch: branch))
-            return true
+            try delivery.deliver(terminal, text)
+            return .sent
         } catch {
-            CrowLog.info("[QuickAction] Merge notice for session \(sessionID.uuidString) not delivered: \(error)")
-            return false
+            CrowLog.info("[AutoRespond] Notice \(key) for session \(sessionID.uuidString) not delivered: \(error)")
+            return .notSent
         }
     }
+}
+
+/// What became of a notice to a session's agent
+/// (``AutoRespondCoordinator/notifyAgent(sessionID:key:text:)``).
+public enum AgentNoticeDelivery: String, Sendable, Equatable {
+    /// It went now, or queues behind Crow's older prompts for the session.
+    case sent
+    /// An SDK session that can't take a message now (its runner detached, a
+    /// request pending, its usage limit) holds it, and gets it once it can.
+    case queued
+    /// It never reaches the agent: no running agent, a shell in the pane, a
+    /// usage-limited terminal agent, a failed delivery.
+    case notSent = "not_sent"
 }

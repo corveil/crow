@@ -390,6 +390,11 @@ public enum ParityLedger {
         // behind the threads.children trial flag. MCP `spawn_child` under
         // `sessions:spawn`, with the ADR 0019 CROW-1561 guards (`mcp_origin`).
         .write("spawn-child", cli: "spawn-child", mcp: .write(scope: .sessionsSpawn)),
+        // Second PRs a session opened that no session watches (crow#1833,
+        // threads.children): the open offers, and "not separate work".
+        // Accepting one is `spawn-child --pr`.
+        .read("pr-offer-list", cli: "pr-offer list"),
+        .write("pr-offer-dismiss", cli: "pr-offer dismiss"),
         // The deterministic dispatch log the locked primary Manager's view
         // reads (crow#1805).
         .read("list-dispatch-log", cli: "dispatch-log"),
@@ -1284,6 +1289,9 @@ public enum ParityLedger {
         .field("autoKickoff.dailyLimit", read: "automation get", write: "automation set"),
         // Deterministic dispatch (crow#1804, experimental), the same tab and verbs.
         .field("deterministicDispatch.enabled", read: "automation get", write: "automation set"),
+        // Spawn a child for a second PR without asking (crow#1833, read only
+        // while the threads.children trial is on), the same verbs.
+        .field("threads.children.autoAdopt", read: "automation get", write: "automation set"),
 
         // Terminal wheel-scroll tuning (CROW-835), CLI-covered since CROW-1085.
         .field("terminal.wheelScrollLines", read: "terminal get", write: "terminal set"),

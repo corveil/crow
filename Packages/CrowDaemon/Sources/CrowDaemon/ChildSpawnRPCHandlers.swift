@@ -26,6 +26,13 @@ import Foundation
 /// start it. A takeover's `warning` tells the parent to stop working in the
 /// worktree it handed over.
 ///
+/// `notify_takeover: true` (crow#1833) is for a caller that isn't the
+/// parent's own agent, as the Inbox's **Spawn a child** isn't: the parent's
+/// agent never reads this answer, so on a takeover crowd tells it itself
+/// (``tellParentOfTakeover(_:notify:)``) and adds `parent_notice`. It is
+/// not `notify` (`false` turns the child's notices off, crow#1831), nor
+/// the answer's `notify_parent` (whether those notices are on).
+///
 /// Lane: on `parent_session_id` (`RPCLanePolicy`), so two spawns from one
 /// parent can't both pass its cap.
 func makeChildSpawnHandlers(
@@ -35,7 +42,8 @@ func makeChildSpawnHandlers(
     agentRuntime: (any AgentRuntimeControl)?,
     sessionService: SessionService?,
     io: ChildSpawnIO? = nil,
-    launches: AgentLaunchLedger = .shared
+    launches: AgentLaunchLedger = .shared,
+    notifyAgent: AgentNotifier? = nil
 ) -> [String: CommandRouter.Handler] {
     let handlers: [String: CommandRouter.Handler] = [
         "spawn-child": { params in
@@ -49,10 +57,24 @@ func makeChildSpawnHandlers(
                         request, config: config, devRoot: devRoot, appState: appState, store: store,
                         agentRuntime: agentRuntime, sessionService: sessionService, io: io, launches: launches)
                 }
+                @Sendable func tellingTheParent(_ result: [String: JSONValue]) async -> [String: JSONValue] {
+                    await MainActor.run {
+                        var told = result
+                        tellParentOfTakeover(&told, notify: notifyAgent)
+                        return told
+                    }
+                }
                 if let origin {
-                    return try await EngineMCPGuard.spawnChild(
+                    let result = try await EngineMCPGuard.spawnChild(
                         origin: origin, params: params, config: config, appState: appState, limiter: .shared,
                         spawn: spawn)
+                    // crow#1833: an MCP caller that named another session as
+                    // the parent (a token or OAuth client is no session at
+                    // all): that session's agent never reads this answer, so
+                    // crowd tells it about a takeover, as for the CLI.
+                    let parent = result["parent_session_id"]?.stringValue.flatMap(UUID.init(uuidString:))
+                    guard let parent, parent != origin.caller.sessionID else { return result }
+                    return await tellingTheParent(result)
                 }
                 let request: ChildSpawnRequest
                 do {
@@ -60,7 +82,9 @@ func makeChildSpawnHandlers(
                 } catch let refusal as ChildSpawnRefusal {
                     throw RPCError.invalidParams(refusal.message)
                 }
-                return try await spawn(request)
+                let result = try await spawn(request)
+                guard params["notify_takeover"]?.boolValue == true else { return result }
+                return await tellingTheParent(result)
             }
         },
     ]
@@ -80,10 +104,18 @@ func runSpawnChild(
         spawned = try await runner.run(request, appState: appState, store: store)
     } catch let refusal as ChildSpawnRefusal {
         CrowLog.automation("spawn-child: refused (\(refusal.code)): \(refusal.message.prefix(300))")
-        throw RPCError.applicationError(refusal.message)
+        // Thrown as it is: callers read it by its message (`mapRPCError`
+        // makes it the RPC's application error), and auto-adopt by its code
+        // (crow#1833: a temporary one is tried again).
+        throw refusal
     }
     var result = spawned.result
     let id = spawned.sessionID.uuidString
+    // crow#1833: the child holds the PR now, so any session's offer of it
+    // goes at once (the next poll would drop it too).
+    if case .pr(let url) = request.work, let key = SecondPROffers.key(result["pr_url"]?.stringValue ?? url) {
+        await MainActor.run { _ = SecondPROffers.withdraw(key: key, appState: appState) }
+    }
     let retry = spawnChildRetryHint(sessionID: id, promptPath: result["prompt_path"]?.stringValue)
     guard let agentRuntime else {
         result["agent_started"] = .bool(false)
@@ -105,6 +137,40 @@ func runSpawnChild(
     CrowLog.automation(
         "spawn-child: \(result["name"]?.stringValue ?? id) (\(id)) agent_started=\(result["agent_started"]?.boolValue == true)")
     return result
+}
+
+/// Tells a session's agent a one-line notice, now or once it can take one
+/// (``AutoRespondCoordinator/notifyAgent(sessionID:key:text:)``).
+typealias AgentNotifier = @MainActor @Sendable (_ sessionID: UUID, _ key: String, _ text: String)
+    -> AgentNoticeDelivery
+
+/// The notifier crowd wires: auto-respond's, which knows each session's way
+/// in (terminal or SDK runtime) and when it can't take text.
+func agentNotifier(_ autoRespond: AutoRespondCoordinator?) -> AgentNotifier? {
+    guard let autoRespond else { return nil }
+    return { sessionID, key, text in autoRespond.notifyAgent(sessionID: sessionID, key: key, text: text) }
+}
+
+/// After a spawn the parent's agent didn't run itself (the Inbox's **Spawn a
+/// child**, auto-adopt; crow#1833): when the child took over one of the
+/// parent's worktrees, tell the parent's agent to stop working there, since
+/// the answer's `warning` never reaches it. Sets `parent_notice` on the
+/// answer: `sent`; `queued`, an SDK agent that gets it once it can take a
+/// message; or `not_sent`, an agent nothing can reach now (not running, a
+/// usage-limited terminal agent). No takeover, no notice.
+@MainActor
+func tellParentOfTakeover(_ result: inout [String: JSONValue], notify: AgentNotifier?) {
+    guard result["took_over_worktree"]?.boolValue == true,
+          let parentText = result["parent_session_id"]?.stringValue, let parentID = UUID(uuidString: parentText),
+          let path = result["worktree_path"]?.stringValue else { return }
+    let child = result["session_id"]?.stringValue ?? ""
+    let notice = SecondPROffers.takeoverNotice(
+        childName: result["name"]?.stringValue ?? "a child session", prURL: result["pr_url"]?.stringValue ?? "",
+        worktreePath: path, branch: result["branch"]?.stringValue ?? "")
+    let delivery = notify?(parentID, "childTakeover|\(child)", notice) ?? .notSent
+    result["parent_notice"] = .string(delivery.rawValue)
+    CrowLog.automation(
+        "spawn-child: notice to parent session=\(parentText) that \(child) took over \(path): \(delivery.rawValue)")
 }
 
 /// How to start a spawned child whose agent didn't start. It names the

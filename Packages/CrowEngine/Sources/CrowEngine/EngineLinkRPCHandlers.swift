@@ -11,7 +11,8 @@ import Foundation
 @MainActor
 func makeEngineLinkHandlers(
     appState: AppState,
-    store: JSONStore
+    store: JSONStore,
+    loadConfig: @escaping @Sendable () async -> (String, AppConfig)? = { nil }
 ) -> [String: CommandRouter.Handler] {
     let capturedAppState = appState
     let capturedStore = store
@@ -41,6 +42,10 @@ func makeEngineLinkHandlers(
                 }
             }
             let link = SessionLink(sessionID: sessionID, label: label, url: url, linkType: linkType)
+            // crow#1833: with the `threads.children` trial on, a second PR's
+            // skip says why and what to do, and is recorded for the PR-link
+            // pass to offer. Off, the skip stays as it was.
+            let childrenOn = linkType == .pr ? await threadsChildrenOn(loadConfig) : false
             return await MainActor.run {
                 // CROW-1220: `--type pr` is idempotent so the coder can re-run
                 // after `gh pr create` without stacking extras. Automation
@@ -54,10 +59,18 @@ func makeEngineLinkHandlers(
                     if linkType == .ticket || match.linkType == .ticket {
                         adoptTicketLink(sessionID: sessionID, appState: capturedAppState, store: capturedStore)
                     }
-                    return [
+                    var result: [String: JSONValue] = [
                         "link_id": .string(match.id.uuidString),
                         "skipped": .bool(true),
                     ]
+                    if childrenOn, let own = existing.first(where: { $0.linkType == .pr }), !samePR(own.url, url) {
+                        result.merge(
+                            secondPRSkip(
+                                sessionID: sessionID, url: url, sessionPR: own.url,
+                                appState: capturedAppState, store: capturedStore),
+                            uniquingKeysWith: { _, new in new })
+                    }
+                    return result
                 }
                 // A primary link takes over a secondary one with the same URL
                 // (crow#1757): the agent printed its PR before registering it.
@@ -188,6 +201,62 @@ func makeEngineLinkHandlers(
         },
     ]
     return handlers
+}
+
+/// Whether the `threads.children` trial is on (crow#1833). No config reads
+/// as off.
+private func threadsChildrenOn(_ loadConfig: @Sendable () async -> (String, AppConfig)?) async -> Bool {
+    guard let (_, config) = await loadConfig() else { return false }
+    return ExperimentFlags.isOn(.threadsChildren, in: config)
+}
+
+/// Whether two URLs name one pull request: by ``ChildSpawn/prKey(_:)`` when
+/// both are GitHub PR URLs (another case, a trailing `/files`), else exactly.
+func samePR(_ a: String, _ b: String) -> Bool {
+    if let ka = ChildSpawn.prKey(a), let kb = ChildSpawn.prKey(b) { return ka == kb }
+    return a.trimmingCharacters(in: .whitespacesAndNewlines) == b.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+/// What `add-link --type pr` adds to its skip for a second PR (crow#1833):
+/// the reason, the way out, and the session's own PR. A GitHub PR's `url` is
+/// recorded on the session (``Session/prLinkSkips``), so the PR-link pass
+/// offers it a child once it shows among the viewer's open PRs. Anything
+/// else (a GitLab merge request) is neither recorded nor sent to
+/// `spawn-child`, which takes only GitHub PRs: its hint says to link it as
+/// `custom`.
+@MainActor
+private func secondPRSkip(
+    sessionID: UUID, url: String, sessionPR: String, appState: AppState, store: JSONStore
+) -> [String: JSONValue] {
+    if SecondPROffers.key(url) != nil,
+       let idx = appState.sessions.firstIndex(where: { $0.id == sessionID }),
+       appState.sessions[idx].recordPRLinkSkip(url) {
+        let session = appState.sessions[idx]
+        store.mutate { data in
+            if let i = data.sessions.firstIndex(where: { $0.id == sessionID }) { data.sessions[i] = session }
+        }
+        CrowLog.automation("add-link: session=\(sessionID.uuidString) has a PR; recorded second PR \(url)")
+    }
+    return [
+        "reason": .string("session_has_pr"),
+        "hint": .string(secondPRHint(url)),
+        "session_pr_url": .string(sessionPR),
+    ]
+}
+
+/// The `hint` of a `session_has_pr` skip. Only a GitHub pull request is
+/// sent to `spawn-child`; for anything else (a GitLab merge request), a
+/// `custom` link is the way to record it, and the summary says so.
+func secondPRHint(_ url: String) -> String {
+    guard SecondPROffers.key(url) != nil else {
+        return "One session, one PR: Crow watches only this session's first PR. `crow spawn-child` takes only "
+            + "GitHub pull requests, so link this one with `crow add-link --type custom` and say in your summary "
+            + "that nothing watches it."
+    }
+    return "One session, one PR: Crow watches only this session's first PR. Run `crow spawn-child --pr \(url)` "
+        + "to give this PR its own session. Don't link it as custom. If its branch is checked out in this "
+        + "session's primary worktree, switch that worktree back to this session's own branch first: a child "
+        + "can't take the worktree you work in."
 }
 
 /// One link as `list-links` returns it.

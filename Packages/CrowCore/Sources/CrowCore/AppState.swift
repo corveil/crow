@@ -340,6 +340,13 @@ public final class AppState {
     /// was not empty. A count makes hidden ≠ absent.
     public var hiddenReviewCount: Int = 0
 
+    /// Open second-PR offers per session (crow#1833, the `threads.children`
+    /// trial): PRs a live work session opened that no session watches.
+    /// Worked out again by the PR-link pass on every poll, so they are kept in
+    /// memory only; empty while the trial is off. `list-sessions` carries them
+    /// as `pr_offers`, and `crow pr-offer list` reads them.
+    public var prOffers: [UUID: [SessionPROffer]] = [:]
+
     public var excludeReviewRepos: [String] = []
     public var excludeTicketRepos: [String] = []
     public var ignoreReviewLabels: [String] = []

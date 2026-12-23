@@ -765,8 +765,11 @@ Pass exactly one of `task` or `pr_url`. It is `crow spawn-child`
 notify_parent, permission_mode, took_over_worktree, agent_started, marked_as}`, plus `pr_url`,
 `pr_number` and `pr_link_id` for a pull request, and `warning` when the session was
 created but its agent didn't start, or when the child took over one of the parent's
-worktrees (the parent should stop working there). The `pr` link and `pr_url` hold the
-URL GitHub gives the pull request. `name` must be no other session's.
+worktrees (the parent should stop working there). When the parent isn't the calling
+session (another session's, or a token or OAuth caller, which is no session), its agent
+never reads that answer, so on a takeover crowd tells it itself, as for the Inbox's
+Spawn a child, and adds `parent_notice`: `sent`, `queued` or `not_sent` (crow#1833).
+The `pr` link and `pr_url` hold the URL GitHub gives the pull request. `name` must be no other session's.
 
 `task` is caller text, so the child's first message carries it behind
 `[via MCP: <label> <id>] `. `pr_url` takes the [URL rules](#urls) below, and on top of

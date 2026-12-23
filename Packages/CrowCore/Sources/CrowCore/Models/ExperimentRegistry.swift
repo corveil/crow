@@ -169,6 +169,10 @@ extension ExperimentSpec {
     /// nothing else changes. Global: the spawn path exists for every session
     /// or for none. While on, a child records its parent whether or not
     /// ``threadsLineage`` is on, since the parent is what a child is.
+    /// It also gates crow#1833: the PR-link pass offers a second PR a work
+    /// session opened by hand a child (`pr-offer-list`, the Inbox card),
+    /// `add-link --type pr` explains its skip, and
+    /// `threads.children.autoAdopt` spawns without asking.
     public static let threadsChildren = ExperimentSpec(
         key: "threads.children",
         summary: "Let a session start a ticketless child session that owns its next PR (crow spawn-child), "

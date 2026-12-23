@@ -10,7 +10,7 @@ import CrowIPC
 @Suite("add-link idempotency")
 @MainActor
 struct EngineLinkRPCTests {
-    private func harness() throws -> (CommandRouter, AppState, JSONStore, UUID) {
+    private func harness(config: AppConfig? = nil) throws -> (CommandRouter, AppState, JSONStore, UUID) {
         let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("crow-add-link-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
@@ -27,7 +27,7 @@ struct EngineLinkRPCTests {
             telemetryPort: nil,
             devRoot: tmp.path,
             hostBridge: NoopHostBridge(),
-            loadConfig: { nil },
+            loadConfig: { [path = tmp.path] in config.map { (path, $0) } },
             applyConfig: { _ in nil }
         )
         return (makeEngineRouter(ctx), appState, store, session.id)
@@ -92,6 +92,103 @@ struct EngineLinkRPCTests {
         #expect(second.result?["link_id"]?.stringValue == firstID)
         #expect(appState.links(for: sessionID).count == 1)
         #expect(appState.links(for: sessionID)[0].url == "https://github.com/corveil/crow/pull/1")
+        // With the threads.children trial off (no config here), the skip is
+        // as it was: no reason, no hint, nothing recorded (crow#1833).
+        #expect(second.result?["reason"] == nil)
+        #expect(second.result?["hint"] == nil)
+        #expect(appState.sessions.first?.prLinkSkips == [])
+    }
+
+    // MARK: - Second PRs (crow#1833)
+
+    private static func childrenOn() -> AppConfig {
+        var config = AppConfig()
+        try! ExperimentFlags.startTrial(.threadsChildren, now: Date(), in: &config)
+        return config
+    }
+
+    @Test("with threads.children on, a second PR's skip says why and what to do, and is recorded")
+    func secondPRSkipExplains() async throws {
+        let (router, appState, store, sessionID) = try harness(config: Self.childrenOn())
+        // The harness's session is in memory only; store it too, as crowd's are.
+        store.mutate { $0.sessions = appState.sessions }
+        let own = "https://github.com/corveil/crow/pull/1"
+        let second = "https://github.com/corveil/infra/pull/2"
+        let first = await add(router, sessionID: sessionID, label: "PR #1", url: own, type: "pr")
+        let firstID = try #require(first.result?["link_id"]?.stringValue)
+        let skip = await add(router, sessionID: sessionID, label: "PR #2", url: second, type: "pr")
+        #expect(skip.error == nil)
+        #expect(skip.result?["skipped"] == .bool(true))
+        #expect(skip.result?["link_id"]?.stringValue == firstID)
+        #expect(skip.result?["reason"] == .string("session_has_pr"))
+        #expect(skip.result?["session_pr_url"] == .string(own))
+        let hint = try #require(skip.result?["hint"]?.stringValue)
+        #expect(hint.contains("One session, one PR"))
+        #expect(hint.contains("crow spawn-child --pr \(second)"))
+        // The one block an agent can clear itself: its own primary worktree.
+        #expect(hint.contains("primary worktree") && hint.contains("switch that worktree back"))
+        // Nothing linked; the URL is recorded for the PR-link pass, in
+        // memory and in the store.
+        #expect(appState.links(for: sessionID).map(\.url) == [own])
+        #expect(appState.sessions.first?.prLinkSkips == [second])
+        #expect(store.data.sessions.first(where: { $0.id == sessionID })?.prLinkSkips == [second])
+        // Again: still one entry.
+        _ = await add(router, sessionID: sessionID, label: "PR #2", url: second, type: "pr")
+        #expect(appState.sessions.first?.prLinkSkips == [second])
+    }
+
+    @Test("with threads.children on, re-running with the session's own PR is the plain skip")
+    func ownPRRerunHasNoHint() async throws {
+        let (router, appState, _, sessionID) = try harness(config: Self.childrenOn())
+        let own = "https://github.com/corveil/crow/pull/1"
+        _ = await add(router, sessionID: sessionID, label: "PR #1", url: own, type: "pr")
+        for url in [own, "https://github.com/Corveil/Crow/pull/1/files"] {
+            let again = await add(router, sessionID: sessionID, label: "PR #1", url: url, type: "pr")
+            #expect(again.result?["skipped"] == .bool(true))
+            #expect(again.result?["reason"] == nil, "\(url)")
+            #expect(again.result?["hint"] == nil, "\(url)")
+        }
+        #expect(appState.sessions.first?.prLinkSkips == [])
+    }
+
+    @Test("with threads.children on, a first PR still links, and other link types are untouched")
+    func firstPRAndCustomLinksUnchanged() async throws {
+        let (router, appState, _, sessionID) = try harness(config: Self.childrenOn())
+        let first = await add(
+            router, sessionID: sessionID, label: "PR #1", url: "https://github.com/corveil/crow/pull/1", type: "pr")
+        #expect(first.result?["skipped"] == .bool(false))
+        let custom = await add(
+            router, sessionID: sessionID, label: "Infra PR", url: "https://github.com/corveil/infra/pull/2",
+            type: "custom")
+        #expect(custom.result?["skipped"] == .bool(false))
+        #expect(custom.result?["reason"] == nil)
+        #expect(appState.links(for: sessionID).count == 2)
+        #expect(appState.sessions.first?.prLinkSkips == [])
+    }
+
+    /// `spawn-child` takes only GitHub PRs, so a GitLab merge request is
+    /// never sent there: its hint keeps `custom` as the way to record it.
+    @Test("with threads.children on, a second GitLab MR skips with a custom-link hint and isn't recorded")
+    func secondGitLabMRIsNotSentToSpawnChild() async throws {
+        let (router, appState, _, sessionID) = try harness(config: Self.childrenOn())
+        let own = "https://gitlab.com/acme/app/-/merge_requests/1"
+        let second = "https://gitlab.com/acme/infra/-/merge_requests/2"
+        _ = await add(router, sessionID: sessionID, label: "MR !1", url: own, type: "pr")
+        let skip = await add(router, sessionID: sessionID, label: "MR !2", url: second, type: "pr")
+        #expect(skip.result?["skipped"] == .bool(true))
+        #expect(skip.result?["reason"] == .string("session_has_pr"))
+        let hint = try #require(skip.result?["hint"]?.stringValue)
+        #expect(!hint.contains("spawn-child --pr"))
+        #expect(hint.contains("crow add-link --type custom"))
+        #expect(appState.sessions.first?.prLinkSkips == [])
+        // A GitHub second PR on a GitLab session is still sent to spawn-child.
+        let github = await add(
+            router, sessionID: sessionID, label: "PR #3", url: "https://github.com/acme/infra/pull/3", type: "pr")
+        #expect(github.result?["hint"]?.stringValue?.contains("crow spawn-child --pr") == true)
+        #expect(appState.sessions.first?.prLinkSkips == ["https://github.com/acme/infra/pull/3"])
+        // The session's own MR is the plain skip.
+        let again = await add(router, sessionID: sessionID, label: "MR !1", url: own, type: "pr")
+        #expect(again.result?["reason"] == nil && again.result?["hint"] == nil)
     }
 
     @Test("non-PR links with distinct URLs still append")

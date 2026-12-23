@@ -95,7 +95,11 @@ public func makeEngineRouter(_ ctx: EngineContext) -> CommandRouter {
             telemetryPort: ctx.telemetryPort, devRoot: ctx.devRoot,
             inputRouter: inputRouter)
     ) { existing, _ in existing }
-    handlers.merge(makeEngineLinkHandlers(appState: ctx.appState, store: ctx.store)
+    handlers.merge(makeEngineLinkHandlers(appState: ctx.appState, store: ctx.store, loadConfig: ctx.loadConfig)
+    ) { existing, _ in existing }
+    // Second-PR offers (crow#1833).
+    handlers.merge(
+        makeEnginePROfferHandlers(appState: ctx.appState, store: ctx.store, loadConfig: ctx.loadConfig)
     ) { existing, _ in existing }
     // Settle a session as done for now (crow#1827).
     handlers.merge(

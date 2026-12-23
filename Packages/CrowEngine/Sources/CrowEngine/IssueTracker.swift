@@ -67,6 +67,20 @@ public final class IssueTracker {
     /// kickoff queue as requested reviews. See ``SelfReviewKickoff``.
     public var onSelfReviewCandidates: (([SelfReviewKickoff.Candidate]) -> Void)?
 
+    /// Callback fired with second-PR offers to spawn a child for without
+    /// asking (crow#1833): only while the `threads.children` trial and
+    /// `threads.children.autoAdopt` are both on, and each offer once per run
+    /// of crowd unless handed back through ``retryAutoAdopt(_:)``. crowd runs
+    /// `spawn-child --pr` for each, one at a time. See ``SecondPROffers``.
+    public var onAutoAdoptSecondPRs: (([SessionPROffer]) -> Void)?
+
+    /// Hand `offer` to ``onAutoAdoptSecondPRs`` again on a later poll
+    /// (crow#1833): auto-adopt didn't spawn for it, so it hasn't used its
+    /// one try.
+    public func retryAutoAdopt(_ offer: SessionPROffer) {
+        reconciler.retryAutoAdopt(offer)
+    }
+
     /// Callback fired immediately after `appState.isLoadingIssues` flips, in
     /// both directions. Lets a client-facing UI be nudged at the moment the
     /// flag is observable, rather than guessing around `refresh()` from the
@@ -503,7 +517,13 @@ public final class IssueTracker {
             await BoardPoller.fetchOffActor(snapshot: snapshot, providerManager: providerManager)
         }.value
 
-        applyFetchedBoard(fetch, config: config)
+        // Trial flags as they are now, not as they were before the fetch
+        // (crow#1833): `flag-set` turning `threads.children` off while it ran
+        // drops the second-PR offers at once, and the copy read above would
+        // bring them back. Read and applied on the main actor with no await
+        // between, so either the apply sees the flag off or the drop runs after.
+        applyFetchedBoard(
+            fetch, config: Self.withCurrentFlags(config, current: ConfigStore.loadConfig(devRoot: devRoot)))
 
         // Rework signals (#694): capture file lists for fresh merges,
         // stamp reverts, then post-merge fixes — in that order, so a
@@ -562,6 +582,15 @@ public final class IssueTracker {
         logRefreshSummary(elapsed: Date().timeIntervalSince(startedAt))
     }
 
+    /// `polled` with the trial flags of `current`, the config read again just
+    /// before the apply (crow#1833); `polled` as it is when that read fails.
+    static func withCurrentFlags(_ polled: AppConfig, current: AppConfig?) -> AppConfig {
+        guard let current else { return polled }
+        var config = polled
+        config.experiments = current.experiments
+        return config
+    }
+
     /// One MainActor hop: warnings, `assignedIssues`, PR maps, rate-limit,
     /// auto-create, auto-complete. No provider I/O.
     /// Internal (not private) so tests can drive one apply hop directly.
@@ -595,6 +624,13 @@ public final class IssueTracker {
         // Session PR link detection runs against open PRs only — we only
         // ever want to attach a fresh link when there's an open PR.
         reconciler.applySessionPRLinks(viewerPRs: ghResult.viewerPRs)
+
+        // Second PRs (crow#1833, `threads.children`): open PRs of the viewer's
+        // that a live work session opened but no session holds as its `pr`
+        // link, offered to that session as a child. After the pass above, so
+        // a PR it just linked is held, not offered.
+        let adopt = reconciler.applySecondPROffers(viewerPRs: ghResult.viewerPRs, config: config)
+        if !adopt.isEmpty { onAutoAdoptSecondPRs?(adopt) }
 
         // `complete == false` means at least one provider's follow-up errored
         // (rate limit, exit != 0, parse failure). We thread that through to
