@@ -464,8 +464,7 @@ extension CrowDaemon {
         // (CROW-1323). In-memory only — a daemon restart can re-ask, and
         // `createReviewSession` still refuses to duplicate a live round.
         //
-        // Both automatic paths pass their origin, so neither moves the growth
-        // stop's baseline (crow#1816).
+        // Both automatic paths pass their origin, for the kickoff log.
         let kickoffs = AutoReviewKickoffQueue(serializer: reviewSerializer)
         // A review whose clone was deleted (crow#1921): say so, and let the
         // watchers start the PR's next round on the same head.

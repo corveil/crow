@@ -20,8 +20,23 @@ struct ReviewLineTests {
 
     @Test func lineSaysWhatItDoesNotKnow() {
         let line = ReviewLine.compose(
-            agent: "Claude Code", round: nil, size: nil, baseline: nil, verdict: .growthStop)
-        #expect(line == "<!-- crow:review-line --> **Crow review:** Claude Code · round n/a · diff size unknown (no baseline) · Request Changes (growth stop)")
+            agent: "Claude Code", round: nil, size: nil, baseline: nil, verdict: .requestChanges)
+        #expect(line == "<!-- crow:review-line --> **Crow review:** Claude Code · round n/a · diff size unknown (no baseline) · Request Changes")
+    }
+
+    /// The growth note follows the verdict and changes nothing in it
+    /// (crow#1937).
+    @Test func growthNoteGoesBesideEitherVerdict() {
+        for verdict in ReviewLine.Verdict.allCases {
+            let plain = ReviewLine.compose(
+                agent: "Codex", round: 2, size: nil, baseline: ReviewDiffBaseline(round: 1, lines: 120),
+                verdict: verdict)
+            let noted = ReviewLine.compose(
+                agent: "Codex", round: 2, size: nil, baseline: ReviewDiffBaseline(round: 1, lines: 120),
+                verdict: verdict, growthNote: true)
+            #expect(plain.hasSuffix(" · \(verdict.label)"))
+            #expect(noted == plain + " · growth note")
+        }
     }
 
     /// An agent name can't break the line onto a second one.
@@ -48,6 +63,14 @@ struct ReviewLineTests {
         let expected = "Closes #9\r\n\r\nSome text.\r\n<!-- crow:review-line --> new\r\nTail"
         #expect(swapped == expected)
         #expect(Array(swapped.utf8) == Array(expected.utf8))
+    }
+
+    /// A line written before crow#1937, with the removed verdict, is still
+    /// found and replaced.
+    @Test func swapReplacesALineThatSaysGrowthStop() {
+        let old = "<!-- crow:review-line --> **Crow review:** Codex · round 2 · diff 4 files, +150 −40 (round 1: 120 lines) · Request Changes (growth stop)"
+        #expect(ReviewLine.replacing(in: "Closes #9\n\n\(old)\n", with: "<!-- crow:review-line --> new")
+            == "Closes #9\n\n<!-- crow:review-line --> new\n")
     }
 
     @Test func swapAddsTheLineAfterABlankLineWhenThereIsNone() {

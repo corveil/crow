@@ -110,12 +110,14 @@ private let sha = "0123456789abcdef0123456789abcdef01234567"
 
 @Test func reviewLineParsesWhatCrowPassed() throws {
     let url = "https://github.com/acme/app/pull/9"
-    let cmd = try ReviewLineCommand.parse(["--pr", url, "--round", "2", "--baseline", "120@1", "--growth-stop"])
+    let cmd = try ReviewLineCommand.parse(["--pr", url, "--round", "2", "--baseline", "120@1", "--growth-note", "--approve"])
     #expect(cmd.pr == url)
     #expect(cmd.round == "2")
     #expect(cmd.baseline == "120@1")
-    #expect(cmd.verdict == .growthStop)
+    #expect(cmd.verdict == .approve)
+    #expect(cmd.growthNote)
     #expect(try ReviewLineCommand.parse(["--pr", url, "--approve"]).round == nil)
+    #expect(try !ReviewLineCommand.parse(["--pr", url, "--approve"]).growthNote)
     #expect(try ReviewLineCommand.parse(["--pr", url, "--request-changes"]).verdict == .requestChanges)
     #expect(try CrowCommand.parseAsRoot(["review", "line", "--pr", url, "--approve"]) is ReviewLineCommand)
 }
@@ -123,7 +125,9 @@ private let sha = "0123456789abcdef0123456789abcdef01234567"
 @Test func reviewLineRefusesWhatCrowWouldNotPass() {
     let url = "https://github.com/acme/app/pull/9"
     #expect(throws: (any Error).self) { _ = try ReviewLineCommand.parse(["--pr", url]) }
-    #expect(throws: (any Error).self) { _ = try ReviewLineCommand.parse(["--pr", url, "--approve", "--growth-stop"]) }
+    // The note is no verdict, and the verdict it replaced is gone (crow#1937).
+    #expect(throws: (any Error).self) { _ = try ReviewLineCommand.parse(["--pr", url, "--growth-note"]) }
+    #expect(throws: (any Error).self) { _ = try ReviewLineCommand.parse(["--pr", url, "--growth-stop"]) }
     #expect(throws: (any Error).self) { _ = try ReviewLineCommand.parse(["--pr", "acme/app#9", "--approve"]) }
     for round in ["0", "-1", "2/3", "a", ""] {
         #expect(throws: (any Error).self, "\(round)") {

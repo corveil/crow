@@ -197,31 +197,31 @@ struct ReviewRoundsTests {
         withExtendedLifetime((svc, restarted)) {}
     }
 
-    // MARK: - The growth stop's baseline
+    // MARK: - The growth note's baseline
 
     /// Round 1 records the PR's diff size; round 2 measures from it, and
-    /// crowd decides the stop. Nothing is read from the PR body.
+    /// crowd decides the note. Nothing is read from the PR body.
     @Test func roundOneRecordsTheBaselineAndLaterRoundsMeasureFromIt() {
         let appState = AppState()
         addWorkSession(appState, agent: .claudeCode, prURL: prURL)
         let svc = service(appState)
         let first = svc.review.reviewRoundArguments(
-            prURL: prURL, round: 1, diffLines: 120, origin: .requested)
+            prURL: prURL, round: 1, diffLines: 120)
         #expect(first.baseline == ReviewDiffBaseline(round: 1, lines: 120))
-        #expect(!first.growthStop)
+        #expect(!first.growthNote)
         svc.review.recordReviewRoundStarted(prURL: prURL, round: 1, baseline: first.baseline)
 
         let calm = svc.review.reviewRoundArguments(
-            prURL: prURL, round: 2, diffLines: 140, origin: .requested)
+            prURL: prURL, round: 2, diffLines: 140)
         #expect(calm.baseline == ReviewDiffBaseline(round: 1, lines: 120))
-        #expect(!calm.growthStop)
+        #expect(!calm.growthNote)
 
         let grown = svc.review.reviewRoundArguments(
-            prURL: prURL, round: 2, diffLines: 190, origin: .requested)
-        #expect(grown.growthStop)
-        #expect(grown.rendered == "--round 2 --diff 190 --baseline 120@1 --growth-stop")
+            prURL: prURL, round: 2, diffLines: 190)
+        #expect(grown.growthNote)
+        #expect(grown.rendered == "--round 2 --diff 190 --baseline 120@1 --growth-note")
 
-        // An automatic round never moves the baseline.
+        // A later round never moves the baseline.
         svc.review.recordReviewRoundStarted(prURL: prURL, round: 2, baseline: grown.baseline)
         svc.review.recordReviewRoundStarted(
             prURL: prURL, round: 3, baseline: ReviewDiffBaseline(round: 3, lines: 400))
@@ -229,38 +229,19 @@ struct ReviewRoundsTests {
         withExtendedLifetime(svc) {}
     }
 
-    /// The way past a growth stop: a round the operator starts takes the
-    /// PR's size then as the new baseline, gets no stop (so it can approve),
-    /// and later automatic rounds measure from it.
-    @Test func anOperatorRoundReplacesTheBaseline() {
-        let appState = AppState()
-        addWorkSession(appState, agent: .claudeCode, prURL: prURL)
-        let svc = service(appState)
+    /// A ledger an operator's round re-baselined before crow#1937 keeps its
+    /// count and baseline: later rounds measure from it and leave it alone.
+    @Test func aStoredLaterBaselineIsKept() {
+        let svc = service(AppState())
+        let stored = ReviewDiffBaseline(round: 3, lines: 190)
+        svc.store.mutate { $0.reviewRounds = [prURL: ReviewRoundLedger(started: 3, baseline: stored)] }
+        #expect(svc.review.nextReviewRound(forPRURL: prURL) == 4)
+        let next = svc.review.reviewRoundArguments(prURL: prURL, round: 4, diffLines: 240)
+        #expect(next.rendered == "--round 4 --diff 240 --baseline 190@3 --growth-note")
         svc.review.recordReviewRoundStarted(
-            prURL: prURL, round: 1, baseline: ReviewDiffBaseline(round: 1, lines: 120))
-        let stopped = svc.review.reviewRoundArguments(
-            prURL: prURL, round: 2, diffLines: 190, origin: .requested)
-        #expect(stopped.growthStop)
-        svc.review.recordReviewRoundStarted(
-            prURL: prURL, round: 2, baseline: stopped.baseline, replacingBaseline: stopped.replacesBaseline)
-
-        let byHand = svc.review.reviewRoundArguments(
-            prURL: prURL, round: 3, diffLines: 190, origin: .operator)
-        #expect(!byHand.growthStop)
-        #expect(byHand.rendered == "--round 3 --diff 190 --baseline 190@3")
-        svc.review.recordReviewRoundStarted(
-            prURL: prURL, round: 3, baseline: byHand.baseline, replacingBaseline: byHand.replacesBaseline)
-        #expect(svc.review.reviewRoundLedger(forPRURL: prURL)?.baseline == ReviewDiffBaseline(round: 3, lines: 190))
-
-        // Later rounds measure from the operator's round: +30 lines is calm,
-        // +50 lines (26%) stops again. An MCP round doesn't re-baseline.
-        let calm = svc.review.reviewRoundArguments(
-            prURL: prURL, round: 4, diffLines: 220, origin: .requested)
-        #expect(!calm.growthStop)
-        let regrown = svc.review.reviewRoundArguments(prURL: prURL, round: 4, diffLines: 240, origin: .mcp)
-        #expect(regrown.growthStop)
-        #expect(regrown.baseline == ReviewDiffBaseline(round: 3, lines: 190))
-        #expect(!regrown.replacesBaseline)
+            prURL: prURL, round: 4, baseline: ReviewDiffBaseline(round: 4, lines: 240))
+        #expect(svc.review.reviewRoundLedger(forPRURL: prURL)?.started == 4)
+        #expect(svc.review.reviewRoundLedger(forPRURL: prURL)?.baseline == stored)
         withExtendedLifetime(svc) {}
     }
 
@@ -287,21 +268,21 @@ struct ReviewRoundsTests {
 
     /// A PR whose first rounds ran before Crow recorded sizes gets its
     /// baseline from the first round Crow can measure, labeled with that
-    /// round, and no stop in it: an unknown baseline is never "no growth".
+    /// round, and no note in it.
     @Test func aPRWithNoBaselineMeasuresFromTheFirstRoundCrowCan() {
         let appState = AppState()
         addWorkSession(appState, agent: .claudeCode, prURL: prURL)
         let svc = service(appState)
         svc.review.recordReviewRoundStarted(prURL: prURL, round: 1)
         let second = svc.review.reviewRoundArguments(
-            prURL: prURL, round: 2, diffLines: 500, origin: .requested)
+            prURL: prURL, round: 2, diffLines: 500)
         #expect(second.baseline == ReviewDiffBaseline(round: 2, lines: 500))
-        #expect(!second.growthStop)
+        #expect(!second.growthNote)
         #expect(second.rendered == "--round 2 --diff 500 --baseline 500@2")
 
-        // GitHub didn't report a size: no --diff, no --baseline, no stop.
+        // GitHub didn't report a size: no --diff, no --baseline, no note.
         let unknown = svc.review.reviewRoundArguments(
-            prURL: prURL, round: 2, diffLines: nil, origin: .requested)
+            prURL: prURL, round: 2, diffLines: nil)
         #expect(unknown.rendered == "--round 2")
         withExtendedLifetime(svc) {}
     }
@@ -318,11 +299,8 @@ struct ReviewRoundsTests {
         svc.store.mutate { $0.reviewRounds = [prURL: ledger] }
         let round = svc.review.nextReviewRound(forPRURL: prURL)
         #expect(round == started + 1)
-        for origin in [ReviewKickoffOrigin.requested, .selfReview, .mcp, .agent] {
-            let arguments = svc.review.reviewRoundArguments(
-                prURL: prURL, round: round, diffLines: 130, origin: origin)
-            #expect(arguments.rendered == "--round \(started + 1) --diff 130 --baseline 120@1")
-        }
+        let arguments = svc.review.reviewRoundArguments(prURL: prURL, round: round, diffLines: 130)
+        #expect(arguments.rendered == "--round \(started + 1) --diff 130 --baseline 120@1")
         withExtendedLifetime(svc) {}
     }
 
@@ -331,8 +309,8 @@ struct ReviewRoundsTests {
     @Test func claudePromptCarriesTheRound() {
         let prompt = ReviewSessionController.buildReviewPrompt(
             prURL: prURL, prTitle: "Fix", repoSlug: "acme/app", prNumber: 9, agentKind: .claudeCode,
-            roundArguments: "--round 2 --diff 190 --baseline 120@1 --growth-stop")
-        #expect(prompt == "/crow-review-pr \(prURL) --round 2 --diff 190 --baseline 120@1 --growth-stop")
+            roundArguments: "--round 2 --diff 190 --baseline 120@1 --growth-note")
+        #expect(prompt == "/crow-review-pr \(prURL) --round 2 --diff 190 --baseline 120@1 --growth-note")
     }
 
     @Test func inlinedCodexPromptCarriesTheRound() {

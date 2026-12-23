@@ -61,7 +61,7 @@ extension ReviewSessionController {
     ///
     /// `roundArguments` is what crowd tells the round about itself
     /// (crow#1816), ``ReviewRoundArguments/rendered``: `--round 2 --diff 190
-    /// --baseline 120@1 [--growth-stop]`. It follows the PR URL in the skill's
+    /// --baseline 120@1 [--growth-note]`. It follows the PR URL in the skill's
     /// arguments on both delivery paths, the slash command and the inlined
     /// `$ARGUMENTS`, so every agent reads it the same way. Nil passes none.
     nonisolated static func buildReviewPrompt(

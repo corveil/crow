@@ -138,20 +138,4 @@ struct SelfReviewKickoffGateTests {
             #expect(try await on.start(.operator).get() == on.live?.id)
         }
     }
-
-    /// An agent's round leaves the growth baseline; the operator's moves it.
-    @Test func anAgentsRoundLeavesTheGrowthBaseline() throws {
-        let f = try fixture(author: "hubot", viewer: "octocat", optedIn: false, live: false)
-        let review = f.service.review
-        review.recordReviewRoundStarted(
-            prURL: Self.prURL, round: 1, baseline: ReviewDiffBaseline(round: 1, lines: 120))
-        let agent = review.reviewRoundArguments(
-            prURL: Self.prURL, round: 2, diffLines: 400, origin: .agent)
-        #expect(agent.growthStop)
-        #expect(!agent.replacesBaseline)
-        let byHand = review.reviewRoundArguments(
-            prURL: Self.prURL, round: 2, diffLines: 400, origin: .operator)
-        #expect(!byHand.growthStop)
-        #expect(byHand.replacesBaseline)
-    }
 }

@@ -444,7 +444,7 @@ public struct PRMetadata: Sendable {
     /// it. Used to show "PR by @author" on a review session (CROW-593).
     public let author: String
     /// Lines the PR adds and deletes against its merge-base, as the forge
-    /// reports them. The review growth stop measures them (crow#1816). Nil
+    /// reports them. The review growth note measures them (crow#1816). Nil
     /// when the provider didn't surface them.
     public let additions: Int?
     public let deletions: Int?

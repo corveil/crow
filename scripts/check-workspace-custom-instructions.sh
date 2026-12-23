@@ -330,7 +330,7 @@ for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.templa
         "**State findings, not fixes:**" \
         "patches, diffs or code blocks of the fix" \
         "**whole PR diff**, as if you were seeing it for the first time" \
-        "### Needs a human (only when a finding is handed off, or on a growth stop)"
+        "### Needs a human (only when a finding is handed off)"
     if grep -Fq "### Summary Table" "$f" || grep -Fq "{{CROW_REVIEW_VERDICT_TABLE}}" "$f"; then
         echo "DRIFT: $f still renders the Summary Table legend (CROW-1511)" >&2
         fail=1
@@ -338,29 +338,32 @@ for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.templa
 done
 
 # crow#1816: Crow numbers a PR's review rounds and passes `--round N`, the diff size, the
-# growth stop's baseline and `--growth-stop`, all decided in crowd. The skill
-# owns the judgment half: obeying the growth stop (which never approves), and
-# saying when there is no baseline. The stop's text says a person decides and
-# names no command: agents on the author's machine ran the one it used to name
-# (crow#1916). The review line is
+# growth note's baseline and `--growth-note`, all decided in crowd. The skill
+# writes the note, one line under its own heading that never affects the verdict
+# and asks nobody to do anything (crow#1937: it used to be a stop that forced
+# Request Changes). It names no `crow start-review`: agents on the author's
+# machine ran it when the text did (crow#1916). The review line is
 # written by `crow review line`, never by the model copying the PR body back:
 # the body is the author's, and nothing may read Crow's state from it.
 # Pin it in both halves.
 # shellcheck disable=SC2016  # the needles are literal, not expansion
 for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.template; do
     require "$f" \
-        "**\`--round N\`**, **\`--diff D\`**, **\`--baseline L@R\`**, **\`--growth-stop\`** (optional)" \
-        "### Step 2b: Growth stop (crow#1816)" \
+        "**\`--round N\`**, **\`--diff D\`**, **\`--baseline L@R\`**, **\`--growth-note\`** (optional)" \
+        "### Step 2b: Growth note (crow#1816)" \
         "Crow measures and decides all of them; you only read them." \
         "don't read sizes from the PR body" \
-        "a growth stop is not an approval" \
-        "so the growth stop was not checked." \
-        "A round the operator starts by hand, on the Crow that reviews the PR, replaces the baseline with its own size" \
-        "Only the reviewer can accept this size, on their own Crow." \
-        "so it was not checked this round." \
+        "**The growth never affects the verdict.**" \
+        "This is a note and doesn't affect the verdict." \
+        "Don't list it under **Needs a human**, and don't ask anyone to do anything about it." \
+        "### Diff growth (only when \`GROWTH_NOTE=true\`)" \
         "### Step 5d: The review line (crow#1816)" \
         'crow review line --pr "$PR"' \
         "Never edit the PR body yourself."
+    if grep -Eiq "growth[ _-]?stop" "$f"; then
+        echo "DRIFT: $f still has the growth stop (crow#1937: growth is a note)" >&2
+        fail=1
+    fi
     if grep -Fq "crow start-review" "$f"; then
         echo "DRIFT: $f names crow start-review, which agents run (crow#1916)" >&2
         fail=1

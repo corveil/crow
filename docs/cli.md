@@ -3436,10 +3436,10 @@ Creates a new directory under $TMPDIR (mode 0700, random name) and records the P
 Write this round's review line into the PR body.
 
 ```
-crow review line --pr <pr> [--round <round>] [--baseline <baseline>] --approve --request-changes --growth-stop [--agent <agent>]
+crow review line --pr <pr> [--round <round>] [--baseline <baseline>] --approve --request-changes [--growth-note] [--agent <agent>]
 ```
 
-Reads the PR with `gh pr view`, replaces the line that starts with `<!-- crow:review-line -->` (or adds one at the end), and saves the body with `gh pr edit --body-file`, changing nothing else. The line names the reviewing agent, the round, the diff size, the growth stop's baseline and the verdict. Pass --round and --baseline exactly as Crow passed them to the review. Nothing reads the line back: Crow keeps the round count and the baseline itself. Exits non-zero when gh can't read or save the PR.
+Reads the PR with `gh pr view`, replaces the line that starts with `<!-- crow:review-line -->` (or adds one at the end), and saves the body with `gh pr edit --body-file`, changing nothing else. The line names the reviewing agent, the round, the diff size, the growth note's baseline and the verdict. Pass --round, --baseline and --growth-note exactly as Crow passed them to the review; --growth-note only adds "growth note" to the line. Nothing reads the line back: Crow keeps the round count and the baseline itself. Exits non-zero when gh can't read or save the PR.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -3448,7 +3448,7 @@ Reads the PR with `gh pr view`, replaces the line that starts with `<!-- crow:re
 | `--baseline` | `<baseline>` | no | The baseline Crow passed to the review, <lines>@<round> |
 | `--approve` | — | yes | The round's verdict |
 | `--request-changes` | — | yes | The round's verdict |
-| `--growth-stop` | — | yes | The round's verdict |
+| `--growth-note` | — | no | Crow passed --growth-note to the review: the diff has grown since the baseline. Doesn't affect the verdict |
 | `--agent` | `<agent>` | no | The reviewing agent's name (default: from CROW_AGENT_DISPLAY_NAME / CROW_AGENT_KIND) |
 
 ---
@@ -4018,7 +4018,7 @@ Start a review session for a pull request.
 crow start-review --url <url> [--runtime <runtime>]
 ```
 
-Refuses a pull request the gh account wrote unless a workspace lists its repo as a self-review repo: nothing is cloned, no session is created, and it exits non-zero with the reason. From a work, review or job session the round is an agent's, not the operator's: the growth stop's baseline stays.
+Refuses a pull request the gh account wrote unless a workspace lists its repo as a self-review repo: nothing is cloned, no session is created, and it exits non-zero with the reason.
 
 --runtime picks where the review agent runs: terminal (a tmux pane) or sdk (Crow's SDK runtime, whose agent loads none of the pull request's own .claude/ config, CLAUDE.md or .mcp.json, nor its .codex/, AGENTS.md or .agents/ skills, which Crow strips; a PR's skills can come back only between gh pr checkout and crow review restrip). Without it, the review gets the runtime set for reviews (crow agents set --review-runtime). sdk needs the SDK runtime on (crow agents set --sdk-runtime true) and Claude Code or Codex as the review agent, Codex only where this host can start it on the SDK; otherwise it is refused and nothing is cloned.
 

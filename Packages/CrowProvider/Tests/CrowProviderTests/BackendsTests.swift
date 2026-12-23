@@ -1424,7 +1424,7 @@ final class BackendsTests: XCTestCase {
         XCTAssertNil(meta.diffLines)
     }
 
-    /// The growth stop's diff size (crow#1816): additions plus deletions.
+    /// The growth note's diff size (crow#1816): additions plus deletions.
     func testGitHubCodeBackendFetchPRMetadataReadsTheDiffSize() async throws {
         let fake = FakeShellRunner()
         fake.responses = [.success(#"{"title":"T","number":7,"headRefName":"f","headRefOid":"abc","baseRefName":"main","additions":150,"deletions":40}"#)]

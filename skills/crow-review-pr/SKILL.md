@@ -22,7 +22,7 @@ All `gh` and `git` commands require `dangerouslyDisableSandbox: true` because th
 
 - **PR reference** (required) — the first URL or number token in `$ARGUMENTS` (e.g. `2437` or `https://github.com/org/repo/pull/2437`). Every command below writes it as `$PR`; set `PR` to it in Step 0 and pass `"$PR"` to `gh`/`git`, never the raw `$ARGUMENTS`.
 - **`--no-post`** / **`--dry-run`** (optional) — render the review to stdout and **skip Step 5** (do not post). It is a person's choice: to review their own PR in a repo where self-review is off (GitHub rejects a verdict on your own PR), to iterate on this skill, or to read the findings before deciding to post. Never add it yourself to get past the **Self-review check** in Step 1. Sets `POST=false`; otherwise `POST=true`.
-- **`--round N`**, **`--diff D`**, **`--baseline L@R`**, **`--growth-stop`** (optional) — what Crow tells a review round about itself when it starts one (crow#1816). `--round 2` is the PR's second round. `--diff 190` is the PR's diff size now in changed lines. `--baseline 120@1` is the size the growth stop measures from, 120 lines in round 1. `--growth-stop` means the diff has grown past the stop since then. Crow measures and decides all of them; you only read them. See **Step 2b**.
+- **`--round N`**, **`--diff D`**, **`--baseline L@R`**, **`--growth-note`** (optional) — what Crow tells a review round about itself when it starts one (crow#1816). `--round 2` is the PR's second round. `--diff 190` is the PR's diff size now in changed lines. `--baseline 120@1` is the size the growth note measures from, 120 lines in round 1. `--growth-note` means the diff has grown enough since then for the review to say so; it never affects the verdict. Crow measures and decides all of them; you only read them. See **Step 2b**.
 
 ## Activation
 
@@ -44,7 +44,7 @@ Split `$ARGUMENTS` (see **Arguments** above) before running anything:
 - `ROUND` — the number of `--round N`. Without `--round`, set it to `n/a`.
 - `DIFF` — the number after `--diff`, or `unknown` without it.
 - `BASELINE` — the text after `--baseline` exactly as given (`120@1`), or `none` without it.
-- `GROWTH_STOP` — `true` if `$ARGUMENTS` contains `--growth-stop`, otherwise `false`.
+- `GROWTH_NOTE` — `true` if `$ARGUMENTS` contains `--growth-note`, otherwise `false`.
 
 ### Step 1: Checkout the PR
 
@@ -101,21 +101,14 @@ gh pr view "$PR" --json title,body,headRefName,baseRefName,additions,deletions,c
 
 Do **not** read the PR's earlier reviews yet. On a re-review you read them only after your fresh pass (see **Re-reviews** in Step 3), so they cannot anchor your findings.
 
-### Step 2b: Growth stop (crow#1816)
+### Step 2b: Growth note (crow#1816)
 
-Crow measures the PR's diff each round, as lines added plus lines deleted against the merge-base with the base branch (what `git diff --shortstat "origin/<baseRefName>...HEAD"` counts), and keeps the size from the first round it measured as the baseline. A round the operator starts by hand, on the Crow that reviews the PR, replaces the baseline with its own size: starting it accepts the change as it is now, so that round never gets the growth stop. When the diff has grown more than **25%** and by at least **40** lines since then, the review loop is growing the change instead of closing it, and Crow passes `--growth-stop`. Don't measure or recompute any of it, and don't read sizes from the PR body: Crow's numbers are the ones that count.
+Crow measures the PR's diff each round, as lines added plus lines deleted against the merge-base with the base branch (what `git diff --shortstat "origin/<baseRefName>...HEAD"` counts), and keeps the size from the first round it measured as the baseline. When the diff has grown more than **25%** and by at least **40** lines since then, Crow passes `--growth-note`. Don't measure or recompute any of it, and don't read sizes from the PR body: Crow's numbers are the ones that count.
 
-**Growth stop** (`GROWTH_STOP=true`):
+**The growth never affects the verdict.** Much of it is often the fixes and tests earlier rounds asked for. Grade the findings as usual, follow the verdict rule in Step 5, and never raise the size itself as a finding. If an earlier review of yours requested changes over the PR's size, don't carry that forward: it isn't a finding.
 
-- Review the diff as usual and grade every finding as usual.
-- The recommendation is **Request Changes** whatever the grades: a growth stop is not an approval. Write the line as `**Recommendation:** Request Changes — growth stop; driven by [N Red, M Yellow, K Green] findings.`
-- List it under **Needs a human**: `Diff grew from <lines in BASELINE> changed lines in round <round in BASELINE> to <DIFF> — a person decides whether this is still the change the PR set out to make. Only the reviewer can accept this size, on their own Crow.`
-- Don't start another round to clear the stop, and don't tell the author's agent to. The baseline lives on the reviewer's Crow, so a round anywhere else can't clear it.
-
-**No baseline.** When `ROUND` is 2 or more, the growth stop may not have been checked this round. Say which in the body, above the recommendation. It is not "no growth".
-
-- `BASELINE` is `none`: Crow has no size to compare with. Write `Crow has no diff size for this PR, so the growth stop was not checked.`
-- `BASELINE`'s round is this round: this round's size is the baseline, because the operator started the round by hand or Crow measured this PR for the first time. Write `The growth stop measures from this round's size, so it was not checked this round.`
+- `GROWTH_NOTE=true`: put this one line in the review body, once, under its own `### Diff growth` heading: `Diff grew from <lines in BASELINE> changed lines in round <round in BASELINE> to <DIFF>. This is a note and doesn't affect the verdict.` Don't list it under **Needs a human**, and don't ask anyone to do anything about it.
+- `GROWTH_NOTE=false`: leave the heading out and say nothing about growth.
 
 ### Step 3: Review the Code
 
@@ -243,8 +236,6 @@ Every Crow review must end with a verdict — **exactly one** of the two actions
 
 The one exception is a self-review (`SELF_REVIEW=true` from Step 1's **Self-review check**). GitHub refuses a verdict from the PR's author, so `crow review post --self-review` posts the body as a comment review and records the verdict as the `crow/review` commit status. The verdict is still required: the body carries exactly one `**Recommendation:**` line, you still pass `--approve` or `--request-changes`, and the same verdict rule applies. Never run `--comment` yourself.
 
-A growth stop (`GROWTH_STOP=true` from Step 2b) overrides the verdict rule below in one direction only: the review requests changes whatever the grades, because a loop that keeps growing the diff is handed to a person, not approved.
-
 <!-- crow:review-verdict-rule -->
 Verdict rule — **only a review whose findings are entirely Green (or empty) may approve**. Any Yellow or Red finding forces `--request-changes`.
 
@@ -313,9 +304,11 @@ Draft the review using this format:
 ### Earlier findings (re-reviews only)
 - [Each finding from your earlier reviews: **fixed** (where), **rationale accepted** (why it holds), **still open** (why the reply does not hold), or **needs a human** (see below)]
 
-### Needs a human (only when a finding is handed off, or on a growth stop)
+### Needs a human (only when a finding is handed off)
 - [Finding — reviewer's case in one line; author's case in one line.]
-- [Growth stop (Step 2b) — how much the diff grew since the baseline's round.]
+
+### Diff growth (only when `GROWTH_NOTE=true`)
+[The one line from Step 2b.]
 
 **Recommendation:** [Approve | Request Changes] — driven by [N Red, M Yellow, K Green] findings.
 
@@ -492,7 +485,7 @@ If creating or adding the label fails for a reason other than the label already 
 
 Run this step after the review posts, whatever the verdict. `--no-post` / `--dry-run` skips it.
 
-The PR body keeps one line, starting `<!-- crow:review-line -->`, that says where the review loop stands: the reviewing agent, round N, the diff size, the baseline and the verdict. Write it with one Bash call, passing `--round` and `--baseline` exactly as Crow gave them to you (leave out a flag you weren't given), and the verdict as `--approve`, `--request-changes`, or `--growth-stop` when `GROWTH_STOP=true`:
+The PR body keeps one line, starting `<!-- crow:review-line -->`, that says where the review loop stands: the reviewing agent, round N, the diff size, the baseline and the verdict. Write it with one Bash call, passing `--round` and `--baseline` exactly as Crow gave them to you (leave out a flag you weren't given), the verdict as `--approve` or `--request-changes`, and `--growth-note` only when `GROWTH_NOTE=true`:
 
 ```bash
 crow review line --pr "$PR" --round <ROUND> --baseline <BASELINE> --request-changes
