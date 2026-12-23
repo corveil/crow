@@ -469,6 +469,16 @@ enum RPCWebSocketHandler {
                 .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
                 !host.isEmpty, host != "local", host != "this" else { return nil }
             return "starting a Manager on another machine is local-only"
+        case "spawn-child":
+            // `host` (crow#1941) naming another machine, or `auto`: the same
+            // gate as `create-manager`'s, since another machine gets the
+            // session through Corveil dispatch with this machine's key. A
+            // plain spawn-child, which the new-session draft sends with the
+            // picker off, and `host: this` stay open to a signed-in browser.
+            guard let host = request.params?["host"]?.stringValue?
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                !host.isEmpty, host != "local", host != "this" else { return nil }
+            return "starting a session on another machine is local-only"
         case "machine-fleet-preview":
             // The live-state push's next body (crow#1825). With the push off,
             // building it groups the workspaces into Corveil destinations by

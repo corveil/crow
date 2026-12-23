@@ -217,6 +217,44 @@ final class MachineHostPicker: @unchecked Sendable {
         return .applicationError("\(d.baseURL) answered \(text)")
     }
 
+    /// Queues a run on `d` (`create-manager --host`, `spawn-child --host`) and
+    /// returns Corveil's answer, its `run_id` among it. When the answer is
+    /// lost (no answer to a request that left this machine, or a 502 or 504
+    /// from a proxy in front of Corveil), Corveil may have queued the run, and
+    /// a second try would queue another: that throws `outcomeUnknown`, its
+    /// text ending `", so " + mayBeQueued`. `record` gets each outcome:
+    /// `failed` with its error (a lost answer too, since the trial's shares
+    /// count only picks known to have landed), or `queued` with the run id.
+    func enqueue(
+        _ body: CorveilDispatchAPI.EnqueueBody, on d: Destination, mayBeQueued: String,
+        record: (_ outcome: String, _ error: String?, _ runID: String?) -> Void
+    ) async throws -> [String: JSONValue] {
+        let reply: CorveilReply
+        do {
+            reply = try await perform(CorveilDispatchAPI.enqueue(baseURL: d.baseURL, apiKey: d.apiKey, body: body), d)
+        } catch let lost as Unanswered where lost.mayHaveArrived {
+            let text = "Crow didn't hear back from \(lost.baseURL) (\(lost.reason)), so " + mayBeQueued
+            record("failed", text, nil)
+            throw DaemonRPCError.outcomeUnknown(text)
+        } catch {
+            record("failed", error.localizedDescription, nil)
+            throw error
+        }
+        guard reply.ok else {
+            let error = corveilError(reply, d)
+            if Self.mayHaveArrived(reply) {
+                let text = "\(error.localizedDescription), so " + mayBeQueued
+                record("failed", text, nil)
+                throw DaemonRPCError.outcomeUnknown(text)
+            }
+            record("failed", error.localizedDescription, nil)
+            throw error
+        }
+        let out = (try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any]).map(dispatchJSONObject) ?? [:]
+        record("queued", nil, out["run_id"]?.stringValue)
+        return out
+    }
+
     /// The owner's machines on one destination.
     func machines(_ d: Destination) async throws -> [[String: Any]] {
         let reply = try await perform(CorveilDispatchAPI.machines(baseURL: d.baseURL, apiKey: d.apiKey), d)
@@ -557,8 +595,13 @@ func makeMachinePickerHandlers(picker: MachineHostPicker) -> [String: CommandRou
 /// opt-in, and only if Corveil lists it), and `auto` is what `crow dispatch
 /// --host auto` would do: a machine, or `auto_routing: corveil` when it would
 /// leave the run to Corveil. `manager` or none scores this machine as a
-/// Manager started here. `best_unconfirmed` names a machine that would have
-/// ranked best but was passed over because Corveil doesn't report its
+/// Manager started here. `route` overrides that: `local` scores this machine
+/// as starting the session itself whatever the mode, as the new-session
+/// draft's Host does for `spawn-child --host` (crow#1941), and `dispatch` as
+/// dispatch would reach it. `ticketless: true` scores a ticketless work
+/// session, which Automatic never sends to a machine reached through dispatch
+/// (`ticketless_unconfirmed`). `best_unconfirmed` names a machine that would
+/// have ranked best but was passed over because Corveil doesn't report its
 /// dispatch opt-in.
 func machinesListWithScores(
     picker: MachineHostPicker, params: [String: JSONValue], config: AppConfig
@@ -582,17 +625,24 @@ func machinesListWithScores(
         }
         promptBytes = n
     }
+    var route: MachineCandidate.Route?
+    if let raw = params["route"]?.stringValue, !raw.isEmpty {
+        guard let r = MachineCandidate.Route(rawValue: raw.lowercased()) else {
+            throw RPCError.invalidParams("route must be local or dispatch")
+        }
+        route = r
+    }
     let request = MachinePickRequest(
         workspace: workspace, agent: agent, mode: mode, hasPrompt: params["has_prompt"]?.boolValue ?? true,
-        promptBytes: promptBytes)
-    let viaDispatch = mode != nil && mode != .manager
+        promptBytes: promptBytes, ticketless: params["ticketless"]?.boolValue ?? false)
+    let viaDispatch = route.map { $0 == .dispatch } ?? (mode != nil && mode != .manager)
     var here = picker.thisMachine(route: viaDispatch ? .dispatch : .local, config: config)
     // Of what this machine's own policy checks on arrival, the listing is
     // told only the agent (`crow dispatch` asks the policy about the whole
     // run).
     if viaDispatch, let agent, let mode, let settings = record.dispatch {
         here.dispatchRefusal = MachineDispatchPolicy.agentRefusal(
-            agent, mode: mode, ticketless: false, settings: settings, config: config)
+            agent, mode: mode, ticketless: request.ticketless, settings: settings, config: config)
     }
     let now = picker.now()
 
@@ -794,37 +844,12 @@ func makeCreateManagerHostRoute(
             let body = CorveilDispatchAPI.EnqueueBody(
                 workspace: tag.workspaceName, mode: MachineDispatchMode.manager.rawValue, prompt: sendable,
                 agent: agent, target: chosen.machineUID)
-            let reply: CorveilReply
-            do {
-                reply = try await picker.perform(
-                    CorveilDispatchAPI.enqueue(baseURL: d.baseURL, apiKey: d.apiKey, body: body), d)
-            } catch let lost as MachineHostPicker.Unanswered where lost.mayHaveArrived {
-                // Corveil may have queued it, its answer lost: a second Create
-                // would queue another. The log counts it as failed, since the
-                // trial's shares count only picks known to have landed.
-                let text = "Crow didn't hear back from \(lost.baseURL) (\(lost.reason)), so the Manager may still be "
-                    + "queued for \(chosen.label): check \(chosen.label)'s sidebar before you create another"
-                record("failed", error: text)
-                throw DaemonRPCError.outcomeUnknown(text)
-            } catch {
-                record("failed", error: error.localizedDescription)
-                throw error
-            }
-            guard reply.ok else {
-                let error = picker.corveilError(reply, d)
-                if MachineHostPicker.mayHaveArrived(reply) {
-                    let text = "\(error.localizedDescription), so the Manager may still be queued for \(chosen.label): "
-                        + "check \(chosen.label)'s sidebar before you create another"
-                    record("failed", error: text)
-                    throw DaemonRPCError.outcomeUnknown(text)
-                }
-                record("failed", error: error.localizedDescription)
-                throw error
-            }
-            var out = (try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any])
-                .map(dispatchJSONObject) ?? [:]
+            var out = try await picker.enqueue(
+                body, on: d,
+                mayBeQueued: "the Manager may still be queued for \(chosen.label): check \(chosen.label)'s sidebar "
+                    + "before you create another",
+                record: { record($0, error: $1, runID: $2) })
             let runID = out["run_id"]?.stringValue
-            record("queued", runID: runID)
             CrowLog.info("[dispatch] queued run \(runID ?? "?") for \(chosen.machineUID): manager in workspace "
                 + "\(tag.workspaceName) (picked \(resolution.automatic ? "automatically" : "by hand"))")
             out["dispatched"] = .bool(true)
@@ -847,4 +872,216 @@ func makeCreateManagerHostRoute(
             return out
         }
     }
+}
+
+/// `spawn-child` with `host` (crow#1941): start a ticketless session with no
+/// parent (the new-session draft's Host select, `crow spawn-child --host`) on
+/// the machine `host` names, or the one Automatic picks. Without `host`,
+/// `original` as before. This machine starts it through `original`; another
+/// machine gets a ticketless `work` run through Corveil dispatch, pinned to
+/// it, with the workspace, the repo as `owner/repo` and the task as its
+/// prompt, which it starts with its own `spawn-child` (`DispatchPlan`).
+///
+/// The receiving machine refuses such a run unless the `threads.children`
+/// trial and the SDK runtime for work sessions are on there, the repo is
+/// tracked by the workspace there, and its folder there holds a clone of it
+/// (`MachineDispatchPolicy.ticketlessRepo`), and it advertises none of them. So
+/// Automatic keeps a ticketless session on this machine (it asks the gateway
+/// nothing), and a machine picked by hand gets it with a warning saying what
+/// it needs (`MachinePickRequest.ticketless`).
+///
+/// `host` is refused with a parent (a child lives with its parent's
+/// worktrees), with `pr_url`, and over MCP. A remote browser is refused before
+/// this runs (`RPCWebSocketHandler.localOnlyDenial`): sending spends the
+/// Corveil key.
+///
+/// `repoSlug` reads a repo's `owner/repo` from its clone in the workspace's
+/// folder (``spawnChildRepoSlug(devRoot:workspace:repo:)``); tests inject it.
+func makeSpawnChildHostRoute(
+    original: @escaping CommandRouter.Handler,
+    picker: MachineHostPicker,
+    repoSlug: (@Sendable (_ workspace: String, _ repo: String) -> String?)? = nil
+) -> CommandRouter.Handler {
+    let devRoot = picker.devRoot
+    let slugOf = repoSlug ?? { workspace, repo in
+        spawnChildRepoSlug(devRoot: devRoot, workspace: workspace, repo: repo)
+    }
+    return { params in
+        guard let hostValue = params["host"], hostValue != .null else { return try await original(params) }
+        return try await mapRPCError {
+            guard let raw = hostValue.stringValue else { throw RPCError.invalidParams("host must be a string") }
+            let host = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            var rest = params
+            rest["host"] = nil
+            if host.isEmpty { return try await original(rest) }
+            if try daemonMCPOrigin(params) != nil {
+                throw RPCError.invalidParams("host isn't accepted over MCP: the session starts on this machine")
+            }
+            func text(_ key: String) -> String? {
+                (params[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            }
+            if text("parent_session_id") != nil {
+                throw RPCError.invalidParams(
+                    "host is for a session with no parent: a child session starts beside its parent, on this machine")
+            }
+            if text("pr_url") != nil {
+                throw RPCError.invalidParams("host goes with task and repo: a session for an open PR starts on this machine")
+            }
+            guard let task = text("task"), let repo = text("repo") else {
+                throw RPCError.invalidParams("host needs task and repo: the session's first message and the repo it works in")
+            }
+            guard let workspaceRef = text("workspace") else {
+                throw RPCError.invalidParams(
+                    "host needs workspace: the workspace the session opens in, whose Corveil gateway sends it elsewhere")
+            }
+            guard let config = picker.loadConfig(picker.devRoot) else {
+                throw RPCError.applicationError("config.json couldn't be read")
+            }
+            guard picker.isOn(config) else {
+                throw RPCError.invalidParams(
+                    "host needs the machines.picker trial: crow flag on machines.picker (or leave --host out)")
+            }
+            // As `spawn-child` resolves it: an id, or a name in any case.
+            let byName = config.workspaces.filter { $0.name.caseInsensitiveCompare(workspaceRef) == .orderedSame }
+            guard let workspace = UUID(uuidString: workspaceRef).flatMap({ id in config.workspaces.first { $0.id == id } })
+                ?? (byName.count == 1 ? byName.first : nil) else {
+                throw RPCError.invalidParams(byName.isEmpty
+                    ? "no workspace named \(workspaceRef) is configured on this machine"
+                    : "\(workspaceRef) matches \(byName.count) workspaces; pass its id")
+            }
+            // As another machine would get it. This machine gets it as typed.
+            let sendable = MachineHostPicker.dispatchPrompt(task)
+            let request = MachinePickRequest(
+                workspace: workspace.name, agent: AgentKind.claudeCode.rawValue, mode: .work, hasPrompt: true,
+                promptBytes: sendable.utf8.count, ticketless: true)
+            // This machine by hand needs nothing from the gateway, and nor
+            // does Automatic: it never sends a ticketless session elsewhere,
+            // so no answer could change its choice, and a silent gateway
+            // would hold up a start here. The pick log then lists this
+            // machine alone.
+            let automatic = host.lowercased() == "auto"
+            let found: (list: [MachineCandidate], destination: MachineHeartbeatService.Destination?, problem: String?)
+            if automatic || ["this", "local"].contains(host.lowercased()) {
+                found = ([picker.thisMachine(route: .local, config: config)], nil, nil)
+            } else {
+                let all = await picker.candidates(workspace: workspace.name, config: config, thisRoute: .local)
+                found = (all.list, all.destination, all.problem)
+            }
+
+            let resolution: MachineHostPicker.Resolution
+            do {
+                resolution = try picker.resolve(
+                    host: host, request: request, candidates: found.list, problem: found.problem)
+            } catch var failure as MachineHostPicker.PickFailure {
+                if failure.automatic {
+                    failure.message += ". Automatic doesn't send a ticketless session to another machine: "
+                        + "pick one by hand (crow spawn-child --host <machine>)"
+                }
+                picker.record(via: "spawn-child", automatic: failure.automatic, request: request, chosen: nil,
+                              evaluations: failure.evaluations, outcome: "no_fit", error: failure.message,
+                              othersUnasked: found.problem)
+                throw RPCError.applicationError(failure.message)
+            }
+            let chosen = resolution.chosen.candidate
+            func record(_ outcome: String, error: String? = nil, sessionID: String? = nil, runID: String? = nil) {
+                picker.record(via: "spawn-child", automatic: resolution.automatic, request: request,
+                              chosen: chosen, evaluations: resolution.evaluations, outcome: outcome, error: error,
+                              othersUnasked: found.problem, sessionID: sessionID, runID: runID)
+            }
+
+            if chosen.route == .local {
+                do {
+                    var result = try await original(rest)
+                    record("started", sessionID: result["session_id"]?.stringValue)
+                    result["host"] = MachineHostPicker.hostJSON(chosen, automatic: resolution.automatic)
+                    return result
+                } catch {
+                    record("failed", error: error.localizedDescription)
+                    throw error
+                }
+            }
+
+            // Another machine: through dispatch, pinned to it, on the
+            // workspace's own gateway. The candidate came from that gateway,
+            // so it exists.
+            guard let d = found.destination else {
+                throw RPCError.applicationError("workspace \(workspace.name)'s Corveil gateway can't be used")
+            }
+            // The run names its repo as `owner/repo`; the draft names it by
+            // its folder here.
+            let slug: String
+            if repo.contains("/") {
+                let parts = repo.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+                guard parts.count >= 2, parts.allSatisfy(MachineDispatchPolicy.isSlugPart) else {
+                    let text = "repo must be a folder name such as crow, or owner/repo, not \(repo)"
+                    record("failed", error: text)
+                    throw RPCError.invalidParams(text)
+                }
+                slug = repo
+            } else if let found = slugOf(workspace.name, repo) {
+                slug = found
+            } else {
+                let text = "Crow can't tell \(repo)'s owner/repo from workspace \(workspace.name)'s folder here (no "
+                    + "clone of that name, or its origin can't be read), so \(chosen.label) can't be told which repo "
+                    + "it is: name the repo as owner/repo"
+                record("failed", error: text)
+                throw RPCError.invalidParams(text)
+            }
+            // Its dispatch policy refuses what `promptProblem` refuses: say so
+            // now, rather than queue a run that can only be refused there.
+            if let problem = MCPSpawnGuard.promptProblem(sendable) {
+                let text = "\(chosen.label) would refuse it: \(problem)"
+                record("failed", error: text)
+                throw RPCError.invalidParams(text)
+            }
+            let body = CorveilDispatchAPI.EnqueueBody(
+                workspace: workspace.name, mode: MachineDispatchMode.work.rawValue, prompt: sendable, repo: slug,
+                target: chosen.machineUID)
+            var out = try await picker.enqueue(
+                body, on: d,
+                mayBeQueued: "the session may still be queued for \(chosen.label): check \(chosen.label)'s sidebar "
+                    + "before you start it again",
+                record: { record($0, error: $1, runID: $2) })
+            let runID = out["run_id"]?.stringValue
+            CrowLog.info("[dispatch] queued run \(runID ?? "?") for \(chosen.machineUID): ticketless work on \(slug) "
+                + "in workspace \(workspace.name) (picked by hand)")
+            out["dispatched"] = .bool(true)
+            out["base_url"] = .string(d.baseURL)
+            out["workspace_name"] = .string(workspace.name)
+            out["repo"] = .string(slug)
+            out["host"] = MachineHostPicker.hostJSON(chosen, automatic: resolution.automatic)
+            // Only by hand gets here, so each is a check it can't see.
+            var warnings = [
+                "\(chosen.label) starts it only with the threads.children trial and the SDK runtime for work "
+                    + "sessions on there, \(slug) tracked by workspace \(workspace.name), and a clone of it in that "
+                    + "workspace's folder there: Crow can't see those from here, so if one is missing the run is "
+                    + "refused there",
+            ]
+            if resolution.chosen.dispatchUnconfirmed {
+                warnings.append("Corveil doesn't say whether \(chosen.label) takes dispatch: if machines.dispatch "
+                    + "is off there, nothing starts and the run expires unclaimed")
+            }
+            let dropped = ["name", "base_branch"].filter { text($0) != nil }
+            if !dropped.isEmpty {
+                warnings.append("\(chosen.label) names and branches the session by its own defaults: "
+                    + dropped.joined(separator: " and ") + " weren't sent")
+            }
+            if let runID { warnings.append("crow dispatch-status \(runID) shows whether it was taken") }
+            out["warning"] = .string(warnings.joined(separator: ". "))
+            return out
+        }
+    }
+}
+
+/// The `owner/repo` of the clone `spawn-child` would take for `repo` in
+/// `workspace`'s folder (crow#1941), read from its `origin`: the clone in a
+/// folder of that name, as ``ChildSpawnRunner`` finds it. Nil when there is
+/// none, or its origin can't be read.
+func spawnChildRepoSlug(devRoot: String, workspace: String, repo: String) -> String? {
+    let folder = (repo as NSString).lastPathComponent.lowercased()
+    let clone = StartWorkCloneScan.scan("\(devRoot)/\(workspace)").first { clone in
+        if case .unreadable = clone.found { return false }
+        return clone.name.lowercased() == folder
+    }
+    return clone?.remote?.slug
 }

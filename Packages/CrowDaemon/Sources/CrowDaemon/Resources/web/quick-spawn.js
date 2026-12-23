@@ -28,6 +28,14 @@
 // dialog, and the draft links to it. With the flag off, "+" is the New
 // Manager it was (sidebar-chrome.js). The flag's state rides `list-sessions`
 // (`threadsQuickSpawnOn`, sidebar.js).
+//
+// With `machines.picker` on too (crow#1941), the draft gets the New Manager
+// dialog's Host select (machine-picker.js): Automatic, This machine and each
+// other machine, ⌘⇧H to cycle it. Start sends it as `spawn-child`'s `host`.
+// Another machine gets the session through Corveil dispatch: there is no
+// session to wait for here, so its row goes once crowd answers, and a toast
+// names the machine and the run. A lost answer keeps its row, which no local
+// session settles, until you dismiss it.
 
 // Routed as a board, #/new-session, so it reuses the board pane.
 const QUICK_SPAWN_BOARD = 'new-session';
@@ -42,13 +50,19 @@ const quickSpawnDraft = {
   workspace: null,        // the chosen workspace's name
   repos: {},              // workspace name, lowercased → { repos, path } or { error }
   repo: null,             // the chosen repo's name
+  // The host picked by hand in the Host select (crow#1941), { value, label,
+  // machine }, or null for Automatic. Kept here, as the text is: the card,
+  // and the field in it, is built again whenever the pane is.
+  host: null,
   text: '',
   error: '',              // crowd's refusal, or what is missing
   loadError: '',
   busy: null,             // the id of a start in flight from Enter
 };
 // Spawns sent and not yet seen through, oldest first:
-// { id, workspace, repo, prompt, background, state, error, knownIds, nameBase, draftNote }.
+// { id, workspace, repo, prompt, background, state, error, knownIds, nameBase, draftNote, hostLabel }.
+// `hostLabel` names another machine picked by hand to start it (crow#1941):
+// no session of its own arrives here.
 // `state` is 'starting' (crowd has it), 'unknown' (its answer was lost) or
 // 'failed' (crowd refused it).
 let quickSpawnPending = [];
@@ -61,6 +75,22 @@ let quickSpawnLoadGen = 0;
 function quickSpawnOffered() {
   return typeof threadsQuickSpawnOn !== 'undefined' && !!threadsQuickSpawnOn;
 }
+
+// The Host select (crow#1941): with `machines.picker` on as well.
+function quickSpawnHostOffered() {
+  return quickSpawnOffered() && typeof machinesPickerOn !== 'undefined' && !!machinesPickerOn
+    && typeof machineHostField === 'function';
+}
+
+// The open draft's Host field, or null.
+function quickSpawnHostField() {
+  const card = document.querySelector('#board .quick-spawn');
+  return (card && card.__host) || null;
+}
+
+// Ask for the machines again at the next draw: on every open, as the New
+// Manager dialog does when it opens.
+let quickSpawnHostStale = true;
 
 // ---------------------------------------------------------------------------
 // Remembered choices
@@ -181,6 +211,7 @@ async function refreshQuickSpawnDraft() {
     return;
   }
   d.workspace = quickSpawnPickWorkspace(d);
+  quickSpawnHostStale = true;
   quickSpawnRerender();
   if (d.workspace && !quickSpawnWorkspaceGone(d)) await quickSpawnLoadRepos(d.workspace, gen);
 }
@@ -234,18 +265,21 @@ function quickSpawnRerender() {
 // ---------------------------------------------------------------------------
 
 // Kept across renders (as the Inbox keeps its cards), so a poll never drops
-// what is being typed. Built again when the pane was cleared.
+// what is being typed. Built again when the pane was cleared, and when the
+// Host select comes or goes with its flags (the text is kept in the draft).
 function renderQuickSpawnDraft(root) {
   let card = root.querySelector('.quick-spawn');
-  if (!card) {
+  const hostOn = quickSpawnHostOffered();
+  if (!card || !!card.__host !== hostOn) {
     root.innerHTML = '';
-    card = quickSpawnCard();
+    card = quickSpawnCard(hostOn);
     root.appendChild(card);
+    quickSpawnHostStale = true;
   }
   quickSpawnUpdate(card);
 }
 
-function quickSpawnCard() {
+function quickSpawnCard(hostOn) {
   const d = quickSpawnDraft;
   const card = el('div', 'quick-spawn');
   const head = el('div', 'board-head');
@@ -281,9 +315,30 @@ function quickSpawnCard() {
   repoLabel.appendChild(repo);
   pickers.append(wsLabel, repoLabel);
   card.appendChild(pickers);
-  card.appendChild(el('div', 'qs-note'));
 
   const ta = el('textarea', 'text-prompt-input qs-prompt');
+  // Which machine starts it (crow#1941): the New Manager dialog's Host field,
+  // reading this prompt as its first message. This machine starts the session
+  // itself, as without the field; a ticketless session never goes elsewhere
+  // on Automatic's say.
+  if (hostOn) {
+    const host = machineHostField(() => ({
+      workspace: d.workspace && !quickSpawnWorkspaceGone(d) ? d.workspace : null,
+    }), {
+      prompt: ta, noun: 'session', action: 'Start', ticketless: true,
+      listParams: { mode: 'work', route: 'local', ticketless: true, agent: 'claude-code' },
+      picked: d.host, onPick: (picked) => { d.host = picked; },
+    });
+    card.__host = host;
+    const hostLabel = el('label', 'qs-field qs-host');
+    hostLabel.appendChild(el('span', 'qs-label', 'Host'));
+    hostLabel.appendChild(host.select);
+    pickers.appendChild(hostLabel);
+    host.note.classList.add('qs-host-note');
+    card.appendChild(host.note);
+  }
+  card.appendChild(el('div', 'qs-note'));
+
   ta.rows = 6;
   ta.placeholder = 'What should it do? It becomes the session’s first message.';
   ta.setAttribute('aria-label', 'Prompt');
@@ -430,6 +485,21 @@ function quickSpawnUpdate(card) {
   if (ta.value !== d.text) ta.value = d.text;
   ta.readOnly = busy;
 
+  // The Host select asks for the machines for this workspace: on every open,
+  // and when the workspace changes. It follows whether this browser is local,
+  // which `loadUIConfig` may learn after the draft is drawn.
+  const host = card.__host;
+  if (host) {
+    host.sync();
+    const hostWorkspace = d.workspace && !wsGone ? d.workspace : null;
+    if (quickSpawnHostStale || card.__hostWorkspace !== hostWorkspace) {
+      quickSpawnHostStale = false;
+      card.__hostWorkspace = hostWorkspace;
+      host.refresh();
+    }
+    host.select.disabled = busy;
+  }
+
   const error = card.querySelector('.qs-error');
   if (error.textContent !== d.error) error.textContent = d.error;
   error.hidden = !d.error;
@@ -477,6 +547,16 @@ async function quickSpawnSend(opts) {
   if (!prompt.trim()) { quickSpawnFocus(); return; }
   if (!d.workspace || quickSpawnWorkspaceGone(d)) { d.error = 'Pick a workspace first.'; quickSpawnRerender(); return; }
   if (!d.repo || quickSpawnRepoGone(d)) { d.error = 'Pick a repo first.'; quickSpawnRerender(); return; }
+  // A host that can't take it now says why under the select, and nothing is
+  // sent (crow#1941).
+  const host = quickSpawnHostField();
+  if (host) {
+    const problem = host.problem();
+    if (problem) { host.showProblem(problem); return; }
+  }
+  const hostParams = host ? host.params() : null;
+  const hostOption = host ? host.options.find((o) => o.value === hostParams.host) : null;
+  const elsewhere = !!hostParams && hostParams.host !== 'auto' && hostParams.host !== 'this';
 
   const pending = {
     id: 'qs-' + (++quickSpawnSeq), workspace: d.workspace, repo: d.repo, prompt, background,
@@ -485,6 +565,7 @@ async function quickSpawnSend(opts) {
     // names this start's, arrives (quickSpawnClaims).
     knownIds: new Set((typeof sessions !== 'undefined' ? sessions : []).map((s) => s.id)),
     nameBase: quickSpawnNameBase(d.repo, prompt),
+    hostLabel: elsewhere ? ((hostOption && hostOption.label) || hostParams.host) : null,
   };
   quickSpawnPending.push(pending);
   quickSpawnRemember(d.workspace, d.repo);
@@ -499,7 +580,7 @@ async function quickSpawnSend(opts) {
 
   let result = null;
   let failure = null;
-  const params = { workspace: pending.workspace, repo: pending.repo, task: prompt };
+  const params = Object.assign({ workspace: pending.workspace, repo: pending.repo, task: prompt }, hostParams || {});
   try {
     result = await rpc('spawn-child', params, {
       // Past the deadline crowd may still answer: that settles it.
@@ -511,7 +592,7 @@ async function quickSpawnSend(opts) {
   if (failure) {
     if (d.busy === pending.id) d.busy = null;
     const message = failure.message || String(failure);
-    if (quickSpawnOutcomeUnknown(failure, params)) quickSpawnLostTouch(pending, message);
+    if (quickSpawnOutcomeUnknown(failure, params)) quickSpawnLostTouch(pending, message, quickSpawnMayBeQueued(failure));
     else quickSpawnRefused(pending, message);
     return;
   }
@@ -534,6 +615,9 @@ async function quickSpawnSend(opts) {
 // carry a JSON-RPC code; a call that never left the page (no socket, a dead
 // login) throws before it is sent.
 function quickSpawnOutcomeUnknown(e, params) {
+  // crowd's own word that it doesn't know: the send to another machine got
+  // no answer from Corveil, so it may be queued there (crow#1941).
+  if (quickSpawnMayBeQueued(e)) return true;
   if (!e || e.code != null) return false;
   if (e.rpcTimeout) return true;
   // One message over crowd's limit closes the socket, and rpc.js rejects
@@ -541,6 +625,11 @@ function quickSpawnOutcomeUnknown(e, params) {
   // fit was that message, and crowd never read it.
   if (e.rpcTooLarge) return !quickSpawnTooLarge(params);
   return /^rpc: connection closed\b/.test(String(e.message || ''));
+}
+
+// crowd's code for a send whose outcome is unknown (machine-picker.js).
+function quickSpawnMayBeQueued(e) {
+  return !!e && typeof MACHINE_OUTCOME_UNKNOWN_CODE !== 'undefined' && e.code === MACHINE_OUTCOME_UNKNOWN_CODE;
 }
 
 // crowd's WebSocket message limit (CrowDaemon.maxWebSocketFrameSize).
@@ -553,6 +642,7 @@ function quickSpawnTooLarge(params) {
 // crowd answered with the session (on time, or late with `open` false unless
 // the draft is still empty and waiting for it).
 async function quickSpawnStarted(pending, result, open) {
+  if (result && result.dispatched) { quickSpawnSentElsewhere(pending, result); return; }
   const d = quickSpawnDraft;
   const id = result && result.session_id;
   quickSpawnPending = quickSpawnPending.filter((p) => p !== pending);
@@ -566,6 +656,23 @@ async function quickSpawnStarted(pending, result, open) {
   if (open && id && quickSpawnOnDraft()) selectSession(id);
   else quickSpawnRerender();
   quickSpawnWarnAgent(result);
+}
+
+// crowd queued it for another machine (crow#1941): no session arrives here,
+// so its row goes now, and a toast names the machine and the run.
+function quickSpawnSentElsewhere(pending, result) {
+  const d = quickSpawnDraft;
+  quickSpawnPending = quickSpawnPending.filter((p) => p !== pending);
+  if (!pending.background && quickSpawnDraftHolds(pending)) d.text = '';
+  if (pending.draftNote && d.error === pending.draftNote) d.error = '';
+  if (typeof renderSidebar === 'function') renderSidebar();
+  quickSpawnRerender();
+  if (typeof showMachinePickToast === 'function') showMachinePickToast(result, 'session');
+}
+
+// Where a start that lost touch may be: another machine's sidebar, or this one's.
+function quickSpawnWhere(p) {
+  return p.hostLabel ? p.hostLabel + '’s sidebar' : 'the sidebar';
 }
 
 // crowd made the session but its agent didn't start: say why, and how to
@@ -582,14 +689,17 @@ function quickSpawnWarnAgent(result) {
 // again. Its session arriving (quickSpawnOnSessions) or a late answer
 // (quickSpawnLate) settles it; clicking the row puts the prompt back, after a
 // warning.
-function quickSpawnLostTouch(pending, message) {
+function quickSpawnLostTouch(pending, message, crowdSaid) {
   const d = quickSpawnDraft;
   pending.state = 'unknown';
   pending.error = message;
   if (!pending.background && quickSpawnDraftHolds(pending)) {
     d.text = '';
-    pending.draftNote = 'Lost touch with crowd before it answered (' + message + '). It may have started '
-      + 'anyway: check the sidebar before starting it again.';
+    // crowd's -32010 says it all; otherwise, where it may be.
+    pending.draftNote = crowdSaid ? message + '.'
+      : 'Lost touch with crowd before it answered (' + message + '). It may have '
+        + (pending.hostLabel ? 'been queued for ' + pending.hostLabel : 'started') + ' anyway: check '
+        + quickSpawnWhere(pending) + ' before starting it again.';
     d.error = pending.draftNote;
   }
   // Its session may be in the sidebar already.
@@ -604,7 +714,17 @@ function quickSpawnLate(pending, result, err) {
   if (!quickSpawnPending.includes(pending)) {
     // Already settled by its session arriving, or dismissed, or put back in
     // the draft. A late success still owns its session; and a prompt put back
-    // and not sent again started after all, so it leaves the draft.
+    // and not sent again started after all, so it leaves the draft. One
+    // queued for another machine is said, as on time.
+    if (result && result.dispatched) {
+      if (!d.busy && quickSpawnDraftHolds(pending)) {
+        d.text = '';
+        d.error = 'It was queued for ' + (pending.hostLabel || 'another machine') + ' after all.';
+      }
+      quickSpawnRerender();
+      if (typeof showMachinePickToast === 'function') showMachinePickToast(result, 'session');
+      return;
+    }
     if (result && result.session_id) {
       quickSpawnOwned.add(result.session_id);
       if (!d.busy && quickSpawnDraftHolds(pending)) {
@@ -620,6 +740,13 @@ function quickSpawnLate(pending, result, err) {
     return;
   }
   if (err) {
+    // crowd's own "may still be queued" (crow#1941): still not known, so its
+    // row stays, now with crowd's words.
+    if (quickSpawnMayBeQueued(err)) {
+      pending.error = err.message || String(err);
+      if (typeof renderSidebar === 'function') renderSidebar();
+      return;
+    }
     quickSpawnRefused(pending, err.message || String(err));
     return;
   }
@@ -676,7 +803,8 @@ function quickSpawnClaims(list) {
   const shared = (p) => quickSpawnPending.some((q) => q !== p && q.state !== 'failed'
     && quickSpawnSameName(q.repo, p.repo) && q.nameBase === p.nameBase);
   for (const p of quickSpawnPending) {
-    if (p.state === 'failed' || (p.state === 'unknown' && shared(p))) continue;
+    // One sent to another machine has no session here to give way to.
+    if (p.state === 'failed' || p.hostLabel || (p.state === 'unknown' && shared(p))) continue;
     const mine = (list || []).find((s) => !taken.has(s.id) && !quickSpawnOwned.has(s.id) && !p.knownIds.has(s.id)
       && s.kind === 'work' && !s.ticket_url && !s.parent_session_id
       && String(s.repo || '').toLowerCase() === p.repo.toLowerCase()
@@ -769,7 +897,7 @@ function quickSpawnOnSessions(list) {
 }
 
 function quickSpawnRowSignature(p) {
-  return JSON.stringify([p.state, p.error, p.repo, p.prompt.slice(0, 120), !!uiConfig.hideSessionDetails]);
+  return JSON.stringify([p.state, p.error, p.repo, p.prompt.slice(0, 120), p.hostLabel, !!uiConfig.hideSessionDetails]);
 }
 
 function quickSpawnFirstLine(prompt) {
@@ -808,14 +936,20 @@ function quickSpawnRow(p) {
   row.appendChild(top);
   if (!uiConfig.hideSessionDetails) row.appendChild(el('div', 'meta', p.repo + ' · ' + p.workspace));
   const status = el('div', 'qs-row-status',
-    failed ? 'Couldn’t start: ' + p.error : unknown ? 'Lost touch: it may still be starting' : 'Starting…');
+    failed ? 'Couldn’t start: ' + p.error
+      : unknown ? (p.hostLabel ? 'Lost touch: it may be queued for ' + p.hostLabel : 'Lost touch: it may still be starting')
+        : p.hostLabel ? 'Sending to ' + p.hostLabel + '…' : 'Starting…');
   row.appendChild(status);
   row.title = failed
     ? 'Couldn’t start: ' + p.error + '\nClick to put it back in the draft.'
-    : unknown
-      ? 'Crow lost touch with crowd before it answered (' + p.error + '). crowd finishes a start it began, so '
-        + 'this row gives way to its session when that arrives.\nClick to put the prompt back in the draft.'
-      : 'Starting a session in ' + p.repo + ': ' + p.prompt;
+    : unknown && p.hostLabel
+      ? 'Crow lost touch before it heard back (' + p.error + '). It may be queued for ' + p.hostLabel + ': check '
+        + quickSpawnWhere(p) + ', then dismiss this row.\nClick to put the prompt back in the draft.'
+      : unknown
+        ? 'Crow lost touch with crowd before it answered (' + p.error + '). crowd finishes a start it began, so '
+          + 'this row gives way to its session when that arrives.\nClick to put the prompt back in the draft.'
+        : (p.hostLabel ? 'Sending a session in ' + p.repo + ' to ' + p.hostLabel : 'Starting a session in ' + p.repo)
+          + ': ' + p.prompt;
   row.onclick = failed || unknown ? () => quickSpawnReopen(p) : null;
   return row;
 }
@@ -832,8 +966,9 @@ async function quickSpawnReopen(p) {
   if (unknown || replaces) {
     const ok = await confirmModal(
       (unknown
-        ? 'Crow lost touch with crowd before it answered (' + p.error + '), so this session may have started '
-          + 'anyway: check the sidebar first, or starting it again could make a second one. '
+        ? 'Crow lost touch with crowd before it answered (' + p.error + '), so this session may have '
+          + (p.hostLabel ? 'been queued for ' + p.hostLabel : 'started') + ' anyway: check ' + quickSpawnWhere(p)
+          + ' first, or starting it again could make a second one. '
         : '')
       + 'Put the prompt back in the draft?' + (replaces ? ' This replaces the text in it now.' : ''),
       { title: 'New session', okLabel: unknown ? 'Put it back' : 'Replace' });
@@ -842,3 +977,16 @@ async function quickSpawnReopen(p) {
   quickSpawnPending = quickSpawnPending.filter((q) => q !== p);
   openQuickSpawnDraft({ prompt: p.prompt, workspace: p.workspace, repo: p.repo, error: unknown ? '' : p.error });
 }
+
+// ⌘⇧H on the draft: the next host that can take it (crow#1941), as in the New
+// Manager dialog. A dialog open over the draft keeps its own keys (it listens
+// first, on capture).
+document.addEventListener('keydown', (e) => {
+  if (!quickSpawnOnDraft() || !(e.metaKey || e.ctrlKey) || !e.shiftKey) return;
+  if (!(e.key === 'h' || e.key === 'H' || e.code === 'KeyH')) return;
+  const host = quickSpawnHostField();
+  if (!host || quickSpawnDraft.busy || document.querySelector('.modal-dialog-backdrop')) return;
+  e.preventDefault();
+  e.stopPropagation();
+  host.cycle();
+});

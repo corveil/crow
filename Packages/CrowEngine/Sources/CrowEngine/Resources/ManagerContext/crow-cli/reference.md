@@ -391,7 +391,7 @@ crow batch-explore-issues --url "..." [--url "..."] [--urls-file FILE|-]  → {"
 crow start-review --url "<pr-url>" [--runtime terminal|sdk]  → {"session_id":"<uuid>"}
 crow start-work --url "<issue-url>" [--explore] [--unattended] [--runtime terminal|sdk]
                                                 → setup.sh's JSON: {"status":"ok","session_id","terminal_id","runtime","worktree_path","branch","retries":[...]} | {"status":"error","step","message","partial":{"session_id"?,"workspace"?},"retries":[...]}   (exit 1 on error)
-crow spawn-child (--repo REPO --task "..." [--base-branch B] | --pr "<pr-url>") [--parent <uuid>] [--workspace NAME] [--name "..."] [--no-notify]
+crow spawn-child (--repo REPO --task "..." [--base-branch B] | --pr "<pr-url>") [--parent <uuid>] [--workspace NAME] [--name "..."] [--no-notify] [--host this|<id|label>|auto]
                                                 → {"session_id","name","worktree_path","branch","workspace","repo","parent_session_id","notify_parent","permission_mode","took_over_worktree","agent_started","pr_url"?,"pr_link_id"?,"parent_notice"?,"warning"?}
 crow pr-offer list [--session <uuid>]           → {"flag_on":bool,"offers":[{"session_id","session_name","url","number","repo","branch","reasons":["custom_link"|"worktree"|"add_link_skip"],"since","headline"}]}
 crow pr-offer dismiss --session <uuid> --url "<pr-url>"  → {"session_id","url","dismissed":true,"already_dismissed":bool,"withdrawn":N}
@@ -627,10 +627,13 @@ crow machines weight <id|label|this> prefer|normal|less|manual
                                                 → {machine_uid, label, weight, weight_value, weights}: 100/50/25/0, this crowd's own
 crow machines picks [--days 7]                  → {total, landed, automatic, manual, no_fit, corveil_routed, failed, others_unasked, machines:[{label, picks, share, …}], log}
 crow dispatch --host auto …                     → with the trial on, pinned to the scorer's pick (reply adds host); an unconfirmed machine ranking first (or unsampled, so it might) → not pinned: routing: corveil, best_unconfirmed, warning
+crow spawn-child --host this|<id|label>|auto --workspace NAME --repo R --task "…"
+                                                → here: the usual reply + host; another machine: {run_id, status, dispatched: true, base_url, workspace_name, repo (owner/repo), host, warning}
 ```
 
 - Another machine gets the Manager through dispatch: it must take dispatch for the workspace, and it needs `--prompt` of up to 16 KB (without one, another machine can't take it). Its line breaks (CRLF, a lone CR, U+2028, U+2029) are sent as newlines; any other control character is refused before sending. `--name` and `--runtime` aren't sent. Picked by hand with its opt-in unknown, the reply's `warning` names the run for `crow dispatch-status`. Another machine or `auto` is local-only; `--host` is refused over MCP and with the trial off.
 - Another machine named by hand that can't take it is refused with the reason; Manual only, a missing sample, and this machine's own load don't block a pick by hand. No fit: the error lists each machine's skip reason and nothing starts. Every pick is logged to `{devRoot}/.claude/machine-picks.jsonl`.
+- `spawn-child --host` (crow#1941; the web's new-session draft has the same Host select) is for a session with no parent: refused with `--parent` or `--pr`, and `$CROW_SESSION_ID` isn't made its parent. Another machine gets a ticketless `work` dispatch run pinned to it (the repo as `owner/repo` from its clone's origin here, or as given; the task as its prompt; `--name`/`--base-branch` not sent). It needs `threads.children` and the SDK runtime for work there, the repo tracked by the workspace, and a clone of it in the workspace's folder, which it doesn't advertise: the `warning` says so and names `crow dispatch-status <run_id>`. So `auto` keeps it here (`ticketless_unconfirmed` on the others) and never asks the gateway. `machines-list` RPC params `route: local` and `ticketless: true` score it that way.
 
 ## Session Backfill
 

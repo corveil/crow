@@ -17,15 +17,17 @@ extension ExperimentSpec {
     /// least-loaded one.
     ///
     /// While on, each heartbeat carries this machine's cores, CPU and memory
-    /// (`resources`), the New Manager dialog gets a Host select, and `crow
-    /// create-manager --host` and `crow dispatch --host auto` pick with the
+    /// (`resources`), the New Manager dialog and the new-session draft
+    /// (crow#1941) get a Host select, and `crow create-manager --host`, `crow
+    /// spawn-child --host` and `crow dispatch --host auto` pick with the
     /// scorer. Every pick is logged to `{devRoot}/.claude/machine-picks.jsonl`
     /// (`crow machines picks`). Needs `machines.identity` on (the heartbeat),
     /// and `machines.dispatch` on the machine that takes the session.
     public static let machinesPicker = ExperimentSpec(
         key: "machines.picker",
-        summary: "Pick which machine a new Manager runs on (New Manager's Host, crow create-manager --host), "
-            + "or let Crow pick the least-loaded one; heartbeats carry each machine's CPU and memory.",
+        summary: "Pick which machine a new Manager or session runs on (the Host select in New Manager and the "
+            + "new-session draft, crow create-manager --host, crow spawn-child --host), or let Crow pick the "
+            + "least-loaded one; heartbeats carry each machine's CPU and memory.",
         owner: "dhilgaertner",
         metric: "The always-on Mac mini's share of the sessions the picker placed: Managers started with a Host "
             + "and crow dispatch runs, from the pick log (crow machines picks --days 7 on the MacBook; before the "
@@ -269,16 +271,25 @@ public struct MachinePickRequest: Sendable, Equatable {
     /// The first message's size in UTF-8 bytes, when known. Corveil's
     /// dispatch takes up to ``MachinePicker/dispatchPromptMaxBytes``.
     public var promptBytes: Int?
+    /// A ticketless work session (`spawn-child --host`, the new-session
+    /// draft's Host, crow#1941). Another machine starts one only with the
+    /// `threads.children` trial and the SDK runtime for work sessions on, the
+    /// repo tracked by the workspace, and a clone of it in the workspace's
+    /// folder, none of which it advertises. So
+    /// Automatic passes over every machine reached through dispatch
+    /// (``MachineSkip/ticketlessUnconfirmed``); by hand you may still pick one.
+    public var ticketless: Bool
 
     public init(
         workspace: String? = nil, agent: String? = nil, mode: MachineDispatchMode? = nil, hasPrompt: Bool = true,
-        promptBytes: Int? = nil
+        promptBytes: Int? = nil, ticketless: Bool = false
     ) {
         self.workspace = workspace
         self.agent = agent
         self.mode = mode
         self.hasPrompt = hasPrompt
         self.promptBytes = promptBytes
+        self.ticketless = ticketless
     }
 }
 
@@ -301,6 +312,10 @@ public enum MachineSkip: String, Sendable, Equatable, CaseIterable {
     case lowMemory = "low_memory"
     /// Weight 0: picked only by hand.
     case manualOnly = "manual_only"
+    /// A ticketless session (``MachinePickRequest/ticketless``) reached
+    /// through dispatch: whether the machine can start one isn't advertised,
+    /// so Automatic doesn't send it there (crow#1941).
+    case ticketlessUnconfirmed = "ticketless_unconfirmed"
     /// Reached through dispatch, but whether it takes dispatch is unknown
     /// (Corveil doesn't report another machine's opt-in). A machine that
     /// isn't opted in never polls, so Automatic doesn't send it anything.
@@ -321,7 +336,8 @@ public enum MachineSkip: String, Sendable, Equatable, CaseIterable {
         case .offline, .workspaceMissing, .agentMissing, .dispatchOff, .refusedHere, .needsPrompt, .promptTooLong,
              .busy, .lowMemory:
             return true
-        case .manualOnly, .dispatchUnconfirmed, .noSample, .staleSample, .futureSample: return false
+        case .manualOnly, .ticketlessUnconfirmed, .dispatchUnconfirmed, .noSample, .staleSample, .futureSample:
+            return false
         }
     }
 
@@ -338,6 +354,7 @@ public enum MachineSkip: String, Sendable, Equatable, CaseIterable {
         case .busy: return "over 95% CPU"
         case .lowMemory: return "low memory"
         case .manualOnly: return "manual only"
+        case .ticketlessUnconfirmed: return "ticketless sessions not confirmed"
         case .dispatchUnconfirmed: return "dispatch not confirmed"
         case .noSample: return "no load sample"
         case .staleSample: return "load sample out of date"
@@ -441,8 +458,9 @@ public enum MachinePicker {
     ///
     /// The reasons are checked in this order, so the one shown is the most
     /// useful: what the machine can't do at all (offline, workspace, agent,
-    /// dispatch, first message), then a fresh sample's CPU and memory, then
-    /// Manual only, then a sample that is missing, stale or future-dated, then
+    /// dispatch, first message), then a fresh sample's CPU and memory, then a
+    /// ticketless session another machine may not take, then Manual only,
+    /// then a sample that is missing, stale or future-dated, then
     /// an unconfirmed dispatch opt-in (``MachineEvaluation/dispatchUnconfirmed``
     /// says so whatever is shown). Every reason before Manual only also rules
     /// out a pick by hand, so none of those is hidden behind one that
@@ -460,7 +478,7 @@ public enum MachinePicker {
             e.freeMemory = free
             e.score = Double(c.weight.value) * Double(cores) * (1 - cpu) * free
         }
-        e.skip = capabilitySkip(c, request) ?? loadSkip(c, now: now, evaluated: e)
+        e.skip = capabilitySkip(c, request) ?? loadSkip(c, request, now: now, evaluated: e)
         return e
     }
 
@@ -486,9 +504,15 @@ public enum MachinePicker {
         return nil
     }
 
-    private static func loadSkip(_ c: MachineCandidate, now: Date, evaluated e: MachineEvaluation) -> MachineSkip? {
+    private static func loadSkip(
+        _ c: MachineCandidate, _ request: MachinePickRequest, now: Date, evaluated e: MachineEvaluation
+    ) -> MachineSkip? {
         if let cpu = e.cpu, cpu >= busyCPU { return .busy }
         if let free = e.freeMemory, free <= lowMemory { return .lowMemory }
+        // Before the sample and opt-in reasons: whatever they are, Automatic
+        // wouldn't send it a ticketless session, so neither makes it a
+        // machine that might have ranked first (``MachinePick/unconfirmedBest``).
+        if request.ticketless, c.route == .dispatch { return .ticketlessUnconfirmed }
         if c.weight.value <= 0 { return .manualOnly }
         if e.score == nil {
             guard let r = c.resources else { return .noSample }

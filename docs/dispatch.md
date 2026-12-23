@@ -323,6 +323,7 @@ crow create-manager --workspace Acme --host "Mac mini" --prompt-file brief.md
 crow machines weight "Mac mini" prefer               # prefer, normal, less or manual
 crow machine set --always-on false                   # this machine sleeps at night
 crow machines picks --days 7                         # each machine's share of the picks
+crow spawn-child --host "Mac mini" --workspace Acme --repo widgets --task "Fix the login font"
 ```
 
 **What it reads.** While the flag is on, each heartbeat carries this
@@ -411,8 +412,30 @@ one and why it was skipped, and nothing is started. A remote browser can
 start a Manager only on this machine: sending one elsewhere spends the
 workspace gateway's Corveil key, so it is local-only, like `crow dispatch`.
 
-**The pick log.** Every pick, by hand or automatic, through the dialog,
-`crow create-manager --host` or `crow dispatch`, goes to
+**The new-session draft.** With the `threads.quickSpawn` trial on too
+(crow#1941), the sidebar's new-session draft gets the same Host select, and
+`crow spawn-child` takes `--host` for a session with no parent. This machine
+starts the session as before. Another machine gets a ticketless `work` run,
+pinned to it, with the workspace, the repo as `owner/repo` (read from the
+`origin` of its clone here) and the prompt, which it starts with its own
+`spawn-child` (above). There is no session to wait for here, so the draft's
+row goes once crowd answers, and a toast names the machine and the run for
+`crow dispatch-status`. That machine refuses the run unless the
+`threads.children` trial and the SDK runtime for work sessions are on there,
+the repo is tracked by its workspace, and that workspace's folder holds a
+clone of it (the `ticketless` and `repo` refusals above), none of which it
+advertises, so a
+pick by hand warns of it, and Automatic keeps a ticketless session on this
+machine (`ticketless sessions not confirmed` on the others,
+`ticketless_unconfirmed` in `machines-list`), without asking the gateway.
+When Corveil doesn't answer the send, the draft treats it as a lost answer:
+the prompt leaves the draft, so Enter can't queue it twice, and its row says
+it may be queued there until you dismiss it. With `machines.picker` off, the
+draft is as it was.
+
+**The pick log.** Every pick, by hand or automatic, through the dialog, the
+new-session draft, `crow create-manager --host`, `crow spawn-child --host` or
+`crow dispatch`, goes to
 `{devRoot}/.claude/machine-picks.jsonl`: when, the workspace and kind, the
 machine chosen, each candidate's weight, CPU, free memory, score or skip
 reason, and whether the session started, was queued or failed. `crow machines

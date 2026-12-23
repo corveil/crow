@@ -71,6 +71,26 @@ private func spawnChildParseError(_ args: [String]) -> String {
     #expect(spawnChildParseError(["--repo", "crow", "--task", "   "]).contains("--repo and --task"))
 }
 
+/// crow#1941: `--host` starts a session with no parent on the machine it
+/// names: the session it runs in isn't made its parent.
+@Test func spawnChildWithAHostSendsItAndNoParent() throws {
+    let cmd = try SpawnChild.parse([
+        "--host", "Mac mini", "--workspace", "Corveil", "--repo", "crow", "--task", "Bump the SDK",
+    ])
+    #expect(cmd.sentParams(environment: ["CROW_SESSION_ID": caller]) == [
+        "host": .string("Mac mini"), "workspace": .string("Corveil"), "repo": .string("crow"),
+        "task": .string("Bump the SDK"),
+    ])
+    #expect(spawnChildParseError(["--host", " ", "--workspace", "Corveil", "--repo", "crow", "--task", "x"])
+        .contains("--host must not be blank"))
+    #expect(spawnChildParseError([
+        "--host", "auto", "--workspace", "Corveil", "--repo", "crow", "--task", "x", "--parent", caller,
+    ]).contains("--host starts a session with no parent"))
+    #expect(spawnChildParseError(["--host", "auto", "--workspace", "Corveil", "--pr", "https://github.com/a/b/pull/1"])
+        .contains("--host goes with --repo and --task"))
+    #expect(spawnChildParseError(["--host", "auto", "--repo", "crow", "--task", "x"]).contains("--host needs --workspace"))
+}
+
 @Test func defaultsSetTakesMaxLiveChildrenInRange() throws {
     let cmd = try DefaultsSet.parse(["--max-live-children", "8"])
     #expect(cmd.maxLiveChildren == 8)

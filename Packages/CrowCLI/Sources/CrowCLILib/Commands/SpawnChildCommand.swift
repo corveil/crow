@@ -43,6 +43,22 @@ public struct SpawnChild: ParsableCommand {
         outside a session with no --parent, it starts a top-level ticketless \
         session (name its --workspace), which threads.quickSpawn also allows.
 
+        --host (the machines.picker trial, crow#1941) picks the machine a \
+        session with no parent runs on: this, another of your machines by \
+        label or id, or auto. It needs --workspace, --repo and --task, and \
+        takes no --parent: run inside a session, --host doesn't make that \
+        session the parent. This machine starts it as without --host. Another \
+        machine gets a ticketless work run through Corveil dispatch, pinned \
+        to it, with the repo as owner/repo (from its clone's origin here, or \
+        as given) and the task as its prompt, which it starts with its own \
+        spawn-child; the output is the run (run_id, dispatched, host), and \
+        crow dispatch-status <run_id> follows it. That machine needs the \
+        threads.children trial and the SDK runtime on for work sessions, the \
+        repo tracked by the workspace, and a clone of it in the workspace's \
+        folder, which Crow can't see from here, so \
+        auto keeps the session on this machine. Every pick goes to the pick \
+        log (crow machines picks).
+
         Crow tells the parent about the child with one "[crow] Child ..." line \
         in a message when the child's run ends, its PR merges or closes, or it \
         opens a question or an approval, at most one line per child every \
@@ -64,6 +80,10 @@ public struct SpawnChild: ParsableCommand {
     @Option(name: .long, help: "Session name (default: the worktree folder's)") var name: String?
     @Option(name: .customLong("base-branch"), help: "Branch a --task starts from (default: the repo's default branch)")
     var baseBranch: String?
+    @Option(
+        name: .long,
+        help: "Machine a session with no parent runs on: this, a machine label or id, or auto (machines.picker trial)")
+    var host: String?
     @Flag(
         name: .customLong("no-notify"),
         help: "Don't tell the parent when this child's run ends, its PR merges or closes, or it needs a person")
@@ -93,6 +113,20 @@ public struct SpawnChild: ParsableCommand {
         if let parent = trimmed(parent), UUID(uuidString: parent) == nil {
             throw ValidationError("--parent must be a session UUID.")
         }
+        if let host {
+            guard trimmed(host) != nil else {
+                throw ValidationError("--host must not be blank: this, a machine id or label, or auto.")
+            }
+            guard trimmed(parent) == nil else {
+                throw ValidationError("--host starts a session with no parent: leave --parent out.")
+            }
+            guard trimmed(task) != nil else {
+                throw ValidationError("--host goes with --repo and --task: a session for an open PR starts on this machine.")
+            }
+            guard trimmed(workspace) != nil else {
+                throw ValidationError("--host needs --workspace: the workspace the session opens in.")
+            }
+        }
     }
 
     /// The `spawn-child` payload, split out so the wire shape is assertable.
@@ -100,10 +134,13 @@ public struct SpawnChild: ParsableCommand {
     /// parent. With a --parent that isn't that session, the parent's agent
     /// didn't run this and won't see the answer's `warning`, so crowd is
     /// asked to tell it about a takeover (`notify_takeover`, crow#1833), as the
-    /// Inbox's Spawn a child does.
+    /// Inbox's Spawn a child does. With --host, no parent: the session it runs
+    /// in isn't made one (crow#1941).
     func sentParams(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: JSONValue] {
         var params: [String: JSONValue] = [:]
-        if let parent = trimmed(parent) {
+        if let host = trimmed(host) {
+            params["host"] = .string(host)
+        } else if let parent = trimmed(parent) {
             params["parent_session_id"] = .string(parent)
             let own = callerSession(environment)?.stringValue.flatMap(UUID.init(uuidString:))
             if UUID(uuidString: parent) != own { params["notify_takeover"] = .bool(true) }
@@ -122,7 +159,8 @@ public struct SpawnChild: ParsableCommand {
 
     public func run() throws {
         // A git fetch, a worktree add and the SDK runner's start (up to its
-        // own limit) can take a while.
+        // own limit) can take a while. With --host, so can the gateway's key
+        // read, its machines and the send (15 s each).
         let result = try rpc("spawn-child", params: sentParams(), timeoutSeconds: 180)
         printJSON(result)
         if let warning = result["warning"]?.stringValue { warn(warning) }
