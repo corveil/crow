@@ -694,11 +694,6 @@ A pull request the operator's own `gh` account wrote is refused unless a workspa
 its repo as a self-review repo (crow#1916;
 [Reviewing your own PRs](automation.md#reviewing-your-own-prs)).
 
-Unlike the operator's own `crow start-review`, a round it starts doesn't reset the
-growth stop's baseline (crow#1816;
-[Review rounds and the growth stop](automation.md#review-rounds-and-the-growth-stop)):
-an agent asking for a review is not the operator accepting the diff's size.
-
 ### `explore_todo` and `ticket_todo`
 
 | Argument | |

@@ -63,8 +63,7 @@ final class ReviewSessionController {
     /// A PR the `gh` viewer wrote starts nothing, whatever the `origin`,
     /// unless a workspace opts its repo into self-review (crow#1916).
     ///
-    /// `origin` says who asked (crow#1816). Only the operator's own request
-    /// (the default) takes the PR's size now as the growth stop's new baseline.
+    /// `origin` says who asked (crow#1816), for the kickoff log.
     ///
     /// `parentSessionID` is the session that asked for the review, already
     /// resolved by `SessionLineage.parent` (crow#1820). It is recorded only
@@ -243,13 +242,12 @@ final class ReviewSessionController {
 
         let round = nextReviewRound(forPRURL: prURL)
         // What the round is told about itself: its number, the diff size, the
-        // growth stop's baseline and whether the stop fired, all from crowd's
-        // ledger and this fetch, never from the PR body. An operator round
-        // measures from its own size.
+        // growth note's baseline and whether the review carries the note, all
+        // from crowd's ledger and this fetch, never from the PR body.
         let roundArguments = reviewRoundArguments(
-            prURL: prURL, round: round, diffLines: prMetadata.diffLines, origin: origin)
-        if roundArguments.growthStop {
-            Self.logKickoff("growthStop", "\(prURL) round \(round): \(roundArguments.rendered)")
+            prURL: prURL, round: round, diffLines: prMetadata.diffLines)
+        if roundArguments.growthNote {
+            Self.logKickoff("growthNote", "\(prURL) round \(round): \(roundArguments.rendered)")
         }
 
         // Held until the new session exists and the label add has been
@@ -375,11 +373,8 @@ final class ReviewSessionController {
         // session's link, on every other `.pr` link to the PR (the owning
         // work session's included) and in the store's per-PR map, so neither
         // a restart nor the retention reaper resets the count. The PR's first
-        // measured round records the growth stop's baseline, and an operator
-        // round replaces it.
-        recordReviewRoundStarted(
-            prURL: prURL, round: round, baseline: roundArguments.baseline,
-            replacingBaseline: roundArguments.replacesBaseline)
+        // measured round records the growth note's baseline.
+        recordReviewRoundStarted(prURL: prURL, round: round, baseline: roundArguments.baseline)
 
         // Select the new session
         if selectAfterCreate {
@@ -443,7 +438,7 @@ final class ReviewSessionController {
     /// Kickoff decisions go to `crowd-automation.log`, not only stdout.
     /// Desktop-launched `crowd` leaves stdout on a TTY nobody tails, which
     /// is why a 10-hour wedge left no review-kickoff line (CROW-1323).
-    /// `decision` is `create`, `reReview`, `skip`, `growthStop` (crow#1816)
+    /// `decision` is `create`, `reReview`, `skip`, `growthNote` (crow#1816)
     /// or `error`. Timeout is logged by `ReviewKickoffSerializer`.
     static func logKickoff(_ decision: String, _ detail: String) {
         CrowLog.automation("[ReviewKickoff] \(decision) \(detail)")

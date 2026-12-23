@@ -89,31 +89,25 @@ extension ReviewSessionController {
     }
 
     /// Record that round `round` started on `prURL`, with its diff
-    /// `baseline`: kept only when the PR has none yet, unless
-    /// `replacingBaseline` (a round the operator started,
-    /// ``ReviewRoundArguments/replacesBaseline``). Call it once the review
-    /// session and its `.pr` link exist, so a kickoff that fails before then
-    /// doesn't count as one.
+    /// `baseline`: kept only when the PR has none yet. Call it once the
+    /// review session and its `.pr` link exist, so a kickoff that fails
+    /// before then doesn't count as one.
     func recordReviewRoundStarted(
-        prURL: String, round: Int, baseline: ReviewDiffBaseline? = nil, replacingBaseline: Bool = false,
-        now: Date = Date()
+        prURL: String, round: Int, baseline: ReviewDiffBaseline? = nil, now: Date = Date()
     ) {
         updateReviewRounds(forPRURL: prURL, now: now) { ledger in
             ledger.started = max(ledger.started, round)
-            if ledger.baseline == nil || (replacingBaseline && baseline != nil) { ledger.baseline = baseline }
+            if ledger.baseline == nil { ledger.baseline = baseline }
         }
     }
 
     /// What round `round` on `prURL` is told about itself: the diff size now
     /// (`diffLines`, from the PR fetch the kickoff makes anyway), the
-    /// baseline the growth stop measures from, and whether it fired. crowd
-    /// decides all of it from its own ledger and who asked (`origin`), never
-    /// from text in the PR.
-    func reviewRoundArguments(
-        prURL: String, round: Int, diffLines: Int?, origin: ReviewKickoffOrigin
-    ) -> ReviewRoundArguments {
-        ReviewRoundArguments(
-            round: round, diffLines: diffLines, ledger: reviewRoundLedger(forPRURL: prURL), origin: origin)
+    /// baseline the growth note measures from, and whether the review carries
+    /// the note. crowd decides all of it from its own ledger, never from text
+    /// in the PR.
+    func reviewRoundArguments(prURL: String, round: Int, diffLines: Int?) -> ReviewRoundArguments {
+        ReviewRoundArguments(round: round, diffLines: diffLines, ledger: reviewRoundLedger(forPRURL: prURL))
     }
 
     /// Rewrite the ledger on every `.pr` link to `prURL` and in the store's

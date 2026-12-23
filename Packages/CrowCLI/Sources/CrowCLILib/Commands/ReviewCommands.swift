@@ -325,29 +325,29 @@ public struct ReviewLineCommand: ParsableCommand {
             Reads the PR with `gh pr view`, replaces the line that starts with \
             `<!-- crow:review-line -->` (or adds one at the end), and saves the body \
             with `gh pr edit --body-file`, changing nothing else. The line names the \
-            reviewing agent, the round, the diff size, the growth stop's baseline and the \
-            verdict. Pass --round and --baseline exactly as Crow passed them to \
-            the review. Nothing reads the line back: Crow keeps the round count and \
-            the baseline itself. Exits non-zero when gh can't read or save the PR.
+            reviewing agent, the round, the diff size, the growth note's baseline and the \
+            verdict. Pass --round, --baseline and --growth-note exactly as Crow passed \
+            them to the review; --growth-note only adds "growth note" to the line. \
+            Nothing reads the line back: Crow keeps the round count and the baseline itself. Exits non-zero when gh can't read or save the PR.
             """
     )
     @Option(name: .long, help: "Pull request URL (https://<host>/<owner>/<repo>/pull/<N>)") var pr: String
     @Option(name: .long, help: "The round Crow passed to the review, a number") var round: String?
     @Option(name: .long, help: "The baseline Crow passed to the review, <lines>@<round>") var baseline: String?
     @Flag(help: "The round's verdict") var verdict: Verdict
+    @Flag(name: .long, help: "Crow passed --growth-note to the review: the diff has grown since the baseline. Doesn't affect the verdict")
+    var growthNote = false
     @Option(name: .long, help: "The reviewing agent's name (default: from CROW_AGENT_DISPLAY_NAME / CROW_AGENT_KIND)")
     var agent: String?
 
     public enum Verdict: String, EnumerableFlag {
         case approve
         case requestChanges
-        case growthStop
 
         var line: ReviewLine.Verdict {
             switch self {
             case .approve: return .approve
             case .requestChanges: return .requestChanges
-            case .growthStop: return .growthStop
             }
         }
     }
@@ -382,7 +382,7 @@ public struct ReviewLineCommand: ParsableCommand {
             let updated = try ReviewLineUpdate.update(
                 target: target, round: round.flatMap(Self.roundNumber),
                 baseline: baseline.flatMap { ReviewDiffBaseline(token: $0) }, verdict: verdict.line,
-                agent: name, gh: gh, tmpParent: parent)
+                growthNote: growthNote, agent: name, gh: gh, tmpParent: parent)
             printJSON([
                 "ok": .bool(true),
                 "target": .string(target.ref),

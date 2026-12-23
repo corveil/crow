@@ -3630,8 +3630,6 @@ Unlike `work-on-issue`, the URL is only checked for non-emptiness: it goes to `g
 
 **Your own PR is refused** ([crow#1916](https://github.com/corveil/crow/issues/1916)) unless a workspace lists its repo as a [self-review repo](automation.md#reviewing-your-own-prs): it exits non-zero with the reason, and creates no session, clone or `crow:reviewing` label. So is any PR in an unlisted repo whose author, or whose `gh` account, Crow can't read.
 
-**From your own terminal or a Manager session, it is your own round** ([crow#1816](https://github.com/corveil/crow/issues/1816)): the PR's diff size then becomes the [growth stop's](automation.md#review-rounds-and-the-growth-stop) new baseline, so the round never gets `--growth-stop` and can approve. That is the way past a growth stop. The MCP `start_review` tool and `crow start-review` run inside a work, review or job session leave the baseline alone.
-
 **`--runtime sdk`** ([crow#1635](https://github.com/corveil/crow/issues/1635)) runs the review on the [SDK runtime](agent-runtime.md#reviews): its agent loads only your user settings, never the clone's `.claude/` settings, `CLAUDE.md`, `.mcp.json`, subagents or commands, and gets Crow's hooks and allowlist from `crowd`. A Codex review on the SDK (crow#1875) loads none of the clone's `.codex/` (config, hooks, exec policies) or its `AGENTS.md`, even in a clone you once trusted, and Crow strips its `.agents/` (project skills, which Codex lists even untrusted); a PR's skills can come back only between `gh pr checkout` and the `crow review restrip` after it, and its approvals go to Codex's auto-reviewer in Auto ([ADR 0042](adr/0042-codex-on-the-sdk-runtime.md)). It is refused before anything is cloned while the SDK runtime is off ("The SDK runtime is off: crow agents set --sdk-runtime true"), when the review agent is neither Claude Code nor Codex, or for Codex when this host can't start it on the SDK ("The SDK runtime can't start codex here: …"). Without `--runtime`, a review gets `sdk` only when the SDK runtime is on, `--review-runtime` is `sdk` and the review agent is Claude Code, or Codex where this host can start it; otherwise `terminal`. The `start-review` and `batch-start-review` RPCs take the same `runtime` param (one for the whole batch), and so does the MCP `start_review` tool.
 
 ### `crow start-work`
@@ -3843,7 +3841,7 @@ When a workspace opts the repo in and the `gh` viewer wrote the PR, it sets the 
 
 ### `crow review line`
 
-Write a review round's line into the PR body (crow#1816). The review skill runs it once the review posts, passing `--round` and `--baseline` exactly as Crow passed them to the review.
+Write a review round's line into the PR body (crow#1816). The review skill runs it once the review posts, passing `--round`, `--baseline` and `--growth-note` exactly as Crow passed them to the review.
 
 ```bash
 crow review line --pr "https://github.com/corveil/crow/pull/1582" --round 2 --baseline 120@1 --approve
@@ -3852,9 +3850,10 @@ crow review line --pr "https://github.com/corveil/crow/pull/1582" --round 2 --ba
 | Flag                                              | Required | Description                                                        |
 | ------------------------------------------------- | -------- | ------------------------------------------------------------------ |
 | `--pr`                                            | yes      | Pull request URL                                                   |
-| `--approve` / `--request-changes` / `--growth-stop` | yes    | The round's verdict; `--growth-stop` is Request Changes because the diff grew past the stop |
+| `--approve` / `--request-changes`                 | yes      | The round's verdict                                                |
+| `--growth-note`                                   | no       | Adds "growth note" after the verdict: the diff has grown past the [threshold](automation.md#review-rounds-and-the-growth-note). Doesn't affect the verdict |
 | `--round`                                         | no       | The round Crow passed to the review: a number |
-| `--baseline`                                      | no       | The growth stop's baseline Crow passed, `<lines>@<round>`           |
+| `--baseline`                                      | no       | The growth note's baseline Crow passed, `<lines>@<round>`           |
 | `--agent`                                         | no       | The reviewing agent's name; from `CROW_AGENT_DISPLAY_NAME` / `CROW_AGENT_KIND` when omitted |
 
 It reads the PR with `gh pr view --json body,additions,deletions,changedFiles`, replaces the line that starts with `<!-- crow:review-line -->` (or adds one at the end after a blank line), and saves the body with `gh pr edit --body-file` from a private temporary directory, changing nothing else. The line reads `**Crow review:** Codex · round 2 · diff 4 files, +150 −40 (round 1: 120 lines) · Request Changes`. Without `--round` it says "round n/a". It returns `{"ok": true, "target": "owner/repo#N", "line": "...", "changed": true}`, with `changed: false` when the body already had that line. It runs locally with the agent's own `gh`, no daemon. If `gh` can't read or save the PR (you may not edit someone else's PR), it prints the error and exits 1. Nothing reads the line back: crowd keeps the round count and the baseline itself, so an author who edits the line changes only what it shows.

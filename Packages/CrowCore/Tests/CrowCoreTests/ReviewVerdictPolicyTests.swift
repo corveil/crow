@@ -595,8 +595,8 @@ struct ReviewVerdictPolicyTests {
 
     /// The template trims what repeats every review: no Summary Table, a
     /// one-line Tenant effect when tenancy is n/a (Step 5a still requires the
-    /// section), optional Strengths. A disputed finding gets its own section,
-    /// and so does a growth stop (crow#1816); neither adds a label (crow#1914).
+    /// section), optional Strengths. A disputed finding gets its own section
+    /// and adds no label (crow#1914).
     @Test func expandedSkillTrimsTheFixedTemplateSections() throws {
         let skill = try Self.realSkill()
         let expanded = ReviewVerdictPolicy.expand(skill, blocking: ReviewSeverity.defaultBlocking)
@@ -606,11 +606,28 @@ struct ReviewVerdictPolicyTests {
         #expect(expanded.contains("**No section** ⇒ do not post."))
         #expect(expanded.contains("- **Strengths:** [optional — only when something is worth calling out]"))
         #expect(!expanded.contains("**Strengths:**\n- [Positive security aspects]"))
-        #expect(expanded.contains("### Needs a human (only when a finding is handed off, or on a growth stop)"))
+        #expect(expanded.contains("### Needs a human (only when a finding is handed off)"))
         #expect(expanded.contains("### Step 5d: The review line (crow#1816)"))
-        #expect(expanded.contains("The recommendation is **Request Changes** whatever the grades: a growth stop is not an approval."))
         // `ci:full` is the only label the skill adds.
         #expect(expanded.components(separatedBy: "--add-label \"").count == 2)
         #expect(expanded.contains("--add-label \"ci:full\""))
+    }
+
+    /// crow#1937: a grown diff is a note under its own heading. Whatever the
+    /// workspace blocks on, nothing in the skill ties the verdict to the size,
+    /// asks a person to accept it, or puts it under **Needs a human**.
+    @Test(arguments: [ReviewSeverity.defaultBlocking, [.red], [.red, .yellow, .green]])
+    func growthIsANoteThatNeverAffectsTheVerdict(blocking: [ReviewSeverity]) throws {
+        let expanded = ReviewVerdictPolicy.expand(try Self.realSkill(), blocking: blocking)
+        #expect(expanded.contains("**The growth never affects the verdict.**"))
+        #expect(expanded.contains("This is a note and doesn't affect the verdict."))
+        #expect(expanded.range(of: "growth[ _-]?stop", options: [.regularExpression, .caseInsensitive]) == nil)
+        #expect(!expanded.contains("accept this size"))
+
+        let human = try #require(expanded.range(of: "### Needs a human ("))
+        let growth = try #require(expanded.range(of: "### Diff growth (only when `GROWTH_NOTE=true`)"))
+        let verdict = try #require(expanded.range(of: "**Recommendation:** [Approve | Request Changes]"))
+        #expect(human.upperBound < growth.lowerBound && growth.upperBound < verdict.lowerBound)
+        #expect(!expanded[human.upperBound..<growth.lowerBound].lowercased().contains("grew"))
     }
 }

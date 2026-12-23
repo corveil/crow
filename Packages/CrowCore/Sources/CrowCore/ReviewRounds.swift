@@ -4,7 +4,7 @@ import Foundation
 //
 // Mechanics live in crowd, judgment in the `crow-review-pr` skill. These are
 // the mechanics' pure rules: which agent reviews a PR, which round this is, and
-// when a growing diff stops the loop.
+// when a review notes that the diff has grown.
 
 /// The review rounds Crow has started on one PR (crow#1816), kept on its
 /// `.pr` links (``SessionLink/reviewRounds``) so a `crowd` restart can't
@@ -14,12 +14,12 @@ public struct ReviewRoundLedger: Codable, Sendable, Equatable {
     /// Review rounds Crow has started on the PR, by any path: a requested
     /// review, a self-review, or the operator's `crow start-review`.
     public var started: Int
-    /// The size the growth stop measures from
-    /// (``ReviewGrowth/isStop(lines:baseline:round:)``): the PR's diff size
-    /// in the first round Crow could measure it (round 1, unless the PR's
-    /// first rounds ran before Crow recorded sizes), replaced by the size in
-    /// each round the operator starts by hand
-    /// (``ReviewKickoffOrigin/resetsGrowthBaseline``). Nil until then.
+    /// The size the growth note measures from
+    /// (``ReviewGrowth/isPastThreshold(lines:baseline:round:)``): the PR's
+    /// diff size in the first round Crow could measure it (round 1, unless
+    /// the PR's first rounds ran before Crow recorded sizes). Nil until then,
+    /// and never moved after. A ledger from before crow#1937 may hold a later
+    /// round's size, which it keeps.
     public var baseline: ReviewDiffBaseline?
     /// When Crow last wrote the ledger. The store's per-PR map drops a PR
     /// Crow hasn't touched for ``retention`` (``pruned(_:now:)``). Nil on a
@@ -36,9 +36,9 @@ public struct ReviewRoundLedger: Codable, Sendable, Equatable {
     /// copy Crow wrote last, filling in what it lacks from the other. Crow
     /// writes every copy together, so the copies only differ when one was
     /// lost, or sits on a link that was added or restored after the other
-    /// was written. The newest copy wins the baseline, so an older copy can't
-    /// bring back a baseline an operator round replaced. A copy with no
-    /// `updatedAt` counts as the older one.
+    /// was written. The newest copy wins the baseline: before crow#1937 a
+    /// round could replace it, so an older copy may hold another one. A copy
+    /// with no `updatedAt` counts as the older one.
     public func merging(_ other: ReviewRoundLedger) -> ReviewRoundLedger {
         let otherIsNewer = (other.updatedAt ?? .distantPast) > (updatedAt ?? .distantPast)
         let (newer, older) = otherIsNewer ? (other, self) : (self, other)
@@ -93,20 +93,20 @@ public struct ReviewDiffBaseline: Codable, Sendable, Equatable {
     }
 }
 
-/// The growth stop (crow#1816): a review loop that keeps making the diff
-/// larger is handed to a person instead of reviewed again.
+/// The growth note (crow#1816, crow#1937): a review of a PR whose diff has
+/// grown well past its first measured size says so in one line. It is
+/// information only and never affects the verdict.
 public enum ReviewGrowth {
     /// The diff must have grown by more than this share of the baseline…
     public static let thresholdPercent = 25
-    /// …and by at least this many changed lines, so a small PR isn't stopped
-    /// for a few lines.
+    /// …and by at least this many changed lines, so a small PR gets no
+    /// note for a few lines.
     public static let minimumLines = 40
 
-    /// Whether a diff of `lines` in round `round` has grown past the stop
+    /// Whether a diff of `lines` in round `round` has grown past the threshold
     /// from `baseline`. Never in the round the baseline was measured in, so a
-    /// missing baseline can't read as "no growth": the caller has none to
-    /// pass, and says so.
-    public static func isStop(lines: Int, baseline: ReviewDiffBaseline, round: Int) -> Bool {
+    /// first measured round gets no note.
+    public static func isPastThreshold(lines: Int, baseline: ReviewDiffBaseline, round: Int) -> Bool {
         guard baseline.round < round else { return false }
         let grown = lines - baseline.lines
         return grown >= minimumLines && grown * 100 > baseline.lines * thresholdPercent
@@ -120,60 +120,45 @@ public struct ReviewRoundArguments: Sendable, Equatable {
     public var round: Int
     /// The PR's diff size now, or nil when GitHub didn't report it.
     public var diffLines: Int?
-    /// The size the growth stop measures from, or nil when Crow has none.
+    /// The size the growth note measures from, or nil when Crow has none.
     public var baseline: ReviewDiffBaseline?
-    /// Whether the diff has grown past the stop since the baseline.
-    public var growthStop: Bool
-    /// Whether this round's size replaces the PR's baseline: a round the
-    /// operator starts, measured (``ReviewKickoffOrigin/resetsGrowthBaseline``).
-    /// Otherwise the round records ``baseline`` only when the PR has none.
-    public var replacesBaseline: Bool
+    /// Whether the diff has grown past the threshold since the baseline, so
+    /// the review says so. It never affects the verdict (crow#1937).
+    public var growthNote: Bool
 
-    public init(
-        round: Int, diffLines: Int?, baseline: ReviewDiffBaseline?, growthStop: Bool,
-        replacesBaseline: Bool = false
-    ) {
+    public init(round: Int, diffLines: Int?, baseline: ReviewDiffBaseline?, growthNote: Bool) {
         self.round = round
         self.diffLines = diffLines
         self.baseline = baseline
-        self.growthStop = growthStop
-        self.replacesBaseline = replacesBaseline
+        self.growthNote = growthNote
     }
 
-    /// The arguments for a round, from the PR's ledger before it starts, its
-    /// diff size now and who asked for it. The first round Crow can measure
-    /// records the baseline (see ``ReviewRoundLedger/baseline``). A round
-    /// the operator starts measures from its own size: it is the operator
-    /// accepting the diff as it is now, so it never gets the growth stop, and
-    /// later rounds measure from it.
-    public init(
-        round: Int, diffLines: Int?, ledger: ReviewRoundLedger?, origin: ReviewKickoffOrigin
-    ) {
-        let measuredHere = diffLines.map { ReviewDiffBaseline(round: round, lines: $0) }
-        let replaces = origin.resetsGrowthBaseline && measuredHere != nil
-        let baseline = replaces ? measuredHere : (ledger?.baseline ?? measuredHere)
-        let stop = diffLines.flatMap { lines in
-            baseline.map { ReviewGrowth.isStop(lines: lines, baseline: $0, round: round) }
+    /// The arguments for a round, from the PR's ledger before it starts and
+    /// its diff size now. The first round Crow can measure is the baseline
+    /// (see ``ReviewRoundLedger/baseline``), whoever starts it.
+    public init(round: Int, diffLines: Int?, ledger: ReviewRoundLedger?) {
+        let baseline = ledger?.baseline ?? diffLines.map { ReviewDiffBaseline(round: round, lines: $0) }
+        let grown = diffLines.flatMap { lines in
+            baseline.map { ReviewGrowth.isPastThreshold(lines: lines, baseline: $0, round: round) }
         } ?? false
-        self.init(
-            round: round, diffLines: diffLines, baseline: baseline, growthStop: stop,
-            replacesBaseline: replaces)
+        self.init(round: round, diffLines: diffLines, baseline: baseline, growthNote: grown)
     }
 
-    /// `--round 2 --diff 190 --baseline 120@1 --growth-stop`. `--diff` and
-    /// `--baseline` are left out when unknown, `--growth-stop` when it
-    /// didn't fire.
+    /// `--round 2 --diff 190 --baseline 120@1 --growth-note`. `--diff` and
+    /// `--baseline` are left out when unknown, `--growth-note` when the diff
+    /// hasn't grown past the threshold.
     public var rendered: String {
         var parts = ["--round", "\(round)"]
         if let diffLines { parts += ["--diff", "\(diffLines)"] }
         if let baseline { parts += ["--baseline", baseline.token] }
-        if growthStop { parts.append("--growth-stop") }
+        if growthNote { parts.append("--growth-note") }
         return parts.joined(separator: " ")
     }
 }
 
-/// Who asked for a review round. Only the operator's own resets the growth
-/// stop's baseline.
+/// Who asked for a review round. `crowd-automation.log` records it on each
+/// `[ReviewKickoff] create` line; nothing else depends on it, and the
+/// self-review gate (crow#1916) binds every origin alike.
 public enum ReviewKickoffOrigin: String, Sendable, Equatable {
     /// The auto-review watcher, for a review request in an `autoReviewRepos`
     /// repo.
@@ -181,11 +166,10 @@ public enum ReviewKickoffOrigin: String, Sendable, Equatable {
     /// The self-review kickoff, for the viewer's own PR in a `selfReviewRepos`
     /// repo (CROW-1767).
     case selfReview
-    /// An agent through the Crow MCP server's `start_review` tool. An agent
-    /// asking is not the operator deciding, so it leaves the baseline alone.
+    /// An agent through the Crow MCP server's `start_review` tool.
     case mcp
     /// An agent in a work, review or job session, through `crow start-review`
-    /// (crow#1916). Treated like `mcp`, for the same reason.
+    /// (crow#1916).
     case agent
     /// The operator: `crow start-review` from their own terminal or a Manager
     /// session, or the Reviews board.
@@ -195,11 +179,6 @@ public enum ReviewKickoffOrigin: String, Sendable, Equatable {
     public static func forCaller(_ caller: UUID?, sessions: [Session]) -> ReviewKickoffOrigin {
         SessionLineage.isAgentSession(caller, sessions: sessions) ? .agent : .operator
     }
-
-    /// Whether the round's diff size becomes the PR's new growth-stop
-    /// baseline: only the operator's. Starting a round by hand is the
-    /// documented way past a growth stop.
-    public var resetsGrowthBaseline: Bool { self == .operator }
 }
 
 /// Which agent reviews a PR when its workspace turns on

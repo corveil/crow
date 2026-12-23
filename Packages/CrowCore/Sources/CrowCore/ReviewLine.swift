@@ -12,7 +12,7 @@ import Glibc
 /// +150 −40 (round 1: 120 lines) · Request Changes`
 ///
 /// It is for people reading the PR. Nothing reads it back: crowd keeps the
-/// round count and the growth stop's baseline in its own ledger
+/// round count and the growth note's baseline in its own ledger
 /// (``ReviewRoundLedger``), so an author who edits or drops the line changes
 /// nothing but the display.
 public enum ReviewLine {
@@ -23,13 +23,11 @@ public enum ReviewLine {
     public enum Verdict: String, CaseIterable, Sendable {
         case approve
         case requestChanges = "request-changes"
-        case growthStop = "growth-stop"
 
         public var label: String {
             switch self {
             case .approve: return "Approve"
             case .requestChanges: return "Request Changes"
-            case .growthStop: return "Request Changes (growth stop)"
             }
         }
     }
@@ -49,9 +47,11 @@ public enum ReviewLine {
 
     /// The line for one round. `round` is nil for a review Crow didn't
     /// number; `size` nil when GitHub didn't report one; `baseline` nil when
-    /// Crow has none.
+    /// Crow has none. `growthNote` adds that the diff has grown past
+    /// ``ReviewGrowth``'s threshold, after a verdict it has no part in.
     public static func compose(
-        agent: String, round: Int?, size: DiffSize?, baseline: ReviewDiffBaseline?, verdict: Verdict
+        agent: String, round: Int?, size: DiffSize?, baseline: ReviewDiffBaseline?, verdict: Verdict,
+        growthNote: Bool = false
     ) -> String {
         // Per scalar, not per Character: `\r\n` is one Character (see `replacing`).
         let flattened = agent.unicodeScalars.map { CharacterSet.newlines.contains($0) ? " " : $0 }
@@ -61,7 +61,7 @@ public enum ReviewLine {
             "diff \($0.files) \($0.files == 1 ? "file" : "files"), +\($0.additions) −\($0.deletions)"
         } ?? "diff size unknown"
         let baselineText = baseline.map { "(round \($0.round): \($0.lines) lines)" } ?? "(no baseline)"
-        return "\(marker) **Crow review:** \(name.isEmpty ? "unknown agent" : name) · \(roundText) · \(sizeText) \(baselineText) · \(verdict.label)"
+        return "\(marker) **Crow review:** \(name.isEmpty ? "unknown agent" : name) · \(roundText) · \(sizeText) \(baselineText) · \(verdict.label)\(growthNote ? " · growth note" : "")"
     }
 
     /// `body` with its review line replaced by `line`, or `line` added at the
@@ -142,7 +142,7 @@ public enum ReviewLineUpdate {
     /// the viewer may not edit the PR.
     public static func update(
         target: ReviewBodyPost.Target, round: Int?, baseline: ReviewDiffBaseline?,
-        verdict: ReviewLine.Verdict, agent: String, gh: String, tmpParent: String
+        verdict: ReviewLine.Verdict, growthNote: Bool = false, agent: String, gh: String, tmpParent: String
     ) throws -> Updated {
         let viewed: (status: Int32, stdout: String, stderr: String)
         do {
@@ -158,7 +158,8 @@ public enum ReviewLineUpdate {
             throw ReviewBodyPost.Refusal("gh pr view printed something that isn't the PR's JSON")
         }
         let line = ReviewLine.compose(
-            agent: agent, round: round, size: view.size, baseline: baseline, verdict: verdict)
+            agent: agent, round: round, size: view.size, baseline: baseline, verdict: verdict,
+            growthNote: growthNote)
         let body = ReviewLine.replacing(in: view.body, with: line)
         guard body != view.body else { return Updated(line: line, changed: false) }
         try save(body: body, target: target, gh: gh, tmpParent: tmpParent)

@@ -3,19 +3,11 @@ import Testing
 @testable import CrowCore
 
 /// The pure rules of crow#1816: which agent reviews a PR, what a
-/// round is told about itself, and when a growing diff stops the loop.
+/// round is told about itself, and when a review notes that the diff has grown.
 @Suite("Cross-model review and review rounds")
 struct ReviewRoundsTests {
 
     // MARK: - Who asked
-
-    @Test func onlyTheOperatorResetsTheGrowthBaseline() {
-        #expect(ReviewKickoffOrigin.operator.resetsGrowthBaseline)
-        #expect(!ReviewKickoffOrigin.requested.resetsGrowthBaseline)
-        #expect(!ReviewKickoffOrigin.selfReview.resetsGrowthBaseline)
-        #expect(!ReviewKickoffOrigin.mcp.resetsGrowthBaseline)
-        #expect(!ReviewKickoffOrigin.agent.resetsGrowthBaseline)
-    }
 
     /// crow#1916: only a work, review or job session's `start-review` is an
     /// agent's. A Manager's, one with no session, and a stale id are the
@@ -36,64 +28,46 @@ struct ReviewRoundsTests {
 
     @Test func roundArgumentsRenderWhatCrowKnows() {
         let full = ReviewRoundArguments(
-            round: 2, diffLines: 190, baseline: ReviewDiffBaseline(round: 1, lines: 120), growthStop: true)
-        #expect(full.rendered == "--round 2 --diff 190 --baseline 120@1 --growth-stop")
-        let bare = ReviewRoundArguments(round: 1, diffLines: nil, baseline: nil, growthStop: false)
+            round: 2, diffLines: 190, baseline: ReviewDiffBaseline(round: 1, lines: 120), growthNote: true)
+        #expect(full.rendered == "--round 2 --diff 190 --baseline 120@1 --growth-note")
+        let bare = ReviewRoundArguments(round: 1, diffLines: nil, baseline: nil, growthNote: false)
         #expect(bare.rendered == "--round 1")
     }
 
-    // MARK: - The growth stop (crow#1816)
+    // MARK: - The growth note (crow#1816, crow#1937)
 
-    @Test func growthStopNeedsMoreThanAQuarterAndFortyLines() {
+    @Test func growthNoteNeedsMoreThanAQuarterAndFortyLines() {
         let base = ReviewDiffBaseline(round: 1, lines: 120)
         // +30 lines is +25%: not more than a quarter, and under 40.
-        #expect(!ReviewGrowth.isStop(lines: 150, baseline: base, round: 2))
+        #expect(!ReviewGrowth.isPastThreshold(lines: 150, baseline: base, round: 2))
         // +40 lines is +33%: both.
-        #expect(ReviewGrowth.isStop(lines: 160, baseline: base, round: 2))
+        #expect(ReviewGrowth.isPastThreshold(lines: 160, baseline: base, round: 2))
         // A big PR: +40 lines of 1000 is 4%.
-        #expect(!ReviewGrowth.isStop(lines: 1040, baseline: ReviewDiffBaseline(round: 1, lines: 1000), round: 2))
+        #expect(!ReviewGrowth.isPastThreshold(lines: 1040, baseline: ReviewDiffBaseline(round: 1, lines: 1000), round: 2))
         // A tiny PR: +39 lines is far over 25%, but under 40.
-        #expect(!ReviewGrowth.isStop(lines: 49, baseline: ReviewDiffBaseline(round: 1, lines: 10), round: 3))
-        // Shrinking never stops.
-        #expect(!ReviewGrowth.isStop(lines: 20, baseline: base, round: 2))
+        #expect(!ReviewGrowth.isPastThreshold(lines: 49, baseline: ReviewDiffBaseline(round: 1, lines: 10), round: 3))
+        // Shrinking gets no note.
+        #expect(!ReviewGrowth.isPastThreshold(lines: 20, baseline: base, round: 2))
     }
 
     /// The round the baseline was measured in has nothing to compare with.
-    @Test func growthStopNeverFiresInTheBaselinesOwnRound() {
-        #expect(!ReviewGrowth.isStop(lines: 500, baseline: ReviewDiffBaseline(round: 2, lines: 100), round: 2))
+    @Test func noGrowthNoteInTheBaselinesOwnRound() {
+        #expect(!ReviewGrowth.isPastThreshold(lines: 500, baseline: ReviewDiffBaseline(round: 2, lines: 100), round: 2))
     }
 
     @Test func roundArgumentsFromTheLedgerTakeTheBaselineFromRoundOne() {
         let ledger = ReviewRoundLedger(started: 1, baseline: ReviewDiffBaseline(round: 1, lines: 120))
-        for origin in [ReviewKickoffOrigin.requested, .selfReview, .mcp] {
-            let args = ReviewRoundArguments(round: 2, diffLines: 200, ledger: ledger, origin: origin)
-            #expect(args.baseline == ReviewDiffBaseline(round: 1, lines: 120))
-            #expect(args.growthStop)
-            #expect(!args.replacesBaseline)
-        }
-        // No ledger yet: this round is the baseline, and nothing stops.
-        let first = ReviewRoundArguments(round: 1, diffLines: 200, ledger: nil, origin: .requested)
+        let args = ReviewRoundArguments(round: 2, diffLines: 200, ledger: ledger)
+        #expect(args.baseline == ReviewDiffBaseline(round: 1, lines: 120))
+        #expect(args.growthNote)
+        // No ledger yet: this round is the baseline, and there is no note.
+        let first = ReviewRoundArguments(round: 1, diffLines: 200, ledger: nil)
         #expect(first.baseline == ReviewDiffBaseline(round: 1, lines: 200))
-        #expect(!first.growthStop)
-        #expect(!first.replacesBaseline)
-    }
-
-    /// A round the operator starts is the way past a growth stop: its own
-    /// size is the new baseline, so it never stops, and it says to replace
-    /// the ledger's.
-    @Test func operatorRoundMeasuresFromItsOwnSize() {
-        let ledger = ReviewRoundLedger(started: 3, baseline: ReviewDiffBaseline(round: 1, lines: 120))
-        let args = ReviewRoundArguments(round: 4, diffLines: 400, ledger: ledger, origin: .operator)
-        #expect(args.baseline == ReviewDiffBaseline(round: 4, lines: 400))
-        #expect(!args.growthStop)
-        #expect(args.replacesBaseline)
-        #expect(args.rendered == "--round 4 --diff 400 --baseline 400@4")
-        // With no size from GitHub there is nothing to re-baseline at: the
-        // ledger's stands, and with no size the stop can't fire either.
-        let unmeasured = ReviewRoundArguments(round: 4, diffLines: nil, ledger: ledger, origin: .operator)
+        #expect(!first.growthNote)
+        // With no size from GitHub there is nothing to compare.
+        let unmeasured = ReviewRoundArguments(round: 4, diffLines: nil, ledger: ledger)
         #expect(unmeasured.baseline == ReviewDiffBaseline(round: 1, lines: 120))
-        #expect(!unmeasured.growthStop)
-        #expect(!unmeasured.replacesBaseline)
+        #expect(!unmeasured.growthNote)
     }
 
     @Test func baselineTokenRoundTrips() {
@@ -106,8 +80,8 @@ struct ReviewRoundsTests {
     }
 
     /// The copies of a PR's ledger merge to the most rounds and otherwise
-    /// the newest copy, so a stale copy can't bring back a baseline an
-    /// operator round replaced.
+    /// the newest copy, so a stale copy can't bring back a baseline a
+    /// round replaced before crow#1937.
     @Test func ledgerCopiesMerge() {
         let earlier = Date(timeIntervalSince1970: 1_000)
         let later = Date(timeIntervalSince1970: 2_000)
