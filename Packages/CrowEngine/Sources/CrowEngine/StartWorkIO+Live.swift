@@ -122,19 +122,8 @@ extension StartWorkIO {
                     return json["default_branch"] as? String
                 }
             },
-            openPRs: { code, search in
-                switch code.provider {
-                case .github:
-                    return await gh([
-                        "pr", "list", "--repo", code.slug, "--search", search, "--state", "open",
-                        "--json", "number,title,headRefName,url", "--limit", "5",
-                    ]).map(StartWorkLiveParse.githubPRList)
-                case .gitlab:
-                    let query = search.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? search
-                    return await glab(code.host, [
-                        "api", "projects/\(project(code.slug))/merge_requests?state=opened&search=\(query)&per_page=5",
-                    ]).map(StartWorkLiveParse.gitlabMRList)
-                }
+            openPRs: { code, ticket in
+                await StartWorkPRSearch.openPRs(code: code, ticket: ticket, gh: gh, glab: glab)
             },
             fetchPR: { code, number, withComments in
                 switch code.provider {
@@ -227,22 +216,6 @@ enum StartWorkLiveParse {
                 association: nil,
                 createdAt: object["created_at"] as? String ?? "",
                 body: object["body"] as? String ?? "")
-        }
-    }
-
-    static func githubPRList(_ text: String) -> [StartWorkPR] {
-        StartWork.jsonObjects(text).compactMap { object in
-            guard let number = object["number"] as? Int, let head = object["headRefName"] as? String,
-                  let url = object["url"] as? String else { return nil }
-            return StartWorkPR(number: number, title: object["title"] as? String ?? "", headRefName: head, url: url)
-        }
-    }
-
-    static func gitlabMRList(_ text: String) -> [StartWorkPR] {
-        StartWork.jsonObjects(text).compactMap { object in
-            guard let number = object["iid"] as? Int, let head = object["source_branch"] as? String,
-                  let url = object["web_url"] as? String else { return nil }
-            return StartWorkPR(number: number, title: object["title"] as? String ?? "", headRefName: head, url: url)
         }
     }
 

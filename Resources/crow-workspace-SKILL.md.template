@@ -350,22 +350,37 @@ e.g. `{repo}-maxx-6859-{brief_slug}`.
 
 ## PR Detection
 
-Before creating a worktree, check if the issue already has an open PR. If so, use the PR's branch instead of creating a new one.
+Before creating a worktree, check if the issue already has an open PR of its own. If so, use that PR's branch instead of creating a new one.
+
+Run both reads. The first is a full-text search, so it also returns PRs that only mention the number ("1935 tests", "follow-up filed as #1183"). The second is the code host's own list of PRs that close the issue. Skip it for a Jira ticket, which has no such link, and search for the full key instead of a number.
 
 ### GitHub
 ```bash
 gh pr list --repo {owner}/{repo} --search "{issue_number}" --state open \
-  --json number,title,headRefName,url --limit 5
+  --json number,title,headRefName,url,isCrossRepository --limit 1000
 ```
+```bash
+gh issue view {issue_number} --repo {owner}/{repo} --json closedByPullRequestsReferences
+```
+
+The second gives each PR's `number`, `url` and `repository`. For one the first didn't return, read its branch and state with `gh pr view {pr_url} --json number,title,headRefName,url,state,isCrossRepository`.
 
 ### GitLab
 ```bash
-GITLAB_HOST={host} glab mr list --repo {org/repo} --search "{issue_number}" --state opened --output-format json
+GITLAB_HOST={host} glab api --paginate "projects/{url-encoded org/repo}/merge_requests?state=opened&search={issue_number}&per_page=100"
+```
+```bash
+GITLAB_HOST={host} glab api --paginate "projects/{url-encoded org/repo}/issues/{issue_number}/closed_by?per_page=100"
 ```
 
 ### Selection Logic
 
-If multiple PRs are found, prefer the one whose `headRefName` contains the issue number. If exactly one PR is returned, use it. If none are found, proceed with the normal new-branch flow.
+Reuse an open PR only when it belongs to the ticket:
+
+1. **It closes the ticket**: the second read lists it, it is open, and it is in the ticket's own repo (a PR in another repo doesn't count).
+2. **Its branch names the ticket**: its `headRefName` (GitLab: `source_branch`) contains the issue number, or the Jira key, as a whole token. `1803` matches `feature/crow-1803-x`, not `feature/crow-18030-x`.
+
+If several qualify, prefer one that does both, then one that closes the ticket. Otherwise proceed with the normal new-branch flow, **even when the search returned exactly one PR**: a mention in a title, description or comment is never enough, and that branch may be someone else's work. Never reuse a PR from a fork (`isCrossRepository`; GitLab: `source_project_id` differs from `target_project_id`): its branch isn't on `origin`.
 
 When a PR is found, capture:
 - `pr_number` — the PR/MR number

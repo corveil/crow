@@ -437,6 +437,20 @@ struct StartWorkRunnerTests {
         #expect(prompt.contains("5. Push the branch — this updates the existing PR automatically; do NOT open a new one"))
     }
 
+    @Test func aLoneUnrelatedPRGetsTheTicketItsOwnBranch() async {
+        let fake = FakeStartWorkIO()
+        fake.prs = .success([StartWorkPR(
+            number: 50, title: "other", headRefName: "feature/acme-api-12-unrelated", url: "https://github.com/acme/api/pull/50")])
+        fake.setupResults = [Self.ok]
+        _ = await runner(fake).run(StartWorkRequest(url: Self.url))
+        let args = fake.call(0)
+        #expect(Self.value(args, "--branch") == "feature/acme-api-45-fix-tab-url-hash")
+        #expect(!args.contains("--pr-number"))
+        let prompt = fake.with { fake.files["/dev/.claude/prompts/crow-prompt-acme-api-45-fix-tab-url-hash.md"] } ?? ""
+        #expect(!prompt.isEmpty)
+        #expect(!prompt.contains("## Existing Pull Request"))
+    }
+
     @Test func exploreNeverAttachesToThePRBranch() async {
         let fake = FakeStartWorkIO()
         fake.prs = .success([StartWorkPR(number: 46, title: "JWT", headRefName: "feature/acme-api-45-jwt", url: "https://github.com/acme/api/pull/46")])
@@ -730,12 +744,6 @@ struct StartWorkRunnerTests {
         let notes = StartWorkLiveParse.gitlabNotes(
             #"[{"author":{"username":"a"},"created_at":"t","body":"x","system":false},{"author":{"username":"bot"},"body":"changed","system":true}]"#)
         #expect(notes.map(\.login) == ["a"])
-        let prs = StartWorkLiveParse.githubPRList(
-            #"[{"number":4,"title":"t","headRefName":"feature/x-4","url":"https://github.com/o/r/pull/4"}]"#)
-        #expect(prs == [StartWorkPR(number: 4, title: "t", headRefName: "feature/x-4", url: "https://github.com/o/r/pull/4")])
-        let mrs = StartWorkLiveParse.gitlabMRList(
-            #"[{"iid":7,"title":"t","source_branch":"b","web_url":"https://gitlab.com/o/r/-/merge_requests/7"}]"#)
-        #expect(mrs.first?.number == 7)
         let jira = StartWorkLiveParse.jiraIssue(
             Data(#"{"key":"MAXX-1","fields":{"summary":"S","description":"D","comment":{"comments":[{"author":{"displayName":"Pat"},"created":"c","body":"b"}]}}}"#.utf8),
             withComments: true)
