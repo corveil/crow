@@ -604,7 +604,7 @@ crow set-runtime --session <uuid> terminal --force   # interrupt a running turn 
   - a completed or archived session, for `sdk`;
   - a session with no conversation id yet, or whose transcript (a Codex thread's rollout) is missing;
   - a Codex thread the other runtime couldn't resume: recorded in another folder, a subagent's, or under another `model_provider` than the session's Codex runs under now (its workspace's gateway routing for Codex changed). The runner and the terminal pick the provider alike, `crow-corveil` when the gateway routes Codex, else `config.toml`'s;
-  - for `terminal`, a Codex thread Codex has archived (its rollout is in `archived_sessions`): run `codex unarchive <thread id>`, then switch again. To `sdk`, an archived thread moves, and the runner unarchives it before it resumes it;
+  - for `terminal`, a Codex thread Codex has archived (its rollout is in `archived_sessions`): run `codex unarchive <thread id>`, then switch again. If the workspace's gateway routing for Codex has also changed since, the error says so: route it as it was too. To `sdk`, an archived thread moves, and the runner unarchives it before it resumes it;
   - mid-turn, without `--force`. On the SDK that means a turn is running or a request is waiting; in a terminal it means the agent is working, waiting on a question, or still starting.
 - **One agent at a time, on every path:** while a session is on the SDK runtime, `crow relaunch-agent` and `crow new-terminal --managed` are refused (Shell tabs are fine), and the web's empty terminal pane offers **Switch to terminal runtime** instead of **Relaunch agent**.
 - **The switch persists** `resumeByID` on the session: from then on a relaunch resumes the conversation by id rather than `--continue`.

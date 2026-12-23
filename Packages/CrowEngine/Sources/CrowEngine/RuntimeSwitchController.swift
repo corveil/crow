@@ -61,7 +61,9 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
     /// Codex has archived the thread (its rollout is in `archived_sessions`),
     /// and the switch is to the terminal, whose restart resumes only a thread
     /// that isn't (crow#1874). To the SDK, the runner unarchives it.
-    case codexThreadArchived(name: String, conversationID: String)
+    /// `providerChange` is set when the thread was also recorded under another
+    /// `model_provider`, which the operator must route back too.
+    case codexThreadArchived(name: String, conversationID: String, providerChange: CodexProviderChange? = nil)
     /// A completed or archived session can't start on the SDK runtime.
     case sessionClosed(name: String, status: String)
     case noWorktree(name: String)
@@ -110,9 +112,15 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
                 + "conversation started, then switch again."
         case .codexThreadUnresumable(let name, let id, let why):
             "Crow can't resume \(name)'s Codex conversation \(id) on the other runtime: \(why). Nothing changed."
-        case .codexThreadArchived(let name, let id):
+        case .codexThreadArchived(let name, let id, nil):
             "\(name)'s Codex conversation \(id) is archived, and a terminal Codex resumes only a conversation that "
                 + "isn't. Nothing changed. Run codex unarchive \(id), then switch again."
+        case .codexThreadArchived(let name, let id, let change?):
+            "\(name)'s Codex conversation \(id) is archived, and a terminal Codex resumes only a conversation that "
+                + "isn't. It was also recorded under the model provider '\(change.recorded)', but its Codex runs "
+                + "under '\(change.current)' now, and Codex resumes a conversation only under the provider it was "
+                + "recorded under. Nothing changed. Run codex unarchive \(id) and route the workspace's gateway for "
+                + "Codex as it was when the conversation started, then switch again."
         case .sessionClosed(let name, let status):
             "\(name) is \(status), so it can't start on the SDK runtime."
         case .noWorktree(let name):
@@ -147,6 +155,18 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
 
     public var rpcErrorCode: Int {
         self == .sessionNotFound ? RPCErrorCode.invalidParams : RPCErrorCode.applicationError
+    }
+}
+
+/// A Codex thread's recorded `model_provider` and the one the session's Codex
+/// runs under now, when they differ (crow#1874).
+public struct CodexProviderChange: Sendable, Equatable {
+    public var recorded: String
+    public var current: String
+
+    public init(recorded: String, current: String) {
+        self.recorded = recorded
+        self.current = current
     }
 }
 
@@ -387,7 +407,10 @@ final class RuntimeSwitchController {
     /// `archived_sessions`: the runner's resume unarchives it, as T3 Code's
     /// does, but a terminal restart (`CodexSessionThread.resumeID`) reads only
     /// `sessions` and would start another thread, so that way the operator
-    /// unarchives it first.
+    /// unarchives it first. The rollout is checked as any other first, so the
+    /// refusal names everything that stands in the way: one a terminal couldn't
+    /// resume unarchived either says so, and one under another provider names
+    /// that change with the unarchive.
     private func checkCodexConversation(
         _ session: Session, conversationID: String, folder: String, to target: AgentRuntime
     ) throws {
@@ -395,11 +418,18 @@ final class RuntimeSwitchController {
             guard let archived = ports.codexArchivedRollout(conversationID) else {
                 throw RuntimeSwitchError.noTranscript(name: session.name, conversationID: conversationID)
             }
-            guard target == .sdk else {
-                throw RuntimeSwitchError.codexThreadArchived(name: session.name, conversationID: conversationID)
+            guard target == .terminal else {
+                try checkCodexThread(session, conversationID: conversationID, folder: folder, meta: archived)
+                return
             }
-            try checkCodexThread(session, conversationID: conversationID, folder: folder, meta: archived)
-            return
+            var change: CodexProviderChange?
+            do {
+                try checkCodexThread(session, conversationID: conversationID, folder: folder, meta: archived)
+            } catch RuntimeSwitchError.codexProviderMismatch(_, _, let recorded, let current) {
+                change = CodexProviderChange(recorded: recorded, current: current)
+            }
+            throw RuntimeSwitchError.codexThreadArchived(
+                name: session.name, conversationID: conversationID, providerChange: change)
         }
         guard let meta = ports.codexRollout(conversationID) else {
             throw RuntimeSwitchError.codexThreadUnresumable(
@@ -437,18 +467,20 @@ final class RuntimeSwitchController {
     /// runs under on either runtime. Refused here, nothing has stopped. The
     /// terminal restart (`CodexSessionThread.resumeID`) would otherwise start
     /// a fresh thread or pick another, and the runner's `thread/resume` would
-    /// fail ("Cannot change this thread's model provider").
+    /// fail ("Cannot change this thread's model provider"). The provider is
+    /// named only when it is all that stands in the way, so routing the
+    /// gateway as it was then resumes the thread.
     private func checkCodexThread(
         _ session: Session, conversationID: String, folder: String, meta: CodexRolloutMeta
     ) throws {
         let provider = ports.codexProvider(owner, session)
-        if let recorded = meta.modelProvider, recorded != provider {
+        guard let why = CodexSessionThread.ineligibility(meta, cwd: folder, provider: provider) else { return }
+        if let recorded = meta.modelProvider, recorded != provider,
+           CodexSessionThread.ineligibility(meta, cwd: folder, provider: recorded) == nil {
             throw RuntimeSwitchError.codexProviderMismatch(
                 name: session.name, conversationID: conversationID, recorded: recorded, current: provider)
         }
-        if let why = CodexSessionThread.ineligibility(meta, cwd: folder, provider: provider) {
-            throw RuntimeSwitchError.codexThreadUnresumable(name: session.name, conversationID: conversationID, why: why)
-        }
+        throw RuntimeSwitchError.codexThreadUnresumable(name: session.name, conversationID: conversationID, why: why)
     }
 
     /// Why the session's agent is mid-turn, or nil when it isn't. An SDK
@@ -895,9 +927,14 @@ final class RuntimeSwitchController {
             return "its Codex conversation \(conversation) was recorded under the model provider "
                 + "'\(recorded)', and its Codex runs under '\(current)' now, so a terminal Codex would start a new "
                 + "conversation. Route the workspace's gateway for Codex as it was, then run \(relaunch) to resume it."
-        case .codexThreadArchived(_, let conversation):
+        case .codexThreadArchived(_, let conversation, nil):
             return "Codex has archived its conversation \(conversation), and a terminal Codex resumes only a "
                 + "conversation that isn't. Run codex unarchive \(conversation), then \(relaunch) to resume it."
+        case .codexThreadArchived(_, let conversation, let change?):
+            return "Codex has archived its conversation \(conversation), and a terminal Codex resumes only a "
+                + "conversation that isn't. It was also recorded under the model provider '\(change.recorded)', "
+                + "and its Codex runs under '\(change.current)' now. Run codex unarchive \(conversation) and route "
+                + "the workspace's gateway for Codex as it was, then run \(relaunch) to resume it."
         case .codexThreadUnresumable(_, let conversation, let why):
             return "a terminal Codex can't resume its conversation \(conversation) (\(why)), so it would start "
                 + "a new one. Run \(relaunch) to start its agent on a new conversation."

@@ -1006,6 +1006,10 @@ struct RuntimeSwitchControllerTests {
                 modelProvider: "openai", isSubagent: true, createdAt: nil),
              "subagent thread"),
             (nil, "its rollout has no session_meta line Crow can read"),
+            // Another folder under another provider: routing the gateway back
+            // wouldn't resume it, so the folder is what the refusal names.
+            (CodexRolloutMeta(id: codexThread, cwd: "/elsewhere", modelProvider: "crow-corveil", isSubagent: false, createdAt: nil),
+             "recorded for another cwd"),
         ]
         for (meta, why) in cases {
             f.host.codexThreads[codexThread] = meta
@@ -1159,6 +1163,16 @@ struct RuntimeSwitchControllerTests {
         #expect(f.managed.isEmpty)
         #expect(note.hasPrefix("Crow moved this session to the terminal runtime without opening a terminal:"))
         #expect(note.contains("Run codex unarchive \(codexThread)"))
+        #expect(!note.contains("model provider"))
+
+        // Archived under another provider as well: the notice names both.
+        let moved = fixture(runtime: .sdk, agent: .codex, conversation: codexThread)
+        defer { cleanUp(moved) }
+        archiveCodexThread(moved, provider: "crow-corveil")
+        let both = try #require(moved.service.fallBackToTerminalRuntime(sessionID: moved.session.id))
+        #expect(moved.managed.isEmpty)
+        #expect(both.contains("recorded under the model provider 'crow-corveil'"))
+        #expect(both.contains("Run codex unarchive \(codexThread) and route the workspace's gateway for Codex as it was"))
 
         let live = fixture(runtime: .sdk, agent: .codex, conversation: codexThread)
         defer { cleanUp(live) }
@@ -1184,6 +1198,29 @@ struct RuntimeSwitchControllerTests {
         #expect(message.contains("is archived"))
         #expect(message.contains("Nothing changed."))
         #expect(message.contains("Run codex unarchive \(codexThread), then switch again."))
+
+        // Archived under another provider too (crow#1874 review): the refusal
+        // names both, since unarchiving alone wouldn't resume it. One from
+        // another folder is one no terminal resumes, archived or not.
+        archiveCodexThread(f, provider: "crow-corveil")
+        let moved = RuntimeSwitchError.codexThreadArchived(
+            name: "switchy", conversationID: codexThread,
+            providerChange: CodexProviderChange(recorded: "crow-corveil", current: "openai"))
+        await #expect(throws: moved) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        }
+        let both = try #require(moved.errorDescription)
+        #expect(both.contains("is archived"))
+        #expect(both.contains("recorded under the model provider 'crow-corveil'"))
+        #expect(both.contains("runs under 'openai' now"))
+        #expect(both.contains("Run codex unarchive \(codexThread) and route the workspace's gateway for Codex as it was"))
+        archiveCodexThread(f, cwd: "/elsewhere", provider: "crow-corveil")
+        await #expect(throws: RuntimeSwitchError.codexThreadUnresumable(
+            name: "switchy", conversationID: codexThread, why: "recorded for another cwd")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        }
+        #expect(f.runtime.recorded.isEmpty, "the runner still runs")
+        #expect(f.current.agentRuntime == .sdk)
 
         // With no rollout in either folder, it is the missing transcript.
         f.host.codexArchived = [:]
@@ -1265,6 +1302,11 @@ struct RuntimeSwitchControllerTests {
         }
         let cases: [((Fixture) -> Void, [String])] = [
             ({ self.archiveCodexThread($0) }, ["Codex has archived its conversation", "Run codex unarchive \(codexThread), then crow relaunch-agent"]),
+            ({ self.archiveCodexThread($0, provider: "crow-corveil") }, [
+                "Codex has archived its conversation",
+                "recorded under the model provider 'crow-corveil', and its Codex runs under 'openai' now",
+                "Run codex unarchive \(codexThread) and route the workspace's gateway for Codex as it was, then run crow relaunch-agent",
+            ]),
             (elsewhere, ["can't resume its conversation \(codexThread) (recorded for another cwd)", "to start its agent on a new conversation"]),
             (unreadable, ["(its rollout has no session_meta line Crow can read)"]),
         ]
