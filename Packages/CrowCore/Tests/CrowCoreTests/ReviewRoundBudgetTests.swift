@@ -7,51 +7,32 @@ import Testing
 @Suite("Cross-model review and the review round budget")
 struct ReviewRoundBudgetTests {
 
-    // MARK: - Budget
-
-    @Test func budgetIsThreeWithoutTheHighRiskLabel() {
-        #expect(ReviewRoundBudget.budget(labels: []) == 3)
-        #expect(ReviewRoundBudget.budget(labels: ["crow:merge", "bug"]) == 3)
-    }
-
-    @Test func budgetIsFiveWithTheHighRiskLabelInAnyCase() {
-        #expect(ReviewRoundBudget.budget(labels: ["crow:high-risk"]) == 5)
-        #expect(ReviewRoundBudget.budget(labels: ["bug", "Crow:High-Risk"]) == 5)
-    }
-
     // MARK: - Gate
 
     /// Round 1 of a PR nobody has reviewed yet.
     @Test func firstRoundStartsAsRoundOne() {
-        #expect(ReviewRoundBudget.gate(started: 0, labels: [], origin: .requested) == .start(round: 1, budget: 3))
+        #expect(ReviewRoundBudget.gate(started: 0, origin: .requested) == .start(round: 1, budget: 3))
     }
 
     /// An automatic review (a requested review in an `autoReviewRepos` repo)
     /// stops at the budget.
     @Test func automaticReviewStopsAtTheBudget() {
-        #expect(ReviewRoundBudget.gate(started: 2, labels: [], origin: .requested) == .start(round: 3, budget: 3))
-        #expect(ReviewRoundBudget.gate(started: 3, labels: [], origin: .requested) == .spent(started: 3, budget: 3))
-        #expect(ReviewRoundBudget.gate(started: 4, labels: [], origin: .requested) == .spent(started: 4, budget: 3))
+        #expect(ReviewRoundBudget.gate(started: 2, origin: .requested) == .start(round: 3, budget: 3))
+        #expect(ReviewRoundBudget.gate(started: 3, origin: .requested) == .spent(started: 3, budget: 3))
+        #expect(ReviewRoundBudget.gate(started: 4, origin: .requested) == .spent(started: 4, budget: 3))
     }
 
     /// A self-review (the viewer's own PR in a `selfReviewRepos` repo) stops
     /// at the same budget.
     @Test func selfReviewStopsAtTheBudget() {
-        #expect(ReviewRoundBudget.gate(started: 3, labels: [], origin: .selfReview) == .spent(started: 3, budget: 3))
-    }
-
-    /// `crow:high-risk` gives two more rounds, and stops at five.
-    @Test func highRiskPRGetsFiveRounds() {
-        let risky = ["crow:high-risk"]
-        #expect(ReviewRoundBudget.gate(started: 3, labels: risky, origin: .selfReview) == .start(round: 4, budget: 5))
-        #expect(ReviewRoundBudget.gate(started: 5, labels: risky, origin: .requested) == .spent(started: 5, budget: 5))
+        #expect(ReviewRoundBudget.gate(started: 3, origin: .selfReview) == .spent(started: 3, budget: 3))
     }
 
     /// `crow start-review` by the operator still starts a round past the
     /// budget, numbered past it.
     @Test func operatorRoundRunsPastTheBudget() {
-        #expect(ReviewRoundBudget.gate(started: 3, labels: [], origin: .operator) == .start(round: 4, budget: 3))
-        #expect(ReviewRoundBudget.gate(started: 9, labels: [], origin: .operator) == .start(round: 10, budget: 3))
+        #expect(ReviewRoundBudget.gate(started: 3, origin: .operator) == .start(round: 4, budget: 3))
+        #expect(ReviewRoundBudget.gate(started: 9, origin: .operator) == .start(round: 10, budget: 3))
     }
 
     @Test func onlyTheOperatorIsNotBoundByTheBudget() {
@@ -64,8 +45,8 @@ struct ReviewRoundBudgetTests {
     /// An agent's MCP `start_review` is not the operator: the budget stops
     /// it like an automatic round.
     @Test func mcpRoundStopsAtTheBudget() {
-        #expect(ReviewRoundBudget.gate(started: 2, labels: [], origin: .mcp) == .start(round: 3, budget: 3))
-        #expect(ReviewRoundBudget.gate(started: 3, labels: [], origin: .mcp) == .spent(started: 3, budget: 3))
+        #expect(ReviewRoundBudget.gate(started: 2, origin: .mcp) == .start(round: 3, budget: 3))
+        #expect(ReviewRoundBudget.gate(started: 3, origin: .mcp) == .spent(started: 3, budget: 3))
     }
 
     @Test func onlyTheOperatorResetsTheGrowthBaseline() {
@@ -79,20 +60,20 @@ struct ReviewRoundBudgetTests {
 
     @Test func heldOnlyOnceTheSpentBudgetWasAnnounced() {
         // No ledger: nothing started, nothing held.
-        #expect(!ReviewRoundBudget.isHeld(ledger: nil, labels: []))
+        #expect(!ReviewRoundBudget.isHeld(ledger: nil))
         // Spent but not yet announced: the kickoff must go through to say so.
-        #expect(!ReviewRoundBudget.isHeld(ledger: ReviewRoundLedger(started: 3), labels: []))
+        #expect(!ReviewRoundBudget.isHeld(ledger: ReviewRoundLedger(started: 3)))
         // Spent and announced for this budget: held.
-        #expect(ReviewRoundBudget.isHeld(ledger: ReviewRoundLedger(started: 3, spentNoticeBudget: 3), labels: []))
+        #expect(ReviewRoundBudget.isHeld(ledger: ReviewRoundLedger(started: 3, spentNoticeBudget: 3)))
         // An operator round past the budget keeps it held.
-        #expect(ReviewRoundBudget.isHeld(ledger: ReviewRoundLedger(started: 4, spentNoticeBudget: 3), labels: []))
+        #expect(ReviewRoundBudget.isHeld(ledger: ReviewRoundLedger(started: 4, spentNoticeBudget: 3)))
     }
 
-    /// `crow:high-risk` added after the notice raises the budget, so round 4
-    /// may run: the hold lets the kickoff through to decide again.
-    @Test func highRiskLabelReleasesTheHold() {
+    /// A budget the workspace raises after the notice releases the hold: the
+    /// kickoff goes through to decide again.
+    @Test func aRaisedBudgetReleasesTheHold() {
         let ledger = ReviewRoundLedger(started: 3, spentNoticeBudget: 3)
-        #expect(!ReviewRoundBudget.isHeld(ledger: ledger, labels: ["crow:high-risk"]))
+        #expect(!ReviewRoundBudget.isHeld(ledger: ledger, budget: 4))
     }
 
     /// A notice that failed to post holds the PR until its retry time, then
@@ -101,11 +82,11 @@ struct ReviewRoundBudgetTests {
         let now = Date(timeIntervalSince1970: 1_000_000)
         let spent = ReviewRoundLedger(started: 3)
         #expect(ReviewRoundBudget.isHeld(
-            ledger: spent, labels: [], noticeRetryAfter: now.addingTimeInterval(60), now: now))
-        #expect(!ReviewRoundBudget.isHeld(ledger: spent, labels: [], noticeRetryAfter: now, now: now))
+            ledger: spent, noticeRetryAfter: now.addingTimeInterval(60), now: now))
+        #expect(!ReviewRoundBudget.isHeld(ledger: spent, noticeRetryAfter: now, now: now))
         // A retry never holds a PR whose budget isn't spent.
         #expect(!ReviewRoundBudget.isHeld(
-            ledger: ReviewRoundLedger(started: 2), labels: [], noticeRetryAfter: now.addingTimeInterval(60), now: now))
+            ledger: ReviewRoundLedger(started: 2), noticeRetryAfter: now.addingTimeInterval(60), now: now))
     }
 
     // MARK: - What Crow says
@@ -225,20 +206,11 @@ struct ReviewRoundBudgetTests {
         #expect(body.contains("3 review rounds"))
         #expect(body.contains("**This is not an approval.**"))
         #expect(body.contains("`crow/review`"))
-        #expect(body.contains("`crow:needs-human`"))
+        // It names no label: Crow adds none.
+        #expect(!body.localizedCaseInsensitiveContains("label"))
         #expect(body.contains("crow start-review --url \(url)"))
         #expect(body.contains("the size the growth stop measures from"))
         #expect(body.contains(ReviewRoundBudget.spentCommentMarker))
-        #expect(body.contains("has labeled the PR"))
-    }
-
-    /// A label Crow couldn't add isn't claimed.
-    @Test func spentCommentSaysWhenTheLabelFailed() {
-        let body = ReviewRoundBudget.spentComment(
-            prURL: "https://github.com/acme/app/pull/9", started: 3, budget: 3, labeled: false)
-        #expect(!body.contains("has labeled the PR"))
-        #expect(body.contains("could not label the PR `crow:needs-human`"))
-        #expect(body.contains("**This is not an approval.**"))
     }
 
     // MARK: - Cross-model choice

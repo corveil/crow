@@ -196,62 +196,54 @@
     }
 
     // The review round budget's switch (crow#1894), off by default. While it is
-    // off the two number fields are disabled and keep their values.
+    // off the number field is disabled and keeps its value.
     const budgetRow = el('label', 'st-switch-row');
     const budgetCb = el('input', 'st-switch');
-    const budgetInputs = [];
+    const budgetInput = el('input', 'st-input');
     budgetCb.type = 'checkbox';
     budgetCb.checked = !!d.reviewRoundBudgetEnabled;
     budgetCb.onchange = () => {
       d.reviewRoundBudgetEnabled = budgetCb.checked;
-      for (const input of budgetInputs) input.disabled = !budgetCb.checked;
+      budgetInput.disabled = !budgetCb.checked;
       S.markDirty();
     };
     budgetRow.appendChild(budgetCb);
     budgetRow.appendChild(el('span', 'st-switch-label', 'Review round budget'));
     body.appendChild(S.field(null, budgetRow,
-      'Cap how many review rounds Crow starts by itself on a PR in this workspace. At the cap it labels the PR crow:needs-human and stops. Off: no cap. Rounds you start by hand are never capped.'));
+      'Cap how many review rounds Crow starts by itself on a PR in this workspace. At the cap it says so on the PR and stops. Off: no cap. Rounds you start by hand are never capped.'));
 
-    // Review round budgets (crow#1885). Bound to d.reviewRoundBudget and
-    // d.reviewHighRiskRoundBudget. A blank field DELETES the key (Crow's
-    // default, 3 / 5), never storing null. Only a whole number from 1 to 20 is
-    // stored, the range `crow workspace edit` accepts; anything else leaves the
-    // stored value alone and says why.
-    const roundBudgetField = (key, label, placeholder, help) => {
-      const input = el('input', 'st-input');
-      input.type = 'number';
-      input.min = '1';
-      input.max = '20';
-      input.step = '1';
-      input.placeholder = placeholder;
-      input.disabled = !budgetCb.checked;
-      budgetInputs.push(input);
-      input.value = typeof d[key] === 'number' ? String(d[key]) : '';
-      const hint = el('div', 'st-help', '');
-      input.oninput = () => {
-        const raw = input.value.trim();
-        if (raw === '') {
-          delete d[key];
-          hint.textContent = '';
-          S.markDirty();
-          return;
-        }
-        const n = Number(raw);
-        if (!Number.isInteger(n) || n < 1 || n > 20) {
-          hint.textContent = 'Enter a whole number from 1 to 20, or leave it blank for the default.';
-          return;
-        }
-        d[key] = n;
-        hint.textContent = '';
+    // Rounds per PR (crow#1885). A blank field DELETES the key (Crow's default,
+    // 3), never storing null. Only a whole number from 1 to 20 is stored, the
+    // range `crow workspace edit` accepts; anything else leaves the stored value
+    // alone and says why.
+    budgetInput.type = 'number';
+    budgetInput.min = '1';
+    budgetInput.max = '20';
+    budgetInput.step = '1';
+    budgetInput.placeholder = 'Default (3)';
+    budgetInput.disabled = !budgetCb.checked;
+    budgetInput.value = typeof d.reviewRoundBudget === 'number' ? String(d.reviewRoundBudget) : '';
+    const budgetHint = el('div', 'st-help', '');
+    budgetInput.oninput = () => {
+      const raw = budgetInput.value.trim();
+      if (raw === '') {
+        delete d.reviewRoundBudget;
+        budgetHint.textContent = '';
         S.markDirty();
-      };
-      body.appendChild(S.field(label, input, help));
-      body.appendChild(hint);
+        return;
+      }
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < 1 || n > 20) {
+        budgetHint.textContent = 'Enter a whole number from 1 to 20, or leave it blank for the default.';
+        return;
+      }
+      d.reviewRoundBudget = n;
+      budgetHint.textContent = '';
+      S.markDirty();
     };
-    roundBudgetField('reviewRoundBudget', 'Rounds per PR', 'Default (3)',
-      'The cap while the review round budget is on. Blank uses the default, 3.');
-    roundBudgetField('reviewHighRiskRoundBudget', 'Rounds per high-risk PR', 'Default (5)',
-      'The cap for a PR labeled crow:high-risk. Never below the rounds per PR. Blank uses the default, 5.');
+    body.appendChild(S.field('Rounds per PR', budgetInput,
+      'The cap while the review round budget is on. Blank uses the default, 3.'));
+    body.appendChild(budgetHint);
 
     // PR update strategy override (CROW-1544). "Use global" DELETES the key, so
     // the workspace follows Settings → Automation again.

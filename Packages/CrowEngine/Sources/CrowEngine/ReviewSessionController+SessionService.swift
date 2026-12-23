@@ -30,15 +30,14 @@ extension SessionService {
 
     /// Whether an automatic review kickoff of `prURL` can be dropped without
     /// a fetch: its review round budget is spent, and Crow has said so on the
-    /// PR or is waiting to try a failed notice again (crow#1816). `labels`
-    /// are the PR's label names as the caller already holds them, and
-    /// `limits` the budgets of the workspace that claims its repo
-    /// (``AppConfig/reviewRoundLimits(forRepoSlug:)``, crow#1885), nil when the
-    /// budget is off.
+    /// PR or is waiting to try a failed notice again (crow#1816). `budget` is
+    /// that of the workspace that claims its repo
+    /// (``AppConfig/reviewRoundBudget(forRepoSlug:)``, crow#1885), nil when it
+    /// is off.
     public func automaticReviewHeld(
-        prURL: String, labels: [String], limits: ReviewRoundBudget.Limits? = .default
+        prURL: String, budget: Int? = ReviewRoundBudget.standardBudget
     ) -> Bool {
-        review.automaticReviewHeld(prURL: prURL, labels: labels, limits: limits)
+        review.automaticReviewHeld(prURL: prURL, budget: budget)
     }
 
     /// Filename of the launcher's initial prompt file for a session kind

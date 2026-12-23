@@ -16,8 +16,8 @@ public struct ReviewRoundLedger: Codable, Sendable, Equatable {
     public var started: Int
     /// The budget in force when Crow last said on the PR that the budget was
     /// spent (its "review budget spent" comment posted). Nil until then. A
-    /// different budget, from `crow:high-risk` coming or going, makes the
-    /// notice due again.
+    /// different budget, from the workspace changing it, makes the notice due
+    /// again.
     public var spentNoticeBudget: Int?
     /// The size the growth stop measures from
     /// (``ReviewGrowth/isStop(lines:baseline:round:)``): the PR's diff size
@@ -213,79 +213,30 @@ public enum ReviewKickoffOrigin: String, Sendable, Equatable {
 /// How many review rounds Crow starts on a PR by itself (crow#1816).
 ///
 /// Off unless the workspace that claims the PR's repo turns it on
-/// (``WorkspaceInfo/reviewRoundBudgetEnabled``, crow#1894). Off is nil
-/// ``Limits``: no cap, no hold and no notice, while rounds are still counted.
+/// (``WorkspaceInfo/reviewRoundBudgetEnabled``, crow#1894). Off is a nil
+/// budget: no cap, no hold and no notice, while rounds are still counted.
 ///
-/// When on, the budget is ``standardBudget`` rounds, or ``highRiskBudget``
-/// when the PR carries ``highRiskLabel`` (the review skill adds it in round 1
-/// to a change that touches security, auth, permissions, data loss or
-/// concurrency). A workspace can set its own pair
-/// (``WorkspaceInfo/reviewRoundBudget`` and
-/// ``WorkspaceInfo/reviewHighRiskRoundBudget``, crow#1885), resolved by the
-/// PR's repo slug into ``Limits``; the constants are the defaults. Past
-/// the budget Crow starts no further requested, self-review or MCP round,
-/// labels the PR ``needsHumanLabel`` and says so on the PR. Hitting the limit
-/// is **not** approval: Crow never sets the `crow/review` status for it, so a
-/// self-review's merge gate stays shut. A round the operator starts by hand
-/// still runs.
+/// When on, the budget is ``standardBudget`` rounds, or the workspace's own
+/// number (``WorkspaceInfo/reviewRoundBudget``, crow#1885), resolved by the
+/// PR's repo slug (``AppConfig/reviewRoundBudget(forRepoSlug:)``). Past the
+/// budget Crow starts no further requested, self-review or MCP round, and says
+/// so on the PR. Hitting the limit is **not** approval: Crow never sets the
+/// `crow/review` status for it, so a self-review's merge gate stays shut. A
+/// round the operator starts by hand still runs.
 public enum ReviewRoundBudget {
+    /// The budget of a workspace that turns it on without setting a number.
     public static let standardBudget = 3
-    public static let highRiskBudget = 5
     /// The range a workspace's budget may be set to (crow#1885). The CLI and
     /// the RPC reject anything else; a hand-edited value outside it decodes
     /// as unset.
     public static let configurableRange = 1...20
 
-    /// The two budgets in force for one PR's repo (crow#1885): its
-    /// workspace's, or Crow's defaults where the workspace sets none. A repo
-    /// whose budget is off has no `Limits` at all: nil, not a large number
-    /// (crow#1894).
-    public struct Limits: Equatable, Sendable {
-        /// The budget for a PR without ``ReviewRoundBudget/highRiskLabel``.
-        public let standard: Int
-        /// The budget for a PR with it. Never less than ``standard``, so a
-        /// risky change never gets fewer rounds than an ordinary one.
-        public let highRisk: Int
-
-        /// The default sizes of a budget that is on: 3 and 5.
-        public static let `default` = Limits(standard: nil, highRisk: nil)
-
-        /// The limits from a workspace's settings. Nil takes the default
-        /// (``ReviewRoundBudget/standardBudget``,
-        /// ``ReviewRoundBudget/highRiskBudget``), and the high-risk budget is
-        /// raised to the standard one when it would be lower: a workspace
-        /// that sets only a standard budget of 6 gives a `crow:high-risk` PR
-        /// 6, not 5.
-        public init(standard: Int?, highRisk: Int?) {
-            let standard = standard ?? ReviewRoundBudget.standardBudget
-            self.standard = standard
-            self.highRisk = max(highRisk ?? ReviewRoundBudget.highRiskBudget, standard)
-        }
-    }
-    /// Added by the review skill in round 1 to a risky change; raises the
-    /// budget to ``highRiskBudget``.
-    public static let highRiskLabel = "crow:high-risk"
-    /// Added by Crow when the budget is spent, and by the review skill when it
-    /// hands a decision to a person.
-    public static let needsHumanLabel = "crow:needs-human"
-    public static let needsHumanLabelColor = "D93F0B"
-    public static let needsHumanLabelDescription =
-        "A reviewer and the author disagree on a finding; a human decides"
     /// Marks Crow's "review budget spent" comment, so it can be found again.
     public static let spentCommentMarker = "<!-- crow:review-budget-spent -->"
     /// How long Crow waits before it tries again to post a "budget spent"
     /// notice that failed. The PR stays held meanwhile, so a failing `gh`
     /// call isn't repeated on every poll.
     public static let noticeRetryInterval: TimeInterval = 60 * 60
-
-    /// The budget for a PR with these label names, under `limits`, or nil
-    /// when `limits` is nil: the budget is off (crow#1894). Labels are matched
-    /// case-insensitively, as GitHub matches them.
-    public static func budget(labels: [String], limits: Limits? = .default) -> Int? {
-        guard let limits else { return nil }
-        let risky = labels.contains { $0.caseInsensitiveCompare(highRiskLabel) == .orderedSame }
-        return risky ? limits.highRisk : limits.standard
-    }
 
     /// Whether Crow may start another round, and which one it would be.
     public enum Gate: Equatable, Sendable {
@@ -298,13 +249,11 @@ public enum ReviewRoundBudget {
     }
 
     /// The decision for one kickoff. `started` is the rounds Crow has already
-    /// started on the PR, `labels` the PR's current label names, and `limits`
-    /// the budgets of the workspace that claims its repo, nil when its budget
-    /// is off: then every round starts.
+    /// started on the PR, and `budget` the one in force for its repo, nil when
+    /// it is off: then every round starts.
     public static func gate(
-        started: Int, labels: [String], origin: ReviewKickoffOrigin, limits: Limits? = .default
+        started: Int, origin: ReviewKickoffOrigin, budget: Int? = standardBudget
     ) -> Gate {
-        let budget = budget(labels: labels, limits: limits)
         if let budget, origin.isBoundByBudget, started >= budget {
             return .spent(started: started, budget: budget)
         }
@@ -315,14 +264,14 @@ public enum ReviewRoundBudget {
     /// is fetched: the budget is spent, and Crow has said so for this budget
     /// or is waiting to try again (`noticeRetryAfter`, later than `now`)
     /// after the notice failed to post. Without it the auto-review watcher
-    /// would fetch the PR every poll only to stop again. A new label set
-    /// (`crow:high-risk` added) makes the budget differ, and the kickoff goes
-    /// through to decide again. With no budget (nil `limits`) nothing is held.
+    /// would fetch the PR every poll only to stop again. When the workspace's
+    /// budget changes, the kickoff goes through to decide again. With no budget
+    /// (nil) nothing is held.
     public static func isHeld(
-        ledger: ReviewRoundLedger?, labels: [String], limits: Limits? = .default,
+        ledger: ReviewRoundLedger?, budget: Int? = standardBudget,
         noticeRetryAfter: Date? = nil, now: Date = Date()
     ) -> Bool {
-        guard let ledger, let budget = budget(labels: labels, limits: limits) else { return false }
+        guard let ledger, let budget else { return false }
         guard ledger.started >= budget else { return false }
         if ledger.spentNoticeBudget == budget { return true }
         return noticeRetryAfter.map { now < $0 } ?? false
@@ -330,26 +279,15 @@ public enum ReviewRoundBudget {
 
     /// The comment Crow posts on a PR whose budget is spent. It is Crow's
     /// verdict on the loop, not on the code, and it says plainly that it is
-    /// not an approval. `labeled` is whether Crow could add
-    /// ``needsHumanLabel`` (it needs triage rights on the repo).
-    /// `highRiskBudget` is the high-risk budget of the PR's workspace, which
-    /// the comment names.
-    public static func spentComment(
-        prURL: String, started: Int, budget: Int, labeled: Bool = true,
-        highRiskBudget: Int = ReviewRoundBudget.highRiskBudget
-    ) -> String {
+    /// not an approval.
+    public static func spentComment(prURL: String, started: Int, budget: Int) -> String {
         let rounds = started == 1 ? "1 review round" : "\(started) review rounds"
-        let label = labeled
-            ? "has labeled the PR `\(needsHumanLabel)`"
-            : "could not label the PR `\(needsHumanLabel)` (that needs triage rights on this repo)"
         return """
         ## Crow review: budget spent
 
         Crow has started \(rounds) on this pull request, and its budget is \(budget). It will not start another review by itself.
 
-        **This is not an approval.** Crow has not set `crow/review` for this head, and \(label): a person decides what happens next. Review it yourself, or start one more round by hand with `crow start-review --url \(prURL)`. A round you start by hand also takes the diff as it is now as the size the growth stop measures from, so that round can approve.
-
-        A change that touches security, auth, permissions, data loss or concurrency gets a budget of \(max(highRiskBudget, budget)) when it carries `\(highRiskLabel)`.
+        **This is not an approval.** Crow has not set `crow/review` for this head: a person decides what happens next. Review it yourself, or start one more round by hand with `crow start-review --url \(prURL)`. A round you start by hand also takes the diff as it is now as the size the growth stop measures from, so that round can approve.
 
         \(spentCommentMarker)
         """

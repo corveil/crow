@@ -163,7 +163,6 @@ struct ParityGateTests {
                     reviewBlockingSeverities: [.red],
                     reviewRoundBudgetEnabled: true,
                     reviewRoundBudget: 2,
-                    reviewHighRiskRoundBudget: 4,
                     taskProvider: "jira",
                     jiraProjectKey: "PROBE",
                     jiraJQL: "project = PROBE",

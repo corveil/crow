@@ -23,16 +23,12 @@ public enum SelfReviewKickoff {
         public let url: String
         public let repo: String
         public let headRefOid: String
-        /// The PR's label names, so crowd can tell a PR whose review round
-        /// budget is spent without fetching it (crow#1816).
-        public let labels: [String]
 
-        public init(id: String, url: String, repo: String, headRefOid: String, labels: [String] = []) {
+        public init(id: String, url: String, repo: String, headRefOid: String) {
             self.id = id
             self.url = url
             self.repo = repo
             self.headRefOid = headRefOid
-            self.labels = labels
         }
     }
 
@@ -68,8 +64,7 @@ public enum SelfReviewKickoff {
             let repo = pr.repoNameWithOwner.isEmpty ? parsed.repo : pr.repoNameWithOwner
             guard selfReviews(repo), seen.insert(pr.url).inserted else { return nil }
             return Candidate(
-                id: "github:\(repo)#\(parsed.number)", url: pr.url, repo: repo, headRefOid: pr.headRefOid,
-                labels: pr.labels.map(\.name))
+                id: "github:\(repo)#\(parsed.number)", url: pr.url, repo: repo, headRefOid: pr.headRefOid)
         }
     }
 

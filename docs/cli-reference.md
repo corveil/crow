@@ -3165,8 +3165,6 @@ Returns:
     "review_round_budget_enabled": true,
     "review_round_budget": 2,
     "review_round_budget_effective": 2,
-    "review_high_risk_round_budget": null,
-    "review_high_risk_round_budget_effective": 5,
     "session_env": { "AWS_PROFILE": "dev" },
     "gateway_set": true,
     "gateway_base_url": "https://gw.acme.io"
@@ -3200,7 +3198,7 @@ crow workspace edit --workspace Acme --host gitlab.acme.io
 crow workspace edit --workspace Acme --always-include acme/api --always-include acme/web
 crow workspace edit --workspace Acme --clear-always-include
 crow workspace edit --workspace Acme --jira-status-in-progress "In Dev"
-crow workspace edit --workspace Acme --review-round-budget-enabled true --review-round-budget 2 --review-high-risk-round-budget 6
+crow workspace edit --workspace Acme --review-round-budget-enabled true --review-round-budget 2
 crow workspace edit --workspace Acme --clear-review-round-budget
 crow workspace edit --workspace Acme --name Acme2 --force
 ```
@@ -3297,9 +3295,7 @@ Notes:
 | `--clear-review-blocking-severities` | Restore the default review blocking set (`red` + `yellow`)          |
 | `--review-round-budget-enabled` | Cap the review rounds Crow starts by itself on a PR in this workspace's repos: `true` or `false` (default `false`, no cap) |
 | `--review-round-budget`      | Review rounds Crow starts by itself on a PR in this workspace's repos, 1–20 (default 3). Applies while `--review-round-budget-enabled` is `true` |
-| `--clear-review-round-budget` | Drop the standard budget, so the workspace uses Crow's default (3)          |
-| `--review-high-risk-round-budget` | Review rounds for a `crow:high-risk` PR, 1–20 (default 5; never below `--review-round-budget`). Applies while `--review-round-budget-enabled` is `true` |
-| `--clear-review-high-risk-round-budget` | Drop the high-risk budget, so the workspace uses Crow's default (5) |
+| `--clear-review-round-budget` | Drop the number, so the workspace uses Crow's default (3)          |
 | `--upload-session-logs`      | Upload this workspace's coding-session transcripts to Corveil, reusing its AI gateway for both URL and credential: `true` or `false` |
 | `--pr-update-strategy`       | How this workspace's behind or conflicting PRs are updated: `rebase` or `merge`. Overrides `crow automation set --pr-update-strategy` |
 | `--clear-pr-update-strategy` | Drop the override, so the workspace follows the global setting               |
@@ -3336,8 +3332,8 @@ Notes:
 - **`--review-blocking-severity` decides which review findings block.** Unset means Crow's default, `red` + `yellow` — the rule every install had before this flag existed — so a workspace that never sets it is unchanged. `--clear-review-blocking-severities` returns to that default by **removing** the key, never writing a null or an empty list. **At least one severity must block**: a workspace where nothing gates the verdict approves every review, and with `autoMergeWatcherEnabled` on merges it too, so an empty set is rejected rather than stored. Non-blocking findings are still reported in the review body — only the verdict changes. `crow workspace get` echoes the *effective* list plus `review_blocking_severities_explicit`, which separates "inheriting the default" from "pinned to red + yellow".
 
   This is **advisory**. Crow renders the policy into the `crow-review-pr` skill on every launch path — the copied `SKILL.md` that Claude reads, and the inlined prompt body that Cursor, Codex, OpenCode, Grok and Antigravity read — but the review agent invokes `gh pr review` itself. Crow never sees that call and cannot check the posted verdict against the policy it handed over. The flag configures a prompt, not a gate.
-- **`--review-round-budget-enabled` turns the review round budget on or off** (crow#1894). Off by default, also for a workspace that already set a number: Crow starts a round for each new head with no cap, and the numbers are kept for when you turn it on. Rounds are counted either way, so turning it on applies to the ones a PR has had. `crow workspace get` echoes `review_round_budget_enabled`, and the `_effective` budgets are `null` while it is off.
-- **`--review-round-budget` / `--review-high-risk-round-budget` size that budget** (crow#1885). With it on, Crow starts at most this many review rounds by itself on a PR in a repo the workspace claims; past it, it labels the PR `crow:needs-human`, posts a comment that says how many rounds it started and what the budget is, and starts no more. Both take 1–20 and anything else is rejected. Unset means Crow's defaults, 3 and 5. A repo no workspace claims has no budget. The high-risk budget is never below the standard one, so a workspace with only `--review-round-budget 6` gives a `crow:high-risk` PR 6 rounds. Rounds you start by hand (`crow start-review`, the Reviews board) are never capped. The `--clear-*` flags remove the key, never writing a null. `crow workspace get` echoes each raw value (`null` when unset) next to its `_effective` value.
+- **`--review-round-budget-enabled` turns the review round budget on or off** (crow#1894). Off by default, also for a workspace that already set a number: Crow starts a round for each new head with no cap, and the number is kept for when you turn it on. Rounds are counted either way, so turning it on applies to the ones a PR has had. `crow workspace get` echoes `review_round_budget_enabled`, and `review_round_budget_effective` is `null` while it is off.
+- **`--review-round-budget` sizes that budget** (crow#1885). With it on, Crow starts at most this many review rounds by itself on a PR in a repo the workspace claims; past it, it posts a comment that says how many rounds it started and what the budget is, and starts no more. It takes 1–20 and anything else is rejected. Unset means Crow's default, 3. A repo no workspace claims has no budget. Rounds you start by hand (`crow start-review`, the Reviews board) are never capped. `--clear-review-round-budget` removes the key, never writing a null. `crow workspace get` echoes the raw value (`null` when unset) next to its `_effective` value.
 
   ```bash
   crow workspace edit --workspace rm --review-round-budget-enabled true --review-round-budget 2
@@ -3671,7 +3667,7 @@ crow review line --pr "https://github.com/corveil/crow/pull/1582" --round 2 --ba
 | `--baseline`                                      | no       | The growth stop's baseline Crow passed, `<lines>@<round>`           |
 | `--agent`                                         | no       | The reviewing agent's name; from `CROW_AGENT_DISPLAY_NAME` / `CROW_AGENT_KIND` when omitted |
 
-It reads the PR with `gh pr view --json body,additions,deletions,changedFiles`, replaces the line that starts with `<!-- crow:review-line -->` (or adds one at the end after a blank line), and saves the body with `gh pr edit --body-file` from a private temporary directory, changing nothing else. The line reads `**Crow review:** Codex · round 2 of 3 · diff 4 files, +150 −40 (round 1: 120 lines) · Request Changes`. The budget is the `M` of `--round N/M`, which carries the PR's workspace budget (crow#1885), so a `crow:high-risk` the review just added shows from the next round. With `--round N`, the repo has no budget and the line says "round 2" with no "of M" (crow#1894). Without `--round` it says "round n/a". It returns `{"ok": true, "target": "owner/repo#N", "line": "...", "changed": true}`, with `changed: false` when the body already had that line. It runs locally with the agent's own `gh`, no daemon. If `gh` can't read or save the PR (you may not edit someone else's PR), it prints the error and exits 1. Nothing reads the line back: crowd keeps the round count and the baseline itself, so an author who edits the line changes only what it shows.
+It reads the PR with `gh pr view --json body,additions,deletions,changedFiles`, replaces the line that starts with `<!-- crow:review-line -->` (or adds one at the end after a blank line), and saves the body with `gh pr edit --body-file` from a private temporary directory, changing nothing else. The line reads `**Crow review:** Codex · round 2 of 3 · diff 4 files, +150 −40 (round 1: 120 lines) · Request Changes`. The budget is the `M` of `--round N/M`, which carries the PR's workspace budget (crow#1885). With `--round N`, the repo has no budget and the line says "round 2" with no "of M" (crow#1894). Without `--round` it says "round n/a". It returns `{"ok": true, "target": "owner/repo#N", "line": "...", "changed": true}`, with `changed: false` when the body already had that line. It runs locally with the agent's own `gh`, no daemon. If `gh` can't read or save the PR (you may not edit someone else's PR), it prints the error and exits 1. Nothing reads the line back: crowd keeps the round count and the baseline itself, so an author who edits the line changes only what it shows.
 
 ### `crow create-manager`
 

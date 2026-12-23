@@ -377,8 +377,8 @@ struct WorkspaceRPCSupportTests {
 
     // MARK: - Review round budgets (crow#1885)
 
-    /// crow#1894: off by default, with null effective budgets; the stored
-    /// numbers survive the switch going on and off.
+    /// crow#1894: off by default, with a null effective budget; the stored
+    /// number survives the switch going on and off.
     @Test func applyPatchTurnsTheReviewRoundBudgetOnAndOff() throws {
         var target = WorkspaceInfo(name: "Acme", reviewRoundBudget: 2)
         #expect(WorkspaceRPC.hasAnyField(["review_round_budget_enabled": .bool(false)]))
@@ -386,70 +386,50 @@ struct WorkspaceRPCSupportTests {
         #expect(off["review_round_budget_enabled"] == .bool(false))
         #expect(off["review_round_budget"] == .int(2))
         #expect(off["review_round_budget_effective"] == .null)
-        #expect(off["review_high_risk_round_budget_effective"] == .null)
 
         #expect(try WorkspaceRPC.applyPatch(["review_round_budget_enabled": .bool(true)], to: &target))
         let on = try #require(WorkspaceRPC.workspaceJSON(target).objectValue)
         #expect(on["review_round_budget_enabled"] == .bool(true))
         #expect(on["review_round_budget_effective"] == .int(2))
-        #expect(on["review_high_risk_round_budget_effective"] == .int(5))
 
         #expect(try WorkspaceRPC.applyPatch(["review_round_budget_enabled": .bool(false)], to: &target))
-        #expect(target.reviewRoundLimits == nil)
+        #expect(target.effectiveReviewRoundBudget == nil)
         #expect(target.reviewRoundBudget == 2)
         #expect(throws: RPCError.self) {
             _ = try WorkspaceRPC.applyPatch(["review_round_budget_enabled": .string("true")], to: &target)
         }
     }
 
-    @Test func applyPatchSetsAndClearsReviewRoundBudgets() throws {
+    @Test func applyPatchSetsAndClearsTheReviewRoundBudget() throws {
         var target = WorkspaceInfo(name: "Acme", reviewRoundBudgetEnabled: true)
         #expect(WorkspaceRPC.hasAnyField(["review_round_budget": .int(2)]))
-        #expect(WorkspaceRPC.hasAnyField(["clear_review_high_risk_round_budget": .bool(true)]))
-        try WorkspaceRPC.applyPatch(
-            ["review_round_budget": .int(2), "review_high_risk_round_budget": .int(4)], to: &target)
+        #expect(WorkspaceRPC.hasAnyField(["clear_review_round_budget": .bool(true)]))
+        try WorkspaceRPC.applyPatch(["review_round_budget": .int(2)], to: &target)
         #expect(target.reviewRoundBudget == 2)
-        #expect(target.reviewHighRiskRoundBudget == 4)
 
         let set = try #require(WorkspaceRPC.workspaceJSON(target).objectValue)
         #expect(set["review_round_budget"] == .int(2))
         #expect(set["review_round_budget_effective"] == .int(2))
-        #expect(set["review_high_risk_round_budget"] == .int(4))
-        #expect(set["review_high_risk_round_budget_effective"] == .int(4))
 
         // Clearing removes the key: the JSON shows null and Crow's default.
-        try WorkspaceRPC.applyPatch(
-            ["clear_review_round_budget": .bool(true), "clear_review_high_risk_round_budget": .bool(true)],
-            to: &target)
+        try WorkspaceRPC.applyPatch(["clear_review_round_budget": .bool(true)], to: &target)
         #expect(target.reviewRoundBudget == nil)
-        #expect(target.reviewHighRiskRoundBudget == nil)
         let cleared = try #require(WorkspaceRPC.workspaceJSON(target).objectValue)
         #expect(cleared["review_round_budget"] == .null)
         #expect(cleared["review_round_budget_effective"] == .int(3))
-        #expect(cleared["review_high_risk_round_budget"] == .null)
-        #expect(cleared["review_high_risk_round_budget_effective"] == .int(5))
-    }
-
-    /// The effective high-risk budget is never below the standard one.
-    @Test func workspaceJSONRaisesTheEffectiveHighRiskBudget() throws {
-        let json = try #require(WorkspaceRPC.workspaceJSON(
-            WorkspaceInfo(name: "Acme", reviewRoundBudgetEnabled: true, reviewRoundBudget: 6)).objectValue)
-        #expect(json["review_high_risk_round_budget"] == .null)
-        #expect(json["review_high_risk_round_budget_effective"] == .int(6))
     }
 
     @Test func applyPatchRejectsOutOfRangeOrWrongTypedRoundBudgets() {
         let bad: [[String: JSONValue]] = [
             ["review_round_budget": .int(0)],
             ["review_round_budget": .int(21)],
-            ["review_high_risk_round_budget": .int(-1)],
-            ["review_high_risk_round_budget": .string("5")],
+            ["review_round_budget": .int(-1)],
+            ["review_round_budget": .string("5")],
         ]
         for params in bad {
             var target = WorkspaceInfo(name: "Acme", reviewRoundBudget: 4)
             #expect(throws: RPCError.self) { _ = try WorkspaceRPC.applyPatch(params, to: &target) }
             #expect(target.reviewRoundBudget == 4, "a rejected patch must store nothing")
-            #expect(target.reviewHighRiskRoundBudget == nil)
         }
     }
 

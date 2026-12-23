@@ -5,8 +5,8 @@ import CrowPersistence
 import CrowProvider
 @testable import CrowEngine
 
-/// Records the label and comment calls the budget-spent notice makes. The
-/// rest of `CodeBackend` is unused. It has no status call at all: crowd never
+/// Records the comment the budget-spent notice posts. The rest of
+/// `CodeBackend` is unused. It has no status call at all: crowd never
 /// sets `crow/review` when the budget is spent.
 private struct RecordingBudgetBackend: CodeBackend, @unchecked Sendable {
     let provider: Provider = .github
@@ -16,8 +16,6 @@ private struct RecordingBudgetBackend: CodeBackend, @unchecked Sendable {
     final class Log: @unchecked Sendable {
         var calls: [String] = []
         var comments: [String] = []
-        /// Fail the label add (no triage rights) or the comment.
-        var failLabel = false
         var failComment = false
     }
     struct Refused: Error {}
@@ -35,13 +33,6 @@ private struct RecordingBudgetBackend: CodeBackend, @unchecked Sendable {
     func updateBranch(prURL: String) async throws {}
     func fetchPRMetadata(prURL: String) async throws -> PRMetadata {
         PRMetadata(title: "", number: 0, headRefName: "", headRefOid: "", baseRefName: "")
-    }
-    func ensureLabel(repo: String, name: String, color: String, description: String) async throws {
-        log.calls.append("ensure \(repo) \(name)")
-    }
-    func addLabel(prURL: String, name: String) async throws {
-        log.calls.append("add \(name)")
-        if log.failLabel { throw Refused() }
     }
     func commentOnPR(prURL: String, body: String) async throws {
         log.calls.append("comment")
@@ -191,7 +182,7 @@ struct ReviewRoundsTests {
         let restarted = SessionService(store: reloaded, appState: restartedState)
         #expect(reloaded.data.reviewRounds?[prURL]?.started == 2)
         #expect(restarted.review.reviewRoundLedger(forPRURL: prURL)?.started == 2)
-        #expect(restarted.review.reviewRoundGate(prURL: prURL, labels: [], origin: .requested)
+        #expect(restarted.review.reviewRoundGate(prURL: prURL, origin: .requested)
             == .start(round: 3, budget: 3))
         // The controllers hold their services `unowned`.
         withExtendedLifetime((svc, restarted)) {}
@@ -236,7 +227,7 @@ struct ReviewRoundsTests {
             data.sessions.removeAll()
             data.links.removeAll()
         }
-        #expect(svc.review.reviewRoundGate(prURL: prURL, labels: [], origin: .requested)
+        #expect(svc.review.reviewRoundGate(prURL: prURL, origin: .requested)
             == .spent(started: 3, budget: 3))
 
         // And after a restart.
@@ -366,11 +357,11 @@ struct ReviewRoundsTests {
         let backend = RecordingBudgetBackend()
         var retired = 0
         let opened = await svc.review.openReviewRound(
-            prURL: prURL, repoSlug: "acme/app", labels: [], origin: .requested, backend: backend,
+            prURL: prURL, origin: .requested, backend: backend,
             retireStaleRound: { retired += 1 })
         #expect(opened == nil)
         #expect(retired == 0)
-        #expect(backend.log.calls.contains("add crow:needs-human"))
+        #expect(backend.log.calls == ["comment"])
         withExtendedLifetime(svc) {}
     }
 
@@ -384,7 +375,7 @@ struct ReviewRoundsTests {
         svc.review.recordReviewRoundStarted(prURL: prURL, round: 1)
         var retired = 0
         let opened = await svc.review.openReviewRound(
-            prURL: prURL, repoSlug: "acme/app", labels: [], origin: .requested, backend: nil,
+            prURL: prURL, origin: .requested, backend: nil,
             retireStaleRound: { retired += 1 })
         #expect(opened?.round == 2)
         #expect(opened?.budget == 3)
@@ -393,7 +384,7 @@ struct ReviewRoundsTests {
 
         for round in 2...3 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round) }
         let byHand = await svc.review.openReviewRound(
-            prURL: prURL, repoSlug: "acme/app", labels: [], origin: .operator, backend: nil,
+            prURL: prURL, origin: .operator, backend: nil,
             retireStaleRound: { retired += 1 })
         #expect(byHand?.round == 4)
         #expect(retired == 2)
@@ -401,40 +392,36 @@ struct ReviewRoundsTests {
     }
 
     /// crow#1885: a workspace with `--review-round-budget 2` refuses the
-    /// third automatic round, adds `crow:needs-human`, and the comment says
-    /// 2 rounds and names the workspace's high-risk budget.
+    /// third automatic round, and the comment says 2 rounds.
     @Test func aWorkspaceBudgetOfTwoRefusesTheThirdAutomaticRound() async {
         let appState = AppState()
         addWorkSession(appState, agent: .claudeCode, prURL: prURL)
         let svc = service(appState)
-        let limits = ReviewRoundBudget.Limits(standard: 2, highRisk: nil)
         let backend = RecordingBudgetBackend()
         var retired = 0
         svc.review.recordReviewRoundStarted(prURL: prURL, round: 1)
         let second = await svc.review.openReviewRound(
-            prURL: prURL, repoSlug: "acme/app", labels: [], origin: .requested, limits: limits,
+            prURL: prURL, origin: .requested, budget: 2,
             backend: backend, retireStaleRound: { retired += 1 })
         #expect(second?.round == 2)
         #expect(second?.budget == 2)
         svc.review.recordReviewRoundStarted(prURL: prURL, round: 2)
 
         let third = await svc.review.openReviewRound(
-            prURL: prURL, repoSlug: "acme/app", labels: [], origin: .selfReview, limits: limits,
+            prURL: prURL, origin: .selfReview, budget: 2,
             backend: backend, retireStaleRound: { retired += 1 })
         #expect(third == nil)
         #expect(retired == 1)
-        #expect(backend.log.calls.contains("add crow:needs-human"))
-        #expect(backend.log.comments.count == 1)
+        #expect(backend.log.calls == ["comment"])
         #expect(backend.log.comments.first?.contains("has started 2 review rounds on this pull request, and its budget is 2") == true)
-        #expect(backend.log.comments.first?.contains("gets a budget of 5 when") == true)
         #expect(svc.review.reviewRoundLedger(forPRURL: prURL)?.spentNoticeBudget == 2)
-        // Held under the workspace's limits, not under Crow's defaults.
-        #expect(svc.review.automaticReviewHeld(prURL: prURL, labels: [], limits: limits))
-        #expect(!svc.review.automaticReviewHeld(prURL: prURL, labels: []))
+        // Held under the workspace's budget, not under Crow's default.
+        #expect(svc.review.automaticReviewHeld(prURL: prURL, budget: 2))
+        #expect(!svc.review.automaticReviewHeld(prURL: prURL))
 
         // The operator's rounds stay unbound.
         let byHand = await svc.review.openReviewRound(
-            prURL: prURL, repoSlug: "acme/app", labels: [], origin: .operator, limits: limits,
+            prURL: prURL, origin: .operator, budget: 2,
             backend: backend, retireStaleRound: { retired += 1 })
         #expect(byHand?.round == 3)
         withExtendedLifetime(svc) {}
@@ -442,28 +429,26 @@ struct ReviewRoundsTests {
 
     // MARK: - The budget is off (crow#1894)
 
-    /// With no limits (the workspace has the budget off, or none claims the
-    /// repo), every origin starts a round past 3, and past 5 on a high-risk
-    /// PR, with no hold, label or comment.
+    /// With no budget (the workspace has it off, or none claims the repo),
+    /// every origin starts a round, however many have run, with no hold and no
+    /// comment.
     @Test(arguments: [ReviewKickoffOrigin.requested, .selfReview, .mcp])
     func withTheBudgetOffEveryRoundStarts(origin: ReviewKickoffOrigin) async {
         let config = AppConfig(workspaces: [
             WorkspaceInfo(name: "Acme", alwaysInclude: ["acme/app"], reviewRoundBudget: 2),
         ])
-        for (slug, labels, started) in [
-            ("acme/app", [], 3), ("acme/app", ["crow:high-risk"], 5), ("nobody/claims", [], 3),
-        ] as [(String, [String], Int)] {
+        for (slug, started) in [("acme/app", 3), ("acme/app", 5), ("nobody/claims", 3)] {
             let appState = AppState()
             addWorkSession(appState, agent: .claudeCode, prURL: prURL)
             let svc = service(appState)
             for round in 1...started {
                 svc.review.recordReviewRoundStarted(prURL: prURL, round: round, budgeted: false)
             }
-            let limits = config.reviewRoundLimits(forRepoSlug: slug)
+            let budget = config.reviewRoundBudget(forRepoSlug: slug)
             let backend = RecordingBudgetBackend()
-            #expect(!svc.automaticReviewHeld(prURL: prURL, labels: labels, limits: limits))
+            #expect(!svc.automaticReviewHeld(prURL: prURL, budget: budget))
             let opened = await svc.review.openReviewRound(
-                prURL: prURL, repoSlug: slug, labels: labels, origin: origin, limits: limits,
+                prURL: prURL, origin: origin, budget: budget,
                 backend: backend, retireStaleRound: {})
             #expect(opened?.round == started + 1)
             #expect(opened != nil && opened?.budget == nil)
@@ -479,14 +464,13 @@ struct ReviewRoundsTests {
         addWorkSession(appState, agent: .claudeCode, prURL: prURL)
         let svc = service(appState)
         for round in 1...4 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round, budgeted: false) }
-        let on = WorkspaceInfo(name: "Acme", reviewRoundBudgetEnabled: true).reviewRoundLimits
+        let on = WorkspaceInfo(name: "Acme", reviewRoundBudgetEnabled: true).effectiveReviewRoundBudget
         let backend = RecordingBudgetBackend()
         let opened = await svc.review.openReviewRound(
-            prURL: prURL, repoSlug: "acme/app", labels: [], origin: .requested, limits: on,
+            prURL: prURL, origin: .requested, budget: on,
             backend: backend, retireStaleRound: {})
         #expect(opened == nil)
-        #expect(backend.log.comments.count == 1)
-        #expect(backend.log.calls.contains("add crow:needs-human"))
+        #expect(backend.log.calls == ["comment"])
         withExtendedLifetime(svc) {}
     }
 
@@ -500,20 +484,20 @@ struct ReviewRoundsTests {
         for round in 1...3 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round) }
         let backend = RecordingBudgetBackend()
         await svc.review.announceReviewBudgetSpent(
-            prURL: prURL, repoSlug: "acme/app", started: 3, budget: 3, backend: backend)
-        #expect(svc.automaticReviewHeld(prURL: prURL, labels: [], limits: .default))
+            prURL: prURL, started: 3, budget: 3, backend: backend)
+        #expect(svc.automaticReviewHeld(prURL: prURL, budget: 3))
 
-        #expect(!svc.automaticReviewHeld(prURL: prURL, labels: [], limits: nil))
+        #expect(!svc.automaticReviewHeld(prURL: prURL, budget: nil))
         let opened = await svc.review.openReviewRound(
-            prURL: prURL, repoSlug: "acme/app", labels: [], origin: .requested, limits: nil,
+            prURL: prURL, origin: .requested, budget: nil,
             backend: backend, retireStaleRound: {})
         #expect(opened?.round == 4)
         #expect(backend.log.comments.count == 1)
         svc.review.recordReviewRoundStarted(prURL: prURL, round: 4, budgeted: false)
 
-        #expect(!svc.automaticReviewHeld(prURL: prURL, labels: [], limits: .default))
+        #expect(!svc.automaticReviewHeld(prURL: prURL, budget: 3))
         let refused = await svc.review.openReviewRound(
-            prURL: prURL, repoSlug: "acme/app", labels: [], origin: .requested, limits: .default,
+            prURL: prURL, origin: .requested, budget: 3,
             backend: backend, retireStaleRound: {})
         #expect(refused == nil)
         #expect(backend.log.comments.count == 2)
@@ -529,7 +513,7 @@ struct ReviewRoundsTests {
         addWorkSession(appState, agent: .claudeCode, prURL: prURL)
         let svc = service(appState)
         for round in 1...3 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round) }
-        #expect(svc.review.reviewRoundGate(prURL: prURL, labels: [], origin: .requested)
+        #expect(svc.review.reviewRoundGate(prURL: prURL, origin: .requested)
             == .spent(started: 3, budget: 3))
         withExtendedLifetime(svc) {}
     }
@@ -544,7 +528,7 @@ struct ReviewRoundsTests {
         let backend = RecordingBudgetBackend()
         var retired = 0
         let opened = await svc.review.openReviewRound(
-            prURL: prURL, repoSlug: "acme/app", labels: [], origin: .mcp, backend: backend,
+            prURL: prURL, origin: .mcp, backend: backend,
             retireStaleRound: { retired += 1 })
         #expect(opened == nil)
         #expect(retired == 0)
@@ -558,7 +542,7 @@ struct ReviewRoundsTests {
         addWorkSession(appState, agent: .claudeCode, prURL: prURL)
         let svc = service(appState)
         for round in 1...3 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round) }
-        #expect(svc.review.reviewRoundGate(prURL: prURL, labels: [], origin: .selfReview)
+        #expect(svc.review.reviewRoundGate(prURL: prURL, origin: .selfReview)
             == .spent(started: 3, budget: 3))
         withExtendedLifetime(svc) {}
     }
@@ -569,40 +553,40 @@ struct ReviewRoundsTests {
         addWorkSession(appState, agent: .claudeCode, prURL: prURL)
         let svc = service(appState)
         for round in 1...3 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round) }
-        #expect(svc.review.reviewRoundGate(prURL: prURL, labels: [], origin: .operator)
+        #expect(svc.review.reviewRoundGate(prURL: prURL, origin: .operator)
             == .start(round: 4, budget: 3))
         withExtendedLifetime(svc) {}
     }
 
     // MARK: - Saying the budget is spent
 
-    /// Past the budget crowd adds `crow:needs-human` and posts the "budget
-    /// spent" comment, once. It makes no status call (the backend has none),
-    /// so `crow/review` stays unset and the merge gate shut.
-    @Test func spentBudgetLabelsAndCommentsOnce() async {
+    /// Past the budget crowd posts the "budget spent" comment, once, and
+    /// nothing else: no label, and no status call (the backend has none), so
+    /// `crow/review` stays unset and the merge gate shut.
+    @Test func aSpentBudgetCommentsOnce() async {
         let appState = AppState()
         addWorkSession(appState, agent: .claudeCode, prURL: prURL)
         let svc = service(appState)
         for round in 1...3 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round) }
         let backend = RecordingBudgetBackend()
 
-        #expect(!svc.automaticReviewHeld(prURL: prURL, labels: []))
+        #expect(!svc.automaticReviewHeld(prURL: prURL))
         await svc.review.announceReviewBudgetSpent(
-            prURL: prURL, repoSlug: "acme/app", started: 3, budget: 3, backend: backend)
-        #expect(backend.log.calls == ["ensure acme/app crow:needs-human", "add crow:needs-human", "comment"])
+            prURL: prURL, started: 3, budget: 3, backend: backend)
+        #expect(backend.log.calls == ["comment"])
         #expect(backend.log.comments.first?.contains("**This is not an approval.**") == true)
         #expect(svc.review.reviewRoundLedger(forPRURL: prURL)?.started == 3)
         #expect(svc.review.reviewRoundLedger(forPRURL: prURL)?.spentNoticeBudget == 3)
 
         // The watcher now drops the PR without a fetch, and a second notice
         // for the same budget posts nothing.
-        #expect(svc.automaticReviewHeld(prURL: prURL, labels: []))
+        #expect(svc.automaticReviewHeld(prURL: prURL))
         await svc.review.announceReviewBudgetSpent(
-            prURL: prURL, repoSlug: "acme/app", started: 3, budget: 3, backend: backend)
-        #expect(backend.log.calls.count == 3)
+            prURL: prURL, started: 3, budget: 3, backend: backend)
+        #expect(backend.log.calls.count == 1)
 
-        // `crow:high-risk` raises the budget, so the PR is let through again.
-        #expect(!svc.automaticReviewHeld(prURL: prURL, labels: ["crow:high-risk"]))
+        // The workspace raises its budget, so the PR is let through again.
+        #expect(!svc.automaticReviewHeld(prURL: prURL, budget: 5))
         withExtendedLifetime(svc) {}
     }
 
@@ -620,42 +604,26 @@ struct ReviewRoundsTests {
         let interval = ReviewRoundBudget.noticeRetryInterval
 
         await svc.review.announceReviewBudgetSpent(
-            prURL: prURL, repoSlug: "acme/app", started: 3, budget: 3, backend: backend, now: start)
-        #expect(backend.log.calls == ["ensure acme/app crow:needs-human", "add crow:needs-human", "comment"])
+            prURL: prURL, started: 3, budget: 3, backend: backend, now: start)
+        #expect(backend.log.calls == ["comment"])
         #expect(svc.review.reviewRoundLedger(forPRURL: prURL)?.spentNoticeBudget == nil)
         // Held until the retry, and a kickoff meanwhile calls nothing.
-        #expect(svc.review.automaticReviewHeld(prURL: prURL, labels: [], now: start.addingTimeInterval(60)))
+        #expect(svc.review.automaticReviewHeld(prURL: prURL, now: start.addingTimeInterval(60)))
         await svc.review.announceReviewBudgetSpent(
-            prURL: prURL, repoSlug: "acme/app", started: 3, budget: 3, backend: backend,
+            prURL: prURL, started: 3, budget: 3, backend: backend,
             now: start.addingTimeInterval(60))
-        #expect(backend.log.calls.count == 3)
+        #expect(backend.log.calls.count == 1)
 
         // After the retry time the kickoff goes through and tries again.
         let later = start.addingTimeInterval(interval + 1)
-        #expect(!svc.review.automaticReviewHeld(prURL: prURL, labels: [], now: later))
+        #expect(!svc.review.automaticReviewHeld(prURL: prURL, now: later))
         backend.log.failComment = false
         await svc.review.announceReviewBudgetSpent(
-            prURL: prURL, repoSlug: "acme/app", started: 3, budget: 3, backend: backend, now: later)
-        #expect(backend.log.calls.count == 6)
+            prURL: prURL, started: 3, budget: 3, backend: backend, now: later)
+        #expect(backend.log.calls.count == 2)
         #expect(backend.log.comments.count == 1)
         #expect(svc.review.reviewRoundLedger(forPRURL: prURL)?.spentNoticeBudget == 3)
-        #expect(svc.review.automaticReviewHeld(prURL: prURL, labels: [], now: later))
-        withExtendedLifetime(svc) {}
-    }
-
-    /// A label Crow can't add (no triage rights on someone else's repo)
-    /// doesn't stop the comment, which doesn't claim the label.
-    @Test func aLabelThatCantBeAddedStillComments() async {
-        let appState = AppState()
-        let svc = service(appState)
-        for round in 1...3 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round) }
-        let backend = RecordingBudgetBackend()
-        backend.log.failLabel = true
-        await svc.review.announceReviewBudgetSpent(
-            prURL: prURL, repoSlug: "acme/app", started: 3, budget: 3, backend: backend)
-        #expect(backend.log.comments.count == 1)
-        #expect(backend.log.comments.first?.contains("could not label the PR") == true)
-        #expect(svc.review.reviewRoundLedger(forPRURL: prURL)?.spentNoticeBudget == 3)
+        #expect(svc.review.automaticReviewHeld(prURL: prURL, now: later))
         withExtendedLifetime(svc) {}
     }
 
@@ -666,7 +634,7 @@ struct ReviewRoundsTests {
         let svc = service(appState)
         for round in 1...3 { svc.review.recordReviewRoundStarted(prURL: prURL, round: round) }
         await svc.review.announceReviewBudgetSpent(
-            prURL: prURL, repoSlug: "acme/app", started: 3, budget: 3, backend: nil)
+            prURL: prURL, started: 3, budget: 3, backend: nil)
         #expect(svc.review.reviewRoundLedger(forPRURL: prURL)?.spentNoticeBudget == 3)
         withExtendedLifetime(svc) {}
     }
@@ -700,18 +668,5 @@ struct ReviewRoundsTests {
             reviewBlocking: ReviewSeverity.defaultBlocking, reviewInstructions: nil, inlineSkill: true,
             roundArguments: "--round 3/3", bundledSkill: "Review PR $ARGUMENTS now.")
         #expect(brief.contains("Review PR \(prURL) --round 3/3 now."))
-    }
-
-    // MARK: - Self-review candidates carry labels
-
-    @Test func selfReviewCandidatesCarryTheirLabels() {
-        let pr = PRRecord(
-            number: 9, url: prURL, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",
-            reviewDecision: "", isDraft: false, headRefName: "feature/fix", headRefOid: "abc123",
-            baseRefName: "main", repoNameWithOwner: "acme/app",
-            labels: [LabelInfo(name: "crow:high-risk", color: nil)])
-        let candidates = SelfReviewKickoff.candidates(
-            viewerPRs: [pr], workSessionPRURLs: [prURL], selfReviews: { _ in true })
-        #expect(candidates.first?.labels == ["crow:high-risk"])
     }
 }

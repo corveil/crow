@@ -622,7 +622,7 @@ public struct GitHubCodeBackend: CodeBackend {
     public func fetchPRMetadata(prURL: String) async throws -> PRMetadata {
         let output = try await shellRunner.run(
             "gh", "pr", "view", prURL,
-            "--json", "title,headRefName,headRefOid,baseRefName,number,author,labels,additions,deletions"
+            "--json", "title,headRefName,headRefOid,baseRefName,number,author,additions,deletions"
         )
         guard let metadata = Self.parsePRMetadata(output) else {
             throw ProviderError.commandFailed("fetchPRMetadata: failed to parse `gh pr view` output")
@@ -630,16 +630,14 @@ public struct GitHubCodeBackend: CodeBackend {
         return metadata
     }
 
-    /// Parse `gh pr view --json title,headRefName,headRefOid,baseRefName,number,author,labels,additions,deletions`.
-    /// `labels` is an array of `{name, …}` objects; a missing one reads as no
-    /// labels, and a missing `additions` or `deletions` as an unknown diff
-    /// size (crow#1816).
+    /// Parse `gh pr view --json title,headRefName,headRefOid,baseRefName,number,author,additions,deletions`.
+    /// A missing `additions` or `deletions` reads as an unknown diff size
+    /// (crow#1816).
     static func parsePRMetadata(_ output: String) -> PRMetadata? {
         guard let data = output.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
-        let labels = ((json["labels"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
         return PRMetadata(
             title: (json["title"] as? String) ?? "",
             number: (json["number"] as? Int) ?? 0,
@@ -647,7 +645,6 @@ public struct GitHubCodeBackend: CodeBackend {
             headRefOid: (json["headRefOid"] as? String) ?? "",
             baseRefName: (json["baseRefName"] as? String) ?? "",
             author: ((json["author"] as? [String: Any])?["login"] as? String) ?? "",
-            labels: labels,
             additions: json["additions"] as? Int,
             deletions: json["deletions"] as? Int
         )
@@ -655,31 +652,10 @@ public struct GitHubCodeBackend: CodeBackend {
 
     // MARK: - Review round budget (crow#1816)
 
-    public func ensureLabel(repo: String, name: String, color: String, description: String) async throws {
-        do {
-            _ = try await shellRunner.run(
-                "gh", "label", "create", name,
-                "--repo", repo,
-                "--color", color,
-                "--description", description
-            )
-        } catch ShellRunnerError.nonZeroExit(_, let output) where output.localizedCaseInsensitiveContains("already exists") {
-            return
-        }
-    }
-
-    public func addLabel(prURL: String, name: String) async throws {
-        // Direct argv from a temp directory, like `addReviewingLabel`: the
-        // review clone is untrusted PR code, and the daemon never labels from it.
-        _ = try await shellRunner.run(
-            args: ["gh", "pr", "edit", prURL, "--add-label", name],
-            env: [:],
-            cwd: NSTemporaryDirectory()
-        )
-    }
-
     public func commentOnPR(prURL: String, body: String) async throws {
         // Direct argv, never a shell: the body goes to `gh` as one argument.
+        // From a temp directory, like `addReviewingLabel`: the review clone is
+        // untrusted PR code, and the daemon never comments from it.
         _ = try await shellRunner.run(
             args: ["gh", "pr", "comment", prURL, "--body", body],
             env: [:],
@@ -689,7 +665,8 @@ public struct GitHubCodeBackend: CodeBackend {
 
     // MARK: - Session merge modes (crow#1817)
 
-    /// `gh pr edit --remove-label`, direct argv from `$TMPDIR` like `addLabel`.
+    /// `gh pr edit --remove-label`, direct argv from `$TMPDIR` like
+    /// `addReviewingLabel`.
     /// Removing a label the PR doesn't carry is already a no-op on GitHub; the
     /// one failure that also means "nothing to remove" is gh's label lookup,
     /// `'<name>' not found`, when the repo has no such label at all. Every
