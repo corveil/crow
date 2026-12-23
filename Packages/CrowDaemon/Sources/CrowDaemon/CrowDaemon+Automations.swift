@@ -332,7 +332,7 @@ extension CrowDaemon {
                 send: { terminal, text in TerminalRouter.send(terminal, text: text) },
                 paneCommands: { TerminalRouter.paneCurrentCommands() },
                 createManager: { name, prompt, workspaceID in
-                    sessionService.createManagerSession(
+                    await sessionService.createManagerSessionOnTheDefaultRuntime(
                         name: name, cwd: devRoot, initialPrompt: prompt, workspaceID: workspaceID)
                 },
                 // An SDK Manager takes each line as a queued turn, held until

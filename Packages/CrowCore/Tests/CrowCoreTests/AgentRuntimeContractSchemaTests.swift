@@ -131,7 +131,8 @@ extension AgentRuntimeContractTests {
             offeredDecisions: [.accept, .decline], questions: [question], decision: .accept,
             feedback: "f", answers: ["q1": ["Yes"]]
         )
-        let rateLimit = AgentRuntimeRateLimit(window: "five_hour", status: .warning, usedPercent: 80, resetsAt: at)
+        let rateLimit = AgentRuntimeRateLimit(
+            window: "five_hour", status: .warning, usedPercent: 80, resetsAt: at, observedAt: at)
         let context = AgentRuntimeContextUsage(usedTokens: 100, windowTokens: 200)
         let notice = AgentRuntimeNotice(
             level: .warning, code: "api_retry", text: "Retrying.", turnID: turn, data: .object(["attempt": .number(2)])

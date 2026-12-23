@@ -1116,7 +1116,17 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         guard let o = value.objectValue, let window = o["window"]?.stringValue, !window.isEmpty else { return nil }
         let status = o["status"]?.stringValue.map { AgentRateLimitStatus(rawValue: $0) } ?? .unknown("")
         let used = o["used_percent"]?.doubleValue ?? o["used_percent"]?.intValue.map(Double.init)
-        return AgentRuntimeRateLimit(window: window, status: status, usedPercent: used, resetsAt: o["resets_at"]?.stringValue)
+        return AgentRuntimeRateLimit(
+            window: window, status: status, usedPercent: used, resetsAt: o["resets_at"]?.stringValue,
+            observedAt: o["observed_at"]?.stringValue)
+    }
+
+    /// A rate limit's `observed_at`, as the runner writes it
+    /// (`toISOString()`, with milliseconds), or without them.
+    static func parseObservedAt(_ text: String) -> Date? {
+        let withFraction = ISO8601DateFormatter()
+        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return withFraction.date(from: text) ?? ISO8601DateFormatter().date(from: text)
     }
 
     /// Why a runner that sent `welcome` can't start `harness`, nil when it
@@ -1568,9 +1578,15 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             // Nothing rejected any more: the limit has lifted.
             let limits = payload["rate_limits"]?.arrayValue ?? []
             // A Codex session's windows are its account's (crow#1875): the
-            // host's runtime status shows the newest of each.
+            // host's runtime status shows the newest of each. Each is dated
+            // when Codex reported it, not when this update came: the runner
+            // re-sends every window it has seen, and a re-sent one must not
+            // replace a newer reading from the probe or another session.
             if slot.record.codexVersion != nil, let codexUsage, !limits.isEmpty {
-                codexUsage.record(limits.compactMap(Self.rateLimit), at: now())
+                let received = now()
+                for limit in limits.compactMap(Self.rateLimit) {
+                    codexUsage.record([limit], at: limit.observedAt.flatMap(Self.parseObservedAt) ?? received)
+                }
             }
             if slot.usageLimit != nil,
                !limits.contains(where: { $0.objectValue?["status"]?.stringValue == "rejected" }) {

@@ -424,6 +424,32 @@ test('resending a native event upserts the same row', () => {
   assertValid(events);
 });
 
+test('a re-sent usage window keeps the time Codex reported it', () => {
+  // Codex's update is sparse: the second names only the 5-hour window, and the
+  // runner re-sends the weekly one it already had. crowd keeps the newest
+  // reading of each window across sessions, so the weekly one must not look new.
+  const { t, clock, events } = translatorFixture();
+  t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.171.0' });
+  const window = (used, mins) => ({ usedPercent: used, windowDurationMins: mins, resetsAt: 1798000000 });
+  note(t, 'account/rateLimits/updated', { rateLimits: { limitId: 'codex', primary: window(10, 300), secondary: window(20, 10080) } });
+  clock.advance(1000);
+  const first = events.filter((e) => e.type === 'usage.updated').at(-1).payload.rate_limits;
+  const firstAt = Object.fromEntries(first.map((l) => [l.window, l.observed_at]));
+  assert.equal(firstAt.five_hour, '2026-12-20T16:00:00.000Z');
+  assert.equal(firstAt.seven_day, '2026-12-20T16:00:00.000Z');
+
+  clock.advance(60_000);
+  note(t, 'account/rateLimits/updated', { rateLimits: { limitId: 'codex', primary: window(15, 300) } });
+  clock.advance(1000);
+  const second = events.filter((e) => e.type === 'usage.updated').at(-1).payload.rate_limits;
+  const byWindow = Object.fromEntries(second.map((l) => [l.window, l]));
+  assert.equal(byWindow.five_hour.used_percent, 15);
+  assert.equal(byWindow.five_hour.observed_at, '2026-12-20T16:01:01.000Z', 'the new reading is dated now');
+  assert.equal(byWindow.seven_day.used_percent, 20);
+  assert.equal(byWindow.seven_day.observed_at, firstAt.seven_day, 'the re-sent window keeps its first time');
+  assertValid(events);
+});
+
 test('a subagent is one task call, from a spawnAgent call or its started activity', () => {
   const { t, events } = translatorFixture();
   t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.171.0' });

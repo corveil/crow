@@ -26,11 +26,14 @@ public enum ScratchManagerOpen {
     /// Spawning and typing, injected. Production passes the daemon's
     /// `SessionService` and tmux paths; tests pass stubs, so nothing spawns.
     public struct Effects: Sendable {
-        /// Create a Manager that takes `brief` as argv on first launch
-        /// (`SessionService.createManagerSession`). Returns its id.
+        /// Create a Manager that takes `brief` as argv on first launch, on the
+        /// Manager default runtime
+        /// (`SessionService.createManagerSessionOnTheDefaultRuntime`, which
+        /// waits for crowd's first host check where that decides it,
+        /// crow#1875). Returns its id.
         public var createManager: @MainActor @Sendable (
             _ name: String, _ agentKind: AgentKind?, _ brief: String, _ workspaceID: UUID?
-        ) -> UUID
+        ) async -> UUID
         /// The Manager's first terminal, waiting briefly for it; nil if it
         /// never appears.
         public var managerTerminal: @Sendable (UUID) async -> SessionTerminal?
@@ -45,7 +48,7 @@ public enum ScratchManagerOpen {
         public var runtimeSeeded: @Sendable (UUID) async -> Bool?
 
         public init(
-            createManager: @escaping @MainActor @Sendable (String, AgentKind?, String, UUID?) -> UUID,
+            createManager: @escaping @MainActor @Sendable (String, AgentKind?, String, UUID?) async -> UUID,
             managerTerminal: @escaping @Sendable (UUID) async -> SessionTerminal?,
             sendLine: @escaping @Sendable (UUID, String) async -> Bool,
             runtimeSeeded: @escaping @Sendable (UUID) async -> Bool? = { _ in nil }
@@ -172,14 +175,11 @@ public enum ScratchManagerOpen {
         // sees the in-flight window. Explore does not stamp.
         if rejectIfTicketed { stampTicketRequest(&item, repo: repo) }
 
-        let (sessionID, name) = await MainActor.run { () -> (UUID, String) in
-            // Name the session after the item at create time. A follow-up
-            // `renameSession` would paste `/rename` into the pane before the
-            // agent TUI owns stdin and offset/eat the explore brief (CROW-1237).
-            let display = TodoRPC.managerName(from: item.text)
-            let id = effects.createManager(display, launch.agentKind, brief, launch.workspace?.id)
-            return (id, display)
-        }
+        // Name the session after the item at create time. A follow-up
+        // `renameSession` would paste `/rename` into the pane before the
+        // agent TUI owns stdin and offset/eat the explore brief (CROW-1237).
+        let name = TodoRPC.managerName(from: item.text)
+        let sessionID = await effects.createManager(name, launch.agentKind, brief, launch.workspace?.id)
 
         // `createManagerSession` wrote the brief file and launches the agent
         // with it as argv. Do not paste anything afterwards: a second, offset

@@ -3700,6 +3700,47 @@ struct AgentRuntimeSupervisorTests {
         #expect(readings.first?.limit.resetsAt == "2026-12-22T18:00:00Z")
     }
 
+    @Test("a window a Codex session re-sends keeps the time Codex reported it, so it can't replace a newer reading")
+    func codexUsageKeepsTheNewestReadingAcrossSessions() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["codex"] }
+        let ledger = CodexUsageLedger()
+        let a = f.sessions.add(agent: .codex)
+        let b = f.sessions.add(agent: .codex)
+        let supervisor = codexSupervisor(f, codexUsage: ledger)
+        _ = try await supervisor.start(session: a.id)
+        _ = try await supervisor.start(session: b.id)
+        let runners = f.world.read { $0.runners }
+        #expect(runners.count == 2)
+
+        func window(_ name: String, _ used: Int, at: String) -> JSONValue {
+            .object([
+                "window": .string(name), "status": .string("allowed"), "used_percent": .int(used),
+                "resets_at": .string("2026-12-29T18:00:00Z"), "observed_at": .string(at),
+            ])
+        }
+        func weekly() -> Double? { ledger.snapshot().first { $0.limit.window == "seven_day" }?.limit.usedPercent }
+        // A reads the week at 20%; then B, later, at 60%.
+        runners[0].emit(f.event("usage.updated", ["rate_limits": .array([window("seven_day", 20, at: "2026-12-22T03:00:00.000Z")])]))
+        #expect(await Self.eventually { weekly() == 20 })
+        runners[1].emit(f.event("usage.updated", ["rate_limits": .array([window("seven_day", 60, at: "2026-12-22T03:05:00.000Z")])]))
+        #expect(await Self.eventually { weekly() == 60 })
+        // A's next update has a new 5-hour reading and re-sends its old week.
+        runners[0].emit(f.event("usage.updated", [
+            "rate_limits": .array([
+                window("five_hour", 30, at: "2026-12-22T03:10:00.000Z"), window("seven_day", 20, at: "2026-12-22T03:00:00.000Z"),
+            ]),
+        ]))
+        #expect(await Self.eventually { ledger.snapshot().count == 2 })
+        #expect(weekly() == 60, "the newer reading stays")
+        let observed = ledger.snapshot().map(\.observedAt)
+        #expect(observed == [
+            AgentRuntimeSupervisor.parseObservedAt("2026-12-22T03:10:00.000Z"),
+            AgentRuntimeSupervisor.parseObservedAt("2026-12-22T03:05:00.000Z"),
+        ].compactMap { $0 })
+    }
+
     @Test("set_options checks a mode and effort against the session's harness")
     func codexSetOptionsChecksTheHarness() async throws {
         let f = try Fixture()

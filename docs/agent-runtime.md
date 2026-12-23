@@ -87,7 +87,7 @@ While the SDK runtime is on, **Settings → Integrations → Claude Code** lists
 
 - Crow asks Codex itself: the host check starts a `codex app-server` of its own and reads `account/read`, and for a ChatGPT sign-in its 5-hour and weekly usage. It never reads Codex's credential files (`$CODEX_HOME/auth.json`), never names the account's email, and never signs Codex in.
 - `crow agents runtime-status` shows it as `codex_account` (`signed_in`, `signed_out` or `not_required` for a provider with its own API key), and **Settings → Integrations → Codex** and the host check show it too. Signed out, they say to run `codex login` in a terminal on the machine that runs `crowd`, then **Recheck**.
-- Codex's usage shows beside Claude's: the newest 5-hour and weekly reading, from the check and from each Codex session's rate-limit updates.
+- Codex's usage shows beside Claude's: the newest 5-hour and weekly reading, from the check and from each Codex session's rate-limit updates. Each window is dated when Codex reported it, so a session that re-sends an old window doesn't replace a newer one.
 
 ## Claude in Chrome
 

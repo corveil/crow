@@ -117,7 +117,9 @@ public final class CodexUsageLedger: @unchecked Sendable {
     public init() {}
 
     /// Record `limits`, seen at `at`. A window already read later keeps its
-    /// reading (a late event never rolls one back).
+    /// reading (a late event never rolls one back). A session's update dates
+    /// each window by its `observed_at`, when Codex reported it: a runner
+    /// re-sends every window it has seen, and a re-sent one isn't newer.
     public func record(_ limits: [AgentRuntimeRateLimit], at: Date) {
         lock.lock()
         defer { lock.unlock() }

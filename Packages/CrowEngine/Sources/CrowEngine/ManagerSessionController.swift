@@ -1254,6 +1254,25 @@ extension SessionService {
     public func sdkHostForNewManager(agentKind: AgentKind) async -> AgentRuntimeStatus? {
         await manager.sdkHostForNewManager(agentKind: agentKind)
     }
+
+    /// ``createManagerSession(name:cwd:agentKind:initialPrompt:workspaceID:runtime:sessionID:parentSessionID:sdkHost:)``
+    /// for a caller that leaves the runtime to the Manager default: Explore
+    /// and Ticket on a to-do, a `crow:auto` Manager, a failed dispatch's
+    /// Manager. It waits for crowd's first host check where that decides the
+    /// runtime (``sdkHostForNewManager(agentKind:)``), then creates the
+    /// Manager with the answer (crow#1875 review round 5). Every crowd caller
+    /// passes `runtime:` or `sdkHost:`, or comes through here
+    /// (`ManagerCreationHostCheckTests` scans for it).
+    @discardableResult
+    public func createManagerSessionOnTheDefaultRuntime(
+        name: String, cwd: String, agentKind override: AgentKind? = nil,
+        initialPrompt: String? = nil, workspaceID: UUID? = nil, parentSessionID: UUID? = nil
+    ) async -> UUID {
+        let host = await sdkHostForNewManager(agentKind: resolvedManagerAgentKind(override))
+        return createManagerSession(
+            name: name, cwd: cwd, agentKind: override, initialPrompt: initialPrompt, workspaceID: workspaceID,
+            parentSessionID: parentSessionID, sdkHost: host)
+    }
     public func restartManager(devRoot: String) { manager.restartManager(devRoot: devRoot) }
     func armManagerExitMonitor() { manager.armManagerExitMonitor() }
 

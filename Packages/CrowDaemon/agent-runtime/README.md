@@ -176,7 +176,7 @@ It runs one isolated `query()`: `persistSession: false`, user / project / local 
 {"type":"codex_account","ok":true,"codex_version":"0.171.0","state":"signed_in"|"signed_out"|"not_required","method":"chatgpt"|"apiKey"|null,"plan_type":…,"requires_openai_auth":…,"usage":{"rate_limits":[…],"rate_limits_available":true}|null,"problem":null}
 ```
 
-`ok: false` names why in `problem` (a Codex below the floor, one that doesn't start or answer; the probe stops itself at 12 s, inside crowd's 15 s wait). It never reads `$CODEX_HOME/auth.json` or any other credential file, writes nothing, never names the account's email, and never starts `account/login/start`: signed out, the operator runs `codex login`. crowd keeps the newest 5-hour and weekly reading from it and from each Codex session's rate-limit updates (`CodexUsageLedger`).
+`ok: false` names why in `problem` (a Codex below the floor, one that doesn't start or answer; the probe stops itself at 12 s, inside crowd's 15 s wait). It never reads `$CODEX_HOME/auth.json` or any other credential file, writes nothing, never names the account's email, and never starts `account/login/start`: signed out, the operator runs `codex login`. crowd keeps the newest 5-hour and weekly reading from it and from each Codex session's rate-limit updates (`CodexUsageLedger`). A Codex session's `usage.updated` dates each window with `observed_at`, when Codex reported it: Codex's update is sparse and the runner re-sends every window it has seen, so a re-sent window keeps its first time and can't replace a newer reading from the check or another session.
 
 ## Build
 

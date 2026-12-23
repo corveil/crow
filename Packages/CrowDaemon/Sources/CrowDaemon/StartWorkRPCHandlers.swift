@@ -87,10 +87,15 @@ func makeLiveDispatcher(
         config: { ConfigStore.loadConfig(devRoot: devRoot) },
         createManager: { base, prompt, workspaceID in
             guard let sessionService else { return nil }
+            // Where the Manager default decides it, wait for crowd's first
+            // host check first (crow#1875); the name is picked after, so it
+            // can't collide with a Manager made meanwhile.
+            let host = await sessionService.sdkHostForNewManager(
+                agentKind: await MainActor.run { appState.agentKind(for: .manager) })
             return await MainActor.run {
                 let name = DispatchFallback.uniqueName(base, existing: Set(appState.sessions.map(\.name)))
                 let id = sessionService.createManagerSession(
-                    name: name, cwd: devRoot, initialPrompt: prompt, workspaceID: workspaceID)
+                    name: name, cwd: devRoot, initialPrompt: prompt, workspaceID: workspaceID, sdkHost: host)
                 return DispatchFallbackManager(id: id, name: name)
             }
         },

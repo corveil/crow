@@ -165,6 +165,30 @@ struct ManagerSDKRuntimeTests {
         func bump() { lock.withLock { n += 1 } }
     }
 
+    /// crow#1875 review round 5: the creation every other default caller uses
+    /// (Explore and Ticket on a to-do, a `crow:auto` Manager, a failed
+    /// dispatch's Manager) waits the same way, and only where it decides.
+    @Test func aManagerOnTheDefaultRuntimeWaitsForTheFirstHostCheck() async throws {
+        let f = fixture()
+        defer { cleanUp(f) }
+        let checks = Checks()
+        let ready = Self.codexHost()
+        f.service.sdkHostCheck = { checks.bump(); return ready }
+
+        f.appState.agentsByKind = [SessionKind.manager.rawValue: .claudeCode]
+        let claude = await f.service.createManagerSessionOnTheDefaultRuntime(
+            name: "explore", cwd: f.devRoot, initialPrompt: "Explore it.")
+        #expect(f.session(claude)?.agentRuntime == .sdk && checks.count == 0, "Claude Code never waits")
+
+        f.appState.agentsByKind = [SessionKind.manager.rawValue: .codex]
+        let codex = await f.service.createManagerSessionOnTheDefaultRuntime(
+            name: "auto-dispatch", cwd: f.devRoot, initialPrompt: "Work on it.")
+        #expect(f.session(codex)?.agentKind == .codex && f.session(codex)?.agentRuntime == .sdk)
+        #expect(checks.count == 1)
+        _ = await f.service.awaitManagerLaunch(sessionID: claude)
+        _ = await f.service.awaitManagerLaunch(sessionID: codex)
+    }
+
     /// crow#1875 review round 3: a Codex Manager made by default before
     /// crowd's first host check has answered waits for that check. Otherwise
     /// "not checked yet" would read as "can't start", and the Manager would get

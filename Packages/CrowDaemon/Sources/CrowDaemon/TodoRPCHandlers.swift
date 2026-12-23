@@ -207,7 +207,7 @@ private func openScratchManager(
     let effects = sessionService.map { service in
         ScratchManagerOpen.Effects(
             createManager: { name, agentKind, brief, workspaceID in
-                service.createManagerSession(
+                await service.createManagerSessionOnTheDefaultRuntime(
                     name: name, cwd: devRoot, agentKind: agentKind,
                     initialPrompt: brief, workspaceID: workspaceID,
                     parentSessionID: SessionLineage.parent(
