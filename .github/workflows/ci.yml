@@ -158,6 +158,12 @@ jobs:
       - name: setup.sh worktree-path placement (CROW-1396)
         run: bash skills/crow-workspace/setup_worktree_path_test.sh
 
+      # Both copies: release builds scaffold setup.sh from the Resources/ twin.
+      - name: setup.sh one fetch per clone, one retry (crow#1934)
+        run: |
+          bash skills/crow-workspace/setup_fetch_test.sh
+          SETUP_SH="$PWD/Resources/crow-workspace-setup.sh.template" bash skills/crow-workspace/setup_fetch_test.sh
+
       - name: crow-cascade-epic wave planner / merge-gate watcher (CROW-1312)
         run: bash skills/crow-cascade-epic/cascade_test.sh
 

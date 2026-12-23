@@ -244,7 +244,7 @@ Common errors:
 |-------|-------------|-------------|
 | `git_worktree_add` | Branch already exists | Use a different slug or delete the conflicting branch |
 | `new_session` | Crow app not running | Ask user to start Crow |
-| `git_fetch` | Network issue or bad repo path | Check repo path and network |
+| `git_fetch` | Network issue or bad repo path (parallel setups in one clone take turns, and a failed fetch was already retried once) | Read git's own error in `message` |
 
 ## crow CLI Reference
 
