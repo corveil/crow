@@ -421,8 +421,10 @@ pinned to it, with the workspace, the repo as `owner/repo` (read from the
 `spawn-child` (above). There is no session to wait for here, so the draft's
 row goes once crowd answers, and a toast names the machine and the run for
 `crow dispatch-status`. That machine refuses the run unless the
-`threads.children` trial and the SDK runtime for work sessions are on there
-and the repo is tracked by its workspace, none of which it advertises, so a
+`threads.children` trial and the SDK runtime for work sessions are on there,
+the repo is tracked by its workspace, and that workspace's folder holds a
+clone of it (the `ticketless` and `repo` refusals above), none of which it
+advertises, so a
 pick by hand warns of it, and Automatic keeps a ticketless session on this
 machine (`ticketless sessions not confirmed` on the others,
 `ticketless_unconfirmed` in `machines-list`), without asking the gateway.

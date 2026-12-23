@@ -217,6 +217,44 @@ final class MachineHostPicker: @unchecked Sendable {
         return .applicationError("\(d.baseURL) answered \(text)")
     }
 
+    /// Queues a run on `d` (`create-manager --host`, `spawn-child --host`) and
+    /// returns Corveil's answer, its `run_id` among it. When the answer is
+    /// lost (no answer to a request that left this machine, or a 502 or 504
+    /// from a proxy in front of Corveil), Corveil may have queued the run, and
+    /// a second try would queue another: that throws `outcomeUnknown`, its
+    /// text ending `", so " + mayBeQueued`. `record` gets each outcome:
+    /// `failed` with its error (a lost answer too, since the trial's shares
+    /// count only picks known to have landed), or `queued` with the run id.
+    func enqueue(
+        _ body: CorveilDispatchAPI.EnqueueBody, on d: Destination, mayBeQueued: String,
+        record: (_ outcome: String, _ error: String?, _ runID: String?) -> Void
+    ) async throws -> [String: JSONValue] {
+        let reply: CorveilReply
+        do {
+            reply = try await perform(CorveilDispatchAPI.enqueue(baseURL: d.baseURL, apiKey: d.apiKey, body: body), d)
+        } catch let lost as Unanswered where lost.mayHaveArrived {
+            let text = "Crow didn't hear back from \(lost.baseURL) (\(lost.reason)), so " + mayBeQueued
+            record("failed", text, nil)
+            throw DaemonRPCError.outcomeUnknown(text)
+        } catch {
+            record("failed", error.localizedDescription, nil)
+            throw error
+        }
+        guard reply.ok else {
+            let error = corveilError(reply, d)
+            if Self.mayHaveArrived(reply) {
+                let text = "\(error.localizedDescription), so " + mayBeQueued
+                record("failed", text, nil)
+                throw DaemonRPCError.outcomeUnknown(text)
+            }
+            record("failed", error.localizedDescription, nil)
+            throw error
+        }
+        let out = (try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any]).map(dispatchJSONObject) ?? [:]
+        record("queued", nil, out["run_id"]?.stringValue)
+        return out
+    }
+
     /// The owner's machines on one destination.
     func machines(_ d: Destination) async throws -> [[String: Any]] {
         let reply = try await perform(CorveilDispatchAPI.machines(baseURL: d.baseURL, apiKey: d.apiKey), d)
@@ -806,37 +844,12 @@ func makeCreateManagerHostRoute(
             let body = CorveilDispatchAPI.EnqueueBody(
                 workspace: tag.workspaceName, mode: MachineDispatchMode.manager.rawValue, prompt: sendable,
                 agent: agent, target: chosen.machineUID)
-            let reply: CorveilReply
-            do {
-                reply = try await picker.perform(
-                    CorveilDispatchAPI.enqueue(baseURL: d.baseURL, apiKey: d.apiKey, body: body), d)
-            } catch let lost as MachineHostPicker.Unanswered where lost.mayHaveArrived {
-                // Corveil may have queued it, its answer lost: a second Create
-                // would queue another. The log counts it as failed, since the
-                // trial's shares count only picks known to have landed.
-                let text = "Crow didn't hear back from \(lost.baseURL) (\(lost.reason)), so the Manager may still be "
-                    + "queued for \(chosen.label): check \(chosen.label)'s sidebar before you create another"
-                record("failed", error: text)
-                throw DaemonRPCError.outcomeUnknown(text)
-            } catch {
-                record("failed", error: error.localizedDescription)
-                throw error
-            }
-            guard reply.ok else {
-                let error = picker.corveilError(reply, d)
-                if MachineHostPicker.mayHaveArrived(reply) {
-                    let text = "\(error.localizedDescription), so the Manager may still be queued for \(chosen.label): "
-                        + "check \(chosen.label)'s sidebar before you create another"
-                    record("failed", error: text)
-                    throw DaemonRPCError.outcomeUnknown(text)
-                }
-                record("failed", error: error.localizedDescription)
-                throw error
-            }
-            var out = (try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any])
-                .map(dispatchJSONObject) ?? [:]
+            var out = try await picker.enqueue(
+                body, on: d,
+                mayBeQueued: "the Manager may still be queued for \(chosen.label): check \(chosen.label)'s sidebar "
+                    + "before you create another",
+                record: { record($0, error: $1, runID: $2) })
             let runID = out["run_id"]?.stringValue
-            record("queued", runID: runID)
             CrowLog.info("[dispatch] queued run \(runID ?? "?") for \(chosen.machineUID): manager in workspace "
                 + "\(tag.workspaceName) (picked \(resolution.automatic ? "automatically" : "by hand"))")
             out["dispatched"] = .bool(true)
@@ -870,8 +883,9 @@ func makeCreateManagerHostRoute(
 /// prompt, which it starts with its own `spawn-child` (`DispatchPlan`).
 ///
 /// The receiving machine refuses such a run unless the `threads.children`
-/// trial and the SDK runtime for work sessions are on there and the repo is
-/// tracked by the workspace there, and it advertises none of them. So
+/// trial and the SDK runtime for work sessions are on there, the repo is
+/// tracked by the workspace there, and its folder there holds a clone of it
+/// (`MachineDispatchPolicy.ticketlessRepo`), and it advertises none of them. So
 /// Automatic keeps a ticketless session on this machine (it asks the gateway
 /// nothing), and a machine picked by hand gets it with a warning saying what
 /// it needs (`MachinePickRequest.ticketless`).
@@ -1023,36 +1037,12 @@ func makeSpawnChildHostRoute(
             let body = CorveilDispatchAPI.EnqueueBody(
                 workspace: workspace.name, mode: MachineDispatchMode.work.rawValue, prompt: sendable, repo: slug,
                 target: chosen.machineUID)
-            let mayBeQueued = "the session may still be queued for \(chosen.label): check \(chosen.label)'s sidebar "
-                + "before you start it again"
-            let reply: CorveilReply
-            do {
-                reply = try await picker.perform(
-                    CorveilDispatchAPI.enqueue(baseURL: d.baseURL, apiKey: d.apiKey, body: body), d)
-            } catch let lost as MachineHostPicker.Unanswered where lost.mayHaveArrived {
-                // Corveil may have queued it, its answer lost: a second Start
-                // would queue another.
-                let text = "Crow didn't hear back from \(lost.baseURL) (\(lost.reason)), so " + mayBeQueued
-                record("failed", error: text)
-                throw DaemonRPCError.outcomeUnknown(text)
-            } catch {
-                record("failed", error: error.localizedDescription)
-                throw error
-            }
-            guard reply.ok else {
-                let error = picker.corveilError(reply, d)
-                if MachineHostPicker.mayHaveArrived(reply) {
-                    let text = "\(error.localizedDescription), so " + mayBeQueued
-                    record("failed", error: text)
-                    throw DaemonRPCError.outcomeUnknown(text)
-                }
-                record("failed", error: error.localizedDescription)
-                throw error
-            }
-            var out = (try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any])
-                .map(dispatchJSONObject) ?? [:]
+            var out = try await picker.enqueue(
+                body, on: d,
+                mayBeQueued: "the session may still be queued for \(chosen.label): check \(chosen.label)'s sidebar "
+                    + "before you start it again",
+                record: { record($0, error: $1, runID: $2) })
             let runID = out["run_id"]?.stringValue
-            record("queued", runID: runID)
             CrowLog.info("[dispatch] queued run \(runID ?? "?") for \(chosen.machineUID): ticketless work on \(slug) "
                 + "in workspace \(workspace.name) (picked by hand)")
             out["dispatched"] = .bool(true)
@@ -1063,8 +1053,9 @@ func makeSpawnChildHostRoute(
             // Only by hand gets here, so each is a check it can't see.
             var warnings = [
                 "\(chosen.label) starts it only with the threads.children trial and the SDK runtime for work "
-                    + "sessions on there, and \(slug) tracked by workspace \(workspace.name): Crow can't see those "
-                    + "from here, so if one is missing the run is refused there",
+                    + "sessions on there, \(slug) tracked by workspace \(workspace.name), and a clone of it in that "
+                    + "workspace's folder there: Crow can't see those from here, so if one is missing the run is "
+                    + "refused there",
             ]
             if resolution.chosen.dispatchUnconfirmed {
                 warnings.append("Corveil doesn't say whether \(chosen.label) takes dispatch: if machines.dispatch "

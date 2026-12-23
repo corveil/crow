@@ -228,8 +228,8 @@ function machineHostField(context, cfg) {
       }
     } else if (remote(o) && c.ticketless) {
       text += o.label + ' gets it through Corveil dispatch and starts it on a branch of its own. It needs the '
-        + 'threads.children trial, the SDK runtime for work sessions and the repo tracked by this workspace '
-        + 'there, which Crow can’t see from here.';
+        + 'threads.children trial, the SDK runtime for work sessions, the repo tracked by this workspace '
+        + 'and a clone of it in the workspace’s folder there, which Crow can’t see from here.';
       if (o.machine && o.machine.dispatch_confirmed === false) {
         text += ' Corveil doesn’t say whether it takes dispatch: if it’s off there, nothing starts.';
       }

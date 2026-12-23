@@ -53,8 +53,9 @@ public struct SpawnChild: ParsableCommand {
         as given) and the task as its prompt, which it starts with its own \
         spawn-child; the output is the run (run_id, dispatched, host), and \
         crow dispatch-status <run_id> follows it. That machine needs the \
-        threads.children trial and the SDK runtime on for work sessions, and \
-        the repo tracked by the workspace, which Crow can't see from here, so \
+        threads.children trial and the SDK runtime on for work sessions, the \
+        repo tracked by the workspace, and a clone of it in the workspace's \
+        folder, which Crow can't see from here, so \
         auto keeps the session on this machine. Every pick goes to the pick \
         log (crow machines picks).
 

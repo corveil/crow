@@ -233,6 +233,7 @@ async function openDraft() {
     check('Mini\'s note says what it needs there',
       hostNote().textContent.startsWith('Mini gets it through Corveil dispatch and starts it on a branch of its own. '
         + 'It needs the threads.children trial')
+      && hostNote().textContent.includes('a clone of it in the workspace’s folder there')
       && hostNote().textContent.includes('Corveil doesn’t say whether it takes dispatch'));
   }
 
@@ -256,8 +257,9 @@ async function openDraft() {
       run_id: 'r1', status: 'queued', dispatched: true, base_url: 'https://corveil.example', workspace_name: 'Corveil',
       repo: 'acme/api', host: { machine_uid: MINI, label: 'Mini', this_machine: false, automatic: false },
       warning: 'Mini starts it only with the threads.children trial and the SDK runtime for work sessions on there, '
-        + 'and acme/api tracked by workspace Corveil: Crow can\'t see those from here, so if one is missing the run '
-        + 'is refused there. crow dispatch-status r1 shows whether it was taken',
+        + 'acme/api tracked by workspace Corveil, and a clone of it in that workspace\'s folder there: Crow can\'t see '
+        + 'those from here, so if one is missing the run is refused there. crow dispatch-status r1 shows whether it '
+        + 'was taken',
     });
     await drain();
     check('the row goes: no session arrives here', startingRows().length === 0 && T.pending.length === 0);

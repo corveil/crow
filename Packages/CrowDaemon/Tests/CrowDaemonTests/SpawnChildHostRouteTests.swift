@@ -12,7 +12,8 @@ import FoundationNetworking
 /// and `crow spawn-child --host`. Over the picker suite's fixture (an
 /// in-memory config, a temp `machine.json` and pick log, a scripted transport
 /// and CPU), with a stand-in for the plain `spawn-child` and for reading a
-/// clone's `owner/repo`. Nothing reaches the network or a git clone.
+/// clone's `owner/repo`. Nothing reaches the network or a git clone; the
+/// real `owner/repo` lookup is ``SpawnChildRepoSlugTests``, over temp clones.
 @Suite("spawn-child --host (crow#1941)")
 struct SpawnChildHostRouteTests {
     typealias P = MachinePickerDaemonTests
@@ -205,7 +206,8 @@ struct SpawnChildHostRouteTests {
         #expect(host["automatic"] == .bool(false))
         let warning = try #require(out["warning"]?.stringValue)
         #expect(warning.contains("Mini starts it only with the threads.children trial and the SDK runtime for work "
-            + "sessions on there, and acme/widgets tracked by workspace Acme"), "\(warning)")
+            + "sessions on there, acme/widgets tracked by workspace Acme, and a clone of it in that workspace's "
+            + "folder there"), "\(warning)")
         #expect(warning.contains("Corveil doesn't say whether Mini takes dispatch"), "\(warning)")
         #expect(warning.contains("name weren't sent"), "\(warning)")
         #expect(warning.hasSuffix("crow dispatch-status \(Self.runID) shows whether it was taken"), "\(warning)")
