@@ -192,7 +192,8 @@ struct ManagerSDKRuntimeTests {
     /// crow#1875 review round 3: a Codex Manager made by default before
     /// crowd's first host check has answered waits for that check. Otherwise
     /// "not checked yet" would read as "can't start", and the Manager would get
-    /// a terminal it can't leave until crow#1874. It waits only where the
+    /// a terminal it can't leave (`set-runtime` moves a Codex work session
+    /// only, crow#1874). It waits only where the
     /// answer decides something: Claude Code, a terminal default and an
     /// existing primary never wait.
     @Test func aCodexManagerMadeBeforeTheFirstHostCheckWaitsForIt() async throws {
@@ -472,7 +473,8 @@ struct ManagerSDKRuntimeTests {
     /// sandbox (the supervisor's `writable_roots`); a terminal Codex Manager
     /// gets no `--add-dir`, which Codex doesn't take.
     /// crow#1875 review: a refused start offers `crow set-runtime` only to a
-    /// Manager whose agent can switch runtimes; a Codex one can't yet (crow#1874).
+    /// Manager `set-runtime` can move; a Codex one it can't (it moves a Codex
+    /// work session only, crow#1874).
     @Test func aRefusedStartOffersTheTerminalOnlyWhereTheManagerCanMove() {
         let id = UUID()
         let claude = ManagerSessionController.refusedStartText(id, why: "busy", agent: .claudeCode)

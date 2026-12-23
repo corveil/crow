@@ -48,8 +48,9 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
     case reviewCloneUnsafe(name: String, why: String)
     /// The session's harness doesn't switch runtimes: Claude Code and Codex do.
     case agentNotSwitchable(name: String, agent: String)
-    /// A Codex session of a kind that doesn't switch yet: only work sessions
-    /// do (crow#1874). Reviews, Managers and jobs run Codex in the terminal.
+    /// A Codex session of a kind that doesn't switch: only work sessions do
+    /// (crow#1874). A Codex review, Manager or job runs on either runtime
+    /// (crow#1875), but `set-runtime` doesn't move it.
     case codexNotWorkSession(name: String, kind: String)
     /// The Codex thread was recorded under another `model_provider` than the
     /// one the session's Codex runs under now (crow#1874): Codex resumes a
@@ -345,7 +346,8 @@ final class RuntimeSwitchController {
 
     /// The harnesses `set-runtime` moves, and the kinds it moves for each.
     /// Claude Code: all of ``switchableKinds``. Codex: work sessions
-    /// (crow#1874); its reviews, Managers and jobs come with crow#1875. The
+    /// (crow#1874); its reviews, Managers and jobs run on the SDK too
+    /// (crow#1875), but don't switch. The
     /// web UI's pill follows this through `Session.runtimeSwitchable`
     /// (crow#1873).
     nonisolated static let switchableAgents: [AgentKind: Set<SessionKind>] = [

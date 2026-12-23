@@ -1229,8 +1229,8 @@ struct RuntimeSwitchControllerTests {
         }
     }
 
-    /// Only Codex work sessions switch: reviews, Managers and jobs are
-    /// crow#1875's.
+    /// Only Codex work sessions switch: a Codex review, Manager or job runs
+    /// on the SDK too (crow#1875), but `set-runtime` doesn't move it.
     @Test func aCodexReviewOrManagerIsRefused() async throws {
         for kind in [SessionKind.review, .manager] {
             let f = fixture(runtime: .terminal, kind: kind, agent: .codex, conversation: codexThread)

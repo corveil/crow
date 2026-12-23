@@ -211,8 +211,9 @@ public final class SessionService {
     /// This host's last SDK runtime check (`crow agents runtime-status`,
     /// crow#1615), read without running one. A new Codex Manager, job or
     /// review takes the SDK only when it says Codex can start here
-    /// (`SDKRuntimeSettings.newSessionRuntime`'s `host`, crow#1875): Codex
-    /// can't move back to a terminal yet (crow#1874). crowd sets it; nil (no
+    /// (`SDKRuntimeSettings.newSessionRuntime`'s `host`, crow#1875): none of
+    /// them can move to a terminal afterwards, since `set-runtime` moves a
+    /// Codex work session only (crow#1874). crowd sets it; nil (no
     /// check has run, the app, tests) keeps them in a terminal.
     public var sdkHostStatus: @MainActor () -> AgentRuntimeStatus? = { nil }
     /// Runs this host's SDK runtime check, or joins the one under way, and
@@ -227,7 +228,8 @@ public final class SessionService {
     /// (``SDKRuntimeSettings/needsHostCheck(agent:)``: Codex). Otherwise "not
     /// checked yet" would read as "can't start here", and a Codex Manager,
     /// job or review created right after crowd starts would get a terminal
-    /// it can't leave until crow#1874. Claude Code and terminal defaults
+    /// it can't leave (`set-runtime` moves a Codex work session only,
+    /// crow#1874). Claude Code and terminal defaults
     /// never wait.
     public func sdkHost(forDefault wanted: AgentRuntime, agent: AgentKind) async -> AgentRuntimeStatus? {
         if let latest = sdkHostStatus() { return latest }

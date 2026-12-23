@@ -307,13 +307,13 @@ extension ManagerSessionController {
         return .failed(text)
     }
 
-    /// What a refused start says. Only an agent `crow set-runtime` can move
-    /// is offered the move (crow#1875 review): a Codex Manager can't switch
-    /// runtimes until crow#1874.
+    /// What a refused start says. Only a Manager `crow set-runtime` can move
+    /// is offered the move (crow#1875 review): a Codex Manager doesn't switch
+    /// runtimes, only a Codex work session does (crow#1874).
     nonisolated static func refusedStartText(_ id: UUID, why: String, agent: AgentKind) -> String {
         let lead = "The SDK runtime didn't start this Manager (\(why)), and its previous runner may still be "
             + "running, so it stays on the SDK runtime. Send it a message to try again"
-        guard RuntimeSwitchController.switchableAgents.contains(agent) else { return lead + "." }
+        guard RuntimeSwitchController.switchable(kind: .manager, agent: agent) else { return lead + "." }
         return lead + ", or move it to a terminal with crow set-runtime --session \(id.uuidString) terminal."
     }
 
