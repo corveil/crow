@@ -639,7 +639,10 @@ function sessionRowPill(s) {
   const sdk = usesSdkPill(s);
   const termPill = !sdk && usesTerminalPill(s) ? terminalStatusPill(s) : null;
   const pill = sdk ? sdkStatusPill(s) : (termPill || waitingOnChildrenPillOf(s));
-  const ind = sdk ? (pill || { color: 'var(--green)' }) : (termPill || activityIndicator(s));
+  // A review that waits on the operator (crow#1919) colors the dot of every
+  // row, an active SDK row's included, whatever its pill says.
+  const ind = reviewPromptStopped(s) ? activityIndicator(s)
+    : sdk ? (pill || { color: 'var(--green)' }) : (termPill || activityIndicator(s));
   return { sdk, termPill, pill, ind };
 }
 
