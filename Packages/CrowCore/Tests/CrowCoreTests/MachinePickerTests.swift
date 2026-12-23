@@ -652,23 +652,23 @@ struct MachinePickerTests {
             entry(-3600, chosen: "mini"),
             entry(-3000, chosen: "mini"),
             entry(-2000, automatic: false, chosen: "laptop", outcome: "started"),
-            entry(-1000, chosen: nil, outcome: "failed"),
+            entry(-1000, chosen: nil, outcome: "no_fit"),
             entry(-500, chosen: "mini", outcome: "failed"),
-            // Picked by hand while busy: yours to do, so not counted as blocked.
             entry(-100, automatic: false, chosen: "mini", candidates: [busy]),
             entry(-50, chosen: "mini", candidates: [busy]),
             // crow dispatch --host auto with no machine confirmed: Corveil routed it.
             entry(-20, chosen: nil, outcome: "queued"),
+            // Left to Corveil's routing, and the send failed: failed, not no fit.
+            entry(-15, chosen: nil, outcome: "failed"),
         ]
         let s = MachinePickSummary.summarize(entries, since: now.addingTimeInterval(-7 * 86_400))
-        #expect(s.total == 8)
+        #expect(s.total == 9)
         #expect(s.landed == 5)
-        #expect(s.automatic == 6)
+        #expect(s.automatic == 7)
         #expect(s.manual == 2)
         #expect(s.noFit == 1)
         #expect(s.corveilRouted == 1)
-        #expect(s.failed == 1)
-        #expect(s.landedOnBlocked == 1)
+        #expect(s.failed == 2)
         #expect(s.othersUnasked == 0)
         var alone = entry(-10, chosen: "laptop", outcome: "started")
         alone.othersUnasked = "the gateway didn't answer in 15 s"

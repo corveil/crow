@@ -83,7 +83,9 @@ public struct MachinePickLogEntry: Codable, Sendable, Equatable {
     /// left the run to Corveil's routing (outcome `queued`).
     public var chosen: Chosen?
     public var candidates: [Candidate]
-    /// `started` (here), `queued` (sent to another machine) or `failed`.
+    /// `started` (here), `queued` (sent to another machine, or left to
+    /// Corveil's routing), `no_fit` (no machine could take it, or the one
+    /// named by hand couldn't) or `failed` (its start or send failed).
     public var outcome: String
     public var error: String?
     /// Why the other machines weren't asked (the workspace's gateway can't
@@ -197,22 +199,18 @@ public struct MachinePickSummary: Sendable, Equatable {
     public var landed: Int
     public var automatic: Int
     public var manual: Int
-    /// Picks where no machine could take the session.
+    /// Picks no machine could take (or, by hand, not the one named).
     public var noFit: Int
     /// `crow dispatch --host auto` runs that no machine was confirmed for,
     /// left to Corveil's routing: whichever opted-in machine polls first.
     public var corveilRouted: Int
-    /// Picks that failed after a machine was chosen.
+    /// Picks whose start or send failed: on the machine chosen, or after
+    /// the run was left to Corveil's routing.
     public var failed: Int
     /// Picks made among this machine alone, because the workspace's gateway
     /// couldn't be asked for the others: they say nothing of how the load
     /// spreads, so read the shares against them.
     public var othersUnasked: Int
-    /// Automatic picks that landed on a machine that was, at that moment,
-    /// offline or over the CPU or memory limit. The trial's target is 0. A
-    /// machine you picked by hand isn't counted: starting a Manager on this
-    /// machine while it is busy is yours to do.
-    public var landedOnBlocked: Int
     /// By picks, most first, then by label.
     public var machines: [Machine]
 
@@ -221,7 +219,6 @@ public struct MachinePickSummary: Sendable, Equatable {
         let window = entries.filter { $0.at >= since }
         let landed = window.filter { $0.chosen != nil && $0.outcome != "failed" }
         var byID: [String: Machine] = [:]
-        var blocked = 0
         for entry in landed {
             guard let chosen = entry.chosen else { continue }
             let key = chosen.machineUID.lowercased()
@@ -232,11 +229,6 @@ public struct MachinePickSummary: Sendable, Equatable {
             if entry.automatic { m.automatic += 1 } else { m.manual += 1 }
             m.label = chosen.label
             byID[key] = m
-            let seen = entry.candidates.first { $0.machineUID.lowercased() == key }
-            if entry.automatic, let skip = seen?.skip.flatMap(MachineSkip.init(rawValue:)),
-               [.offline, .busy, .lowMemory].contains(skip) {
-                blocked += 1
-            }
         }
         let machines = byID.values.map { m -> Machine in
             var m = m
@@ -246,10 +238,9 @@ public struct MachinePickSummary: Sendable, Equatable {
         return MachinePickSummary(
             since: since, total: window.count, landed: landed.count,
             automatic: window.filter(\.automatic).count, manual: window.filter { !$0.automatic }.count,
-            noFit: window.filter { $0.chosen == nil && $0.outcome != "queued" }.count,
+            noFit: window.filter { $0.outcome == "no_fit" }.count,
             corveilRouted: window.filter { $0.chosen == nil && $0.outcome == "queued" }.count,
-            failed: window.filter { $0.chosen != nil && $0.outcome == "failed" }.count,
-            othersUnasked: window.filter { $0.othersUnasked != nil }.count,
-            landedOnBlocked: blocked, machines: machines)
+            failed: window.filter { $0.outcome == "failed" }.count,
+            othersUnasked: window.filter { $0.othersUnasked != nil }.count, machines: machines)
     }
 }

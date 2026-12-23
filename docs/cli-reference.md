@@ -2041,7 +2041,7 @@ crow machines picks --days 30 | jq '.machines[] | {label, picks, share}'
 
 ```json
 {"days": 7, "since": "2026-12-15T09:00:00Z", "total": 24, "landed": 23,
- "automatic": 19, "manual": 5, "no_fit": 1, "corveil_routed": 0, "failed": 0, "others_unasked": 0, "landed_on_blocked": 0,
+ "automatic": 19, "manual": 5, "no_fit": 1, "corveil_routed": 0, "failed": 0, "others_unasked": 0,
  "machines": [
    {"machine_uid": "BBBB0000-0000-4000-8000-0000000000B1", "label": "Mac mini", "this_machine": false,
     "picks": 17, "automatic": 15, "manual": 2, "share": 0.739},
@@ -2050,8 +2050,7 @@ crow machines picks --days 30 | jq '.machines[] | {label, picks, share}'
  "log": "/Users/me/Dev/.claude/machine-picks.jsonl"}
 ```
 
-- `landed` counts picks that settled on a machine and didn't fail; `share` is each machine's part of them. `no_fit` counts Automatic picks no machine could take. `corveil_routed` counts `crow dispatch --host auto` runs that no machine was confirmed for, left to Corveil's routing. `others_unasked` counts picks made among this machine alone because the workspace's gateway couldn't be asked (a key that didn't resolve, a timeout); each such log entry carries the reason, so read the shares against it.
-- `landed_on_blocked` counts automatic picks that went to a machine that was offline, over 95% CPU or low on memory at that moment. The trial's target is 0. A machine picked by hand isn't counted: starting a Manager on this machine while it is busy is yours to do.
+- `landed` counts picks that settled on a machine and didn't fail; `share` is each machine's part of them. `no_fit` counts picks no machine could take (or, by hand, not the machine named), and `failed` those whose start or send failed, including a run left to Corveil's routing. `corveil_routed` counts `crow dispatch --host auto` runs that no machine was confirmed for, left to Corveil's routing. `others_unasked` counts picks made among this machine alone because the workspace's gateway couldn't be asked (a key that didn't resolve, a timeout); each such log entry carries the reason, so read the shares against it.
 - Only picks are logged: a Manager started without a host (the sidebar's **+**, `crow create-manager` without `--host`) isn't one.
 
 #### `crow dispatch`
@@ -2071,7 +2070,7 @@ crow dispatch --workspace Acme --repo acme/widgets --prompt "Make the upload tes
 - `--workspace` must be configured on this machine: the run goes only through that workspace's own Corveil gateway. A workspace whose gateway can't be used here (no session-log upload, or an `op://` key that didn't resolve) is refused with the reason, and nothing is sent.
 - `--autonomy` is `full-send` or `full-stop`, for work and explore runs only. A machine with `session.autonomy` off refuses the run. A mode the machine couldn't put in force comes back as `final.output.autonomy_error`, and as a `warning`.
 - A session whose agent didn't start, or a Manager that opened without its prompt, comes back as `final.output.start_warning`, and as a `warning`: the session exists but nothing is working on it yet. `crow machine dispatch show` on the receiving machine has the reason in that run's `start_warning`.
-- Prints Corveil's answer (`run_id`, `status`, `target`, `required_caps`, `expires_at`, `base_url`), then waits up to `--wait-seconds` (900), asking only the gateway at `base_url`, and adds `final`, the run as `crow dispatch-status` shows it. A run that fails exits 1.
+- Prints Corveil's answer (`run_id`, `status`, `target`, `required_caps`, `expires_at`, `base_url`), then waits up to `--wait-seconds` (900), asking only the gateway at `base_url`, and adds `final`, the run as `crow dispatch-status` shows it. A run that fails exits 1. A warning from that wait (still waiting, or what a completed run's session didn't get) is added after the send's own `warning`, such as why the run wasn't pinned, not in its place.
 - Only the workspace's own key is read: another gateway's slow or locked `op://` key never holds a send up.
 
 #### `crow dispatch-status`

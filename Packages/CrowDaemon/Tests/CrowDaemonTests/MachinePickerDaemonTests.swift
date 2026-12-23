@@ -433,7 +433,7 @@ struct MachinePickerDaemonTests {
         #expect(f.created.value.isEmpty)
         #expect(f.paths() == ["/api/crow/machines"])
         let pick = try #require(f.picks().last)
-        #expect(pick.outcome == "failed")
+        #expect(pick.outcome == "no_fit")
         #expect(pick.chosen == nil)
         #expect(pick.error?.contains("over 95% CPU") == true)
 
@@ -572,7 +572,7 @@ struct MachinePickerDaemonTests {
         #expect(f.paths().allSatisfy { $0 == "/api/crow/machines" })
         #expect(f.created.value.isEmpty)
         #expect(f.picks().count == refused.count)
-        #expect(f.picks().allSatisfy { $0.outcome == "failed" && $0.mode == "manual" })
+        #expect(f.picks().allSatisfy { $0.outcome == "no_fit" && $0.mode == "manual" })
 
         // Manual only keeps it out of Automatic's picks, not out of yours,
         // and the Mini's id in any case reaches it as registered.
@@ -848,6 +848,20 @@ struct MachinePickerDaemonTests {
         let summary = try await f.handlers["machines-picks-get"]!([:])
         #expect(summary["corveil_routed"] == .int(1))
         #expect(summary["no_fit"] == .int(0))
+
+        // Left to Corveil and the send fails: a failed send, not a pick no
+        // machine could take.
+        f.transport.script([.status(200, rows), .status(500, #"{"error":"internal error"}"#)])
+        await #expect(throws: (any Error).self) {
+            try await f.handlers["dispatch-send"]!([
+                "workspace": .string("Acme"), "url": .string("https://github.com/acme/widgets/issues/6"),
+            ])
+        }
+        #expect(f.picks().last?.outcome == "failed")
+        let after = try await f.handlers["machines-picks-get"]!([:])
+        #expect(after["corveil_routed"] == .int(1))
+        #expect(after["no_fit"] == .int(0))
+        #expect(after["failed"] == .int(1))
     }
 
     @Test func anOptedInSenderDoesntKeepARunAnUnconfirmedMachineWouldWin() async throws {
@@ -1079,6 +1093,6 @@ struct MachinePickerDaemonTests {
             #expect(error.localizedDescription.contains("Nothing was sent"))
         }
         #expect(f.paths() == ["/api/crow/machines"])
-        #expect(f.picks().last?.outcome == "failed")
+        #expect(f.picks().last?.outcome == "no_fit")
     }
 }

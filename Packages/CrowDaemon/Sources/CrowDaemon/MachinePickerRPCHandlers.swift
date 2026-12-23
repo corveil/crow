@@ -524,7 +524,6 @@ func makeMachinePickerHandlers(picker: MachineHostPicker) -> [String: CommandRou
                     "automatic": .int(s.automatic), "manual": .int(s.manual),
                     "no_fit": .int(s.noFit), "corveil_routed": .int(s.corveilRouted), "failed": .int(s.failed),
                     "others_unasked": .int(s.othersUnasked),
-                    "landed_on_blocked": .int(s.landedOnBlocked),
                     "machines": .array(s.machines.map { m in
                         .object([
                             "machine_uid": .string(m.machineUID), "label": .string(m.label),
@@ -740,7 +739,7 @@ func makeCreateManagerHostRoute(
                     host: host, request: request, candidates: found.list, problem: found.problem)
             } catch let failure as MachineHostPicker.PickFailure {
                 picker.record(via: "create-manager", automatic: failure.automatic, request: request, chosen: nil,
-                              evaluations: failure.evaluations, outcome: "failed", error: failure.message,
+                              evaluations: failure.evaluations, outcome: "no_fit", error: failure.message,
                               othersUnasked: found.problem)
                 throw RPCError.applicationError(failure.message)
             }

@@ -413,17 +413,16 @@ workspace gateway's Corveil key, so it is local-only, like `crow dispatch`.
 machine chosen, each candidate's weight, CPU, free memory, score or skip
 reason, and whether the session started, was queued or failed. `crow machines
 picks --days N` sums it: each machine's share of the picks that landed, how
-many automatic picks landed on a machine that was offline, over 95% CPU or
-low on memory at that moment, and how many dispatch runs were left to
-Corveil's routing. A Manager started without a host (the sidebar's **+**)
+many no machine could take or failed, and how many dispatch runs were left
+to Corveil's routing. A Manager started without a host (the sidebar's **+**)
 isn't a pick.
 
 `machines.picker` is a one-week trial owned by `dhilgaertner`. It is
 measured by the always-on Mac mini's share of the sessions the picker
 placed, from the pick log (`crow machines picks --days 7` on the MacBook;
-before the trial, every Manager started on the MacBook), and by the
-automatic picks that landed on a machine offline or over 95% CPU, which
-should be none. Until Corveil returns the Mac mini's dispatch opt-in,
+before the trial, every Manager started on the MacBook). Automatic never
+picks a machine that is offline, over 95% CPU or low on memory, so no
+automatic pick can land on one. Until Corveil returns the Mac mini's dispatch opt-in,
 Automatic keeps Managers on the MacBook, so the Mac mini's share comes from
 picks made by hand.
 

@@ -324,7 +324,7 @@ func makeMachineDispatchHandlers(
                         picked = .init(chosen: chosen, automatic: true, evaluations: pick.evaluations)
                     } else {
                         picker.record(via: "dispatch", automatic: true, request: pickRequest, chosen: nil,
-                                      evaluations: pick.evaluations, outcome: "failed", error: pick.noFitMessage)
+                                      evaluations: pick.evaluations, outcome: "no_fit", error: pick.noFitMessage)
                         throw RPCError.applicationError(pick.noFitMessage + ". Nothing was sent.")
                     }
                     target = picked?.chosen.candidate.machineUID ?? "auto"

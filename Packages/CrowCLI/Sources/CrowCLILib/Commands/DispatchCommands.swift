@@ -279,15 +279,14 @@ public struct MachinesPicks: ParsableCommand {
         crow dispatch with machines.picker on): when, manual or automatic, \
         the machine chosen and every candidate's score or skip reason. \
         Prints {days, since, total, landed, automatic, manual, no_fit, \
-        corveil_routed, failed, others_unasked, landed_on_blocked, machines: \
+        corveil_routed, failed, others_unasked, machines: \
         [{machine_uid, label, this_machine, picks, automatic, manual, \
         share}], log}. share is each machine's part of the landed picks; \
-        corveil_routed counts crow dispatch --host auto runs left to \
-        Corveil's routing; others_unasked counts picks made among this \
-        machine alone because the workspace's gateway couldn't be asked; \
-        landed_on_blocked counts automatic picks that went to a machine \
-        offline, over 95% CPU or low on memory at that moment (the trial's \
-        target is 0). A Manager started without a host isn't a pick.
+        no_fit counts picks no machine could take, and failed those whose \
+        start or send failed; corveil_routed counts crow dispatch --host \
+        auto runs left to Corveil's routing; others_unasked counts picks \
+        made among this machine alone because the workspace's gateway \
+        couldn't be asked. A Manager started without a host isn't a pick.
         """
     )
 
@@ -425,7 +424,7 @@ public struct DispatchSend: ParsableCommand {
                 var out = queued
                 out["final"] = .object(state)
                 if let warning = Self.warning(output: state["output"]?.objectValue) {
-                    out["warning"] = .string(warning)
+                    Self.add(warning: warning, to: &out)
                 }
                 printJSON(out)
                 if status != "completed" && status != "succeeded" { throw ExitCode(1) }
@@ -434,8 +433,14 @@ public struct DispatchSend: ParsableCommand {
         }
         var out = queued
         out["final"] = .null
-        out["warning"] = .string("still waiting after \(waitSeconds) s: crow dispatch-status \(runID)")
+        Self.add(warning: "still waiting after \(waitSeconds) s: crow dispatch-status \(runID)", to: &out)
         printJSON(out)
+    }
+
+    /// `warning` after any the send's reply already carries, such as why
+    /// the run wasn't pinned to a machine.
+    static func add(warning: String, to out: inout [String: JSONValue]) {
+        out["warning"] = .string([out["warning"]?.stringValue, warning].compactMap { $0 }.joined(separator: "; "))
     }
 
     /// What a completed run's output says the sender didn't get: an

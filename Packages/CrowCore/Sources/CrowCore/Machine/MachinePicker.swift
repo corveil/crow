@@ -29,8 +29,7 @@ extension ExperimentSpec {
         owner: "dhilgaertner",
         metric: "The always-on Mac mini's share of the sessions the picker placed: Managers started with a Host "
             + "and crow dispatch runs, from the pick log (crow machines picks --days 7 on the MacBook; before the "
-            + "trial every Manager started on the MacBook, and one started without a Host isn't a pick); and "
-            + "automatic picks that landed on a machine offline or over 95% CPU (target 0).",
+            + "trial every Manager started on the MacBook, and one started without a Host isn't a pick).",
         scope: .global,
         issue: 1832)
 }

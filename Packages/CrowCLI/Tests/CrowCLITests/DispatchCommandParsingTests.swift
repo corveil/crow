@@ -86,6 +86,17 @@ func dispatchRefusesBadArguments(args: [String]) {
     ]) == "the session started without the autonomy you asked for: couldn't set full-stop; its agent didn't start")
 }
 
+@Test func theWaitsWarningKeepsTheSendsOwn() {
+    // crow#1832: why the run wasn't pinned matters most when nothing takes it.
+    var routed: [String: JSONValue] = ["warning": .string("Mini's dispatch opt-in is unknown, so the run isn't pinned")]
+    DispatchSend.add(warning: "still waiting after 900 s: crow dispatch-status r1", to: &routed)
+    #expect(routed["warning"] == .string(
+        "Mini's dispatch opt-in is unknown, so the run isn't pinned; still waiting after 900 s: crow dispatch-status r1"))
+    var bare: [String: JSONValue] = [:]
+    DispatchSend.add(warning: "its agent didn't start", to: &bare)
+    #expect(bare["warning"] == .string("its agent didn't start"))
+}
+
 // crow#1832: the machine picker's verbs.
 
 @Test func machinesGroupRoutesToThePickerVerbs() throws {
