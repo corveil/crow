@@ -670,7 +670,9 @@ names both paths, and the group's "Edited 3 files +3 −4". `codex-web-search`
 and `codex-mcp-call` — the search with its query, an opened page and a search
 in one, "server · tool" for an MCP call with its arguments and result, a
 dynamic tool's namespace and name, a bare tool's name, and `view_image` as
-Viewed. `codex-subagent` and `codex-plan-update` — `spawn_agent` is a subagent
+Viewed. `codex-mcp-task` and `codex-mcp-task-interrupt` — a running MCP task's
+progress on its row and its group's header, gone when the call or its turn
+ends, and never drawn as output. `codex-subagent` and `codex-plan-update` — `spawn_agent` is a subagent
 row, `wait` keeps the generic row, and the plan fills the Tasks panel.
 Approval cards are built from contract-shaped Codex requests on the goldens'
 items: a Command approval with the command, its directory and Codex's reason,

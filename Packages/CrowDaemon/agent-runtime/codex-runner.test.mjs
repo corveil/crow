@@ -14,8 +14,9 @@ import {
 } from './codex-bridge.mjs';
 import {
   MAX_CLOSED_TURNS, MAX_HELD_FRAMES, MAX_HELD_KEYS, MAX_KEPT_SUBAGENTS, classifyCodexError, codexIds, codexRateLimits, codexTodos, codexTurnUsage, commandLine,
-  createCodexTranslator, fileChangeOf, unifiedDiffHunks, usageDelta,
+  PROGRESS_FLUSH_MS, createCodexTranslator, fileChangeOf, unifiedDiffHunks, usageDelta,
 } from './codex-events.mjs';
+import { MAX_TOOL_PROGRESS_CHARS } from './runtime-events.mjs';
 import { RPC_ERRORS } from './codex-app-server.mjs';
 import { REQUEST_COMMAND_MAX, describeCodexRequest, formContent, formQuestions, permissionsAsked } from './codex-requests.mjs';
 import { CODEX_QUESTION_BRIEF, codexBrief } from './question-brief.mjs';
@@ -51,6 +52,8 @@ test('every runner transcript has a codex-* golden, and every codex-* golden a t
   for (const name of ['command-approval', 'file-change-approval', 'elicitation', 'question', 'steer', 'interrupt', 'interrupt-approval', 'set-options']) {
     assert.ok(RUNNER_SCENARIOS.includes(name), name);
   }
+  // crow#1931's: an MCP task that says how far it is, and one an interrupt cuts off.
+  for (const name of ['mcp-task', 'mcp-task-interrupt']) assert.ok(RUNNER_SCENARIOS.includes(name), name);
 });
 
 for (const name of RUNNER_SCENARIOS) {
@@ -402,6 +405,83 @@ test('frames that come before their turn is known are held, then go out in it', 
   assert.equal(reply.at(-1).payload.turn_id, codexIds.turn('T2'));
   assert.equal(reply.at(-1).payload.text, 'Hello.');
   assertValid(events);
+});
+
+/** A turn with one MCP call running, and helpers to send its progress and read its row. */
+function mcpTurn() {
+  const f = translatorFixture();
+  f.t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.180.0' });
+  f.t.expectTurn(f.t.userMessage({ commandId: uuid(3), text: 'export', images: [], delivery: 'start', wait: false }));
+  note(f.t, 'turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  const item = { type: 'mcpToolCall', id: 'call_x', server: 'warehouse', tool: 'export_rows', status: 'inProgress', arguments: {} };
+  note(f.t, 'item/started', { turnId: 'T1', item });
+  const rows = () => f.events.filter((e) => e.payload.item_id === codexIds.item(THREAD, 'call_x')).map((e) => e.payload);
+  const progress = (message, itemId = 'call_x') => note(f.t, 'item/mcpToolCall/progress', { turnId: 'T1', itemId, message });
+  return { ...f, item, rows, progress };
+}
+
+test('an MCP task\'s progress is the call\'s newest message, and never its output', () => {
+  const { clock, events, rows, progress } = mcpTurn();
+  progress('Queued');
+  progress('Scanning 1 of 30');
+  progress('Scanning\n  2 of 30');
+  assert.equal(rows().length, 1, 'held for the flush');
+  clock.advance(PROGRESS_FLUSH_MS);
+  assert.deepEqual(rows().slice(1).map((p) => p.progress), ['Scanning 2 of 30'], 'one snapshot, the newest, on one line');
+  progress('Token sk-ant-TESTTESTTEST ' + 'x'.repeat(2_000));
+  clock.advance(PROGRESS_FLUSH_MS);
+  const long = rows().at(-1).progress;
+  assert.ok(long.length <= MAX_TOOL_PROGRESS_CHARS, String(long.length));
+  assert.ok(!long.includes('sk-ant-TEST'), 'secrets are redacted');
+  const count = rows().length;
+  progress('   ');
+  clock.advance(PROGRESS_FLUSH_MS);
+  assert.equal(rows().length, count, 'a blank message changes nothing');
+  assert.ok(rows().every((p) => !p.output_text), 'never the output');
+  assertValid(events);
+});
+
+test('an MCP call\'s progress goes when the call ends, and none comes back after it', () => {
+  const { t, clock, events, item, rows, progress } = mcpTurn();
+  progress('Scanning');
+  clock.advance(PROGRESS_FLUSH_MS);
+  progress('Writing'); // still held when the call completes
+  note(t, 'item/completed', { turnId: 'T1', item: { ...item, status: 'completed', result: { content: [{ type: 'text', text: 'Exported.' }] } } });
+  const done = rows().at(-1);
+  assert.equal(done.status, 'completed');
+  assert.equal(done.output_text, 'Exported.');
+  assert.equal('progress' in done, false, 'left out, not null');
+  const count = rows().length;
+  progress('Late');
+  clock.advance(PROGRESS_FLUSH_MS);
+  assert.equal(rows().length, count);
+  assert.equal(t.held.progress, 0);
+  assertValid(events);
+});
+
+test('a turn that ends without completing its MCP call takes the progress with it', () => {
+  const { t, clock, events, rows, progress } = mcpTurn();
+  progress('Scanning');
+  clock.advance(PROGRESS_FLUSH_MS);
+  progress('Still scanning');
+  note(t, 'turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
+  clock.advance(PROGRESS_FLUSH_MS);
+  const last = rows().at(-1);
+  assert.equal(last.status, 'interrupted');
+  assert.equal('progress' in last, false);
+  assert.equal(t.held.progress, 0, 'no timer left');
+  assertValid(events);
+});
+
+test('progress for a call Crow does not know, or one that is not MCP, is dropped', () => {
+  const { t, clock, events, progress } = mcpTurn();
+  note(t, 'item/started', { turnId: 'T1', item: { type: 'commandExecution', id: 'call_c', command: 'ls', cwd: '/w', status: 'inProgress', commandActions: [] } });
+  const count = events.length;
+  progress('hello', 'call_unknown');
+  progress('hello', 'call_c');
+  clock.advance(PROGRESS_FLUSH_MS);
+  assert.equal(events.length, count);
+  assert.equal(t.held.progress, 0);
 });
 
 test('resending a native event upserts the same row', () => {

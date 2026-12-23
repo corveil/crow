@@ -528,7 +528,7 @@ describes what the UI claims, not what Crow can do.
      has no control socket and no machine-wide instance. It carries its
      session's environment (gateway headers, `CROW_SESSION_ID`), and it exits
      when its runner closes stdin. Codex's per-thread writer lock (probed on
-     0.179.0) keeps a second process off the thread it holds. It needs no
+     0.179.0 and 0.180.0) keeps a second process off the thread it holds. It needs no
      managed standalone install either: the probe ran a plain release binary,
      so blocker 1 isn't in its way.
   3. **Opposite direction.** `codex --remote <ws://…>` connects a *local* TUI to

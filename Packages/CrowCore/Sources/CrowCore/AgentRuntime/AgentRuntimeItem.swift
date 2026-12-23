@@ -220,7 +220,8 @@ public struct AgentRuntimeImageRef: Sendable, Equatable, Codable {
 /// - `user_message`: `text`, `delivery`, `images`;
 /// - `assistant_message`, `reasoning`: `text`;
 /// - `tool_call`: `tool_name`, `tool_kind`, `input`, then `output_text` and
-///   `is_error` once it has a result, `result` when the tool reports one a
+///   `is_error` once it has a result, `progress` while it runs, when the
+///   harness reports it, `result` when the tool reports one a
 ///   row draws from, and the `*_truncated` flags when a value was cut (see
 ///   `AgentRuntimeLimits`);
 /// - `todo_list`: `todos`;
@@ -260,6 +261,13 @@ public struct AgentRuntimeItem: Sendable, Equatable, Codable {
     /// `tool_call`: the result as text, up to
     /// `AgentRuntimeLimits.maxToolOutputTextBytes`.
     public var outputText: String?
+    /// `tool_call`: what a call still running says it is doing now, as its
+    /// tool reports it ("Scanning 12 of 30 partitions"; Codex's
+    /// `item/mcpToolCall/progress`, crow#1931). One line, at most
+    /// `AgentRuntimeLimits.maxToolProgressCharacters`; each snapshot carries
+    /// only the newest. It is not the result: that is `output_text`. Left out
+    /// once the call has ended, however it ended.
+    public var progress: String?
     /// `tool_call`: the tool reported an error.
     public var isError: Bool?
     /// `tool_call`: `input` was over its cap and some of its strings were
@@ -321,7 +329,8 @@ public struct AgentRuntimeItem: Sendable, Equatable, Codable {
         input: AgentRuntimeJSON? = nil, outputText: String? = nil, isError: Bool? = nil,
         inputTruncated: Bool? = nil, outputTruncated: Bool? = nil,
         result: AgentRuntimeJSON? = nil, resultTruncated: Bool? = nil,
-        todos: [AgentRuntimeTodo]? = nil, component: AgentRuntimeComponent? = nil
+        todos: [AgentRuntimeTodo]? = nil, component: AgentRuntimeComponent? = nil,
+        progress: String? = nil
     ) {
         self.itemID = itemID
         self.turnID = turnID
@@ -344,6 +353,7 @@ public struct AgentRuntimeItem: Sendable, Equatable, Codable {
         self.resultTruncated = resultTruncated
         self.todos = todos
         self.component = component
+        self.progress = progress
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -361,6 +371,7 @@ public struct AgentRuntimeItem: Sendable, Equatable, Codable {
         case toolKind = "tool_kind"
         case input
         case outputText = "output_text"
+        case progress
         case isError = "is_error"
         case inputTruncated = "input_truncated"
         case outputTruncated = "output_truncated"

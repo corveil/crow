@@ -1,6 +1,6 @@
 # 0042 — Codex joins the SDK runtime through a per-session `codex app-server`
 
-- **Status:** Accepted. Amended by crow#1875 (sign-in, reviews, Managers and jobs).
+- **Status:** Accepted. Amended by crow#1875 (sign-in, reviews, Managers and jobs) and crow#1931 (0.180.0 re-check, MCP task progress).
 - **Date:** 2026-12-21
 - **Deciders:** Crow maintainers
 
@@ -43,7 +43,17 @@ The decisions were checked against **Codex 0.179.0**, the latest stable (release
 | File change | `apply_patch` run through `exec_command` became a `fileChange` item. Writing outside the writable roots asked the client (`item/fileChange/requestApproval`). |
 | Steer, interrupt | `turn/steer` with `expectedTurnId` was accepted mid-turn. `turn/interrupt` ended the turn as `interrupted`. |
 
-The probe didn't cover live model behaviour, signing in, Linux, or any version but 0.179.0. Gates below 0.179.0 come from T3 Code's code and from Crow's matrix, as cited.
+The probe didn't cover live model behaviour, signing in, Linux, or any version but 0.179.0 (0.180.0 is below). Gates below 0.179.0 come from T3 Code's code and from Crow's matrix, as cited.
+
+### Re-checked on 0.180.0
+
+[crow#1931](https://github.com/corveil/crow/issues/1931) repeated the probe on **Codex 0.180.0** on 2026-12-23: the official macOS arm64 release asset, its SHA-256 checked, with a scratch `CODEX_HOME`, a mock Responses API and no sign-in. **Every row re-checked holds, so no decision changes and the floor stays 0.171.0.**
+
+- **By a raw client:** the per-thread provider, the key in commands (leaked without the exclude, hidden with it), the `plan`, `default`, `auto` and `dontAsk` rows, the default reviewer, `additionalContext` (one developer message per entry, 20 KB uncut, kept through a compaction), `-c`, the writer lock, resume, lifecycle, signed-out `account/read`, and the sandbox on a load and on a turn.
+- **By recording the runner's scenarios again:** the gateway headers, streaming, file changes, steer and interrupt, and everything else in `fixtures/codex/runner/`. Each gave the events of its 0.171.0 golden, and every frame fits the schema vendored at 0.171.0.
+- **Not re-checked:** a resume after the auto-review declined a command (whether it is still missing from the history), `turn/steer` with `additionalContext`, and a signed-in session.
+- **Questions moved, and still work.** Since [openai/codex#65952](https://github.com/openai/codex/pull/65952) (already in 0.179.0) the model reaches `request_user_input` through code mode as `message_user__request_user_input`. The request Codex sends Crow is the same, and the recorder now calls the tool either way. Codex also offers `request_user_input_async`, which asks without waiting: it arrives as an agent message with its options as text, not as a request, so it shows in the timeline and not in the Inbox, and the reply is an ordinary message.
+- **`auto_review` by default** for eligible workspace-write sessions ([openai/codex#68884](https://github.com/openai/codex/pull/68884)) changes nothing here: every load and turn pins the reviewer (decision 4).
 
 ## Decision
 
@@ -67,7 +77,7 @@ The runner doesn't set `thread_unload_delay_secs`. It keeps an idle thread loade
 
 **Refuse below Codex 0.171.0 and recommend the latest.** crowd's host check (`crow agents runtime-status`, [#1875](https://github.com/corveil/crow/issues/1875)) reports an older `codex` as not ready, and the client refuses it at `initialize`, so no Codex session starts on the SDK runtime. At or above the floor a session starts. What a newer Codex adds reaches the runner through the client's tolerant decoding.
 
-**The vendored schema follows the floor, not the newest probed version.** The client already keeps this rule (`Packages/CrowDaemon/agent-runtime/vendor/codex-app-server-protocol/README.md`). Vendoring at the floor means every frame the runner sends is one that every accepted Codex reads. 0.179.0 is the newest version probed, not the schema's tag. The runner sends `additionalContext`, which Codex's published schema leaves out, so the floor's schema is made with `--experimental` from a Codex binary at that tag (`scripts/refresh-codex-schemas.mjs --codex <path> --experimental`).
+**The vendored schema follows the floor, not the newest probed version.** The client already keeps this rule (`Packages/CrowDaemon/agent-runtime/vendor/codex-app-server-protocol/README.md`). Vendoring at the floor means every frame the runner sends is one that every accepted Codex reads. 0.180.0 is the newest version probed, not the schema's tag. The runner sends `additionalContext`, which Codex's published schema leaves out, so the floor's schema is made with `--experimental` from a Codex binary at that tag (`scripts/refresh-codex-schemas.mjs --codex <path> --experimental`).
 
 **The code is behind this decision.** The client merged in #1883 refuses below 0.166.0 (`CODEX_VERSION_FLOOR`, `codex-app-server.mjs:65`), and vendors `rust-v0.166.0` without experimental fields. That was the floor this ticket suggested. [#1870](https://github.com/corveil/crow/issues/1870), the first ticket whose runner sends `additionalContext`, moves the floor to 0.171.0 and vendors the schema at `rust-v0.171.0` with `--experimental` before it does. Until then nothing calls the client. [#1884](https://github.com/corveil/crow/issues/1884) records its transcripts from a Codex at or above that floor.
 
@@ -86,7 +96,8 @@ The gates found:
 | 0.168.0 / 0.169.0 | A resume can't change the thread's provider, and fails when its saved provider isn't configured (CROW-1521) | Below the floor. Decision 3 always sends the saved provider. |
 | 0.171.0 | Compaction keeps `additionalContext` (T3 Code) | **The floor.** |
 | 0.175.0 | `-c` frozen to legacy keys (openai/codex#65357). `approvals_reviewer` defaults to `auto_review` for eligible OpenAI-provider sessions (openai/codex#65236) | No `-c` (decision 3). The reviewer is pinned on every turn (decision 4). |
-| 0.179.0 | Probed. `turn/steer` accepts `additionalContext` | The newest version checked. The schema stays at the floor's tag. |
+| 0.179.0 | Probed. `turn/steer` accepts `additionalContext` | None. The schema stays at the floor's tag. |
+| 0.180.0 | Re-checked: every row repeated holds. An MCP task's status messages arrive as `item/mcpToolCall/progress` | The newest version checked. The call's `progress` carries the newest message while it runs (crow#1931). Below 0.180.0 there is none, so nothing is gated. |
 
 ### 3. How config reaches Codex
 

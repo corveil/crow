@@ -119,7 +119,7 @@ extension AgentRuntimeContractTests {
             result: .object([
                 "type": .string("command"), "stdout": .string("o"), "stderr": .string(""), "interrupted": .bool(false),
             ]),
-            resultTruncated: true, todos: [todo], component: component
+            resultTruncated: true, todos: [todo], component: component, progress: "Scanning 12 of 30"
         )
         let option = AgentRuntimeQuestionOption(label: "Yes", description: "Do it")
         let question = AgentRuntimeQuestion(
@@ -418,6 +418,7 @@ extension AgentRuntimeContractTests {
         #expect(AgentRuntimeLimits.compactByteCount(kept) <= 120)
         #expect(AgentRuntimeLimits.maxToolResultBytes == 262_144)
         #expect(AgentRuntimeLimits.maxToolItemBytes == 917_504)
+        #expect(AgentRuntimeLimits.maxToolProgressCharacters == 1_000)
 
         // However tight the cut, the fields that name the result stay whole.
         let path = "/w/Sources/Crow/AVeryLongFileName.swift"

@@ -38,6 +38,8 @@ export const MAX_TOOL_RESULT_BYTES = 262_144;
 // the rest of the item leaves below this, so adding it never pushes an item
 // over; the gap is room for the event around the item.
 export const MAX_TOOL_ITEM_BYTES = 917_504;
+/** Most characters of a running call's `progress` (`AgentRuntimeLimits.maxToolProgressCharacters`). */
+export const MAX_TOOL_PROGRESS_CHARS = 1_000;
 
 /** Text and thinking are flushed at most once per item per this many ms. */
 export const COALESCE_MS = 50;

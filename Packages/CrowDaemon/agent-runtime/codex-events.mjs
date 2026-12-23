@@ -42,7 +42,7 @@
 
 import {
   CODEX_CAPABILITIES, COALESCE_MS, CONTRACT_VERSION, MAX_TASK_SUMMARY_BYTES, MAX_TOOL_INPUT_BYTES, MAX_TOOL_ITEM_BYTES,
-  MAX_TOOL_OUTPUT_TEXT_BYTES, MAX_TOOL_RESULT_BYTES, capOutputText, capToolInput, capToolResult, commandProgram, oneLine,
+  MAX_TOOL_OUTPUT_TEXT_BYTES, MAX_TOOL_PROGRESS_CHARS, MAX_TOOL_RESULT_BYTES, capOutputText, capToolInput, capToolResult, commandProgram, oneLine,
   redactSecrets, utf8Prefix, wireBytes,
 } from './runtime-events.mjs';
 
@@ -60,6 +60,8 @@ export const codexIds = {
 
 /** A running command's output goes out at most this often (a whole snapshot each time). */
 export const OUTPUT_FLUSH_MS = 250;
+/** A running MCP call's progress goes out at most this often, the newest message each time. */
+export const PROGRESS_FLUSH_MS = 250;
 /** Frames held for a turn or a thread not yet known: this many keys, this many frames each. */
 export const MAX_HELD_KEYS = 64;
 export const MAX_HELD_FRAMES = 256;
@@ -483,6 +485,8 @@ export function createCodexTranslator(deps) {
   const coalescing = new Map();
   /** item id → timer: a command's output waiting to go out */
   const outputTimers = new Map();
+  /** item id → {text, timer}: an MCP call's newest progress, waiting to go out */
+  const pendingProgress = new Map();
   /** command id → {itemId, text, images, delivery, turnId, nativeItemId} for messages Crow sent */
   const messages = new Map();
   /** The message whose `turn/start` is on its way: the next turn Codex starts is its. */
@@ -564,10 +568,11 @@ export function createCodexTranslator(deps) {
   function finish(rec, status, at = nowIso()) {
     flushItem(rec.snap.item_id);
     flushOutput(rec.snap.item_id);
+    dropProgress(rec.snap.item_id);
     // A command Codex's reviewer still held never ran: it ends as Codex's `declined` (onReview).
     // So does a call still waiting on its request's answer.
     if (rec.meta.reviewing || rec.snap.status === 'waiting') status = 'cancelled';
-    const changes = { status, completed_at: rec.snap.completed_at || at };
+    const changes = { status, completed_at: rec.snap.completed_at || at, progress: undefined };
     if (rec.snap.tool_kind === 'command' && (status === 'cancelled' || status === 'failed')) changes.is_error = true;
     // A command cut short says so (commandItem's rule, for one Codex never finished).
     if (status === 'interrupted' && rec.snap.tool_kind === 'command' && !rec.snap.result) {
@@ -620,6 +625,14 @@ export function createCodexTranslator(deps) {
   function putOutput(rec) {
     const out = capOutputText(rec.meta.output || '', maxOutput);
     put(rec, { output_text: out.text, output_truncated: out.truncated || undefined });
+  }
+
+  /** Forget progress that hasn't gone out: its call ended. */
+  function dropProgress(itemId) {
+    const pending = pendingProgress.get(itemId);
+    if (!pending) return;
+    clock.clearTimeout(pending.timer);
+    pendingProgress.delete(itemId);
   }
 
   // --- threads and turns ---
@@ -1303,16 +1316,44 @@ export function createCodexTranslator(deps) {
     const args = isRecord(item.arguments) ? item.arguments : item.arguments === undefined || item.arguments === null ? {} : { arguments: item.arguments };
     const changes = toolChanges(rec, `mcp__${str(item.server)}__${str(item.tool)}`, 'mcp', args);
     if (done) {
+      dropProgress(itemId);
       const status = CALL_STATUS[item.status] || 'completed';
       const error = isRecord(item.error) ? str(item.error.message) : '';
       const text = error || (isRecord(item.result) ? contentText(item.result.content) : '');
       const out = capOutputText(text, maxOutput);
       Object.assign(changes, {
         status, output_text: out.text, output_truncated: out.truncated || undefined,
-        is_error: status !== 'completed' || !!error, completed_at: completedAt || nowIso(),
+        is_error: status !== 'completed' || !!error, completed_at: completedAt || nowIso(), progress: undefined,
       });
     }
     put(rec, changes);
+  }
+
+  /**
+   * What a long-running MCP task says it is doing (`item/mcpToolCall/progress`,
+   * sent from Codex 0.180.0; crow#1931): the call's `progress`, the newest
+   * message in place of the last. Never its `output_text`, which is the
+   * result. It ends with the call: at `item/completed`, or with the turn
+   * (finish), since an interrupted turn can end before Codex completes the
+   * call. One for a call that has ended, or that Crow never saw start, is
+   * dropped.
+   */
+  function onMcpProgress(params) {
+    const ctx = route('item/mcpToolCall/progress', params);
+    if (!ctx) return;
+    const itemId = codexIds.item(ctx.thread, str(params.itemId));
+    const rec = items.get(itemId);
+    if (!rec || rec.snap.tool_kind !== 'mcp' || FINAL_ITEM.has(rec.snap.status)) return;
+    const text = oneLine(str(params.message), MAX_TOOL_PROGRESS_CHARS);
+    if (!text) return;
+    const pending = pendingProgress.get(itemId);
+    if (pending) { pending.text = text; return; }
+    const next = { text, timer: null };
+    next.timer = clock.setTimeout(() => {
+      pendingProgress.delete(itemId);
+      if (items.get(itemId) === rec && !FINAL_ITEM.has(rec.snap.status)) put(rec, { progress: next.text });
+    }, PROGRESS_FLUSH_MS);
+    pendingProgress.set(itemId, next);
   }
 
   function dynamicItem(ctx, itemId, item, done, startedAt, completedAt) {
@@ -1598,6 +1639,7 @@ export function createCodexTranslator(deps) {
       case 'item/commandExecution/outputDelta': return onCommandOutput(p);
       case 'item/autoApprovalReview/started': case 'item/autoApprovalReview/completed': return onReview(method, p);
       case 'item/fileChange/patchUpdated': return onPatchUpdated(p);
+      case 'item/mcpToolCall/progress': return onMcpProgress(p);
       case 'turn/plan/updated': return onPlan(p);
       case 'thread/tokenUsage/updated': return onTokenUsage(p);
       case 'account/rateLimits/updated': return onRateLimits(p);
@@ -2027,7 +2069,7 @@ export function createCodexTranslator(deps) {
       for (const list of held.values()) frames += list.length;
       let messageBytes = 0;
       for (const m of messages.values()) messageBytes += JSON.stringify(m).length;
-      return { items: items.size, heldKeys: held.size, heldFrames: frames, coalescing: coalescing.size, messages: messages.size, messageBytes, requests: requests.size };
+      return { items: items.size, heldKeys: held.size, heldFrames: frames, coalescing: coalescing.size, progress: pendingProgress.size, messages: messages.size, messageBytes, requests: requests.size };
     },
   };
 }

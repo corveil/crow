@@ -16,6 +16,9 @@ const { loadClientSource, WEB } = require('./load-client');
 //     and Created with their counts and diffs, and the group's total;
 //   - codex-web-search, codex-mcp-call: the search, an opened page and a
 //     search in one; "server · tool" for MCP and dynamic tools;
+//   - codex-mcp-task, codex-mcp-task-interrupt (crow#1931): what a running
+//     MCP task says it is doing, on its row and its group's header, gone when
+//     the call or its turn ends, and never drawn as output;
 //   - codex-subagent, codex-plan-update: the subagent row, `wait` on the
 //     generic row, the task list;
 //   - approval cards from crow#1871's request goldens (codex-command-
@@ -380,6 +383,30 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     eq('a dynamic tool reads its namespace and name', text(summary(rowOf(T, 'item:codex:t:dyn'))), 'ontology · search');
     eq('a bare dynamic tool reads its name', text(summary(rowOf(T, 'item:codex:t:bare'))), 'lookup');
     eq('view_image reads Viewed', text(summary(rowOf(T, 'item:codex:t:img'))), 'Viewed docs/diagram.png');
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nMCP task progress (codex-mcp-task.json, codex-mcp-task-interrupt.json):');
+  for (const name of ['codex-mcp-task', 'codex-mcp-task-interrupt']) {
+    const events = golden(name);
+    const said = events.map((e, i) => [i, e.payload.progress]).filter(([, p]) => p);
+    const [at, first] = said[said.length - 1];
+    const id = events[at].payload.item_id;
+    const T = await open(events.slice(0, at + 1));
+    eq(name + ': a running call says what it is doing', text(summary(rowOf(T, id))), 'warehouse · export_rows ' + first);
+    // A second call in the turn puts both in a group.
+    live(T.stream(), ev(events[0].session_id, 'item.upserted', { item_id: 'item:codex:t:ls', turn_id: events[at].payload.turn_id,
+      kind: 'tool_call', status: 'completed', tool_name: 'shell', tool_kind: 'command', input: { command: 'ls' } }));
+    T.flushFrames();
+    const group = T.$('.agent-group');
+    eq('so does its group, beside the call\'s name', [text(group.querySelector('.agent-row-label')), text(group.querySelector('.agent-row-preview'))],
+      ['Calling warehouse: export_rows', first]);
+    check('it is not output', !text(rowOf(T, id).querySelector('.agent-output')).includes(first));
+    for (const e of events.slice(at + 1)) live(T.stream(), e);
+    T.flushFrames();
+    eq('it goes when the call ends', text(summary(rowOf(T, id))),
+      'warehouse · export_rows' + (name.endsWith('interrupt') ? ' Stopped' : ''));
+    check('and from the group', !T.$('.agent-group > .agent-row-summary .agent-row-preview'));
   }
 
   // -------------------------------------------------------------------------

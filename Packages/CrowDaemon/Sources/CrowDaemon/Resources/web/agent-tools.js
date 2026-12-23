@@ -857,11 +857,14 @@ agentToolRenderers.file_read = {
 
 agentToolRenderers.mcp = {
   // "server · tool", or just the tool when the harness names no server (a
-  // Codex dynamic tool).
+  // Codex dynamic tool), then what a running task says it is doing.
   summary(item, ctx) {
     const name = agentCtxReader(ctx).mcpName(item);
-    if (!name.server) return [{ code: name.tool || 'a tool' }];
-    return [{ code: name.server }, { muted: '·' }, { code: name.tool }];
+    const parts = name.server ? [{ code: name.server }, { muted: '·' }, { code: name.tool }]
+      : [{ code: name.tool || 'a tool' }];
+    const progress = agentToolProgress(item);
+    if (progress) parts.push({ muted: progress });
+    return parts;
   },
   body(item, ctx) {
     const frag = document.createDocumentFragment();

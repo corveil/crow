@@ -346,6 +346,12 @@
           "type": "string",
           "description": "At most 256 KiB as UTF-8. Over the cap only its start is kept (on a code point boundary), and output_truncated is true."
         },
+        "progress": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "What a call still running says it is doing now, one line (Codex's item/mcpToolCall/progress). Each snapshot carries only the newest. Never the result, which is output_text. Left out once the call has ended."
+        },
         "is_error": { "type": "boolean" },
         "input_truncated": { "type": "boolean" },
         "output_truncated": { "type": "boolean" },
