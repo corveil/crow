@@ -552,6 +552,36 @@ import Testing
         #expect(!(line ?? "").contains("token"))
     }
 
+    // Codex's tools (codex-events.mjs) read by their kind, as Claude's do
+    // (crow#1873).
+    @Test(arguments: [
+        ("shell", AgentToolKind.command, "command", "GH_TOKEN=secret /usr/bin/gh pr view 12 --json body", "Running gh"),
+        ("apply_patch", .fileChange, "file_path", "/home/x/acme-api/src/slug.ts", "Editing slug.ts"),
+        ("view_image", .fileRead, "file_path", "/home/x/acme-api/diagram.png", "Reading diagram.png"),
+        ("web_search", .web, "query", "node lts schedule", "Searching the web"),
+        ("web_search", .web, "url", "https://nodejs.org/en/about/previous-releases?token=abc", "Fetching nodejs.org"),
+        ("mcp__linear__get_issue", .mcp, "id", "CROW-12", "linear: get_issue"),
+        ("ontology__search", .mcp, "query", "secret", "ontology: search"),
+        ("lookup", .mcp, "query", "secret", "Using lookup"),
+        ("spawn_agent", .task, "description", "todo_count", "Running 1 subagent"),
+        ("wait", .other, "agents", "a", "Using wait"),
+    ] as [(String, AgentToolKind, String, String, String)])
+    func doingNowReadsCodexToolsByKind(
+        _ name: String, _ kind: AgentToolKind, _ key: String, _ value: String, _ expected: String
+    ) {
+        let line = Self.doingNow(Self.tool(name, kind, .object([key: .string(value)])))
+        #expect(line == expected)
+        #expect(!(line ?? "").contains("secret"))
+        #expect(!(line ?? "").contains("token"))
+    }
+
+    @Test func doingNowGivesAnItemWithoutAKindItsClaudeToolsKind() {
+        let bash = AgentRuntimeEventBody.itemUpserted(AgentRuntimeItem(
+            itemID: "item:b", turnID: "turn:t1", kind: .toolCall, status: .running,
+            toolName: "Bash", input: .object(["command": .string("swift test")])))
+        #expect(Self.doingNow(bash) == "Running swift")
+    }
+
     @Test func doingNowCountsRunningSubagents() {
         #expect(Self.doingNow(Self.tool("Task", .task, id: "item:a")) == "Running 1 subagent")
         #expect(Self.doingNow(Self.tool("Task", .task, id: "item:a"), Self.tool("Task", .task, id: "item:b"))

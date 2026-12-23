@@ -122,11 +122,12 @@ extension AgentRuntimeContractTests {
             resultTruncated: true, todos: [todo], component: component
         )
         let option = AgentRuntimeQuestionOption(label: "Yes", description: "Do it")
-        let question = AgentRuntimeQuestion(id: "q1", header: "H", question: "Q?", multiSelect: true, options: [option])
+        let question = AgentRuntimeQuestion(
+            id: "q1", header: "H", question: "Q?", multiSelect: true, options: [option], defaultAnswer: ["A"], required: true)
         let fullRequest = AgentRuntimeRequest(
             requestID: request, itemID: item, turnID: turn, kind: .userInput, status: .resolved,
             responseCapability: .live(supportsFeedback: true), createdAt: at, resolvedAt: at,
-            toolName: "AskUserQuestion", reason: "r", blockedPath: "/tmp/x",
+            toolName: "AskUserQuestion", reason: "r", command: "git push", cwd: "/w", blockedPath: "/tmp/x",
             offeredDecisions: [.accept, .decline], questions: [question], decision: .accept,
             feedback: "f", answers: ["q1": ["Yes"]]
         )
@@ -363,6 +364,11 @@ extension AgentRuntimeContractTests {
         ])
         let good: [AgentRuntimeJSON] = [
             .object(["type": .string("command"), "stdout": .string("ok\n"), "stderr": .string(""), "interrupted": .bool(false)]),
+            // Codex: the exit code, beside the streams of one cut short, or
+            // alone when they would only repeat the output (crow#1873).
+            .object(["type": .string("command"), "stdout": .string("…"), "stderr": .string(""), "interrupted": .bool(true),
+                     "exit_code": .number(130)]),
+            .object(["type": .string("command"), "exit_code": .number(1)]),
             .object(["type": .string("file_change"), "change": .string("update"), "file_path": .string("/w/a"), "hunks": .array([hunk])]),
             .object(["type": .string("file_change"), "change": .string("create"), "file_path": .string("/w/b"), "hunks": .array([])]),
             .object(["type": .string("file_change"), "change": .string("update"), "file_path": .string("/w/a"),
@@ -379,6 +385,9 @@ extension AgentRuntimeContractTests {
         }
         let bad: [AgentRuntimeJSON] = [
             .object(["type": .string("command"), "stdout": .string("ok")]),
+            .object(["type": .string("command"), "stdout": .string("ok"), "exit_code": .number(0)]),
+            .object(["type": .string("command"), "exit_code": .number(1.5)]),
+            .object(["type": .string("command")]),
             .object(["type": .string("file_change"), "change": .string("delete"), "file_path": .string("/w/a"), "hunks": .array([])]),
             .object(["type": .string("file_change"), "change": .string("update"), "file_path": .string("/w/a"),
                      "hunks": .array([]), "originalFile": .string("whole file")]),

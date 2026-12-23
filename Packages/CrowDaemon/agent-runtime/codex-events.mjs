@@ -1191,9 +1191,16 @@ export function createCodexTranslator(deps) {
     changes.is_error = failed || status === 'cancelled';
     changes.status = status === 'completed' && failed ? 'failed' : status;
     changes.completed_at = completedAt || nowIso();
-    // Codex merges the two streams, so a result would only repeat the output,
-    // except to say the command was cut short (the contract's rule).
-    if (status === 'interrupted') withResult(rec, changes, { type: 'command', stdout: out.text, stderr: '', interrupted: true });
+    // Codex merges the two streams, so a result carries them only to say the
+    // command was cut short (the contract's rule): else they would repeat
+    // the output. It carries the exit code whenever Codex reports one, for
+    // the view's command row (crow#1873).
+    const exitCode = Number.isInteger(item.exitCode) ? { exit_code: item.exitCode } : {};
+    if (status === 'interrupted') {
+      withResult(rec, changes, { type: 'command', stdout: out.text, stderr: '', interrupted: true, ...exitCode });
+    } else if (exitCode.exit_code !== undefined) {
+      withResult(rec, changes, { type: 'command', ...exitCode });
+    }
     put(rec, changes);
     // One that ended after its turn: nothing will change it again.
     settle(rec);
@@ -1879,6 +1886,8 @@ export function createCodexTranslator(deps) {
     const toolName = (call && call.snap.tool_name) || desc.toolName;
     if (toolName) req.tool_name = toolName;
     if (desc.reason) req.reason = desc.reason;
+    if (desc.command) req.command = desc.command;
+    if (desc.cwd) req.cwd = desc.cwd;
     if (desc.blockedPath) req.blocked_path = desc.blockedPath;
     if (desc.offered) req.offered_decisions = [...desc.offered];
     if (desc.questions) req.questions = desc.questions.map((q) => ({ ...q, options: q.options.map((o) => ({ ...o })) }));

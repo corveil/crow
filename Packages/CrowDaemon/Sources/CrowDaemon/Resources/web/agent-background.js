@@ -441,19 +441,22 @@ function agentTaskOfItem(itemId) {
   return found;
 }
 
-// A Bash call that went to the background, or null for any other:
+// A command call that went to the background, or null for any other:
 // { live, status, since, ran, summary }. `status` is running, completed,
 // failed, stopped, interrupted, or unknown (no task says how it ended).
 // `summary` is how it ended (the task's, else the call's output once it isn't
-// the launch placeholder).
-function agentBackgroundCommand(item) {
-  if (!item || item.kind !== 'tool_call' || item.tool_name !== 'Bash' || item.status === 'cancelled') return null;
+// the launch placeholder). Its task says it went to the background
+// (`is_backgrounded`), or the call's own data does as its harness's reader
+// reads it (agent-tools.js): Claude's `run_in_background`, or a launch Claude
+// Code answered while the command still runs. A Codex command streams its
+// output as it runs, so only its task says. `harness` as for agentToolReader.
+function agentBackgroundCommand(item, harness) {
+  if (!item || item.kind !== 'tool_call' || item.status === 'cancelled') return null;
+  if (agentTypedToolKind(item, harness) !== 'command') return null;
   const task = agentTaskOfItem(item.item_id);
   const open = AGENT_OPEN_ITEM.has(item.status);
   const out = typeof item.output_text === 'string' ? item.output_text : '';
-  // Its launch answered and it still runs: it went to the background.
-  const launched = item.status === 'running' && out !== '';
-  if (agentInput(item).run_in_background !== true && !(task && task.is_backgrounded) && !launched) return null;
+  if (!(task && task.is_backgrounded) && !agentToolReader(harness).backgroundLaunch(item)) return null;
   const taskEnded = !!task && !!task.status && task.status !== 'running';
   const live = open && !taskEnded;
   if (live) {

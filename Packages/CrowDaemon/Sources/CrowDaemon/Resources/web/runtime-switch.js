@@ -17,12 +17,18 @@ function runtimeLabel(runtime) {
   return runtime === 'sdk' ? 'SDK' : 'Terminal';
 }
 
-// Claude Code work sessions, reviews (crow#1635) and Managers (crow#1634). The
-// pill shows while the SDK runtime flag is on, or for a session already on the
-// SDK, so it can always come back.
+// Work sessions, reviews (crow#1635) and Managers (crow#1634) of a harness
+// that switches: crowd says which (`runtime_switchable`, crow#1873), and a
+// crowd older than that switched only Claude Code. The pill shows while the
+// SDK runtime flag is on, or for a session already on the SDK, so it can
+// always come back.
 function runtimeSwitchOffered(s) {
   if (!s || (s.kind !== 'work' && s.kind !== 'review' && s.kind !== 'manager')) return false;
-  if (s.agent_kind && s.agent_kind !== 'claude-code') return false;
+  if (typeof s.runtime_switchable === 'boolean') {
+    if (!s.runtime_switchable) return false;
+  } else if (s.agent_kind && s.agent_kind !== 'claude-code') {
+    return false;
+  }
   if (sessionRuntime(s) === 'sdk') return true;
   return typeof uiConfig !== 'undefined' && !!uiConfig && uiConfig.sdkRuntimeEnabled === true;
 }

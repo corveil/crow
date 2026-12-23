@@ -89,6 +89,11 @@ private func approveRequest(
     if message != nil, decision != .decline {
         throw RPCError.invalidParams("message goes only with decision decline: it tells the agent what to do instead")
     }
+    // An MCP server's form (crow#1873): what fills it in, with accept only.
+    let answers = try parseFormAnswers(params["answers"])
+    if answers != nil, decision != .accept {
+        throw RPCError.invalidParams("answers go only with decision accept: they fill in the form it approves")
+    }
     let commandID = try parseAnswerCommandID(params)
     let origin: MCPWriteOrigin?
     do { origin = try MCPWriteOrigin.from(params: params) } catch {
@@ -97,13 +102,42 @@ private func approveRequest(
     // A repeat of `command_id` gets the first answer and changes nothing.
     return try await router.answerOnce(commandID: commandID, sessionID: sessionID) {
         try await applyApproval(
-            sessionID: sessionID, decision: decision, requestID: requestID, message: message,
+            sessionID: sessionID, decision: decision, requestID: requestID, message: message, answers: answers,
             commandID: commandID, origin: origin, appState: appState, router: router, limiter: limiter)
     }
 }
 
+/// `approve`'s `answers` (crow#1873): question id → the chosen option labels,
+/// or the text typed, as a string or a list of strings. Blank labels are
+/// dropped, but a field whose answer is empty stays, as `[]`: the operator
+/// emptied it, so it is sent empty, not with its default. Nil when no field
+/// is named. The runner checks them against the form (a choice it offers, a
+/// number where it wants one, every field it needs).
+func parseFormAnswers(_ value: JSONValue?) throws -> [String: [String]]? {
+    guard let value else { return nil }
+    if case .null = value { return nil }
+    let shape = "answers maps each question id to a string or a list of strings"
+    guard case .object(let raw) = value else { throw RPCError.invalidParams(shape) }
+    var answers: [String: [String]] = [:]
+    for (id, answer) in raw {
+        let given: [JSONValue]
+        switch answer {
+        case .string: given = [answer]
+        case .array(let list): given = list
+        default: throw RPCError.invalidParams(shape)
+        }
+        let labels = try given.map { item -> String in
+            guard let text = item.stringValue else { throw RPCError.invalidParams(shape) }
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.filter { !$0.isEmpty }
+        answers[id] = labels
+    }
+    return answers.isEmpty ? nil : answers
+}
+
 private func applyApproval(
-    sessionID: UUID, decision: AgentRequestDecision, requestID: String?, message: String?, commandID: String?,
+    sessionID: UUID, decision: AgentRequestDecision, requestID: String?, message: String?,
+    answers: [String: [String]]? = nil, commandID: String?,
     origin: MCPWriteOrigin?, appState: AppState, router: AgentInputRouter, limiter: MCPRateLimiter
 ) async throws -> [String: JSONValue] {
     var message = message
@@ -151,12 +185,26 @@ private func applyApproval(
             throw RPCError.applicationError(
                 "Request \(request.requestID) doesn't offer accept-for-session (Always allow). Use accept for this one call.")
         }
+        if let answers {
+            // Only a form has questions to answer; each answer names one of them.
+            let ids = (request.questions ?? []).map(\.id)
+            guard !ids.isEmpty else {
+                throw RPCError.applicationError(
+                    "Request \(request.requestID) has no form to fill in: answers go with an MCP server's form.")
+            }
+            if let unknown = answers.keys.sorted().first(where: { !ids.contains($0) }) {
+                throw RPCError.invalidParams(
+                    "Request \(request.requestID) has no question \(unknown). Its questions: \(ids.joined(separator: ", ")).")
+            }
+            extra.append(("answers", String(answers.count)))
+        }
         if let origin, let text = message { message = MCPRemoteMarker.mark(text, caller: origin.caller) }
         do {
             try await router.respond(
                 sessionID: sessionID, requestID: request.requestID,
-                response: AgentRuntimeResponse(decision: decision, feedback: message),
-                origin: origin == nil ? .operatorSend : .mcp, commandID: commandID)
+                response: AgentRuntimeResponse(decision: decision, feedback: message, answers: answers),
+                // A decision on an approval, a form's answers or not.
+                touch: .approval, origin: origin == nil ? .operatorSend : .mcp, commandID: commandID)
         } catch {
             throw RPCError.applicationError(error.localizedDescription)
         }
@@ -272,7 +320,7 @@ private func applyRuntimeAnswer(
             try await router.respond(
                 sessionID: sessionID, requestID: request.requestID,
                 response: AgentRuntimeResponse(decision: .accept, answers: keyed),
-                origin: origin == nil ? .operatorSend : .mcp, commandID: commandID)
+                touch: .answer, origin: origin == nil ? .operatorSend : .mcp, commandID: commandID)
         } catch {
             throw RPCError.applicationError(error.localizedDescription)
         }

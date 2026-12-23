@@ -3,18 +3,21 @@
 // draws a tool call as one generic row; this file gives each kind of tool a row
 // of its own, and adds the Tasks panel above the composer.
 //
-//   command      Bash: the command, its description, Running with a timer,
-//                Failed or Stopped, and stdout then stderr in an output box;
-//                a background one reads "Running in background" until its
-//                task ends, then how it ended (agent-background.js)
-//   file_change  Edit, MultiEdit, Write, NotebookEdit: "Edited path +N −M",
-//                expanding to a unified diff
-//   web          WebSearch (the query and its links), WebFetch (URL, prompt)
-//   file_read    Read, Grep, Glob, LS: one line, expanding to the result
-//   mcp          mcp__<server>__<tool>: "server · tool", its arguments as
+//   command      the command, its description or working directory, Running
+//                with a timer, Failed or Stopped, its exit code when the
+//                harness reports one, and stdout then stderr in an output
+//                box; a background one reads "Running in background" until
+//                its task ends, then how it ended (agent-background.js)
+//   file_change  "Edited path +N −M" (Created, Deleted, Moved), expanding to a
+//                unified diff
+//   web          a web search (the query and its links), a fetched or opened
+//                page (URL, prompt), a search in a page
+//   file_read    reads and searches (Read, Grep, Glob, LS, Codex's
+//                view_image): one line, expanding to the result
+//   mcp          an MCP or dynamic tool: "server · tool", its arguments as
 //                JSON and its result
-//   todo         TodoWrite and the task tools: one line, no body; the list
-//                itself is the Tasks panel, never a timeline row
+//   todo         Claude's TodoWrite and task tools: one line, no body; the
+//                list itself is the Tasks panel, never a timeline row
 //
 // Any other tool keeps the generic row. Subagent launches (#1629) and
 // questions (#1630) aren't typed here.
@@ -28,10 +31,45 @@
 // Tool data never goes through innerHTML: every string is set as text.
 
 // ---------------------------------------------------------------------------
-// Kinds
+// Kinds and readers (crow#1873)
 // ---------------------------------------------------------------------------
+//
+// A call's row is chosen by its `tool_kind`, which every harness sets
+// (crow#1868). `search` draws as a `file_read` row; `task`, `question` and
+// `other` keep the generic row (subagents and questions have rows of their
+// own), except Claude's task-list tools.
+//
+// Each harness names its tools and shapes their input its own way, so a
+// reader per harness says which of its calls it draws and reads them into
+// what the rows show:
+//
+//   kindOf(item)          the kind of a call stored without `tool_kind`
+//   accepts(item, row)    whether the call draws as that row
+//   command(item)         { command, description, cwd, exitCode }
+//   backgroundLaunch(item) whether the call's own data says it went to the
+//                         background (agent-background.js)
+//   web(item)             { mode: search | fetch | open | find, query, url,
+//                         prompt, pattern }
+//   fileRead(item)        { mode: read | view | grep | glob | list | search,
+//                         path, pattern, offset, limit }
+//   changeKind(item)      write | create | update | delete
+//   inputHunks(item, input, hasResult)  the diff its input describes, when
+//                         the result has none: hunks, 'unavailable' or null
+//   mcpName(item)         { server, tool }; `server` null for a bare tool
+//
+// Claude's reader knows its tools by name, so its rows read as they did
+// before crow#1873, and a call stored without `tool_kind` takes its name's
+// kind (runtime-events.mjs toolKind). Codex's reads the items its runner
+// maps from `codex app-server` (codex-events.mjs). A harness this build
+// doesn't know gets the generic reader: the contract's fields, by kind.
 
-const AGENT_TYPED_TOOLS = {
+// The row each contract kind draws as.
+const AGENT_ROW_KINDS = {
+  command: 'command', file_change: 'file_change', file_read: 'file_read', search: 'file_read', web: 'web', mcp: 'mcp',
+};
+
+// Claude's tools that have a typed row, by that row.
+const AGENT_CLAUDE_ROWS = {
   Bash: 'command',
   Edit: 'file_change', MultiEdit: 'file_change', Write: 'file_change', NotebookEdit: 'file_change',
   WebSearch: 'web', WebFetch: 'web',
@@ -47,12 +85,178 @@ function agentMcpName(name) {
   return { server: parts[0], tool: parts.slice(1).join('__') };
 }
 
+// Claude's kind for a tool name (runtime-events.mjs toolKind), for a call
+// stored without `tool_kind`.
+function agentClaudeToolKind(name) {
+  if (typeof name !== 'string') return 'other';
+  if (name.startsWith('mcp__')) return 'mcp';
+  switch (name) {
+    case 'Bash': case 'BashOutput': case 'KillShell': case 'KillBash': case 'PowerShell': return 'command';
+    case 'Read': case 'NotebookRead': return 'file_read';
+    case 'Edit': case 'Write': case 'MultiEdit': case 'NotebookEdit': return 'file_change';
+    case 'Grep': case 'Glob': case 'LS': return 'search';
+    case 'WebFetch': case 'WebSearch': return 'web';
+    case 'Task': case 'Agent': return 'task';
+    case 'AskUserQuestion': return 'question';
+    default: return 'other';
+  }
+}
+
+// A command's exit code, when its result carries one (Codex's do).
+function agentExitCode(item) {
+  const r = item && item.result;
+  return r && r.type === 'command' && Number.isInteger(r.exit_code) ? r.exit_code : null;
+}
+
+// The generic reader: the contract's own fields, by kind.
+const agentGenericToolReader = {
+  name: 'generic',
+  kindOf() { return 'other'; },
+  accepts(item, row) { return row !== 'todo'; },
+  command(item) {
+    const input = agentInput(item);
+    return { command: agentStr(input.command), description: '', cwd: agentStr(input.cwd), exitCode: agentExitCode(item) };
+  },
+  backgroundLaunch() { return false; },
+  web(item) {
+    const input = agentInput(item);
+    const url = agentStr(input.url);
+    if (!url || agentStr(input.query)) return { mode: 'search', query: agentStr(input.query) };
+    if (agentStr(input.pattern)) return { mode: 'find', url, pattern: agentStr(input.pattern) };
+    return { mode: 'open', url };
+  },
+  fileRead(item) {
+    const input = agentInput(item);
+    const path = input.file_path || input.path;
+    if (item.tool_kind === 'search') {
+      return { mode: 'search', path, pattern: agentStr(input.pattern) || agentStr(input.query) };
+    }
+    return { mode: 'read', path };
+  },
+  changeKind(item) {
+    const kind = agentInput(item).kind;
+    return kind === 'add' ? 'create' : kind === 'delete' ? 'delete' : 'update';
+  },
+  inputHunks() { return null; },
+  mcpName(item) {
+    const name = agentStr(item && item.tool_name);
+    return agentMcpName(name) || { server: 'mcp', tool: name };
+  },
+};
+
+// Claude Code's tools, by name.
+const agentClaudeToolReader = Object.assign({}, agentGenericToolReader, {
+  name: 'claude',
+  kindOf(item) { return agentClaudeToolKind(item.tool_name); },
+  accepts(item, row) {
+    const name = item.tool_name || '';
+    if (row === 'mcp') return !!agentMcpName(name);
+    return AGENT_CLAUDE_ROWS[name] === row;
+  },
+  command(item) {
+    const input = agentInput(item);
+    return { command: agentStr(input.command), description: agentStr(input.description).trim(), cwd: '',
+      exitCode: agentExitCode(item) };
+  },
+  // Bash's `run_in_background`, or a launch Claude Code answered while the
+  // command still runs (its placeholder is the output).
+  backgroundLaunch(item) {
+    return agentInput(item).run_in_background === true
+      || (item.status === 'running' && typeof item.output_text === 'string' && item.output_text !== '');
+  },
+  web(item) {
+    const input = agentInput(item);
+    if (item.tool_name === 'WebFetch') return { mode: 'fetch', url: agentStr(input.url), prompt: agentStr(input.prompt) };
+    return { mode: 'search', query: agentStr(input.query) };
+  },
+  fileRead(item) {
+    const input = agentInput(item);
+    const path = input.file_path || input.path;
+    switch (item.tool_name) {
+      case 'Read': return { mode: 'read', path, offset: input.offset, limit: input.limit };
+      case 'Grep': return { mode: 'grep', path, pattern: agentStr(input.pattern) };
+      case 'Glob': return { mode: 'glob', path, pattern: agentStr(input.pattern) };
+      default: return { mode: 'list', path };
+    }
+  },
+  changeKind(item) { return item.tool_name === 'Write' ? 'write' : 'update'; },
+  // Edit's strings, MultiEdit's edits, Write's content and NotebookEdit's
+  // cell, for a call whose result has no hunks (declined, failed, or a
+  // runner that reports none).
+  inputHunks(item, input, hasResult) {
+    switch (item.tool_name) {
+      case 'Edit':
+        // The result's hunks, when it has some, place the edit in the file;
+        // else its strings are the change.
+        if (typeof input.old_string !== 'string' && typeof input.new_string !== 'string') {
+          return hasResult ? 'unavailable' : null;
+        }
+        return [agentComputedHunk(input.old_string, input.new_string, 'edit')];
+      case 'MultiEdit': {
+        const edits = Array.isArray(input.edits) ? input.edits.filter((e) => e && typeof e === 'object') : [];
+        if (!edits.length) return hasResult ? 'unavailable' : null;
+        return edits.map((e, i) => agentComputedHunk(e.old_string, e.new_string,
+          edits.length > 1 ? 'edit ' + (i + 1) + ' of ' + edits.length : 'edit'));
+      }
+      case 'Write':
+        // A result means the file existed and its old text isn't known: the
+        // content alone isn't the change.
+        if (hasResult) return 'unavailable';
+        if (typeof input.content !== 'string') return null;
+        return [agentComputedHunk('', input.content, 'content')];
+      case 'NotebookEdit':
+        if (typeof input.new_source !== 'string') return null;
+        return [agentComputedHunk('', input.edit_mode === 'delete' ? '' : input.new_source, 'cell')];
+      default:
+        return null;
+    }
+  },
+});
+
+// Codex, as its runner maps app-server's items (codex-events.mjs): `shell`
+// with its working directory and exit code, `apply_patch` one file per call
+// with the diff in its result, `web_search` (a search, an opened page, a
+// search in a page), `view_image`, and MCP tools as `mcp__server__tool` or
+// dynamic tools as `namespace__tool`.
+const agentCodexToolReader = Object.assign({}, agentGenericToolReader, {
+  name: 'codex',
+  fileRead(item) {
+    if (item.tool_name === 'view_image') return { mode: 'view', path: agentInput(item).file_path };
+    return agentGenericToolReader.fileRead(item);
+  },
+  mcpName(item) {
+    const name = agentStr(item && item.tool_name);
+    const mcp = agentMcpName(name);
+    if (mcp) return mcp;
+    const at = name.indexOf('__');
+    return at > 0 && at + 2 < name.length ? { server: name.slice(0, at), tool: name.slice(at + 2) } : { server: null, tool: name };
+  },
+});
+
+const AGENT_TOOL_READERS = { claude: agentClaudeToolReader, codex: agentCodexToolReader };
+
+// The open view's harness, else null.
+function agentCurrentHarness() {
+  return typeof agentView !== 'undefined' && agentView && agentView.harness ? agentView.harness : null;
+}
+
+// The reader for `harness` (the open view's when left out). A session whose
+// harness isn't known yet is Claude's, as every session was before
+// crow#1868; one this build doesn't know gets the generic reader.
+function agentToolReader(harness) {
+  const h = harness === undefined ? agentCurrentHarness() : harness;
+  if (!h) return agentClaudeToolReader;
+  return AGENT_TOOL_READERS[h] || agentGenericToolReader;
+}
+
 // The kind of row a tool call draws as, or null for the generic row.
-function agentTypedToolKind(item) {
+// `harness` as for agentToolReader.
+function agentTypedToolKind(item, harness) {
   if (!item || item.kind !== 'tool_call') return null;
-  const name = item.tool_name || '';
-  if (Object.prototype.hasOwnProperty.call(AGENT_TYPED_TOOLS, name)) return AGENT_TYPED_TOOLS[name];
-  return agentMcpName(name) ? 'mcp' : null;
+  const reader = agentToolReader(harness);
+  const kind = typeof item.tool_kind === 'string' && item.tool_kind ? item.tool_kind : reader.kindOf(item);
+  const row = AGENT_ROW_KINDS[kind] || (kind === 'other' ? 'todo' : null);
+  return row && reader.accepts(item, row) ? row : null;
 }
 
 // agent-timeline.js's state, plus `stopped` for a command its result says was
@@ -182,39 +386,50 @@ function agentResultHunk(h) {
   };
 }
 
+// item → Map(reader → its diff): the same item reads differently by harness
+// (an item the Inbox draws for one session, the view for another).
 const agentDiffCache = new WeakMap();
 
-// A file change's diff: { path, change: create | update | write, hunks,
-// added, removed, from: result | input, cut, held, unavailable }. From the
-// structured result when the call has one; else worked out here from the
-// input (a declined or failed call, a harness that reports none, or a result
-// whose hunks don't describe the change). `held`: the change was held for
-// review instead of written, so the hunks are a proposal. `unavailable`: there
-// is no diff to show (an update whose old text isn't known). null when
-// there's nothing to show.
-function agentFileDiff(item) {
+// A file change's diff: { path, change: create | update | write | delete,
+// movedFrom, hunks, added, removed, from: result | input, cut, held,
+// unavailable }. From the structured result when the call has one; else
+// worked out here from the input, as the harness's reader reads it (a
+// declined or failed call, a harness that reports none, or a result whose
+// hunks don't describe the change). `held`: the change was held for review
+// instead of written, so the hunks are a proposal. `unavailable`: there is no
+// diff to show (an update whose old text isn't known). `movedFrom`: the path
+// a moved file had (Codex). null when there's nothing to show. `harness` as
+// for agentToolReader.
+function agentFileDiff(item, harness) {
   if (!item || typeof item !== 'object') return null;
-  if (agentDiffCache.has(item)) return agentDiffCache.get(item);
-  const diff = agentBuildFileDiff(item);
-  agentDiffCache.set(item, diff);
+  const reader = agentToolReader(harness);
+  let byReader = agentDiffCache.get(item);
+  if (!byReader) {
+    byReader = new Map();
+    agentDiffCache.set(item, byReader);
+  }
+  if (byReader.has(reader)) return byReader.get(reader);
+  const diff = agentBuildFileDiff(item, reader);
+  byReader.set(reader, diff);
   return diff;
 }
 
-function agentBuildFileDiff(item) {
+function agentBuildFileDiff(item, reader) {
   const input = agentInput(item);
-  const name = item.tool_name;
   const r = item.result && typeof item.result === 'object' ? item.result : null;
   const fileResult = r && r.type === 'file_change' && Array.isArray(r.hunks) ? r : null;
   let path = agentStr(input.file_path) || agentStr(input.notebook_path);
-  let change = name === 'Write' ? 'write' : 'update';
+  let change = reader.changeKind(item);
+  const movedFrom = agentStr(input.moved_from) || null;
   const held = !!fileResult && fileResult.staged === true;
   if (fileResult) {
     path = agentStr(fileResult.file_path) || path;
-    change = fileResult.change === 'create' ? 'create' : 'update';
+    // A deletion's result is an update that removes every line.
+    if (change !== 'delete') change = fileResult.change === 'create' ? 'create' : 'update';
   }
   // No diff to show, though the result says the file changed.
-  const unavailable = () => ({ path, change, hunks: [], added: 0, removed: 0, from: 'result', cut: false, held,
-    unavailable: true });
+  const unavailable = () => ({ path, change, movedFrom, hunks: [], added: 0, removed: 0, from: 'result', cut: false,
+    held, unavailable: true });
   let hunks = null;
   let from = 'input';
   if (fileResult && fileResult.diff_unavailable !== true) {
@@ -233,30 +448,13 @@ function agentBuildFileDiff(item) {
     hunks = [agentComputedHunk(agentStr(r.old_source), after, 'cell')];
   } else if (item.input_truncated) {
     // Cut strings aren't the whole edit: diffing them would invent a change.
-    return { path, change, hunks: [], added: 0, removed: 0, from, cut: true, held, unavailable: false };
-  } else if (name === 'Edit') {
-    // The result's hunks, when it has some, place the edit in the file; else
-    // its strings are the change.
-    if (typeof input.old_string !== 'string' && typeof input.new_string !== 'string') {
-      return fileResult ? unavailable() : null;
-    }
-    hunks = [agentComputedHunk(input.old_string, input.new_string, 'edit')];
-  } else if (name === 'MultiEdit') {
-    const edits = Array.isArray(input.edits) ? input.edits.filter((e) => e && typeof e === 'object') : [];
-    if (!edits.length) return fileResult ? unavailable() : null;
-    hunks = edits.map((e, i) => agentComputedHunk(e.old_string, e.new_string,
-      edits.length > 1 ? 'edit ' + (i + 1) + ' of ' + edits.length : 'edit'));
-  } else if (name === 'Write') {
-    // A result means the file existed and its old text isn't known: the
-    // content alone isn't the change.
-    if (fileResult) return unavailable();
-    if (typeof input.content !== 'string') return null;
-    hunks = [agentComputedHunk('', input.content, 'content')];
-  } else if (name === 'NotebookEdit') {
-    if (typeof input.new_source !== 'string') return null;
-    hunks = [agentComputedHunk('', input.edit_mode === 'delete' ? '' : input.new_source, 'cell')];
+    return { path, change, movedFrom, hunks: [], added: 0, removed: 0, from, cut: true, held, unavailable: false };
   } else {
-    return null;
+    const own = reader.inputHunks(item, input, !!fileResult);
+    if (own === 'unavailable') return unavailable();
+    // A harness whose diff is its result alone: one that isn't diffable.
+    if (!Array.isArray(own)) return fileResult ? unavailable() : null;
+    hunks = own;
   }
   let added = 0;
   let removed = 0;
@@ -266,8 +464,8 @@ function agentBuildFileDiff(item) {
       else if (l[0] === '-') removed += 1;
     }
   }
-  return { path, change, hunks, added, removed, from, cut: from === 'result' && item.result_truncated === true, held,
-    unavailable: false };
+  return { path, change, movedFrom, hunks, added, removed, from,
+    cut: from === 'result' && item.result_truncated === true, held, unavailable: false };
 }
 
 // "+3 −1" (only the sides that aren't zero, or "+0" when both are).
@@ -437,34 +635,69 @@ function agentVerb(item, present, past, base) {
   return state === 'in_progress' ? present : state === 'done' ? past : base;
 }
 
+// The harness a row is drawn for: the timeline's context says (agent-view.js
+// agentRenderCtx), else it is the open view's.
+function agentCtxHarness(ctx) {
+  return ctx && ctx.harness !== undefined ? ctx.harness : undefined;
+}
+
+function agentCtxReader(ctx) { return agentToolReader(agentCtxHarness(ctx)); }
+
+// "Name value" lines above a row's output: [name, string | Node] pairs.
+function agentFieldsNode(fields) {
+  const meta = el('div', 'agent-tool-fields');
+  for (const [name, value] of fields) {
+    const field = el('div', 'agent-tool-field');
+    field.appendChild(el('span', 'agent-tool-field-name', name));
+    field.appendChild(typeof value === 'string' ? el('span', 'agent-tool-field-value', value) : value);
+    meta.appendChild(field);
+  }
+  return meta;
+}
+
+// Whether a command's output comes from its result's two streams, not its
+// output text (agentCommandOutput).
+function agentCommandHasStreams(item) {
+  const r = item && item.result;
+  return !!r && r.type === 'command' && (typeof r.stdout === 'string' || typeof r.stderr === 'string');
+}
+
 agentToolRenderers.command = {
-  summary(item) {
-    const command = agentStr(agentInput(item).command);
-    const first = command.split('\n').map((l) => l.trim()).find(Boolean) || 'a command';
+  summary(item, ctx) {
+    const cmd = agentCtxReader(ctx).command(item);
+    const first = cmd.command.split('\n').map((l) => l.trim()).find(Boolean) || 'a command';
     const parts = [{ code: first }];
-    const description = agentStr(agentInput(item).description).trim();
-    if (description) parts.push({ muted: description });
+    if (cmd.description) parts.push({ muted: cmd.description });
     return parts;
   },
   body(item, ctx) {
     const frag = document.createDocumentFragment();
-    const command = agentStr(agentInput(item).command);
-    if (command) frag.appendChild(el('pre', 'agent-cmd', command));
+    const cmd = agentCtxReader(ctx).command(item);
+    if (cmd.command) frag.appendChild(el('pre', 'agent-cmd', cmd.command));
+    // Where it ran and how it exited, when the harness says (Codex).
+    const fields = [];
+    if (cmd.cwd) fields.push(['Directory', cmd.cwd]);
+    if (cmd.exitCode != null) fields.push(['Exit code', String(cmd.exitCode)]);
+    if (fields.length) frag.appendChild(agentFieldsNode(fields));
     // Sent to the background (crow#1698): a note while its task runs, then
     // how it ended, never Claude Code's launch placeholder.
-    const bg = typeof agentBackgroundCommand === 'function' ? agentBackgroundCommand(item) : null;
+    const bg = typeof agentBackgroundCommand === 'function' ? agentBackgroundCommand(item, agentCtxHarness(ctx)) : null;
     if (bg) {
       frag.appendChild(agentBackgroundCommandBody(bg, ctx));
       return frag;
     }
     const state = agentTypedState(item);
-    if (state === 'in_progress') return frag;
     const output = agentCommandOutput(item);
+    if (state === 'in_progress') {
+      // A harness that streams a running command's output (Codex) shows it
+      // as it comes.
+      if (output) frag.appendChild(agentOutputNode(output, ctx, { truncated: item.output_truncated === true }));
+      return frag;
+    }
     if (output) {
-      const fromResult = item.result && item.result.type === 'command';
       frag.appendChild(agentOutputNode(output, ctx, {
         error: state === 'failed',
-        truncated: fromResult ? item.result_truncated === true : item.output_truncated === true,
+        truncated: agentCommandHasStreams(item) ? item.result_truncated === true : item.output_truncated === true,
       }));
     } else {
       frag.appendChild(el('div', 'agent-call-note', 'No output'));
@@ -473,17 +706,26 @@ agentToolRenderers.command = {
   },
 };
 
+const AGENT_CHANGE_VERBS = {
+  create: ['Creating', 'Created', 'Create'],
+  write: ['Writing', 'Wrote', 'Write'],
+  delete: ['Deleting', 'Deleted', 'Delete'],
+  move: ['Moving', 'Moved', 'Move'],
+  update: ['Editing', 'Edited', 'Edit'],
+};
+
 agentToolRenderers.file_change = {
   summary(item, ctx) {
-    const diff = agentFileDiff(item);
+    const diff = agentFileDiff(item, agentCtxHarness(ctx));
     const input = agentInput(item);
+    const root = ctx && ctx.root;
     const path = (diff && diff.path) || agentStr(input.file_path) || agentStr(input.notebook_path);
-    const verbs = diff && diff.change === 'create' ? ['Creating', 'Created', 'Create']
-      : diff && diff.change === 'write' ? ['Writing', 'Wrote', 'Write']
-        : ['Editing', 'Edited', 'Edit'];
+    const verbs = AGENT_CHANGE_VERBS[diff && diff.movedFrom ? 'move' : diff && diff.change] || AGENT_CHANGE_VERBS.update;
     // A held change wasn't made: the base verb, and the chip says why.
     const verb = diff && diff.held ? verbs[2] : agentVerb(item, verbs[0], verbs[1], verbs[2]);
-    const parts = [verb, { code: agentRelPath(path, ctx && ctx.root) || 'a file' }];
+    const parts = [verb];
+    if (diff && diff.movedFrom) parts.push({ code: agentRelPath(diff.movedFrom, root) }, 'to');
+    parts.push({ code: agentRelPath(path, root) || 'a file' });
     if (diff && !diff.cut && !diff.held && !diff.unavailable && agentTypedState(item) === 'done') {
       parts.push(agentDiffStatNode(diff.added, diff.removed));
     }
@@ -491,7 +733,7 @@ agentToolRenderers.file_change = {
   },
   body(item, ctx) {
     const frag = document.createDocumentFragment();
-    const diff = agentFileDiff(item);
+    const diff = agentFileDiff(item, agentCtxHarness(ctx));
     const state = agentTypedState(item);
     if (state !== 'done' && state !== 'in_progress' && item.output_text) {
       frag.appendChild(agentOutputNode(item.output_text, ctx, { error: state === 'failed', part: 'error' }));
@@ -513,36 +755,44 @@ agentToolRenderers.file_change = {
   },
 };
 
+function agentUrlHost(url) {
+  try { return new URL(agentStr(url)).host; } catch (_) { return ''; }
+}
+
+// A web call's verbs by mode: a fetched page (Claude's WebFetch), an opened
+// one, or a search in one (Codex).
+const AGENT_WEB_VERBS = {
+  fetch: ['Fetching', 'Fetched', 'Fetch'],
+  open: ['Opening', 'Opened', 'Open'],
+  find: ['Searching', 'Searched', 'Search'],
+};
+
 agentToolRenderers.web = {
-  summary(item) {
-    const input = agentInput(item);
-    if (item.tool_name === 'WebFetch') {
-      let host = '';
-      try { host = new URL(agentStr(input.url)).host; } catch (_) { host = ''; }
-      return [agentVerb(item, 'Fetching', 'Fetched', 'Fetch'), { code: host || agentStr(input.url) || 'a page' }];
+  summary(item, ctx) {
+    const web = agentCtxReader(ctx).web(item);
+    if (web.mode === 'find') {
+      const verbs = AGENT_WEB_VERBS.find;
+      return [agentVerb(item, verbs[0], verbs[1], verbs[2]), { code: web.pattern || '…' }, 'in',
+        { code: agentUrlHost(web.url) || web.url || 'a page' }];
+    }
+    if (AGENT_WEB_VERBS[web.mode]) {
+      const verbs = AGENT_WEB_VERBS[web.mode];
+      return [agentVerb(item, verbs[0], verbs[1], verbs[2]), { code: agentUrlHost(web.url) || web.url || 'a page' }];
     }
     const parts = [agentVerb(item, 'Searching the web', 'Searched the web', 'Search the web')];
-    const query = agentStr(input.query).trim();
+    const query = agentStr(web.query).trim();
     if (query) parts.push({ code: query });
     return parts;
   },
   body(item, ctx) {
     const frag = document.createDocumentFragment();
-    const input = agentInput(item);
+    const web = agentCtxReader(ctx).web(item);
     const state = agentTypedState(item);
-    if (item.tool_name === 'WebFetch') {
-      const meta = el('div', 'agent-tool-fields');
-      const url = el('div', 'agent-tool-field');
-      url.appendChild(el('span', 'agent-tool-field-name', 'URL'));
-      url.appendChild(agentLinkNode(agentStr(input.url), input.url));
-      meta.appendChild(url);
-      if (input.prompt) {
-        const prompt = el('div', 'agent-tool-field');
-        prompt.appendChild(el('span', 'agent-tool-field-name', 'Prompt'));
-        prompt.appendChild(el('span', 'agent-tool-field-value', agentStr(input.prompt)));
-        meta.appendChild(prompt);
-      }
-      frag.appendChild(meta);
+    if (AGENT_WEB_VERBS[web.mode]) {
+      const fields = [['URL', agentLinkNode(web.url, web.url)]];
+      if (web.prompt) fields.push(['Prompt', web.prompt]);
+      if (web.pattern) fields.push(['Pattern', web.pattern]);
+      frag.appendChild(agentFieldsNode(fields));
       if (state !== 'in_progress' && item.output_text) {
         frag.appendChild(agentOutputNode(item.output_text, ctx, { error: state === 'failed', truncated: item.output_truncated === true }));
       }
@@ -567,24 +817,30 @@ agentToolRenderers.web = {
 
 agentToolRenderers.file_read = {
   summary(item, ctx) {
-    const input = agentInput(item);
-    const root = ctx && ctx.root;
-    const path = agentRelPath(input.file_path || input.path, root);
-    switch (item.tool_name) {
-      case 'Read': {
+    const read = agentCtxReader(ctx).fileRead(item);
+    const path = agentRelPath(read.path, ctx && ctx.root);
+    switch (read.mode) {
+      case 'read': {
         const parts = [agentVerb(item, 'Reading', 'Read', 'Read'), { code: path || 'a file' }];
-        const from = Number(input.offset);
-        const count = Number(input.limit);
+        const from = Number(read.offset);
+        const count = Number(read.limit);
         if (from > 0 && count > 0) parts.push({ muted: '· lines ' + from + '–' + (from + count - 1) });
         else if (from > 0) parts.push({ muted: '· from line ' + from });
         else if (count > 0) parts.push({ muted: '· first ' + count + ' lines' });
         return parts;
       }
-      case 'Grep': case 'Glob': {
-        const parts = [item.tool_name === 'Glob'
+      case 'view':
+        return [agentVerb(item, 'Viewing', 'Viewed', 'View'), { code: path || 'an image' }];
+      case 'grep': case 'glob': case 'search': {
+        if (read.mode === 'search' && !read.pattern) {
+          const parts = [agentVerb(item, 'Searching', 'Searched', 'Search')];
+          if (path) parts.push({ code: path });
+          return parts;
+        }
+        const parts = [read.mode === 'glob'
           ? agentVerb(item, 'Finding files matching', 'Found files matching', 'Find files matching')
           : agentVerb(item, 'Searching for', 'Searched for', 'Search for'),
-        { code: agentStr(input.pattern) || '…' }];
+        { code: agentStr(read.pattern) || '…' }];
         if (path) parts.push('in', { code: path });
         return parts;
       }
@@ -600,8 +856,11 @@ agentToolRenderers.file_read = {
 };
 
 agentToolRenderers.mcp = {
-  summary(item) {
-    const name = agentMcpName(item.tool_name) || { server: 'mcp', tool: agentStr(item.tool_name) };
+  // "server · tool", or just the tool when the harness names no server (a
+  // Codex dynamic tool).
+  summary(item, ctx) {
+    const name = agentCtxReader(ctx).mcpName(item);
+    if (!name.server) return [{ code: name.tool || 'a tool' }];
     return [{ code: name.server }, { muted: '·' }, { code: name.tool }];
   },
   body(item, ctx) {
@@ -686,8 +945,9 @@ function agentSummaryParts(parent, parts) {
 // "Running 12s" while a command runs; Failed, Declined, Stopped, Waiting or
 // Queued; nothing once a call is done. A command sent to the background reads
 // "Running in background" until its task ends, then how it ended (crow#1698).
-function agentTypedChip(item, kind) {
-  const bg = kind === 'command' && typeof agentBackgroundCommand === 'function' ? agentBackgroundCommand(item) : null;
+function agentTypedChip(item, kind, ctx) {
+  const bg = kind === 'command' && typeof agentBackgroundCommand === 'function'
+    ? agentBackgroundCommand(item, agentCtxHarness(ctx)) : null;
   if (bg) return agentBackgroundCommandChip(bg);
   const state = agentTypedState(item);
   if (state === 'in_progress' && item.status === 'running' && kind === 'command') {
@@ -702,7 +962,7 @@ function agentTypedChip(item, kind) {
   }
   if (state === 'stopped') return el('span', 'agent-chip agent-chip-stopped', 'Stopped');
   if (state === 'done' && kind === 'file_change') {
-    const diff = agentFileDiff(item);
+    const diff = agentFileDiff(item, agentCtxHarness(ctx));
     if (diff && diff.held) return el('span', 'agent-chip agent-chip-held', 'Held for review');
   }
   return agentStateChip(item);
@@ -718,7 +978,7 @@ function agentTypedToolRow(renderer, kind, row, ctx) {
   const hasBody = !!body && (body.nodeType !== 11 || body.childNodes.length > 0);
   const head = hasBody ? el('summary', 'agent-row-summary') : el('div', 'agent-row-summary');
   agentSummaryParts(head, renderer.summary(item, ctx) || []);
-  const chip = agentTypedChip(item, kind);
+  const chip = agentTypedChip(item, kind, ctx);
   if (chip) { head.appendChild(document.createTextNode(' ')); head.appendChild(chip); }
   let node;
   if (hasBody) {
@@ -740,31 +1000,31 @@ function agentTypedToolRow(renderer, kind, row, ctx) {
 const agentGenericToolRow = agentRowRenderers.tool;
 const agentGenericCallRow = agentRowRenderers.call;
 
-function agentTypedRenderer(item) {
-  const kind = agentTypedToolKind(item);
+function agentTypedRenderer(item, harness) {
+  const kind = agentTypedToolKind(item, harness);
   const renderer = kind ? agentToolRenderers[kind] : null;
   return renderer ? { kind, renderer } : null;
 }
 
 agentRowRenderers.tool = (row, ctx) => {
-  const typed = agentTypedRenderer(row.item);
+  const typed = agentTypedRenderer(row.item, agentCtxHarness(ctx));
   return typed ? agentTypedToolRow(typed.renderer, typed.kind, row, ctx) : agentGenericToolRow(row, ctx);
 };
 
 agentRowRenderers.call = (row, ctx) => {
-  const typed = agentTypedRenderer(row.item);
+  const typed = agentTypedRenderer(row.item, agentCtxHarness(ctx));
   return typed ? agentTypedToolRow(typed.renderer, typed.kind, row, ctx) : agentGenericCallRow(row, ctx);
 };
 
 // A group's line adds what its finished file changes added and removed:
 // "Edited 3 files +40 −12".
-function agentGroupDiffStat(items) {
+function agentGroupDiffStat(items, harness) {
   let added = 0;
   let removed = 0;
   let any = false;
   for (const item of items || []) {
-    if (agentTypedToolKind(item) !== 'file_change' || agentTypedState(item) !== 'done') continue;
-    const diff = agentFileDiff(item);
+    if (agentTypedToolKind(item, harness) !== 'file_change' || agentTypedState(item) !== 'done') continue;
+    const diff = agentFileDiff(item, harness);
     // Only changes that were made, and whose counts are known.
     if (!diff || diff.cut || diff.held || diff.unavailable) continue;
     any = true;
@@ -776,7 +1036,7 @@ function agentGroupDiffStat(items) {
 
 const agentGenericGroupRow = agentRowRenderers['tool-group'];
 agentRowRenderers['tool-group'] = (row, ctx) => {
-  const stat = agentGroupDiffStat(row.items);
+  const stat = agentGroupDiffStat(row.items, agentCtxHarness(ctx));
   if (!stat) return agentGenericGroupRow(row, ctx);
   const extra = document.createDocumentFragment();
   extra.appendChild(document.createTextNode(' '));

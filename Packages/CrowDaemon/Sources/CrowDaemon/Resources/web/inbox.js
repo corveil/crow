@@ -186,6 +186,11 @@ async function loadInboxSession(sessionId, sig) {
     }
     held.requests = requests;
     held.items = items;
+    // What crowd couldn't carry: a change's files its card can't show.
+    held.leftOut = agentLeftOutOf(snap);
+    // Its harness reads its cards (crow#1873).
+    const status = snap && snap.status;
+    held.harness = status && typeof status.harness === 'string' && status.harness ? status.harness : null;
     inboxForgetSettled(sessionId, new Set(requests.map((r) => r.request_id)));
   }
   inboxChanged();
@@ -267,7 +272,8 @@ function inboxEntries() {
     for (const req of held.requests) {
       if (inboxSettled.has(req.request_id) || (gone && gone.has(req.request_id))) continue;
       if (agentIsQuestion(req) && !inboxQuestionAnswerable(req)) continue;
-      list.push({ session: s, request: req, item: held.items.get(req.item_id) || null, created_at: req.created_at });
+      list.push({ session: s, request: req, item: held.items.get(req.item_id) || null, created_at: req.created_at,
+        harness: held.harness || agentHarnessForSession(s.id), items: held.items, leftOut: held.leftOut || null });
     }
   }
   for (const run of inboxDispatchRuns()) {
@@ -507,7 +513,10 @@ function inboxCardSig(entry) {
   const id = req.request_id;
   const item = entry.item;
   const draft = agentQuestionDrafts.get(id);
+  // Every file a change's approval covers (crow#1873), as the card lists them.
+  const files = entry.items ? agentRequestFiles(item || null, (fid) => entry.items.get(fid) || null, entry.leftOut, req) : [];
   return JSON.stringify(base.concat([req, item ? [item.item_id, item.status, item.tool_name] : null,
+    files.map((f) => [f.item_id, f.status]), files.missing || 0,
     agentResponding.has(id), agentRequestErrors.get(id) || '', (draft && draft.picks) || {}]));
 }
 
@@ -546,7 +555,7 @@ function inboxCard(entry) {
   if (req && !agentRequestLive(req)) card.classList.add('not-live');
 
   const head = el('div', 'inbox-card-head');
-  const title = req ? agentRequestTitle(req) : asks ? 'Question' : 'Approval';
+  const title = req ? agentRequestTitle(req, entry.item, entry.harness) : asks ? 'Question' : 'Approval';
   head.appendChild(el('span', 'inbox-kind', title));
   const name = el('button', 'inbox-session', s.name);
   name.type = 'button';
@@ -567,7 +576,7 @@ function inboxCard(entry) {
   } else if (agentIsQuestion(req)) {
     inboxQuestionBody(card, s, req);
   } else {
-    inboxApprovalBody(card, s, req, entry.item);
+    inboxApprovalBody(card, s, req, entry.item, entry.harness, entry.items, entry.leftOut);
   }
   return card;
 }
@@ -586,9 +595,11 @@ function inboxPendingBody(entry) {
   return body;
 }
 
-// The whole request, as its row in the timeline shows it.
-function inboxApprovalBody(card, s, req, item) {
-  card.appendChild(agentRequestDetails(req, item));
+// The whole request, as its row in the timeline shows it: every file of a
+// change it covers too (crow#1873), from the calls the snapshot carried
+// (`items`), saying how many it couldn't carry (`leftOut`).
+function inboxApprovalBody(card, s, req, item, harness, items, leftOut) {
+  card.appendChild(agentRequestDetails(req, item, harness, (id) => (items && items.get(id)) || null, leftOut));
   if (!agentRequestLive(req)) {
     card.appendChild(el('div', 'inbox-note',
       'The agent process is gone. Open the session to stop or restart the run.'));
@@ -597,7 +608,7 @@ function inboxApprovalBody(card, s, req, item) {
   }
   card.appendChild(inboxError(req.request_id));
   const actions = agentRequestLive(req)
-    ? agentApprovalActions(req, (id, decision) => respondFromInbox(s.id, id, decision))
+    ? agentApprovalActions(req, (id, decision, feedback, answers) => respondFromInbox(s.id, id, decision, answers), harness)
     : el('div', 'agent-request-actions');
   actions.insertBefore(inboxOpenButton(s.id), actions.firstChild);
   const busy = agentResponding.has(req.request_id);
@@ -791,8 +802,8 @@ async function submitInboxQuestion(sessionId, requestId) {
 }
 
 // An approval's button: a fresh command id through `approve`, as the session
-// view sends it.
-async function respondFromInbox(sessionId, requestId, decision) {
+// view sends it, with a form's `answers` (crow#1873).
+async function respondFromInbox(sessionId, requestId, decision, answers) {
   const req = inboxRequest(sessionId, requestId);
   if (!req || !agentRequestLive(req) || agentResponding.has(requestId)) return false;
   if (decision !== 'decline' && decision !== 'accept'
@@ -803,14 +814,16 @@ async function respondFromInbox(sessionId, requestId, decision) {
   inboxChanged();
   let ok = false;
   try {
-    await rpc('approve', { session_id: sessionId, request_id: requestId, decision, command_id: commandId });
+    const params = { session_id: sessionId, request_id: requestId, decision, command_id: commandId };
+    if (answers && Object.keys(answers).length) params.answers = answers;
+    await rpc('approve', params);
     ok = true;
   } catch (e) {
     agentRequestErrors.set(requestId, 'Couldn’t send: ' + ((e && e.message) || String(e)));
   } finally {
     agentResponding.delete(requestId);
   }
-  if (ok) inboxSettled.set(requestId, sessionId);
+  if (ok) { inboxSettled.set(requestId, sessionId); agentFormDrafts.delete(requestId); }
   inboxChanged();
   return ok;
 }

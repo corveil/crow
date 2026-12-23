@@ -8,12 +8,20 @@
 //     ("Command approval", "File change approval", …), showing the full
 //     request. A bar above the composer repeats the oldest pending one with
 //     its buttons, so it can be answered without scrolling.
+//   - The card is drawn from the request's kind (command, file change, file
+//     read, MCP server request, permission) and the tool call it is about,
+//     read by the session's harness (crow#1873). Claude's cards read its
+//     tools by name, as they did before; any other harness's read the
+//     contract's fields by kind: a command and its directory, a file
+//     change's diff, an MCP server's message, else the input as JSON.
 //   - Buttons: Decline and Approve, and a "…" menu with "Always allow this
 //     session" (only where the request offers it) and Cancel. A plan
-//     (ExitPlanMode) gets Keep planning and Approve. Each click sends a fresh
-//     command id through `approve`; crowd and the runner apply an id once.
+//     (Claude's ExitPlanMode) gets Keep planning and Approve. Each click sends
+//     a fresh command id through `approve`; crowd and the runner apply an id
+//     once.
 //   - While a live approval is pending, sending from the composer declines it
-//     with the text as feedback.
+//     with the text as feedback, unless the request says a decline carries
+//     none (`supports_feedback: false`).
 //   - A question is a panel above the composer, one question at a time; the
 //     composer's text is that question's own answer, and its send button
 //     steps through them. A question whose runner is gone (`message`) is
@@ -49,24 +57,51 @@ const AGENT_REQUEST_TITLES = {
   command: 'Command approval',
   file_change: 'File change approval',
   file_read: 'File read approval',
+  mcp_elicitation: 'MCP server request',
 };
+// Claude's tools whose `permission` requests read as their own kind.
 const AGENT_TOOL_REQUEST_KIND = {
   Bash: 'command',
   Edit: 'file_change', MultiEdit: 'file_change', Write: 'file_change', NotebookEdit: 'file_change',
   Read: 'file_read', Grep: 'file_read', Glob: 'file_read',
 };
+// The request kind a tool call's kind asks as.
+const AGENT_TOOL_KIND_REQUEST = { command: 'command', file_change: 'file_change', file_read: 'file_read', search: 'file_read' };
+
+// Whether the session's harness reads its tools by Claude's names: a session
+// whose harness isn't known yet is Claude's (agent-tools.js agentToolReader).
+function agentRequestIsClaude(harness) {
+  const h = harness === undefined && typeof agentCurrentHarness === 'function' ? agentCurrentHarness() : harness;
+  return !h || h === 'claude';
+}
 
 function agentIsQuestion(req) { return !!req && req.kind === 'user_input'; }
-function agentIsPlan(req) { return !!req && req.tool_name === 'ExitPlanMode'; }
+// A plan to approve: Claude's ExitPlanMode. Codex has no plan request yet
+// (#1639).
+function agentIsPlan(req, harness) {
+  return !!req && req.tool_name === 'ExitPlanMode' && agentRequestIsClaude(harness);
+}
 
-// "Command approval", "File change approval", "File read approval", "Plan
-// approval", else "Tool approval".
-function agentRequestTitle(req) {
+// The kind a request's card draws as: its own, or for a `permission` the
+// kind of the tool call it is about (by Claude's tool names in a Claude
+// session, else by the call's `tool_kind`).
+function agentRequestKind(req, item, harness) {
+  const kind = req && typeof req.kind === 'string' && req.kind ? req.kind : 'permission';
+  if (kind !== 'permission') return kind;
+  if (agentRequestIsClaude(harness)) return AGENT_TOOL_REQUEST_KIND[req.tool_name] || kind;
+  return (item && AGENT_TOOL_KIND_REQUEST[item.tool_kind]) || kind;
+}
+
+// "Command approval", "File change approval", "File read approval", "MCP
+// server request", "Plan approval", "Permission request" for a harness's
+// request for permissions about no call (Codex's), else "Tool approval".
+function agentRequestTitle(req, item, harness) {
   if (!req) return 'Tool approval';
   if (agentIsQuestion(req)) return 'Question';
-  if (agentIsPlan(req)) return 'Plan approval';
-  return AGENT_REQUEST_TITLES[req.kind] || AGENT_REQUEST_TITLES[AGENT_TOOL_REQUEST_KIND[req.tool_name]]
-    || 'Tool approval';
+  if (agentIsPlan(req, harness)) return 'Plan approval';
+  const kind = agentRequestKind(req, item, harness);
+  if (kind === 'permission' && !item && !agentRequestIsClaude(harness)) return 'Permission request';
+  return AGENT_REQUEST_TITLES[kind] || 'Tool approval';
 }
 
 // Whether the runner that asked still waits for the answer.
@@ -75,10 +110,26 @@ function agentRequestLive(req) {
   return !!cap && cap.type === 'live';
 }
 
-// The decisions to offer. Left out, a request offers accept and decline.
+// Whether a decline can carry text for the agent: unless the request says it
+// can't.
+function agentRequestTakesFeedback(req) {
+  const cap = req && req.response_capability;
+  return !(cap && cap.supports_feedback === false);
+}
+
+// The decisions to offer. Left out, a request offers accept and decline. A
+// form with fields is also accepted with its answers, though one that needs
+// them offers no one-click accept (codex-requests.mjs, crow#1873).
 function agentOfferedDecisions(req) {
   const offered = req && Array.isArray(req.offered_decisions) ? req.offered_decisions : ['accept', 'decline'];
-  return offered.filter((d) => ['accept', 'accept_for_session', 'decline', 'cancel'].includes(d));
+  const out = offered.filter((d) => ['accept', 'accept_for_session', 'decline', 'cancel'].includes(d));
+  if (agentRequestIsForm(req) && !out.includes('accept')) out.push('accept');
+  return out;
+}
+
+// An MCP server's form: an elicitation that asks questions (its fields).
+function agentRequestIsForm(req) {
+  return !!req && req.kind === 'mcp_elicitation' && Array.isArray(req.questions) && req.questions.length > 0;
 }
 
 // How a settled request reads: "Approved", "Always allowed", "Declined",
@@ -129,11 +180,12 @@ function agentActiveQuestion(view) {
 }
 
 // What the composer does now: decline the oldest live approval with
-// feedback, answer the open question, or send a message.
+// feedback (when a decline can carry it), answer the open question, or send
+// a message.
 function agentComposerState(view) {
   if (!view) return { mode: 'message' };
   const live = agentPendingApprovals(view).filter(agentRequestLive);
-  if (live.length) return { mode: 'approval', request: live[0] };
+  if (live.length && agentRequestTakesFeedback(live[0])) return { mode: 'approval', request: live[0] };
   const q = agentActiveQuestion(view);
   if (q) return { mode: 'question', request: q };
   return { mode: 'message' };
@@ -212,14 +264,30 @@ const agentRequestWrappers = new WeakMap();
 // replaced by a `request` entry: pending, or settled while the view watched.
 // A subagent's calls keep their `parent_item_id`, so their cards draw in its
 // thread (crow#1629). A subagent's launch is a card only while its request
-// is pending: once settled, it is the subagent's row again.
+// is pending: once settled, it is the subagent's row again. A request with no
+// call in the view gets a `request` entry of its own (agentWithLooseRequests).
 function agentRequestEntries(view, entries) {
   if (!view) return entries;
+  const calls = new Set();
+  for (const e of entries) if (e && e.kind === 'tool_call') calls.add(e.item_id);
   const byItem = new Map();
-  for (const r of view.resolved ? view.resolved.values() : []) if (r && r.item_id) byItem.set(r.item_id, r);
-  for (const r of view.requests.values()) if (r && r.item_id) byItem.set(r.item_id, r);
-  if (!byItem.size) return entries;
+  const loose = new Map();
+  for (const r of [...(view.resolved ? view.resolved.values() : []), ...view.requests.values()]) {
+    if (!r) continue;
+    if (r.item_id && calls.has(r.item_id)) byItem.set(r.item_id, r);
+    // A settled request about a call the view doesn't hold (it started over
+    // from a later snapshot, or the call is on a page not loaded) has no row
+    // of its own: its call's row draws it once the call loads. One about no
+    // call has, and so has an open one (crow#1873 review).
+    else if (!r.item_id || r.status === 'pending') loose.set(r.request_id, r);
+  }
+  if (!byItem.size && !loose.size) return entries;
   const gone = agentDismissed.get(view.sessionId);
+  const out = !byItem.size ? entries : agentRequestCards(entries, byItem, gone);
+  return loose.size ? agentWithLooseRequests(out, [...loose.values()], gone) : out;
+}
+
+function agentRequestCards(entries, byItem, gone) {
   return entries.map((item) => {
     if (!item || item.kind !== 'tool_call') return item;
     const req = byItem.get(item.item_id);
@@ -244,20 +312,168 @@ function agentRequestEntries(view, entries) {
   });
 }
 
-// One line of what a request asks to do.
-function agentRequestSummary(req, item) {
+// Entries of requests with no call in the view, by request, so an unchanged
+// one keeps its identity (the row's signature).
+const agentLooseRequestWrappers = new WeakMap();
+
+// `entries` with a `request` entry for each request in `loose`, which names
+// no call the view holds (crow#1873): Codex's permission request has no item,
+// nor has an MCP server's request when no call of its is running, nor a
+// question Codex asks. Each goes where it was opened, before the first entry
+// that started later, in its turn, in the main thread: its card, its form
+// and, once settled, its outcome draw as a call's do.
+function agentWithLooseRequests(entries, loose, gone) {
+  const out = entries.slice();
+  // Each entry's start, read once per render.
+  const times = out.map((e) => agentTime(e && (e.started_at || e.completed_at)));
+  for (const req of agentSortRequests(loose)) {
+    const local = gone && gone.get(req.request_id);
+    let held = agentLooseRequestWrappers.get(req);
+    if (!held || held.local !== local) {
+      const pending = req.status === 'pending';
+      held = {
+        local,
+        entry: {
+          item_id: 'request:' + req.request_id, turn_id: req.turn_id || null, parent_item_id: null,
+          kind: 'request', status: pending ? 'waiting' : 'completed',
+          started_at: req.created_at || null, completed_at: pending ? null : req.resolved_at || null,
+          request: req, tool: null, local,
+        },
+      };
+      agentLooseRequestWrappers.set(req, held);
+    }
+    const at = agentTime(req.created_at);
+    let index = out.length;
+    if (at != null) {
+      const later = times.findIndex((t) => t != null && t > at);
+      if (later >= 0) index = later;
+    }
+    out.splice(index, 0, held.entry);
+    times.splice(index, 0, at);
+  }
+  return out;
+}
+
+// How many files of a change a card shows, as many as crowd reads
+// (AgentEventStore.requestFileLimit).
+const AGENT_REQUEST_FILE_LIMIT = 256;
+
+// The calls of every file a request covers (crow#1873). A change a harness
+// makes to several files at once is one `file_change` call per file: the
+// first keeps the change's id and the rest add `#1`, `#2`… (Codex,
+// AgentRuntimeID.file), and a request names the first. crowd sends the rest
+// beside the request's own call (`request_items`), and names the ones that
+// didn't fit (`request_items_left_out`). `lookup(id)` finds a call the reader
+// holds, and `leftOut` is what crowd said it didn't send (agentLeftOutOf):
+// the open view's by default. `[item]` for any other call. The list's
+// `missing` counts the files it doesn't hold: left out, past the first
+// AGENT_REQUEST_FILE_LIMIT, or past what crowd reads of a change that large
+// (`leftOut.fileCounts`). A card says its list is incomplete instead of
+// showing fewer files as if they were all. With no `item`, `req` names the
+// change's first call, which the reader doesn't hold (crowd left it out, a
+// call too large for its frame): it counts as missing, and the change's
+// other files are still listed (crow#1873 review).
+function agentRequestFiles(item, lookup, leftOut, req) {
+  const out = [];
+  out.missing = 0;
+  const first = item ? item.item_id : req && req.kind === 'file_change' ? agentStr(req.item_id) : '';
+  if (!first) return out;
+  if (item) {
+    out.push(item);
+    if (item.kind !== 'tool_call' || item.tool_kind !== 'file_change') return out;
+  } else {
+    out.missing++;
+  }
+  const turn = item ? item.turn_id : req.turn_id;
+  const find = lookup || ((id) => (agentView && agentView.items.get(id)) || null);
+  const absent = leftOut || (!lookup && agentView && agentView.requestItemsLeftOut) || null;
+  // Each turn of the loop takes a call the reader holds or an id crowd named.
+  for (let n = 1; ; n++) {
+    const id = first + '#' + n;
+    const f = find(id);
+    if (!f && absent && absent.has(id)) { out.missing++; continue; }
+    if (!f || f.kind !== 'tool_call' || f.tool_kind !== 'file_change' || f.turn_id !== turn) break;
+    if (out.length < AGENT_REQUEST_FILE_LIMIT) out.push(f);
+    else out.missing++;
+  }
+  const total = absent && absent.fileCounts ? Number(absent.fileCounts.get(first)) || 0 : 0;
+  if (total > out.length + out.missing) out.missing = total - out.length;
+  return out;
+}
+
+// What a snapshot says it didn't send (crow#1873): the ids of the calls it
+// left out (`request_items_left_out`), and as `fileCounts` how many files a
+// change has that is too large for crowd to read every file of
+// (`request_file_counts`, by the change's first call).
+function agentLeftOutOf(snap) {
+  const out = new Set(Array.isArray(snap && snap.request_items_left_out) ? snap.request_items_left_out : []);
+  const counts = snap && snap.request_file_counts && typeof snap.request_file_counts === 'object' ? snap.request_file_counts : {};
+  out.fileCounts = new Map(Object.entries(counts).filter(([, n]) => Number.isInteger(n) && n > 0));
+  return out;
+}
+
+// "2 more files of this change aren't shown", for a list missing some, or
+// with none `shown`, "The change's file isn't shown".
+function agentRequestMissingText(missing, shown) {
+  if (shown === 0) return missing === 1 ? 'The change’s file isn’t shown.' : 'The change’s ' + missing + ' files aren’t shown.';
+  return missing === 1 ? '1 more file of this change isn’t shown.' : missing + ' more files of this change aren’t shown.';
+}
+
+// One line of what a request asks to do. `harness` as for agentToolReader;
+// `lookup` and `leftOut` as for agentRequestFiles.
+function agentRequestSummary(req, item, harness, lookup, leftOut) {
   const input = item && item.input && typeof item.input === 'object' ? item.input : {};
   const name = (req && req.tool_name) || (item && item.tool_name) || '';
   let text = '';
-  switch (name) {
-    case 'Bash': text = input.command; break;
-    case 'Edit': case 'MultiEdit': case 'Write': case 'Read': text = input.file_path; break;
-    case 'NotebookEdit': text = input.notebook_path; break;
-    case 'Grep': case 'Glob': text = input.pattern; break;
-    case 'WebFetch': text = input.url; break;
-    case 'WebSearch': text = input.query; break;
-    case 'ExitPlanMode': text = 'The plan is ready'; break;
-    default: text = name;
+  if (agentRequestIsClaude(harness)) {
+    switch (name) {
+      case 'Bash': text = input.command; break;
+      case 'Edit': case 'MultiEdit': case 'Write': case 'Read': text = input.file_path; break;
+      case 'NotebookEdit': text = input.notebook_path; break;
+      case 'Grep': case 'Glob': text = input.pattern; break;
+      case 'WebFetch': text = input.url; break;
+      case 'WebSearch': text = input.query; break;
+      case 'ExitPlanMode': text = 'The plan is ready'; break;
+      default: text = name;
+    }
+  } else {
+    switch (agentRequestKind(req, item, harness)) {
+      case 'command': {
+        // What the request asks about (crow#1873), not always its call's.
+        const command = agentRequestCommand(req, item);
+        text = agentRequestIsStdin(req) ? 'Input to ' + command : command;
+        break;
+      }
+      case 'file_change': {
+        // Every file the approval covers, relative to the worktree, and how
+        // many it can't name.
+        const files = agentRequestFiles(item, lookup, leftOut, req);
+        const root = agentView && agentView.root;
+        const total = files.length + files.missing;
+        const names = files.map((f) => agentRelPath(agentRequestFilePath(f, harness), root));
+        if (total > 1) {
+          text = total + ' files' + (names.length
+            ? ': ' + names.join(', ') + (files.missing ? ' and ' + files.missing + ' more' : '')
+            : ', none shown');
+        } else {
+          text = item ? input.file_path || input.path : files.missing ? 'A file not shown' : '';
+        }
+        break;
+      }
+      case 'file_read': text = input.file_path || input.path; break;
+      case 'mcp_elicitation': {
+        // Which server asks, then what (crow#1873).
+        const server = agentRequestServer(req, item);
+        const reason = agentStr(req && req.reason);
+        text = server && reason ? server + ': ' + reason : reason || server;
+        break;
+      }
+      default:
+        // A request about no call says what it asks in its reason (Codex's
+        // permission request).
+        text = item ? input.command || input.file_path || input.url || input.query || name
+          : agentStr(req && req.reason) || name;
+    }
   }
   text = String(text || name || '').replace(/\s+/g, ' ').trim();
   return text.length > 160 ? text.slice(0, 159) + '…' : text;
@@ -278,13 +494,16 @@ function agentRequestCode(label, text) {
 }
 
 // The full request: the command and its description, the file and its
-// proposed text, the URL, the plan, or the input as indented JSON.
-function agentRequestDetails(req, item) {
+// proposed text, the URL, the plan, or the input as indented JSON. A
+// session whose harness isn't Claude reads the request's kind and the
+// contract's fields instead (agentRequestDetailsByKind). `harness` as for
+// agentToolReader; `lookup` and `leftOut` as for agentRequestFiles.
+function agentRequestDetails(req, item, harness, lookup, leftOut) {
   const body = el('div', 'agent-request-body');
   const input = item && item.input && typeof item.input === 'object' ? item.input : {};
   const name = (req && req.tool_name) || (item && item.tool_name) || '';
   const has = (k) => input[k] != null && input[k] !== '';
-  switch (name) {
+  switch (agentRequestIsClaude(harness) ? name : null) {
     case 'Bash':
       body.appendChild(agentRequestCode(null, input.command || ''));
       if (has('description')) body.appendChild(el('div', 'agent-request-desc', input.description));
@@ -336,28 +555,361 @@ function agentRequestDetails(req, item) {
       body.appendChild(plan);
       break;
     }
-    default: {
-      let json = '';
-      try { json = JSON.stringify(input, null, 2); } catch (_) { json = ''; }
-      if (json && json !== '{}') body.appendChild(agentRequestCode(null, json));
-    }
+    case null:
+      agentRequestDetailsByKind(body, req, item, harness, lookup, leftOut);
+      break;
+    default:
+      agentRequestJson(body, input);
   }
   if (item && item.input_truncated) body.appendChild(el('div', 'agent-call-note', 'The input was cut short.'));
   if (req && req.blocked_path) body.appendChild(agentRequestField('Outside the allowed folders', req.blocked_path, true));
-  // Claude's reason, when it says more than the description already does.
-  const reason = req && typeof req.reason === 'string' ? req.reason.trim() : '';
-  if (reason && reason !== String(input.description || '').trim() && reason !== agentRequestTitle(req)) {
+  // The harness's reason, when it says more than the description already
+  // does, less the lines that repeat the command and directory drawn above.
+  const reason = agentReasonWithout(req && typeof req.reason === 'string' ? req.reason : '',
+    [agentStr(req && req.command), agentStr(req && req.cwd)]);
+  if (reason && reason !== String(input.description || '').trim() && reason !== agentRequestTitle(req, item, harness)) {
     body.appendChild(el('div', 'agent-request-reason', reason));
   }
   return body;
+}
+
+// `reason` less each `Label: value` line whose value is one of `values`: a
+// harness that names what it asks about in its reason (Codex's `Command: …`
+// and `Working directory: …`) and in the request's own fields says it twice.
+// A line it doesn't match exactly stays, as does one whose label says more
+// (`Command (the first 8000 of its 9000 characters): …`).
+function agentReasonWithout(reason, values) {
+  let out = String(reason || '').trim();
+  for (const v of values) {
+    if (!v) continue;
+    for (let from = 0; ;) {
+      const at = out.indexOf(': ' + v, from);
+      if (at < 0) break;
+      const start = out.lastIndexOf('\n', at) + 1;
+      const end = at + 2 + v.length;
+      const label = out.slice(start, at);
+      if ((end === out.length || out[end] === '\n') && label && label.length <= 40 && !/[:(\n]/.test(label)) {
+        out = (out.slice(0, start) + out.slice(end + 1)).trim();
+        break;
+      }
+      from = at + 1;
+    }
+  }
+  return out;
+}
+
+// The command a `command` request asks about: the request's own when it
+// names one (crow#1873: a Codex subcommand's approval is about one command
+// its running call starts, and a stdin approval about the running process it
+// writes to), else its call's.
+function agentRequestCommand(req, item) {
+  const input = item && item.input && typeof item.input === 'object' ? item.input : {};
+  return agentStr(req && req.command) || agentStr(input.command);
+}
+
+// A request to send input to a command already running (Codex's stdin
+// approval), not to run one.
+function agentRequestIsStdin(req) {
+  return !!req && req.tool_name === 'write_stdin';
+}
+
+function agentRequestJson(body, input) {
+  let json = '';
+  try { json = JSON.stringify(input, null, 2); } catch (_) { json = ''; }
+  if (json && json !== '{}') body.appendChild(agentRequestCode(null, json));
+}
+
+// A request from a harness that isn't Claude, by its kind: a command with
+// its working directory, a file change with its diff (the call's result
+// holds it before the change is made), every file of a change to several
+// (crow#1873), a file read, an MCP server's request with what it asks (its
+// message is the reason, below), else the call's input as JSON.
+function agentRequestDetailsByKind(body, req, item, harness, lookup, leftOut) {
+  const input = item && item.input && typeof item.input === 'object' ? item.input : {};
+  const str = (v) => (typeof v === 'string' ? v : '');
+  switch (agentRequestKind(req, item, harness)) {
+    case 'command': {
+      // The command the request asks about leads (crow#1873); its call's, when
+      // that is another, says where it runs.
+      const command = agentRequestCommand(req, item);
+      const stdin = agentRequestIsStdin(req);
+      if (stdin) body.appendChild(agentRequestField('Asks to', 'Send input to this running command'));
+      body.appendChild(agentRequestCode(null, command));
+      const cwd = str(req && req.cwd) || str(input.cwd);
+      if (cwd) body.appendChild(agentRequestField('Directory', cwd, true));
+      if (!stdin && str(input.command) && str(input.command) !== command) {
+        body.appendChild(agentRequestField('Runs inside', input.command, true));
+      }
+      return;
+    }
+    case 'file_change': {
+      const files = agentRequestFiles(item, lookup, leftOut, req);
+      const total = files.length + files.missing;
+      if (item && total < 2) {
+        agentRequestFileChange(body, item, harness);
+        return;
+      }
+      // One approval for them all: say so, then each file as its own, and
+      // how many aren't shown, the request's own call among them when the
+      // reader doesn't hold it.
+      if (total > 1) body.appendChild(agentRequestField('Files', total + ', one approval for all of them'));
+      for (const f of files) {
+        const part = el('div', 'agent-request-file');
+        agentRequestFileChange(part, f, harness);
+        body.appendChild(part);
+      }
+      if (files.missing) {
+        const note = el('div', 'agent-call-note agent-request-missing', agentRequestMissingText(files.missing, files.length));
+        note.setAttribute('role', 'note');
+        body.appendChild(note);
+      }
+      return;
+    }
+    case 'file_read':
+      if (str(input.file_path) || str(input.path)) {
+        body.appendChild(agentRequestField('File', str(input.file_path) || str(input.path), true));
+      }
+      return;
+    case 'mcp_elicitation': {
+      const server = agentRequestServer(req, item);
+      if (server) body.appendChild(agentRequestField('Server', server, true));
+      // An open form is filled in here; a settled one lists what was sent.
+      if (agentRequestIsForm(req) && (req.status || 'pending') === 'pending' && agentRequestLive(req)) agentRequestForm(body, req);
+      else agentRequestQuestionList(body, req);
+      return;
+    }
+    default:
+      agentRequestJson(body, input);
+  }
+}
+
+// The path a file change's call writes, as its diff reads it.
+function agentRequestFilePath(item, harness) {
+  const diff = item && typeof agentFileDiff === 'function' ? agentFileDiff(item, harness) : null;
+  const input = item && item.input && typeof item.input === 'object' ? item.input : {};
+  return (diff && diff.path) || agentStr(input.file_path);
+}
+
+// One file of a change: where it is (and was, for a move), whether it is
+// created or deleted, and its diff.
+function agentRequestFileChange(body, item, harness) {
+  const input = item && item.input && typeof item.input === 'object' ? item.input : {};
+  const diff = item && typeof agentFileDiff === 'function' ? agentFileDiff(item, harness) : null;
+  const path = agentRequestFilePath(item, harness);
+  if (diff && diff.movedFrom) body.appendChild(agentRequestField('Move', diff.movedFrom, true));
+  if (path) body.appendChild(agentRequestField(diff && diff.movedFrom ? 'To' : 'File', path, true));
+  if (diff && diff.change === 'create') body.appendChild(agentRequestField('Change', 'Create the file'));
+  else if (diff && diff.change === 'delete') body.appendChild(agentRequestField('Change', 'Delete the file'));
+  if (diff && diff.hunks.length) body.appendChild(agentDiffNode(diff, null));
+  else if (!diff || diff.unavailable) agentRequestJson(body, input);
+}
+
+// The MCP server a request is from: an MCP tool's server
+// (`mcp__<server>__<tool>`), the server an elicitation that names no tool
+// gives (`mcp__<server>`), else the name the request gives.
+function agentRequestServer(req, item) {
+  const name = (req && req.tool_name) || (item && item.tool_name) || '';
+  const mcp = typeof agentMcpName === 'function' ? agentMcpName(name) : null;
+  if (mcp) return mcp.server;
+  const bare = /^mcp__([^_].*)$/.exec(name);
+  return bare && !bare[1].includes('__') ? bare[1] : name;
+}
+
+// What an MCP server's request asks (its `questions`), each with its
+// choices, or with what was sent once it is settled (`answers`).
+function agentRequestQuestionList(body, req) {
+  const questions = req && Array.isArray(req.questions) ? req.questions : [];
+  const sent = req && req.answers && typeof req.answers === 'object' ? req.answers : null;
+  for (const q of questions) {
+    if (!q || typeof q !== 'object') continue;
+    const options = (Array.isArray(q.options) ? q.options : [])
+      .map((o) => (o && typeof o.label === 'string' ? o.label : '')).filter(Boolean);
+    const label = agentStr(q.header) || agentStr(q.question) || 'Question';
+    const answer = sent && Array.isArray(sent[q.id]) ? sent[q.id].join(', ') : '';
+    // Once sent, a field with no answer went empty.
+    const row = agentRequestField(label, sent ? answer || '—' : options.length ? options.join(', ') : agentStr(q.question));
+    row.classList.add('agent-request-question');
+    body.appendChild(row);
+  }
+}
+
+// What the operator filled in, by request id: question id → the chosen
+// labels, or the text typed. Kept across redraws; Approve sends it.
+const agentFormDrafts = new Map();
+// Each drawing's radio buttons get their own name: the same form can be
+// open in the session and in the Inbox at once.
+let agentFormSeq = 0;
+
+// A new draft starts from each field's default (`default`, as answers read
+// it), as the MCP spec has a client do: Approve sends what the server would
+// have taken anyway, and the operator sees it.
+function agentFormDraft(req) {
+  let d = agentFormDrafts.get(req.request_id);
+  if (!d) {
+    // No prototype: a field named `constructor` is the form's (crow#1873 review).
+    d = Object.create(null);
+    for (const q of req.questions || []) {
+      if (q && agentStr(q.id) && Array.isArray(q.default) && q.default.length) d[q.id] = q.default.map(String);
+    }
+    agentFormDrafts.set(req.request_id, d);
+  }
+  return d;
+}
+
+// The text box the operator was typing in: { request, question, input }. A
+// redraw of its card (a new call, the Inbox's poll) puts the cursor back in
+// the new box, where it was.
+let agentFormFocus = null;
+
+function agentFormTrackFocus(input, req, q) {
+  input.addEventListener('focus', () => { agentFormFocus = { request: req.request_id, question: q.id, input }; });
+  // Leaving the box forgets it; a redraw takes the box away instead, so it
+  // is no longer in the page.
+  input.addEventListener('blur', () => {
+    queueMicrotask(() => { if (input.isConnected && agentFormFocus && agentFormFocus.input === input) agentFormFocus = null; });
+  });
+  const was = agentFormFocus;
+  if (!was || was.request !== req.request_id || was.question !== q.id || was.input === input) return;
+  queueMicrotask(() => {
+    const active = document.activeElement;
+    if (!input.isConnected || was.input.isConnected || agentFormFocus !== was) return;
+    if (active && active !== document.body) return;
+    input.focus();
+    try { input.setSelectionRange(was.input.selectionStart, was.input.selectionEnd); } catch (_) { /* no selection */ }
+  });
+}
+
+// Whether a field holds its default as it started (a multi-select's picks
+// in any order).
+function agentFormHoldsDefault(q, held) {
+  if (!Array.isArray(q.default) || !q.default.length || !Array.isArray(held) || held.length !== q.default.length) return false;
+  const want = q.default.map(String);
+  const have = held.map(String);
+  if (q.multi_select) { want.sort(); have.sort(); }
+  return want.every((v, i) => v === have[i]);
+}
+
+// The form's answers for `approve`: what each field holds. A field that
+// still holds its default is left out, so the runner sends the server's
+// default as the server gave it: an answer is trimmed, and "" or "  - "
+// would not survive as one (crow#1873 review). A field that started with
+// its default and was emptied goes as `[]`, so it is sent empty, not with
+// that default; one with no default left empty is left out, for a default
+// the reason names or none.
+function agentFormAnswers(req) {
+  const d = agentFormDraft(req);
+  const out = {};
+  for (const q of (req && req.questions) || []) {
+    if (!q || !agentStr(q.id)) continue;
+    if (agentFormHoldsDefault(q, d[q.id])) continue;
+    const picked = (d[q.id] || []).map((v) => String(v).trim()).filter(Boolean);
+    if (picked.length) out[q.id] = picked;
+    else if (Array.isArray(q.default) && q.default.length) out[q.id] = [];
+  }
+  return out;
+}
+
+// What a sent form's fields held, for its card to list until the runner's
+// record arrives: the answers sent, and the default of each field left out
+// because it held it.
+function agentFormSent(req, answers) {
+  const out = Object.assign(Object.create(null), answers || {});
+  for (const q of (req && req.questions) || []) {
+    if (!q || !agentStr(q.id) || out[q.id] !== undefined) continue;
+    if (Array.isArray(q.default) && q.default.length) out[q.id] = q.default.map(String);
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+// An MCP server's form (crow#1873): a field per question, its choices as
+// radio buttons (check boxes when it takes several), else a text box, each
+// filled in with its default to start, and marked Required when the form
+// needs it. What the fields show is what Approve sends (agentFormAnswers).
+function agentRequestForm(body, req) {
+  const draft = agentFormDraft(req);
+  const form = el('div', 'agent-request-form');
+  form.dataset.request = req.request_id;
+  const seq = ++agentFormSeq;
+  req.questions.forEach((q, qi) => {
+    if (!q || typeof q !== 'object' || !agentStr(q.id)) return;
+    const field = el('fieldset', 'agent-request-form-field');
+    field.dataset.question = q.id;
+    const title = agentStr(q.header) || agentStr(q.question) || q.id;
+    const legend = el('legend', 'agent-request-label', title);
+    // A field the form can't be sent without says so here.
+    if (q.required === true) legend.appendChild(el('span', 'agent-request-form-required', 'Required'));
+    field.appendChild(legend);
+    if (agentStr(q.header) && agentStr(q.question) && q.question !== q.header) {
+      field.appendChild(el('div', 'agent-request-desc', q.question));
+    }
+    const options = (Array.isArray(q.options) ? q.options : []).filter((o) => o && agentStr(o.label));
+    const picked = draft[q.id] || [];
+    if (!options.length) {
+      // A list of free text takes one value a line, its whole default shown
+      // (crow#1873 review); a default with a line break gets a box that
+      // keeps line breaks.
+      const list = q.multi_select === true;
+      const lines = list ? Math.max(picked.length, 2)
+        : Array.isArray(q.default) ? String(q.default[0] || '').split('\n').length : 1;
+      const multi = list || lines > 1;
+      const input = el(multi ? 'textarea' : 'input', 'agent-request-form-input');
+      if (multi) input.rows = Math.min(lines, 6);
+      else input.type = 'text';
+      input.value = list ? picked.join('\n') : picked[0] || '';
+      if (list) input.placeholder = 'One per line';
+      input.setAttribute('aria-label', title);
+      // As typed: a box put back to its default holds it again.
+      input.addEventListener('input', () => { draft[q.id] = list ? input.value.split('\n') : [input.value]; });
+      agentFormTrackFocus(input, req, q);
+      field.appendChild(input);
+    } else {
+      const name = 'agent-form-' + seq + '-' + qi;
+      // A picked radio button can't be unpicked: Clear empties the field,
+      // which is then sent empty. A field the form needs has none.
+      const clear = q.multi_select || q.required === true ? null : el('button', 'agent-request-form-clear', 'Clear');
+      for (const o of options) {
+        const choice = el('label', 'agent-request-form-choice');
+        const input = el('input');
+        input.type = q.multi_select ? 'checkbox' : 'radio';
+        input.name = name;
+        input.value = o.label;
+        input.checked = picked.includes(o.label);
+        input.addEventListener('change', () => {
+          const now = draft[q.id] || [];
+          if (!q.multi_select) draft[q.id] = input.checked ? [o.label] : [];
+          else draft[q.id] = input.checked ? now.filter((l) => l !== o.label).concat([o.label]) : now.filter((l) => l !== o.label);
+          if (clear) clear.hidden = !draft[q.id].length;
+        });
+        choice.appendChild(input);
+        choice.appendChild(el('span', 'agent-request-form-label', o.label));
+        if (agentStr(o.description)) choice.appendChild(el('span', 'agent-request-desc', o.description));
+        field.appendChild(choice);
+      }
+      if (clear) {
+        clear.type = 'button';
+        clear.hidden = !picked.length;
+        clear.setAttribute('aria-label', 'Clear ' + title);
+        clear.addEventListener('click', (e) => {
+          e.preventDefault();
+          draft[q.id] = [];
+          field.querySelectorAll('input').forEach((i) => { i.checked = false; });
+          clear.hidden = true;
+        });
+        field.appendChild(clear);
+      }
+    }
+    form.appendChild(field);
+  });
+  body.appendChild(form);
 }
 
 // ---------------------------------------------------------------------------
 // Buttons
 // ---------------------------------------------------------------------------
 
-// `respond(requestId, decision)` sends the click: the open session's
-// `respondToAgentRequest`, or the Inbox's own (inbox.js, crow#1714).
+// `respond(requestId, decision, feedback, answers)` sends the click: the open
+// session's `respondToAgentRequest`, or the Inbox's own (inbox.js,
+// crow#1714). `answers` fill in a form.
 function agentDecisionButton(req, decision, label, className, respond) {
   const b = el('button', 'agent-request-btn ' + className, label);
   b.type = 'button';
@@ -366,17 +918,20 @@ function agentDecisionButton(req, decision, label, className, respond) {
   b.onclick = (e) => {
     e.preventDefault();
     agentCloseRequestMenus();
-    (respond || respondToAgentRequest)(req.request_id, decision);
+    // Accepting a form sends what was filled in (crow#1873).
+    const answers = decision === 'accept' && agentRequestIsForm(req) ? agentFormAnswers(req) : undefined;
+    (respond || respondToAgentRequest)(req.request_id, decision, undefined, answers);
   };
   return b;
 }
 
 // Decline and Approve, Approve filled, and a "…" menu with the rest. A plan
-// gets Keep planning and Approve. `respond` as for agentDecisionButton.
-function agentApprovalActions(req, respond) {
+// gets Keep planning and Approve. `respond` as for agentDecisionButton;
+// `harness` as for agentToolReader.
+function agentApprovalActions(req, respond, harness) {
   const actions = el('div', 'agent-request-actions');
   const offered = agentOfferedDecisions(req);
-  if (agentIsPlan(req)) {
+  if (agentIsPlan(req, harness)) {
     actions.appendChild(agentDecisionButton(req, 'decline', 'Keep planning', 'secondary', respond));
     actions.appendChild(agentDecisionButton(req, 'accept', 'Approve', 'primary', respond));
     return actions;
@@ -485,9 +1040,9 @@ function agentApprovalCard(req, item, inBar) {
     + (agentRequestLive(req) ? '' : ' not-live') + (inBar ? ' in-bar' : ''));
   card.dataset.request = req.request_id;
   card.setAttribute('role', 'group');
-  card.setAttribute('aria-label', agentRequestTitle(req));
+  card.setAttribute('aria-label', agentRequestTitle(req, item));
   const head = el('div', 'agent-request-head');
-  head.appendChild(el('span', 'agent-request-title', agentRequestTitle(req)));
+  head.appendChild(el('span', 'agent-request-title', agentRequestTitle(req, item)));
   const state = el('span', 'agent-request-state', agentRequestStateText(req));
   head.appendChild(state);
   card.appendChild(head);
@@ -508,7 +1063,7 @@ function agentRequestDoneRow(row, ctx, outcome) {
   const d = agentDetails('agent-row agent-request-done', ctx);
   d.dataset.itemId = row.item.item_id;
   const sum = el('summary', 'agent-row-summary');
-  sum.appendChild(el('span', 'agent-row-label', agentRequestTitle(req)));
+  sum.appendChild(el('span', 'agent-row-label', agentRequestTitle(req, tool)));
   const summary = agentIsQuestion(req) ? '' : agentRequestSummary(req, tool);
   if (summary) sum.appendChild(el('span', 'agent-row-preview', summary));
   if (outcome) {
@@ -532,6 +1087,13 @@ function agentRequestDoneRow(row, ctx, outcome) {
   d.appendChild(body);
   return d;
 }
+
+// A request's row redraws when its call, or another file its approval
+// covers (crow#1873), changes.
+agentRowSigs.request = (row) => {
+  const files = agentRequestFiles(row.item.tool || null, undefined, undefined, row.item.request);
+  return [agentStamp(row.item), !!row.live, !!row.streaming, files.map(agentStamp).join(','), files.missing || 0].join('|');
+};
 
 agentRowRenderers.request = (row, ctx) => {
   const req = row.item.request;
@@ -596,8 +1158,9 @@ function renderAgentRequestBar(view, bar) {
   const approvals = agentPendingApprovals(view);
   const req = approvals[0] || null;
   const from = req ? agentRequestFrom(req) : null;
+  const files = req ? agentRequestFiles(view.items.get(req.item_id) || null, undefined, undefined, req) : [];
   const sig = req ? [req.request_id, JSON.stringify(req.response_capability), approvals.length,
-    (view.items.get(req.item_id) || {}).item_id ? agentStamp(view.items.get(req.item_id)) : '', from].join('|') : '';
+    files.map(agentStamp).join(','), files.missing || 0, from].join('|') : '';
   if (bar.__sig === sig) return;
   bar.__sig = sig;
   bar.textContent = '';
@@ -607,7 +1170,7 @@ function renderAgentRequestBar(view, bar) {
   const card = el('div', 'agent-request agent-request-compact' + (agentRequestLive(req) ? '' : ' not-live'));
   card.dataset.request = req.request_id;
   const head = el('div', 'agent-request-head');
-  head.appendChild(el('span', 'agent-request-title', agentRequestTitle(req)));
+  head.appendChild(el('span', 'agent-request-title', agentRequestTitle(req, item)));
   if (approvals.length > 1) head.appendChild(el('span', 'agent-request-count', '1 of ' + approvals.length));
   if (from) head.appendChild(el('span', 'agent-request-from', from));
   const summary = agentRequestSummary(req, item);
@@ -858,7 +1421,7 @@ function agentSettleLocally(view, req, patch) {
 
 // One click: a fresh command id through `approve`. Ignored while an answer
 // to this request is in flight or when it isn't live.
-async function respondToAgentRequest(requestId, decision, feedback) {
+async function respondToAgentRequest(requestId, decision, feedback, answers) {
   const view = agentView;
   if (!view) return false;
   const req = view.requests.get(requestId);
@@ -871,6 +1434,8 @@ async function respondToAgentRequest(requestId, decision, feedback) {
   agentRequestRender(view);
   const params = { session_id: view.sessionId, request_id: requestId, decision, command_id: commandId };
   if (feedback) params.feedback = feedback;
+  const filled = answers && Object.keys(answers).length ? answers : null;
+  if (filled) params.answers = filled;
   let ok = false;
   try {
     await rpc('approve', params);
@@ -880,7 +1445,12 @@ async function respondToAgentRequest(requestId, decision, feedback) {
   } finally {
     agentResponding.delete(requestId);
   }
-  if (ok) agentSettleLocally(view, req, { decision, feedback: feedback || undefined });
+  if (ok) {
+    // A form's card lists every field's answer, its default when it held it.
+    const sent = decision === 'accept' && agentRequestIsForm(req) ? agentFormSent(req, filled) : filled;
+    agentSettleLocally(view, req, { decision, feedback: feedback || undefined, answers: sent || undefined });
+    agentFormDrafts.delete(requestId);
+  }
   agentRequestRender(view);
   return ok;
 }

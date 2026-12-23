@@ -497,10 +497,10 @@ crow answer-question --session <session> [--tool-id <tool-id>] [--request <reque
 Answer an approval an SDK session's agent is waiting on.
 
 ```
-crow approve --session <session> [--request <request>] --decision <decision> [--feedback|--message <feedback>]
+crow approve --session <session> [--request <request>] --decision <decision> [--feedback|--message <feedback>] [--answer <answer> ...]
 ```
 
-For a session on the SDK runtime. --decision accept lets this one tool call run; always also allows calls like it for the rest of the session ("Always allow this session", only where the request offers it; accept-for-session is the same decision); decline refuses it and the turn goes on, with --feedback telling the agent what to do instead; cancel refuses it and stops the turn. --request names it (pending_request.id in get-session, or any id in agent_runner.pending_requests); without it, it answers the session's one open approval, and fails when there is none or several (listing their ids). Refused for terminal sessions and for a request that is no longer pending or live. Prints {session_id, request_id, decision}.
+For a session on the SDK runtime. --decision accept lets this one tool call run; always also allows calls like it for the rest of the session ("Always allow this session", only where the request offers it; accept-for-session is the same decision); decline refuses it and the turn goes on, with --feedback telling the agent what to do instead; cancel refuses it and stops the turn. --request names it (pending_request.id in get-session, or any id in agent_runner.pending_requests); without it, it answers the session's one open approval, and fails when there is none or several (listing their ids). An MCP server's form is filled in with --answer <question id>=<answer> and --decision accept: a choice by its label, anything else as typed, and the flag again for another field or another choice of a multi-select one; a field left out gets its default, and <question id>= sends it empty. get-session lists a pending form's fields as pending_request.questions (id, question, options, default, required) beside its reason. Refused for terminal sessions and for a request that is no longer pending or live. Prints {session_id, request_id, decision}.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -508,6 +508,7 @@ For a session on the SDK runtime. --decision accept lets this one tool call run;
 | `--request` | `<request>` | no | The approval's request id (pending_request.id in get-session) |
 | `--decision` | `<decision>` | yes | accept, always, decline or cancel |
 | `--feedback`, `--message` | `<feedback>` | no | With --decision decline: what the agent should do instead (--message is the same) |
+| `--answer` | `<answer>` _(repeatable)_ | no | With --decision accept: <question id>=<answer> for an MCP server's form (ids in get-session's pending_request.questions), or <question id>= to send it empty; repeat it for more |
 
 ---
 

@@ -362,14 +362,25 @@
       "oneOf": [
         {
           "type": "object",
-          "description": "Bash: the command's stdout and stderr, kept apart.",
+          "description": "Bash: the command's stdout and stderr, kept apart. `exit_code`: how it exited, when the harness reports it (Codex).",
           "required": ["type", "stdout", "stderr", "interrupted"],
           "additionalProperties": false,
           "properties": {
             "type": { "const": "command" },
             "stdout": { "type": "string" },
             "stderr": { "type": "string" },
-            "interrupted": { "type": "boolean" }
+            "interrupted": { "type": "boolean" },
+            "exit_code": { "type": "integer" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "A command whose streams would only repeat output_text (Codex merges them): its exit code alone.",
+          "required": ["type", "exit_code"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "command" },
+            "exit_code": { "type": "integer" }
           }
         },
         {
@@ -523,6 +534,14 @@
         "resolved_at": { "$ref": "#/$defs/timestamp" },
         "tool_name": { "type": "string", "minLength": 1 },
         "reason": { "type": "string" },
+        "command": {
+          "description": "command: the command the operator is asked to approve, as the harness sent it (secrets redacted), when it can differ from its item's: Codex asks about one subcommand of a running item, and a stdin approval names the running process it writes to. Left out, the item's input is what is asked about (crow#1873).",
+          "type": "string"
+        },
+        "cwd": {
+          "description": "command: that command's working directory, when the harness names it.",
+          "type": "string"
+        },
         "blocked_path": { "type": "string" },
         "offered_decisions": {
           "type": "array",
@@ -576,7 +595,15 @@
         "header": { "type": "string" },
         "question": { "type": "string", "minLength": 1 },
         "multi_select": { "type": "boolean" },
-        "options": { "type": "array", "items": { "$ref": "#/$defs/question_option" } }
+        "options": { "type": "array", "items": { "$ref": "#/$defs/question_option" } },
+        "default": {
+          "type": "array", "items": { "type": "string" },
+          "description": "What a form's field takes when it is left unanswered, as an answer to it reads (a choice by its label): a reader fills the field in with it (crow#1873)."
+        },
+        "required": {
+          "type": "boolean",
+          "description": "True for a form's field that can't be sent empty (crow#1873)."
+        }
       }
     },
     "question_option": {

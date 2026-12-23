@@ -432,6 +432,140 @@ struct AgentEventHubTests {
         await temp.cleanUp()
     }
 
+    @Test("a snapshot carries the tokens every turn used, even the turns it leaves out to fit (crow#1873)")
+    @MainActor
+    func snapshotCarriesTheSessionsUsage() async throws {
+        let temp = try TempStore()
+        let session = UUID()
+        let big = String(repeating: "y", count: 3_000)
+        var bodies: [AgentRuntimeEventBody] = []
+        for n in 1...4 {
+            bodies.append(.turnStarted(AgentRuntimeTurnStarted(turnID: "t\(n)", status: .running)))
+            bodies.append(.itemUpserted(AgentRuntimeItem(
+                itemID: "i\(n)", turnID: "t\(n)", kind: .assistantMessage, status: .completed, text: big)))
+            bodies.append(.turnCompleted(AgentRuntimeTurnCompleted(
+                turnID: "t\(n)", status: .completed,
+                usage: AgentRuntimeTurnUsage(totalInputTokens: 1_000 * n, outputTokens: 10 * n), durationMs: 500)))
+        }
+        try await Self.append(temp.store, session, bodies)
+        var limits = AgentEventHub.Limits()
+        limits.frameBytes = 10_000
+        let hub = AgentEventHub(store: temp.store, limits: limits)
+        let wire = Wire()
+        await Self.subscribe(hub, wire, connection: UUID(), session: session)
+        let snapshot = try #require(wire.result(id: 1)?["snapshot"]?.objectValue)
+        #expect(snapshot["has_more_before"]?.boolValue == true)
+        let turns = (snapshot["turns"]?.arrayValue ?? []).compactMap { $0.objectValue?["turn_id"]?.stringValue }
+        #expect(!turns.contains("t1"), "the page leaves the first turn out")
+        #expect(snapshot["usage_total"] == .object(["tokens": .int(10_100)]))
+
+        // get-agent-snapshot: on the newest page, not an older one.
+        let appState = AppState()
+        appState.sessions = [Session(id: session, name: "sdk", kind: .work, agentRuntime: .sdk)]
+        let get = try #require(makeAgentEventsHandlers(store: temp.store, appState: appState)["get-agent-snapshot"])
+        let key = JSONValue.string(session.uuidString)
+        #expect(try await get(["session_id": key, "limit": .int(1)])["usage_total"]?.objectValue?["tokens"]?.intValue == 10_100)
+        #expect(try await get(["session_id": key, "before_ordinal": .int(2)])["usage_total"] == .null)
+        await temp.cleanUp()
+    }
+
+    @Test("a snapshot carries every file a request covers, its own call first when the frame is tight (crow#1873)")
+    func snapshotCarriesEveryFileOfARequest() async throws {
+        let session = UUID()
+        let base = AgentRuntimeID.Codex.item(threadID: "th", itemID: "call_patch")
+        let diff = String(repeating: "+line\n", count: 400)
+        func file(_ index: Int) -> AgentRuntimeEventBody {
+            .itemUpserted(AgentRuntimeItem(
+                itemID: AgentRuntimeID.file(base, index: index), turnID: "t1", kind: .toolCall, status: .waiting,
+                toolName: "apply_patch", toolKind: .fileChange,
+                input: .object(["file_path": .string("/w/file\(index).ts"), "kind": .string("update"),
+                                "diff": .string(diff)])))
+        }
+        let request = AgentRuntimeRequest(
+            requestID: "request:codex:th:call_patch", itemID: base, turnID: "t1", kind: .fileChange, status: .pending,
+            responseCapability: .live(supportsFeedback: true), createdAt: "2026-12-22T18:00:00.000Z",
+            toolName: "apply_patch")
+        func carried(frameBytes: Int) async throws -> (carried: [String], leftOut: [String]) {
+            let temp = try TempStore()
+            try await Self.append(temp.store, session, [
+                .turnStarted(AgentRuntimeTurnStarted(turnID: "t1", status: .running)),
+                file(0), file(1), file(2), .requestOpened(request),
+            ] + (1...3).map { Self.running("reply\($0)", "Waiting", status: .completed) })
+            var limits = AgentEventHub.Limits()
+            limits.frameBytes = frameBytes
+            limits.snapshotItems = 1
+            let hub = AgentEventHub(store: temp.store, limits: limits)
+            let wire = Wire()
+            await Self.subscribe(hub, wire, connection: UUID(), session: session)
+            let snapshot = try #require(wire.result(id: 1)?["snapshot"]?.objectValue)
+            await temp.cleanUp()
+            return ((snapshot["request_items"]?.arrayValue ?? [])
+                .compactMap { $0.objectValue?["item"]?.objectValue?["item_id"]?.stringValue },
+                (snapshot["request_items_left_out"]?.arrayValue ?? []).compactMap(\.stringValue))
+        }
+        let roomy = try await carried(frameBytes: 1_048_576)
+        #expect(roomy.carried == [base, "\(base)#1", "\(base)#2"], "every file, oldest first")
+        #expect(roomy.leftOut.isEmpty)
+        // Room for one call (about 3.2 KB each, a quarter of the frame): the
+        // request's own, not the newest file. The files left out are named, so
+        // the card says its list is incomplete.
+        let tight = try await carried(frameBytes: 16_000)
+        #expect(tight.carried == [base])
+        #expect(tight.leftOut == ["\(base)#1", "\(base)#2"])
+    }
+
+    @Test("a change with more files than crowd reads for a request has them counted (crow#1873 review)")
+    func snapshotCountsTheFilesOfALargeChange() async throws {
+        let temp = try TempStore()
+        let session = UUID()
+        let base = AgentRuntimeID.Codex.item(threadID: "th", itemID: "call_patch")
+        let files: [AgentRuntimeEventBody] = (0..<300).map { index in
+            .itemUpserted(AgentRuntimeItem(
+                itemID: AgentRuntimeID.file(base, index: index), turnID: "t1", kind: .toolCall, status: .waiting,
+                toolName: "apply_patch", toolKind: .fileChange,
+                input: .object(["file_path": .string("/w/f\(index).ts"), "kind": .string("update")])))
+        }
+        let request = AgentRuntimeRequest(
+            requestID: "request:codex:th:call_patch", itemID: base, turnID: "t1", kind: .fileChange, status: .pending,
+            responseCapability: .live(supportsFeedback: true), createdAt: "2026-12-22T18:00:00.000Z",
+            toolName: "apply_patch")
+        try await Self.append(temp.store, session, [
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "t1", status: .running)),
+        ] + files + [.requestOpened(request)])
+        var limits = AgentEventHub.Limits()
+        limits.frameBytes = 4_194_304
+        limits.snapshotItems = 1
+        let hub = AgentEventHub(store: temp.store, limits: limits)
+        let wire = Wire()
+        await Self.subscribe(hub, wire, connection: UUID(), session: session)
+        let snapshot = try #require(wire.result(id: 1)?["snapshot"]?.objectValue)
+        let carried = (snapshot["request_items"]?.arrayValue ?? [])
+            .compactMap { $0.objectValue?["item"]?.objectValue?["item_id"]?.stringValue }
+        // The page holds the newest file, #299; the request carries the first
+        // 256 and counts all 300, naming none of the rest.
+        #expect(carried.count == 256)
+        #expect(carried.first == base)
+        #expect(snapshot["request_items_left_out"] == .array([]))
+        #expect(snapshot["request_file_counts"] == .object([base: .int(300)]))
+        await temp.cleanUp()
+    }
+
+    @Test("a change within crowd's limit has no file count (crow#1873 review)")
+    func snapshotCountsNoFilesOfASmallChange() async throws {
+        let temp = try TempStore()
+        let session = UUID()
+        try await Self.append(temp.store, session, [
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "t1", status: .running)),
+            Self.running("reply1", "Waiting", status: .completed),
+        ])
+        let hub = AgentEventHub(store: temp.store, limits: AgentEventHub.Limits())
+        let wire = Wire()
+        await Self.subscribe(hub, wire, connection: UUID(), session: session)
+        let snapshot = try #require(wire.result(id: 1)?["snapshot"]?.objectValue)
+        #expect(snapshot["request_file_counts"] == .object([:]))
+        await temp.cleanUp()
+    }
+
     @Test("a snapshot carries each open request's call and the calls above it, wherever they sit (crow#1732)")
     @MainActor
     func snapshotCarriesTheOpenRequestsCalls() async throws {

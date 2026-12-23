@@ -340,10 +340,28 @@ function buildHeader(root, s) {
 // A Manager never ends, so its numbers are week-to-date — the same row as the
 // Scorecard's Manager Usage card — and carry `weekStartMillis`, which earns the
 // strip a `This week` label so it isn't read as a lifetime total (CROW-1439).
+//
+// An SDK session whose harness reports no cost (Codex's turns carry usage but
+// never `cost_usd`, crow#1873) shows no "Est. cost", from its first turn on:
+// its tokens, from what all its turns used when there's no analytics (none
+// when the view can't tell the whole session's), and its context window, as
+// the composer's meter reads it (agent-view.js agentSessionUsage). Claude's
+// keeps the chip, whatever its turns carry. The harness is known from the
+// session's agent kind before its view has synced, so the chip never shows
+// for a moment either (crow#1873 review).
 function renderSessionAnalyticsStrip(s, root) {
   const a = liveFor(s.id).analytics;
-  if (!a) return;
+  const usage = typeof agentSessionUsage === 'function' ? agentSessionUsage(s.id) : null;
+  const noCost = (!!usage && usage.noCost) || (s.agent_runtime === 'sdk'
+    && typeof agentHarnessReportsNoCost === 'function' && agentHarnessReportsNoCost(s.id));
+  if (!a && !noCost) return;
   const strip = el('div', 'analytics-strip');
+  if (!a) {
+    if (usage && typeof usage.tokens === 'number') strip.appendChild(statChipEl('Tokens', fmtCount(usage.tokens)));
+    appendContextChip(strip, usage && usage.context);
+    if (strip.children.length) root.appendChild(strip);
+    return;
+  }
   if (a.weekStartMillis != null) {
     const label = el('span', 'analytics-window', 'This week');
     label.title = 'Week of ' + new Date(a.weekStartMillis).toLocaleDateString()
@@ -351,8 +369,9 @@ function renderSessionAnalyticsStrip(s, root) {
     strip.appendChild(label);
   }
   // An API-list-price estimate, not a bill (CROW-1440) — see COST_ESTIMATE_LABEL.
-  strip.appendChild(statChipEl(COST_ESTIMATE_LABEL, fmtCost(a.totalCost), COST_ESTIMATE_TOOLTIP));
+  if (!noCost) strip.appendChild(statChipEl(COST_ESTIMATE_LABEL, fmtCost(a.totalCost), COST_ESTIMATE_TOOLTIP));
   strip.appendChild(statChipEl('Tokens', fmtCount(a.totalTokens)));
+  if (noCost) appendContextChip(strip, usage && usage.context);
   strip.appendChild(statChipEl('Tools', String(a.toolCallCount)));
   strip.appendChild(statChipEl('Active', fmtTime(a.activeTimeSeconds)));
   if (a.wallClockDurationSeconds != null) {
@@ -370,6 +389,13 @@ function renderSessionAnalyticsStrip(s, root) {
     strip.appendChild(chip);
   }
   root.appendChild(strip);
+}
+
+// "Context 12.3K / 258.4K": the window the conversation fills, when known.
+function appendContextChip(strip, context) {
+  if (!context || typeof context.used_tokens !== 'number') return;
+  const value = fmtCount(context.used_tokens) + (context.window_tokens ? ' / ' + fmtCount(context.window_tokens) : '');
+  strip.appendChild(statChipEl('Context', value));
 }
 
 // Inline PR status, mirroring the desktop PRStatusDetail. Same glyph/color

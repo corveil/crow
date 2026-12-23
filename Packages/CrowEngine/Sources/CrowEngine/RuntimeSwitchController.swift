@@ -260,7 +260,12 @@ final class RuntimeSwitchController {
     /// (crow#1635) and Managers (crow#1634), which run in their own folder,
     /// not a worktree. A scheduled job runs on the SDK (#1633) but doesn't
     /// switch: its runner sends one prompt per turn.
-    static let switchableKinds: Set<SessionKind> = [.work, .review, .manager]
+    nonisolated static let switchableKinds: Set<SessionKind> = [.work, .review, .manager]
+
+    /// The harnesses `set-runtime` moves: Claude Code. Codex joins when its
+    /// switch lands (crow#1874); the web UI's pill follows this set through
+    /// `Session.runtimeSwitchable` (crow#1873).
+    nonisolated static let switchableAgents: Set<AgentKind> = [.claudeCode]
 
     /// Whether a switch runs for the session now.
     func isSwitching(_ id: UUID) -> Bool { switching.contains(id) }
@@ -271,7 +276,7 @@ final class RuntimeSwitchController {
         guard Self.switchableKinds.contains(session.kind) else {
             throw RuntimeSwitchError.notWorkSession(name: session.name, kind: session.kind.rawValue)
         }
-        guard session.agentKind == .claudeCode else {
+        guard Self.switchableAgents.contains(session.agentKind) else {
             throw RuntimeSwitchError.notClaude(name: session.name, agent: session.agentKind.rawValue)
         }
         if target == .sdk, session.status == .completed || session.status == .archived {
@@ -825,5 +830,16 @@ extension SessionService {
     /// next message, or holds after a turn that didn't complete.
     public func agentTurnEnded(sessionID: UUID, status: String) async {
         await agentQueue?.turnEnded(sessionID: sessionID, status: status)
+    }
+}
+
+public extension Session {
+    /// Whether `set-runtime` moves a session of this kind and harness between
+    /// the terminal and the SDK runtime (`RuntimeSwitchController`'s
+    /// `switchableKinds` and `switchableAgents`). The flag, the session's
+    /// status and its conversation are checked when it switches.
+    var runtimeSwitchable: Bool {
+        RuntimeSwitchController.switchableKinds.contains(kind)
+            && RuntimeSwitchController.switchableAgents.contains(agentKind)
     }
 }

@@ -620,9 +620,46 @@ div.agent-row.agent-row-flat { padding: 0; }
   max-height: 240px; overflow: auto;
 }
 .agent-request-desc { color: var(--text-secondary); overflow-wrap: anywhere; }
+/* One file of a change to several, each with its own diff (crow#1873). */
+.agent-request-file {
+  display: flex; flex-direction: column; gap: 6px; min-width: 0;
+  border-top: 1px solid var(--border-subtle); padding-top: 6px;
+}
+/* An MCP server's form, filled in on the card (crow#1873). */
+.agent-request-form { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.agent-request-form-field {
+  display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  margin: 0; padding: 0; border: 0;
+}
+.agent-request-form-field > legend { padding: 0; margin-bottom: 2px; }
+/* A field the form can't be sent without. */
+.agent-request-form-required {
+  margin-left: 6px; font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--text-secondary);
+}
+.agent-request-form-choice {
+  display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; min-width: 0; cursor: pointer;
+}
+.agent-request-form-choice > input { margin: 0; flex: 0 0 auto; }
+.agent-request-form-input {
+  font: inherit; font-size: 13px; color: var(--text-primary); background: var(--bg-deep);
+  border: 1px solid var(--border-strong); border-radius: 6px; padding: 6px 8px; min-width: 0; max-width: 100%;
+}
+.agent-request-form-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* A default with a line break: a box that keeps them. */
+textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize: vertical; }
+/* Unpicks a field's radio button. */
+.agent-request-form-clear {
+  align-self: flex-start; font: inherit; font-size: 12px; color: var(--text-secondary);
+  background: none; border: 0; padding: 2px 0; cursor: pointer; text-decoration: underline;
+}
+.agent-request-form-clear:hover { color: var(--text-primary); }
+.agent-request-form-clear:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.agent-request-form-clear[hidden] { display: none; }
 .agent-request-reason {
   font-size: 12px; color: var(--text-secondary);
   border-left: 3px solid var(--border-strong); padding-left: 8px;
+  /* A reason of several lines (Codex's) keeps them. */
+  white-space: pre-line; overflow-wrap: anywhere;
 }
 .agent-request-plan {
   max-height: min(50vh, 420px); overflow-y: auto; overscroll-behavior: contain;
@@ -1121,6 +1158,9 @@ div.agent-row.agent-row-flat { padding: 0; }
   .agent-jump { bottom: 84px; padding: 8px 14px; }
   /* Every approval button, menu item and answer is finger-sized. */
   .agent-request-btn, .agent-question-option, .agent-question-dismiss, .agent-prev { min-height: 44px; }
+  /* A form's Clear, and its text box, which doesn't zoom the page on iOS. */
+  .agent-request-form-clear { min-height: 44px; }
+  .agent-request-form-input { min-height: 44px; font-size: 16px; }
   .agent-request-btn { padding: 10px 16px; }
   .agent-request-btn.menu-item { padding: 12px 14px; }
   .agent-request-actions .agent-request-btn.primary,

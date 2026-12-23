@@ -201,6 +201,10 @@ func makeSessionHandlers(
                         "agent_kind": .string(session.agentKind.rawValue),
                         // `terminal` or `sdk` (#1614). Additive; older clients ignore it.
                         "agent_runtime": .string(session.agentRuntime.rawValue),
+                        // Whether `set-runtime` moves this session's kind and
+                        // harness (crow#1873): the web UI's runtime pill
+                        // reads it. Additive; older clients ignore it.
+                        "runtime_switchable": .bool(session.runtimeSwitchable),
                         // An SDK session's detached runner (crow#1618); null
                         // for terminal sessions.
                         "agent_runner": AgentRunnerInfo.field(for: session, runtime: agentRuntime),

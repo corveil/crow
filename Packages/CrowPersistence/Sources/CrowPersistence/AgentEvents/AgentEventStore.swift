@@ -528,8 +528,8 @@ public actor AgentEventStore {
                     items.append(try decodeItem(row))
                 }
                 items.reverse()
-                let requestItems = beforeOrdinal == nil
-                    ? try readRequestChains(db, session, open.map(\.request), held: items) : []
+                let (requestItems, requestFileCounts) = beforeOrdinal == nil
+                    ? try readRequestChains(db, session, open.map(\.request), held: items) : ([], [:])
                 var turns: [AgentTurnProjection] = []
                 for turnID in Set((items + requestItems).map(\.item.turnID)) {
                     if let turn = try readTurn(db, session, turnID) { turns.append(turn) }
@@ -553,7 +553,8 @@ public actor AgentEventStore {
                     sessionID: session, status: status, openRequests: open.map(\.request), items: items,
                     turns: turns, hasMoreBefore: hasMore, snapshotSessionSeq: marks.highWater,
                     prunedThrough: marks.prunedThrough, taskList: taskList, tasks: tasks, threadID: thread,
-                    requestItems: requestItems)
+                    requestItems: requestItems, requestFileCounts: requestFileCounts,
+                    totalTokens: beforeOrdinal == nil ? try readTotalTokens(db, session) : nil)
             }
         }
     }
@@ -1053,39 +1054,84 @@ public actor AgentEventStore {
     /// subagent's call is two calls below the main conversation.
     static let requestChainDepth = 16
 
+    /// How many files of one change a request carries (crow#1873).
+    static let requestFileLimit = 256
+
+    /// How far past `requestFileLimit` a change's files are counted.
+    static let requestFileCountLimit = 65_536
+
     /// Each request's tool call and the calls above it (crow#1732), each
-    /// once, oldest first. Those in `held` (the page) come from it.
+    /// once, oldest first, with the change's other files when the call is the
+    /// first file of a change split into one call per file (crow#1873,
+    /// `AgentRuntimeID.file`): the request covers them all. Those in `held`
+    /// (the page) come from it. A change with more files than
+    /// `requestFileLimit` has the rest counted, not read: its count is by its
+    /// first call's id.
     private func readRequestChains(
         _ db: SQLiteConnection, _ session: UUID, _ requests: [AgentRuntimeRequest], held: [AgentItemProjection]
-    ) throws -> [AgentItemProjection] {
+    ) throws -> (items: [AgentItemProjection], fileCounts: [String: Int]) {
         var known = Dictionary(held.map { ($0.item.itemID, $0) }, uniquingKeysWith: { first, _ in first })
         var chains: [String: AgentItemProjection] = [:]
+        var fileCounts: [String: Int] = [:]
+        func exists(_ id: String) throws -> Bool {
+            try db.first(
+                "SELECT 1 FROM agent_items WHERE session_id = ? AND item_id = ?",
+                [.text(session.uuidString), .text(id)]) { _ in true } ?? false
+        }
+        func read(_ id: String) throws -> AgentItemProjection? {
+            if let page = known[id] { return page }
+            let item = try db.first(
+                "SELECT \(Self.itemColumns) FROM agent_items WHERE session_id = ? AND item_id = ?",
+                [.text(session.uuidString), .text(id)]) { try decodeItem($0) }
+            if let item { known[id] = item }
+            return item
+        }
         for request in requests {
+            if let id = request.itemID, let first = try read(id), Self.isFileChangeCall(first) {
+                var index = 1
+                while index < Self.requestFileLimit {
+                    let fileID = AgentRuntimeID.file(id, index: index)
+                    guard let file = try read(fileID), Self.isFileChangeCall(file),
+                          file.item.turnID == first.item.turnID else { break }
+                    chains[fileID] = file
+                    index += 1
+                }
+                if index == Self.requestFileLimit {
+                    while index < Self.requestFileCountLimit, try exists(AgentRuntimeID.file(id, index: index)) {
+                        index += 1
+                    }
+                    if index > Self.requestFileLimit { fileCounts[id] = index }
+                }
+            }
             var next = request.itemID
             var depth = 0
             while let id = next, depth < Self.requestChainDepth, chains[id] == nil {
                 depth += 1
-                let item: AgentItemProjection?
-                if let page = known[id] {
-                    item = page
-                } else {
-                    item = try db.first(
-                        "SELECT \(Self.itemColumns) FROM agent_items WHERE session_id = ? AND item_id = ?",
-                        [.text(session.uuidString), .text(id)]) { try decodeItem($0) }
-                }
-                guard let item else { break }
-                known[id] = item
+                guard let item = try read(id) else { break }
                 chains[id] = item
                 next = item.item.parentItemID
             }
         }
-        return chains.values.sorted { $0.ordinal < $1.ordinal }
+        return (chains.values.sorted { $0.ordinal < $1.ordinal }, fileCounts)
+    }
+
+    private static func isFileChangeCall(_ row: AgentItemProjection) -> Bool {
+        row.item.kind == .toolCall && row.item.toolKind == .fileChange
     }
 
     private func readTurn(_ db: SQLiteConnection, _ session: UUID, _ turnID: String) throws -> AgentTurnProjection? {
         try db.first(
             "SELECT payload_json FROM agent_turns WHERE session_id = ? AND turn_id = ?",
             [.text(session.uuidString), .text(turnID)]) { try decode(AgentTurnProjection.self, $0.text(0)) }
+    }
+
+    /// The input and output tokens every turn of the session used
+    /// (crow#1873), from the columns `turn.completed`'s usage fills.
+    private func readTotalTokens(_ db: SQLiteConnection, _ session: UUID) throws -> Int64 {
+        try db.first("""
+            SELECT COALESCE(SUM(COALESCE(total_input_tokens, 0) + COALESCE(output_tokens, 0)), 0)
+            FROM agent_turns WHERE session_id = ?
+            """, [.text(session.uuidString)]) { $0.int(0) } ?? 0
     }
 
     private func readStatus(_ db: SQLiteConnection, _ session: UUID) throws -> StatusRow? {

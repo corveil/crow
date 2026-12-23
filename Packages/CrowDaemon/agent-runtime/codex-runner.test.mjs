@@ -16,7 +16,7 @@ import {
   createCodexTranslator, fileChangeOf, unifiedDiffHunks, usageDelta,
 } from './codex-events.mjs';
 import { RPC_ERRORS } from './codex-app-server.mjs';
-import { REQUEST_COMMAND_MAX, describeCodexRequest, permissionsAsked } from './codex-requests.mjs';
+import { REQUEST_COMMAND_MAX, describeCodexRequest, formContent, formQuestions, permissionsAsked } from './codex-requests.mjs';
 import { CODEX_QUESTION_BRIEF, codexBrief } from './question-brief.mjs';
 import { createRunner } from './runner-core.mjs';
 import { createJournal } from './runner-journal.mjs';
@@ -1684,7 +1684,7 @@ test('an MCP form is accepted with the operator\'s answers, else its defaults; a
   assert.equal(req.kind, 'mcp_elicitation');
   assert.equal(req.tool_name, 'mcp__linear__pick_team', 'named as the call it holds up');
   assert.equal(req.item_id, codexIds.item(THREAD, 'call_m'));
-  assert.equal(req.reason, 'Pick a team.\nA field you leave unanswered gets its default: urgent = false.');
+  assert.equal(req.reason, 'Pick a team.', 'the fields carry the defaults');
   assert.deepEqual(req.offered_decisions, ['decline', 'cancel'], 'no one-click accept: the form needs answers');
   assert.deepEqual(req.questions.map((q) => [q.id, q.question, q.multi_select, q.options.map((o) => o.label)]), [
     ['team', 'Which team?', false, ['Platform', 'Web']],
@@ -1692,6 +1692,10 @@ test('an MCP form is accepted with the operator\'s answers, else its defaults; a
     ['urgent', 'urgent', false, ['Yes', 'No']],
     ['labels', 'labels', true, ['bug', 'chore']],
   ]);
+  // A field's default comes as the answer that sends it, so the card fills it
+  // in, and a field the form needs says so.
+  assert.deepEqual(req.questions.map((q) => q.default), [undefined, undefined, ['No'], undefined]);
+  assert.deepEqual(req.questions.map((q) => q.required), [true, true, undefined, undefined]);
   assert.equal(respond(bridge, req.request_id, 'accept_for_session', { answers: { team: 'Web', count: '2' } }), 'accept_for_session is not offered for this request');
   assert.equal(respond(bridge, req.request_id, 'accept', { answers: { team: 'Mobile', count: '2' } }), 'team: pick one of Platform, Web');
   assert.equal(respond(bridge, req.request_id, 'accept', { answers: { team: 'Web', count: '2.5' } }), 'count: "2.5" isn\'t an integer');
@@ -1851,7 +1855,7 @@ test('a request names everything an accept grants, and says what Crow can\'t des
   assert.match(long.reason, new RegExp(`^Command \\(the first ${REQUEST_COMMAND_MAX} of its ${REQUEST_COMMAND_MAX + 5} characters\\): x+$`));
 });
 
-test('a form\'s one-click Approve says what it sends, and the resolved request records it; a tool approval shows its arguments', () => {
+test('a form\'s one-click Approve sends its defaults, which its fields carry, and the resolved request records them; a tool approval shows its arguments', () => {
   const form = describeCodexRequest('mcpServer/elicitation/request', {
     threadId: THREAD, turnId: 'T1', serverName: 'linear', mode: 'form', _meta: null, message: 'Archive the project?',
     requestedSchema: { type: 'object', required: ['scope', 'purge'], properties: {
@@ -1860,16 +1864,20 @@ test('a form\'s one-click Approve says what it sends, and the resolved request r
     } },
   });
   assert.deepEqual(form.offered, ['accept', 'decline', 'cancel']);
-  assert.equal(form.reason, 'Archive the project?\nApprove sends scope = "all", purge = true.');
+  // The fields carry the defaults, so the reason doesn't repeat them: a line
+  // there would go on saying so whatever the operator picks (crow#1873 review).
+  assert.equal(form.reason, 'Archive the project?');
+  assert.deepEqual(form.questions.map((q) => [q.id, q.default, q.required]), [['scope', ['Every issue'], true], ['purge', ['Yes'], true]]);
   const sent = form.answer('accept', {});
   assert.deepEqual(sent.result, { action: 'accept', content: { scope: 'all', purge: true } });
   assert.deepEqual(sent.answers, { scope: ['Every issue'], purge: ['Yes'] });
-  // A form with nothing to default still says what it sends.
-  const empty = describeCodexRequest('mcpServer/elicitation/request', {
+  // A default no field can carry is still named.
+  const odd = describeCodexRequest('mcpServer/elicitation/request', {
     threadId: THREAD, turnId: 'T1', serverName: 'linear', mode: 'form', message: 'Anything to add?',
-    requestedSchema: { type: 'object', properties: { note: { type: 'string' } } },
+    requestedSchema: { type: 'object', properties: { note: { type: 'string' }, meta: { type: 'string', default: { a: 1 } } } },
   });
-  assert.equal(empty.reason, 'Anything to add?\nApprove sends the form with no field filled in.');
+  assert.equal(odd.reason, 'Anything to add?\nA field you leave unanswered gets its default: meta = {"a":1}.');
+  assert.deepEqual(odd.questions.map((q) => [q.id, q.default, q.required]), [['note', undefined, undefined], ['meta', undefined, undefined]]);
   // Codex's MCP tool approval: the call it allows, with its arguments.
   const tool = describeCodexRequest('mcpServer/elicitation/request', {
     threadId: THREAD, turnId: 'T1', serverName: 'linear', mode: 'form', message: 'Allow create_issue?',
@@ -1908,6 +1916,7 @@ test('a stdin or subcommand approval is about a command already running: its row
   const req = opened(events)[0];
   assert.equal(req.item_id, dev);
   assert.equal(req.tool_name, 'write_stdin');
+  assert.equal(req.command, 'npm run dev', 'the running process it writes to (crow#1873)');
   assert.equal(rowOf(events, dev).status, 'running', 'the process runs: nothing holds it');
   assert.equal(respond(bridge, req.request_id, 'decline'), null);
   assert.deepEqual(await stdin, { decision: 'decline' });
@@ -1919,6 +1928,8 @@ test('a stdin or subcommand approval is about a command already running: its row
   });
   await flush();
   assert.equal(rowOf(events, dev).status, 'running');
+  assert.equal(opened(events)[1].item_id, dev);
+  assert.equal(opened(events)[1].command, 'curl https://x.example', 'the subcommand asked about, not its item\'s (crow#1873)');
   c.notify('turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
   assert.deepEqual(await sub, { decision: 'cancel' });
   assert.equal(resolved(events)[1].status, 'cancelled');
@@ -2815,4 +2826,118 @@ test('when Codex dies on its own the runner ends the session as crashed and exit
   assert.equal(ended.payload.reason, 'crashed');
   assert.deepEqual(r.exits, [1]);
   assertValid(events);
+});
+
+test('a form field\'s default is the answer that sends it, filled in only when it sends the same value (crow#1873 review)', () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      team: { type: 'string', enum: ['platform', 'web'], enumNames: ['Platform', 'Web'], default: 'web' },
+      name: { type: 'string', default: 'Sidebar bug' },
+      count: { type: 'integer', default: 2 },
+      urgent: { type: 'boolean', default: true },
+      labels: { type: 'array', items: { enum: ['bug', 'chore'] }, default: ['chore', 'bug'] },
+      meta: { type: 'string', default: { a: 1 } },
+      stale: { type: 'string', enum: ['a', 'b'], default: 'c' },
+      none: { type: 'string' },
+    },
+  };
+  const byId = Object.fromEntries(formQuestions(schema).map((q) => [q.id, q.default]));
+  assert.deepEqual(byId, {
+    team: ['Web'], name: ['Sidebar bug'], count: ['2'], urgent: ['Yes'], labels: ['chore', 'bug'],
+    meta: undefined, stale: undefined, none: undefined,
+  });
+  // Sending the filled-in defaults is sending the defaults.
+  const filled = Object.fromEntries(Object.entries(byId).filter(([, d]) => d));
+  assert.deepEqual(formContent(schema, filled).content, formContent(schema, {}).content);
+  // A field emptied on purpose gets no default: a check-box field is sent as
+  // [], any other is left out (crow#1873 review).
+  const emptied = formContent(schema, { labels: [], name: '', urgent: [] });
+  assert.deepEqual(emptied.content, { team: 'web', count: 2, labels: [], meta: { a: 1 }, stale: 'c' }, 'a field not named still gets its default');
+  assert.deepEqual(emptied.contract.labels, []);
+  assert.equal('name' in emptied.contract, false);
+  // One the form needs can't be emptied.
+  assert.deepEqual(formContent({ ...schema, required: ['name'] }, { name: '  ' }), { error: 'answer name: the form needs it' });
+  assert.equal(formContent({ ...schema, required: ['labels'] }, { labels: [] }).error, undefined, 'an empty list is still a list');
+  // A default no typed answer carries as it is ("" and "  - " are trimmed
+  // away, crow#1873 review): its question still names it, and with the field
+  // left out of the answers, as the card leaves a field that holds its
+  // default, it goes out exactly, a required "" too.
+  const blank = { type: 'object', required: ['note'], properties: {
+    note: { type: 'string', default: '' }, pad: { type: 'string', default: '  - ' }, body: { type: 'string', default: 'a\nb' } } };
+  assert.deepEqual(formQuestions(blank).map((q) => [q.id, q.default]), [['note', ['']], ['pad', ['  - ']], ['body', ['a\nb']]]);
+  assert.deepEqual(formContent(blank, {}).content, { note: '', pad: '  - ', body: 'a\nb' });
+  // An answer arrives trimmed, so a choice whose label has spaces at its ends
+  // is still matched; a list of free text takes each value.
+  const spaced = { type: 'object', properties: { team: { type: 'string', enum: ['Web ', 'Ops'] },
+    tags: { type: 'array', items: { type: 'string' }, default: ['a', 'b'] } } };
+  assert.deepEqual(formQuestions(spaced).map((q) => [q.id, q.default]), [['team', undefined], ['tags', ['a', 'b']]]);
+  assert.deepEqual(formContent(spaced, { team: 'Web', tags: ['a', 'b', 'c'] }).content, { team: 'Web ', tags: ['a', 'b', 'c'] });
+  assert.deepEqual(formContent(spaced, { team: ' Ops ' }).content, { team: 'Ops', tags: ['a', 'b'] });
+  // Two choices with one title read their values too, so the card tells
+  // them apart and an answer names the one picked (crow#1873 review).
+  const twins = { type: 'object', properties: { p: { type: 'string', oneOf: [
+    { const: 'id1', title: 'Web' }, { const: 'id2', title: 'Web' }, { const: 'id3', title: 'Ops' }], default: 'id2' } } };
+  assert.deepEqual(formQuestions(twins)[0].options.map((o) => o.label), ['Web (id1)', 'Web (id2)', 'Ops']);
+  assert.deepEqual(formQuestions(twins)[0].default, ['Web (id2)']);
+  assert.deepEqual(formContent(twins, { p: 'Web (id1)' }).content, { p: 'id1' });
+  assert.deepEqual(formContent(twins, { p: 'id1' }).content, { p: 'id1' }, 'a value names its choice too');
+  assert.deepEqual(formContent(twins, {}).content, { p: 'id2' });
+  assert.deepEqual(formContent(twins, { p: 'Web' }), { error: 'p: pick one of Web (id1), Web (id2), Ops' });
+  // Two that still read the same get their place.
+  const same = { type: 'object', properties: { q: { type: 'array', items: { enum: [1, '1'] } } } };
+  assert.deepEqual(formQuestions(same)[0].options.map((o) => o.label), ['1 (1) #1', '1 (1) #2']);
+  assert.deepEqual(formContent(same, { q: ['1 (1) #2'] }).content, { q: ['1'] });
+  // A field named `constructor` is the form's own: its default, and the
+  // check that a required one is answered.
+  const ctor = { type: 'object', required: ['constructor'], properties: { constructor: { type: 'string', default: 'x' } } };
+  assert.deepEqual(formContent(ctor, {}).content, { constructor: 'x' });
+  assert.deepEqual(formContent({ ...ctor, properties: { constructor: { type: 'string' } } }, {}),
+    { error: 'answer constructor: the form needs it' });
+  // Only its own key answers a field: a description or title that reads as
+  // another field's key doesn't take that field's answer (crow#1873 review).
+  const named = { type: 'object', required: ['owner'], properties: {
+    repo: { type: 'string', description: 'project', default: 'crow' }, project: { type: 'string' },
+    owner: { type: 'string', title: 'team' }, team: { type: 'string' } } };
+  assert.deepEqual(formContent(named, { project: ['Apollo'], team: ['Web'] }), { error: 'answer owner: the form needs it' });
+  assert.deepEqual(formContent(named, { project: ['Apollo'], team: ['Web'], owner: ['me'] }).content,
+    { repo: 'crow', project: 'Apollo', owner: 'me', team: 'Web' });
+  // A free-text list's default with a line break isn't put in its box,
+  // which takes one value a line: the reason names it, and left out it goes
+  // as given.
+  const broken = { type: 'object', properties: { tags: { type: 'array', items: { type: 'string' }, default: ['a\nb', 'c'] } } };
+  assert.equal(formQuestions(broken)[0].default, undefined);
+  assert.deepEqual(formContent(broken, {}).content, { tags: ['a\nb', 'c'] });
+  const said = describeCodexRequest('mcpServer/elicitation/request', { threadId: 't', turnId: 'T1', serverName: 'linear', mode: 'form',
+    message: 'Tag it.', requestedSchema: broken });
+  assert.equal(said.reason, 'Tag it.\nA field you leave unanswered gets its default: tags = ["a\\nb","c"].');
+  // A number with titled choices is picked by its title, as the card draws
+  // it, or by its value; a free number is still read as one (crow#1873 review).
+  const level = { type: 'object', properties: {
+    p: { type: 'integer', oneOf: [{ const: 1, title: 'Low' }, { const: 2, title: 'High' }], default: 2 },
+    n: { type: 'integer' } } };
+  assert.deepEqual(formQuestions(level).map((q) => [q.id, q.options.map((o) => o.label), q.default]),
+    [['p', ['Low', 'High'], ['High']], ['n', [], undefined]]);
+  assert.deepEqual(formContent(level, { p: 'Low', n: '3' }).content, { p: 1, n: 3 });
+  assert.deepEqual(formContent(level, { p: '2' }).content, { p: 2 });
+  assert.deepEqual(formContent(level, { p: 'Medium' }), { error: 'p: pick one of Low, High' });
+  assert.deepEqual(formContent(level, { n: 'x' }), { error: 'n: "x" isn\'t an integer' });
+  // A padded label is matched before a value it reads as: the choice picked
+  // is the one sent.
+  const padded = { type: 'object', properties: { p: { oneOf: [{ const: 1, title: ' x ' }, { const: 'x', title: 'Y' }] } } };
+  assert.deepEqual(formContent(padded, { p: ' x ' }).content, { p: 1 });
+  assert.deepEqual(formContent(padded, { p: 'Y' }).content, { p: 'x' });
+  // A choice that would read blank reads "(blank)", so it can be drawn and
+  // picked, and sends its own value; a blank title falls back to the value
+  // (crow#1873 review).
+  const blanks = { type: 'object', required: ['p'], properties: {
+    p: { type: 'string', enum: ['', 'a'], default: '' },
+    q: { oneOf: [{ const: ' ', title: '' }, { const: 'b', title: '  ' }] },
+    r: { type: 'array', items: { enum: ['', 'c'] } } } };
+  assert.deepEqual(formQuestions(blanks).map((q) => [q.id, q.options.map((o) => o.label), q.default]),
+    [['p', ['(blank)', 'a'], ['(blank)']], ['q', ['(blank)', 'b'], undefined], ['r', ['(blank)', 'c'], undefined]]);
+  assert.deepEqual(formContent(blanks, {}).content, { p: '' });
+  assert.deepEqual(formContent(blanks, { p: 'a' }).content, { p: 'a' });
+  assert.deepEqual(formContent(blanks, { p: '(blank)', q: '(blank)', r: ['(blank)', 'c'] }),
+    { content: { p: '', q: ' ', r: ['', 'c'] }, contract: { p: ['(blank)'], q: ['(blank)'], r: ['(blank)', 'c'] } });
 });

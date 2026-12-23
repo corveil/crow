@@ -734,50 +734,66 @@ public enum AgentProjection {
         return todo.activeForm ?? todo.content
     }
 
+    /// What a tool call does, by its kind, so every harness reads the same
+    /// way (crow#1873): a command by its program, a file change or read by
+    /// the file's name, a page by its host, an MCP tool as "server: tool".
+    /// An item stored without a kind takes its tool name's, as Claude Code
+    /// names them (`claudeToolKind`).
     private static func toolLine(_ item: AgentRuntimeItem, todo: String?) -> String {
         let name = item.toolName ?? ""
         let input = item.input
-        switch name {
-        case "Bash":
+        let path = input?["file_path"]?.stringValue
+        switch item.toolKind ?? claudeToolKind(name) {
+        case .command:
             if let program = input?["command"]?.stringValue.flatMap(programName) {
                 return "Running \(program)"
             }
             return "Running a command"
-        case "Edit", "Write", "MultiEdit":
-            return fileLine("Editing", input?["file_path"]?.stringValue)
-        case "NotebookEdit":
-            return fileLine("Editing", input?["notebook_path"]?.stringValue)
-        case "Read":
-            return fileLine("Reading", input?["file_path"]?.stringValue)
-        case "Grep", "Glob":
+        case .fileChange:
+            return fileLine("Editing", path ?? input?["notebook_path"]?.stringValue)
+        case .fileRead:
+            return fileLine("Reading", path ?? input?["path"]?.stringValue)
+        case .search:
             return "Searching"
-        case "WebFetch":
-            if let host = input?["url"]?.stringValue.flatMap({ URL(string: $0)?.host }) {
-                return "Fetching \(host)"
+        case .web:
+            // A fetched or opened page, else a search.
+            if let url = input?["url"]?.stringValue {
+                if let host = URL(string: url)?.host { return "Fetching \(host)" }
+                return "Fetching a page"
             }
-            return "Fetching a page"
-        case "WebSearch":
             return "Searching the web"
-        case "TodoWrite":
-            return todo ?? "Updating the task list"
-        default:
-            break
-        }
-        if name.hasPrefix("mcp__") {
-            let parts = name.dropFirst("mcp__".count).components(separatedBy: "__")
+        case .mcp:
+            // `mcp__server__tool`, or a Codex dynamic tool's
+            // `namespace__tool`.
+            let bare = name.hasPrefix("mcp__") ? String(name.dropFirst("mcp__".count)) : name
+            let parts = bare.components(separatedBy: "__")
             if parts.count >= 2, !parts[0].isEmpty {
                 return "\(parts[0]): \(parts.dropFirst().joined(separator: "__"))"
             }
+            return name.isEmpty ? "Working" : "Using \(name)"
+        case .task:
+            return "Running 1 subagent"
+        case .question:
+            return "Waiting for your answer"
+        default:
+            if name == "TodoWrite" { return todo ?? "Updating the task list" }
+            return name.isEmpty ? "Working" : "Using \(name)"
         }
-        switch item.toolKind {
-        case .command: return "Running a command"
-        case .fileChange: return "Editing files"
-        case .fileRead: return "Reading files"
-        case .search: return "Searching"
-        case .web: return "Searching the web"
-        case .task: return "Running 1 subagent"
-        case .question: return "Waiting for your answer"
-        default: return name.isEmpty ? "Working" : "Using \(name)"
+    }
+
+    /// Claude Code's kind for a tool name (runtime-events.mjs `toolKind`),
+    /// for an item stored without one.
+    private static func claudeToolKind(_ name: String) -> AgentToolKind {
+        if name.hasPrefix("mcp__") { return .mcp }
+        switch name {
+        case "Bash", "BashOutput", "KillShell", "KillBash", "PowerShell": return .command
+        case "Read", "NotebookRead": return .fileRead
+        case "Edit", "Write", "MultiEdit", "NotebookEdit": return .fileChange
+        case "Grep", "Glob", "LS": return .search
+        case "WebFetch", "WebSearch": return .web
+        case "Task", "Agent": return .task
+        case "AskUserQuestion": return .question
+        default: return .other
         }
     }
 

@@ -35,8 +35,11 @@
 //   Crow can't follow it, and Codex's browser plugin keeps a `decline` as a
 //   thread-wide denial of the site. Only the operator's `cancel` stops the
 //   turn. A form is accepted with the operator's answers to its fields, else
-//   with their defaults, which the request shows ("Approve sends …"), as it
-//   shows the arguments of an MCP tool call Codex asks to approve.
+//   with their defaults: each question carries its field's default and
+//   whether the form requires it, and the request's reason names a default
+//   a question can't carry, as it shows the arguments of an MCP tool call
+//   Codex asks to approve. A field answered with nothing (`[]`) was emptied
+//   on purpose and gets no default (crow#1873 review).
 // - Everything an accept grants is in the request: the command (as Codex
 //   sends it, which with an `approvalId` may be one of several under one
 //   item) and its working directory, the permissions a command or a
@@ -124,7 +127,7 @@ export function codexAnswers(questions, secret, answers) {
   const codex = {};
   const contract = {};
   for (const q of questions) {
-    const v = picked(answers[q.id] !== undefined ? answers[q.id] : answers[q.question]);
+    const v = picked(own(answers, q.id) !== undefined ? own(answers, q.id) : own(answers, q.question));
     if (!v.length) return { error: 'unanswered: ' + q.question };
     codex[q.id] = { answers: v };
     if (!secret.has(q.id)) contract[q.id] = v;
@@ -134,24 +137,64 @@ export function codexAnswers(questions, secret, answers) {
 
 // --- MCP elicitation forms ---------------------------------------------------------
 
-/** A form field's choices: `[{label, value}]`, or null for a free answer. */
+/** `o[key]` when `o` has it as its own, else undefined: a field named `constructor` isn't the object's. */
+function own(o, key) {
+  return Object.prototype.hasOwnProperty.call(o, key) ? o[key] : undefined;
+}
+
+/**
+ * A form field's choices: `[{label, value}]`, or null for a free answer.
+ * Each label is its own: an answer names a choice by it.
+ */
 function fieldChoices(field) {
   const items = field.type === 'array' && isRecord(field.items) ? field.items : field;
   if (Array.isArray(items.oneOf) || Array.isArray(items.anyOf)) {
-    return (items.oneOf || items.anyOf).filter((o) => isRecord(o) && o.const !== undefined)
-      .map((o) => ({ label: str(o.title) || String(o.const), value: o.const }));
+    return distinctLabels((items.oneOf || items.anyOf).filter((o) => isRecord(o) && o.const !== undefined)
+      .map((o) => ({ label: choiceLabel(str(o.title), o.const), value: o.const })));
   }
   if (Array.isArray(items.enum)) {
     const names = Array.isArray(items.enumNames) ? items.enumNames : [];
-    return items.enum.map((value, i) => ({ label: str(names[i]) || String(value), value }));
+    return distinctLabels(items.enum.map((value, i) => ({ label: choiceLabel(str(names[i]), value), value })));
   }
   if (field.type === 'boolean') return [{ label: 'Yes', value: true }, { label: 'No', value: false }];
   return null;
 }
 
-/** The form's fields as questions, one per field, named by the field's key. */
+/**
+ * A choice's label: its title, else its value. One that would read blank
+ * ("" or spaces) reads "(blank)": an answer arrives trimmed, and a blank one
+ * is no answer, so it couldn't be drawn or picked (crow#1873 review).
+ */
+function choiceLabel(title, value) {
+  if (title.trim()) return title;
+  const s = String(value);
+  return s.trim() ? s : '(blank)';
+}
+
+/**
+ * Choices whose labels read the same (a server's records that share a name,
+ * crow#1873 review) each get their value after the label, "Web (id1)", so
+ * the card tells them apart and an answer names the one picked; two that
+ * still read the same get their place.
+ */
+function distinctLabels(choices) {
+  const key = (c) => c.label.trim();
+  const counts = (list) => list.reduce((m, c) => m.set(key(c), (m.get(key(c)) || 0) + 1), new Map());
+  const first = counts(choices);
+  const named = choices.map((c) => (first.get(key(c)) > 1
+    ? { label: `${key(c)} (${typeof c.value === 'string' ? c.value : JSON.stringify(c.value)})`, value: c.value } : c));
+  const second = counts(named);
+  return named.map((c, i) => (second.get(key(c)) > 1 ? { label: `${key(c)} #${i + 1}`, value: c.value } : c));
+}
+
+/**
+ * The form's fields as questions, one per field, named by the field's key,
+ * each with its default as an answer reads it, for the card to fill in, and
+ * `required` when the form needs it.
+ */
 export function formQuestions(schema) {
   const props = isRecord(schema) && isRecord(schema.properties) ? schema.properties : {};
+  const required = isRecord(schema) && Array.isArray(schema.required) ? schema.required : [];
   return Object.entries(props).filter(([, f]) => isRecord(f)).map(([key, field]) => {
     const choices = fieldChoices(field);
     const title = str(field.title);
@@ -163,8 +206,33 @@ export function formQuestions(schema) {
       options: (choices || []).map((c) => ({ label: c.label })),
     };
     if (title && description) q.header = title;
+    const fill = fillableDefault(field);
+    if (fill) q.default = fill;
+    if (required.includes(key)) q.required = true;
     return q;
   });
+}
+
+/**
+ * A field's default as the answers that send it, or null: one a choice or a
+ * plain value (a string, number or boolean) reads as, which `fieldValue`
+ * turns back into the same value. An object or a value no choice has isn't
+ * filled in; the reason still names it. Nor is a free-text list's value with
+ * a line break: the card's box takes one value a line, so an edit would
+ * split it (crow#1873 review).
+ */
+function fillableDefault(field) {
+  if (field.default === undefined || field.default === null) return null;
+  const values = Array.isArray(field.default) ? field.default : [field.default];
+  if (!values.length || !values.every((v) => ['string', 'number', 'boolean'].includes(typeof v))) return null;
+  if (field.type === 'array' && !fieldChoices(field) && values.some((v) => String(v).includes('\n'))) return null;
+  const words = defaultWords(field);
+  for (let i = 0; i < values.length; i += 1) {
+    const v = fieldValue('', field, [words[i]]);
+    const back = field.type === 'array' && !v.error ? v.value[0] : v.value;
+    if (v.error || back !== values[i]) return null;
+  }
+  return words;
 }
 
 /** One field's answer as the value the form takes, or `{error}`. */
@@ -172,7 +240,13 @@ function fieldValue(key, field, answer) {
   const choices = fieldChoices(field);
   const pick = (s) => {
     if (!choices) return { value: s };
-    const c = choices.find((x) => x.label === s) || choices.find((x) => String(x.value) === s);
+    // The card sends a label: matched as it is, then trimmed, since an answer
+    // arrives trimmed, and only then a value, which the CLI may give, so a
+    // padded label never lands on the choice whose value it reads as
+    // (crow#1873 review).
+    const c = choices.find((x) => x.label === s)
+      || choices.find((x) => typeof s === 'string' && String(x.label).trim() === s.trim())
+      || choices.find((x) => String(x.value) === s);
     return c ? { value: c.value } : { error: `${key}: pick one of ${choices.map((x) => x.label).join(', ')}` };
   };
   if (field.type === 'array') {
@@ -185,7 +259,9 @@ function fieldValue(key, field, answer) {
     return { value: out };
   }
   const s = answer[0];
-  if (field.type === 'number' || field.type === 'integer') {
+  // A number with choices is picked as any choice is, by its title
+  // (crow#1873 review); only a free one is read as a number.
+  if (!choices && (field.type === 'number' || field.type === 'integer')) {
     const n = Number(s);
     if (!Number.isFinite(n) || (field.type === 'integer' && !Number.isInteger(n))) return { error: `${key}: ${JSON.stringify(s)} isn't a${field.type === 'integer' ? 'n integer' : ' number'}` };
     return { value: n };
@@ -194,7 +270,11 @@ function fieldValue(key, field, answer) {
 }
 
 /**
- * The form's content: each field the operator answered, else its default.
+ * The form's content: each field the operator answered, by the field's key,
+ * else its default. Only its own key answers a field: a title or description
+ * that reads as another field's key doesn't take that field's answer
+ * (crow#1873 review). A field answered with nothing was emptied on purpose:
+ * it gets no default, and a check-box field is sent as `[]`.
  * `{content, contract}` or `{error}` naming a required field left empty.
  */
 export function formContent(schema, answers) {
@@ -205,19 +285,25 @@ export function formContent(schema, answers) {
   const contract = {};
   for (const [key, field] of Object.entries(props)) {
     if (!isRecord(field)) continue;
-    const answer = picked(given[key] !== undefined ? given[key] : given[str(field.description) || str(field.title) || key]);
+    const raw = own(given, key);
+    const answer = picked(raw);
     if (answer.length) {
       const v = fieldValue(key, field, answer);
       if (v.error) return v;
       content[key] = v.value;
       contract[key] = answer;
+    } else if (raw !== undefined) {
+      if (field.type === 'array') {
+        content[key] = [];
+        contract[key] = [];
+      }
     } else if (field.default !== undefined && field.default !== null) {
       // Recorded too: the resolved request says what was sent.
       content[key] = field.default;
       contract[key] = defaultWords(field);
     }
   }
-  const missing = required.filter((k) => typeof k === 'string' && !(k in content));
+  const missing = required.filter((k) => typeof k === 'string' && own(content, k) === undefined);
   if (missing.length) return { error: `answer ${missing.join(', ')}: the form needs ${missing.length === 1 ? 'it' : 'them'}` };
   return { content, contract };
 }
@@ -233,11 +319,14 @@ function defaultWords(field) {
   return Array.isArray(field.default) ? field.default.map(one) : [one(field.default)];
 }
 
-/** Each field's default as `key = value` (the value as sent, in JSON). */
+/**
+ * Each field's default as `key = value` (the value as sent, in JSON) that its
+ * question can't carry as `default`: a question's own fills in its field.
+ */
 function formDefaults(schema) {
   const props = isRecord(schema) && isRecord(schema.properties) ? schema.properties : {};
   return Object.entries(props)
-    .filter(([, f]) => isRecord(f) && f.default !== undefined && f.default !== null)
+    .filter(([, f]) => isRecord(f) && f.default !== undefined && f.default !== null && !fillableDefault(f))
     .map(([key, f]) => `${key} = ${oneLine(JSON.stringify(f.default), 500)}`);
 }
 
@@ -358,6 +447,16 @@ function firstPath(p) {
 }
 
 /**
+ * A request's `command` field (crow#1873): the command as Codex sent it,
+ * secrets redacted, its first REQUEST_COMMAND_MAX characters (the reason's
+ * `Command` line says how many it left out), or undefined.
+ */
+function requestCommand(command) {
+  const text = redactSecrets(command).trim();
+  return text ? text.slice(0, REQUEST_COMMAND_MAX) : undefined;
+}
+
+/**
  * A command line for a request: `Command: …` with its line breaks kept, the
  * first REQUEST_COMMAND_MAX characters of a longer one saying so.
  */
@@ -425,7 +524,7 @@ function cancelByCodex(decision) {
  * Codex takes. Null for a method Crow doesn't answer (the bridge refuses it).
  *
  * Returns `{method, kind, thread, nativeTurnId, nativeItemId, approvalId,
- * mcp, toolName, reason, blockedPath, offered, supportsFeedback, questions,
+ * mcp, toolName, reason, command, cwd, blockedPath, offered, supportsFeedback, questions,
  * waitItem, answer(decision, {feedback, answers})}`. `answer` returns
  * `{result, decision, feedback, answers, interrupt, codexInterrupts}` or
  * `{error}`: `result` is Codex's response, `decision`, `feedback` and
@@ -453,6 +552,10 @@ export function describeCodexRequest(method, params) {
           commandShown(commandLine({ command: str(p.command) })),
           cwdShown(p.cwd),
         ),
+        // The command this approval is about, which the card leads with: with
+        // an `approvalId` it isn't its item's, and a stdin approval's is the
+        // running process it writes to (crow#1873).
+        command: requestCommand(commandLine({ command: str(p.command) })), cwd: str(p.cwd) || undefined,
         blockedPath: firstPath(p.additionalPermissions),
         // Only a command's own approval comes before it runs. A human
         // checkpoint starts no item; a stdin or subcommand approval
@@ -507,6 +610,7 @@ export function describeCodexRequest(method, params) {
       return {
         ...base, kind: 'command', thread: str(p.conversationId), nativeTurnId: null, nativeItemId: str(p.callId) || null,
         toolName: 'shell', reason: lines(sentence(str(p.reason)), commandShown(argvCommand(p.command)), cwdShown(p.cwd)),
+        command: requestCommand(argvCommand(p.command)), cwd: str(p.cwd) || undefined,
         offered: [...ALL_OFFERED], supportsFeedback: true,
         answer: (decision, { feedback } = {}) => legacyAnswer(decision, feedback),
       };
@@ -573,14 +677,10 @@ function elicitation(base, p) {
     if (!questions.length && persist.has('session')) offered.push('accept_for_session');
   }
   offered.push('decline', 'cancel');
-  // What an accept sends that the operator didn't type: the server's defaults, and a tool call's arguments.
+  // What an accept sends that the form doesn't show: a default no question
+  // carries (the rest fill in their fields), and a tool call's arguments.
   const defaults = formDefaults(schema);
-  let sends = '';
-  if (questions.length && oneClick) {
-    sends = defaults.length ? `Approve sends ${defaults.join(', ')}.` : 'Approve sends the form with no field filled in.';
-  } else if (defaults.length) {
-    sends = `A field you leave unanswered gets its default: ${defaults.join(', ')}.`;
-  }
+  const sends = defaults.length ? `A field you leave unanswered gets its default: ${defaults.join(', ')}.` : '';
   const args = toolApproval && meta.tool_params !== undefined && meta.tool_params !== null
     ? `Arguments: ${oneLine(JSON.stringify(meta.tool_params), REQUEST_COMMAND_MAX)}` : '';
   return {

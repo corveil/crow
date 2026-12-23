@@ -485,6 +485,68 @@ async function run() {
   }
 
   // -------------------------------------------------------------------------
+  console.log('\nA Codex session: an MCP server\'s form, and a change whose files didn\'t all fit (crow#1873)');
+  {
+    const T = load();
+    const w = world();
+    T.server.snapshots = w.snapshots;
+    T.sessionsLoaded = true;
+    // A form that needs an answer: no one-click accept, as the Codex runner sends it.
+    const form = approval('G', 3, { request_id: 'request:codex:th:call_m#elicitation-1', item_id: 'item:codex:th:call_m',
+      kind: 'mcp_elicitation', tool_name: 'mcp__linear__pick_team', offered_decisions: ['decline', 'cancel'],
+      response_capability: { type: 'live', supports_feedback: false }, reason: 'Pick a team.',
+      questions: [{ id: 'team', question: 'Team', multi_select: false, options: [{ label: 'Platform' }, { label: 'Web' }] },
+        { id: 'count', question: 'How many', multi_select: false, options: [] }] });
+    T.server.snapshots.G = { session_id: 'G', open_requests: [form], items: [], request_items: [],
+      status: { harness: 'codex' } };
+    // A change to three files whose frame carried only its first.
+    const patch = approval('H', 4, { request_id: 'request:codex:th:patch', item_id: 'item:codex:th:patch',
+      kind: 'file_change', tool_name: 'apply_patch', response_capability: { type: 'live', supports_feedback: false } });
+    const first = { item: { item_id: patch.item_id, turn_id: patch.turn_id, kind: 'tool_call', status: 'waiting',
+      tool_name: 'apply_patch', tool_kind: 'file_change', input: { file_path: '/w/NOTES.old', kind: 'delete' } }, ordinal: 3 };
+    T.server.snapshots.H = { session_id: 'H', open_requests: [patch], items: [], request_items: [first],
+      request_items_left_out: [patch.item_id + '#1', patch.item_id + '#2'], status: { harness: 'codex' } };
+    // A change of 300 files, more than crowd reads for a request: it counts them.
+    const big = approval('I', 5, { request_id: 'request:codex:th:big', item_id: 'item:codex:th:big',
+      kind: 'file_change', tool_name: 'apply_patch', response_capability: { type: 'live', supports_feedback: false } });
+    const bigFirst = { item: Object.assign({}, first.item, { item_id: big.item_id, turn_id: big.turn_id }), ordinal: 5 };
+    T.server.snapshots.I = { session_id: 'I', open_requests: [big], items: [], request_items: [bigFirst],
+      request_items_left_out: [], request_file_counts: { [big.item_id]: 300 }, status: { harness: 'codex' } };
+    await T.land(w.rows.concat([
+      sdk('G', 'codex-form', { agent_kind: 'codex', pending_request: pending(form) }),
+      sdk('H', 'codex-patch', { agent_kind: 'codex', pending_request: pending(patch) }),
+      sdk('I', 'codex-big', { agent_kind: 'codex', pending_request: pending(big) }),
+    ]));
+    T.selectBoard('inbox');
+    await settle();
+
+    const files = T.card(patch.request_id);
+    eq('the change counts every file', [...files.querySelectorAll('.agent-request-body > .agent-request-field')]
+      .map((f) => f.textContent), ['Files3, one approval for all of them']);
+    eq('…and says how many it couldn\'t load', files.querySelector('.agent-request-missing').textContent,
+      '2 more files of this change aren’t shown.');
+    const many = T.card(big.request_id);
+    eq('a change too large for crowd to read counts the files crowd counted',
+      [many.querySelector('.agent-request-body > .agent-request-field').textContent, many.querySelector('.agent-request-missing').textContent],
+      ['Files300, one approval for all of them', '299 more files of this change aren’t shown.']);
+
+    let card = T.card(form.request_id);
+    check('the form offers Approve though it has no one-click accept', !!T.button(card, 'Approve'));
+    const web = [...card.querySelectorAll('input[type="radio"]')].find((i) => i.value === 'Web');
+    web.checked = true;
+    web.dispatchEvent(new T.window.Event('change', { bubbles: true }));
+    const count = card.querySelector('input[type="text"]');
+    count.value = '2';
+    count.dispatchEvent(new T.window.Event('input', { bubbles: true }));
+    T.click(T.button(card, 'Approve'));
+    await settle();
+    const sent = T.called('approve').slice(-1)[0].params;
+    eq('Approve sends the form\'s answers', [sent.session_id, sent.request_id, sent.decision, sent.answers],
+      ['G', form.request_id, 'accept', { team: ['Web'], count: ['2'] }]);
+    check('…and the card leaves', !T.card(form.request_id));
+  }
+
+  // -------------------------------------------------------------------------
   console.log('\nAnswering a question in place');
   {
     const T = load();

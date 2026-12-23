@@ -503,13 +503,13 @@ struct AgentInputRouterTests {
         f.runtime.attach(f.sdk.id)
         try await f.router.respond(
             sessionID: f.sdk.id, requestID: "request:claude:a",
-            response: AgentRuntimeResponse(decision: .decline, feedback: "not that"), origin: .operatorSend)
+            response: AgentRuntimeResponse(decision: .decline, feedback: "not that"), touch: .approval, origin: .operatorSend)
         #expect(f.runtime.responded == [FakeAgentRuntime.Responded(
             session: f.sdk.id, requestID: "request:claude:a",
             response: AgentRuntimeResponse(decision: .decline, feedback: "not that"))])
         await #expect(throws: AgentInputError.terminalSession(name: "term-work", verb: "answering a request")) {
             try await f.router.respond(
-                sessionID: f.term.id, requestID: "x", response: .init(decision: .accept), origin: .operatorSend)
+                sessionID: f.term.id, requestID: "x", response: .init(decision: .accept), touch: .approval, origin: .operatorSend)
         }
     }
 
@@ -521,7 +521,7 @@ struct AgentInputRouterTests {
             await #expect(throws: AgentInputError.unsupportedDecision(decision.rawValue)) {
                 try await f.router.respond(
                     sessionID: f.sdk.id, requestID: "request:claude:a", response: .init(decision: decision),
-                    origin: .operatorSend)
+                    touch: .approval, origin: .operatorSend)
             }
         }
         #expect(AgentInputError.unsupportedDecision("allow").localizedDescription
@@ -530,7 +530,7 @@ struct AgentInputRouterTests {
         for decision in AgentRequestDecision.runtimeDecisions {
             try await f.router.respond(
                 sessionID: f.sdk.id, requestID: "request:claude:a", response: .init(decision: decision),
-                origin: .operatorSend, commandID: "cmd-\(decision.rawValue)")
+                touch: .approval, origin: .operatorSend, commandID: "cmd-\(decision.rawValue)")
         }
         #expect(f.runtime.responded.map(\.response.decision) == AgentRequestDecision.runtimeDecisions)
         #expect(f.runtime.respondCommandIDs == ["cmd-accept", "cmd-accept_for_session", "cmd-decline", "cmd-cancel"])
@@ -1099,6 +1099,55 @@ struct AgentInputRouterRPCTests {
         #expect(f.runtime.responded.count == 2)
         await expectError(f, "approve", ["decision": .string("accept"), "command_id": .string("click-1")],
                           containing: "command_id must be a UUID")
+    }
+
+    @Test("approve fills in an MCP server's form: answers by question id, with accept only (crow#1873)")
+    func approveFillsAForm() async throws {
+        let f = Self.fixture()
+        // A form that needs answers offers no one-click accept; accept with them is taken.
+        var form = RuntimeFixtures.approval(
+            "request:codex:th:call_m#elicitation-1", kind: .mcpElicitation, offered: [.decline, .cancel])
+        form.questions = [
+            AgentRuntimeQuestion(id: "team", question: "Which team?", multiSelect: false,
+                                 options: [AgentRuntimeQuestionOption(label: "Platform"), AgentRuntimeQuestionOption(label: "Web")]),
+            AgentRuntimeQuestion(id: "count", question: "How many", multiSelect: false, options: []),
+            AgentRuntimeQuestion(id: "labels", question: "labels", multiSelect: true,
+                                 options: [AgentRuntimeQuestionOption(label: "bug"), AgentRuntimeQuestionOption(label: "chore")]),
+        ]
+        let plain = RuntimeFixtures.approval("request:claude:plain")
+        f.requests.set(f.sdk.id, [form, plain])
+        f.runtime.attach(f.sdk.id, turn: "running", pending: [form.requestID, plain.requestID])
+        // A string or a list of strings, trimmed. A field left blank is sent
+        // empty, not dropped: the operator emptied it, so it doesn't get its
+        // default (crow#1873 review).
+        _ = try await call(f, "approve", [
+            "request_id": .string(form.requestID), "decision": .string("accept"),
+            "answers": .object([
+                "team": .string(" Web "), "count": .string("  "),
+                "labels": .array([.string("bug"), .string("chore")]),
+            ]),
+        ])
+        #expect(f.runtime.responded.last?.response == AgentRuntimeResponse(
+            decision: .accept, answers: ["team": ["Web"], "count": [], "labels": ["bug", "chore"]]))
+        await expectError(f, "approve", [
+            "request_id": .string(form.requestID), "decision": .string("accept"), "answers": .object(["skip": .string("  ")]),
+        ], containing: "has no question skip")
+
+        await expectError(f, "approve", [
+            "request_id": .string(form.requestID), "decision": .string("decline"), "answers": .object(["team": .string("Web")]),
+        ], containing: "answers go only with decision accept")
+        await expectError(f, "approve", [
+            "request_id": .string(form.requestID), "decision": .string("accept"), "answers": .object(["owner": .string("me")]),
+        ], containing: "has no question owner. Its questions: team, count, labels.")
+        await expectError(f, "approve", [
+            "request_id": .string(plain.requestID), "decision": .string("accept"), "answers": .object(["team": .string("Web")]),
+        ], containing: "has no form to fill in")
+        for bad: JSONValue in [.string("Web"), .object(["team": .int(2)]), .object(["team": .array([.bool(true)])])] {
+            await expectError(f, "approve", [
+                "request_id": .string(form.requestID), "decision": .string("accept"), "answers": bad,
+            ], containing: "answers maps each question id to a string or a list of strings")
+        }
+        #expect(f.runtime.responded.count == 1)
     }
 
     @Test("approve refuses none, several, a question, a terminal session, a dead request and an unoffered Always allow")
