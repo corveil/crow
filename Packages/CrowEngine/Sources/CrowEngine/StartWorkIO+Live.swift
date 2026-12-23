@@ -295,6 +295,9 @@ enum StartWorkProcess {
         func stop() {
             lock.lock(); defer { lock.unlock() }
             stopped = true
+            // `terminate()`, not a SIGTERM to the pid: it stops what the
+            // process started too, such as the `ssh` of a fetch over SSH,
+            // which outlives a git sent SIGTERM alone (crow#1834).
             if let process, process.isRunning { process.terminate() }
         }
     }

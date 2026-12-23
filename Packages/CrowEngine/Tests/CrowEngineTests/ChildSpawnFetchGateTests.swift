@@ -60,6 +60,49 @@ struct ChildSpawnFetchGateTests {
         #expect(result.exitCode != 0)
         #expect(Date().timeIntervalSince(started) < 15)
     }
+
+    /// A cancelled fetch over SSH stops the `ssh` git started too. A SIGTERM
+    /// to git alone leaves it running; `Process.terminate()` stops both.
+    @Test func cancellingAFetchOverSSHStopsTheSSHItStarted() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("crow-1834-ssh-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pidFile = dir.appendingPathComponent("ssh.pid").path
+        let stub = dir.appendingPathComponent("stub-ssh").path
+        // A stand-in for an ssh stuck on a dead connection.
+        try "#!/bin/sh\necho $$ > '\(pidFile)'\nexec sleep 30\n".write(toFile: stub, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub)
+        let repo = dir.appendingPathComponent("clone").path
+        #expect(await StartWorkProcess.run(["git", "init", "-q", repo], cwd: nil).exitCode == 0)
+
+        let started = Date()
+        let run = Task {
+            await StartWorkProcess.run(
+                ["git", "-c", "core.sshCommand=\(stub)", "fetch", "ssh://example.invalid/r.git"],
+                env: ["GIT_TERMINAL_PROMPT": "0"], cwd: repo, killOnCancel: true)
+        }
+        var sshPid: pid_t = 0
+        for _ in 0..<100 where sshPid == 0 {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            let text = (try? String(contentsOfFile: pidFile, encoding: .utf8)) ?? ""
+            sshPid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        }
+        #expect(sshPid > 0)
+        run.cancel()
+        let result = await run.value
+        #expect(result.exitCode != 0)
+        #expect(Date().timeIntervalSince(started) < 20)
+
+        // Gone, not left behind (a moment to be reaped once git is gone).
+        var alive = sshPid > 0
+        for _ in 0..<50 where alive {
+            alive = kill(sshPid, 0) == 0
+            if alive { try? await Task.sleep(nanoseconds: 100_000_000) }
+        }
+        if alive { kill(sshPid, SIGKILL) }
+        #expect(!alive)
+    }
 }
 
 /// Whether the stuck fetch ended, and whether it was cancelled.
