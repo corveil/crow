@@ -78,7 +78,7 @@ func makeEngineAgentComposerHandlers(
             // runs; else the list another runner of the same agent reported
             // last ("cached"), to show until this one's is known.
             var source = "none"
-            var catalog = await sessionAgentCatalog(sessionID, runtime: runtime)
+            var catalog = await sessionAgentCatalog(sessionID, runtime: runtime, refresh: true)
             if catalog != nil {
                 source = "live"
             } else if let shared = runtime?.latestCatalog(agent: session.agentKind) {
@@ -187,13 +187,19 @@ func agentEffortResetNote(effort: String, model: AgentModelInfo?) -> String {
 }
 
 /// The models this session's own Claude Code offers: the list its runner
-/// reported, else read from the runner while Claude Code runs (a read never
-/// starts it). Nil when neither.
-private func sessionAgentCatalog(_ sessionID: UUID, runtime: (any AgentRuntimeControl)?) async -> AgentRuntimeCatalog? {
+/// reported, else read from the runner while it runs (a read never starts the
+/// session's Claude Code). Nil when neither. `refresh` asks a runner that says
+/// which model and effort are in effect again, since those change with the
+/// settings files.
+private func sessionAgentCatalog(
+    _ sessionID: UUID, runtime: (any AgentRuntimeControl)?, refresh: Bool = false
+) async -> AgentRuntimeCatalog? {
     guard let runtime else { return nil }
-    if let own = runtime.cachedCatalog(session: sessionID) { return own }
+    let own = runtime.cachedCatalog(session: sessionID)
+    if let own, !(refresh && own.reportsDefaults) { return own }
     let info = runtime.runnerInfo(session: sessionID)
-    guard info.state == .running, info.connected else { return nil }
+    guard info.state == .running, info.connected else { return own }
+    if refresh { return (try? await runtime.refreshedCatalog(session: sessionID)) ?? own }
     return try? await runtime.catalog(session: sessionID)
 }
 
@@ -342,7 +348,8 @@ func agentOptionsJSON(
     session: Session, info: AgentRunnerInfo, catalog: AgentRuntimeCatalog?, source: String, coderAuto: Bool,
     managerAuto: Bool = true
 ) -> [String: JSONValue] {
-    // Only what was chosen for this session's agent (crow#1872).
+    // What was chosen for this session's agent (crow#1872), else what its
+    // runner says is in effect.
     let model = session.currentAgentModel ?? catalog?.model
     let chosen = catalog?.model(model)
     let mode = session.agentPermissionMode
@@ -351,6 +358,9 @@ func agentOptionsJSON(
     // A Codex session with no model list yet: its harness's levels (crow#1872).
     let effortLevels = chosen?.supportedEffortLevels
         ?? (session.agentKind == .codex ? AgentComposerOptions.effortLevels(for: .codex) : [])
+    // The default effort in effect, only as a level this model takes: one
+    // read before the model changed was another's.
+    let effort = session.currentAgentEffort ?? catalog?.effort.flatMap { effortLevels.contains($0) ? $0 : nil }
     // Claude Code's Auto shows only for a model that has it (unknown: not
     // offered); Codex's, whatever the model, as set-agent-options takes it.
     let autoPerModel = AgentComposerOptions.autoModePerModel(for: session.agentKind)
@@ -362,8 +372,8 @@ func agentOptionsJSON(
         "session_id": .string(session.id.uuidString),
         "model": model.map { .string($0) } ?? .null,
         "model_display_name": chosen.map { .string($0.displayName) } ?? .null,
-        "effort": session.currentAgentEffort.map { .string($0) } ?? .null,
-        // None chosen: Claude Code's default model, the model's default effort.
+        "effort": effort.map { .string($0) } ?? .null,
+        // None chosen: `model` and `effort` are the defaults, null when not known.
         "model_default": .bool(session.currentAgentModel == nil),
         "effort_default": .bool(session.currentAgentEffort == nil),
         "effort_levels": .array(effortLevels.map { .string($0) }),

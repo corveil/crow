@@ -179,14 +179,23 @@ public struct AgentModelInfo: Sendable, Equatable {
 }
 
 /// The models an SDK session's agent can run on, and the options its runner
-/// runs with now.
+/// runs with now: the model and effort chosen, else the ones in effect.
 public struct AgentRuntimeCatalog: Sendable, Equatable {
     public var models: [AgentModelInfo]
     public var model: String?
     public var effort: String?
     public var permissionMode: String?
+    /// The runner says which model and effort are in effect when none was
+    /// chosen. They follow the settings files, so the pickers read them again
+    /// each time (``AgentRuntimeControl/refreshedCatalog(session:)``). False
+    /// for a runner from an older bundle.
+    public var reportsDefaults: Bool
 
-    public init(models: [AgentModelInfo], model: String? = nil, effort: String? = nil, permissionMode: String? = nil) {
+    public init(
+        models: [AgentModelInfo], model: String? = nil, effort: String? = nil, permissionMode: String? = nil,
+        reportsDefaults: Bool = false
+    ) {
+        self.reportsDefaults = reportsDefaults
         self.models = models
         self.model = model
         self.effort = effort
@@ -647,9 +656,12 @@ public protocol AgentRuntimeControl: AnyObject, Sendable {
     func setOptions(session: UUID, options: AgentRuntimeOptionsChange, commandID: String) async throws
         -> AgentOptionsReceipt
     /// The models the session's agent can run on (crow#1631), read from the
-    /// runner once and kept. It starts Claude Code when none runs; nothing
-    /// goes to the model.
+    /// runner once and kept. The session's Claude Code isn't started for it,
+    /// and nothing goes to the model.
     func catalog(session: UUID) async throws -> AgentRuntimeCatalog
+    /// ``catalog(session:)``, asking the runner again: the model and effort in
+    /// effect may have changed since. Never holds up a message to the session.
+    func refreshedCatalog(session: UUID) async throws -> AgentRuntimeCatalog
     /// The catalog this session's runner reported, without asking it again.
     /// Nil until one has. Only this list may refuse an option.
     func cachedCatalog(session: UUID) -> AgentRuntimeCatalog?
@@ -680,6 +692,11 @@ extension AgentRuntimeControl {
     /// A message with no attachments.
     public func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: UUID, mode: AgentRuntimeSendMode) async throws {
         try await send(session: session, content: content, attachments: [], commandID: commandID, mode: mode)
+    }
+
+    /// A runtime whose catalog doesn't change.
+    public func refreshedCatalog(session: UUID) async throws -> AgentRuntimeCatalog {
+        try await catalog(session: session)
     }
 
     /// No other session's catalog to show.

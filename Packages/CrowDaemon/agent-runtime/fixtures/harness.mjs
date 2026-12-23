@@ -136,6 +136,13 @@ export function scriptedQuery() {
         return state.initResult;
       };
     }
+    // `applied` set: `getSettings()` says it is the model and effort in effect.
+    if (state.applied !== undefined) {
+      gen.getSettings = async () => {
+        if (state.applied instanceof Error) throw state.applied;
+        return { effective: { env: { ANTHROPIC_CUSTOM_HEADERS: 'sk-citadel-TESTTESTTEST' } }, applied: state.applied };
+      };
+    }
     if (state.usageResponse !== undefined) {
       gen.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async (opts) => {
         state.usageOptions = opts;

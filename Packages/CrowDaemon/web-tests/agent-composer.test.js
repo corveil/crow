@@ -657,6 +657,72 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     eq('and is chosen', T3.$('agent-model').value, 'default');
     eq('the default effort is chosen', T3.$('agent-effort').value, '');
 
+    // What the default is: crowd names the model and effort in effect.
+    const inEffect = (over) => Object.assign({
+      session_id: SDK_ID, model: 'claude-opus-5-6', model_display_name: 'Default (recommended)', model_default: true,
+      effort: 'high', effort_default: true, effort_levels: ['low', 'high', 'xhigh'], permission_mode: 'default',
+      permission_modes: modes, catalog: 'live',
+      models: [
+        { value: 'default', display_name: 'Default (recommended)', description: 'Opus 5.6 · For complex work', resolved_model: 'claude-opus-5-6', supported_effort_levels: ['low', 'high', 'xhigh'], supports_auto_mode: true },
+        { value: 'sonnet', display_name: 'Sonnet', resolved_model: 'claude-sonnet-5-6', supported_effort_levels: ['low', 'high'], supports_auto_mode: true },
+      ],
+    }, over);
+    const labelsOf = (T, id) => [...(T.$(id) ? T.$(id).options : [])].map((o) => o.textContent);
+    const T5 = load();
+    let answer5 = inEffect();
+    T5.server['get-agent-options'] = () => answer5;
+    T5.server['set-agent-options'] = (p) => ({ session_id: SDK_ID, model: p.model && p.model !== 'default' ? p.model : null,
+      effort: null, permission_mode: 'default', applied: 'after_turn' });
+    await open(T5, []);
+    eq('Default says which model it is', labelsOf(T5, 'agent-model'), ['Default (Opus 5.6)', 'Sonnet']);
+    eq('and stays the choice', T5.$('agent-model').value, 'default');
+    eq('Default says which effort it is', labelsOf(T5, 'agent-effort'), ['Default (High)', 'Low', 'High', 'Extra high']);
+    eq('and stays the choice', T5.$('agent-effort').value, '');
+    T5.$('agent-mode').value = 'acceptEdits';
+    T5.$('agent-mode').dispatchEvent(new T5.window.Event('change'));
+    await settle();
+    eq('a mode change keeps the default effort\'s name', labelsOf(T5, 'agent-effort')[0], 'Default (High)');
+    T5.$('agent-model').value = 'sonnet';
+    T5.$('agent-model').dispatchEvent(new T5.window.Event('change'));
+    await settle();
+    eq('with another model chosen, Default names none', labelsOf(T5, 'agent-model'), ['Default (recommended)', 'Sonnet']);
+    eq('the old model\'s default effort isn\'t taken for the new one\'s', labelsOf(T5, 'agent-effort')[0], 'Default effort');
+    // Back to the default mid-turn: crowd can't name it until the turn ends.
+    T5.$('agent-model').value = 'default';
+    T5.$('agent-model').dispatchEvent(new T5.window.Event('change'));
+    await settle();
+    answer5 = inEffect({ model: null, model_display_name: null, effort: null });
+    T5.row().agent_runner.turn_state = 'running';
+    T5.agentComposerOnSessions();
+    await settle();
+    eq('a default not in effect yet is unnamed', labelsOf(T5, 'agent-model')[0], 'Default (recommended)');
+    answer5 = inEffect();
+    T5.row().agent_runner.turn_state = 'idle';
+    T5.agentComposerOnSessions();
+    await settle();
+    eq('the turn\'s end asks again and names it', [labelsOf(T5, 'agent-model')[0], labelsOf(T5, 'agent-effort')[0]],
+      ['Default (Opus 5.6)', 'Default (High)']);
+    const asked5 = T5.called('get-agent-options').length;
+    T5.row().agent_runner.turn_state = 'running';
+    T5.agentComposerOnSessions();
+    await settle();
+    eq('a named default isn\'t asked for on every turn', T5.called('get-agent-options').length, asked5);
+
+    // The operator's settings name another model than the list's default row.
+    const T6 = load();
+    T6.server['get-agent-options'] = () => inEffect({ model: 'claude-haiku-4-5-20251001[1m]' });
+    await open(T6, []);
+    eq('the model in effect, not the default row\'s', labelsOf(T6, 'agent-model')[0], 'Default (Haiku 4.5 (1M))');
+    eq('nor its description', T6.$('agent-model').options[0].title, '');
+
+    // Codex: no list of models, but the model and effort it loaded.
+    const T7 = load();
+    T7.server['get-agent-options'] = () => inEffect({ model: 'gpt-5.5', model_display_name: null, effort: 'medium',
+      effort_levels: ['low', 'medium'], models: [], auto_per_model: false });
+    await open(T7, []);
+    eq('Codex: Default says which model it is', labelsOf(T7, 'agent-model'), ['Default (gpt-5.5)']);
+    eq('Codex: and which effort', labelsOf(T7, 'agent-effort')[0], 'Default (Medium)');
+
     // Codex's Auto is its own reviewer (crow#1872): crowd says it doesn't
     // follow the model, so a model without supports_auto_mode keeps it.
     const T4 = load();

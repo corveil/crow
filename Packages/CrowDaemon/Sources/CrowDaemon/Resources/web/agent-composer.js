@@ -442,6 +442,42 @@ function agentComposerModelInfo(options, model) {
   return list.find((m) => m.value === model || (m.resolved_model && m.resolved_model === model)) || null;
 }
 
+// None chosen: the agent's default model and effort (older crowd: no value).
+function agentComposerModelIsDefault(o) {
+  return o.model_default != null ? !!o.model_default : !o.model;
+}
+function agentComposerEffortIsDefault(o) {
+  return o.effort_default != null ? !!o.effort_default : !o.effort;
+}
+
+// `claude-opus-5-6` → `Opus 5.6`, a dated id too; '' for anything else.
+function agentComposerClaudeName(id) {
+  const m = /^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?!\d)/i.exec(id);
+  if (!m) return '';
+  return m[1].charAt(0).toUpperCase() + m[1].slice(1) + ' ' + m[2] + (m[3] ? '.' + m[3] : '')
+    + (/\[1m\]$/i.test(id) ? ' (1M)' : '');
+}
+
+// The model the session runs on, by name and version (`Opus 5.6`); '' while
+// crowd can't say, which a list's own `default` row doesn't either.
+function agentComposerModelName(o) {
+  if (!o || !o.model || o.model === 'default') return '';
+  const name = agentComposerClaudeName(o.model);
+  if (name) return name;
+  const row = (Array.isArray(o.models) ? o.models : [])
+    .find((m) => m.value !== 'default' && (m.value === o.model || m.resolved_model === o.model));
+  return (row && row.display_name) || o.model;
+}
+
+// A default is in effect that crowd couldn't name: a change to it waits for
+// the turn to end, say.
+function agentComposerDefaultUnnamed(o) {
+  if (!o) return false;
+  const levels = Array.isArray(o.effort_levels) ? o.effort_levels : [];
+  return (agentComposerModelIsDefault(o) && !agentComposerModelName(o))
+    || (agentComposerEffortIsDefault(o) && levels.length > 0 && !o.effort);
+}
+
 function agentComposerRenderPickers(state) {
   const box = document.getElementById('agent-pickers');
   if (!box) return;
@@ -472,20 +508,29 @@ function agentComposerRenderPickers(state) {
   model.id = 'agent-model';
   model.className = 'agent-picker';
   model.setAttribute('aria-label', 'Model');
-  // None chosen: Claude Code's default model (older crowd: no model).
-  const modelDefault = o.model_default != null ? !!o.model_default : !o.model;
+  // None chosen: Default, and the model that is ("Default (Opus 5.6)").
+  const modelDefault = agentComposerModelIsDefault(o);
+  const modelName = agentComposerModelName(o);
+  const defaultLabel = modelDefault && modelName ? 'Default (' + modelName + ')' : '';
   if (!models.length) {
-    model.appendChild(agentComposerOption(o.model || '', o.model_display_name || o.model || 'Default model'));
+    model.appendChild(agentComposerOption(o.model || '',
+      defaultLabel || o.model_display_name || o.model || 'Default model'));
     model.disabled = true;
   } else {
     // "Default" goes back to Claude Code's default model: its own `default`
     // row when the list has one, else this.
     const ownDefault = models.some((m) => m.value === 'default');
-    if (!ownDefault) model.appendChild(agentComposerOption('', 'Default model'));
+    if (!ownDefault) model.appendChild(agentComposerOption('', defaultLabel || 'Default model'));
     if (o.model && !modelDefault && !agentComposerModelInfo(o, o.model)) {
       model.appendChild(agentComposerOption(o.model, o.model_display_name || o.model));
     }
-    for (const m of models) model.appendChild(agentComposerOption(m.value, m.display_name || m.value, m.description));
+    for (const m of models) {
+      const named = m.value === 'default' && defaultLabel;
+      // The row describes Claude Code's own default, which the operator's
+      // settings may replace with another model.
+      const description = named && m.resolved_model !== o.model ? '' : m.description;
+      model.appendChild(agentComposerOption(m.value, named || m.display_name || m.value, description));
+    }
     const current = agentComposerModelInfo(o, o.model);
     model.value = modelDefault ? (ownDefault ? 'default' : '') : (current ? current.value : (o.model || ''));
   }
@@ -499,10 +544,12 @@ function agentComposerRenderPickers(state) {
     effort.id = 'agent-effort';
     effort.className = 'agent-picker';
     effort.setAttribute('aria-label', 'Effort');
-    // "Default effort" goes back to the model's default.
-    effort.appendChild(agentComposerOption('', 'Default effort'));
+    // Default goes back to the model's default, named when crowd knows it.
+    const effortDefault = agentComposerEffortIsDefault(o);
+    effort.appendChild(agentComposerOption('', effortDefault && o.effort
+      ? 'Default (' + (AGENT_EFFORT_LABELS[o.effort] || o.effort) + ')' : 'Default effort'));
     for (const level of levels) effort.appendChild(agentComposerOption(level, AGENT_EFFORT_LABELS[level] || level));
-    effort.value = levels.includes(o.effort) ? o.effort : '';
+    effort.value = !effortDefault && levels.includes(o.effort) ? o.effort : '';
     effort.onchange = () => agentComposerSetOption({ effort: effort.value || 'default' });
     box.appendChild(agentComposerLabelled('Effort', effort));
   }
@@ -571,7 +618,7 @@ function agentComposerRenderMeter(state, s) {
   const max = (usage && usage.window_tokens) || (runnerCtx && runnerCtx.window_tokens)
     || (held.options && held.options.context_window) || null;
   const model = (s.agent_runner && s.agent_runner.model)
-    || (held.options && (held.options.model_display_name || held.options.model)) || '';
+    || (held.options && (agentComposerModelName(held.options) || held.options.model_display_name)) || '';
   const sig = [used, max, model, state.meterOpen].join('|');
   if (state.sigs.meter === sig) return;
   state.sigs.meter = sig;
@@ -963,14 +1010,17 @@ async function agentComposerLoadOptions(sessionId, force) {
   const s = agentComposerRow(sessionId);
   const r = s.agent_runner || {};
   // The model Claude Code reports means it runs: crowd can read its list.
-  const sig = JSON.stringify([s.agent_options || null, r.runner_id || null, !!r.connected, r.model || null]);
+  // A default crowd couldn't name yet is asked for again as turns start and end.
+  const sigFor = (o) => JSON.stringify([s.agent_options || null, r.runner_id || null, !!r.connected, r.model || null,
+    agentComposerDefaultUnnamed(o) ? r.turn_state || null : null]);
+  const sig = sigFor(held.options);
   if (held.optionsLoading || (!force && held.options && held.optionsSig === sig)) return;
   held.optionsLoading = true;
   try {
     const result = await rpc('get-agent-options', { session_id: sessionId });
     if (result && Array.isArray(result.models)) {
       held.options = result;
-      held.optionsSig = sig;
+      held.optionsSig = sigFor(result);
     }
   } catch (_) {
     // A terminal session, or crowd without the verb: no pickers.
@@ -1003,14 +1053,14 @@ async function agentComposerSetOption(change) {
     // Auto follows the model unless crowd says it doesn't (Codex: crow#1872).
     const auto = o.auto_per_model === false || !!(info && info.supports_auto_mode);
     // The effort stays only if the new model offers it, as crowd decides.
-    const keep = levels.includes(o.effort);
+    const keep = !agentComposerEffortIsDefault(o) && levels.includes(o.effort);
     held.options = Object.assign({}, o, {
       model: reset && !info ? null : change.model,
       model_display_name: info ? info.display_name : (reset ? null : change.model),
       model_default: reset,
       effort_levels: levels,
       effort: keep ? o.effort : null,
-      effort_default: keep ? !!o.effort_default : true,
+      effort_default: !keep,
       permission_modes: (o.permission_modes || []).filter((m) => m.value !== 'auto' || auto),
     });
     // Only a harness whose Auto follows the model gets it here: otherwise
@@ -1038,7 +1088,7 @@ async function agentComposerSetOption(change) {
       held.options = Object.assign({}, held.options, {
         model: result.model != null ? result.model : held.options.model,
         model_default: result.model == null,
-        effort: result.effort != null ? result.effort : null,
+        effort: result.effort != null ? result.effort : (held.options.effort_default ? held.options.effort : null),
         effort_default: result.effort == null,
         permission_mode: result.permission_mode || held.options.permission_mode,
       });

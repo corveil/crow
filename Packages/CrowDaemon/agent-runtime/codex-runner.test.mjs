@@ -1639,6 +1639,41 @@ test('a new model takes its own default effort unless one was chosen: the config
   }
 });
 
+test('optionsInEffect names what the next turn runs on: the chosen, the loaded, then the catalog\'s default', async () => {
+  const catalog = { data: [
+    { id: 'gpt-a', model: 'gpt-a', isDefault: false, defaultReasoningEffort: 'low' },
+    { id: 'gpt-b', model: 'gpt-b', isDefault: true, defaultReasoningEffort: 'high' },
+  ], nextCursor: null };
+  {
+    // Nothing chosen: what Codex loaded the thread with.
+    const { bridge, codex } = makeBridge();
+    await bridge.load();
+    assert.deepEqual(await bridge.optionsInEffect(), { model: 'gpt-test', effort: 'medium' });
+    assert.equal(codex.last.params('model/list').length, 0);
+  }
+  {
+    // Back to the default on a resumed thread: the catalog's, as the next turn then names it.
+    const { bridge, codex } = makeBridge({ options: { resume: THREAD, model: 'gpt-a', effort: 'xhigh' }, answers: { 'model/list': () => catalog } });
+    await bridge.load();
+    assert.deepEqual(await bridge.optionsInEffect(), { model: 'gpt-a', effort: 'xhigh' });
+    bridge.setOptions({ model: null, effort: null });
+    assert.deepEqual(await bridge.optionsInEffect(), { model: 'gpt-b', effort: 'high' });
+    assert.equal(bridge.model, null, 'a read changes nothing');
+    message(bridge, 1);
+    await flush();
+    const [turn] = codex.last.params('turn/start');
+    assert.deepEqual([turn.model, turn.effort], ['gpt-b', 'high']);
+    assert.equal(codex.last.params('model/list').length, 1);
+  }
+  {
+    // Codex can't list its models: unknown, never the last turn's.
+    const { bridge } = makeBridge({ options: { resume: THREAD, model: 'gpt-a', effort: 'low' }, answers: { 'model/list': () => { throw new Error('offline'); } } });
+    await bridge.load();
+    bridge.setOptions({ model: null, effort: null });
+    assert.deepEqual(await bridge.optionsInEffect(), { model: null, effort: null });
+  }
+});
+
 /** A `turn/start` answer the test gives when it chooses: `answers['turn/start']` and its `release(n)`. */
 function heldTurnStarts(held = [1]) {
   const waiting = new Map();

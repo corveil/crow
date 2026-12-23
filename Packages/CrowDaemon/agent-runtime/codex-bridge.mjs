@@ -935,6 +935,23 @@ export function createCodexBridge(deps) {
   }
 
   /**
+   * The model and effort the next turn names, defaults looked up but not
+   * taken: what `options` shows. Null for one Codex can't name now.
+   */
+  async function optionsInEffect() {
+    let pick = pickDefaults(catalog, sent.model);
+    if (pick.needsCatalog && client) {
+      try {
+        const entries = await modelCatalog(client);
+        pick = pickDefaults(entries, sent.model);
+      } catch (e) {
+        log(`codex: model/list failed: ${(e && e.message) || e}`);
+      }
+    }
+    return { model: pick.model, effort: pick.model ? pick.effort : null };
+  }
+
+  /**
    * What a turn names where Codex couldn't say its default: the last turn's,
    * for this turn only, and a notice says so. The next turn looks it up again.
    */
@@ -1315,6 +1332,7 @@ export function createCodexBridge(deps) {
     importHistory,
     forceStop,
     setOptions,
+    optionsInEffect,
     close,
     /** Settles once `close` has ended the app-server. */
     done,
