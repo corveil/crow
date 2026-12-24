@@ -1074,9 +1074,13 @@ web UI, at `https://<target>.<tailnet>.ts.net`.
 ### 4. Limits
 
 - **No queue.** If the target is asleep, offline or not running `crowd`, the call fails,
-  or the tools aren't there at all because the server never connected. Nothing retries it
-  later. Once the target is back, reconnect the server from `/mcp` in Claude Code and
-  send it again.
+  or the tools aren't there at all because the server never connected. Nothing sends it
+  again later. Once the target is back:
+  1. Get the tools back, if the Manager has lost them. Claude Code retries the connection
+     by itself for a while, then gives up. After that, restart the Manager with its command
+     in [step 2](#2-on-the-source), which works for every kind. In a terminal Manager you
+     can reconnect the server from `/mcp` instead; an SDK Manager has no such panel.
+  2. Send the work again.
 - **A lost answer isn't a refusal.** If a call timed out, or the connection dropped while
   it ran, the target may have started the session. Check `list_sessions` before you send
   it again.
@@ -1091,8 +1095,11 @@ web UI, at `https://<target>.<tailnet>.ts.net`.
 #### Direct or queued
 
 [Dispatch](dispatch.md) also sends sessions to your other machines, through a queue in
-Corveil. The host picker (the **Host** select in the New Manager dialog, and
-`crow create-manager --host`) uses it whenever you pick another machine.
+Corveil. The host picker uses it whenever you pick another machine. The picker is the
+**Host** select in the New Manager dialog and in the sidebar's [new-session
+draft](automation.md#new-sessions-from-the-sidebar-trial), and `--host` on
+`crow create-manager` and `crow spawn-child`. `crow spawn-child --host` is the queued
+counterpart of `spawn_child` above.
 
 | | Direct, over MCP (this section) | Queued: host picker, `crow dispatch` |
 | --- | --- | --- |
