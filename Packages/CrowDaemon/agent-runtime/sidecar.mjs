@@ -34,14 +34,14 @@
 // plan-usage call, which sends nothing to the model.
 // stdin EOF or SIGTERM ends it.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { createSdkMcpServer, query, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { componentServerFactory } from './components.mjs';
 import {
-  chromeEnabledByDefault, createCanonicalBridge, helloEvent, managedMcpConfigPath, runProbe, sessionFlagProblem,
+  chromeEnabledByDefault, createCanonicalBridge, helloEvent, managedMcpInstalled, runProbe, sessionFlagProblem,
   sidecarOptions,
 } from './bridge.mjs';
 
@@ -101,8 +101,7 @@ if (args.probe) {
 
 function runProbeMode() {
   if (!args.claude) fail('--claude is required');
-  const managed = managedMcpConfigPath();
-  runProbe({ query, claude: args.claude, env: process.env, hasManagedMcp: !!managed && existsSync(managed) })
+  runProbe({ query, claude: args.claude, env: process.env, hasManagedMcp: managedMcpInstalled() })
     .then((result) => {
       process.stdout.write(JSON.stringify(result) + '\n', () => process.exit(result.ok ? 0 : 1));
     });

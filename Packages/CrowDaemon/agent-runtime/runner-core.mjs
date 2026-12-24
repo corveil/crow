@@ -54,7 +54,9 @@
 //     set_options {command_id, options:{permission_mode?, model?, effort?}}
 //                (model or effort null: back to Claude Code's default. Codex takes
 //                them on its next turn: every `turn/start` carries them)
-//     options    {command_id}   → result {models, model, effort, permission_mode}
+//     options    {command_id}   → result {models, model, effort, permission_mode, defaults: true}
+//                (model and effort: the ones chosen, else the ones in effect;
+//                null when not known. `defaults` says this runner reads those)
 //                (only while Claude Code runs: a read never starts it. Codex lists
 //                no models here)
 //     ack        {through}
@@ -79,7 +81,8 @@
 // also its SDK message uuid, so its turn and item ids derive from it.
 
 import {
-  EFFORT_LEVELS, SETTINGS_DELIVERY, chromeEnabledByDefault, chromeExtraArgs, modelCatalog, stripInheritedSession,
+  EFFORT_LEVELS, SETTINGS_DELIVERY, appliedOptions, chromeEnabledByDefault, chromeExtraArgs, modelCatalog,
+  readIdleOptions, stripInheritedSession,
 } from './bridge.mjs';
 import { briefedSystemPrompt } from './question-brief.mjs';
 import { CONTRACT_VERSION, oneLine } from './runtime-events.mjs';
@@ -125,6 +128,8 @@ export const DEFAULT_TIMEOUTS = {
   descendantPoll: 2_000,
   /** How long `options` waits for Claude Code to report its models. */
   initInfo: 20_000,
+  /** How long a read made while no Claude Code ran stands: settings files change. */
+  idleOptions: 60_000,
   /** How long `stop_task` waits for a task's end, well inside crowd's 30 s command wait. */
   stopTask: 5_000,
 };
@@ -243,6 +248,9 @@ export function settingSourcesProblem(value) {
  * @param {Function} [deps.loadHistory]  `({sessionId, conversationId, cwd, env}) =>
  *                                    {events, turnsShown, turnsTotal}`: a conversation's
  *                                    earlier turns (runtime-history.mjs `importHistory`).
+ * @param {Function} [deps.readIdle]  `({query, options}) => {init, applied}`: the models
+ *                                    and defaults of a session whose Claude Code isn't
+ *                                    running (bridge.mjs `readIdleOptions`).
  * @param {object} [deps.components]  `{createServer}` (components.mjs `componentServerFactory`):
  *                                    the `show_component` tool on every query (crow#1638),
  *                                    when `harnesses` isn't given.
@@ -257,6 +265,7 @@ export function createRunner(deps) {
     env = process.env, pid = process.pid,
     chromeDefault = () => chromeEnabledByDefault(env),
     loadHistory = importHistory,
+    readIdle = readIdleOptions,
     now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout,
     cleanupFiles = () => {}, closeServer = () => {}, exit = (code) => process.exit(code),
   } = deps;
@@ -294,6 +303,12 @@ export function createRunner(deps) {
   let wakeTimer = null;
   /** Option changes that wait for the running turn to end (crow#1631). */
   let pendingOptions = null;
+  /** A change on its way to the live query: `options` waits for it. */
+  let applyingOptions = null;
+  /** The SDK's `query`, for `readIdle`. */
+  let claudeQuery = null;
+  /** The last `readIdle`: {key, at, promise}. */
+  let idleRead = null;
   /** The permission mode crowd was last told of: the start's, then what Claude Code reports. */
   let reportedMode = null;
   /** The mode Claude Code reported last (init and status frames). */
@@ -641,6 +656,7 @@ export function createRunner(deps) {
       promptSuggestions: o.prompt_suggestions,
     });
     reportedMode = queryOptions.permissionMode;
+    claudeQuery = sdk.query;
     bridge = createBridge({
       query: sdk.query, emit: onBridgeEvent, sessionId, options: queryOptions, sdkVersion: versions.sdk || null,
       clock: { now, setTimeout: setTimer, clearTimeout: clearTimer },
@@ -972,15 +988,28 @@ export function createRunner(deps) {
     return ok({ applied: busy() ? 'after_turn' : 'now' });
   }
 
-  /** Apply a change to the live query: model first (it decides the effort levels and auto mode), then effort, then mode. */
-  async function applyLive(change, { report = false } = {}) {
+  /** Apply a change to the live query (`applyChange`), which `options` waits for. */
+  function applyLive(change, opts) {
+    const applying = applyChange(change, opts);
+    applyingOptions = applying;
+    return applying.finally(() => { if (applyingOptions === applying) applyingOptions = null; });
+  }
+
+  /** Model first (it decides the effort levels and auto mode), then effort, then mode. */
+  async function applyChange(change, { report = false } = {}) {
     const q = bridge && bridge.query;
-    if (!q) return ok({ applied: 'next_query' });
+    // The model Claude Code reported last was the old one.
+    const modelChanged = () => { if (bridge && 'model' in change) bridge.translator.forgetModel(); };
+    if (!q) {
+      modelChanged();
+      return ok({ applied: 'next_query' });
+    }
     let mode = null;
     try {
       // No model is Claude Code's default model; a null effort level, the
       // model's default effort.
       if ('model' in change && typeof q.setModel === 'function') await q.setModel(change.model || undefined);
+      modelChanged();
       if ('effort' in change && typeof q.applyFlagSettings === 'function') {
         await q.applyFlagSettings({ effortLevel: change.effort || null });
       }
@@ -1016,35 +1045,62 @@ export function createRunner(deps) {
   }
 
   /**
-   * The models Claude Code offers, and the options the next query starts
-   * with. Read from the live query only: opening a session's view must not
-   * start Claude Code (its hooks and MCP servers) before anything is sent.
+   * The models Claude Code offers, and the options the session runs with: the
+   * model and effort chosen, else the ones Claude Code says are in effect, so
+   * the composer can name the default. Read from the live query. With none
+   * running, an isolated one reads them (`readIdle`): opening a session's
+   * view must not start its hooks and MCP servers before anything is sent.
    */
   async function options() {
     if (!bridge) return fail('the runner has not been started');
     if (own) {
+      const inEffect = typeof bridge.optionsInEffect === 'function' ? await bridge.optionsInEffect() : bridge;
       return ok({
-        models: [], model: bridge.model || null, effort: bridge.effort || null,
-        permission_mode: reportedMode || bridge.permissionMode,
+        models: [], model: inEffect.model || null, effort: inEffect.effort || null,
+        permission_mode: reportedMode || bridge.permissionMode, defaults: true,
       });
     }
-    let init;
+    if (applyingOptions) await applyingOptions;
+    let read;
     try {
-      init = await new Promise((resolve, reject) => {
-        const timer = setTimer(() => reject(new Error(`no answer in ${Math.round(timeouts.initInfo / 1000)} s`)), timeouts.initInfo);
-        bridge.initializationResult({ start: false }).then(
-          (r) => { clearTimer(timer); resolve(r); },
-          (e) => { clearTimer(timer); reject(e); });
-      });
+      read = bridge.query ? await readLiveOptions() : await readIdleOnce();
     } catch (e) {
       return fail('Claude Code did not report its models: ' + ((e && e.message) || e));
     }
+    // A change waiting for the turn to end isn't in effect yet, so what is
+    // in effect isn't what the session will run with: leave it unnamed.
+    const waits = pendingOptions || {};
+    const applied = read.applied || {};
     return ok({
-      models: modelCatalog(init),
-      model: queryOptions.model || (bridge.translator.model || null),
-      effort: queryOptions.effort || null,
+      models: modelCatalog(read.init),
+      model: queryOptions.model || ('model' in waits ? null : applied.model || bridge.translator.model) || null,
+      effort: queryOptions.effort || ('model' in waits || 'effort' in waits ? null : applied.effort) || null,
       permission_mode: reportedMode || queryOptions.permissionMode,
+      defaults: true,
     });
+  }
+
+  async function readLiveOptions() {
+    const live = bridge.query;
+    const init = await new Promise((resolve, reject) => {
+      const timer = setTimer(() => reject(new Error(`no answer in ${Math.round(timeouts.initInfo / 1000)} s`)), timeouts.initInfo);
+      bridge.initializationResult({ start: false }).then(
+        (r) => { clearTimer(timer); resolve(r); },
+        (e) => { clearTimer(timer); reject(e); });
+    });
+    return { init, applied: await appliedOptions(live) };
+  }
+
+  /** `readIdle`, once for a model and effort until it is `idleOptions` old. */
+  function readIdleOnce() {
+    if (closing) return Promise.reject(new Error('the runner is shutting down'));
+    const key = JSON.stringify([queryOptions.model || null, queryOptions.effort || null]);
+    if (idleRead && idleRead.key === key && now() - idleRead.at < timeouts.idleOptions) return idleRead.promise;
+    const read = { key, at: now(), promise: Promise.resolve().then(() => readIdle({ query: claudeQuery, options: queryOptions })) };
+    idleRead = read;
+    // A failed read is tried again next time.
+    read.promise.catch(() => { if (idleRead === read) idleRead = null; });
+    return read.promise;
   }
 
   function apply(frame) {

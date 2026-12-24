@@ -335,7 +335,7 @@ crow stop-agent-task --session <uuid> --task <task_id> | --all
 crow queue list --session <uuid>                → {session_id, paused, pause_reason, entries: [{id, position, text, attachments, queued_at}]}
 crow queue remove --session <uuid> --id <id>    → {..., removed, entry}
 crow queue send-now --session <uuid> [--id <id>] → {..., sent, sent_id, mode: steer|queue}
-crow get-agent-options --session <uuid>         → {model, effort, model_default, effort_default, permission_mode, models, effort_levels, permission_modes, auto_per_model, context_window, catalog: live|cached|none}
+crow get-agent-options --session <uuid>         → {model, effort, model_default, effort_default, permission_mode, models, effort_levels, permission_modes, auto_per_model, context_window, catalog: live|cached|none}; with model_default / effort_default true, model / effort are the defaults in effect
 crow set-agent-options --session <uuid> [--model ID|default] [--effort LEVEL|default] [--permission-mode default|acceptEdits|auto]
                                                 → {session_id, model, effort, permission_mode, applied: now|after_turn|next_start, checked, warning?, note?}
 ```

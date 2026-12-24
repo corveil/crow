@@ -888,6 +888,69 @@ struct AgentComposerRPCTests {
     }
 }
 
+/// The model and effort in effect when the session chose none.
+extension AgentComposerRPCTests {
+    @Test("get-agent-options names the default model and effort in effect, read again each time")
+    func defaultsInEffect() async throws {
+        let f = try Self.fixture()
+        f.runtime.attach(f.sdk.id, turn: "idle")
+        var list = AgentRuntimeCatalog(models: [
+            AgentModelInfo(value: "default", displayName: "Default (recommended)",
+                           supportedEffortLevels: ["low", "high"], resolvedModel: "claude-opus-5-6"),
+            AgentModelInfo(value: "sonnet", displayName: "Sonnet",
+                           supportedEffortLevels: ["low"], resolvedModel: "claude-sonnet-5-6"),
+        ], model: "claude-opus-5-6", effort: "high", reportsDefaults: true)
+        f.runtime.catalogValue = list
+        let opus = try await call(f, "get-agent-options")
+        #expect(opus["model"] == .string("claude-opus-5-6"))
+        #expect(opus["model_default"] == .bool(true))
+        #expect(opus["effort"] == .string("high"))
+        #expect(opus["effort_default"] == .bool(true))
+        #expect(opus["effort_levels"] == .array([.string("low"), .string("high")]))
+
+        // The settings name another model now.
+        list.model = "claude-sonnet-5-6"
+        list.effort = "low"
+        f.runtime.catalogValue = list
+        #expect(try await call(f, "get-agent-options")["model"] == .string("claude-sonnet-5-6"))
+
+        // A change back to the default waits for the turn to end: unnamed,
+        // but the pickers keep its effort levels and Auto, and a change is
+        // checked against the same row.
+        list.model = nil
+        list.effort = nil
+        list.models[0].supportsAutoMode = true
+        f.runtime.catalogValue = list
+        let unnamed = try await call(f, "get-agent-options")
+        #expect(unnamed["model"] == .null)
+        #expect(unnamed["model_default"] == .bool(true))
+        #expect(unnamed["effort"] == .null)
+        #expect(unnamed["effort_levels"] == .array([.string("low"), .string("high")]))
+        let modes = try #require(unnamed["permission_modes"]?.arrayValue).compactMap { $0.objectValue?["value"] }
+        #expect(modes == [.string("default"), .string("acceptEdits"), .string("auto")])
+        await expectError(f, "set-agent-options", ["effort": .string("max")], containing: "doesn't support effort max")
+        list.model = "claude-sonnet-5-6"
+        list.effort = "low"
+        f.runtime.catalogValue = list
+        _ = try await call(f, "get-agent-options")
+
+        // The runner can't say: what it said last.
+        f.runtime.catalogValue = nil
+        let kept = try await call(f, "get-agent-options")
+        #expect(kept["model"] == .string("claude-sonnet-5-6"))
+        #expect(kept["catalog"] == .string("live"))
+
+        // A runner from an older bundle is read once.
+        list.reportsDefaults = false
+        f.runtime.catalogValue = list
+        f.runtime.forgetCatalogs()
+        _ = try await call(f, "get-agent-options")
+        list.model = "claude-opus-5-6"
+        f.runtime.catalogValue = list
+        #expect(try await call(f, "get-agent-options")["model"] == .string("claude-sonnet-5-6"))
+    }
+}
+
 /// `Session`'s composer fields decode tolerantly: absent or malformed reads
 /// as unset (crow#1631).
 @Suite("Session composer fields (crow#1631)")

@@ -2518,6 +2518,8 @@ export function createRuntimeTranslator(deps) {
     /** The permission mode and model Claude Code last reported (init and status frames), or null. */
     get permissionMode() { return reportedMode; },
     get model() { return reportedModel; },
+    /** The model changed since that report: `model` is null until Claude Code reports again. */
+    forgetModel() { reportedModel = null; },
     get sessionStarted() { return sessionStarted; },
     request(id) { return requests.get(id) || null; },
     get bufferedParents() { return buffers.size; },
