@@ -961,8 +961,25 @@ included.
 
 ### 2. On the source
 
-Register the target as an MCP server for the Manager's agent. On the target, this prints
-the line to start from:
+Pick the one Manager that will send work, and register the target in **that Manager's own
+folder**. Claude Code loads a server added this way only in the folder it was added in,
+and each Manager has a different one:
+
+| Manager | Its folder |
+| --- | --- |
+| An extra Manager | `{devRoot}/.crow/managers/<session-id>` |
+| The primary Manager | `{devRoot}` |
+
+An extra Manager made for this always works. The primary doesn't while [deterministic
+dispatch](automation.md#deterministic-dispatch-experimental) is on at the source, since it
+is locked then. To make an extra one, which prints its `session_id`:
+
+```bash
+crow create-manager --workspace <workspace> --name "send to <target>" \
+  --prompt "You will send work to the Crow on <target>. Reply ready, and wait."
+```
+
+On the target, this prints the line to register it with:
 
 ```bash
 crow mcp connect | jq -r '.cases[] | select(.id=="remote_token") | .claude_add'
@@ -974,7 +991,7 @@ terminal, not through an agent, so that the token stays out of the transcript as
 the shell history:
 
 ```bash
-cd {devRoot}
+cd {devRoot}/.crow/managers/<session-id>      # or {devRoot}, for the primary
 read -rs TARGET_CROW_MCP_TOKEN      # paste the token, press Enter; nothing is shown
 claude mcp add --transport http crow-<target> https://<target>.<tailnet>.ts.net/mcp \
   --header "Authorization: Bearer $TARGET_CROW_MCP_TOKEN"
@@ -989,22 +1006,40 @@ curl -s https://<target>.<tailnet>.ts.net/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' | jq -r '.result.tools[].name'
 # → create_manager, start_work, start_review, list_sessions, …
 unset TARGET_CROW_MCP_TOKEN
-claude mcp list                     # crow-<target> should be connected
+claude mcp list                     # from the same folder: crow-<target> should be connected
 ```
 
-- **Who gets it.** `claude mcp add` run in `{devRoot}` registers the server for that
-  folder alone, so your Managers can start work on the target and the sessions in
-  worktrees can't. Don't add `--scope user`, which gives it to every session.
+Then restart that Manager's agent, because a running agent doesn't see a new server. Wait
+until it is idle. The conversation carries over.
+
+```bash
+# the primary
+crow restart-manager
+
+# an extra Manager on the SDK runtime ("agent_runtime": "sdk" in crow get-session)
+crow set-runtime --session <session-id> terminal
+crow set-runtime --session <session-id> sdk
+
+# an extra Manager in a terminal
+crow recreate-terminal --session <session-id> \
+  --terminal "$(crow get-session --session <session-id> | jq -r .agent_terminal_id)"
+```
+
+Ask it to call `list_sessions` on `crow-<target>`. It should name the target's sessions,
+not the source's.
+
+- **Who gets it.** Only the Manager whose folder you registered it in. Another Manager,
+  a new one included, needs the same steps in its own folder. `--scope user` would reach
+  every Manager at once, but also every work session and review on the source, and any of
+  them could then start agents on the target. Don't use it for this token.
 - **Where the token is.** Claude Code keeps it as plain text in `~/.claude.json`. Don't
   print that file in a session.
-- **A running Manager doesn't see the new server.** Start a new one, or run
-  `crow restart-manager` for the primary.
 - **Another agent** (Codex, Cursor) needs the server in its own MCP configuration, with
   the same URL and header. Crow doesn't copy this one across.
 
 ### 3. Send work
 
-Ask the Manager on the source in plain words, and name the server: "on `crow-<target>`,
+Ask that Manager in plain words, and name the server: "on `crow-<target>`,
 start work on https://github.com/acme/widgets/issues/42".
 
 | To send | Tool | Example arguments |
@@ -1046,7 +1081,8 @@ web UI, at `https://<target>.<tailnet>.ts.net`.
   it ran, the target may have started the session. Check `list_sessions` before you send
   it again.
 - **3 starts an hour per token**, across all the spawn tools together. Refused calls
-  count too. See [the guards](#the-guards-1).
+  count too, except a `spawn_child` refused because `threads.children` is off. See
+  [the guards](#the-guards-1).
 - **Each machine uses its own accounts.** The target's sessions run on the agent
   subscription and the `gh` or `glab` login set up there. They spend that account's
   usage, and its pull requests and reviews carry that name.
@@ -1061,15 +1097,17 @@ Corveil. The host picker (the **Host** select in the New Manager dialog, and
 | | Direct, over MCP (this section) | Queued: host picker, `crow dispatch` |
 | --- | --- | --- |
 | Needs | A tailnet or another HTTPS proxy, and a token | The workspace on both machines, with a Corveil gateway and session-log upload on, the `machines.identity` and `machines.dispatch` trials, and the target opted in with `crow machine dispatch enable`. The picker also needs `machines.picker`. |
-| Who can send | Any MCP client that can set a header | You, from the source's web UI or `crow` CLI. Not over MCP. |
+| Who can send | Any MCP client that can set a header, through the target Crow's own MCP server | The picker and `crow dispatch` on the source, an MCP client signed in to **Corveil** as you, or a Corveil decision. Crow's own MCP server has no tool that queues a run. |
+| Asks you first | No | Not for runs sent as you, that MCP client's included, unless the target opted in with `--require-approval`. A Corveil decision's run always [waits in the target's Inbox](dispatch.md#approval). |
 | Target asleep | The call fails | A run sent with `crow dispatch --host <machine>` waits in the queue until the target takes it or it expires. The picker won't offer a machine that is offline. |
 | Which machine | The one whose server you call | One you name, or the least loaded with `auto` |
 | Follow up | `list_sessions`, `get_session`, `list_stuck_sessions` | `crow dispatch-status <run id>` |
 | Limit | 3 starts an hour per token | 6 an hour by default, set on the target with `--per-hour` |
 
 Use the queue when both machines are on Corveil and the work can wait, or when you want
-Crow to choose the machine. Use MCP when you don't use Corveil, when an agent should send
-the work and follow it up itself, or when you want to know at once that it didn't start.
+Crow to choose the machine. Go direct when you don't use Corveil, when the agent that sends
+the work should also follow the target's sessions with the same tools, or when you want to
+know at once that it didn't start.
 
 ### 5. Revoke
 
@@ -1080,10 +1118,11 @@ crow mcp token revoke --name <source-machine>
 ```
 
 The next call with that token gets a `401`. Sessions it already started keep running.
-Then remove the server on the source:
+Then remove the server on the source, in the folder you registered it in:
 
 ```bash
-cd {devRoot} && claude mcp remove crow-<target>
+cd {devRoot}/.crow/managers/<session-id>      # or {devRoot}, for the primary
+claude mcp remove crow-<target>
 ```
 
 To take the target off your tailnet's HTTPS as well, run `tailscale serve --https=443
