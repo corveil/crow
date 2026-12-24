@@ -14,7 +14,7 @@
 // bridge with a fake.
 
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
 import {
@@ -260,6 +260,10 @@ export function validateAnswers(questions, answers) {
 
 export const PROBE_DEADLINE_MS = 25_000;
 export const PROBE_USAGE_TIMEOUT_MS = 4_000;
+/** How long Claude Code may take to say which model and effort are in effect. */
+export const APPLIED_TIMEOUT_MS = 3_000;
+/** How long the read of a session whose Claude Code isn't running may take. */
+export const IDLE_READ_TIMEOUT_MS = 10_000;
 export const USAGE_METHOD = 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET';
 
 /** Claude Code's managed MCP config; when present it forbids `strictMcpConfig`. */
@@ -267,6 +271,12 @@ export function managedMcpConfigPath(platform = process.platform) {
   if (platform === 'darwin') return '/Library/Application Support/ClaudeCode/managed-mcp.json';
   if (platform === 'linux') return '/etc/claude-code/managed-mcp.json';
   return null;
+}
+
+/** Whether this machine has a managed MCP config. */
+export function managedMcpInstalled() {
+  const path = managedMcpConfigPath();
+  return !!path && existsSync(path);
 }
 
 /**
@@ -562,6 +572,70 @@ export function modelCatalog(init) {
     out.push(entry);
   }
   return out;
+}
+
+/**
+ * The model and effort the query's next message runs on, as Claude Code says
+ * (`get_settings`' `applied`): what a session that chose none gets from the
+ * settings files, the environment and the model's own default. The catalog's
+ * `default` row can't say it, since it ignores a `model` in the settings.
+ *
+ * `getSettings` isn't in the SDK's types. Null when this SDK or Claude Code
+ * lacks it, or it doesn't answer in time. Only these two values leave here:
+ * the rest of the answer is the merged settings, which can hold keys.
+ */
+export async function appliedOptions(query, timeoutMs = APPLIED_TIMEOUT_MS) {
+  if (!query || typeof query.getSettings !== 'function') return null;
+  try {
+    const settings = await withTimeout(query.getSettings(), timeoutMs, 'settings');
+    const applied = settings && settings.applied;
+    if (!applied || typeof applied !== 'object') return null;
+    return { model: str(applied.model), effort: str(applied.effort) };
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * The options of the query that reads a session's models and defaults before
+ * its Claude Code runs: the session's folder, environment, settings, model
+ * and effort, isolated as the account probe is. No hook, tool or MCP server
+ * runs, nothing is resumed or saved, and no prompt is sent.
+ */
+export function idleReadOptions(queryOptions, { hasManagedMcp, abortController }) {
+  const options = {
+    ...probeOptions({
+      claude: queryOptions.pathToClaudeCodeExecutable, env: queryOptions.env, hasManagedMcp, abortController,
+    }),
+    cwd: queryOptions.cwd,
+    settingSources: queryOptions.settingSources,
+    settings: { ...(queryOptions.settings || {}), disableAllHooks: true },
+    extraArgs: chromeExtraArgs(false),
+  };
+  if (queryOptions.model) options.model = queryOptions.model;
+  if (queryOptions.effort) options.effort = queryOptions.effort;
+  return options;
+}
+
+/** Run that query: `{init, applied}`. Rejects when Claude Code doesn't answer in time. */
+export async function readIdleOptions({
+  query, options, hasManagedMcp = managedMcpInstalled(), deadlineMs = IDLE_READ_TIMEOUT_MS,
+}) {
+  const abortController = new AbortController();
+  let q = null;
+  try {
+    q = query({
+      prompt: silentPrompt(abortController.signal),
+      options: idleReadOptions(options, { hasManagedMcp, abortController }),
+    });
+    const init = await withTimeout(q.initializationResult(), deadlineMs, 'Claude Code');
+    return { init, applied: await appliedOptions(q) };
+  } finally {
+    abortController.abort();
+    if (q && typeof q.close === 'function') {
+      try { q.close(); } catch (_) { /* already closed */ }
+    }
+  }
 }
 
 /**

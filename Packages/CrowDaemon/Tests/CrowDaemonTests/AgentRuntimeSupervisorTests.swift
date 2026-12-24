@@ -228,6 +228,11 @@ struct AgentRuntimeSupervisorTests {
             ["type": .string("event"), "runner_seq": .int(entry.seq), "event_id": .string(entry.id), "event": entry.event]
         }
 
+        /// Send a frame now: a late answer to a command in ``silent``.
+        func push(_ frame: [String: JSONValue]) {
+            queue.async { self.lock.withLock { self.connection }?.deliver(frame) }
+        }
+
         /// Publish one event: journal it, then send it if crowd is connected.
         func emit(_ event: JSONValue) {
             queue.async {
@@ -3030,6 +3035,49 @@ struct AgentRuntimeSupervisorTests {
             session: session.id, options: AgentRuntimeOptionsChange(model: "opus"), commandID: "r2")
         #expect(try await supervisor.catalog(session: session.id).model == "opus", "the runner's copy follows too")
         #expect(runner.frames("options").count == 1, "still read once")
+    }
+
+    @Test("A refreshed catalog asks the runner again, and one read across a change isn't kept")
+    func refreshedCatalog() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let supervisor = f.supervisor()
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        let models: JSONValue = .array([
+            .object(["value": .string("default"), "display_name": .string("Default (recommended)")]),
+            .object(["value": .string("sonnet"), "display_name": .string("Sonnet")]),
+        ])
+        func answer(_ model: String, _ effort: String) {
+            runner.answers["options"] = [
+                "models": models, "model": .string(model), "effort": .string(effort),
+                "permission_mode": .string("default"), "defaults": .bool(true),
+            ]
+        }
+        answer("claude-opus-5-6", "high")
+        #expect(try await supervisor.refreshedCatalog(session: session.id).reportsDefaults)
+        answer("claude-opus-5-5", "xhigh")
+        #expect(try await supervisor.refreshedCatalog(session: session.id).model == "claude-opus-5-5")
+        #expect(supervisor.cachedCatalog(session: session.id)?.effort == "xhigh")
+        #expect(runner.frames("options").count == 2)
+
+        // Read before the change, answered after it.
+        runner.silent = ["options"]
+        let reading = Task { try await supervisor.refreshedCatalog(session: session.id) }
+        #expect(await Self.eventually { runner.frames("options").count == 3 })
+        runner.answers["set_options"] = ["applied": .string("now")]
+        _ = try await supervisor.setOptions(
+            session: session.id, options: AgentRuntimeOptionsChange(model: "sonnet"), commandID: "s1")
+        let id = try #require(runner.frames("options").last?["command_id"]?.stringValue)
+        runner.push([
+            "type": .string("result"), "command_id": .string(id), "ok": .bool(true),
+            "models": models, "model": .string("claude-opus-5-5"), "effort": .string("xhigh"), "defaults": .bool(true),
+        ])
+        #expect(try await reading.value.model == "sonnet")
+        let kept = supervisor.cachedCatalog(session: session.id)
+        #expect(kept?.model == "sonnet")
+        #expect(kept?.effort == nil, "the old model's default effort isn't the new one's")
     }
 
     @Test("Claude Code starting has its models read, once; nothing else reads them unasked (crow#1631)")

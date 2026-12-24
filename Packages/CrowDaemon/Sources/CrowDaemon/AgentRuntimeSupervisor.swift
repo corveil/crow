@@ -242,6 +242,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var model: String?
         /// The models Claude Code offers, once read from this runner.
         var catalog: AgentRuntimeCatalog?
+        /// Model and effort changes so far: a catalog read across one is old.
+        var optionChanges = 0
         /// When this runner last did anything: it was started or adopted, it
         /// sent an event, or crowd sent it a message or an answer. A
         /// completed session's runner idle since long enough is retired
@@ -530,6 +532,12 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
     func catalog(session: UUID) async throws -> AgentRuntimeCatalog {
         try await inOrder(session) { try await self.catalogNow(session) }
+    }
+
+    /// Not in the session's order: this read may take Claude Code's start, and
+    /// a message sent meanwhile mustn't wait for it.
+    func refreshedCatalog(session: UUID) async throws -> AgentRuntimeCatalog {
+        try await readCatalog(session)
     }
 
     nonisolated func latestCatalog(agent: AgentKind) -> AgentRuntimeCatalog? { board.latest(agent: agent) }
@@ -1913,12 +1921,17 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             if let model = options.model {
                 let fallback = catalog.model(AgentComposerOptions.defaultChoice)?.value
                 catalog.model = model.isEmpty ? fallback : model
+                // The old model's default, if none was chosen.
+                catalog.effort = nil
             }
             if let effort = options.effort { catalog.effort = effort.isEmpty ? nil : effort }
         }
-        if let slot = slots[id], var catalog = slot.catalog {
-            apply(&catalog)
-            slot.catalog = catalog
+        if let slot = slots[id] {
+            slot.optionChanges += 1
+            if var catalog = slot.catalog {
+                apply(&catalog)
+                slot.catalog = catalog
+            }
         }
         board.updateCatalog(id, apply)
     }
@@ -1929,13 +1942,25 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             throw AgentRuntimeError.notRunning
         }
         if let catalog = slot.catalog { return catalog }
+        return try await readCatalog(id)
+    }
+
+    private func readCatalog(_ id: UUID) async throws -> AgentRuntimeCatalog {
+        guard let slot = slots[id], [.running, .reconnecting].contains(slot.state) else {
+            throw AgentRuntimeError.notRunning
+        }
+        let changes = slot.optionChanges
         let answer = try await command(id, "options", [:], commandID: "options-\(UUID().uuidString.lowercased())")
         let catalog = AgentRuntimeCatalog(
             models: (answer["models"]?.arrayValue ?? []).compactMap(AgentModelInfo.init(json:)),
             model: answer["model"]?.stringValue, effort: answer["effort"]?.stringValue,
-            permissionMode: answer["permission_mode"]?.stringValue)
-        if slots[id] === slot { slot.catalog = catalog }
+            permissionMode: answer["permission_mode"]?.stringValue,
+            reportsDefaults: answer["defaults"]?.boolValue ?? false)
         let agent = await sessions.session(id)?.agentKind ?? .claudeCode
+        // An option changed, or the runner did, while this was read: what is
+        // kept is newer (`noteOptions`).
+        guard slots[id] === slot, slot.optionChanges == changes else { return slot.catalog ?? catalog }
+        slot.catalog = catalog
         board.setCatalog(id, catalog, agent: agent)
         return catalog
     }
