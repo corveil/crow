@@ -27,6 +27,9 @@ Where to connect depends on where the client runs:
 | Another device: a laptop on your tailnet, a bot on a server | `<public-url>/mcp` and a token, through the HTTPS proxy in front of `crowd` | [Remote client (HTTP)](#remote-client-http) |
 | Claude on the web, Desktop or mobile | `<public-url>/mcp` as a custom connector, over OAuth and the web password | [Claude connectors](#claude-connectors-desktop-mobile-web) |
 
+To have one Crow start work on another of your machines, follow
+[Send work to another machine](#send-work-to-another-machine).
+
 `localhost:8787` is the right answer for only one of these. You don't have to work it
 out by hand:
 
@@ -898,6 +901,193 @@ crow mcp token revoke --name grok-bot
 ```
 
 Settings → Web access has the same controls, local browser only.
+
+## Send work to another machine
+
+If you run Crow on two machines, an agent on one can start work on the other over
+MCP: the Manager on your laptop (the **source**) calls the spawn tools of the Crow on
+your desktop (the **target**). Nothing sits between the two but your tailnet. This is
+the direct path, with no queue. [Direct or queued](#direct-or-queued) says when to use
+the host picker or `crow dispatch` instead.
+
+In the commands below, replace `<target>.<tailnet>.ts.net` with the target's MagicDNS
+name and `{devRoot}` with the source's development root.
+
+### 1. On the target
+
+Do these in order: the password comes before the proxy, because with no web password
+set, anyone on your tailnet who can reach the proxy gets the whole web UI, terminals
+included.
+
+1. **Set a web password.** `/mcp` never asks for it, since the token replaces it there.
+
+   ```bash
+   crow web-password set
+   ```
+
+2. **Put `tailscale serve` in front of `crowd`**, and leave `crowd` on its loopback bind
+   (the default, `127.0.0.1:8787`). Use `serve`, which only your tailnet can reach, not
+   `funnel`, which is public. `--bg` keeps it running after a reboot.
+
+   ```bash
+   tailscale serve --bg 8787
+   tailscale serve status      # should say "tailnet only"
+   ```
+
+   Then open `https://<target>.<tailnet>.ts.net` on the source. It should ask for the
+   web password.
+3. **Tell Crow that address**, so `crow mcp connect` prints it:
+
+   ```bash
+   crow mcp public-url set https://<target>.<tailnet>.ts.net
+   ```
+
+4. **Check that its workspaces track the repos you will send**, under Settings →
+   Workspaces. The URL tools open only [what the target's own workspaces
+   track](#urls). What the source tracks doesn't count.
+5. **Keep it awake.** Turn off automatic sleep in its energy settings, and leave
+   `crowd` running.
+6. **Mint a token for the source**, named after it. The name is what the target's
+   sessions and log show as the caller (`[via MCP: <name> <id>]`).
+
+   ```bash
+   crow mcp token mint --name <source-machine> --scope sessions:spawn --scope sessions:read
+   ```
+
+   The token is printed once. `sessions:spawn` starts agents with your permissions on
+   the target, so a token carrying it always expires: in 90 days, or sooner with
+   `--expires-in 30d`. Move it to the source through a password manager, not a chat or a
+   ticket.
+
+### 2. On the source
+
+Register the target as an MCP server for the Manager's agent. On the target, this prints
+the line to start from:
+
+```bash
+crow mcp connect | jq -r '.cases[] | select(.id=="remote_token") | .claude_add'
+```
+
+Change two things in it: name the server after the target (`crow` is the name the
+source's own Crow goes by), and read the token from a variable. Run it in your own
+terminal, not through an agent, so that the token stays out of the transcript as well as
+the shell history:
+
+```bash
+cd {devRoot}
+read -rs TARGET_CROW_MCP_TOKEN      # paste the token, press Enter; nothing is shown
+claude mcp add --transport http crow-<target> https://<target>.<tailnet>.ts.net/mcp \
+  --header "Authorization: Bearer $TARGET_CROW_MCP_TOKEN"
+```
+
+Check it before you clear the variable:
+
+```bash
+curl -s https://<target>.<tailnet>.ts.net/mcp \
+  -H "Authorization: Bearer $TARGET_CROW_MCP_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' | jq -r '.result.tools[].name'
+# → create_manager, start_work, start_review, list_sessions, …
+unset TARGET_CROW_MCP_TOKEN
+claude mcp list                     # crow-<target> should be connected
+```
+
+- **Who gets it.** `claude mcp add` run in `{devRoot}` registers the server for that
+  folder alone, so your Managers can start work on the target and the sessions in
+  worktrees can't. Don't add `--scope user`, which gives it to every session.
+- **Where the token is.** Claude Code keeps it as plain text in `~/.claude.json`. Don't
+  print that file in a session.
+- **A running Manager doesn't see the new server.** Start a new one, or run
+  `crow restart-manager` for the primary.
+- **Another agent** (Codex, Cursor) needs the server in its own MCP configuration, with
+  the same URL and header. Crow doesn't copy this one across.
+
+### 3. Send work
+
+Ask the Manager on the source in plain words, and name the server: "on `crow-<target>`,
+start work on https://github.com/acme/widgets/issues/42".
+
+| To send | Tool | Example arguments |
+| --- | --- | --- |
+| A question or task with no ticket | [`create_manager`](#create_manager) | `{"prompt": "Find out why the nightly build is slow and report", "workspace": "Acme", "name": "slow nightly build"}` |
+| A ticket | [`start_work`](#start_work) | `{"url": "https://github.com/acme/widgets/issues/42"}` |
+| A pull request to review | [`start_review`](#start_review) | `{"url": "https://github.com/acme/widgets/pull/43"}` |
+| One pull request's worth of work with no ticket | [`spawn_child`](#spawn_child) | `{"workspace": "Acme", "repo": "acme/widgets", "task": "Make the upload test deterministic"}` |
+
+- `workspace` is a workspace on the target. `create_manager` falls back to the target's
+  `defaults.managerWorkspace`, and fails if that isn't set either. `spawn_child` needs it
+  named here, since a session on another machine can't be the parent.
+- `start_work` goes to the target's **primary** Manager, so that Manager's agent must be
+  running and not waiting on a prompt. If it is only busy, the line waits for its next
+  turn. With [deterministic
+  dispatch](automation.md#deterministic-dispatch-experimental) on there, `crowd` sets
+  the session up itself and the primary isn't involved. Either way the call returns
+  before the session exists.
+- `start_review` refuses a pull request written by the `gh` account the **target** is
+  signed in to, unless a workspace there lists the repo for
+  [self-review](automation.md#reviewing-your-own-prs).
+- `spawn_child` needs three things on the target: the `threads.children` trial
+  (`crow flag on threads.children`), the SDK runtime for work sessions
+  (`crow agents set --sdk-runtime true --work-runtime sdk`), and a clone of the repo in
+  the workspace's folder.
+
+Follow up with `list_sessions` for what is running, `get_session` for one session's pull
+request and checks, and `list_stuck_sessions` for what is waiting on you. This token
+can't answer a session that waits on a question or an approval. Do that in the target's
+web UI, at `https://<target>.<tailnet>.ts.net`.
+
+### 4. Limits
+
+- **No queue.** If the target is asleep, offline or not running `crowd`, the call fails,
+  or the tools aren't there at all because the server never connected. Nothing retries it
+  later. Once the target is back, reconnect the server from `/mcp` in Claude Code and
+  send it again.
+- **A lost answer isn't a refusal.** If a call timed out, or the connection dropped while
+  it ran, the target may have started the session. Check `list_sessions` before you send
+  it again.
+- **3 starts an hour per token**, across all the spawn tools together. Refused calls
+  count too. See [the guards](#the-guards-1).
+- **Each machine uses its own accounts.** The target's sessions run on the agent
+  subscription and the `gh` or `glab` login set up there. They spend that account's
+  usage, and its pull requests and reviews carry that name.
+- **You pick the machine.** Nothing here compares load.
+
+#### Direct or queued
+
+[Dispatch](dispatch.md) also sends sessions to your other machines, through a queue in
+Corveil. The host picker (the **Host** select in the New Manager dialog, and
+`crow create-manager --host`) uses it whenever you pick another machine.
+
+| | Direct, over MCP (this section) | Queued: host picker, `crow dispatch` |
+| --- | --- | --- |
+| Needs | A tailnet or another HTTPS proxy, and a token | The workspace on both machines, with a Corveil gateway and session-log upload on, the `machines.identity` and `machines.dispatch` trials, and the target opted in with `crow machine dispatch enable`. The picker also needs `machines.picker`. |
+| Who can send | Any MCP client that can set a header | You, from the source's web UI or `crow` CLI. Not over MCP. |
+| Target asleep | The call fails | A run sent with `crow dispatch --host <machine>` waits in the queue until the target takes it or it expires. The picker won't offer a machine that is offline. |
+| Which machine | The one whose server you call | One you name, or the least loaded with `auto` |
+| Follow up | `list_sessions`, `get_session`, `list_stuck_sessions` | `crow dispatch-status <run id>` |
+| Limit | 3 starts an hour per token | 6 an hour by default, set on the target with `--per-hour` |
+
+Use the queue when both machines are on Corveil and the work can wait, or when you want
+Crow to choose the machine. Use MCP when you don't use Corveil, when an agent should send
+the work and follow it up itself, or when you want to know at once that it didn't start.
+
+### 5. Revoke
+
+On the target:
+
+```bash
+crow mcp token revoke --name <source-machine>
+```
+
+The next call with that token gets a `401`. Sessions it already started keep running.
+Then remove the server on the source:
+
+```bash
+cd {devRoot} && claude mcp remove crow-<target>
+```
+
+To take the target off your tailnet's HTTPS as well, run `tailscale serve --https=443
+off` there.
 
 ## Claude connectors (Desktop, mobile, web)
 
