@@ -1010,20 +1010,26 @@ claude mcp list                     # from the same folder: crow-<target> should
 ```
 
 Then restart that Manager's agent, because a running agent doesn't see a new server. Wait
-until it is idle. The conversation carries over.
+until it is idle: for a new one, until it has answered "ready". The conversation carries
+over.
 
 ```bash
 # the primary
 crow restart-manager
 
 # an extra Manager on the SDK runtime ("agent_runtime": "sdk" in crow get-session)
-crow set-runtime --session <session-id> terminal
-crow set-runtime --session <session-id> sdk
+crow set-runtime --session <session-id> terminal &&
+  crow wait --session <session-id> --until idle --timeout 120 &&
+  crow set-runtime --session <session-id> sdk
 
 # an extra Manager in a terminal
 crow recreate-terminal --session <session-id> \
   --terminal "$(crow get-session --session <session-id> | jq -r .agent_terminal_id)"
 ```
+
+The `crow wait` matters: the switch back to `sdk` is refused while the terminal agent is
+still starting. If a step fails, the Manager stays on the runtime it had reached, and you
+can run the rest again.
 
 Ask it to call `list_sessions` on `crow-<target>`. It should name the target's sessions,
 not the source's.
@@ -1032,6 +1038,9 @@ not the source's.
   a new one included, needs the same steps in its own folder. `--scope user` would reach
   every Manager at once, but also every work session and review on the source, and any of
   them could then start agents on the target. Don't use it for this token.
+- **If `{devRoot}` is itself a git repository**, Claude Code files the server under the
+  repository's root whichever of these folders you add it from, so the primary and every
+  extra Manager share it. Crow doesn't make the root a repository.
 - **Where the token is.** Claude Code keeps it as plain text in `~/.claude.json`. Don't
   print that file in a session.
 - **Another agent** (Codex, Cursor) needs the server in its own MCP configuration, with
