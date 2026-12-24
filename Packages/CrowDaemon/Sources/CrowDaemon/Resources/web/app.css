@@ -1920,6 +1920,24 @@ select.text-prompt-input { cursor: pointer; }
 .new-manager-label { display: block; font-size: 11px; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px; }
 .new-manager-hint { font-size: 11px; color: var(--text-secondary); line-height: 1.4; margin: 2px 0 10px; }
 .new-manager-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-primary); cursor: pointer; }
+/* Scratch's Edit dialog (crow#1947): the fields scroll, Save and Cancel don't. */
+.scratch-edit-card {
+  width: min(560px, 100%); max-height: 100%; box-sizing: border-box;
+  display: flex; flex-direction: column;
+}
+.scratch-edit-fields { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.scratch-edit-fields textarea { display: block; resize: vertical; line-height: 1.45; }
+.scratch-edit-picks { display: flex; flex-wrap: wrap; gap: 0 10px; }
+.scratch-edit-picks .new-manager-field { flex: 1 1 130px; min-width: 0; }
+.scratch-edit-error { color: var(--red); font-size: 12px; line-height: 1.4; margin-top: 8px; overflow-wrap: anywhere; }
+.scratch-edit-error:empty { display: none; }
+.scratch-edit-card .text-prompt-btn:disabled { opacity: 0.5; cursor: default; }
+@media (max-width: 720px), (pointer: coarse) {
+  .scratch-edit-backdrop { padding: 12px; }
+  .scratch-edit-card { padding: 14px; }
+  .scratch-edit-card .text-prompt-input { font-size: 16px; } /* iOS zooms the page on focus below 16px */
+  .scratch-edit-card .text-prompt-btn { min-height: 44px; }
+}
 /* The Host field (crow#1832): a note under the select, red when it holds Create back. */
 .machine-host-note { margin-top: -6px; }
 .machine-host-note:empty { display: none; }
