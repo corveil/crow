@@ -544,13 +544,7 @@ public final class IssueTracker {
             await BoardPoller.fetchOffActor(snapshot: snapshot, providerManager: providerManager)
         }.value
 
-        // Trial flags as they are now, not as they were before the fetch
-        // (crow#1833): `flag-set` turning `threads.children` off while it ran
-        // drops the second-PR offers at once, and the copy read above would
-        // bring them back. Read and applied on the main actor with no await
-        // between, so either the apply sees the flag off or the drop runs after.
-        applyFetchedBoard(
-            fetch, config: Self.withCurrentFlags(config, current: ConfigStore.loadConfig(devRoot: devRoot)))
+        await applyPolledBoard(fetch, polled: config) { ConfigStore.loadConfig(devRoot: devRoot) }
 
         // Rework signals (#694): capture file lists for fresh merges,
         // stamp reverts, then post-merge fixes — in that order, so a
@@ -611,6 +605,25 @@ public final class IssueTracker {
         }
 
         logRefreshSummary(elapsed: Date().timeIntervalSince(startedAt))
+    }
+
+    /// Read what the apply needs from git, then apply `fetch` with the trial
+    /// flags as they are at that moment.
+    func applyPolledBoard(
+        _ fetch: BoardPoller.BoardPollFetch, polled config: AppConfig, currentConfig: () -> AppConfig?
+    ) async {
+        // Each clone's `origin`, for the PR-link passes in the apply. Here, so
+        // that no await comes between the config read below and the apply.
+        if let ghResult = fetch.ghResult, ghResult.prDataAvailable {
+            await reconciler.readOrigins(
+                viewerPRs: ghResult.viewerPRs, secondPRs: ExperimentFlags.isOn(.threadsChildren, in: config))
+        }
+        // Trial flags as they are now, not as they were before the fetch
+        // (crow#1833): `flag-set` turning `threads.children` off while it ran
+        // drops the second-PR offers at once, and the copy read above would
+        // bring them back. Read and applied on the main actor with no await
+        // between, so either the apply sees the flag off or the drop runs after.
+        applyFetchedBoard(fetch, config: Self.withCurrentFlags(config, current: currentConfig()))
     }
 
     /// `polled` with the trial flags of `current`, the config read again just

@@ -43,6 +43,13 @@ public final class PRLinkReconciler {
     /// so `@testable` tests can read it.
     var autoAdoptTried: Set<String> = []
 
+    /// Reads and keeps each clone's `origin`. Internal so `@testable` tests
+    /// can put a fake git behind it.
+    var originCache = RepoOriginCache()
+
+    /// The answers of the last ``readOrigins(viewerPRs:secondPRs:)``.
+    private var repoOrigins: [String: RepoOriginCache.Origin] = [:]
+
     // MARK: - Session PR Link Detection (piggyback)
 
     /// Build an index of viewer PRs keyed by `(repoSlug, branch)` and `url`, then
@@ -250,6 +257,9 @@ public final class PRLinkReconciler {
     /// a link when a PR exists on that branch. Runs once per refresh cycle
     /// after the reactive `applySessionPRLinks` pass.
     func reconcileMissingPRLinks() async {
+        // Again after the reactive pass: a session created while the poll was
+        // applying its results is looked for now, not a minute later.
+        await readOrigins()
         let candidates = buildReconcileCandidates()
         let keyCandidates = buildReconcileKeyCandidates()
         guard !candidates.isEmpty || !keyCandidates.isEmpty else { return }
@@ -748,22 +758,55 @@ public final class PRLinkReconciler {
         let host: String
     }
 
-    func resolveRepoInfo(worktree: SessionWorktree) -> RepoInfo {
-        if let output = try? shellSync(
-            "git", "-C", worktree.repoPath, "remote", "get-url", "origin"
-        ) {
-            var url = output.trimmingCharacters(in: .whitespacesAndNewlines)
-            if url.hasSuffix(".git") { url = String(url.dropLast(4)) }
-            let host = Self.extractHost(fromRemote: url)
-            let slug = Self.extractSlug(fromRemote: url)
-            if !slug.isEmpty {
-                return RepoInfo(slug: slug, host: host)
+    /// Read the `origin` of every clone the PR-link passes of this poll will
+    /// ask about, off the main actor, so ``resolveRepoInfo(worktree:)`` runs
+    /// no git. Awaited before each group of passes; a clone whose config
+    /// hasn't changed costs a few `stat` calls (``RepoOriginCache``).
+    ///
+    /// - Parameters:
+    ///   - viewerPRs: this poll's PRs. ``applySecondPROffers(viewerPRs:config:)``
+    ///     asks about worktrees whose branch heads an open one.
+    ///   - secondPRs: whether that pass will run.
+    func readOrigins(viewerPRs: [ViewerPR] = [], secondPRs: Bool = false) async {
+        let openBranches = secondPRs ? Set(viewerPRs.lazy.filter { $0.state == "OPEN" }.map(\.headRefName)) : []
+        var paths: Set<String> = []
+        for session in appState.sessions where !session.isManager {
+            let worktrees = appState.worktrees(for: session.id)
+            if !appState.links(for: session.id).contains(where: { $0.linkType == .pr }),
+               let primary = worktrees.first(where: { $0.isPrimary }) ?? worktrees.first {
+                paths.insert(primary.repoPath)
             }
+            for worktree in worktrees where openBranches.contains(worktree.branch) {
+                paths.insert(worktree.repoPath)
+            }
+        }
+        repoOrigins = await originCache.origins(for: paths)
+    }
+
+    /// The repo of `worktree`'s clone, from the last ``readOrigins(viewerPRs:secondPRs:)``.
+    /// Falls back to an `org/repo` repo name when the clone has no usable
+    /// `origin`. Empty while git hasn't answered: the session waits for the
+    /// next poll instead of being matched against a guess.
+    func resolveRepoInfo(worktree: SessionWorktree) -> RepoInfo {
+        switch repoOrigins[worktree.repoPath] {
+        case .known(let info) where !info.slug.isEmpty: return info
+        case .unread: return RepoInfo(slug: "", host: "")
+        case .known, .some(.none), nil: break
         }
         if worktree.repoName.contains("/") {
             return RepoInfo(slug: worktree.repoName, host: "")
         }
         return RepoInfo(slug: "", host: "")
+    }
+
+    /// Parse what `git remote get-url origin` printed. nil when it printed
+    /// nothing; an empty slug when the URL isn't one Crow can parse (a local
+    /// path, say).
+    nonisolated static func repoInfo(fromOrigin output: String) -> RepoInfo? {
+        var url = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else { return nil }
+        if url.hasSuffix(".git") { url = String(url.dropLast(4)) }
+        return RepoInfo(slug: extractSlug(fromRemote: url), host: extractHost(fromRemote: url))
     }
 
     /// Extract the host ("github.com", "gitlab.example.com") from a git remote URL.
@@ -882,34 +925,6 @@ public final class PRLinkReconciler {
             segments.append(segment)
         }
         return segments.joined(separator: "/")
-    }
-
-    private func shellSync(_ args: String...) throws -> String {
-        let process = Process()
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = args
-        process.environment = ShellEnvironment.shared.env
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-        try process.run()
-        process.waitUntilExit()
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-        guard process.terminationStatus == 0 else {
-            let stderr = (String(data: errData, encoding: .utf8) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let cmd = args.joined(separator: " ")
-            let desc = "`\(cmd)` exited \(process.terminationStatus)"
-                + (stderr.isEmpty ? "" : ": \(stderr)")
-            throw NSError(
-                domain: "IssueTracker",
-                code: Int(process.terminationStatus),
-                userInfo: [NSLocalizedDescriptionKey: desc]
-            )
-        }
-        return String(data: outData, encoding: .utf8) ?? ""
     }
 }
 

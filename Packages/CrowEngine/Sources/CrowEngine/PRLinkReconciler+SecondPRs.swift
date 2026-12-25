@@ -9,9 +9,9 @@ extension PRLinkReconciler {
     ///
     /// Runs on the same poll as ``applySessionPRLinks(viewerPRs:)``, after it,
     /// so a PR that pass just linked as a session's `pr` is held and never
-    /// offered. No `gh` call: the viewer PRs are already fetched, and a
-    /// worktree's git remote is read only when its branch heads an open PR
-    /// (once per repo per pass).
+    /// offered. No `gh` call: the viewer PRs are already fetched. No git
+    /// either: ``readOrigins(viewerPRs:secondPRs:)`` has read the remotes of
+    /// the worktrees whose branch heads an open PR.
     ///
     /// With the `threads.children` trial off, there are no offers (any left
     /// over are dropped) and nothing else changes.
@@ -25,16 +25,10 @@ extension PRLinkReconciler {
             return []
         }
         let previous = appState.prOffers
-        var slugs: [String: String] = [:]
         let current = SecondPROffers.detect(
             sessions: appState.sessions, links: appState.links, worktrees: appState.worktrees,
             openPRs: viewerPRs.map(SecondPROffers.OpenPR.init), previous: previous, now: Date()
-        ) { worktree in
-            if let slug = slugs[worktree.repoPath] { return slug }
-            let slug = resolveRepoInfo(worktree: worktree).slug
-            slugs[worktree.repoPath] = slug
-            return slug
-        }
+        ) { resolveRepoInfo(worktree: $0).slug }
         if current != previous { appState.prOffers = current }
         for offer in SecondPROffers.added(current, since: previous) {
             CrowLog.automation(
