@@ -477,8 +477,8 @@ import CrowPersistence
 }
 
 /// The per-request/-upgrade authorize() matrix — the crux of the model: local is
-/// always trusted, the gate is inert until a password is set, and once set only a
-/// loopback https proxy with a valid session gets in.
+/// always trusted, everything else is refused until a password is set, and once set
+/// only a loopback https proxy with a valid session gets in.
 @Suite struct WebAuthGuardTests {
     private func peer(_ ip: String) -> SocketAddress? { try? SocketAddress(ipAddress: ip, port: 8787) }
     private func withPassword() -> AppConfig {
@@ -496,12 +496,56 @@ import CrowPersistence
         #expect(d.reason == "local")
     }
 
-    @Test func noPasswordIsInertForRemote() {
-        // Opt-in: with no password configured a proxied peer is still allowed.
-        let d = WebAuthGuard.authorize(
-            remoteAddress: peer("127.0.0.1"), cookieHeader: nil, forwardedFor: "1.2.3.4", forwardedProto: "https",
-            configProvider: { AppConfig() }, sessions: SessionStore())
-        #expect(d.isAuthorized)
+    @Test func noPasswordDeniesProxiedPeer() {
+        // Remote access is off until a password exists, https or not.
+        for proto in ["https", "http", nil] {
+            let d = WebAuthGuard.authorize(
+                remoteAddress: peer("127.0.0.1"), cookieHeader: nil, forwardedFor: "1.2.3.4", forwardedProto: proto,
+                configProvider: { AppConfig() }, sessions: SessionStore())
+            #expect(!d.isAuthorized)
+            #expect(d == .remoteAccessOff)
+            #expect(d.reason == "no web password — remote access off")
+        }
+    }
+
+    @Test func noPasswordDeniesDirectNonLoopbackPeer() {
+        for ip in ["192.168.1.9", "100.64.0.5", "8.8.8.8"] {
+            let d = WebAuthGuard.authorize(
+                remoteAddress: peer(ip), cookieHeader: nil, forwardedFor: nil, forwardedProto: nil,
+                configProvider: { AppConfig() }, sessions: SessionStore())
+            #expect(d == .remoteAccessOff, "\(ip) must be refused")
+        }
+        // An unknown peer address is not loopback either.
+        #expect(WebAuthGuard.authorize(
+            remoteAddress: nil, cookieHeader: nil, forwardedFor: nil, forwardedProto: nil,
+            configProvider: { AppConfig() }, sessions: SessionStore()) == .remoteAccessOff)
+    }
+
+    @Test func noPasswordStillTrustsLocalDirectWithoutLoadingConfig() {
+        for ip in ["127.0.0.1", "::1"] {
+            let d = WebAuthGuard.authorize(
+                remoteAddress: peer(ip), cookieHeader: nil, forwardedFor: nil, forwardedProto: nil,
+                configProvider: { Issue.record("local-direct must not load the config"); return AppConfig() },
+                sessions: SessionStore())
+            #expect(d.isAuthorized)
+            #expect(d.reason == "local")
+        }
+    }
+
+    @Test func passwordGoneMeansOffEvenWithALiveSession() {
+        // The password was cleared while a session was open, its hash is blank, or
+        // the config can't be read: each counts as no password.
+        let sessions = SessionStore()
+        let token = sessions.issue()
+        var blank = AppConfig()
+        blank.webAuth = WebAuthConfig(hashB64: "", saltB64: "", iterations: 0)
+        for config in [AppConfig(), blank, nil] {
+            let d = WebAuthGuard.authorize(
+                remoteAddress: peer("127.0.0.1"), cookieHeader: "crow_session=\(token)",
+                forwardedFor: "9.9.9.9", forwardedProto: "https",
+                configProvider: { config }, sessions: sessions)
+            #expect(d == .remoteAccessOff)
+        }
     }
 
     @Test func nonLoopbackDeniedOncePasswordSet() {

@@ -302,6 +302,16 @@ content DOM. The shipped markup carries the particle crow host
 (`#conn-cover-brand`, CROW-1471) with its `/brand.svg` fallback above the
 "Disconnected" title, and none on the session-expired scrim.
 
+## `remote-access-off.test.js` — a remote tab when no web password is set
+
+Same harness as `disconnect-cover.test.js`, with `/auth/check` answering 403.
+
+Coverage: a 204, a 502 or a proxy's own 403 from the probe keeps reconnecting;
+crowd's 403 (`remote_access_off` in the body) is final even when
+`uiConfig.webPasswordSet` is already false (no new socket, `rpc()` failing fast,
+page data cleared); and the scrim and status bar say "Remote access is
+off", name `crow web-password set`, and offer Reload instead of Log in.
+
 ## `statusbar-mobile.test.js` — phone-width status bar in the sidebar (CROW-1584)
 
 Loads the client into a jsdom built from the real `index.html` body on a remote

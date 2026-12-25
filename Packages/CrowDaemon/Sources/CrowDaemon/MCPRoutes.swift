@@ -17,18 +17,17 @@ import NIOCore
 ///
 /// ### Why this route is exempt from `WebAuthMiddleware`
 ///
-/// `WebAuthMiddleware` gates on the `crow_session` **cookie**, and it is *opt-in*:
-/// with no web password configured, `WebAuthGuard.authorize` returns authorized for
-/// everything. Leaving `/mcp` behind it would therefore be both wrong and weak —
-/// wrong because a bearer-token client has no cookie and would be 401'd, and weak
-/// because on a daemon with no web password the middleware would wave anyone
-/// through.
+/// `WebAuthMiddleware` gates on the `crow_session` **cookie**, refuses every remote
+/// peer while no web password is set, and trusts a local-direct peer without either.
+/// Leaving `/mcp` behind it would therefore be both wrong and weak — wrong because a
+/// bearer-token client has no cookie and would be refused, password or not, and weak
+/// because the middleware would wave any local-direct peer through without a token.
 ///
 /// So `/mcp` is listed in `WebAuthMiddleware.isAuthExempt` and does its own auth,
 /// which is **strictly stronger** than what it replaces: a valid, unexpired,
-/// scope-bearing token is required on every request, with no loopback bypass and no
-/// opt-in escape. `MCPRoutesTests` pins that a tokenless request is refused even
-/// when no web password is set.
+/// scope-bearing token is required on every request, with no loopback bypass, and a
+/// web password is neither needed nor enough. `MCPRoutesTests` pins that a tokenless
+/// request is refused even when no web password is set.
 ///
 /// ### What a token can reach
 ///

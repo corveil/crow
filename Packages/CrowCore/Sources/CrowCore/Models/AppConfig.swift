@@ -152,9 +152,11 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// `config.json`. When nil, the "Fetch from Jira" status button is disabled.
     public var jiraCredential: JiraCredential?
 
-    /// Optional web-access password (CROW-593). When set, non-local access to the
-    /// daemon's HTTP/WS surface requires logging in with this password; loopback
-    /// (localhost) access stays unauthenticated. Stored as a PBKDF2 hash + salt so
+    /// Optional web-access password (CROW-593). When nil, remote web access is off:
+    /// the daemon's HTTP/WS surface refuses every request that isn't local. When
+    /// set, remote access works through an HTTPS proxy on the same machine and
+    /// requires logging in with this password. Loopback (localhost) access never
+    /// needs it, and `/mcp` takes its own bearer token. Stored as a PBKDF2 hash + salt so
     /// the plaintext never lands in `config.json`, and stripped from the config
     /// sent to clients (they only learn that a password is set). Set/cleared via
     /// the `set-web-password` RPC, never through `set-config`.

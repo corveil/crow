@@ -81,15 +81,10 @@ public enum CrowDaemon {
         let machineIdentity = MachineIdentityStore.shared.current()
         log("machine id \(machineIdentity.machineID)")
 
-        // The WS endpoints are unauthenticated; the Origin guard blocks
-        // cross-site browser hijacking but not same-origin/native clients on the
-        // network. Binding beyond loopback exposes git + a shell — warn loudly
-        // (CROW-581 review). Token auth for remote access is a follow-up.
-        if !WebSocketOriginGuard.isLoopbackHost(options.host) {
-            log("WARNING: binding to non-loopback host \(options.host) — /rpc and /terminal are UNAUTHENTICATED. "
-                + "Cross-origin browser requests are rejected, but any same-origin page or native client that can "
-                + "reach this address can run git and open a shell. Use only on trusted networks.")
-        }
+        // A non-loopback bind doesn't open the web UI to other hosts:
+        // `WebAuthGuard` refuses a direct non-loopback peer, password or not. Say
+        // so, since whoever chose that bind probably expects it to work.
+        if let warning = webAccessBindWarning(host: options.host) { log(warning) }
 
         // Single-instance guard: refuse to start a SECOND crowd on this socket. A
         // duplicate would skip the unix bind and orphan `crow.sock` when the first
@@ -125,12 +120,7 @@ public enum CrowDaemon {
         // rebuilds the Manager terminal from `remoteControlEnabled` (CROW-581).
         await applyConfigToAppState(appState, devRoot: options.devRoot)
 
-        // Loud warning: a set web password is bypassed by any loopback forwarder
-        // that omits X-Forwarded-For (ssh -L / socat / cloud port-forward), which
-        // presents as a trusted local peer (review #1; WebAuthGuard.authorize).
-        if ConfigStore.loadConfig(devRoot: options.devRoot)?.webAuth != nil {
-            log("WARNING: a web password is set, but a loopback forwarder that omits X-Forwarded-For (ssh -L, socat, cloud port-forward) is trusted as local and bypasses it — make sure your proxy sets X-Forwarded-For.")
-        }
+        log(webAccessStartupLine(config: ConfigStore.loadConfig(devRoot: options.devRoot)))
 
         // Register coding agents in the daemon's own AgentRegistry so
         // `list-agents` (and future launch gating) answer locally, with the
@@ -1350,6 +1340,30 @@ public enum CrowDaemon {
 }
 
 extension CrowDaemon {
+    /// The startup warning for a `--host` other hosts could reach, or nil for a
+    /// loopback bind.
+    static func webAccessBindWarning(host: String) -> String? {
+        guard !WebSocketOriginGuard.isLoopbackHost(host) else { return nil }
+        return "WARNING: binding to non-loopback host \(host) — the web UI, /rpc and /terminal refuse requests "
+            + "that come directly from other hosts, with or without a web password. For remote access, set a web "
+            + "password and put an HTTPS proxy (such as tailscale serve) in front of crowd on loopback."
+    }
+
+    /// The startup line on remote web access: off with no web password, or on with
+    /// one. Either way it warns that a loopback forwarder which omits
+    /// X-Forwarded-For (ssh -L / socat / cloud port-forward) presents as a trusted
+    /// local peer and gets in (review #1; `WebAuthGuard.authorize`).
+    static func webAccessStartupLine(config: AppConfig?) -> String {
+        let forwarder = "a loopback forwarder that omits X-Forwarded-For (ssh -L, socat, cloud port-forward) "
+            + "is trusted as local and bypasses"
+        guard WebAuthGuard.hasPassword(config) else {
+            return "remote web access is off: no web password is set (to turn it on, run `crow web-password set` "
+                + "and put an HTTPS proxy in front of crowd on this machine). "
+                + "Note: \(forwarder) this."
+        }
+        return "WARNING: a web password is set, but \(forwarder) it — make sure your proxy sets X-Forwarded-For."
+    }
+
     /// `" (workspace overrides: A=merge, B=rebase)"` for the startup line, or
     /// `""` when no workspace overrides the global PR update strategy
     /// (CROW-1544). Sorted so the line is stable between restarts.

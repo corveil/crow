@@ -66,23 +66,31 @@ function ticketsCard() {
 // required a login. Localhost is always trusted without a session, so no logout
 // affordance is shown there (CROW-593).
 function signedInOverWeb() {
-  const h = (location.hostname || '').toLowerCase();
-  const loopback = h === 'localhost' || h === '::1' || h === '' || h.startsWith('127.');
-  return uiConfig.webPasswordSet && !loopback;
+  return uiConfig.webPasswordSet && !onLoopbackHost();
 }
 
-// Whether the current web-session cookie is invalid. Only meaningful for a remote
-// (non-loopback) session with a web password — loopback is always authorized, so it
-// returns false there. Probes /auth/check, which the auth middleware answers 204 when
-// authorized and 401 when not. Returns true ONLY on a definitive 401: a thrown fetch
-// means crowd is down (not an auth failure), so we keep reconnecting (CROW-593).
-async function sessionExpired() {
-  if (!signedInOverWeb()) return false;
+function onLoopbackHost() {
+  const h = (location.hostname || '').toLowerCase();
+  return h === 'localhost' || h === '::1' || h === '' || h.startsWith('127.');
+}
+
+// Whether crowd has definitively shut this remote page out, and why. Probes
+// /auth/check, which the auth middleware answers 204 when authorized, 401 when the
+// session cookie is invalid, and 403 when no web password is set (remote access is
+// off). Returns 'expired', 'off' or null. Null means keep reconnecting: a thrown
+// fetch is crowd being down, not an auth failure (CROW-593), and a 403 without
+// crowd's own `remote_access_off` body is the proxy's. Loopback is always
+// authorized, so it never probes. It doesn't ask uiConfig.webPasswordSet: that
+// turns false in an open tab when the password is removed, the case 'off' is for.
+async function webAccessLost() {
+  if (onLoopbackHost()) return null;
   try {
     const res = await fetch('/auth/check', { cache: 'no-store', headers: { Accept: 'application/json' } });
-    return res.status === 401;
+    if (res.status === 401) return 'expired';
+    if (res.status !== 403) return null;
+    return (await res.json()).error === 'remote_access_off' ? 'off' : null;
   } catch (_) {
-    return false;
+    return null;
   }
 }
 
@@ -130,12 +138,15 @@ function syncDisconnectCover() {
 let authProbeInFlight = false;
 // On a /rpc disconnect, check once whether the session cookie is still valid; if it's
 // gone, mark the session dead so the status bar shows "Log in" and reconnects stop.
+// The same when remote access was turned off, with a message in place of "Log in".
 async function handleAuthOnDisconnect() {
   if (sessionDead || authProbeInFlight) return;
   authProbeInFlight = true;
   try {
-    if (await sessionExpired()) {
+    const lost = await webAccessLost();
+    if (lost) {
       sessionDead = true;
+      remoteAccessOff = lost === 'off';
       // Parity with explicit logout: drop cached session/ticket payloads AND the
       // notification history when the remote web cookie dies (crowd restart) so
       // they don't linger in a shared browser (CROW-613 review / CROW-909).
@@ -162,7 +173,10 @@ function renderStatusBar() {
   // Full-app scrim (#679): block interaction with #app once the session is
   // definitively dead. Opaque since CROW-1460, so nothing behind it is readable.
   const scrim = document.getElementById('session-scrim');
-  if (scrim) scrim.hidden = !sessionDead;
+  if (scrim) {
+    if (remoteAccessOff) paintRemoteOffScrim(scrim);
+    scrim.hidden = !sessionDead;
+  }
   syncDisconnectCover();
   const bar = document.getElementById('statusbar');
   if (bar) paintStatusBar(bar);
@@ -170,6 +184,25 @@ function renderStatusBar() {
   // it again only on a forced rebuild; a connect/disconnect lands here.
   const foot = document.getElementById('sidebar-status');
   if (foot) paintStatusBar(foot);
+}
+
+// The expired scrim, reworded for remote access being off: no password is set, so
+// the login page can't help. Same words as remote-off.html, which the reload shows
+// until a password is set. Never reverted, because sessionDead is final.
+function paintRemoteOffScrim(scrim) {
+  const card = scrim.querySelector('.scrim-card');
+  if (card) card.setAttribute('aria-label', 'Remote access is off');
+  const title = scrim.querySelector('.scrim-title');
+  if (title) title.textContent = 'Remote access is off';
+  const msg = scrim.querySelector('.scrim-msg');
+  if (msg) {
+    msg.textContent = 'This Crow has no web password. On the machine that runs crowd, run '
+      + 'crow web-password set (or open Settings → Web access in a browser on that machine). '
+      + 'Then, if this page’s address starts with https://, reload it. If it starts with http://, a password '
+      + 'won’t help here: remote access works only through an HTTPS proxy on that machine, such as tailscale serve.';
+  }
+  const btn = scrim.querySelector('.scrim-login');
+  if (btn) { btn.textContent = 'Reload'; btn.onclick = () => location.reload(); }
 }
 
 // The sidebar's copy of the status bar (CROW-1584), appended last by
@@ -190,13 +223,22 @@ function paintStatusBar(bar) {
   bar.classList.toggle('disconnected', !wsConnected && !sessionDead);
   bar.classList.toggle('session-expired', sessionDead);
   const label = bar.querySelector('.conn-label');
-  if (label) label.textContent = sessionDead ? 'Session expired' : (wsConnected ? 'Connected' : 'Connecting…');
+  const deadLabel = remoteAccessOff ? 'Remote access is off' : 'Session expired';
+  if (label) label.textContent = sessionDead ? deadLabel : (wsConnected ? 'Connected' : 'Connecting…');
   const actions = bar.querySelector('.statusbar-actions');
   if (!actions) return;
   actions.textContent = '';
   // Session died (a crowd restart wiped the cookie's token): offer an explicit login
   // instead of looping on "Connecting…" (CROW-593).
   if (sessionDead) {
+    if (remoteAccessOff) {
+      const reload = el('button', 'sb-login', 'Reload');
+      reload.type = 'button';
+      reload.title = 'Reload once a web password is set on the machine that runs crowd';
+      reload.onclick = () => location.reload();
+      actions.appendChild(reload);
+      return;
+    }
     const login = el('button', 'sb-login', 'Log in');
     login.type = 'button';
     login.title = 'Your web session expired — log in again';

@@ -129,6 +129,7 @@ struct WebSocketFrameSizeTests {
         let box = Recorder()
 
         try await makeApp().test(.live) { client in
+            try await client.finishConnecting()
             let close = try await client.ws("/rpc", configuration: clientConfig) { inbound, outbound, _ in
                 // `write(.text(_))` emits ONE unfragmented frame of any size,
                 // exactly as a browser does. `writeTextMessage` would instead
@@ -168,6 +169,7 @@ struct WebSocketFrameSizeTests {
         let box = Recorder()
 
         try await makeApp().test(.live) { client in
+            try await client.finishConnecting()
             let close = try await client.ws("/rpc", configuration: bigClient) { inbound, outbound, _ in
                 try await outbound.write(.text(frame))
                 for try await message in inbound.messages(maxSize: ceiling) {
@@ -194,6 +196,7 @@ struct WebSocketFrameSizeTests {
         let box = Recorder()
 
         try await makeApp().test(.live) { client in
+            try await client.finishConnecting()
             let close = try await client.ws("/rpc", configuration: clientConfig) { inbound, outbound, _ in
                 try await outbound.write(.binary(ByteBuffer(string: frame)))
                 try await readFirstReply(inbound, into: box)
@@ -231,6 +234,7 @@ struct WebSocketFrameSizeTests {
         let box = Recorder()
 
         try await makeApp().test(.live) { client in
+            try await client.finishConnecting()
             let close = try await client.ws("/terminal", configuration: clientConfig) { inbound, outbound, _ in
                 try await outbound.write(.binary(paste))
                 try await readFirstReply(inbound, into: box)
@@ -268,6 +272,7 @@ struct WebSocketFrameSizeTests {
         let box = Recorder()
 
         try await makeApp().test(.live) { client in
+            try await client.finishConnecting()
             let close = try await client.ws("/rpc", configuration: clientConfig) { inbound, outbound, _ in
                 try await outbound.writeTextMessage(frame)
                 try await readFirstReply(inbound, into: box)

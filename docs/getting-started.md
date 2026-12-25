@@ -207,7 +207,7 @@ Install is idempotent, and re-running it after a rebuild re-points the login ite
 
 On macOS this writes `~/Library/LaunchAgents/com.corveil.crowd.plist` and logs to `~/Library/Logs/crow/crowd.log`. On Linux it writes `~/.config/systemd/user/com.corveil.crowd.service` (`systemctl --user enable`) and logs to `$XDG_STATE_HOME/crow/crowd.log`, falling back to `~/.local/state/crow/crowd.log`. The same toggle lives at Settings → General → Autostart, from a browser on the machine running `crowd`.
 
-Pass the daemon's flags through if you don't run it on the defaults — `crow autostart install --host 0.0.0.0 --port 8080 --dev-root ~/Dev`. Those flags are baked into the login item, so a non-loopback `--host` re-binds beyond loopback on every login; `crowd` still logs its usual unauthenticated-bind warning, so only do this on a trusted network.
+Pass the daemon's flags through if you don't run it on the defaults — `crow autostart install --host 0.0.0.0 --port 8080 --dev-root ~/Dev`. Those flags are baked into the login item, so a non-loopback `--host` re-binds beyond loopback on every login. That alone doesn't give other devices the web UI: `crowd` refuses web requests that come directly from another host, and logs a warning that says so.
 
 `crowd` binds `127.0.0.1:8787` by default; see [Remote access](../README.md#remote-access) to reach it from another device.
 
