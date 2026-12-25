@@ -130,6 +130,9 @@ public final class JSONStore: Sendable {
     /// the diagnostic tripwire that makes any future bypass attributable in the
     /// console the user already tails.
     private nonisolated(unsafe) var lastWrittenSignature: FileSignature?
+    /// Keeps the encoded history between writes, so a small write doesn't
+    /// encode it again. Guarded by `writeLock`.
+    private nonisolated(unsafe) var encoder = StoreEncoder()
 
     /// A cheap fingerprint of `store.json` — enough to spot that *someone else*
     /// rewrote it since we last did (#759).
@@ -183,6 +186,11 @@ public final class JSONStore: Sendable {
     /// ONLY for a true foreign write with nothing of ours pending.
     @discardableResult
     public func reload() -> Bool {
+        // The poll calls this after our own writes too. Settle that common case
+        // with a stat, before reading and decoding the whole file. Guard 2 below
+        // makes the same check again, for a write of ours that lands meanwhile.
+        if fileIsOurLastWrite() { return false }
+
         guard let raw = try? Data(contentsOf: fileURL) else { return false }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -306,8 +314,17 @@ public final class JSONStore: Sendable {
         // it since our last write — otherwise its records vanish silently (#759).
         detectExternalWrite(context: "before write")
         lastWrittenSeq = mySeq
-        Self.save(snapshot, to: fileURL)
+        save(snapshot)
         lastWrittenSignature = currentSignature()
+    }
+
+    /// Whether `store.json` still has the signature our last write or reload
+    /// left. False until there has been one.
+    private func fileIsOurLastWrite() -> Bool {
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        guard let expected = lastWrittenSignature else { return false }
+        return currentSignature() == expected
     }
 
     /// Current `(mtime, size)` fingerprint of `store.json`, or nil if it can't
@@ -335,19 +352,17 @@ public final class JSONStore: Sendable {
                 + "the losing writer's sessions vanish; only ONE crowd may write this store.")
     }
 
-    private static func save(_ data: StoreData, to url: URL) {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    /// Must be called under `writeLock`.
+    private func save(_ data: StoreData) {
         guard let jsonData = try? encoder.encode(data) else {
             CrowLog.info("[JSONStore] ERROR: Failed to encode store data")
             return
         }
         do {
-            try jsonData.write(to: url, options: .atomic)
+            try jsonData.write(to: fileURL, options: .atomic)
             // Restrict store file to owner-only access
             try FileManager.default.setAttributes(
-                [.posixPermissions: 0o600], ofItemAtPath: url.path)
+                [.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
         } catch {
             CrowLog.info("[JSONStore] ERROR: Failed to write store.json: \(error.localizedDescription)")
         }
