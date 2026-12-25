@@ -85,7 +85,8 @@ public actor TelemetryDatabase {
                 received_at REAL NOT NULL
             )
             """,
-            "CREATE INDEX IF NOT EXISTS idx_events_session ON events(crow_session_id)",
+            // The events index is `buildQueryIndexes()`'s: on a large database
+            // it takes seconds, and `open()` is on the daemon's startup path.
         ]
 
         for sql in statements {
@@ -94,6 +95,29 @@ public actor TelemetryDatabase {
                 throw TelemetryDatabaseError.schemaFailed(msg)
             }
         }
+    }
+
+    /// Create the index the event counts are answered from, and drop the
+    /// session-only one it replaces. A no-op once done.
+    ///
+    /// Call it after startup: the first run on an existing database sorts every
+    /// event row, and inserts wait on this actor meanwhile. It has to run here
+    /// rather than on a second connection, whose write lock would fail those
+    /// inserts with SQLITE_BUSY, which `insertEvent` ignores.
+    ///
+    /// SQLite commits each statement whole, so a crash part-way leaves the old
+    /// index in place and the next launch starts again. An older crowd opening
+    /// this database adds its own index back and works as before.
+    ///
+    /// - Returns: false when the index couldn't be built (disk full, database
+    ///   closed or locked). Queries still work, off the old index.
+    @discardableResult
+    public func buildQueryIndexes() -> Bool {
+        guard execute("""
+            CREATE INDEX IF NOT EXISTS idx_events_session_name_time
+            ON events(crow_session_id, event_name, received_at)
+            """) else { return false }
+        return execute("DROP INDEX IF EXISTS idx_events_session")
     }
 
     // MARK: - Writes
@@ -291,36 +315,79 @@ public actor TelemetryDatabase {
     }
 
     /// Shared aggregator behind both `sessionAnalytics` variants; a nil window
-    /// keeps the original un-windowed behavior byte-for-byte.
+    /// covers the session's lifetime. Runs after every OTLP batch, so it makes
+    /// one pass over the session's metrics and one over its event index, not a
+    /// query per field.
     private func aggregateAnalytics(
         session sid: String, window: (start: Double, end: Double)?
     ) -> SessionAnalytics {
         var analytics = SessionAnalytics()
 
-        // Aggregate metrics
-        analytics.totalCost = sumMetric("claude_code.cost.usage", session: sid, window: window)
+        // Column order is `metricTotalsSQL`'s. A total with no rows is NULL,
+        // which reads as 0.
+        forEachRow(Self.metricTotalsSQL(windowed: window != nil), session: sid, window: window) { stmt in
+            analytics.totalCost = sqlite3_column_double(stmt, 0)
+            analytics.activeTimeSeconds = sqlite3_column_double(stmt, 1)
+            analytics.commitCount = Int(sqlite3_column_double(stmt, 2))
+            analytics.inputTokens = Int(sqlite3_column_double(stmt, 3))
+            analytics.outputTokens = Int(sqlite3_column_double(stmt, 4))
+            analytics.cacheReadTokens = Int(sqlite3_column_double(stmt, 5))
+            analytics.cacheCreationTokens = Int(sqlite3_column_double(stmt, 6))
+            analytics.linesAdded = Int(sqlite3_column_double(stmt, 7))
+            analytics.linesRemoved = Int(sqlite3_column_double(stmt, 8))
+        }
 
-        // Token breakdown by type attribute
-        analytics.inputTokens = Int(sumMetricWithAttribute("claude_code.token.usage", attrKey: "type", attrValue: "input", session: sid, window: window))
-        analytics.outputTokens = Int(sumMetricWithAttribute("claude_code.token.usage", attrKey: "type", attrValue: "output", session: sid, window: window))
-        analytics.cacheReadTokens = Int(sumMetricWithAttribute("claude_code.token.usage", attrKey: "type", attrValue: "cacheRead", session: sid, window: window))
-        analytics.cacheCreationTokens = Int(sumMetricWithAttribute("claude_code.token.usage", attrKey: "type", attrValue: "cacheCreation", session: sid, window: window))
-
-        analytics.activeTimeSeconds = sumMetric("claude_code.active_time.total", session: sid, window: window)
-
-        // Lines of code by type attribute
-        analytics.linesAdded = Int(sumMetricWithAttribute("claude_code.lines_of_code.count", attrKey: "type", attrValue: "added", session: sid, window: window))
-        analytics.linesRemoved = Int(sumMetricWithAttribute("claude_code.lines_of_code.count", attrKey: "type", attrValue: "removed", session: sid, window: window))
-
-        analytics.commitCount = Int(sumMetric("claude_code.commit.count", session: sid, window: window))
-
-        // Count events by type
-        analytics.promptCount = countEvents("claude_code.user_prompt", session: sid, window: window)
-        analytics.toolCallCount = countEvents("claude_code.tool_result", session: sid, window: window)
-        analytics.apiRequestCount = countEvents("claude_code.api_request", session: sid, window: window)
-        analytics.apiErrorCount = countEvents("claude_code.api_error", session: sid, window: window)
+        forEachRow(Self.eventCountsSQL(windowed: window != nil), session: sid, window: window) { stmt in
+            guard let name = sqlite3_column_text(stmt, 0) else { return }
+            let count = Int(sqlite3_column_int64(stmt, 1))
+            switch String(cString: name) {
+            case "claude_code.user_prompt": analytics.promptCount = count
+            case "claude_code.tool_result": analytics.toolCallCount = count
+            case "claude_code.api_request": analytics.apiRequestCount = count
+            case "claude_code.api_error": analytics.apiErrorCount = count
+            default: break
+            }
+        }
 
         return analytics
+    }
+
+    /// Every metric total in one pass. The only constraint is the session, so
+    /// the planner reads that session's rows; naming a metric in the WHERE
+    /// clause makes it pick `idx_metrics_name` and read every session's.
+    static func metricTotalsSQL(windowed: Bool) -> String {
+        func total(_ metric: String, type: String? = nil) -> String {
+            // `json_extract` raises on malformed JSON, which would lose every
+            // total here, so such a row counts as having no type.
+            let typeFilter = type.map {
+                " AND CASE WHEN json_valid(attributes_json) THEN json_extract(attributes_json, '$.type') END = '\($0)'"
+            } ?? ""
+            return "SUM(value) FILTER (WHERE metric_name = 'claude_code.\(metric)'\(typeFilter))"
+        }
+        let totals = [
+            total("cost.usage"),
+            total("active_time.total"),
+            total("commit.count"),
+            total("token.usage", type: "input"),
+            total("token.usage", type: "output"),
+            total("token.usage", type: "cacheRead"),
+            total("token.usage", type: "cacheCreation"),
+            total("lines_of_code.count", type: "added"),
+            total("lines_of_code.count", type: "removed"),
+        ]
+        return "SELECT \(totals.joined(separator: ", ")) FROM metrics WHERE crow_session_id = ?"
+            + (windowed ? windowClause : "")
+    }
+
+    /// Counts of the four event types the analytics report, answered from
+    /// `buildQueryIndexes()`'s index without reading an event row.
+    static func eventCountsSQL(windowed: Bool) -> String {
+        """
+        SELECT event_name, COUNT(*) FROM events
+        WHERE crow_session_id = ? AND event_name IN (
+            'claude_code.user_prompt', 'claude_code.tool_result',
+            'claude_code.api_request', 'claude_code.api_error')
+        """ + (windowed ? windowClause : "") + " GROUP BY event_name"
     }
 
     /// Reconstruct per-turn analytics for a Crow session by segmenting
@@ -478,84 +545,25 @@ public actor TelemetryDatabase {
     }
 
     /// Half-open `received_at` filter appended to the aggregate queries when a
-    /// window is given; binds start/end at `index` and `index + 1`.
+    /// window is given.
     private static let windowClause = " AND received_at >= ? AND received_at < ?"
 
-    private func bindWindow(
-        _ stmt: OpaquePointer?, _ window: (start: Double, end: Double)?, at index: Int32
+    /// Run a query whose parameters are the session, then the window's bounds
+    /// when there is one.
+    private func forEachRow(
+        _ sql: String, session: String, window: (start: Double, end: Double)?,
+        _ body: (OpaquePointer?) -> Void
     ) {
-        guard let window else { return }
-        sqlite3_bind_double(stmt, index, window.start)
-        sqlite3_bind_double(stmt, index + 1, window.end)
-    }
-
-    private func sumMetric(
-        _ name: String, session: String, window: (start: Double, end: Double)? = nil
-    ) -> Double {
-        var sql = "SELECT COALESCE(SUM(value), 0) FROM metrics WHERE crow_session_id = ? AND metric_name = ?"
-        if window != nil { sql += Self.windowClause }
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return 0 }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
         defer { sqlite3_finalize(stmt) }
 
         sqlite3_bind_text(stmt, 1, (session as NSString).utf8String, -1, nil)
-        sqlite3_bind_text(stmt, 2, (name as NSString).utf8String, -1, nil)
-        bindWindow(stmt, window, at: 3)
-
-        if sqlite3_step(stmt) == SQLITE_ROW {
-            return sqlite3_column_double(stmt, 0)
+        if let window {
+            sqlite3_bind_double(stmt, 2, window.start)
+            sqlite3_bind_double(stmt, 3, window.end)
         }
-        return 0
-    }
-
-    private func sumMetricWithAttribute(
-        _ name: String,
-        attrKey: String,
-        attrValue: String,
-        session: String,
-        window: (start: Double, end: Double)? = nil
-    ) -> Double {
-        // Filter metrics where the JSON attributes contain the specified key-value pair.
-        // Uses json_extract for exact matching.
-        var sql = """
-            SELECT COALESCE(SUM(value), 0) FROM metrics
-            WHERE crow_session_id = ? AND metric_name = ?
-            AND json_extract(attributes_json, '$.' || ?) = ?
-            """
-        if window != nil { sql += Self.windowClause }
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return 0 }
-        defer { sqlite3_finalize(stmt) }
-
-        sqlite3_bind_text(stmt, 1, (session as NSString).utf8String, -1, nil)
-        sqlite3_bind_text(stmt, 2, (name as NSString).utf8String, -1, nil)
-        sqlite3_bind_text(stmt, 3, (attrKey as NSString).utf8String, -1, nil)
-        sqlite3_bind_text(stmt, 4, (attrValue as NSString).utf8String, -1, nil)
-        bindWindow(stmt, window, at: 5)
-
-        if sqlite3_step(stmt) == SQLITE_ROW {
-            return sqlite3_column_double(stmt, 0)
-        }
-        return 0
-    }
-
-    private func countEvents(
-        _ eventName: String, session: String, window: (start: Double, end: Double)? = nil
-    ) -> Int {
-        var sql = "SELECT COUNT(*) FROM events WHERE crow_session_id = ? AND event_name = ?"
-        if window != nil { sql += Self.windowClause }
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return 0 }
-        defer { sqlite3_finalize(stmt) }
-
-        sqlite3_bind_text(stmt, 1, (session as NSString).utf8String, -1, nil)
-        sqlite3_bind_text(stmt, 2, (eventName as NSString).utf8String, -1, nil)
-        bindWindow(stmt, window, at: 3)
-
-        if sqlite3_step(stmt) == SQLITE_ROW {
-            return Int(sqlite3_column_int(stmt, 0))
-        }
-        return 0
+        while sqlite3_step(stmt) == SQLITE_ROW { body(stmt) }
     }
 }
 
