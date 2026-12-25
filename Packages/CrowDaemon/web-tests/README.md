@@ -284,6 +284,18 @@ which is the subject under test. The other suites' fakes call `onclose` with no
 argument at all, which is exactly why `app.js` guards on `!!event` before reading
 `event.code`.
 
+## `rpc-digest.test.js` — board reads answered "unchanged"
+
+`rpc.js` sends the board reads that every `changed` nudge repeats with the digest
+of the reply it holds, and crowd answers `unchanged` when nothing moved
+(`RPCReplyDigest.swift`).
+
+Coverage: `unchanged` giving back the content whose digest *that request* sent, as
+crowd sent it and in a new object, even after the caller changed its copy or
+another reply landed in between; a late `unchanged` reaching `onLate`; no digest
+for methods off the list or calls with params; a crowd that sends no digests; and
+a new socket starting with nothing held.
+
 ## `disconnect-cover.test.js` — disconnected cover and session-expiry clearing (CROW-1460)
 
 Loads the client into a jsdom built from the real `index.html` body, with a

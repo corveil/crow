@@ -1542,8 +1542,11 @@ function renderChatColdNotice(st) {
     box.textContent = '';
     return;
   }
-  const idle = c.idle_seconds != null && typeof formatIdle === 'function'
-    ? ' (idle ' + formatIdle(c.idle_seconds) + ')' : '';
+  // From `last_request_at`: crowd leaves `idle_seconds` out of the browser's
+  // `list-sessions`, since it changes on every call (RPCReplyDigest.swift).
+  const idleFor = typeof contextIdleSeconds === 'function' ? contextIdleSeconds(c, Date.now()) : c.idle_seconds;
+  const idle = idleFor != null && typeof formatIdle === 'function'
+    ? ' (idle ' + formatIdle(idleFor) + ')' : '';
   const text = 'Prompt cache expired' + idle + ': the next message re-writes all '
     + formatChatTokens(c.tokens) + ' tokens of context.';
   if (box.textContent !== text) box.textContent = text;

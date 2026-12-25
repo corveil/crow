@@ -99,7 +99,11 @@ enum RPCWebSocketHandler {
                 // by JSON-RPC id.
                 group.addTask {
                     for await frame in outStream {
-                        try await outbound.write(.text(frame.text))
+                        // Only `/rpc` frames are compressed, and not the ones
+                        // that carry a credential (`WebSocketDeflate`).
+                        try await WebSocketDeflate.$compressing.withValue(frame.compress) {
+                            try await outbound.write(.text(frame.text))
+                        }
                         frame.written?()
                     }
                 }
@@ -162,9 +166,17 @@ enum RPCWebSocketHandler {
                             }
 
                             let lane = RPCLanePolicy.lane(for: request)
+                            let (routed, held) = RPCReplyDigest.take(from: request)
                             let accepted = await dispatcher.dispatch(lane: lane) {
-                                let response = await commandRouter.handle(request: request)
-                                Self.emit(response, to: outCont)
+                                let response = await commandRouter.handle(request: routed)
+                                if let held, let text = RPCReplyDigest.frame(
+                                    for: response, method: routed.method, held: held) {
+                                    outCont.yield(RPCOutboundFrame(text: text))
+                                } else {
+                                    Self.emit(
+                                        response, to: outCont,
+                                        compress: WebSocketDeflate.mayCompressReply(to: routed.method))
+                                }
                             }
                             // Answer rather than drop: a refused request that got no
                             // reply would sit until the client's deadline, which is
@@ -258,13 +270,14 @@ enum RPCWebSocketHandler {
     /// produced the response.
     private static func emit(
         _ response: JSONRPCResponse,
-        to continuation: AsyncStream<RPCOutboundFrame>.Continuation
+        to continuation: AsyncStream<RPCOutboundFrame>.Continuation,
+        compress: Bool = true
     ) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let out = try? encoder.encode(response),
               let text = String(data: out, encoding: .utf8) else { return }
-        continuation.yield(RPCOutboundFrame(text: text))
+        continuation.yield(RPCOutboundFrame(text: text, compress: compress))
     }
 
     /// Methods / fields that must stay local-direct (loopback, no XFF), matching

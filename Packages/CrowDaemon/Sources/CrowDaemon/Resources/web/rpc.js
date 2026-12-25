@@ -74,6 +74,24 @@ function rpcTimeoutFor(method) {
   return typeof ms === 'number' ? ms : RPC_DEFAULT_TIMEOUT_MS;
 }
 
+// Board reads that every `changed` nudge repeats, mostly for the same answer.
+// Each is sent with the digest of the reply this socket last brought, and crowd
+// answers `unchanged` when the fresh one matches, instead of sending the board
+// again. crowd keeps the same list (RPCReplyDigest.swift). A crowd from before
+// this ignores `if_digest` and sends no `digest`, so nothing is ever held.
+const RPC_DIGEST_METHODS = new Set([
+  'list-sessions', 'list-sessions-live', 'list-tickets', 'list-reviews', 'version-update-get',
+]);
+
+// A reply's result. `unchanged` means the one whose digest went out with this
+// very request, so it is read from the waiter: a reply that landed in between
+// may have replaced the newest one. It is parsed again each time because
+// callers keep, and change, what they are given (clearDaemonRefreshFlag).
+function rpcResultOf(msg, waiter) {
+  if (msg.unchanged === true && waiter.held) return JSON.parse(waiter.held.text).result;
+  return msg.result || {};
+}
+
 // A timed-out request keeps its `pending` entry, flagged `settled`, so the
 // eventual reply can reach `onLate` instead of being dropped by `onmessage`'s
 // `!waiter` guard. That means the map no longer empties itself: sweep on every
@@ -142,6 +160,10 @@ function rpcConnect() {
   const p = new Promise((resolve, reject) => {
     let opened = false;
     const ws = new WebSocket(wsURL('/rpc'));
+    // Method -> { digest, text }: the last board reply this socket brought. It
+    // goes with the socket, so a reconnect (a new crowd, a new login) starts
+    // by fetching every board whole.
+    ws.heldReplies = new Map();
     ws.onopen = () => { opened = true; setWsConnected(true); resolve(ws); };
     ws.onmessage = (event) => {
       let msg;
@@ -174,6 +196,9 @@ function rpcConnect() {
       if (!waiter) return;
       rpcState.pending.delete(msg.id);
       if (waiter.timer) clearTimeout(waiter.timer);
+      if (msg.digest && !msg.unchanged && !msg.error && RPC_DIGEST_METHODS.has(waiter.method)) {
+        ws.heldReplies.set(waiter.method, { digest: msg.digest, text: event.data });
+      }
       const rpcErr = msg.error ? new Error(msg.error.message || 'rpc error') : null;
       // The error's code and its JSON-RPC `data`, for callers that act on
       // them: `data.retry === false` means trying again won't help.
@@ -184,13 +209,13 @@ function rpcConnect() {
       // once the daemon does answer (#931).
       if (waiter.settled) {
         if (waiter.onLate) {
-          try { waiter.onLate(rpcErr ? null : (msg.result || {}), rpcErr); }
+          try { waiter.onLate(rpcErr ? null : rpcResultOf(msg, waiter), rpcErr); }
           catch (_) { /* a caller's late-handler must not kill the socket pump */ }
         }
         return;
       }
       if (rpcErr) waiter.reject(rpcErr);
-      else waiter.resolve(msg.result || {});
+      else waiter.resolve(rpcResultOf(msg, waiter));
     };
     ws.onclose = (event) => {
       setWsConnected(false);
@@ -268,15 +293,19 @@ async function rpc(method, params, opts) {
   const o = opts || {};
   const ms = typeof o.timeoutMs === 'number' ? o.timeoutMs : rpcTimeoutFor(method);
   gcSettledRPCs();
+  // Only for a call without params: a reply is held per method.
+  const digests = RPC_DIGEST_METHODS.has(method) && !Object.keys(params || {}).length;
+  const held = digests ? ws.heldReplies.get(method) : undefined;
+  const sent = digests ? { if_digest: held ? held.digest : '' } : (params || {});
   return new Promise((resolve, reject) => {
     const waiter = {
-      method, resolve, reject,
+      method, resolve, reject, held,
       settled: false, settledAt: 0,
       onLate: typeof o.onLate === 'function' ? o.onLate : null,
       timer: 0,
     };
     rpcState.pending.set(id, waiter);
-    ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params: params || {} }));
+    ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params: sent }));
     waiter.timer = setTimeout(() => {
       const w = rpcState.pending.get(id);
       if (!w || w.settled) return;
