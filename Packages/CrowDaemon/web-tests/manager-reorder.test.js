@@ -87,7 +87,7 @@ async function main() {
     pill && pill.dataset.sessionId === 'P');
   check('extra Managers render in array order above the groups',
     rowNames().join(',') === 'Beta,Alpha,Job,Work');
-  const dividers = [...sidebar.querySelectorAll('.divider')].map((n) => n.textContent);
+  const dividers = [...sidebar.querySelectorAll('.divider-label')].map((n) => n.textContent);
   check('Jobs and Active stay grouped', dividers.join(',') === 'Jobs,Active');
   check('each extra Manager has a drag grip when there are two or more',
     sidebar.querySelectorAll('.mgr-grip').length === 2);
