@@ -115,7 +115,7 @@ function sectionRowsInGroupOrder(rows) {
 // children (crow#1830), then an unseen completion. A child that needs you
 // outranks its parent's Waiting on N, so a folded parent group says so.
 const GROUP_PILL_RANK = {
-  plan: 0, approval: 0, question: 1, working: 2, exited: 3, usage_limit: 4, failed: 5,
+  plan: 0, approval: 0, question: 1, working: 2, exited: 3, usage_limit: 4, failed: 5, review_failed: 5,
   waiting_children: 6, completed: 7,
 };
 // A folded section's order: the red states come ahead of Working, so a
@@ -135,20 +135,27 @@ function attentionPill(s) {
     title: 'Waiting for you to approve a tool' };
 }
 
-// A member's state as sdkStatusPill names it, for a terminal row too. One
-// that isn't active (In review, Paused) has two: a request that waits on you,
-// or, for an SDK parent, its children (crow#1830).
+// A member's state as sdkStatusPill names it, for a terminal row too. An open
+// session that isn't active (In review, Paused) says all of them but Working
+// and an unseen completion, which its own row doesn't draw. One that is over
+// says only that its review failed: a request it left behind is stale.
 function groupMemberPill(s) {
   if (!s || s.kind === 'manager') return null;
   if (reviewPromptStopped(s)) {
     return { kind: 'question', label: 'Needs you', color: 'var(--orange)', pulse: true, title: s.review_prompt_stop.message };
   }
-  if (s.status !== 'active') {
-    const pill = s.agent_runtime === 'sdk' ? sdkStatusPill(s) : null;
-    if (pill && GROUP_PILL_RANK[pill.kind] <= GROUP_PILL_RANK.question) return pill;
-    return attentionPill(s) || waitingOnChildrenPillOf(s);
+  if (isTerminal(s)) {
+    return s.review_failure
+      ? { kind: 'review_failed', label: 'Review failed', color: 'var(--red)',
+        title: s.review_failure + '.\nNo verdict was posted. Start the review again.' }
+      : null;
   }
-  if (usesSdkPill(s)) return sdkStatusPill(s);
+  const pill = s.agent_runtime === 'sdk' ? sdkStatusPill(s) : terminalMemberPill(s);
+  if (s.status === 'active') return pill;
+  return pill && pill.kind !== 'working' && pill.kind !== 'completed' ? pill : attentionPill(s);
+}
+
+function terminalMemberPill(s) {
   if (agentExited(s)) return { kind: 'exited', label: 'Agent exited', color: 'var(--red)', title: 'The agent is not running' };
   if (s.attention) return attentionPill(s);
   if (s.usage_limit) return { kind: 'usage_limit', label: usageLimitLabel(s.usage_limit), color: 'var(--red)' };

@@ -535,7 +535,7 @@ A `spawn-child` with no parent passes on `threads.quickSpawn` as well as on `thr
 
 ## Folding sidebar sections
 
-Click a section's heading in the web sidebar (Jobs, Active, Reviews, In Review, Paused or Completed) to fold it to the heading and its count. Each section starts open, and each browser remembers the ones you fold. A folded heading shows the most urgent status inside it: an approval or a plan, then a question, then an exited agent, a usage limit, a failed run, Working, and an unread finish. So a session that needs you still shows, whatever section it is in. The session you have open is hidden with the rest of its section. The sections the trials below add (Working, Settled, Snoozed) fold too.
+Click a section's heading in the web sidebar (Jobs, Active, Reviews, In Review, Paused or Completed) to fold it to the heading and its count. Each section starts open, and each browser remembers the ones you fold. A folded heading shows the most urgent status inside it: an approval or a plan, then a question, then an exited agent, a usage limit, a failed run, Working, a parent waiting on its children, and an unread finish. So a session that needs you still shows, whatever open section it is in. As on their open rows, sessions in In Review and Paused don't count as Working or unread. A folded Completed shows only a review that failed, or one that Crow stopped prompting about. The session you have open is hidden with the rest of its section. The sections the trials below add (Working, Settled, Snoozed) fold too.
 
 ## Working shelf and inbox order (trial)
 

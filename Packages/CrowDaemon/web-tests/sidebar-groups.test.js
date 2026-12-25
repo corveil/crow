@@ -682,11 +682,30 @@ const groupsAt = (list, now) => {
           pending_request: { id: 'q', kind: 'user_input' } })]);
         check(title + ' says an SDK session asked a question' + on,
           label(title) === (inbox ? 'Needs you' : 'Awaiting input'));
+        for (const [runtime, make] of [['terminal', term], ['SDK', sdk]]) {
+          const says = (over) => { T.repaint([make('x', Object.assign({ status }, over))]); return label(title); };
+          check(title + ' says a ' + runtime + ' agent exited' + on, says({ agent_state: 'exited' }) === 'Agent exited');
+          check('…and not its stale question' + on,
+            says({ agent_state: 'exited', attention: 'question' }) === 'Agent exited');
+          check('…and a usage limit' + on, says({ usage_limit: { since: at(0) } }) === 'Usage limit');
+          // With the flag on a working In Review row is in Working instead.
+          if (inbox && title === 'In Review') continue;
+          check('…but not Working, which its open row doesn\'t say' + on,
+            says({ activity: 'working', agent_state: 'working' }) === null);
+        }
+        T.repaint([sdk('x', { status, activity: 'waiting', last_error_class: 'provider_error' })]);
+        check(title + ' says a run failed' + on, label(title) === 'Failed');
+        T.repaint([sdk('x', { status, activity: 'done', unseen_completion: true })]);
+        check('…but not an unseen completion' + on, label(title) === null);
       }
       T.repaint([term('x', { status: 'inReview' })]);
       check('a quiet In Review shows no pill' + on, label('In Review') === null);
-      T.repaint([term('x', { status: 'inReview', attention: 'question', agent_state: 'exited' })]);
-      check('an exited agent\'s question is stale' + on, label('In Review') === null);
+      // Completed is still folded.
+      T.repaint([term('x', { status: 'completed', attention: 'question' }),
+        sdk('y', { status: 'completed', pending_request: { id: 'q', kind: 'user_input' } })]);
+      check('Completed says nothing of a request a session left behind' + on, label('Completed') === null);
+      T.repaint([{ id: 'x', name: 'x', kind: 'review', status: 'completed', review_failure: 'The review ended without a verdict' }]);
+      check('…but says a review failed' + on, label('Completed') === 'Review failed');
     }
     T.inbox = false;
     T.repaint(list);
