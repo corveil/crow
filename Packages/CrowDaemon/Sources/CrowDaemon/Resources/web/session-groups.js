@@ -179,9 +179,25 @@ function groupPill(rows, ranks = GROUP_PILL_RANK) {
 
 // ---- Headings -------------------------------------------------------------
 
-// What a folded heading's pill draws, for its node's signature.
+// What a folded heading's pill draws, for its node's signature. Not its
+// tooltip, which is `doing_now` for a working SDK session: patchHeading sets
+// that on the kept node, as patchSessionRow does a row's (crow#1858).
 function pillSignature(pill) {
-  return pill ? [pill.kind, pill.label, pill.color, !!pill.pulse, pill.title || null] : null;
+  return pill ? [pill.kind, pill.label, pill.color, !!pill.pulse] : null;
+}
+
+function patchHeading(head, pill) {
+  const node = head.querySelector('.sdk-pill');
+  const title = (pill && pill.title) || '';
+  if (node && node.title !== title) node.title = title;
+}
+
+// A heading whose shape is unchanged is updated in place (domMorph), so its
+// toggle keeps its focus and a press on it when a count or a pill changes.
+// Its handlers stay the ones it was built with: they read the folded state
+// when clicked. Select-all closes over its ids, so those are in the shape.
+function headingShape(selection) {
+  return selection ? 'select' + JSON.stringify(selection) : 'open';
 }
 
 // What a heading draws, for its node's signature in sidebarPlan.
@@ -209,7 +225,7 @@ function groupHeading(section, group, rows, collapsed, pill) {
   if (collapsed && pill) toggle.appendChild(sdkPillNode(pill));
   toggle.onclick = (e) => {
     e.stopPropagation();
-    setGroupCollapsed(section, group.id, !collapsed);
+    setGroupCollapsed(section, group.id, !isGroupCollapsed(section, group.id));
   };
   head.appendChild(toggle);
   if (selectionMode) head.appendChild(selectAllButton(rows.map((s) => s.id)));

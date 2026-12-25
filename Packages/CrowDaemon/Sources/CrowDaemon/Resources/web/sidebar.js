@@ -901,6 +901,8 @@ function sidebarPlan(now) {
     patchSessionRow(node, s);
     if (node.classList.contains('in-group') !== !!inGroup) node.classList.toggle('in-group', !!inGroup);
   }, sessionRowShape(drag), updateSessionRow);
+  const addHeading = (key, sig, selection, build, pill) => add(key, sig, build,
+    (node) => patchHeading(node, pill), headingShape(selection), domMorph);
   const allSelected = (ids) => !!ids.length && ids.every((id) => selectedSessionIDs.has(id));
 
   add('brand', '', sidebarBrandmark);
@@ -958,9 +960,9 @@ function sidebarPlan(now) {
       const pill = collapsed ? groupPill(members) : null;
       const ids = members.map((s) => s.id);
       const selection = selectionMode ? [ids, allSelected(ids)] : null;
-      add('group:' + section + ':' + group.id,
-        groupHeadingSignature(section, group, members, collapsed, pill, selection),
-        () => groupHeading(section, group, members, collapsed, pill));
+      addHeading('group:' + section + ':' + group.id,
+        groupHeadingSignature(section, group, members, collapsed, pill, selection), selection,
+        () => groupHeading(section, group, members, collapsed, pill), pill);
       for (const s of members) {
         if (collapsed && s.id !== selectedId) continue;
         addRow(s, false, true);
@@ -973,7 +975,7 @@ function sidebarPlan(now) {
   for (const { title, rows, allIds } of groupSessions(sessions, now)) {
     const selection = selectionMode ? [allIds, allSelected(allIds)] : null;
     if (title === WORKING_TITLE) {
-      add('divider:' + title, JSON.stringify([rows.length, workingCollapsed, selection]),
+      addHeading('divider:' + title, JSON.stringify([rows.length, workingCollapsed, selection]), selection,
         () => workingShelfHeader(rows.length, allIds));
       // A folded shelf still counts: its sessions exist, so no "No sessions".
       shown += rows.length;
@@ -982,7 +984,7 @@ function sidebarPlan(now) {
       continue;
     }
     if (title === SETTLED_TITLE) {
-      add('divider:' + title, JSON.stringify([rows.length, settledExpanded, selection]),
+      addHeading('divider:' + title, JSON.stringify([rows.length, settledExpanded, selection]), selection,
         () => settledSectionHeader(rows.length, allIds));
       // A folded section still counts: its sessions exist.
       shown += rows.length;
@@ -991,7 +993,7 @@ function sidebarPlan(now) {
       continue;
     }
     if (title === SNOOZED_TITLE) {
-      add('divider:' + title, JSON.stringify([rows.length, snoozedExpanded, selection]),
+      addHeading('divider:' + title, JSON.stringify([rows.length, snoozedExpanded, selection]), selection,
         () => snoozedHeader(rows.length, allIds));
       shown += rows.length;
       if (!snoozedExpanded) continue;
@@ -1002,8 +1004,8 @@ function sidebarPlan(now) {
     // Folded, the heading shows its most urgent row's pill, as a folded
     // group's does, so a session that needs you isn't hidden.
     const pill = collapsed ? groupPill(rows, SECTION_PILL_RANK) : null;
-    add('divider:' + title, JSON.stringify([rows.length, collapsed, pillSignature(pill), selection]),
-      () => sectionHeader(title, rows.length, allIds, collapsed, pill));
+    addHeading('divider:' + title, JSON.stringify([rows.length, collapsed, pillSignature(pill), selection]), selection,
+      () => sectionHeader(title, rows.length, allIds, collapsed, pill), pill);
     // Rows under a folded heading still count, as the folded shelf's do.
     shown += rows.length;
     if (!collapsed) addSectionRows(title, rows);
@@ -1386,13 +1388,14 @@ function toggleSelect(id) {
 function sectionHeader(title, count, ids, collapsed, pill) {
   return foldableHeader({
     title, count, ids, collapsed, pill, what: 'the ' + title + ' section',
-    onToggle: () => setSectionCollapsed(title, !collapsed),
+    onToggle: () => setSectionCollapsed(title, !sectionsCollapsed.has(title)),
   });
 }
 
 // A section's heading: a toggle that folds the section to its heading and
 // says how many sessions it holds, then in selection mode its select-all.
-// `what` names what it shows and hides, for the tooltip.
+// `what` names what it shows and hides, for the tooltip. The node outlives
+// its state (headingShape), so `onToggle` reads the state when it runs.
 function foldableHeader({ title, count, ids, collapsed, pill, what, cls, onToggle }) {
   const head = el('div', 'divider divider-sel' + (cls ? ' ' + cls : ''));
   const toggle = el('button', 'shelf-toggle');

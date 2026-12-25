@@ -21,6 +21,9 @@ const epilogue = `
   coldStart(){ sessions = []; sessionsLoaded = false; sidebarCacheHit = false; lastSidebarSig = null; renderSidebar(); },
   set debug(v){ uiConfig.debugMode = v; },
   set inbox(v){ threadsInboxOn = v; },
+  setGroups(on, list){ applySessionGroups(on, list); },
+  foldSection(title, v){ setSectionCollapsed(title, v); },
+  foldGroup(section, id, v){ setGroupCollapsed(section, id, v); },
   set selecting(v){ selectionMode = v; if (!v) selectedSessionIDs.clear(); },
   select(id){ selectedSessionIDs.add(id); },
   set selectedId(v){ selectedId = v; },
@@ -244,9 +247,47 @@ console.log('crow#1858 the Working shelf (crow#1819):');
   check('the agent that left the shelf keeps its node and reads Needs you', left.get('w2') === before.get('w2')
     && left.get('w2').textContent.includes('Needs you'));
   check('the other rows keep their nodes', ['w1', 'w3', 't1', 'p1'].every((id) => left.get(id) === before.get(id)));
-  check('the shelf header is rebuilt for its new count', shelf() !== sh && /2/.test(shelf().textContent));
+  check('the shelf header keeps its node and shows its new count', shelf() === sh && /2/.test(shelf().textContent));
   T.inbox = false;
 }
+
+console.log('a folded heading over working agents (crow#1858):');
+for (const what of ['section', 'group']) {
+  T.inbox = false;
+  T.setGroups(what === 'group', [{ id: 'g', name: 'G', origin: 'manual' }]);
+  let list = fleet().map((s) => Object.assign(s, what === 'group' && s.status === 'active' ? { group_id: 'g' } : {}));
+  const fold = (v) => (what === 'group' ? T.foldGroup('Active', 'g', v) : T.foldSection('Active', v));
+  const head = () => (what === 'group' ? sidebar.querySelector('.group-heading')
+    : [...sidebar.querySelectorAll('.divider')].find((d) => d.querySelector('.divider-label').textContent === 'Active'));
+  const toggle = () => head().querySelector('button');
+  const pill = () => head().querySelector('.sdk-pill');
+  T.render(list);
+  toggle().focus();
+  const h = head(), t = toggle();
+  t.click();
+  check(what + ': a click folds it, keeping the toggle and its focus', head() === h && toggle() === t
+    && window.document.activeElement === t && t.getAttribute('aria-expanded') === 'false' && pill().textContent === 'Working');
+  const p = pill(), dot = p.querySelector('.sdk-pill-dot');
+  let kept = true;
+  for (let i = 0; i < 5; i++) {
+    list = clone(list);
+    for (const s of list) if (s.activity === 'working') s.doing_now = 'step ' + i;
+    T.repaint(list);
+    kept = kept && head() === h && pill() === p && p.querySelector('.sdk-pill-dot') === dot
+      && window.document.activeElement === t && p.title === 'step ' + i;
+  }
+  check('…each new step keeps the heading, its dot and focus, and updates the tooltip', kept);
+  list = clone(list);
+  Object.assign(list[1], { activity: 'waiting', agent_state: 'waiting_permission', pending_request: { kind: 'user_input' } });
+  T.repaint(list);
+  check('…a new status is drawn into the same heading', head() === h && window.document.activeElement === t
+    && pill().textContent === 'Awaiting input');
+  t.click();
+  check('…and the kept toggle still unfolds it', head() === h && t.getAttribute('aria-expanded') === 'true'
+    && !pill() && rowIds().includes('w1'));
+  fold(false);
+}
+T.setGroups(false, []);
 
 console.log('crow#1858 selection mode:');
 {
