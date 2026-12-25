@@ -27,6 +27,7 @@ const epilogue = `
   refreshSessions(){ return refreshSessions(); },
   get workingCollapsed(){ return workingCollapsed; },
   WORKING_COLLAPSED_KEY,
+  SECTIONS_COLLAPSED_KEY,
   // crow#1826: session groups behind the threads.groups trial flag.
   setGroups(on, list){ applySessionGroups(on, list); },
   get groupsOn(){ return threadsGroupsOn; },
@@ -302,7 +303,7 @@ console.log('\ncrow#1813 paused sessions:');
     { id: 'pj18', name: 'paused-job', kind: 'job', status: 'paused' },
   ];
   T.render(list);
-  const dividers = [...sidebar.querySelectorAll('.divider')].map((n) => n.textContent);
+  const dividers = [...sidebar.querySelectorAll('.divider-label')].map((n) => n.textContent);
   check('all-paused sidebar shows a Paused section', dividers.includes('Paused'));
   check('all-paused sidebar does not say "No sessions"', !sidebar.querySelector('.empty'));
   const names = [...sidebar.querySelectorAll('.session-row .name')].map((n) => n.textContent);
@@ -401,10 +402,29 @@ const groupsAt = (list, now) => {
     const g = groupsAt(list, T0);
     check('no row with a request, an exited agent or a usage limit is in Working', !('Working' in g));
     check('all of them stay in Active', (g.Active || []).length === list.length);
-    // An SDK turn that ended with background work running: at its prompt.
-    const background = sdk('bg', { activity: 'working', agent_state: 'idle', background_tasks: [{ task_id: 't1' }] });
-    check('an SDK row with only background work comes back to Active',
-      (groupsAt([background], T0).Active || []).includes('bg'));
+  }
+
+  console.log('\nan SDK turn that ended with background work running');
+  {
+    T.inbox = true;
+    const task = (id, kind, parent) => ({ task_id: id, kind, parent_task_id: parent || null });
+    const bg = (tasks, over) => sdk('bg', Object.assign(
+      { activity: 'working', agent_state: 'idle', background_tasks: tasks }, over));
+    const where = (s) => Object.keys(groupsAt([s], T0)).join(',');
+    check('only a command (a dev server, say): back in Active', where(bg([task('b1', 'shell')])) === 'Active');
+    check('…a Monitor too', where(bg([task('m1', 'monitor')])) === 'Active');
+    check('subagents still running: in Working',
+      where(bg([task('a1', 'subagent'), task('a2', 'subagent')])) === 'Working');
+    check('…beside commands too', where(bg([task('b1', 'shell'), task('a1', 'subagent')])) === 'Working');
+    check('a workflow counts as subagents do', where(bg([task('w1', 'workflow')])) === 'Working');
+    check('from In Review as well', where(bg([task('a1', 'subagent')], { status: 'inReview' })) === 'Working');
+    check('the last task ended and crowd holds `working` for the turn that reads it: still in Working',
+      where(bg([])) === 'Working');
+    check('a request still brings it back', where(bg([task('a1', 'subagent')],
+      { activity: 'waiting', agent_state: 'waiting_permission', pending_request: { id: 'r', kind: 'command' } })) === 'Active');
+    check('a usage limit too', where(bg([task('a1', 'subagent')], { usage_limit: { since: at(0) } })) === 'Active');
+    check('a failed run too', where(bg([task('a1', 'subagent')],
+      { activity: 'waiting', last_error_class: 'provider_error' })) === 'Active');
   }
 
   console.log('\ncrow#1819 inbox order: newest inbox_at first');
@@ -560,9 +580,53 @@ const groupsAt = (list, now) => {
     check('…that selects the working rows, folded or not',
       T.selectedSessionIDs.has('w1') && T.selectedSessionIDs.has('w2') && !T.selectedSessionIDs.has('idle'));
     T.render(list);
-    sidebar.querySelector('.shelf-toggle').onclick({ stopPropagation() {} });
+    sidebar.querySelector('.divider-shelf .shelf-toggle').onclick({ stopPropagation() {} });
     check('a second click unfolds it', sidebar.querySelectorAll('.session-row').length === 3
       && window.localStorage.getItem(T.WORKING_COLLAPSED_KEY) === null);
+  }
+
+  console.log('\nevery status section folds, flag or no flag, and remembers it');
+  {
+    T.inbox = false;
+    window.localStorage.removeItem(T.SECTIONS_COLLAPSED_KEY);
+    const sidebar = window.document.getElementById('sidebar');
+    const headOf = (title) => [...sidebar.querySelectorAll('.divider')]
+      .find((n) => n.querySelector('.divider-label').textContent === title);
+    const toggleOf = (title) => headOf(title).querySelector('.shelf-toggle');
+    const click = (title) => toggleOf(title).onclick({ stopPropagation() {} });
+    const names = () => [...sidebar.querySelectorAll('.session-row .name')].map((n) => n.textContent).join(' ');
+    const list = [term('a1'), term('a2'), term('rev', { status: 'inReview' }), term('p', { status: 'paused' }),
+      { id: 'job', name: 'job', kind: 'job', status: 'active' },
+      { id: 'rv', name: 'rv', kind: 'review', status: 'active' },
+      term('d1', { status: 'completed' }), term('d2', { status: 'completed' })];
+    T.setNow(T0 + 35000);
+    T.render(list);
+    const titles = ['Jobs', 'Active', 'Reviews', 'In Review', 'Paused', 'Completed'];
+    check('each starts open, with a toggle', titles.every((t) => toggleOf(t).getAttribute('aria-expanded') === 'true'));
+    check('…and its count', toggleOf('Active').querySelector('.shelf-count').textContent === '2');
+    click('Completed');
+    check('a click folds Completed alone', names() === 'job a1 a2 rv rev p'
+      && toggleOf('Completed').getAttribute('aria-expanded') === 'false'
+      && toggleOf('Completed').querySelector('.shelf-count').textContent === '2');
+    click('Active');
+    check('Active folds too', names() === 'job rv rev p');
+    check('this browser remembers both',
+      JSON.parse(window.localStorage.getItem(T.SECTIONS_COLLAPSED_KEY)).join(',') === 'Completed,Active');
+    check('a quiet folded section shows no pill', !headOf('Active').querySelector('.sdk-pill'));
+    T.repaint([term('a1'), term('a2', { attention: 'question' })].concat(list.slice(2)));
+    const pill = headOf('Active').querySelector('.sdk-pill-label');
+    check('a folded section says when a session in it needs you', !!pill && pill.textContent === 'Awaiting input'
+      && names() === 'job rv rev p');
+    T.render([term('a1')]);
+    check('a folded section alone is not "No sessions"', !sidebar.querySelector('.empty') && names() === '');
+    T.render(list, { selecting: true });
+    headOf('Completed').querySelector('.divider-selall').onclick({ stopPropagation() {} });
+    check('select-all reaches a folded section', [...T.selectedSessionIDs].join(' ') === 'd1 d2');
+    T.render(list);
+    click('Completed');
+    click('Active');
+    check('a second click unfolds them', names() === 'job a1 a2 rv rev p d1 d2'
+      && window.localStorage.getItem(T.SECTIONS_COLLAPSED_KEY) === null);
   }
 
   console.log('\ncrow#1819 the flag comes from list-sessions');

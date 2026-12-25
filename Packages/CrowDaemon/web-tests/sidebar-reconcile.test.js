@@ -219,7 +219,7 @@ console.log('crow#1858 order and section changes move nodes:');
   T.repaint(list);
   const moved = rowMap();
   check('a section change lands the row in its new section', rowIds().join(',') === 'w3,w1,t1,p1'
-    && ![...sidebar.querySelectorAll('.divider')].some((d) => d.textContent === 'Paused'));
+    && ![...sidebar.querySelectorAll('.divider-label')].some((d) => d.textContent === 'Paused'));
   check('...and the other rows keep their nodes', ['w1', 'w3', 't1'].every((id) => moved.get(id) === before.get(id)));
 }
 

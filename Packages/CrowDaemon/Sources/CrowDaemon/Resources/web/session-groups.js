@@ -160,11 +160,16 @@ function groupPill(rows) {
 
 // ---- Headings -------------------------------------------------------------
 
+// What a folded heading's pill draws, for its node's signature.
+function pillSignature(pill) {
+  return pill ? [pill.kind, pill.label, pill.color, !!pill.pulse, pill.title || null] : null;
+}
+
 // What a heading draws, for its node's signature in sidebarPlan.
 function groupHeadingSignature(section, group, rows, collapsed, pill, selection) {
   return JSON.stringify([
     section, group.name, rows.length, collapsed,
-    pill ? [pill.kind, pill.label, pill.color, !!pill.pulse, pill.title || null] : null,
+    pillSignature(pill),
     selection,
   ]);
 }

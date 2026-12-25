@@ -308,8 +308,8 @@ function groupSessions(list, now) {
 // ---------------------------------------------------------------------------
 // Working shelf and inbox order (crow#1819, trial flag `threads.inbox`)
 // ---------------------------------------------------------------------------
-// With the flag on, a work or review row whose agent is working, and that
-// waits on nothing, leaves Active, In Review or Reviews for a collapsible
+// With the flag on, a work or review row whose agent (or its background
+// subagents) is working, and that waits on nothing, leaves Active, In Review or Reviews for a collapsible
 // Working section below Active. So does an SDK parent waiting on its children
 // (crow#1830, `threads.children`). When it finishes, fails or asks, it goes back
 // to its own section, which sorts by `inbox_at` (newest first), so it lands at
@@ -351,20 +351,50 @@ function setWorkingCollapsed(collapsed) {
   renderSidebar();
 }
 
+// The other status sections (Jobs, Active, Reviews, In Review, Paused,
+// Completed) fold too, whatever the flags. Each starts open, and this browser
+// remembers the folded ones, by title.
+const SECTIONS_COLLAPSED_KEY = 'crow.sidebar.sectionsCollapsed';
+const sectionsCollapsed = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SECTIONS_COLLAPSED_KEY) || '[]');
+    return new Set(Array.isArray(raw) ? raw.filter((t) => typeof t === 'string') : []);
+  } catch (_) { return new Set(); }
+})();
+
+function setSectionCollapsed(title, collapsed) {
+  if (collapsed) sectionsCollapsed.add(title); else sectionsCollapsed.delete(title);
+  try {
+    if (sectionsCollapsed.size) localStorage.setItem(SECTIONS_COLLAPSED_KEY, JSON.stringify([...sectionsCollapsed]));
+    else localStorage.removeItem(SECTIONS_COLLAPSED_KEY);
+  } catch (_) { /* private mode: it holds for this page */ }
+  renderSidebar();
+}
+
 // Something waits on the operator: a question, an approval, or a review Crow
 // stopped prompting about (crow#1919).
 function needsYou(s) {
   return !!(s.attention || s.pending_request) || reviewPromptStopped(s);
 }
 
-// The agent is running a turn and waits on nothing. An SDK session whose
-// turn has ended but whose background work runs on reads `activity:
-// working` with `agent_state: idle` (crow#1696): it is at its prompt, and its
-// final reply is there to read, so it comes back. crowd's 2 s hold keeps
-// `agent_state` at `working`, so a chained turn stays put.
+// The agent is running a turn, or its subagents are, and it waits on nothing.
+// crowd's 2 s hold keeps `agent_state` at `working`, so a chained turn stays
+// put.
 function workingNow(s) {
   if (s.activity !== 'working' || needsYou(s) || agentExited(s) || s.usage_limit) return false;
-  return s.agent_runtime !== 'sdk' || s.agent_state === 'working';
+  return s.agent_runtime !== 'sdk' || s.agent_state === 'working' || backgroundAgentsWorking(s);
+}
+
+// An SDK session whose turn has ended but whose background work runs on reads
+// `activity: working` with `agent_state: idle` (crow#1696). Subagents and
+// workflows are the session's own work: they end by themselves and wake the
+// agent, so it is still working. Commands and Monitors alone are not: a dev
+// server never ends, and the agent's final reply is there to read. With no
+// task left, crowd is holding `working` for the turn that reads the last
+// one's end, so the row stays for it.
+function backgroundAgentsWorking(s) {
+  const tasks = sdkBackgroundWork(s);
+  return !tasks.length || tasks.some((t) => t.kind === 'subagent' || t.kind === 'workflow');
 }
 
 function onWorkingShelf(s, now) {
@@ -954,11 +984,15 @@ function sidebarPlan(now) {
       addSectionRows(title, rows);
       continue;
     }
-    add('divider:' + title, JSON.stringify([selection]),
-      () => (selectionMode ? sectionHeader(title, allIds) : el('div', 'divider', title)));
-    // Rows under a folded group heading still count, as the folded shelf's do.
-    addSectionRows(title, rows);
+    const collapsed = sectionsCollapsed.has(title);
+    // Folded, the heading shows its most urgent row's pill, as a folded
+    // group's does, so a session that needs you isn't hidden.
+    const pill = collapsed ? groupPill(rows) : null;
+    add('divider:' + title, JSON.stringify([rows.length, collapsed, pillSignature(pill), selection]),
+      () => sectionHeader(title, rows.length, allIds, collapsed, pill));
+    // Rows under a folded heading still count, as the folded shelf's do.
     shown += rows.length;
+    if (!collapsed) addSectionRows(title, rows);
   }
   const anyManager = extras.length > 0 || sessions.some(isPrimaryManager);
   if ((sessionsLoaded || sidebarCacheHit) && !shown && !anyManager && !starting.length) {
@@ -1332,13 +1366,35 @@ function toggleSelect(id) {
   renderSidebar();
 }
 
-// Section divider with a per-section select-all/clear toggle (mirrors the
-// desktop section header checklist button). `ids` is the section's full id set
-// (survivors + PR-collapsed rows), so "select all" reaches the hidden rows too.
-function sectionHeader(title, ids) {
-  const head = el('div', 'divider divider-sel');
-  head.appendChild(el('span', 'divider-label', title));
-  head.appendChild(selectAllButton(ids));
+// A status section's heading (Jobs, Active, Completed, …). `ids` is the
+// section's full id set (survivors + PR-collapsed rows), so "select all"
+// reaches the hidden rows too.
+function sectionHeader(title, count, ids, collapsed, pill) {
+  return foldableHeader({
+    title, count, ids, collapsed, pill, what: 'the ' + title + ' section',
+    onToggle: () => setSectionCollapsed(title, !collapsed),
+  });
+}
+
+// A section's heading: a toggle that folds the section to its heading and
+// says how many sessions it holds, then in selection mode its select-all.
+// `what` names what it shows and hides, for the tooltip.
+function foldableHeader({ title, count, ids, collapsed, pill, what, cls, onToggle }) {
+  const head = el('div', 'divider divider-sel' + (cls ? ' ' + cls : ''));
+  const toggle = el('button', 'shelf-toggle');
+  toggle.type = 'button';
+  toggle.setAttribute('aria-expanded', String(!collapsed));
+  toggle.title = (collapsed ? 'Show ' : 'Hide ') + what;
+  toggle.appendChild(el('span', 'shelf-chevron', collapsed ? '▸' : '▾'));
+  toggle.appendChild(el('span', 'divider-label', title));
+  toggle.appendChild(el('span', 'shelf-count', String(count)));
+  if (pill) toggle.appendChild(sdkPillNode(pill));
+  toggle.onclick = (e) => {
+    e.stopPropagation();
+    onToggle();
+  };
+  head.appendChild(toggle);
+  if (selectionMode) head.appendChild(selectAllButton(ids));
   return head;
 }
 
@@ -1355,65 +1411,28 @@ function selectAllButton(ids) {
   return btn;
 }
 
-// The Working section's heading (crow#1819): a toggle that folds the section
-// to its heading and says how many sessions are working, and in selection
-// mode the same select-all as every section.
+// The Working section's heading (crow#1819).
 function workingShelfHeader(count, ids) {
-  const head = el('div', 'divider divider-sel divider-shelf');
-  const toggle = el('button', 'shelf-toggle');
-  toggle.type = 'button';
-  toggle.setAttribute('aria-expanded', String(!workingCollapsed));
-  toggle.title = workingCollapsed ? 'Show the sessions that are working' : 'Hide the sessions that are working';
-  toggle.appendChild(el('span', 'shelf-chevron', workingCollapsed ? '▸' : '▾'));
-  toggle.appendChild(el('span', 'divider-label', WORKING_TITLE));
-  toggle.appendChild(el('span', 'shelf-count', String(count)));
-  toggle.onclick = (e) => {
-    e.stopPropagation();
-    setWorkingCollapsed(!workingCollapsed);
-  };
-  head.appendChild(toggle);
-  if (selectionMode) head.appendChild(selectAllButton(ids));
-  return head;
+  return foldableHeader({
+    title: WORKING_TITLE, count, ids, collapsed: workingCollapsed, cls: 'divider-shelf',
+    what: 'the sessions that are working', onToggle: () => setWorkingCollapsed(!workingCollapsed),
+  });
 }
 
-// The Settled section's heading (crow#1827): folded by default, a toggle
-// that opens it and says how many sessions are settled.
+// The Settled section's heading (crow#1827): folded by default.
 function settledSectionHeader(count, ids) {
-  const head = el('div', 'divider divider-sel divider-shelf divider-settled');
-  const toggle = el('button', 'shelf-toggle');
-  toggle.type = 'button';
-  toggle.setAttribute('aria-expanded', String(settledExpanded));
-  toggle.title = settledExpanded ? 'Hide the settled sessions' : 'Show the settled sessions';
-  toggle.appendChild(el('span', 'shelf-chevron', settledExpanded ? '▾' : '▸'));
-  toggle.appendChild(el('span', 'divider-label', SETTLED_TITLE));
-  toggle.appendChild(el('span', 'shelf-count', String(count)));
-  toggle.onclick = (e) => {
-    e.stopPropagation();
-    setSettledExpanded(!settledExpanded);
-  };
-  head.appendChild(toggle);
-  if (selectionMode) head.appendChild(selectAllButton(ids));
-  return head;
+  return foldableHeader({
+    title: SETTLED_TITLE, count, ids, collapsed: !settledExpanded, cls: 'divider-shelf divider-settled',
+    what: 'the settled sessions', onToggle: () => setSettledExpanded(!settledExpanded),
+  });
 }
 
-// The Snoozed section's heading (crow#1828): a toggle like Working's, folded
-// by default, with the count, and the same select-all in selection mode.
+// The Snoozed section's heading (crow#1828): folded by default.
 function snoozedHeader(count, ids) {
-  const head = el('div', 'divider divider-sel divider-shelf divider-snoozed');
-  const toggle = el('button', 'shelf-toggle');
-  toggle.type = 'button';
-  toggle.setAttribute('aria-expanded', String(snoozedExpanded));
-  toggle.title = snoozedExpanded ? 'Hide the snoozed sessions' : 'Show the snoozed sessions';
-  toggle.appendChild(el('span', 'shelf-chevron', snoozedExpanded ? '▾' : '▸'));
-  toggle.appendChild(el('span', 'divider-label', SNOOZED_TITLE));
-  toggle.appendChild(el('span', 'shelf-count', String(count)));
-  toggle.onclick = (e) => {
-    e.stopPropagation();
-    setSnoozedExpanded(!snoozedExpanded);
-  };
-  head.appendChild(toggle);
-  if (selectionMode) head.appendChild(selectAllButton(ids));
-  return head;
+  return foldableHeader({
+    title: SNOOZED_TITLE, count, ids, collapsed: !snoozedExpanded, cls: 'divider-shelf divider-snoozed',
+    what: 'the snoozed sessions', onToggle: () => setSnoozedExpanded(!snoozedExpanded),
+  });
 }
 
 // "N selected" + cancel + bulk-delete, mirroring the desktop bulkActionBar.

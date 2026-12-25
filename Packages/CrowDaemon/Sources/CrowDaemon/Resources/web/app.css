@@ -101,8 +101,8 @@ body {
   font-size: 10px; font-weight: 700; letter-spacing: 0.5px; cursor: pointer;
 }
 .divider-selall:hover { color: var(--accent); border-color: var(--accent); }
-/* The Working shelf's heading (crow#1819): the whole label folds the section.
-   It reads as the other dividers, with a chevron and a count. */
+/* A section's heading: the whole label folds the section, with a chevron, a
+   count and, folded, its most urgent row's pill. */
 .shelf-toggle {
   flex: 1 1 auto; display: flex; align-items: center; gap: 6px; min-width: 0;
   background: none; border: 0; padding: 0; margin: 0; cursor: pointer;
@@ -116,6 +116,7 @@ body {
   flex: 0 0 auto; font-variant-numeric: tabular-nums; letter-spacing: 0;
   border: 1px solid var(--border-subtle); border-radius: 8px; padding: 0 6px;
 }
+.shelf-toggle .sdk-pill { flex: 0 1 auto; min-width: 0; font-size: 10px; letter-spacing: 0; text-transform: none; }
 .session-row.selecting { display: flex; align-items: flex-start; gap: 8px; }
 /* Circular multi-select checkboxes (sidebar) — native input kept for
    keyboard/a11y; appearance stripped so the control reads as a circle (CROW-614). */
