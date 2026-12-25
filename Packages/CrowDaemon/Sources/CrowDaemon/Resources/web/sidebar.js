@@ -333,8 +333,13 @@ const INBOX_GROUP_TITLES = GROUPS.map((g) => g.title)
 // its row. A terminal session's hooks have no hold: the browser holds its row
 // on the shelf for as long. A row that now needs you is never held.
 const WORKING_GRACE_MS = 2000;
-const shelfWasWorking = new Set(); // terminal rows last seen working
-const shelfHoldUntil = new Map(); // terminal row id → when its hold ends (ms)
+// An SDK session's last background subagent ended while a command or Monitor
+// runs on: the browser holds its row for the turn that reads the subagent's
+// end, as long as crowd waits for one (`RuntimeSessionStatus.backgroundExitHold`).
+// crowd's own hold can't say so here: the live command keeps `working` anyway.
+const AGENT_WAKE_GRACE_MS = 5000;
+const shelfWasWorking = new Set(); // terminal rows last seen working, SDK rows last seen with background subagents
+const shelfHoldUntil = new Map(); // row id → when its hold ends (ms)
 let shelfRepaintTimer = null;
 // Whether the Working section is folded to its heading, per browser.
 const WORKING_COLLAPSED_KEY = 'crow.sidebar.workingCollapsed';
@@ -393,13 +398,16 @@ function workingNow(s) {
 // task left, crowd is holding `working` for the turn that reads the last
 // one's end, so the row stays for it.
 function backgroundAgentsWorking(s) {
-  const tasks = sdkBackgroundWork(s);
-  return !tasks.length || tasks.some((t) => t.kind === 'subagent' || t.kind === 'workflow');
+  return !sdkBackgroundWork(s).length || hasBackgroundAgents(s);
+}
+
+function hasBackgroundAgents(s) {
+  return sdkBackgroundWork(s).some((t) => t.kind === 'subagent' || t.kind === 'workflow');
 }
 
 function onWorkingShelf(s, now) {
   if (workingNow(s) || waitingOnChildren(s)) return true;
-  return s.agent_runtime !== 'sdk' && (shelfHoldUntil.get(s.id) || 0) > now;
+  return (shelfHoldUntil.get(s.id) || 0) > now;
 }
 
 // An SDK parent whose own run ended while a child is live: its row reads
@@ -416,9 +424,11 @@ function shelfSection(s) {
   return g && SHELF_FROM.has(g.title) ? g.title : null;
 }
 
-// Start and end terminal rows' holds from the rows as they are now. Run
-// before each render: a row seen working, then not, is held for the grace,
+// Start and end rows' holds from the rows as they are now. Run before each
+// render: a terminal row seen working, then not, is held for the grace,
 // unless it now needs you, its agent exited, or it left the shelf's sections.
+// So is an SDK row whose background subagents have ended while a command or
+// Monitor runs on; crowd holds every other SDK row itself.
 function trackWorkingShelf(list, now) {
   if (!threadsInboxOn) {
     shelfWasWorking.clear();
@@ -428,28 +438,32 @@ function trackWorkingShelf(list, now) {
   const seen = new Set();
   for (const s of list) {
     seen.add(s.id);
-    if (s.agent_runtime === 'sdk' || !shelfSection(s)) {
+    const sdk = s.agent_runtime === 'sdk';
+    if (!shelfSection(s)) {
       shelfWasWorking.delete(s.id);
       shelfHoldUntil.delete(s.id);
       continue;
     }
     if (workingNow(s)) {
-      shelfWasWorking.add(s.id);
+      if (!sdk || hasBackgroundAgents(s)) shelfWasWorking.add(s.id);
+      else shelfWasWorking.delete(s.id);
       shelfHoldUntil.delete(s.id);
       continue;
     }
-    if (needsYou(s) || agentExited(s)) {
+    if (needsYou(s) || agentExited(s) || (sdk && (s.activity !== 'working' || s.usage_limit))) {
       shelfWasWorking.delete(s.id);
       shelfHoldUntil.delete(s.id);
       continue;
     }
     if (shelfWasWorking.delete(s.id)) {
-      shelfHoldUntil.set(s.id, now + WORKING_GRACE_MS);
-      scheduleShelfRepaint(WORKING_GRACE_MS);
+      shelfHoldUntil.set(s.id, now + (sdk ? AGENT_WAKE_GRACE_MS : WORKING_GRACE_MS));
     }
   }
   for (const id of [...shelfWasWorking]) if (!seen.has(id)) shelfWasWorking.delete(id);
   for (const [id, until] of [...shelfHoldUntil]) if (!seen.has(id) || until <= now) shelfHoldUntil.delete(id);
+  // The holds differ in length, so the timer is for the one that ends first;
+  // its repaint comes back here for the next.
+  if (shelfHoldUntil.size) scheduleShelfRepaint(Math.min(...shelfHoldUntil.values()) - now);
 }
 
 // Repaint when a hold ends, so the row goes back without waiting on a poll.
@@ -462,7 +476,7 @@ function scheduleShelfRepaint(ms) {
   }, ms + 50);
 }
 
-// The terminal rows held on the shelf at `now`, for the sidebar's signature.
+// The rows held on the shelf at `now`, for the sidebar's signature.
 function heldOnShelf(now) {
   return [...shelfHoldUntil].filter(([, until]) => until > now).map(([id]) => id).sort();
 }
@@ -987,7 +1001,7 @@ function sidebarPlan(now) {
     const collapsed = sectionsCollapsed.has(title);
     // Folded, the heading shows its most urgent row's pill, as a folded
     // group's does, so a session that needs you isn't hidden.
-    const pill = collapsed ? groupPill(rows) : null;
+    const pill = collapsed ? groupPill(rows, SECTION_PILL_RANK) : null;
     add('divider:' + title, JSON.stringify([rows.length, collapsed, pillSignature(pill), selection]),
       () => sectionHeader(title, rows.length, allIds, collapsed, pill));
     // Rows under a folded heading still count, as the folded shelf's do.

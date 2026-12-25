@@ -427,6 +427,52 @@ const groupsAt = (list, now) => {
       { activity: 'waiting', last_error_class: 'provider_error' })) === 'Active');
   }
 
+  console.log('\nthe last subagent ends while a command or Monitor runs on');
+  {
+    T.inbox = true;
+    const task = (id, kind) => ({ task_id: id, kind, parent_task_id: null });
+    const row = (tasks, over) => [sdk('s', Object.assign(
+      { activity: 'working', agent_state: 'idle', background_tasks: tasks }, over))];
+    const step = (list, now) => { T.track(list, now); return Object.keys(groupsAt(list, now)).join(','); };
+    for (const kind of ['shell', 'monitor']) {
+      const other = task('x', kind);
+      let t = T0 + 100000;
+      T.track([], t);
+      check(kind + ' beside a subagent: Working', step(row([other, task('a', 'subagent')]), t) === 'Working');
+      timeouts.length = 0;
+      check('…the subagent ends: still Working, waiting for the turn that reads it', step(row([other]), t += 1000) === 'Working');
+      check('…with a repaint for the end of the wait', timeouts.some((x) => x.ms > 4900 && x.ms <= 5100));
+      check('…at 4.9 s too', step(row([other]), t + 4900) === 'Working');
+      check('…that turn runs: Working', step(row([other], { agent_state: 'working' }), t += 4950) === 'Working');
+      check('…it ends with only the ' + kind + ' left: Active at once', step(row([other]), t += 1000) === 'Active');
+      check('…and stays there', step(row([other]), t += 1000) === 'Active');
+      // No turn comes.
+      step(row([other, task('b', 'subagent')]), t += 1000);
+      step(row([other]), t += 1000);
+      check('…no turn in 5 s: back in Active', step(row([other]), t + 5001) === 'Active');
+      // The wait never hides something for you.
+      for (const [what, over] of [
+        ['a question', { activity: 'waiting', agent_state: 'waiting_permission', pending_request: { id: 'q', kind: 'user_input' } }],
+        ['a failed run', { activity: 'waiting', last_error_class: 'provider_error' }],
+        ['a usage limit', { usage_limit: { since: at(0) } }],
+      ]) {
+        step(row([other, task('c', 'subagent')]), t += 10000);
+        step(row([other]), t += 1000);
+        check('…' + what + ' ends the wait', step(row([other], over), t += 100) === 'Active');
+      }
+    }
+    // Two holds of different lengths: the first to end schedules the next.
+    const both = (tasks, busy) => row(tasks).concat([term('t', busy ? WORKING_TERM : {})]);
+    const t = T0 + 200000;
+    T.track(both([task('x', 'shell'), task('a', 'subagent')], true), t);
+    timeouts.length = 0;
+    T.track(both([task('x', 'shell')], false), t);
+    check('the repaint is for the shorter hold', timeouts[timeouts.length - 1].ms === 2050);
+    T.track(both([task('x', 'shell')], false), t + 2050);
+    check('…which then schedules the longer one\'s', timeouts[timeouts.length - 1].ms === 3000);
+    T.track([], t + 9000);
+  }
+
   console.log('\ncrow#1819 inbox order: newest inbox_at first');
   {
     T.inbox = true;
@@ -617,6 +663,35 @@ const groupsAt = (list, now) => {
     const pill = headOf('Active').querySelector('.sdk-pill-label');
     check('a folded section says when a session in it needs you', !!pill && pill.textContent === 'Awaiting input'
       && names() === 'job rv rev p');
+    T.repaint([term('a1', WORKING_TERM), sdk('a2', { activity: 'waiting', last_error_class: 'provider_error' })]
+      .concat(list.slice(2)));
+    check('a failed session shows ahead of a working one',
+      headOf('Active').querySelector('.sdk-pill-label').textContent === 'Failed');
+    // Sections other than Active, with a request on a row in them.
+    click('In Review');
+    click('Paused');
+    const label = (title) => { const p = headOf(title).querySelector('.sdk-pill-label'); return p ? p.textContent : null; };
+    for (const inbox of [false, true]) {
+      T.inbox = inbox;
+      const on = inbox ? ' (threads.inbox on)' : '';
+      for (const [title, status] of [['In Review', 'inReview'], ['Paused', 'paused']]) {
+        T.repaint([term('x', { status, attention: 'permission_prompt' })]);
+        check(title + ' says a terminal session waits on an approval' + on,
+          label(title) === (inbox ? 'Needs you' : 'Pending approval'));
+        T.repaint([sdk('x', { status, activity: 'waiting', agent_state: 'waiting_permission', attention: 'question',
+          pending_request: { id: 'q', kind: 'user_input' } })]);
+        check(title + ' says an SDK session asked a question' + on,
+          label(title) === (inbox ? 'Needs you' : 'Awaiting input'));
+      }
+      T.repaint([term('x', { status: 'inReview' })]);
+      check('a quiet In Review shows no pill' + on, label('In Review') === null);
+      T.repaint([term('x', { status: 'inReview', attention: 'question', agent_state: 'exited' })]);
+      check('an exited agent\'s question is stale' + on, label('In Review') === null);
+    }
+    T.inbox = false;
+    T.repaint(list);
+    click('In Review');
+    click('Paused');
     T.render([term('a1')]);
     check('a folded section alone is not "No sessions"', !sidebar.querySelector('.empty') && names() === '');
     T.render(list, { selecting: true });
