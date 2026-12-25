@@ -168,6 +168,13 @@ struct WebSocketDeflateTests {
         #expect(await box.texts[1].contains("TESTTEST"))
     }
 
+    @Test("the Claude sign-in replies, which do go to remote peers, are never compressed")
+    func signInRepliesAreNotCompressed() {
+        #expect(!WebSocketDeflate.mayCompressReply(to: "claude-auth-login-start"))
+        #expect(!WebSocketDeflate.mayCompressReply(to: "claude-auth-login-code"))
+        #expect(WebSocketDeflate.mayCompressReply(to: "list-tickets"))
+    }
+
     @Test("terminal output is not compressed")
     func terminalOutputIsNotCompressed() async throws {
         let wire = Wire(), box = Recorder()

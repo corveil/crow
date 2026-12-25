@@ -34,6 +34,9 @@ enum WebSocketDeflate {
     /// `mcp-token-mint`). A remote peer is refused those already, so this is a
     /// second line. The Claude sign-in URL holds a one-time sign-in state and
     /// does go to remote peers.
+    ///
+    /// This covers what crowd sends. The browser decides what it compresses, so a
+    /// request that carries a secret (a pasted sign-in code) may be compressed.
     static func mayCompressReply(to method: String) -> Bool {
         !uncompressedMethods.contains(method)
     }

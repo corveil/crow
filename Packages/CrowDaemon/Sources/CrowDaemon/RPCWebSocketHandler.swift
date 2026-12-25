@@ -214,9 +214,8 @@ enum RPCWebSocketHandler {
                         // "fix" that by widening the catch; there is nothing to catch.
                         //
                         // The cause is not matchable by type from here either: `WSCore`'s
-                        // `InternalError` is package-private and `NIOWebSocket` is not a
-                        // declared dependency. So interpolate it — `messageTooLarge`
-                        // names itself. Do NOT branch on that string.
+                        // `InternalError` is package-private. So interpolate it —
+                        // `messageTooLarge` names itself. Do NOT branch on that string.
                         if !(error is CancellationError) {
                             CrowDaemon.log(
                                 "WARNING: /rpc read ended abnormally (per-message limit "
