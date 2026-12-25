@@ -178,8 +178,13 @@ extension TmuxBackend {
     /// `list-windows` call (CROW-1475: `agent_state` on `list-sessions` reads
     /// every session per poll). Nil when tmux isn't running or the read
     /// failed. Never starts a tmux server just to answer.
+    ///
+    /// With no terminal bound the answer is empty whatever tmux would say, so
+    /// tmux isn't asked: the read blocks the main actor, and an install whose
+    /// sessions all run on the SDK runtime asks about twice a second.
     public func paneCurrentCommands() -> [UUID: String]? {
         guard let ctrl = controller else { return nil }
+        guard !bindings.isEmpty else { return [:] }
         do {
             // CROW-1539: match by window id AND owner tag, not index, so a
             // terminal whose window died never reports the command running in
