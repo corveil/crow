@@ -115,30 +115,49 @@ function sectionRowsInGroupOrder(rows) {
 // children (crow#1830), then an unseen completion. A child that needs you
 // outranks its parent's Waiting on N, so a folded parent group says so.
 const GROUP_PILL_RANK = {
-  plan: 0, approval: 0, question: 1, working: 2, exited: 3, usage_limit: 4, failed: 5,
+  plan: 0, approval: 0, question: 1, working: 2, exited: 3, usage_limit: 4, failed: 5, review_failed: 5,
   waiting_children: 6, completed: 7,
 };
+// A folded section's order: the red states come ahead of Working, so a
+// section with one session failed and another working says Failed.
+const SECTION_PILL_RANK = Object.assign({}, GROUP_PILL_RANK, { working: 5.5 });
 
-// A member's state as sdkStatusPill names it, for a terminal row too. An In
-// review or Paused SDK member can only be waiting on its children (crow#1830).
+// The pill for a row's `attention`, or null. An exited agent's is stale.
+function attentionPill(s) {
+  if (!s.attention || agentExited(s)) return null;
+  const inbox = threadsInboxOn;
+  if (s.attention === 'question') {
+    return inbox
+      ? { kind: 'question', label: 'Needs you', color: 'var(--orange)', pulse: true, title: 'Needs you: the agent asked you a question' }
+      : { kind: 'question', label: 'Awaiting input', color: 'var(--blue)', pulse: true, title: 'The agent asked you a question' };
+  }
+  return { kind: 'approval', label: inbox ? 'Needs you' : 'Pending approval', color: 'var(--orange)', pulse: true,
+    title: 'Waiting for you to approve a tool' };
+}
+
+// A member's state as sdkStatusPill names it, for a terminal row too. An open
+// session that isn't active (In review, Paused) says all of them but Working
+// and an unseen completion, which its own row doesn't draw. One that is over
+// says only that its review failed: a request it left behind is stale.
 function groupMemberPill(s) {
   if (!s || s.kind === 'manager') return null;
   if (reviewPromptStopped(s)) {
     return { kind: 'question', label: 'Needs you', color: 'var(--orange)', pulse: true, title: s.review_prompt_stop.message };
   }
-  if (s.status !== 'active') return waitingOnChildrenPillOf(s);
-  if (usesSdkPill(s)) return sdkStatusPill(s);
-  const inbox = threadsInboxOn;
-  if (agentExited(s)) return { kind: 'exited', label: 'Agent exited', color: 'var(--red)', title: 'The agent is not running' };
-  if (s.attention) {
-    if (s.attention === 'question') {
-      return inbox
-        ? { kind: 'question', label: 'Needs you', color: 'var(--orange)', pulse: true, title: 'Needs you: the agent asked you a question' }
-        : { kind: 'question', label: 'Awaiting input', color: 'var(--blue)', pulse: true, title: 'The agent asked you a question' };
-    }
-    return { kind: 'approval', label: inbox ? 'Needs you' : 'Pending approval', color: 'var(--orange)', pulse: true,
-      title: 'Waiting for you to approve a tool' };
+  if (isTerminal(s)) {
+    return s.review_failure
+      ? { kind: 'review_failed', label: 'Review failed', color: 'var(--red)',
+        title: s.review_failure + '.\nNo verdict was posted. Start the review again.' }
+      : null;
   }
+  const pill = s.agent_runtime === 'sdk' ? sdkStatusPill(s) : terminalMemberPill(s);
+  if (s.status === 'active') return pill;
+  return pill && pill.kind !== 'working' && pill.kind !== 'completed' ? pill : attentionPill(s);
+}
+
+function terminalMemberPill(s) {
+  if (agentExited(s)) return { kind: 'exited', label: 'Agent exited', color: 'var(--red)', title: 'The agent is not running' };
+  if (s.attention) return attentionPill(s);
   if (s.usage_limit) return { kind: 'usage_limit', label: usageLimitLabel(s.usage_limit), color: 'var(--red)' };
   if (s.activity === 'working') return { kind: 'working', label: 'Working', color: 'var(--green)', pulse: true, title: 'Working' };
   return null;
@@ -146,13 +165,13 @@ function groupMemberPill(s) {
 
 // The most urgent member's pill, or null when none has one. Ties go to the
 // first in the section's order. The heading draws no Working timer.
-function groupPill(rows) {
+function groupPill(rows, ranks = GROUP_PILL_RANK) {
   let best = null;
   let bestRank = Infinity;
   for (const s of rows) {
     const pill = groupMemberPill(s);
     if (!pill) continue;
-    const rank = pill.kind in GROUP_PILL_RANK ? GROUP_PILL_RANK[pill.kind] : 99;
+    const rank = pill.kind in ranks ? ranks[pill.kind] : 99;
     if (rank < bestRank) { best = pill; bestRank = rank; }
   }
   return best && Object.assign({}, best, { since: null });
@@ -160,11 +179,32 @@ function groupPill(rows) {
 
 // ---- Headings -------------------------------------------------------------
 
+// What a folded heading's pill draws, for its node's signature. Not its
+// tooltip, which is `doing_now` for a working SDK session: patchHeading sets
+// that on the kept node, as patchSessionRow does a row's (crow#1858).
+function pillSignature(pill) {
+  return pill ? [pill.kind, pill.label, pill.color, !!pill.pulse] : null;
+}
+
+function patchHeading(head, pill) {
+  const node = head.querySelector('.sdk-pill');
+  const title = (pill && pill.title) || '';
+  if (node && node.title !== title) node.title = title;
+}
+
+// A heading whose shape is unchanged is updated in place (domMorph), so its
+// toggle keeps its focus and a press on it when a count or a pill changes.
+// Its handlers stay the ones it was built with: they read the folded state
+// when clicked. Select-all closes over its ids, so those are in the shape.
+function headingShape(selection) {
+  return selection ? 'select' + JSON.stringify(selection) : 'open';
+}
+
 // What a heading draws, for its node's signature in sidebarPlan.
 function groupHeadingSignature(section, group, rows, collapsed, pill, selection) {
   return JSON.stringify([
     section, group.name, rows.length, collapsed,
-    pill ? [pill.kind, pill.label, pill.color, !!pill.pulse, pill.title || null] : null,
+    pillSignature(pill),
     selection,
   ]);
 }
@@ -185,7 +225,7 @@ function groupHeading(section, group, rows, collapsed, pill) {
   if (collapsed && pill) toggle.appendChild(sdkPillNode(pill));
   toggle.onclick = (e) => {
     e.stopPropagation();
-    setGroupCollapsed(section, group.id, !collapsed);
+    setGroupCollapsed(section, group.id, !isGroupCollapsed(section, group.id));
   };
   head.appendChild(toggle);
   if (selectionMode) head.appendChild(selectAllButton(rows.map((s) => s.id)));
