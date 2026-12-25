@@ -59,6 +59,10 @@ actor RepoOriginCache {
     private let globalConfigs: [String]
 
     private var entries: [String: Entry] = [:]
+    /// When each clone was last asked about.
+    private var lastAsked: [String: ContinuousClock.Instant] = [:]
+    /// Unread clones the log has named, so each is named once until it answers.
+    private var reported: Set<String> = []
     /// This poll's answers so far.
     private(set) var answers: [String: Origin] = [:]
     private var pending: Set<String> = []
@@ -82,11 +86,17 @@ actor RepoOriginCache {
     /// Clones with a kept answer. For tests.
     var keptPaths: Set<String> { Set(entries.keys) }
 
-    /// The `origin` of each clone in `paths`, within ``wait``. Clones not in
-    /// `paths` are forgotten, so the cache is never larger than what the last
-    /// poll asked about.
+    /// The `origin` of each clone in `paths`, within ``wait``.
+    ///
+    /// A clone nothing has asked about for ``ttl`` is forgotten, so the cache
+    /// doesn't grow without bound. Not at once when it is missing from `paths`:
+    /// one poll asks twice, and the second time about fewer clones.
     func origins(for paths: Set<String>) async -> [String: Origin] {
-        entries = entries.filter { paths.contains($0.key) }
+        let now = ContinuousClock.now
+        for path in paths { lastAsked[path] = now }
+        lastAsked = lastAsked.filter { $0.value.duration(to: now) <= ttl }
+        entries = entries.filter { lastAsked[$0.key] != nil }
+        reported = reported.filter { lastAsked[$0] != nil }
         // A clone still being read again after its TTL keeps its known answer.
         answers = entries.filter { running.contains($0.key) }.mapValues { .known($0.info) }
         pending = paths.subtracting(running)
@@ -102,7 +112,15 @@ actor RepoOriginCache {
             started.append(worker)
         }
         await Self.finish(started, within: wait)
-        return Dictionary(uniqueKeysWithValues: paths.map { ($0, answers[$0] ?? .unread) })
+        let result = Dictionary(uniqueKeysWithValues: paths.map { ($0, answers[$0] ?? .unread) })
+        for (path, origin) in result {
+            if origin != .unread {
+                reported.remove(path)
+            } else if reported.insert(path).inserted {
+                CrowLog.info("[RepoOriginCache] git hasn't answered for \(path); its sessions get no PR link until it does")
+            }
+        }
+        return result
     }
 
     private func work(_ id: Int) async {

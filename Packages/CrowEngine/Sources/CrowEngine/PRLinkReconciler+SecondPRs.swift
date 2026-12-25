@@ -28,7 +28,12 @@ extension PRLinkReconciler {
         let current = SecondPROffers.detect(
             sessions: appState.sessions, links: appState.links, worktrees: appState.worktrees,
             openPRs: viewerPRs.map(SecondPROffers.OpenPR.init), previous: previous, now: Date()
-        ) { resolveRepoInfo(worktree: $0).slug }
+        ) { worktree in
+            guard isOriginUnread(worktree) else { return resolveRepoInfo(worktree: worktree).slug }
+            // A slow git doesn't withdraw the offer this worktree already made.
+            return previous[worktree.sessionID]?
+                .first { $0.branch == worktree.branch && $0.reasons.contains(.worktree) }?.repo ?? ""
+        }
         if current != previous { appState.prOffers = current }
         for offer in SecondPROffers.added(current, since: previous) {
             CrowLog.automation(

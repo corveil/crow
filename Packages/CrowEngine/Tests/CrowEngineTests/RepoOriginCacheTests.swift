@@ -116,14 +116,14 @@ struct RepoOriginCacheTests {
 
     /// One board poll's PR-link work, as `IssueTracker.refresh()` runs it.
     @MainActor
-    private static func poll(_ tracker: IssueTracker, prs: [PRRecord] = []) async {
+    private static func poll(_ tracker: IssueTracker, prs: [PRRecord] = [], config: AppConfig = AppConfig()) async {
         let fetch = BoardPoller.BoardPollFetch(
             issues: [], doneCount: 0,
             ghResult: BoardPoller.ConsolidatedGitHubResponse(
                 openIssues: [], closedIssues: [], closedTotalCount: 0,
                 viewerPRs: prs, reviewRequests: [], reviewedPRs: [], viewerLogin: "me", rateLimit: nil),
             githubEvents: [], staleFetch: .init(prs: [], complete: true))
-        await tracker.applyPolledBoard(fetch, polled: AppConfig()) { nil }
+        await tracker.applyPolledBoard(fetch, polled: config) { nil }
         await tracker.reconciler.reconcileMissingPRLinks()
     }
 
@@ -160,12 +160,14 @@ struct RepoOriginCacheTests {
         #expect(tracker.appState.links.values.first?.first?.url == "https://github.com/acme/a/pull/7")
     }
 
-    /// A second worktree on an open PR's branch is read too while the
-    /// `threads.children` trial is on, though its session has its PR already.
-    @Test @MainActor func theSecondPRPassGetsTheOriginsItAsksFor() async throws {
-        let dir = try Self.tempDir()
-        try Self.clone(dir + "/infra", origin: "https://github.com/acme/infra.git")
-        let tracker = Self.tracker(sessions: 1, clones: [dir + "/app"])
+    /// A session that has its PR, with a second worktree (another repo) whose
+    /// branch heads an open PR: only the second-PR pass asks for that clone.
+    @MainActor
+    private static func secondPRTracker(in dir: String) throws -> (tracker: IssueTracker, id: UUID, prs: [PRRecord]) {
+        try clone(dir + "/infra", origin: "https://github.com/acme/infra.git")
+        try clone(dir + "/other", origin: "https://github.com/acme/other.git")
+        // The second session has no PR, so the later pass asks about its clone.
+        let tracker = tracker(sessions: 2, clones: [dir + "/app", dir + "/other"])
         let state = tracker.appState
         let id = try #require(state.sessions.first?.id)
         state.links[id] = [SessionLink(
@@ -173,19 +175,75 @@ struct RepoOriginCacheTests {
         state.worktrees[id]?.append(SessionWorktree(
             sessionID: id, repoName: "infra", repoPath: dir + "/infra", worktreePath: dir + "/infra-1",
             branch: "feature/infra"))
-        let git = FakeGit()
-        tracker.reconciler.originCache = Self.cache(git)
-        let prs = [Self.pr("acme/infra", branch: "feature/infra")]
+        return (tracker, id, [pr("acme/infra", branch: "feature/infra")])
+    }
 
-        await Self.poll(tracker, prs: prs)
-        #expect(git.runs == 0, "trial off, and the session has its PR: nothing asks")
-
+    private static func trialOn() throws -> AppConfig {
         var config = AppConfig()
         try ExperimentFlags.startTrial(.threadsChildren, now: Date(), in: &config)
-        await tracker.reconciler.readOrigins(viewerPRs: prs, secondPRs: true)
-        _ = tracker.reconciler.applySecondPROffers(viewerPRs: prs, config: config)
-        #expect(git.runs == 1)
-        #expect(state.prOffers[id]?.map(\.repo) == ["acme/infra"])
+        return config
+    }
+
+    @Test @MainActor func aCloneOnlyTheSecondPRPassAsksForIsReadOnceToo() async throws {
+        let dir = try Self.tempDir()
+        let (tracker, id, prs) = try Self.secondPRTracker(in: dir)
+        let git = FakeGit()
+        tracker.reconciler.originCache = Self.cache(git)
+        await Self.poll(tracker, prs: prs)
+        #expect(git.runs(in: dir + "/infra") == 0, "trial off, and the session has its PR: nothing asks")
+        for _ in 0..<4 { await Self.poll(tracker, prs: prs, config: try Self.trialOn()) }
+        #expect(git.runs(in: dir + "/infra") == 1)
+        #expect(git.runs(in: dir + "/other") == 1)
+        #expect(tracker.appState.prOffers[id]?.map(\.repo) == ["acme/infra"])
+    }
+
+    /// The offer's `since` stays too: a withdrawn and re-made offer has a new one.
+    @Test @MainActor func aSlowGitDoesNotWithdrawAnOpenOffer() async throws {
+        let dir = try Self.tempDir()
+        let (tracker, id, prs) = try Self.secondPRTracker(in: dir)
+        let config = try Self.trialOn()
+        let git = FakeGit()
+        tracker.reconciler.originCache = Self.cache(git)
+        await Self.poll(tracker, prs: prs, config: config)
+        let offered = try #require(tracker.appState.prOffers[id])
+
+        // A cache with no answer yet, behind a git that doesn't return.
+        let gate = Gate()
+        tracker.reconciler.originCache = RepoOriginCache(wait: .milliseconds(100), globalConfigs: []) {
+            await gate.pass()
+            return git.run($0)
+        }
+        await Self.poll(tracker, prs: prs, config: config)
+        #expect(tracker.appState.prOffers[id] == offered)
+        await Self.poll(tracker, prs: [], config: config)
+        #expect(tracker.appState.prOffers.isEmpty, "a PR that is no longer open still ends its offer")
+        await gate.open()
+    }
+
+    /// A session added while git runs has no answer in this read, and isn't
+    /// matched by its repo name instead.
+    @Test @MainActor func aSessionAddedWhileGitRunsIsNotGuessed() async throws {
+        let dir = try Self.tempDir()
+        try Self.clone(dir + "/a", origin: "https://github.com/acme/a.git")
+        try Self.clone(dir + "/fork", origin: "https://github.com/me/fork.git")
+        let gate = Gate()
+        let git = FakeGit()
+        let tracker = Self.tracker(sessions: 1, clones: [dir + "/a"])
+        tracker.reconciler.originCache = RepoOriginCache(wait: .seconds(120), globalConfigs: []) {
+            await gate.pass()
+            return git.run($0)
+        }
+        let poll = Task { await Self.poll(tracker, prs: [Self.pr("acme/upstream", branch: "feature/late")]) }
+        try #require(await gate.wasEntered())
+        let late = Session(name: "late", kind: .work)
+        tracker.appState.sessions.append(late)
+        tracker.appState.worktrees[late.id] = [SessionWorktree(
+            sessionID: late.id, repoName: "acme/upstream", repoPath: dir + "/fork", worktreePath: dir + "/fork-1",
+            branch: "feature/late", isPrimary: true)]
+        await gate.open()
+        await poll.value
+        #expect(tracker.appState.links(for: late.id).isEmpty)
+        #expect(git.runs(in: dir + "/fork") == 1, "the later pass of the same poll reads it")
     }
 
     // MARK: - A slow or hung git
@@ -385,17 +443,18 @@ struct RepoOriginCacheTests {
         #expect(git.runs == 2)
     }
 
-    @Test func clonesNoSessionUsesAreForgotten() async throws {
+    @Test func aCloneNothingAsksAboutIsForgottenAfterTheTTL() async throws {
         let dir = try Self.tempDir()
         let clones = (0..<200).map { dir + "/\($0)" }
         for clone in clones { try Self.clone(clone, origin: "https://github.com/acme/a.git") }
-        let git = FakeGit()
-        let cache = Self.cache(git)
-        _ = await cache.origins(for: Set(clones))
-        #expect(await cache.keptPaths.count == 200)
-        _ = await cache.origins(for: [clones[0]])
-        #expect(await cache.keptPaths == [clones[0]])
-        #expect(git.runs == 200)
+        let long = Self.cache(FakeGit()), short = Self.cache(ttl: .zero, FakeGit())
+        for cache in [long, short] {
+            _ = await cache.origins(for: Set(clones))
+            #expect(await cache.keptPaths.count == 200)
+            _ = await cache.origins(for: [clones[0]])
+        }
+        #expect(await long.keptPaths.count == 200, "one call about fewer clones forgets none")
+        #expect(await short.keptPaths == [clones[0]])
     }
 
     @Test func globalConfigPathsFollowGitsRules() {

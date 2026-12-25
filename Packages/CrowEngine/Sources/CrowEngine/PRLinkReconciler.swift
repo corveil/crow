@@ -47,8 +47,9 @@ public final class PRLinkReconciler {
     /// can put a fake git behind it.
     var originCache = RepoOriginCache()
 
-    /// The answers of the last ``readOrigins(viewerPRs:secondPRs:)``.
-    private var repoOrigins: [String: RepoOriginCache.Origin] = [:]
+    /// The answers of the last ``readOrigins(viewerPRs:secondPRs:)``. nil
+    /// before the first one.
+    private var repoOrigins: [String: RepoOriginCache.Origin]?
 
     // MARK: - Session PR Link Detection (piggyback)
 
@@ -785,18 +786,25 @@ public final class PRLinkReconciler {
 
     /// The repo of `worktree`'s clone, from the last ``readOrigins(viewerPRs:secondPRs:)``.
     /// Falls back to an `org/repo` repo name when the clone has no usable
-    /// `origin`. Empty while git hasn't answered: the session waits for the
-    /// next poll instead of being matched against a guess.
+    /// `origin`. Empty while ``isOriginUnread(_:)``: the session waits for a
+    /// later pass instead of being matched against a guess.
     func resolveRepoInfo(worktree: SessionWorktree) -> RepoInfo {
-        switch repoOrigins[worktree.repoPath] {
+        if isOriginUnread(worktree) { return RepoInfo(slug: "", host: "") }
+        switch repoOrigins?[worktree.repoPath] {
         case .known(let info) where !info.slug.isEmpty: return info
-        case .unread: return RepoInfo(slug: "", host: "")
-        case .known, .some(.none), nil: break
+        case .known, .unread, .some(.none), nil: break
         }
         if worktree.repoName.contains("/") {
             return RepoInfo(slug: worktree.repoName, host: "")
         }
         return RepoInfo(slug: "", host: "")
+    }
+
+    /// Whether the last read has no answer for `worktree`'s clone: git is slow,
+    /// or the session was added while the read ran.
+    func isOriginUnread(_ worktree: SessionWorktree) -> Bool {
+        guard let repoOrigins else { return false }
+        return (repoOrigins[worktree.repoPath] ?? .unread) == .unread
     }
 
     /// Parse what `git remote get-url origin` printed. nil when it printed
