@@ -292,8 +292,14 @@ final class AutoRebaseController {
 
     /// The up-to-date rule per base branch, keyed `"<repo URL>\n<base>"`. A
     /// task, so PRs of one base probed in the same poll share one read. A read
-    /// that found no answer is kept as long as one that did.
-    private var baseUpToDateRules: [String: (read: Task<Bool?, Never>, expiresAt: Date)] = [:]
+    /// that found no answer is kept as long as one that did; one that failed,
+    /// only for ``baseRuleRetryInterval``. Internal for `@testable` tests.
+    var baseUpToDateRules: [String: (read: Task<Bool?, Never>, expiresAt: Date)] = [:]
+
+    /// How long a failed read of the up-to-date rule is kept: about one poll,
+    /// so that poll's PRs share it and the next one asks again. While it
+    /// stands, PRs that are only behind are pushed.
+    nonisolated static let baseRuleRetryInterval: TimeInterval = 60
 
     /// Max consecutive `.failed` auto-rebase attempts per head state before
     /// the watcher gives up until the head commit changes.
@@ -788,6 +794,7 @@ final class AutoRebaseController {
         // URL (#1590). Fetching a fork PR's branch from `origin` can never
         // succeed, and used to burn every retry and end as `autoRebaseStuck`.
         let head = Self.headRemote(for: pr)
+        var knownBehind = false
         switch await owner.gitManager.behindBase(
             worktreePath: primary.worktreePath,
             branch: primary.branch,
@@ -809,6 +816,7 @@ final class AutoRebaseController {
             CrowLog.automation(
                 "auto-rebase: #\(pr.number) behind-check inconclusive, attempting anyway: \(msg)")
         case .behind(let count):
+            knownBehind = true
             CrowLog.automation(
                 "auto-rebase: #\(pr.number) behind base by \(count) "
                 + "(github: \(pr.mergeStateStatus)/\(pr.mergeable))")
@@ -867,7 +875,10 @@ final class AutoRebaseController {
         }
 
         // After the modernize check, so an old full-stop PR still goes to it.
-        if await holdIfOnlyBehind(
+        // Only when git answered: after a failed fetch nothing says the PR is
+        // merely behind, and a hold would hide the failure from the retry
+        // count and "Rebase stuck" (PR #2000 review).
+        if knownBehind, await holdIfOnlyBehind(
             headKey: headKey, session: session, pr: pr, backend: backend,
             worktreePath: primary.worktreePath, branch: primary.branch, head: head) { return }
 
@@ -948,7 +959,7 @@ final class AutoRebaseController {
         let key = "\(repoURL.lowercased())\n\(pr.baseRefName)"
         let now = Date()
         if let known = baseUpToDateRules[key], now < known.expiresAt { return await known.read.value }
-        let read = Task<Bool?, Never> {
+        let read = Task<Bool?, Never> { [weak self] in
             do {
                 if let required = try await backend.baseRequiresUpToDateBranch(
                     prURL: pr.url, baseBranch: pr.baseRefName) { return required }
@@ -956,6 +967,7 @@ final class AutoRebaseController {
                     "auto-rebase: can't tell whether \(repoURL) \(pr.baseRefName) requires up-to-date "
                     + "branches; updating its PRs that are behind")
             } catch {
+                self?.baseUpToDateRules[key]?.expiresAt = Date().addingTimeInterval(Self.baseRuleRetryInterval)
                 CrowLog.automation(
                     "auto-rebase: couldn't read whether \(repoURL) \(pr.baseRefName) requires up-to-date "
                     + "branches; updating its PRs that are behind: \(error.localizedDescription.prefix(200))")

@@ -67,6 +67,20 @@ struct AutoRebaseBehindOnlyTests {
             }.value
         }
 
+        /// `main` gains a commit that conflicts with the PR, from another
+        /// clone, and then the worktree can no longer fetch.
+        func makeOriginUnreachable(afterConflictingWith file: String) async {
+            let (root, origin, work) = (root, origin, work)
+            await Task.detached {
+                typealias T = AutoRebaseBehindOnlyTests
+                let other = (root as NSString).appendingPathComponent("other")
+                T.git(["clone", origin, other])
+                T.commit(file, "conflicting", in: other, at: Date())
+                T.git(["push", "origin", "main"], in: other)
+                T.git(["remote", "set-url", "origin", (root as NSString).appendingPathComponent("gone.git")], in: work)
+            }.value
+        }
+
         /// A new commit on the PR branch, pushed.
         func pushToFeature() async {
             let work = work
@@ -278,6 +292,24 @@ struct AutoRebaseBehindOnlyTests {
         }
     }
 
+    /// PR #2000 review: when the fetch fails, nothing says the PR is only
+    /// behind. The failure must reach the retry count and the chip, as before,
+    /// not be logged as a PR left alone. `main` conflicts here, which refs
+    /// this attempt couldn't refresh would not show.
+    @Test(arguments: ["UNKNOWN", "MERGEABLE"])
+    func aFailedFetchIsAFailureNotAHold(mergeable: String) async throws {
+        try await Self.withRepo { repo in
+            await repo.makeOriginUnreachable(afterConflictingWith: "feature.txt")
+            let h = Harness(repo: repo, autonomy: .stop)
+            for attempt in 1...AutoRebaseController.maxAutoRebaseFailureRetries {
+                try await h.poll(repo, mergeable: mergeable, status: "UNKNOWN")
+                #expect(h.hold == nil)
+                #expect(h.tracker.autoRebaseFailureCounts.values.first == attempt)
+            }
+            #expect(h.state.autoRebaseState[h.sessionID]?.reason == "rebase-failed")
+        }
+    }
+
     // MARK: - The base's setting
 
     @Test func aBehindOnlyPRIsLeftAloneWhenTheBaseDoesNotRequireUpToDate() async throws {
@@ -302,6 +334,10 @@ struct AutoRebaseBehindOnlyTests {
             #expect(await repo.head() != head)
             #expect(h.hold == nil)
             #expect(h.gh.ruleReads == 1)
+            // An answer is kept for the re-check interval, a failure for about
+            // one poll.
+            let kept = try #require(h.tracker.autoRebase.baseUpToDateRules.values.first).expiresAt.timeIntervalSinceNow
+            #expect(rule == .failing ? kept <= AutoRebaseController.baseRuleRetryInterval : kept > 300)
         }
     }
 

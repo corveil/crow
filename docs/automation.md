@@ -186,6 +186,8 @@ What doesn't change:
   agent. When GitHub hasn't worked out whether there is one (`UNKNOWN`, common just after a
   merge, and always on GitLab), Crow asks git with `git merge-tree`. If git can't say either
   (it needs 2.38), the PR is updated as before and the log says `conflict-check inconclusive`.
+- **A failed `git fetch` is still a failure.** Crow leaves a PR alone only once git has said it
+  is behind. Otherwise the attempt runs, retries and can raise **Rebase Stuck**, as before.
 - **A PR set to merge is updated as before**: a full-send session's, or one with
   `crow:merge`. A full-stop session's PR waits even with the label, which Crow takes off.
 - **An old PR still goes to [`/crow-modernize`](#old-prs-go-to-crow-modernize-crow1811)**,
@@ -195,7 +197,8 @@ What doesn't change:
 "Requires up-to-date branches" is GitHub's setting of that name, in a ruleset or in classic
 branch protection, read at most every 15 minutes per base branch. GitHub also reports `BEHIND`
 only when it is on. If Crow can't read it (classic protection is visible only to
-administrators, and GitLab isn't asked), PRs are updated as before, and the log says so.
+administrators, and GitLab isn't asked), PRs are updated as before, and the log says so. A read
+that failed is tried again after a minute.
 
 A PR left alone gets no chip and no notification. Crow looks at it again on the next poll
 after GitHub reports a conflict or its session's mode or label changes, and otherwise every 15
