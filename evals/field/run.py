@@ -539,9 +539,23 @@ class Result:
 
 
 # ── cases and runs ───────────────────────────────────────────────────────────
+TOP_ONLY = {"breaks", "harmless", "expected_failure", "group", "reproduced", "seen", "strict", "start", "slug", "prompt", "did", "notice", "timeout", "commits", "main_commits"}
+
+
+def misplaced(v, path=()):
+    """The case's own keys found inside a table. A key written after a [table] header
+    belongs to that table: the runner skips it, and a fake can show it to the agent."""
+    for k, x in v.items() if isinstance(v, dict) else enumerate(v) if isinstance(v, list) else ():
+        if path and k in TOP_ONLY:
+            yield ".".join(map(str, (*path, k)))
+        yield from misplaced(x, (*path, k))
+
+
 def load(name, cases=CASES):
     d = cases / name
     c = tomllib.loads((d / "case.toml").read_text())
+    if lost := list(misplaced(c)):
+        sys.exit(f"{name}/case.toml: move {', '.join(lost)} above the first [table] header")
     c.update(name=name, dir=d)
     c.setdefault("start", "work")
     n = c.get("ticket", {}).get("number", 42)
@@ -655,7 +669,7 @@ def pick(asked):
     names = sorted(p.parent.name for p in CASES.glob("*/case.toml"))
     out = []
     for x in asked or names:
-        found = [x] if x in names else [n for n in names if load(n).get("group") == x]
+        found = [x] if x in names and load(x) else [n for n in names if load(n).get("group") == x]
         if not found:
             sys.exit(f"no case or group called {x}: see evals/field/run.py list")
         out += [n for n in found if n not in out]

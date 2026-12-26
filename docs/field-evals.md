@@ -77,7 +77,7 @@ Only `case.toml` and `check.py` are required. `start` says what the agent is giv
 
 Things can happen while the agent works. `after = "commit"` or `"push"` on a review or comment shows it only from then on, `mergeAfter` on the PR merges it, and `afterPush` on a check gives its result for a new commit.
 
-Six optional keys:
+Six optional keys. Like every key of the case itself, they go above the first `[table]` header; the runner refuses a case with one below it, where a fake could show it to the agent:
 
 - `group` names a set of cases, which `run` takes in place of a case name.
 - `autonomy = "send"` or `"stop"` gives the session a merge mode: it has been told the real text, and the fake `crow` refuses what crowd would.
