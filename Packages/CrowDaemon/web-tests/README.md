@@ -861,6 +861,14 @@ It also reads the stylesheets: every endless animation must be fully visible at
 0%, its resting frame, and none may use `animation-play-state`. jsdom has no Web
 Animations, so those are fakes: after changing `motion.js`, check a real browser.
 
+## `run-tests.test.js` — the runner itself
+
+Runs the real `run-tests.js` from a temp folder of tiny tests. Coverage: a test
+that exits 1, throws or is killed fails the run and is named in the summary;
+its whole output (stderr too) comes after the passing lines; one line per
+passing file; running only named files; an unknown name or a bad
+`CROW_WEB_TEST_JOBS` exits 2; and with no bundle it says so and still runs.
+
 ## Run
 
 Tests must not evaluate a single concern file in isolation: `load-client.js`
@@ -869,17 +877,33 @@ so `let`/`const` bindings stay shared, matching the browser.
 
 ```sh
 cd Packages/CrowDaemon/web-tests
-npm ci          # once — installs jsdom at the locked version (dev-only, not shipped)
-npm test
+npm ci                          # once, and again when package-lock.json changes
+npm test                        # every *.test.js in this folder
+npm test board epics            # only board.test.js and epics.test.js
+CROW_WEB_TEST_JOBS=1 npm test   # one file at a time (default: half the CPUs)
+node board.test.js              # one file, with its output as it runs
 ```
 
-Exit code is non-zero if any assertion fails.
+`run-tests.js` runs each file in its own node process, several at once. It
+prints one line per passing file, then the full output of each failing file,
+then a summary. The exit code is non-zero if any file fails.
+
+**Adding a test:** create `<name>.test.js` here; there is no list to add it to.
+Files run at the same time, so a test must not use a fixed port or a fixed temp
+file name, or depend on how fast it runs.
+
+**The jsdom bundle.** `require('jsdom')` opens about 690 files, which is very
+slow on a Mac whose security software checks each one. So the runner first
+bundles jsdom into one file with esbuild (`jsdom-bundle.js`), in
+`node_modules/.cache/crow-jsdom/`, and points each test's `require('jsdom')` at
+it. It is rebuilt when `package-lock.json` or the installed packages change. If
+it can't be built, the runner says so and the tests use jsdom as installed.
 
 `package-lock.json` **is** committed (and `npm ci` used in CI) because this suite
 now gates every PR — with it ignored, a `jsdom` patch release could turn an
 unrelated PR red.
 
-CI runs `npm run test:ci`, which is the same file list as `npm test`.
+CI runs `npm run test:ci`, which is the same as `npm test`.
 
 > This is a Node-based harness kept separate from the Swift `swift test` suite;
 > `node_modules/` here is git-ignored and not part of the app bundle.
