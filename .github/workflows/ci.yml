@@ -60,6 +60,11 @@ jobs:
           key: swiftpm-deps-v2-Linux-${{ hashFiles('Package.swift', 'Packages/*/Package.swift') }}
           restore-keys: swiftpm-deps-v2-Linux-
 
+      # Before the packages: their results mean nothing if a shared build folder
+      # lets one package's run stand in for another's.
+      - name: swift-pkg.sh builds the package it is given
+        run: bash scripts/swift-pkg_real_test.sh
+
       # Explicit allow-list of packages that compile on Linux. A new package
       # must be added here consciously; do NOT loop over Packages/*/ — that
       # would pull in CrowTelemetry (Network.framework) or the root AppKit GUI.
@@ -102,9 +107,10 @@ jobs:
         # Same build folder and coverage flag as the step above, so the modules
         # it compiled are reused. Plain `swift`, not swift-pkg.sh: a filtered run
         # must not add a CrowTerminal row to the coverage summary. These
-        # binaries are only linked here, never run or shipped.
+        # binaries are only linked here, never run or shipped. Without manifest
+        # caching, for the reason swift-pkg.sh gives.
         run: |
-          SHARED=(--enable-code-coverage --scratch-path .build/packages)
+          SHARED=(--enable-code-coverage --scratch-path .build/packages --disable-build-manifest-caching)
           swift build "${SHARED[@]}" --package-path Packages/CrowTerminal
           swift test --no-parallel "${SHARED[@]}" --package-path Packages/CrowTerminal --filter SmartDetect
           swift build "${SHARED[@]}" --product crowd

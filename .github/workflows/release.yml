@@ -22,6 +22,7 @@ jobs:
       - name: Run tests
         run: |
           bash scripts/generate-build-info.sh
+          bash scripts/swift-pkg_real_test.sh
           for pkg in Packages/*/; do
             if [ -d "$pkg/Tests" ]; then
               echo "==> Testing $(basename "$pkg")..."

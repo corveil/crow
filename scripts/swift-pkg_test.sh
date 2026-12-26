@@ -43,7 +43,7 @@ run() { # run ARGS... -> sets rc and log
   bash "$TREE/scripts/swift-pkg.sh" "$@" >/dev/null 2>&1 || rc=$?
   log="$(head -1 "$FAKE_LOG")"
 }
-COMMON="--package-path $TREE/Packages/CrowCore --scratch-path $TREE/.build/packages"
+COMMON="--package-path $TREE/Packages/CrowCore --scratch-path $TREE/.build/packages --disable-build-manifest-caching"
 STAGED="$TREE/Packages/CrowCore/.build/shared/debug/codecov/CrowCore.json"
 
 run test CrowCore --filter Foo

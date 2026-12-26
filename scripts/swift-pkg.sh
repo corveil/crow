@@ -50,7 +50,16 @@ if [ ! -f "$ROOT/Packages/$PKG/Package.swift" ]; then
   exit 2
 fi
 
-COMMON=(--package-path "$ROOT/Packages/$PKG" --scratch-path "$ROOT/.build/packages")
+# --disable-build-manifest-caching makes SwiftPM plan every run afresh. It keeps
+# its plan in the build folder, and its native build system (the default before
+# Swift 6.4) would otherwise reuse the last package's plan for this one: compile
+# nothing, run the other package's tests and exit 0. swift-pkg_real_test.sh
+# covers that.
+COMMON=(
+  --package-path "$ROOT/Packages/$PKG"
+  --scratch-path "$ROOT/.build/packages"
+  --disable-build-manifest-caching
+)
 
 COVERAGE=0
 for arg in "$@"; do

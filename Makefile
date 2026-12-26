@@ -151,6 +151,8 @@ uninstall:
 	@echo "Removed crow + crowd symlinks from $(BINDIR)"
 
 test:
+	@echo "==> swift-pkg.sh builds the package it is given..."
+	@bash scripts/swift-pkg_real_test.sh
 	@for pkg in Packages/*/; do \
 		if [ -d "$$pkg/Tests" ]; then \
 			echo "==> Testing $$(basename $$pkg)..."; \
