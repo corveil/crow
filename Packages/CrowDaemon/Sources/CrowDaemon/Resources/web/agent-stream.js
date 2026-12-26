@@ -45,10 +45,10 @@
 
 // session id → stream
 const agentStreams = new Map();
-// Waits between retries of a failed subscribe; the last one repeats.
 // How much of items the first page of a session, or of a subagent's thread,
-// asks for: a phone's first few screens, in about a second at 50 KB/s.
+// asks for: a phone's first few screens, in under two seconds at 50 KB/s.
 const AGENT_FIRST_PAGE_BYTES = 64 * 1024;
+// Waits between retries of a failed subscribe; the last one repeats.
 const AGENT_STREAM_RETRY_MS = [1000, 2000, 4000, 8000, 16000, 30000];
 
 function subscribeAgentEvents(sessionId, handlers) {

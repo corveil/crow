@@ -108,6 +108,8 @@ function newAgentViewState(sessionId) {
     // Set when a page went in above what is on screen: the next render
     // keeps the reader where they were.
     anchorTop: false,
+    // The items then held only from beside a page: no place to measure from.
+    anchorBeside: new Set(),
     // turn_id → { status, started_at, ended_at, duration_ms, failure, imported,
     // cause }
     turns: new Map(),
@@ -843,16 +845,16 @@ function agentScrollAnchor(view, log, prefix) {
   const viewTop = log.getBoundingClientRect().top;
   for (let i = from; i < kids.length; i++) {
     const rect = kids[i].getBoundingClientRect();
-    if (rect.bottom > viewTop && !agentRowCarried(view, kids[i])) { at.node = kids[i]; at.top = rect.top; break; }
+    if (rect.bottom > viewTop && !agentRowDrawsAny(kids[i], view.anchorBeside)) { at.node = kids[i]; at.top = rect.top; break; }
   }
   return at;
 }
 
-// Whether a row draws an item held only from beside a page.
-function agentRowCarried(view, node) {
-  if (!view.carried.size) return false;
-  if (view.carried.has(node.dataset.itemId)) return true;
-  for (const n of node.querySelectorAll('[data-item-id]')) if (view.carried.has(n.dataset.itemId)) return true;
+// Whether a row draws one of the items `ids`.
+function agentRowDrawsAny(node, ids) {
+  if (!ids.size) return false;
+  if (ids.has(node.dataset.itemId)) return true;
+  for (const n of node.querySelectorAll('[data-item-id]')) if (ids.has(n.dataset.itemId)) return true;
   return false;
 }
 

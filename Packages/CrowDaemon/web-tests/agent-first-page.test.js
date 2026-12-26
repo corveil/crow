@@ -352,7 +352,16 @@ function fill(c, from, to, kb) {
     check('the row under it is the page\'s', !!row && row.dataset.itemId !== 'long');
     await T.scrollTo(0);
     eq('and doesn\'t move as a page goes in between', [...T.log.children].indexOf(row) * ROW - T.log.scrollTop, 2 * ROW);
-    for (let i = 0; i < 60 && !T.log.querySelector('.agent-history.start'); i++) await T.scrollTo(0);
+    // Nor when the page brings the call itself, with what lies around it.
+    let moved = 0;
+    for (let i = 0; i < 60 && !T.log.querySelector('.agent-history.start'); i++) {
+      T.log.scrollTop = 0;
+      const under = [...T.log.children].find((n) => (n.dataset.itemId || '').startsWith('a'));
+      const y = [...T.log.children].indexOf(under) * ROW;
+      await T.scrollTo(0);
+      if ([...T.log.children].indexOf(under) * ROW - T.log.scrollTop !== y) moved += 1;
+    }
+    eq('nor as the later ones do', moved, 0);
     const ids = T.ids().filter((id) => id !== 'long');
     eq('the pages between go in around it, once each', ids, replies(1, 100).concat(replies(1001, 1040)));
     eq('and it sits at its ordinal', T.ids().indexOf('long'), 100);

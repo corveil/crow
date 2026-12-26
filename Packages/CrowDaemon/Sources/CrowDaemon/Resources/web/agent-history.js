@@ -11,12 +11,12 @@
 //   - The main thread pages back when it is scrolled to within a screen of
 //     its top and its last page said `has_more_before`. The rows go in above
 //     what is on screen without moving it (agent-view.js keeps the scroll).
+//     The same rule fills a window taller than the first page, one page
+//     after another, without a scroll.
 //   - A subagent's thread (`thread_id` = its task call's item id) fetches its
 //     newest page when it opens, then pages back the same way. A thread none
 //     of whose items are loaded waits for that page before the view decides
 //     the session doesn't have it.
-//     The same rule fills a window taller than the first page, one page
-//     after another, without a scroll.
 //   - Older pages start as small as the first and follow the link
 //     (`agentPageTook`): each that comes quickly doubles the next, up to a
 //     full page, so scrolling through a long session costs few round trips;
@@ -278,6 +278,8 @@ async function agentLoadPage(view, thread, kind) {
   view.paging = null;
   pager.loading = false;
   if (kind === 'older') agentPageTook(view, failure ? null : performance.now() - askedAt);
+  // What the log shows from beside a page, before this one may bring it.
+  view.anchorBeside = new Set(view.carried);
   if (failure) pager.error = failure;
   else agentTakePage(view, thread, page || {}, kind);
   view.anchorTop = true;
