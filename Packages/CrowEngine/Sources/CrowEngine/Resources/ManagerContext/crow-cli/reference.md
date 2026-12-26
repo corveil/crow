@@ -691,7 +691,7 @@ crow automation set [--remote-control-enabled true|false]
                     [--attribution-model true|false]                    → model in `crow attribution` footers (default true)
                     [--auto-create-watcher-enabled true|false]
                     [--auto-merge-watcher-enabled true|false]
-                    [--review-in-progress-label true|false]            → crow:reviewing while a review runs
+                    [--review-in-progress-label true|false]            → crow/reviewing status while a review runs
                     [--respond-to-changes-requested true|false]
                     [--respond-to-failed-checks true|false]
                     [--auto-re-request-review true|false]

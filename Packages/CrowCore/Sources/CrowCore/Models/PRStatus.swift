@@ -56,8 +56,9 @@ public struct PRStatus: Codable, Sendable, Equatable {
     /// (ADR 0082, CROW-3716). `false` on every repo that doesn't run the
     /// convention, and on providers/paths that don't fetch checks.
     public var usesCIGate: Bool
-    /// Login of whoever last added `crow:reviewing`, when that label is on the
-    /// PR (CROW-1310). Nil when nobody's Crow has marked the PR in review.
+    /// Whose Crow is reviewing the PR (CROW-1310), from the head's
+    /// `crow/reviewing` status or, from an older build, the `crow:reviewing`
+    /// label. Nil when nobody's is.
     public var reviewingBy: String?
     /// The head's `crow/review` self-review status (CROW-1767). `.missing`
     /// on every PR no self-review has run on, and on paths that don't fetch

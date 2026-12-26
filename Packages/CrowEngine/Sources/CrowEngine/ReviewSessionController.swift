@@ -231,12 +231,12 @@ final class ReviewSessionController {
                 // to `existingReviewSession`, which is what lets the create
                 // below proceed.
                 //
-                // Keep `crow:reviewing` across the handoff (CROW-1310). The
-                // new round starts in this same call; removing the label here
-                // would flash it off, and a poll during the clone would sweep
+                // Keep `crow/reviewing` across the handoff (CROW-1310). The
+                // new round starts in this same call; ending the status here
+                // would flash it off, and a poll during the clone would end
                 // it because the old session is already gone.
                 Self.logKickoff("reReview", "\(prURL) retiring \(staleID)")
-                self.owner.completeSession(id: staleID, keepReviewingLabel: true)
+                self.owner.completeSession(id: staleID, keepReviewingStatus: true)
             }
         }
 
@@ -250,8 +250,8 @@ final class ReviewSessionController {
             Self.logKickoff("growthNote", "\(prURL) round \(round): \(roundArguments.rendered)")
         }
 
-        // Held until the new session exists and the label add has been
-        // attempted, so the stale sweep doesn't see a gap (CROW-1310).
+        // Held until the new session exists and the status has been
+        // attempted, so the board poll doesn't see a gap (CROW-1310).
         ReviewingLabelService.hold(prURL)
         defer { ReviewingLabelService.release(prURL) }
 
@@ -394,14 +394,11 @@ final class ReviewSessionController {
             let prompt = prep.initialPrompt
             Task { @MainActor [weak self] in await self?.launchSDKReview(sessionID: id, prompt: prompt) }
         }
-        // The daemon labels the PR. The review clone runs untrusted code, so
-        // it is never handed this write. A missing label permission is logged
+        // The daemon marks the PR. The review clone runs untrusted code, so
+        // it is never handed this write. A missing permission is logged
         // inside the service and does not fail the session we just created.
-        await ReviewingLabelService.addOnReviewStart(
-            prURL: prURL,
-            repo: repoSlug,
-            backend: providerManager?.codeBackend(for: .github)
-        )
+        await ReviewingLabelService.markStarted(
+            prURL: prURL, backend: providerManager?.codeBackend(for: .github))
         return .success(session.id)
     }
 

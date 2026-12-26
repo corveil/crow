@@ -134,7 +134,10 @@ extension GitHubCodeBackend {
     /// Neither half selects `timelineItems`: label events on every row were
     /// the slowest part of the searches and feed only the `crow:reviewing`
     /// actor. `reviewingLabelEventsQuery` fetches them for the rows that carry
-    /// the label, which is what the `id` on every node is for.
+    /// the label, which is what the `id` on every node is for. The status that
+    /// replaced the label (crow#1975) is a direct lookup on the head commit, so
+    /// every open row selects it inline. It isn't read from the rollup, whose
+    /// page of contexts can be full without it.
     static let monitoredViewerPRsQuery = """
     query {
       viewerPRs: viewer {
@@ -155,6 +158,7 @@ extension GitHubCodeBackend {
                 }
               }
             }
+            head: \(reviewingStatusSelection)
             latestReviews(first: 20) { nodes { author { __typename login } state submittedAt commit { oid } } }
             reviewRequests(first: 20) {
               totalCount
@@ -190,6 +194,7 @@ extension GitHubCodeBackend {
             repository { nameWithOwner }
             labels(first: 20) { nodes { name color } }
             reviews(last: 20) { nodes { author { login } submittedAt state commit { oid } } }
+            head: \(reviewingStatusSelection)
           }
         }
       }
@@ -202,6 +207,7 @@ extension GitHubCodeBackend {
             repository { nameWithOwner }
             labels(first: 20) { nodes { name color } }
             reviews(last: 20) { nodes { author { login } submittedAt state commit { oid } } }
+            head: \(reviewingStatusSelection)
           }
         }
       }
@@ -223,8 +229,10 @@ extension GitHubCodeBackend {
     """
 
     /// Label events for just the monitored rows that carry `crow:reviewing`,
-    /// by node id. Same `last: 30` window as `reviewingLabelActorQuery`.
-    /// `nodes(ids:)` takes at most 100 ids.
+    /// by node id. `last: 30` is the recent window: the decision takes the
+    /// newest matching event, so an add that fell out of it matters only when
+    /// thirty other labels were applied after it. `nodes(ids:)` takes at most
+    /// 100 ids.
     static let reviewingLabelEventsQuery = """
     query($ids: [ID!]!) {
       nodes(ids: $ids) {
@@ -490,6 +498,7 @@ extension GitHubCodeBackend {
         latestContexts: [[String: Any]],
         fetchedCount: Int
     ) -> String {
+        if onlySaysReviewing(latestContexts) { return "" }
         guard rollupState == "FAILURE" || rollupState == "ERROR",
               !latestContexts.isEmpty,
               fetchedCount < rollupContextsPageSize else { return rollupState }
@@ -505,6 +514,14 @@ extension GitHubCodeBackend {
             return false                                      // unknown shape: don't guess
         }
         return allPassed ? "SUCCESS" : rollupState
+    }
+
+    /// Nothing has reported on the head but Crow's own "a review is running"
+    /// (crow#1975). That status is always `success`, so it alone turns the
+    /// rollup `SUCCESS`, and the merge gate would read a head no CI has touched
+    /// as passing. Shared with crowd's CI queue.
+    public static func onlySaysReviewing(_ contexts: [[String: Any]]) -> Bool {
+        !contexts.isEmpty && contexts.allSatisfy { ($0["context"] as? String) == ReviewingLabel.statusContext }
     }
 
     /// The commit each APPROVED node of a `latestReviews` connection was
@@ -611,7 +628,8 @@ extension GitHubCodeBackend {
         let selfReviewState = SelfReviewState.from(statusState: selfReviewNode?["state"] as? String)
         let selfReviewAt = IssueDate.parse(selfReviewNode?["createdAt"] as? String)
         let ciContextNodes = contextNodes.filter {
-            ($0["context"] as? String) != ReviewBodyPost.selfReviewContext
+            let context = $0["context"] as? String
+            return context != ReviewBodyPost.selfReviewContext && context != ReviewingLabel.statusContext
         }
         let failedCheckNames: [String] = ciContextNodes.compactMap { ctx in
             if let conclusion = ctx["conclusion"] as? String, conclusion == "FAILURE" {
@@ -792,6 +810,7 @@ extension GitHubCodeBackend {
             anyCheckPending: anyCheckPending,
             hasNonGateTerminalNonSuccess: hasNonGateTerminalNonSuccess,
             reviewingBy: reviewingBy(from: node, labels: labels),
+            reviewingStatus: runningReview(onHeadOf: node),
             isCrossRepository: isCrossRepository,
             headRepoNameWithOwner: headRepoNameWithOwner,
             headRepoURL: headRepoURL,
@@ -901,6 +920,7 @@ extension GitHubCodeBackend {
                     }
                 }
             }
+            let running = runningReview(onHeadOf: node)
             requests.append(ReviewRequest(
                 id: "github:\(repoName)#\(number)",
                 prNumber: number,
@@ -918,7 +938,8 @@ extension GitHubCodeBackend {
                 viewerLastReviewedAt: viewerLastReviewedAt,
                 viewerLastReviewState: viewerLastReviewState,
                 viewerLastReviewedHeadSha: viewerLastReviewedHeadSha,
-                reviewingBy: reviewingBy(from: node, labels: labels),
+                reviewingBy: running?.reviewer(of: url) ?? reviewingBy(from: node, labels: labels),
+                reviewingStatus: running,
                 state: prState,
                 completedAt: completedAt
             ))
@@ -1037,41 +1058,56 @@ extension GitHubCodeBackend {
         return matches
     }
 
-    // MARK: - crow:reviewing (CROW-1310)
+    // MARK: - A review is running (CROW-1310, crow#1975)
 
-    /// Latest `LabeledEvent`s for the in-progress label. `last: 30` is the
-    /// recent window; the decision takes the newest matching event, so an
-    /// older add that fell out of the window only matters when thirty other
-    /// labels were applied after it.
-    static let reviewingLabelActorQuery = """
+    /// The head commit's `crow/reviewing` status, as a selection on a
+    /// `PullRequest`'s own `commits` field.
+    static let reviewingStatusSelection = """
+    commits(last: 1) { nodes { commit { oid status { context(name: "\(ReviewingLabel.statusContext)") { context description targetUrl creator { login } } } } } }
+    """
+
+    static let reviewingStatusQuery = """
     query($owner: String!, $name: String!, $number: Int!) {
-      viewer { login }
       repository(owner: $owner, name: $name) {
-        pullRequest(number: $number) {
-          labels(first: 20) { nodes { name } }
-          timelineItems(last: 30, itemTypes: [LABELED_EVENT]) {
-            nodes {
-              ... on LabeledEvent {
-                createdAt
-                actor { login }
-                label { name }
-              }
-            }
-          }
-        }
+        pullRequest(number: $number) { head: \(reviewingStatusSelection) }
       }
     }
     """
+
+    /// The head commit under `reviewingStatusSelection`'s `head` alias.
+    private static func headCommit(_ node: [String: Any]) -> [String: Any]? {
+        LenientJSON.nodes(node, "head").last?["commit"] as? [String: Any]
+    }
+
+    /// The review that commit's status says is running.
+    private static func runningReview(onHeadOf node: [String: Any]) -> ReviewingLabel.Running? {
+        let status = (headCommit(node)?["status"] as? [String: Any])?["context"] as? [String: Any]
+        return ReviewingLabel.Running(
+            context: status?["context"] as? String,
+            description: status?["description"] as? String,
+            creator: (status?["creator"] as? [String: Any])?["login"] as? String,
+            link: status?["targetUrl"] as? String)
+    }
+
+    static func parseReviewingStatus(_ output: String) throws -> ReviewingStatus {
+        guard let dataObj = decodeStrictGraphQLData(output),
+              let pr = (dataObj["repository"] as? [String: Any])?["pullRequest"] as? [String: Any],
+              let sha = headCommit(pr)?["oid"] as? String else {
+            throw ProviderError.commandFailed("reviewingStatus: no head commit in the GraphQL response")
+        }
+        return ReviewingStatus(headSHA: sha, running: runningReview(onHeadOf: pr))
+    }
 
     static let openReviewingLabelsSearch = #"label:"crow:reviewing" is:open"#
 
     static let openReviewingLabelsQuery = """
     query($q: String!) {
       viewer { login }
-      search(type: ISSUE, query: $q, first: 30) {
+      search(type: ISSUE, query: $q, first: 100) {
         nodes {
           ... on PullRequest {
             url
+            labels(first: 50) { nodes { name } }
             timelineItems(last: 30, itemTypes: [LABELED_EVENT]) {
               nodes {
                 ... on LabeledEvent {
@@ -1109,27 +1145,6 @@ extension GitHubCodeBackend {
         }
     }
 
-    static func parseReviewingLabelActor(_ output: String) throws -> ReviewingLabelActor {
-        guard let data = output.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let dataObj = json["data"] as? [String: Any] else {
-            throw ProviderError.commandFailed("reviewingLabelActor: failed to parse GraphQL response")
-        }
-        let viewer = (dataObj["viewer"] as? [String: Any])?["login"] as? String ?? ""
-        guard let pr = (dataObj["repository"] as? [String: Any])?["pullRequest"] as? [String: Any] else {
-            throw ProviderError.commandFailed("reviewingLabelActor: pull request not in response")
-        }
-        let labels = LenientJSON.nodes(pr, "labels").compactMap { $0["name"] as? String }
-        let present = labels.contains {
-            $0.caseInsensitiveCompare(ReviewingLabel.name) == .orderedSame
-        }
-        return ReviewingLabelActor(
-            labelPresent: present,
-            latestActor: ReviewingLabel.latestActor(in: labeledEvents(from: pr)),
-            viewerLogin: viewer
-        )
-    }
-
     static func parseOpenReviewingLabels(_ output: String) throws -> ReviewingLabelListing {
         guard let data = output.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -1141,7 +1156,9 @@ extension GitHubCodeBackend {
             guard let url = node["url"] as? String, !url.isEmpty else { return nil }
             return ReviewingLabel.Candidate(
                 url: url,
-                latestActor: ReviewingLabel.latestActor(in: labeledEvents(from: node))
+                latestActor: ReviewingLabel.latestActor(in: labeledEvents(from: node)),
+                hasFullSuiteLabel: CIGateConvention.hasFullSuiteLabel(
+                    LenientJSON.nodes(node, "labels").compactMap { ($0["name"] as? String).map { LabelInfo(name: $0) } })
             )
         }
         return ReviewingLabelListing(viewerLogin: viewer, candidates: candidates)

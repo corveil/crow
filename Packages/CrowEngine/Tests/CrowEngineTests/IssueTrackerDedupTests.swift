@@ -34,7 +34,8 @@ struct IssueTrackerDedupTests {
         ciGatePresent: Bool = false,
         anyCheckPending: Bool = false,
         hasNonGateTerminalNonSuccess: Bool = false,
-        reviewingBy: String? = nil
+        reviewingBy: String? = nil,
+        reviewingStatus: ReviewingLabel.Running? = nil
     ) -> IssueTracker.ViewerPR {
         IssueTracker.ViewerPR(
             number: number,
@@ -63,7 +64,8 @@ struct IssueTrackerDedupTests {
             ciGatePresent: ciGatePresent,
             anyCheckPending: anyCheckPending,
             hasNonGateTerminalNonSuccess: hasNonGateTerminalNonSuccess,
-            reviewingBy: reviewingBy
+            reviewingBy: reviewingBy,
+            reviewingStatus: reviewingStatus
         )
     }
 
@@ -383,5 +385,12 @@ struct IssueTrackerDedupTests {
         let leftover = makeViewerPR(url: url, state: "OPEN", reviewingBy: "ada")
         #expect(IssueTracker.mergePRRecords(leftover, stale).reviewingBy == nil)
         #expect(IssueTracker.withLabels(labeled, labels: []).reviewingBy == nil)
+
+        // The status that replaced the label needs none (crow#1975).
+        let running = ReviewingLabel.Running(reviewer: "ada", prURL: url, machine: "m1")
+        let status = makeViewerPR(url: url, state: "OPEN", reviewingStatus: running)
+        #expect(IssueTracker.mergePRRecords(status, stale).reviewingStatus == running)
+        #expect(IssueTracker.mergePRRecords(stale, status).reviewingStatus == running)
+        #expect(IssueTracker.withLabels(status, labels: []).reviewingStatus == running)
     }
 }

@@ -71,11 +71,11 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// disabled, labels are left alone so a later opt-in can still pick
     /// up previously-labeled issues. `crow:auto` wins when both are present.
     public var autoCreateWatcherEnabled: Bool
-    /// When true, the daemon adds `crow:reviewing` to a PR when a Crow review
-    /// session starts and removes it when that review ends (CROW-1310).
-    /// Opt-in: defaults to false. A reviewer without permission to label the
-    /// repo gets no label; the review still starts. Identity is the latest
-    /// `LabeledEvent` actor, not a per-user label.
+    /// When true, the daemon says on GitHub that a Crow review of a PR is
+    /// running, with a `crow/reviewing` commit status on its head (CROW-1310).
+    /// Opt-in: defaults to false. A reviewer without write access to the repo
+    /// posts none; the review still starts. The name is from when the signal
+    /// was a label (crow#1975).
     public var reviewInProgressLabelEnabled: Bool
     /// Auto kick-off for the backlog brief (#1608): whether a brief round may
     /// label `crow:auto` on tickets that pass its litmus, and how many in any

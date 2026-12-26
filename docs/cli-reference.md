@@ -2105,7 +2105,7 @@ crow automation set --manager-auto-permission-mode false && crow restart-manager
 | `--attribution-model`           | `true`  | Name the model in Crow footers printed by [`crow attribution`](#crow-attribution) |
 | `--auto-create-watcher-enabled` | `false` | Auto-launch a workspace for issues assigned to you labeled `crow:auto` or `crow:explore` |
 | `--auto-merge-watcher-enabled`  | `false` | Auto-merge Crow-authored PRs labeled `crow:merge`                         |
-| `--review-in-progress-label`    | `false` | Label PRs `crow:reviewing` while a Crow review is in progress             |
+| `--review-in-progress-label`    | `false` | Set a `crow/reviewing` status on PRs while a Crow review is in progress   |
 
 **Auto-respond** — Crow acts on a PR's behalf without you asking: three of these type an instruction into the session's agent terminal, one calls the host API directly.
 
@@ -3592,7 +3592,7 @@ crow start-review --url "https://github.com/corveil/crow/pull/842" --runtime sdk
 
 Unlike `work-on-issue`, the URL is only checked for non-emptiness: it goes to `git clone` rather than terminal keystrokes. Returns `{"session_id": "..."}`.
 
-**Your own PR is refused** ([crow#1916](https://github.com/corveil/crow/issues/1916)) unless a workspace lists its repo as a [self-review repo](automation.md#reviewing-your-own-prs): it exits non-zero with the reason, and creates no session, clone or `crow:reviewing` label. So is any PR in an unlisted repo whose author, or whose `gh` account, Crow can't read.
+**Your own PR is refused** ([crow#1916](https://github.com/corveil/crow/issues/1916)) unless a workspace lists its repo as a [self-review repo](automation.md#reviewing-your-own-prs): it exits non-zero with the reason, and creates no session, clone or `crow/reviewing` status. So is any PR in an unlisted repo whose author, or whose `gh` account, Crow can't read.
 
 **`--runtime sdk`** ([crow#1635](https://github.com/corveil/crow/issues/1635)) runs the review on the [SDK runtime](agent-runtime.md#reviews): its agent loads only your user settings, never the clone's `.claude/` settings, `CLAUDE.md`, `.mcp.json`, subagents or commands, and gets Crow's hooks and allowlist from `crowd`. A Codex review on the SDK (crow#1875) loads none of the clone's `.codex/` (config, hooks, exec policies) or its `AGENTS.md`, even in a clone you once trusted, and Crow strips its `.agents/` (project skills, which Codex lists even untrusted); a PR's skills can come back only between `gh pr checkout` and the `crow review restrip` after it, and its approvals go to Codex's auto-reviewer in Auto ([ADR 0042](adr/0042-codex-on-the-sdk-runtime.md)). It is refused before anything is cloned while the SDK runtime is off ("The SDK runtime is off: crow agents set --sdk-runtime true"), when the review agent is neither Claude Code nor Codex, or for Codex when this host can't start it on the SDK ("The SDK runtime can't start codex here: …"). Without `--runtime`, a review gets `sdk` only when the SDK runtime is on, `--review-runtime` is `sdk` and the review agent is Claude Code, or Codex where this host can start it; otherwise `terminal`. The `start-review` and `batch-start-review` RPCs take the same `runtime` param (one for the whole batch), and so does the MCP `start_review` tool.
 

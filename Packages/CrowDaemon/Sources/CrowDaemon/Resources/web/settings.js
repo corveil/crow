@@ -83,7 +83,7 @@
       'Enable session analytics', 'OTLP receiver port', 'Retention', 'Session Cleanup',
       'Auto-delete completed sessions', 'Session logs', 'Quiet period', 'Ledger retention',
       'Max upload size'],
-    automation: ['Reviews', 'Label PRs crow:reviewing', 'Excluded repos', 'Ignored labels', 'Tickets',
+    automation: ['Reviews', 'Show on GitHub when a review is running', 'crow/reviewing', 'Excluded repos', 'Ignored labels', 'Tickets',
       'Permission modes', 'auto permission mode', 'Enable remote control', 'Manager AI gateway',
       'Attribution', 'Crow-Session trailer', 'Include the model in Crow footers',
       'Auto-launch workspaces', 'crow:auto', 'crow:explore', 'Auto kick-off', 'Auto-merge',

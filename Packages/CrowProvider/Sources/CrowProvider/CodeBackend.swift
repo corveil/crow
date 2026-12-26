@@ -140,26 +140,21 @@ public protocol CodeBackend: Sendable {
     /// caller may safely race the prompt-driven hint in `AutoRespondPrompts`.
     func requestReviewers(prURL: String, logins: [String]) async throws
 
-    /// Ensure the `crow:reviewing` label exists in `repo` (CROW-1310).
-    /// Capability-gated on `.reviewInProgressLabel`. A label that already
-    /// exists is success, not an error.
-    func ensureReviewingLabel(repo: String) async throws
+    /// The PR's head and the review its `crow/reviewing` status says is running
+    /// (crow#1975). Capability-gated on `.reviewInProgressLabel`, as are the
+    /// three below.
+    func reviewingStatus(prURL: String) async throws -> ReviewingStatus
 
-    /// Add `crow:reviewing` to the PR at `prURL`. Capability-gated on
-    /// `.reviewInProgressLabel`.
-    func addReviewingLabel(prURL: String) async throws
+    /// Set `crow/reviewing` on `headSHA` in the PR's base repo, naming the PR
+    /// and `machine` (``ReviewingLabel/machineTag(machineID:)``). Needs write
+    /// access to the repo, and starts no workflow that isn't `on: status`.
+    func setReviewingStatus(prURL: String, headSHA: String, machine: String, inProgress: Bool) async throws
 
-    /// Remove `crow:reviewing` from the PR at `prURL`. Capability-gated on
-    /// `.reviewInProgressLabel`.
+    /// Remove the `crow:reviewing` label an older build left on the PR.
     func removeReviewingLabel(prURL: String) async throws
 
-    /// Whether `crow:reviewing` is on the PR, who last added it, and the
-    /// authenticated viewer's login. The actor is the latest `LabeledEvent`
-    /// for that label, which is what a removal decision compares against.
-    func reviewingLabelActor(prURL: String) async throws -> ReviewingLabelActor
-
-    /// Open PRs that currently carry `crow:reviewing`, each with the login of
-    /// whoever last added it. The stale-label sweep's input.
+    /// Open PRs that currently carry the `crow:reviewing` label, each with the
+    /// login of whoever last added it. The label cleanup's input.
     func listOpenReviewingLabels() async throws -> ReviewingLabelListing
 
     /// Fetch the metadata SessionService needs to prep a review clone:
@@ -263,20 +258,16 @@ public extension CodeBackend {
     /// Default: the host doesn't say. GitHub overrides this.
     func baseRequiresUpToDateBranch(prURL: String, baseBranch: String) async throws -> Bool? { nil }
 
-    func ensureReviewingLabel(repo: String) async throws {
-        throw ProviderError.unimplemented("ensureReviewingLabel not supported by \(provider)")
+    func reviewingStatus(prURL: String) async throws -> ReviewingStatus {
+        throw ProviderError.unimplemented("reviewingStatus not supported by \(provider)")
     }
 
-    func addReviewingLabel(prURL: String) async throws {
-        throw ProviderError.unimplemented("addReviewingLabel not supported by \(provider)")
+    func setReviewingStatus(prURL: String, headSHA: String, machine: String, inProgress: Bool) async throws {
+        throw ProviderError.unimplemented("setReviewingStatus not supported by \(provider)")
     }
 
     func removeReviewingLabel(prURL: String) async throws {
         throw ProviderError.unimplemented("removeReviewingLabel not supported by \(provider)")
-    }
-
-    func reviewingLabelActor(prURL: String) async throws -> ReviewingLabelActor {
-        throw ProviderError.unimplemented("reviewingLabelActor not supported by \(provider)")
     }
 
     func listOpenReviewingLabels() async throws -> ReviewingLabelListing {
@@ -344,9 +335,10 @@ public enum CodeCapability: Sendable, Hashable {
     /// watcher would have nobody to request (CROW-921).
     case requestReviewers
 
-    /// Supports the `crow:reviewing` in-progress label (CROW-1310): create it,
-    /// add it, remove it, and read the latest `LabeledEvent` actor. GitHub
-    /// declares this; GitLab does not.
+    /// Supports saying that a review is running (CROW-1310): the
+    /// `crow/reviewing` commit status, and reading and removing the
+    /// `crow:reviewing` label older builds write. GitHub declares this; GitLab
+    /// does not.
     case reviewInProgressLabel
 
     /// Can turn a PR back into a draft, retitle it, remove a label and turn
@@ -355,22 +347,20 @@ public enum CodeCapability: Sendable, Hashable {
     case prModeMechanics
 }
 
-/// Who last added `crow:reviewing` on one PR, plus whether the label is there
-/// now and who the authenticated viewer is (CROW-1310).
-public struct ReviewingLabelActor: Sendable, Equatable {
-    public var labelPresent: Bool
-    public var latestActor: String?
-    public var viewerLogin: String
+/// One PR's `crow/reviewing` status on its current head (crow#1975).
+public struct ReviewingStatus: Sendable, Equatable {
+    public var headSHA: String
+    /// Nil when no review is running. It can be another PR's.
+    public var running: ReviewingLabel.Running?
 
-    public init(labelPresent: Bool, latestActor: String?, viewerLogin: String) {
-        self.labelPresent = labelPresent
-        self.latestActor = latestActor
-        self.viewerLogin = viewerLogin
+    public init(headSHA: String, running: ReviewingLabel.Running?) {
+        self.headSHA = headSHA
+        self.running = running
     }
 }
 
-/// Open PRs carrying `crow:reviewing`, with the viewer's login so the sweep
-/// can keep only the ones that viewer added (CROW-1310).
+/// Open PRs carrying `crow:reviewing`, with the viewer's login so the cleanup
+/// can take only the ones that viewer added (CROW-1310).
 public struct ReviewingLabelListing: Sendable, Equatable {
     public var viewerLogin: String
     public var candidates: [ReviewingLabel.Candidate]
