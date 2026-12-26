@@ -4,7 +4,9 @@ import CrowProvider
 
 /// The auto-re-request-review watcher (CROW-921), extracted from `IssueTracker`
 /// (CROW-1094). When a changes-requested PR's fix has landed and the agent has
-/// settled, it re-requests the reviewer once per (head, round). Owns its own
+/// settled, it re-requests the reviewer once per (head, round). When the merge
+/// gate holds a PR only because its approval is on an earlier commit, it asks
+/// the approvers again, once per head (crow#1973). Owns its own
 /// in-flight / attempted / failure-count bookkeeping; reaches the shared
 /// `codeBackend`, steady-state logger, agent-settled check, the
 /// `autoReRequestReview` toggle, `appState`, and `providerManager` through an
@@ -24,7 +26,8 @@ final class AutoReReviewController {
     var autoReRequestInFlight: Set<String> = []
 
     /// One re-request per (PR head, review round), keyed
-    /// `"<url>\n<headRefOid>\n<lastChangesRequestedAt>"`. Belt-and-braces over
+    /// `"<url>\n<headRefOid>\n<lastChangesRequestedAt>"`, or per PR head for a
+    /// stale approval (`staleApprovalRoundKey`). Belt-and-braces over
     /// the self-limiting watcher; internal for `@testable` tests.
     var autoReRequestAttempted: Set<String> = []
 
@@ -48,29 +51,73 @@ final class AutoReReviewController {
         case draft = "draft"
         case notAwaitingReRequest = "not-awaiting-re-request"
         case noReviewers = "no-changes-requested-reviewers"
+        /// The approval is stale, but there is no person to ask: only an App
+        /// approved, or every approver is already requested (crow#1973).
+        case noStaleApprovers = "no-stale-approvers"
         case agentBusy = "agent-busy"
+    }
+
+    /// Why a review is being re-requested, which decides who is asked and how
+    /// often.
+    enum ReRequestTrigger: Sendable, Equatable {
+        /// Changes were requested and the fix has landed (CROW-921).
+        case changesAddressed
+        /// The PR was approved on an earlier commit, and that is all the merge
+        /// gate still waits on (crow#1973).
+        case approvalStale
+    }
+
+    /// What, if anything, calls for a re-request. `gateReasons` is the merge
+    /// gate's answer for the PR (``MergeGate/evaluate(_:rules:requireMergeLabel:fullStop:)``).
+    ///
+    /// Only a hold on `approval-stale` **alone** counts. While checks run or
+    /// the branch conflicts, another push may be coming, and a request asks
+    /// for a look at a commit about to be replaced. A pending request adds
+    /// `review-request-pending`, so somebody already asked is not asked again,
+    /// after a restart too. The two triggers can't both hold: one needs
+    /// changes requested, the other an approval.
+    nonisolated static func reRequestTrigger(
+        pr: ViewerPR, status: PRStatus, gateReasons: [MergeGateReason]
+    ) -> ReRequestTrigger? {
+        if PRStatus.changesRequestedState(status: status) == .awaitingReRequest { return .changesAddressed }
+        // No head sha means it wasn't read, not that the approval is old.
+        if gateReasons == [.approvalStale], !pr.headRefOid.isEmpty { return .approvalStale }
+        return nil
+    }
+
+    /// Who to ask for `trigger`. The gate reports `approval-stale` only when
+    /// nobody approved the head, so every approver's approval is stale.
+    nonisolated static func reviewersToReRequest(pr: ViewerPR, trigger: ReRequestTrigger) -> [String] {
+        switch trigger {
+        case .changesAddressed: return pr.changesRequestedReviewerLogins
+        case .approvalStale: return pr.approvedReviewerLogins.filter { !pr.pendingReviewerLogins.contains($0) }
+        }
     }
 
     /// Pure eligibility check for the auto-re-request watcher.
     /// `nonisolated static` so it is unit-testable without an `IssueTracker`,
     /// matching `shouldAttemptAutoRebase` / `autoMergeSkipReason`.
     ///
-    /// `.awaitingReRequest` is the whole decision — it already encodes "open",
-    /// "changes requested", "the fix landed after the review", and "nobody has
-    /// been asked to look again". Everything else here is about whether *this
-    /// session* should be the one to act.
+    /// The trigger is the whole decision. `.awaitingReRequest` already encodes
+    /// "open", "changes requested", "the fix landed after the review", and
+    /// "nobody has been asked to look again", and a gate held only on
+    /// `approval-stale` encodes the same for an approval. Everything else here
+    /// is about whether *this session* should be the one to act.
     nonisolated static func autoReReviewSkipReason(
         pr: ViewerPR,
         status: PRStatus,
         isReviewSession: Bool,
-        agentSettled: Bool
+        agentSettled: Bool,
+        gateReasons: [MergeGateReason] = []
     ) -> AutoReReviewSkipReason? {
         if isReviewSession { return .reviewSession }
         if pr.isDraft { return .draft }
-        guard PRStatus.changesRequestedState(status: status) == .awaitingReRequest else {
+        guard let trigger = reRequestTrigger(pr: pr, status: status, gateReasons: gateReasons) else {
             return .notAwaitingReRequest
         }
-        if pr.changesRequestedReviewerLogins.isEmpty { return .noReviewers }
+        if reviewersToReRequest(pr: pr, trigger: trigger).isEmpty {
+            return trigger == .approvalStale ? .noStaleApprovers : .noReviewers
+        }
         if !agentSettled { return .agentBusy }
         return nil
     }
@@ -83,15 +130,20 @@ final class AutoReReviewController {
     }
 
     /// Re-request review on PRs whose CHANGES_REQUESTED findings have been
-    /// addressed but which nobody has been asked to look at again (CROW-921).
+    /// addressed but which nobody has been asked to look at again (CROW-921),
+    /// and on PRs the merge gate holds only on a stale approval (crow#1973).
     ///
-    /// This is the missing third leg of the auto-respond loop. Before it, the
+    /// The first is the missing third leg of the auto-respond loop. Before it, the
     /// only thing that re-requested review was a sentence inside the
     /// `addressChanges` prompt — reachable only while the agent still owed a
     /// fix, and therefore never reachable once the fix landed. A PR fixed by
     /// any other path (the agent's own in-flight work, an auto-rebase conflict
     /// delegation, a human nudge) parked in CHANGES_REQUESTED forever,
     /// invisible to the reviewer's queue and to `review-requested:@me` alike.
+    ///
+    /// A stale approval is the same dead-end after an approval: a conflict
+    /// rebase or a new commit leaves the approval on an earlier commit, a
+    /// full-send merge doesn't count it, and nobody was told to look again.
     ///
     /// Deterministic rather than prompt-driven, like `applyAutoMerge`: a
     /// one-line API call routed through an agent turn costs a full turn's
@@ -107,8 +159,12 @@ final class AutoReReviewController {
         // new push or a new reviewer submission re-arms the watcher. Guarded
         // by the non-empty check above: a failed fetch must not wipe live
         // state and let a second request fire.
-        let liveRoundKeys = Set(viewerPRs.map {
-            Self.autoReReviewRoundKey(url: $0.url, headRefOid: $0.headRefOid, lastChangesRequestedAt: $0.lastChangesRequestedAt)
+        let liveRoundKeys = Set(viewerPRs.flatMap {
+            [
+                Self.autoReReviewRoundKey(
+                    url: $0.url, headRefOid: $0.headRefOid, lastChangesRequestedAt: $0.lastChangesRequestedAt),
+                Self.staleApprovalRoundKey(url: $0.url, headRefOid: $0.headRefOid),
+            ]
         })
         autoReRequestAttempted.formIntersection(liveRoundKeys)
         autoReReviewFailureCounts = autoReReviewFailureCounts.filter { liveRoundKeys.contains($0.key) }
@@ -121,11 +177,18 @@ final class AutoReReviewController {
             guard let pr = byURL[prLink.url] else { continue }
 
             let status = IssueTracker.buildPRStatus(from: pr)
+            // The gate as the watcher and `crow merge-gate` ask it: only a
+            // full-send session's PR can read `approval-stale`.
+            let gateReasons = MergeGate.evaluate(
+                MergeGateFacts(pr),
+                rules: owner.mergeGateRules(
+                    sessionID: session.id, repoSlug: pr.repoNameWithOwner, approval: .decision)).reasons
             let skip = Self.autoReReviewSkipReason(
                 pr: pr,
                 status: status,
                 isReviewSession: session.kind == .review,
-                agentSettled: owner.agentSettled(sessionID: session.id)
+                agentSettled: owner.agentSettled(sessionID: session.id),
+                gateReasons: gateReasons
             )
             if let skip {
                 // Only the states a reader would wonder about get a line —
@@ -144,14 +207,20 @@ final class AutoReReviewController {
                 continue
             }
 
-            let roundKey = Self.autoReReviewRoundKey(
-                url: prLink.url, headRefOid: pr.headRefOid, lastChangesRequestedAt: pr.lastChangesRequestedAt)
+            guard let trigger = Self.reRequestTrigger(pr: pr, status: status, gateReasons: gateReasons) else { continue }
+            let roundKey = trigger == .approvalStale
+                ? Self.staleApprovalRoundKey(url: prLink.url, headRefOid: pr.headRefOid)
+                : Self.autoReReviewRoundKey(
+                    url: prLink.url, headRefOid: pr.headRefOid, lastChangesRequestedAt: pr.lastChangesRequestedAt)
             guard !autoReRequestAttempted.contains(roundKey) else { continue }
             autoReRequestAttempted.insert(roundKey)
             autoReRequestInFlight.insert(prLink.url)
             dispatched += 1
             let capturedSession = session
-            Task { [weak self] in await self?.attemptReRequestReview(session: capturedSession, pr: pr, roundKey: roundKey) }
+            Task { [weak self] in
+                await self?.attemptReRequestReview(
+                    session: capturedSession, pr: pr, trigger: trigger, roundKey: roundKey)
+            }
         }
         if dispatched == 0 {
             if lastAutoReReviewIdleLogAt.map({ now.timeIntervalSince($0) >= IssueTracker.steadyStateLogHeartbeat }) ?? true {
@@ -172,6 +241,12 @@ final class AutoReReviewController {
         "\(url)\n\(headRefOid)\n\(IssueTracker.iso(lastChangesRequestedAt))"
     }
 
+    /// One re-request per PR head for a stale approval (crow#1973). The head
+    /// is all that makes an approval stale, so a new push is a new round.
+    nonisolated static func staleApprovalRoundKey(url: String, headRefOid: String) -> String {
+        "\(url)\n\(headRefOid)\napproval-stale"
+    }
+
     /// Give up on a round after this many failed attempts. The inputs to a
     /// re-request are fixed for the life of a round — same PR, same logins —
     /// so a failure that isn't transient will never stop being a failure.
@@ -187,7 +262,9 @@ final class AutoReReviewController {
     /// idempotent, so retrying a transient network failure is free, while
     /// retrying forever is not. Both terminal conditions below leave the round
     /// key latched, so they log once per round rather than once per poll.
-    private func attemptReRequestReview(session: Session, pr: ViewerPR, roundKey: String) async {
+    private func attemptReRequestReview(
+        session: Session, pr: ViewerPR, trigger: ReRequestTrigger, roundKey: String
+    ) async {
         defer { autoReRequestInFlight.remove(pr.url) }
         guard let backend = owner.codeBackend(for: session) else {
             // Terminal for this session, not transient: the provider is a
@@ -209,7 +286,16 @@ final class AutoReReviewController {
                 now: Date())
             return
         }
-        let logins = pr.changesRequestedReviewerLogins
+        let logins = Self.reviewersToReRequest(pr: pr, trigger: trigger)
+        let why: String
+        switch trigger {
+        case .changesAddressed:
+            why = "lastCR=\(IssueTracker.iso(pr.lastChangesRequestedAt)), "
+                + "lastCommit=\(IssueTracker.iso(pr.lastSubstantiveCommitAt))"
+        case .approvalStale:
+            why = "\(MergeGateReason.approvalStale.rawValue), approved="
+                + pr.approvedCommitOids.map { String($0.prefix(8)) }.joined(separator: "+")
+        }
         // Logged here rather than at dispatch so `grep dispatched` counts
         // attempts that actually reached the host: both terminal guards above
         // return before this point, and used to leave a "dispatched" line
@@ -223,8 +309,7 @@ final class AutoReReviewController {
             channel: IssueTracker.autoReReviewLogChannel,
             prURL: pr.url,
             message: "auto-re-request: dispatched #\(pr.number) → \(logins.joined(separator: ", ")) "
-                + "(sha=\(pr.headRefOid.prefix(8)), lastCR=\(IssueTracker.iso(pr.lastChangesRequestedAt)), "
-                + "lastCommit=\(IssueTracker.iso(pr.lastSubstantiveCommitAt)))",
+                + "(sha=\(pr.headRefOid.prefix(8)), \(why))",
             now: Date())
         do {
             try await backend.requestReviewers(prURL: pr.url, logins: logins)
@@ -238,7 +323,7 @@ final class AutoReReviewController {
             let giveUp = failures >= Self.maxAutoReReviewFailureRetries
             if !giveUp {
                 // Clear the round key so the next poll retries. The PR is
-                // still in `.awaitingReRequest` (nothing changed host-side),
+                // still waiting to be asked about (nothing changed host-side),
                 // so this is a genuine retry rather than a duplicate request —
                 // and if the call actually landed despite the error, re-adding
                 // a pending reviewer is a no-op.
@@ -267,10 +352,12 @@ extension IssueTracker {
         pr: ViewerPR,
         status: PRStatus,
         isReviewSession: Bool,
-        agentSettled: Bool
+        agentSettled: Bool,
+        gateReasons: [MergeGateReason] = []
     ) -> AutoReReviewSkipReason? {
         AutoReReviewController.autoReReviewSkipReason(
-            pr: pr, status: status, isReviewSession: isReviewSession, agentSettled: agentSettled)
+            pr: pr, status: status, isReviewSession: isReviewSession, agentSettled: agentSettled,
+            gateReasons: gateReasons)
     }
 
     nonisolated static func sessionEligibleForAutoReReview(_ session: Session) -> Bool {

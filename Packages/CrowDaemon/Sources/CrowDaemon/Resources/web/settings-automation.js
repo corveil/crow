@@ -134,7 +134,8 @@
         + 'commit on the branch resumes auto-update. 0 turns this off. 0 to 365, default 7.',
     }));
     body.appendChild(S.toggleField('Re-request review once changes are addressed', S.cfg.autoRespond, 'autoReRequestReview',
-      'Re-adds the reviewers who requested changes once the fix lands, so the PR goes back on their queue instead of stalling.'));
+      'Re-adds the reviewers who requested changes once the fix lands, so the PR goes back on their queue instead of stalling. '
+        + 'Also asks the approvers of a full-send PR again when a push left their approval on an earlier commit and nothing else holds the merge.'));
 
     // Context size + pre-expiry compaction (CROW-1493).
     S.cfg.contextCompaction = S.cfg.contextCompaction || {};

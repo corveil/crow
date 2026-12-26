@@ -342,6 +342,17 @@ struct IssueTrackerDedupTests {
         }
     }
 
+    @Test func theApproversSurviveEveryRecordCopy() {
+        // Dropped, a stale approval reads as having nobody to ask (crow#1973).
+        let url = "https://github.com/corveil/crow/pull/836"
+        let viewer = IssueTracker.ViewerPR(number: 836, url: url, state: "OPEN", approvedReviewerLogins: ["a", "b"])
+        let stale = makeViewerPR(url: url, state: "MERGED")
+        #expect(IssueTracker.mergePRRecords(viewer, stale).approvedReviewerLogins == ["a", "b"])
+        #expect(IssueTracker.mergePRRecords(stale, viewer).approvedReviewerLogins == ["a", "b"])
+        #expect(IssueTracker.withLabels(viewer, labels: []).approvedReviewerLogins == ["a", "b"])
+        #expect(BoardPoller.withURL(viewer, url: "https://example.com/1").approvedReviewerLogins == ["a", "b"])
+    }
+
     @Test func aPopulatedWinnerIsNotOverwrittenByAnEmptyLoser() {
         // The reverse guard: backfill must not clobber real data with the
         // stale query's blanks.

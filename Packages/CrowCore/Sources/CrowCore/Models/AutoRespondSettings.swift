@@ -30,7 +30,9 @@ public struct AutoRespondSettings: Codable, Sendable, Equatable {
     /// Re-request review automatically when a CHANGES_REQUESTED PR's findings
     /// have been addressed and nobody has been asked to look again (CROW-921).
     /// Runs `gh pr edit --add-reviewer` from the daemon rather than asking the
-    /// agent to do it, so it works no matter which path fixed the PR.
+    /// agent to do it, so it works no matter which path fixed the PR. Also
+    /// asks the approvers again when the merge gate holds a full-send
+    /// session's PR only on `approval-stale` (crow#1973).
     ///
     /// Defaults to **true**, alongside `respondToChangesRequested`: the
     /// `addressChanges` prompt has always instructed the agent to re-request,
