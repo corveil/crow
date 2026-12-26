@@ -41,8 +41,8 @@ while [ $# -gt 0 ]; do
 done
 
 # Only the exports swift-pkg.sh staged. A plain `swift test --package-path` leaves
-# its own under .build/<triple>/, and an old one of those must not be merged in. LC_ALL=C keeps the ordering (and therefore the output)
-# identical across machines.
+# its own under .build/<triple>/, and an old one of those must not be merged in.
+# LC_ALL=C keeps the ordering (and therefore the output) identical across machines.
 REPORTS=()
 while IFS= read -r report; do
   REPORTS+=("$report")

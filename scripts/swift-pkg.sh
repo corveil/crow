@@ -62,17 +62,23 @@ if [ "$ACTION" = build ] || [ "$COVERAGE" -eq 0 ]; then
 fi
 
 STAGED="$ROOT/Packages/$PKG/.build/shared/debug/codecov"
-# A leftover export from an earlier run must never stand in for this one.
+# An export from an earlier run must never stand in for this one: not the staged
+# copy, and not the one still in the build folder. SwiftPM clears that one only
+# once the build succeeds, so after a failed compile it is still there. The
+# marker's time tells the two apart (`find -newer`, because bash 3.2's `-nt`
+# compares whole seconds).
 rm -f "$STAGED/$PKG.json"
+marker="$(mktemp "${TMPDIR:-/tmp}/crow-swift-pkg.XXXXXX")"
+trap 'rm -f "$marker"' EXIT
 rc=0
 "$SWIFT_BIN" test "${COMMON[@]}" "$@" || rc=$?
-# A red suite can still have written an export; one that never ran hasn't.
+# A suite that ran and failed can still have written an export.
 export_path="$("$SWIFT_BIN" test "${COMMON[@]}" --show-codecov-path 2>/dev/null | tail -1)" || export_path=""
-if [ -n "$export_path" ] && [ -f "$export_path" ]; then
+if [ -n "$export_path" ] && [ -f "$export_path" ] && [ -n "$(find "$export_path" -newer "$marker")" ]; then
   mkdir -p "$STAGED"
   cp "$export_path" "$STAGED/$PKG.json"
 elif [ "$rc" -eq 0 ]; then
-  echo "ERROR: $PKG passed but wrote no coverage export (looked at: ${export_path:-nowhere})" >&2
+  echo "ERROR: $PKG passed but wrote no new coverage export (looked at: ${export_path:-nowhere})" >&2
   rc=1
 fi
 exit "$rc"

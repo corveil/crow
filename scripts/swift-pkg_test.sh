@@ -19,6 +19,10 @@ printf '%s\n' "$*" >> "$FAKE_LOG"
 for a in "$@"; do
   if [ "$a" = --show-codecov-path ]; then echo "$FAKE_EXPORT"; exit 0; fi
 done
+if [ -n "${FAKE_WRITES:-}" ]; then
+  sleep 0.1 # later than the script's marker, on any filesystem clock
+  echo "$FAKE_WRITES" > "$FAKE_EXPORT"
+fi
 exit "${FAKE_RC:-0}"
 SH
 chmod +x "$TMP/swift"
@@ -53,17 +57,21 @@ check "an unknown package is refused" "2:" "$rc:$log"
 run clean CrowCore
 check "an unknown action is refused" "2:" "$rc:$log"
 
-echo new > "$FAKE_EXPORT"
-run test CrowCore --enable-code-coverage
+# FAKE_WRITES is what the suite leaves as its export. Unset, it writes none, and
+# an older export stays in the build folder: what SwiftPM does when the compile
+# fails.
+FAKE_WRITES=new run test CrowCore --enable-code-coverage
 check "coverage: the export is staged" "0:new" "$rc:$(cat "$STAGED")"
-echo red > "$FAKE_EXPORT"
-FAKE_RC=1 run test CrowCore --enable-code-coverage
+FAKE_WRITES=red FAKE_RC=1 run test CrowCore --enable-code-coverage
 check "coverage: a red suite keeps its export and its exit code" "1:red" "$rc:$(cat "$STAGED")"
-rm "$FAKE_EXPORT"
+staged() { if [ -f "$STAGED" ]; then echo there; else echo gone; fi; }
 FAKE_RC=1 run test CrowCore --enable-code-coverage
-check "coverage: a stale export doesn't outlive a failed run" "1:gone" "$rc:$([ -f "$STAGED" ] && echo there || echo gone)"
+check "coverage: a failed compile doesn't stage the old export" "1:gone:red" "$rc:$(staged):$(cat "$FAKE_EXPORT")"
 run test CrowCore --enable-code-coverage
-check "coverage: a green suite with no export fails" 1 "$rc"
+check "coverage: a green suite with only an old export fails" "1:gone" "$rc:$(staged)"
+rm "$FAKE_EXPORT"
+run test CrowCore --enable-code-coverage
+check "coverage: a green suite with no export fails" "1:gone" "$rc:$(staged)"
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

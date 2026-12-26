@@ -188,7 +188,7 @@ One ticket: one function in one repo, plus its tests.
 
 - **Brief tests pass at the tag**
   - needs: `agent`
-  - how: `swift test --package-path Packages/CrowEngine --filter TodoRPCSupportTests`, in a checkout of the release tag
+  - how: `bash scripts/swift-pkg.sh test CrowEngine --filter TodoRPCSupportTests`, in a checkout of the release tag
   - expect: the suite passes, including the two new link cases
 - **Explore carries the link**
   - needs: `human`
