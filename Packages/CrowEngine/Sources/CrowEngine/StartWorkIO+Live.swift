@@ -198,6 +198,16 @@ extension StartWorkIO {
             },
             fetchOrigin: { script, clone in
                 await StartWorkProcess.run(["bash", script, "--fetch-only", "--repo-path", clone], cwd: clone)
+            },
+            currentNames: { slugs in
+                await StartWorkRepoNames.live(slugs) { args in
+                    await StartWorkReadLimit.gh.run {
+                        await StartWorkProcess.run(["gh"] + args, cwd: NSTemporaryDirectory(), killOnCancel: true)
+                    }
+                }
+            },
+            cloneRepo: { slug, workspaceDir, name in
+                await StartWorkRepoCloner.live.clone(slug, into: workspaceDir, as: name)
             }
         )
     }

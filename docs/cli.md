@@ -1426,7 +1426,7 @@ List recent deterministic dispatches (start-work runs), newest first.
 crow dispatch-log [--limit <limit>]
 ```
 
-Each entry is one URL that the board, crow:auto / crow:explore, Scratch or MCP sent through start-work while deterministic dispatch was on: url, at, origin, explore, status (ok or error), session_id and session_name when it worked, step and message when it didn't, and fallback_session_id / fallback_session_name (or no_fallback_reason) for the fallback Manager a failure was handed to. crowd keeps the last 200 in ~/.local/share/crow/dispatch-log.json, across restarts. locked says whether the flag is on, which locks the primary Manager.
+Each entry is one URL that the board, crow:auto / crow:explore, Scratch or MCP sent through start-work while deterministic dispatch was on: url, at, origin, explore, status (ok or error), session_id and session_name when it worked, step and message when it didn't, and fallback_session_id / fallback_session_name (or no_fallback_reason) for the fallback Manager a failure was handed to, and cloned_path, the clone start-work made when the repo had none. crowd keeps the last 200 in ~/.local/share/crow/dispatch-log.json, across restarts. locked says whether the flag is on, which locks the primary Manager.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -4040,7 +4040,7 @@ Set up a work session for a ticket URL, with no LLM (deterministic /crow-workspa
 crow start-work --url <url> [--explore] [--unattended] [--runtime <runtime>]
 ```
 
-Parses the GitHub, GitLab or Jira ticket URL, finds the workspace and clone, fetches the ticket, its default branch and any open PR, renders the skill's prompt, and runs the crow-workspace setup.sh. Names are fixed: {repo}-{number}-{slug}, the slug being the title's first four non-stopwords; an existing PR's branch is used as is. --explore starts an exploration session. --unattended embeds only comments from the repo's owners, members and collaborators, the ticket's author and you. --runtime terminal|sdk is passed to setup.sh. The output is setup.sh's JSON (status ok with session_id, terminal_id, runtime, worktree_path and branch; or status error with step, message and partial), plus retries, the known errors retried on the way. Exits 1 on status error.
+Parses the GitHub, GitLab or Jira ticket URL, finds the workspace and clone, fetches the ticket, its default branch and any open PR, renders the skill's prompt, and runs the crow-workspace setup.sh. Names are fixed: {repo}-{number}-{slug}, the slug being the title's first four non-stopwords; an existing PR's branch is used as is. A GitHub repo with no clone here is cloned into the one workspace that claims it, unless a clone's origin has the repo's old name: then that clone is used. --explore starts an exploration session. --unattended embeds only comments from the repo's owners, members and collaborators, the ticket's author and you. --runtime terminal|sdk is passed to setup.sh. The output is setup.sh's JSON (status ok with session_id, terminal_id, runtime, worktree_path and branch; or status error with step, message and partial), plus retries, the known errors retried on the way, and cloned_path, the clone it made, if any. Exits 1 on status error.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

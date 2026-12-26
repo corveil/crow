@@ -47,6 +47,8 @@ crow start-work --url "{ticket_url}" [--explore] [--unattended] [--runtime termi
 ```
 
 It prints `setup.sh`'s JSON and exits 1 on an error; read the JSON either way.
+Give the call a 10-minute timeout: it clones a GitHub repo that has no clone here
+first, and names that clone in `cloned_path`.
 
 - **`"status": "ok"`**: report the `session_id`, `worktree_path`, `branch` and
   `runtime` (and any `retries` and `warnings`), then **stop**. Make no `gh`, `glab`, `git` or

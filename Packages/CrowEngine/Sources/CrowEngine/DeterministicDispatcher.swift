@@ -204,8 +204,12 @@ public actor DeterministicDispatcher {
         // A new try replaces the row's old failure, whatever it ends in.
         failures[key] = nil
         await acquireSlot()
-        let result = await io.run(StartWorkRequest(
-            url: request.url, explore: request.explore, unattended: request.unattended, workspace: request.workspace))
+        // A start that waits for another to clone its repo gives its slot up.
+        let slot = StartWorkSlot(release: { await self.releaseSlot() }, acquire: { await self.acquireSlot() })
+        let result = await StartWorkSlot.$current.withValue(slot) {
+            await io.run(StartWorkRequest(
+                url: request.url, explore: request.explore, unattended: request.unattended, workspace: request.workspace))
+        }
         releaseSlot()
         // The URL stays claimed until its outcome is recorded: a failure's
         // fallback Manager (or the reason there is none) and its board note
@@ -315,17 +319,18 @@ public actor DeterministicDispatcher {
         let request = outcome.request
         let mode = request.explore ? " explore" : ""
         let head = "dispatch \(request.origin.rawValue)\(mode) \(request.url):"
+        let cloned = StartWorkRunner.clonedText(outcome.result)
         if outcome.ok {
             let id = outcome.sessionID?.uuidString ?? "?"
             let name = outcome.sessionName.map { " (\($0))" } ?? ""
             let warning = StartWorkRunner.warningText(outcome.result).map { " warning: \($0)" } ?? ""
-            return "\(head) ok \(id)\(name)\(warning)"
+            return "\(head) ok \(id)\(name)\(cloned)\(warning)"
         }
         let step = outcome.result["step"]?.stringValue ?? "?"
         let message = (outcome.result["message"]?.stringValue ?? "")
             .replacingOccurrences(of: "\n", with: " ")
             .prefix(200)
-        var line = "\(head) error \(step): \(message)"
+        var line = "\(head) error \(step): \(message)\(cloned)"
         if let manager = outcome.fallbackManager {
             line += " → fallback Manager \(manager.id.uuidString) (\(manager.name))"
         } else if let reason = outcome.noFallbackReason {

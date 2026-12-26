@@ -27,11 +27,14 @@ public struct DispatchLogEntry: Codable, Equatable, Sendable {
     public var fallbackSessionName: String?
     /// Why a failure was handed to no Manager (crow#1806).
     public var noFallbackReason: String?
+    /// The clone the dispatch made first, when the repo had none.
+    public var clonedPath: String?
 
     public init(
         id: UUID = UUID(), at: Date, url: String, origin: String, explore: Bool, status: String,
         sessionID: UUID? = nil, sessionName: String? = nil, step: String? = nil, message: String? = nil,
-        fallbackSessionID: UUID? = nil, fallbackSessionName: String? = nil, noFallbackReason: String? = nil
+        fallbackSessionID: UUID? = nil, fallbackSessionName: String? = nil, noFallbackReason: String? = nil,
+        clonedPath: String? = nil
     ) {
         self.id = id
         self.at = at
@@ -46,6 +49,7 @@ public struct DispatchLogEntry: Codable, Equatable, Sendable {
         self.fallbackSessionID = fallbackSessionID
         self.fallbackSessionName = fallbackSessionName
         self.noFallbackReason = noFallbackReason
+        self.clonedPath = clonedPath
     }
 
     /// The longest `message` kept.
@@ -69,7 +73,8 @@ public struct DispatchLogEntry: Codable, Equatable, Sendable {
             message: outcome.ok ? nil : message,
             fallbackSessionID: outcome.fallbackManager?.id,
             fallbackSessionName: outcome.fallbackManager?.name,
-            noFallbackReason: outcome.ok ? nil : outcome.noFallbackReason)
+            noFallbackReason: outcome.ok ? nil : outcome.noFallbackReason,
+            clonedPath: result["cloned_path"]?.stringValue)
     }
 
     /// The wire shape `list-dispatch-log` answers with: snake_case keys, an
@@ -91,6 +96,7 @@ public struct DispatchLogEntry: Codable, Equatable, Sendable {
             "fallback_session_id": uuid(fallbackSessionID),
             "fallback_session_name": text(fallbackSessionName),
             "no_fallback_reason": text(noFallbackReason),
+            "cloned_path": text(clonedPath),
         ])
     }
 }
