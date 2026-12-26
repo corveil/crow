@@ -205,14 +205,19 @@ func makeSnapshotHandlers(
             // SettingsSecrets). Load+save under the shared lock so a concurrent
             // web-password-set / gateway-set / onJobRun can't clobber this
             // write (review #10).
+            let managers = await MainActor.run { Set(appState.managerSessions.map(\.id)) }
             let merged: AppConfig
             do {
                 merged = try ConfigStore.withConfigLock {
                     let current = ConfigStore.loadConfig(devRoot: devRoot)
                     var m = SettingsSecrets.preservingSecrets(incoming: incoming, current: current)
                     // A job's run state is the scheduler's: a modal opened
-                    // before a run must not roll it back (CROW-1606).
-                    m.jobs = JobConfig.preservingRunState(m.jobs, current: current?.jobs ?? [])
+                    // before a run must not roll it back (CROW-1606), nor
+                    // point a job back at a Manager the scheduler replaced
+                    // (crow#1980).
+                    m.jobs = JobConfig.preservingRunState(m.jobs, current: current?.jobs ?? []) {
+                        managers.contains($0) || PrimaryManagerLock.isPrimary($0)
+                    }
                     // Trial flags (crow#1810) are written only by `flag-set` /
                     // `flag-verdict`, which stamp their dates: a modal opened
                     // before `crow flag on` must not roll the trial back. The

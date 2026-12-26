@@ -148,9 +148,15 @@ struct JobTargetTests {
         var j = job()
         let failure = { (t: Double) in JobRunRecord(at: Date(timeIntervalSince1970: t), outcome: .failed, detail: "clone failed") }
         let firstChanged = j.recordRun(failure(1), advancesSchedule: false)
+        #expect(j.failing == nil)
+        // The first repeat marks the record, so the job reads as failing.
         let repeatChanged = j.recordRun(failure(31), advancesSchedule: false)
+        let thirdChanged = j.recordRun(failure(61), advancesSchedule: false)
         #expect(firstChanged)
-        #expect(!repeatChanged)
+        #expect(repeatChanged)
+        #expect(!thirdChanged)
+        #expect(j.failing == JobFailureStreak(
+            count: 2, since: Date(timeIntervalSince1970: 1), error: "clone failed", repeated: true))
         #expect(j.runs.count == 1)
         #expect(j.runs[0].at == Date(timeIntervalSince1970: 1))
         #expect(j.lastRunAt == nil)
@@ -186,10 +192,34 @@ struct JobTargetTests {
         stale.name = "renamed in the modal"
         let fresh = job()
 
-        let merged = JobConfig.preservingRunState([stale, fresh], current: [stored])
+        let merged = JobConfig.preservingRunState([stale, fresh], current: [stored]) { _ in true }
         #expect(merged[0].name == "renamed in the modal")
         #expect(merged[0].runs == stored.runs)
         #expect(merged[0].lastRunAt == Date(timeIntervalSince1970: 5_000))
         #expect(merged[1] == fresh)
+    }
+
+    /// A save made after the scheduler moved a job off a Manager that is gone
+    /// (crow#1980) doesn't send it back there. One that names a Manager that
+    /// exists is the operator's choice.
+    @Test func settingsSavesDontUndoAMoveToAnotherManager() {
+        let (gone, new, other) = (UUID(), UUID(), UUID())
+        func aimed(_ target: JobTarget, _ workspace: String = "") -> JobConfig {
+            JobConfig(
+                id: gone, name: "brief", workspace: workspace, repo: "", prompts: ["go"],
+                schedule: .interval(seconds: 60), target: target, createdAt: Date(timeIntervalSince1970: 0))
+        }
+        func save(_ incoming: JobConfig, over stored: JobConfig) -> JobConfig {
+            JobConfig.preservingRunState([incoming], current: [stored]) { $0 != gone }[0]
+        }
+        let moved = aimed(.manager(sessionID: new), "Corveil")
+        #expect(save(aimed(.manager(sessionID: gone)), over: moved) == moved)
+        #expect(save(aimed(.manager(sessionID: new)), over: moved) == moved, "the noted workspace stays")
+        for chosen in [aimed(.manager(sessionID: other)), aimed(.newManager, "Other"), aimed(.repo, "Other")] {
+            #expect(save(chosen, over: moved) == chosen)
+        }
+        // Not replaced yet: nothing to keep.
+        let still = aimed(.manager(sessionID: gone))
+        #expect(save(still, over: still) == still)
     }
 }

@@ -32,7 +32,10 @@ const { WEB, loadClientSource } = require('./load-client');
 //     work through `pr-offer-dismiss`, a failed answer keeping the card under
 //     its reason, an answered card staying gone until crowd drops the offer,
 //     and spawn-child's `warning` (a worktree taken over, an agent not
-//     started) shown in a dialog, saying whether the parent's agent was told.
+//     started) shown in a dialog, saying whether the parent's agent was told;
+//   - failing jobs (crow#1980): one card per `failing_jobs` entry, shown with
+//     no SDK session, the error drawn as text, Open job and Open session, and
+//     the card gone once crowd stops listing it.
 const epilogue = `
 ;globalThis.__t = {
   get sessions() { return sessions; }, set sessions(v) { sessions = v; },
@@ -174,7 +177,9 @@ function load() {
   };
   T.setRpc(async (method, params) => {
     T.calls.push({ method, params });
-    if (method === 'list-sessions') return { sessions: T.server.sessions, flags: T.server.flags || {} };
+    if (method === 'list-sessions') {
+      return { sessions: T.server.sessions, flags: T.server.flags || {}, failing_jobs: T.server.failing_jobs };
+    }
     if (method === 'get-agent-snapshot') {
       const snap = T.server.snapshots[params.session_id];
       if (typeof snap === 'function') return snap(params);
@@ -1018,6 +1023,62 @@ async function run() {
       alerts[3].body.startsWith(TAKEOVER) && /queued the notice/.test(alerts[3].body)
       && /gets it as soon as it can/.test(alerts[3].body) && !/tell it before/.test(alerts[3].body));
     eq('all four cards leave', T.$$('#board .inbox-card-offer').length, 0);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nFailing jobs: list-sessions failing_jobs (crow#1980)');
+  {
+    const T = load();
+    const JOB = '11111111-2222-3333-4444-555555555555';
+    const JOB2 = '66666666-7777-8888-9999-000000000000';
+    const opened = [];
+    T.window.openJobSettings = (id) => { opened.push(id); };
+    T.sessionsLoaded = true;
+
+    await T.land([PRIMARY]);
+    eq('a crowd that lists none: nothing waits', T.inboxCount(), 0);
+
+    T.server.failing_jobs = [
+      { job_id: JOB, name: 'Backlog brief', shared: false, failures: 14, since: ago(20160), retrying: false,
+        session_id: '9C3A0000-0000-0000-0000-000000000000',
+        error: 'The Manager session no longer exists. <img src=x onerror="window.__pwned=1">' },
+      { job_id: JOB2, name: 'Nightly triage', shared: true, failures: 2, since: ago(60), retrying: true,
+        session_id: PRIMARY.id, error: null },
+    ];
+    await T.land([PRIMARY]);
+    eq('each failing job waits', T.inboxCount(), 2);
+    T.renderSidebar();
+    check('the Inbox pill shows with no SDK session', !!T.pillBadge());
+    eq('…counting them', T.pillBadge().textContent, '2');
+    check('…without calling them questions', /2 items wait in the Inbox/.test(T.pillBadge().title));
+
+    T.selectBoard('inbox');
+    await settle();
+    const cards = T.$$('#board .inbox-card-job');
+    eq('a card each, oldest failure first', cards.map((c) => c.dataset.job), [JOB, JOB2]);
+    eq('it says what it is', cards[0].querySelector('.inbox-kind').textContent, 'Job failed');
+    eq('…which job', cards[0].querySelector('.inbox-session').textContent, 'Backlog brief');
+    const error = cards[0].querySelector('.inbox-job-error');
+    check('…its error, as text', /no longer exists\. <img/.test(error.textContent)
+      && !error.querySelector('img') && !T.window.__pwned);
+    check('…how often, and since when', /^Failed 14 times in a row since /.test(cards[0].querySelector('.inbox-job-streak').textContent));
+    check('a job retried every tick gives no count', /^Keeps failing since /.test(cards[1].querySelector('.inbox-job-streak').textContent));
+    eq('a failure with no reason says so', cards[1].querySelector('.inbox-job-error').textContent, 'It gave no reason.');
+    check('no Open session for one that is gone', !T.button(cards[0], 'Open session'));
+    T.click(T.button(cards[1], 'Open session'));
+    eq('Open session opens the one it failed in', T.opened, [PRIMARY.id]);
+    T.click(T.button(cards[0], 'Open job'));
+    T.click(cards[1].querySelector('.inbox-session'));
+    eq('Open job, and its name, open the job', opened, [JOB, JOB2]);
+
+    T.server.failing_jobs = T.server.failing_jobs.slice(1);
+    await T.land([PRIMARY]);
+    eq('a job that succeeded leaves', T.$$('#board .inbox-card-job').map((c) => c.dataset.job), [JOB2]);
+    T.server.failing_jobs = [];
+    await T.land([PRIMARY]);
+    eq('…and so does the last one', T.$$('#board .inbox-card').length, 0);
+    T.renderSidebar();
+    check('…with the pill', T.pillBadge() === undefined);
   }
 
   // -------------------------------------------------------------------------

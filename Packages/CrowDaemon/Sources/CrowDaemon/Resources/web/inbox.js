@@ -45,6 +45,11 @@
 // hands the PR to a child session; Not separate work (`pr-offer-dismiss`)
 // records that the PR is never offered to that session again. Like Dispatch
 // cards, these need no SDK session.
+//
+// Failing jobs (crow#1980): `list-sessions` lists every scheduled job that
+// failed at least twice in a row and is still on (`failing_jobs`). Each one
+// shows as a card with its last error and Open job, until it succeeds or is
+// turned off. These need no SDK session either.
 
 // ---------------------------------------------------------------------------
 // State
@@ -75,6 +80,8 @@ const inboxOfferErrors = new Map();
 const inboxOfferSettled = new Set();
 // The offers the last `list-sessions` carried, to tell when they changed.
 let inboxOfferSig = '[]';
+// The failing jobs the last `list-sessions` carried (crow#1980).
+let inboxJobs = [];
 
 // ---------------------------------------------------------------------------
 // Reading
@@ -212,6 +219,14 @@ function inboxOnDispatchFlag(on) {
   loadInboxDispatch();
 }
 
+// After each `list-sessions`: the jobs that keep failing, its `failing_jobs`.
+function inboxOnFailingJobs(jobs) {
+  const next = Array.isArray(jobs) ? jobs.filter((j) => j && j.job_id) : [];
+  if (JSON.stringify(next) === JSON.stringify(inboxJobs)) return;
+  inboxJobs = next;
+  inboxChanged();
+}
+
 // The runs waiting for approval on this machine. A read a newer one
 // overtook is dropped; a failed one keeps the last runs listed.
 async function loadInboxDispatch() {
@@ -285,12 +300,15 @@ function inboxEntries() {
       list.push({ session: s, offer, created_at: offer.since || '' });
     }
   }
+  for (const job of inboxJobs) list.push({ job, created_at: job.since || '' });
   return list.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))
     || inboxEntryKey(a).localeCompare(inboxEntryKey(b)));
 }
 
-// A card's key: its request, its dispatch run, its offer, or its session.
+// A card's key: its request, its dispatch run, its offer, its job, or its
+// session.
 function inboxEntryKey(entry) {
+  if (entry.job) return 'j:' + entry.job.job_id;
   if (entry.dispatch) return 'd:' + entry.dispatch.run_id;
   if (entry.offer) return inboxOfferKey(entry.session.id, entry.offer.url);
   return entry.request ? 'r:' + entry.request.request_id : 's:' + entry.session.id;
@@ -314,6 +332,7 @@ function inboxChanged() {
 // ---------------------------------------------------------------------------
 
 function inboxCountText(n) {
+  if (inboxJobs.length) return n + (n === 1 ? ' item waits' : ' items wait') + ' in the Inbox';
   return n + (n === 1 ? ' question or approval waits' : ' questions and approvals wait') + ' in the Inbox';
 }
 
@@ -329,6 +348,8 @@ function inboxOffered() {
   // and neither does a second-PR offer (crow#1833).
   if (inboxDispatchRuns().length) return true;
   if (sessions.some((s) => inboxSessionOffers(s).length)) return true;
+  // Nor does a job that keeps failing (crow#1980).
+  if (inboxJobs.length) return true;
   return sessions.some((s) => s.agent_runtime === 'sdk'
     && s.status !== 'completed' && s.status !== 'archived');
 }
@@ -443,7 +464,7 @@ function renderInboxBoard(root) {
   let list = inboxChild(board, 'inbox-list');
   if (!list) {
     board.appendChild(el('div', 'inbox-intro',
-      'Every open question and approval from this machine\u2019s SDK sessions, oldest first.'));
+      'Every open question and approval from this machine\u2019s SDK sessions, and every job that keeps failing, oldest first.'));
     list = el('div', 'inbox-list');
     list.setAttribute('role', 'list');
     board.appendChild(list);
@@ -496,6 +517,7 @@ function renderInboxBoard(root) {
 // draft drawing creates reads as one with no picks, so the next render keeps
 // the card.
 function inboxCardSig(entry) {
+  if (entry.job) return JSON.stringify(['job', entry.job, inboxJobSession(entry.job) != null]);
   if (entry.offer) {
     const key = inboxEntryKey(entry);
     return JSON.stringify(['offer', entry.session.id, entry.session.name, entry.offer,
@@ -541,6 +563,7 @@ function inboxRestoreFocus(node, focus) {
 }
 
 function inboxCard(entry) {
+  if (entry.job) return inboxJobCard(entry.job);
   if (entry.dispatch) return inboxDispatchCard(entry.dispatch);
   if (entry.offer) return inboxOfferCard(entry.session, entry.offer);
   const s = entry.session;
@@ -933,6 +956,59 @@ async function answerInboxDispatch(runId, answer) {
   inboxChanged();
   if (ok && inboxDispatch.on) loadInboxDispatch();
   return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Failing jobs (crow#1980)
+// ---------------------------------------------------------------------------
+
+// The session a job last failed in, while this page lists it.
+function inboxJobSession(job) {
+  const id = String(job.session_id || '').toLowerCase();
+  return (id && sessions.find((s) => String(s.id).toLowerCase() === id)) || null;
+}
+
+// "Failed 3 times in a row since …". A job retried every tick has more
+// failures than its history counts.
+function inboxJobStreak(job) {
+  const at = new Date(job.since || '');
+  const since = isNaN(at.getTime()) ? '' : ' since ' + at.toLocaleString();
+  return (job.retrying ? 'Keeps failing' : 'Failed ' + job.failures + ' times in a row') + since + '.';
+}
+
+// A scheduled job that failed at least twice in a row. It has nothing to
+// answer: it goes once a run succeeds or the job is turned off. The error is
+// drawn as text.
+function inboxJobCard(job) {
+  const card = el('article', 'inbox-card inbox-card-job');
+  card.setAttribute('role', 'listitem');
+  card.dataset.job = job.job_id;
+  const head = el('div', 'inbox-card-head');
+  head.appendChild(el('span', 'inbox-kind', 'Job failed'));
+  const name = el('button', 'inbox-session', job.name || '(unnamed)');
+  name.type = 'button';
+  name.title = 'Open this job in Settings → Jobs';
+  name.onclick = (e) => { e.preventDefault(); openInboxJob(job); };
+  head.appendChild(name);
+  card.appendChild(head);
+  const body = el('div', 'inbox-body');
+  body.appendChild(el('div', 'inbox-job-error', job.error || 'It gave no reason.'));
+  body.appendChild(el('div', 'inbox-note inbox-job-streak',
+    inboxJobStreak(job) + ' This stays here until a run succeeds or the job is turned off.'));
+  card.appendChild(body);
+  const actions = el('div', 'agent-request-actions');
+  const session = inboxJobSession(job);
+  if (session) actions.appendChild(inboxOpenButton(session.id));
+  const open = el('button', 'agent-request-btn primary inbox-job-open', 'Open job');
+  open.type = 'button';
+  open.onclick = (e) => { e.preventDefault(); openInboxJob(job); };
+  actions.appendChild(open);
+  card.appendChild(actions);
+  return card;
+}
+
+function openInboxJob(job) {
+  if (window.openJobSettings) window.openJobSettings(job.job_id);
 }
 
 // ---------------------------------------------------------------------------

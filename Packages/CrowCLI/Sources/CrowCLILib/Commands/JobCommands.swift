@@ -67,9 +67,10 @@ public struct JobAdd: ParsableCommand {
         discussion: """
         A job runs in a repo (--workspace and --repo: each run makes a fresh \
         worktree and session) or in a Manager (--manager: no repo, no worktree). \
-        --manager takes a Manager's session id, whose agent terminal gets the \
-        prompts once it is idle (a scheduled run waits for a busy Manager, then \
-        skips), or a workspace name, which opens a fresh Manager there each run. \
+        --manager takes a Manager's session id, which gets the prompts once it \
+        is idle (a scheduled run waits for a busy Manager, then skips; if the \
+        Manager no longer exists, the run opens another in its workspace and \
+        the job uses that one from then on), or a workspace name, which opens a fresh Manager there each run. \
         --new-manager --workspace W says the latter outright. Those Managers \
         stay open until you close them, so give such a job a schedule measured \
         in hours or days.
@@ -91,8 +92,9 @@ public struct JobAdd: ParsableCommand {
         next one sent once the last one finished. A run uses it only while the \
         SDK runtime flag is on (`crow agents set --sdk-runtime true`) and the \
         job agent is Claude Code; otherwise it runs in a terminal. default (the \
-        default) follows `crow agents set --job-runtime`. A Manager job always \
-        types into its Manager's terminal, so it takes no sdk.
+        default) follows `crow agents set --job-runtime`. A Manager job runs on \
+        its Manager's runtime, so it takes no sdk; terminal keeps the fresh \
+        Managers it opens off the SDK (else `crow agents set --manager-runtime`).
         """
     )
 
@@ -510,12 +512,12 @@ enum JobRuntimeArg: String, CaseIterable, ExpressibleByArgument {
     case terminal, sdk
     case `default`
 
-    /// A Manager job types into a Manager's terminal: no `sdk`.
+    /// A Manager job runs on its Manager's runtime: no `sdk`.
     static func validate(_ runtime: JobRuntimeArg?, manager: String?) throws {
         guard runtime == .sdk, manager != nil else { return }
         throw ValidationError(
-            "--runtime sdk can't be combined with --manager: a Manager job types its prompts into a Manager's "
-                + "terminal. Use --runtime terminal or default.")
+            "--runtime sdk can't be combined with --manager: a Manager job runs on its Manager's runtime. "
+                + "Leave --runtime out, and choose what new Managers use with `crow agents set --manager-runtime sdk`.")
     }
 }
 

@@ -317,7 +317,7 @@ struct SDKJobRunnerTests {
         let unavailable = JobScheduler.runRuntime(job: job(.sdk), settings: on, agent: .claudeCode, sdkAvailable: false)
         #expect(unavailable.runtime == .terminal)
         #expect(unavailable.warning != nil)
-        // A Manager job types into a Manager's terminal.
+        // A Manager job runs on its Manager's runtime, never chosen here.
         #expect(choose(job(nil, target: .newManager), onJobSDK) == .terminal)
         #expect(choose(job(.sdk, target: .manager(sessionID: UUID())), on) == .terminal)
     }

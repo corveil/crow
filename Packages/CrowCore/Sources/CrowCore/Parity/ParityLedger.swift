@@ -1130,6 +1130,10 @@ public enum ParityLedger {
         .field("jobs[].runs[].waitedSeconds", read: "job get", writeNoCLI: jobRunHistoryWhy),
         .field("jobs[].runs[].detail", read: "job get", writeNoCLI: jobRunHistoryWhy),
         .field("jobs[].runs[].manual", read: "job get", writeNoCLI: jobRunHistoryWhy),
+        .field("jobs[].runs[].running", read: "job get", writeNoCLI: jobRunHistoryWhy),
+        .field("jobs[].runs[].finishedAt", read: "job get", writeNoCLI: jobRunHistoryWhy),
+        .field("jobs[].runs[].runStartedAt", read: "job get", writeNoCLI: jobRunHistoryWhy),
+        .field("jobs[].runs[].repeated", read: "job get", writeNoCLI: jobRunHistoryWhy),
 
         // MARK: Covered — global defaults (CROW-810)
 

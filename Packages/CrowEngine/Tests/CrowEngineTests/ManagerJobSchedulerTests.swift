@@ -383,6 +383,7 @@ struct ManagerJobSchedulerTests {
 
     // MARK: - Failures
 
+    /// No workspace to open another in. With one, see the tests below.
     @Test func aDeletedManagerFailsTheRun() async throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.root) }
@@ -601,7 +602,7 @@ struct ManagerJobSchedulerTests {
     ) -> () -> [(name: String, cwd: String, prompt: String, workspaceID: UUID, id: UUID)] {
         var created: [(name: String, cwd: String, prompt: String, workspaceID: UUID, id: UUID)] = []
         let appState = f.appState
-        f.scheduler.managerJobs.createManager = { name, cwd, prompt, workspaceID, sessionID in
+        f.scheduler.managerJobs.createManager = { name, cwd, prompt, workspaceID, sessionID, _ in
             let session = Session(id: sessionID, name: name, status: .active, kind: .manager, agentKind: .claudeCode)
             appState.sessions.append(session)
             if paneUp {
@@ -650,6 +651,38 @@ struct ManagerJobSchedulerTests {
         #expect(f.appState.worktrees.isEmpty)
     }
 
+    /// crow#1980: a run whose Manager is gone opens another in the job's
+    /// workspace, and points every job aimed at the old one at it.
+    @Test func aDeletedManagerIsReplacedInATerminalToo() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try ConfigStore.saveConfig(AppConfig(workspaces: [WorkspaceInfo(name: "Corveil")]), devRoot: f.root.path)
+        let created = stubCreateManager(f)
+        f.scheduler.managerJobs.briefWritten = { _ in true }
+        let gone = UUID()
+        var jobs = [
+            dueJob(.manager(sessionID: gone), prompts: ["first", "second"], workspace: "Corveil", name: "brief"),
+            dueJob(.manager(sessionID: gone), interval: 86400, workspace: "Corveil", name: "other"),
+        ]
+        f.scheduler.jobsProvider = { jobs }
+        f.scheduler.onManagerReplaced = { gone, new, workspace in
+            #expect(JobConfig.replaceManager(gone, with: new, workspace: workspace, in: &jobs))
+        }
+
+        for task in f.scheduler.tick() { await task.value }
+        await settle { f.recorder.sent.count == 1 }
+
+        let made = try #require(created().first)
+        #expect(created().count == 1)
+        // A Manager is already called "brief".
+        #expect(made.name == "brief (2)")
+        #expect(jobs.map(\.target) == [.manager(sessionID: made.id), .manager(sessionID: made.id)])
+        let run = try #require(f.recorder.runs.first)
+        #expect(run.record.outcome == .sent)
+        #expect(run.record.detail?.contains("no longer exists") == true)
+        #expect(f.recorder.sent.map(\.text) == ["second\n"], "the job's own move doesn't stop its run")
+    }
+
     /// `create-manager` reports `seeded: false` when the brief file wasn't
     /// written or the pane never came up; the Manager then launched with no
     /// prompt. The run fails, names that Manager, and types nothing into it.
@@ -682,7 +715,7 @@ struct ManagerJobSchedulerTests {
         defer { try? FileManager.default.removeItem(at: f.root) }
         try ConfigStore.saveConfig(AppConfig(workspaces: [WorkspaceInfo(name: "Corveil")]), devRoot: f.root.path)
         var opened = 0
-        f.scheduler.managerJobs.createManager = { _, _, _, _, id in opened += 1; return id }
+        f.scheduler.managerJobs.createManager = { _, _, _, _, id, _ in opened += 1; return id }
 
         await tickAndWait(f, jobs: [dueJob(.newManager, workspace: "Gone")])
 
@@ -697,7 +730,7 @@ struct ManagerJobSchedulerTests {
         defer { try? FileManager.default.removeItem(at: f.root) }
         try ConfigStore.saveConfig(AppConfig(workspaces: [WorkspaceInfo(name: "Corveil")]), devRoot: f.root.path)
         var opened = 0
-        f.scheduler.managerJobs.createManager = { _, _, _, _, id in opened += 1; return id }
+        f.scheduler.managerJobs.createManager = { _, _, _, _, id, _ in opened += 1; return id }
         let huge = String(repeating: "x", count: ManagerCreation.maxPromptBytes + 1)
 
         await tickAndWait(f, jobs: [dueJob(.newManager, prompts: [huge], workspace: "Corveil")])

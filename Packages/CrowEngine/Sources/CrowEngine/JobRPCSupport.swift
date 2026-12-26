@@ -72,7 +72,7 @@ public enum JobRPC {
     /// job target and the workspace the job records.
     ///
     /// - A UUID naming a Manager session targets that Manager. The job keeps
-    ///   no workspace: the Manager already has one.
+    ///   no workspace yet: each run records its Manager's (crow#1980).
     /// - A workspace name (case-insensitive) or workspace UUID targets a fresh
     ///   Manager in that workspace on each run.
     ///
@@ -145,15 +145,17 @@ public enum JobRPC {
     }
 
     /// Why `job` can't be saved with its runtime, or `nil` when it can. A
-    /// Manager job types its prompts into a Manager's terminal, so it can't
-    /// be pinned to the SDK runtime (Managers on the SDK are later work).
+    /// Manager job runs on its Manager's runtime, so it can't be pinned to the
+    /// SDK runtime itself (crow#1980). `terminal` keeps the Managers a job
+    /// opens off it.
     public static func runtimeRefusal(_ job: JobConfig) -> String? {
         job.target.isManager && job.agentRuntime == .sdk ? managerSDKRefusal : nil
     }
 
     public static let managerSDKRefusal =
-        "A Manager job types its prompts into a Manager's terminal, so it can't run on the SDK runtime. "
-        + "Use agent_runtime terminal or default (--runtime terminal|default)."
+        "A Manager job runs on its Manager's runtime, so it can't be pinned to the SDK runtime. "
+        + "Use agent_runtime default (--runtime default) and choose what new Managers use with "
+        + "`crow agents set --manager-runtime sdk`."
 
     /// Validate an IANA time zone parameter (`"America/New_York"`).
     ///
@@ -172,7 +174,10 @@ public enum JobRPC {
     /// `last_run_machine`, `last_run_period`) and `next_run_at` from its period
     /// schedule: the current period's start while it is still unclaimed, else
     /// when the next period opens.
-    public static func sharedJobJSON(_ job: JobConfig, lastRun: SharedJobRun?, now: Date = Date()) -> JSONValue {
+    /// `failing` is this machine's (`SharedJobRunLog`).
+    public static func sharedJobJSON(
+        _ job: JobConfig, lastRun: SharedJobRun?, failing: JobFailureStreak? = nil, now: Date = Date()
+    ) -> JSONValue {
         guard case .object(var object) = jobJSON(job) else { return jobJSON(job) }
         let iso = ISO8601DateFormatter()
         if let lastRun {
@@ -196,6 +201,7 @@ public enum JobRPC {
             next = SharedJobPeriod.nextStart(for: job, after: now)
         }
         object["next_run_at"] = next.map { .string(iso.string(from: $0)) } ?? .null
+        object["failing"] = failingJSON(failing)
         return .object(object)
     }
 
@@ -206,7 +212,8 @@ public enum JobRPC {
     /// none. `target` is `repo`, `manager` (with `manager_session_id`) or
     /// `newManager`; `runs` is the run history, newest first (CROW-1606).
     /// `agent_runtime` is `terminal`, `sdk`, or null when the job follows
-    /// `sdkRuntime.byKind.job` (crow#1633).
+    /// `sdkRuntime.byKind.job` (crow#1633). `failing` is null until the job
+    /// has failed twice in a row (crow#1980).
     public static func jobJSON(_ job: JobConfig) -> JSONValue {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -223,6 +230,34 @@ public enum JobRPC {
         // Always present, so a reader can tell "follows the default" (null)
         // from a key it doesn't know.
         object["agent_runtime"] = job.agentRuntime.map { .string($0.rawValue) } ?? .null
+        object["failing"] = failingJSON(job.failing)
         return .object(object)
+    }
+
+    /// A job's failures in a row (crow#1980): `failures`, `since`, `error`,
+    /// `session_id`, and `retrying` when it is retried every tick, so the
+    /// count says only that it failed more than once. Null when it isn't
+    /// failing.
+    static func failingJSON(_ streak: JobFailureStreak?) -> JSONValue {
+        guard let streak else { return .null }
+        return .object([
+            "failures": .int(streak.count),
+            "since": .string(ISO8601DateFormatter().string(from: streak.since)),
+            "error": streak.error.map { .string($0) } ?? .null,
+            "session_id": streak.sessionID.map { .string($0.uuidString) } ?? .null,
+            "retrying": .bool(streak.repeated),
+        ])
+    }
+
+    /// `list-sessions`' `failing_jobs` (crow#1980), what the Inbox shows: each
+    /// failing job's `failing` fields with its `job_id`, `name` and `shared`.
+    public static func failingJobsJSON(_ jobs: [(job: JobConfig, streak: JobFailureStreak)]) -> JSONValue {
+        .array(jobs.map { job, streak in
+            var object = failingJSON(streak).objectValue ?? [:]
+            object["job_id"] = .string(job.id.uuidString)
+            object["name"] = .string(job.name)
+            object["shared"] = .bool(job.shared)
+            return .object(object)
+        })
     }
 }

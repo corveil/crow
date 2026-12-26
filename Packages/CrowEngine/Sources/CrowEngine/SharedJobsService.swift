@@ -54,6 +54,13 @@ public final class SharedJobsService {
         snapshot.lastRun(for: jobID)
     }
 
+    /// This machine's log of shared runs (crow#1980). Nil where no scheduler
+    /// runs them.
+    public var runLog: SharedJobRunLog?
+
+    /// `job`'s failures in a row on this machine (see ``JobConfig/failing``).
+    public func failing(_ job: JobConfig) -> JobFailureStreak? { runLog?.failing(job) }
+
     /// Fetch the latest definitions and claims. On failure keep what we had,
     /// falling back to the local mirror so an offline machine still lists them.
     public func refresh() async {

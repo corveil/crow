@@ -224,6 +224,28 @@ struct JobRPCSupportTests {
         #expect(try #require(JobRPC.jobJSON(job).objectValue)["agent_runtime"] == .string("terminal"))
     }
 
+    @Test func jobJSONSaysWhetherTheJobIsFailing() throws {
+        var job = JobConfig(name: "j", workspace: "ws", repo: "o/r", prompts: ["p"], schedule: .interval(seconds: 60))
+        #expect(try #require(JobRPC.jobJSON(job).objectValue)["failing"] == .null)
+        let session = UUID()
+        for t in [0.0, 60] {
+            job.recordRun(
+                JobRunRecord(at: Date(timeIntervalSince1970: t), outcome: .failed, sessionID: session, detail: "gone"),
+                advancesSchedule: true)
+        }
+        let failing: [String: JSONValue] = [
+            "failures": .int(2), "since": .string("1970-01-01T00:00:00Z"), "error": .string("gone"),
+            "session_id": .string(session.uuidString), "retrying": .bool(false),
+        ]
+        #expect(try #require(JobRPC.jobJSON(job).objectValue)["failing"] == .object(failing))
+        let listed = JobRPC.failingJobsJSON([(job: job, streak: try #require(job.failing))])
+        let extra: [String: JSONValue] = [
+            "job_id": .string(job.id.uuidString), "name": .string("j"), "shared": .bool(false),
+        ]
+        #expect(listed == .array([.object(failing.merging(extra) { a, _ in a })]))
+        #expect(try #require(JobRPC.sharedJobJSON(job, lastRun: nil, failing: nil).objectValue)["failing"] == .null)
+    }
+
     @Test func runtimeRefusalOnlyForAManagerJobOnTheSDK() {
         func job(_ target: JobTarget, _ runtime: AgentRuntime?) -> JobConfig {
             JobConfig(

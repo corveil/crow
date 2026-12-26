@@ -17,14 +17,16 @@ import Foundation
 @MainActor
 func sharedJobsJSON(_ service: SharedJobsService?) -> [JSONValue] {
     guard let service else { return [] }
-    return service.definitions.map { JobRPC.sharedJobJSON($0, lastRun: service.lastRun(for: $0.id)) }
+    return service.definitions.map {
+        JobRPC.sharedJobJSON($0, lastRun: service.lastRun(for: $0.id), failing: service.failing($0))
+    }
 }
 
 /// One shared job's JSON, or `nil` when `id` isn't a shared job here.
 @MainActor
 func sharedJobJSON(_ service: SharedJobsService?, id: UUID) -> JSONValue? {
     guard let service, let job = service.definition(id: id) else { return nil }
-    return JobRPC.sharedJobJSON(job, lastRun: service.lastRun(for: id))
+    return JobRPC.sharedJobJSON(job, lastRun: service.lastRun(for: id), failing: service.failing(job))
 }
 
 /// Whether `id` names a shared job on this machine.
@@ -59,8 +61,8 @@ func editSharedJob(
     guard let job = published.first(where: { $0.id == id }) else {
         throw RPCError.applicationError("Job not found")
     }
-    let lastRun = await service.lastRun(for: id)
-    return ["job": JobRPC.sharedJobJSON(job, lastRun: lastRun)]
+    let (lastRun, failing) = await (service.lastRun(for: id), service.failing(job))
+    return ["job": JobRPC.sharedJobJSON(job, lastRun: lastRun, failing: failing)]
 }
 
 func makeSharedJobHandlers(

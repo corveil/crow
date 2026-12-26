@@ -661,8 +661,8 @@ private struct JobEdits: Sendable {
             guard !job.shared || target.canBeShared else { throw RPCError.invalidParams(sharedManagerJobRefusal) }
             (job.target, job.workspace) = (target, workspace)
             job.repo = ""
-            // A Manager job types into a Manager's terminal (crow#1633): a
-            // runtime pinned for its repo runs no longer applies.
+            // A Manager job runs on its Manager's runtime (crow#1980): the
+            // SDK pinned for its repo runs no longer applies.
             if job.agentRuntime == .sdk { job.agentRuntime = nil }
         } else if let repo = params["repo"]?.stringValue {
             if let workspace = params["workspace"]?.stringValue {
@@ -670,8 +670,8 @@ private struct JobEdits: Sendable {
                 job.workspace = workspace
             } else if job.target.isManager {
                 // A Manager job becoming a repo job again needs a workspace:
-                // the one it names (a fresh-Manager job's), or one passed
-                // with it.
+                // the one it has (a fresh-Manager job's, or the one its
+                // Manager was in at the last run), or one passed with it.
                 guard !job.workspace.isEmpty else {
                     throw RPCError.invalidParams("workspace required to make this a repo job")
                 }

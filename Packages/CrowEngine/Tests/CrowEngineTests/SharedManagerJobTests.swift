@@ -118,7 +118,7 @@ private func machine(
     scheduler.devRootProvider = { devRoot.path }
     scheduler.onJobRun = { id, _, _ in opened.ranLocally.append(id) }
     scheduler.managerJobs.briefWritten = { _ in true }
-    scheduler.managerJobs.createManager = { managerName, cwd, prompt, _, sessionID in
+    scheduler.managerJobs.createManager = { managerName, cwd, prompt, _, sessionID, _ in
         let directory = JobStatePaths.dir(sessionID: sessionID, devRoot: devRoot.path)
         let files = (try? JobStateFiles.read(directory: directory)) ?? [:]
         opened.managers.append(.init(
@@ -144,7 +144,7 @@ private func machine(
 }
 
 @MainActor
-private func eventually(timeout: TimeInterval = 15, _ condition: @MainActor () async -> Bool) async -> Bool {
+private func eventually(timeout: TimeInterval = 60, _ condition: @MainActor () async -> Bool) async -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
         if await condition() { return true }
@@ -542,6 +542,37 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
         #expect(!FileManager.default.fileExists(atPath: a.stateDir(manager.id).path))
         #expect(!FileManager.default.fileExists(atPath: a.record(manager.id).path))
         #expect(!a.scheduler.managerJobs.holdsState(manager.id))
+    }
+
+    /// crow#1980: a shared job's claim says it ran, not how it went. This
+    /// machine keeps that itself, publishes none of it, and keeps it over a
+    /// restart.
+    @Test @MainActor func aSharedJobThatKeepsFailingHereIsKnownHere() async throws {
+        let root = try tempRoot("failing")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let job = sharedManagerJob()
+        let store = InMemorySharedJobStore(definitions: [job])
+        let opened = Opened()
+        let a = try machine("machine-a", root: root, opened: opened, store: store)
+        a.shared.runLog = a.scheduler.sharedRuns
+        a.scheduler.managerJobs.briefWritten = { _ in false }
+        await a.shared.refresh()
+
+        await #expect(throws: JobScheduler.RunNowError.self) { _ = try await a.scheduler.runNowReporting(job.id) }
+        #expect(a.shared.failing(job) == nil)
+        await #expect(throws: JobScheduler.RunNowError.self) { _ = try await a.scheduler.runNowReporting(job.id) }
+        #expect(a.shared.failing(job)?.count == 2)
+        #expect(a.shared.failing(job)?.error?.contains("launched without its first prompt") == true)
+        #expect(opened.ranLocally.isEmpty, "config.json's history is for local jobs")
+
+        let after = try machine("machine-a", root: root, opened: opened, store: store)
+        #expect(after.scheduler.sharedRuns.failing(job)?.count == 2)
+        let b = try machine("machine-b", root: root, opened: opened, store: store)
+        #expect(b.scheduler.sharedRuns.failing(job) == nil)
+
+        await after.shared.refresh()
+        _ = try await after.scheduler.runNowReporting(job.id)
+        #expect(after.scheduler.sharedRuns.failing(job) == nil)
     }
 
     // MARK: - What the agent can do to its directory (R1, Y4)

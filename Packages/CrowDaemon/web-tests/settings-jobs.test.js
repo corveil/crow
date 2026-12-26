@@ -12,7 +12,9 @@ const { loadClientSource, loadSettingsSource } = require('./load-client');
 //   - the job row says "Agent SDK" for a job on the SDK;
 //   - Settings → Experimental (was General, crow#1786) has a "Scheduled jobs run in" select bound to
 //     sdkRuntime.byKind.job, disabled while the flag is off, synced from a
-//     CLI write.
+//     CLI write;
+//   - the Inbox's Open job (crow#1980) opens that job's form, and an SDK run's
+//     history line says whether it is still running.
 
 const epilogue = `
 ;globalThis.__t = {
@@ -276,6 +278,27 @@ function choose(select, value) {
     await settle();
     const saved = state.saved[state.saved.length - 1];
     check('Save writes byKind.job', !!saved && saved.sdkRuntime.byKind.job === 'sdk' && saved.sdkRuntime.enabled === true);
+  }
+
+  console.log('\nOpen job, from the Inbox (crow#1980):');
+  {
+    const { T, window, doc, state } = load();
+    const run = (extra) => Object.assign({ at: 780000000, outcome: 'sent', manual: false }, extra);
+    state.config = { jobs: [repoJob({ target: 'manager', managerSessionId: MANAGER_ID, runs: [
+      run({ running: true }), run({ finishedAt: 780000600 }),
+      run({ outcome: 'failed', finishedAt: 780000300, detail: 'Prompt 1 of 1\'s turn failed: overloaded' }),
+    ] })] };
+    await window.openJobSettings(JOB_ID.toUpperCase());
+    await settle();
+    check('opens the job\'s form', !!overlay(doc)
+      && Array.from(overlay(doc).querySelectorAll('input')).some((i) => i.value === 'Nightly triage'));
+    const lines = overlay(doc) ? Array.from(overlay(doc).querySelectorAll('.st-help')).map((n) => n.textContent) : [];
+    check('a run under way says so', lines.some((l) => /sent, still running$/.test(l)));
+    check('…one that ended says finished', lines.some((l) => /sent, finished$/.test(l)));
+    check('…and one that failed says why', lines.some((l) => /failed — Prompt 1 of 1's turn failed: overloaded$/.test(l)));
+    await window.openJobSettings(SHARED_ID);
+    await settle();
+    check('a job config.json doesn\'t have opens the Jobs tab', !overlay(doc) && !!rowFor(doc, 'Nightly triage'));
   }
 
   console.log('\nAn open Settings modal follows `crow agents set --job-runtime`:');
