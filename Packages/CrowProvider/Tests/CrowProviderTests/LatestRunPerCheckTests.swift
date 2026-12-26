@@ -54,6 +54,7 @@ final class LatestRunPerCheckTests: XCTestCase {
         // GitHub's PR-level aggregate says FAILURE; the latest runs say SUCCESS (CROW-1675).
         XCTAssertEqual(rec.checksState, "SUCCESS")
         XCTAssertTrue(rec.ciGatePresent)
+        XCTAssertTrue(rec.ciGatePassed, "the latest gate run counts, not the superseded reds")
         XCTAssertFalse(rec.anyCheckPending)
         XCTAssertEqual(rec.failedCheckNames, [])
         XCTAssertFalse(rec.hasNonGateTerminalNonSuccess)

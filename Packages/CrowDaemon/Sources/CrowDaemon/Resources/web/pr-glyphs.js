@@ -13,9 +13,9 @@ function prBadgeColor(pr) {
 // What a session row's PR pill draws, for its signature (crow#1898): its color,
 // its parts, and who is reviewing. Not the raw `live.pr`: GitHub reports
 // `merge` as `unknown` while it recomputes, which draws nothing different.
-function prBadgeView(pr, am, autoMergeEnabled, ar) {
+function prBadgeView(pr, am, autoMergeEnabled, ar, ci) {
   return [prBadgeColor(pr),
-    prBadgeParts(pr, am, autoMergeEnabled, ar)
+    prBadgeParts(pr, am, autoMergeEnabled, ar, ci)
       .map((p) => [p.icon || p.glyph, p.color, p.a11yLabel || p.label, p.detail || null]),
     (pr && pr.reviewing_by) || null];
 }
@@ -116,6 +116,68 @@ function prChecksGlyph(pr) {
   return base;
 }
 
+// The CI chip (crow#2007, trial flag ci.fullChip): whether the PR has ci:full
+// and how its suite is doing, or where it waits for the label. Each state has
+// its own icon as well as its color, since the sidebar draws only the icon.
+const PR_CI_GLYPH = {
+  waiting: { glyph: '⧗', icon: 'hourglass', color: 'var(--text-muted)', label: 'Waiting for ci:full' },
+  next: { glyph: '≡', icon: 'queue', color: 'var(--accent)', label: 'CI queue: next' },
+  updating: { glyph: '≡', icon: 'queue', color: 'var(--orange)', label: 'CI queue: updating' },
+  running: { glyph: '▷', icon: 'playCircle', color: 'var(--orange)', label: 'ci:full · running', a11yLabel: 'ci:full label, suite running' },
+  passed: { glyph: '✔', icon: 'checkCircle', color: 'var(--green)', label: 'ci:full · passed', a11yLabel: 'ci:full label, suite passed' },
+  failed: { glyph: '✕', icon: 'closeCircle', color: 'var(--red)', label: 'ci:full · failed', a11yLabel: 'ci:full label, suite failed' },
+};
+
+// A queue place ({ phase, reasons }) as [chip state, tooltip]. The one spot
+// that knows a queue's words: crowd's CIQueuePlace is the same shape whatever
+// fills it in, so the merge train (#1978) can feed this chip. An unknown
+// phase, from a newer crowd, reads as waiting.
+function ciQueueChipState(queue) {
+  const state = queue && (queue.phase === 'next' || queue.phase === 'updating') ? queue.phase : 'waiting';
+  const reasons = queue && Array.isArray(queue.reasons) ? queue.reasons.filter(Boolean) : [];
+  return [state, reasons.length ? 'CI queue: ' + reasons.join(', ') + '.' : ''];
+}
+
+// The CI chip for one PR, or null. `ci` is the live row's `ci_full`, which
+// crowd sends only with the flag on, for an open PR in a repo that follows the
+// CI Gate convention. The label wins over the queue.
+function prCIGlyph(pr, ci) {
+  if (!pr || !ci || pr.is_merged || pr.is_open === false) return null;
+  let state;
+  let detail = '';
+  if (!ci.label) {
+    [state, detail] = ciQueueChipState(ci.queue);
+  } else if (ci.suite === 'passed') {
+    state = 'passed';
+  } else if (ci.suite === 'failed') {
+    state = 'failed';
+    const failed = pr.failed_checks || [];
+    if (failed.length) detail = 'Failed checks: ' + failed.join(', ') + '.';
+  } else {
+    state = 'running';
+    if (ci.suite !== 'running') detail = 'The suite has no result on this commit yet.';
+  }
+  return detail ? Object.assign({}, PR_CI_GLYPH[state], { detail }) : PR_CI_GLYPH[state];
+}
+
+// Whether the CI chip already says what the checks part would: "No checks"
+// that is only the missing label, or the labeled suite's own result. A red or
+// pending check the suite doesn't explain keeps its part.
+function ciChipCoversChecks(pr, ci) {
+  if (!ci.label) return pr.checks === 'unknown' && ci.awaits_label === true;
+  if (pr.checks === 'failing') return ci.suite === 'failed';
+  if (pr.checks === 'pending') return ci.suite === 'running' || ci.suite === 'pending';
+  return true;
+}
+
+// The checks part, the CI chip, or both: what the sidebar pill and the header
+// each start with.
+function prChecksParts(pr, ci) {
+  const chip = prCIGlyph(pr, ci);
+  if (!chip) return [prChecksGlyph(pr)];
+  return ciChipCoversChecks(pr, ci) ? [chip] : [prChecksGlyph(pr), chip];
+}
+
 function prReviewGlyph(pr) {
   return PR_REVIEW_GLYPH[pr.review] || PR_REVIEW_GLYPH.unknown;
 }
@@ -139,10 +201,10 @@ function reviewingBadge(login) {
 // with auto-rebase before auto-merge because that is the order the work
 // happens in — a branch gets current, then it merges. A merged PR
 // short-circuits both, because their state is history.
-function prBadgeParts(pr, am, autoMergeEnabled, ar) {
+function prBadgeParts(pr, am, autoMergeEnabled, ar, ci) {
   if (!pr || !pr.has_pr) return [];
   if (pr.is_merged) return [PR_MERGED_GLYPH];
-  const parts = [prChecksGlyph(pr), prReviewGlyph(pr)];
+  const parts = [...prChecksParts(pr, ci), prReviewGlyph(pr)];
   if (pr.merge === 'conflicting') parts.push(PR_CONFLICT_GLYPH);
   if (pr.has_merge_label) parts.push(PR_MERGE_LABEL_GLYPH);
   const rebase = prAutoRebaseGlyph(ar);

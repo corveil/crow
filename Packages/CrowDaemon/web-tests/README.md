@@ -15,8 +15,9 @@ server for the assets and a fake `/rpc` socket) with invented Claude and Codex
 sessions, at desktop and phone size. Coverage: an opened diff or command pushes
 the rows after it down, alone and inside a group; the message box is at least
 200 px wide and every composer control is on screen during a question and an
-approval, at 320, 390 and 820 px; and Fix Checks shows on screen that it was
-sent, is on hold, was refused or failed.
+approval, at 320, 390 and 820 px; Fix Checks shows on screen that it was
+sent, is on hold, was refused or failed; and each CI chip is on screen in the
+header, on one line and clear of the parts beside it.
 
 It uses `$CROW_WEB_TEST_CHROME`, else a Playwright headless shell, else an
 installed Chrome or Chromium. With none it is skipped, except in CI, where that
@@ -28,6 +29,14 @@ of each state.
 A quick action's toast (sent) or dialog (on hold, refused, failed, timed out)
 with its reason, a failed rename's dialog, neither written to the terminal, and
 "Add label crow:merge to PR" gone once the PR has the label.
+
+## `ci-full-chip.test.js` — the CI chip (crow#2007)
+
+The live row's `ci_full` as a chip in the session header and an icon in the
+sidebar row's PR pill: nothing changed without it (the trial flag off), each
+state's label, tooltip, icon and aria label, when the checks part stays beside
+it, none on a merged or closed PR, and a queue change redrawing both.
+`layout.test.js` checks each state on screen, in the dark and light themes.
 
 ## `board.test.js` — Ticket Board (CROW-751)
 

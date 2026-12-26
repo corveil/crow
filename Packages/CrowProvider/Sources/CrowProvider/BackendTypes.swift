@@ -190,6 +190,10 @@ public struct PRRecord: Sendable {
     /// `failedCheckNames` can miss (ADR 0082, CROW-3716). `false` ⇒ a lone
     /// `CI Gate` red is the stale pre-label conclusion, not a real failure.
     public let hasNonGateTerminalNonSuccess: Bool
+    /// Whether the latest `CI Gate` run on the head concluded `SUCCESS`: the
+    /// full suite passed on it (crow#2007). `false` also when the gate is
+    /// absent, red, cancelled or still running.
+    public let ciGatePassed: Bool
     /// Login of whoever last added `crow:reviewing`, when that label is on the
     /// PR right now (CROW-1310). Nil when the label is absent, or when the
     /// query didn't select the timeline. Only older builds write the label.
@@ -262,6 +266,7 @@ public struct PRRecord: Sendable {
         ciGatePresent: Bool = false,
         anyCheckPending: Bool = false,
         hasNonGateTerminalNonSuccess: Bool = false,
+        ciGatePassed: Bool = false,
         reviewingBy: String? = nil,
         reviewingStatus: ReviewingLabel.Running? = nil,
         isCrossRepository: Bool = false,
@@ -301,6 +306,7 @@ public struct PRRecord: Sendable {
         self.ciGatePresent = ciGatePresent
         self.anyCheckPending = anyCheckPending
         self.hasNonGateTerminalNonSuccess = hasNonGateTerminalNonSuccess
+        self.ciGatePassed = ciGatePassed
         self.reviewingBy = reviewingBy
         self.reviewingStatus = reviewingStatus
         self.isCrossRepository = isCrossRepository

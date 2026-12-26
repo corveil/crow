@@ -339,4 +339,49 @@ struct IssueTrackerCIGateTests {
         #expect(status.checksPass == .failing)
         #expect(status.failedCheckNames == ["CI Gate", "Test (PostgreSQL)"])
     }
+
+    // MARK: - The CI chip's facts (crow#2007)
+
+    @Test func anUnlabeledPRWaitsForTheLabelOnlyWhenNothingElseIsRed() throws {
+        let gateOnly = try parsedRollup([
+            ("Lint", "SKIPPED", "2026-12-08T17:35:02Z"), ("CI Gate", "FAILURE", "2026-12-08T17:35:10Z"),
+        ], labels: [])
+        #expect(IssueTracker.buildPRStatus(from: gateOnly).awaitsFullSuite)
+        #expect(IssueTracker.buildPRStatus(from: gateOnly).fullSuite == nil)
+
+        let otherRed = try parsedRollup([
+            ("Quick checks", "FAILURE", "2026-12-08T17:35:02Z"), ("CI Gate", "FAILURE", "2026-12-08T17:35:10Z"),
+        ], labels: [])
+        #expect(!IssueTracker.buildPRStatus(from: otherRed).awaitsFullSuite)
+        #expect(IssueTracker.buildPRStatus(from: otherRed).checksPass == .failing)
+        // No checks at all isn't the label's doing.
+        #expect(!IssueTracker.buildPRStatus(from: makePR(checksState: "")).awaitsFullSuite)
+    }
+
+    @Test func aLabeledPRReportsItsSuite() throws {
+        func suite(_ runs: [(String, String, String)]) throws -> PRStatus.FullSuiteState? {
+            IssueTracker.buildPRStatus(from: try parsedRollup(runs)).fullSuite
+        }
+        let early = "2026-12-08T17:35:02Z", late = "2026-12-08T17:56:01Z"
+        #expect(try suite([("Test", "SUCCESS", early), ("CI Gate", "SUCCESS", late)]) == .passed)
+        #expect(try suite([("Test", "FAILURE", early), ("CI Gate", "FAILURE", late)]) == .failed)
+        // The red from before the label, with no run since.
+        #expect(try suite([("Test", "SKIPPED", early), ("CI Gate", "FAILURE", late)]) == .pending)
+        // A red check outside the suite doesn't fail it.
+        #expect(try suite([("Deploy preview", "FAILURE", early), ("CI Gate", "SUCCESS", late)]) == .passed)
+        // A cancelled run is no result, whatever its jobs say.
+        #expect(try suite([("Test", "FAILURE", early), ("CI Gate", "CANCELLED", late)]) == .pending)
+    }
+
+    @Test func aLabeledPRWithAPendingCheckIsRunning() {
+        let label = [LabelInfo(name: "CI:Full", color: nil)]
+        for state in ["PENDING", "FAILURE"] {
+            let pr = makePR(checksState: state, failedCheckNames: state == "FAILURE" ? ["CI Gate"] : [],
+                            labels: label, anyCheckPending: true)
+            #expect(IssueTracker.buildPRStatus(from: pr).fullSuite == .running)
+        }
+        // Labeled before any check exists.
+        let bare = makePR(checksState: "", labels: label, ciGatePresent: false)
+        #expect(IssueTracker.buildPRStatus(from: bare).fullSuite == .pending)
+    }
 }

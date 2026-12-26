@@ -650,6 +650,12 @@ extension GitHubCodeBackend {
             (ctx["name"] as? String) == CIGateConvention.checkName
                 || (ctx["context"] as? String) == CIGateConvention.checkName
         }
+        // Whether that gate is green, for the CI chip (crow#2007).
+        let ciGatePassed = contextNodes.contains { ctx in
+            let name = (ctx["name"] as? String) ?? (ctx["context"] as? String)
+            return name == CIGateConvention.checkName
+                && ((ctx["conclusion"] as? String) ?? (ctx["state"] as? String)) == "SUCCESS"
+        }
         let anyCheckPending = ciContextNodes.contains { ctx in
             if let status = ctx["status"] as? String {        // CheckRun.status
                 return status != "COMPLETED"
@@ -809,6 +815,7 @@ extension GitHubCodeBackend {
             ciGatePresent: ciGatePresent,
             anyCheckPending: anyCheckPending,
             hasNonGateTerminalNonSuccess: hasNonGateTerminalNonSuccess,
+            ciGatePassed: ciGatePassed,
             reviewingBy: reviewingBy(from: node, labels: labels),
             reviewingStatus: runningReview(onHeadOf: node),
             isCrossRepository: isCrossRepository,

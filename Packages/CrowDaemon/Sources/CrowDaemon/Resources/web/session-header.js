@@ -195,7 +195,7 @@ function buildHeader(root, s) {
   }
   if (pr && pr.has_pr) {
     headerRow.appendChild(prStatusInline(pr, liveFor(s.id).auto_merge_state, s.auto_merge,
-                                         liveFor(s.id).auto_rebase_state));
+                                         liveFor(s.id).auto_rebase_state, liveFor(s.id).ci_full));
     const reviewing = reviewingBadge(pr.reviewing_by);
     if (reviewing) headerRow.appendChild(reviewing);
   }
@@ -401,13 +401,13 @@ function appendContextChip(strip, context) {
 // Inline PR status, mirroring the desktop PRStatusDetail. Same glyph/color
 // vocabulary as the sidebar row pill (`prBadgeParts`) — spelled out with labels
 // here, glyph-only there (CROW-773).
-function prStatusInline(pr, am, autoMergeEnabled, ar) {
+function prStatusInline(pr, am, autoMergeEnabled, ar, ci) {
   const wrap = el('div', 'pr-status-inline');
   if (pr.is_merged) {
     wrap.appendChild(prStatusPart(PR_MERGED_GLYPH));
     return wrap;
   }
-  for (const part of [prChecksGlyph(pr), prReviewGlyph(pr)]) {
+  for (const part of [...prChecksParts(pr, ci), prReviewGlyph(pr)]) {
     wrap.appendChild(prStatusPart(part));
   }
   if (pr.merge === 'conflicting') {

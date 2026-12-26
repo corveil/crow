@@ -166,6 +166,21 @@ extension ExperimentSpec {
         metric: "Ticketless sessions started per day, and the share of them that reach a PR.",
         scope: .global,
         issue: 1834)
+
+    /// Show on a session whether its PR has `ci:full`, how the suite is doing
+    /// and where the PR stands in the CI queue (crow#2007). Read by crowd when
+    /// it answers `list-sessions-live`: off, the row carries no `ci_full` and
+    /// the web UI draws what it did before. Global: the sidebar is one view of
+    /// every session.
+    public static let ciFullChip = ExperimentSpec(
+        key: "ci.fullChip",
+        summary: "Show a CI chip in the session header and on its sidebar row: whether the PR has ci:full, how "
+            + "its suite is doing, or where it waits in the CI queue and why.",
+        owner: "dgershman",
+        metric: "Times the operator opens GitHub or Settings, or asks a Manager, to find out whether a PR has "
+            + "ci:full or why it is waiting (target: none).",
+        scope: .global,
+        issue: 2007)
 }
 
 /// Every trial flag this build of Crow knows (crow#1810).
@@ -179,6 +194,7 @@ public enum ExperimentRegistry {
     public static let all: [ExperimentSpec] = [
         .threadsInbox, .threadsIdlePark, .threadsLineage, .machinesIdentity, .machinesFleet, .sessionAutonomy,
         .threadsSnooze, .threadsChildren, .machinesDispatch, .threadsQuickSpawn, .machinesPicker,
+        .ciFullChip,
     ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it
