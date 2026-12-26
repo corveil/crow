@@ -193,6 +193,7 @@ for skill in $retired_skills; do
             fail=1
         fi
     done
+    # shellcheck disable=SC2016  # $ARGUMENTS in the needle is literal
     require "commands/${skill}.md" 'disable-model-invocation: true' '$ARGUMENTS'
     if ! cmp -s "commands/${skill}.md" "Resources/${skill}-command.md.template"; then
         echo "DRIFT: commands/${skill}.md and Resources/${skill}-command.md.template differ" >&2
