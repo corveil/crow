@@ -607,7 +607,7 @@ The tab's three board-filter lists (excluded review repos, ignored review labels
 | `--attribution-model` | `<attribution-model>` | no | Include the model in Crow footers printed by `crow attribution` (true or false) |
 | `--auto-create-watcher-enabled` | `<auto-create-watcher-enabled>` | no | Auto-launch a workspace for crow:auto / crow:explore labeled issues (true or false) |
 | `--auto-merge-watcher-enabled` | `<auto-merge-watcher-enabled>` | no | Auto-merge Crow-authored PRs labeled crow:merge (true or false) |
-| `--review-in-progress-label` | `<review-in-progress-label>` | no | Label PRs crow:reviewing while a Crow review is in progress (true or false) |
+| `--review-in-progress-label` | `<review-in-progress-label>` | no | Set a crow/reviewing commit status on PRs while a Crow review is in progress (true or false) |
 | `--respond-to-changes-requested` | `<respond-to-changes-requested>` | no | Type a fix-it instruction into the session on a changes-requested review (true or false) |
 | `--respond-to-failed-checks` | `<respond-to-failed-checks>` | no | Type a fix-it instruction into the session when CI checks fail (true or false) |
 | `--auto-rebase-and-resolve-conflicts` | `<auto-rebase-and-resolve-conflicts>` | no | Bring behind or conflicting Crow PRs up to date with the base, per --pr-update-strategy, and hand conflicts to the agent (true or false) |

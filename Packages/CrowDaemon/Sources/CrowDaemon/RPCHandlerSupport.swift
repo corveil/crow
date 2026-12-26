@@ -129,9 +129,8 @@ func prStatusJSON(_ pr: PRStatus) -> [String: JSONValue] {
         // from `session.auto_merge` (Crow already enabled it). The web row
         // renders them as two indicators (CROW-773).
         "has_merge_label": .bool(pr.hasMergeLabel),
-        // Who last added `crow:reviewing` (CROW-1310). Null when the label
-        // isn't on the PR. The work-session row renders this as
-        // "being reviewed by @x".
+        // Whose Crow is reviewing the PR (CROW-1310). Null when nobody's is.
+        // The work-session row renders this as "being reviewed by @x".
         "reviewing_by": pr.reviewingBy.map { .string($0) } ?? .null,
         // The head the card was built from. The web sends it with a Merge PR
         // click so the merge is pinned to what the operator saw (CROW-1598).

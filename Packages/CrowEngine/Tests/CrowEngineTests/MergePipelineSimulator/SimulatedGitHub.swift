@@ -70,6 +70,8 @@ final class SimulatedGitHub: @unchecked Sendable {
         /// Runs on the current head.
         var runs: [Run] = []
         var labelEvents: [(added: Bool, label: String, at: Date)] = []
+        /// Who the head's `crow/reviewing` status says is reviewing.
+        var reviewer: String?
 
         var branch: String { "branch-\(number)" }
         var head: String { "head-\(number)-\(push)" }
@@ -177,6 +179,12 @@ final class SimulatedGitHub: @unchecked Sendable {
         }
     }
 
+    /// `crow/reviewing`, always a `success` status: GitHub starts no run for it
+    /// and the merge state stays as it was (checked on a real repo, crow#1975).
+    func setReviewer(_ number: Int, _ login: String?) {
+        write(number) { $0.reviewer = login }
+    }
+
     /// Bring the base into the branch, by update-branch, rebase or merge.
     /// False when it already has every base commit.
     @discardableResult
@@ -258,6 +266,7 @@ final class SimulatedGitHub: @unchecked Sendable {
     private func newHead(_ pr: inout PR, _ trigger: Trigger) {
         pr.push += 1
         pr.runs = []
+        pr.reviewer = nil
         startRun(&pr, trigger)
     }
 
@@ -308,7 +317,8 @@ final class SimulatedGitHub: @unchecked Sendable {
             approvedReviewerLogins: pr.approval == nil ? [] : ["reviewer"],
             pendingReviewerLogins: pr.reviewRequested ? ["reviewer"] : [], hasPendingReviewRequest: pr.reviewRequested,
             reviewsFetched: true, repoAutoMergeAllowed: true, ciGatePresent: run != nil,
-            anyCheckPending: run?.state == .running, hasNonGateTerminalNonSuccess: suiteFailed)
+            anyCheckPending: run?.state == .running, hasNonGateTerminalNonSuccess: suiteFailed,
+            reviewingStatusBy: pr.reviewer)
     }
 
     private func reviewStates(_ pr: PR) -> [String] {
@@ -381,7 +391,7 @@ final class SimulatedGitHub: @unchecked Sendable {
 
 // MARK: - The three doors Crow uses
 
-/// `gh`, as the auto-merge watcher, auto-rebase and the reviewing label use it.
+/// `gh`, as the auto-merge watcher, auto-rebase and the reviewing status use it.
 struct SimulatedCodeBackend: CodeBackend {
     let github: SimulatedGitHub
     /// The session that wrote each PR, for its commits' trailers.
@@ -409,13 +419,25 @@ struct SimulatedCodeBackend: CodeBackend {
         github.setLabel(n(prURL), AutoMergeController.autoMergeLabel, on: true)
     }
     func removeLabel(prURL: String, name: String) async throws { github.setLabel(n(prURL), name, on: false) }
-    func ensureReviewingLabel(repo: String) async throws {}
-    func addReviewingLabel(prURL: String) async throws { github.setLabel(n(prURL), ReviewingLabel.name, on: true) }
+    func reviewingStatus(prURL: String) async throws -> ReviewingStatus {
+        guard let pr = github.prs[n(prURL)] else { throw SimulatedGitHub.Refused("no such pull request") }
+        return ReviewingStatus(headSHA: pr.head, reviewer: pr.reviewer, viewerLogin: "crow")
+    }
+    func setReviewingStatus(prURL: String, headSHA: String, inProgress: Bool) async throws {
+        github.setReviewer(n(prURL), inProgress ? "crow" : nil)
+    }
     func removeReviewingLabel(prURL: String) async throws { github.setLabel(n(prURL), ReviewingLabel.name, on: false) }
-    func reviewingLabelActor(prURL: String) async throws -> ReviewingLabelActor {
-        ReviewingLabelActor(
-            labelPresent: github.prs[n(prURL)]?.labels.contains(ReviewingLabel.name) ?? false,
-            latestActor: "crow", viewerLogin: "crow")
+    func listOpenReviewingLabels() async throws -> ReviewingLabelListing {
+        ReviewingLabelListing(
+            viewerLogin: "crow",
+            candidates: github.prs.values
+                .filter { $0.state == "OPEN" && $0.labels.contains(ReviewingLabel.name) }
+                .sorted { $0.number < $1.number }
+                .map {
+                    ReviewingLabel.Candidate(
+                        url: $0.url, latestActor: "crow",
+                        hasFullSuiteLabel: $0.labels.contains(CIGateConvention.fullSuiteLabel))
+                })
     }
     func fetchCrowAuthoredCommits(prURL: String, repoSlug: String, prNumber: Int) async throws -> [CommitInfo] {
         guard let id = sessionIDs[prNumber], let head = github.prs[prNumber]?.head else { return [] }

@@ -25,20 +25,19 @@ struct MergePipelineSimulatorTests {
 
     static let scenarios: [Scenario] = [
         // The reviewer's approval adds `ci:full` and the queue takes it off,
-        // while `crow:reviewing` comes and goes.
+        // while Crow says each review is running.
         Scenario(
-            name: "label fight: reviewer and queue", reviewingLabel: true,
+            name: "label fight: reviewer and queue", showsReviewing: true,
             prs: [
                 SimulatedPR(number: 1), SimulatedPR(number: 2, opens: 4, brokenContent: [1]),
                 SimulatedPR(number: 3, opens: 8, pushes: [30]), SimulatedPR(number: 4, opens: 12),
             ],
-            limits: limits(merged: 4, suites: 3, label: 3, updates: 1.5, wait: 81.25)),
+            limits: limits(merged: 4, suites: 2.25, updates: 1.5, wait: 66.51)),
         Scenario(
-            name: "full-stop PR beside five merges", reviewingLabel: true,
+            name: "full-stop PR beside five merges", showsReviewing: true,
             prs: [SimulatedPR(number: 1, mode: .stop)]
                 + (2...6).map { SimulatedPR(number: $0, opens: ($0 - 1) * 20) },
-            // The one unasked suite is `crow:reviewing` going on or off.
-            limits: limits(merged: 5, suites: 3.2, unasked: 1, label: 6, updates: 0.8, wait: 13.5)),
+            limits: limits(merged: 5, suites: 2, updates: 0.8, wait: 13)),
         // Pushed again after the approval, in a repo that keeps approvals.
         // The full-send PR waits for an approval of its head, and
         // Crow asks for one long before the reviewer would notice.

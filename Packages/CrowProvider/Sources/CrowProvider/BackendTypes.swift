@@ -192,8 +192,11 @@ public struct PRRecord: Sendable {
     public let hasNonGateTerminalNonSuccess: Bool
     /// Login of whoever last added `crow:reviewing`, when that label is on the
     /// PR right now (CROW-1310). Nil when the label is absent, or when the
-    /// query didn't select the timeline.
+    /// query didn't select the timeline. Only older builds write the label.
     public let reviewingBy: String?
+    /// Who the head's `crow/reviewing` status says is reviewing (crow#1975).
+    /// Nil when nobody is, and on paths that don't fetch the rollup.
+    public let reviewingStatusBy: String?
     /// Whether the PR's head branch lives in a different repository than its
     /// base — a PR opened from a fork (GraphQL `isCrossRepository`; GitLab
     /// `source_project_id != target_project_id`). `false` means "same repo or
@@ -259,6 +262,7 @@ public struct PRRecord: Sendable {
         anyCheckPending: Bool = false,
         hasNonGateTerminalNonSuccess: Bool = false,
         reviewingBy: String? = nil,
+        reviewingStatusBy: String? = nil,
         isCrossRepository: Bool = false,
         headRepoNameWithOwner: String = "",
         headRepoURL: String = "",
@@ -297,6 +301,7 @@ public struct PRRecord: Sendable {
         self.anyCheckPending = anyCheckPending
         self.hasNonGateTerminalNonSuccess = hasNonGateTerminalNonSuccess
         self.reviewingBy = reviewingBy
+        self.reviewingStatusBy = reviewingStatusBy
         self.isCrossRepository = isCrossRepository
         self.headRepoNameWithOwner = headRepoNameWithOwner
         self.headRepoURL = headRepoURL

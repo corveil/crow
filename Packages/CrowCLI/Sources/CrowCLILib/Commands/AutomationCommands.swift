@@ -157,7 +157,7 @@ struct AutomationWatcherArgs: ParsableArguments {
 
     @Option(
         name: .customLong("review-in-progress-label"),
-        help: "Label PRs crow:reviewing while a Crow review is in progress (true or false)")
+        help: "Set a crow/reviewing commit status on PRs while a Crow review is in progress (true or false)")
     var reviewInProgressLabel: Bool?
 
     var isEmpty: Bool {

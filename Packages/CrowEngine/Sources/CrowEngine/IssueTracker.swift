@@ -265,6 +265,9 @@ public final class IssueTracker {
     /// Previously seen review request IDs for delta detection.
     private var previousReviewRequestIDs: Set<String> = []
     private var isFirstFetch = true
+    /// This launch has seen that none of the viewer's `crow:reviewing` labels
+    /// are left (crow#1975), so it stops looking for them.
+    private var oldReviewingLabelsGone = false
 
     /// Label that triggers the auto-create flow when present on an open
     /// assigned issue. Removed after a successful dispatch (best-effort) so
@@ -577,20 +580,39 @@ public final class IssueTracker {
         // full retention window.
         await completion.autoCleanupExpiredSessions(config: config)
 
-        // Stale `crow:reviewing` labels: the viewer added one and no live
-        // review session covers that PR (crash, abandoned round, restart).
-        // No-ops when the toggle is off. Runs after cleanup so a session this
-        // poll just deleted is already gone from the live set.
+        // `crow/reviewing` statuses the poll shows are wrong: a live review
+        // whose PR got a new head, or the viewer's own with no live review
+        // session (crash, abandoned round, restart). Runs after cleanup so a
+        // session this poll just deleted is already gone from the live set.
         if config.reviewInProgressLabelEnabled {
-            let live = ReviewingLabelService.protectedPRURLs(appState: appState)
-            await ReviewingLabelService.sweep(
-                livePRURLs: live,
-                backend: providerManager.codeBackend(for: .github),
-                enabled: true
-            )
+            let backend = providerManager.codeBackend(for: .github)
+            if let ghResult = fetch.ghResult, ghResult.prDataAvailable {
+                await ReviewingLabelService.correct(
+                    polled: Self.reviewingPolled(ghResult, sessionPRs: fetch.staleFetch.prs),
+                    livePRURLs: ReviewingLabelService.protectedPRURLs(appState: appState),
+                    viewerLogin: ghResult.viewerLogin, backend: backend, enabled: true)
+            }
+            // Labels from before crow#1975, until none of the viewer's is left.
+            if !oldReviewingLabelsGone {
+                oldReviewingLabelsGone = await ReviewingLabelService.cleanUpLabels(
+                    livePRURLs: ReviewingLabelService.protectedPRURLs(appState: appState),
+                    backend: backend, enabled: true)
+            }
         }
 
         logRefreshSummary(elapsed: Date().timeIntervalSince(startedAt))
+    }
+
+    /// Every open PR this poll read the head of, for the `crow/reviewing`
+    /// check: the viewer's, the sessions', and the Reviews board's.
+    static func reviewingPolled(
+        _ gh: BoardPoller.ConsolidatedGitHubResponse, sessionPRs: [ViewerPR]
+    ) -> [ReviewingLabel.PolledPR] {
+        (gh.viewerPRs + sessionPRs).filter { $0.state == "OPEN" }.map {
+            .init(url: $0.url, headSHA: $0.headRefOid, statusBy: $0.reviewingStatusBy)
+        } + (gh.reviewRequests + gh.reviewedPRs).filter { !$0.isCompleted }.map {
+            .init(url: $0.url, headSHA: $0.headRefOid ?? "", statusBy: $0.reviewingStatusBy)
+        }
     }
 
     /// Read what the apply needs from git, then apply `fetch` with the trial

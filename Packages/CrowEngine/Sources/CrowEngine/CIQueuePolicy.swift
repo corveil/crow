@@ -383,7 +383,7 @@ public enum CIQueueGitHubParse {
             headWorkflows: Array(Set(suites.compactMap(workflow))).sorted(),
             gatedWorkflows: gated,
             run: run,
-            checksState: rollup?["state"] as? String ?? "",
+            checksState: GitHubCodeBackend.onlySaysReviewing(contexts) ? "" : rollup?["state"] as? String ?? "",
             latestReviewStates: nodes(p["latestReviews"]).compactMap { $0["state"] as? String },
             approvedCommitOids: GitHubCodeBackend.approvedCommitOids(nodes(p["latestReviews"])),
             changesRequestedReviewerLogins: changesRequestedLogins,

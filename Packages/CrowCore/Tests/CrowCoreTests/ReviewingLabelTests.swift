@@ -84,4 +84,41 @@ struct ReviewingLabelTests {
         )
         #expect(removed.isEmpty)
     }
+
+    /// With `ci:full` on, any label change restarts the suite (crow#1975).
+    @Test func aLabelOnAPRWithTheFullSuiteLabelStays() {
+        let url = "https://github.com/acme/app/pull/1"
+        func removed(fullSuite: Bool) -> [String] {
+            ReviewingLabel.staleRemovals(
+                candidates: [ReviewingLabel.Candidate(url: url, latestActor: "ada", hasFullSuiteLabel: fullSuite)],
+                liveReviewPRURLs: [], viewerLogin: "ada")
+        }
+        #expect(removed(fullSuite: true).isEmpty)
+        #expect(removed(fullSuite: false) == [url])
+    }
+
+    // MARK: The commit status (crow#1975)
+
+    @Test func onlyAnInProgressStatusWithACreatorNamesAReviewer() {
+        func reviewer(_ context: String?, _ description: String?, _ creator: String?) -> String? {
+            ReviewingLabel.reviewer(context: context, description: description, creator: creator)
+        }
+        #expect(reviewer("crow/reviewing", "Review in progress", "ada") == "ada")
+        #expect(reviewer("crow/reviewing", "Review finished", "ada") == nil)
+        #expect(reviewer("crow/review", "Review in progress", "ada") == nil)
+        #expect(reviewer("crow/reviewing", "Review in progress", nil) == nil)
+        #expect(reviewer("crow/reviewing", "Review in progress", "") == nil)
+    }
+
+    @Test func aPRInTwoListsIsCorrectedOnceAndAnyStatusOnItCounts() {
+        let url = "https://github.com/acme/app/pull/1"
+        let bare = ReviewingLabel.PolledPR(url: url, headSHA: "h", statusBy: nil)
+        let marked = ReviewingLabel.PolledPR(url: url + "/", headSHA: "h", statusBy: "bob")
+        func start(_ polled: [ReviewingLabel.PolledPR]) -> [ReviewingLabel.PolledPR] {
+            ReviewingLabel.statusCorrections(polled: polled, liveReviewPRURLs: [url], viewerLogin: "ada").start
+        }
+        #expect(start([bare, bare]) == [bare])
+        #expect(start([bare, marked]).isEmpty)
+        #expect(start([.init(url: url, headSHA: "", statusBy: nil)]).isEmpty, "head not fetched")
+    }
 }

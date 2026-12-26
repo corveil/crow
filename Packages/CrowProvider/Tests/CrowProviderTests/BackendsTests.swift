@@ -815,7 +815,7 @@ final class BackendsTests: XCTestCase {
         // `latestRunPerCheck` needs to keep only the newest run of each check.
         XCTAssertTrue(fake.calls.first?.args.contains { $0.contains("contexts(first: 100)") } ?? false)
         XCTAssertTrue(fake.calls.first?.args.contains { $0.contains("startedAt completedAt checkSuite { workflowRun { workflow { name } } }") } ?? false)
-        XCTAssertTrue(fake.calls.first?.args.contains { $0.contains("... on StatusContext { context state createdAt }") } ?? false)
+        XCTAssertTrue(fake.calls.first?.args.contains { $0.contains("... on StatusContext { context state createdAt description creator { login } }") } ?? false)
     }
 
     /// #894: `prStates` batches every stale ref into one aliased query, so a

@@ -140,11 +140,11 @@ final class SessionDeletionController {
             return
         }
 
-        // Cleanup succeeded — the review has left the active set, so drop
-        // `crow:reviewing` if this viewer added it (CROW-1310). Retention
+        // Cleanup succeeded — the review has left the active set, so end
+        // `crow/reviewing` if this viewer set it (CROW-1310). Retention
         // cleanup deletes through this same path.
         if let reviewingPRURL {
-            owner.clearReviewingLabel(prURL: reviewingPRURL, end: .deleted)
+            owner.clearReviewingStatus(prURL: reviewingPRURL, end: .deleted)
         }
 
         // The session's attention record outlives it (crow#1812): the

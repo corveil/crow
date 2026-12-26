@@ -120,7 +120,8 @@ function prReviewGlyph(pr) {
   return PR_REVIEW_GLYPH[pr.review] || PR_REVIEW_GLYPH.unknown;
 }
 
-// "being reviewed by @x" — the crow:reviewing label's latest actor (CROW-1310).
+// "being reviewed by @x" — who set the crow/reviewing status or, from an
+// older Crow, added the crow:reviewing label (CROW-1310, crow#1975).
 // Shared by the sidebar row, the session header, and the review board so the
 // three can't disagree about who is reviewing.
 function reviewingBadge(login) {

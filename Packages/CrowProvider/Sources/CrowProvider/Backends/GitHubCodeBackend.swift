@@ -259,7 +259,7 @@ public struct GitHubCodeBackend: CodeBackend {
                       nodes {
                         __typename
                         ... on CheckRun { name conclusion status startedAt completedAt checkSuite { workflowRun { workflow { name } } } }
-                        ... on StatusContext { context state createdAt }
+                        ... on StatusContext { context state createdAt description creator { login } }
                       }
                     }
                   }\(reviewsSelection)
@@ -432,25 +432,42 @@ public struct GitHubCodeBackend: CodeBackend {
         )
     }
 
-    public func ensureReviewingLabel(repo: String) async throws {
-        do {
-            _ = try await shellRunner.run(
-                "gh", "label", "create", ReviewingLabel.name,
-                "--repo", repo,
-                "--color", "FBCA04",
-                "--description", "Crow review in progress"
-            )
-        } catch ShellRunnerError.nonZeroExit(_, let output) where output.localizedCaseInsensitiveContains("already exists") {
-            return
+    // MARK: - A review is running (CROW-1310, crow#1975)
+
+    // Direct argv from `$TMPDIR`, like `addMergeLabel`: the review clone's cwd
+    // is untrusted PR code, so the daemon makes these calls itself, from a temp
+    // directory, and never hands them to the review agent.
+
+    public func reviewingStatus(prURL: String) async throws -> ReviewingStatus {
+        guard let target = ReviewBodyPost.Target(prURL: prURL) else {
+            throw ProviderError.commandFailed("reviewingStatus: could not parse \(prURL)")
         }
+        let output = try await shellRunner.run(
+            args: [
+                "gh", "api", "graphql", "--hostname", target.host,
+                "-f", "query=\(Self.reviewingStatusQuery)",
+                // `-f`, not `-F`: `-F` would send an all-digit name as an Int.
+                "-f", "owner=\(target.owner)", "-f", "name=\(target.repo)", "-F", "number=\(target.number)",
+            ],
+            env: [:],
+            cwd: NSTemporaryDirectory()
+        )
+        return try Self.parseReviewingStatus(output)
     }
 
-    public func addReviewingLabel(prURL: String) async throws {
-        // Same direct-argv + $TMPDIR convention as `addMergeLabel`: the review
-        // clone's cwd is untrusted PR code, so the daemon labels from a temp
-        // directory and never hands this to the review agent.
+    public func setReviewingStatus(prURL: String, headSHA: String, inProgress: Bool) async throws {
+        guard let target = ReviewBodyPost.Target(prURL: prURL),
+              let sha = ReviewBodyPost.normalizedHeadSHA(headSHA) else {
+            throw ProviderError.commandFailed("setReviewingStatus: could not parse \(prURL) at \(headSHA)")
+        }
+        let description = inProgress ? ReviewingLabel.inProgressDescription : ReviewingLabel.finishedDescription
         _ = try await shellRunner.run(
-            args: ["gh", "pr", "edit", prURL, "--add-label", ReviewingLabel.name],
+            args: [
+                "gh", "api", "--hostname", target.host,
+                "--method", "POST", "repos/\(target.repoSlug)/statuses/\(sha)",
+                "-f", "state=success", "-f", "context=\(ReviewingLabel.statusContext)",
+                "-f", "description=\(description)",
+            ],
             env: [:],
             cwd: NSTemporaryDirectory()
         )
@@ -462,20 +479,6 @@ public struct GitHubCodeBackend: CodeBackend {
             env: [:],
             cwd: NSTemporaryDirectory()
         )
-    }
-
-    public func reviewingLabelActor(prURL: String) async throws -> ReviewingLabelActor {
-        guard let parsed = Session.parseReviewPR(url: prURL) else {
-            throw ProviderError.commandFailed("reviewingLabelActor: could not parse \(prURL)")
-        }
-        let output = try await shellRunner.run(
-            "gh", "api", "graphql",
-            "-f", "query=\(Self.reviewingLabelActorQuery)",
-            "-F", "owner=\(parsed.owner)",
-            "-F", "name=\(parsed.repo)",
-            "-F", "number=\(parsed.number)"
-        )
-        return try Self.parseReviewingLabelActor(output)
     }
 
     public func listOpenReviewingLabels() async throws -> ReviewingLabelListing {
@@ -686,7 +689,7 @@ public struct GitHubCodeBackend: CodeBackend {
         prURL: String, shas: [String], description: String
     ) async throws -> [String] {
         guard let target = ReviewBodyPost.Target(prURL: prURL) else { return [] }
-        // Direct argv from a temp directory, like `addReviewingLabel`.
+        // Direct argv from a temp directory, like `addMergeLabel`.
         func gh(_ args: [String]) async throws -> String {
             try await shellRunner.run(args: ["gh"] + args, env: [:], cwd: NSTemporaryDirectory())
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -718,7 +721,7 @@ public struct GitHubCodeBackend: CodeBackend {
     // MARK: - Session merge modes (crow#1817)
 
     /// `gh pr edit --remove-label`, direct argv from `$TMPDIR` like
-    /// `addReviewingLabel`.
+    /// `addMergeLabel`.
     /// Removing a label the PR doesn't carry is already a no-op on GitHub; the
     /// one failure that also means "nothing to remove" is gh's label lookup,
     /// `'<name>' not found`, when the repo has no such label at all. Every

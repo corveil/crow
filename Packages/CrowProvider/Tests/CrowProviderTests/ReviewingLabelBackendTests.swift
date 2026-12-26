@@ -3,64 +3,109 @@ import CrowCore
 @testable import CrowProvider
 
 final class ReviewingLabelBackendTests: XCTestCase {
-    func testAddAndRemoveUseTmpdirAndTheReviewingLabel() async throws {
+    private let sha = String(repeating: "a1", count: 20)
+
+    private func status(_ description: String, by login: String = "ada", context: String = "crow/reviewing") -> [String: Any] {
+        ["__typename": "StatusContext", "context": context, "state": "SUCCESS",
+         "createdAt": "2026-09-01T00:00:00Z", "description": description, "creator": ["login": login]]
+    }
+
+    private func node(_ contexts: [[String: Any]], rollup: String = "SUCCESS") -> [String: Any] {
+        ["number": 1, "url": "https://github.com/acme/app/pull/1", "state": "OPEN",
+         "statusCheckRollup": ["state": rollup, "contexts": ["nodes": contexts]]]
+    }
+
+    // MARK: The status (crow#1975)
+
+    /// `success` both times: a `pending` status makes GitHub call the PR
+    /// `UNSTABLE`. No call here touches a label.
+    func testTheStatusAlwaysPassesAndGoesOnTheHeadInTheBaseRepo() async throws {
         let fake = FakeShellRunner()
         let backend = GitHubCodeBackend(shellRunner: fake)
         let url = "https://github.com/acme/app/pull/9"
 
-        try await backend.addReviewingLabel(prURL: url)
-        try await backend.removeReviewingLabel(prURL: url)
+        try await backend.setReviewingStatus(prURL: url, headSHA: sha, inProgress: true)
+        try await backend.setReviewingStatus(prURL: url, headSHA: sha, inProgress: false)
 
-        XCTAssertEqual(fake.calls[0].args, ["gh", "pr", "edit", url, "--add-label", "crow:reviewing"])
-        XCTAssertEqual(fake.calls[0].cwd, NSTemporaryDirectory())
-        XCTAssertEqual(fake.calls[1].args, ["gh", "pr", "edit", url, "--remove-label", "crow:reviewing"])
-        XCTAssertEqual(fake.calls[1].cwd, NSTemporaryDirectory())
+        for (call, description) in zip(fake.calls, ["Review in progress", "Review finished"]) {
+            XCTAssertEqual(call.args, [
+                "gh", "api", "--hostname", "github.com", "--method", "POST", "repos/acme/app/statuses/\(sha)",
+                "-f", "state=success", "-f", "context=crow/reviewing", "-f", "description=\(description)",
+            ])
+            XCTAssertEqual(call.cwd, NSTemporaryDirectory())
+        }
+        XCTAssertEqual(fake.calls.count, 2)
     }
 
-    func testEnsureReviewingLabelSwallowsAlreadyExists() async throws {
+    func testReviewingStatusReadsTheHeadAndWhoIsReviewing() throws {
+        func parse(_ status: String) throws -> ReviewingStatus {
+            try GitHubCodeBackend.parseReviewingStatus("""
+            {"data":{"viewer":{"login":"ada"},"repository":{"pullRequest":{"head":{"nodes":[
+              {"commit":{"oid":"\(sha)","status":\(status)}}]}}}}}
+            """)
+        }
+        let running = #"{"context":{"context":"crow/reviewing","description":"Review in progress","creator":{"login":"bob"}}}"#
+        XCTAssertEqual(try parse(running), ReviewingStatus(headSHA: sha, reviewer: "bob", viewerLogin: "ada"))
+        let finished = running.replacingOccurrences(of: "in progress", with: "finished")
+        for none in ["null", #"{"context":null}"#, finished] { XCTAssertNil(try parse(none).reviewer) }
+        XCTAssertThrowsError(try GitHubCodeBackend.parseReviewingStatus(#"{"data":{"repository":null}}"#))
+    }
+
+    func testAPolledPRSaysWhoIsReviewingFromTheStatus() {
+        XCTAssertEqual(
+            GitHubCodeBackend.parsePRNode(node([status("Review in progress")]))?.reviewingStatusBy, "ada")
+        XCTAssertNil(GitHubCodeBackend.parsePRNode(node([status("Review finished")]))?.reviewingStatusBy)
+        XCTAssertNil(GitHubCodeBackend.parsePRNode(
+            node([status("Review in progress", context: "other/check")]))?.reviewingStatusBy)
+    }
+
+    func testTheStatusAloneIsNotACheck() {
+        let onlyReviewing = GitHubCodeBackend.parsePRNode(node([status("Review in progress")]))
+        XCTAssertEqual(onlyReviewing?.checksState, "", "no CI has reported, so nothing passed")
+        XCTAssertEqual(onlyReviewing?.anyCheckPending, false)
+
+        let ci: [String: Any] = ["__typename": "CheckRun", "name": "Test", "status": "COMPLETED", "conclusion": "SUCCESS"]
+        XCTAssertEqual(GitHubCodeBackend.parsePRNode(node([status("Review in progress"), ci]))?.checksState, "SUCCESS")
+        XCTAssertEqual(
+            GitHubCodeBackend.parsePRNode(node([status("Review in progress"), ci], rollup: "PENDING"))?.checksState,
+            "PENDING")
+    }
+
+    func testABoardRowReadsTheStatusFirstAndAnOlderBuildsLabelNext() {
+        func row(status: [String: Any]?, labeled: Bool) -> ReviewRequest? {
+            var node: [String: Any] = [
+                "number": 1, "title": "t", "url": "https://github.com/acme/app/pull/1",
+                "timelineItems": ["nodes": [["actor": ["login": "old"], "label": ["name": "crow:reviewing"]]]],
+                "labels": ["nodes": labeled ? [["name": "crow:reviewing"]] : []],
+            ]
+            node["head"] = ["nodes": [["commit": ["oid": sha, "status": ["context": status ?? NSNull()] as [String: Any]]]]]
+            return GitHubCodeBackend.parseReviewRequests(["nodes": [node]], viewerLogin: "me").first
+        }
+        let both = row(status: status("Review in progress"), labeled: true)
+        XCTAssertEqual(both?.reviewingBy, "ada")
+        XCTAssertEqual(both?.reviewingStatusBy, "ada")
+        let old = row(status: nil, labeled: true)
+        XCTAssertEqual(old?.reviewingBy, "old")
+        XCTAssertNil(old?.reviewingStatusBy)
+        XCTAssertNil(row(status: status("Review finished"), labeled: false)?.reviewingBy)
+    }
+
+    func testTheOpenBoardRowsSelectTheStatus() {
+        let selection = GitHubCodeBackend.reviewingStatusSelection
+        XCTAssertEqual(
+            GitHubCodeBackend.monitoredReviewSearchesQuery.components(separatedBy: selection).count - 1, 2)
+        XCTAssertTrue(GitHubCodeBackend.monitoredViewerPRsQuery.contains(
+            "... on StatusContext { context state createdAt description creator { login } }"))
+    }
+
+    // MARK: The label older builds write
+
+    func testRemovingTheLabelRunsFromTmpdir() async throws {
         let fake = FakeShellRunner()
-        fake.responses = [.failure(ShellRunnerError.nonZeroExit(
-            exitCode: 1, output: "label crow:reviewing already exists"))]
-        let backend = GitHubCodeBackend(shellRunner: fake)
-        try await backend.ensureReviewingLabel(repo: "acme/app")
-        XCTAssertEqual(fake.calls[0].args.prefix(4), ["gh", "label", "create", "crow:reviewing"])
-    }
-
-    func testParseReviewingLabelActorTakesTheLatestAdd() throws {
-        let json = """
-        {"data":{
-          "viewer":{"login":"ada"},
-          "repository":{"pullRequest":{
-            "labels":{"nodes":[{"name":"crow:reviewing"}]},
-            "timelineItems":{"nodes":[
-              {"createdAt":"2026-09-01T00:00:00Z","actor":{"login":"ada"},"label":{"name":"crow:reviewing"}},
-              {"createdAt":"2026-09-02T00:00:00Z","actor":{"login":"bob"},"label":{"name":"bug"}},
-              {"createdAt":"2026-09-03T00:00:00Z","actor":{"login":"bob"},"label":{"name":"crow:reviewing"}}
-            ]}
-          }}
-        }}
-        """
-        let actor = try GitHubCodeBackend.parseReviewingLabelActor(json)
-        XCTAssertTrue(actor.labelPresent)
-        XCTAssertEqual(actor.latestActor, "bob")
-        XCTAssertEqual(actor.viewerLogin, "ada")
-    }
-
-    func testParseReviewingLabelActorIsAbsentWhenTheLabelIsGone() throws {
-        let json = """
-        {"data":{
-          "viewer":{"login":"ada"},
-          "repository":{"pullRequest":{
-            "labels":{"nodes":[{"name":"bug"}]},
-            "timelineItems":{"nodes":[
-              {"createdAt":"2026-09-01T00:00:00Z","actor":{"login":"ada"},"label":{"name":"crow:reviewing"}}
-            ]}
-          }}
-        }}
-        """
-        let actor = try GitHubCodeBackend.parseReviewingLabelActor(json)
-        XCTAssertFalse(actor.labelPresent)
-        XCTAssertEqual(actor.latestActor, "ada")
+        let url = "https://github.com/acme/app/pull/9"
+        try await GitHubCodeBackend(shellRunner: fake).removeReviewingLabel(prURL: url)
+        XCTAssertEqual(fake.calls[0].args, ["gh", "pr", "edit", url, "--remove-label", "crow:reviewing"])
+        XCTAssertEqual(fake.calls[0].cwd, NSTemporaryDirectory())
     }
 
     func testReviewingByOnAMonitoredPRRequiresTheLabel() {
@@ -90,7 +135,7 @@ final class ReviewingLabelBackendTests: XCTestCase {
             {"url":"https://github.com/acme/app/pull/2","timelineItems":{"nodes":[
               {"createdAt":"2026-09-01T00:00:00Z","actor":{"login":"ada"},"label":{"name":"crow:reviewing"}}
             ]}},
-            {"url":"https://github.com/acme/app/pull/3","timelineItems":{"nodes":[
+            {"url":"https://github.com/acme/app/pull/3","labels":{"nodes":[{"name":"ci:full"}]},"timelineItems":{"nodes":[
               {"createdAt":"2026-09-04T00:00:00Z","actor":{"login":"bob"},"label":{"name":"crow:reviewing"}}
             ]}}
           ]}
@@ -103,5 +148,6 @@ final class ReviewingLabelBackendTests: XCTestCase {
             "https://github.com/acme/app/pull/3",
         ])
         XCTAssertEqual(listing.candidates.map(\.latestActor), ["ada", "bob"])
+        XCTAssertEqual(listing.candidates.map(\.hasFullSuiteLabel), [false, true])
     }
 }

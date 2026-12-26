@@ -25,7 +25,7 @@ struct Scenario {
     var settings = SimulatedGitHub.Settings()
     var queue = true
     /// `reviewInProgressLabelEnabled`.
-    var reviewingLabel = false
+    var showsReviewing = false
     var prs: [SimulatedPR]
     /// Minutes from opening a PR, or asking for a review again, to the review
     /// starting; and how long it takes.
@@ -206,17 +206,16 @@ final class MergePipelineSimulation {
         }
     }
 
-    /// One review round, with the label writes Crow and its review skill make:
-    /// `crow:reviewing` on at the start, `ci:full` with the approval, and
-    /// `crow:reviewing` off once the review session has ended.
+    /// One review round, with the writes Crow and its review skill make:
+    /// `crow/reviewing` set at the start, `ci:full` with the approval, and
+    /// `crow/reviewing` ended once the review session has.
     private func review(_ number: Int, after minutes: Int) {
         guard let crow = crows.first(where: { $0.owns(number) }) else { return }
         let url = SimulatedGitHub.url(number)
-        let label = scenario.reviewingLabel
+        let shows = scenario.showsReviewing
         schedule(at: github.now + TimeInterval(minutes * 60)) { [self] in
             guard needsReview(number), let content = github.prs[number]?.content else { return }
-            await ReviewingLabelService.addOnReviewStart(
-                prURL: url, repo: SimulatedGitHub.repo, backend: crow.backend, enabled: label)
+            await ReviewingLabelService.markStarted(prURL: url, backend: crow.backend, enabled: shows)
             schedule(at: github.now + TimeInterval(scenario.reviewTakes * 60)) { [self] in
                 guard isOpen(number) else { return }
                 if github.prs[number]?.content == content {
@@ -226,7 +225,7 @@ final class MergePipelineSimulation {
                     review(number, after: 0)
                 }
                 schedule(at: github.now + 60) {
-                    await ReviewingLabelService.removeIfViewer(prURL: url, backend: crow.backend, enabled: label)
+                    await ReviewingLabelService.markEnded(prURL: url, backend: crow.backend, enabled: shows)
                 }
             }
         }

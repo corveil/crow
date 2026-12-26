@@ -250,6 +250,6 @@ final class LatestRunPerCheckTests: XCTestCase {
         XCTAssertTrue(query.contains("contexts(first: 100)"))
         XCTAssertTrue(query.contains("startedAt completedAt"))
         XCTAssertTrue(query.contains("workflowRun { workflow { name } }"))
-        XCTAssertTrue(query.contains("... on StatusContext { context state createdAt }"))
+        XCTAssertTrue(query.contains("... on StatusContext { context state createdAt description creator { login } }"))
     }
 }
