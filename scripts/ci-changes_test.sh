@@ -28,6 +28,8 @@ echo "fails open"
 check "no files" "true full true true" ""
 check "a path no rule knows" "true full true true" "newdir/thing.zig"
 check "a doc in a folder no rule knows" "true full true true" "newdir/README.md"
+check "a script no rule knows" "true full true true" "scripts/new-helper.sh"
+check "a script test no rule knows" "true full true true" "scripts/new-helper_test.sh"
 check "one unknown path among docs" "true full true true" "docs/architecture.md" "Crow.entitlements"
 check "ci.yml" "true full true true" ".github/workflows/ci.yml"
 check "this script" "true full true true" "scripts/ci-changes.sh"
@@ -46,6 +48,9 @@ check "web tests" "false none false false" "Packages/CrowDaemon/web-tests/row.te
 check "the runtime sidecar" "false none false false" "Packages/CrowDaemon/agent-runtime/bridge.mjs"
 check "docs" "false none false false" "docs/architecture.md" "CHANGELOG.md"
 check "an eval" "false none false false" "evals/crow-diagnose/graders/files-nothing.md"
+check "the package build script" "true none false false" "scripts/swift-pkg.sh"
+check "its test, which only Build & Test runs" "true none false false" "scripts/swift-pkg_real_test.sh"
+check "a script only the lint and parity jobs run" "false none false false" "scripts/check-cli-parity.sh" "scripts/write-release-notes_test.sh"
 check "another workflow" "false none false false" ".github/workflows/release.yml"
 check "settings.json, which SkillDirectoryTests read" "true none false false" "settings.json"
 check "the ticket standard, which a skill suite reads" "false none false true" "docs/ticket-standard.md"
@@ -71,14 +76,21 @@ trap 'rm -rf "$TMP"' EXIT
   mkdir -p Packages/A && echo 'let a = 1' > Packages/A/A.swift && git add . && git commit -qm swift
   printf '#if arch(arm64)\nlet b = 1\n#else\nlet b = 2\n#endif\n' > Packages/A/B.swift
   git add . && git commit -qm arch
+  git tag arch
+  echo 'let b = 1' > Packages/A/B.swift && git add . && git commit -qm unguard
+  git tag unguard
+  git checkout -q arch && git rm -q Packages/A/B.swift && git commit -qm delete
+  git tag delete
 )
 universal() { (cd "$TMP" && bash "$SRC" "$1" "$2" | sed -n 's/^universal=//p'); }
-diffed="$(cd "$TMP" && bash "$SRC" HEAD~3 HEAD~2 | head -1)"
+diffed="$(cd "$TMP" && bash "$SRC" arch~3 arch~2 | head -1)"
 broken="$(cd "$TMP" && bash "$SRC" nosuchref HEAD 2>/dev/null | head -1)"
 for pair in "a docs-only commit:swift=false:$diffed" \
   "a diff that fails runs everything:swift=true:$broken" \
-  "Swift without #if arch builds arm64:arm64:$(universal HEAD~2 HEAD~1)" \
-  "a file with #if arch builds both slices:full:$(universal HEAD~1 HEAD)"; do
+  "Swift without #if arch builds arm64:arm64:$(universal arch~2 arch~1)" \
+  "a file with #if arch builds both slices:full:$(universal arch~1 arch)" \
+  "removing the #if arch builds both slices:full:$(universal arch unguard)" \
+  "deleting its file builds both slices:full:$(universal arch delete)"; do
   IFS=: read -r name expected actual <<<"$pair"
   if [ "$expected" = "$actual" ]; then
     pass=$((pass + 1)); echo "  ok: $name"
