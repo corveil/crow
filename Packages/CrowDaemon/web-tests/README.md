@@ -820,8 +820,10 @@ waits; a config reload that turns the flag on repaints the sidebar with the
 pill, and a session still on the SDK (not an archived one) keeps it with the
 flag off. An empty inbox reads nothing and says nothing waits, with no badge; a
 question that arrives shows "just now", its wait moves on without a redraw,
-and it leaves when answered elsewhere. `index.html` and `StaticAssets.swift`
-both load the script.
+and it leaves when answered elsewhere. Failing jobs (crow#1980): one card per
+`failing_jobs` entry, shown with no SDK session, with its error as text, how
+often it failed, Open job and Open session, gone once crowd stops listing it.
+`index.html` and `StaticAssets.swift` both load the script.
 
 ## `version-banner.test.js` — version-update banner (#942)
 

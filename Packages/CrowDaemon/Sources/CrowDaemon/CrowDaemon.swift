@@ -927,6 +927,27 @@ public enum CrowDaemon {
                     try? ConfigStore.saveConfig(config, devRoot: options.devRoot)
                 }
             }
+            // How an SDK run ended (crow#1980), and what a Manager job's run
+            // learned about its Manager. Same lock.
+            let changeJobs: @MainActor (_ body: (inout [JobConfig]) -> Bool) -> Void = { body in
+                ConfigStore.withConfigLock {
+                    guard var config = ConfigStore.loadConfig(devRoot: options.devRoot), body(&config.jobs) else { return }
+                    try? ConfigStore.saveConfig(config, devRoot: options.devRoot)
+                }
+            }
+            scheduler.onJobRunEnded = { jobID, startedAt, sessionID, end in
+                changeJobs { jobs in
+                    guard let idx = jobs.firstIndex(where: { $0.id == jobID }) else { return false }
+                    return jobs[idx].runs.end(startedAt: startedAt, sessionID: sessionID, end)
+                }
+            }
+            scheduler.onManagerWorkspace = { jobID, workspace in
+                changeJobs { JobConfig.noteManagerWorkspace(workspace, job: jobID, in: &$0) }
+            }
+            scheduler.onManagerReplaced = { gone, new, workspace in
+                changeJobs { JobConfig.replaceManager(gone, with: new, workspace: workspace, in: &$0) }
+            }
+            sharedJobs.runLog = scheduler.sharedRuns
             return scheduler
         }
         if let jobScheduler { startJobPoll(scheduler: jobScheduler) }

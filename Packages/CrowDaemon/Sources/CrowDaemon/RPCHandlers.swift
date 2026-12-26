@@ -130,7 +130,7 @@ func makeCommandRouter(
             autoRespond: autoRespond, agentRuntime: agentRuntime,
             // `new-session` asks the host check whether Codex can start on
             // the SDK here (crow#1872). No status service: it can't.
-            sdkHost: { await agentRuntimeStatus?.status() })
+            sdkHost: { await agentRuntimeStatus?.status() }, sharedJobs: sharedJobs)
     ) { existing, _ in existing }
     handlers.merge(
         makeBoardHandlers(

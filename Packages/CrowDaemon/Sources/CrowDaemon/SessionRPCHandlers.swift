@@ -65,7 +65,8 @@ func makeSessionHandlers(
     sessionService: SessionService?,
     autoRespond: AutoRespondCoordinator?,
     agentRuntime: (any AgentRuntimeControl)? = nil,
-    sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil }
+    sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil },
+    sharedJobs: SharedJobsService? = nil
 ) -> [String: CommandRouter.Handler] {
     // The explicit annotation is load-bearing, not decoration: a large
     // dictionary of closures without a contextual type blows Swift's
@@ -394,9 +395,18 @@ func makeSessionHandlers(
                     id.flatMap { contexts[$0] }, largeThreshold: largeContext)
                 return .object(object)
             }
+            // Jobs that keep failing (crow#1980), for the Inbox: this
+            // machine's own, then the shared ones it ran.
+            let local = (config?.jobs ?? []).compactMap { job in job.failing.map { (job: job, streak: $0) } }
+            let shared = await MainActor.run {
+                (sharedJobs?.definitions ?? []).compactMap { job in
+                    sharedJobs?.failing(job).map { (job: job, streak: $0) }
+                }
+            }
             return [
                 "sessions": .array(items), "flags": globalFlagsJSON(config),
                 "groups": SessionGroupRPC.sidebarJSON(groups),
+                "failing_jobs": JobRPC.failingJobsJSON(local + shared),
             ]
         },
 

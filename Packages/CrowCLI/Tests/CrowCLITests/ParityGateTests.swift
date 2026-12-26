@@ -199,7 +199,8 @@ struct ParityGateTests {
                     lastRunAt: Date(),
                     runs: [JobRunRecord(
                         at: Date(), outcome: .sent, sessionID: UUID(),
-                        waitedSeconds: 60, detail: "probe", manual: true)],
+                        waitedSeconds: 60, detail: "probe", manual: true,
+                        running: true, finishedAt: Date(), runStartedAt: Date(), repeated: true)],
                     timeZone: "UTC",
                     sharedRecord: SharedJobRecord(
                         periodsFrom: Date(), editedBy: "probe", editedOn: "probe", editedAt: Date()),

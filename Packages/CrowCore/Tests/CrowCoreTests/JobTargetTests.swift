@@ -148,9 +148,15 @@ struct JobTargetTests {
         var j = job()
         let failure = { (t: Double) in JobRunRecord(at: Date(timeIntervalSince1970: t), outcome: .failed, detail: "clone failed") }
         let firstChanged = j.recordRun(failure(1), advancesSchedule: false)
+        #expect(j.failing == nil)
+        // The first repeat marks the record, so the job reads as failing.
         let repeatChanged = j.recordRun(failure(31), advancesSchedule: false)
+        let thirdChanged = j.recordRun(failure(61), advancesSchedule: false)
         #expect(firstChanged)
-        #expect(!repeatChanged)
+        #expect(repeatChanged)
+        #expect(!thirdChanged)
+        #expect(j.failing == JobFailureStreak(
+            count: 2, since: Date(timeIntervalSince1970: 1), error: "clone failed", repeated: true))
         #expect(j.runs.count == 1)
         #expect(j.runs[0].at == Date(timeIntervalSince1970: 1))
         #expect(j.lastRunAt == nil)

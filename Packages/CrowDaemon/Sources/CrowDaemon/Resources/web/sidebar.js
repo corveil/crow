@@ -737,6 +737,8 @@ async function refreshSessions() {
     if (typeof inboxOnDispatchFlag === 'function') {
       inboxOnDispatchFlag(!!(res.flags && res.flags['machines.dispatch'] === true));
     }
+    // And the scheduled jobs that keep failing (inbox.js, crow#1980).
+    if (typeof inboxOnFailingJobs === 'function') inboxOnFailingJobs(res.failing_jobs);
     // The New Manager dialog's Host field, while `machines.picker` is on
     // (machine-picker.js, crow#1832).
     if (typeof machinePickerOnFlags === 'function') machinePickerOnFlags(res.flags);

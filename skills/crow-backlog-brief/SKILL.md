@@ -485,7 +485,7 @@ crow job add --name "Backlog brief ({slug})" --manager {manager_session_id} --da
   --prompt "/crow-backlog-brief {slug} check"
 ```
 
-The job sends the check straight to this Manager's agent terminal and looks the terminal up on each run, so a Manager restart doesn't break it. It makes no worktree, branch or job session. If the Manager is busy when the job fires, the job waits up to 30 minutes for it to go idle, then skips that day. `crow job get --id <job-id>` lists each run under `runs`: `sent` (with `waited_seconds` if it waited), `skipped` or `failed`. Use both together: the job for the daily round, the cron for the hourly check while a round is open.
+The job sends the check straight to this Manager and looks it up on each run, so a Manager restart doesn't break it. If this Manager is deleted, the next run opens another in its workspace and the job uses that one from then on. It makes no worktree, branch or job session. If the Manager is busy when the job fires, the job waits up to 30 minutes for it to go idle, then skips that day. `crow job get --id <job-id>` lists each run under `runs`: `sent` (with `waited_seconds` if it waited), `skipped` or `failed`. Use both together: the job for the daily round, the cron for the hourly check while a round is open.
 
 **A shared Crow job (both operators).** With a shared jobs repo set (`crow job shared-repo set`), one job fires the check once per period on whichever operator's machine is up, in a fresh Manager:
 

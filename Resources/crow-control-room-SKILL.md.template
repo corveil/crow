@@ -169,7 +169,7 @@ The control room reads this machine's registry, so schedule it on this machine.
 crow job add --name "Control room" --manager {manager_session_id} --daily-at 08:00 --prompt "/crow-control-room"
 ```
 
-Pick a time after the loops it lists have run, such as 30 minutes after the daily brief. The job types the prompt into this Manager once it is idle, waits up to 30 minutes for a busy Manager, then skips that day. `crow job get --id <job-id>` lists each run under `runs`.
+Pick a time after the loops it lists have run, such as 30 minutes after the daily brief. The job sends the prompt to this Manager once it is idle, waits up to 30 minutes for a busy Manager, then skips that day. `crow job get --id <job-id>` lists each run under `runs`.
 
 **A Manager cron (this session only).** In Claude Code, `CronCreate` a recurring run, for example `"23 */4 * * *"` with the prompt `/crow-control-room`. It fires only while the Manager is idle and expires after 7 days.
 

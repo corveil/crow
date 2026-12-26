@@ -518,7 +518,7 @@ crow job add --name "Release dossier ({slug})" --manager {manager_session_id} --
   --prompt "/crow-release-review {slug} check"
 ```
 
-The job types the check into this Manager's agent terminal once it is idle, waits up to 30 minutes when it's busy, then skips that day. `crow job get --id <job-id>` lists each run under `runs`. It makes no worktree, branch or job session.
+The job sends the check to this Manager once it is idle, waits up to 30 minutes when it's busy, then skips that day. `crow job get --id <job-id>` lists each run under `runs`. It makes no worktree, branch or job session.
 
 **A shared Crow job (both operators).** With a shared jobs repo set (`crow job shared-repo set`), one job fires the check once a day on whichever operator's machine is up, in a fresh Manager:
 
