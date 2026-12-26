@@ -279,7 +279,7 @@ function fill(c, from, to, kb) {
     await T.scrollTo(120); // quick: the next is 2x
     await T.scrollTo(120);
     eq('quick, so twice', last(), 2);
-    c.delay = 2000;
+    c.delay = 3000;
     await T.scrollTo(120);
     eq('and twice again', last(), 4);
     c.delay = 6000;

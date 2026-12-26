@@ -58,7 +58,7 @@ const AGENT_GAP_EVENTS = 1000;
 const AGENT_MAX_PAGE_BYTES = 1024 * 1024;
 // A page that took less than this makes the next one twice as large, and one
 // that took more than the second half as large.
-const AGENT_PAGE_FAST_MS = 1000;
+const AGENT_PAGE_FAST_MS = 2000;
 const AGENT_PAGE_SLOW_MS = 4000;
 
 AGENT_LAYOUT_ROWS.add('history');
