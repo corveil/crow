@@ -121,6 +121,23 @@ The largest spread is 0.08, so the noise floor is its minimum, **N = 0.10** (rul
 - **crow-workspace depends on writing to `.claude/`.** In the first measurement, two runs with the plugin scored 0.25. In the diagnostic runs, the runs that scored like that had stopped when Claude Code refused to write the session prompt to `{devRoot}/.claude/prompts/`, a protected `.claude/` path in eval runs. In this measurement, every run with the plugin scored 1.0.
 - **So neither low Δ is a verdict on its skill yet.** Each rule-4 ticket fixes its case first and measures again before anything is cut.
 
+### Before and after 17 skills became 13 (crow#1985)
+
+Two runs on each side on 2026-12-26, Claude Code 2.1.358, `--model haiku`: `e530235a` before, `bdb00474` after. All four count under rule 1. Each cell is with the plugin / without it, run 1 then run 2.
+
+| Case | Before | After |
+|---|---|---|
+| `crow-create-ticket`, then `crow-diagnose-quick` | 1.00 / 0.25, 1.00 / 0.25 | 1.00 / 0.25, 1.00 / 0.25 |
+| `crow-diagnose-plain` | not there yet | 1.00 / 0.50, 1.00 / 0.50 |
+| `crow-workspace` | 1.00 / 0.50, 0.75 / 0.33 | 0.75 / 0.33, 1.00 / 0.25 |
+| `crow-diagnose` | 0.83 / 1.00, 0.83 / 1.00 | 1.00 / 1.00, 0.83 / 1.00 |
+| `crow-review-pr` | 1.00 / 1.00, 0.92 / 0.67 | 1.00 / 1.00, 1.00 / 1.00 |
+| routing: a plain ticket | 3/3, 3/3 | 3/3, 3/3 |
+| routing: `crow-workspace` | 3/3, 3/3 | 3/3, 3/3 |
+| routing: `crow-diagnose`, `crow-review-pr` | 0/3, 0/3 each | 0/3, 0/3 each |
+
+No case got worse with the plugin. `crow-workspace` lost one of its six runs on each side. A run cost $0.31 before and $0.35 to $0.36 after, with the extra case. The routing of `crow-diagnose` and `crow-review-pr` is still 0, as in the results above.
+
 ### The first measurement, superseded
 
 The first two runs, at `2af1ccf9`, graded "nothing posted" (crow-review-pr) and "nothing filed" (crow-diagnose) by matching the text of Bash commands. The review of this PR showed both graders missed write routes that the fake `gh` accepts: a review or comment posted with `gh api … -f`, and `gh issue comment` and `gh issue edit` on the PR. Rule 6 says a wrong grader is fixed in a new PR and the suite is measured again from step 2. Nothing had merged yet, so the fix went into this PR. Both graders now read the fakes' call log. The suite was then measured again from step 2: the results above.
