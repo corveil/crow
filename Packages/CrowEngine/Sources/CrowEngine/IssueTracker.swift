@@ -30,8 +30,8 @@ public final class IssueTracker {
     /// — an ad-hoc `JSONStore()` write would be clobbered by the next
     /// mutation of the shared instance's older in-memory snapshot. Every
     /// attribution write is followed by `syncPRAttributionMirror()` so the
-    /// read-only `appState.prAttributions` mirror (the v2 combined score's
-    /// input, #699) stays current.
+    /// read-only `appState.prAttributions` mirror (the scorecard's
+    /// merged and rework counts) stays current.
     let store: JSONStore
     private var timer: Timer?
     private let pollInterval: TimeInterval = 60 // 1 minute
@@ -548,14 +548,13 @@ public final class IssueTracker {
 
         await applyPolledBoard(fetch, polled: config) { ConfigStore.loadConfig(devRoot: devRoot) }
 
-        // Rework signals (#694): capture file lists for fresh merges,
-        // stamp reverts, then post-merge fixes — in that order, so a
-        // revert never double-counts as a fix (heuristic rule 4). Runs
+        // Rework signals (#694, crow#1981): stamp reverts and named
+        // regression fixes from the default branches' commit messages. Runs
         // after the apply hop so attributions are already written; the
         // fetches themselves hop off MainActor. Skipped when the PR query
         // failed: attributions weren't updated, so there is nothing new.
         if fetch.ghResult?.prDataAvailable == true {
-            await captureReworkSignals()
+            await attribution.scanDefaultBranchesForRework()
         }
 
         // Canonicalize `.pr` links registered on a stale GitHub owner alias so
@@ -830,15 +829,6 @@ public final class IssueTracker {
             viewerLogin: ghResult.viewerLogin
         )
     }
-
-    /// Rework-signal fetches (#694) stay after the apply hop so a revert
-    /// never double-counts as a fix. They hop off MainActor internally.
-    private func captureReworkSignals() async {
-        await attribution.captureChangedFilesForNewMerges()
-        await attribution.scanDefaultBranchesForReverts()
-        attribution.detectPostMergeFixes()
-    }
-
 
     private func logRefreshSummary(elapsed: TimeInterval) {
         let elapsedStr = String(format: "%.2fs", elapsed)

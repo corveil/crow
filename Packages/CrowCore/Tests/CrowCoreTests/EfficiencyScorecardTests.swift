@@ -259,7 +259,7 @@ private func weeklyScore(_ week: WeeklyScorecard) -> Int? {
     #expect(model.currentWeekSessions.isEmpty)
 }
 
-// MARK: - v2 combined score wiring (#699)
+// MARK: - PR attributions (#693, crow#1981)
 
 private func mergedAttribution(
     prURL: String,
@@ -279,11 +279,13 @@ private func mergedAttribution(
     )
 }
 
-// The combined score appears on the current week, built from the week's
-// shipped snapshots and the attributions' rework signals.
-@Test func combinedScoreAppearsOnCurrentWeek() throws {
+// The week shows its PR counts and average alignment next to the grade.
+@Test func currentWeekCarriesReworkAndAlignment() {
+    var onGoal = snapshot(endedAt: date(2026, 7, 13), status: .completed)
+    onGoal.alignmentWeight = 2
     let snapshots = [
-        snapshot(endedAt: date(2026, 7, 13), status: .completed),
+        onGoal,
+        snapshot(endedAt: date(2026, 7, 13), status: .completed), // nil weight = 1.0
         snapshot(endedAt: date(2026, 7, 14), status: .archived)
     ]
     let attributions = [mergedAttribution(
@@ -296,22 +298,18 @@ private func mergedAttribution(
     let model = ScorecardModel.build(
         snapshots: snapshots, attributions: attributions, now: now, calendar: utc)
 
-    guard case .scored(let factors) = model.currentWeek.combined else {
-        Issue.record("expected scored combined result")
-        return
-    }
-    #expect(factors.shippedCount == 1)
-    #expect(factors.rework.mergedCount == 1)
-    #expect(factors.rework.revertCount == 1)
-    #expect(factors.gradeScore == 100)
-    // hygiene = (1−0.25)¹ × mergeRate factor (rate 1.0 → 1.0) = 0.75
-    #expect(abs(factors.hygieneFactor - 0.75) < 1e-12)
-    #expect(abs(factors.value - 0.75) < 1e-12)
+    #expect(model.currentWeek.alignmentFactor == 1.5)
+    #expect(model.currentWeek.rework == WeeklyRework(
+        mergedCount: 1, closedWithoutMergeCount: 0, revertCount: 1, postMergeFixCount: 0))
+
+    // Nothing shipped: no average, rather than a fake neutral one.
+    let empty = ScorecardModel.build(snapshots: [], now: now, calendar: utc)
+    #expect(empty.currentWeek.alignmentFactor == nil)
 }
 
-// The v1 surfaces are computed identically with and without attributions —
-// the combined score is an additional surface, never an input to the grade,
-// the shipped count, or their baselines.
+// The graded surfaces are computed identically with and without attributions:
+// PR counts are never an input to the grade, the shipped count, or their
+// baselines.
 @Test func v1SurfacesUnchangedByAttributions() {
     let snapshots = [
         snapshot(endedAt: date(2026, 7, 13), status: .completed, apiErrors: 12, apiRequests: 100, cost: 10),
@@ -342,13 +340,12 @@ private func mergedAttribution(
 
 // Weekly grain isolation: an attribution event lands in exactly the week that
 // contains it, not in every week the record is visible from.
-@Test func combinedScoreWeeklyGrainIsolation() throws {
+@Test func reworkLandsInTheWeekThatContainsIt() {
     let priorMonday = utc.date(byAdding: .weekOfYear, value: -1, to: currentWeekMonday)!
     let snapshots = [
         snapshot(endedAt: date(2026, 7, 13), status: .completed),
         snapshot(endedAt: priorMonday.addingTimeInterval(3600), status: .completed)
     ]
-    // Merged and reverted in the PRIOR week only.
     let attributions = [mergedAttribution(
         prURL: "https://github.com/corveil/crow/pull/1",
         mergedAt: priorMonday.addingTimeInterval(7200),
@@ -359,42 +356,9 @@ private func mergedAttribution(
     let model = ScorecardModel.build(
         snapshots: snapshots, attributions: attributions, now: now, calendar: utc)
 
-    let current = try #require({
-        guard case .scored(let f) = model.currentWeek.combined else { return nil }
-        return f
-    }() as CombinedScore.Factors?)
-    #expect(current.rework == .empty)
-    #expect(current.hygieneFactor == 1.0)
-
-    let prior = try #require({
-        guard case .scored(let f) = model.priorWeeks[0].combined else { return nil }
-        return f
-    }() as CombinedScore.Factors?)
-    #expect(prior.rework.mergedCount == 1)
-    #expect(prior.rework.revertCount == 1)
-}
-
-// The baseline's median combined score includes a scored zero-shipped week —
-// a present zero IS a combined score (unlike cost-per-shipped, which has no
-// value for such a week).
-@Test func baselineMedianCombinedScoreIncludesZeroShippedWeeks() throws {
-    var snapshots: [SessionAnalyticsSnapshot] = []
-    // Week −1: 2 shipped (clean grade 100 → value 2.0). Week −2: 0 shipped
-    // (graded, value 0). Week −3: 1 shipped (value 1.0).
-    for (offset, shippedCount) in [(1, 2), (2, 0), (3, 1)] {
-        let monday = utc.date(byAdding: .weekOfYear, value: -offset, to: currentWeekMonday)!
-        if shippedCount == 0 {
-            snapshots.append(snapshot(endedAt: monday.addingTimeInterval(3600), status: .archived))
-        } else {
-            for index in 0..<shippedCount {
-                snapshots.append(snapshot(
-                    endedAt: monday.addingTimeInterval(Double(index + 1) * 3600),
-                    status: .completed))
-            }
-        }
-    }
-    let model = ScorecardModel.build(snapshots: snapshots, now: now, calendar: utc)
-    #expect(model.baseline.medianCombinedScore == 1.0) // median of {2, 0, 1}
+    #expect(model.currentWeek.rework == .empty)
+    #expect(model.priorWeeks[0].rework.mergedCount == 1)
+    #expect(model.priorWeeks[0].rework.revertCount == 1)
 }
 
 // Displayed-not-graded stats are Σ over the week; churn is Σ removed / Σ added.

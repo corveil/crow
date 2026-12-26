@@ -71,7 +71,7 @@ func makeSnapshotHandlers(
         // no Swift value types, so we build the ONE Core `ScorecardModel.build(...)`
         // here — off `appState.analyticsSnapshots` + `appState.prAttributions` —
         // and ship its flattened `ScorecardDTO`. Building the model server-side is
-        // the single source of truth for the grade/throughput/combined/baseline —
+        // the single source of truth for the grade/throughput/baseline —
         // there is no JS re-implementation of the grading to keep in sync.
         // Read-only and always local (same posture as get-state).
         "get-scorecard": { _ in

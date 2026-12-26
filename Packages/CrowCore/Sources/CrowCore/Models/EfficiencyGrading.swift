@@ -12,10 +12,7 @@ import Foundation
 /// how the ADR's anti-session-splitting rollup rule is enforced.
 ///
 /// The grade and the sessions-shipped throughput count are separate surfaces.
-/// The v2 combined score (#699, `CombinedScore`) is an additional weekly
-/// surface built ON these — it consumes the weekly grade's score, never
-/// changes how it is computed, and the anti-averaging invariant above still
-/// holds.
+/// Nothing multiplies them together (crow#1981).
 public enum EfficiencyGrading {
 
     // MARK: - Tuning
@@ -234,7 +231,7 @@ public enum EfficiencyGrading {
     /// `grade(_:)` is still the one grading function.
     ///
     /// A Manager is deliberately absent from the throughput count,
-    /// cost-per-shipped, the combined score, and the baseline: it *spawns*
+    /// cost-per-shipped, and the baseline: it *spawns*
     /// the sessions that ship, so charging its cost against their outcomes
     /// would bill work it enabled but did not perform.
     public static func efficiencyInput(for week: ManagerWeeklyUsage) -> GradeInput {

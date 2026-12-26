@@ -9,11 +9,9 @@ public enum CostPerShipped: Equatable, Sendable {
 }
 
 /// One week of the scorecard: the re-aggregated efficiency grade, the
-/// sessions-shipped throughput count, the displayed-not-graded context
-/// stats, and — since #699 — the v2 combined score. Grade and throughput
-/// remain their own separate surfaces (the v1 anti-averaging invariants
-/// still hold); the combined score is an ADDITIONAL surface built on top of
-/// them, never a replacement (ADR 0008 follow-up 11).
+/// sessions-shipped throughput count, and the displayed-not-graded context
+/// stats. Grade and throughput are separate surfaces, never multiplied
+/// together (ADR 0008; crow#1981 removed the combined score that was).
 public struct WeeklyScorecard: Equatable, Sendable {
     public let weekStart: Date
     /// Grade over the week's summed raws (`EfficiencyGrading.weeklyInput`),
@@ -33,9 +31,11 @@ public struct WeeklyScorecard: Equatable, Sendable {
     /// `Σ linesRemoved / max(1, Σ linesAdded)` — informational only, too weak
     /// as a rework proxy to grade (ADR 0008).
     public let churnHint: Double
-    /// The v2 combined multiplicative score (#699):
-    /// alignment-weighted throughput × efficiency multiplier, weekly grain.
-    public let combined: CombinedScore.WeeklyResult
+    /// Average `AlignmentWeight` of the week's shipped sessions (a nil weight
+    /// is neutral 1.0). Nil when nothing shipped.
+    public let alignmentFactor: Double?
+    /// Merged, closed, reverted and fixed PR counts for the week.
+    public let rework: WeeklyRework
 }
 
 /// The user's own trailing 4-week medians — the private "this week vs. your
@@ -53,10 +53,6 @@ public struct ScorecardBaseline: Equatable, Sendable {
     /// Median over prior weeks that actually shipped (zero-shipped weeks have
     /// no cost-per-shipped value to enter the median).
     public let medianCostPerShipped: Double?
-    /// Median combined score over the scored prior weeks (#699). Unlike
-    /// cost-per-shipped, a scored zero-shipped week contributes its 0 — a
-    /// present zero IS a combined score.
-    public let medianCombinedScore: Double?
 
     public static let empty = ScorecardBaseline(
         weeksAvailable: 0,
@@ -65,8 +61,7 @@ public struct ScorecardBaseline: Equatable, Sendable {
         medianInputTokensPerPrompt: nil,
         medianCacheHitRatio: nil,
         medianApiErrorRate: nil,
-        medianCostPerShipped: nil,
-        medianCombinedScore: nil
+        medianCostPerShipped: nil
     )
 }
 
@@ -84,10 +79,10 @@ public struct SessionGradeRow: Equatable, Sendable, Identifiable {
     public let wallClockDurationSeconds: Double?
 }
 
-/// The read-only scorecard model (ADR 0008; v1 surfaces plus the v2 combined
-/// score): built from persisted `SessionAnalyticsSnapshot`s and PR
-/// attributions, pure and deterministic — `now` and the calendar's time zone
-/// are injected, and nothing here reads a store or a clock.
+/// The read-only scorecard model (ADR 0008): built from persisted
+/// `SessionAnalyticsSnapshot`s and PR attributions, pure and deterministic —
+/// `now` and the calendar's time zone are injected, and nothing here reads a
+/// store or a clock.
 public struct ScorecardModel: Equatable, Sendable {
     public let currentWeek: WeeklyScorecard
     /// Up to the trailing 4 weeks, newest first; weeks with no snapshots are
@@ -102,8 +97,8 @@ public struct ScorecardModel: Equatable, Sendable {
     /// injected calendar's time zone, grades the current week over summed
     /// raws, and computes the trailing-4-week median baseline from the prior
     /// weeks. `attributions` (the persisted PR→session store, #693/#694)
-    /// feeds only the v2 combined score's hygiene factor — every v1 surface
-    /// is computed exactly as before, with or without it.
+    /// feeds only the displayed `rework` counts: the grade, the shipped count
+    /// and the baseline are the same with or without it.
     public static func build(
         snapshots: [SessionAnalyticsSnapshot],
         attributions: [PRSessionAttribution] = [],
@@ -192,12 +187,17 @@ public struct ScorecardModel: Equatable, Sendable {
             activeTimeSeconds: input.activeTimeSeconds,
             commitCount: snapshots.reduce(0) { $0 + $1.analytics.commitCount },
             churnHint: Double(linesRemoved) / Double(max(1, linesAdded)),
-            combined: CombinedScore.weeklyScore(
-                snapshots: snapshots,
-                gradeResult: result,
-                rework: CombinedScore.weeklyRework(attributions: attributions, week: week)
-            )
+            alignmentFactor: alignmentFactor(of: snapshots),
+            rework: WeeklyRework(attributions: attributions, week: week)
         )
+    }
+
+    private static func alignmentFactor(of snapshots: [SessionAnalyticsSnapshot]) -> Double? {
+        let weights = snapshots
+            .filter { $0.status == .completed }
+            .map { $0.alignmentWeight ?? AlignmentWeight.neutral }
+        guard !weights.isEmpty else { return nil }
+        return weights.reduce(0, +) / Double(weights.count)
     }
 
     // MARK: - Baseline
@@ -211,7 +211,6 @@ public struct ScorecardModel: Equatable, Sendable {
         var cacheRatios: [Double] = []
         var errorRates: [Double] = []
         var costsPerShipped: [Double] = []
-        var combinedScores: [Double] = []
 
         for week in priorWeeks {
             guard case .graded(let score, _, _) = week.result else { continue }
@@ -223,9 +222,6 @@ public struct ScorecardModel: Equatable, Sendable {
             if case .graded(let cost) = week.costPerShipped {
                 costsPerShipped.append(cost)
             }
-            if case .scored(let factors) = week.combined {
-                combinedScores.append(factors.value)
-            }
         }
 
         return ScorecardBaseline(
@@ -235,8 +231,7 @@ public struct ScorecardModel: Equatable, Sendable {
             medianInputTokensPerPrompt: median(contextPressures),
             medianCacheHitRatio: median(cacheRatios),
             medianApiErrorRate: median(errorRates),
-            medianCostPerShipped: median(costsPerShipped),
-            medianCombinedScore: median(combinedScores)
+            medianCostPerShipped: median(costsPerShipped)
         )
     }
 

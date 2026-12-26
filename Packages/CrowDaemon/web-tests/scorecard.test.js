@@ -77,14 +77,12 @@ const emptyGrade = { graded: false, score: null, letter: null, deductions: [], p
 const week = {
   weekStartMillis: MONDAY, grade: emptyGrade, sessionsShipped: 0, costPerShipped: null,
   sessionCount: 0, totalCost: 0, activeTimeSeconds: 0, commitCount: 0, churnHint: 0,
-  combined: { scored: false, value: null, shippedCount: null, alignmentFactor: null,
-    efficiencyMultiplier: null, gradeScore: null, hygieneFactor: null, revertCount: null,
-    postMergeFixCount: null, mergeRate: null, promptCount: 0 },
+  alignmentFactor: null, mergedPRCount: 0, mergeRate: null, revertCount: 0, postMergeFixCount: 0,
   compactionsPerActiveHour: 0, inputTokensPerPrompt: 0, cacheHitRatio: 0, apiErrorRate: 0,
 };
 const baseline = { weeksAvailable: 0, medianScore: null, medianCompactionsPerActiveHour: null,
   medianInputTokensPerPrompt: null, medianCacheHitRatio: null, medianApiErrorRate: null,
-  medianCostPerShipped: null, medianCombinedScore: null };
+  medianCostPerShipped: null };
 
 function payload(managerWeeks) {
   return {
@@ -254,6 +252,21 @@ check('baseline row is labeled Est. cost/shipped',
 check('baseline row carries the tooltip', cmp && cmp.title === TIP);
 check('no comparison row is named a plain Cost/shipped',
   !textOf('.score-comparison-name').includes('Cost/shipped'));
+
+console.log('\nNo combined score; its parts sit on the shipped card (crow#1981):');
+check('no card or row mentions a combined score', !/combined|hygiene/i.test(board.textContent));
+function outcomes(over) {
+  T.boardData.scorecard = Object.assign(payload([]), {
+    snapshotCount: 1, currentWeek: Object.assign({}, week, { sessionsShipped: 80 }, over),
+  });
+  T.renderBoard();
+  return textOf('.score-outcomes');
+}
+check('a week with no merges shows no outcome line', outcomes({}).length === 0);
+check('a clean busy week shows its merges', outcomes({ mergedPRCount: 70, mergeRate: 1, alignmentFactor: 1 })[0] === '70 PRs merged');
+check('reverts, fixes, merge rate and alignment are listed',
+  outcomes({ mergedPRCount: 70, mergeRate: 0.95, revertCount: 1, postMergeFixCount: 2, alignmentFactor: 1.2 })[0] ===
+  '70 PRs merged · 95% merge rate · 1 revert · 2 PRs needed a fix · 1.20 avg alignment');
 
 console.log('\nSession header analytics strip (CROW-1440):');
 T.liveById = { s1: { analytics: { totalCost: 23.4, totalTokens: 1200000, toolCallCount: 170,

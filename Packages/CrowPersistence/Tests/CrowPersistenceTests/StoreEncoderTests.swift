@@ -79,7 +79,7 @@ struct StoreEncoderTests {
         for text in awkward {
             var attribution = Fixture.attribution
             attribution.prURL = text
-            attribution.changedFiles = awkward
+            attribution.commitSHAs = awkward
             data.prAttributions?[text] = attribution
             data.prRoundHistory?[text] = PRRoundHistory(fixVerdicts: [text], workTurns: [text: 1])
             data.hookStates?[text] = PersistedHookState(
@@ -339,9 +339,9 @@ private enum Fixture {
     static let attribution = PRSessionAttribution(
         prURL: prURL, repoNameWithOwner: "acme/app", prNumber: 9, sessionIDs: [sessionID], state: "MERGED",
         mergedAt: date, firstSeenAt: date, updatedAt: date, commitSHAs: ["abc"], mergeCommitSHA: "def",
-        closedAt: date, changedFiles: ["Sources/a.swift"],
+        closedAt: date,
         reverts: [PRRevertRecord(revertedCommitSHA: "abc", revertCommitSHA: "fed", sourcePRURL: prURL, detectedAt: date)],
-        postMergeFixes: [PostMergeFixRecord(fixPRURL: prURL, overlappingFileCount: 2, detectedAt: date)])
+        regressionFixes: [RegressionFixRecord(fixCommitSHA: "cab", detectedAt: date)])
     static let rounds = PRRoundHistory(
         reviewRounds: 2, fixVerdicts: ["self-review@abc"], reviewTurns: ["r": 3], workTurns: ["w": 4])
 

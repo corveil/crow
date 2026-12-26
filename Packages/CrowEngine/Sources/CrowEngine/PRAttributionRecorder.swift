@@ -5,9 +5,8 @@ import CrowPersistence
 import CrowProvider
 
 /// PR→session attribution and the #694 rework/merge-rate signals, extracted
-/// from `IssueTracker` (CROW-1094). Records the Crow-Session trailer mapping,
-/// captures changed files for fresh merges, and stamps reverts / post-merge
-/// fixes. Persists through the shared, injected `JSONStore` (ADR 0012 / #728)
+/// from `IssueTracker` (CROW-1094). Records the Crow-Session trailer mapping
+/// and stamps reverts and named regression fixes. Persists through the shared, injected `JSONStore` (ADR 0012 / #728)
 /// and refreshes the read-only `appState.prAttributions` mirror after every
 /// write. Pure decision helpers stay `nonisolated static` for unit testing.
 @MainActor
@@ -20,14 +19,9 @@ final class PRAttributionRecorder {
     /// Local alias mirroring `IssueTracker.ViewerPR` (both are `PRRecord`).
     typealias ViewerPR = PRRecord
 
-    /// Last time the default-branch revert scan ran (#694). In-memory: a
+    /// Last time the default-branch rework scan ran (#694). In-memory: a
     /// restart re-scans, which the per-target dedupe makes harmless.
-    var lastRevertScanAt: Date?
-
-    /// PR URLs whose changed-files fetch has been attempted this process
-    /// (#694). Guards against re-hitting the API every poll when the fetch
-    /// fails; a restart retries, which is the desired recovery path.
-    var changedFilesFetchAttempted: Set<String> = []
+    var lastReworkScanAt: Date?
 
     init(owner: IssueTracker) { self.owner = owner }
 
@@ -126,7 +120,7 @@ final class PRAttributionRecorder {
     }
 
     /// Resync the read-only AppState mirror after a `prAttributions`
-    /// mutation, so the scorecard's v2 combined score (#699) sees the write.
+    /// mutation, so the scorecard's merged and rework counts see the write.
     private func syncPRAttributionMirror() {
         appState.prAttributions = store.data.prAttributions ?? [:]
         owner.onPRAttributionsChanged?()
@@ -191,30 +185,20 @@ final class PRAttributionRecorder {
 
     // MARK: - Rework / merge-rate metrics (#694, ADR 0008 follow-up 6)
 
-    /// Max age of a fix PR's merge relative to the fixed PR's merge for the
-    /// fix to count as post-merge rework. 48h: long enough to catch the
-    /// "shipped Friday, hotfixed Monday" pattern the signal exists for,
-    /// short enough that routine follow-on work in a hot file doesn't read
-    /// as rework. Tunable prior per the ADR's calibration rule.
-    nonisolated static let postMergeFixWindow: TimeInterval = 48 * 3600
-
-    /// Minimum gap between default-branch revert scans. The scan is one
+    /// Minimum gap between default-branch rework scans. The scan is one
     /// REST call per repo with recent attributed merges; 30 min keeps that
     /// negligible next to the 60s poll while still surfacing reverts the
     /// same half-hour they land.
-    nonisolated static let revertScanInterval: TimeInterval = 30 * 60
+    nonisolated static let reworkScanInterval: TimeInterval = 30 * 60
 
-    /// How far back a merged attribution keeps its repo in the revert scan,
+    /// How far back a merged attribution keeps its repo in the rework scan,
     /// and the `since` horizon of each scan. Reverts of two-week-old merges
     /// are vanishingly rare, and the scan is single-page — a longer horizon
     /// would silently truncate on busy repos rather than see more.
-    nonisolated static let revertScanLookback: TimeInterval = 14 * 24 * 3600
+    nonisolated static let reworkScanLookback: TimeInterval = 14 * 24 * 3600
 
     /// Cap on stored branch commit SHAs per attribution (`commitSHAs`).
     nonisolated static let maxStoredCommitSHAs = 100
-
-    /// Cap on stored changed-file paths per attribution (`changedFiles`).
-    nonisolated static let maxStoredChangedFiles = 200
 
     /// Shortest SHA prefix accepted by `shaMatches` — git's abbreviated-SHA
     /// convention. Anything shorter is too collision-prone to stamp rework on.
@@ -233,6 +217,20 @@ final class PRAttributionRecorder {
     /// GitHub's Revert button and `git revert` both emit this line; the
     /// trailing `\b` tolerates GitHub's closing period.
     nonisolated private static let revertLinePattern = #"^This reverts commit ([0-9A-Fa-f]{7,40})\b"#
+
+    /// Pattern matching a sentence that blames a PR for a regression:
+    /// `Regression from #12`, `Regression from ABC-9 (#12)`, `broken by #12`,
+    /// `caused by owner/repo#12`, `Fixes #12` or a PR URL in place of `#12`.
+    /// Group 1 is the `owner/repo` when written, group 2 the PR number. Not
+    /// anchored: these sit mid-paragraph, and `\s+` crosses wrapped lines.
+    ///
+    /// Deliberately narrow. "Follow-up to #12", "after #12" and "introduced in
+    /// #12" describe stacked work as often as a repair, so none of them match,
+    /// and neither does a denial ("no regression from #12").
+    nonisolated private static let regressionCausePattern =
+        #"(?<!\b(?:no|not|not a|without|without a)\s)(?<!n't\s)(?<!n't a\s)"#
+        + #"\b(?:(?:regression|bug)\s+(?:from|in|introduced\s+(?:by|in)|caused\s+by)|(?:broken|caused)\s+by|fixes)"#
+        + #"\s+(?:PR\s+)?(?:[A-Z][A-Z0-9]*-\d+\s+\()?(?:https://github\.com/)?([\w.-]+/[\w.-]+)?(?:#|/pull/)(\d+)\b"#
 
     /// Extract every Crow-Session UUID from a commit message. Returns an
     /// empty array when no trailers match. Pure for testability. Compiles
@@ -270,6 +268,28 @@ final class PRAttributionRecorder {
             guard let m = match,
                   let shaRange = Range(m.range(at: 1), in: message) else { return }
             result.append(String(message[shaRange]))
+        }
+        return result
+    }
+
+    /// The numbers of the PRs in `repo` that a commit message blames for a
+    /// regression. A reference to another repo's PR is skipped. Pure;
+    /// compiles per call for the same Sendable reason as
+    /// `extractCrowSessionUUIDs`.
+    nonisolated static func extractRegressionCausePRs(from message: String, repo: String) -> Set<Int> {
+        guard let regex = try? NSRegularExpression(
+            pattern: regressionCausePattern,
+            options: [.caseInsensitive]
+        ) else { return [] }
+        let range = NSRange(message.startIndex..., in: message)
+        var result: Set<Int> = []
+        regex.enumerateMatches(in: message, range: range) { match, _, _ in
+            guard let m = match,
+                  let numberRange = Range(m.range(at: 2), in: message),
+                  let number = Int(message[numberRange]) else { return }
+            if let slugRange = Range(m.range(at: 1), in: message),
+               message[slugRange].lowercased() != repo.lowercased() { return }
+            result.insert(number)
         }
         return result
     }
@@ -339,110 +359,52 @@ final class PRAttributionRecorder {
         return updates
     }
 
-    /// Detect post-merge fixes across the attribution store and return the
-    /// new `PostMergeFixRecord`s to append, keyed by the *fixed* PR's URL.
-    /// Pure; callers persist. The heuristic is documented on
-    /// `PostMergeFixRecord`; in short — fix PR B stamps merged PR A when B
-    /// is same-repo, first seen after A merged, itself merged within
-    /// `postMergeFixWindow`, shares a changed file with A, and is not A's
-    /// revert. Records dedupe by `fixPRURL`.
-    nonisolated static func postMergeFixDetections(
+    /// Scan `commits`, landed on `repo`'s default branch, for messages that
+    /// blame a merged attribution for a regression, and return the new
+    /// `RegressionFixRecord`s to append, keyed by the blamed PR's URL. Pure;
+    /// callers persist. Dedupes by commit. Skips:
+    /// - the blamed PR's own commits, which can't fix it after the merge;
+    /// - a revert of that PR, which counts once, as a revert.
+    ///
+    /// Only what the author wrote counts. Which files or lines two PRs share is
+    /// never looked at, so a changelog every PR touches can't link them
+    /// (crow#1981).
+    nonisolated static func regressionFixDetections(
+        commits: [CommitInfo],
         attributions: [String: PRSessionAttribution],
+        repo: String,
         now: Date
-    ) -> [String: [PostMergeFixRecord]] {
-        var updates: [String: [PostMergeFixRecord]] = [:]
-        for (urlA, a) in attributions {
-            guard a.state == "MERGED", let aMergedAt = a.mergedAt,
-                  let aFiles = a.changedFiles, !aFiles.isEmpty else { continue }
-            let aFileSet = Set(aFiles)
-            let aRevertSHAs = (a.reverts ?? []).map(\.revertCommitSHA)
-            for (urlB, b) in attributions {
-                guard urlB != urlA, b.repoNameWithOwner == a.repoNameWithOwner else { continue }
-                guard b.firstSeenAt > aMergedAt else { continue }
-                guard let bMergedAt = b.mergedAt,
-                      bMergedAt.timeIntervalSince(aMergedAt) <= postMergeFixWindow else { continue }
-                guard let bFiles = b.changedFiles else { continue }
-                let overlap = aFileSet.intersection(bFiles).count
-                guard overlap > 0 else { continue }
-                // A revert counts exactly once, as a revert — never also as
-                // a post-merge fix. Revert stamping runs before this pass.
-                let isRevertOfA = (a.reverts ?? []).contains { $0.sourcePRURL == urlB }
-                    || revertTargets(of: b).contains { bSHA in
-                        aRevertSHAs.contains { shaMatches($0, bSHA) }
-                    }
-                guard !isRevertOfA else { continue }
-                guard !(a.postMergeFixes ?? []).contains(where: { $0.fixPRURL == urlB }) else { continue }
-                updates[urlA, default: []].append(PostMergeFixRecord(
-                    fixPRURL: urlB,
-                    overlappingFileCount: overlap,
-                    detectedAt: now
-                ))
+    ) -> [String: [RegressionFixRecord]] {
+        var updates: [String: [RegressionFixRecord]] = [:]
+        for commit in commits where !commit.sha.isEmpty {
+            let blamed = extractRegressionCausePRs(from: commit.message, repo: repo)
+            guard !blamed.isEmpty else { continue }
+            let reverted = extractRevertedCommitSHAs(from: commit.message)
+            for (url, attribution) in attributions {
+                guard attribution.repoNameWithOwner == repo, attribution.state == "MERGED",
+                      blamed.contains(attribution.prNumber) else { continue }
+                let ownSHAs = revertTargets(of: attribution)
+                guard !ownSHAs.contains(where: { own in
+                    shaMatches(own, commit.sha) || reverted.contains { shaMatches(own, $0) }
+                }) else { continue }
+                let already = (attribution.regressionFixes ?? []) + (updates[url] ?? [])
+                guard !already.contains(where: { $0.fixCommitSHA == commit.sha }) else { continue }
+                updates[url, default: []].append(RegressionFixRecord(fixCommitSHA: commit.sha, detectedAt: now))
             }
         }
         return updates
     }
 
-    /// Fetch and store changed-file paths for attributed PRs newly observed
-    /// as MERGED (#694). One REST call per PR, once per process (the
-    /// `changedFilesFetchAttempted` guard) — a merge is a rare event, and a
-    /// failed fetch retries on the next launch rather than every poll.
-    /// GitHub-hosted PRs only; other providers' backends return `[]` and
-    /// aren't worth the call. Merges older than `revertScanLookback` are
-    /// skipped: backfilling files for ancient merges would let the fix
-    /// detector stamp long-settled PR pairs with a fresh `detectedAt`,
-    /// polluting the current window.
-    func captureChangedFilesForNewMerges(now: Date = Date()) async {
-        let attributions = store.data.prAttributions ?? [:]
-        let cutoff = now.addingTimeInterval(-Self.revertScanLookback)
-        let pending = attributions.values.filter { attribution in
-            attribution.state == "MERGED"
-                && attribution.changedFiles == nil
-                && (attribution.mergedAt ?? .distantPast) >= cutoff
-                && !changedFilesFetchAttempted.contains(attribution.prURL)
-                && URL(string: attribution.prURL)?.host == "github.com"
-        }
-        guard !pending.isEmpty,
-              let backend = providerManager.codeBackend(for: .github) else { return }
-        for attribution in pending {
-            changedFilesFetchAttempted.insert(attribution.prURL)
-            let files: [String]
-            do {
-                files = try await Task.detached {
-                    try await backend.fetchPRChangedFiles(
-                        repoSlug: attribution.repoNameWithOwner,
-                        prNumber: attribution.prNumber
-                    )
-                }.value
-            } catch {
-                CrowLog.info("[Crow] fetchPRChangedFiles failed for \(attribution.prURL): \(error.localizedDescription)")
-                continue
-            }
-            guard !files.isEmpty else { continue }
-            let capped = Array(files.prefix(Self.maxStoredChangedFiles))
-            let now = Date()
-            store.mutate { data in
-                var attributions = data.prAttributions ?? [:]
-                guard var target = attributions[attribution.prURL],
-                      target.changedFiles == nil else { return }
-                target.changedFiles = capped
-                target.updatedAt = now
-                attributions[attribution.prURL] = target
-                data.prAttributions = attributions
-            }
-            syncPRAttributionMirror()
-        }
-    }
-
     /// Scan the default branch of every repo with a recently merged
-    /// attribution for revert commits (#694). Catches reverts that never
-    /// pass through Crow's PR flow — direct pushes and reverts merged by
-    /// others. Throttled to `revertScanInterval`; single page of recent
-    /// commits per repo, idempotent via the detections dedupe.
-    func scanDefaultBranchesForReverts(now: Date = Date()) async {
-        if let last = lastRevertScanAt, now.timeIntervalSince(last) < Self.revertScanInterval { return }
-        lastRevertScanAt = now
+    /// attribution for reverts (#694) and named regression fixes (crow#1981).
+    /// Catches the ones that never pass through Crow's PR flow — direct pushes
+    /// and PRs merged by others. Throttled to `reworkScanInterval`; single page
+    /// of recent commits per repo, idempotent via the detections' dedupe.
+    func scanDefaultBranchesForRework(now: Date = Date()) async {
+        if let last = lastReworkScanAt, now.timeIntervalSince(last) < Self.reworkScanInterval { return }
+        lastReworkScanAt = now
         let attributions = store.data.prAttributions ?? [:]
-        let since = now.addingTimeInterval(-Self.revertScanLookback)
+        let since = now.addingTimeInterval(-Self.reworkScanLookback)
         let repos = Set(attributions.values
             .filter { attribution in
                 guard let mergedAt = attribution.mergedAt, mergedAt >= since else { return false }
@@ -463,7 +425,7 @@ final class PRAttributionRecorder {
             }
             // Re-read inside the loop so a prior repo's writes are visible.
             let current = store.data.prAttributions ?? [:]
-            let updates = Self.revertDetections(
+            let reverts = Self.revertDetections(
                 commits: commits,
                 attributions: current,
                 repo: repo,
@@ -471,12 +433,17 @@ final class PRAttributionRecorder {
                 sourcePRURL: nil,
                 now: now
             )
-            guard !updates.isEmpty else { continue }
+            let fixes = Self.regressionFixDetections(
+                commits: commits, attributions: current, repo: repo, now: now)
+            guard !reverts.isEmpty || !fixes.isEmpty else { continue }
             store.mutate { data in
                 var attributions = data.prAttributions ?? [:]
-                for (url, records) in updates {
+                for url in Set(reverts.keys).union(fixes.keys) {
                     guard var target = attributions[url] else { continue }
-                    target.reverts = (target.reverts ?? []) + records
+                    if let records = reverts[url] { target.reverts = (target.reverts ?? []) + records }
+                    if let records = fixes[url] {
+                        target.regressionFixes = (target.regressionFixes ?? []) + records
+                    }
                     target.updatedAt = now
                     attributions[url] = target
                 }
@@ -484,28 +451,6 @@ final class PRAttributionRecorder {
             }
             syncPRAttributionMirror()
         }
-    }
-
-    /// Run post-merge-fix detection over the attribution store and persist
-    /// new records (#694). Pure store pass — no API calls; runs after
-    /// revert stamping each refresh so rule 4 (a revert is never also a
-    /// fix) sees the freshest revert records.
-    func detectPostMergeFixes(now: Date = Date()) {
-        let attributions = store.data.prAttributions ?? [:]
-        guard !attributions.isEmpty else { return }
-        let updates = Self.postMergeFixDetections(attributions: attributions, now: now)
-        guard !updates.isEmpty else { return }
-        store.mutate { data in
-            var attributions = data.prAttributions ?? [:]
-            for (url, records) in updates {
-                guard var target = attributions[url] else { continue }
-                target.postMergeFixes = (target.postMergeFixes ?? []) + records
-                target.updatedAt = now
-                attributions[url] = target
-            }
-            data.prAttributions = attributions
-        }
-        syncPRAttributionMirror()
     }
 }
 
