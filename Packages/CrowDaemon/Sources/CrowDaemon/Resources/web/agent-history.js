@@ -21,7 +21,9 @@
 //     (`agentPageTook`): each that comes quickly doubles the next, up to a
 //     full page, so scrolling through a long session costs few round trips;
 //     one that comes slowly halves it, and a failed one starts small again.
-//   - One page request at a time. A failed one shows a Retry row.
+//   - One page request at a time. A failed one shows a Retry row, until the
+//     button or a new subscribe (`agentPagesOnSync`) asks again: a page lost
+//     with its connection comes once the connection is back.
 //   - The top of a timeline says where it stands: "Loading earlier
 //     messages…" while older items remain, and "Start of conversation" once
 //     a page says there are none. A subagent's thread starts with its
@@ -307,6 +309,12 @@ function agentMaybeLoadOlder(view) {
   if (!pager.more) return;
   if (log.scrollTop > log.clientHeight) return;
   agentLoadPage(view, thread, 'older');
+}
+
+// The stream is in sync, so the connection works: a page that failed is
+// asked for again as if it had not been, after the render that follows.
+function agentPagesOnSync(view) {
+  for (const pager of view.pages.values()) pager.error = null;
 }
 
 // Retry after a failed page: the same page again.

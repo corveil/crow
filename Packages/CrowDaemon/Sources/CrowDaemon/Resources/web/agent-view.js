@@ -710,6 +710,7 @@ function agentOnSync(view) {
   view.synced = true;
   view.error = null;
   view.errorPermanent = false;
+  if (typeof agentPagesOnSync === 'function') agentPagesOnSync(view);
   scheduleAgentRender();
 }
 

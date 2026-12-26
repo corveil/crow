@@ -438,7 +438,8 @@ duplicate and no jump. Older pages double on a quick link up to 1 MiB, halve on
 a slow one, and start small after a failure. A running call above the page shows
 and ends in its place, and goes when a later snapshot no longer names it. An
 approval older than the page is shown and answered. An item larger than the page,
-a crowd that ignores `max_bytes`, and a drop during the first page.
+a crowd that ignores `max_bytes`, a drop during the first page, and one while the
+window still fills, after which it fills without a tap on Retry.
 
 ## `agent-tools.test.js` — typed tool rows and the Tasks panel (crow#1628)
 

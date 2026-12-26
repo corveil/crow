@@ -442,6 +442,32 @@ function fill(c, from, to, kb) {
     check('and shows it', T.agentView.synced && T.messages().at(-1) === 'a300');
   }
 
+  console.log('\nThe connection drops while the window still fills:');
+  {
+    const c = fakeCrowd();
+    fill(c, 1, 300);
+    const T = load(c, 1400);
+    let open;
+    c.hold = new Promise((r) => { open = r; });
+    const opening = T.open();
+    await tick();
+    // The first page comes; the next is lost with the connection.
+    const real = c.rpc;
+    let lost = 0;
+    T.setRpc(async (m, p) => {
+      if (m === 'get-agent-snapshot' && !lost) { lost += 1; c.calls.push({ method: m, params: p }); throw new Error('connection closed'); }
+      return real(m, p);
+    });
+    c.hold = null;
+    open();
+    await opening;
+    check('the first page stays, over a Retry row', T.messages().at(-1) === 'a300' && !!T.log.querySelector('.agent-history.error'));
+    T.onAgentStreamsReopened();
+    await T.settle();
+    check('back, the window fills without a tap', !T.log.querySelector('.agent-history.error') && T.log.scrollTop > T.log.clientHeight);
+    eq('with no gap', T.messages(), replies(300 - T.messages().length + 1, 300));
+  }
+
   if (failed) { console.log('\n' + failed + ' failed'); process.exit(1); }
   console.log('\nall passed');
 })().catch((e) => { console.error(e); process.exit(1); });
