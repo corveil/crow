@@ -496,9 +496,13 @@ public actor AgentEventStore {
     /// carries the tasks a reader of it needs (crow#1698): the live ones, and
     /// the ended ones its items, or those calls, launched or its turns woke
     /// on.
+    ///
+    /// With `carryOpen`, the main conversation's newest page also carries
+    /// what is still at work above it (`openItems`), so a small page leaves
+    /// no running call out.
     public func snapshot(
         session: UUID, thread: String? = AgentProjection.mainThreadID, itemLimit: Int = 200,
-        beforeOrdinal: Int64? = nil, maxBytes: Int = 1_048_576
+        beforeOrdinal: Int64? = nil, maxBytes: Int = 1_048_576, carryOpen: Bool = false
     ) throws -> AgentSessionSnapshot {
         try withDB { db in
             try db.transaction(immediate: false) {
@@ -530,8 +534,14 @@ public actor AgentEventStore {
                 items.reverse()
                 let (requestItems, requestFileCounts) = beforeOrdinal == nil
                     ? try readRequestChains(db, session, open.map(\.request), held: items) : ([], [:])
+                let openItems = carryOpen && hasMore && beforeOrdinal == nil && thread == AgentProjection.mainThreadID
+                    ? try readOpenItems(
+                        db, session, activeTurn: status?.activeTurnID,
+                        before: items.first?.ordinal ?? Int64.max, except: Set(requestItems.map(\.item.itemID)))
+                    : []
+                let beside = requestItems + openItems
                 var turns: [AgentTurnProjection] = []
-                for turnID in Set((items + requestItems).map(\.item.turnID)) {
+                for turnID in Set((items + beside).map(\.item.turnID)) {
                     if let turn = try readTurn(db, session, turnID) { turns.append(turn) }
                 }
                 turns.sort { $0.ordinal < $1.ordinal }
@@ -547,14 +557,15 @@ public actor AgentEventStore {
                 }
                 let tasks = try readPageTasks(
                     db, session,
-                    launchedBy: Set((items + requestItems).map(\.item.itemID)),
+                    launchedBy: Set((items + beside).map(\.item.itemID)),
                     wokeFor: Set(turns.compactMap { $0.cause?.taskID })).map(\.task)
                 return AgentSessionSnapshot(
                     sessionID: session, status: status, openRequests: open.map(\.request), items: items,
                     turns: turns, hasMoreBefore: hasMore, snapshotSessionSeq: marks.highWater,
                     prunedThrough: marks.prunedThrough, taskList: taskList, tasks: tasks, threadID: thread,
                     requestItems: requestItems, requestFileCounts: requestFileCounts,
-                    totalTokens: beforeOrdinal == nil ? try readTotalTokens(db, session) : nil)
+                    totalTokens: beforeOrdinal == nil ? try readTotalTokens(db, session) : nil,
+                    openItems: openItems)
             }
         }
     }
@@ -1048,6 +1059,38 @@ public actor AgentEventStore {
             tasks.append(try decodeTask(row))
         }
         return AgentProjection.ordered(tasks)
+    }
+
+    /// The main conversation's items before `ordinal` that are still at
+    /// work, oldest first: the active turn's open items, and the calls that
+    /// launched a live task (one sent to the background has completed, and
+    /// its turn may have ended). The task list isn't one: it has its own
+    /// field. The unary `+` keeps SQLite off the
+    /// thread's index, which would read every older item of the session:
+    /// the turn's and the item's own indexes read only what is wanted.
+    private func readOpenItems(
+        _ db: SQLiteConnection, _ session: UUID, activeTurn: String?, before ordinal: Int64, except: Set<String>
+    ) throws -> [AgentItemProjection] {
+        let key = session.uuidString
+        var found: [AgentItemProjection] = []
+        if let activeTurn {
+            try db.query("""
+                SELECT \(Self.itemColumns) FROM agent_items
+                WHERE session_id = ? AND turn_id = ? AND status IN ('pending', 'running', 'waiting')
+                  AND kind != '\(AgentItemKind.todoList.rawValue)' AND +thread_id = ? AND +ordinal < ?
+                """, [.text(key), .text(activeTurn), .text(AgentProjection.mainThreadID), .int(ordinal)]) { row in
+                found.append(try decodeItem(row))
+            }
+        }
+        try db.query("""
+            SELECT \(Self.itemColumns) FROM agent_items
+            WHERE session_id = ? AND +thread_id = ? AND +ordinal < ? AND item_id IN
+              (SELECT item_id FROM agent_tasks WHERE session_id = ? AND status = '\(AgentTaskStatus.running.rawValue)')
+            """, [.text(key), .text(AgentProjection.mainThreadID), .int(ordinal), .text(key)]) { row in
+            found.append(try decodeItem(row))
+        }
+        var seen = except
+        return found.filter { seen.insert($0.item.itemID).inserted }.sorted { $0.ordinal < $1.ordinal }
     }
 
     /// How far up a request's call the chain is read: a subagent's

@@ -39,6 +39,14 @@ struct RPCOutboundFrame: Sendable {
 /// `replayBytes` encoded. A snapshot holds the status row, the open requests
 /// and the main conversation's newest items, fits in one frame, and pages
 /// older items, and each subagent's thread, through `get-agent-snapshot`.
+/// A browser that holds nothing of the session asks for a small first page
+/// (`max_bytes`), so a slow link shows the newest messages in a second or two
+/// instead of after a whole frame; it pages back at once to fill its screen.
+/// Only that browser may ask: one that holds items needs the full page, since
+/// an item it holds that changed while it was away, and sits below the page,
+/// would stay as it was. So `max_bytes` is ignored beside a cursor. What is
+/// still at work above the page comes beside it (`open_items`), and what had
+/// no room there is named (`open_items_left_out`).
 /// A subagent's items never count against the main conversation's page
 /// (crow#1732); each open request's call, and the calls above it, come
 /// beside the page wherever they sit, so a subagent's approval shows its
@@ -76,6 +84,8 @@ actor AgentEventHub {
         var pendingUpdates = 512
         /// The main conversation's newest items a snapshot holds at most.
         var snapshotItems = 200
+        /// Room beside a snapshot's page for what is still at work above it.
+        var openItemBytes = 64 << 10
     }
 
     typealias Send = @Sendable (RPCOutboundFrame) -> Void
@@ -164,7 +174,16 @@ actor AgentEventHub {
                     message: "after_session_seq must be a session_seq (0 or more)"))
                 return
             }
-            await subscribe(id: request.id, connection: connection, session: session, after: after, send: send)
+            let maxBytes: Int?
+            do {
+                maxBytes = try AgentEventsRPC.maxBytes(params)
+            } catch {
+                respond(send, .error(id: request.id, code: Self.code(error), message: error.localizedDescription))
+                return
+            }
+            await subscribe(
+                id: request.id, connection: connection, session: session, after: after,
+                firstPageBytes: after == nil ? maxBytes : nil, send: send)
         case Self.unsubscribeMethod:
             unsubscribe(connection: connection, session: session)
             respond(send, .success(id: request.id, result: ["ok": .bool(true), "session_id": .string(raw)]))
@@ -173,7 +192,9 @@ actor AgentEventHub {
         }
     }
 
-    private func subscribe(id: Int, connection: UUID, session: UUID, after: Int64?, send: @escaping Send) async {
+    private func subscribe(
+        id: Int, connection: UUID, session: UUID, after: Int64?, firstPageBytes: Int?, send: @escaping Send
+    ) async {
         opening[connection, default: 0] += 1
         defer { openingEnded(connection) }
         // A refusal here is permanent: the session doesn't exist or never ran
@@ -206,7 +227,7 @@ actor AgentEventHub {
         // 2–3. The marks, and a replay or a snapshot.
         let start: (result: [String: JSONValue], highWater: Int64)
         do {
-            start = try await opening(store: store, session: session, after: after)
+            start = try await opening(store: store, session: session, after: after, firstPageBytes: firstPageBytes)
         } catch {
             if isCurrent(subscription) { remove(subscription) }
             respond(send, .error(id: id, code: RPCErrorCode.applicationError, message: "Can't read the session's events: \(error)"))
@@ -429,9 +450,10 @@ actor AgentEventHub {
     // MARK: - Opening
 
     /// A replay after `after` up to the high-water mark, or a snapshot, with
-    /// that mark.
+    /// that mark. `firstPageBytes` is how much of items the snapshot's page
+    /// holds for a reader with nothing of the session; nil fills the frame.
     private func opening(
-        store: AgentEventStore, session: UUID, after: Int64?
+        store: AgentEventStore, session: UUID, after: Int64?, firstPageBytes: Int?
     ) async throws -> (result: [String: JSONValue], highWater: Int64) {
         if let after {
             let page = try await store.events(
@@ -445,8 +467,10 @@ actor AgentEventHub {
         // The main conversation's page: a subagent's thread pages on its own.
         let snapshot = try await store.snapshot(
             session: session, thread: AgentProjection.mainThreadID, itemLimit: limits.snapshotItems,
-            beforeOrdinal: nil, maxBytes: limits.frameBytes)
-        let fitted = AgentEventsRPC.fit(snapshot, frameBytes: limits.frameBytes, keepOne: false)
+            beforeOrdinal: nil, maxBytes: min(firstPageBytes ?? limits.frameBytes, limits.frameBytes), carryOpen: true)
+        let fitted = AgentEventsRPC.fit(
+            snapshot, frameBytes: limits.frameBytes, keepOne: false,
+            openBytes: min(limits.openItemBytes, limits.frameBytes / 4))
         let result: [String: JSONValue] = [
             "session_id": .string(session.uuidString),
             "mode": .string("snapshot"),

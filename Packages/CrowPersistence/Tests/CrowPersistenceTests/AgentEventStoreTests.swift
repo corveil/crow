@@ -1013,6 +1013,42 @@ import Testing
                 "a settled request carries nothing")
     }
 
+    /// With `carryOpen`, the main conversation's newest page carries its open
+    /// items that are older than it, once each, and only when asked.
+    @Test func theNewestPageCarriesWhatStillRunsAboveIt() async throws {
+        let store = try AgentEventStore.inMemory()
+        let at = "2026-12-25T18:00:00.000Z"
+        func item(_ id: String, _ status: AgentItemStatus, parent: String? = nil, kind: AgentItemKind = .toolCall) -> AgentRuntimeEvent {
+            AgentRuntimeEvent(sessionID: Self.session, at: at, body: .itemUpserted(AgentRuntimeItem(
+                itemID: id, turnID: "t1", parentItemID: parent, kind: kind, status: status, toolName: "Bash")))
+        }
+        let request = AgentRuntimeRequest(
+            requestID: "req-1", itemID: "asks", turnID: "t1", kind: .command, status: .pending,
+            responseCapability: .live(supportsFeedback: true), createdAt: at, toolName: "Bash")
+        try await store.append(session: Self.session, events: Self.inputs([
+            AgentRuntimeEvent(sessionID: Self.session, at: at, body: .turnStarted(
+                AgentRuntimeTurnStarted(turnID: "t1", status: .running))),
+            item("list", .running, kind: .todoList), item("runs", .running), item("done", .completed),
+            item("asks", .waiting), item("child", .running, parent: "runs"),
+            AgentRuntimeEvent(sessionID: Self.session, at: at, body: .requestOpened(request)),
+            item("new:1", .running), item("new:2", .completed),
+        ], prefix: "open"))
+
+        let page = try await store.snapshot(session: Self.session, itemLimit: 2, carryOpen: true)
+        #expect(page.items.map(\.item.itemID) == ["new:1", "new:2"])
+        #expect(page.openItems.map(\.item.itemID) == ["runs"],
+                "not the request's call, the task list, a subagent's item, or one the page holds")
+        #expect(page.requestItems.map(\.item.itemID) == ["asks"])
+        #expect(page.turns.map(\.turnID) == ["t1"])
+        // Not unasked, nor with a page that holds everything, nor an older one.
+        #expect(try await store.snapshot(session: Self.session, itemLimit: 2).openItems.isEmpty)
+        #expect(try await store.snapshot(session: Self.session, carryOpen: true).openItems.isEmpty)
+        #expect(try await store.snapshot(
+            session: Self.session, itemLimit: 1, beforeOrdinal: page.items[0].ordinal, carryOpen: true).openItems.isEmpty)
+        // A subagent's thread has none of its own beside it.
+        #expect(try await store.snapshot(session: Self.session, thread: "runs", itemLimit: 0, carryOpen: true).openItems.isEmpty)
+    }
+
     /// The newest page carries the main conversation's most recently updated
     /// task list, wherever its item sits (crow#1628).
     @Test func snapshotsCarryTheCurrentTaskListWhereverItSits() async throws {
