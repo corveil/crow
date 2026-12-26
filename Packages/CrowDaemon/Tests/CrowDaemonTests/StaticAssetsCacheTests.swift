@@ -12,8 +12,8 @@ import Testing
 /// already-open browser tab picks up a new build on a normal reload instead of
 /// running a stale, heuristically cached `app.js` (CROW-1024). A strong ETag
 /// keeps that revalidation cheap by letting an unchanged asset answer with an
-/// empty 304. The `/xterm/*` vendor bundle deliberately keeps its long-lived
-/// cache and stays out of this policy.
+/// empty 304. The `/xterm/*` vendor bundle follows the same policy: without a
+/// validator, browsers downloaded all of it again on every load.
 @Suite("Static asset cache policy")
 struct StaticAssetsCacheTests {
 
@@ -115,16 +115,29 @@ struct StaticAssetsCacheTests {
         }
     }
 
-    @Test("The xterm vendor bundle stays out of the revalidation policy")
-    func xtermIsNotRevalidated() async throws {
+    @Test("The xterm vendor bundle revalidates like the UI files",
+          arguments: ["xterm.js", "xterm.css", "xterm-addon-webgl.js"])
+    func xtermRevalidates(file: String) async throws {
         try await makeApp().test(.router) { client in
-            try await client.execute(uri: "/xterm/xterm.js", method: .get) { response in
-                // It is served (from CrowTerminal's bundle); the point is that it
-                // carries neither the no-cache directive nor an ETag, so the long-
-                // lived vendor cache is untouched (CROW-1024).
+            let etag = try await client.execute(uri: "/xterm/\(file)", method: .get) { response in
                 #expect(response.status == .ok)
-                #expect(response.headers[.cacheControl] == nil)
-                #expect(response.headers[.eTag] == nil)
+                #expect(response.headers[.cacheControl] == "no-cache")
+                return try #require(response.headers[.eTag])
+            }
+            try await client.execute(
+                uri: "/xterm/\(file)", method: .get, headers: [.ifNoneMatch: etag]
+            ) { response in
+                #expect(response.status == .notModified)
+                #expect(response.body.readableBytes == 0)
+                #expect(response.headers[.eTag] == etag)
+            }
+            // A new crowd with a new xterm: the tag the browser holds no longer
+            // matches, so the next load gets the new file.
+            try await client.execute(
+                uri: "/xterm/\(file)", method: .get, headers: [.ifNoneMatch: "\"an-older-build\""]
+            ) { response in
+                #expect(response.status == .ok)
+                #expect(response.body.readableBytes > 0)
             }
         }
     }

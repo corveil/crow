@@ -54,19 +54,18 @@ enum StaticAssets {
         // skin's CSS generated from web/skins/<id>.json. Auth-exempt with
         // theme.css so the login page paints in the chosen skin too.
         router.get("/skins.json") { req, _ in
-            fileResponse(WebSkinCatalog.catalogJSON(skinSources), name: "skins.json",
-                         request: req, revalidate: true)
+            fileResponse(WebSkinCatalog.catalogJSON(skinSources), name: "skins.json", request: req)
         }
         router.get("/skins/:file") { req, context -> Response in
             guard let file = context.parameters.get("file"), let id = skinID(fromCSSFile: file),
                   let listed = WebSkinCatalog.skin(id: id, sources: skinSources) else {
                 return Response(status: .notFound)
             }
-            return fileResponse(Data(listed.skin.css().utf8), name: file, request: req, revalidate: true)
+            return fileResponse(Data(listed.skin.css().utf8), name: file, request: req)
         }
         router.get("/app.css") { req, _ in webResponse("app.css", webDir: webDir, request: req) }
         // Classic client scripts (CROW-1155). Each is an exact literal path with
-        // the CROW-1024 revalidate policy; `webResponse` already sets `revalidate`.
+        // the CROW-1024 revalidate policy, which `fileResponse` applies.
         for name in uiJavaScriptFiles {
             let file = name
             router.get("/\(file)") { req, _ in webResponse(file, webDir: webDir, request: req) }
@@ -121,7 +120,7 @@ enum StaticAssets {
             return fontResponse(file, webDir: webDir, request: req)
         }
 
-        router.get("/xterm/:file") { _, context -> Response in
+        router.get("/xterm/:file") { req, context -> Response in
             // Basename-only guard against path traversal.
             guard let file = context.parameters.get("file"), isSafeAssetName(file) else {
                 return Response(status: .badRequest)
@@ -130,7 +129,7 @@ enum StaticAssets {
                   let data = try? Data(contentsOf: dir.appendingPathComponent(file)) else {
                 return Response(status: .notFound)
             }
-            return fileResponse(data, name: file)
+            return fileResponse(data, name: file, request: req)
         }
     }
 
@@ -193,7 +192,7 @@ enum StaticAssets {
         if let webDir {
             let url = URL(fileURLWithPath: webDir).appendingPathComponent(name)
             if let data = try? Data(contentsOf: url) {
-                return fileResponse(data, name: name, request: request, revalidate: true)
+                return fileResponse(data, name: name, request: request)
             }
         }
         let base = (name as NSString).deletingPathExtension
@@ -202,7 +201,7 @@ enum StaticAssets {
               let data = try? Data(contentsOf: url) else {
             return Response(status: .notFound)
         }
-        return fileResponse(data, name: name, request: request, revalidate: true)
+        return fileResponse(data, name: name, request: request)
     }
 
     /// A face or the OFL text under `web/fonts/`. `webDir` is the live source
@@ -211,7 +210,7 @@ enum StaticAssets {
         if let webDir {
             let url = URL(fileURLWithPath: webDir).appendingPathComponent("fonts").appendingPathComponent(name)
             if let data = try? Data(contentsOf: url) {
-                return fileResponse(data, name: name, request: request, revalidate: true)
+                return fileResponse(data, name: name, request: request)
             }
         }
         let base = (name as NSString).deletingPathExtension
@@ -220,12 +219,10 @@ enum StaticAssets {
               let data = try? Data(contentsOf: url) else {
             return Response(status: .notFound)
         }
-        return fileResponse(data, name: name, request: request, revalidate: true)
+        return fileResponse(data, name: name, request: request)
     }
 
-    private static func fileResponse(_ data: Data, name: String,
-                                     request: Request? = nil,
-                                     revalidate: Bool = false) -> Response {
+    private static func fileResponse(_ data: Data, name: String, request: Request?) -> Response {
         var headers: HTTPFields = [
             .contentType: contentType(for: name),
             .xContentTypeOptions: "nosniff",
@@ -240,32 +237,47 @@ enum StaticAssets {
         if appliesCSP(to: name) {
             headers[.contentSecurityPolicy] = contentSecurityPolicy
         }
-        // The app's own HTML/JS/CSS must always be revalidated so a fresh build lands
-        // on a normal reload instead of the browser running a stale heuristically
-        // cached `app.js` (CROW-1024). `no-cache` = "may cache, but revalidate before
-        // reuse"; the strong ETag lets that revalidation return an empty 304 when the
-        // bytes are unchanged, so it stays cheap. The `/xterm/*` vendor bundle keeps
-        // its long-lived heuristic cache (revalidate == false).
-        if revalidate {
-            let tag = strongETag(for: data)
-            headers[.cacheControl] = "no-cache"
-            headers[.eTag] = tag
-            if let request, ifNoneMatch(request, matches: tag) {
-                return Response(status: .notModified, headers: headers)
-            }
+        // Every file here, `/xterm/*` included, must be revalidated so a fresh build
+        // lands on a normal reload instead of the browser running a stale
+        // heuristically cached `app.js` (CROW-1024). `no-cache` = "may cache, but
+        // revalidate before reuse"; the strong ETag lets that revalidation return an
+        // empty 304 when the bytes are unchanged, so it stays cheap. Without a tag there
+        // is nothing to revalidate with, and browsers download the file again on every
+        // load, as they did with `/xterm/*` (1 MB).
+        headers[.cacheControl] = "no-cache"
+
+        // The compressed and the plain body are different bytes, so each has its own
+        // strong tag (RFC 9110 §8.8.3.3). Both name the same content, so a client that
+        // may be sent gzip gets a 304 for either, and the 304 repeats the tag the
+        // client holds. One that refuses gzip is never told its gzip copy is good.
+        let hash = contentHash(data)
+        let plainTag = "\"\(hash)\"", gzipTag = "\"\(hash)-gzip\""
+        let compressible = StaticAssetGzip.isCompressible(name)
+        if compressible { headers[.vary] = "Accept-Encoding" }
+        let gzipAllowed = compressible && StaticAssetGzip.isAccepted(request?.headers[.acceptEncoding])
+        if let request,
+           let held = (gzipAllowed ? [gzipTag, plainTag] : [plainTag])
+               .first(where: { ifNoneMatch(request, matches: $0) }) {
+            headers[.eTag] = held
+            return Response(status: .notModified, headers: headers)
         }
+        if gzipAllowed, let body = StaticGzipCache.shared.body(for: data, hash: hash) {
+            headers[.eTag] = gzipTag
+            headers[.contentEncoding] = "gzip"
+            return Response(status: .ok, headers: headers, body: .init(byteBuffer: body))
+        }
+        headers[.eTag] = plainTag
         return Response(
             status: .ok,
             headers: headers,
             body: .init(byteBuffer: ByteBuffer(bytes: data)))
     }
 
-    /// A strong ETag for `data`: the hex SHA-256 of the bytes, quoted. Content-based
-    /// (not mtime/path), so identical bytes validate identically across installs and
+    /// The hex SHA-256 of `data`, which the ETags are made of. Content-based (not
+    /// mtime/path), so identical bytes validate identically across installs and
     /// between the `webDir` and bundle sources (CROW-1024).
-    private static func strongETag(for data: Data) -> String {
-        let hex = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        return "\"\(hex)\""
+    private static func contentHash(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     /// Whether the request's `If-None-Match` matches `etag` (or is `*`). Handles a
