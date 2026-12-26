@@ -538,23 +538,41 @@ function actionBtn(label, iconName, variant, onclick) {
   return btn;
 }
 
-// Dispatch a PR quick-action (forwarded to the app's agent terminal). Echo
-// "dispatched" ONLY when the prompt actually reached the agent: the daemon
-// returns `dispatched:false` + a reason when it silently skips (no managed
-// terminal / surface not ready / no PR link), so show that instead of a false
-// success. Genuine RPC failures (app/tmux down, bad action) hit the catch (#730).
+// Dispatch a PR quick action: crowd sends its prompt to the session's agent.
+// What came of it shows over the view, whichever runtime the session is on
+// (crow#1979): the SDK view hides the terminal these lines used to go to. Only
+// a prompt that reached the agent says "sent". crowd answers `dispatched:
+// false` with a reason when it didn't (#730): `held` when Crow sends it later
+// by itself, else refused (no agent terminal, no PR link).
 async function quickAction(id, action, label, extra) {
+  let res;
   try {
-    const res = await rpc('quick-action', Object.assign({ session_id: id, action }, extra || {}));
-    if (res && res.dispatched === false) {
-      const reason = res.reason || 'no active agent terminal for this session';
-      if (term) term.write('\r\n\x1b[33m[crow] ' + label + " couldn't run — " + reason + '\x1b[0m\r\n');
-      return;
-    }
-    if (term) term.write('\r\n\x1b[33m[crow] dispatched: ' + label + '\x1b[0m\r\n');
+    res = await rpc('quick-action', Object.assign({ session_id: id, action }, extra || {}));
   } catch (e) {
-    if (term) term.write('\r\n\x1b[31m[crow] ' + label + ' failed: ' + (e.message || e) + '\x1b[0m\r\n');
+    if (e && e.rpcTimeout) {
+      alertModal(label + ' is taking longer than expected. It may still reach the agent.', { title: 'Still running' });
+    } else {
+      alertModal(label + ' failed: ' + ((e && e.message) || e));
+    }
+    return;
   }
+  if (res && res.dispatched === false) {
+    const reason = res.reason || 'no active agent terminal for this session';
+    alertModal(label + (res.held ? ' is on hold: ' : " couldn't run: ") + reason + '.',
+      { title: res.held ? 'Not sent yet' : 'Not sent' });
+    return;
+  }
+  showNoticeToast(quickActionSentText(id, label));
+}
+
+// An SDK session's prompt is a queued message: with a turn running, the agent
+// reads it once that turn ends.
+function quickActionSentText(id, label) {
+  const s = currentSession(id, null);
+  const queued = !!s && s.agent_runtime === 'sdk' && s.agent_state === 'working';
+  const who = s && id !== selectedId ? s.name : 'the agent';
+  return queued ? label + ' sent. ' + (who === 'the agent' ? 'The agent' : who) + ' gets it when its current turn ends.'
+    : label + ' sent to ' + who + '.';
 }
 
 // The direct Merge PR button, in whichever state `mergePRState` holds for this
@@ -623,8 +641,8 @@ async function mergePRAction(id, headSha) {
     restore();
     if (res && res.dispatched === false) {
       alertModal("Merge PR couldn't run: " + (res.reason || 'no active agent terminal for this session'));
-    } else if (term) {
-      term.write('\r\n\x1b[33m[crow] dispatched: Merge PR\x1b[0m\r\n');
+    } else {
+      showNoticeToast(quickActionSentText(id, 'Merge PR'));
     }
     return;
   }

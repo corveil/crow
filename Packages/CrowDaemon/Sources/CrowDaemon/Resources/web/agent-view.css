@@ -404,6 +404,11 @@
   padding: 8px 10px; max-height: 160px;
 }
 #agent-input:focus { outline: none; border-color: var(--accent-line); }
+/* An open question or approval adds Previous, "Submit answers" and Stop
+   (crow#1979). The buttons wrap under the box before it gets too narrow to
+   type in; a phone gives it a line of its own (below). */
+.agent-composer.request-open { flex-wrap: wrap; justify-content: flex-end; }
+.agent-composer.request-open #agent-input { flex-basis: 240px; min-width: min(240px, 100%); }
 /* The view ends at the keyboard (composer-viewport.js, crow#1751): the home
    indicator's inset is under the keyboard, not under the box. */
 #agent-view.composer-keyboard .agent-composer { padding-bottom: 8px; }
@@ -953,15 +958,17 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
   .agent-subagent-dot.status-running { animation: none; }
 }
 
-/* ---- Composer controls (crow#1631, agent-composer.js) ---- */
-.agent-tool {
+/* ---- Composer controls (crow#1631, agent-composer.js) ----
+   Not `.agent-tool`: that is a timeline tool row's class, and this rule's
+   min-height let the log squash an opened row to 36px (crow#1979). */
+.agent-composer-btn {
   font: inherit; font-size: 16px; line-height: 1;
   background: transparent; color: var(--text-secondary);
   border: 1px solid var(--border-subtle); border-radius: 10px;
   min-width: 36px; min-height: 36px; padding: 0 8px; cursor: pointer;
 }
-.agent-tool:hover { color: var(--text-primary); border-color: var(--border-strong); }
-.agent-tool[aria-expanded="true"] { color: var(--accent); border-color: var(--accent-line); }
+.agent-composer-btn:hover { color: var(--text-primary); border-color: var(--border-strong); }
+.agent-composer-btn[aria-expanded="true"] { color: var(--accent); border-color: var(--accent-line); }
 /* Desktop shows the pickers inline; the options button is the phone's way in. */
 .agent-options { display: none; }
 .agent-send[hidden], .agent-stop[hidden] { display: none; }
@@ -1176,7 +1183,7 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
   /* Background work's Details, Stop and links (crow#1698). */
   .agent-status-btn { min-height: 44px; min-width: 44px; padding: 6px 12px; }
   .agent-background-open { min-height: 44px; }
-  .agent-tool { min-width: 44px; min-height: 44px; }
+  .agent-composer-btn { min-width: 44px; min-height: 44px; }
   /* The `/` menu's rows are finger-sized (crow#1684). */
   .agent-slash-item { min-height: 44px; padding: 10px 12px; }
   .agent-queue-btn { min-height: 36px; padding: 6px 12px; }
@@ -1209,6 +1216,11 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
   #agent-view.thread-open .agent-jump { bottom: 72px; }
 }
 @media (max-width: 720px) {
+  /* A request is open: the box on its own line, the buttons under it, with
+     attach and options at the left. */
+  .agent-composer.request-open #agent-input { order: -1; flex-basis: 100%; }
+  .agent-composer.request-open .agent-options { margin-right: auto; }
+  .agent-composer.request-open :is(.agent-prev, .agent-send, .agent-stop) { padding-left: 12px; padding-right: 12px; }
   /* The bar keeps the subagent's title; its status moves under it. */
   .agent-thread-bar { flex-wrap: wrap; row-gap: 0; }
   .agent-thread-crumb { max-width: 30%; }

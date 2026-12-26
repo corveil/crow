@@ -333,7 +333,9 @@ async function renameSession(id, current) {
     const s = sessions.find((x) => x.id === id);
     if (s) { s.name = name; renderSidebar(); if (id === selectedId) renderHeader(s); }
   } catch (e) {
-    if (term) term.write('\r\n\x1b[31m[crow] rename failed: ' + (e.message || e) + '\x1b[0m\r\n');
+    // Not a line in the terminal: the SDK view hides it, and a row's menu
+    // renames sessions other than the open one (crow#1979).
+    alertModal('Rename failed: ' + (e.message || e));
   }
 }
 

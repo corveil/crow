@@ -92,9 +92,12 @@ struct SessionChildrenTests {
         #expect(SessionChildren.pillKind(row: sdkRow(["unseen_completion": .bool(true)])) == "completed")
         #expect(SessionChildren.pillKind(row: sdkRow([:])) == nil)
 
-        // Precedence: a request over a run, a run over the red states.
+        // Precedence: a request over a run, a run over a failed one. A usage
+        // limit isn't Working, as in the web's Working section (crow#1979).
         #expect(SessionChildren.pillKind(row: sdkRow(["pending_request": question, "activity": .string("working")])) == "question")
-        #expect(SessionChildren.pillKind(row: sdkRow(["activity": .string("working"), "usage_limit": limit])) == "working")
+        #expect(SessionChildren.pillKind(row: sdkRow([
+            "activity": .string("working"), "last_error_class": .string("provider_error")])) == "working")
+        #expect(SessionChildren.pillKind(row: sdkRow(["activity": .string("working"), "usage_limit": limit])) == "usage_limit")
         // An exited agent's request is stale, and it can't be working.
         #expect(SessionChildren.pillKind(row: sdkRow([
             "agent_state": .string("exited"), "pending_request": approval, "activity": .string("working")])) == "exited")
@@ -103,6 +106,26 @@ struct SessionChildrenTests {
             "agent_state": .string("exited"), "parked_at": .string("2026-12-20T10:00:00Z")])) == nil)
         // An interrupted run keeps its error class but reads idle.
         #expect(SessionChildren.pillKind(row: sdkRow(["last_error_class": .string("interrupted")])) == nil)
+    }
+
+    /// crow#1979: the pill and the web's Working section ask one question. An
+    /// SDK turn that ended with only a command or Monitor running isn't it.
+    @Test func backgroundCommandsAloneAreNotWorking() {
+        func task(_ id: String, _ kind: String, parent: String? = nil) -> JSONValue {
+            .object(["task_id": .string(id), "kind": .string(kind), "parent_task_id": parent.map { .string($0) } ?? .null])
+        }
+        func pill(_ tasks: [JSONValue], state: String = "idle") -> String? {
+            SessionChildren.pillKind(row: sdkRow([
+                "activity": .string("working"), "agent_state": .string(state), "background_tasks": .array(tasks)]))
+        }
+        #expect(pill([task("b", "shell")]) == nil)
+        #expect(pill([task("m", "monitor")]) == nil)
+        #expect(pill([task("b", "shell")], state: "working") == "working")
+        #expect(pill([task("a", "subagent")]) == "working")
+        #expect(pill([task("w", "workflow"), task("b", "shell")]) == "working")
+        #expect(pill([task("a", "subagent"), task("b", "shell", parent: "a")]) == "working")
+        // crowd holds `working` for the turn that reads the last task's end.
+        #expect(pill([]) == "working")
     }
 
     @Test func terminalPillFollowsTheGroupHeadingsOrder() {

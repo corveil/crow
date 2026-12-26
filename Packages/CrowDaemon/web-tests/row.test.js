@@ -627,8 +627,10 @@ console.log('\nPR rounds badge (crow#1911):');
       // one's value is the one crowd would publish.
       const both = { ...STATES[j][3], ...STATES[i][3] };
       const row = sdkRow(both);
-      check(`${STATES[i][0]} over ${STATES[j][0]}`,
-        pills(row).length === 1 && pills(row)[0].textContent === STATES[i][0]);
+      // A usage limit is not Working, as in the Working section (crow#1979).
+      const top = i === 2 && j === 3 ? STATES[3][0] : STATES[i][0];
+      check(`${top} over ${STATES[top === STATES[i][0] ? j : i][0]}`,
+        pills(row).length === 1 && pills(row)[0].textContent === top);
     }
   }
   check('a usage-limited row says it once, in the pill',

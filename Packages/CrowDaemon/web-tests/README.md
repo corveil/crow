@@ -3,7 +3,31 @@
 Headless [jsdom](https://github.com/jsdom/jsdom) regression tests for the web
 UI. They load the **real** classic client scripts from `Resources/web/` (concatenated
 in `index.html` order by `load-client.js`) and drive their functions
-against mocks — no running daemon required — then assert the result.
+against mocks — no running daemon required — then assert the result. One file,
+`layout.test.js`, uses a real Chrome instead, for what jsdom can't measure.
+
+## `layout.test.js` — the session view, laid out in Chrome (#1979)
+
+jsdom has no layout, so it can't tell that one row covers the next or that a
+text box is 22 px wide. This file opens the real `index.html` in headless Chrome
+(`browser.js`: DevTools protocol over a pipe, no npm dependency, a loopback
+server for the assets and a fake `/rpc` socket) with invented Claude and Codex
+sessions, at desktop and phone size. Coverage: an opened diff or command pushes
+the rows after it down, alone and inside a group; the message box is at least
+200 px wide and every composer control is on screen during a question and an
+approval, at 320, 390 and 820 px; and Fix Checks shows on screen that it was
+sent, is on hold, was refused or failed.
+
+It uses `$CROW_WEB_TEST_CHROME`, else a Playwright headless shell, else an
+installed Chrome or Chromium. With none it is skipped, except in CI, where that
+fails. `CROW_WEB_TEST_SHOTS=<dir> node layout.test.js` also saves a screenshot
+of each state.
+
+## `action-feedback.test.js` — what an action came to (#1979)
+
+A quick action's toast (sent) or dialog (on hold, refused, failed, timed out)
+with its reason, a failed rename's dialog, neither written to the terminal, and
+"Add label crow:merge to PR" gone once the PR has the label.
 
 ## `board.test.js` — Ticket Board (CROW-751)
 

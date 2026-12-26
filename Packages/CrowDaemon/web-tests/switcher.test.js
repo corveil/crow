@@ -38,6 +38,7 @@ const epilogue = `
   setHighlightedId(id){ switcherState.highlightedId = id; },
   getIndex(){ return switcherState.index; },
   setSessions(v){ sessions = v; },
+  renderSwitcherCard(s){ return renderSwitcherCard(s, false); },
   // crow#1826: session groups behind the threads.groups trial flag.
   setGroups(on, list){ applySessionGroups(on, list); },
   // Commit calls selectSession(), which drags in routing, the WebSocket and the
@@ -357,6 +358,21 @@ console.log('\nCROW-1002 cmd+/ default and the reserved chord:');
   T.setHighlightedId('d');
   T.switcherClampIndex(entries);
   check('index tracks highlighted session after shrink', T.getIndex() === 2);
+}
+
+// crow#1979: a card says Working by the sidebar's own test.
+{
+  const says = (over) => {
+    const card = T.renderSwitcherCard(Object.assign({ id: 'a', name: 'a', kind: 'work', status: 'active',
+      agent_runtime: 'sdk', activity: 'working', agent_state: 'idle' }, over));
+    const label = card.querySelector('.switcher-activity');
+    return label && label.textContent;
+  };
+  const task = (kind) => ({ task_id: kind, kind, parent_task_id: null });
+  check('a card with a turn running says Working', says({ agent_state: 'working' }) === 'Working');
+  check('a card with only a background command or Monitor left says nothing',
+    says({ background_tasks: [task('shell')] }) === null && says({ background_tasks: [task('monitor')] }) === null);
+  check('a card with a background subagent says Working', says({ background_tasks: [task('shell'), task('subagent')] }) === 'Working');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -568,7 +568,7 @@ The web sidebar can keep running sessions out of the way and bring each one back
   | **Plan ready** | The agent's plan waits for your approval (an `ExitPlanMode` request, SDK sessions). |
   | **Failed** | The last run failed. |
   | **Unread** | The latest run finished since you last opened the session (SDK sessions). It was **Completed** before. |
-  | **Working** | A turn is running, with its time so far. |
+  | **Working** | A turn is running, with its time so far, or its subagents still are. The pill and the section use one test, so a row in Active never says it. A session in review that is working sits in the section with no pill. |
 
   Terminal rows get **Needs you** from a permission prompt or question, and **Working** from their hooks, timed from the last prompt. Their other states (Done, Waiting, Agent exited, the usage limit) look as they did.
 
