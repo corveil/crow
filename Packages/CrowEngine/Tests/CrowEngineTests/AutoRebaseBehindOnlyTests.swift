@@ -1,0 +1,448 @@
+import Foundation
+import Testing
+import CrowCore
+import CrowPersistence
+import CrowProvider
+@testable import CrowEngine
+
+/// crow#1972: auto-rebase pushed every open PR after each merge, so a PR Crow
+/// may not merge restarted its CI over and over. A PR that is only behind is
+/// now left alone when its session is full-stop, or when its base doesn't
+/// require up-to-date branches. A conflict is still acted on, and full-send
+/// and `crow:merge` PRs are updated as before.
+///
+/// Drives `applyAutoRebase` against real git (a bare `origin` and a clone as
+/// the session's worktree) with `gh` faked. Git runs off the main actor, as in
+/// `AutoRebaseModernizeGateTests`. Needs `git` on PATH.
+@Suite("Auto-rebase leaves behind-only PRs alone (crow#1972)", .serialized)
+@MainActor
+struct AutoRebaseBehindOnlyTests {
+    private static let prURL = "https://github.com/acme/tools/pull/1972"
+    nonisolated private static let day: TimeInterval = 86_400
+
+    // MARK: - git
+
+    @discardableResult
+    nonisolated private static func git(_ args: [String], in dir: String? = nil, date: Date? = nil) -> (code: Int32, out: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        p.arguments = ["git"] + (dir.map { ["-C", $0] } ?? []) + args
+        var env = ProcessInfo.processInfo.environment
+        env["GIT_AUTHOR_NAME"] = "Test"; env["GIT_AUTHOR_EMAIL"] = "test@example.com"
+        env["GIT_COMMITTER_NAME"] = "Test"; env["GIT_COMMITTER_EMAIL"] = "test@example.com"
+        env["GIT_CONFIG_GLOBAL"] = "/dev/null"; env["GIT_CONFIG_SYSTEM"] = "/dev/null"
+        if let date {
+            let stamp = "@\(Int(date.timeIntervalSince1970)) +0000"
+            env["GIT_AUTHOR_DATE"] = stamp
+            env["GIT_COMMITTER_DATE"] = stamp
+        }
+        p.environment = env
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        try? p.run()
+        p.waitUntilExit()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        return (p.terminationStatus, String(data: data, encoding: .utf8) ?? "")
+    }
+
+    nonisolated private static func commit(_ file: String, _ text: String, in work: String, at date: Date) {
+        try? "\(text)\n".write(
+            toFile: (work as NSString).appendingPathComponent(file), atomically: true, encoding: .utf8)
+        git(["add", "."], in: work)
+        git(["commit", "-m", text], in: work, date: date)
+    }
+
+    private struct Repo: Sendable {
+        let root: String
+        let origin: String
+        let work: String
+
+        /// `feature` on `origin`: the PR's head.
+        func head() async -> String {
+            let origin = origin
+            return await Task.detached {
+                AutoRebaseBehindOnlyTests.git(["rev-parse", "feature"], in: origin).out
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }.value
+        }
+
+        /// A new commit on the PR branch, pushed.
+        func pushToFeature() async {
+            let work = work
+            await Task.detached {
+                AutoRebaseBehindOnlyTests.commit("more.txt", "more", in: work, at: Date())
+                AutoRebaseBehindOnlyTests.git(["push", "origin", "feature"], in: work)
+            }.value
+        }
+    }
+
+    /// `feature` is one commit off `main`, which then gained one commit, at
+    /// `mainMovedAt`. With `conflicting`, both changed the same file.
+    private static func repo(conflicting: Bool = false, mainMovedAt: Date = Date()) async throws -> Repo {
+        let made = await Task.detached { () -> Repo? in
+            let root = (NSTemporaryDirectory() as NSString).appendingPathComponent("crow-1972-\(UUID().uuidString)")
+            let origin = (root as NSString).appendingPathComponent("origin.git")
+            let work = (root as NSString).appendingPathComponent("work")
+            try? FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+            guard git(["init", "--bare", "-b", "main", origin]).code == 0,
+                  git(["clone", origin, work]).code == 0 else { return nil }
+            // `GitManager` runs git with the real environment.
+            git(["config", "user.name", "Test"], in: work)
+            git(["config", "user.email", "test@example.com"], in: work)
+            git(["config", "commit.gpgsign", "false"], in: work)
+            commit("shared.txt", "base", in: work, at: mainMovedAt - 2 * day)
+            git(["push", "-u", "origin", "main"], in: work)
+            git(["switch", "-c", "feature"], in: work)
+            commit(conflicting ? "shared.txt" : "feature.txt", "feature", in: work, at: mainMovedAt - day)
+            git(["push", "-u", "origin", "feature"], in: work)
+            git(["switch", "main"], in: work)
+            commit(conflicting ? "shared.txt" : "main.txt", "main moved", in: work, at: mainMovedAt)
+            guard git(["push", "origin", "main"], in: work).code == 0,
+                  git(["switch", "feature"], in: work).code == 0 else { return nil }
+            return Repo(root: root, origin: origin, work: work)
+        }.value
+        return try #require(made)
+    }
+
+    // MARK: - gh
+
+    /// What GitHub says about the base's up-to-date rule.
+    private enum BaseRule: Sendable, CaseIterable {
+        case required, notRequired
+        /// Classic protection exists and the viewer may not read it.
+        case hidden
+        case failing
+    }
+
+    private final class FakeGH: ShellRunner, @unchecked Sendable {
+        private let lock = NSLock()
+        private var reads = 0
+        let sessionID: UUID
+        let rule: BaseRule
+
+        init(sessionID: UUID, rule: BaseRule) {
+            self.sessionID = sessionID
+            self.rule = rule
+        }
+
+        var ruleReads: Int { lock.withLock { reads } }
+
+        func run(args: [String], env: [String: String], cwd: String?) async throws -> String {
+            if args.contains(where: { $0.hasSuffix("/pulls/1972/commits") }) {
+                let message = "feature\\n\\nCrow-Session: \(sessionID.uuidString)"
+                return #"[{"sha":"abc","commit":{"message":""# + message + #""}}]"#
+            }
+            guard args.contains("ref=refs/heads/main") else { return "" }
+            lock.withLock { reads += 1 }
+            func ref(strict: Bool, updateRule: String) -> String {
+                #"{"data":{"repository":{"ref":{"branchProtectionRule":null,"refUpdateRule":\#(updateRule),"#
+                    + #""rules":{"totalCount":1,"nodes":[{"type":"REQUIRED_STATUS_CHECKS","#
+                    + #""parameters":{"strictRequiredStatusChecksPolicy":\#(strict)}}]}}}}}"#
+            }
+            switch rule {
+            case .required: return ref(strict: true, updateRule: "null")
+            case .notRequired: return ref(strict: false, updateRule: "null")
+            case .hidden: return ref(strict: false, updateRule: #"{"requiredStatusCheckContexts":["build"]}"#)
+            case .failing: throw ShellRunnerError.nonZeroExit(exitCode: 1, output: "HTTP 502")
+            }
+        }
+    }
+
+    // MARK: - Harness
+
+    @MainActor
+    private final class Harness {
+        let state = AppState()
+        let tracker: IssueTracker
+        let sessionID: UUID
+        let gh: FakeGH
+        var requests: [AutoRebaseModernizeRequest] = []
+        var pushed = 0
+        var conflicts = 0
+
+        /// `autonomy` nil with `ticket` is a session with no merge mode: the
+        /// `crow:merge` label decides.
+        init(repo: Repo, autonomy: SessionAutonomy? = nil, ticket: Bool = false, rule: BaseRule = .required,
+             modernizeAfterDays: Int = 7) {
+            let session = Session(
+                name: "feature", kind: .work,
+                ticketURL: ticket ? "https://github.com/acme/tools/issues/9" : nil,
+                provider: .github, autonomy: autonomy)
+            sessionID = session.id
+            gh = FakeGH(sessionID: session.id, rule: rule)
+            state.sessions = [session]
+            state.links[session.id] = [SessionLink(
+                sessionID: session.id, label: "PR #1972", url: AutoRebaseBehindOnlyTests.prURL, linkType: .pr)]
+            state.worktrees[session.id] = [SessionWorktree(
+                sessionID: session.id, repoName: "tools",
+                repoPath: (repo.root as NSString).appendingPathComponent("main-checkout"),
+                worktreePath: repo.work, branch: "feature", isPrimary: true)]
+            tracker = IssueTracker(
+                appState: state, providerManager: ProviderManager(shellRunner: gh),
+                store: JSONStore(directory: URL(fileURLWithPath: repo.root).appendingPathComponent("store")))
+            var config = AppConfig(workspaces: [])
+            try? ExperimentFlags.startTrial(.sessionAutonomy, now: Date(), in: &config)
+            tracker.mergeWithoutReviewConfigProvider = { config }
+            tracker.autoMergeWatcherEnabledProvider = { false }
+            tracker.autoRebaseAndResolveConflictsProvider = { true }
+            tracker.prUpdateStrategyProvider = { _ in .rebase }
+            tracker.modernizeAfterDaysProvider = { modernizeAfterDays }
+            tracker.onAutoRebaseModernize = { [unowned self] in
+                self.requests.append($0)
+                return .sent
+            }
+            tracker.onAutoRebasePushed = { [unowned self] _, _, _, _ in self.pushed += 1 }
+            tracker.onAutoRebaseConflicts = { [unowned self] _, _, _ in self.conflicts += 1 }
+        }
+
+        var hold: AutoRebaseController.BehindOnlyHold? { tracker.autoRebase.autoRebaseHolds.values.first }
+
+        /// One watcher pass, waited out. Returns whether it dispatched.
+        @discardableResult
+        func poll(
+            _ repo: Repo, mergeable: String = "MERGEABLE", status: String = "BLOCKED", labeled: Bool = false
+        ) async throws -> Bool {
+            let pr = PRRecord(
+                number: 1972, url: AutoRebaseBehindOnlyTests.prURL, state: "OPEN",
+                mergeable: mergeable, mergeStateStatus: status,
+                headRefName: "feature", headRefOid: await repo.head(), baseRefName: "main",
+                repoNameWithOwner: "acme/tools", labels: labeled ? [LabelInfo(name: "crow:merge")] : [])
+            tracker.autoRebase.applyAutoRebase(viewerPRs: [pr])
+            let dispatched = !tracker.autoRebaseInFlight.isEmpty
+            let deadline = Date().addingTimeInterval(60)
+            while !tracker.autoRebaseInFlight.isEmpty {
+                guard Date() < deadline else {
+                    Issue.record("auto-rebase attempt did not finish")
+                    return dispatched
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return dispatched
+        }
+    }
+
+    private static func withRepo(
+        conflicting: Bool = false, mainMovedAt: Date = Date(), _ body: (Repo) async throws -> Void
+    ) async throws {
+        let repo = try await repo(conflicting: conflicting, mainMovedAt: mainMovedAt)
+        defer { try? FileManager.default.removeItem(atPath: repo.root) }
+        try await body(repo)
+    }
+
+    // MARK: - Full-stop
+
+    /// Set on the session, and the default for a ticketless one.
+    @Test(arguments: [SessionAutonomy.stop, nil])
+    func aFullStopPRThatIsOnlyBehindIsLeftAlone(autonomy: SessionAutonomy?) async throws {
+        try await Self.withRepo { repo in
+            let h = Harness(repo: repo, autonomy: autonomy)
+            let head = await repo.head()
+            let first = try await h.poll(repo, status: "BEHIND")
+            #expect(first)
+            #expect(await repo.head() == head, "nothing was pushed")
+            #expect(h.pushed == 0)
+            #expect(h.hold?.reason.rawValue == "full-stop-behind-only")
+            #expect(h.gh.ruleReads == 0, "full-stop doesn't need the base's setting")
+            #expect(h.state.autoRebaseState.isEmpty, "no chip: nothing is wrong")
+
+            // Held, so the next poll doesn't look again.
+            let second = try await h.poll(repo, status: "BEHIND")
+            #expect(!second)
+        }
+    }
+
+    @Test func aFullStopPRWithAConflictIsHandedToItsAgent() async throws {
+        try await Self.withRepo(conflicting: true) { repo in
+            let h = Harness(repo: repo, autonomy: .stop)
+            try await h.poll(repo, mergeable: "CONFLICTING", status: "DIRTY")
+            #expect(h.conflicts == 1)
+            #expect(h.hold == nil)
+        }
+    }
+
+    /// GitHub answers UNKNOWN just after the base moves, when every other PR
+    /// falls behind. Git says whether there is a conflict.
+    @Test func whenGitHubSaysUnknownGitDecidesWhetherThereIsAConflict() async throws {
+        try await Self.withRepo { repo in
+            let h = Harness(repo: repo, autonomy: .stop)
+            try await h.poll(repo, mergeable: "UNKNOWN", status: "UNKNOWN")
+            #expect(h.pushed == 0)
+            #expect(h.hold?.reason == .fullStop)
+        }
+        try await Self.withRepo(conflicting: true) { repo in
+            let h = Harness(repo: repo, autonomy: .stop)
+            try await h.poll(repo, mergeable: "UNKNOWN", status: "UNKNOWN")
+            #expect(h.conflicts == 1)
+            #expect(h.hold == nil)
+        }
+    }
+
+    // MARK: - The base's setting
+
+    @Test func aBehindOnlyPRIsLeftAloneWhenTheBaseDoesNotRequireUpToDate() async throws {
+        try await Self.withRepo { repo in
+            let h = Harness(repo: repo, ticket: true, rule: .notRequired)
+            let head = await repo.head()
+            try await h.poll(repo)
+            #expect(await repo.head() == head)
+            #expect(h.hold?.reason.rawValue == "up-to-date-not-required")
+            #expect(h.gh.ruleReads == 1)
+        }
+    }
+
+    /// Required, unreadable and failing all update the PR, as before.
+    @Test(arguments: [BaseRule.required, .hidden, .failing])
+    private func anyOtherAnswerUpdatesThePR(rule: BaseRule) async throws {
+        try await Self.withRepo { repo in
+            let h = Harness(repo: repo, ticket: true, rule: rule)
+            let head = await repo.head()
+            try await h.poll(repo)
+            #expect(h.pushed == 1)
+            #expect(await repo.head() != head)
+            #expect(h.hold == nil)
+            #expect(h.gh.ruleReads == 1)
+        }
+    }
+
+    @Test func behindFromGitHubMeansTheBaseRequiresIt() async throws {
+        try await Self.withRepo { repo in
+            let h = Harness(repo: repo, ticket: true, rule: .notRequired)
+            try await h.poll(repo, status: "BEHIND")
+            #expect(h.pushed == 1)
+            #expect(h.gh.ruleReads == 0)
+        }
+    }
+
+    @Test func aConflictIsHandedOffWhateverTheBaseRequires() async throws {
+        for (mergeable, status) in [("CONFLICTING", "DIRTY"), ("UNKNOWN", "UNKNOWN")] {
+            try await Self.withRepo(conflicting: true) { repo in
+                let h = Harness(repo: repo, ticket: true, rule: .notRequired)
+                try await h.poll(repo, mergeable: mergeable, status: status)
+                #expect(h.conflicts == 1, "\(mergeable)")
+                #expect(h.hold == nil)
+            }
+        }
+    }
+
+    // MARK: - PRs set to merge
+
+    @Test func fullSendAndLabeledPRsAreUpdatedAsBefore() async throws {
+        try await Self.withRepo { repo in
+            let h = Harness(repo: repo, autonomy: .send, rule: .notRequired)
+            try await h.poll(repo)
+            #expect(h.pushed == 1)
+            #expect(h.gh.ruleReads == 0)
+        }
+        try await Self.withRepo { repo in
+            let h = Harness(repo: repo, ticket: true, rule: .notRequired)
+            try await h.poll(repo, labeled: true)
+            #expect(h.pushed == 1)
+            #expect(h.gh.ruleReads == 0)
+        }
+    }
+
+    @Test func turningAHeldSessionFullSendUpdatesItsPROnTheNextPoll() async throws {
+        try await Self.withRepo { repo in
+            let h = Harness(repo: repo, autonomy: .stop)
+            try await h.poll(repo)
+            #expect(h.pushed == 0)
+            h.state.sessions[0].autonomy = .send
+            try await h.poll(repo)
+            #expect(h.pushed == 1)
+            #expect(h.hold == nil)
+        }
+    }
+
+    // MARK: - Modernize
+
+    @Test func anOldFullStopPRStillGoesToModernizeAndItsNextHeadIsHeld() async throws {
+        try await Self.withRepo(mainMovedAt: Date() - 20 * Self.day) { repo in
+            let h = Harness(repo: repo, autonomy: .stop)
+            let head = await repo.head()
+            try await h.poll(repo, status: "BEHIND")
+            #expect(h.requests.count == 1)
+            #expect(h.hold == nil)
+            #expect(await repo.head() == head)
+
+            // The agent's answer still lacks the base: not asked again, and
+            // not pushed either.
+            await repo.pushToFeature()
+            let answer = await repo.head()
+            #expect(answer != head)
+            try await h.poll(repo, status: "BEHIND")
+            #expect(h.requests.count == 1)
+            #expect(h.hold?.reason == .fullStop)
+            #expect(await repo.head() == answer)
+        }
+    }
+
+    /// A PR held while young is re-checked on the clock, which is how it
+    /// reaches modernize once it is old.
+    @Test func aHeldPRReachesModernizeOnceItIsOld() async throws {
+        try await Self.withRepo(mainMovedAt: Date() - 20 * Self.day) { repo in
+            let h = Harness(repo: repo, autonomy: .stop, modernizeAfterDays: 30)
+            try await h.poll(repo, status: "BEHIND")
+            let held = try #require(h.hold)
+            #expect(h.requests.isEmpty)
+
+            h.tracker.modernizeAfterDaysProvider = { 7 }
+            h.tracker.autoRebase.autoRebaseHolds = h.tracker.autoRebase.autoRebaseHolds.mapValues { _ in
+                AutoRebaseController.BehindOnlyHold(
+                    reason: held.reason, fullStop: held.fullStop, mergeExpected: held.mergeExpected,
+                    recheckAt: Date.distantPast)
+            }
+            try await h.poll(repo, status: "BEHIND")
+            #expect(h.requests.count == 1)
+            #expect(h.pushed == 0)
+        }
+    }
+
+    // MARK: - Pure policy
+
+    @Test func theHoldRule() {
+        typealias C = AutoRebaseController
+        for required in [true, false, nil] as [Bool?] {
+            #expect(C.behindOnlyHoldReason(
+                fullStop: true, mergeExpected: false, baseRequiresUpToDate: required) == .fullStop)
+            // Full-stop wins over a label someone put on by hand.
+            #expect(C.behindOnlyHoldReason(
+                fullStop: true, mergeExpected: true, baseRequiresUpToDate: required) == .fullStop)
+            #expect(C.behindOnlyHoldReason(
+                fullStop: false, mergeExpected: true, baseRequiresUpToDate: required) == nil)
+        }
+        #expect(C.behindOnlyHoldReason(
+            fullStop: false, mergeExpected: false, baseRequiresUpToDate: false) == .upToDateNotRequired)
+        #expect(C.behindOnlyHoldReason(fullStop: false, mergeExpected: false, baseRequiresUpToDate: true) == nil)
+        #expect(C.behindOnlyHoldReason(fullStop: false, mergeExpected: false, baseRequiresUpToDate: nil) == nil)
+    }
+
+    @Test func whatReleasesAHold() {
+        let now = Date()
+        func pr(_ mergeable: String, _ status: String) -> PRRecord {
+            PRRecord(number: 1, url: Self.prURL, state: "OPEN", mergeable: mergeable, mergeStateStatus: status)
+        }
+        func recheck(
+            _ reason: AutoRebaseController.BehindOnlyHoldReason, _ pr: PRRecord,
+            fullStop: Bool? = nil, mergeExpected: Bool = false, at: Date? = nil
+        ) -> Bool {
+            let hold = AutoRebaseController.BehindOnlyHold(
+                reason: reason, fullStop: reason == .fullStop, mergeExpected: false, recheckAt: now + 900)
+            return AutoRebaseController.shouldRecheckHold(
+                hold, pr: pr, fullStop: fullStop ?? (reason == .fullStop), mergeExpected: mergeExpected,
+                now: at ?? now)
+        }
+        // GitHub still working it out, or changing its mind about a review,
+        // is no reason to fetch again.
+        for status in ["BEHIND", "BLOCKED", "UNKNOWN", "UNSTABLE"] {
+            #expect(!recheck(.fullStop, pr("UNKNOWN", status)), "\(status)")
+        }
+        #expect(!recheck(.upToDateNotRequired, pr("MERGEABLE", "BLOCKED")))
+        #expect(recheck(.upToDateNotRequired, pr("MERGEABLE", "BEHIND")), "the base requires it now")
+        #expect(recheck(.fullStop, pr("CONFLICTING", "BLOCKED")))
+        #expect(recheck(.fullStop, pr("UNKNOWN", "DIRTY")))
+        #expect(recheck(.fullStop, pr("MERGEABLE", "BEHIND"), fullStop: false))
+        #expect(recheck(.upToDateNotRequired, pr("MERGEABLE", "BLOCKED"), mergeExpected: true))
+        #expect(recheck(.fullStop, pr("MERGEABLE", "BEHIND"), at: now + 900))
+    }
+}

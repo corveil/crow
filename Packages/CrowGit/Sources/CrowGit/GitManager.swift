@@ -215,6 +215,50 @@ public actor GitManager {
         return .since(Date(timeIntervalSince1970: seconds))
     }
 
+    /// Whether merging `origin/<baseBranch>` into the PR head would conflict
+    /// (crow#1972), for when the host hasn't worked it out: GitHub answers
+    /// `UNKNOWN` just after the base moves, and GitLab's listing never says.
+    ///
+    /// Like ``baseBehindSince(worktreePath:branch:baseBranch:head:)``, reads
+    /// the refs `behindBase` just fetched. `git merge-tree --write-tree` merges
+    /// in memory, so no worktree or index is touched. It needs git 2.38; an
+    /// older git answers `.unknown`.
+    public func mergeConflictsWithBase(
+        worktreePath: String,
+        branch: String,
+        baseBranch: String,
+        head: HeadRemote = .origin
+    ) async -> BaseConflictState {
+        let headRef: String
+        switch head {
+        case .origin: headRef = "origin/\(branch)"
+        case .fork: headRef = Self.forkHeadRef(branch: branch)
+        }
+        do {
+            // `merge-tree` exits 1 for a ref it can't resolve too, not only
+            // for conflicts. `merge-base` fails first on a missing ref.
+            _ = try await run(["git", "-C", worktreePath, "merge-base", "origin/\(baseBranch)", headRef])
+        } catch let error as GitError {
+            return .unknown(error.errorDescription ?? "git error")
+        } catch {
+            return .unknown(error.localizedDescription)
+        }
+        do {
+            _ = try await run([
+                "git", "-C", worktreePath, "merge-tree", "--write-tree", "--name-only", "--no-messages",
+                "origin/\(baseBranch)", headRef,
+            ], discardingOutput: true)
+            return .clean
+        } catch GitError.commandFailed(_, 1, _) {
+            // Exit 1 is "merged, with conflicts"; anything else is a failure.
+            return .conflicts
+        } catch let error as GitError {
+            return .unknown(error.errorDescription ?? "git error")
+        } catch {
+            return .unknown(error.localizedDescription)
+        }
+    }
+
     /// Rebase the worktree's current branch onto `origin/<baseBranch>` and
     /// force-push it with `--force-with-lease`.
     ///
@@ -978,19 +1022,22 @@ public actor GitManager {
     }
 
     /// Run a git command, returning stdout on success.
-    private func run(_ args: [String]) async throws -> String {
+    /// `discardingOutput` sends stdout to `/dev/null` and returns `""`, for a
+    /// command whose exit code is the answer and whose output can be long: the
+    /// pipe is read only after git exits, so a full one would hang it.
+    private func run(_ args: [String], discardingOutput: Bool = false) async throws -> String {
         let process = Process()
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = args
         process.environment = ShellEnvironment.shared.env
-        process.standardOutput = stdoutPipe
+        process.standardOutput = discardingOutput ? FileHandle.nullDevice : stdoutPipe
         process.standardError = stderrPipe
         try process.run()
         process.waitUntilExit()
 
-        let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+        let stdoutData = discardingOutput ? Data() : stdoutPipe.fileHandleForReading.readDataToEndOfFile()
         let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
         let stdout = String(data: stdoutData, encoding: .utf8) ?? ""
         let stderr = String(data: stderrData, encoding: .utf8) ?? ""
@@ -1115,6 +1162,16 @@ public enum BaseBehindState: Sendable, Equatable {
     /// fork PR, the fork). Unlike `.unknown`, a rebase can't do better — it
     /// would run the same fetch — so callers skip rather than fall through.
     case headUnavailable(String)
+}
+
+/// Result of `GitManager.mergeConflictsWithBase` (crow#1972).
+public enum BaseConflictState: Sendable, Equatable {
+    /// The base merges into the PR head without conflicts.
+    case clean
+    case conflicts
+    /// git couldn't say. Never read this as `.clean`: a conflict would be
+    /// left alone.
+    case unknown(String)
 }
 
 /// Result of `GitManager.baseBehindSince` (crow#1811).

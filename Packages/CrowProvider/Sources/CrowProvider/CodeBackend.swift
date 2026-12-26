@@ -121,6 +121,14 @@ public protocol CodeBackend: Sendable {
     /// capability throw `ProviderError.unimplemented`.
     func updateBranch(prURL: String) async throws
 
+    /// Whether `baseBranch`, in the repository `prURL` belongs to, only merges
+    /// a PR whose branch has the base's latest commits (GitHub's "Require
+    /// branches to be up to date before merging"). `nil` when the host doesn't
+    /// say, such as classic branch protection the viewer can't read; throws
+    /// when the read fails. Auto-rebase leaves a PR that is only behind alone
+    /// on an explicit `false` (crow#1972).
+    func baseRequiresUpToDateBranch(prURL: String, baseBranch: String) async throws -> Bool?
+
     /// Re-request review on the PR at `prURL` from each login in `logins`.
     /// Capability-gated on `.requestReviewers`.
     ///
@@ -251,6 +259,9 @@ public extension CodeBackend {
     /// (CROW-1268) leaves non-GitHub links untouched rather than forcing every
     /// conformer to implement it.
     func resolveCanonicalRepoSlug(_ slug: String) async throws -> String? { nil }
+
+    /// Default: the host doesn't say. GitHub overrides this.
+    func baseRequiresUpToDateBranch(prURL: String, baseBranch: String) async throws -> Bool? { nil }
 
     func ensureReviewingLabel(repo: String) async throws {
         throw ProviderError.unimplemented("ensureReviewingLabel not supported by \(provider)")

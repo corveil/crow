@@ -1182,6 +1182,56 @@ extension GitHubCodeBackend {
     }
     """
 
+    /// Everything that can require a base branch's PRs to be up to date
+    /// (crow#1972). `branchProtectionRule` is null both when there is no
+    /// classic rule and when the viewer may not read it; `refUpdateRule`, which
+    /// anyone with read access gets, tells the two apart.
+    static let baseUpToDateRuleQuery = """
+    query($owner: String!, $name: String!, $ref: String!) {
+      repository(owner: $owner, name: $name) {
+        ref(qualifiedName: $ref) {
+          branchProtectionRule { requiresStatusChecks requiresStrictStatusChecks }
+          refUpdateRule { requiredStatusCheckContexts }
+          rules(first: 100) {
+            totalCount
+            nodes { type parameters { ... on RequiredStatusChecksParameters { strictRequiredStatusChecksPolicy } } }
+          }
+        }
+      }
+    }
+    """
+
+    /// `true` when a ruleset or classic protection asks for it, `false` only
+    /// when both were read and neither does, `nil` when part of the answer is
+    /// missing: no such ref, classic protection the viewer can't read, or a
+    /// rule that came back null or past the first page.
+    static func parseBaseUpToDateRule(_ output: String) throws -> Bool? {
+        guard let data = output.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let dataObj = json["data"] as? [String: Any] else {
+            throw ProviderError.commandFailed("baseRequiresUpToDateBranch: failed to parse GraphQL response")
+        }
+        guard let ref = (dataObj["repository"] as? [String: Any])?["ref"] as? [String: Any] else { return nil }
+
+        let rules = ref["rules"] as? [String: Any]
+        let ruleNodes = LenientJSON.nodes(rules)
+        let statusCheckRules = ruleNodes.filter { ($0["type"] as? String) == "REQUIRED_STATUS_CHECKS" }
+        let strictFlags = statusCheckRules.map {
+            ($0["parameters"] as? [String: Any])?["strictRequiredStatusChecksPolicy"] as? Bool
+        }
+        let classic = ref["branchProtectionRule"] as? [String: Any]
+        let classicStrict = classic.map {
+            ($0["requiresStatusChecks"] as? Bool ?? true) && ($0["requiresStrictStatusChecks"] as? Bool ?? false)
+        }
+        if strictFlags.contains(true) || classicStrict == true { return true }
+
+        guard let total = rules?["totalCount"] as? Int, total == ruleNodes.count,
+              !strictFlags.contains(nil) else { return nil }
+        // A key that is missing altogether was not read; null means no rule.
+        let classicReadable = classic != nil || ref["refUpdateRule"] is NSNull
+        return classicReadable ? false : nil
+    }
+
     static func parseMergeSnapshot(_ output: String) throws -> PRMergeSnapshot {
         guard let data = output.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

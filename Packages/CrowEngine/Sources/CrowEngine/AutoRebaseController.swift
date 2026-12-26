@@ -268,6 +268,33 @@ final class AutoRebaseController {
     /// poll. In-memory only. Internal for `@testable` tests.
     var autoRebaseCrossRepoSkips: [String: String] = [:]
 
+    /// Heads left alone because they are only behind and nothing is about to
+    /// merge them (crow#1972), keyed like `autoRebaseAttempted`, whose key
+    /// stays set while the head is held. See ``shouldRecheckHold(_:pr:fullStop:mergeExpected:now:)``
+    /// for what re-arms it. In-memory only. Internal for `@testable` tests.
+    var autoRebaseHolds: [String: BehindOnlyHold] = [:]
+
+    /// Why a PR that is only behind is left alone. Raw values are grep-stable:
+    /// they are written verbatim to the automation log.
+    enum BehindOnlyHoldReason: String {
+        /// The session is full-stop, so Crow never merges the PR.
+        case fullStop = "full-stop-behind-only"
+        /// The base branch merges PRs that are behind it.
+        case upToDateNotRequired = "up-to-date-not-required"
+    }
+
+    struct BehindOnlyHold: Equatable {
+        let reason: BehindOnlyHoldReason
+        let fullStop: Bool
+        let mergeExpected: Bool
+        let recheckAt: Date
+    }
+
+    /// The up-to-date rule per base branch, keyed `"<repo URL>\n<base>"`. A
+    /// task, so PRs of one base probed in the same poll share one read. A read
+    /// that found no answer is kept as long as one that did.
+    private var baseUpToDateRules: [String: (read: Task<Bool?, Never>, expiresAt: Date)] = [:]
+
     /// Max consecutive `.failed` auto-rebase attempts per head state before
     /// the watcher gives up until the head commit changes.
     nonisolated static let maxAutoRebaseFailureRetries = 3
@@ -395,6 +422,44 @@ final class AutoRebaseController {
         return nil
     }
 
+    /// Whether GitHub says `pr` conflicts with its base.
+    nonisolated static func hostReportsConflict(pr: ViewerPR) -> Bool {
+        pr.mergeable == "CONFLICTING" || pr.mergeStateStatus == "DIRTY"
+    }
+
+    /// Why a PR that is behind its base, with no conflict, should be left
+    /// alone, or `nil` to update it (crow#1972). Every push restarts the PR's
+    /// CI, so it has to be for a PR that needs it:
+    ///
+    /// - **Full-stop**: Crow never merges it, so it waits, even if someone put
+    ///   `crow:merge` on it by hand (the auto-merge watcher takes that off).
+    /// - **`mergeExpected`** (full-send, or `crow:merge`): always updated.
+    /// - **Otherwise**: only an explicit `false` from the host holds it. `nil`
+    ///   (the setting couldn't be read) updates it.
+    nonisolated static func behindOnlyHoldReason(
+        fullStop: Bool, mergeExpected: Bool, baseRequiresUpToDate: Bool?
+    ) -> BehindOnlyHoldReason? {
+        if fullStop { return .fullStop }
+        if mergeExpected { return nil }
+        return baseRequiresUpToDate == false ? .upToDateNotRequired : nil
+    }
+
+    /// Whether a held head is due for another look: GitHub now reports a
+    /// conflict, the session's merge mode or the PR's label changed, GitHub
+    /// says `BEHIND` (it does so only when the base requires up-to-date
+    /// branches) on a head held because the base didn't, or the re-check
+    /// interval ran out. The clock is what finds a conflict on a host that
+    /// doesn't report one, and a PR grown old enough for `/crow-modernize`.
+    nonisolated static func shouldRecheckHold(
+        _ hold: BehindOnlyHold, pr: ViewerPR, fullStop: Bool, mergeExpected: Bool, now: Date
+    ) -> Bool {
+        now >= hold.recheckAt
+            || hostReportsConflict(pr: pr)
+            || hold.fullStop != fullStop
+            || hold.mergeExpected != mergeExpected
+            || (hold.reason == .upToDateNotRequired && pr.mergeStateStatus == "BEHIND")
+    }
+
     /// Where `pr`'s head branch lives, for `GitManager` (#1590).
     nonisolated static func headRemote(for pr: ViewerPR) -> HeadRemote {
         guard pr.isCrossRepository, !pr.headRepoURL.isEmpty else { return .origin }
@@ -460,6 +525,7 @@ final class AutoRebaseController {
         autoRebaseDeferrals = autoRebaseDeferrals.filter { liveHeadKeys.contains($0.key) }
         autoRebaseUpToDateHeads = autoRebaseUpToDateHeads.filter { liveHeadKeys.contains($0.key) }
         autoRebaseCrossRepoSkips = autoRebaseCrossRepoSkips.filter { liveHeadKeys.contains($0.key) }
+        autoRebaseHolds = autoRebaseHolds.filter { liveHeadKeys.contains($0.key) }
 
         let now = Date()
         var dispatched = 0
@@ -609,6 +675,17 @@ final class AutoRebaseController {
                 autoRebaseAttempted.remove(key)
             }
 
+            // A head held as only behind (crow#1972) is looked at again once
+            // something that decided the hold changes, or on the clock.
+            if let hold = autoRebaseHolds[key] {
+                let merge = mergeOutlook(session: session, pr: pr)
+                if Self.shouldRecheckHold(
+                    hold, pr: pr, fullStop: merge.fullStop, mergeExpected: merge.expected, now: now) {
+                    autoRebaseHolds[key] = nil
+                    autoRebaseAttempted.remove(key)
+                }
+            }
+
             // A deferral re-arms `autoRebaseAttempted`, so the backoff window is
             // what actually paces retries for a head that keeps deferring.
             if let deferral = autoRebaseDeferrals[key], now < deferral.retryAt { continue }
@@ -672,9 +749,10 @@ final class AutoRebaseController {
 
     /// Locate the session's primary worktree, verify Crow authorship, hand a
     /// head whose base has moved on without it for longer than
-    /// `modernizeAfterDays` to `/crow-modernize` instead (crow#1811), then
-    /// bring it up to date with the session's `PRUpdateStrategy`: rebase onto
-    /// base and force-push, or (`.merge`, CROW-1544) update-branch / merge the
+    /// `modernizeAfterDays` to `/crow-modernize` instead (crow#1811), leave
+    /// one that is only behind alone when nothing is about to merge it
+    /// (crow#1972), then bring it up to date with the session's
+    /// `PRUpdateStrategy`: rebase onto base and force-push, or (`.merge`, CROW-1544) update-branch / merge the
     /// base in and push without force. On conflicts, fire
     /// `onAutoRebaseConflicts` so the caller hands resolution to Claude.
     /// Transient outcomes (dirty tree, out-of-sync branch, bounded failures)
@@ -773,7 +851,7 @@ final class AutoRebaseController {
                     CrowLog.automation(
                         "auto-rebase: #\(pr.number) modernize already asked for this PR "
                         + "(head \(asked.headRefOid.prefix(12)), \(AutoRebaseVerdict.day(asked.handedOffAt))); "
-                        + "this later head is updated normally")
+                        + "not asking again for this later head")
                 } else {
                     handleModernizeDue(
                         headKey: headKey, session: session, pr: pr,
@@ -787,6 +865,11 @@ final class AutoRebaseController {
                 break
             }
         }
+
+        // After the modernize check, so an old full-stop PR still goes to it.
+        if await holdIfOnlyBehind(
+            headKey: headKey, session: session, pr: pr, backend: backend,
+            worktreePath: primary.worktreePath, branch: primary.branch, head: head) { return }
 
         let outcome: RebaseOutcome
         switch owner.prUpdateStrategyProvider(session) {
@@ -803,6 +886,85 @@ final class AutoRebaseController {
                 worktreePath: primary.worktreePath, branch: primary.branch, head: head)
         }
         applyUpdateOutcome(outcome, headKey: headKey, session: session, pr: pr)
+    }
+
+    /// Whether Crow may merge `pr`, and whether it is set to: what decides if
+    /// a PR that is only behind is worth a push (crow#1972).
+    private func mergeOutlook(session: Session, pr: ViewerPR) -> (fullStop: Bool, expected: Bool) {
+        let mode = owner.autonomy(for: session)?.mode
+        return (mode == .stop, mode == .send || AutoMergeController.hasAutoMergeLabel(pr: pr))
+    }
+
+    /// Leave `pr` alone when it is behind without conflicts and nothing is
+    /// about to merge it (crow#1972). Returns whether it was held. A PR that
+    /// conflicts, or that git can't clear of conflicts, is never held.
+    private func holdIfOnlyBehind(
+        headKey: String, session: Session, pr: ViewerPR, backend: CodeBackend,
+        worktreePath: String, branch: String, head: HeadRemote
+    ) async -> Bool {
+        guard !Self.hostReportsConflict(pr: pr) else { return false }
+        // The operator may have changed the mode while git was fetching.
+        let current = appState.sessions.first { $0.id == session.id } ?? session
+        let merge = mergeOutlook(session: current, pr: pr)
+        var requiresUpToDate: Bool?
+        if !merge.fullStop, !merge.expected {
+            requiresUpToDate = await baseRequiresUpToDate(pr: pr, backend: backend)
+        }
+        guard let reason = Self.behindOnlyHoldReason(
+            fullStop: merge.fullStop, mergeExpected: merge.expected,
+            baseRequiresUpToDate: requiresUpToDate) else { return false }
+
+        if pr.mergeable != "MERGEABLE" {
+            switch await owner.gitManager.mergeConflictsWithBase(
+                worktreePath: worktreePath, branch: branch, baseBranch: pr.baseRefName, head: head
+            ) {
+            case .clean: break
+            case .conflicts: return false
+            case .unknown(let msg):
+                CrowLog.automation(
+                    "auto-rebase: #\(pr.number) conflict-check inconclusive, updating anyway: \(msg)")
+                return false
+            }
+        }
+
+        autoRebaseHolds[headKey] = BehindOnlyHold(
+            reason: reason, fullStop: merge.fullStop, mergeExpected: merge.expected,
+            recheckAt: Date().addingTimeInterval(Self.autoRebaseUpToDateRecheckInterval))
+        autoRebaseUpToDateHeads[headKey] = nil
+        let why = switch reason {
+        case .fullStop: "behind without conflicts, and Crow never merges a full-stop session's PR"
+        case .upToDateNotRequired: "behind without conflicts, and \(pr.baseRefName) doesn't require up-to-date branches"
+        }
+        recordRebaseSkip(headKey: headKey, session: session, pr: pr, reason: reason.rawValue, detail: why)
+        return true
+    }
+
+    /// Whether `pr`'s base only merges up-to-date branches, or `nil` when that
+    /// can't be read (crow#1972). GitHub reports `BEHIND` only when it does, so
+    /// that answers without a read; other statuses can mask it (#944).
+    private func baseRequiresUpToDate(pr: ViewerPR, backend: CodeBackend) async -> Bool? {
+        if pr.mergeStateStatus == "BEHIND" { return true }
+        let repoURL = pr.url.components(separatedBy: "/pull/").first ?? pr.url
+        let key = "\(repoURL.lowercased())\n\(pr.baseRefName)"
+        let now = Date()
+        if let known = baseUpToDateRules[key], now < known.expiresAt { return await known.read.value }
+        let read = Task<Bool?, Never> {
+            do {
+                if let required = try await backend.baseRequiresUpToDateBranch(
+                    prURL: pr.url, baseBranch: pr.baseRefName) { return required }
+                CrowLog.automation(
+                    "auto-rebase: can't tell whether \(repoURL) \(pr.baseRefName) requires up-to-date "
+                    + "branches; updating its PRs that are behind")
+            } catch {
+                CrowLog.automation(
+                    "auto-rebase: couldn't read whether \(repoURL) \(pr.baseRefName) requires up-to-date "
+                    + "branches; updating its PRs that are behind: \(error.localizedDescription.prefix(200))")
+            }
+            return nil
+        }
+        baseUpToDateRules = baseUpToDateRules.filter { now < $0.value.expiresAt }
+        baseUpToDateRules[key] = (read, now.addingTimeInterval(Self.autoRebaseUpToDateRecheckInterval))
+        return await read.value
     }
 
     /// `.merge` mode only: whether the host's "Update branch" (`gh pr
