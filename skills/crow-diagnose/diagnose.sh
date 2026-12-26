@@ -47,7 +47,7 @@ CORVEIL_READ_VERBS="search entity entities context evidence event history timeli
 CORVEIL_UNCAPTURED_VERBS="whoami health"
 TRIAGED_LABEL="triaged"
 TRIAGED_COLOR="C5DEF5"
-TRIAGED_DESCRIPTION="Diagnosed against docs/ticket-standard.md by /crow-diagnose"
+TRIAGED_DESCRIPTION="Triaged: this belongs in the backlog"
 
 WORKSPACE=""; REPO=""; REPOS=""; OUT=""; BRANCH=""; DEV_ROOT=""; ID=""; AT=""
 URL=""; TEXT_FILE=""; DIR=""; MINUTES=5; NOW=""; PLAN=""; PUBLIC_OK=0
@@ -1027,6 +1027,11 @@ cmd_file() {
     filed=$(jq -c --arg k "$key" --arg r "$repo" --arg t "$title" --arg u "$url" --argjson n "$num" --argjson resolved "$resolved" \
       '.[$k] = {repo: $r, number: $n, url: $u, title: $t, rendered: $resolved, linked: false}' <<<"$filed")
     save_filed
+    # Assigned to the operator (SKILL.md, Labels and assignee). A separate call,
+    # so a repo that refuses the assignee still gets its issue.
+    local assigned
+    assigned=$("$GH_BIN" issue edit "$num" -R "$repo" --add-assignee @me 2>&1) \
+      || warnings=$(jq -c --arg k "$key" --arg e "$assigned" '. + ["could not assign \($k) to you: \($e)"]' <<<"$warnings")
   done < <(jq -r '.issues[].key' <<<"$plan")
 
   # Second pass: a body filed while a key it names (an epic's task list, a

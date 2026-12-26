@@ -126,7 +126,7 @@ lines() { wc -l < "$1" | tr -d ' '; }
 names_retry() { check "the retry is named" "new-session-reply-lost" "$(jq -r '.retries[]' <<< "$OUT")"; }
 ID="00000000-0000-0000-0000-000000000001"
 
-# What /crow-workspace and /crow-batch-workspace get with deterministic
+# What /crow-workspace gets with deterministic
 # dispatch off, and start-work gets when nothing goes wrong.
 echo "== an answered new-session gives the result it always has =="
 run_setup

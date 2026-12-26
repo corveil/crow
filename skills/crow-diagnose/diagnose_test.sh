@@ -92,6 +92,11 @@ case "$1 $2" in
     echo "Creating issue in $repo"
     echo "https://github.com/$repo/issues/$n" ;;
   "issue edit")
+    if [[ "$*" == *"--add-assignee @me"* ]]; then
+      [[ -f "$FIX/fail-assign" ]] && { echo "GraphQL: Resource not accessible" >&2; exit 1; }
+      printf '%s %s\n' "$3" "$repo" >> "$FIX/assigned.log"
+      exit 0
+    fi
     cp "$bodyfile" "$FIX/edited-$3.md" ;;
   "label list")
     f="$FIX/labels-${repo//\//__}.json"
@@ -606,6 +611,8 @@ check "file is ok" "ok" "$(jq -r .status <<<"$out")"
 check "the epic first, then the sub-tickets in order" $'100\tacme/api\tEpic: briefs carry their links\n101\tacme/api\tAPI brief lists links\n102\tacme/web\tWeb brief lists links' "$(cat "$FIX/created.log")"
 check "triaged was created where the repo lacked it" "triaged acme/api" "$(cat "$FIX/label-create.log")"
 check "labels are passed" "triaged,enhancement" "$(cat "$FIX/labels-100")"
+check "every issue is assigned to the operator" $'100 acme/api\n101 acme/api\n102 acme/web' "$(cat "$FIX/assigned.log")"
+check "and that leaves no warning" "" "$(jq -r '.warnings[] | select(contains("assign"))' <<<"$out")"
 check "never crow:auto" "" "$(grep -l 'crow:auto' "$FIX"/labels-1* 2>/dev/null)"
 check "a sub-ticket names its epic in the same repo as #N" "Part of #100 (link-aware briefs)." "$(head -n 1 "$FIX/created-101.md")"
 check "and across repos as owner/repo#N, with its dependency" "Part of acme/api#100 (link-aware briefs). Depends on acme/api#101." "$(head -n 1 "$FIX/created-102.md")"
@@ -646,6 +653,14 @@ out=$(D file --plan "$TMP/run2/plan.json")
 check "the rerun finishes" "ok" "$(jq -r .status <<<"$out")"
 check "without filing the first two again" $'200\tacme/api\tEpic: briefs carry their links\n201\tacme/api\tAPI brief lists links\n202\tacme/web\tWeb brief lists links' "$(cat "$FIX/created.log")"
 contains "the epic still gets its numbers" "$(cat "$FIX/edited-200.md")" "- [ ] T2 — acme/web#202 web side"
+
+# A repo that refuses the assignee still gets its issues, with a warning each.
+copy_run; rm -f "$TMP/run2/filed.json"; : > "$FIX/created.log"
+echo 300 > "$FIX/next-number"; touch "$FIX/fail-assign"
+out=$(D file --plan "$TMP/run2/plan.json")
+check "a refused assignee doesn't stop the filing" "ok 3" "$(jq -r '"\(.status) \(.filed | length)"' <<<"$out")"
+contains "and is reported" "$(jq -r '.warnings | join(" ")' <<<"$out")" "could not assign T1 to you: GraphQL: Resource not accessible"
+rm -f "$FIX/fail-assign"
 
 # A missing label other than triaged stops everything before filing, and
 # before triaged is created anywhere.

@@ -188,7 +188,7 @@ These came from the operator or from mistakes in the reference run. Keep them ev
 - **Read code at the tag (cases) or `origin/main` (findings) with `git show` and `git grep`.** Never check out or edit the clone.
 - **Never type credentials** in a browser, and never probe privilege escalation as another user. The operator does those. Moving the profile's **standing test member** onto a `TEST` role over the API is an admin write on a test identity (tier 4), not acting as another user; reading pages in that member's window is allowed.
 - **Never overwrite a status the operator set**, and never set `pass` or `fail` until every expected result is covered.
-- **Filing is on the operator's go only**, assigned to the operator, labelled `triaged`, and **never `crow:auto`**.
+- **Filing is on the operator's go only**, assigned to the operator, labelled `triaged`, and **never `crow:auto`**. (The rule is `/crow-diagnose`'s **Labels and assignee**.)
 - Customer-facing messages are drafts for the operator to send.
 
 ## Phase 0: Preflight and access survey

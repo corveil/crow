@@ -249,7 +249,7 @@ out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$TMP/flags-earlier.json
 check "an earlier verdict a later on or off replaced still counts until it is recorded" "0:2" "$rc:$(jq -r .flags_to_record <<<"$out")"
 check "and an off flag with earlier verdicts doesn't wait on a person" "2" "$(jq -r .flags_waiting <<<"$out")"
 # A verdict recorded with a link still pending (its issue wasn't in the graph
-# yet) counts while /crow-record-decisions would retry it: 7 days from the
+# yet) counts while the Corveil record step would retry it: 7 days from the
 # mark's since, else its recorded_at. Otherwise Phase 4 never runs to retry it.
 MK="machines.identity:2026-11-10T09:00:00Z"
 jq --arg mk "$MK" '.[$mk] += {"pending": ["REFERENCES Issue corveil/crow#1830"], "since": "2026-12-10T12:00:00Z"}' "$REC" > "$TMP/recorded-pending.json"
@@ -266,7 +266,7 @@ jq --arg mk "$MK" '.[$mk] += {"pending": ["REFERENCES Issue corveil/crow#1830"],
 out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$FLAGS" --recorded "$TMP/recorded-pending-future.json" --now 2026-12-11T14:00:00Z)
 check "a since in the future doesn't count, as in record.sh" "1" "$(jq -r .flags_to_record <<<"$out")"
 # The control room counts exactly what record.sh flags-plan would record.
-RECORD_SH="$SCRIPT_DIR/../crow-record-decisions/record.sh"
+RECORD_SH="$SCRIPT_DIR/../crow-decision-pages/record.sh"
 if [[ -f "$RECORD_SH" ]]; then
   for t in 2026-12-11T14:00:00Z 2026-12-17T12:00:00Z; do
     room_n=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$FLAGS" --recorded "$TMP/recorded-pending.json" --now "$t" | jq -r .flags_to_record)

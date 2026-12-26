@@ -6,7 +6,7 @@ import Foundation
 /// An untagged Manager is cross-workspace and needs no brief: the devRoot
 /// `CLAUDE.md` already tells it how to drive every workspace. A tagged one is
 /// meant to work *in* one, so it is told which provider, which repos, and that
-/// workspace's `customInstructions` — enough for `/crow-create-ticket` to know
+/// workspace's `customInstructions` — enough for `/crow-diagnose` to know
 /// where to file without asking.
 ///
 /// It rides the existing one-shot seed path (`createManagerTerminal`'s
@@ -59,7 +59,7 @@ enum ManagerWorkspaceBrief {
         }
         lines.append("")
         lines.append(
-            "When you file a ticket (for example with `/crow-create-ticket`) or start a "
+            "When you file a ticket (for example with `/crow-diagnose`) or start a "
             + "workspace session, default to this workspace's provider and repos.")
         if let instructions = workspace.customInstructions?
             .trimmingCharacters(in: .whitespacesAndNewlines), !instructions.isEmpty {

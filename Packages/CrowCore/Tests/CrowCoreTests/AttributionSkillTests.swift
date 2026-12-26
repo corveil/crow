@@ -37,7 +37,6 @@ struct AttributionSkillPair: CustomTestStringConvertible, Sendable {
 /// The skills that post a footer themselves.
 let attributionPostingSkills = [
     AttributionSkillPair(name: "crow-review-pr", kind: .review),
-    AttributionSkillPair(name: "crow-create-ticket", kind: .created),
     AttributionSkillPair(name: "crow-diagnose", kind: .created),
 ]
 
@@ -94,7 +93,7 @@ func postingSkillExampleMatchesTheVerbFormat(_ pair: AttributionSkillPair) throw
     #expect(!review.contains("--body-file \"$TMPDIR/crow-review-body.md\""))
     #expect(!review.contains("--body \"YOUR_REVIEW_HERE\""))
 
-    let ticket = try read("skills/crow-create-ticket/SKILL.md")
+    let ticket = try read("skills/crow-diagnose/SKILL.md")
     #expect(ticket.contains("--body-file \"$TMPDIR/crow-ticket-body-$CROW_SESSION_ID.md\""))
     #expect(!ticket.contains("--body \"BODY"))
     #expect(!ticket.contains("--description \"BODY"))

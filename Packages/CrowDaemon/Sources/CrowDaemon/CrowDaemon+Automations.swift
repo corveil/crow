@@ -60,7 +60,7 @@ extension CrowDaemon {
                 forSessionID: sessionID, appState: appState, config: config(), devRoot: devRoot)
         }
         tracker.prUpdateStrategyProvider = { session in prUpdateStrategy(session.id) }
-        // Old PRs go to /crow-modernize instead of being updated (crow#1811).
+        // Old PRs go to /crow-catch-up instead of being updated (crow#1811).
         tracker.modernizeAfterDaysProvider = {
             config()?.autoRespond.modernizeAfterDays ?? AutoRespondSettings.defaultModernizeAfterDays
         }
@@ -114,7 +114,7 @@ extension CrowDaemon {
                    body: body)
         }
         // An old PR auto-rebase didn't update (crow#1811): ask the agent to run
-        // /crow-modernize, and tell auto-rebase what became of the prompt. It
+        // /crow-catch-up, and tell auto-rebase what became of the prompt. It
         // waits on a prompt that was sent or is held, and retries one that
         // reached no agent, so a PR is never held for an agent nobody asked.
         tracker.onAutoRebaseModernize = { request in

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Scaffold for the crow-create-ticket case (runs only under --scaffold): a dev
+# Scaffold for the crow-diagnose-quick case (runs only under --scaffold): a dev
 # root with acme/widgets cloned under Acme/, and the fake crow and gh first on
 # PATH.
 set -euo pipefail

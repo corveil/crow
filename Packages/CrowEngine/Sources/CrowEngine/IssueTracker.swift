@@ -189,7 +189,7 @@ public final class IssueTracker {
 
     /// Reads `AutoRespondSettings.modernizeAfterDays` on every poll
     /// (crow#1811): how long a PR may go without its base's newer commits
-    /// before auto-rebase hands it to `/crow-modernize` instead of updating
+    /// before auto-rebase hands it to `/crow-catch-up` instead of updating
     /// it. Defaults to `0`, the check off, so auto-rebase behaves as it did
     /// before the setting until crowd wires the configured value.
     public var modernizeAfterDaysProvider: () -> Int = { 0 }
@@ -224,7 +224,7 @@ public final class IssueTracker {
     /// Fires once per PR head when auto-rebase finds a PR whose base has been
     /// moving on without it for longer than `modernizeAfterDays` (crow#1811).
     /// Auto-rebase doesn't update that head. The daemon asks the session's
-    /// agent to run `/crow-modernize` (``AutoRespondCoordinator/dispatchModernize(_:)``)
+    /// agent to run `/crow-catch-up` (``AutoRespondCoordinator/dispatchModernize(_:)``)
     /// and returns what became of the prompt: auto-rebase waits on a prompt
     /// that was sent or is held, and retries one that went nowhere. Unwired, a
     /// hand-off counts as not sent.

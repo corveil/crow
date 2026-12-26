@@ -360,7 +360,7 @@ function toggleIssueSelect(url) {
 
 // Batch "Start Working (N)" / "Start Exploring (N)": ONE batch-work-on-issues
 // call with every selected ticket. Explore mode passes `explore: true` so the
-// Manager runs `/crow-batch-workspace --explore …` (CROW-1149). Then clear
+// Manager runs `/crow-workspace --explore …` (CROW-1149). Then clear
 // selection and exit selection mode.
 async function startSelected(btn, explore) {
   const urls = ((boardData.tickets && boardData.tickets.issues) || [])

@@ -124,12 +124,12 @@
       + 'With Rebase, the agent merges the base in instead when a conflicting PR already has a review, and auto-update keeps merging that branch. '
       + 'Merge never rewrites history: a PR that is only behind is updated with GitHub\'s Update branch, and conflicts are merged '
       + 'and pushed normally. Use it where a reviewed branch must not be force-pushed. A workspace\'s own setting wins.' }));
-    // crow#1811: an old PR goes to /crow-modernize instead of being updated.
+    // crow#1811: an old PR goes to /crow-catch-up instead of being updated.
     if (S.cfg.autoRespond.modernizeAfterDays == null) S.cfg.autoRespond.modernizeAfterDays = 7;
     body.appendChild(S.textField('Modernize PRs behind their base for more than (days)', S.cfg.autoRespond, 'modernizeAfterDays', {
       type: 'number', number: true,
       help: 'When a Crow PR has gone this many days without its base\'s newer commits, auto-update doesn\'t update it. '
-        + 'Crow asks the agent once to run /crow-modernize, which decides whether the PR still belongs: MODERNIZE '
+        + 'Crow asks the agent once to run /crow-catch-up on it, which decides whether the PR still belongs: MODERNIZE '
         + '(update it with the strategy above), REWORK or CLOSE (push nothing, close nothing, report to you). A new '
         + 'commit on the branch resumes auto-update. 0 turns this off. 0 to 365, default 7.',
     }));

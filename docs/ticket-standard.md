@@ -6,7 +6,9 @@ An observation (a meeting remark captured as a Corveil FollowUp, a Slack thread,
 
 A thread, a work session started from a prompt with no ticket, is not an observation, and it needs no ticket until rule 4 of [ADR 0039](adr/0039-a-thread-needs-no-ticket.md) says so.
 
-This standard is for the session doing the diagnosis, whether that is [`/crow-diagnose`](../skills/crow-diagnose/SKILL.md), the Scratch **Ticket** brief, [`/my-follow-ups`](my-follow-ups.md#triage) Triage, or someone filing by hand with `/crow-create-ticket`. `/crow-diagnose` checks its own drafts against it with `diagnose.sh check` before filing. Nothing enforces it on a ticket filed any other way.
+This standard is for the session doing the diagnosis, whether that is [`/crow-diagnose`](../skills/crow-diagnose/SKILL.md), the Scratch **Ticket** brief, [`/my-follow-ups`](my-follow-ups.md#triage) Triage, or someone filing by hand. `/crow-diagnose` checks its own drafts against it with `diagnose.sh check` before filing. Its [quick mode](../skills/crow-diagnose/SKILL.md#quick-mode-file-a-plain-ticket), for something the operator has already worked out, files a plain ticket that needn't meet this standard. Nothing enforces it on a ticket filed any other way.
+
+Which labels a ticket gets, and who it is assigned to, is one rule for every Crow skill: [Labels and assignee](../skills/crow-diagnose/SKILL.md#labels-and-assignee).
 
 - [Outcomes](#outcomes)
 - [The sections of a diagnosed ticket](#the-sections-of-a-diagnosed-ticket)

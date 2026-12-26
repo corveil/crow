@@ -130,23 +130,23 @@ Crow scaffolds the following under the dev root (see `Packages/CrowEngine/Source
     ├── pages.json                    # decision-page registry (`crow page register` / `crow page list`)
     ├── prompts/                      # prompt files for crow-workspace sessions
     └── skills/
-        ├── crow-workspace/           # /crow-workspace skill + setup.sh
+        ├── crow-workspace/           # /crow-workspace skill (one ticket or several) + setup.sh
         ├── crow-review-pr/           # /crow-review-pr skill
-        ├── crow-batch-workspace/     # /crow-batch-workspace skill
         ├── crow-cascade-epic/        # /crow-cascade-epic skill + cascade.sh
         ├── crow-triage/              # /crow-triage skill + page.html + triage.sh
         ├── crow-ci-queue/            # /crow-ci-queue skill + queue.sh
         ├── crow-backlog-brief/       # /crow-backlog-brief skill + page.html + brief.sh
         ├── crow-release-review/      # /crow-release-review skill + page.html + release.sh
         ├── crow-control-room/        # /crow-control-room skill + page.html + control-room.sh
-        ├── crow-diagnose/            # /crow-diagnose skill + diagnose.sh
+        ├── crow-diagnose/            # /crow-diagnose skill (full, or --quick for a plain ticket) + diagnose.sh
         ├── crow-release-test/        # /crow-release-test skill + release-test.sh + page.html + briefs + profiles/
-        ├── crow-record-decisions/    # records decision-page decisions in Corveil + record.sh
-        ├── crow-modernize/           # /crow-modernize skill: MODERNIZE, REWORK or CLOSE an old PR
-        ├── crow-catch-up/            # /crow-catch-up skill: DROP or CONTINUE an idle session (asks before acting)
+        ├── crow-decision-pages/      # not a skill: the decision-page steps the page skills share + record.sh
+        ├── crow-catch-up/            # /crow-catch-up skill: is an idle session, or an old PR, still worth it?
         ├── my-follow-ups/            # /my-follow-ups skill (Corveil follow-ups)
         └── crow-cli/                 # crow-cli skill: the per-verb CLI reference, read on demand
 ```
+
+`.claude/commands/` holds `/crow-image`, and a one-line command for each skill name that moved (`/crow-batch-workspace`, `/crow-create-ticket`, `/crow-modernize`, `/crow-record-decisions`): it says where the skill went and runs that one.
 
 ## 6. Install (Optional)
 

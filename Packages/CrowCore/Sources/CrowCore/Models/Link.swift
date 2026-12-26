@@ -20,7 +20,7 @@ public struct SessionLink: Identifiable, Codable, Sendable {
     /// Optional so older `store.json` files still decode.
     public var autoRebaseConflictHandoff: AutoRebaseConflictHandoff?
     /// The auto-rebase watcher's record that it asked the session's agent to
-    /// run `/crow-modernize` on this PR's head instead of rebasing it
+    /// run `/crow-catch-up` on this PR's head instead of rebasing it
     /// (crow#1811). Only ever set on a `.pr` link, and kept in `store.json`
     /// for the same reason as `autoRebaseConflictHandoff`: a restart must not
     /// send the same hand-off again. Optional so older files still decode.
@@ -177,7 +177,7 @@ public struct AutoRebaseConflictHandoff: Codable, Sendable, Equatable {
     }
 }
 
-/// The auto-rebase watcher handed one PR head to `/crow-modernize` instead of
+/// The auto-rebase watcher handed one PR head to `/crow-catch-up` instead of
 /// rebasing it (crow#1811), because the head had gone longer than
 /// `AutoRespondSettings.modernizeAfterDays` without its base's newer commits.
 ///

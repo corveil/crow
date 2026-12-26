@@ -116,8 +116,8 @@ public enum CursorMCPConfigWriter {
         let cursorPath = cursorMCPPath ?? home(".cursor/mcp.json")
 
         // Serialize the whole read-modify-write: the bridge fires unsynchronized
-        // from several launch paths (and `/crow-batch-workspace` parallelizes
-        // setup), so two bridges racing on this one global file is a normal flow.
+        // from several launch paths (and board starts run
+        // in parallel), so two bridges racing on this one global file is a normal flow.
         writeLock.lock()
         defer { writeLock.unlock() }
 

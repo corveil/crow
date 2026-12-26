@@ -74,8 +74,9 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 | 0035 | [Claude sessions can run on Crow's SDK runtime instead of a tmux pane](./0035-sdk-runtime-for-claude-sessions.md) | Accepted | 2026-12-08 |
 | 0036 | [Shared jobs: one definition both operators see, fired once per period](./0036-shared-jobs-fire-once-per-period.md) | Accepted | 2026-12-08 |
 | 0037 | [Decision pages publish their items as data next to the page](./0037-decision-pages-publish-items-as-data.md) | Accepted | 2026-12-11 |
-| 0038 | [Decisions made on a decision page are recorded in Corveil](./0038-decisions-recorded-in-corveil.md) | Accepted | 2026-12-11 |
+| 0038 | [Decisions made on a decision page are recorded in Corveil](./0038-decisions-recorded-in-corveil.md) | Accepted (amended by [0043](./0043-fewer-skills-one-owner-per-rule.md)) | 2026-12-11 |
 | 0039 | [A thread needs no ticket, and a ticket still needs a diagnosis](./0039-a-thread-needs-no-ticket.md) | Accepted | 2026-12-20 |
 | 0040 | [Judgment in skills, mechanics in crowd](./0040-judgment-in-skills-mechanics-in-crowd.md) | Accepted | 2026-12-20 |
 | 0041 | [Deterministic dispatch: a ticket URL becomes a session in crowd, and the primary Manager is not a dispatch target](./0041-deterministic-dispatch-primary-manager-not-a-target.md) | Accepted (experimental) | 2026-12-20 |
 | 0042 | [Codex joins the SDK runtime through a per-session `codex app-server`](./0042-codex-on-the-sdk-runtime.md) | Accepted (amended by [crow#1875](https://github.com/corveil/crow/issues/1875)) | 2026-12-21 |
+| 0043 | [Fewer skills: one owner per rule, and a shared reference for decision pages](./0043-fewer-skills-one-owner-per-rule.md) | Accepted | 2026-12-26 |

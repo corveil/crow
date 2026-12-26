@@ -306,7 +306,7 @@ __RELEASE_DATA__
   // as the key is there: a viewer who cleared the decision wrote null.
   const decisionOf = (id) => { const v = view("decisions", id); const s = "status" in v ? v.status : v.value; return DECISION_LABEL[s] ? s : ""; };
   const noteOf = (id) => { const v = view("decisions", id); return "note" in v ? str(v.note) : str((server.notes[id] || {}).text); };
-  // `corveil` is what Claude's record step put in Corveil (/crow-record-decisions).
+  // `corveil` is what Claude's record step put in Corveil (crow-decision-pages/REFERENCE.md).
   const corveilLine = (c) => !c || typeof c !== "object" ? ""
     : str(c.skipped) ? "Not recorded in Corveil: " + str(c.skipped)
     : str(c.id) ? "Recorded in Corveil" : "";

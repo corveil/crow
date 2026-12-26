@@ -47,9 +47,9 @@ crow-release-review scope / ids / build / readback / extract (CROW-1371)|skills/
 crow-ci-queue holder / update-before-label / watcher (CROW-1365)|skills/crow-ci-queue|bash skills/crow-ci-queue/queue_test.sh
 crow-backlog-brief scope / compose / card format / publish guards (CROW-1367)|skills/crow-backlog-brief|bash skills/crow-backlog-brief/brief_test.sh
 crow-diagnose source / dupes / ticket-standard check / filing (CROW-1415)|skills/crow-diagnose docs/ticket-standard.md|bash skills/crow-diagnose/diagnose_test.sh
-crow-record-decisions plan: what reaches Corveil, idempotency, skips (#1713)|skills/crow-record-decisions|bash skills/crow-record-decisions/record_test.sh
+decision-page record plan: what reaches Corveil, idempotency, skips (#1713)|skills/crow-decision-pages|bash skills/crow-decision-pages/record_test.sh
 my-follow-ups page: collect / build / readback / state (#1711)|skills/my-follow-ups|bash skills/my-follow-ups/intake_test.sh
-crow-control-room page build from the page registry (CROW-1712)|skills/crow-control-room skills/crow-record-decisions|bash skills/crow-control-room/control_room_test.sh
+crow-control-room page build from the page registry (CROW-1712)|skills/crow-control-room skills/crow-decision-pages|bash skills/crow-control-room/control_room_test.sh
 crow-cascade-epic wave planner / merge-gate watcher (CROW-1312)|skills/crow-cascade-epic|bash skills/crow-cascade-epic/cascade_test.sh
 skill-eval fakes drive setup.sh and diagnose.sh offline (#1822)|evals skills/crow-workspace skills/crow-diagnose Packages/CrowCore/Sources/CrowCore/CrowAttribution.swift docs/ticket-standard.md|bash evals/_fakes/fakes_test.sh
 field-eval cases build offline (docs/field-evals.md)|evals/field skills settings.json Resources/AGENTS.md.template Packages/CrowEngine/Sources/CrowEngine/Resources/ManagerContext Packages/CrowEngine/Sources/CrowEngine/Resources/AgentPrompts Packages/CrowCore/Sources/CrowCore/Models/SessionAutonomy.swift|python3 evals/field/run.py selftest

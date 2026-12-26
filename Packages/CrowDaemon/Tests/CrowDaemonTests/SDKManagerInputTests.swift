@@ -174,7 +174,7 @@ struct SDKManagerInputTests {
         let sent = try #require(h.runtime.sent.first)
         #expect(h.runtime.sent.count == 1)
         #expect(sent.text.hasPrefix(
-            "/crow-batch-workspace https://github.com/o/r/issues/1 https://github.com/o/r/issues/2"))
+            "/crow-workspace https://github.com/o/r/issues/1 https://github.com/o/r/issues/2"))
     }
 
     @Test("an open approval refuses work-on-issue instead of answering it")
