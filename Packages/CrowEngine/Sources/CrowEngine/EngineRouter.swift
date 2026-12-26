@@ -101,11 +101,6 @@ public func makeEngineRouter(_ ctx: EngineContext) -> CommandRouter {
     handlers.merge(
         makeEnginePROfferHandlers(appState: ctx.appState, store: ctx.store, loadConfig: ctx.loadConfig)
     ) { existing, _ in existing }
-    // Settle a session as done for now (crow#1827).
-    handlers.merge(
-        makeEngineSettleHandlers(
-            appState: ctx.appState, sessionService: ctx.sessionService, loadConfig: ctx.loadConfig)
-    ) { existing, _ in existing }
     handlers.merge(
         makeEngineHookHandlers(
             appState: ctx.appState, store: ctx.store,

@@ -167,41 +167,26 @@ body {
   border-radius: 6px; padding: 4px 9px; font-size: 11px; font-weight: 600;
 }
 .bulk-delete:hover { filter: brightness(1.08); }
-.bulk-group {
-  background: none; border: 1px solid var(--border-subtle); color: var(--text-secondary); cursor: pointer;
-  border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 600;
-}
-.bulk-group:hover { color: var(--accent); border-color: var(--accent); }
 
-/* Session groups (crow#1826): a heading inside a status section, over its
-   members, which sit indented under it. Quieter than the section dividers:
-   a name in sentence case, a count, and on a folded heading the most urgent
-   member's pill. */
-.group-heading {
+/* Sessions under the one that started them (crow#1984): a quiet line below the
+   parent's row with their count, then their rows, indented. On a folded line,
+   the most urgent one's pill. */
+.nested-heading {
   display: flex; align-items: center; gap: 4px;
-  margin: 6px 2px 0; padding: 2px 2px 2px 4px; border-radius: 6px;
-  color: var(--text-secondary); font-size: 12px;
+  margin: 0 2px 0 14px; padding: 0 2px 0 4px; border-radius: 6px;
+  color: var(--text-secondary); font-size: 11.5px;
 }
-.group-heading:hover { background: var(--accent-soft); }
-.group-toggle {
+.nested-heading:hover { background: var(--accent-soft); }
+.nested-toggle {
   flex: 1 1 auto; display: flex; align-items: center; gap: 6px; min-width: 0;
-  background: none; border: 0; padding: 2px 0; margin: 0; cursor: pointer;
+  background: none; border: 0; padding: 3px 0; margin: 0; cursor: pointer;
   color: inherit; font: inherit; text-align: left;
 }
-.group-toggle:hover { color: var(--text-primary); }
-.group-toggle:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
-.group-name { flex: 0 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.group-count {
-  flex: 0 0 auto; font-size: 10px; font-variant-numeric: tabular-nums;
-  border: 1px solid var(--border-subtle); border-radius: 8px; padding: 0 6px;
-}
-.group-heading .sdk-pill { flex: 0 1 auto; min-width: 0; font-size: 10px; }
-.group-more {
-  flex: 0 0 auto; background: none; border: 0; border-radius: 5px; padding: 0 6px;
-  color: var(--text-muted); font-size: 14px; line-height: 18px; cursor: pointer;
-}
-.group-more:hover { color: var(--accent); background: var(--accent-soft); }
-.session-row.in-group { margin-left: 12px; }
+.nested-toggle:hover { color: var(--text-primary); }
+.nested-toggle:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.nested-count { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.nested-heading .sdk-pill { flex: 0 1 auto; min-width: 0; font-size: 10px; }
+.session-row.nested { margin-left: 14px; }
 
 .session-row {
   position: relative;
@@ -240,44 +225,16 @@ body {
   cursor: pointer;
 }
 .row-kebab:hover { color: var(--accent); background: var(--accent-soft); }
-/* Settle (crow#1827): revealed on hover with a precise pointer, where the
-   kebab is hidden; on touch the row menu offers it. */
-.row-settle {
-  position: absolute;
-  right: 5px;
-  bottom: 4px;
-  width: 24px;
-  height: 22px;
-  padding: 0;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  background: var(--bg-card);
-  border: none;
-  border-radius: 6px;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-.row-settle:hover { color: var(--accent); background: var(--accent-soft); }
-@media (hover: hover) and (pointer: fine) {
-  .session-row:hover .row-settle,
-  .row-settle:focus-visible { display: inline-flex; }
-}
-/* The Undo toast after a settle (crow#1827), bottom center for 5 s. */
-.settle-toast {
+/* A short message over the page, bottom center. */
+.app-toast {
   position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 1000;
   display: flex; align-items: center; gap: 12px; max-width: min(420px, calc(100vw - 32px));
   padding: 8px 8px 8px 14px; border-radius: 10px; font-size: 12.5px;
   background: var(--bg-card); color: var(--text-primary);
   border: 1px solid var(--border-strong); box-shadow: var(--shadow-popover);
 }
-.settle-toast-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.settle-toast-undo {
-  flex: 0 0 auto; background: none; border: 1px solid var(--accent); color: var(--accent);
-  border-radius: 6px; padding: 3px 10px; font: inherit; font-weight: 600; cursor: pointer;
-}
-.settle-toast-undo:hover { background: var(--accent-soft); }
-/* Where a new Manager went (crow#1832): the settle toast's look, wrapping. */
+.app-toast-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Where a new Manager went (crow#1832): the toast's look, wrapping. */
 .machine-pick-toast { cursor: pointer; padding-right: 14px; }
 .machine-pick-toast-text { white-space: normal; }
 /* A quick action's news (crow#1979), at the top: at the bottom it would cover
@@ -350,14 +307,6 @@ body.mgr-reordering, body.mgr-reordering * { cursor: grabbing; }
    session carries until it is opened. */
 .snooze-badge { color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
 .snooze-woke-badge { color: var(--accent); background: var(--accent-soft); }
-/* Catch up (crow#1829): a pill-sized button on a work row idle 3 days or
-   more, shown without hover so a touch screen has it too. */
-.row-catch-up {
-  display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 10px;
-  font: inherit; font-size: 10px; font-weight: 600; line-height: 1.4; cursor: pointer;
-  color: var(--accent); background: transparent; border: 1px solid var(--accent);
-}
-.row-catch-up:hover, .row-catch-up:focus-visible { background: var(--accent-soft); }
 .row-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
 .pr-badge {
   display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px; border-radius: 10px;

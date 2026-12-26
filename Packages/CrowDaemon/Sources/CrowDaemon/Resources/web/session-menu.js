@@ -161,87 +161,14 @@ function autonomyMenuItems(s) {
   return items;
 }
 
-// Settle (crow#1827), while the threads.settle trial flag is on: set the
-// session aside as done for now, or bring it back, and keep auto-settle off
-// it. Never for the primary Manager, a job run, or a finished session.
-function settleMenuItems(s) {
-  if (!settleOffered(s)) return [];
-  const items = [s.settled_at
-    ? { label: 'Unsettle', action: () => unsettleSession(s.id) }
-    : { label: 'Settle (done for now)', action: () => settleSession(s) }];
-  const auto = s.auto_settle !== false;
-  items.push({
-    label: auto ? 'Never auto-settle' : 'Allow auto-settle',
-    action: () => sessionAction('set-auto-settle', s.id, { enabled: !auto }),
-  });
-  return items;
-}
-
-// What a settle RPC answered, onto the local row, so the sidebar moves it now
-// rather than on the next poll.
-function applySettleFields(id, res) {
-  const s = sessions.find((x) => x.id === id);
-  if (!s || !res) return;
-  for (const key of ['settled_at', 'unsettled_at', 'auto_settle']) {
-    if (key in res) s[key] = res[key];
-  }
-}
-
-// Settle the session, then offer an Undo for 5 s.
-async function settleSession(s) {
-  let res;
-  try {
-    res = await rpc('settle-session', { session_id: s.id });
-  } catch (e) {
-    alertModal('settle-session failed: ' + (e.message || e));
-    return;
-  }
-  applySettleFields(s.id, res);
-  renderSidebar();
-  showSettleToast(s);
-  refreshSessions();
-}
-
-async function unsettleSession(id) {
-  let res;
-  try {
-    res = await rpc('unsettle-session', { session_id: id });
-  } catch (e) {
-    alertModal('unsettle-session failed: ' + (e.message || e));
-    return;
-  }
-  applySettleFields(id, res);
-  renderSidebar();
-  refreshSessions();
-}
-
-// The Undo toast after a settle (crow#1827): one at a time, gone after
-// SETTLE_UNDO_MS or once Undo is clicked, which unsettles the session.
-const SETTLE_UNDO_MS = 5000;
-let settleToast = null; // { node, timer, id }
-
-function dismissSettleToast() {
-  if (!settleToast) return;
-  clearTimeout(settleToast.timer);
-  settleToast.node.remove();
-  settleToast = null;
-}
-
-function showSettleToast(s) {
-  dismissSettleToast();
-  const node = el('div', 'settle-toast');
-  node.setAttribute('role', 'status');
-  node.appendChild(el('span', 'settle-toast-text', 'Settled ' + s.name));
-  const undo = el('button', 'settle-toast-undo', 'Undo');
-  undo.type = 'button';
-  undo.onclick = (e) => {
-    e.stopPropagation();
-    dismissSettleToast();
-    unsettleSession(s.id);
-  };
-  node.appendChild(undo);
-  document.body.appendChild(node);
-  settleToast = { node, timer: setTimeout(dismissSettleToast, SETTLE_UNDO_MS), id: s.id };
+// Mount `menu` at (x, y), kept on screen, and arm its outside-click close.
+function placeContextMenu(menu, x, y) {
+  document.body.appendChild(menu);
+  const left = Math.min(x || 16, window.innerWidth - menu.offsetWidth - 8);
+  const top = Math.min(y || 80, window.innerHeight - menu.offsetHeight - 8);
+  menu.style.left = Math.max(4, left) + 'px';
+  menu.style.top = Math.max(4, top) + 'px';
+  armContextMenuClose();
 }
 
 function sessionMenuItems(s) {
@@ -259,8 +186,6 @@ function sessionMenuItems(s) {
   if (s.kind !== 'manager') {
     items.push({ label: s.org_goal ? 'Edit org goal…' : 'Set org goal…', action: () => setSessionGoal(s.id, s.org_goal) });
     if (s.org_goal) items.push({ label: 'Clear org goal', action: () => clearSessionGoal(s.id) });
-    // Sidebar groups (crow#1826), while the threads.groups flag is on.
-    if (typeof groupMenuItems === 'function') items.push(...groupMenuItems(s));
     items.push({ sep: true });
   }
   const hasPR = (s.links || []).some((l) => l.type === 'pr');
@@ -276,9 +201,6 @@ function sessionMenuItems(s) {
     if (!s.is_primary_manager) {
       items.push({ label: 'Switch agent…', action: () => openHandoffAgentMenu(s, null) });
     }
-    // An extra Manager can be settled (crow#1827); settleMenuItems leaves
-    // the primary out.
-    items.push(...settleMenuItems(s));
     // Every Manager gets the MCP opt-out (CROW-1562). send_prompt never
     // reaches the primary, but answer_question can, so it needs the switch too.
     items.push(mcpWritesMenuItem(s));
@@ -299,7 +221,6 @@ function sessionMenuItems(s) {
     if (s.status === 'completed' || s.status === 'archived') {
       items.push({ label: s.locked ? 'Unlock' : 'Lock', action: () => sessionAction('set-locked', s.id, { locked: !s.locked }) });
     }
-    items.push(...settleMenuItems(s));
     items.push({ label: 'Switch agent…', action: () => openHandoffAgentMenu(s, null) });
     // A review moves between the terminal and the SDK runtime too (crow#1635).
     const reviewRuntimeItem = typeof runtimeSwitchMenuItem === 'function' ? runtimeSwitchMenuItem(s) : null;
@@ -323,10 +244,6 @@ function sessionMenuItems(s) {
     items.push({ label: 'Add label crow:merge to PR', action: () => sessionAction('add-merge-label', s.id) });
   }
   items.push(...autonomyMenuItems(s));
-  items.push(...settleMenuItems(s));
-  // Catch up (crow#1829), behind the skills.catchUp trial flag: a Manager
-  // checks whether this session's work still matters, without messaging it.
-  if (typeof catchUpMenuItems === 'function') items.push(...catchUpMenuItems(s));
   items.push({ label: s.locked ? 'Unlock' : 'Lock', action: () => sessionAction('set-locked', s.id, { locked: !s.locked }) });
   items.push(mcpWritesMenuItem(s));
   // Mid-session agent switch when credits run out (CROW-627).

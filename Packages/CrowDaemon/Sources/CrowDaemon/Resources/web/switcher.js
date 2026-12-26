@@ -218,21 +218,22 @@ function switcherIncludesSession(s, include) {
 }
 
 function switcherSidebarOrdered(list, include) {
-  const eligible = list.filter((s) => switcherIncludesSession(s, include));
-  const out = [];
-  // Same Manager order as the sidebar: the primary pill, then extra-Manager
-  // rows. Array position does not choose the primary (CROW-1294). A settled
-  // extra Manager comes with the Settled section instead (crow#1827), and a
-  // snoozed one with Snoozed (crow#1828).
-  for (const m of managersInSidebarOrder(eligible)) {
-    if (!isSettledRow(m) && !snoozedInSidebar(m)) out.push(m);
+  // The whole sidebar's order, so a session keeps its place when the switcher
+  // leaves out the parent it is nested under (crow#1984). Managers come first:
+  // the primary pill, then the extra ones, each with its nested sessions.
+  // Array position does not choose the primary (CROW-1294). A snoozed extra
+  // Manager comes with Snoozed instead (crow#1828).
+  const nested = nestedByRoot(list, nestedRoots(list));
+  const order = [];
+  for (const m of managersInSidebarOrder(list)) {
+    if (!snoozedInSidebar(m)) order.push(m.id, ...(nested.get(m.id) || []).map((s) => s.id));
   }
-  for (const g of groupSessions(eligible)) {
-    // Inside a section, the session groups' members come first, group by
-    // group, as the sidebar draws them (crow#1826).
-    for (const row of sectionRowsInGroupOrder(g.rows)) out.push(row);
-  }
-  return out;
+  for (const g of groupSessions(list)) order.push(...g.allIds);
+  // Same-PR duplicates fold among the sessions the switcher lists, so one is
+  // never dropped for a row that isn't listed.
+  const eligible = new Map(list.filter((s) => switcherIncludesSession(s, include)).map((s) => [s.id, s]));
+  for (const id of collapsePRDuplicates([...eligible.values()]).collapsedIds) eligible.delete(id);
+  return order.filter((id) => eligible.has(id)).map((id) => eligible.get(id));
 }
 
 function switcherMruOrdered(list, include) {

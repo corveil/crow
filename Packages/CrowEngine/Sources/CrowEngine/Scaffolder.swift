@@ -335,8 +335,7 @@ public struct Scaffolder {
             .write(toFile: modernizeSkillPath, atomically: true, encoding: .utf8)
 
         // Always overwrite the catch-up skill (crow#1829). It checks whether
-        // an idle work session's work still matters, and the web UI's Catch
-        // up opens a Manager that runs it on one session.
+        // an idle work session's work still matters.
         let catchUpSkillPath = (catchUpSkillsDir as NSString).appendingPathComponent("SKILL.md")
         try Self.renderSkill(Self.bundledCatchUpSkill(), skill: "crow-catch-up", agentKind: managerAgentKind)
             .write(toFile: catchUpSkillPath, atomically: true, encoding: .utf8)
@@ -900,7 +899,7 @@ public struct Scaffolder {
         The full skill was not bundled with this build. Read the session's PR,
         ticket and branch, and what landed on its base since, then report DROP
         or CONTINUE with the evidence. Send nothing into the session, merge
-        nothing, and close, comment on or settle nothing without the
+        nothing, and close, comment on or snooze nothing without the
         operator's yes.
         """
     }

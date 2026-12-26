@@ -8,7 +8,8 @@ import CrowCore
 /// stateless "needs refine" rule derives the answer from the PR on every
 /// poll, so cross-restart state isn't needed. Older `store.json` files may
 /// still carry that key; JSON decoding silently ignores unknown keys, so
-/// existing stores keep loading cleanly without a migration step.
+/// existing stores keep loading cleanly without a migration step. So does
+/// `sessionGroups`, the sidebar groups an earlier Crow stored (crow#1984).
 public struct StoreData: Codable, Sendable {
     public var sessions: [Session]
     public var worktrees: [SessionWorktree]
@@ -58,13 +59,6 @@ public struct StoreData: Codable, Sendable {
     /// `hookStates`. Entries deliberately outlive session deletion and, unlike
     /// `reviewRounds`, are never pruned.
     public var prRoundHistory: [String: PRRoundHistory]?
-    /// The web sidebar's session groups and where each session sits in them
-    /// (crow#1826). Optional for the same backward-compat reason as
-    /// `hookStates`, and decoded leniently inside (`SessionGroupState`), so a
-    /// bad entry drops that entry, never the store. Read and written through
-    /// `SessionGroupRepository`. A deleted session's membership is pruned by
-    /// the next reconcile (`SessionGroupRules.reconcile`).
-    public var sessionGroups: SessionGroupState?
 
     public init(
         sessions: [Session] = [],
@@ -78,8 +72,7 @@ public struct StoreData: Codable, Sendable {
         attentionSnapshots: [String: SessionAttentionSnapshot]? = nil,
         todos: [TodoItem]? = nil,
         reviewRounds: [String: ReviewRoundLedger]? = nil,
-        prRoundHistory: [String: PRRoundHistory]? = nil,
-        sessionGroups: SessionGroupState? = nil
+        prRoundHistory: [String: PRRoundHistory]? = nil
     ) {
         self.sessions = sessions
         self.worktrees = worktrees
@@ -93,7 +86,6 @@ public struct StoreData: Codable, Sendable {
         self.todos = todos
         self.reviewRounds = reviewRounds
         self.prRoundHistory = prRoundHistory
-        self.sessionGroups = sessionGroups
     }
 }
 
@@ -194,7 +186,8 @@ public final class JSONStore: Sendable {
         guard let raw = try? Data(contentsOf: fileURL) else { return false }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        guard let decoded = try? decoder.decode(StoreData.self, from: raw) else { return false }
+        guard var decoded = try? decoder.decode(StoreData.self, from: raw) else { return false }
+        SettledSessionMigration.apply(to: &decoded, raw: raw)
 
         writeLock.lock()
         defer { writeLock.unlock() }
@@ -257,7 +250,12 @@ public final class JSONStore: Sendable {
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             do {
-                self._data = try decoder.decode(StoreData.self, from: data)
+                var decoded = try decoder.decode(StoreData.self, from: data)
+                let snoozed = SettledSessionMigration.apply(to: &decoded, raw: data)
+                if snoozed > 0 {
+                    CrowLog.info("[JSONStore] \(snoozed) settled session(s) are now snoozed with no end time (crow#1984)")
+                }
+                self._data = decoded
             } catch {
                 // Log the error so we know WHY decoding failed — this was silently wiping the store
                 CrowLog.info("[JSONStore] ERROR: Failed to decode store.json: \(error.localizedDescription)")

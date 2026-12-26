@@ -26,8 +26,8 @@ public enum SessionChildren {
     }
 
     /// Every parent's children, oldest first, keyed by the parent's id. The
-    /// primary Manager is no one's parent here, as it is no group's
-    /// (crow#1826): most work starts there, and every session it ever set up
+    /// primary Manager is no one's parent here, nor in the sidebar's
+    /// nesting (crow#1984): most work starts there, and every session it ever set up
     /// would be its child.
     public static func byParent(_ sessions: [Session]) -> [UUID: [Session]] {
         var out: [UUID: [Session]] = [:]
@@ -53,7 +53,7 @@ public enum SessionChildren {
     /// The kind of pill a session's row draws, read from its finished
     /// `list-sessions` row, or nil for none. The web's `sdkStatusPill` order
     /// for an SDK session (approval, question, working, exited, usage_limit,
-    /// failed, waiting_children, completed), and its group heading's order for
+    /// failed, waiting_children, completed), and its folded heading's order for
     /// a terminal one (`groupMemberPill`: exited, approval or question,
     /// usage_limit, working). A terminal Manager never draws one. A plan
     /// waiting for approval is `approval`: `plan` is a label the web chooses

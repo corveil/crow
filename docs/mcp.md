@@ -235,10 +235,8 @@ Once an `auto_merge_stuck` session's blocker is fixed, [`retry_auto_merge`](#ret
 (`sessions:status`) has Crow try the merge again without waiting for a `crowd` restart.
 
 `list_sessions` keeps each row's activity and readiness fields,
-`parent_session_id`: the session that spawned it, or `null` (crow#1820), `settled_at`
-and `auto_settle`: when the operator or auto-settle set the session aside as done for now,
-or `null`, and whether auto-settle may (crow#1827, [Settling sessions](automation.md#settling-sessions-trial)),
-and the snooze fields `snoozed_until`, `snoozed_at`, `snooze_wake_on`, `last_snooze_wake_at`,
+`parent_session_id`: the session that spawned it, or `null` (crow#1820),
+the snooze fields `snoozed_until`, `snoozed_at`, `snooze_wake_on`, `last_snooze_wake_at`,
 `last_snooze_wake_reason` and `snooze_woke` (crow#1828; see
 [Snooze](cli-reference.md#snooze-crow-snooze-session-crow-unsnooze-session)), and
 `review_failure`: why a review ended without a verdict, or `null` (crow#1921), and

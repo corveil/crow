@@ -102,22 +102,6 @@ extension ExperimentSpec {
         scope: .global,
         issue: 1818)
 
-    /// Group sessions in the web sidebar by parent, by epic or by hand, under
-    /// collapsible headings inside each status section (crow#1826). With it
-    /// on, crowd places a session in its parent's group or its ticket's
-    /// epic's group the first time it qualifies, and the sidebar draws the
-    /// headings. Off, the sidebar is as before, and the groups and their
-    /// members are kept for when it is on again. `crow group` works either
-    /// way. Global, like `threads.inbox`: the sidebar is one view of every
-    /// session.
-    public static let threadsGroups = ExperimentSpec(
-        key: "threads.groups",
-        summary: "The sidebar groups sessions by parent, by epic or by hand, under collapsible headings "
-            + "inside each section.",
-        owner: "dhilgaertner",
-        metric: "Sidebar rows on screen with groups collapsed, against open sessions",
-        scope: .global,
-        issue: 1826)
     /// Snooze a session until a time, and wake it early only when it needs
     /// the operator (crow#1828). A snoozed session moves to a folded Snoozed
     /// section of the sidebar, its SDK runner parks as soon as the park
@@ -147,22 +131,6 @@ extension ExperimentSpec {
         scope: .global,
         issue: 1820)
 
-    /// Settle a session as done for now, and settle idle ones automatically
-    /// (crow#1827). With this on, `crow settle-session` and the web row's
-    /// Settle move a session to a collapsed Settled section and park its SDK
-    /// runner, a new turn or request brings it back, and an open session with
-    /// nothing pending settles itself after 7 idle days. Global: the sidebar
-    /// is one view of every session, and auto-settle runs across all of them.
-    public static let threadsSettle = ExperimentSpec(
-        key: "threads.settle",
-        summary: "Settle a session as done for now (a collapsed Settled section, its SDK runner parked) and "
-            + "settle open sessions idle for 7 days on their own; any new turn or request brings one back.",
-        owner: "dhilgaertner",
-        metric: "Rows in the sidebar's Active, In Review and Reviews sections (open, unsettled sessions), "
-            + "before and during the trial",
-        scope: .global,
-        issue: 1827)
-
     /// Let a session start a ticketless child session that owns its next PR
     /// (crow#1823): `crow spawn-child`, MCP `spawn_child`, and crowd's
     /// `spawn-child` RPC. Off, the RPC refuses and names this flag, and
@@ -182,23 +150,6 @@ extension ExperimentSpec {
             + "session holds as its pr link (target 0).",
         scope: .global,
         issue: 1823)
-
-    /// The web UI's Catch up for an idle work session (crow#1829): an item in
-    /// the work-session menu, and a button on a row idle 3 days or more. Both
-    /// open a Manager that runs the bundled `crow-catch-up` skill on the
-    /// session with `--session`, so nothing is sent into the idle session
-    /// itself. The skill is installed, and works by name, either way; during
-    /// the trial its DROP only proposes, and acts on the operator's yes.
-    /// Global: the menu and the rows are one view of every session.
-    public static let skillsCatchUp = ExperimentSpec(
-        key: "skills.catchUp",
-        summary: "Offer Catch up on idle work sessions (the session menu, and a button on rows idle 3 days or more): "
-            + "a Manager checks whether the work still matters and proposes DROP or CONTINUE.",
-        owner: "dhilgaertner",
-        metric: "Share of catch-ups that propose DROP, and wrong drops: a proposed DROP the operator declines or "
-            + "later reverses (target 0)",
-        scope: .global,
-        issue: 1829)
 
     /// Start a coding session from the web sidebar with no ticket and no
     /// Manager turn (crow#1834). With it on, a plain click on the sidebar's
@@ -227,9 +178,7 @@ public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
     public static let all: [ExperimentSpec] = [
         .threadsInbox, .threadsIdlePark, .threadsLineage, .machinesIdentity, .machinesFleet, .sessionAutonomy,
-        .threadsSettle, .threadsGroups, .threadsSnooze, .threadsChildren, .machinesDispatch, .skillsCatchUp,
-        .threadsQuickSpawn,
-        .machinesPicker,
+        .threadsSnooze, .threadsChildren, .machinesDispatch, .threadsQuickSpawn, .machinesPicker,
     ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it

@@ -74,11 +74,6 @@ enum RPCLanePolicy {
         // `set-autonomy send` can't land between a `stop` and its disarm.
         "set-autonomy": .on("session_id"),
         "mark-wip": .on("session_id"),
-        // crow#1827: one MainActor write of the session's settle fields each.
-        // Laned so a row's Settle and its Undo land in the order clicked.
-        "settle-session": .on("session_id"),
-        "unsettle-session": .on("session_id"),
-        "set-auto-settle": .on("session_id"),
         // crow#1828: one MainActor write of the session's snooze fields each.
         // A snooze and an unsnooze of one session apply in the order sent.
         "snooze-session": .on("session_id"),
@@ -340,16 +335,6 @@ enum RPCLanePolicy {
         "todo-ticket": .fixed(.manager),
         "todo-work": .fixed(.manager),
         "todo-talk": .fixed(.manager),
-
-        // MARK: Sidebar session groups (crow#1826)
-        // Each one reads, changes and saves the groups in a single synchronous
-        // MainActor block (`SessionGroupService.change`), so two can't
-        // interleave and none waits on anything; a lane would only queue them.
-        "group-create": .concurrent,
-        "group-rename": .concurrent,
-        "group-delete": .concurrent,
-        "group-add": .concurrent,
-        "group-remove": .concurrent,
 
         // MARK: TUI form-factor recording (CROW-1255)
         "tui-record-start": .on("session_id"),

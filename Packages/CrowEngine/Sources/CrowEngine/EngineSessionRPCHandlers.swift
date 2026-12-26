@@ -222,8 +222,6 @@ func makeEngineSessionHandlers(
                 result.merge(
                     SessionAutonomyJSON.fields(for: s, appState: capturedAppState, config: recConfig),
                     uniquingKeysWith: { _, new in new })
-                // Settled as done for now (crow#1827), as on `list-sessions`.
-                result.merge(SessionSettlement.fields(for: s), uniquingKeysWith: { _, new in new })
                 // Why a review ended without a verdict (crow#1921).
                 result["review_failure"] = s.reviewFailure.map { .string($0) } ?? .null
                 // Crow stopped prompting about its review (crow#1919).

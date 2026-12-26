@@ -21,9 +21,8 @@ const epilogue = `
   coldStart(){ sessions = []; sessionsLoaded = false; sidebarCacheHit = false; lastSidebarSig = null; renderSidebar(); },
   set debug(v){ uiConfig.debugMode = v; },
   set inbox(v){ threadsInboxOn = v; },
-  setGroups(on, list){ applySessionGroups(on, list); },
   foldSection(title, v){ setSectionCollapsed(title, v); },
-  foldGroup(section, id, v){ setGroupCollapsed(section, id, v); },
+  foldNested(id, v){ setNestedCollapsed(id, v); },
   set selecting(v){ selectionMode = v; if (!v) selectedSessionIDs.clear(); },
   select(id){ selectedSessionIDs.add(id); },
   set selectedId(v){ selectedId = v; },
@@ -252,12 +251,11 @@ console.log('crow#1858 the Working shelf (crow#1819):');
 }
 
 console.log('a folded heading over working agents (crow#1858):');
-for (const what of ['section', 'group']) {
+for (const what of ['section', 'parent']) {
   T.inbox = false;
-  T.setGroups(what === 'group', [{ id: 'g', name: 'G', origin: 'manual' }]);
-  let list = fleet().map((s) => Object.assign(s, what === 'group' && s.status === 'active' ? { group_id: 'g' } : {}));
-  const fold = (v) => (what === 'group' ? T.foldGroup('Active', 'g', v) : T.foldSection('Active', v));
-  const head = () => (what === 'group' ? sidebar.querySelector('.group-heading')
+  let list = fleet().map((s) => Object.assign(s, what === 'parent' && s.id !== 't1' ? { parent_session_id: 't1' } : {}));
+  const fold = (v) => (what === 'parent' ? T.foldNested('t1', v) : T.foldSection('Active', v));
+  const head = () => (what === 'parent' ? sidebar.querySelector('.nested-heading')
     : [...sidebar.querySelectorAll('.divider')].find((d) => d.querySelector('.divider-label').textContent === 'Active'));
   const toggle = () => head().querySelector('button');
   const pill = () => head().querySelector('.sdk-pill');
@@ -287,7 +285,6 @@ for (const what of ['section', 'group']) {
     && !pill() && rowIds().includes('w1'));
   fold(false);
 }
-T.setGroups(false, []);
 
 console.log('crow#1858 selection mode:');
 {

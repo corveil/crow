@@ -53,7 +53,6 @@ import Testing
             #expect(row["labels"] == (labels.isEmpty ? nil : .array(labels)))
             let hook = appState.existingHookState(for: session.id)
             #expect(row["last_prompt_at"] == iso(hook?.lastPromptAt, fractional: true))
-            #expect(row["settled_at"] == iso(session.settledAt, fractional: true))
             #expect(row["snoozed_until"] == iso(session.snoozedUntil, fractional: true))
             #expect(row["attention_since"] == hook?.pendingNotification.map { iso($0.timestamp) })
             #expect(row["agent_conversations"]?.arrayValue?.map { $0.objectValue?["started_at"] }

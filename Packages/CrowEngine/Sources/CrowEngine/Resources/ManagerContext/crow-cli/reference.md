@@ -48,9 +48,6 @@ crow retry-auto-merge --session <uuid>          → {"ok":true,"session_id":"...
 crow merge-gate --pr <pr-url>                   → {"pass":false,"reasons":["it isn't approved (review decision none)"],"codes":["not-approved"],"review":{"pass":false,"rule":"approved|merge-without-review|merge-without-review+self-review","approval":"decision|board|unattended","reasons":[...]},"autonomy":"send|stop|null",...}  read-only: may Crow's automation merge this PR now, and if not why. The one merge rule the watcher, Merge PR and the CI queue share
 crow set-autonomy --session <uuid> send|stop|clear → {"ok":true,"session_id":"...","autonomy":"send|stop|null","autonomy_source":"set|workspace|no-ticket","autonomy_set":"send|stop|null","autonomy_enabled":true,"seed":"…","seed_delivery":"sent|held|pending|given","warning":"…"}  the session's merge mode (session.autonomy trial flag); `seed` is its contract, which crowd gives the agent itself (don't paste it). Inside a session it sets that session's own mode only to `stop`
 crow mark-wip --session <uuid>                  → {"ok":true,"session_id":"...","pr":"...","number":N,"title":"WIP: …","made_draft":true,"retitled":true,"changed":true}  full-stop pushback: the PR becomes a draft titled "WIP: …", once (a second run changes nothing)
-crow settle-session --session <uuid>            → {"ok":true,"session_id":"...","settled_at":"...","unsettled_at":null,"auto_settle":true,"already_settled":false}  done for now (threads.settle trial flag; refused while off): leaves Active for the Settled section, its SDK runner is parked. Not a status. Refused for the primary Manager, jobs, completed/archived, or while an approval/question is open
-crow unsettle-session --session <uuid>          → {"ok":true,"session_id":"...","settled_at":null,"unsettled_at":"...","auto_settle":true,"was_settled":true}  bring it back (works with the flag off). Any new turn or approval/question does this on its own
-crow set-auto-settle --session <uuid> on|off    → {"ok":true,"session_id":"...","settled_at":...,"unsettled_at":...,"auto_settle":false,"warning":"…"}  off: auto-settle (open sessions idle 7 days with nothing pending) leaves this session alone
 crow snooze-session --session <uuid> (--until <ISO> | --for 3h | --indefinitely) [--wake-on review,checks,closed]
                                                 → {"ok":true,"session_id":"...","name":"...","indefinitely":false,"snoozed_until":"...","snoozed_at":"...","snooze_wake_on":["review"],...}  hide a session until a time (threads.snooze trial flag); it wakes early for an approval, a question, a failed run, your message or a --wake-on PR event. `--until` with no zone is local time. Refused while an approval waits, and for the primary Manager
 crow unsnooze-session --session <uuid>          → {"ok":true,"session_id":"...","name":"...","was_snoozed":true,...}  end a snooze now (not a wake: no Woke pill)
@@ -787,19 +784,6 @@ crow flag verdict <key> keep|kill [--note "…"] [--by "name"]  → kill turns i
 ```
 
 Each write prints `{"flag": {…}}`, the flag as `list` shows it. An unknown key is refused with the known keys. Dates are ISO 8601 UTC and null while off. `earlier_verdicts` (oldest first, up to 20) are verdicts on trials a restart or `off` replaced; they never change whether the flag is on, and they are still recorded in Corveil. `waiting` is true past expiry with no verdict, or within 2 days of expiry; the control room lists those as waiting on a person and runs `/crow-record-decisions` (`crow-flags` surface) to copy each verdict into Corveil. See `docs/trial-flags.md`.
-
-## Sidebar Session Groups
-
-The web sidebar groups sessions under collapsible headings inside each status section (crow#1826), while the `threads.groups` trial flag is on. A session is in at most one group; Managers are never grouped. With the flag on, crowd places each session once, the first time it qualifies: a session with a recorded parent joins its parent's group (made and named after the parent; a work parent joins too, a Manager parent doesn't, the primary Manager doesn't count), else a session whose ticket has an epic joins that epic's group. A session removed from a group, or whose group was deleted, stays out. `list-sessions` rows carry `group_id`, and the reply carries `groups` (`id`, `name`, `origin`).
-
-```
-crow group list                                 → {"enabled": bool, "groups":[{id, name, origin: parent|epic|manual, parent_session_id, epic_key, created_at, member_ids}]}
-crow group create --name "<name>"               → {"group": {…}}  an empty manual group
-crow group rename --group <id> "<name>"         → {"group": {…}}  keeps its origin
-crow group delete --group <id>                  → {"deleted": true, "group_id", "ungrouped": [ids]}  its sessions stay out of groups
-crow group add --group <id> --session <uuid>…   → {"group": {…}}  moves sessions in another group; all or nothing
-crow group remove --session <uuid>…             → {"session_ids", "removed": [ids that were in a group]}  they stay out
-```
 
 ## Web UI Diagnostics
 

@@ -94,13 +94,6 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow get-scorecard`](#crow-get-scorecard) | Print the efficiency scorecard as JSON |
 | [`crow get-session`](#crow-get-session) | Get session details |
 | [`crow get-state`](#crow-get-state) | Print the daemon's full render-state snapshot as JSON |
-| [`crow group`](#crow-group) | Group sessions in the sidebar: list, create, rename, delete, add, remove |
-| [`crow group add`](#crow-group-add) | Put sessions in a group, moving any that are in another |
-| [`crow group create`](#crow-group-create) | Make an empty group (crow group add puts sessions in it) |
-| [`crow group delete`](#crow-group-delete) | Delete a group; its sessions are ungrouped and stay out of groups |
-| [`crow group list`](#crow-group-list) | List every group with its members |
-| [`crow group remove`](#crow-group-remove) | Take sessions out of their groups; they stay out |
-| [`crow group rename`](#crow-group-rename) | Rename a group |
 | [`crow handoff-agent`](#crow-handoff-agent) | Switch a session to a different coding agent (e.g. when credits run out) |
 | [`crow hook-event`](#crow-hook-event) | Forward an agent hook event to the app (reads JSON from stdin) |
 | [`crow interrupt`](#crow-interrupt) | Stop an SDK session's running turn |
@@ -206,7 +199,6 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow select-session`](#crow-select-session) | Switch to a session |
 | [`crow send`](#crow-send) | Send text to a session's agent, or to a terminal |
 | [`crow set-agent-options`](#crow-set-agent-options) | Change an SDK session's model, effort or permission mode |
-| [`crow set-auto-settle`](#crow-set-auto-settle) | Let auto-settle act on a session (on), or keep it off it (off) |
 | [`crow set-autonomy`](#crow-set-autonomy) | Set a session's merge mode: full-send, full-stop, or clear |
 | [`crow set-goal`](#crow-set-goal) | Set or clear the org-goal tag on a session |
 | [`crow set-locked`](#crow-set-locked) | Lock/unlock a session to protect it from auto-cleanup |
@@ -216,7 +208,6 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow set-session-active`](#crow-set-session-active) | Return a session to active |
 | [`crow set-status`](#crow-set-status) | Set session status |
 | [`crow set-ticket`](#crow-set-ticket) | Set ticket metadata |
-| [`crow settle-session`](#crow-settle-session) | Settle a session as done for now: it leaves Active for Settled, and its SDK runner is parked |
 | [`crow setup`](#crow-setup) | First-time setup for Crow |
 | [`crow skin`](#crow-skin) | List, make, install and remove web UI skins |
 | [`crow skin add`](#crow-skin-add) | Validate a skin file and install it as a custom skin |
@@ -270,7 +261,6 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow ui`](#crow-ui) | View or change UI display preferences |
 | [`crow ui get`](#crow-ui-get) | Show the current UI display preferences |
 | [`crow ui set`](#crow-ui-set) | Change UI display preferences |
-| [`crow unsettle-session`](#crow-unsettle-session) | Bring a settled session back to its section |
 | [`crow unsnooze-session`](#crow-unsnooze-session) | End a session's snooze now |
 | [`crow version`](#crow-version) | Show the local build and check for upstream updates |
 | [`crow version check`](#crow-version-check) | Compare this build against corveil/crow main |
@@ -1753,112 +1743,6 @@ crow get-state
 ```
 
 Sessions, terminals, worktrees, links, PR status, review requests, assigned issues, and config (credentials stripped). This is the whole snapshot in one call and it is large — prefer list-sessions / get-session / list-links when you want one slice.
-
----
-
-## `crow group`
-
-Group sessions in the sidebar: list, create, rename, delete, add, remove.
-
-```
-crow group <list|create|rename|delete|add|remove>
-```
-
-A session is in at most one group. While the threads.groups trial flag is on, crowd also places sessions itself, once each, the first time one qualifies: a session whose parent session is recorded joins its parent's group (made and named after the parent if needed; a work parent joins it too, a Manager parent doesn't, and the primary Manager doesn't count as a parent), and a session whose ticket has an epic joins that epic's group. A session you move out of a group stays out. Managers are never grouped. The verbs work with the flag off too; the sidebar draws the groups only while it is on. list-sessions rows carry group_id.
-
-Subcommands: [`list`](#crow-group-list), [`create`](#crow-group-create), [`rename`](#crow-group-rename), [`delete`](#crow-group-delete), [`add`](#crow-group-add), [`remove`](#crow-group-remove).
-
----
-
-## `crow group add`
-
-Put sessions in a group, moving any that are in another.
-
-```
-crow group add --group <group> [--session <session> ...]
-```
-
-A session is in at most one group, so adding one that is in another group moves it. All or nothing: an unknown session, or a Manager, refuses the whole change.
-
-| Flag | Value | Required | Description |
-| --- | --- | --- | --- |
-| `--group` | `<group>` | yes | The group's id (crow group list) |
-| `--session` | `<session>` _(repeatable)_ | no | Session UUIDs (--session A B or --session A --session B) |
-
----
-
-## `crow group create`
-
-Make an empty group (crow group add puts sessions in it).
-
-```
-crow group create --name <name>
-```
-
-| Flag | Value | Required | Description |
-| --- | --- | --- | --- |
-| `--name` | `<name>` | yes | The group's name (1 to 120 characters) |
-
----
-
-## `crow group delete`
-
-Delete a group; its sessions are ungrouped and stay out of groups.
-
-```
-crow group delete --group <group>
-```
-
-The sessions themselves are untouched. Each is out of every group, as if moved out by hand, so crowd won't place it again. ungrouped lists them.
-
-| Flag | Value | Required | Description |
-| --- | --- | --- | --- |
-| `--group` | `<group>` | yes | The group's id (crow group list) |
-
----
-
-## `crow group list`
-
-List every group with its members.
-
-```
-crow group list
-```
-
-Each group has id, name, origin (parent, epic or manual), parent_session_id (parent groups), epic_key (epic groups), created_at and member_ids. enabled says whether the threads.groups trial flag is on: whether crowd places sessions and the sidebar draws the groups.
-
----
-
-## `crow group remove`
-
-Take sessions out of their groups; they stay out.
-
-```
-crow group remove [--session <session> ...]
-```
-
-crowd won't place a removed session in a group again; only crow group add (or the sidebar) puts it back. removed lists the sessions that were in a group.
-
-| Flag | Value | Required | Description |
-| --- | --- | --- | --- |
-| `--session` | `<session>` _(repeatable)_ | no | Session UUIDs (--session A B or --session A --session B) |
-
----
-
-## `crow group rename`
-
-Rename a group.
-
-```
-crow group rename --group <group> <name>
-```
-
-Any group can be renamed. It keeps its origin, so a renamed epic group is still the one that epic's sessions join.
-
-| Flag | Value | Required | Description |
-| --- | --- | --- | --- |
-| `--group` | `<group>` | yes | The group's id (crow group list) |
-| _(positional)_ | `<name>` | yes | The new name (1 to 120 characters) |
 
 ---
 
@@ -3570,25 +3454,6 @@ The session keeps the change, so every later start, restart or recovery of its r
 
 ---
 
-## `crow set-auto-settle`
-
-Let auto-settle act on a session (on), or keep it off it (off).
-
-```
-crow set-auto-settle --session <session> <on|off>
-```
-
-With the threads.settle trial flag on, an active, paused or in-review session settles itself once it has been idle for 7 days, counted from the latest of its creation, its last prompt, its latest run's end and its last unsettle. Never while an approval or question is open, a turn or background task runs, Crow holds a prompt for it, or its PR is open (crow#1827). off keeps auto-settle off this session; settling it by hand still works. Stored with the flag off too, with a warning.
-
-Prints {ok, session_id, settled_at, unsettled_at, auto_settle}.
-
-| Flag | Value | Required | Description |
-| --- | --- | --- | --- |
-| `--session` | `<session>` | yes | Session UUID |
-| _(positional)_ | `<on\|off>` | yes | Whether auto-settle may settle the session |
-
----
-
 ## `crow set-autonomy`
 
 Set a session's merge mode: full-send, full-stop, or clear.
@@ -3746,28 +3611,6 @@ crow set-ticket --session <session> [--url <url>] [--title <title>] [--number <n
 | `--title` | `<title>` | no | Ticket title |
 | `--number` | `<number>` | no | Ticket number |
 | `--priority` | `<priority>` | no | Ticket priority: highest, high, medium, low, or lowest |
-
----
-
-## `crow settle-session`
-
-Settle a session as done for now: it leaves Active for Settled, and its SDK runner is parked.
-
-```
-crow settle-session --session <session>
-```
-
-Behind the threads.settle trial flag (crow#1827), and refused while it is off. Settled is not a status: the session stays active, paused or in review, and keeps its worktree, branch, terminals and links. In the web sidebar it leaves Active, In Review or Reviews for the collapsed Settled section, and an SDK session's runner is parked as soon as no turn, request, background task, armed wakeup, queued message or Crow prompt holds it.
-
-Any new turn (your message, MCP send_prompt, a Crow prompt such as a failed check), a new approval or question, or crow unsettle-session brings it back, and sets unsettled_at.
-
-Refused for the primary Manager, a job run, a completed or archived session, and one waiting on an approval or question (answer it first). Settling a settled session changes nothing (already_settled: true).
-
-Prints {ok, session_id, settled_at, unsettled_at, auto_settle, already_settled}.
-
-| Flag | Value | Required | Description |
-| --- | --- | --- | --- |
-| `--session` | `<session>` | yes | Session UUID |
 
 ---
 
@@ -4623,24 +4466,6 @@ Only the flags you pass change; at least one is required. Connected browsers pic
 | `--switcher-include` | `<switcher-include>` _(repeatable)_ | no | Include filter as key=value (managers, jobs, reviews, active, paused, in_review, completed, archived) |
 | `--chat-view` | `<chat-view>` | no | Show the experimental web Chat view toggle in session headers (true or false; default false) |
 | `--debug-mode` | `<debug-mode>` | no | Debug mode: diagnostic features such as the sidebar recording indicator (true or false; default false) |
-
----
-
-## `crow unsettle-session`
-
-Bring a settled session back to its section.
-
-```
-crow unsettle-session --session <session>
-```
-
-Clears settled_at and sets unsettled_at (crow#1827). Auto-settle counts the session's 7 idle days from then. Works with the threads.settle flag off, so a session settled during a trial can always come back. A session that isn't settled is left as it is (was_settled: false).
-
-Prints {ok, session_id, settled_at, unsettled_at, auto_settle, was_settled}.
-
-| Flag | Value | Required | Description |
-| --- | --- | --- | --- |
-| `--session` | `<session>` | yes | Session UUID |
 
 ---
 

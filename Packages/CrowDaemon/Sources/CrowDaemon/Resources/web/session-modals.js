@@ -90,9 +90,9 @@ function dismissNoticeToast() {
 
 function showNoticeToast(text) {
   dismissNoticeToast();
-  const node = el('div', 'settle-toast notice-toast');
+  const node = el('div', 'app-toast notice-toast');
   node.setAttribute('role', 'status');
-  node.appendChild(el('span', 'settle-toast-text notice-toast-text', text));
+  node.appendChild(el('span', 'app-toast-text notice-toast-text', text));
   node.title = 'Dismiss';
   node.onclick = dismissNoticeToast;
   document.body.appendChild(node);
