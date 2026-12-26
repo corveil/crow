@@ -208,4 +208,72 @@ struct MergeBaseTests {
         #expect(sha("HEAD", in: work) == localHead)
         #expect(isClean(work))
     }
+
+    // MARK: - rebaseOntoBase on a branch the base was merged into (#1967)
+
+    /// Main and `feature` change the same line, and an agent merges main in,
+    /// resolves it and pushes. `git rebase` would drop that merge.
+    private func resolveConflictByMerging(_ work: String) {
+        write((work as NSString).appendingPathComponent("shared.txt"), "feature line\n")
+        git(["commit", "-am", "feature changes the shared line"], in: work)
+        advanceMain(work, file: "shared.txt", contents: "main line\n")
+        #expect(git(["merge", "origin/main"], in: work).code != 0)
+        write((work as NSString).appendingPathComponent("shared.txt"), "both lines\n")
+        git(["commit", "-am", "Merge main, keeping both"], in: work)
+        git(["push", "origin", "feature"], in: work)
+    }
+
+    @Test func aResolvedConflictStaysResolvedWhenTheBaseMovesOn() async throws {
+        try #require(gitAvailable())
+        guard let (root, remote, work) = makeRepo() else { Issue.record("setup failed"); return }
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        resolveConflictByMerging(work)
+        let resolved = sha("feature", in: work)
+        advanceMain(work, file: "other.txt", contents: "other\n")
+        #expect(git(["rebase", "origin/main"], in: work).code != 0, "a plain rebase conflicts again")
+        git(["rebase", "--abort"], in: work)
+
+        let outcome = await GitManager().rebaseOntoBase(
+            worktreePath: work, branch: "feature", baseBranch: "main")
+        #expect(outcome == .mergedAndPushed)
+        #expect(sha("feature^1", in: remote) == resolved)
+        #expect(git(["show", "feature:shared.txt"], in: remote).out == "both lines\n")
+        #expect(git(["show", "feature:other.txt"], in: remote).out == "other\n")
+        #expect(isClean(work))
+    }
+
+    @Test func aNewConflictAfterAMergeIsHandedOffWithTheMergeIntact() async throws {
+        try #require(gitAvailable())
+        guard let (root, remote, work) = makeRepo() else { Issue.record("setup failed"); return }
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        resolveConflictByMerging(work)
+        let resolved = sha("feature", in: work)
+        advanceMain(work, file: "shared.txt", contents: "main changes it again\n")
+
+        let outcome = await GitManager().rebaseOntoBase(
+            worktreePath: work, branch: "feature", baseBranch: "main")
+        #expect(outcome == .conflicts)
+        #expect(sha("HEAD", in: work) == resolved)
+        #expect(sha("feature", in: remote) == resolved)
+        #expect(isClean(work))
+    }
+
+    /// A merge of some other branch isn't an update from the base.
+    @Test func aMergeOfAnotherBranchStillRebases() async throws {
+        try #require(gitAvailable())
+        guard let (root, _, work) = makeRepo() else { Issue.record("setup failed"); return }
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        git(["switch", "-c", "side"], in: work)
+        write((work as NSString).appendingPathComponent("side.txt"), "side\n")
+        git(["add", "."], in: work)
+        git(["commit", "-m", "side work"], in: work)
+        git(["switch", "feature"], in: work)
+        git(["merge", "--no-ff", "--no-edit", "side"], in: work)
+        git(["push", "origin", "feature"], in: work)
+        advanceMain(work, file: "other.txt", contents: "other\n")
+
+        let outcome = await GitManager().rebaseOntoBase(
+            worktreePath: work, branch: "feature", baseBranch: "main")
+        #expect(outcome == .rebasedAndPushed)
+    }
 }

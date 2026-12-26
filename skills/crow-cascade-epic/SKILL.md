@@ -50,7 +50,7 @@ This skill activates when:
 | `--wave <n>` | resume point | Start at wave `n`, treating waves `< n` as done (persisted as `start_wave`). |
 | `--dry-run` | off | Plan only: print the wave map and stop. No sessions, comments, or watcher. |
 | `--explore` | off | Create **exploration** sessions for one wave instead of work sessions (see **Explore mode**). |
-| `--no-comment` | off | Don't post the cascade contract as a comment on each ticket. |
+| `--no-comment` | off | Don't post the cascade contract as a comment on each ticket. A `Part of #N` PR then counts only while its session exists. |
 
 Re-running `/crow-cascade-epic <epic-url>` on an epic already in flight **resumes** it — see **Idempotency and resume**.
 
@@ -193,14 +193,14 @@ bash ${CLAUDE_SKILL_DIR}/cascade.sh status --plan-file {devRoot}/.claude/cascade
 
 `status` reads GitHub and Crow — nothing in the plan file is trusted for progress. If it can't read Crow's session list, it returns an error instead of guessing, so a ticket already in flight is never offered for launch again. Otherwise it returns:
 
-- `tickets[]` — each with `state` (below), `satisfied`, `blocked`, `prs`, `session` (the work session whose `ticket_url` matches, with its merge mode as `autonomy` when one is in force), `explore_session`, and `drift` (contract violations on its open PR).
+- `tickets[]` — each with `state` (below), `satisfied`, `blocked`, `prs`, `session` (the work session whose `ticket_url` matches, with its merge mode as `autonomy` when one is in force), `explore_session`, `drift` (contract violations on its open PR), and `notes` (work an open ticket may still need: a merged PR that doesn't close it, or a `Part of` PR that doesn't count).
 - `waves[]` — `{wave, total, satisfied, complete, skipped, blocked}`.
 - `current_wave` — the lowest wave that isn't complete, or `null` once `complete` is `true`.
 - `to_launch` — the tickets of `current_wave` with nothing in flight: no Crow session and no open PR. **This is the list Phase 5 launches.**
 
 | `state` | Meaning | Satisfies the gate? |
 |---|---|---|
-| `merged` | The ticket's PR merged: one that closes it, one registered on any of its work sessions, or one that says `Part of #N` on its own line and closes no other ticket (this last one not for an external ticket). A second PR still open is reported as drift. | yes |
+| `merged` | The ticket's PR merged: one that closes it, one registered on any of its work sessions, or one that says `Part of #N` on its own line and closes no other ticket (this last one only if it was opened after the cascade's comment on the ticket, and never for an external ticket). A second PR still open is reported as drift. | yes |
 | `closed` | A human closed the ticket as completed, and no PR is still open | yes |
 | `in_review` / `draft` | An open PR | no |
 | `pr_closed` | Only closed-unmerged PRs. The ticket returns to `to_launch` only once it has **no** work session left — a leftover session, even a completed one, holds it (see **Idempotency and resume**). To restart it, reopen that session, or delete it and re-run. | no |
@@ -211,6 +211,7 @@ bash ${CLAUDE_SKILL_DIR}/cascade.sh status --plan-file {devRoot}/.claude/cascade
 **Print the wave map** (see **Report**), then run these checks and include what they find:
 
 - Any `drift` → handle per **Contract drift**.
+- Any `notes` → tell the operator. **If a ticket in `to_launch` has a note, ask before you launch it**: a PR may already have done part of its work, or all of it. When you do launch it, name that PR in the coder's prompt.
 - Any `blocked` ticket → it stalls its wave for good. Ask the operator: reopen it, or drop it (remove its edges and re-plan).
 - **Auto-pickup would jump the gate:** if `crow automation get` shows `auto_create_watcher_enabled: true` and a ticket in a later wave carries `crow:auto`, Crow will start it now, ignoring its dependencies. Recommend removing the label (`gh issue edit {url} --remove-label crow:auto`), and do it only with the operator's OK.
 
@@ -265,7 +266,7 @@ It polls every 2 minutes, prints a line whenever a ticket's state or drift chang
 | `3` | `WAVE n BLOCKED — needs the operator: …` | Stop and ask about the blocked tickets (see Phase 4). |
 | `2` | A JSON error, or `WAVE n status unavailable 5 times in a row — …` | Report it. The watcher couldn't read the wave (it rides out up to four failed polls in a row), so it released nothing — see **Error Handling**. |
 
-A wave whose change lands as a GitLab MR never completes on its own — advance it by hand, per **Limitations**. Act on any `⚠ contract:` line in the stream per **Contract drift**. Arm **one** watcher per epic — if one you started for this plan file is still running, don't start another.
+A wave whose change lands as a GitLab MR never completes on its own — advance it by hand, per **Limitations**. Act on any `⚠ contract:` line in the stream per **Contract drift**, and pass any `⚠ still open:` line on to the operator. Arm **one** watcher per epic — if one you started for this plan file is still running, don't start another.
 
 Without background re-invocation (Cursor, Codex, and other Manager harnesses), skip the watcher. Tell the operator to re-run `/crow-cascade-epic {epic_url}` after a wave merges; it picks up exactly where the cascade stands.
 

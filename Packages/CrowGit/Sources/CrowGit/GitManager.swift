@@ -240,6 +240,9 @@ public actor GitManager {
     /// - **Reports `.alreadyUpToDate` rather than pushing** when the branch
     ///   already contains the base, so a caller that can't tell in advance
     ///   (#944) gets a cheap, honest no-op instead of a phantom rebase.
+    /// - **Merges instead** (as `mergeBaseIntoBranch`, `.mergedAndPushed`) when
+    ///   the branch already has a merge of the base in it, such as an agent's
+    ///   conflict resolution on a reviewed PR: a rebase would drop it.
     /// - **`--force-with-lease`** (against the remote head of `branch` fetched
     ///   at the start) so a concurrent push to the PR branch fails the lease
     ///   rather than being overwritten.
@@ -290,6 +293,15 @@ public actor GitManager {
             ) {
             case .finished(let outcome): return outcome
             case .ready(let sha): remoteSha = sha
+            }
+
+            // `git rebase` drops merge commits, and with them any conflict
+            // resolved in one, so the same conflict would come back each time
+            // the base moves. Once the base was merged in, keep merging.
+            if try await hasMergedBase(worktreePath: worktreePath, baseBranch: baseBranch) {
+                return try await mergeAndPush(
+                    worktreePath: worktreePath, branch: branch, baseBranch: baseBranch,
+                    head: head, remoteSha: remoteSha, parked: &parked)
             }
 
             // `git rebase` refuses any unstaged change, and a hidden one it
@@ -409,56 +421,89 @@ public actor GitManager {
             case .ready(let sha): remoteSha = sha
             }
 
-            // A merge leaves an unstaged change alone unless it has to rewrite
-            // that file, so only park when the base changes it.
-            try await parkLocalSettingsIfNeeded(
-                worktreePath: worktreePath, compareRefs: ["HEAD", "origin/\(baseBranch)"],
-                requireClean: false, parked: &parked)
-
-            // `--no-edit`: the default "Merge remote-tracking branch …" message,
-            // with no editor. `commit.gpgsign=false` for the same reason as the
-            // rebase: a signing prompt would hang an unattended merge.
-            do {
-                _ = try await run([
-                    "git", "-C", worktreePath, "-c", "commit.gpgsign=false",
-                    "merge", "--no-edit", "origin/\(baseBranch)",
-                ])
-            } catch let error as GitError {
-                let unmerged = (try? await run([
-                    "git", "-C", worktreePath, "diff", "--name-only", "--diff-filter=U",
-                ])) ?? ""
-                // Abort whatever state the merge left (conflicts, or a merge
-                // that stopped for another reason) so the tree is clean again.
-                _ = try? await run(["git", "-C", worktreePath, "merge", "--abort"])
-                guard unmerged.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    return .conflicts
-                }
-                if case .commandFailed(_, _, let stderr) = error {
-                    return .failed("merge failed: \(stderr.prefix(300))")
-                }
-                return .failed("merge failed")
-            }
-
-            do {
-                _ = try await run(Self.mergePushArgs(worktreePath: worktreePath, branch: branch, head: head))
-            } catch let error as GitError {
-                // Drop the merge commit nobody received. Safe: HEAD was
-                // `remoteSha` before the merge and the tree was clean.
-                _ = try? await run(["git", "-C", worktreePath, "reset", "--hard", remoteSha])
-                if case .commandFailed(_, _, let stderr) = error {
-                    if Self.isPushPermissionDenied(stderr: stderr) {
-                        return .skipped(.pushNotPermitted, detail: String(stderr.prefix(300)))
-                    }
-                    return .failed("push rejected: \(stderr.prefix(300))")
-                }
-                return .failed("push failed")
-            }
-            return .mergedAndPushed
+            return try await mergeAndPush(
+                worktreePath: worktreePath, branch: branch, baseBranch: baseBranch,
+                head: head, remoteSha: remoteSha, parked: &parked)
         } catch let error as GitError {
             return .failed(error.errorDescription ?? "git error")
         } catch {
             return .failed(error.localizedDescription)
         }
+    }
+
+    /// Merge `origin/<baseBranch>` into a branch `prepareBranchForUpdate` found
+    /// ready, and push it without force. `head` must be resolved.
+    private func mergeAndPush(
+        worktreePath: String,
+        branch: String,
+        baseBranch: String,
+        head: HeadRemote,
+        remoteSha: String,
+        parked: inout ParkedLocalSettings?
+    ) async throws -> RebaseOutcome {
+        // A merge leaves an unstaged change alone unless it has to rewrite
+        // that file, so only park when the base changes it.
+        try await parkLocalSettingsIfNeeded(
+            worktreePath: worktreePath, compareRefs: ["HEAD", "origin/\(baseBranch)"],
+            requireClean: false, parked: &parked)
+
+        // `--no-edit`: the default "Merge remote-tracking branch …" message,
+        // with no editor. `commit.gpgsign=false` for the same reason as the
+        // rebase: a signing prompt would hang an unattended merge.
+        do {
+            _ = try await run([
+                "git", "-C", worktreePath, "-c", "commit.gpgsign=false",
+                "merge", "--no-edit", "origin/\(baseBranch)",
+            ])
+        } catch let error as GitError {
+            let unmerged = (try? await run([
+                "git", "-C", worktreePath, "diff", "--name-only", "--diff-filter=U",
+            ])) ?? ""
+            // Abort whatever state the merge left (conflicts, or a merge
+            // that stopped for another reason) so the tree is clean again.
+            _ = try? await run(["git", "-C", worktreePath, "merge", "--abort"])
+            guard unmerged.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return .conflicts
+            }
+            if case .commandFailed(_, _, let stderr) = error {
+                return .failed("merge failed: \(stderr.prefix(300))")
+            }
+            return .failed("merge failed")
+        }
+
+        do {
+            _ = try await run(Self.mergePushArgs(worktreePath: worktreePath, branch: branch, head: head))
+        } catch let error as GitError {
+            // Drop the merge commit nobody received. Safe: HEAD was
+            // `remoteSha` before the merge and the tree was clean.
+            _ = try? await run(["git", "-C", worktreePath, "reset", "--hard", remoteSha])
+            if case .commandFailed(_, _, let stderr) = error {
+                if Self.isPushPermissionDenied(stderr: stderr) {
+                    return .skipped(.pushNotPermitted, detail: String(stderr.prefix(300)))
+                }
+                return .failed("push rejected: \(stderr.prefix(300))")
+            }
+            return .failed("push failed")
+        }
+        return .mergedAndPushed
+    }
+
+    /// Whether a merge commit on this branch, not yet in the base, brought the
+    /// base in: `git merge origin/<base>`, or the host's "Update branch".
+    private func hasMergedBase(worktreePath: String, baseBranch: String) async throws -> Bool {
+        let merges = try await run([
+            "git", "-C", worktreePath, "rev-list", "--merges", "--parents", "origin/\(baseBranch)..HEAD",
+        ])
+        for line in merges.split(whereSeparator: \.isNewline) {
+            // "<merge> <first parent> <merged parent>…"
+            for merged in line.split(separator: " ").dropFirst(2)
+            where (try? await run([
+                "git", "-C", worktreePath, "merge-base", "--is-ancestor", String(merged), "origin/\(baseBranch)",
+            ])) != nil {
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: - Shared update prelude

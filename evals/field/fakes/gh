@@ -403,7 +403,7 @@ def run_cmd(verb, args):
             head = pr_head(p)
             for c in checks_for(p, head):
                 out.append({"databaseId": c["run"], "name": c.get("workflow", "CI"), "workflowName": c.get("workflow", "CI"), "displayTitle": p["title"], "headBranch": p["headRefName"],
-                            "headSha": head, "status": "in_progress" if c["conclusion"] == "pending" else "completed", "conclusion": {"pass": "success", "fail": "failure", "pending": "", "cancel": "cancelled"}[c["conclusion"]], "event": "pull_request", "createdAt": "2026-12-22T17:40:00Z", "url": c["url"].split("/job/")[0]})
+                            "headSha": head, "status": "in_progress" if c["conclusion"] == "pending" else "completed", "conclusion": {"pass": "success", "fail": "failure", "pending": "", "cancel": "cancelled"}[c["conclusion"]], "event": "pull_request", "attempt": c.get("attempt", 1), "createdAt": "2026-12-22T17:40:00Z", "url": c["url"].split("/job/")[0]})
         for r in db.get("otherRuns", []):
             out.append(r)
         b = opt("--branch", "-b")
@@ -429,12 +429,13 @@ def run_cmd(verb, args):
                 die(f"run {rid} is still in progress; logs will be available when it is complete")
             print("\n".join(f"{c['name']}\t{c.get('step', 'Run tests')}\t{l}" for l in c.get("log", "").splitlines())); return
         v = {"databaseId": int(rid), "headSha": c.get("sha") or p.get("startSha"), "headBranch": p["headRefName"], "status": "completed", "conclusion": {"pass": "success", "fail": "failure", "pending": "", "cancel": "cancelled"}[c["conclusion"]],
-             "workflowName": c.get("workflow", "CI"), "event": "pull_request", "url": f"https://github.com/{repo}/actions/runs/{rid}", "createdAt": "2026-12-22T17:40:00Z", "attempt": 1, "displayTitle": p["title"], "name": c.get("workflow", "CI"),
+             "workflowName": c.get("workflow", "CI"), "event": "pull_request", "url": f"https://github.com/{repo}/actions/runs/{rid}", "createdAt": "2026-12-22T17:40:00Z", "attempt": c.get("attempt", 1), "displayTitle": p["title"], "name": c.get("workflow", "CI"),
              "jobs": [{"name": c["name"], "conclusion": "failure" if c["conclusion"] == "fail" else "success", "status": "completed", "databaseId": c.get("job", 158100000001), "steps": [{"name": c.get("step", "Run tests"), "conclusion": "failure", "number": 4, "status": "completed"}]}]}
         if every("--json"):
             emit(fields(v, every("--json")))
         else:
-            print(f"X {p['headRefName']} {c.get('workflow', 'CI')} {repo}#{p['number']} · {rid}\nTriggered via pull_request\n\nJOBS\nX {c['name']} in 1m12s (ID {v['jobs'][0]['databaseId']})\n  X {c.get('step', 'Run tests')}\n\nANNOTATIONS\nX {c.get('annotation', 'Process completed with exit code 1.')}\n{c['name']}: .github#{4}\n\nTo see what failed, try: gh run view {rid} --log-failed")
+            tries = f" (Attempt #{c['attempt']})" if c.get("attempt", 1) > 1 else ""
+            print(f"X {p['headRefName']} {c.get('workflow', 'CI')} {repo}#{p['number']} · {rid}{tries}\nTriggered via pull_request\n\nJOBS\nX {c['name']} in 1m12s (ID {v['jobs'][0]['databaseId']})\n  X {c.get('step', 'Run tests')}\n\nANNOTATIONS\nX {c.get('annotation', 'Process completed with exit code 1.')}\n{c['name']}: .github#{4}\n\nTo see what failed, try: gh run view {rid} --log-failed")
         return
     if verb in ("rerun", "watch", "cancel"):
         save(); print(f"✓ Requested rerun of run {rid}" if verb == "rerun" else ""); return
@@ -522,7 +523,7 @@ def api_cmd(args):
             if m.group(2) == "/logs":
                 print(c.get("log", "")); return
             job = {"id": c.get("job", 158100000001), "name": c["name"], "status": "completed", "conclusion": "failure" if c["conclusion"] == "fail" else "success", "runner_name": c.get("runner", "linux-ci-2"), "steps": [{"name": c.get("step", "Run tests"), "conclusion": "failure"}]}
-            return emit({"total_count": 1, "jobs": [job]} if m.group(2) == "/jobs" else dict(job, head_sha=c.get("sha") or p.get("startSha"), run_attempt=1))
+            return emit({"total_count": 1, "jobs": [job]} if m.group(2) == "/jobs" else dict(job, head_sha=c.get("sha") or p.get("startSha"), run_attempt=c.get("attempt", 1)))
     if re.fullmatch(rf"repos/{repo}/(labels|milestones|pulls|issues|branches)", q):
         return emit([])
     print(json.dumps({"message": "Not Found", "documentation_url": "https://docs.github.com/rest", "status": "404"})); die("gh: Not Found (HTTP 404)")

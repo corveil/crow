@@ -68,13 +68,13 @@ def build_context(arm, dest):
         have = [p for p in CONTEXT if sh("git", "-C", ROOT, "cat-file", "-e", f"{base}:{p}", check=False).returncode == 0]
         tar = subprocess.run(["git", "-C", str(ROOT), "archive", base, *have], capture_output=True, check=True).stdout
         subprocess.run(["tar", "-x", "-C", str(dest)], input=tar, check=True)
-        if f"{ENGINE}/AgentPrompts" not in have:
-            sys.exit(f"{base} is older than {ENGINE}/AgentPrompts; add +overlays/2026-12-before")
     for o in overlays:
         src = HERE / o
         if not src.is_dir():
             sys.exit(f"no overlay at {src}")
         shutil.copytree(src, dest, dirs_exist_ok=True)
+    if not (dest / ENGINE / "AgentPrompts").is_dir():
+        sys.exit(f"{base} is older than {ENGINE}/AgentPrompts: use {base}+overlays/2026-12-before")
     return dest
 
 

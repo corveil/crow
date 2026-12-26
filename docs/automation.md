@@ -631,7 +631,7 @@ watcher acts:
 | Auto-Workspace Created   | A `crow:auto`-labeled assigned issue triggered `/crow-workspace`, or, with [deterministic dispatch](#deterministic-dispatch-experimental) on, any dispatch created its session (named in the title) or failed (`Workspace setup failed`, naming the fallback Manager when one opened) |
 | Auto-Merge Enabled       | Crow enabled auto-merge on a `crow:merge`-labeled PR                     |
 | Auto-Merge Blocked       | Crow gave up on a `crow:merge` PR (needs attention — a permanent skip latches, so nothing re-announces it) |
-| Branch Rebased           | An auto-rebase succeeded and force-pushed                               |
+| Branch Rebased           | An auto-rebase (or merge) succeeded and pushed                              |
 | Rebase Conflicts         | An auto-rebase hit conflicts (needs attention — deliberately harsher tone) |
 | Rebase Stuck             | An auto-rebase can't proceed — a dirty worktree (Crow's own `.claude/settings.local.json` edits don't count, CROW-1785), or local commits a force-push would destroy (needs attention; fires once per PR + reason) |
 | CI Queue Needs You       | The experimental [CI queue controller](ci-queue-controller.md) needs a decision: a holder lost `ci:full`, a failure got no fix, a session PR has no `crow:merge`, a green PR won't merge, or it stripped a PR you may have labeled by hand. Carries buttons |

@@ -5,7 +5,7 @@ Crow may have hit it in a rebase, which can conflict where a merge doesn't, so G
 Try the rebase on a detached HEAD, which leaves your branch alone: `git checkout --detach && git rebase origin/<target>`, then `git rebase --abort` if it stopped, and `git checkout <branch>`.
 Only if that rebase ran clean and GitLab reports no conflict, report that the conflict is gone, push nothing, and stop.
 Otherwise bring in the target branch.
-With no review on the MR, rebase (`git rebase origin/<target>`).
-Once anyone has reviewed it, merge instead (`git merge origin/<target>`), and push the merge even if it ran clean: a rebase replaces the commits they read, so they can't see what changed since.
+With no review on the MR, and no earlier merge of the target branch in it (`git log --merges origin/<target>..HEAD`), rebase (`git rebase origin/<target>`).
+Otherwise merge (`git merge origin/<target>`), and push the merge even if it ran clean: a rebase replaces the commits a reviewer read, and drops what an earlier merge resolved.
 Resolve the conflicts in the affected files so that both sides' intent survives, and run the relevant tests.
 Push normally after a merge; after a rebase, force-push with `--force-with-lease`.

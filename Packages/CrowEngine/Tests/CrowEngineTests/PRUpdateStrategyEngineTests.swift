@@ -281,10 +281,10 @@ struct PRUpdateStrategyEngineTests {
         #expect(QuickActionPrompts.build(
             action: .fixConflicts, codeBackend: gh, prURL: Self.prURL, prNumber: 1544) == github)
         #expect(github.hasPrefix("Crow detected merge conflicts on PR #1544 (\(Self.prURL)). "))
-        #expect(github.contains("With no reviews on the PR, rebase (`git rebase origin/<base>`)."))
-        #expect(github.contains("Once anyone has reviewed it, merge instead (`git merge origin/<base>`)"))
+        #expect(github.contains("With no reviews on the PR, and no earlier merge of the base branch in it (`git log --merges origin/<base>..HEAD`), rebase (`git rebase origin/<base>`)."))
+        #expect(github.contains("Otherwise merge (`git merge origin/<base>`)"))
         #expect(gitlab.contains("rebase (`git rebase origin/<target>`)."))
-        #expect(gitlab.contains("Once anyone has reviewed it, merge instead (`git merge origin/<target>`)"))
+        #expect(gitlab.contains("Otherwise merge (`git merge origin/<target>`)"))
         for prompt in [github, gitlab] {
             #expect(prompt.contains("Push normally after a merge; after a rebase, force-push with `--force-with-lease`."))
             // Crow's rebase can conflict where the host's test merge doesn't, so
