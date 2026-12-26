@@ -232,6 +232,9 @@ function agentComposerRender() {
   const phase = agentComposerStopPhase(stop, Date.now());
   if (!running && !phase) { state.stop = null; state.forcing = false; }
   agentComposerRenderButtons(state, view, { running, pending, stop, phase, row: s });
+  // Its buttons take more room while a request is open, so the row wraps
+  // (agent-view.css, crow#1979).
+  document.getElementById('agent-composer').classList.toggle('request-open', pending);
   const attach = document.getElementById('agent-attach');
   if (attach) attach.hidden = !agentComposerTakesFiles(view);
   agentComposerRenderStopBanner(state, phase);
@@ -695,14 +698,14 @@ function agentComposerMount(root, form, input, send) {
     file.value = '';
     if (picked.length) agentComposerAddFiles(picked);
   };
-  const attach = el('button', 'agent-tool agent-attach', '+');
+  const attach = el('button', 'agent-composer-btn agent-attach', '+');
   attach.type = 'button';
   attach.id = 'agent-attach';
   attach.title = 'Attach images or files';
   attach.setAttribute('aria-label', 'Attach images or files');
   attach.onclick = () => file.click();
 
-  const options = el('button', 'agent-tool agent-options', '⚙');
+  const options = el('button', 'agent-composer-btn agent-options', '⚙');
   options.type = 'button';
   options.id = 'agent-options';
   options.title = 'Model, effort and permission mode';

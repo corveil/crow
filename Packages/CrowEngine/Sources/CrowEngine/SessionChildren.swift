@@ -74,7 +74,7 @@ public enum SessionChildren {
                 if !exited, let pending = row["pending_request"]?.objectValue {
                     return pending["kind"]?.stringValue == "user_input" ? "question" : "approval"
                 }
-                if !exited && activity == "working" { return "working" }
+                if isWorking(row) { return "working" }
                 if exited { return "exited" }
                 if usageLimited { return "usage_limit" }
                 if isPresent(row["last_error_class"]) && activity == "waiting" { return "failed" }
@@ -92,8 +92,32 @@ public enum SessionChildren {
             return attention == "question" ? "question" : "approval"
         }
         if usageLimited { return "usage_limit" }
-        if activity == "working" { return "working" }
+        if isWorking(row) { return "working" }
         return nil
+    }
+
+    /// Whether a row reads Working: the web's `workingNow`, which its Working
+    /// pill and its Working section share (crow#1979). The agent runs a turn,
+    /// or its background subagents or workflows do, and it waits on nothing.
+    ///
+    /// An SDK session whose turn ended keeps `activity: working` while a
+    /// background command or Monitor runs on (crow#1696). That alone isn't
+    /// working: a dev server never ends, and the reply is there to read. With
+    /// no task left, crowd holds `working` for the turn that reads the last
+    /// one's end, so that is.
+    static func isWorking(_ row: [String: JSONValue]) -> Bool {
+        let state = row["agent_state"]?.stringValue
+        guard row["activity"]?.stringValue == "working",
+              state != AgentReadinessState.exited.rawValue || isPresent(row["parked_at"]),
+              !["attention", "pending_request", "usage_limit", "review_prompt_stop"].contains(where: { isPresent(row[$0]) })
+        else { return false }
+        let turnEnded = state == AgentReadinessState.idle.rawValue || state == AgentReadinessState.usageLimited.rawValue
+        guard row["agent_runtime"]?.stringValue == AgentRuntime.sdk.rawValue, turnEnded else { return true }
+        // A task another live one started (a subagent's command) is that one's.
+        let tasks = (row["background_tasks"]?.arrayValue ?? []).compactMap(\.objectValue)
+        let ids = Set(tasks.compactMap { $0["task_id"]?.stringValue })
+        let own = tasks.filter { task in task["parent_task_id"]?.stringValue.map { !ids.contains($0) } ?? true }
+        return own.isEmpty || own.contains { ["subagent", "workflow"].contains($0["kind"]?.stringValue) }
     }
 
     /// The pill kind for **Waiting on N**.

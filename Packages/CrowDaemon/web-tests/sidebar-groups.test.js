@@ -34,6 +34,7 @@ const epilogue = `
   get groupList(){ return sessionGroupList; },
   select(id){ selectedId = id; },
   groupPill(rows){ return groupPill(rows); },
+  sessionRow(s){ return sessionRow(s); },
   menuLabels(s){ return sessionMenuItems(s).filter((it) => !it.sep).map((it) => it.label); },
   menuItem(s, label){ return sessionMenuItems(s).find((it) => it.label === label); },
   get collapsedKeys(){ return [...groupsCollapsed]; },
@@ -425,6 +426,45 @@ const groupsAt = (list, now) => {
     check('a usage limit too', where(bg([task('a1', 'subagent')], { usage_limit: { since: at(0) } })) === 'Active');
     check('a failed run too', where(bg([task('a1', 'subagent')],
       { activity: 'waiting', last_error_class: 'provider_error' })) === 'Active');
+  }
+
+  console.log('\ncrow#1979 the Working pill and the Working section use one test');
+  {
+    T.inbox = true;
+    const task = (id, kind) => ({ task_id: id, kind, parent_task_id: null });
+    const activities = ['working', 'idle', 'waiting', 'done'];
+    const states = ['working', 'idle', 'waiting_permission', 'usage_limited', 'exited'];
+    const extras = [{}, { usage_limit: { since: at(0) } }, { attention: 'question' }, { unseen_completion: true },
+      { last_error_class: 'provider_error' }, { background_tasks: [task('b', 'shell')] },
+      { background_tasks: [task('m', 'monitor')] }, { background_tasks: [task('a', 'subagent'), task('b', 'shell')] },
+      { pending_request: { id: 'r', kind: 'command', tool_name: 'Bash' } }];
+    const drawn = (s) => { const p = T.sessionRow(s).querySelector('.sdk-pill'); return p ? p.dataset.state : null; };
+    const wrong = [];
+    let working = 0;
+    for (const make of [term, sdk]) {
+      for (const activity of activities) for (const agent_state of states) for (const extra of extras) {
+        const s = make('x', Object.assign({ activity, agent_state }, extra));
+        const inSection = 'Working' in groupsAt([s], T0);
+        if (inSection) working++;
+        if ((drawn(s) === 'working') !== inSection) wrong.push([s.agent_runtime, activity, agent_state, Object.keys(extra)[0]].join('/'));
+      }
+    }
+    check('every state: a row says Working exactly when it is in Working', !wrong.length);
+    if (wrong.length) console.log('    ' + wrong.join('\n    '));
+    check('…and some are', working > 0);
+    const server = T.sessionRow(sdk('dev', { activity: 'working', agent_state: 'idle', background_tasks: [task('b', 'shell')] }));
+    check('a dev server left running: no Working pill, and the badge says it runs',
+      !server.querySelector('.sdk-pill') && server.querySelector('.background-badge').textContent === '1 running');
+    // Held on the shelf, a row keeps its pill. The pill reads the real clock.
+    const now = Date.now();
+    T.track([term('held', WORKING_TERM)], now);
+    const after = term('held', { activity: 'done' });
+    T.track([after], now);
+    check('a terminal row held in Working for the 2 s grace still says Working',
+      'Working' in groupsAt([after], now) && drawn(after) === 'working');
+    check('…and isn\'t tinted as done yet', T.sessionRow(after).style.background !== 'var(--bg-done)');
+    T.track([], now + 9000);
+    check('…and then not', drawn(after) === null && T.sessionRow(after).style.background === 'var(--bg-done)');
   }
 
   console.log('\nthe last subagent ends while a command or Monitor runs on');

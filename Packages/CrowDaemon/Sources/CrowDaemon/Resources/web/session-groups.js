@@ -159,7 +159,7 @@ function terminalMemberPill(s) {
   if (agentExited(s)) return { kind: 'exited', label: 'Agent exited', color: 'var(--red)', title: 'The agent is not running' };
   if (s.attention) return attentionPill(s);
   if (s.usage_limit) return { kind: 'usage_limit', label: usageLimitLabel(s.usage_limit), color: 'var(--red)' };
-  if (s.activity === 'working') return { kind: 'working', label: 'Working', color: 'var(--green)', pulse: true, title: 'Working' };
+  if (readsWorking(s, Date.now())) return { kind: 'working', label: 'Working', color: 'var(--green)', pulse: true, title: 'Working' };
   return null;
 }
 

@@ -280,6 +280,10 @@ body {
 /* Where a new Manager went (crow#1832): the settle toast's look, wrapping. */
 .machine-pick-toast { cursor: pointer; padding-right: 14px; }
 .machine-pick-toast-text { white-space: normal; }
+/* A quick action's news (crow#1979), at the top: at the bottom it would cover
+   the message box. */
+.notice-toast { top: calc(12px + env(safe-area-inset-top)); bottom: auto; width: max-content; cursor: pointer; padding: 10px 14px; }
+.notice-toast-text { white-space: normal; }
 .row-kebab:active { transform: translateY(1px); }
 .session-row:hover { border-color: var(--border-strong); }
 /* Extra-Manager reorder grip (CROW-1294). The handle, not the whole row, so a

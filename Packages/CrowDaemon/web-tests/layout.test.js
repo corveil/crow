@@ -1,0 +1,319 @@
+'use strict';
+const path = require('path');
+const { findChrome, launch } = require('./browser');
+
+// crow#1979: what the session view looks like once it is laid out, in a real
+// Chrome (browser.js), since jsdom has no layout. For a Claude and a Codex
+// session with invented work, at desktop and phone size:
+//   - an opened diff or command pushes the rows after it down, alone and
+//     inside a group, and nothing in the log covers its neighbor;
+//   - the message box stays at least 200 px wide during a question and an
+//     approval at 390 px, and every control stays on the screen;
+//   - Fix Checks says on screen, not in the hidden terminal, that it was sent,
+//     is held, was refused or failed, with the reason.
+//
+// Needs a Chrome. Without one it is skipped, except in CI, where that fails.
+// CROW_WEB_TEST_SHOTS=<dir> also saves a screenshot of each state.
+const SHOTS = process.env.CROW_WEB_TEST_SHOTS || null;
+const DESKTOP = { width: 1280, height: 800 };
+const PHONE = { width: 390, height: 844, touch: true };
+const SESSION = '5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21';
+
+let failed = 0;
+function check(name, ok, detail) {
+  if (ok) console.log('  ok  ' + name);
+  else { failed++; console.log('  FAIL ' + name + (detail ? '\n       ' + detail : '')); }
+}
+
+// ---------------------------------------------------------------------------
+// An invented session: a running turn with edits and commands between replies.
+// ---------------------------------------------------------------------------
+const CAPABILITIES = {
+  claude: require('../../CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/capabilities-claude.json'),
+  codex: require('../../CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/capabilities-codex.json'),
+};
+const TURN = 'turn:demo:1';
+const AT = '2026-12-26T15:00:00.000Z';
+
+function numbered(events) {
+  return events.map(([type, payload], i) => ({ v: 1, session_id: SESSION, session_seq: i + 1, at: AT, type, payload }));
+}
+const item = (id, fields) => ['item.upserted', Object.assign({ item_id: 'item:demo:' + id, turn_id: TURN,
+  status: 'completed', started_at: AT, completed_at: AT }, fields)];
+const reply = (id, text) => item(id, { kind: 'assistant_message', text });
+
+const OLD_LINES = Array.from({ length: 14 }, (_, i) => `  retry(${i}, { delay: ${i * 100} });`);
+const NEW_LINES = OLD_LINES.map((l) => l.replace('delay', 'backoff'));
+const OUTPUT = Array.from({ length: 16 }, (_, i) => `ok   test ${i + 1}: retries after ${i * 100} ms`).join('\n');
+
+function edit(harness, id, file) {
+  const input = harness === 'codex' ? { file_path: '/work/acme-api/' + file, kind: 'update' }
+    : { file_path: '/work/acme-api/' + file, old_string: OLD_LINES.join('\n'), new_string: NEW_LINES.join('\n') };
+  const hunk = { old_start: 1, old_lines: 14, new_start: 1, new_lines: 14,
+    lines: OLD_LINES.map((l) => '-' + l).concat(NEW_LINES.map((l) => '+' + l)) };
+  return item(id, { kind: 'tool_call', tool_name: harness === 'codex' ? 'apply_patch' : 'Edit', tool_kind: 'file_change',
+    input, output_text: 'Updated.', is_error: false,
+    result: { type: 'file_change', change: 'update', file_path: '/work/acme-api/' + file, hunks: [hunk] } });
+}
+function command(harness, id, text) {
+  return item(id, { kind: 'tool_call', tool_name: harness === 'codex' ? 'shell' : 'Bash', tool_kind: 'command',
+    input: { command: text }, output_text: OUTPUT, is_error: false, result: { type: 'command', exit_code: 0 } });
+}
+
+function work(harness) {
+  return [
+    ['session.started', { conversation_id: 'c1', harness, model: harness === 'codex' ? 'gpt-6.2-astra' : 'claude-opus-5-6',
+      permission_mode: 'default', cwd: '/work/acme-api', capabilities: CAPABILITIES[harness] }],
+    item('u1', { kind: 'user_message', text: 'Make the API client back off between retries.', delivery: 'start' }),
+    ['turn.started', { turn_id: TURN, status: 'running', user_item_id: 'item:demo:u1' }],
+    reply('a1', 'The client retries at a fixed delay. I’ll change it to back off.'),
+    edit(harness, 'e1', 'src/client.ts'),
+    reply('a2', 'Now the tests.'),
+    command(harness, 'c1', 'npm test -- client'),
+    reply('a3', 'They pass. The other two callers need the same change.'),
+    edit(harness, 'e2', 'src/billing.ts'),
+    edit(harness, 'e3', 'src/search.ts'),
+    command(harness, 'c2', 'npm test'),
+    reply('a4', 'All three callers back off now, and every test passes.'),
+  ];
+}
+
+const QUESTIONS = [
+  { id: 'q1', header: 'Limit', question: 'How many times should it retry?', multi_select: false,
+    options: [{ label: 'Three times', description: 'What it does today.' }, { label: 'Five times' }] },
+  { id: 'q2', header: 'Jitter', question: 'Add random jitter to the delay?', multi_select: false,
+    options: [{ label: 'Yes' }, { label: 'No' }] },
+];
+function question(harness, questions) {
+  return ['request.opened', { request_id: 'request:demo:q', turn_id: TURN, kind: 'user_input', status: 'pending',
+    response_capability: { type: 'live', supports_feedback: false }, created_at: AT,
+    tool_name: harness === 'codex' ? 'request_user_input' : 'AskUserQuestion', questions }];
+}
+function approval(harness) {
+  return [item('p1', { kind: 'tool_call', status: 'waiting', completed_at: undefined,
+    tool_name: harness === 'codex' ? 'shell' : 'Bash', tool_kind: 'command', input: { command: 'git push origin HEAD' } }),
+  ['request.opened', { request_id: 'request:demo:p', item_id: 'item:demo:p1', turn_id: TURN, kind: 'command', status: 'pending',
+    response_capability: { type: 'live', supports_feedback: harness !== 'codex' }, created_at: AT,
+    tool_name: harness === 'codex' ? 'shell' : 'Bash', command: 'git push origin HEAD',
+    offered_decisions: ['accept', 'decline', 'cancel'] }]];
+}
+
+// Opens the invented session in a fresh page.
+async function openSession(chrome, size, harness, extra = []) {
+  const page = await chrome.open(size);
+  const pending = extra.find(([type]) => type === 'request.opened');
+  const row = {
+    id: SESSION, name: 'api-retry-backoff', status: 'active', kind: 'work', agent_runtime: 'sdk',
+    agent_kind: harness === 'codex' ? 'codex' : 'claude-code', agent_display_name: harness === 'codex' ? 'Codex' : 'Claude Code',
+    repo: 'acme-api', branch: 'feature/retry-backoff', worktree_path: '/work/acme-api',
+    activity: pending ? 'waiting' : 'working', agent_state: pending ? 'waiting_permission' : 'working', working_since: AT,
+    pending_request: pending ? { id: pending[1].request_id, kind: pending[1].kind, tool_name: pending[1].tool_name } : null,
+    agent_runner: { context: { used_tokens: 84000, window_tokens: 200000 } },
+    links: [{ id: 'l1', label: 'PR #12', url: 'https://github.com/acme/api/pull/12', type: 'pr' }],
+  };
+  await page.run((session, events) => {
+    Object.assign(window.__server, {
+      'list-sessions': { sessions: [session] },
+      'list-sessions-live': { sessions: { [session.id]: { can_dispatch: true,
+        pr: { has_pr: true, is_open: true, checks: 'failing', review: 'reviewRequired', merge: 'mergeable', failed_checks: ['unit'] } } } },
+      'agent-events-subscribe': { mode: 'replay', events, high_water: events.length },
+      'list-terminals': { terminals: [] },
+      'get-config': { config: '{}' },
+    });
+  }, row, numbered(work(harness).concat(extra)));
+  await page.run(async (id) => { await refreshSessions(); await refreshLive(); await selectSession(id); }, SESSION);
+  await page.until('the log', () => document.querySelectorAll('#agent-log .agent-assistant').length === 4);
+  await page.frames();
+  return page;
+}
+
+async function shot(page, name) {
+  if (!SHOTS) return;
+  await new Promise((r) => setTimeout(r, 400)); // a dialog fades in
+  await page.screenshot(path.join(SHOTS, name + '.png'));
+}
+
+// ---------------------------------------------------------------------------
+// In-page measurements
+// ---------------------------------------------------------------------------
+
+// Every place in the log where something is drawn over what follows it.
+function overlaps() {
+  const out = [];
+  const name = (n) => (n.dataset.itemId || n.className) + '';
+  const lists = [document.getElementById('agent-log'), ...document.querySelectorAll('#agent-log .agent-group-body')];
+  for (const list of lists) {
+    const rows = [...list.children].filter((n) => n.getClientRects().length);
+    rows.forEach((row, i) => {
+      // The lowest thing the row draws, wherever its own box ends.
+      // A closed row's body still has a box in Chrome, but isn't drawn.
+      const inner = [row, ...(row.open ? row.querySelectorAll(':scope > .agent-row-body, :scope > .agent-row-body > *') : [])];
+      const bottom = Math.max(...inner.map((n) => n.getBoundingClientRect().bottom));
+      const next = rows[i + 1];
+      if (next && bottom > next.getBoundingClientRect().top + 0.5) {
+        out.push(name(row) + ' ends at ' + Math.round(bottom) + ', ' + name(next) + ' starts at '
+          + Math.round(next.getBoundingClientRect().top));
+      }
+    });
+  }
+  return out;
+}
+
+// The composer's box and the controls beside it.
+function composer() {
+  const rect = (n) => { const r = n.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width }; };
+  const form = document.getElementById('agent-composer');
+  const controls = [...form.children].filter((n) => n.tagName === 'BUTTON' && n.getClientRects().length);
+  const boxes = controls.concat(document.getElementById('agent-input')).map((n) => ({ id: n.id, r: rect(n) }));
+  const bad = [];
+  for (const { id, r } of boxes) {
+    if (r.left < 0 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5) bad.push(id + ' is off the screen');
+  }
+  boxes.forEach((a, i) => boxes.slice(i + 1).forEach((b) => {
+    if (a.r.left < b.r.right - 0.5 && b.r.left < a.r.right - 0.5 && a.r.top < b.r.bottom - 0.5 && b.r.top < a.r.bottom - 0.5) {
+      bad.push(a.id + ' covers ' + b.id);
+    }
+  }));
+  return { width: Math.round(rect(document.getElementById('agent-input')).width), height: Math.round(form.getBoundingClientRect().height),
+    controls: controls.map((n) => n.id), bad };
+}
+
+// The message an operator can see: the topmost thing at its own center.
+function visibleMessage() {
+  for (const node of document.querySelectorAll('.notice-toast, .modal-dialog-backdrop .text-prompt-card')) {
+    const r = node.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && top && node.contains(top)) return node.textContent;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+async function rows(chrome, where, size, harness) {
+  const page = await openSession(chrome, size, harness);
+  const tag = where + '-' + harness;
+  const open = (id) => page.run((itemId) => {
+    const row = document.querySelector('#agent-log details[data-item-id="' + itemId + '"]');
+    row.querySelector(':scope > summary').click();
+    return row.open;
+  }, 'item:demo:' + id);
+  const clean = async (name) => {
+    await page.frames();
+    const found = await page.run(overlaps);
+    check(tag + ': ' + name, !found.length, found.join('; '));
+  };
+  await clean('closed rows don’t overlap');
+  check(tag + ': the diff opens', await open('e1'));
+  await clean('an opened diff pushes the rows after it down');
+  await page.run(() => { document.getElementById('agent-log').scrollTop = 0; });
+  await page.frames();
+  await shot(page, tag + '-diff');
+  check(tag + ': the command opens', await open('c1'));
+  await clean('so does an opened command');
+  check(tag + ': the group opens', await page.run(() => {
+    const group = document.querySelector('#agent-log details.agent-group');
+    group.querySelector(':scope > summary').click();
+    return group.open;
+  }));
+  await page.until('the group’s calls', () => document.querySelectorAll('#agent-log .agent-group-body > *').length === 3);
+  await open('e2');
+  await open('c2');
+  await clean('a diff and a command opened inside a group do too');
+  await page.run(() => document.querySelector('#agent-log details.agent-group').scrollIntoView());
+  await page.frames();
+  await shot(page, tag + '-group');
+  await page.close();
+}
+
+async function composers(chrome, harness) {
+  const states = [
+    ['question', [question(harness, QUESTIONS.slice(0, 1))]],
+    ['first-of-two', [question(harness, QUESTIONS)]],
+    ['last-of-two', [question(harness, QUESTIONS)], () => document.querySelector('.agent-question-option').click()],
+    ['approval', approval(harness)],
+    // Codex takes no feedback with a decline, so what is typed queues.
+    ['approval-typed', approval(harness), () => {
+      const input = document.getElementById('agent-input');
+      input.value = 'Push to a branch instead';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }],
+  ];
+  for (const [name, extra, then] of states) {
+    for (const size of [PHONE, { width: 320, height: 640, touch: true }, { width: 820, height: 1180, touch: true }]) {
+      const page = await openSession(chrome, size, harness, extra);
+      await page.until('the request', () => agentView.requests.size === 1 && !!document.querySelector(
+        '#agent-question:not([hidden]), #agent-request-bar:not([hidden])'));
+      if (then) {
+        await page.run(then);
+        if (name === 'last-of-two') await page.until('the last question', () => !document.getElementById('agent-prev').hidden);
+      }
+      await page.frames();
+      const c = await page.run(composer);
+      const tag = harness + ' ' + name + ' at ' + size.width + ' px';
+      check(tag + ': the message box is at least 200 px wide', c.width >= 200, 'it is ' + c.width + ' px');
+      check(tag + ': every control is on screen and clear of the others', !c.bad.length, c.bad.join('; '));
+      const sends = harness === 'claude' || name !== 'approval';
+      check(tag + ': Stop is there' + (sends ? ', and Send' : ''), c.controls.includes('agent-stop')
+        && c.controls.includes('agent-send') === sends, c.controls.join(' '));
+      if (process.env.CROW_WEB_TEST_VERBOSE) console.log('       ' + JSON.stringify(c));
+      if (size === PHONE) await shot(page, 'phone-' + harness + '-' + name);
+      await page.close();
+    }
+  }
+}
+
+async function quickActions(chrome, where, size) {
+  const page = await openSession(chrome, size, 'claude');
+  const press = async (answer) => {
+    await page.run((a) => {
+      document.querySelectorAll('.notice-toast').forEach((n) => n.click());
+      const ok = document.querySelector('.modal-dialog-backdrop .text-prompt-btn');
+      if (ok) ok.click();
+      window.__server['quick-action'] = a.error ? () => { throw new Error(a.error); } : a;
+      const button = [...document.querySelectorAll('#detail-header .action-btn')].find((b) => b.textContent === 'Fix Checks');
+      button.click();
+    }, answer);
+    return page.until('a message', visibleMessage).catch(() => null);
+  };
+  const held = 'the agent is waiting on an approval or question; Crow will send this once it is answered';
+  const cases = [
+    ['sent', { dispatched: true }, 'Fix Checks sent'],
+    ['held', { dispatched: false, held: true, reason: held }, held],
+    ['refused', { dispatched: false, reason: 'this session has no linked PR' }, 'this session has no linked PR'],
+    ['failed', { error: 'Quick actions require tmux on the daemon host' }, 'Quick actions require tmux on the daemon host'],
+  ];
+  for (const [name, answer, want] of cases) {
+    const said = await press(answer);
+    check(where + ': Fix Checks ' + name + ' says so on screen', !!said && said.includes('Fix Checks') && said.includes(want),
+      'it said ' + JSON.stringify(said));
+    await shot(page, where + '-fix-checks-' + name);
+  }
+  await page.close();
+}
+
+(async () => {
+  const bin = findChrome();
+  if (!bin) {
+    const why = 'no Chrome found (set CROW_WEB_TEST_CHROME to one)';
+    if (process.env.CI) { console.log('FAIL ' + why); process.exit(1); }
+    console.log('SKIPPED: ' + why);
+    return;
+  }
+  const chrome = await launch(bin);
+  try {
+    console.log('Opened tool rows:');
+    for (const harness of ['claude', 'codex']) {
+      await rows(chrome, 'desktop', DESKTOP, harness);
+      await rows(chrome, 'phone', PHONE, harness);
+    }
+    console.log('The message box during a request:');
+    for (const harness of ['claude', 'codex']) await composers(chrome, harness);
+    console.log('Quick actions:');
+    await quickActions(chrome, 'desktop', DESKTOP);
+    await quickActions(chrome, 'phone', PHONE);
+  } finally {
+    await chrome.close();
+  }
+  console.log(failed ? `\n${failed} FAILED` : '\nAll passed');
+  process.exitCode = failed ? 1 : 0;
+})().catch((e) => { console.log('FATAL ' + (e && e.stack || e)); process.exit(1); });

@@ -264,6 +264,9 @@ function sessionMenuItems(s) {
     items.push({ sep: true });
   }
   const hasPR = (s.links || []).some((l) => l.type === 'pr');
+  // Not offered once the PR has it (crow#1979).
+  const pr = liveFor(s.id).pr;
+  const canAddMergeLabel = hasPR && !(pr && pr.has_merge_label);
   if (s.kind === 'manager') {
     // Maintenance actions (restart manager / reload tmux) live in Settings → About;
     // the manager row menu stays minimal: rename and delete.
@@ -288,7 +291,7 @@ function sessionMenuItems(s) {
     return items;
   }
   if (s.kind === 'review') {
-    if (hasPR) items.push({ label: 'Add label crow:merge to PR', action: () => sessionAction('add-merge-label', s.id) });
+    if (canAddMergeLabel) items.push({ label: 'Add label crow:merge to PR', action: () => sessionAction('add-merge-label', s.id) });
     // Retention deletes completed and archived sessions. Offer the same
     // Lock/Unlock a work session gets, so a finished review can outlive
     // cleanup.retentionHours (CROW-1304). An in-progress review keeps this
@@ -316,7 +319,7 @@ function sessionMenuItems(s) {
     items.push({ label: 'Mark as Completed', action: () => sessionAction('complete-session', s.id) });
   }
   // A full-stop session's PR never gets crow:merge: crowd refuses it (crow#1817).
-  if (hasPR && s.autonomy !== 'stop') {
+  if (canAddMergeLabel && s.autonomy !== 'stop') {
     items.push({ label: 'Add label crow:merge to PR', action: () => sessionAction('add-merge-label', s.id) });
   }
   items.push(...autonomyMenuItems(s));

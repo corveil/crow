@@ -79,12 +79,16 @@ function usesSdkPill(s) {
 // The pill for an active SDK session, from #1621's `list-sessions` fields, or
 // null for an idle row (plain green dot, no pill). The first match wins:
 // Pending approval, Awaiting input, Working, then the red states (agent
-// exited, usage limit, failed run), then Completed.
+// exited, usage limit, failed run), then Completed. Working is the Working
+// section's own test (sidebar.js readsWorking), so a turn that ended with only
+// a background command or Monitor running isn't it: the row's "1 running"
+// badge says what runs.
 //
 // crowd already holds `working` for 2 s after a run ends, and publishes a
-// pending request, an exited agent or a usage limit at once. The pill draws the
-// fields it is given and holds nothing itself: a second hold here would make
-// the total 4 s.
+// pending request, an exited agent or a usage limit at once. The pill adds no
+// hold of its own to that one, which would make the total 4 s; it follows the
+// Working section's (sidebar.js trackWorkingShelf), which starts where crowd
+// has none.
 //
 // `since` is the run's start for the Working timer: the elapsed text is not
 // part of the row data (see tickSdkElapsed). `now` is for tests.
@@ -117,7 +121,7 @@ function sdkStatusPill(s, now) {
       : { kind: 'question', label: 'Awaiting input', color: 'var(--blue)', pulse: true,
         title: 'The agent asked you a question' };
   }
-  if (!exited && s.activity === 'working') {
+  if (readsWorking(s, now ? now.getTime() : Date.now())) {
     const since = s.working_since && !isNaN(Date.parse(s.working_since)) ? s.working_since : null;
     return { kind: 'working', label: 'Working', color: 'var(--green)', pulse: true, since,
       title: s.doing_now || 'Working' };
@@ -169,7 +173,7 @@ function terminalStatusPill(s) {
     };
   }
   if (s.usage_limit) return null;
-  if (s.activity === 'working') {
+  if (readsWorking(s, Date.now())) {
     const since = s.last_prompt_at && !isNaN(Date.parse(s.last_prompt_at)) ? s.last_prompt_at : null;
     return { kind: 'working', label: 'Working', color: 'var(--green)', pulse: true, since, title: 'Working' };
   }
@@ -757,7 +761,8 @@ function sessionRow(s) {
   // A usage-limited session never reads as done (CROW-1541).
   // An exited agent (CROW-1540) never reads as done either.
   const exited = agentExited(s);
-  const done = s.activity === 'done' && !s.usage_limit && !exited;
+  // Nor does one whose pill still says Working, through the 2 s hold.
+  const done = s.activity === 'done' && !s.usage_limit && !exited && !(termPill && termPill.kind === 'working');
   let accent = exited ? 'var(--red)' : s.attention ? 'var(--orange)'
     : (s.usage_limit ? 'var(--red)' : (done ? 'var(--green)' : 'var(--border-subtle)'));
   let wash = s.attention ? 'var(--attention-wash)' : (done ? 'var(--bg-done)' : '');

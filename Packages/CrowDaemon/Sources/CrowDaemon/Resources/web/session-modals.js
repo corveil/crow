@@ -75,6 +75,30 @@ function alertModal(body, { title = 'Crow', token = null } = {}) {
   return modalDialog({ title, body, okLabel: 'OK', cancelLabel: null, token });
 }
 
+// A line of news at the top of the page, over whatever view is open: a click
+// or a few seconds takes it away. One at a time. For what went as asked;
+// something the operator has to read before going on is an `alertModal`.
+const NOTICE_TOAST_MS = 6000;
+let noticeToast = null; // { node, timer }
+
+function dismissNoticeToast() {
+  if (!noticeToast) return;
+  clearTimeout(noticeToast.timer);
+  noticeToast.node.remove();
+  noticeToast = null;
+}
+
+function showNoticeToast(text) {
+  dismissNoticeToast();
+  const node = el('div', 'settle-toast notice-toast');
+  node.setAttribute('role', 'status');
+  node.appendChild(el('span', 'settle-toast-text notice-toast-text', text));
+  node.title = 'Dismiss';
+  node.onclick = dismissNoticeToast;
+  document.body.appendChild(node);
+  noticeToast = { node, timer: setTimeout(dismissNoticeToast, NOTICE_TOAST_MS) };
+}
+
 // Take down the on-screen modalDialog iff it is the one created with `token`.
 // Returns whether it dismissed anything. A no-op when the dialog was already
 // dismissed by the user, or superseded by a later one — an async retraction must

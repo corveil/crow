@@ -382,6 +382,15 @@ function needsYou(s) {
   return !!(s.attention || s.pending_request) || reviewPromptStopped(s);
 }
 
+// Whether `s` reads Working at `now` (ms): the one test for the Working pill
+// (sdkStatusPill, terminalStatusPill, a group heading's) and the Working
+// section (crow#1979). True through the browser's holds below, so the pill
+// stays as long as the row does. crowd's `SessionChildren.pillKind` has the
+// same rule for a child's chip.
+function readsWorking(s, now) {
+  return workingNow(s) || (shelfHoldUntil.get(s.id) || 0) > now;
+}
+
 // The agent is running a turn, or its subagents are, and it waits on nothing.
 // crowd's 2 s hold keeps `agent_state` at `working`, so a chained turn stays
 // put.
@@ -406,8 +415,7 @@ function hasBackgroundAgents(s) {
 }
 
 function onWorkingShelf(s, now) {
-  if (workingNow(s) || waitingOnChildren(s)) return true;
-  return (shelfHoldUntil.get(s.id) || 0) > now;
+  return readsWorking(s, now) || waitingOnChildren(s);
 }
 
 // An SDK parent whose own run ended while a child is live: its row reads
