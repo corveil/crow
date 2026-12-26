@@ -212,7 +212,14 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
     /// run recorded while it was open would otherwise be rolled back: the
     /// history lost, and an older `lastRunAt` making the job due again.
     /// `lastRunAt` keeps the later of the two; `runs` is the scheduler's alone.
-    public static func preservingRunState(_ incoming: [JobConfig], current: [JobConfig]) -> [JobConfig] {
+    ///
+    /// The scheduler also moves a job off a Manager that is gone
+    /// (``replaceManager(_:with:workspace:in:)``, crow#1980). A job sent back
+    /// to one that doesn't exist (`managerExists`) keeps the Manager it was
+    /// moved to, and one sent without its Manager's noted workspace keeps that.
+    public static func preservingRunState(
+        _ incoming: [JobConfig], current: [JobConfig], managerExists: (UUID) -> Bool
+    ) -> [JobConfig] {
         let byID = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return incoming.map { job in
             guard let stored = byID[job.id] else { return job }
@@ -222,6 +229,14 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
             case let (mine?, theirs?): merged.lastRunAt = max(mine, theirs)
             case (nil, let theirs): merged.lastRunAt = theirs
             default: break
+            }
+            if case .manager(let mine) = job.target, case .manager(let theirs) = stored.target {
+                if mine != theirs, !managerExists(mine) {
+                    merged.target = stored.target
+                    merged.workspace = stored.workspace
+                } else if mine == theirs, job.workspace.isEmpty {
+                    merged.workspace = stored.workspace
+                }
             }
             return merged
         }
@@ -357,7 +372,8 @@ public struct JobRunRecord: Codable, Sendable, Equatable {
         case launched
         /// A Manager job sent its prompts (or opened its fresh Manager).
         case sent
-        /// The Manager stayed busy, so nothing was sent this time.
+        /// Nothing was sent this time: the Manager stayed busy, or the job was
+        /// changed first.
         case skipped
         /// The run could not start; `detail` says why.
         case failed
@@ -444,12 +460,16 @@ public struct JobRunEnd: Sendable, Equatable {
     public var at: Date
     /// Whether the run failed: its record's outcome becomes `failed`.
     public var failed: Bool
+    /// Whether it ended before anything was sent, without failing: its
+    /// record's outcome becomes `skipped`, so it doesn't read as a success.
+    public var skipped: Bool
     /// Why it failed, or why it ended early without failing.
     public var detail: String?
 
-    public init(at: Date, failed: Bool = false, detail: String? = nil) {
+    public init(at: Date, failed: Bool = false, skipped: Bool = false, detail: String? = nil) {
         self.at = at
         self.failed = failed
+        self.skipped = skipped
         self.detail = detail
     }
 }
@@ -511,7 +531,7 @@ extension Array where Element == JobRunRecord {
         }) else { return false }
         self[index].running = false
         self[index].finishedAt = end.at
-        if end.failed { self[index].outcome = .failed }
+        if end.failed { self[index].outcome = .failed } else if end.skipped { self[index].outcome = .skipped }
         if let detail = end.detail { self[index].detail = detail }
         return true
     }

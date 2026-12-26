@@ -57,6 +57,16 @@ struct JobFailureStreakTests {
         #expect(j.failing?.count == 2)
     }
 
+    /// A run withdrawn before anything was sent is no success.
+    @Test func aRunThatEndedUnsentDoesntEndTheStreak() {
+        let session = UUID()
+        var j = job([run(20, .failed, "b"), run(10, .failed, "a")])
+        j.recordRun(JobRunRecord(at: at(30), outcome: .sent, sessionID: session, running: true), advancesSchedule: true)
+        j.runs.end(startedAt: at(30), sessionID: session, JobRunEnd(at: at(31), skipped: true, detail: "x"))
+        #expect(j.runs[0].outcome == .skipped && !j.runs[0].running)
+        #expect(j.failing?.count == 2)
+    }
+
     @Test func anEndIsWrittenOnceIntoItsOwnRun() throws {
         let session = UUID()
         var runs = [

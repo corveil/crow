@@ -123,7 +123,7 @@ final class ManagerJobRunner {
     var onManagerReplaced: (UUID, UUID, String) -> Void = { _, _, _ in }
     /// Managers opened in place of ones that are gone, and the runs waiting
     /// for one being opened.
-    var replacements: [UUID: UUID] = [:]
+    var replacements: [UUID: (id: UUID, workspace: String)] = [:]
     var replacing: [UUID: [CheckedContinuation<Void, Never>]] = [:]
     /// Where a shared fresh-Manager run's state comes from and goes back to
     /// (#1709). The scheduler wires it to its `sharedJobs`. Nil: no shared
@@ -230,16 +230,16 @@ final class ManagerJobRunner {
                 return try await runInto(sessionID, prompts, job: job, manual: manual, startedAt: startedAt)
             }
             if let new = await replacement(for: sessionID) {
+                // The job may name the old one again (its config was put back).
+                // Unmoved, every run would be stopped as retargeted.
+                replace(sessionID, with: new.id, workspace: new.workspace)
                 var moved = job
-                moved.target = .manager(sessionID: new)
-                return try await runInto(new, prompts, job: moved, manual: manual, startedAt: startedAt)
+                moved.target = .manager(sessionID: new.id)
+                return try await runInto(new.id, prompts, job: moved, manual: manual, startedAt: startedAt)
             }
-            var opened: UUID?
-            defer { finishReplacing(sessionID, with: opened) }
-            let started = try await runFresh(
+            defer { finishReplacing(sessionID) }
+            return try await runFresh(
                 prompts, job: job, devRoot: devRoot, manual: manual, startedAt: startedAt, replacing: sessionID)
-            opened = started.sessionID
-            return started
         case .newManager:
             return try await runFresh(prompts, job: job, devRoot: devRoot, manual: manual, startedAt: startedAt)
         }
@@ -328,7 +328,7 @@ final class ManagerJobRunner {
             jobID: job.id, jobName: job.name, sessionID: sessionID, prompts: prompts, startedAt: startedAt,
             manual: manual, shared: job.shared,
             detail: gone == nil ? nil : "The job's Manager no longer exists, so Crow opened '\(name)' and pointed the job at it.",
-            seededIn: tag.workspaceID)
+            seededIn: tag.workspaceID, replacing: gone, workspace: tag.workspaceName)
         // Written before the Manager exists, so no restart loses its prompt.
         if sdk() != nil { remember(run) }
         let runtime: AgentRuntime? = sdk() == nil || job.agentRuntime == .terminal ? .terminal : nil
@@ -362,7 +362,7 @@ final class ManagerJobRunner {
         var job = job
         if let gone {
             job.target = .manager(sessionID: id)
-            onManagerReplaced(gone, id, tag.workspaceName)
+            replace(gone, with: id, workspace: tag.workspaceName)
         }
         let token = claim(id, for: job)
         savesState = state != nil
@@ -938,9 +938,10 @@ final class ManagerJobRunner {
         return name.allSatisfy { $0.isLetter || $0.isNumber || "-_:.".contains($0) }
     }
 
-    /// The `detail` of a run whose later prompt never went in.
+    /// The `detail` of a run one of whose prompts never went in.
     nonisolated static func followUpFailure(number: Int, of total: Int, why: String) -> String {
-        "Prompt \(number) of \(total) was not sent, nor any after it (the ones before it were): \(why)."
+        if number == 1 { return "Nothing was sent: \(why)." }
+        return "Prompt \(number) of \(total) was not sent, nor any after it (the ones before it were): \(why)."
     }
 
     /// How long a scheduled run waits for a busy Manager: `maxBusyWait`, or

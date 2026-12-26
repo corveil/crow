@@ -363,8 +363,8 @@ A job with `--manager` runs on the runtime of the Manager it runs in ([crow#1980
 - **One prompt, one turn,** as above: the next goes out once the last one's turn completed and the Manager is idle. A fresh Manager's first prompt is its first message, behind the workspace brief.
 - **The run finishes with its last turn; the Manager stays open.** Until then the job's run history says it is still running, and no other job's run goes into that Manager. A turn that fails makes the run `failed`, with the turn's error. One you stop ends it without a failure.
 - **A busy Manager is waited for,** as in a terminal: up to 30 minutes for a scheduled run, then it skips. A run asked for by hand fails at once. A Manager whose runner stopped, or was parked while idle, isn't busy: the prompt starts it.
-- **It survives a restart.** Prompt *n* goes in under `job:<run-uuid>:<n>` (a fresh Manager's first under `seed:<session-uuid>`), and `crowd` keeps a small file per run in its data folder. After a restart the run goes on from the first prompt with no receipt and no turn, or ends as failed if `crowd` was down for more than 12 hours.
-- **A Manager that no longer exists is replaced.** See [Job Commands](cli-reference.md#job-commands).
+- **It survives a restart.** Prompt *n* goes in under `job:<run-uuid>:<n>` (a fresh Manager's first under `seed:<session-uuid>`), and `crowd` keeps a small file per run in its data folder. After a restart the run goes on from the first prompt with no receipt and no turn, or ends as failed if `crowd` was down for more than 12 hours. A run whose job was deleted, disabled or retargeted before its first prompt went in is `skipped`.
+- **A Manager that no longer exists is replaced,** and the jobs aimed at it stay with the new one: a Settings page opened before the change doesn't put the old one back, and a restart while the new one opens goes on in it. See [Job Commands](cli-reference.md#job-commands).
 
 ## Switch back and forth
 

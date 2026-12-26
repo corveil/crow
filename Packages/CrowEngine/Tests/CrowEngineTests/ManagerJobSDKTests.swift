@@ -649,6 +649,98 @@ struct ManagerJobSDKTests {
         #expect(f.texts.last == "Say one")
     }
 
+    /// A job pointed back at the Manager that was replaced runs in the
+    /// replacement, and moves to it again, rather than being skipped as
+    /// retargeted every time.
+    @Test func aJobPutBackOnAReplacedManagerMovesAgain() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let gone = UUID()
+        let id = f.add(.manager(sessionID: gone), workspace: "Corveil")
+        let crowd = f.crowd()
+        await fire(crowd)
+        let session = try #require(f.appState.sessions.first)
+        f.state(session.id, .idle)
+        try await f.endSent(0)
+        #expect(await eventually { !crowd.managerJobs.isClaimed(session.id) })
+
+        f.jobs.all[0].target = .manager(sessionID: gone)
+        f.jobs.all[0].workspace = ""
+        f.jobs.all[0].lastRunAt = Date().addingTimeInterval(-600)
+        await fire(crowd)
+
+        #expect(f.texts.count == 2)
+        #expect(f.appState.sessions.count == 1)
+        #expect(f.jobs.job(id).target == .manager(sessionID: session.id))
+        #expect(f.jobs.job(id).workspace == "Corveil")
+        #expect(f.jobs.job(id).runs.map(\.outcome) == [.sent, .sent])
+    }
+
+    /// crowd stops while the replacement is opening, before the jobs moved to
+    /// it: the next crowd moves them, and the run goes on there.
+    @Test func aRestartWhileAReplacementOpensGoesOnInIt() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let gone = UUID()
+        let id = f.add(.manager(sessionID: gone), workspace: "Corveil")
+        let other = f.add(.manager(sessionID: gone), name: "other", workspace: "Corveil", interval: 86400)
+        // The run file as it stands while the Manager launches.
+        let first = f.crowd()
+        var written: ManagerSDKRun?
+        let folder = f.root.appendingPathComponent("store/manager-job-runs")
+        first.managerJobs.createManager = { _, _, _, _, id, _ in
+            written = ManagerSDKRun.all(in: folder).first
+            return id
+        }
+        await fire(first)
+        var run = try #require(written)
+        #expect(run.replacing == gone && run.workspace == "Corveil")
+        #expect(f.jobs.job(id).target == .manager(sessionID: gone))
+        f.crowds.all = []
+
+        // crowd stopped there: the Manager exists, nothing was recorded.
+        let manager = try f.manager()
+        run.sessionID = manager.id
+        try run.write(in: folder)
+        f.jobs.all[0].runs = []
+        f.jobs.all[0].lastRunAt = nil
+        let second = f.crowd()
+        #expect(second.tick().isEmpty, "the slot was used")
+
+        try #require(await eventually { f.texts.count == 1 })
+        #expect(f.texts[0].hasPrefix("# Workspace context") && f.texts[0].contains("Say one"))
+        for job in [id, other] { #expect(f.jobs.job(job).target == .manager(sessionID: manager.id)) }
+        try await f.endSent(0)
+        #expect(await eventually { f.jobs.job(id).runs.first?.finishedAt != nil })
+        #expect(f.jobs.job(id).runs.map(\.outcome) == [.sent])
+        #expect(f.appState.sessions.count == 1)
+    }
+
+    /// A resumed run whose job was changed before its first prompt went in did
+    /// nothing: it is skipped, and the job is still failing.
+    @Test func aResumedRunWithdrawnBeforeItsFirstPromptIsSkipped() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let (manager, new) = (try f.manager(), try f.manager())
+        let id = f.add(.manager(sessionID: new.id), interval: 86400)
+        for age in [7200.0, 3600.0] {
+            f.jobs.all[0].runs.record(
+                JobRunRecord(at: Date().addingTimeInterval(-age), outcome: .failed, detail: "\(age)"), retried: false)
+        }
+        let run = ManagerSDKRun(
+            jobID: id, jobName: "backlog brief", sessionID: manager.id, prompts: ["Say one"], startedAt: Date(),
+            manual: false, shared: false)
+        try run.write(in: f.root.appendingPathComponent("store/manager-job-runs"))
+
+        _ = f.crowd().tick()
+
+        #expect(await eventually { f.jobs.job(id).runs.first?.finishedAt != nil })
+        #expect(f.texts.isEmpty)
+        #expect(f.jobs.job(id).runs[0].outcome == .skipped)
+        #expect(f.jobs.job(id).runs[0].detail == "Nothing was sent: The job was retargeted to another Manager.")
+        #expect(f.jobs.job(id).failing?.count == 2)
+    }
+
     /// Two jobs due at once share the Manager that replaces theirs.
     @Test func twoJobsOfADeletedManagerShareOneReplacement() async throws {
         let f = try Fixture()

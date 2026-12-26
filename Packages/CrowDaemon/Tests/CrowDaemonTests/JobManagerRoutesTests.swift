@@ -170,4 +170,31 @@ import CrowPersistence
         #expect(stored.lastRunAt == job.lastRunAt)
         #expect(stored.target == .manager(sessionID: manager))
     }
+
+    /// Nor may it point a job back at a Manager the scheduler replaced while
+    /// the modal was open (crow#1980).
+    @Test func aStaleSettingsSaveKeepsAReplacedManager() async throws {
+        let devRoot = try tempDevRoot()
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+        let (gone, new) = (UUID(), Session(name: "brief", kind: .manager))
+        var job = JobConfig(
+            name: "brief", workspace: "", repo: "", prompts: ["go"],
+            schedule: .interval(seconds: 300), target: .manager(sessionID: gone))
+        var edited = AppConfig(workspaces: [workspace], jobs: [job])
+        edited.jobs[0].name = "brief (renamed)"
+        job.target = .manager(sessionID: new.id)
+        job.workspace = workspace.name
+        try ConfigStore.saveConfig(AppConfig(workspaces: [workspace], jobs: [job]), devRoot: devRoot)
+        let router = await router(devRoot: devRoot, managers: [new])
+
+        let resp = await router.handle(request: JSONRPCRequest(id: 1, method: "set-config", params: [
+            "config": .string(String(decoding: try JSONEncoder().encode(edited), as: UTF8.self)),
+        ]))
+
+        #expect(resp.error == nil)
+        let stored = try #require(storedJobs(devRoot).first)
+        #expect(stored.name == "brief (renamed)")
+        #expect(stored.target == .manager(sessionID: new.id))
+        #expect(stored.workspace == workspace.name)
+    }
 }

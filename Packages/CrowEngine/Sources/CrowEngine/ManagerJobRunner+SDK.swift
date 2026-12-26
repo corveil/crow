@@ -32,6 +32,11 @@ struct ManagerSDKRun: Codable, Equatable, Sendable {
     /// A fresh Manager's workspace: its first prompt went in as its brief.
     /// Nil for a run into a Manager that was already there.
     var seededIn: UUID?
+    /// The Manager that is gone which this run's fresh one replaces, and the
+    /// fresh one's workspace name. The jobs move only once it took its brief,
+    /// so a restart before then has to know.
+    var replacing: UUID?
+    var workspace: String?
 
     /// The command id prompt `index` (from 0) goes under.
     func commandID(_ index: Int) -> String {
@@ -193,8 +198,10 @@ extension ManagerJobRunner {
     /// Send prompt `index` once the Manager can take it. Nil when it went in,
     /// else how the run ends.
     private func send(_ run: ManagerSDKRun, index: Int, job: JobConfig, holding token: UUID) async -> JobRunEnd? {
+        // Withdrawn before its first prompt, the run did nothing: `skipped`,
+        // as in a terminal, so it doesn't end a failure streak.
         func notSent(_ why: String, failed: Bool) -> JobRunEnd {
-            JobRunEnd(at: Date(), failed: failed, detail: Self.followUpFailure(
+            JobRunEnd(at: Date(), failed: failed, skipped: !failed && index == 0, detail: Self.followUpFailure(
                 number: index + 1, of: run.prompts.count, why: why))
         }
         // After a restart, a shared job's definition may not be fetched yet.
@@ -256,6 +263,12 @@ extension ManagerJobRunner {
         guard sdk() != nil else { return [] }
         var saving: Set<UUID> = []
         for run in ManagerSDKRun.all(in: runsDirectory) {
+            // Stopped while it was opening a Manager in place of one that is
+            // gone: that Manager is there, so the jobs move to it now.
+            if let gone = run.replacing, let workspace = run.workspace,
+               manager(gone) == nil, manager(run.sessionID) != nil {
+                replace(gone, with: run.sessionID, workspace: workspace)
+            }
             // The job as it is now, or was: with it deleted, the rest of its
             // prompts stay unsent. A shared one may not be fetched yet.
             var job = JobConfig(
@@ -326,9 +339,9 @@ extension ManagerJobRunner {
     /// Hold other runs aimed at `gone` while this one opens its replacement.
     /// Returns the replacement another run already opened, or nil when it is
     /// the caller's to open; the caller then calls `finishReplacing`.
-    func replacement(for gone: UUID) async -> UUID? {
+    func replacement(for gone: UUID) async -> (id: UUID, workspace: String)? {
         while true {
-            if let new = replacements[gone], manager(new) != nil { return new }
+            if let new = replacements[gone], manager(new.id) != nil { return new }
             guard replacing[gone] != nil else {
                 replacing[gone] = []
                 return nil
@@ -337,8 +350,13 @@ extension ManagerJobRunner {
         }
     }
 
-    func finishReplacing(_ gone: UUID, with new: UUID?) {
-        if let new { replacements[gone] = new }
+    /// `new` stands in for `gone` from now on: every job aimed at `gone` moves.
+    func replace(_ gone: UUID, with new: UUID, workspace: String) {
+        replacements[gone] = (new, workspace)
+        onManagerReplaced(gone, new, workspace)
+    }
+
+    func finishReplacing(_ gone: UUID) {
         for waiter in replacing.removeValue(forKey: gone) ?? [] { waiter.resume() }
     }
 }
