@@ -98,7 +98,8 @@ async function launch(chrome) {
   const child = spawn(chrome, ['--headless', '--remote-debugging-pipe', '--user-data-dir=' + profile, '--no-sandbox',
     '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--disable-dev-shm-usage', '--hide-scrollbars',
     '--disable-background-networking', '--disable-extensions', 'about:blank'],
-  { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+  // Its own process group, so close() can reach the helpers too.
+  { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], detached: true });
   const [, , , toChrome, fromChrome] = child.stdio;
   const waiting = new Map();
   const failAll = (why) => { for (const w of waiting.values()) w.reject(new Error(why)); waiting.clear(); };
@@ -170,14 +171,17 @@ async function launch(chrome) {
     return { run, until, frames, screenshot, close: () => call('Target.closeTarget', { targetId }) };
   }
 
+  // Chrome's helper processes outlive its main one and still write to the
+  // profile, which fails a delete with ENOTEMPTY. So kill the whole group, and
+  // delete once all of it is gone.
   async function close() {
     server.close();
-    if (child.exitCode === null) {
-      const gone = new Promise((r) => child.once('exit', r));
-      child.kill('SIGKILL');
-      await gone;
-    }
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+    const signal = (name) => { try { process.kill(-child.pid, name); return true; } catch (_) { return false; } };
+    signal('SIGKILL');
+    for (const end = Date.now() + 5000; signal(0) && Date.now() < end;) await new Promise((r) => setTimeout(r, 20));
+    // A folder left in the temp dir says nothing about the page under test.
+    try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); }
+    catch (e) { console.log('note: left ' + profile + ' behind: ' + e.message); }
   }
   return { open, close };
 }
