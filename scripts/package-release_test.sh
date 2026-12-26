@@ -3,7 +3,7 @@
 # exercised with fixtures and a mocked lipo. The real dual-arch compile lives
 # in ci.yml's Universal macOS Build job (CROW-1192).
 #
-# shellcheck disable=SC1091,SC2034
+# shellcheck disable=SC1091,SC2016,SC2030,SC2031,SC2034,SC2329
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -57,6 +57,25 @@ check_rc "rejects unknown arch" 1 swift_build_release_arch ppc
 echo "package_release_main"
 unset CROW_VERSION || true
 check_rc "missing CROW_VERSION" 1 package_release_main
+# Check the message, not just the exit code: off Darwin a release build fails
+# anyway. The stubs keep a broken guard from starting a real build here, and
+# show that ci-smoke gets past it.
+release_attempt() { # ARCHS VERSION
+  (
+    bash() { :; }
+    build_universal_products() { echo "building: $RELEASE_ARCHS"; exit 0; }
+    RELEASE_ARCHS=$1
+    CROW_VERSION=$2
+    package_release_main 2>&1
+  ) || true
+}
+refusal="ERROR: CROW_RELEASE_ARCHS='arm64' is only for the ci-smoke build; a release needs both slices"
+check "a release refuses a single slice" "$refusal" "$(release_attempt arm64 1.2.3)"
+check "so does a dev build" "$refusal" "$(release_attempt arm64 0.2.0-dev.abc1234)"
+check "a release builds both slices" "building: arm64 x86_64" "$(release_attempt "arm64 x86_64" 1.2.3)"
+check "ci-smoke may build one" "building: arm64" "$(release_attempt arm64 ci-smoke)"
+check "both slices are the default" "arm64 x86_64" \
+  "$(env -u CROW_RELEASE_ARCHS bash -c 'source "$1"; echo "$RELEASE_ARCHS"' _ "$SRC")"
 
 echo "lipo helpers"
 # A fake lipo so this suite runs on the Ubuntu shellcheck job (no Darwin toolchain).
@@ -107,6 +126,8 @@ EOF
 chmod +x "$TMP/lipo-thin"
 LIPO_BIN="$TMP/lipo-thin"
 check_rc "require_universal_archs missing x86_64" 1 require_universal_archs "$TMP/work/crow.fat"
+arm64_only_archs() { ( RELEASE_ARCHS=arm64; require_universal_archs "$TMP/work/crow.fat" ); }
+check_rc "an arm64-only build needs only arm64" 0 arm64_only_archs
 
 echo "copy_release_bundles"
 LIPO_BIN="$TMP/fake-lipo"
@@ -162,6 +183,10 @@ missing_x86_crowd() {
   ( cd "$TMP/work" && lipo_create_universal crowd "$TMP/work/crowd.fat" )
 }
 check_rc "missing x86_64 crowd" 1 missing_x86_crowd
+arm64_only_crowd() {
+  ( cd "$TMP/work" && RELEASE_ARCHS=arm64 && lipo_create_universal crowd "$TMP/work/crowd.arm" )
+}
+check_rc "an arm64-only build doesn't need it" 0 arm64_only_crowd
 
 echo "EXIT trap STAGING_ROOT is not local"
 # The Universal macOS Build job compiled, lipo'd, smoked, and packed, then
