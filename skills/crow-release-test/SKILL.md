@@ -188,7 +188,7 @@ These came from the operator or from mistakes in the reference run. Keep them ev
 - **Read code at the tag (cases) or `origin/main` (findings) with `git show` and `git grep`.** Never check out or edit the clone.
 - **Never type credentials** in a browser, and never probe privilege escalation as another user. The operator does those. Moving the profile's **standing test member** onto a `TEST` role over the API is an admin write on a test identity (tier 4), not acting as another user; reading pages in that member's window is allowed.
 - **Never overwrite a status the operator set**, and never set `pass` or `fail` until every expected result is covered.
-- **Filing is on the operator's go only**, assigned to the operator, labelled `triaged`, and **never `crow:auto`**. (The rule is `/crow-diagnose`'s **Labels and assignee**.)
+- **Filing is on the operator's go only**, assigned to the operator, labelled `triaged`, and **never `crow:auto`**. (If they name someone else, assign that person. The rule is `/crow-diagnose`'s **Labels and assignee**.)
 - Customer-facing messages are drafts for the operator to send.
 
 ## Phase 0: Preflight and access survey
@@ -484,7 +484,7 @@ For "what do you need from me?" (or "what's open?"), answer from `R tally`'s `wa
    - `gh issue create -R {owner/repo} --title … --body-file … --label …` (needs `dangerouslyDisableSandbox: true`);
    - end each body with `[🐦‍⬛ Created with Crow via Claude Code](https://github.com/corveil/crow)`;
    - **never `crow:auto`**;
-   - assign the epic and every sub-ticket to the operator: `gh issue edit {url} --add-assignee @me`;
+   - assign the epic and every sub-ticket to the operator: `gh issue edit {url} --add-assignee @me` (or the login of someone they named);
    - edit the epic's task list with the real numbers.
 5. Mark each finding `filed #N` in `findings.md`, add the epic link to the relevant cases' notes, link the epic to the session (`crow add-link --session "$CROW_SESSION_ID" --secondary --label "{tag} findings" --url {epic url}`), and report the URLs.
 

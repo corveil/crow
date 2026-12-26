@@ -26,7 +26,7 @@ Copies of a rule had drifted apart. One skill started sessions in parallel and a
   | Decision-page steps | `crow-decision-pages/REFERENCE.md` |
 
 - **No skill reads `config.json`.** A workspace's settings come from `crow workspace list`, `get` and `repos` and `crow defaults get`, which blank secrets.
-- **Old names still lead somewhere.** `commands/<old name>.md` is a stub that says where the skill went and runs it. Its `disable-model-invocation: true` keeps it out of the model's list, so it costs no context and can't compete for a request.
+- **Old names still lead somewhere.** `commands/<old name>.md` is a stub that says where the skill went and runs it. Its `disable-model-invocation: true` keeps it out of the model's list, so it costs no context and can't compete for a request. A stub runs when the old name is what the prompt starts with: typed, or sent by Crow as a job's or a new session's first prompt. It doesn't run where Claude Code refuses such commands (its own session-scoped scheduled tasks), or where the name comes later in a prompt, as when a Manager's prompt follows its workspace brief. Under Crow, the Manager context's "Old names moved" line covers those. A scheduled task outside Crow has to be edited.
 - **The scaffolder removes what it no longer installs.** `Scaffolder.retiredSkills` names each retired skill and the files Crow wrote for it. Only those files are deleted. A file the operator added keeps its folder, and a symlink is never followed.
 
 `scripts/check-workspace-custom-instructions.sh` holds the owners, the pointers and the stubs in place.
@@ -44,7 +44,7 @@ This amends [ADR 0038](./0038-decisions-recorded-in-corveil.md): the record step
 ## Alternatives considered
 
 - **Six skills**, one per SDLC stage. Out of scope for #1985: it needs its own evaluation.
-- **Delete the old names outright.** A name typed from habit, a saved job prompt or an old note would then fail with no hint.
+- **Delete the old names outright.** A name typed from habit, or one that starts a saved Crow job's prompt, would then fail with no hint.
 - **Keep the old skills as short `SKILL.md` pointers.** Their descriptions would stay in every session's skill list and still compete with the real ones.
 
 ## References

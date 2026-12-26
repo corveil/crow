@@ -1329,7 +1329,7 @@ public struct Scaffolder {
         return """
         ---
         name: crow-diagnose
-        description: Turn one observation into a diagnosed ticket or epic that meets the ticket standard, or an outcome that isn't a ticket.
+        description: Create a ticket from a title and a description, or turn one observation into a diagnosed ticket or epic that meets the ticket standard, or an outcome that isn't a ticket.
         ---
 
         # Crow Diagnose
@@ -1338,9 +1338,18 @@ public struct Scaffolder {
         This skill activates when user invokes `/crow-diagnose <observation>` command.
 
         ## Important
-        The full skill was not bundled with this build. It needs `diagnose.sh`
-        beside this file. The ticket standard is `docs/ticket-standard.md` in
-        corveil/crow. Never label a diagnosed ticket `crow:auto`.
+        The full skill was not bundled with this build.
+
+        **Quick:** a ticket the user has already worked out is filed as they
+        wrote it, with `gh issue create` or `glab issue create`. Label it
+        `triaged`, and add `crow:auto` only if they ask for Crow to start it.
+        Assign it to the signed-in user unless they name someone else. End the
+        body with the line `crow attribution --kind created` prints.
+
+        **Full:** an observation that needs investigating. It needs
+        `diagnose.sh` beside this file. The ticket standard is
+        `docs/ticket-standard.md` in corveil/crow. Never label a diagnosed
+        ticket `crow:auto`.
         """
     }
 

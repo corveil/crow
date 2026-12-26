@@ -59,14 +59,14 @@ The first quoted string, or the text after `Title:`, is the title. The rest is t
 
 ### Q3. The assignee
 
-The signed-in user, never a hardcoded login:
+The person the user named, by their login (ask for it if you only have a name). Otherwise the signed-in user, looked up and never hardcoded:
 
 ```bash
 gh api user --jq .login
 GITLAB_HOST={host} glab api user --jq '.username'
 ```
 
-On Jira it is the `jira` MCP server's own account, its `JIRA_USERNAME` email. `jira_create_issue` takes that email as it is.
+On Jira it is the `jira` MCP server's own account, its `JIRA_USERNAME` email. `jira_create_issue` takes that email as it is. For someone else, use their Jira email.
 
 ### Q4. The body file
 
@@ -128,7 +128,7 @@ Give the URL, the repo, the assignee and the labels. Say whether Crow will start
 
 **This is the one rule for every ticket a Crow skill files.** The other skills point here.
 
-- **Assign it to the operator**, the signed-in user, unless they name someone else. Crow's auto-pickup and the backlog brief look at the operator's own tickets, so an unassigned one is easily missed. If the tracker refuses the assignee, file it unassigned and say so.
+- **Assign it to the operator**, the signed-in user, unless they name someone else. Then it goes to that person: quick mode's `{login}`, or `assignee` in a full run's plan. Crow's auto-pickup and the backlog brief look at the operator's own tickets, so an unassigned one is easily missed. If the tracker refuses the assignee, file it unassigned and say so.
 - **`triaged` goes on every ticket:** somebody decided that it belongs in the backlog. The one exception is an issue `/my-follow-ups` files straight from a meeting quote, which nobody has triaged yet.
 - **`crow:auto` goes on only when the operator asks for Crow to start that ticket now.** The label starts a work session by itself. It never goes on an epic, which would get a session of its own, or on a sub-ticket in wave 2 or later, which would start before its dependencies merge: `/crow-cascade-epic` starts those. The full run never adds it at all. It files the ticket and names the command that starts it.
 
@@ -339,7 +339,7 @@ D check --plan R/plan.json
 
 Fix every error and run `check` again until it prints `"status":"ok"`. It enforces the sections and their order, a verbatim quote, `**Repos:**`, `**Code:**` with a backticked `path:line`, `**Cause:**` and a `high`, `medium` or `low` **Confidence**, **Done when** with an item, and **Verify after release** checks that each have `needs`, `how` and `expect`, or `None:`. It also checks the `Part of` and `Depends on` line on each sub-ticket, the epic's task list, the `---` / Provenance / attribution footer, the `triaged` label, no `crow:auto`, and that no title is the raw quote. It can't judge the diagnosis itself, so read the standard's **Checklist** against your draft too. Agent checks must be read-only against production. Replace a secret or customer data in a quote with `[redacted]`, and say so.
 
-Show the operator the draft: the outcome, the shape, each issue's repo and title, and each body. **Call out every target repo whose `visibility` is `public`**: the Observation quotes a meeting, a thread or a note verbatim, and the operator decides whether that quote can be public. Redact it if not. With `--dry-run`, stop here and go to **Step 9**. Otherwise ask whether to file it, unless `--yes` was passed. On a yes:
+Show the operator the draft: the outcome, the shape, each issue's repo and title, its assignee if that isn't the operator, and each body. **Call out every target repo whose `visibility` is `public`**: the Observation quotes a meeting, a thread or a note verbatim, and the operator decides whether that quote can be public. Redact it if not. With `--dry-run`, stop here and go to **Step 9**. Otherwise ask whether to file it, unless `--yes` was passed. On a yes:
 
 ```bash
 D file --plan R/plan.json
@@ -349,7 +349,7 @@ D file --plan R/plan.json
 
 `file` refuses a public repo until you add `--public-ok`. Add it only after the operator has agreed the quotes can be public, or when `--yes` was passed.
 
-`file` creates the `triaged` label in any repo that lacks it, files the epic first and then the sub-tickets in plan order, and fills in the `{{epic}}` and `{{T1}}` placeholders with real issue numbers. It edits an issue that was filed before a number it names existed. It adds each sub-ticket to the epic as a GitHub sub-issue, and records every filed issue in `R/filed.json`. If it stops partway, fix the cause and run it again: it skips what `filed.json` already holds. It assigns each issue to the signed-in `gh` user (**Labels and assignee**); if GitHub refuses, the issue stays unassigned and a warning says so.
+`file` creates the `triaged` label in any repo that lacks it, files the epic first and then the sub-tickets in plan order, and fills in the `{{epic}}` and `{{T1}}` placeholders with real issue numbers. It edits an issue that was filed before a number it names existed. It adds each sub-ticket to the epic as a GitHub sub-issue, and records every filed issue in `R/filed.json`. If it stops partway, fix the cause and run it again: it skips what `filed.json` already holds. It assigns each issue to the plan's `assignee`, or to the signed-in `gh` user when there is none (**Labels and assignee**). If GitHub refuses, the issue stays unassigned and a warning says so; running `file` again retries it.
 
 **A re-diagnosed raw issue:** once the new ticket is filed, write `R/bodies/superseded.md` (one line, `Re-diagnosed as {new url}.`, then the attribution line), and on the operator's go run:
 
@@ -439,6 +439,7 @@ For a needs info outcome, `Reason` is the question for the observer. Then list:
 
 - **`shape: ticket`** has one issue with key `T1` and no `parent`. **`shape: epic`** lists the epic first, with key `epic`, then two or more sub-tickets `T1`, `T2`, … each with `parent: "epic"`. `depends_on` names sub-tickets listed earlier.
 - `labels` holds `triaged` plus any labels the repo already has (`gh label list -R {repo}`). `D file` creates `triaged` where it's missing, but stops before filing anything if any other label is missing.
+- `assignee` is optional: the GitHub login, without the `@`, of someone the operator named. At the top level it covers every issue, and on one issue it covers that one. Leave it out to assign the operator.
 - Bodies refer to each other by placeholder: `{{epic}}`, `{{T1}}`. `D file` replaces each one with `#N` in the same repo, or `owner/repo#N` across repos. Only `{{epic}}` and `{{T<n>}}` are placeholders. Any other `{{…}}`, such as a GitHub Actions expression or a template, stays as text.
 
 A sub-ticket body opens with:

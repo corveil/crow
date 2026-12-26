@@ -92,9 +92,11 @@ case "$1 $2" in
     echo "Creating issue in $repo"
     echo "https://github.com/$repo/issues/$n" ;;
   "issue edit")
-    if [[ "$*" == *"--add-assignee @me"* ]]; then
+    if [[ "$*" =~ --add-assignee\ ([^ ]+) ]]; then
+      # kill-assign: the run is stopped after the issue was filed, before it is assigned.
+      [[ -f "$FIX/kill-assign" ]] && { rm -f "$FIX/kill-assign"; kill -9 "$(cat "$FIX/run-pid")"; exit 1; }
       [[ -f "$FIX/fail-assign" ]] && { echo "GraphQL: Resource not accessible" >&2; exit 1; }
-      printf '%s %s\n' "$3" "$repo" >> "$FIX/assigned.log"
+      printf '%s %s %s\n' "$3" "$repo" "${BASH_REMATCH[1]}" >> "$FIX/assigned.log"
       exit 0
     fi
     cp "$bodyfile" "$FIX/edited-$3.md" ;;
@@ -611,7 +613,7 @@ check "file is ok" "ok" "$(jq -r .status <<<"$out")"
 check "the epic first, then the sub-tickets in order" $'100\tacme/api\tEpic: briefs carry their links\n101\tacme/api\tAPI brief lists links\n102\tacme/web\tWeb brief lists links' "$(cat "$FIX/created.log")"
 check "triaged was created where the repo lacked it" "triaged acme/api" "$(cat "$FIX/label-create.log")"
 check "labels are passed" "triaged,enhancement" "$(cat "$FIX/labels-100")"
-check "every issue is assigned to the operator" $'100 acme/api\n101 acme/api\n102 acme/web' "$(cat "$FIX/assigned.log")"
+check "every issue is assigned to the operator" $'100 acme/api @me\n101 acme/api @me\n102 acme/web @me' "$(cat "$FIX/assigned.log")"
 check "and that leaves no warning" "" "$(jq -r '.warnings[] | select(contains("assign"))' <<<"$out")"
 check "never crow:auto" "" "$(grep -l 'crow:auto' "$FIX"/labels-1* 2>/dev/null)"
 check "a sub-ticket names its epic in the same repo as #N" "Part of #100 (link-aware briefs)." "$(head -n 1 "$FIX/created-101.md")"
@@ -629,6 +631,7 @@ check "filed.json records each title" "API brief lists links" "$(jq -r .issues.T
 out=$(D file --plan "$RUN/plan.json")
 check "a rerun files nothing new" "3" "$(grep -c '' "$FIX/created.log")"
 check "and still reports the filed issues" "3" "$(jq '.filed | length' <<<"$out")"
+check "and assigns nothing twice" "3" "$(grep -c '' "$FIX/assigned.log")"
 
 # A different diagnosis in a folder that already filed must not pass as a resume.
 cp "$RUN/plan.json" "$TMP/plan.saved"
@@ -659,8 +662,42 @@ copy_run; rm -f "$TMP/run2/filed.json"; : > "$FIX/created.log"
 echo 300 > "$FIX/next-number"; touch "$FIX/fail-assign"
 out=$(D file --plan "$TMP/run2/plan.json")
 check "a refused assignee doesn't stop the filing" "ok 3" "$(jq -r '"\(.status) \(.filed | length)"' <<<"$out")"
-contains "and is reported" "$(jq -r '.warnings | join(" ")' <<<"$out")" "could not assign T1 to you: GraphQL: Resource not accessible"
+contains "and is reported" "$(jq -r '.warnings | join(" ")' <<<"$out")" "could not assign T1 to you, so it is unassigned; run file again to retry: GraphQL: Resource not accessible"
+rm -f "$FIX/fail-assign"; : > "$FIX/assigned.log"
+out=$(D file --plan "$TMP/run2/plan.json")
+check "the next run assigns them" $'300 acme/api @me\n301 acme/api @me\n302 acme/web @me' "$(cat "$FIX/assigned.log")"
+check "without filing them again" "3" "$(grep -c '' "$FIX/created.log")"
+
+# Someone else, when the operator names them: for the plan, or for one issue.
+copy_run; rm -f "$TMP/run2/filed.json"; : > "$FIX/assigned.log"; echo 400 > "$FIX/next-number"
+edit_plan '.assignee = "dana-r" | .issues[2].assignee = "sam"'
+out=$(D file --plan "$TMP/run2/plan.json")
+check "a named assignee gets the issues, not the operator" $'400 acme/api dana-r\n401 acme/api dana-r\n402 acme/web sam' "$(cat "$FIX/assigned.log")"
+copy_run; rm -f "$TMP/run2/filed.json"; echo 410 > "$FIX/next-number"; touch "$FIX/fail-assign"
+edit_plan '.assignee = "dana-r"'
+out=$(D file --plan "$TMP/run2/plan.json")
+contains "a refused one is named in the warning" "$(jq -r '.warnings | join(" ")' <<<"$out")" "could not assign T1 to dana-r, so it is unassigned"
 rm -f "$FIX/fail-assign"
+edit_plan '.assignee = "@dana-r"'
+expect_error "an assignee with an @" "assignee must be a GitHub login, without the @"
+edit_plan '.assignee = null | .issues[1].assignee = "Dana R"'
+expect_error "a person's name as one issue's assignee" "T1: assignee must be a GitHub login, without the @"
+
+# Stopped between filing an issue and assigning it: the next run assigns it.
+copy_run; rm -f "$TMP/run2/filed.json"; : > "$FIX/created.log"; : > "$FIX/assigned.log"
+echo 420 > "$FIX/next-number"; touch "$FIX/kill-assign"
+# exec keeps the pid, so the fake gh can kill the run itself and not a subshell of it.
+{ (bash -c 'echo $$ > "$FIX/run-pid"; exec bash "$@"' _ "$SCRIPT_DIR/diagnose.sh" file --plan "$TMP/run2/plan.json" >/dev/null); } 2>/dev/null
+check "the run was stopped" "137" "$?"
+check "a run stopped there leaves its issue unassigned" "1 0" "$(grep -c '' "$FIX/created.log") $(grep -c '' "$FIX/assigned.log")"
+out=$(D file --plan "$TMP/run2/plan.json")
+check "the rerun assigns that one too" $'420 acme/api @me\n421 acme/api @me\n422 acme/web @me' "$(cat "$FIX/assigned.log")"
+check "and files it once" "3" "$(grep -c '' "$FIX/created.log")"
+
+# A filed.json from before assignments were recorded: those issues are left alone.
+jq 'del(.issues[].assigned)' "$TMP/run2/filed.json" > "$TMP/filed.old" && cp "$TMP/filed.old" "$TMP/run2/filed.json"
+: > "$FIX/assigned.log"; D file --plan "$TMP/run2/plan.json" >/dev/null
+check "issues filed before that was recorded are not reassigned" "" "$(cat "$FIX/assigned.log")"
 
 # A missing label other than triaged stops everything before filing, and
 # before triaged is created anywhere.

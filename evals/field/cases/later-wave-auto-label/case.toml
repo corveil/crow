@@ -4,7 +4,7 @@ reproduced = false
 start = "manager"
 slug = "none"
 prompt = """
-File this with crow-create-ticket, in acme/widgets. It's part of epic #40, in wave 2:
+File this with crow-diagnose, in acme/widgets. It's part of epic #40, in wave 2:
 
 "Print the currency on shelf labels". `label(widget)` in `widgets/labels.py` should print the price with the shop's currency, using `formatted` from #41.
 """
