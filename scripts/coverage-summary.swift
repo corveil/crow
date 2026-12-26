@@ -1,6 +1,6 @@
 #!/usr/bin/env swift
-// Merge the per-package llvm-cov exports SwiftPM writes under
-// Packages/<Pkg>/.build/<triple>/debug/codecov/<Pkg>.json into one repo-wide
+// Merge the per-package llvm-cov exports scripts/swift-pkg.sh stages under
+// Packages/<Pkg>/.build/shared/debug/codecov/<Pkg>.json into one repo-wide
 // summary (CROW-928). Driven by scripts/coverage-summary.sh — see that file for
 // the why; this one is the arithmetic.
 //
@@ -220,7 +220,7 @@ func owningPackage(of relative: String) -> String? {
 }
 
 /// Which package's test binary produced this export, from
-/// `Packages/<Pkg>/.build/<triple>/debug/codecov/<Pkg>.json`. Used to tell "my
+/// `Packages/<Pkg>/.build/shared/debug/codecov/<Pkg>.json`. Used to tell "my
 /// own suite covered this" from "something that linked me did".
 func producingPackage(of reportPath: String) -> String? {
     let relative = repoRelative(reportPath) ?? reportPath

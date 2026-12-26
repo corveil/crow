@@ -41,7 +41,7 @@ Architectural decisions live in [`docs/adr/`](docs/adr/). Read [`docs/adr/README
 
 ## Testing
 
-Run one package at a time: `swift test --package-path Packages/<name>`. Tests must never touch live data ([ADR 0012](docs/adr/0012-tests-never-touch-live-data.md)). `make parity` runs the source-level drift gates that CI runs.
+Run one package at a time: `bash scripts/swift-pkg.sh test <name>` (extra arguments such as `--filter` go to `swift test`; `build` works too). Don't use plain `swift test --package-path`: it gives each package its own build folder and compiles CrowCore and the rest again for every package you touch. Tests must never touch live data ([ADR 0012](docs/adr/0012-tests-never-touch-live-data.md)). `make parity` runs the source-level drift gates that CI runs.
 
 ## Concurrency Safety
 

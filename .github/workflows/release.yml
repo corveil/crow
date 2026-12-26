@@ -22,10 +22,11 @@ jobs:
       - name: Run tests
         run: |
           bash scripts/generate-build-info.sh
+          bash scripts/swift-pkg_real_test.sh
           for pkg in Packages/*/; do
             if [ -d "$pkg/Tests" ]; then
               echo "==> Testing $(basename "$pkg")..."
-              swift test --enable-code-coverage --package-path "$pkg"
+              bash scripts/swift-pkg.sh test "$pkg" --enable-code-coverage
             fi
           done
 
@@ -62,6 +63,9 @@ jobs:
 
       - name: package-release unit tests
         run: bash scripts/package-release_test.sh
+
+      - name: swift-pkg unit tests
+        run: bash scripts/swift-pkg_test.sh
 
       - name: build-agent-runtime unit tests
         run: bash scripts/build-agent-runtime_test.sh

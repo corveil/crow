@@ -69,8 +69,12 @@ Handy for Rust/window work, but each relaunch re-runs the launch logic and tears
 ## Testing
 
 ```bash
-make test     # or: swift test --package-path Packages/<name>
+make test                                               # every package
+bash scripts/swift-pkg.sh test CrowEngine               # one package
+bash scripts/swift-pkg.sh test CrowEngine --filter Foo  # extra arguments go to swift test
 ```
+
+`swift-pkg.sh` builds every package into one folder, `.build/packages`, so a module several packages depend on compiles once per worktree. Plain `swift test --package-path Packages/<name>` still works, but it compiles the package's whole dependency tree again into `Packages/<name>/.build`. The root build (`make daemon`) keeps its own `.build`: its settings differ, and in one folder the two would keep recompiling each other's output.
 
 Tests use the [Swift Testing](https://developer.apple.com/documentation/testing/) framework (`@Test` macros). Test files live under `Packages/*/Tests/`. Tests must never touch live data — see [ADR 0012](adr/0012-tests-never-touch-live-data.md).
 
@@ -94,4 +98,6 @@ To add a gate, add a line to the list in `scripts/parity.sh` with every file it 
 make docs
 ```
 
-and update the hand-written [CLI guide](cli-reference.md) to match. Agents learn verbs from the `crow-cli` skill's reference, `Packages/CrowEngine/Sources/CrowEngine/Resources/ManagerContext/crow-cli/reference.md`, so add the verb there too; `CLIDocsTests` fails until every user-facing verb is in both. Don't add it to the Manager context (`manager-context.md` beside it) unless nearly every session needs it: every session loads that file on every turn, and a test caps it at 12KB.
+It builds `crow-docs`, a small executable in `Packages/CrowCLI` that runs the same command as `crow generate-docs`, in the folder `swift-pkg.sh` uses. Right after a CrowCLI test run through that script it has almost nothing left to compile. It writes only `docs/cli.md`.
+
+Then update the hand-written [CLI guide](cli-reference.md) to match. Agents learn verbs from the `crow-cli` skill's reference, `Packages/CrowEngine/Sources/CrowEngine/Resources/ManagerContext/crow-cli/reference.md`, so add the verb there too; `CLIDocsTests` fails until every user-facing verb is in both. Don't add it to the Manager context (`manager-context.md` beside it) unless nearly every session needs it: every session loads that file on every turn, and a test caps it at 12KB.

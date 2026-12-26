@@ -151,10 +151,12 @@ uninstall:
 	@echo "Removed crow + crowd symlinks from $(BINDIR)"
 
 test:
+	@echo "==> swift-pkg.sh builds the package it is given..."
+	@bash scripts/swift-pkg_real_test.sh
 	@for pkg in Packages/*/; do \
 		if [ -d "$$pkg/Tests" ]; then \
 			echo "==> Testing $$(basename $$pkg)..."; \
-			swift test --package-path "$$pkg"; \
+			bash scripts/swift-pkg.sh test "$$pkg"; \
 		fi; \
 	done
 	@if command -v npm >/dev/null 2>&1; then \
@@ -181,7 +183,7 @@ coverage:
 	@for pkg in Packages/*/; do \
 		if [ -d "$$pkg/Tests" ]; then \
 			echo "==> Testing $$(basename $$pkg) with coverage..."; \
-			swift test --enable-code-coverage --package-path "$$pkg" || exit 1; \
+			bash scripts/swift-pkg.sh test "$$pkg" --enable-code-coverage || exit 1; \
 		fi; \
 	done
 	@bash scripts/coverage-summary.sh
@@ -196,10 +198,14 @@ parity:
 # Regenerate the CLI reference from the commands themselves (CROW-808). Run
 # after adding or changing a subcommand — a stale docs/cli.md fails CrowCLI's
 # test suite, which is what keeps the docs honest.
+#
+# `crow-docs` runs the same command as `crow generate-docs`. It is built in the
+# package tests' folder, so after a CrowCLI test run only a link is left to do.
+# Always debug, whatever CONFIG is: the output is the same, and debug is what the
+# tests build.
 docs:
-	@bash scripts/generate-build-info.sh
-	@swift build $(if $(filter release,$(CONFIG)),-c release,) --product crow
-	@$(BUILD_OUT)/crow generate-docs
+	@bash scripts/swift-pkg.sh build CrowCLI --product crow-docs
+	@.build/packages/debug/crow-docs
 
 clean:
 	rm -rf .build

@@ -74,7 +74,7 @@ crow/
 There are two `CrowCLI` directories:
 
 - **`Packages/CrowCLI/`** is a library package (`CrowCLILib`) that defines every subcommand as a `ParsableCommand` struct plus the `CrowCommand` root. This is where you add new commands or edit existing ones.
-- **`Sources/CrowCLI/main.swift`** is a thin executable target that imports `CrowCLILib` and calls `CrowCommand.main()`. Keeping the command logic in a package lets tests in `Packages/CrowCLI/Tests/` exercise commands directly without building the executable. `Sources/crowd/main.swift` is the analogous thin entrypoint for the daemon.
+- **`Sources/CrowCLI/main.swift`** is a thin executable target that imports `CrowCLILib` and calls `CrowCommand.main()`. Keeping the command logic in a package lets tests in `Packages/CrowCLI/Tests/` exercise commands directly without building the executable. The package's one executable, `crow-docs`, only regenerates `docs/cli.md` for `make docs` and isn't shipped. `Sources/crowd/main.swift` is the analogous thin entrypoint for the daemon.
 
 ## Key Components
 
