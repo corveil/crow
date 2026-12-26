@@ -140,14 +140,15 @@ public protocol CodeBackend: Sendable {
     /// caller may safely race the prompt-driven hint in `AutoRespondPrompts`.
     func requestReviewers(prURL: String, logins: [String]) async throws
 
-    /// Who the PR head's `crow/reviewing` status says is reviewing, with the
-    /// head and the viewer's login (crow#1975). Capability-gated on
-    /// `.reviewInProgressLabel`, as are the three below.
+    /// The PR's head and the review its `crow/reviewing` status says is running
+    /// (crow#1975). Capability-gated on `.reviewInProgressLabel`, as are the
+    /// three below.
     func reviewingStatus(prURL: String) async throws -> ReviewingStatus
 
-    /// Set `crow/reviewing` on `headSHA` in the PR's base repo. Needs write
+    /// Set `crow/reviewing` on `headSHA` in the PR's base repo, naming the PR
+    /// and `machine` (``ReviewingLabel/machineTag(machineID:)``). Needs write
     /// access to the repo, and starts no workflow that isn't `on: status`.
-    func setReviewingStatus(prURL: String, headSHA: String, inProgress: Bool) async throws
+    func setReviewingStatus(prURL: String, headSHA: String, machine: String, inProgress: Bool) async throws
 
     /// Remove the `crow:reviewing` label an older build left on the PR.
     func removeReviewingLabel(prURL: String) async throws
@@ -261,7 +262,7 @@ public extension CodeBackend {
         throw ProviderError.unimplemented("reviewingStatus not supported by \(provider)")
     }
 
-    func setReviewingStatus(prURL: String, headSHA: String, inProgress: Bool) async throws {
+    func setReviewingStatus(prURL: String, headSHA: String, machine: String, inProgress: Bool) async throws {
         throw ProviderError.unimplemented("setReviewingStatus not supported by \(provider)")
     }
 
@@ -349,14 +350,12 @@ public enum CodeCapability: Sendable, Hashable {
 /// One PR's `crow/reviewing` status on its current head (crow#1975).
 public struct ReviewingStatus: Sendable, Equatable {
     public var headSHA: String
-    /// Who is reviewing; nil when nobody is.
-    public var reviewer: String?
-    public var viewerLogin: String
+    /// Nil when no review is running. It can be another PR's.
+    public var running: ReviewingLabel.Running?
 
-    public init(headSHA: String, reviewer: String?, viewerLogin: String) {
+    public init(headSHA: String, running: ReviewingLabel.Running?) {
         self.headSHA = headSHA
-        self.reviewer = reviewer
-        self.viewerLogin = viewerLogin
+        self.running = running
     }
 }
 

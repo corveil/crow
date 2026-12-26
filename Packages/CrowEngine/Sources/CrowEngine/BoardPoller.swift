@@ -352,7 +352,7 @@ final class BoardPoller {
             // Nil when the label didn't survive the union — a timeline actor
             // with no label is a review that already ended.
             reviewingBy: reviewingBy,
-            reviewingStatusBy: winner.reviewingStatusBy ?? loser.reviewingStatusBy,
+            reviewingStatus: winner.reviewingStatus ?? loser.reviewingStatus,
             // OR, like `hasPendingReviewRequest`: `false` means "same repo or
             // not fetched", so a `true` from either record is the informative
             // one. Dropping it sends a fork PR back to `origin` for a branch
@@ -694,7 +694,7 @@ final class BoardPoller {
             anyCheckPending: pr.anyCheckPending,
             hasNonGateTerminalNonSuccess: pr.hasNonGateTerminalNonSuccess,
             reviewingBy: pr.reviewingBy,
-            reviewingStatusBy: pr.reviewingStatusBy,
+            reviewingStatus: pr.reviewingStatus,
             isCrossRepository: pr.isCrossRepository,
             headRepoNameWithOwner: pr.headRepoNameWithOwner,
             headRepoURL: pr.headRepoURL,
@@ -752,7 +752,7 @@ final class BoardPoller {
             reviewingBy: labels.contains(where: {
                 $0.name.caseInsensitiveCompare(ReviewingLabel.name) == .orderedSame
             }) ? pr.reviewingBy : nil,
-            reviewingStatusBy: pr.reviewingStatusBy,
+            reviewingStatus: pr.reviewingStatus,
             isCrossRepository: pr.isCrossRepository,
             headRepoNameWithOwner: pr.headRepoNameWithOwner,
             headRepoURL: pr.headRepoURL,

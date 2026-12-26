@@ -10,9 +10,10 @@ import Foundation
 /// `pull_request` workflow. Crow still reads the label, because a reviewer's
 /// older Crow writes it, and takes off the ones this account left behind.
 ///
-/// One signal, not one per user. Who is reviewing is whoever set the status
-/// (or added the label) last, and only that account's Crow ends it. That is
-/// what stops reviewer A from clearing it while reviewer B is still reviewing.
+/// One signal, not one per user: whoever set the status last is reviewing. The
+/// status names its PR and the machine that set it (``Running``), and only that
+/// machine's Crow ends it, so no Crow ends a review it can't see. The label
+/// has only an account to go by.
 ///
 /// The decisions here are pure. The daemon applies them; the review clone never
 /// writes to the PR.
@@ -30,12 +31,52 @@ public enum ReviewingLabel {
     public static let inProgressDescription = "Review in progress"
     public static let finishedDescription = "Review finished"
 
-    /// Who is reviewing, from the head's latest `crow/reviewing` status. Nil
-    /// for another context, a finished review, or a status with no creator.
-    public static func reviewer(context: String?, description: String?, creator: String?) -> String? {
-        guard context == statusContext, description == inProgressDescription,
-              let creator, !creator.isEmpty else { return nil }
-        return creator
+    /// A review that a commit's `crow/reviewing` status says is running.
+    ///
+    /// The status sits on a commit, and the account that set it can run Crow on
+    /// two machines, so neither says which review it is. Its link does: the PR,
+    /// with the machine's tag after the `#`.
+    public struct Running: Codable, Sendable, Equatable {
+        public var reviewer: String
+        public var prURL: String
+        /// ``machineTag(machineID:)`` of the machine that set it.
+        public var machine: String
+
+        public init(reviewer: String, prURL: String, machine: String) {
+            self.reviewer = reviewer
+            self.prURL = prURL
+            self.machine = machine
+        }
+
+        /// Nil for another context, a finished review, or a status without a
+        /// creator or the link Crow writes.
+        public init?(context: String?, description: String?, creator: String?, link: String?) {
+            guard context == statusContext, description == inProgressDescription,
+                  let creator, !creator.isEmpty,
+                  let link, let mark = link.range(of: linkMark, options: .backwards) else { return nil }
+            let prURL = String(link[..<mark.lowerBound]), machine = String(link[mark.upperBound...])
+            guard !prURL.isEmpty, !machine.isEmpty else { return nil }
+            self.init(reviewer: creator, prURL: prURL, machine: machine)
+        }
+
+        /// Who is reviewing `url`. Nil when the status is another PR's: two
+        /// PRs can have the same head commit.
+        public func reviewer(of url: String) -> String? {
+            canonicalPRURL(url) == canonicalPRURL(prURL) ? reviewer : nil
+        }
+    }
+
+    private static let linkMark = "#crow-reviewing-"
+
+    /// The status's `target_url`, which ``Running`` reads back.
+    public static func statusLink(prURL: String, machine: String) -> String {
+        prURL + linkMark + machine
+    }
+
+    /// What names a machine in the status: a short hash of its id, because
+    /// anyone who can see the PR can read it.
+    public static func machineTag(machineID: String) -> String {
+        String(SHA256Digest.hex(Array("\(statusContext):\(machineID.lowercased())".utf8)).prefix(12))
     }
 
     /// Whether GitHub's answer to setting the status will be the same next
@@ -50,23 +91,25 @@ public enum ReviewingLabel {
     public struct PolledPR: Sendable, Equatable {
         public var url: String
         public var headSHA: String
-        /// Who the head's status says is reviewing. Never from the label.
-        public var statusBy: String?
+        /// The review the head's status says is running, which can be another
+        /// PR's. Never from the label.
+        public var status: Running?
 
-        public init(url: String, headSHA: String, statusBy: String?) {
+        public init(url: String, headSHA: String, status: Running?) {
             self.url = url
             self.headSHA = headSHA
-            self.statusBy = statusBy
+            self.status = status
         }
     }
 
     /// Which polled PRs' statuses are wrong. `start`: this Crow is reviewing
     /// and the head says nobody is, because the author pushed (a status stays
-    /// on its commit) or the first write failed. `end`: the head says the
-    /// viewer is reviewing and no live session is (a crash, a failed write).
-    /// Somebody else's status is left alone either way.
+    /// on its commit) or the first write failed. `end`: this machine set the
+    /// status, and the review it names isn't live here (a crash, a failed
+    /// write). Any other running review is left alone either way, so two Crows
+    /// that share a head never undo each other.
     public static func statusCorrections(
-        polled: [PolledPR], liveReviewPRURLs: Set<String>, viewerLogin: String
+        polled: [PolledPR], liveReviewPRURLs: Set<String>, machine: String
     ) -> (start: [PolledPR], end: [PolledPR]) {
         let live = Set(liveReviewPRURLs.map(canonicalPRURL))
         // The searches overlap: a PR can be in two lists.
@@ -75,14 +118,13 @@ public enum ReviewingLabel {
         for pr in polled where !pr.headSHA.isEmpty {
             let key = canonicalPRURL(pr.url)
             if byURL[key] == nil { order.append(key) }
-            if byURL[key]?.statusBy == nil { byURL[key] = pr }
+            if byURL[key]?.status == nil { byURL[key] = pr }
         }
         let prs = order.compactMap { byURL[$0] }
         return (
-            start: prs.filter { $0.statusBy == nil && live.contains(canonicalPRURL($0.url)) },
-            end: prs.filter {
-                !live.contains(canonicalPRURL($0.url))
-                    && shouldRemove(latestActor: $0.statusBy, viewerLogin: viewerLogin)
+            start: prs.filter { $0.status == nil && live.contains(canonicalPRURL($0.url)) },
+            end: prs.filter { pr in
+                pr.status.map { $0.machine == machine && !live.contains(canonicalPRURL($0.prURL)) } ?? false
             }
         )
     }
@@ -143,8 +185,9 @@ public enum ReviewingLabel {
         return actor.isEmpty ? nil : actor
     }
 
-    /// End the signal only when the viewer is the latest actor who set it. An
-    /// unknown actor or an unknown viewer keeps it — clearing it would guess, and the guess can erase someone else's in-progress review.
+    /// Take the label off only when the viewer is the latest actor who added it.
+    /// An unknown actor or an unknown viewer keeps it: removing it would guess,
+    /// and the guess can erase someone else's in-progress review.
     public static func shouldRemove(latestActor: String?, viewerLogin: String) -> Bool {
         let viewer = viewerLogin.trimmingCharacters(in: .whitespacesAndNewlines)
         let actor = latestActor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -153,7 +196,7 @@ public enum ReviewingLabel {
     }
 
     /// Whether this end of a review session should end the signal, before the
-    /// actor check. The toggle gates every end. A re-review handoff does not:
+    /// check of who set it. The toggle gates every end. A re-review handoff does not:
     /// the new round starts in the same call, and ending first would flash the
     /// signal off between rounds.
     public static func shouldClear(on end: SessionEnd, enabled: Bool) -> Bool {

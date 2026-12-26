@@ -5,9 +5,10 @@ import CrowCore
 final class ReviewingLabelBackendTests: XCTestCase {
     private let sha = String(repeating: "a1", count: 20)
 
-    private func status(_ description: String, by login: String = "ada", context: String = "crow/reviewing") -> [String: Any] {
-        ["__typename": "StatusContext", "context": context, "state": "SUCCESS",
-         "createdAt": "2026-09-01T00:00:00Z", "description": description, "creator": ["login": login]]
+    private func status(_ description: String, by login: String = "ada", on pr: Int = 1) -> [String: Any] {
+        ["__typename": "StatusContext", "context": "crow/reviewing", "state": "SUCCESS",
+         "createdAt": "2026-09-01T00:00:00Z", "description": description, "creator": ["login": login],
+         "targetUrl": "https://github.com/acme/app/pull/\(pr)#crow-reviewing-m1"]
     }
 
     private func node(_ contexts: [[String: Any]], rollup: String = "SUCCESS") -> [String: Any] {
@@ -24,30 +25,32 @@ final class ReviewingLabelBackendTests: XCTestCase {
         let backend = GitHubCodeBackend(shellRunner: fake)
         let url = "https://github.com/acme/app/pull/9"
 
-        try await backend.setReviewingStatus(prURL: url, headSHA: sha, inProgress: true)
-        try await backend.setReviewingStatus(prURL: url, headSHA: sha, inProgress: false)
+        try await backend.setReviewingStatus(prURL: url, headSHA: sha, machine: "m1", inProgress: true)
+        try await backend.setReviewingStatus(prURL: url, headSHA: sha, machine: "m1", inProgress: false)
 
         for (call, description) in zip(fake.calls, ["Review in progress", "Review finished"]) {
             XCTAssertEqual(call.args, [
                 "gh", "api", "--hostname", "github.com", "--method", "POST", "repos/acme/app/statuses/\(sha)",
                 "-f", "state=success", "-f", "context=crow/reviewing", "-f", "description=\(description)",
+                "-f", "target_url=\(url)#crow-reviewing-m1",
             ])
             XCTAssertEqual(call.cwd, NSTemporaryDirectory())
         }
         XCTAssertEqual(fake.calls.count, 2)
     }
 
-    func testReviewingStatusReadsTheHeadAndWhoIsReviewing() throws {
+    func testReviewingStatusReadsTheHeadAndTheRunningReview() throws {
         func parse(_ status: String) throws -> ReviewingStatus {
             try GitHubCodeBackend.parseReviewingStatus("""
-            {"data":{"viewer":{"login":"ada"},"repository":{"pullRequest":{"head":{"nodes":[
+            {"data":{"repository":{"pullRequest":{"head":{"nodes":[
               {"commit":{"oid":"\(sha)","status":\(status)}}]}}}}}
             """)
         }
-        let running = #"{"context":{"context":"crow/reviewing","description":"Review in progress","creator":{"login":"bob"}}}"#
-        XCTAssertEqual(try parse(running), ReviewingStatus(headSHA: sha, reviewer: "bob", viewerLogin: "ada"))
+        let running = #"{"context":{"context":"crow/reviewing","description":"Review in progress","creator":{"login":"bob"},"targetUrl":"https://github.com/acme/app/pull/9#crow-reviewing-m2"}}"#
+        XCTAssertEqual(try parse(running), ReviewingStatus(
+            headSHA: sha, running: .init(reviewer: "bob", prURL: "https://github.com/acme/app/pull/9", machine: "m2")))
         let finished = running.replacingOccurrences(of: "in progress", with: "finished")
-        for none in ["null", #"{"context":null}"#, finished] { XCTAssertNil(try parse(none).reviewer) }
+        for none in ["null", #"{"context":null}"#, finished] { XCTAssertNil(try parse(none).running) }
         XCTAssertThrowsError(try GitHubCodeBackend.parseReviewingStatus(#"{"data":{"repository":null}}"#))
     }
 
@@ -58,7 +61,7 @@ final class ReviewingLabelBackendTests: XCTestCase {
             let run: [String: Any] = ["__typename": "CheckRun", "name": "Test", "status": "COMPLETED", "conclusion": "SUCCESS"]
             var pr = node(Array(repeating: run, count: GitHubCodeBackend.rollupContextsPageSize))
             pr["head"] = ["nodes": [["commit": ["oid": sha, "status": ["context": status]] as [String: Any]]]]
-            return GitHubCodeBackend.parsePRNode(pr)?.reviewingStatusBy
+            return GitHubCodeBackend.parsePRNode(pr)?.reviewingStatus?.reviewer
         }
         XCTAssertEqual(reviewer(status("Review in progress")), "ada")
         XCTAssertNil(reviewer(status("Review finished")))
@@ -88,11 +91,15 @@ final class ReviewingLabelBackendTests: XCTestCase {
         }
         let both = row(status: status("Review in progress"), labeled: true)
         XCTAssertEqual(both?.reviewingBy, "ada")
-        XCTAssertEqual(both?.reviewingStatusBy, "ada")
+        XCTAssertEqual(both?.reviewingStatus?.reviewer, "ada")
         let old = row(status: nil, labeled: true)
         XCTAssertEqual(old?.reviewingBy, "old")
-        XCTAssertNil(old?.reviewingStatusBy)
+        XCTAssertNil(old?.reviewingStatus)
         XCTAssertNil(row(status: status("Review finished"), labeled: false)?.reviewingBy)
+        // Another PR with the same head: not this row's reviewer, but still read.
+        let shared = row(status: status("Review in progress", on: 2), labeled: false)
+        XCTAssertNil(shared?.reviewingBy)
+        XCTAssertEqual(shared?.reviewingStatus?.prURL, "https://github.com/acme/app/pull/2")
     }
 
     func testEveryOpenRowSelectsTheStatus() async throws {

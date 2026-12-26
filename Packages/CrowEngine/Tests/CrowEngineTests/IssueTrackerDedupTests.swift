@@ -35,7 +35,7 @@ struct IssueTrackerDedupTests {
         anyCheckPending: Bool = false,
         hasNonGateTerminalNonSuccess: Bool = false,
         reviewingBy: String? = nil,
-        reviewingStatusBy: String? = nil
+        reviewingStatus: ReviewingLabel.Running? = nil
     ) -> IssueTracker.ViewerPR {
         IssueTracker.ViewerPR(
             number: number,
@@ -65,7 +65,7 @@ struct IssueTrackerDedupTests {
             anyCheckPending: anyCheckPending,
             hasNonGateTerminalNonSuccess: hasNonGateTerminalNonSuccess,
             reviewingBy: reviewingBy,
-            reviewingStatusBy: reviewingStatusBy
+            reviewingStatus: reviewingStatus
         )
     }
 
@@ -387,9 +387,10 @@ struct IssueTrackerDedupTests {
         #expect(IssueTracker.withLabels(labeled, labels: []).reviewingBy == nil)
 
         // The status that replaced the label needs none (crow#1975).
-        let status = makeViewerPR(url: url, state: "OPEN", reviewingStatusBy: "ada")
-        #expect(IssueTracker.mergePRRecords(status, stale).reviewingStatusBy == "ada")
-        #expect(IssueTracker.mergePRRecords(stale, status).reviewingStatusBy == "ada")
-        #expect(IssueTracker.withLabels(status, labels: []).reviewingStatusBy == "ada")
+        let running = ReviewingLabel.Running(reviewer: "ada", prURL: url, machine: "m1")
+        let status = makeViewerPR(url: url, state: "OPEN", reviewingStatus: running)
+        #expect(IssueTracker.mergePRRecords(status, stale).reviewingStatus == running)
+        #expect(IssueTracker.mergePRRecords(stale, status).reviewingStatus == running)
+        #expect(IssueTracker.withLabels(status, labels: []).reviewingStatus == running)
     }
 }

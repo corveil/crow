@@ -56,56 +56,71 @@ enum ReviewingLabelService {
 
     // MARK: - The commit status
 
+    /// This machine, as its statuses name it. The live sessions are per machine
+    /// too: `store.json` and `machine.json` share a folder.
+    static var thisMachine: String {
+        ReviewingLabel.machineTag(machineID: MachineIdentityStore.shared.current().machineID)
+    }
+
     /// Set the status after a review session exists. Never throws.
-    static func markStarted(prURL: String, backend: CodeBackend?, enabled: Bool? = nil) async {
+    static func markStarted(
+        prURL: String, machine: String = thisMachine, backend: CodeBackend?, enabled: Bool? = nil
+    ) async {
         guard enabled ?? isEnabled(), let backend = supported(backend) else { return }
         do {
             let status = try await backend.reviewingStatus(prURL: prURL)
-            await write(prURL: prURL, headSHA: status.headSHA, inProgress: true, backend: backend)
+            await write(prURL: prURL, headSHA: status.headSHA, machine: machine, inProgress: true, backend: backend)
         } catch {
             CrowLog.info("[ReviewingLabel] could not read the head of \(prURL): \(error.localizedDescription)")
         }
     }
 
-    /// End the status when a review leaves the active set, and only if the
-    /// viewer was the last to set it. Never throws. `enabled` overrides the
-    /// config read so tests don't need a dev root; callers that already
-    /// checked `shouldClear` pass `true`.
-    static func markEnded(prURL: String, backend: CodeBackend?, enabled: Bool? = nil) async {
+    /// End the status when a review of `prURL` leaves the active set, and only
+    /// if the head still says that review, on this machine, is the one running.
+    /// `headOf` is the PR whose head has the status, when it isn't `prURL`'s
+    /// own. Never throws. `enabled` overrides the config read so tests don't
+    /// need a dev root; callers that already checked `shouldClear` pass `true`.
+    static func markEnded(
+        prURL: String, headOf: String? = nil, machine: String = thisMachine,
+        backend: CodeBackend?, enabled: Bool? = nil
+    ) async {
         guard enabled ?? isEnabled(), let backend = supported(backend) else { return }
         let status: ReviewingStatus
         do {
-            status = try await backend.reviewingStatus(prURL: prURL)
+            status = try await backend.reviewingStatus(prURL: headOf ?? prURL)
         } catch {
             CrowLog.info("[ReviewingLabel] could not read who is reviewing \(prURL): \(error.localizedDescription)")
             return
         }
-        guard ReviewingLabel.shouldRemove(latestActor: status.reviewer, viewerLogin: status.viewerLogin) else { return }
+        guard let running = status.running, running.machine == machine, running.reviewer(of: prURL) != nil else { return }
         // A new round may have started while we were reading the status.
         // Ending it now would clear the signal that round is about to keep.
         guard !isHeld(prURL) else {
             CrowLog.info("[ReviewingLabel] keeping \(ReviewingLabel.statusContext) on \(prURL); a review round is in flight")
             return
         }
-        await write(prURL: prURL, headSHA: status.headSHA, inProgress: false, backend: backend)
+        await write(prURL: prURL, headSHA: status.headSHA, machine: machine, inProgress: false, backend: backend)
     }
 
     /// Put right what the board poll read: a live review whose PR got a new
-    /// head, and a status this viewer left behind. Costs no request when
+    /// head, and a status this machine left behind. Costs no request when
     /// nothing is wrong. Never throws.
     static func correct(
-        polled: [ReviewingLabel.PolledPR], livePRURLs: Set<String>, viewerLogin: String,
+        polled: [ReviewingLabel.PolledPR], livePRURLs: Set<String>, machine: String = thisMachine,
         backend: CodeBackend?, enabled: Bool? = nil
     ) async {
         guard enabled ?? isEnabled(), let backend = supported(backend) else { return }
         let wrong = ReviewingLabel.statusCorrections(
-            polled: polled, liveReviewPRURLs: livePRURLs, viewerLogin: viewerLogin)
+            polled: polled, liveReviewPRURLs: livePRURLs, machine: machine)
         for pr in wrong.start where !refusedStarts.contains(startKey(pr.url, pr.headSHA)) {
-            await write(prURL: pr.url, headSHA: pr.headSHA, inProgress: true, backend: backend)
+            await write(prURL: pr.url, headSHA: pr.headSHA, machine: machine, inProgress: true, backend: backend)
         }
-        // Re-read first: the poll is seconds old, and somebody else's review
-        // may have started since.
-        for pr in wrong.end { await markEnded(prURL: pr.url, backend: backend, enabled: true) }
+        // Re-reads first: the poll is seconds old, and another review may have
+        // started since.
+        for pr in wrong.end {
+            await markEnded(
+                prURL: pr.status?.prURL ?? pr.url, headOf: pr.url, machine: machine, backend: backend, enabled: true)
+        }
     }
 
     /// PRs and heads GitHub refused a start on. A reviewer without write
@@ -117,10 +132,13 @@ enum ReviewingLabelService {
         ReviewingLabel.canonicalPRURL(prURL) + "@" + headSHA
     }
 
-    private static func write(prURL: String, headSHA: String, inProgress: Bool, backend: CodeBackend) async {
+    private static func write(
+        prURL: String, headSHA: String, machine: String, inProgress: Bool, backend: CodeBackend
+    ) async {
         let description = inProgress ? ReviewingLabel.inProgressDescription : ReviewingLabel.finishedDescription
         do {
-            try await backend.setReviewingStatus(prURL: prURL, headSHA: headSHA, inProgress: inProgress)
+            try await backend.setReviewingStatus(
+                prURL: prURL, headSHA: headSHA, machine: machine, inProgress: inProgress)
             CrowLog.info("[ReviewingLabel] \(ReviewingLabel.statusContext) on \(prURL): \(description)")
         } catch {
             if inProgress, ReviewingLabel.isRefusal(error.localizedDescription) {

@@ -70,8 +70,8 @@ final class SimulatedGitHub: @unchecked Sendable {
         /// Runs on the current head.
         var runs: [Run] = []
         var labelEvents: [(added: Bool, label: String, at: Date)] = []
-        /// Who the head's `crow/reviewing` status says is reviewing.
-        var reviewer: String?
+        /// The review the head's `crow/reviewing` status says is running.
+        var running: ReviewingLabel.Running?
 
         var branch: String { "branch-\(number)" }
         var head: String { "head-\(number)-\(push)" }
@@ -181,8 +181,8 @@ final class SimulatedGitHub: @unchecked Sendable {
 
     /// `crow/reviewing`, always a `success` status: GitHub starts no run for it
     /// and the merge state stays as it was (checked on a real repo, crow#1975).
-    func setReviewer(_ number: Int, _ login: String?) {
-        write(number) { $0.reviewer = login }
+    func setRunning(_ number: Int, _ running: ReviewingLabel.Running?) {
+        write(number) { $0.running = running }
     }
 
     /// Bring the base into the branch, by update-branch, rebase or merge.
@@ -266,7 +266,7 @@ final class SimulatedGitHub: @unchecked Sendable {
     private func newHead(_ pr: inout PR, _ trigger: Trigger) {
         pr.push += 1
         pr.runs = []
-        pr.reviewer = nil
+        pr.running = nil
         startRun(&pr, trigger)
     }
 
@@ -318,7 +318,7 @@ final class SimulatedGitHub: @unchecked Sendable {
             pendingReviewerLogins: pr.reviewRequested ? ["reviewer"] : [], hasPendingReviewRequest: pr.reviewRequested,
             reviewsFetched: true, repoAutoMergeAllowed: true, ciGatePresent: run != nil,
             anyCheckPending: run?.state == .running, hasNonGateTerminalNonSuccess: suiteFailed,
-            reviewingStatusBy: pr.reviewer)
+            reviewingStatus: pr.running)
     }
 
     private func reviewStates(_ pr: PR) -> [String] {
@@ -421,10 +421,10 @@ struct SimulatedCodeBackend: CodeBackend {
     func removeLabel(prURL: String, name: String) async throws { github.setLabel(n(prURL), name, on: false) }
     func reviewingStatus(prURL: String) async throws -> ReviewingStatus {
         guard let pr = github.prs[n(prURL)] else { throw SimulatedGitHub.Refused("no such pull request") }
-        return ReviewingStatus(headSHA: pr.head, reviewer: pr.reviewer, viewerLogin: "crow")
+        return ReviewingStatus(headSHA: pr.head, running: pr.running)
     }
-    func setReviewingStatus(prURL: String, headSHA: String, inProgress: Bool) async throws {
-        github.setReviewer(n(prURL), inProgress ? "crow" : nil)
+    func setReviewingStatus(prURL: String, headSHA: String, machine: String, inProgress: Bool) async throws {
+        github.setRunning(n(prURL), inProgress ? .init(reviewer: "crow", prURL: prURL, machine: machine) : nil)
     }
     func removeReviewingLabel(prURL: String) async throws { github.setLabel(n(prURL), ReviewingLabel.name, on: false) }
     func listOpenReviewingLabels() async throws -> ReviewingLabelListing {

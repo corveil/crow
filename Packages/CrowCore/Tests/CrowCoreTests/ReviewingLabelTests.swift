@@ -99,15 +99,51 @@ struct ReviewingLabelTests {
 
     // MARK: The commit status (crow#1975)
 
-    @Test func onlyAnInProgressStatusWithACreatorNamesAReviewer() {
-        func reviewer(_ context: String?, _ description: String?, _ creator: String?) -> String? {
-            ReviewingLabel.reviewer(context: context, description: description, creator: creator)
+    @Test func onlyAnInProgressStatusCrowWroteIsARunningReview() {
+        let pr = "https://github.com/acme/app/pull/1"
+        let link = ReviewingLabel.statusLink(prURL: pr, machine: "m1")
+        func running(
+            _ context: String? = "crow/reviewing", _ description: String? = "Review in progress",
+            _ creator: String? = "ada", link: String?
+        ) -> ReviewingLabel.Running? {
+            .init(context: context, description: description, creator: creator, link: link)
         }
-        #expect(reviewer("crow/reviewing", "Review in progress", "ada") == "ada")
-        #expect(reviewer("crow/reviewing", "Review finished", "ada") == nil)
-        #expect(reviewer("crow/review", "Review in progress", "ada") == nil)
-        #expect(reviewer("crow/reviewing", "Review in progress", nil) == nil)
-        #expect(reviewer("crow/reviewing", "Review in progress", "") == nil)
+        #expect(running(link: link) == .init(reviewer: "ada", prURL: pr, machine: "m1"))
+        #expect(running("crow/review", link: link) == nil)
+        #expect(running("crow/reviewing", "Review finished", link: link) == nil)
+        for creator in [nil, ""] { #expect(running("crow/reviewing", "Review in progress", creator, link: link) == nil) }
+        for other in [nil, "", pr, "#crow-reviewing-m1", pr + "#crow-reviewing-"] { #expect(running(link: other) == nil) }
+    }
+
+    @Test func aStatusNamesAReviewerOnlyOnItsOwnPR() {
+        let running = ReviewingLabel.Running(reviewer: "ada", prURL: "https://github.com/acme/app/pull/1", machine: "m1")
+        #expect(running.reviewer(of: "https://github.com/Acme/app/pull/1/") == "ada")
+        #expect(running.reviewer(of: "https://github.com/acme/app/pull/11") == nil)
+    }
+
+    @Test func aMachinesTagIsStableAndDoesNotShowItsID() {
+        let id = "0E2B4C1A-9C1D-4F57-8E57-3B1B8E0C9A11"
+        let tag = ReviewingLabel.machineTag(machineID: id)
+        #expect(tag == ReviewingLabel.machineTag(machineID: id.lowercased()))
+        #expect(tag.count == 12 && !id.lowercased().contains(tag.prefix(8)))
+        #expect(tag != ReviewingLabel.machineTag(machineID: UUID().uuidString))
+    }
+
+    /// A status is ended by the machine that set it, once the review it names
+    /// is over there, and by nobody else.
+    @Test func onlyTheMachineThatSetAStatusEndsIt() {
+        let one = "https://github.com/acme/app/pull/1", two = "https://github.com/acme/app/pull/2"
+        let running = ReviewingLabel.Running(reviewer: "ada", prURL: one, machine: "m1")
+        func ends(on polled: String, live: Set<String>, machine: String) -> Bool {
+            let wrong = ReviewingLabel.statusCorrections(
+                polled: [.init(url: polled, headSHA: "h", status: running)], liveReviewPRURLs: live, machine: machine)
+            #expect(wrong.start.isEmpty, "a review is running on that head")
+            return !wrong.end.isEmpty
+        }
+        #expect(ends(on: one, live: [], machine: "m1"))
+        #expect(!ends(on: one, live: [], machine: "m2"), "another machine's")
+        #expect(!ends(on: two, live: [one], machine: "m1"), "another PR's, still running")
+        #expect(ends(on: two, live: [two], machine: "m1"), "another PR's, over")
     }
 
     @Test func onlyAnAnswerThatWontChangeIsARefusal() {
@@ -124,13 +160,13 @@ struct ReviewingLabelTests {
 
     @Test func aPRInTwoListsIsCorrectedOnceAndAnyStatusOnItCounts() {
         let url = "https://github.com/acme/app/pull/1"
-        let bare = ReviewingLabel.PolledPR(url: url, headSHA: "h", statusBy: nil)
-        let marked = ReviewingLabel.PolledPR(url: url + "/", headSHA: "h", statusBy: "bob")
+        let bare = ReviewingLabel.PolledPR(url: url, headSHA: "h", status: nil)
+        let marked = ReviewingLabel.PolledPR(url: url + "/", headSHA: "h", status: .init(reviewer: "bob", prURL: url, machine: "m2"))
         func start(_ polled: [ReviewingLabel.PolledPR]) -> [ReviewingLabel.PolledPR] {
-            ReviewingLabel.statusCorrections(polled: polled, liveReviewPRURLs: [url], viewerLogin: "ada").start
+            ReviewingLabel.statusCorrections(polled: polled, liveReviewPRURLs: [url], machine: "m1").start
         }
         #expect(start([bare, bare]) == [bare])
         #expect(start([bare, marked]).isEmpty)
-        #expect(start([.init(url: url, headSHA: "", statusBy: nil)]).isEmpty, "head not fetched")
+        #expect(start([.init(url: url, headSHA: "", status: nil)]).isEmpty, "head not fetched")
     }
 }

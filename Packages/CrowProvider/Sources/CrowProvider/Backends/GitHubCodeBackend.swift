@@ -456,7 +456,7 @@ public struct GitHubCodeBackend: CodeBackend {
         return try Self.parseReviewingStatus(output)
     }
 
-    public func setReviewingStatus(prURL: String, headSHA: String, inProgress: Bool) async throws {
+    public func setReviewingStatus(prURL: String, headSHA: String, machine: String, inProgress: Bool) async throws {
         guard let target = ReviewBodyPost.Target(prURL: prURL),
               let sha = ReviewBodyPost.normalizedHeadSHA(headSHA) else {
             throw ProviderError.commandFailed("setReviewingStatus: could not parse \(prURL) at \(headSHA)")
@@ -468,6 +468,7 @@ public struct GitHubCodeBackend: CodeBackend {
                 "--method", "POST", "repos/\(target.repoSlug)/statuses/\(sha)",
                 "-f", "state=success", "-f", "context=\(ReviewingLabel.statusContext)",
                 "-f", "description=\(description)",
+                "-f", "target_url=\(ReviewingLabel.statusLink(prURL: prURL, machine: machine))",
             ],
             env: [:],
             cwd: NSTemporaryDirectory()

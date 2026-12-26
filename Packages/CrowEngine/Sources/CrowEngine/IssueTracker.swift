@@ -581,7 +581,7 @@ public final class IssueTracker {
         await completion.autoCleanupExpiredSessions(config: config)
 
         // `crow/reviewing` statuses the poll shows are wrong: a live review
-        // whose PR got a new head, or the viewer's own with no live review
+        // whose PR got a new head, or one this machine set with no live review
         // session (crash, abandoned round, restart). Runs after cleanup so a
         // session this poll just deleted is already gone from the live set.
         if config.reviewInProgressLabelEnabled {
@@ -590,7 +590,7 @@ public final class IssueTracker {
                 await ReviewingLabelService.correct(
                     polled: Self.reviewingPolled(ghResult, sessionPRs: fetch.staleFetch.prs),
                     livePRURLs: ReviewingLabelService.protectedPRURLs(appState: appState),
-                    viewerLogin: ghResult.viewerLogin, backend: backend, enabled: true)
+                    backend: backend, enabled: true)
             }
             // Labels from before crow#1975, until none of the viewer's is left.
             if !oldReviewingLabelsGone {
@@ -609,9 +609,9 @@ public final class IssueTracker {
         _ gh: BoardPoller.ConsolidatedGitHubResponse, sessionPRs: [ViewerPR]
     ) -> [ReviewingLabel.PolledPR] {
         (gh.viewerPRs + sessionPRs).filter { $0.state == "OPEN" }.map {
-            .init(url: $0.url, headSHA: $0.headRefOid, statusBy: $0.reviewingStatusBy)
+            .init(url: $0.url, headSHA: $0.headRefOid, status: $0.reviewingStatus)
         } + (gh.reviewRequests + gh.reviewedPRs).filter { !$0.isCompleted }.map {
-            .init(url: $0.url, headSHA: $0.headRefOid ?? "", statusBy: $0.reviewingStatusBy)
+            .init(url: $0.url, headSHA: $0.headRefOid ?? "", status: $0.reviewingStatus)
         }
     }
 

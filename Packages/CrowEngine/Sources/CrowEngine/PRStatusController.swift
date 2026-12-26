@@ -709,7 +709,7 @@ final class PRStatusController {
             },
             // Whether this PR's checks include `CI Gate` (ADR 0082, CROW-3716).
             usesCIGate: pr.ciGatePresent,
-            reviewingBy: pr.reviewingStatusBy ?? pr.reviewingBy,
+            reviewingBy: pr.reviewingStatus?.reviewer(of: pr.url) ?? pr.reviewingBy,
             selfReviewState: pr.selfReviewState
         )
     }

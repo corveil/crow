@@ -810,7 +810,7 @@ extension GitHubCodeBackend {
             anyCheckPending: anyCheckPending,
             hasNonGateTerminalNonSuccess: hasNonGateTerminalNonSuccess,
             reviewingBy: reviewingBy(from: node, labels: labels),
-            reviewingStatusBy: reviewer(fromHeadOf: node),
+            reviewingStatus: runningReview(onHeadOf: node),
             isCrossRepository: isCrossRepository,
             headRepoNameWithOwner: headRepoNameWithOwner,
             headRepoURL: headRepoURL,
@@ -920,7 +920,7 @@ extension GitHubCodeBackend {
                     }
                 }
             }
-            let reviewingStatusBy = reviewer(fromHeadOf: node)
+            let running = runningReview(onHeadOf: node)
             requests.append(ReviewRequest(
                 id: "github:\(repoName)#\(number)",
                 prNumber: number,
@@ -938,8 +938,8 @@ extension GitHubCodeBackend {
                 viewerLastReviewedAt: viewerLastReviewedAt,
                 viewerLastReviewState: viewerLastReviewState,
                 viewerLastReviewedHeadSha: viewerLastReviewedHeadSha,
-                reviewingBy: reviewingStatusBy ?? reviewingBy(from: node, labels: labels),
-                reviewingStatusBy: reviewingStatusBy,
+                reviewingBy: running?.reviewer(of: url) ?? reviewingBy(from: node, labels: labels),
+                reviewingStatus: running,
                 state: prState,
                 completedAt: completedAt
             ))
@@ -1063,12 +1063,11 @@ extension GitHubCodeBackend {
     /// The head commit's `crow/reviewing` status, as a selection on a
     /// `PullRequest`'s own `commits` field.
     static let reviewingStatusSelection = """
-    commits(last: 1) { nodes { commit { oid status { context(name: "\(ReviewingLabel.statusContext)") { context description creator { login } } } } } }
+    commits(last: 1) { nodes { commit { oid status { context(name: "\(ReviewingLabel.statusContext)") { context description targetUrl creator { login } } } } } }
     """
 
     static let reviewingStatusQuery = """
     query($owner: String!, $name: String!, $number: Int!) {
-      viewer { login }
       repository(owner: $owner, name: $name) {
         pullRequest(number: $number) { head: \(reviewingStatusSelection) }
       }
@@ -1080,13 +1079,14 @@ extension GitHubCodeBackend {
         LenientJSON.nodes(node, "head").last?["commit"] as? [String: Any]
     }
 
-    /// Who that commit's status says is reviewing.
-    private static func reviewer(fromHeadOf node: [String: Any]) -> String? {
+    /// The review that commit's status says is running.
+    private static func runningReview(onHeadOf node: [String: Any]) -> ReviewingLabel.Running? {
         let status = (headCommit(node)?["status"] as? [String: Any])?["context"] as? [String: Any]
-        return ReviewingLabel.reviewer(
+        return ReviewingLabel.Running(
             context: status?["context"] as? String,
             description: status?["description"] as? String,
-            creator: (status?["creator"] as? [String: Any])?["login"] as? String)
+            creator: (status?["creator"] as? [String: Any])?["login"] as? String,
+            link: status?["targetUrl"] as? String)
     }
 
     static func parseReviewingStatus(_ output: String) throws -> ReviewingStatus {
@@ -1095,9 +1095,7 @@ extension GitHubCodeBackend {
               let sha = headCommit(pr)?["oid"] as? String else {
             throw ProviderError.commandFailed("reviewingStatus: no head commit in the GraphQL response")
         }
-        return ReviewingStatus(
-            headSHA: sha, reviewer: reviewer(fromHeadOf: pr),
-            viewerLogin: (dataObj["viewer"] as? [String: Any])?["login"] as? String ?? "")
+        return ReviewingStatus(headSHA: sha, running: runningReview(onHeadOf: pr))
     }
 
     static let openReviewingLabelsSearch = #"label:"crow:reviewing" is:open"#

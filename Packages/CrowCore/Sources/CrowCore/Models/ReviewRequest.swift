@@ -87,8 +87,9 @@ public struct ReviewRequest: Identifiable, Codable, Sendable {
     /// label. Nil when nobody's is. The review board renders this as "being
     /// reviewed by @x".
     public var reviewingBy: String?
-    /// `reviewingBy` from the status alone (crow#1975).
-    public var reviewingStatusBy: String?
+    /// The review the head's status says is running (crow#1975). It can be
+    /// another PR's with the same head, and then `reviewingBy` isn't from it.
+    public var reviewingStatus: ReviewingLabel.Running?
     /// When the PR left everyone's queue for good — `mergedAt ?? closedAt`.
     ///
     /// Separate from `requestedAt` (the PR's `updatedAt`, which any later
@@ -138,7 +139,7 @@ public struct ReviewRequest: Identifiable, Codable, Sendable {
         viewerLastReviewState: ReviewVerdict? = nil,
         viewerLastReviewedHeadSha: String? = nil,
         reviewingBy: String? = nil,
-        reviewingStatusBy: String? = nil,
+        reviewingStatus: ReviewingLabel.Running? = nil,
         state: String? = nil,
         completedAt: Date? = nil
     ) {
@@ -160,7 +161,7 @@ public struct ReviewRequest: Identifiable, Codable, Sendable {
         self.viewerLastReviewState = viewerLastReviewState
         self.viewerLastReviewedHeadSha = viewerLastReviewedHeadSha
         self.reviewingBy = reviewingBy
-        self.reviewingStatusBy = reviewingStatusBy
+        self.reviewingStatus = reviewingStatus
         self.state = state
         self.completedAt = completedAt
     }
