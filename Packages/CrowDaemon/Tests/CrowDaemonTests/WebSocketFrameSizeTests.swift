@@ -83,11 +83,10 @@ struct WebSocketFrameSizeTests {
 
         return Application(
             router: Router(context: CrowHTTPContext.self),
-            // The line under test — same overload and same constant as
-            // `CrowDaemon.run`, deliberately not a literal.
+            // The line under test: the configuration `CrowDaemon.run` uses.
             server: .http1WebSocketUpgrade(
                 webSocketRouter: wsRouter,
-                configuration: .init(ws: .init(maxFrameSize: CrowDaemon.maxWebSocketFrameSize))),
+                configuration: .init(ws: CrowDaemon.webSocketConfiguration)),
             configuration: .init(
                 address: .hostname("127.0.0.1", port: 0),
                 serverName: "crowd-test"))

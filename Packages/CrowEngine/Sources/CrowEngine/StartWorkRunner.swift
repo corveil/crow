@@ -75,6 +75,9 @@ public struct StartWorkIO: Sendable {
     public var runSetup: @Sendable (
         _ script: String, _ args: [String], _ env: [String: String], _ cwd: String
     ) async -> StartWorkSetupRun
+    /// `bash <script> --fetch-only` for one clone: `git fetch origin`, under
+    /// the lock `setup.sh`'s own fetches take. Nil: `setup.sh` fetches.
+    public var fetchOrigin: (@Sendable (_ script: String, _ clone: String) async -> StartWorkSetupRun)?
 
     public init(
         fetchIssue: @escaping @Sendable (StartWorkTicket, Bool) async -> Result<StartWorkIssue, StartWorkIOError>,
@@ -87,7 +90,8 @@ public struct StartWorkIO: Sendable {
         fileExists: @escaping @Sendable (String) -> Bool,
         writeFile: @escaping @Sendable (String, String) throws -> Void,
         git: @escaping @Sendable ([String], String) async -> Result<String, StartWorkIOError>,
-        runSetup: @escaping @Sendable (String, [String], [String: String], String) async -> StartWorkSetupRun
+        runSetup: @escaping @Sendable (String, [String], [String: String], String) async -> StartWorkSetupRun,
+        fetchOrigin: (@Sendable (String, String) async -> StartWorkSetupRun)? = nil
     ) {
         self.fetchIssue = fetchIssue
         self.signedInLogin = signedInLogin
@@ -100,6 +104,7 @@ public struct StartWorkIO: Sendable {
         self.writeFile = writeFile
         self.git = git
         self.runSetup = runSetup
+        self.fetchOrigin = fetchOrigin
     }
 }
 
@@ -171,12 +176,18 @@ public struct StartWorkRunner: Sendable {
     public let config: AppConfig
     public let io: StartWorkIO
     let claims: StartWorkClaims
+    /// Fetches in one clone, one at a time, `spawn-child`'s too.
+    let fetchGate: ChildSpawnFetchGate
 
-    public init(devRoot: String, config: AppConfig, io: StartWorkIO, claims: StartWorkClaims = .shared) {
+    public init(
+        devRoot: String, config: AppConfig, io: StartWorkIO, claims: StartWorkClaims = .shared,
+        fetchGate: ChildSpawnFetchGate = .shared
+    ) {
         self.devRoot = devRoot.hasSuffix("/") ? String(devRoot.dropLast()) : devRoot
         self.config = config
         self.io = io
         self.claims = claims
+        self.fetchGate = fetchGate
     }
 
     public var scriptPath: String { "\(devRoot)/.claude/skills/crow-workspace/setup.sh" }
@@ -199,7 +210,8 @@ public struct StartWorkRunner: Sendable {
         case newSessionReplyLost = "new-session-reply-lost"
         /// `git fetch origin` failed, such as when another fetch in the clone
         /// moved the same ref (crow#1934). `setup.sh` retries this one itself,
-        /// so its other callers get it too, and reports it in its result.
+        /// so its other callers get it too, and reports it in its result. The
+        /// fetch ``prepare(_:)`` starts early counts as the first try.
         case gitFetch = "git-fetch"
     }
 
@@ -211,6 +223,7 @@ public struct StartWorkRunner: Sendable {
         do {
             let plan = try await prepare(request)
             defer { claims.release(plan.names.worktreePath) }
+            if plan.earlyFetch == .failed { retries.append(.gitFetch) }
             do {
                 return try await setUp(plan, request: request, retries: &retries)
             } catch var failure as StartWorkFailure {
@@ -234,6 +247,16 @@ public struct StartWorkRunner: Sendable {
         var pr: StartWorkPR?
         var baseBranch: String
         var promptPath: String
+        var earlyFetch = EarlyFetch.notMade
+    }
+
+    /// The `git fetch` that ran beside step 3's reads.
+    enum EarlyFetch: Sendable {
+        /// `setup.sh` fetches.
+        case notMade
+        case fetched
+        /// `setup.sh` fetches, and reports the error if that fails too.
+        case failed
     }
 
     func prepare(_ request: StartWorkRequest) async throws -> Plan {
@@ -278,8 +301,20 @@ public struct StartWorkRunner: Sendable {
         // 3. Fetch. On trackers that don't say who their members are, an
         // unattended start reads no comments at all (4).
         let embedsTicketComments = !(request.unattended && ticket.provider != .github)
+        // These don't need each other, so they run at once, with the fetch
+        // `setup.sh` would make later. Each is a Task and not an `async let`,
+        // which a throw below would wait for: a failed read is reported at
+        // once, in the order the reads were always made, and the others
+        // finish by themselves.
+        let io = self.io
+        let issueRead = Task { await io.fetchIssue(ticket, embedsTicketComments) }
+        let loginRead = request.unattended && code.provider == .github ? Task { await io.signedInLogin(code) } : nil
+        let branchRead = Task { await io.defaultBranch(code) }
+        let prsRead = Task { await io.openPRs(code, ticket) }
+        let originFetch = fetchEarly(clone: placement.clone.path)
+
         let issue: StartWorkIssue
-        switch await io.fetchIssue(ticket, embedsTicketComments) {
+        switch await issueRead.value {
         case .success(let fetched): issue = fetched
         case .failure(let error):
             throw StartWorkFailure("fetch_ticket", "Could not read \(ticket.url): \(error.description.prefix(300))")
@@ -288,16 +323,16 @@ public struct StartWorkRunner: Sendable {
             throw StartWorkFailure(
                 "parse_url", "\(ticket.url) is a pull request; start-work takes an issue URL and finds its pull request itself")
         }
-        let signedIn = request.unattended && code.provider == .github ? await io.signedInLogin(code) : nil
+        let signedIn = await loginRead?.value ?? nil
 
-        var baseBranch = await io.defaultBranch(code)
+        var baseBranch = await branchRead.value
         if baseBranch == nil {
             baseBranch = await localDefaultBranch(clone: placement.clone.path)
         }
         let base = baseBranch.flatMap { Self.isSafeRef($0) ? $0 : nil } ?? "main"
 
         let found: [StartWorkPR]
-        switch await io.openPRs(code, ticket) {
+        switch await prsRead.value {
         case .success(let prs): found = prs
         case .failure(let error):
             throw StartWorkFailure(
@@ -375,11 +410,25 @@ public struct StartWorkRunner: Sendable {
         } catch {
             throw StartWorkFailure("write_prompt", "Could not write \(promptPath): \(error)")
         }
+        let earlyFetch = await originFetch?.value ?? .notMade
         // The claim now belongs to `run`, which releases it after setup.
         claimed = false
         return Plan(
             placement: placement, title: issue.title, names: names, pr: pr,
-            baseBranch: base, promptPath: promptPath)
+            baseBranch: base, promptPath: promptPath, earlyFetch: earlyFetch)
+    }
+
+    /// Start `setup.sh`'s `git fetch origin` now. Nil when the IO has none.
+    private func fetchEarly(clone: String) -> Task<EarlyFetch, Never>? {
+        guard let fetchOrigin = io.fetchOrigin else { return nil }
+        let script = scriptPath, gate = fetchGate
+        return Task {
+            let run = await gate.queued(in: clone) { await fetchOrigin(script, clone) }
+            if run.exitCode == 0 { return .fetched }
+            let message = Self.parseSetupResult(run.stdout)?["message"]?.stringValue ?? "exit \(run.exitCode)"
+            CrowLog.automation("start-work: early fetch in \(clone) failed, setup.sh fetches: \(message.prefix(200))")
+            return .failed
+        }
     }
 
     /// The comments block for a fetched ticket or PR (step 4).
@@ -412,7 +461,10 @@ public struct StartWorkRunner: Sendable {
 
     // MARK: Steps 8–9
 
-    func setupArgs(_ plan: Plan, request: StartWorkRequest, sessionID: String?) -> [String] {
+    /// `originFetched`: only for the first run. A retry fetches again.
+    func setupArgs(
+        _ plan: Plan, request: StartWorkRequest, sessionID: String?, originFetched: Bool = false
+    ) -> [String] {
         let placement = plan.placement
         let ticket = placement.ticket
         var args = [
@@ -440,6 +492,7 @@ public struct StartWorkRunner: Sendable {
             args += ["--pr-number", String(pr.number), "--pr-url", pr.url, "--pr-branch", pr.headRefName]
         }
         if let sessionID { args += ["--session-id", sessionID] }
+        if originFetched { args.append("--origin-fetched") }
         return args
     }
 
@@ -454,10 +507,12 @@ public struct StartWorkRunner: Sendable {
 
     func setUp(_ plan: Plan, request: StartWorkRequest, retries: inout [Retry]) async throws -> [String: JSONValue] {
         var sessionID: String?
+        var originFetched = plan.earlyFetch == .fetched
         while true {
             let run = await io.runSetup(
-                scriptPath, setupArgs(plan, request: request, sessionID: sessionID),
+                scriptPath, setupArgs(plan, request: request, sessionID: sessionID, originFetched: originFetched),
                 Self.setupEnvironment(request), devRoot)
+            originFetched = false
             guard let result = Self.parseSetupResult(run.stdout) else {
                 let log = run.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
                 throw StartWorkFailure(
@@ -550,6 +605,14 @@ public struct StartWorkRunner: Sendable {
     static func scriptRetries(_ result: [String: JSONValue]) -> [Retry] {
         guard case .array(let names)? = result["retries"] else { return [] }
         return names.compactMap { $0.stringValue.flatMap(Retry.init(rawValue:)) }
+    }
+
+    /// What `setup.sh` couldn't do without failing, such as assigning the
+    /// ticket, as one line for a log or a notification. Nil when all went well.
+    public static func warningText(_ result: [String: JSONValue]) -> String? {
+        guard case .array(let warnings)? = result["warnings"] else { return nil }
+        let texts = warnings.compactMap(\.stringValue)
+        return texts.isEmpty ? nil : texts.joined(separator: "; ")
     }
 
     static func errorJSON(_ failure: StartWorkFailure, retries: [Retry]) -> [String: JSONValue] {

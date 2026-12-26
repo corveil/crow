@@ -58,6 +58,30 @@ public actor ChildSpawnFetchGate {
         return result
     }
 
+    /// `run`'s fetch, in the same queue, for a caller that waits for it however
+    /// long it takes: `start-work`, whose fetch has never had a limit (a clone
+    /// far behind origin can need minutes, and a stopped fetch keeps nothing).
+    /// Past the limit the queue goes on without it, and it isn't stopped.
+    public func queued<T: Sendable>(in clone: String, _ run: @escaping @Sendable () async -> T) async -> T {
+        let previous = tails[clone]
+        let limit = limitNanoseconds
+        let mine = Task<T, Never> {
+            await previous?.value
+            return await run()
+        }
+        let tail = Task<Void, Never> {
+            await previous?.value
+            _ = await Self.bounded(limit, [], in: clone) {
+                _ = await mine.value
+                return .success("")
+            }
+        }
+        tails[clone] = tail
+        let result = await mine.value
+        if tails[clone] == tail { tails[clone] = nil }
+        return result
+    }
+
     /// `run`'s result, or a failure once `limit` passes, whichever comes
     /// first. Past the limit `run`'s task is cancelled and no longer waited
     /// for, so a run that ignores cancellation can't hold the queue either.

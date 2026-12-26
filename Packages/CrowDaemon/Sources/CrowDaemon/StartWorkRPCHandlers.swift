@@ -30,6 +30,7 @@ func makeStartWorkHandlers(devRoot: String, io: StartWorkIO? = nil) -> [String: 
                 let status = result["status"]?.stringValue ?? "?"
                 let detail = status == "ok"
                     ? (result["session_id"]?.stringValue ?? "")
+                        + (StartWorkRunner.warningText(result).map { " warning: \($0)" } ?? "")
                     : "\(result["step"]?.stringValue ?? ""): \(result["message"]?.stringValue?.prefix(200) ?? "")"
                 CrowLog.automation("start-work \(request.url): \(status) \(detail)")
                 return result

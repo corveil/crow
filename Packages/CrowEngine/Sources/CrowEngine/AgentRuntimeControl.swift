@@ -353,9 +353,7 @@ public struct AgentStopState: Sendable, Equatable {
     }
 
     static func iso(_ date: Date) -> String {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f.string(from: date)
+        SharedISO8601.fractional.string(from: date)
     }
 }
 

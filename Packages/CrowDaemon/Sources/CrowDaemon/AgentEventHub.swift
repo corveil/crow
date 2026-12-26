@@ -7,10 +7,13 @@ import Foundation
 /// writer has put it on the socket.
 struct RPCOutboundFrame: Sendable {
     var text: String
+    /// Off for a reply that carries a credential (`WebSocketDeflate`).
+    var compress: Bool
     var written: (@Sendable () -> Void)?
 
-    init(text: String, written: (@Sendable () -> Void)? = nil) {
+    init(text: String, compress: Bool = true, written: (@Sendable () -> Void)? = nil) {
         self.text = text
+        self.compress = compress
         self.written = written
     }
 }

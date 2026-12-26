@@ -70,6 +70,22 @@ CROWD_POLL=2
 # clone's lock, and the pause before a failed fetch's one retry, in seconds.
 FETCH_LOCK_WAIT=60
 FETCH_RETRY_DELAY=1
+# --origin-fetched: the caller fetched origin moments ago (`crow start-work`
+# does, while it reads the ticket). --fetch-only: do that fetch, nothing else.
+ORIGIN_FETCHED=false
+FETCH_ONLY=false
+
+# Assigning the ticket and moving its board card run beside the launch
+# (start_housekeeping): how long one call may take, and how long to wait for
+# the lot once the agent has started, in seconds.
+HOUSEKEEPING_CALL_LIMIT=45
+HOUSEKEEPING_WAIT=20
+HOUSEKEEPING_PID=""
+HOUSEKEEPING_LOG=""
+
+# What went wrong without failing the run, as JSON string elements. They go out
+# as `warnings` in the result.
+WARNINGS=""
 
 # Cached login-shell PATH (mirrors ShellEnvironment in Packages/CrowCore).
 LOGIN_PATH=""
@@ -462,17 +478,22 @@ unset ANTHROPIC_CUSTOM_HEADERS"
   return 1
 }
 
+# The text of a JSON string. It can hold any tool's output, so backslashes are
+# escaped too and control characters become spaces: either would make the
+# result invalid JSON.
+json_escape() {
+  printf '%s' "$1" | LC_ALL=C tr '\000-\037' ' ' | LC_ALL=C sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
 die() {
   local step="$1" msg="$2"
   local partial=""
   if [[ -n "$SESSION_ID" ]]; then
     partial=", \"partial\": {\"session_id\": \"$SESSION_ID\"}"
   fi
-  # The message can hold any tool's output, so backslashes are escaped too and
-  # control characters become spaces: either would make the result invalid JSON.
   printf '{"status":"error","step":"%s","message":"%s"%s%s}\n' \
     "$step" \
-    "$(printf '%s' "$msg" | LC_ALL=C tr '\000-\037' ' ' | LC_ALL=C sed 's/\\/\\\\/g; s/"/\\"/g')" \
+    "$(json_escape "$msg")" \
     "$partial" \
     "$(retries_field)"
   exit 1
@@ -481,6 +502,38 @@ die() {
 # The result's `retries` field, or nothing when nothing was retried.
 retries_field() {
   [[ -z "$RETRIES" ]] || printf ', "retries": [%s]' "$RETRIES"
+}
+
+# Add one line to the result's `warnings`.
+add_warning() {
+  WARNINGS="${WARNINGS:+$WARNINGS, }\"$(json_escape "$1")\""
+}
+
+# The result's `warnings` field, or nothing when there are none.
+warnings_field() {
+  [[ -z "$WARNINGS" ]] || printf ', "warnings": [%s]' "$WARNINGS"
+}
+
+# Run a command for at most HOUSEKEEPING_CALL_LIMIT seconds, then stop it and
+# return 124. `gh` has no timeout of its own, macOS has no timeout(1), and Go
+# programs ignore the SIGALRM a perl `alarm` would send. The command gets its
+# own process group (`set -m`), so whatever it started stops with it.
+run_bounded() {
+  local limit="$HOUSEKEEPING_CALL_LIMIT" pid watcher status=0
+  set -m
+  "$@" </dev/null &
+  pid=$!
+  ( sleep "$limit"; kill -TERM -- "-$pid"; sleep 2; kill -KILL -- "-$pid" ) </dev/null >/dev/null 2>&1 &
+  watcher=$!
+  set +m
+  wait "$pid" 2>/dev/null || status=$?
+  kill -TERM -- "-$watcher" 2>/dev/null
+  wait "$watcher" 2>/dev/null
+  if [[ "$status" -eq 143 || "$status" -eq 137 ]]; then
+    log "$1 ${2:-} didn't answer within ${limit}s; stopped it"
+    return 124
+  fi
+  return "$status"
 }
 
 # ─── Argument Parsing ────────────────────────────────────────────────────────
@@ -535,6 +588,10 @@ Optional:
   --skip-launch              Skip agent launch
   --skip-assign              Skip auto-assign
   --skip-project-status      Skip project status mutation
+  --origin-fetched           The caller just fetched origin in --repo-path, so
+                             don't fetch it again unless a branch is missing
+  --fetch-only               Fetch origin in --repo-path (the only argument it
+                             needs), one at a time per clone, and exit
   --explore                  Exploration session (read/explain seed; skips assign + board status)
   --help                     Show this help
 EOF
@@ -577,10 +634,17 @@ parse_args() {
       --skip-assign)       SKIP_ASSIGN=true; shift ;;
       --skip-project-status) SKIP_PROJECT_STATUS=true; shift ;;
       --explore)           EXPLORE=true; shift ;;
+      --origin-fetched)    ORIGIN_FETCHED=true; shift ;;
+      --fetch-only)        FETCH_ONLY=true; shift ;;
       --help)              usage ;;
       *)                   die "parse_args" "Unknown argument: $1" ;;
     esac
   done
+
+  if [[ "$FETCH_ONLY" == true ]]; then
+    [[ -n "$REPO_PATH" ]] || die "parse_args" "Missing required arguments: --repo-path"
+    return
+  fi
 
   # Validate required args
   local missing=()
@@ -953,11 +1017,53 @@ fetch_origin_or_die() {
   die "git_fetch" "git fetch origin failed: ${output:-git printed no error}"
 }
 
+# --fetch-only: one try, no retry. `crow start-work` runs this while it reads the
+# ticket; when it fails, the setup that follows fetches again, with its retry.
+fetch_only() {
+  local output
+  if ! output=$(fetch_origin 2>&1); then
+    output=$(scrub_url_credentials <<< "$output")
+    die "git_fetch" "git fetch origin failed: ${output:-git printed no error}"
+  fi
+  printf '{"status":"ok"}\n'
+}
+
+# True when $REPO_PATH has origin's branch $1.
+has_origin_branch() {
+  git -C "$REPO_PATH" show-ref --verify --quiet "refs/remotes/origin/$1"
+}
+
+# True when origin has $BRANCH. Asks origin only when the clone can't tell:
+# after a fetch of every head, a branch the clone doesn't have isn't there. One
+# it does have may since have been deleted (a fetch doesn't prune), and a clone
+# that fetches only some branches knows nothing about the others.
+branch_on_origin() {
+  local refspecs
+  if ! has_origin_branch "$BRANCH"; then
+    refspecs=$(git -C "$REPO_PATH" config --get-all remote.origin.fetch 2>/dev/null) || refspecs=""
+    if grep -qxF '+refs/heads/*:refs/remotes/origin/*' <<< "$refspecs" && ! grep -q '^\^' <<< "$refspecs"; then
+      return 1
+    fi
+  fi
+  [[ -n "$(git -C "$REPO_PATH" ls-remote --heads origin "$BRANCH" 2>/dev/null)" ]]
+}
+
 setup_worktree() {
-  log "Fetching origin..."
-  fetch_origin_or_die
+  if [[ "$ORIGIN_FETCHED" == true ]]; then
+    log "Origin was just fetched by the caller"
+  else
+    log "Fetching origin..."
+    fetch_origin_or_die
+  fi
 
   resolve_base_branch
+
+  # The caller's fetch ran beside its search for the ticket's PR, so a branch
+  # pushed in between can be missing.
+  if [[ "$ORIGIN_FETCHED" == true ]] && ! has_origin_branch "${PR_BRANCH:-$BASE_BRANCH}"; then
+    log "origin/${PR_BRANCH:-$BASE_BRANCH} is missing; fetching origin again..."
+    fetch_origin_or_die
+  fi
 
   # Determine which branch and tracking mode to use
   local use_branch="$BRANCH"
@@ -972,9 +1078,7 @@ setup_worktree() {
     log "Using PR branch: $PR_BRANCH"
   else
     # Check if branch already exists on remote
-    local remote_check
-    remote_check=$(git -C "$REPO_PATH" ls-remote --heads origin "$BRANCH" 2>/dev/null) || true
-    if [[ -n "$remote_check" ]]; then
+    if branch_on_origin; then
       track_flag="--track"
       base_ref="origin/$BRANCH"
       log "Branch $BRANCH exists on remote, will track"
@@ -1486,6 +1590,59 @@ remove_commit_hook() {
 
 # ─── GitHub Housekeeping (best-effort) ───────────────────────────────────────
 
+# Assign the ticket and move its board card, beside the agent's launch. The
+# agent needs neither, and `gh` can be slow or stuck, so they don't hold it up.
+#
+# They run in their own process group with SIGHUP ignored, so they finish even
+# when this script, or whoever ran it, is gone. Nothing of theirs keeps our
+# stdout or stderr open: crowd reads both to the end. finish_housekeeping passes
+# their log on. With no log to write, they run here, as they always did.
+start_housekeeping() {
+  if [[ -z "$TICKET_URL" || ( "$SKIP_ASSIGN" == "true" && "$SKIP_PROJECT_STATUS" == "true" ) ]]; then
+    github_ops
+    jira_ops
+    return
+  fi
+  local dir="$DEV_ROOT/.claude/logs"
+  local path="$dir/housekeeping-$SESSION_NAME-$$.log"
+  if ! ( umask 077; mkdir -p "$dir" && : > "$path" ) 2>/dev/null; then
+    log "Can't write $path; assigning the ticket before the launch"
+    github_ops >&2
+    jira_ops >&2
+    return
+  fi
+  HOUSEKEEPING_LOG="$path"
+  log "Assigning the ticket and moving its board card in the background..."
+  set -m
+  ( trap '' HUP; github_ops; jira_ops ) </dev/null >>"$HOUSEKEEPING_LOG" 2>&1 &
+  HOUSEKEEPING_PID=$!
+  set +m
+}
+
+# Once the agent has started, wait up to HOUSEKEEPING_WAIT seconds for
+# start_housekeeping's work and pass on what it logged. Its warnings also go in
+# the result: `crow start-work` shows the operator the result, not this log.
+finish_housekeeping() {
+  [[ -n "$HOUSEKEEPING_PID" ]] || return 0
+  local deadline=$((SECONDS + HOUSEKEEPING_WAIT)) running=true line
+  while true; do
+    kill -0 "$HOUSEKEEPING_PID" 2>/dev/null || { running=false; break; }
+    [[ $SECONDS -lt $deadline ]] || break
+    sleep 0.1
+  done
+  while IFS= read -r line; do
+    printf '%s\n' "$line" >&2
+    [[ "$line" != "[setup.sh] Warning: "* ]] || add_warning "${line#"[setup.sh] Warning: "} (log: $HOUSEKEEPING_LOG)"
+  done < "$HOUSEKEEPING_LOG"
+  if [[ "$running" == true ]]; then
+    line="assigning the ticket and moving its board card is still running in the background (log: $HOUSEKEEPING_LOG)"
+    log "Warning: $line"
+    add_warning "$line"
+  elif [[ -z "$WARNINGS" ]]; then
+    rm -f "$HOUSEKEEPING_LOG"
+  fi
+}
+
 github_ops() {
   if [[ "$PROVIDER" != "github" ]]; then
     return
@@ -1505,7 +1662,7 @@ github_ops() {
   # Auto-assign
   if [[ "$SKIP_ASSIGN" != "true" && -n "$TICKET_URL" ]]; then
     log "Auto-assigning issue..."
-    gh issue edit "$TICKET_URL" --add-assignee @me 2>/dev/null || log "Warning: auto-assign failed"
+    run_bounded gh issue edit "$TICKET_URL" --add-assignee @me >/dev/null || log "Warning: auto-assign failed"
   fi
 
   # Project status mutation
@@ -1528,7 +1685,7 @@ jira_ops() {
   [[ "$SKIP_PROJECT_STATUS" != "true" ]] || return 0
   [[ -n "$TICKET_URL" && -n "$SESSION_ID" ]] || return 0
   log "Transitioning Jira work item to In Progress..."
-  "$CROW_BIN" transition-ticket --session "$SESSION_ID" --to inProgress \
+  run_bounded "$CROW_BIN" transition-ticket --session "$SESSION_ID" --to inProgress >/dev/null \
     || log "Warning: Jira status transition failed (non-fatal)"
 }
 
@@ -1559,7 +1716,7 @@ GRAPHQL
   )
 
   local item_result
-  item_result=$(gh api graphql -f query="$item_query" 2>/dev/null) || return 1
+  item_result=$(run_bounded gh api graphql -f query="$item_query") || return 1
   local item_id project_id
   item_id=$(echo "$item_result" | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
   project_id=$(echo "$item_result" | grep -o '"id":"[^"]*"' | tail -1 | cut -d'"' -f4)
@@ -1570,7 +1727,7 @@ GRAPHQL
     # dropping the transition on the floor. Best-effort, never fatal.
     if [[ -n "$CROW_BIN" && -n "$SESSION_ID" ]]; then
       log "Issue not on any project, using the crow:in-progress label fallback"
-      "$CROW_BIN" transition-ticket --session "$SESSION_ID" --to inProgress >/dev/null 2>&1 \
+      run_bounded "$CROW_BIN" transition-ticket --session "$SESSION_ID" --to inProgress >/dev/null \
         || log "Warning: in-progress label fallback failed (non-fatal)"
     else
       log "Issue not on any project, skipping status update"
@@ -1597,7 +1754,7 @@ GRAPHQL
   )
 
   local field_result
-  field_result=$(gh api graphql -f query="$field_query" 2>/dev/null) || return 1
+  field_result=$(run_bounded gh api graphql -f query="$field_query") || return 1
 
   local field_id option_id
   field_id=$(echo "$field_result" | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
@@ -1626,7 +1783,7 @@ mutation {
 GRAPHQL
   )
 
-  gh api graphql -f query="$mutation" >/dev/null 2>&1 || return 1
+  run_bounded gh api graphql -f query="$mutation" >/dev/null || return 1
   log "Project status set to In progress"
 }
 
@@ -2106,29 +2263,34 @@ emit_result() {
   # `sdk` or `terminal` (#1622). An SDK session has no terminal_id.
   resolve_session_runtime || true
 
-  printf '{"status":"ok","session_id":"%s"%s,"runtime":"%s","worktree_path":"%s","branch":"%s"%s}\n' \
+  printf '{"status":"ok","session_id":"%s"%s,"runtime":"%s","worktree_path":"%s","branch":"%s"%s%s}\n' \
     "$SESSION_ID" \
     "$terminal_field" \
     "${SESSION_RUNTIME:-terminal}" \
     "$WORKTREE_PATH" \
     "$BRANCH" \
-    "$(retries_field)"
+    "$(retries_field)" \
+    "$(warnings_field)"
 }
 
 # ─── Main ────────────────────────────────────────────────────────────────────
 
 main() {
   parse_args "$@"
+  if [[ "$FETCH_ONLY" == true ]]; then
+    fetch_only
+    return
+  fi
   preflight
 
   setup_worktree
   create_session
   write_settings_local
   install_commit_hook
-  github_ops
-  jira_ops
+  start_housekeeping
   write_prompt
   launch_agent
+  finish_housekeeping
   emit_result
 }
 

@@ -113,6 +113,21 @@ struct DeterministicDispatcherTests {
         #expect(lines == ["dispatch crow:auto \(request.url): ok \(Self.sessionID.uuidString) (crow-1804-route-url)"])
     }
 
+    @Test("what setup.sh couldn't do, such as assigning the ticket, is in the notification and the log line")
+    func successWithAWarning() async throws {
+        let recorder = Recorder()
+        let d = dispatcher(recorder) { request in
+            var result = Self.ok(request.url)
+            result["warnings"] = .array([.string("auto-assign failed (log: /l)")])
+            return result
+        }
+        let url = "https://github.com/corveil/crow/issues/7"
+        let outcome = try #require(await d.dispatch(DispatchRequest(url: url, origin: .board, label: "#7: X")))
+        #expect(outcome.ok)
+        #expect(await recorder.notes.first?.body == "#7: X. Warning: auto-assign failed (log: /l)")
+        #expect(await recorder.lines.first?.hasSuffix(" warning: auto-assign failed (log: /l)") == true)
+    }
+
     @Test("an exploration says so in its notification and log line, and falls back to the URL for the body")
     func explore() async throws {
         let recorder = Recorder()

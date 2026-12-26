@@ -18,11 +18,19 @@ extension StartWorkIO {
         }
     ) -> StartWorkIO {
         @Sendable func gh(_ args: [String]) async -> Result<String, StartWorkIOError> {
-            await StartWorkProcess.output(["gh"] + args, cwd: NSTemporaryDirectory())
+            await StartWorkReadLimit.gh.run {
+                await StartWorkProcess.output(["gh"] + args, cwd: NSTemporaryDirectory())
+            }
         }
+        // One at a time in each start, as before the runner read things at
+        // once: `glab` renews an expired OAuth token itself, and GitLab takes a
+        // refresh token only once, so two at once could sign it out.
+        let glabLimit = StartWorkReadLimit(1)
         @Sendable func glab(_ host: String, _ args: [String]) async -> Result<String, StartWorkIOError> {
-            await StartWorkProcess.output(
-                ["glab"] + args + ["--hostname", host], env: ["GITLAB_HOST": host], cwd: NSTemporaryDirectory())
+            await glabLimit.run {
+                await StartWorkProcess.output(
+                    ["glab"] + args + ["--hostname", host], env: ["GITLAB_HOST": host], cwd: NSTemporaryDirectory())
+            }
         }
         @Sendable func project(_ slug: String) -> String {
             slug.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._"))) ?? slug
@@ -33,6 +41,9 @@ extension StartWorkIO {
                 switch ticket.provider {
                 case .github:
                     let path = "repos/\(ticket.repoSlug)/issues/\(ticket.number)"
+                    // A Task, not `async let`: a failed issue read must not
+                    // wait for this one.
+                    let comments = withComments ? Task { await gh(["api", "\(path)/comments", "--paginate"]) } : nil
                     let text: String
                     switch await gh(["api", path]) {
                     case .failure(let error): return .failure(error)
@@ -46,8 +57,8 @@ extension StartWorkIO {
                         body: json["body"] as? String,
                         author: (json["user"] as? [String: Any])?["login"] as? String,
                         isPullRequest: json["pull_request"] != nil)
-                    if withComments {
-                        switch await gh(["api", "\(path)/comments", "--paginate"]) {
+                    if let comments {
+                        switch await comments.value {
                         case .success(let text): issue.comments = StartWorkLiveParse.githubComments(text)
                         case .failure: issue.commentsFailed = true
                         }
@@ -128,7 +139,11 @@ extension StartWorkIO {
             fetchPR: { code, number, withComments in
                 switch code.provider {
                 case .github:
-                    switch await gh(["api", "repos/\(code.slug)/pulls/\(number)"]) {
+                    let repo = "repos/\(code.slug)"
+                    let comments = withComments ? (
+                        conversation: Task { await gh(["api", "\(repo)/issues/\(number)/comments", "--paginate"]) },
+                        reviews: Task { await gh(["api", "\(repo)/pulls/\(number)/reviews", "--paginate"]) }) : nil
+                    switch await gh(["api", "\(repo)/pulls/\(number)"]) {
                     case .failure(let error): return .failure(error)
                     case .success(let text):
                         guard let json = StartWork.jsonObject(text) else { return .failure(StartWorkIOError("unreadable response")) }
@@ -136,10 +151,9 @@ extension StartWorkIO {
                             title: json["title"] as? String ?? "PR #\(number)",
                             body: json["body"] as? String,
                             author: (json["user"] as? [String: Any])?["login"] as? String)
-                        if withComments {
-                            let conversation = await gh(["api", "repos/\(code.slug)/issues/\(number)/comments", "--paginate"])
-                            let reviews = await gh(["api", "repos/\(code.slug)/pulls/\(number)/reviews", "--paginate"])
-                            if case .success(let c) = conversation, case .success(let r) = reviews {
+                        if let comments {
+                            if case .success(let c) = await comments.conversation.value,
+                               case .success(let r) = await comments.reviews.value {
                                 pr.comments = (StartWorkLiveParse.githubComments(c) + StartWorkLiveParse.githubReviews(r))
                                     .sorted { $0.createdAt < $1.createdAt }
                             } else {
@@ -181,8 +195,48 @@ extension StartWorkIO {
             },
             runSetup: { script, args, env, cwd in
                 await StartWorkProcess.run(["bash", script] + args, env: env, cwd: cwd)
+            },
+            fetchOrigin: { script, clone in
+                await StartWorkProcess.run(["bash", script, "--fetch-only", "--repo-path", clone], cwd: clone)
             }
         )
+    }
+}
+
+/// Runs at most `limit` reads at once; the rest wait their turn, in order.
+///
+/// `start-work` makes its reads at once, so a batch of starts would send
+/// GitHub dozens. It refuses more than 100 at a time from one account
+/// (a secondary rate limit), and the other sessions' `gh` calls count too.
+actor StartWorkReadLimit {
+    /// Every start's `gh` reads: three starts' worth, which is also how many
+    /// dispatches run at once (``DeterministicDispatcher/defaultMaxConcurrent``).
+    static let gh = StartWorkReadLimit(18)
+
+    private let limit: Int
+    private var running = 0
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    init(_ limit: Int) { self.limit = max(1, limit) }
+
+    nonisolated func run<T: Sendable>(_ read: @Sendable () async -> T) async -> T {
+        await enter()
+        let result = await read()
+        await leave()
+        return result
+    }
+
+    private func enter() async {
+        if running < limit {
+            running += 1
+            return
+        }
+        // `leave` hands its place straight to the first one waiting.
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    private func leave() {
+        if waiting.isEmpty { running -= 1 } else { waiting.removeFirst().resume() }
     }
 }
 

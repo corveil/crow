@@ -130,7 +130,7 @@ public enum SessionContextReport {
     ) -> JSONValue {
         guard let snap = hit?.0,
               let warmth = warmth(snap, largeThreshold: largeThreshold, now: now) else { return .null }
-        let fmt = ISO8601DateFormatter()
+        let fmt = SharedISO8601.plain
         func opt(_ v: Int?) -> JSONValue { v.map { .int($0) } ?? .null }
         return .object([
             "tokens": opt(snap.tokens),

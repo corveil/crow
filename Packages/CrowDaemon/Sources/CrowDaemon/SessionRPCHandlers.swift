@@ -200,10 +200,11 @@ func makeSessionHandlers(
                 let contextSources = appState.sessions.compactMap {
                     SessionContextReport.source(for: $0, appState: appState)
                 }
+                let issues = appState.assignedIssueLookup()
                 var rows = appState.sessions.map { session -> [String: JSONValue] in
                     // Board issue linked to this session (exact ticket URL, plus
                     // the Jira-key fallback). Also backs `labels` below.
-                    let issue = appState.assignedIssue(for: session)
+                    let issue = issues.issue(for: session)
                     var object: [String: JSONValue] = [
                         "id": .string(session.id.uuidString),
                         "name": .string(session.name),
@@ -330,7 +331,7 @@ func makeSessionHandlers(
                     // Ticket/review labels for the sidebar row's label pills —
                     // restores native `SessionRow`'s LabelPillsView, which read
                     // the same `labels(forSession:)` source (CROW-773).
-                    let labels = appState.labels(forSession: session)
+                    let labels = appState.labels(forSession: session, issue: issue)
                     if !labels.isEmpty {
                         object["labels"] = .array(labels.map { label in
                             .object([
@@ -361,7 +362,7 @@ func makeSessionHandlers(
                         // `list_stuck_sessions`). Additive — the web client ignores
                         // keys it doesn't read.
                         object["attention_since"] = .string(
-                            ISO8601DateFormatter().string(from: notification.timestamp))
+                            SharedISO8601.plain.string(from: notification.timestamp))
                     }
                     // Readiness for input (CROW-1475): the same fields, from the
                     // same code, as `get-session`.

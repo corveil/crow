@@ -63,6 +63,13 @@ public enum CrowDaemon {
     /// on whether it arrived over the Unix socket or over `/rpc`.
     static let maxWebSocketFrameSize = 1 << 20
 
+    /// The one WebSocket configuration, shared by `/rpc` and `/terminal`: the
+    /// ceiling above (CROW-956), and permessage-deflate, which holds a
+    /// compressed message to that same ceiling once inflated.
+    static let webSocketConfiguration = WebSocketServerConfiguration(
+        maxFrameSize: maxWebSocketFrameSize,
+        extensions: [WebSocketDeflate.factory(maxMessageSize: maxWebSocketFrameSize)])
+
     public static func run(arguments: [String] = CommandLine.arguments) async throws {
         let options = DaemonOptions.parse(arguments)
 
@@ -1192,9 +1199,8 @@ public enum CrowDaemon {
                 // `HTTP1WebSocketUpgradeChannel.Configuration`, not a bare
                 // `WebSocketServerConfiguration` — the latter binds to a
                 // deprecated overload. Leaving `http1:` at its defaults
-                // reproduces exactly what the no-configuration form built, so
-                // `maxFrameSize` is the only thing that moves (CROW-956).
-                configuration: .init(ws: .init(maxFrameSize: maxWebSocketFrameSize))),
+                // reproduces exactly what the no-configuration form built.
+                configuration: .init(ws: webSocketConfiguration)),
             configuration: .init(
                 address: .hostname(options.host, port: options.httpPort),
                 serverName: "crowd"))
