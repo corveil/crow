@@ -81,6 +81,11 @@ private final class Scratch: Sendable {
     }
 }
 
+/// The body `fake-gh` read, without the `ARGS` line it records first.
+private func postedText(_ record: String) -> String {
+    String(record.drop { $0 != "\n" }.dropFirst())
+}
+
 private func target(_ url: String) throws -> ReviewBodyPost.Target {
     try #require(ReviewBodyPost.Target(prURL: url))
 }
@@ -157,8 +162,11 @@ struct ReviewBodyPostTests {
         #expect(posts.count == 2)
         let a = try #require(posts.first { $0.contains("ARGS pr review \(urlA) --approve --body-file") })
         let b = try #require(posts.first { $0.contains("ARGS pr review \(urlB) --request-changes --body-file") })
-        #expect(a.contains("**PR:** acme/api#4173") && !a.contains("4370"))
-        #expect(b.contains("**PR:** acme/api#4370") && !b.contains("4173"))
+        // The text after the ARGS line, compared whole. Searching the record for the
+        // other PR's number also searched the temp path in ARGS, whose random UUID
+        // now and then holds those four digits.
+        #expect(postedText(a) == body("acme/api#4173", "Approve"))
+        #expect(postedText(b) == body("acme/api#4370", "Request Changes"))
         #expect(!FileManager.default.fileExists(atPath: (fileA as NSString).deletingLastPathComponent))
         #expect(!FileManager.default.fileExists(atPath: (fileB as NSString).deletingLastPathComponent))
     }
