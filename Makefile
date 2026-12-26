@@ -198,10 +198,14 @@ parity:
 # Regenerate the CLI reference from the commands themselves (CROW-808). Run
 # after adding or changing a subcommand — a stale docs/cli.md fails CrowCLI's
 # test suite, which is what keeps the docs honest.
+#
+# `crow-docs` runs the same command as `crow generate-docs`. It is built in the
+# package tests' folder, so after a CrowCLI test run only a link is left to do.
+# Always debug, whatever CONFIG is: the output is the same, and debug is what the
+# tests build.
 docs:
-	@bash scripts/generate-build-info.sh
-	@swift build $(if $(filter release,$(CONFIG)),-c release,) --product crow
-	@$(BUILD_OUT)/crow generate-docs
+	@bash scripts/swift-pkg.sh build CrowCLI --product crow-docs
+	@.build/packages/debug/crow-docs
 
 clean:
 	rm -rf .build

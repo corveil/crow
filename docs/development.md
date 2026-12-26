@@ -98,4 +98,6 @@ To add a gate, add a line to the list in `scripts/parity.sh` with every file it 
 make docs
 ```
 
-and update the hand-written [CLI guide](cli-reference.md) to match. Agents learn verbs from the `crow-cli` skill's reference, `Packages/CrowEngine/Sources/CrowEngine/Resources/ManagerContext/crow-cli/reference.md`, so add the verb there too; `CLIDocsTests` fails until every user-facing verb is in both. Don't add it to the Manager context (`manager-context.md` beside it) unless nearly every session needs it: every session loads that file on every turn, and a test caps it at 12KB.
+It builds `crow-docs`, a small executable in `Packages/CrowCLI` that runs the same command as `crow generate-docs`, in the folder `swift-pkg.sh` uses. Right after a CrowCLI test run through that script it has almost nothing left to compile. It writes only `docs/cli.md`.
+
+Then update the hand-written [CLI guide](cli-reference.md) to match. Agents learn verbs from the `crow-cli` skill's reference, `Packages/CrowEngine/Sources/CrowEngine/Resources/ManagerContext/crow-cli/reference.md`, so add the verb there too; `CLIDocsTests` fails until every user-facing verb is in both. Don't add it to the Manager context (`manager-context.md` beside it) unless nearly every session needs it: every session loads that file on every turn, and a test caps it at 12KB.
