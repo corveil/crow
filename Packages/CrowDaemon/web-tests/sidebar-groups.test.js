@@ -35,6 +35,7 @@ const epilogue = `
   select(id){ selectedId = id; },
   groupPill(rows){ return groupPill(rows); },
   sessionRow(s){ return sessionRow(s); },
+  activityIndicator(s){ return activityIndicator(s); },
   menuLabels(s){ return sessionMenuItems(s).filter((it) => !it.sep).map((it) => it.label); },
   menuItem(s, label){ return sessionMenuItems(s).find((it) => it.label === label); },
   get collapsedKeys(){ return [...groupsCollapsed]; },
@@ -446,15 +447,24 @@ const groupsAt = (list, now) => {
         const s = make('x', Object.assign({ activity, agent_state }, extra));
         const inSection = 'Working' in groupsAt([s], T0);
         if (inSection) working++;
-        if ((drawn(s) === 'working') !== inSection) wrong.push([s.agent_runtime, activity, agent_state, Object.keys(extra)[0]].join('/'));
+        // The row's pill, and the label the session switcher's card draws.
+        const says = [drawn(s) === 'working', T.activityIndicator(s).label === 'Working'];
+        if (says.some((v) => v !== inSection)) wrong.push([s.agent_runtime, activity, agent_state, Object.keys(extra)[0]].join('/'));
       }
     }
-    check('every state: a row says Working exactly when it is in Working', !wrong.length);
+    check('every state of an active session: its row and its switcher card say Working exactly when it is in Working', !wrong.length);
     if (wrong.length) console.log('    ' + wrong.join('\n    '));
     check('…and some are', working > 0);
     const server = T.sessionRow(sdk('dev', { activity: 'working', agent_state: 'idle', background_tasks: [task('b', 'shell')] }));
     check('a dev server left running: no Working pill, and the badge says it runs',
       !server.querySelector('.sdk-pill') && server.querySelector('.background-badge').textContent === '1 running');
+    const managerDot = (over) => {
+      T.render([sdk('mgr', Object.assign({ kind: 'manager', is_primary_manager: true, activity: 'working' }, over))]);
+      return window.document.querySelector('#sidebar .pill-dot').classList.contains('pulse');
+    };
+    check('the primary Manager\'s dot pulses during a turn', managerDot({ agent_state: 'working' }));
+    check('…and rests, on the next poll, with only a dev server left',
+      !managerDot({ agent_state: 'idle', background_tasks: [task('b', 'shell')] }));
     // Held on the shelf, a row keeps its pill. The pill reads the real clock.
     const now = Date.now();
     T.track([term('held', WORKING_TERM)], now);

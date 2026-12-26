@@ -26,8 +26,10 @@ function activityIndicator(s) {
   if (s.usage_limit) {
     return { color: 'var(--red)', label: usageLimitLabel(s.usage_limit) };
   }
+  // The one test for Working (sidebar.js, crow#1979). An SDK session with only
+  // a background command or Monitor left running draws as an idle one.
+  if (readsWorking(s, Date.now())) return { color: 'var(--green)', pulse: true, label: 'Working' };
   switch (s.activity) {
-    case 'working': return { color: 'var(--green)', pulse: true, label: 'Working' };
     case 'waiting': return { color: 'var(--orange)', pulse: true, label: 'Waiting' };
     case 'done': return { color: 'var(--accent)', label: 'Done' };
     default: return { color: 'var(--green)' };

@@ -383,8 +383,9 @@ function needsYou(s) {
 }
 
 // Whether `s` reads Working at `now` (ms): the one test for the Working pill
-// (sdkStatusPill, terminalStatusPill, a group heading's) and the Working
-// section (crow#1979). True through the browser's holds below, so the pill
+// (sdkStatusPill, terminalStatusPill, a group heading's), the session
+// switcher's card and the primary Manager's dot (activityIndicator), and the
+// Working section (crow#1979). True through the browser's holds below, so the pill
 // stays as long as the row does. crowd's `SessionChildren.pillKind` has the
 // same rule for a child's chip.
 function readsWorking(s, now) {
