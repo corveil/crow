@@ -57,7 +57,7 @@ extension AutoMergeController {
                 let sessionID = session.id
                 let url = link.url
                 CrowLog.automation("auto-merge: #\(pr.number) is full-send and ready for review — adding crow:merge")
-                Task { @MainActor [weak self] in
+                owner.mergeIO.spawn { [weak self] in
                     guard let self else { return }
                     do {
                         _ = try await self.owner.addMergeLabel(sessionID: sessionID)
@@ -119,7 +119,7 @@ extension AutoMergeController {
             let url = link.url
             let number = byURL[link.url]?.number ?? 0
             CrowLog.automation("auto-merge: #\(number) is full-stop but still labeled or armed — disarming")
-            Task { @MainActor [weak self] in
+            owner.mergeIO.spawn { [weak self] in
                 guard let self else { return }
                 let warnings = await self.owner.disarmForFullStop(sessionID: sessionID, trigger: "auto-merge watcher")
                 self.fullStopDisarming.remove(sessionID)

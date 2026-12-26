@@ -660,7 +660,7 @@ final class AutoMergeController {
     /// first emission, so a daemon that starts with the watcher off says so
     /// immediately.
     private func logAutoMergeDisabledIfDue() {
-        let now = Date()
+        let now = owner.mergeIO.now()
         if let last = lastAutoMergeDisabledLogAt, now.timeIntervalSince(last) < 3600 { return }
         lastAutoMergeDisabledLogAt = now
         CrowLog.automation(

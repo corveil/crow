@@ -217,7 +217,7 @@ final class AutoReReviewController {
             autoReRequestInFlight.insert(prLink.url)
             dispatched += 1
             let capturedSession = session
-            Task { [weak self] in
+            owner.mergeIO.spawn { [weak self] in
                 await self?.attemptReRequestReview(
                     session: capturedSession, pr: pr, trigger: trigger, roundKey: roundKey)
             }

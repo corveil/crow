@@ -245,7 +245,7 @@ extension IssueTracker {
         if session.autoMergeEnabledAt != nil {
             do {
                 try await backend.disableAutoMerge(prURL: prLink.url)
-                let now = Date()
+                let now = mergeIO.now()
                 if let idx = appState.sessions.firstIndex(where: { $0.id == sessionID }) {
                     appState.sessions[idx].autoMergeEnabledAt = nil
                     appState.sessions[idx].updatedAt = now

@@ -21,7 +21,7 @@ extension AutoMergeController {
     /// task provider (CROW-532). `nil` only for a task-only resolution with no
     /// code surface — callers must bow out.
     func codeBackend(for session: Session) -> CodeBackend? {
-        providerManager.codeBackend(for: session.codeProvider ?? session.provider ?? .github)
+        owner.mergeIO.codeBackend(session.codeProvider ?? session.provider ?? .github)
     }
 
     /// Verify Crow authorship, lazily ensure the label exists, then enable
@@ -229,7 +229,7 @@ extension AutoMergeController {
     private func recordAutoMergeSuccess(
         session: Session, pr: ViewerPR, phase: AutoMergeState.Phase, detail: String, mergedMessage: String? = nil
     ) {
-        let now = Date()
+        let now = owner.mergeIO.now()
         if let idx = appState.sessions.firstIndex(where: { $0.id == session.id }) {
             appState.sessions[idx].autoMergeEnabledAt = now
             appState.sessions[idx].updatedAt = now
