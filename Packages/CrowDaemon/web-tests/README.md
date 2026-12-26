@@ -425,6 +425,21 @@ its command and "from {subagent}" in the bar and Waiting on its row, from the
 calls the snapshot carries beside the page, whether or not the launch is in
 the page.
 
+## `agent-first-page.test.js` — an SDK session opens on a small page
+
+Drives the real `agent-stream.js`, `agent-view.js` and `agent-history.js`
+together against a fake crowd that pages a session by bytes, and a fake scroll
+box. Coverage: the first subscribe asks for `max_bytes`; a view that holds items
+never does, after a reopened socket or a `too_large` reset (which sends no
+cursor either), with the reason: a call that finished while the view was away
+and sits below a small page would stay drawn as running. A tall window fills
+itself without a scroll; scrolling to the top reaches the start with no gap, no
+duplicate and no jump. Older pages double on a quick link up to 1 MiB, halve on
+a slow one, and start small after a failure. A running call above the page shows
+and ends in its place, and goes when a later snapshot no longer names it. An
+approval older than the page is shown and answered. An item larger than the page,
+a crowd that ignores `max_bytes`, and a drop during the first page.
+
 ## `agent-tools.test.js` — typed tool rows and the Tasks panel (crow#1628)
 
 Drives the real `agent-tools.js` inside the SDK session view, with the same

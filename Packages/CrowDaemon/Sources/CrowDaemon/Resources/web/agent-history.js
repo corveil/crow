@@ -2,10 +2,11 @@
 // Crow web UI — older pages of an SDK session's threads (crow#1732).
 //
 // The subscribe's snapshot (agent-stream.js) holds the main thread's newest
-// items only: 200 at most, under 1 MiB. A subagent's items never count
-// against it, so a Manager that fanned out still opens at its first prompts.
-// Everything older, and each subagent's thread, comes from
-// `get-agent-snapshot {session_id, thread_id, before_ordinal?}`:
+// items only: about 64 KB of them for a view that holds nothing yet, else
+// 200 at most, under 1 MiB. A subagent's items never count against it, so a
+// Manager that fanned out still opens at its first prompts. Everything older,
+// and each subagent's thread, comes from
+// `get-agent-snapshot {session_id, thread_id, before_ordinal?, max_bytes?}`:
 //
 //   - The main thread pages back when it is scrolled to within a screen of
 //     its top and its last page said `has_more_before`. The rows go in above
@@ -14,6 +15,12 @@
 //     newest page when it opens, then pages back the same way. A thread none
 //     of whose items are loaded waits for that page before the view decides
 //     the session doesn't have it.
+//     The same rule fills a window taller than the first page, one page
+//     after another, without a scroll.
+//   - Older pages start as small as the first and follow the link
+//     (`agentPageTook`): each that comes quickly doubles the next, up to a
+//     full page, so scrolling through a long session costs few round trips;
+//     one that comes slowly halves it, and a failed one starts small again.
 //   - One page request at a time. A failed one shows a Retry row.
 //   - The top of a timeline says where it stands: "Loading earlier
 //     messages…" while older items remain, and "Start of conversation" once
@@ -45,7 +52,22 @@ const AGENT_MAIN_THREAD = 'main';
 // pages.
 const AGENT_GAP_EVENTS = 1000;
 
+// How large an older page may be asked for: crowd's own ceiling, 1 MiB.
+const AGENT_MAX_PAGE_BYTES = 1024 * 1024;
+// A page that took less than this makes the next one twice as large, and one
+// that took more than the second half as large.
+const AGENT_PAGE_FAST_MS = 1000;
+const AGENT_PAGE_SLOW_MS = 4000;
+
 AGENT_LAYOUT_ROWS.add('history');
+
+// The size of the next older page, from how long the last one took. `ms`
+// null: it failed.
+function agentPageTook(view, ms) {
+  if (ms == null) view.pageBytes = AGENT_FIRST_PAGE_BYTES;
+  else if (ms < AGENT_PAGE_FAST_MS) view.pageBytes = Math.min(view.pageBytes * 2, AGENT_MAX_PAGE_BYTES);
+  else if (ms > AGENT_PAGE_SLOW_MS) view.pageBytes = Math.max(view.pageBytes / 2, AGENT_FIRST_PAGE_BYTES);
+}
 
 function agentPager(view, thread) {
   const key = thread || AGENT_MAIN_THREAD;
@@ -228,9 +250,14 @@ async function agentLoadPage(view, thread, kind) {
   if (kind === 'older') {
     if (!pager.more || pager.before == null) return;
     params.before_ordinal = pager.before;
+    params.max_bytes = view.pageBytes;
   } else if (kind === 'gap') {
     if (pager.gap == null) return;
     params.before_ordinal = pager.gap;
+  } else if (!pager.fetched && !agentThreadHolds(view, thread)) {
+    // A thread the view holds nothing of opens small, like the session. One
+    // it holds items of needs the full page: they may be out of date.
+    params.max_bytes = AGENT_FIRST_PAGE_BYTES;
   }
   const generation = view.generation;
   const request = { thread: thread || AGENT_MAIN_THREAD };
@@ -240,6 +267,7 @@ async function agentLoadPage(view, thread, kind) {
   scheduleAgentRender();
   let page = null;
   let failure = null;
+  const askedAt = performance.now();
   try {
     page = await rpc('get-agent-snapshot', params);
   } catch (e) {
@@ -249,6 +277,7 @@ async function agentLoadPage(view, thread, kind) {
   if (agentView !== view || view.generation !== generation || view.paging !== request) return;
   view.paging = null;
   pager.loading = false;
+  if (kind === 'older') agentPageTook(view, failure ? null : performance.now() - askedAt);
   if (failure) pager.error = failure;
   else agentTakePage(view, thread, page || {}, kind);
   view.anchorTop = true;

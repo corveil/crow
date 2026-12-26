@@ -108,7 +108,7 @@ function agentTaskReportedProgress(t) {
 
 // A task's one line: a subagent's launch title when its launch is loaded,
 // else the task's own description. A subagent whose launch isn't loaded (it
-// is older than the 200 items a view starts from) and whose description is
+// is older than the items a view starts from) and whose description is
 // now its progress goes by its stand-in row's title, "Earlier subagent".
 function agentTaskTitle(t) {
   if (t.kind === 'subagent') {

@@ -12,6 +12,8 @@ import Foundation
 /// - `get-agent-snapshot` — read. The status row, the open requests and one
 ///   thread's newest items before `before_ordinal` (up to `limit`, default
 ///   200), with `has_more_before` and the `before_ordinal` to page from next.
+///   `max_bytes` makes the page smaller: about that much of items, and at
+///   least one. A slow link shows a small page sooner.
 ///   `thread_id` is `main` (the default) or a subagent's thread, named by
 ///   the item id of its task tool call; the answer names the thread it paged
 ///   (crow#1732). The status row carries the session's `harness` and
@@ -46,6 +48,7 @@ func makeAgentEventsHandlers(
                 let (store, session) = try await AgentEventsRPC.open(params, store: store, appState: appState)
                 let limit = try AgentEventsRPC.int(params, "limit", default: 200, range: 1...1_000)
                 let thread = try AgentEventsRPC.thread(params)
+                let maxBytes = try AgentEventsRPC.maxBytes(params) ?? AgentEventsRPC.frameBytes
                 var before: Int64?
                 if let raw = params["before_ordinal"], raw != .null {
                     guard let value = raw.intValue, value > 0 else {
@@ -55,7 +58,7 @@ func makeAgentEventsHandlers(
                 }
                 let snapshot = try await store.snapshot(
                     session: session, thread: thread, itemLimit: limit, beforeOrdinal: before,
-                    maxBytes: AgentEventsRPC.frameBytes)
+                    maxBytes: min(maxBytes, AgentEventsRPC.frameBytes))
                 var result = AgentEventsRPC.fit(snapshot, frameBytes: AgentEventsRPC.frameBytes, keepOne: true)
                 result["session_id"] = .string(session.uuidString)
                 result["high_water"] = .int(Int(snapshot.snapshotSessionSeq))
@@ -113,6 +116,13 @@ enum AgentEventsRPC {
         return thread
     }
 
+    /// `max_bytes`: how much of items a snapshot's page may hold. Nil when
+    /// absent; one past the frame ceiling means the ceiling.
+    static func maxBytes(_ params: [String: JSONValue]) throws -> Int? {
+        guard let raw = params["max_bytes"], raw != .null else { return nil }
+        return try int(params, "max_bytes", default: 0, range: 1...Int.max)
+    }
+
     static func int(_ params: [String: JSONValue], _ key: String, default value: Int, range: ClosedRange<Int>) throws -> Int {
         guard let raw = params[key], raw != .null else { return value }
         guard let int = raw.intValue, range.contains(int) else {
@@ -166,8 +176,12 @@ enum AgentEventsRPC {
     /// are counted, never carried or named. `usage_total` is `{tokens}`,
     /// what every turn of the session used (crow#1873), on the newest page
     /// only: the SDK view's header shows the session's tokens whatever page
-    /// is loaded.
-    static func fit(_ snapshot: AgentSessionSnapshot, frameBytes: Int, keepOne: Bool) -> [String: JSONValue] {
+    /// is loaded. `open_items` are the main thread's items still at work that
+    /// are older than the page (`AgentSessionSnapshot.openItems`), the newest
+    /// first up to `openBytes`: a small first page doesn't lose a running call.
+    static func fit(
+        _ snapshot: AgentSessionSnapshot, frameBytes: Int, keepOne: Bool, openBytes: Int = 0
+    ) -> [String: JSONValue] {
         let items = snapshot.items.map(json)
         let sizes = items.map { encodedSize($0) + 1 }
         let taskJSON = { (task: AgentRuntimeTask) -> JSONValue in
@@ -191,6 +205,7 @@ enum AgentEventsRPC {
             "thread_id": snapshot.threadID.map { .string($0) } ?? .null,
             "request_items": .array([]),
             "request_items_left_out": .array([]),
+            "open_items": .array([]),
             "request_file_counts": .object(snapshot.requestFileCounts.mapValues { .int($0) }),
             "usage_total": snapshot.totalTokens.map { .object(["tokens": .int(Int($0))]) } ?? .null,
         ]
@@ -219,6 +234,16 @@ enum AgentEventsRPC {
             chosen.insert(item.item.itemID)
         }
         let carried = snapshot.requestItems.filter { chosen.contains($0.item.itemID) }
+        // What is still at work above the page, in room of its own.
+        var open: [AgentItemProjection] = []
+        var openTotal = 0
+        for item in snapshot.openItems.reversed() {
+            let size = encodedSize(json(item)) + 1
+            guard openTotal + size <= openBytes else { continue }
+            openTotal += size
+            open.insert(item, at: 0)
+        }
+        shape["open_items"] = .array(open.map(json))
         // Named, at most, are the ones not carried: counted before the page is cut.
         let notCarried = snapshot.requestItems.map(\.item.itemID).filter { !chosen.contains($0) }
         let leftOutBytes = encodedSize(.array(notCarried.map { .string($0) }))
@@ -232,14 +257,14 @@ enum AgentEventsRPC {
         }
         let kept = Array(snapshot.items[first...])
         let keptItemIDs = Set(kept.map(\.item.itemID))
-        let keptIDs = Set((kept + carried).map(\.item.turnID))
+        let keptIDs = Set((kept + carried + open).map(\.item.turnID))
         let keptTurns = snapshot.turns.filter { keptIDs.contains($0.turnID) }
         shape["items"] = .array(Array(items[first...]))
         shape["turns"] = .array(keptTurns.map(json))
         shape["request_items"] = .array(carried.filter { !keptItemIDs.contains($0.item.itemID) }.map(json))
         shape["request_items_left_out"] = .array(notCarried.filter { !keptItemIDs.contains($0) }.map { .string($0) })
         if first > 0 {
-            let launched = keptItemIDs.union(carried.map(\.item.itemID))
+            let launched = keptItemIDs.union((carried + open).map(\.item.itemID))
             let woke = Set(keptTurns.compactMap { $0.cause?.taskID })
             shape["tasks"] = .array(snapshot.tasks.filter { task in
                 task.status.isLive || woke.contains(task.taskID) || task.itemID.map(launched.contains) == true

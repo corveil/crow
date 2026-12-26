@@ -48,7 +48,9 @@
 //     them; it starts over only when it missed more than that can cover.
 //     Each open request's call and the calls above it come beside the page
 //     (`request_items`), so an approval a subagent asks for shows its command
-//     and its subagent before that subagent's thread is loaded.
+//     and its subagent before that subagent's thread is loaded. So does what
+//     is still at work above the page (`open_items`): a running call shows
+//     running, and ends in its place, however small the first page.
 //   - Suggested next message (crow#1734): `suggestion.updated`, and the
 //     snapshot's status row, set `view.suggestion`; a new turn, a
 //     `session.started` or a send clears it. agent-suggestion.js shows it in
@@ -96,6 +98,8 @@ function newAgentViewState(sessionId) {
     // Thread ('main', or a subagent's task call id) → its pager: how far
     // back it is loaded, and the page on its way (agent-history.js).
     pages: new Map(),
+    // How large the next older page is asked for (agent-history.js).
+    pageBytes: AGENT_FIRST_PAGE_BYTES,
     // The page request on its way, if any: one at a time.
     paging: null,
     // Bumped when the model starts over, so a page answer for the old one
@@ -516,6 +520,25 @@ function agentMergeCarried(view, rows) {
   for (const id of carried) view.carried.add(id);
 }
 
+// Drops the open items held only from beside an earlier page, before a later
+// snapshot merges. They sit where nothing is loaded, so once the snapshot
+// doesn't bring one again, nothing says how it ended: it would stay drawn as
+// running. The older page that holds it brings it back.
+function agentDropCarriedOpen(view) {
+  const drop = new Set([...view.carried].filter((id) => {
+    const item = view.items.get(id);
+    return item && AGENT_OPEN_ITEM.has(item.status);
+  }));
+  if (!drop.size) return;
+  for (const id of drop) {
+    view.items.delete(id);
+    view.ordinals.delete(id);
+    view.itemSeq.delete(id);
+    view.carried.delete(id);
+  }
+  view.order = view.order.filter((id) => !drop.has(id));
+}
+
 // Orders the items by ordinal. An item with none (first seen live, or a
 // notice) stays right after the item it followed: it was newer than that
 // one. Ordinals are the session's, across threads, and a thread's rows draw
@@ -557,6 +580,7 @@ function agentOnSnapshot(view, snapshot) {
     ? agentSnapshotKeeps(view, rows, snap)
     : { meets: !snap.has_more_before, gap: false };
   if (!(keeps.meets || keeps.gap) || !view.items.size) agentResetModel(view);
+  agentDropCarriedOpen(view);
   view.requests = new Map();
   view.todoList = null;
   // The live tasks, and the ended ones the page's calls launched or its
@@ -572,9 +596,9 @@ function agentOnSnapshot(view, snapshot) {
   // long run pushes it out of the newest items (crow#1628). So does each
   // open request's call, and the calls above it: a subagent's call is never
   // in the main thread's page, and the request bar reads its command and
-  // its subagent from them.
+  // its subagent from them. And so does what still works above the page.
   const held = new Set(rows.map((r) => r.item.item_id));
-  const beside = [snap.task_list].concat(snap.request_items || [])
+  const beside = [snap.task_list].concat(snap.request_items || [], snap.open_items || [])
     .filter((r) => r && r.item && r.item.item_id && !held.has(r.item.item_id));
   agentMergeCarried(view, beside);
   view.requestItemsLeftOut = agentLeftOutOf(snap);
@@ -807,7 +831,10 @@ function renderAgentView() {
 // Where the reader is before a page goes in: the first row on screen below
 // the history row (older pages go in right under it, so it and any prompt
 // above it move off), and the scroll. A page that filled a stretch the view
-// missed goes in further down: above what is on screen, or below it.
+// missed goes in further down: above what is on screen, or below it. A row
+// with an item from beside the page is no place to measure from: the page
+// goes in below it. With only such rows on screen, the distance from the
+// bottom stays.
 function agentScrollAnchor(view, log, prefix) {
   const at = { scrollTop: log.scrollTop, height: log.scrollHeight, node: null, top: 0 };
   const kids = Array.from(log.children);
@@ -816,9 +843,17 @@ function agentScrollAnchor(view, log, prefix) {
   const viewTop = log.getBoundingClientRect().top;
   for (let i = from; i < kids.length; i++) {
     const rect = kids[i].getBoundingClientRect();
-    if (rect.bottom > viewTop) { at.node = kids[i]; at.top = rect.top; break; }
+    if (rect.bottom > viewTop && !agentRowCarried(view, kids[i])) { at.node = kids[i]; at.top = rect.top; break; }
   }
   return at;
+}
+
+// Whether a row draws an item held only from beside a page.
+function agentRowCarried(view, node) {
+  if (!view.carried.size) return false;
+  if (view.carried.has(node.dataset.itemId)) return true;
+  for (const n of node.querySelectorAll('[data-item-id]')) if (view.carried.has(n.dataset.itemId)) return true;
+  return false;
 }
 
 // That row back where it was. The browser's own scroll anchoring may have
@@ -1129,6 +1164,10 @@ function ensureAgentDom() {
     if (typeof agentMaybeLoadOlder === 'function') agentMaybeLoadOlder(agentView);
   }, { passive: true });
   root.appendChild(log);
+  // A window made taller may show the top of what is loaded.
+  window.addEventListener('resize', () => {
+    if (agentView && typeof agentMaybeLoadOlder === 'function') agentMaybeLoadOlder(agentView);
+  }, { passive: true });
 
   const jump = el('button', 'agent-jump', '↓ Latest');
   jump.id = 'agent-jump';
