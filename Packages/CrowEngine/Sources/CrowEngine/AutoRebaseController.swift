@@ -129,7 +129,10 @@ final class AutoRebaseController {
     /// shared with `AutoRebaseDeferReason` so the chip and the log agree.
     enum AutoRebaseVerdict {
         case deferred(AutoRebaseDeferReason, count: Int)
-        case gaveUp(attempts: Int, error: String)
+        /// `retryLater`: the head was held as only behind before this
+        /// (crow#1972), so the hold's clock tries it again; otherwise nothing
+        /// does until the head changes.
+        case gaveUp(attempts: Int, error: String, retryLater: Bool = false)
         /// The agent has had `maxConflictHandoffsPerHead` prompts for this head
         /// and it still conflicts (CROW-1453).
         case conflictsUnresolved(prompts: Int)
@@ -163,7 +166,7 @@ final class AutoRebaseController {
                     reason: reason.rawValue,
                     message: Self.message(for: reason, count: count, stuck: stuck),
                     permanent: stuck)
-            case .gaveUp(let attempts, let error):
+            case .gaveUp(let attempts, let error, let retryLater):
                 // Git's stderr reaches the DOM only via `chip.title` and
                 // `textContent`, so there's no injection vector — but an
                 // unbounded one blows out both the tooltip and the
@@ -171,8 +174,11 @@ final class AutoRebaseController {
                 let detail = error.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200)
                 return AutoRebaseState(
                     phase: .blocked, reason: reason,
-                    message: "Crow's rebase failed \(attempts) times in a row and has stopped "
-                        + "trying until the branch moves. Last error: \(detail)",
+                    message: "Crow's rebase failed \(attempts) times in a row and "
+                        + (retryLater
+                            ? "will be tried again within 15 minutes."
+                            : "has stopped trying until the branch moves.")
+                        + " Last error: \(detail)",
                     permanent: true)
             case .conflictsUnresolved(let prompts):
                 return AutoRebaseState(
@@ -283,11 +289,17 @@ final class AutoRebaseController {
         case upToDateNotRequired = "up-to-date-not-required"
     }
 
+    /// A held head: why, what was true when it was last looked at, and when it
+    /// is due again. Kept while a re-check runs, so one that fails partway
+    /// (a `gh` error, a failed fetch) is followed by another. Dropped once an
+    /// attempt gets past the hold: updated, handed off, or already on base.
     struct BehindOnlyHold: Equatable {
         let reason: BehindOnlyHoldReason
-        let fullStop: Bool
-        let mergeExpected: Bool
-        let recheckAt: Date
+        var fullStop: Bool
+        var mergeExpected: Bool
+        var hostConflict = false
+        var hostBehind = false
+        var recheckAt: Date
     }
 
     /// The up-to-date rule per base branch, keyed `"<repo URL>\n<base>"`. A
@@ -456,14 +468,17 @@ final class AutoRebaseController {
     /// branches) on a head held because the base didn't, or the re-check
     /// interval ran out. The clock is what finds a conflict on a host that
     /// doesn't report one, and a PR grown old enough for `/crow-modernize`.
+    ///
+    /// Each of these counts once, when it differs from the last look: a head
+    /// whose re-check keeps failing waits for the clock, not for every poll.
     nonisolated static func shouldRecheckHold(
         _ hold: BehindOnlyHold, pr: ViewerPR, fullStop: Bool, mergeExpected: Bool, now: Date
     ) -> Bool {
         now >= hold.recheckAt
-            || hostReportsConflict(pr: pr)
+            || (hostReportsConflict(pr: pr) && !hold.hostConflict)
             || hold.fullStop != fullStop
             || hold.mergeExpected != mergeExpected
-            || (hold.reason == .upToDateNotRequired && pr.mergeStateStatus == "BEHIND")
+            || (hold.reason == .upToDateNotRequired && pr.mergeStateStatus == "BEHIND" && !hold.hostBehind)
     }
 
     /// Where `pr`'s head branch lives, for `GitManager` (#1590).
@@ -682,12 +697,20 @@ final class AutoRebaseController {
             }
 
             // A head held as only behind (crow#1972) is looked at again once
-            // something that decided the hold changes, or on the clock.
-            if let hold = autoRebaseHolds[key] {
+            // something that decided the hold changes, or on the clock. The
+            // record stays, brought up to date, as for an up-to-date head
+            // above: if this attempt fails partway, nothing else would re-arm
+            // the head (PR #2000 review).
+            if var hold = autoRebaseHolds[key] {
                 let merge = mergeOutlook(session: session, pr: pr)
                 if Self.shouldRecheckHold(
                     hold, pr: pr, fullStop: merge.fullStop, mergeExpected: merge.expected, now: now) {
-                    autoRebaseHolds[key] = nil
+                    hold.fullStop = merge.fullStop
+                    hold.mergeExpected = merge.expected
+                    hold.hostConflict = Self.hostReportsConflict(pr: pr)
+                    hold.hostBehind = pr.mergeStateStatus == "BEHIND"
+                    hold.recheckAt = now.addingTimeInterval(Self.autoRebaseUpToDateRecheckInterval)
+                    autoRebaseHolds[key] = hold
                     autoRebaseAttempted.remove(key)
                 }
             }
@@ -878,9 +901,13 @@ final class AutoRebaseController {
         // Only when git answered: after a failed fetch nothing says the PR is
         // merely behind, and a hold would hide the failure from the retry
         // count and "Rebase stuck" (PR #2000 review).
-        if knownBehind, await holdIfOnlyBehind(
-            headKey: headKey, session: session, pr: pr, backend: backend,
-            worktreePath: primary.worktreePath, branch: primary.branch, head: head) { return }
+        if knownBehind {
+            if await holdIfOnlyBehind(
+                headKey: headKey, session: session, pr: pr, backend: backend,
+                worktreePath: primary.worktreePath, branch: primary.branch, head: head) { return }
+            // No longer held: from here the head follows the ordinary rules.
+            autoRebaseHolds[headKey] = nil
+        }
 
         let outcome: RebaseOutcome
         switch owner.prUpdateStrategyProvider(session) {
@@ -940,6 +967,7 @@ final class AutoRebaseController {
 
         autoRebaseHolds[headKey] = BehindOnlyHold(
             reason: reason, fullStop: merge.fullStop, mergeExpected: merge.expected,
+            hostBehind: pr.mergeStateStatus == "BEHIND",
             recheckAt: Date().addingTimeInterval(Self.autoRebaseUpToDateRecheckInterval))
         autoRebaseUpToDateHeads[headKey] = nil
         let why = switch reason {
@@ -1098,14 +1126,15 @@ final class AutoRebaseController {
             autoRebaseFailureCounts[headKey] = failures
             let willRetry = Self.shouldRetryFailedRebase(failureCount: failures)
             if willRetry { autoRebaseAttempted.remove(headKey) }
+            let held = autoRebaseHolds[headKey] != nil
             // Stay quiet while retries remain — one flaky fetch is not news.
             publishAutoRebaseVerdict(
-                willRetry ? nil : .gaveUp(attempts: failures, error: msg),
+                willRetry ? nil : .gaveUp(attempts: failures, error: msg, retryLater: held),
                 session: session, pr: pr)
             CrowLog.automation(
                 "auto-rebase: #\(pr.number) failed (attempt \(failures)/"
                 + "\(Self.maxAutoRebaseFailureRetries), "
-                + "\(willRetry ? "will retry" : "giving up until head changes")): \(msg)")
+                + "\(willRetry ? "will retry" : held ? "trying again within 15 minutes" : "giving up until head changes")): \(msg)")
         }
     }
 
@@ -1171,8 +1200,10 @@ final class AutoRebaseController {
     ) {
         autoRebaseFailureCounts[headKey] = nil
         // A head first latched "already on base" would otherwise be re-armed
-        // by the 15-minute re-check, as CROW-1453 found for conflicts.
+        // by the 15-minute re-check, as CROW-1453 found for conflicts. A held
+        // head likewise: the hand-off's own record keeps this one.
         autoRebaseUpToDateHeads[headKey] = nil
+        autoRebaseHolds[headKey] = nil
 
         let link = appState.links(for: session.id).first { $0.linkType == .pr && $0.url == pr.url }
         // One hand-off per head. A path that re-armed the in-memory latch must
@@ -1349,6 +1380,7 @@ final class AutoRebaseController {
         autoRebaseFailureCounts[headKey] = nil
         autoRebaseDeferrals[headKey] = nil
         clearModernizeHandoff(session: session, pr: pr)
+        autoRebaseHolds[headKey] = nil
         autoRebaseUpToDateHeads[headKey] = AutoRebaseUpToDateHead(
             mergeStateStatus: pr.mergeStateStatus,
             recheckAt: Date().addingTimeInterval(Self.autoRebaseUpToDateRecheckInterval))

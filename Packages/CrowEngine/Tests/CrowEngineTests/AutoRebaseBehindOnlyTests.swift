@@ -81,6 +81,15 @@ struct AutoRebaseBehindOnlyTests {
             }.value
         }
 
+        /// Point the worktree's `origin` at nothing, or back.
+        func setOriginReachable(_ reachable: Bool) async {
+            let (origin, work) = (origin, work)
+            await Task.detached {
+                AutoRebaseBehindOnlyTests.git(
+                    ["remote", "set-url", "origin", reachable ? origin : origin + ".gone"], in: work)
+            }.value
+        }
+
         /// A new commit on the PR branch, pushed.
         func pushToFeature() async {
             let work = work
@@ -132,6 +141,7 @@ struct AutoRebaseBehindOnlyTests {
     private final class FakeGH: ShellRunner, @unchecked Sendable {
         private let lock = NSLock()
         private var reads = 0
+        private var failing = false
         let sessionID: UUID
         let rule: BaseRule
 
@@ -141,9 +151,15 @@ struct AutoRebaseBehindOnlyTests {
         }
 
         var ruleReads: Int { lock.withLock { reads } }
+        /// Whether reading the PR's commits fails.
+        var commitsFail: Bool {
+            get { lock.withLock { failing } }
+            set { lock.withLock { failing = newValue } }
+        }
 
         func run(args: [String], env: [String: String], cwd: String?) async throws -> String {
             if args.contains(where: { $0.hasSuffix("/pulls/1972/commits") }) {
+                if commitsFail { throw ShellRunnerError.nonZeroExit(exitCode: 1, output: "HTTP 502") }
                 let message = "feature\\n\\nCrow-Session: \(sessionID.uuidString)"
                 return #"[{"sha":"abc","commit":{"message":""# + message + #""}}]"#
             }
@@ -211,6 +227,13 @@ struct AutoRebaseBehindOnlyTests {
         }
 
         var hold: AutoRebaseController.BehindOnlyHold? { tracker.autoRebase.autoRebaseHolds.values.first }
+
+        /// As if the re-check interval had passed.
+        func makeRecheckDue() {
+            for key in tracker.autoRebase.autoRebaseHolds.keys {
+                tracker.autoRebase.autoRebaseHolds[key]?.recheckAt = .distantPast
+            }
+        }
 
         /// One watcher pass, waited out. Returns whether it dispatched.
         @discardableResult
@@ -307,6 +330,56 @@ struct AutoRebaseBehindOnlyTests {
                 #expect(h.tracker.autoRebaseFailureCounts.values.first == attempt)
             }
             #expect(h.state.autoRebaseState[h.sessionID]?.reason == "rebase-failed")
+        }
+    }
+
+    private enum Outage: Sendable, CaseIterable { case commitsRead, fetch }
+    private enum Release: Sendable, CaseIterable { case conflict, fullSend, clock }
+
+    /// PR #2000 review: a re-check that fails partway must not leave the head
+    /// latched with nothing to release it. Whatever failed, a conflict, a mode
+    /// change and the clock each still get the head looked at.
+    @Test(arguments: Outage.allCases, Release.allCases)
+    private func aFailedRecheckDoesNotStrandAHeldPR(outage: Outage, release: Release) async throws {
+        try await Self.withRepo { repo in
+            let h = Harness(repo: repo, autonomy: .stop)
+            try await h.poll(repo)
+            #expect(h.hold != nil)
+
+            h.makeRecheckDue()
+            switch outage {
+            case .commitsRead:
+                h.gh.commitsFail = true
+                try await h.poll(repo)
+                h.gh.commitsFail = false
+            case .fetch:
+                await repo.setOriginReachable(false)
+                for _ in 1...AutoRebaseController.maxAutoRebaseFailureRetries { try await h.poll(repo) }
+                #expect(h.state.autoRebaseState[h.sessionID]?.message.contains("within 15 minutes") == true)
+                await repo.setOriginReachable(true)
+            }
+            #expect(h.hold != nil)
+            let idle = try await h.poll(repo)
+            #expect(!idle, "nothing changed: wait for the clock")
+
+            switch release {
+            case .conflict:
+                try await h.poll(repo, mergeable: "CONFLICTING", status: "DIRTY")
+                #expect(h.pushed == 1)
+                #expect(h.hold == nil)
+            case .fullSend:
+                h.state.sessions[0].autonomy = .send
+                try await h.poll(repo)
+                #expect(h.pushed == 1)
+                #expect(h.hold == nil)
+            case .clock:
+                h.makeRecheckDue()
+                let looked = try await h.poll(repo)
+                #expect(looked)
+                #expect(h.pushed == 0)
+                #expect(try #require(h.hold).recheckAt > Date())
+            }
+            #expect(h.state.autoRebaseState.isEmpty, "the failure's chip is gone")
         }
     }
 
@@ -419,17 +492,14 @@ struct AutoRebaseBehindOnlyTests {
         try await Self.withRepo(mainMovedAt: Date() - 20 * Self.day) { repo in
             let h = Harness(repo: repo, autonomy: .stop, modernizeAfterDays: 30)
             try await h.poll(repo, status: "BEHIND")
-            let held = try #require(h.hold)
+            #expect(h.hold != nil)
             #expect(h.requests.isEmpty)
 
             h.tracker.modernizeAfterDaysProvider = { 7 }
-            h.tracker.autoRebase.autoRebaseHolds = h.tracker.autoRebase.autoRebaseHolds.mapValues { _ in
-                AutoRebaseController.BehindOnlyHold(
-                    reason: held.reason, fullStop: held.fullStop, mergeExpected: held.mergeExpected,
-                    recheckAt: Date.distantPast)
-            }
+            h.makeRecheckDue()
             try await h.poll(repo, status: "BEHIND")
             #expect(h.requests.count == 1)
+            #expect(h.hold == nil, "the hand-off's record has this head now")
             #expect(h.pushed == 0)
         }
     }
@@ -460,10 +530,11 @@ struct AutoRebaseBehindOnlyTests {
         }
         func recheck(
             _ reason: AutoRebaseController.BehindOnlyHoldReason, _ pr: PRRecord,
-            fullStop: Bool? = nil, mergeExpected: Bool = false, at: Date? = nil
+            fullStop: Bool? = nil, mergeExpected: Bool = false, seen: Bool = false, at: Date? = nil
         ) -> Bool {
             let hold = AutoRebaseController.BehindOnlyHold(
-                reason: reason, fullStop: reason == .fullStop, mergeExpected: false, recheckAt: now + 900)
+                reason: reason, fullStop: reason == .fullStop, mergeExpected: false,
+                hostConflict: seen, hostBehind: seen, recheckAt: now + 900)
             return AutoRebaseController.shouldRecheckHold(
                 hold, pr: pr, fullStop: fullStop ?? (reason == .fullStop), mergeExpected: mergeExpected,
                 now: at ?? now)
@@ -480,5 +551,8 @@ struct AutoRebaseBehindOnlyTests {
         #expect(recheck(.fullStop, pr("MERGEABLE", "BEHIND"), fullStop: false))
         #expect(recheck(.upToDateNotRequired, pr("MERGEABLE", "BLOCKED"), mergeExpected: true))
         #expect(recheck(.fullStop, pr("MERGEABLE", "BEHIND"), at: now + 900))
+        // Already seen at the last look, so a re-check that failed waits.
+        #expect(!recheck(.fullStop, pr("CONFLICTING", "DIRTY"), seen: true))
+        #expect(!recheck(.upToDateNotRequired, pr("MERGEABLE", "BEHIND"), seen: true))
     }
 }

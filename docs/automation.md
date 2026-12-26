@@ -202,7 +202,7 @@ that failed is tried again after a minute.
 
 A PR left alone gets no chip and no notification. Crow looks at it again on the next poll
 after GitHub reports a conflict or its session's mode or label changes, and otherwise every 15
-minutes. To update one yourself, press **Update branch** on GitHub.
+minutes. A look that fails, such as on a network error, doesn't stop the next one. To update one yourself, press **Update branch** on GitHub.
 
 #### A wedged branch now says so
 
