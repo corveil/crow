@@ -2127,7 +2127,7 @@ crow automation set --manager-auto-permission-mode false && crow restart-manager
 crow automation set --pr-update-strategy merge
 ```
 
-**Modernize old PRs** (crow#1811) — a clean rebase doesn't prove an old PR still belongs. While `--auto-rebase-and-resolve-conflicts` is on, a Crow PR that has gone more than `--modernize-after-days` days without its base's newer commits (counted from the oldest base commit it lacks) isn't rebased or merged. Crow asks the session's agent, once per PR head, to run `/crow-catch-up <pr-url> --strategy <strategy>`. The skill reports **MODERNIZE** (update the branch the way the strategy says), **REWORK** (explain the smallest rewrite and push nothing) or **CLOSE** (cite the evidence and close nothing). A new head resumes normal auto-rebase. `0` turns the check off. See [Automation](automation.md#old-prs-go-to-crow-modernize-crow1811).
+**Modernize old PRs** (crow#1811) — a clean rebase doesn't prove an old PR still belongs. While `--auto-rebase-and-resolve-conflicts` is on, a Crow PR that has gone more than `--modernize-after-days` days without its base's newer commits (counted from the oldest base commit it lacks) isn't rebased or merged. Crow asks the session's agent, once per PR head, to run `/crow-catch-up <pr-url> --strategy <strategy>`. The skill reports **MODERNIZE** (update the branch the way the strategy says), **REWORK** (explain the smallest rewrite and push nothing) or **CLOSE** (cite the evidence and close nothing). A new head resumes normal auto-rebase. `0` turns the check off. See [Automation](automation.md#old-prs-go-to-crow-catch-up-crow1811).
 
 ```bash
 crow automation set --modernize-after-days 14

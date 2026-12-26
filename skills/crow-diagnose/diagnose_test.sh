@@ -673,6 +673,11 @@ copy_run; rm -f "$TMP/run2/filed.json"; : > "$FIX/assigned.log"; echo 400 > "$FI
 edit_plan '.assignee = "dana-r" | .issues[2].assignee = "sam"'
 out=$(D file --plan "$TMP/run2/plan.json")
 check "a named assignee gets the issues, not the operator" $'400 acme/api dana-r\n401 acme/api dana-r\n402 acme/web sam' "$(cat "$FIX/assigned.log")"
+# An Enterprise Managed User's login ends in an underscore and a short code.
+copy_run; rm -f "$TMP/run2/filed.json"; : > "$FIX/assigned.log"; echo 405 > "$FIX/next-number"
+edit_plan '.assignee = "mona-cat_octo" | .issues[2].assignee = "sam_octo"'
+out=$(D file --plan "$TMP/run2/plan.json")
+check "a managed user's login reaches gh" $'405 acme/api mona-cat_octo\n406 acme/api mona-cat_octo\n407 acme/web sam_octo' "$(cat "$FIX/assigned.log")"
 copy_run; rm -f "$TMP/run2/filed.json"; echo 410 > "$FIX/next-number"; touch "$FIX/fail-assign"
 edit_plan '.assignee = "dana-r"'
 out=$(D file --plan "$TMP/run2/plan.json")

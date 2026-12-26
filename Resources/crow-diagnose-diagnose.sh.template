@@ -692,7 +692,9 @@ def NEEDS: ["agent", "agent+aws", "agent+staff", "human"];
 def SECTIONS: ["## Observation", "## Diagnosis", "## Shape", "## Acceptance and verification", "## Out of scope"];
 def str: type == "string" and (. | test("\\S"));
 def low: ascii_downcase;
-def login: type == "string" and test("^[A-Za-z0-9](-?[A-Za-z0-9])*$") and length <= 39;
+# Catches an @ or a full name, no more: the login of a managed user has an
+# underscore (mona-cat_octo), and GitHub decides which logins exist.
+def login: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9_-]*$");
 
 # Lines with whether each sits inside a fenced code block.
 def marked:
