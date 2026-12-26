@@ -17,7 +17,7 @@ const { loadClientSource } = require('./load-client');
 //   browser for a restore the mark never uses and drove a lose/restore loop);
 // - a burst of losses on one canvas is one detailed event, one storm event and
 //   a per-canvas count in the next snapshot, and leaves other events alone;
-// - the rAF stall check, and that a hidden page's gap is not a stall;
+// - the stall check, and that a hidden or unused window's gap is not a stall;
 // - lifecycle events (visibility, pagehide/pageshow, online/offline);
 // - no payload content: a chat message's text never reaches a batch.
 
@@ -61,7 +61,7 @@ function boot() {
   window.clearTimeout = (id) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1); };
   const intervals = [];
   window.setInterval = (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; };
-  window.clearInterval = () => {};
+  window.clearInterval = (id) => { if (intervals[id - 1]) intervals[id - 1].cleared = true; };
   const frames = [];
   window.requestAnimationFrame = (fn) => { frames.push(fn); return frames.length; };
   window.cancelAnimationFrame = () => {};
@@ -158,7 +158,7 @@ const settle = () => new Promise((r) => setImmediate(r));
     b.fireTimersAt(5000);
     await settle();
     check('a 60 s snapshot interval runs', b.intervals.some((i) => i.ms === 60000));
-    check('the rAF stall check is armed', b.frames.length > 0);
+    check('the stall check is armed', b.intervals.some((i) => i.ms === 50));
     const calls = b.diagCalls();
     check('a web-diag batch went out', calls.length >= 1 && b.diagEvents().length > before);
     const call = calls[calls.length - 1];
@@ -361,38 +361,53 @@ const settle = () => new Promise((r) => setImmediate(r));
     check('no losses → context_losses_by_host is null', boot().diag.snapshot(false).context_losses_by_host === null);
   }
 
-  console.log('\nThe rAF stall check:');
+  console.log('\nThe stall check (a 50 ms timer, only while the window is in use):');
   {
     const b = boot();
+    let now = 1000;
+    b.window.performance.now = () => now;
+    const ticks = () => b.intervals.filter((i) => i.ms === 50 && !i.cleared);
+    // The tick due 50 ms from now arrives after `ms`.
+    const tick = (ms) => { now += ms; ticks().forEach((i) => i.fn()); };
+    const ticking = () => ticks().length;
     b.diag.start();
-    b.frames.splice(0);
-    b.diag.frame(1000);
-    b.diag.frame(1016);
-    b.diag.frame(1400); // a 384 ms gap
-    b.diag.frame(1416);
-    b.diag.frame(1600); // 184 ms: not a stall
+    b.diag.snapshot(true);
+    tick(50); tick(52);
+    tick(434); // blocked for 384 ms past its due time
+    tick(50); tick(234); // 184 ms late: not a stall
     let s = b.diag.snapshot(true);
-    check('one gap over 250 ms counts as one stall', s.stalls === 1);
+    check('one tick over 250 ms late counts as one stall', s.stalls === 1);
     check('…with its length', s.stall_max_ms === 384);
+    check('…and the time it watched', s.stall_watch_ms === 820);
     s = b.diag.snapshot(true);
-    check('the count resets per snapshot', s.stalls === 0 && s.stall_max_ms === 0);
-    b.diag.frame(1700);
+    check('the counts reset per snapshot', s.stalls === 0 && s.stall_max_ms === 0 && s.stall_watch_ms === 0);
+
+    tick(50);
+    b.window.document.hasFocus = () => false;
+    b.window.dispatchEvent(new b.window.Event('blur'));
+    check('an unfocused window has no stall timer', ticking() === 0);
+    check('the snapshot says it is at rest', b.diag.snapshot(false).resting === true);
+    now += 60000;
+    b.window.dispatchEvent(new b.window.Event('focus'));
+    check('one timer again on focus', ticking() === 1);
+    tick(50);
+    s = b.diag.snapshot(true);
+    check('a throttled, unused minute is not a stall, and was not watched', s.stalls === 0 && s.stall_watch_ms === 100);
+
     Object.defineProperty(b.window.document, 'visibilityState', { configurable: true, get: () => 'hidden' });
     b.window.document.dispatchEvent(new b.window.Event('visibilitychange'));
+    check('a hidden page has no stall timer', ticking() === 0);
+    now += 9000;
+    b.window.document.hasFocus = () => true;
     Object.defineProperty(b.window.document, 'visibilityState', { configurable: true, get: () => 'visible' });
     b.window.document.dispatchEvent(new b.window.Event('visibilitychange'));
-    b.diag.frame(9000);
-    b.diag.frame(9016);
+    tick(50);
     s = b.diag.snapshot(true);
-    check('the gap across a hide is not a stall', s.stalls === 0);
+    check('the gap across a hide is not a stall', s.stalls === 0 && s.stall_watch_ms === 50);
     check('the hide and show are logged',
       b.diag.pending().filter((e) => e.type === 'visibility').map((e) => e.state).join(',') === 'hidden,visible');
-    // A synchronous rAF (some test stubs) must not recurse.
     b.diag.stop();
-    b.window.requestAnimationFrame = (fn) => { fn(5); return 1; };
-    let threw = false;
-    try { b.diag.start(); b.diag.frame(10); } catch (_) { threw = true; }
-    check('a synchronous requestAnimationFrame does not recurse', !threw);
+    check('stop() clears the timer', ticking() === 0);
   }
 
   console.log('\nLifecycle events:');

@@ -10,8 +10,8 @@
 // (capped), and `crow web-diag tail` reads them back.
 //
 // Counts, ids and timings only: never prompts, transcript text, URLs or keys.
-// The only per-frame work is the rAF gap check, and only while the page is
-// visible. Events wait in a small buffer and go to crowd in batches over the
+// The only frequent work is the stall check's timer, and only while someone is
+// using the window. Events wait in a small buffer and go to crowd in batches over the
 // existing /rpc socket; while it is down they wait (oldest dropped past the
 // cap, and counted), and nothing here opens a socket of its own.
 //
@@ -25,13 +25,13 @@
 //
 // Sampling starts FIRST_SNAPSHOT_MS after the first /rpc open, not at load:
 // there is nothing to send before then, and the boot path (or a web test whose
-// fake socket never opens) sees no rAF loop and no RPC from this file.
+// fake socket never opens) sees no stall check and no RPC from this file.
 window.crowDiag = (() => {
   const SNAPSHOT_MS = 60000;
   const FIRST_SNAPSHOT_MS = 5000;
-  // A main-thread stall, by the gap between two animation frames. `longtask`
-  // isn't on Safari.
+  // A main-thread stall, by how late a timer fires. `longtask` isn't on Safari.
   const STALL_MS = 250;
+  const TICK_MS = 50;
   const MAX_BUFFER = 300;
   const MAX_BATCH = 50;
   const UA_MAX = 512;
@@ -67,8 +67,9 @@ window.crowDiag = (() => {
   let agentRendersAtLast = 0;
   let stallCount = 0;
   let stallMax = 0;
-  let rafId = 0;
-  let lastFrame = 0;
+  let watchedMs = 0;
+  let tickTimer = 0;
+  let lastTick = 0;
   // Per canvas, keyed `source` or `source host`: { lost, restored, storm,
   // windowStart, windowLosses }. Totals since load.
   const canvases = new Map();
@@ -111,7 +112,14 @@ window.crowDiag = (() => {
     const kids = (id) => { const n = d.getElementById(id); return n ? n.childElementCount : null; };
     const sidebar = d.getElementById('sidebar');
     let animations = null;
-    try { if (typeof d.getAnimations === 'function') animations = d.getAnimations().length; } catch (_) { animations = null; }
+    let running = null;
+    try {
+      if (typeof d.getAnimations === 'function') {
+        const list = d.getAnimations();
+        animations = list.length;
+        running = list.filter((a) => a.playState === 'running').length;
+      }
+    } catch (_) { animations = null; }
     const agentRenders = typeof agentRenderCount === 'number' ? agentRenderCount : 0;
     const s = {
       dom: d.getElementsByTagName('*').length,
@@ -119,6 +127,8 @@ window.crowDiag = (() => {
       agent_log: kids('agent-log'),
       sidebar_rows: sidebar ? sidebar.querySelectorAll('.session-row').length : null,
       animations,
+      animations_running: running,
+      resting: window.crowMotion ? window.crowMotion.resting() : null,
       canvases: d.getElementsByTagName('canvas').length,
       brand_marks: window.crowBrand && typeof window.crowBrand.liveMarks === 'function' ? window.crowBrand.liveMarks() : null,
       sidebar_renders: counts.sidebar_renders,
@@ -129,6 +139,7 @@ window.crowDiag = (() => {
       agent_renders: agentRenders - agentRendersAtLast,
       stalls: stallCount,
       stall_max_ms: Math.round(stallMax),
+      stall_watch_ms: Math.round(watchedMs + (tickTimer ? pageTime() - lastTick : 0)),
       context_losses: totals.context_losses,
       context_losses_by_host: lossesByHost(),
       ws: typeof wsConnected === 'boolean' ? wsConnected : null,
@@ -150,6 +161,7 @@ window.crowDiag = (() => {
       agentRendersAtLast = agentRenders;
       stallCount = 0;
       stallMax = 0;
+      watchedMs = tickTimer ? lastTick - pageTime() : 0; // the tick under way is counted when it ends
     }
     return s;
   }
@@ -180,45 +192,40 @@ window.crowDiag = (() => {
     flush();
   }
 
-  // The rAF gap check: the count and the longest gap over STALL_MS since the
-  // last snapshot, while visible. A hidden page gets no frames, so the gap
-  // across a hide is not a stall: the clock restarts on the first frame back.
-  function frame(now) {
-    rafId = 0;
-    if (typeof now !== 'number' || document.visibilityState === 'hidden') { lastFrame = 0; return; }
-    if (lastFrame) {
-      const gap = now - lastFrame;
-      if (gap > STALL_MS) { stallCount += 1; if (gap > stallMax) stallMax = gap; }
-    }
-    lastFrame = now;
-    scheduleFrame();
+  // The stall check: a timer due every TICK_MS that arrives more than STALL_MS
+  // late means the main thread was blocked, so a stall of STALL_MS + TICK_MS or
+  // more is always caught and none is reported longer than it was. It runs only
+  // while someone is using the window (motion.js), for two reasons: a permanent
+  // requestAnimationFrame loop kept the page drawing at 60 fps, and a browser
+  // slows down a covered window, which used to read as about 80 one-second
+  // "stalls" a minute. `stall_watch_ms` says how long it ran, so no stalls in
+  // an unused window doesn't read as a smooth one.
+  const pageTime = () => (typeof performance !== 'undefined' ? performance.now() : 0);
+  function tick() {
+    const now = pageTime();
+    const late = now - lastTick - TICK_MS;
+    if (late > STALL_MS) { stallCount += 1; if (late > stallMax) stallMax = late; }
+    watchedMs += now - lastTick;
+    lastTick = now;
   }
-  // A requestAnimationFrame that calls back synchronously (a test stub) must
-  // not recurse: the re-arm from inside that call is skipped.
-  let scheduling = false;
-  function scheduleFrame() {
-    if (scheduling || typeof requestAnimationFrame !== 'function') return;
-    scheduling = true;
-    try { rafId = requestAnimationFrame(frame); } finally { scheduling = false; }
+  const inUse = () => document.visibilityState !== 'hidden' && !(window.crowMotion && window.crowMotion.resting());
+  function startTicks() {
+    if (!sampling || tickTimer || !inUse()) return;
+    lastTick = pageTime();
+    tickTimer = setInterval(tick, TICK_MS);
   }
-  function startFrames() {
-    if (!sampling || rafId || typeof requestAnimationFrame !== 'function') return;
-    if (document.visibilityState === 'hidden') return;
-    lastFrame = 0;
-    scheduleFrame();
+  function stopTicks() {
+    if (tickTimer) { clearInterval(tickTimer); watchedMs += pageTime() - lastTick; }
+    tickTimer = 0;
   }
-  function stopFrames() {
-    if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
-    rafId = 0;
-    lastFrame = 0;
-  }
+  if (window.crowMotion) window.crowMotion.onChange((resting) => { if (resting) stopTicks(); else startTicks(); });
 
   function start() {
     if (sampling) return;
     sampling = true;
     takeSnapshot();
     snapshotTimer = setInterval(takeSnapshot, SNAPSHOT_MS);
-    startFrames();
+    startTicks();
   }
 
   function canvasEntry(source, host) {
@@ -305,7 +312,7 @@ window.crowDiag = (() => {
   document.addEventListener('visibilitychange', () => {
     const state = document.visibilityState || null;
     record('visibility', { state });
-    if (state === 'hidden') { stopFrames(); flush(); } else startFrames();
+    if (state === 'hidden') { stopTicks(); flush(); } else startTicks();
   });
   window.addEventListener('pagehide', (e) => {
     record('pagehide', { persisted: !!(e && e.persisted) });
@@ -344,9 +351,8 @@ window.crowDiag = (() => {
     snapshot,
     flush,
     start,
-    // For web tests: the buffered events, and one rAF tick.
+    // For web tests: the buffered events.
     pending: () => buffer.slice(),
-    frame,
-    stop() { if (snapshotTimer) clearInterval(snapshotTimer); snapshotTimer = 0; stopFrames(); sampling = false; },
+    stop() { if (snapshotTimer) clearInterval(snapshotTimer); snapshotTimer = 0; stopTicks(); sampling = false; },
   };
 })();

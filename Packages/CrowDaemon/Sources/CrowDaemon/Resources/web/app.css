@@ -706,6 +706,9 @@ body.mgr-reordering, body.mgr-reordering * { cursor: grabbing; }
   z-index: 3;
 }
 #terminal-wrap.loading #terminal-skeleton { opacity: 1; transition: none; } /* instant show, smooth fade only on hide */
+/* Faded out is not gone: at opacity 0 the bars would still animate, and keep the
+   whole page drawing, for as long as a session or the home view is open. */
+#terminal-wrap:not(.loading) .term-skel-bar { animation: none; }
 .term-skel-bar { height: 12px; max-width: 78%; }
 /* #687: sustained-disconnect state. The overlay is a single steady surface (no
    strobe); the `.reconnecting` class calms the shimmer bars and reveals a
@@ -2859,6 +2862,16 @@ select.text-prompt-input { cursor: pointer; }
 }
 .qs-dismiss:hover { color: var(--red); background: var(--accent-soft); }
 
+/* ---- Motion at rest (motion.js) ----
+   While nobody is using the window every pulse is held at full opacity, and a
+   working and an idle terminal row are then the same green dot. An outline, as
+   the held pulse owns box-shadow; it fades both ways. */
+.dot, .pill-dot { outline-color: transparent; transition: outline-color 0.3s ease; }
+.dot.pulse, .pill-dot.pulse { outline-style: solid; outline-width: 3px; }
+:root.motion-rest .dot.pulse, :root.motion-rest .pill-dot.pulse {
+  outline-color: color-mix(in srgb, var(--dot-color, currentColor) 35%, transparent);
+}
+
 /* ---- No motion on touch devices, or when the OS asks for less (crow#1922) ----
    Keep this block last. On an iPad, running CSS animations made the whole UI
    flicker and drop text; turning them all off stopped it. `any-pointer` keeps
@@ -2873,6 +2886,7 @@ select.text-prompt-input { cursor: pointer; }
   .dot.pulse, .pill-dot.pulse {
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot-color, currentColor) 35%, transparent);
   }
+  :root .dot.pulse, :root .pill-dot.pulse { outline: none; } /* the ring above says it */
   .agent-thinking-live.shimmer .agent-row-label {
     -webkit-background-clip: border-box !important; background-clip: border-box !important;
     background: none !important; color: var(--text-secondary) !important;
