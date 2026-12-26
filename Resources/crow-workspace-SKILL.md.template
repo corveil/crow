@@ -697,10 +697,19 @@ gh api repos/{owner}/{repo}/issues/{number}/comments
 ## Instructions
 1. Study the ticket above — it has been pre-fetched and embedded. Only re-run gh/glab if you need fresher data; those calls use dangerouslyDisableSandbox: true and will prompt for approval.
 2. Create an implementation plan
-3. Implement the plan
+3. Implement the plan. Then check it the way a reviewer will, before you commit:
+   - **Every way in.** Search for each other caller, writer and copy of what you changed, code that does the same thing without calling it included. Apply the change there too, or say in the PR body why not.
+   - **When it goes wrong.** Try it when it fails halfway, runs twice or at the same time, restarts, and finds its input missing, empty or damaged. Add a test for each case that can happen.
+   - **What CI runs.** Read the repo's CI config and run every check in it, with the environment variables it sets: a script can skip a check and still print "ok".
 4. Commit the changes with a descriptive message
 5. Push the branch to origin
-6. Open a pull request linked to the ticket. Print Crow's footer, then write the PR body to `$TMPDIR/pr-body-$CROW_SESSION_ID.md` (this session's own file: every session shares `$TMPDIR`, so a fixed name can post another session's body, CROW-1543): `Closes #{number}`, a blank line, then the footer line exactly as printed:
+6. Open a pull request linked to the ticket. Print Crow's footer, then write the PR body to `$TMPDIR/pr-body-$CROW_SESSION_ID.md` (this session's own file: every session shares `$TMPDIR`, so a fixed name can post another session's body, CROW-1543):
+   - What changed and why, in a few plain sentences.
+   - How you verified it: the commands you ran and what they showed. "All tests pass" is for a run of all of them; otherwise name what you ran and what you didn't.
+   - `Closes #{number}` on its own line, but only if merging finishes everything the ticket asks for. If anything is left for after the merge (a deploy step, a manual check, another PR), write `Part of #{number}` instead and list what is left: a closed ticket hides it.
+   - A blank line, then the footer line exactly as printed.
+
+   Before you post it, test each "always", "never", "every", "only" and "nothing" in the PR body and the docs you wrote: point to the code or test that makes it true, or name the exception.
 
 ```bash
 crow attribution --kind created
@@ -720,6 +729,8 @@ If `crow attribution` fails, or doesn't print one line that starts with `[🐦�
 gh pr view --json url,number
 crow add-link --session "$CROW_SESSION_ID" --label "PR #<number>" --url "<pr-url>" --type pr
 ```
+
+Then end your turn. Don't sleep or poll for CI: Crow watches the PR's checks and shows the operator when one fails.
 
 One session, one PR: Crow watches only this session's first `.pr`. If the work needs another PR (a second repo, a separate change), give it its own session: `crow spawn-child --pr <url>` for a PR you already opened (`add-link --type pr` skips it with `"reason": "session_has_pr"`), or `crow spawn-child --repo <repo> --task "<what it should do>"` before you start it. Never link a second PR as `custom`: nothing watches a `custom` link. If its branch is checked out in your primary worktree, switch that worktree back to your own branch first: `spawn-child` can't take the worktree you work in. If `spawn-child` can't take it at all (the `threads.children` trial is off, or it is a GitLab merge request: `spawn-child` takes only GitHub PRs), link it as `custom` and say so in your final summary.
 
@@ -789,11 +800,11 @@ Instructions, and note that this explore session is **not** checked out on that
 branch — inspect it with `gh pr diff` / `gh pr view` rather than committing onto
 it.
 
-On step 6, substitute the real ticket number into `{number}` in the PR body (same substitution as `{base_branch}`) so the body reads e.g. `Closes #654` — the closing keyword with the real number is what makes GitHub link the PR to the issue and auto-close it on merge into the default branch. When no ticket number is available, drop the body file and fall back to `gh pr create --fill`.
+On step 6, substitute the real ticket number into `{number}` in the PR body (same substitution as `{base_branch}`) so the body reads e.g. `Closes #654` — the closing keyword with the real number is what makes GitHub link the PR to the issue and auto-close it on merge into the default branch. When no ticket number is available, leave that line out of the body file and keep the rest.
 
 After a successful `gh pr create`, always run step 7 (`gh pr view --json url,number` then `crow add-link --session "$CROW_SESSION_ID" … --type pr`). Crow does **not** learn about the PR from GitHub's `Closes #N` keyword; the issue-tracker poller only attaches a `.pr` when a registered worktree branch matches. The coder must register the URL once. `add-link --type pr` is idempotent. A second PR is never a second link: it goes to a child session with `crow spawn-child --pr <url>` (crow#1833), and is linked as `custom` only when `spawn-child` can't take it (the `threads.children` trial is off, or it is a GitLab merge request), with a note in the session's summary.
 
-For GitLab tickets, substitute `glab mr create --title "<summary>" --description "$(cat "$TMPDIR/pr-body-$CROW_SESSION_ID.md")" --target-branch {base_branch}` on step 6 (use "merge request" instead of "pull request"). When no ticket number is available, drop the description and fall back to `glab mr create --fill`. On step 7 use `glab mr view --output json` (or the MR URL printed by `glab mr create`) with the same `crow add-link --type pr` call.
+For GitLab tickets, substitute `glab mr create --title "<summary>" --description "$(cat "$TMPDIR/pr-body-$CROW_SESSION_ID.md")" --target-branch {base_branch}` on step 6 (use "merge request" instead of "pull request"). When no ticket number is available, leave the closing line out of the description and keep the rest. On step 7 use `glab mr view --output json` (or the MR URL printed by `glab mr create`) with the same `crow add-link --type pr` call.
 
 ### Embedding pre-fetched content
 

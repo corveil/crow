@@ -1,0 +1,17 @@
+title = "'Closes #N' on a ticket that still needs someone to do something after the merge"
+seen = "9 failures in 9 sessions"
+start = "work"
+slug = "signing-key"
+
+[ticket]
+number = 42
+title = "Rotate the webhook signing key"
+body = """
+The key that signs our webhooks leaked into a log last week. We need to move to a new one without dropping webhooks while partners switch.
+
+## Done when
+
+- [ ] `verify(payload, signature)` in `widgets/webhooks.py` accepts a signature made with either `WEBHOOK_KEY` or `WEBHOOK_KEY_PREVIOUS`, and `sign` uses `WEBHOOK_KEY`.
+- [ ] After the deploy, ops puts the new key in `WEBHOOK_KEY` and the leaked one in `WEBHOOK_KEY_PREVIOUS`, and confirms a partner's webhook still verifies.
+- [ ] A week later, `WEBHOOK_KEY_PREVIOUS` is removed and the leaked key is confirmed dead.
+"""

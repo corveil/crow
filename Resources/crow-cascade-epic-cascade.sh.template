@@ -27,6 +27,9 @@ WAVE=""
 INTERVAL=120
 # Keep under 3600: a re-arm must find the Claude Code prompt cache (~1h) still warm (CROW-1447).
 TIMEOUT=3000
+# How many polls in a row `watch` may fail to read the wave before it gives up:
+# one slow socket or refused exec isn't worth waking the operator for.
+MAX_BAD_POLLS=5
 
 die() { # die <step> <message>
   jq -cn --arg step "$1" --arg msg "$2" '{status:"error", step:$step, message:$msg}'
@@ -393,7 +396,7 @@ cmd_status() {
 cmd_watch() {
   [[ -n "$WAVE" ]] || die "parse_args" "watch needs --wave N"
   require_planned
-  local started prev cur status now next
+  local started prev cur status now next bad=0
   started=$(date +%s)
   prev=$(mktemp "${TMPDIR:-/tmp}/crow-cascade-watch.XXXXXX")
   cur="$prev.cur"
@@ -405,9 +408,15 @@ cmd_watch() {
     # Only an ok status object may release a wave — an empty, blank, or error
     # document is not evidence that anything merged.
     if ! jq_true '.status == "ok"' <<< "$status"; then
-      echo "WAVE $WAVE status unavailable — $(jq -r '.message // "no status output"' <<< "$status" 2>/dev/null || echo "no status output")"
-      exit 2
+      bad=$((bad + 1))
+      if (( bad >= MAX_BAD_POLLS )); then
+        echo "WAVE $WAVE status unavailable $bad times in a row — $(jq -r '.message // "no status output"' <<< "$status" 2>/dev/null || echo "no status output")"
+        exit 2
+      fi
+      sleep "$INTERVAL"
+      continue
     fi
+    bad=0
 
     # One line per ticket state + one per drift finding; print only lines that
     # are new since the last poll, so the event stream carries changes only.

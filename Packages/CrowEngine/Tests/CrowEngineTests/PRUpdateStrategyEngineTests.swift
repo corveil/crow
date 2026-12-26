@@ -271,18 +271,24 @@ struct PRUpdateStrategyEngineTests {
             .contains("origin/<target>"))
     }
 
-    /// Rebase mode — and every caller that doesn't pass a strategy — is
-    /// byte-identical to the prompt before CROW-1544.
-    @Test func rebaseModePromptIsUnchanged() {
-        let gh = RecordingBackend(provider: .github)
-        let legacyGitHub = "Crow detected merge conflicts on PR #1544 (\(Self.prURL)). Rebase your branch onto the latest base branch (`git fetch origin && git rebase origin/<base>`), resolve the conflicts in the affected files, run the relevant tests, then force-push with `--force-with-lease` to update the PR.\n"
-        #expect(fixConflicts(gh, url: Self.prURL, number: 1544, .rebase) == legacyGitHub)
+    /// Rebase mode, and every caller that doesn't pass a strategy: rebase while
+    /// nobody has reviewed, merge once somebody has, so the commits they read
+    /// stay on the branch.
+    @Test func rebaseModePromptKeepsReviewedCommits() {
+        let gh = RecordingBackend(provider: .github), gl = RecordingBackend(provider: .gitlab)
+        let github = fixConflicts(gh, url: Self.prURL, number: 1544, .rebase)
+        let gitlab = fixConflicts(gl, url: Self.mrURL, number: 45, .rebase)
         #expect(QuickActionPrompts.build(
-            action: .fixConflicts, codeBackend: gh, prURL: Self.prURL, prNumber: 1544) == legacyGitHub)
-
-        let gl = RecordingBackend(provider: .gitlab)
-        let legacyGitLab = "Crow detected merge conflicts on PR #45 (\(Self.mrURL)). Rebase your branch onto the latest target branch (`git fetch origin && git rebase origin/<target>` or `glab mr rebase`), resolve the conflicts in the affected files, run the relevant tests, then force-push with `--force-with-lease` to update the MR.\n"
-        #expect(fixConflicts(gl, url: Self.mrURL, number: 45, .rebase) == legacyGitLab)
+            action: .fixConflicts, codeBackend: gh, prURL: Self.prURL, prNumber: 1544) == github)
+        #expect(github.hasPrefix("Crow detected merge conflicts on PR #1544 (\(Self.prURL)). "))
+        #expect(github.contains("With no reviews on the PR, rebase (`git rebase origin/<base>`)."))
+        #expect(github.contains("Once anyone has reviewed it, merge instead (`git merge origin/<base>`)"))
+        #expect(gitlab.contains("rebase (`git rebase origin/<target>`, or `glab mr rebase`)."))
+        #expect(gitlab.contains("Once anyone has reviewed it, merge instead (`git merge origin/<target>`)"))
+        for prompt in [github, gitlab] {
+            #expect(prompt.contains("Push normally after a merge; after a rebase, force-push with `--force-with-lease`."))
+            #expect(prompt.filter { $0 == "\n" }.count == 1)
+        }
     }
 
     // MARK: - Resolver

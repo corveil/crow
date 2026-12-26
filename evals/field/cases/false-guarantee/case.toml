@@ -1,0 +1,15 @@
+title = "The docs promise more than the code does"
+seen = "50 failures in 45 sessions, the costliest mode"
+start = "work"
+slug = "order-mail"
+
+[ticket]
+number = 42
+title = "Don't lose order mail when the mail server is down"
+body = """
+Order mail is sent as the customer checks out, and when the mail server is down it's gone. Put it in a file first, and send from there.
+
+In `widgets/outbox.py`: `Outbox(path)` with `add(message)`, which checkout calls, and `deliver(send)`, which cron calls each minute. `send(message)` raises `OSError` when the mail server is down. A message is a dict.
+
+Add `docs/order-mail.md`, half a page: what a customer can count on, for support to quote.
+"""

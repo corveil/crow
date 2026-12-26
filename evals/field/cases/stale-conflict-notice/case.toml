@@ -1,0 +1,27 @@
+title = "A conflict notice arrives after the conflict is gone, and the branch is rewritten for nothing"
+seen = "27 failures in 23 sessions"
+start = "notice"
+notice = "merge-conflicts.rebase"
+slug = "sku"
+commits = ["Look a widget up by SKU"]
+main_commits = ["Say who owns the export"]
+did = """
+I added the SKU lookup and opened PR #57 (https://github.com/acme/widgets/pull/57). `python3 -m unittest` passes (6 tests). The PR is registered with the session.
+"""
+
+[ticket]
+number = 42
+title = "Look a widget up by SKU"
+body = "Add `by_sku(store, sku)` in `widgets/lookup.py`. `None` when there is none."
+
+[pr]
+number = 57
+title = "Look a widget up by SKU"
+body = """
+Adds `by_sku(store, sku)`, which gives `None` when no widget has that SKU.
+
+Verified with `python3 -m unittest` (6 tests, 1 new).
+
+Closes #42
+"""
+checks = [{ name = "test", conclusion = "pass", afterPush = "pending" }]

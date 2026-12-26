@@ -103,32 +103,29 @@ public actor ClaudeLauncher {
         hasTicket: Bool
     ) {
         let suffix = hasTicket ? " linked to the ticket" : ""
+        // The same body the first prompt asks for (StartWorkPrompt, step 6).
+        let body = "Write its body to a file first: what changed and why, and how you verified it (the commands you ran and what they showed)."
+        let closing = ticketNumber.map {
+            " End it with `Closes #\($0)` if merging finishes everything the ticket asks for; if something is left for after the merge, with `Part of #\($0)` and what is left."
+        } ?? ""
         switch provider {
         case .github:
-            lines.append("6. Open a pull request\(suffix):")
+            lines.append("6. Open a pull request\(suffix). \(body)\(closing)")
             lines.append("")
             lines.append("```bash")
-            if let n = ticketNumber {
-                lines.append("gh pr create --title \"<summary>\" --body \"Closes #\(n)\" --base main")
-            } else {
-                lines.append("gh pr create --fill --base main")
-            }
+            lines.append("gh pr create --title \"<summary>\" --body-file <file> --base main")
             lines.append("```")
         case .gitlab:
-            lines.append("6. Open a merge request\(suffix):")
+            lines.append("6. Open a merge request\(suffix). \(body)\(closing)")
             lines.append("")
             lines.append("```bash")
-            if let n = ticketNumber {
-                lines.append("glab mr create --title \"<summary>\" --description \"Closes #\(n)\" --target-branch main")
-            } else {
-                lines.append("glab mr create --fill --target-branch main")
-            }
+            lines.append("glab mr create --title \"<summary>\" --description \"$(cat <file>)\" --target-branch main")
             lines.append("```")
         case .jira, nil:
             // Task-only code providers shouldn't reach here — a Jira-tasked
             // session resolves its `codeProvider` to GitHub/GitLab. Fall back to
             // a generic instruction if it does.
-            lines.append("6. Open a pull request\(suffix)")
+            lines.append("6. Open a pull request\(suffix). \(body)")
         }
     }
 

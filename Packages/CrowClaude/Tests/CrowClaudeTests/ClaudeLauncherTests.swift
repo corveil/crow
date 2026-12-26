@@ -33,6 +33,10 @@ import Testing
     #expect(prompt.contains("Push the branch"))
     #expect(prompt.contains("gh pr create"))
     #expect(prompt.contains("Closes #42"))
+    // The body describes the change, and a ticket with work left stays open.
+    #expect(prompt.contains("how you verified it"))
+    #expect(prompt.contains("Part of #42"))
+    #expect(prompt.contains("--body-file <file>"))
     #expect(!prompt.contains("glab mr create"))
 }
 

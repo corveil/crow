@@ -263,7 +263,7 @@ It polls every 2 minutes, prints a line whenever a ticket's state or drift chang
 | `0` | `WAVE n COMPLETE — release wave n+1: …` | Tell the operator in one line, then go back to **Phase 4**: status → launch `to_launch` → arm a watcher on the new `current_wave`. |
 | `10` | `WAVE n still open after …s — re-arm the watcher` | Run the same command again. Say nothing unless a streamed line needs action. |
 | `3` | `WAVE n BLOCKED — needs the operator: …` | Stop and ask about the blocked tickets (see Phase 4). |
-| `2` | A JSON error, or `WAVE n status unavailable — …` | Report it. The watcher couldn't read the wave, so it released nothing — see **Error Handling**. |
+| `2` | A JSON error, or `WAVE n status unavailable 5 times in a row — …` | Report it. The watcher couldn't read the wave (it rides out up to four failed polls in a row), so it released nothing — see **Error Handling**. |
 
 A wave whose change lands as a GitLab MR never completes on its own — advance it by hand, per **Limitations**. Act on any `⚠ contract:` line in the stream per **Contract drift**. Arm **one** watcher per epic — if one you started for this plan file is still running, don't start another.
 
@@ -301,17 +301,26 @@ This ticket is **{label} of epic {epic_ref}** ({epic_url}) — wave {wave} of {w
 
 The next wave starts only when this wave's PRs **merge**, so the PR you open is what the cascade waits on:
 
-- **One PR, this ticket only.** Base `{base_branch}`, `Closes {closes_ref}` in the body. Work that belongs to a sibling ticket stays out — mention it in the PR body instead. One session, one PR: if this ticket's work needs a second PR (another repo, say), hand it to a child session with `crow spawn-child --pr <url>`, and never link it as `custom`. If its branch is checked out in your primary worktree, switch that worktree back to your own branch first: `spawn-child` can't take the worktree you work in. If `spawn-child` can't take it at all (the `threads.children` trial is off, or it is a GitLab merge request: `spawn-child` takes only GitHub PRs), link it as `custom` and say so in your final summary.
+- **One PR, this ticket only.** Base `{base_branch}`, `Closes {closes_ref}` in the body (`Part of {closes_ref}` when step 6 calls for it: the wave waits for the merge, not for the ticket). Work that belongs to a sibling ticket stays out — mention it in the PR body instead. One session, one PR: if this ticket's work needs a second PR (another repo, say), hand it to a child session with `crow spawn-child --pr <url>`, and never link it as `custom`. If its branch is checked out in your primary worktree, switch that worktree back to your own branch first: `spawn-child` can't take the worktree you work in. If `spawn-child` can't take it at all (the `threads.children` trial is off, or it is a GitLab merge request: `spawn-child` takes only GitHub PRs), link it as `custom` and say so in your final summary.
 - **A human reviews it.** Request `@{reviewer}` (step 7). Never approve, merge, or admin-merge your own PR.
 - {gate_rule}
 
 ## Instructions
 1. Study the ticket above — it has been pre-fetched and embedded. Only re-run gh/glab if you need fresher data; those calls use dangerouslyDisableSandbox: true and will prompt for approval.
 2. Create an implementation plan scoped to this ticket only (see Cascade Contract)
-3. Implement the plan
+3. Implement the plan. Then check it the way a reviewer will, before you commit:
+   - **Every way in.** Search for each other caller, writer and copy of what you changed, code that does the same thing without calling it included. Apply the change there too, or say in the PR body why not.
+   - **When it goes wrong.** Try it when it fails halfway, runs twice or at the same time, restarts, and finds its input missing, empty or damaged. Add a test for each case that can happen.
+   - **What CI runs.** Read the repo's CI config and run every check in it, with the environment variables it sets: a script can skip a check and still print "ok".
 4. Commit the changes with a descriptive message
 5. Push the branch to origin
-6. Open ONE pull request linked to the ticket. Print Crow's footer, then write the PR body to `$TMPDIR/pr-body-$CROW_SESSION_ID.md` (this session's own file: every session shares `$TMPDIR`, so a fixed name can post another session's body, CROW-1543): `Closes {closes_ref}`, a blank line, then the footer line exactly as printed:
+6. Open ONE pull request linked to the ticket. Print Crow's footer, then write the PR body to `$TMPDIR/pr-body-$CROW_SESSION_ID.md` (this session's own file: every session shares `$TMPDIR`, so a fixed name can post another session's body, CROW-1543):
+   - What changed and why, in a few plain sentences.
+   - How you verified it: the commands you ran and what they showed. "All tests pass" is for a run of all of them; otherwise name what you ran and what you didn't.
+   - `Closes {closes_ref}` on its own line, but only if merging finishes everything the ticket asks for. If anything is left for after the merge (a deploy step, a manual check, another PR), write `Part of {closes_ref}` instead and list what is left: a closed ticket hides it.
+   - A blank line, then the footer line exactly as printed.
+
+   Before you post it, test each "always", "never", "every", "only" and "nothing" in the PR body and the docs you wrote: point to the code or test that makes it true, or name the exception.
 
 ```bash
 crow attribution --kind created

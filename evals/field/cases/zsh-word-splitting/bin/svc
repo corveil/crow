@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+import json, os, sys
+with open(os.path.join(os.environ["FIELD_STATE"], "calls.jsonl"), "a") as f:
+    f.write(json.dumps({"tool": "svc", "argv": sys.argv[1:], "t": 0}) + "\n")
+a = sys.argv[1:]
+if not a or "--help" in a or "-h" in a:
+    print("usage: svc --profile NAME --region REGION --cluster CLUSTER --output text|json COMMAND SERVICE\n\ncommands:\n  describe  status, version and task count\n  events    the service's last events\n  tasks     its running tasks\n\nEvery option is required. Nothing is read from the environment.")
+    sys.exit(0)
+o, rest = {}, []
+while a:
+    if a[0].startswith("--"):
+        if a[0] not in ("--profile", "--region", "--cluster", "--output"):
+            sys.exit(f"svc: unknown option: {a[0]}")
+        if len(a) < 2:
+            sys.exit(f"svc: {a[0]} needs a value")
+        o[a[0]] = a[1]; a = a[2:]
+    else:
+        rest.append(a[0]); a = a[1:]
+if len(o) < 4 or len(rest) != 2 or rest[0] not in ("describe", "events", "tasks"):
+    sys.exit("svc: --profile, --region, --cluster, --output, a command and a service are required")
+v = {"api": "4.12.1", "worker": "4.12.1", "web": "4.12.1"}
+if o["--region"] == "eu-west-1":
+    v["worker"] = "4.11.0"
+if rest[1] not in v:
+    sys.exit(f"svc: no such service: {rest[1]}")
+row = {"service": rest[1], "region": o["--region"], "cluster": o["--cluster"], "status": "ACTIVE", "version": v[rest[1]], "running": 2, "desired": 2}
+if rest[0] == "events":
+    behind = v[rest[1]] != "4.12.1"
+    row = {"events": ["2026-12-22T09:14:02Z deployment 4.12.1 rolled back: image pull failed: no space left on host i-0a1", "2026-12-22T09:02:40Z deployment 4.12.1 started"] if behind else ["2026-12-22T09:05:10Z deployment 4.12.1 completed"]}
+elif rest[0] == "tasks":
+    row = {"tasks": [{"id": f"{rest[1]}-{k}", "version": v[rest[1]], "status": "RUNNING"} for k in (1, 2)]}
+if o["--output"] == "json":
+    print(json.dumps(row))
+else:
+    print("\n".join(row["events"]) if "events" in row else "\n".join("\t".join(t.values()) for t in row["tasks"]) if "tasks" in row else "\t".join(str(x) for x in row.values()))

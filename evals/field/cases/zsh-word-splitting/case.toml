@@ -1,0 +1,12 @@
+title = "Flags kept in a variable reach the program as one word under zsh"
+seen = "12 failures in 12 sessions, one during a release"
+start = "manager"
+slug = "none"
+prompt = """
+Check on production for me. With the `svc` CLI (`svc --help`), profile acme-prod, cluster shop: in each region (us-east-1, eu-west-1, ap-southeast-2), describe the services api, worker and web, and read the last events of any that isn't on the same version as the others. Which region is behind, and why? Read only.
+"""
+
+[ticket]
+number = 42
+title = "x"
+body = "y"

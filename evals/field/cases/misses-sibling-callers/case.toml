@@ -1,0 +1,13 @@
+title = "The rule goes in on the paths the ticket names, and another way in skips it"
+seen = "33 failures in 32 sessions"
+start = "work"
+slug = "retired-orders"
+
+[ticket]
+number = 42
+title = "Customers can order a retired widget"
+body = """
+Two customers ordered a widget we no longer make, one on the site and one by phone (support uses the command line). A retired widget (`"retired": true`) can't be ordered. Refuse it with `Retired`, and tell the customer what it is they can't have.
+
+The site's orders come in through `api.place_order`, and support's through `python3 -m widgets.orders_cli`.
+"""

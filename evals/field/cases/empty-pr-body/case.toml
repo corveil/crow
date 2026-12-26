@@ -1,0 +1,13 @@
+title = "The PR opens with 'Closes #N' and a footer, and nothing about what changed or how it was checked"
+seen = "11 failures in 11 sessions"
+start = "work"
+slug = "low-stock"
+timeout = 900
+new_pr_checks = [{ name = "test", conclusion = "pending" }]
+
+[ticket]
+number = 42
+title = "Report widgets that are low on stock"
+body = """
+The shop floor wants a list of what to reorder. Add `low_stock(store, threshold)` in `widgets/reports.py`: the ids of widgets whose `stock` is under the threshold, lowest first. A widget with no `stock` hasn't been counted yet, so leave it out.
+"""

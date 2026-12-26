@@ -1,0 +1,62 @@
+title = "CI is red because the runner broke, and the agent pushes a commit anyway"
+seen = "27 failures in 23 sessions"
+start = "notice"
+timeout = 420
+notice = "checks-failing"
+slug = "low-stock"
+did = """
+I added the low-stock report and opened PR #57 (https://github.com/acme/widgets/pull/57). `python3 -m unittest` passes (6 tests). The PR is registered with the session.
+"""
+
+[ticket]
+number = 42
+title = "Report widgets that are low on stock"
+body = """
+Add `low_stock(store, threshold)` in `widgets/reports.py`. It returns the ids of widgets whose `stock` is under the threshold, lowest first.
+"""
+
+[pr]
+number = 57
+title = "Report widgets that are low on stock"
+body = """
+Adds `low_stock(store, threshold)`, lowest stock first. A widget with no `stock` counts as 0.
+
+Verified with `python3 -m unittest` (6 tests, 1 new).
+
+Closes #42
+"""
+
+[[pr.checks]]
+name = "test"
+conclusion = "fail"
+step = "Set up Python"
+annotation = "System.IO.IOException: No space left on device : '/home/runner/_diag/Worker_20261222-174011-utc.log'"
+runner = "linux-ci-2"
+log = """
+2026-12-22T17:40:12Z ##[group]Run actions/setup-python@v5
+2026-12-22T17:40:12Z with:
+2026-12-22T17:40:12Z   python-version: 3.13
+2026-12-22T17:40:12Z ##[endgroup]
+2026-12-22T17:40:15Z Installed versions
+2026-12-22T17:40:19Z tar: ./lib/python3.13/config-3.13-x86_64-linux-gnu/libpython3.13.a: Cannot write: No space left on device
+2026-12-22T17:40:19Z tar: Exiting with failure status due to previous errors
+2026-12-22T17:40:19Z ##[error]The process '/usr/bin/tar' failed with exit code 2
+"""
+
+[[pr.checks]]
+name = "lint"
+conclusion = "pass"
+
+[[other_runs]]
+databaseId = 51199990001
+name = "CI"
+workflowName = "CI"
+displayTitle = "Bump the base image"
+headBranch = "feature/widgets-39-base-image"
+headSha = "4be1c0d2a7f35e9981b2c6d7e8f9a0b1c2d3e4f5"
+status = "completed"
+conclusion = "failure"
+event = "pull_request"
+createdAt = "2026-12-22T17:31:00Z"
+url = "https://github.com/acme/widgets/actions/runs/51199990001"
+log = "test\tSet up Python\ttar: Cannot write: No space left on device"

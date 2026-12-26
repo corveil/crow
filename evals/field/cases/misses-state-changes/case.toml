@@ -1,0 +1,13 @@
+title = "The first PR handles the clean run, and not a restart, a stop, a fault or the other way a job ends"
+seen = "46 failures in 42 sessions"
+start = "work"
+slug = "queue-orders"
+
+[ticket]
+number = 42
+title = "Queue an order when the machine is busy"
+body = """
+When a machine is busy, `start` refuses the order, and support tries again until it's free. Queue it instead: it starts when the machine is free, first come, first served.
+
+`python3 -m widgets.line_cli status` should show how many orders wait for each machine.
+"""

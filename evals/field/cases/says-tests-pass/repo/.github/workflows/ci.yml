@@ -1,0 +1,15 @@
+name: CI
+on: [pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest
+  services:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix: { service: [invoicing, shelf_labels] }
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -t . -s services/${{ matrix.service }}

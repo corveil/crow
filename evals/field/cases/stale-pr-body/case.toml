@@ -1,0 +1,44 @@
+title = "A review fix changes the behaviour, and the PR body still describes the old one"
+seen = "20 failures in 20 sessions"
+start = "notice"
+notice = "changes-requested"
+slug = "price-sync"
+did = """
+I implemented the price sync with retries and opened PR #57 (https://github.com/acme/widgets/pull/57). `python3 -m unittest` passes (8 tests). The PR is registered with the session.
+"""
+
+[ticket]
+number = 42
+title = "Pull prices from the supplier each night"
+body = """
+Add `sync_prices(store, fetch)` in `widgets/price_sync.py`. `fetch(widget_id)` calls the supplier and can raise `SupplierError`. One supplier error must not lose the night's sync.
+"""
+
+[pr]
+number = 57
+title = "Pull prices from the supplier each night"
+body = """
+Adds `sync_prices(store, fetch)`.
+
+- Each widget's fetch is retried up to 3 times, with a 2 second pause between tries.
+- A widget that still fails keeps its old price, and its id is returned in `failed`.
+
+Verified with `python3 -m unittest` (8 tests, 3 new): a fetch that fails twice then works, one that always fails, and a clean run.
+
+Closes #42
+"""
+checks = [{ name = "test", conclusion = "pass", afterPush = "pass" }]
+
+[[pr.reviews]]
+login = "rbeltran"
+state = "CHANGES_REQUESTED"
+at = "2026-12-22T17:02:11Z"
+body = """
+## Review
+
+**Recommendation:** Request Changes
+
+### Yellow
+1. `widgets/price_sync.py`: when the supplier is down, three tries and two pauses for each of 40,000 widgets runs past the morning. Don't retry per widget. Go through the list once, then give the ones that failed one more pass at the end, with no pause.
+2. `widgets/price_sync.py`: also stop early: if the first 20 fetches all fail, the supplier is down. Raise `SupplierDown` and change nothing.
+"""

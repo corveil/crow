@@ -54,6 +54,10 @@ crow list-links --session <uuid>
 
 - `--session` always expects a full UUID, not a session name.
 - Use `$TMPDIR` (not `/tmp`) for temporary files.
+- On macOS the shell is zsh. Quote each glob you pass to a program
+  (`grep --include='*.py'`): unquoted, zsh drops the whole command line with
+  `no matches found`. It doesn't split `$FLAGS` into words: keep flags in an
+  array (`f=(--profile x); cmd "${f[@]}"`).
 - Worktree paths sit directly under the workspace folder:
   `{devRoot}/{workspace}/{repo}-{number}-{slug}` — never inside a
   `worktrees/` subdirectory.

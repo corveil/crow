@@ -55,6 +55,11 @@ cat > "$TMP/fake-crow" <<'SH'
 #!/usr/bin/env bash
 case "$1" in
   list-sessions)
+    # FAKE_CROW_FAILS=N fails the first N calls (counted in $FIX/crow-fails).
+    if [[ -n "${FAKE_CROW_FAILS:-}" ]]; then
+      n=$(cat "$FIX/crow-fails" 2>/dev/null || echo 0)
+      if (( n < FAKE_CROW_FAILS )); then echo $((n + 1)) > "$FIX/crow-fails"; echo "crow: socket timeout" >&2; exit 1; fi
+    fi
     [[ -n "${FAKE_CROW_FAIL:-}" ]] && { echo "crow: socket timeout" >&2; exit 1; }
     [[ -n "${FAKE_CROW_GARBAGE:-}" ]] && { echo '{"error": "no daemon"}'; exit 0; }
     cat "$FIX/sessions.json" ;;
@@ -352,7 +357,12 @@ check "an unreadable session list exits 2" "2" "$rc"
 contains "an unreadable session list is named" "$out" "crow list-sessions failed"
 out=$(FAKE_CROW_FAIL=1 bash "$CASCADE_SH" watch --plan-file "$PLAN" --wave 1 --interval 0 --timeout 60); rc=$?
 check "watch with crow unreachable exits 2" "2" "$rc"
-contains "watch says why" "$out" "WAVE 1 status unavailable — crow list-sessions failed"
+contains "watch says why" "$out" "WAVE 1 status unavailable 5 times in a row — crow list-sessions failed"
+rm -f "$FIX/crow-fails"
+out=$(FAKE_CROW_FAILS=4 bash "$CASCADE_SH" watch --plan-file "$PLAN" --wave 1 --interval 0 --timeout 60); rc=$?
+check "watch rides out four failed polls in a row" "0" "$rc"
+contains "and then reads the wave" "$out" "WAVE 1 COMPLETE"
+rm -f "$FIX/crow-fails"
 
 echo "fail closed: a jq that can't run the status filter"
 out=$(FAKE_JQ_BREAK="def classify" with_fake_jq bash "$CASCADE_SH" status --plan-file "$PLAN"); rc=$?

@@ -969,50 +969,22 @@ public final class AutoRespondCoordinator {
 /// a single-line payload produces exactly one text-write + one Return —
 /// matching the proven pattern used by `crow send "/crow-workspace ...\n"`
 /// (AppDelegate.swift:203).
+///
+/// The text is in `Resources/AgentPrompts/`, one file per prompt and host
+/// (``AgentPromptTemplate``).
 public enum AutoRespondPrompts {
     static func build(for transition: PRStatusTransition, codeBackend: CodeBackend) -> String {
-        let prRef = transition.prNumber.map { "PR #\($0)" } ?? "the PR"
-        let cli = codeBackend.cliName
-
-        switch transition.kind {
-        case .changesRequested:
-            let fetchHint: String
-            let reRequestHint: String
-            if codeBackend.provider == .gitlab {
-                fetchHint = "Run `\(cli) mr view \(transition.prURL) --comments` to read the review feedback."
-                reRequestHint = "After pushing, re-request review from each reviewer who requested changes by running `\(cli) mr update \(transition.prURL) --reviewer <login>` for each one (the reviewer logins are in the review data you already fetched)."
-            } else {
-                let prNumStr = transition.prNumber.map(String.init) ?? "<number>"
-                fetchHint = "Run `\(cli) pr view \(transition.prURL) --json reviews,comments` (and `\(cli) api repos/{owner}/{repo}/pulls/\(prNumStr)/comments` for inline comments) to read the full review feedback."
-                reRequestHint = "After pushing, re-request review from each reviewer who requested changes by running `\(cli) pr edit \(transition.prURL) --add-reviewer <login>` for each one (the reviewer logins are in the review data you already fetched)."
-            }
-            return "Crow detected a 'changes requested' review on \(prRef) (\(transition.prURL)). \(fetchHint) Address every reviewer comment in code, commit the fix, and push so the PR updates. If you disagree with a comment, reply with evidence instead of changing the code: cite the code, a test, or the spec or ticket that shows the finding is wrong or does not apply. A preference or a restatement of the design is not evidence, and the reviewer judges the reply on its merits. If a comment is unclear, reply with a question rather than guessing. \(reRequestHint)\n"
-
-        case .checksFailing:
-            let failedSummary: String
-            if transition.failedCheckNames.isEmpty {
-                failedSummary = ""
-            } else {
-                let names = transition.failedCheckNames.prefix(5).joined(separator: ", ")
-                let extra = transition.failedCheckNames.count > 5 ? " (+\(transition.failedCheckNames.count - 5) more)" : ""
-                failedSummary = " Failing checks: \(names)\(extra)."
-            }
-            let logHint: String
-            if codeBackend.provider == .gitlab {
-                logHint = "Run `\(cli) ci view` / `\(cli) ci trace` on the failing pipeline to read the logs."
-            } else {
-                logHint = "Run `\(cli) pr checks \(transition.prURL)` to list the failing checks, then `\(cli) run view --log-failed <run-id>` to read the failure output."
-            }
-            return "Crow detected failing CI checks on \(prRef) (\(transition.prURL)).\(failedSummary) \(logHint) Identify the root cause, fix it locally, run the relevant tests, then commit and push so CI re-runs.\n"
-
-        case .selfReviewFailed:
-            // The changes-requested prompt, reshaped for a self-review
-            // (CROW-1767): the findings are a comment review posted from your
-            // own account, and there is no reviewer to re-request. A push is
-            // what starts the next review, on the new head.
-            let sha = transition.headSha.map { " on \(String($0.prefix(12)))" } ?? ""
-            return "Crow's self-review of \(prRef) (\(transition.prURL)) requested changes: the `\(ReviewBodyPost.selfReviewContext)` status is failing\(sha), and Crow won't merge the PR until a review passes. Run `\(cli) pr view \(transition.prURL) --json reviews` and read the latest review whose body has `**Recommendation:** Request Changes` (Crow posts it as a comment review from your own account). Address every finding in code, commit the fix, and push so the PR updates. If you disagree with a finding, reply on the PR with evidence instead of changing the code: cite the code, a test, or the spec or ticket that shows the finding is wrong or does not apply. A preference or a restatement of the design is not evidence. Your push starts a fresh self-review of the new head, so don't request a reviewer and don't set the `\(ReviewBodyPost.selfReviewContext)` status yourself.\n"
+        let template: AgentPromptTemplate = switch transition.kind {
+        case .changesRequested: .changesRequested
+        case .checksFailing: .checksFailing
+        case .selfReviewFailed: .selfReviewFailed
         }
+        // A self-review is GitHub only (CROW-1766).
+        let gitlab = codeBackend.provider == .gitlab && transition.kind != .selfReviewFailed
+        return template.render(gitlab: gitlab, .init(
+            url: transition.prURL, number: transition.prNumber,
+            failing: transition.failedCheckNames, headSha: transition.headSha
+        ))
     }
 }
 
@@ -1116,22 +1088,14 @@ public enum QuickActionPrompts {
             return AutoRespondPrompts.build(for: synthetic, codeBackend: codeBackend)
 
         case .fixConflicts:
-            let isGitLab = codeBackend.provider == .gitlab
-            let updateHint: String
-            switch prUpdateStrategy {
-            case .rebase:
-                if isGitLab {
-                    updateHint = "Rebase your branch onto the latest target branch (`git fetch origin && git rebase origin/<target>` or `\(cli) mr rebase`), resolve the conflicts in the affected files, run the relevant tests, then force-push with `--force-with-lease` to update the MR."
-                } else {
-                    updateHint = "Rebase your branch onto the latest base branch (`git fetch origin && git rebase origin/<base>`), resolve the conflicts in the affected files, run the relevant tests, then force-push with `--force-with-lease` to update the PR."
-                }
-            case .merge:
-                // CROW-1544: history must not be rewritten, so no rebase (not
-                // even `mr rebase`) and no force of any kind.
-                let (base, kind) = isGitLab ? ("target", "MR") : ("base", "PR")
-                updateHint = "Merge the latest \(base) branch into your branch (`git fetch origin && git merge origin/<\(base)>`), resolve the conflicts in the affected files, commit the merge, run the relevant tests, then push normally with `git push` to update the \(kind). Do not rebase or force-push: this workspace doesn't allow rewriting a branch's history."
+            // CROW-1544: under `.merge` history must not be rewritten, so that
+            // template names no rebase and no force of any kind.
+            let template: AgentPromptTemplate = switch prUpdateStrategy {
+            case .rebase: .rebaseConflicts
+            case .merge: .mergeConflicts
             }
-            return "Crow detected merge conflicts on \(prRef) (\(prURL)). \(updateHint)\n"
+            return template.render(
+                gitlab: codeBackend.provider == .gitlab, .init(url: prURL, number: prNumber))
 
         case .mergePR:
             let mergeHint: String

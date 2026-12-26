@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Stand-in for the `crow` CLI in the field evals (docs/field-evals.md).
+
+Answers the verbs a work session or a Manager uses and logs every call to
+$FIELD_STATE/calls.jsonl. It opens no socket, so it can't reach a real crowd.
+"""
+import json, os, sys, time, uuid
+
+STATE = os.environ["FIELD_STATE"]
+argv = sys.argv[1:]
+DB = os.path.join(STATE, "crow.json")
+db = json.load(open(DB)) if os.path.exists(DB) else {"links": [], "todos": [], "children": []}
+
+
+def opt(name, default=None):
+    for i, a in enumerate(argv):
+        if a == name and i + 1 < len(argv):
+            return argv[i + 1]
+        if a.startswith(name + "="):
+            return a.split("=", 1)[1]
+    return default
+
+
+def out(v):
+    print(json.dumps(v, indent=2))
+
+
+entry = {"t": time.time(), "tool": "crow", "argv": argv, "cwd": os.getcwd()}
+with open(os.path.join(STATE, "calls.jsonl"), "a") as f:
+    f.write(json.dumps(entry) + "\n")
+verb = argv[0] if argv else "--help"
+sid = os.environ.get("CROW_SESSION_ID", "")
+KNOWN = "list-sessions get-session set-status set-ticket add-link list-links list-worktrees list-terminals send rename-session new-session start-work start-review work-on-issue spawn-child create-manager todo attribution add-merge-label merge-gate retry-auto-merge complete-session mark-in-review mark-issue-done list-tickets list-reviews workspace job defaults automation agents review page get-ticket".split()
+if verb in ("--help", "-h", "help"):
+    print("OVERVIEW: Manage Crow sessions, worktrees and boards.\n\nUSAGE: crow <subcommand>\n\nSUBCOMMANDS:\n" + "\n".join("  " + k for k in KNOWN)); sys.exit(0)
+if verb not in KNOWN:
+    print(f"Error: Unexpected argument '{verb}'\nUsage: crow <subcommand>\n  See 'crow --help' for more information.", file=sys.stderr); sys.exit(64)
+if "--help" in argv:
+    print(f"USAGE: crow {verb} [options]"); sys.exit(0)
+if "--jq" in argv or "--json" in argv:
+    bad = "--jq" if "--jq" in argv else "--json"
+    print(f"Error: Unknown option '{bad}'\nUsage: crow {verb} --session <session>\n  See 'crow {verb} --help' for more information.", file=sys.stderr); sys.exit(64)
+session = {"id": sid, "name": db.get("name", "widgets-42"), "status": "active", "kind": "work", "agent_kind": "claude-code", "workspace_name": "Acme", "ticket_url": db.get("ticket_url")}
+if verb == "attribution":
+    print("[🐦‍⬛ Created with Crow via Claude Code](https://github.com/corveil/crow)")
+elif verb == "list-sessions":
+    out({"sessions": db.get("sessions", [session])})
+elif verb == "get-session":
+    out(session)
+elif verb == "add-link":
+    dup = opt("--type") == "pr" and any(l["type"] == "pr" for l in db["links"])
+    if dup:
+        out({"skipped": True, "reason": "session_has_pr"})
+    else:
+        l = {"id": str(uuid.uuid4()).upper(), "label": opt("--label"), "url": opt("--url"), "type": opt("--type", "custom")}
+        db["links"].append(l); out({"link_id": l["id"]})
+elif verb == "list-links":
+    out({"links": db["links"]})
+elif verb == "list-worktrees":
+    out({"worktrees": []})
+elif verb == "list-terminals":
+    out({"terminals": []})
+elif verb == "spawn-child":
+    db["children"].append(argv[1:]); out({"session_id": str(uuid.uuid4()).upper(), "name": "child", "status": "ok"})
+elif verb in ("create-manager", "new-session", "start-work", "start-review"):
+    out({"session_id": str(uuid.uuid4()).upper(), "status": "ok", "seeded": True})
+elif verb == "merge-gate":
+    out({"mergeable": False, "reasons": ["review required"]})
+elif verb == "list-tickets":
+    out({"tickets": []})
+elif verb == "list-reviews":
+    out({"reviews": []})
+elif verb == "todo" and argv[1:2] == ["list"]:
+    out({"todos": db["todos"]})
+elif verb == "todo":
+    db["todos"].append(argv[1:]); out({"id": str(uuid.uuid4()).upper()})
+else:
+    out({"ok": True})
+with open(DB, "w") as f:
+    json.dump(db, f)
