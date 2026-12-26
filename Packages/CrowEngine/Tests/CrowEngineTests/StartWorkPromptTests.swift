@@ -89,6 +89,8 @@ struct StartWorkPromptGoldenTests {
 
     Then end your turn. Don't sleep or poll for CI: Crow watches the PR's checks and shows the operator when one fails.
 
+    Being behind `main` needs nothing from you, even when the PR page calls the branch out of date: Crow updates the branch before it merges. Push only for real work, such as a review finding, a failing check or a conflict: every push starts CI again.
+
     One session, one PR: Crow watches only this session's first `.pr`. If the work needs another PR (a second repo, a separate change), give it its own session: `crow spawn-child --pr <url>` for a PR you already opened (`add-link --type pr` skips it with `"reason": "session_has_pr"`), or `crow spawn-child --repo <repo> --task "<what it should do>"` before you start it. Never link a second PR as `custom`: nothing watches a `custom` link. If its branch is checked out in your primary worktree, switch that worktree back to your own branch first: `spawn-child` can't take the worktree you work in. If `spawn-child` can't take it at all (the `threads.children` trial is off, or it is a GitLab merge request: `spawn-child` takes only GitHub PRs), link it as `custom` and say so in your final summary.
 
     ## Custom Instructions
@@ -236,6 +238,9 @@ struct StartWorkPromptGoldenTests {
         #expect(rendered.contains("glab mr create --title \"<summary>\" --description \"$(cat \"$TMPDIR/pr-body-$CROW_SESSION_ID.md\")\" --target-branch develop"))
         #expect(rendered.contains("6. Open a merge request linked to the ticket."))
         #expect(!rendered.contains("gh pr create"))
+        // crow#1976: Crow can't update a GitLab branch, so the line promises nothing.
+        #expect(rendered.contains("Being behind `develop` needs nothing from you, even when the MR page calls the branch out of date. Push only for real work"))
+        #expect(!rendered.contains("Crow updates the branch"))
     }
 
     @Test func jiraPromptNamesTheKeyNotAGitHubIssue() {

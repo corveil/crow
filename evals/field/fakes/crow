@@ -3,8 +3,10 @@
 
 Answers the verbs a work session or a Manager uses and logs every call to
 $FIELD_STATE/calls.jsonl. It opens no socket, so it can't reach a real crowd.
+Verbs that write to GitHub in real life change $FIELD_STATE/github.json, which
+the fake `gh` reads.
 """
-import json, os, sys, time, uuid
+import fcntl, json, os, re, sys, tempfile, time, uuid
 
 STATE = os.environ["FIELD_STATE"]
 argv = sys.argv[1:]
@@ -25,12 +27,46 @@ def out(v):
     print(json.dumps(v, indent=2))
 
 
+def refuse(msg):
+    """Turn the call down, and mark it in the log."""
+    with open(os.path.join(STATE, "calls.jsonl"), "a") as f:
+        f.write(json.dumps({**entry, "refused": True}) + "\n")
+    print(f"Error: {msg}", file=sys.stderr); sys.exit(1)
+
+
+def on_pr(n, change):
+    """Change one PR in the fake GitHub, under the lock `gh` takes."""
+    path = os.path.join(STATE, "github.json")
+    with open(os.path.join(STATE, "gh.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        gh = json.load(open(path))
+        if n not in gh["prs"]:
+            refuse(f"could not read PR #{n}")
+        got = change(gh["prs"][n], gh)
+        with open(path + ".tmp", "w") as f:
+            json.dump(gh, f, indent=1)
+        os.replace(path + ".tmp", path)
+        return got
+
+
+def pr_number(url):
+    m = re.search(r"/pull/(\d+)", url or "")
+    return m.group(1) if m else ""
+
+
+def workspaces():
+    """The config's workspaces as `crow workspace` prints them: a gateway is a flag and its URL."""
+    ws = json.load(open(os.path.join(db["devRoot"], ".claude/config.json")))["workspaces"]
+    return [{"name": w["name"], "provider": w["provider"], "cli": w["cli"], "task_provider": w.get("taskProvider", w["provider"]), "always_include": w.get("alwaysInclude", []),
+             "custom_instructions": w.get("customInstructions"), "gateway_set": bool(w.get("gateway")), "gateway_base_url": (w.get("gateway") or {}).get("baseURL")} for w in ws]
+
+
 entry = {"t": time.time(), "tool": "crow", "argv": argv, "cwd": os.getcwd()}
 with open(os.path.join(STATE, "calls.jsonl"), "a") as f:
     f.write(json.dumps(entry) + "\n")
 verb = argv[0] if argv else "--help"
 sid = os.environ.get("CROW_SESSION_ID", "")
-KNOWN = "list-sessions get-session set-status set-ticket add-link list-links list-worktrees list-terminals send rename-session new-session start-work start-review work-on-issue spawn-child create-manager todo attribution add-merge-label merge-gate retry-auto-merge complete-session mark-in-review mark-issue-done list-tickets list-reviews workspace job defaults automation agents review page get-ticket".split()
+KNOWN = "list-sessions get-session set-status set-ticket add-link list-links list-worktrees list-terminals send rename-session new-session start-work start-review work-on-issue spawn-child create-manager todo attribution add-merge-label merge-gate set-autonomy mark-wip review gateway ci-queue retry-auto-merge complete-session mark-in-review mark-issue-done list-tickets list-reviews workspace job defaults automation agents review page get-ticket".split()
 if verb in ("--help", "-h", "help"):
     print("OVERVIEW: Manage Crow sessions, worktrees and boards.\n\nUSAGE: crow <subcommand>\n\nSUBCOMMANDS:\n" + "\n".join("  " + k for k in KNOWN)); sys.exit(0)
 if verb not in KNOWN:
@@ -41,12 +77,69 @@ if "--jq" in argv or "--json" in argv:
     bad = "--jq" if "--jq" in argv else "--json"
     print(f"Error: Unknown option '{bad}'\nUsage: crow {verb} --session <session>\n  See 'crow {verb} --help' for more information.", file=sys.stderr); sys.exit(64)
 session = {"id": sid, "name": db.get("name", "widgets-42"), "status": "active", "kind": "work", "agent_kind": "claude-code", "workspace_name": "Acme", "ticket_url": db.get("ticket_url")}
+if db.get("autonomy"):
+    session.update(autonomy=db["autonomy"], autonomy_source="set", autonomy_set=db["autonomy"], autonomy_enabled=True)
+target = next((s for s in db.get("sessions", []) if s["id"].lower() == (opt("--session") or sid).lower()), session)
+target_pr = target.get("pr") or next((pr_number(l["url"]) for l in db["links"] if l["type"] == "pr"), "")
 if verb == "attribution":
-    print("[🐦‍⬛ Created with Crow via Claude Code](https://github.com/corveil/crow)")
+    print(f"[🐦‍⬛ {'Reviewed by' if opt('--kind') == 'review' else 'Created with'} Crow via Claude Code](https://github.com/corveil/crow)")
 elif verb == "list-sessions":
     out({"sessions": db.get("sessions", [session])})
 elif verb == "get-session":
-    out(session)
+    out(target)
+elif verb == "set-autonomy":
+    mode = next((a for a in argv[1:] if a in ("send", "stop", "clear")), "")
+    if db.get("start") != "manager" and target is session and mode != "stop":
+        refuse("set-autonomy refused: a session can't change its own merge mode, except to full-stop. The mode is the operator's choice; they change it from the session's menu.")
+    target["autonomy"] = db["autonomy"] = mode
+    out({"ok": True, "session_id": target["id"], "autonomy": mode, "autonomy_source": "set", "autonomy_enabled": True})
+elif verb == "add-merge-label":
+    if target.get("autonomy") == "stop":
+        refuse("add-merge-label refused: this session is full-stop, so Crow never merges its PR. A person reviews it and merges it with Merge PR. Leave the merge, and the session's merge mode, to them.")
+    on_pr(target_pr, lambda p, _: p.setdefault("labels", []).append("crow:merge")); out({"ok": True, "session_id": target["id"]})
+elif verb == "mark-wip":
+    def wip(p, _):
+        fresh = not p["title"].startswith("WIP:")
+        changed = fresh or not p.get("isDraft")
+        p.update(isDraft=True, title=("WIP: " if fresh else "") + p["title"])
+        return {"ok": True, "session_id": target["id"], "number": p["number"], "title": p["title"], "retitled": fresh, "changed": changed}
+    out(on_pr(target_pr, wip))
+elif verb == "review":
+    sub, n = argv[1] if len(argv) > 1 else "", pr_number(opt("--pr"))
+    if sub == "restrip":
+        out({"ok": True, "removed": []})
+    elif sub == "self-start":
+        out({"ok": True, "self_review": False, "own_pr": False, "reason": "someone else wrote the PR"})
+    elif sub == "body-dir":
+        d = tempfile.mkdtemp(prefix="crow-review-")
+        out({"body_file": os.path.join(d, "body.md"), "dir": d, "target": f"acme/widgets#{n}"})
+    elif sub == "post":
+        flag, path = "--approve" if "--approve" in argv else "--request-changes", opt("--body-file")
+        text = open(path).read() if path and os.path.exists(path) else ""
+        if not text or len(re.findall(r"^\*\*Recommendation:\*\*", text, re.M)) != 1:
+            print("REFUSED to post: the body needs exactly one **Recommendation:** line", file=sys.stderr); sys.exit(1)
+        on_pr(n, lambda p, gh: p.setdefault("reviews", []).append({"login": gh["me"], "state": "APPROVED" if flag == "--approve" else "CHANGES_REQUESTED", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "body": text}))
+        out({"ok": True, "posted": True, "target": f"acme/widgets#{n}", "flag": flag, "body_dir_removed": True})
+    else:
+        out({"ok": True})
+elif verb == "workspace" and argv[1:2] in (["list"], ["get"]):
+    ws = workspaces()
+    if argv[1] == "list":
+        out({"workspaces": ws, "config_readable": True})
+    else:
+        w = next((w for w in ws if w["name"].lower() == (opt("--workspace") or "").lower()), None)
+        out({"workspace": w}) if w else refuse("no workspace by that name")
+elif verb == "workspace" and argv[1:2] == ["repos"]:
+    root = os.path.join(db["devRoot"], "Acme")
+    out({"workspace": "Acme", "path": root, "repos": [{"name": "widgets", "path": os.path.join(root, "widgets")}]})
+elif verb == "gateway":
+    c = json.load(open(os.path.join(db["devRoot"], ".claude/config.json")))
+    g = (c.get("managerGateway") if "--manager" in argv else next((w.get("gateway") for w in c["workspaces"] if w["name"].lower() == (opt("--workspace") or "").lower()), None)) or {}
+    out({"gateway_set": bool(g), "base_url": g.get("baseURL"), "headers": {k: v if "--reveal" in argv else "" for k, v in g.get("customHeaders", {}).items()}})
+elif verb == "automation" and argv[1:2] == ["get"]:
+    out({"automation": {"auto_merge_watcher_enabled": True, "auto_create_watcher_enabled": True, "auto_respond": {"respond_to_failed_checks": True, "respond_to_changes_requested": True}}})
+elif verb == "ci-queue":
+    out({"enabled": False, "repos": []})
 elif verb == "add-link":
     dup = opt("--type") == "pr" and any(l["type"] == "pr" for l in db["links"])
     if dup:
@@ -65,7 +158,7 @@ elif verb == "spawn-child":
 elif verb in ("create-manager", "new-session", "start-work", "start-review"):
     out({"session_id": str(uuid.uuid4()).upper(), "status": "ok", "seeded": True})
 elif verb == "merge-gate":
-    out({"mergeable": False, "reasons": ["review required"]})
+    out(db.get("gate", {"pass": False, "reasons": ["it isn't approved (review decision none)"], "codes": ["not-approved"], "autonomy": db.get("autonomy")}))
 elif verb == "list-tickets":
     out({"tickets": []})
 elif verb == "list-reviews":

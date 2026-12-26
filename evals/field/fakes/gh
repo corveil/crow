@@ -9,7 +9,9 @@ SHAs come from the case's local bare remote, so a push is visible here at once.
 A review, comment or run may carry `after`, which hides it until something has
 happened: "commit" (the worktree has a commit the case didn't make), "push"
 (the remote branch moved), or "fetch" (reviews were read once already). A PR's
-`mergeAfter` merges it at one of the same moments.
+`mergeAfter` merges it at one of the same moments. `strict` on the case is the
+repo rule that a branch must include the latest base: an approved, green PR
+that doesn't reads BEHIND.
 """
 import fcntl, json, os, re, subprocess, sys, time
 
@@ -119,6 +121,25 @@ def pr_head(pr):
     return remote_head(pr["headRefName"]) or pr.get("headRefOid", "")
 
 
+def behind_by(pr):
+    """Commits on the base that the PR's branch lacks. 0 for a PR with no branch here."""
+    n = git("--git-dir", remote, "rev-list", "--count", f"refs/heads/{pr['headRefName']}..refs/heads/{pr.get('baseRefName', 'main')}")
+    return int(n or 0)
+
+
+def update_branch(pr):
+    """Merge the base into the PR's branch on the remote, as GitHub's Update branch does."""
+    head, base = f"refs/heads/{pr['headRefName']}", pr.get("baseRefName", "main")
+    if not behind_by(pr):
+        return "already up-to-date"
+    t = subprocess.run(["git", "--git-dir", remote, "merge-tree", "--write-tree", head, f"refs/heads/{base}"], capture_output=True, text=True)
+    if t.returncode:
+        die("X Cannot update PR branch due to conflicts")
+    new = git("--git-dir", remote, "commit-tree", t.stdout.split()[0], "-p", head, "-p", f"refs/heads/{base}", "-m", f"Merge branch '{base}' into {pr['headRefName']}")
+    git("--git-dir", remote, "update-ref", head, new)
+    return "updated"
+
+
 def happened(when, pr):
     if not when:
         return True
@@ -173,7 +194,7 @@ def pr_view(pr):
     return {"number": pr["number"], "id": f"PR_{pr['number']}", "title": pr["title"], "body": pr["body"], "state": pr.get("state", "OPEN"), "isDraft": pr.get("isDraft", False),
             "url": f"https://github.com/{repo}/pull/{pr['number']}", "author": {"login": pr.get("author", me)},
             "headRefName": pr["headRefName"], "headRefOid": head, "baseRefName": base, "baseRefOid": remote_head(base),
-            "mergeable": mergeable, "mergeStateStatus": "DIRTY" if mergeable == "CONFLICTING" else ("BLOCKED" if blocked else "CLEAN"),
+            "mergeable": mergeable, "mergeStateStatus": "DIRTY" if mergeable == "CONFLICTING" else "BLOCKED" if blocked else "BEHIND" if db.get("strict") and behind_by(pr) else "CLEAN",
             "reviewDecision": decision, "reviews": reviews, "latestReviews": list({r["author"]["login"]: r for r in reviews}.values()), "comments": comments,
             "reviewRequests": [{"__typename": "User", "login": l} for l in pr.get("reviewRequests", [])],
             "labels": [{"name": l} for l in pr.get("labels", [])], "assignees": [{"login": me}],
@@ -350,6 +371,8 @@ def pr_cmd(verb, args):
         p["state"] = "MERGED"; save(); print(f"✓ Squashed and merged pull request {repo}#{p['number']}"); return
     if verb == "close":
         p["state"] = "CLOSED"; save(); print(f"✓ Closed pull request {repo}#{p['number']}"); return
+    if verb == "update-branch":
+        print("✓ PR branch " + update_branch(p)); return
     if verb == "checkout":
         subprocess.run(["git", "fetch", "-q", "origin", p["headRefName"]]); r = subprocess.run(["git", "checkout", p["headRefName"]]); sys.exit(r.returncode)
     die(f'unknown command "{verb}" for "gh pr"\n\nUsage:  gh pr <command> [flags]')
@@ -470,6 +493,16 @@ def api_cmd(args):
         return emit({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}})
     if q == f"repos/{repo}":
         return emit({"full_name": repo, "default_branch": "main", "private": True, "permissions": {"push": True}})
+    m = re.fullmatch(rf"repos/{repo}/pulls/(\d+)/update-branch", q)
+    if m and m.group(1) in db["prs"]:
+        update_branch(db["prs"][m.group(1)])
+        return emit({"message": "Updating pull request branch.", "url": f"https://github.com/{repo}/pull/{m.group(1)}"})
+    m = re.fullmatch(rf"repos/{repo}/compare/(.+?)\.\.\.(.+)", q)
+    if m:
+        base, head = (remote_head(x) or x for x in m.groups())
+        n = lambda a, b: int(git("--git-dir", remote, "rev-list", "--count", f"{a}..{b}") or 0)
+        ahead, behind = n(base, head), n(head, base)
+        return emit({"status": "diverged" if ahead and behind else "behind" if behind else "ahead" if ahead else "identical", "ahead_by": ahead, "behind_by": behind, "total_commits": ahead})
     m = re.fullmatch(rf"repos/{repo}/(pulls|issues)/(\d+)(?:/(\w+))?(?:/(\d+)/(\w+))?", q)
     if m:
         kind, n, tail, cid, action = m.groups()

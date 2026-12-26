@@ -263,6 +263,17 @@ public struct StartWorkPrompt: Sendable {
         return "   - `Closes #\(ticket.number)` on its own line, but only if merging finishes everything the ticket asks for. If anything is left for after the merge (a deploy step, a manual check, another PR), write `Part of #\(ticket.number)` instead and list what is left: a closed ticket hides it."
     }
 
+    /// crow#1976: a coder told its branch is out of date used to update and push
+    /// it, which starts a full CI run on a PR nothing is about to merge. Crow
+    /// has no branch update on GitLab, so there the line doesn't promise one.
+    private var behindLine: String {
+        let page = code.provider == .gitlab
+            ? "even when the MR page calls the branch out of date."
+            : "even when the PR page calls the branch out of date: Crow updates the branch before it merges."
+        return "Being behind `\(baseBranch)` needs nothing from you, \(page) Push only for real work, such as a "
+            + "review finding, a failing check or a conflict: every push starts CI again."
+    }
+
     private func workInstructions() -> [String] {
         let isGitLab = code.provider == .gitlab
         let request = isGitLab ? "merge request" : "pull request"
@@ -311,6 +322,8 @@ public struct StartWorkPrompt: Sendable {
             "",
             "Then end your turn. Don't sleep or poll for CI: Crow watches the \(registerNoun)'s checks and shows the operator when one fails.",
             "",
+            behindLine,
+            "",
             // crow#1833: the skill's one-PR contract, word for word.
             "One session, one PR: Crow watches only this session's first `.pr`. If the work needs another PR (a "
                 + "second repo, a separate change), give it its own session: `crow spawn-child --pr <url>` for a PR "
@@ -338,6 +351,8 @@ public struct StartWorkPrompt: Sendable {
             "```bash",
             "crow add-link --session \"$CROW_SESSION_ID\" --label \"PR #\(pr.number)\" --url \"\(pr.url)\" --type pr",
             "```",
+            "",
+            behindLine,
         ]
     }
 
