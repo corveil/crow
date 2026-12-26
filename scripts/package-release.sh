@@ -29,6 +29,11 @@ source "$SCRIPT_DIR/macos-sign-notarize.sh"
 UNIVERSAL_PRODUCTS_DIR=".build/universal/release"
 LIPO_BIN="${LIPO_BIN:-lipo}"
 
+# The slices to build. A release always has both. ci.yml asks for arm64 alone on
+# a PR that doesn't touch packaging; package_release_main refuses that for any
+# version but its own smoke build.
+RELEASE_ARCHS="${CROW_RELEASE_ARCHS:-arm64 x86_64}"
+
 # Native SwiftPM (one --arch) layout. Dual --arch uses XCBuild under
 # .build/apple/Products/Release, which we deliberately do not use (CROW-1192).
 arch_products_dir() {
@@ -54,25 +59,24 @@ swift_build_release_arch() {
 
 lipo_create_universal() {
   local name=$1 dest=$2
-  local arm x86
-  arm="$(thin_product_path arm64 "$name")"
-  x86="$(thin_product_path x86_64 "$name")"
-  if [ ! -f "$arm" ]; then
-    echo "ERROR: missing $arm (arm64 release build did not produce $name)" >&2
-    return 1
-  fi
-  if [ ! -f "$x86" ]; then
-    echo "ERROR: missing $x86 (x86_64 release build did not produce $name)" >&2
-    return 1
-  fi
-  "$LIPO_BIN" -create -output "$dest" "$arm" "$x86"
+  local arch thin
+  local slices=()
+  for arch in $RELEASE_ARCHS; do
+    thin="$(thin_product_path "$arch" "$name")"
+    if [ ! -f "$thin" ]; then
+      echo "ERROR: missing $thin ($arch release build did not produce $name)" >&2
+      return 1
+    fi
+    slices+=("$thin")
+  done
+  "$LIPO_BIN" -create -output "$dest" "${slices[@]}"
 }
 
 require_universal_archs() {
   local binary=$1
   local archs
   archs="$("$LIPO_BIN" -archs "$binary")"
-  for arch in arm64 x86_64; do
+  for arch in $RELEASE_ARCHS; do
     case " $archs " in
       *" $arch "*) ;;
       *) echo "ERROR: $binary is missing $arch (got: $archs)" >&2; return 1 ;;
@@ -139,8 +143,10 @@ build_universal_products() {
     return 1
   fi
 
-  swift_build_release_arch arm64
-  swift_build_release_arch x86_64
+  local arch
+  for arch in $RELEASE_ARCHS; do
+    swift_build_release_arch "$arch"
+  done
 
   mkdir -p "$UNIVERSAL_PRODUCTS_DIR"
   for binary in crow crowd; do
@@ -169,6 +175,10 @@ cleanup_staging() {
 package_release_main() {
   if [ -z "${CROW_VERSION:-}" ]; then
     echo "ERROR: CROW_VERSION is required" >&2
+    return 1
+  fi
+  if [ "$RELEASE_ARCHS" != "arm64 x86_64" ] && [ "$CROW_VERSION" != "ci-smoke" ]; then
+    echo "ERROR: CROW_RELEASE_ARCHS='$RELEASE_ARCHS' is only for the ci-smoke build; a release needs both slices" >&2
     return 1
   fi
 

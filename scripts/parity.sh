@@ -67,6 +67,7 @@ macos-sign-notarize helpers (CROW-1150)|scripts/macos-sign-notarize.sh scripts/m
 desktop sidecar helpers (CROW-1189)|scripts/prepare-desktop-sidecar.sh scripts/prepare-desktop-sidecar_test.sh|bash scripts/prepare-desktop-sidecar_test.sh
 package-release helpers (CROW-1192)|scripts/package-release.sh scripts/package-release_test.sh scripts/macos-sign-notarize.sh|bash scripts/package-release_test.sh
 swift-pkg shared build folder / coverage exports|scripts/swift-pkg.sh scripts/swift-pkg_test.sh|bash scripts/swift-pkg_test.sh
+which CI jobs a PR needs|scripts/ci-changes.sh scripts/ci-changes_test.sh|bash scripts/ci-changes_test.sh
 this runner skips only what it should|scripts/parity.sh scripts/parity_test.sh .github/workflows/ci.yml|bash scripts/parity_test.sh
 bundled skill text and template twins (#683 / CROW-1429)|skills commands settings.json Resources .claude-plugin docs/my-follow-ups.md docs/decision-pages.md docs/ticket-standard.md scripts/check-workspace-custom-instructions.sh Packages/CrowCore/Sources/CrowCore/Models/CIGateConvention.swift Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/session-catch-up.js Packages/CrowEngine/Sources/CrowEngine/AutoRespondCoordinator.swift Packages/CrowEngine/Sources/CrowEngine/Scaffolder.swift|bash scripts/check-workspace-custom-instructions.sh
 build-agent-runtime licence / Mach-O checks (crow#1615)|-|bash scripts/build-agent-runtime_test.sh
