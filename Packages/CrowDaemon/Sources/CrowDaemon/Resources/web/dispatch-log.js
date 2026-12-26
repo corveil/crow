@@ -84,6 +84,8 @@ function dispatchEntryRow(entry) {
       detail.appendChild(el('div', 'dispatch-fallback', 'No fallback Manager: ' + entry.no_fallback_reason));
     }
   }
+  // The repo had no clone here, so the dispatch made one first.
+  if (entry.cloned_path) detail.appendChild(el('div', 'dispatch-message', 'Cloned the repo into ' + entry.cloned_path));
   row.appendChild(detail);
   return row;
 }

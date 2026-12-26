@@ -24,6 +24,8 @@ public struct StartWorkFailure: Error, Equatable, Sendable {
     /// reaches the error's `partial.workspace`, so a dispatch fallback
     /// Manager is tagged with it (crow#1806).
     public var workspace: String?
+    /// The clone this start made before it failed.
+    public var clonedPath: String?
 
     public init(_ step: String, _ message: String, sessionID: String? = nil, workspace: String? = nil) {
         self.step = step

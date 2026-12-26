@@ -116,8 +116,26 @@ public struct StartWorkPlacement: Equatable, Sendable {
     ///   `StartWorkCloneScan.scan` lists them (unreadable entries included).
     public static func resolve(
         ticket: StartWorkTicket, config: AppConfig, devRoot: String,
-        clones allClones: [UUID: [StartWorkClone]]
+        clones: [UUID: [StartWorkClone]]
     ) throws -> StartWorkPlacement {
+        switch try locate(ticket: ticket, config: config, devRoot: devRoot, clones: clones) {
+        case .placed(let placement): return placement
+        case .noClone(let failure): throw failure
+        }
+    }
+
+    /// What ``resolve(ticket:config:devRoot:clones:)`` found. `noClone` is the
+    /// one refusal `start-work` can do something about: no trace of the repo
+    /// in any workspace folder. Every other one is thrown.
+    enum Location {
+        case placed(StartWorkPlacement)
+        case noClone(StartWorkFailure)
+    }
+
+    static func locate(
+        ticket: StartWorkTicket, config: AppConfig, devRoot: String,
+        clones allClones: [UUID: [StartWorkClone]]
+    ) throws -> Location {
         var clones: [UUID: [StartWorkClone]] = [:]
         var outsideRoot: [UUID: [StartWorkClone]] = [:]
         for (id, list) in allClones {
@@ -134,7 +152,7 @@ public struct StartWorkPlacement: Equatable, Sendable {
                 "resolve_workspace", "No workspaces are configured. Add one with `crow workspace add --name NAME`.")
         }
         if ticket.provider == .jira {
-            return try resolveJira(ticket: ticket, config: config, clones: clones)
+            return .placed(try resolveJira(ticket: ticket, config: config, clones: clones))
         }
         let slug = ticket.repoSlug.lowercased()
         let isGitLab = ticket.provider == .gitlab
@@ -170,16 +188,16 @@ public struct StartWorkPlacement: Equatable, Sendable {
         }
 
         if let claimed = config.workspace(forRepoSlug: slug), let clone = matching(in: claimed).first {
-            return placement(claimed, clone)
+            return .placed(placement(claimed, clone))
         }
         let hits = config.workspaces.flatMap { workspace in
             matching(in: workspace).map { (workspace, $0) }
         }
-        if hits.count == 1 { return placement(hits[0].0, hits[0].1) }
+        if hits.count == 1 { return .placed(placement(hits[0].0, hits[0].1)) }
         if hits.count > 1 {
             if let preferred = ManagerWorkspaceTag.resolvedDefault(in: config),
                let hit = hits.first(where: { $0.0.id == preferred.id }) {
-                return placement(hit.0, hit.1)
+                return .placed(placement(hit.0, hit.1))
             }
             throw StartWorkFailure(
                 "resolve_workspace",
@@ -221,11 +239,64 @@ public struct StartWorkPlacement: Equatable, Sendable {
                     + "don't clone the repo again, which would split its worktrees across two clones.")
         }
         let looked = config.workspaces.map(\.name).joined(separator: ", ")
-        throw StartWorkFailure(
+        return .noClone(StartWorkFailure(
             "resolve_workspace",
             "No clone of \(ticket.repoSlug) in any workspace folder under \(devRoot), and no worktree of one "
                 + "(looked in: \(looked)). Clone it into a workspace folder first, or, if it is already cloned "
-                + "elsewhere, add a worktree of that clone to a workspace folder.")
+                + "elsewhere, add a worktree of that clone to a workspace folder."))
+    }
+
+    /// The one workspace that claims a GitHub repo, where `start-work` may
+    /// clone it. Nil when none or several do (an exact name doesn't beat a
+    /// glob here: a clone is only made where there is no doubt), or when the
+    /// one that does keeps its code on GitLab.
+    static func onlyClaimant(ofGitHubRepo slug: String, config: AppConfig) -> WorkspaceInfo? {
+        let claims = config.workspaces.filter {
+            repoMatchesPatterns(slug, patterns: $0.alwaysInclude + $0.autoReviewRepos)
+        }
+        guard claims.count == 1, claims[0].provider == StartWorkCodeRepo.Provider.github.rawValue else { return nil }
+        return claims[0]
+    }
+
+    /// The `origin` slugs of the clones that may be a GitHub repo under an
+    /// older name: every usable clone on github.com. In a GitHub workspace an
+    /// SSH alias counts (`github-work`, `github.com-work`, `ssh.github.com`),
+    /// but never another host: its repos' names are not GitHub's to be told.
+    static func gitHubSlugs(of clones: [UUID: [StartWorkClone]], config: AppConfig) -> Set<String> {
+        var slugs: Set<String> = []
+        for workspace in config.workspaces {
+            for clone in clones[workspace.id] ?? [] where clone.isUsable {
+                guard let remote = clone.remote, isGitHub(remote.host, in: workspace),
+                      StartWorkRepoNames.isAskable(remote.slug) else { continue }
+                slugs.insert(remote.slug)
+            }
+        }
+        return slugs
+    }
+
+    private static func isGitHub(_ host: String, in workspace: WorkspaceInfo) -> Bool {
+        if host == "github.com" { return true }
+        guard workspace.provider == StartWorkCodeRepo.Provider.github.rawValue else { return false }
+        return !host.contains(".") || host.hasPrefix("github.com-") || host.hasSuffix(".github.com")
+    }
+
+    /// `clones` with each GitHub `origin` in `oldNames` read as `slug`, so the
+    /// usual rules place a renamed repo's clone. Only in memory: the clone's
+    /// own `origin` stays as it is.
+    static func reading(
+        _ oldNames: Set<String>, as slug: String, in clones: [UUID: [StartWorkClone]], config: AppConfig
+    ) -> [UUID: [StartWorkClone]] {
+        var clones = clones
+        for workspace in config.workspaces {
+            clones[workspace.id] = clones[workspace.id]?.map { clone in
+                guard let remote = clone.remote, oldNames.contains(remote.slug), isGitHub(remote.host, in: workspace)
+                else { return clone }
+                var renamed = clone
+                renamed.remote = StartWorkRemote(host: remote.host, slug: slug)
+                return renamed
+            }
+        }
+        return clones
     }
 
     /// Clones in the workspace folder when there are any, else the rest:

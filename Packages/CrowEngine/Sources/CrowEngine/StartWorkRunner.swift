@@ -78,6 +78,12 @@ public struct StartWorkIO: Sendable {
     /// `bash <script> --fetch-only` for one clone: `git fetch origin`, under
     /// the lock `setup.sh`'s own fetches take. Nil: `setup.sh` fetches.
     public var fetchOrigin: (@Sendable (_ script: String, _ clone: String) async -> StartWorkSetupRun)?
+    /// GitHub repos' current names, by the slugs asked for; one GitHub doesn't
+    /// have is left out. Nil: a repo with no clone is refused, never looked up.
+    public var currentNames: (@Sendable (_ slugs: [String]) async -> Result<[String: String], StartWorkIOError>)?
+    /// Clone a GitHub repo to `{workspaceDir}/{name}`, whole or not at all.
+    /// Nil: never.
+    public var cloneRepo: (@Sendable (_ slug: String, _ workspaceDir: String, _ name: String) async -> Result<Void, StartWorkIOError>)?
 
     public init(
         fetchIssue: @escaping @Sendable (StartWorkTicket, Bool) async -> Result<StartWorkIssue, StartWorkIOError>,
@@ -91,7 +97,9 @@ public struct StartWorkIO: Sendable {
         writeFile: @escaping @Sendable (String, String) throws -> Void,
         git: @escaping @Sendable ([String], String) async -> Result<String, StartWorkIOError>,
         runSetup: @escaping @Sendable (String, [String], [String: String], String) async -> StartWorkSetupRun,
-        fetchOrigin: (@Sendable (String, String) async -> StartWorkSetupRun)? = nil
+        fetchOrigin: (@Sendable (String, String) async -> StartWorkSetupRun)? = nil,
+        currentNames: (@Sendable ([String]) async -> Result<[String: String], StartWorkIOError>)? = nil,
+        cloneRepo: (@Sendable (String, String, String) async -> Result<Void, StartWorkIOError>)? = nil
     ) {
         self.fetchIssue = fetchIssue
         self.signedInLogin = signedInLogin
@@ -105,6 +113,8 @@ public struct StartWorkIO: Sendable {
         self.git = git
         self.runSetup = runSetup
         self.fetchOrigin = fetchOrigin
+        self.currentNames = currentNames
+        self.cloneRepo = cloneRepo
     }
 }
 
@@ -170,7 +180,8 @@ public struct StartWorkRequest: Equatable, Sendable {
 /// script stays the one implementation of the worktree, session, settings,
 /// commit hook, housekeeping and six agent launchers, and its tests keep
 /// covering what `start-work` runs. The result is `setup.sh`'s JSON, plus
-/// `retries`, the known errors (step 9) retried on the way.
+/// `retries`, the known errors (step 9) retried on the way, and `cloned_path`
+/// when it had to clone the repo first.
 public struct StartWorkRunner: Sendable {
     public let devRoot: String
     public let config: AppConfig
@@ -178,16 +189,18 @@ public struct StartWorkRunner: Sendable {
     let claims: StartWorkClaims
     /// Fetches in one clone, one at a time, `spawn-child`'s too.
     let fetchGate: ChildSpawnFetchGate
+    let repoLocks: StartWorkRepoLocks
 
     public init(
         devRoot: String, config: AppConfig, io: StartWorkIO, claims: StartWorkClaims = .shared,
-        fetchGate: ChildSpawnFetchGate = .shared
+        fetchGate: ChildSpawnFetchGate = .shared, repoLocks: StartWorkRepoLocks = .shared
     ) {
         self.devRoot = devRoot.hasSuffix("/") ? String(devRoot.dropLast()) : devRoot
         self.config = config
         self.io = io
         self.claims = claims
         self.fetchGate = fetchGate
+        self.repoLocks = repoLocks
     }
 
     public var scriptPath: String { "\(devRoot)/.claude/skills/crow-workspace/setup.sh" }
@@ -225,9 +238,12 @@ public struct StartWorkRunner: Sendable {
             defer { claims.release(plan.names.worktreePath) }
             if plan.earlyFetch == .failed { retries.append(.gitFetch) }
             do {
-                return try await setUp(plan, request: request, retries: &retries)
+                var result = try await setUp(plan, request: request, retries: &retries)
+                if let path = plan.clonedPath { result["cloned_path"] = .string(path) }
+                return result
             } catch var failure as StartWorkFailure {
                 failure.workspace = failure.workspace ?? plan.placement.workspace.name
+                failure.clonedPath = plan.clonedPath
                 throw failure
             }
         } catch let failure as StartWorkFailure {
@@ -248,6 +264,8 @@ public struct StartWorkRunner: Sendable {
         var baseBranch: String
         var promptPath: String
         var earlyFetch = EarlyFetch.notMade
+        /// The clone this start made, if it made one.
+        var clonedPath: String?
     }
 
     /// The `git fetch` that ran beside step 3's reads.
@@ -268,27 +286,144 @@ public struct StartWorkRunner: Sendable {
         let parsed = try StartWork.parseTicketURL(request.url, gitLabHosts: gitLabHosts)
 
         // 2. The workspace and clone.
+        let found = try await locate(parsed, request: request)
+        let placement = found.placement
+        try checkPin(request, workspace: placement.workspace)
+        do {
+            var plan = try await prepare(request, placement: placement, clones: found.clones)
+            plan.clonedPath = found.clonedPath
+            return plan
+        } catch var failure as StartWorkFailure {
+            // Past step 2, every failure names its workspace (crow#1806).
+            failure.workspace = failure.workspace ?? placement.workspace.name
+            failure.clonedPath = found.clonedPath
+            throw failure
+        }
+    }
+
+    private func checkPin(_ request: StartWorkRequest, workspace: WorkspaceInfo) throws {
+        guard let pinned = request.workspace, workspace.name.lowercased() != pinned.lowercased() else { return }
+        // Not the resolved workspace's name: the request may come from
+        // another org, and the reason may go back to it.
+        throw StartWorkFailure(
+            "workspace_pin",
+            "This ticket would be set up in another workspace on this machine, not in \(pinned), the one this "
+                + "start is for (its repo's clone isn't in \(pinned)'s folder). Nothing was set up.")
+    }
+
+    // MARK: Step 2: the workspace and clone
+
+    private struct Found: Sendable {
+        var placement: StartWorkPlacement
+        var clones: [UUID: [StartWorkClone]]
+        var clonedPath: String?
+    }
+
+    private func scanClones() -> [UUID: [StartWorkClone]] {
         var clones: [UUID: [StartWorkClone]] = [:]
         for workspace in config.workspaces {
             clones[workspace.id] = io.listClones("\(devRoot)/\(workspace.name)")
         }
-        let placement = try StartWorkPlacement.resolve(
-            ticket: parsed, config: config, devRoot: devRoot, clones: clones)
-        if let pinned = request.workspace, placement.workspace.name.lowercased() != pinned.lowercased() {
-            // Not the resolved workspace's name: the request may come from
-            // another org, and the reason may go back to it.
-            throw StartWorkFailure(
-                "workspace_pin",
-                "This ticket would be set up in another workspace on this machine, not in \(pinned), the one this "
-                    + "start is for (its repo's clone isn't in \(pinned)'s folder). Nothing was set up.")
+        return clones
+    }
+
+    /// The ticket's workspace and clone, from the folders alone when they hold
+    /// one. For a GitHub repo they have no trace of, under the repo's lock: a
+    /// clone whose `origin` has the repo's old name, else a new clone in the
+    /// one workspace that claims it. Anything else is refused as before.
+    private func locate(_ ticket: StartWorkTicket, request: StartWorkRequest) async throws -> Found {
+        let clones = scanClones()
+        switch try StartWorkPlacement.locate(ticket: ticket, config: config, devRoot: devRoot, clones: clones) {
+        case .placed(let placement):
+            return Found(placement: placement, clones: clones)
+        case .noClone(let failure):
+            guard ticket.provider == .github, let currentNames = io.currentNames, let cloneRepo = io.cloneRepo else {
+                throw failure
+            }
+            return try await repoLocks.withLock(ticket.repoSlug.lowercased()) {
+                try await findOrClone(ticket, request: request, currentNames: currentNames, cloneRepo: cloneRepo)
+            }
         }
-        do {
-            return try await prepare(request, placement: placement, clones: clones)
-        } catch var failure as StartWorkFailure {
-            // Past step 2, every failure names its workspace (crow#1806).
-            failure.workspace = failure.workspace ?? placement.workspace.name
+    }
+
+    private func findOrClone(
+        _ ticket: StartWorkTicket, request: StartWorkRequest,
+        currentNames: @Sendable ([String]) async -> Result<[String: String], StartWorkIOError>,
+        cloneRepo: @Sendable (String, String, String) async -> Result<Void, StartWorkIOError>
+    ) async throws -> Found {
+        func place(_ clones: [UUID: [StartWorkClone]]) throws -> StartWorkPlacement.Location {
+            try StartWorkPlacement.locate(ticket: ticket, config: config, devRoot: devRoot, clones: clones)
+        }
+        // The start that held the lock before this one may have cloned it.
+        var clones = scanClones()
+        if case .placed(let placement) = try place(clones) { return Found(placement: placement, clones: clones) }
+
+        let slug = ticket.repoSlug.lowercased()
+        let claimant = StartWorkPlacement.onlyClaimant(ofGitHubRepo: slug, config: config)
+        // A pinned request may come from another org: don't name a workspace
+        // that isn't its own.
+        let named = request.workspace.map { $0.lowercased() == claimant?.name.lowercased() } ?? true
+        let workspaceName = named ? claimant?.name : nil
+
+        // 1. The same repo under an older name?
+        let candidates = StartWorkPlacement.gitHubSlugs(of: clones, config: config)
+        let names: [String: String]
+        switch await currentNames([slug] + candidates.subtracting([slug]).sorted()) {
+        case .success(let answer): names = answer
+        case .failure(let error):
+            throw StartWorkFailure(
+                "resolve_workspace",
+                "No clone of \(ticket.repoSlug) by that name, and the GitHub lookup that tells whether a clone here has "
+                    + "its old name failed, so nothing was cloned: \(error.description.prefix(400))",
+                workspace: workspaceName)
+        }
+        let current = names[slug]
+        let oldNames = candidates.filter { current != nil && names[$0] == current }
+        clones = StartWorkPlacement.reading(oldNames, as: slug, in: clones, config: config)
+        let refusal: StartWorkFailure
+        switch try place(clones) {
+        case .placed(let placement):
+            CrowLog.automation(
+                "start-work: \(ticket.repoSlug): using \(placement.clone.path), whose origin has another name of the repo "
+                    + "(\(oldNames.sorted().joined(separator: ", ")))")
+            return Found(placement: placement, clones: clones)
+        case .noClone(let failure): refusal = failure
+        }
+
+        // 2. Clone it, where exactly one workspace claims it.
+        guard let claimant else { throw refusal }
+        try checkPin(request, workspace: claimant)
+        func refuse(_ step: String, _ message: String) -> StartWorkFailure {
+            StartWorkFailure(step, message, workspace: claimant.name)
+        }
+        guard let current else {
+            throw refuse(
+                "resolve_workspace",
+                "No clone of \(ticket.repoSlug), and it can't be cloned: GitHub shows this machine's gh login no such repository.")
+        }
+        guard current == slug else {
+            throw refuse(
+                "resolve_workspace",
+                "No clone of \(ticket.repoSlug), which is now \(current) on GitHub. Start the ticket from its new URL.")
+        }
+        guard !ticket.repo.hasPrefix(".") else {
+            throw refuse(
+                "resolve_workspace",
+                "No clone of \(ticket.repoSlug). Crow doesn't clone it by itself: it skips folders whose name starts with a "
+                    + "dot. Clone it into \(devRoot)/\(claimant.name) under another name.")
+        }
+        let path = "\(devRoot)/\(claimant.name)/\(ticket.repo)"
+        CrowLog.automation("start-work: cloning \(ticket.repoSlug) into \(path)")
+        if case .failure(let error) = await cloneRepo(ticket.repoSlug, "\(devRoot)/\(claimant.name)", ticket.repo) {
+            throw refuse("clone_repo", "Could not clone \(ticket.repoSlug) into \(path): \(error.description)")
+        }
+        clones = scanClones()
+        guard case .placed(let placement) = try place(clones) else {
+            var failure = refuse("clone_repo", "Cloned \(ticket.repoSlug) into \(path), but it isn't found there.")
+            failure.clonedPath = path
             throw failure
         }
+        return Found(placement: placement, clones: clones, clonedPath: path)
     }
 
     /// Steps 3–7, once the workspace and clone are known.
@@ -615,16 +750,23 @@ public struct StartWorkRunner: Sendable {
         return texts.isEmpty ? nil : texts.joined(separator: "; ")
     }
 
+    /// ` cloned <path>` for a log line, when this start cloned the repo.
+    public static func clonedText(_ result: [String: JSONValue]) -> String {
+        result["cloned_path"]?.stringValue.map { " cloned \($0)" } ?? ""
+    }
+
     static func errorJSON(_ failure: StartWorkFailure, retries: [Retry]) -> [String: JSONValue] {
         var partial: [String: JSONValue] = [:]
         if let id = failure.sessionID { partial["session_id"] = .string(id) }
         if let workspace = failure.workspace { partial["workspace"] = .string(workspace) }
-        return [
+        var result: [String: JSONValue] = [
             "status": .string("error"),
             "step": .string(failure.step),
             "message": .string(failure.message),
             "partial": .object(partial),
             "retries": .array(retries.map { .string($0.rawValue) }),
         ]
+        if let path = failure.clonedPath { result["cloned_path"] = .string(path) }
+        return result
     }
 }

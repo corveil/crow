@@ -54,7 +54,7 @@ const ENTRIES = [
   {
     id: 'e1', at: '2026-12-20T17:00:00Z', url: 'https://github.com/corveil/crow/issues/1', origin: 'board',
     explore: true, status: 'ok', session_id: '22222222-2222-2222-2222-222222222222', session_name: 'crow-1-fix',
-    step: null, message: null, fallback_session_id: null,
+    step: null, message: null, fallback_session_id: null, cloned_path: '/dev/Corveil/crow',
   },
 ];
 
@@ -132,6 +132,8 @@ const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) =
     const link = rows[1] && rows[1].querySelector('.dispatch-session-link');
     check('the success links its session', !!link && link.getAttribute('href') === '#/sessions/22222222-2222-2222-2222-222222222222' && link.textContent === 'crow-1-fix');
     check('the success shows origin and explore', rows[1] && /Board · explore/.test(rows[1].textContent));
+    check('a clone it made is shown', rows[1] && /Cloned the repo into \/dev\/Corveil\/crow/.test(rows[1].textContent));
+    check('no clone line without one', rows[0] && !/Cloned the repo/.test(rows[0].textContent));
     const url = rows[1] && rows[1].querySelector('a.dispatch-url');
     check('the URL is a link', !!url && url.getAttribute('href') === 'https://github.com/corveil/crow/issues/1');
     T.renderSidebar();

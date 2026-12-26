@@ -127,7 +127,7 @@ public enum DispatchFallback {
         let step = result["step"]?.stringValue ?? "?"
         let sessionID = result["partial"]?.objectValue?["session_id"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
         var error: [String: JSONValue] = [:]
-        for key in ["status", "step", "message", "partial", "retries"] {
+        for key in ["status", "step", "message", "partial", "retries", "cloned_path"] {
             if let value = result[key] { error[key] = value }
         }
         let json = Self.prettyJSON(.object(error))
