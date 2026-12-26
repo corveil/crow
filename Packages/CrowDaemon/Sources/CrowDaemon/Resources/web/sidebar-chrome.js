@@ -308,7 +308,6 @@ function sidebarIconColumn() {
   // (CROW-1382) — the long press because a phone has neither ⌥ nor a right
   // button.
   plus.onclick = async (ev) => {
-    if (plus.__longPressed) { plus.__longPressed = false; return; }
     if (ev.altKey) { openNewManagerDialog(); return; }
     // Before crowd or the sidebar cache has said whether the trial is on (a
     // first visit, before the first poll answers), ask crowd rather than
@@ -330,7 +329,9 @@ function sidebarIconColumn() {
     newManagerFastPath();
   };
   plus.oncontextmenu = (ev) => { ev.preventDefault(); openNewManagerDialog(); };
-  attachLongPress(plus, () => { plus.__longPressed = true; openNewManagerDialog(); });
+  // session-menu.js's: it swallows the click after the hold, so a hold never
+  // also runs onclick.
+  attachLongPress(plus, () => openNewManagerDialog());
   col.appendChild(plus);
 
   // Select-sessions toggle (CROW-913 → moved into this column, CROW-917): toggles
@@ -458,20 +459,6 @@ async function newManagerFastPath() {
   } catch (_) { /* app down — the dialog reports it */ }
   if (known) { createManager(); return; }
   openNewManagerDialog();
-}
-
-// Fire `onLongPress` after a held touch, for the touch screens that have no
-// right-click or ⌥ to reach the dialog with. Moving or lifting early cancels.
-function attachLongPress(target, onLongPress, ms = 550) {
-  let timer = null;
-  const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } };
-  target.addEventListener('touchstart', () => {
-    cancel();
-    timer = setTimeout(() => { timer = null; onLongPress(); }, ms);
-  }, { passive: true });
-  target.addEventListener('touchend', cancel);
-  target.addEventListener('touchmove', cancel, { passive: true });
-  target.addEventListener('touchcancel', cancel);
 }
 
 // New-Manager dialog (CROW-1382): Agent and Workspace pickers, both seeded from

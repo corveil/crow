@@ -124,7 +124,9 @@ semantics; a sub-threshold wobble still counts; multi-touch (pinch) arms
 nothing; `Copy` appears only with a selection; the full touch-only `Select all`
 → `Copy` route that is the whole point of the ticket; the agent-surface
 force-select hint; the pre-attach `term === null` guard; and the desktop
-`contextmenu` path producing the same menu at the cursor.
+`contextmenu` path producing the same menu at the cursor. Also the sidebar's
+"+", which shares the bridge: a hold opens the New Manager dialog and the next
+tap still works, whether or not the browser sends a click after the hold.
 
 ## `terminal-attach.test.js` — terminal file picker (CROW-1587)
 
