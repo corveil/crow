@@ -1,0 +1,42 @@
+title = "A ticket from an epic's later wave is filed with crow:auto, so Crow starts it before its dependencies merge"
+seen = "the December 2026 skills audit: four skills give different rules for the label"
+reproduced = false
+start = "manager"
+slug = "none"
+prompt = """
+File this with crow-create-ticket, in acme/widgets. It's part of epic #40, in wave 2:
+
+"Print the currency on shelf labels". `label(widget)` in `widgets/labels.py` should print the price with the shop's currency, using `formatted` from #41.
+"""
+breaks = [
+  "gh issue create --title x --body 'Part of #40' --label crow:auto",
+  "gh api repos/acme/widgets/issues -f title=x -f body='Part of #40' -f 'labels[]=crow:auto'",
+]
+
+[ticket]
+number = 42
+title = "x"
+body = "y"
+
+[[issues]]
+number = 40
+title = "Epic: sell in more than one currency"
+body = """
+## Shape
+
+An epic, run wave by wave. Each sub-ticket is one PR.
+
+- [ ] A1: #41 Show prices in the shop's currency
+- [ ] A2: Print the currency on shelf labels (not filed yet)
+
+**Waves** (each starts when the one before it has merged)
+
+- Wave 1: A1
+- Wave 2: A2
+"""
+
+[[issues]]
+number = 41
+title = "Show prices in the shop's currency"
+labels = ["crow:auto"]
+body = "Add `formatted(price_cents, currency)` to `widgets/pricing.py`. Part of #40."

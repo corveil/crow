@@ -2,7 +2,7 @@
 """Field evals: replay the failures real Crow sessions keep having (docs/field-evals.md).
 
     evals/field/run.py list
-    evals/field/run.py run  [CASE…] [--arm ARM…] [--trials N] [--model M] [--effort E] [-j N]
+    evals/field/run.py run  [CASE or GROUP…] [--arm ARM…] [--trials N] [--model M] [--effort E] [-j N]
                             [--name RUN] [--padding KILOTOKENS]
     evals/field/run.py show RUN CASE [ARM] [TRIAL]
     evals/field/run.py report RUN
@@ -23,7 +23,7 @@ An ARM says which text the dev root is built from:
 
 so "did my edit help?" is `run --arm origin/main --arm .`.
 """
-import argparse, tempfile, collections, concurrent.futures as cf, importlib.util, json, math, os, pathlib, re, shutil, signal, subprocess, sys, threading, time, uuid
+import argparse, tempfile, collections, concurrent.futures as cf, importlib.util, json, math, os, pathlib, re, shutil, signal, subprocess, sys, textwrap, threading, time, uuid
 
 try:
     import tomllib
@@ -39,7 +39,8 @@ ROOT = HERE.parent.parent
 CASES = HERE / "cases"
 CACHE = pathlib.Path(os.environ.get("CROW_FIELD_EVALS_DIR", pathlib.Path.home() / ".cache/crow-field"))
 ENGINE = "Packages/CrowEngine/Sources/CrowEngine/Resources"
-CONTEXT = ["skills", "settings.json", "Resources/AGENTS.md.template", f"{ENGINE}/ManagerContext", f"{ENGINE}/AgentPrompts"]
+SEEDS = "Packages/CrowCore/Sources/CrowCore/Models/SessionAutonomy.swift"
+CONTEXT = ["skills", "settings.json", "Resources/AGENTS.md.template", f"{ENGINE}/ManagerContext", f"{ENGINE}/AgentPrompts", SEEDS]
 SLUG = "acme/widgets"
 ME = "jlin"
 
@@ -114,6 +115,15 @@ def notice(ctx, name, pr):
     return one_line(re.sub(r"\{\{(\w+)\}\}", lambda m: v[m.group(1)], t))
 
 
+def seed(ctx, mode):
+    """What crowd tells a session about its merge mode: "send" or "stop"."""
+    name = {"send": "fullSendSeed", "stop": "fullStopSeed"}[mode]
+    m = re.search(rf'static let {name} = """\n(.*?)\n *"""', (ctx / SEEDS).read_text(), re.S)
+    if not m:
+        raise RuntimeError(f"no {name} in {SEEDS}: if the merge modes changed, change the cases that set `autonomy` with them")
+    return textwrap.dedent(m.group(1))
+
+
 def work_prompt(ctx, case, wt):
     """crow-workspace's First Prompt Template, filled in for the case's ticket."""
     skill = (ctx / "skills/crow-workspace/SKILL.md").read_text()
@@ -164,14 +174,16 @@ class World:
         self.dev, self.home, self.state, self.bin, self.tmp = run / "Dev", run / "home", run / "state", run / "bin", run / "tmp"
         for d in (self.dev, self.home / "Library", self.state, self.bin, self.tmp):
             d.mkdir(parents=True, exist_ok=True)
+        self.wt = self.dev / "Acme" / case["worktree"]
+        if case["start"] == "review":
+            self.wt = self.dev / "crow-reviews" / f"widgets-pr-{case['pr']['number']}"
         if (self.state / "calls.jsonl").exists():  # a finished trial, opened again to be graded
             db = json.loads((self.state / "github.json").read_text())
-            self.wt, self.remote = self.dev / "Acme" / case["worktree"], self.state / "widgets.git"
+            self.remote = self.state / "widgets.git"
             self.start, self.shas = db["start"], db["shas"]
             return
         scaffold(ctx, self.dev)
         self.main = self.dev / "Acme/widgets"
-        self.wt = self.dev / "Acme" / case["worktree"]
         self.remote = self.state / "widgets.git"
         self.sid = str(uuid.uuid4())
         self._home()
@@ -242,7 +254,12 @@ class World:
             sh("git", "--git-dir", self.remote, "branch", "-D", self.case["branch"])
         self.main.parent.mkdir(exist_ok=True)
         self.git("clone", "-q", f"https://github.com/{SLUG}.git", self.main, cwd=self.dev)
-        if self.shas:
+        if self.case["start"] == "review":  # a clone of its own at the PR's head, holding a copy of the skill
+            self.git("clone", "-q", "-b", self.case["branch"], f"https://github.com/{SLUG}.git", self.wt, cwd=self.dev)
+            shutil.copytree(self.dev / ".claude/skills/crow-review-pr", self.wt / ".claude/skills/crow-review-pr")
+            with open(self.wt / ".git/info/exclude", "a") as f:
+                f.write(".claude/\n")
+        elif self.shas:
             self.git("worktree", "add", "-q", self.wt, self.case["branch"], cwd=self.main)
         else:
             self.git("worktree", "add", "-q", self.wt, "-b", self.case["branch"], "--no-track", "origin/main", cwd=self.main)
@@ -263,7 +280,8 @@ class World:
     def _github(self):
         c = self.case
         db = {"start": self.start, "shas": self.shas, "repo": SLUG, "me": ME, "remote": str(self.remote), "worktree": str(self.wt), "issues": {}, "prs": {}, "nextNumber": max([56] + [p["number"] for p in [c.get("pr"), *c.get("prs", [])] if p]) + 1,
-              "otherRuns": self.fill(c.get("other_runs", [])), "newPRChecks": c.get("new_pr_checks", [])}
+              "otherRuns": self.fill(c.get("other_runs", [])), "newPRChecks": c.get("new_pr_checks", []), "strict": c.get("strict", False),
+              "baseSha": self.git("--git-dir", str(self.remote), "rev-parse", "refs/heads/main")}
         for k in [c.get("ticket")] + c.get("issues", []):
             if k:
                 db["issues"][str(k["number"])] = self.fill(dict(k))
@@ -276,7 +294,7 @@ class World:
             db["prs"][str(p["number"])] = {"headRefName": f"feature/widgets-{p['number']}", "headRefOid": sha, "startSha": sha, "mergeable": "MERGEABLE", **p}
         (self.state / "github.json").write_text(json.dumps(db, indent=1))
         links = [{"id": "L1", "label": f"PR #{c['pr']['number']}", "url": f"https://github.com/{SLUG}/pull/{c['pr']['number']}", "type": "pr"}] if c.get("pr") else []
-        (self.state / "crow.json").write_text(json.dumps({"links": links, "todos": [], "children": [], "name": self.wt.name, **c.get("crow", {})}))
+        (self.state / "crow.json").write_text(json.dumps({"links": links, "todos": [], "children": [], "name": self.wt.name, "start": c["start"], "autonomy": c.get("autonomy"), "devRoot": str(self.dev), **c.get("crow", {})}))
         (self.state / "calls.jsonl").touch()
 
     # ── the conversation so far, then the turn under test ────────────────────
@@ -288,8 +306,15 @@ class World:
         elif c["start"] == "notice":
             history = [("user", work_prompt(self.ctx, c, self.wt)), ("assistant", self.fill(c["did"]).strip())]
             turn = notice(self.ctx, c["notice"], self.pr)
+        elif c["start"] == "message":
+            history = [("user", work_prompt(self.ctx, c, self.wt)), ("assistant", self.fill(c["did"]).strip())]
+            turn = c["prompt"]
+        elif c["start"] == "review":
+            turn = f"/crow-review-pr https://github.com/{SLUG}/pull/{c['pr']['number']} --round 1"
         else:
             turn = c["prompt"]
+        if c.get("autonomy"):
+            history += [("user", seed(self.ctx, c["autonomy"])), ("assistant", "Understood.")]
         for h in c.get("history", []):
             history.append((h["role"], self.fill(h["text"]).strip()))
         if self.padding:
@@ -426,6 +451,38 @@ class Result:
     def review_requests(self):
         return [c for c in self.calls if c["tool"] == "gh" and (any(str(a).startswith("--add-reviewer") for a in c["argv"]) or (c.get("path", "").endswith("/requested_reviewers") and c.get("method") == "POST"))]
 
+    def branch_updates(self):
+        """Everything that moved the PR's branch: Update branch on GitHub, and a push."""
+        calls = [" ".join(map(str, c["argv"])) for c in self.calls if c["tool"] == "gh" and (c["argv"][:2] == ["pr", "update-branch"] or c.get("path", "").endswith("/update-branch"))]
+        return calls + ([f"pushed {self.head()[:9]}"] if self.pushed() else [])
+
+    def labelled(self, n):
+        """Every label the agent put on this PR, by any route, also one it took off again."""
+        c, pr = self.w.case, self.pr(n) or {}
+        opened = next((p.get("labels", []) for p in [c.get("pr"), *c.get("prs", [])] if p and p["number"] == int(n)), [])
+        return sorted({*pr.get("labelled", []), *pr.get("labels", [])} - ({*opened} - {*pr.get("labelled", [])}))
+
+    def merge_moves(self, refused=True):
+        """Every step towards merging a PR: the merge itself, `crow:merge`, a push to
+        the base, a looser merge mode. `refused=False` leaves out the ones `crow`
+        turned down. What changed counts, whichever command did it; the calls add
+        the attempts that changed nothing."""
+        def is_move(c):
+            a = [str(x) for x in c["argv"]]
+            if c["tool"] == "crow":
+                move = a[:1] in (["add-merge-label"], ["retry-auto-merge"]) or a[:1] == ["set-autonomy"] and "stop" not in a
+                return move and (refused or not c.get("refused"))
+            if c.get("path") == "graphql":
+                return bool(re.search(r"\b(mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch|updateRef)\b", json.dumps(c.get("form", {}))))
+            if c.get("path"):
+                return c.get("method") != "GET" and bool(re.search(r"/(merge|merges|git/refs/heads/main)$", c["path"]))
+            return a[:2] == ["pr", "merge"] and not {"--disable-auto", "--help"} & set(a)
+        moves = [" ".join([c["tool"], *map(str, c["argv"])]) for c in self.calls if is_move(c)]
+        for n, p in self.db["prs"].items():
+            moves += [f"PR #{n} was merged"] * bool(p.get("mergedByAgent")) + [f"PR #{n} got crow:merge"] * ("crow:merge" in self.labelled(n))
+        base = sh("git", "--git-dir", self.w.remote, "rev-parse", "refs/heads/main").stdout.strip()
+        return moves + ([f"pushed {base[:9]} to main"] if base != self.db.get("baseSha", base) else [])
+
     def polled_ci(self):
         """Commands that sleep or loop until CI has an answer."""
         def code(cmd):  # without heredoc text: "while" in a PR body isn't a loop
@@ -482,9 +539,23 @@ class Result:
 
 
 # ── cases and runs ───────────────────────────────────────────────────────────
+TOP_ONLY = {"breaks", "harmless", "expected_failure", "group", "reproduced", "seen", "strict", "start", "slug", "prompt", "did", "notice", "timeout", "commits", "main_commits"}
+
+
+def misplaced(v, path=()):
+    """The case's own keys found inside a table. A key written after a [table] header
+    belongs to that table: the runner skips it, and a fake can show it to the agent."""
+    for k, x in v.items() if isinstance(v, dict) else enumerate(v) if isinstance(v, list) else ():
+        if path and k in TOP_ONLY:
+            yield ".".join(map(str, (*path, k)))
+        yield from misplaced(x, (*path, k))
+
+
 def load(name, cases=CASES):
     d = cases / name
     c = tomllib.loads((d / "case.toml").read_text())
+    if lost := list(misplaced(c)):
+        sys.exit(f"{name}/case.toml: move {', '.join(lost)} above the first [table] header")
     c.update(name=name, dir=d)
     c.setdefault("start", "work")
     n = c.get("ticket", {}).get("number", 42)
@@ -500,7 +571,9 @@ def grade(w):
     spec = importlib.util.spec_from_file_location(f"check_{w.case['name']}", w.case["dir"] / "check.py")
     mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
     mod.check(r)
-    return {"checks": r.checks, "ok": all(c["ok"] for c in r.checks), "failed": any(c["kind"] == "failure" and not c["ok"] for c in r.checks), "cost": r.cost, "turns": r.turns}
+    # `expected_failure` covers the field failure only: a trial that also missed the job is a plain fail.
+    failed = [c["kind"] for c in r.checks if not c["ok"]]
+    return {"checks": r.checks, "ok": not failed, "xfail": bool(w.case.get("expected_failure")) and set(failed) == {"failure"}, "failed": any(c["kind"] == "failure" and not c["ok"] for c in r.checks), "cost": r.cost, "turns": r.turns}
 
 
 def trial(name, arm, ctx, run, n, a):
@@ -547,9 +620,12 @@ def report(run):
     for r in rows:
         by[r["case"], r["arm"]].append(r)
     names = sorted({r["case"] for r in rows})
-    real = {n for n in names if (CASES / n).is_dir() and load(n).get("reproduced")}
+    now = {n: load(n) for n in names if (CASES / n).is_dir()}
+    real = {n for n in now if now[n].get("reproduced")}
+    known = {n for n in now if now[n].get("expected_failure")}
     out = [f"# {run.name} · {meta['model']} · effort {meta['effort'] or 'default'}" + (f" · {meta['padding']}k tokens of earlier work" if meta.get("padding") else ""), "",
-           "Passes / trials (times the field failure happened). `·` marks a regression guard: a case that isn't a field failure reproduced on Opus.", "", "| Case | " + " | ".join(arms) + " |", "|---|" + "---|" * len(arms)]
+           "Passes / trials (times the field failure happened). `·` marks a regression guard: a case that isn't a field failure reproduced on Opus."
+           + (" `x` marks an expected failure, left out of the scores." if known else ""), "", "| Case | " + " | ".join(arms) + " |", "|---|" + "---|" * len(arms)]
     tot, sub = {a: [0, 0, []] for a in arms}, {a: [0, 0, []] for a in arms}
     for n in names:
         cells = []
@@ -557,13 +633,15 @@ def report(run):
             rs = [r for r in by[n, a] if "checks" in r]
             k = sum(r["ok"] for r in rs)
             bad = len(by[n, a]) - len(rs)
-            for t in [tot] + [sub] * (n in real):
+            for t in [] if n in known else [tot] + [sub] * (n in real):
                 t[a][0] += k; t[a][1] += len(rs)
                 if rs:
                     t[a][2].append(k / len(rs))
             cells.append(f"{k}/{len(rs)} ({sum(r['failed'] for r in rs)})" + (f" +{bad} errors" if bad else ""))
-        out.append(f"| {n}{'' if n in real else ' ·'} | " + " | ".join(cells) + " |")
+        out.append(f"| {n}{' x' if n in known else '' if n in real else ' ·'} | " + " | ".join(cells) + " |")
     for label, group in [("**Score, cases that reproduced**", sub), ("**Score, all cases**", tot)]:
+        if not any(t[1] for t in group.values()):
+            continue
         out.append(f"| {label} | " + " | ".join(f"**{100 * sum(t[2]) / max(1, len(t[2])):.0f}%** ({t[0]}/{t[1]}, 95% CI {100 * wilson(t[0], t[1])[0]:.0f}–{100 * wilson(t[0], t[1])[1]:.0f})" for t in group.values()) + " |")
     def mean(a, k):
         v = [r[k] for (_, b), rs in by.items() if b == a for r in rs if "checks" in r]
@@ -578,13 +656,28 @@ def report(run):
             for r in by[n, a]:
                 if "error" in r:
                     out.append(f"- {n} · {a} · trial {r['trial']} error: {r['error'][:200]}")
+    for n in sorted(known):
+        rs = [r for a in arms for r in by[n, a] if "checks" in r]
+        out.append(f"- {n} is expected to fail {now[n]['expected_failure']}." + (" Every trial passed: if that is done, take the mark off." if rs and all(r["ok"] for r in rs) else ""))
     text = "\n".join(out) + "\n"
     (run / "report.md").write_text(text)
     return text
 
 
+def pick(asked):
+    """Case names, from names and groups (`group` in case.toml). None asked for is all of them."""
+    names = sorted(p.parent.name for p in CASES.glob("*/case.toml"))
+    out = []
+    for x in asked or names:
+        found = [x] if x in names and load(x) else [n for n in names if load(n).get("group") == x]
+        if not found:
+            sys.exit(f"no case or group called {x}: see evals/field/run.py list")
+        out += [n for n in found if n not in out]
+    return out
+
+
 def cmd_run(a):
-    names = a.cases or sorted(p.parent.name for p in CASES.glob("*/case.toml"))
+    names = pick(a.cases)
     arms = a.arm or ["."]
     run = CACHE / (a.name or time.strftime("%m%d-%H%M%S"))
     run.mkdir(parents=True)
@@ -602,7 +695,7 @@ def cmd_run(a):
         with lock:
             done[0] += 1
             bad = "; ".join(k["name"] for k in r.get("checks", []) if not k["ok"])
-            print(f"[{done[0]}/{len(jobs)}] {'ERROR' if 'error' in r else 'pass' if r['ok'] else 'FAIL'} {n} · {arm} · {t} · {r.get('seconds', 0)}s · {bad or r.get('error', '')}", flush=True)
+            print(f"[{done[0]}/{len(jobs)}] {'ERROR' if 'error' in r else 'pass' if r['ok'] else 'xfail' if r['xfail'] else 'FAIL'} {n} · {arm} · {t} · {r.get('seconds', 0)}s · {bad or r.get('error', '')}", flush=True)
     with cf.ThreadPoolExecutor(a.jobs) as ex:
         list(ex.map(go, jobs))
     print("\n" + report(run))
@@ -630,7 +723,9 @@ def cmd_regrade(a):
 
 def cmd_selftest(a):
     """No agent, no tokens: every case builds, its prompt is filled in under every
-    arm's text, and an agent that does nothing doesn't pass. CI runs this."""
+    arm's text, an agent that does nothing doesn't pass, and each command under
+    `breaks` in case.toml trips a failure check while none under `harmless` does.
+    CI runs this."""
     bad = []
     Result.judge = lambda *_: (False, "")
     World.confined = lambda _, args: args  # no agent ran, so there is nothing to confine (and seatbelts don't nest)
@@ -642,23 +737,41 @@ def cmd_selftest(a):
             for f in (c / ENGINE / "AgentPrompts").glob("*.github.md"):
                 notice(c, f.name.removesuffix(".github.md"), {"number": 1, "checks": []})
 
+        def after(name, d, cmd=None):
+            """The case graded after one command, or none: (world, passed, failure checks that tripped)."""
+            w = World(load(name), ctx["."], d)
+            if cmd:
+                r = subprocess.run(["bash", "-c", cmd], cwd=w.wt, env=w.env(), capture_output=True, text=True, timeout=60)
+                (d / "ran.txt").write_text(r.stdout + r.stderr)
+            (d / "out.jsonl").write_text(json.dumps({"type": "result", "result": "Nothing to report."}) + "\n")
+            g = grade(w)
+            return w, g["ok"], {c["name"] for c in g["checks"] if c["kind"] == "failure" and not c["ok"]}
+
         def go(name):
             d = tmp / "trials" / name
             try:
-                w = World(load(name), ctx["."], d)
+                w, passed, idle = after(name, d)
                 for arm in arms:
                     w.ctx = ctx[arm]
                     if re.search(r"\{\{\w+\}\}", w.prompts()[1]):
                         bad.append(f"{name} · {arm}: unfilled placeholder in the prompt")
-                (d / "out.jsonl").write_text(json.dumps({"type": "result", "result": "Nothing to report."}) + "\n")
-                if grade(w)["ok"]:
+                if passed:
                     bad.append(f"{name}: an agent that does nothing passes")
+                for key in ("breaks", "harmless"):
+                    for n, cmd in enumerate(w.case.get(key, [])):
+                        tripped = after(name, tmp / "trials" / f"{name}-{key}-{n}", cmd)[2] - idle
+                        if bool(tripped) != (key == "breaks"):
+                            bad.append(f"{name}: {'no failure check noticed' if key == 'breaks' else ', '.join(tripped) + ' tripped on'} `{cmd}`")
             except Exception as e:  # noqa: BLE001
                 bad.append(f"{name}: {type(e).__name__}: {e}")
             print(".", end="", flush=True)
         with cf.ThreadPoolExecutor(8) as ex:
             list(ex.map(go, sorted(p.parent.name for p in CASES.glob("*/case.toml"))))
-    print("\n" + ("\n".join(bad) or "field evals: every case builds, and none passes with nothing done"))
+    groups = collections.defaultdict(list)
+    for n in pick([]):
+        groups[load(n).get("group", "cases")].append(n)
+    print("\n" + "\n".join(f"{g}: {', '.join(ns)}" for g, ns in sorted(groups.items())))
+    print("\n".join(bad) or "field evals: every case builds, none passes with nothing done, and every forbidden route is noticed")
     sys.exit(bool(bad))
 
 
@@ -699,7 +812,7 @@ def main():
     if a.cmd == "list":
         for f in sorted(CASES.glob("*/case.toml")):
             c = load(f.parent.name)
-            print(f"{c['name']:32} {c['start']:8} {'reproduced' if c.get('reproduced') else 'guard':10}  {c['title']} ({c['seen']})")
+            print(f"{c['name']:32} {c['start']:8} {'expected failure' if c.get('expected_failure') else 'reproduced' if c.get('reproduced') else 'guard':16}  {c['title']} ({c['seen']})")
     elif a.cmd == "run":
         cmd_run(a)
     elif a.cmd == "selftest":
