@@ -153,9 +153,38 @@ cmd_plan() {
 # shellcheck disable=SC2016  # GraphQL variables, not shell expansion
 PR_FRAGMENT='fragment P on PullRequest { number url state mergedAt isDraft author { login } labels(first: 30) { nodes { name } } reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } } latestReviews(first: 20) { nodes { state author { login } } } latestOpinionatedReviews(first: 20) { nodes { state author { login } } } }'
 # shellcheck disable=SC2016
-ISSUE_QUERY='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { state stateReason closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { ...P } } } } } '"$PR_FRAGMENT"
+ISSUE_QUERY='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { state stateReason closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { ...P } } timelineItems(last: 100, itemTypes: [CROSS_REFERENCED_EVENT]) { nodes { ... on CrossReferencedEvent { source { ... on PullRequest { ...P body repository { nameWithOwner } closingIssuesReferences(first: 1) { totalCount } } } } } } } } } '"$PR_FRAGMENT"
 # shellcheck disable=SC2016
 PR_QUERY='query($url: URI!) { resource(url: $url) { ... on PullRequest { ...P } } } '"$PR_FRAGMENT"
+
+# The PRs of one issue: those that close it, plus those whose body says
+# `Part of #N` on a line of its own (the ticket has work left after the merge, so
+# it stays open). GitHub keeps no link for the second kind, only the mention, and
+# the Crow session that knows the PR can be deleted. Anyone can mention an issue
+# from their own repo, so only a PR under the ticket's owner counts. An epic's
+# children say `Part of #EPIC` too, so a PR that closes some other ticket doesn't
+# count, and neither does any mention of an external ticket, whose PRs don't
+# follow this contract.
+# shellcheck disable=SC2016  # jq program: the $names are jq variables
+ISSUE_PRS_JQ='
+($repo | ascii_downcase) as $repo
+| def part_of($pr_repo):
+    [ split("\n")[]
+      | capture("^\\s*([-*]\\s+)?part of:?\\s+(?<ref>\\S+)"; "i").ref
+      | ascii_downcase | sub("[.,;:)]+$"; "") | sub("^https://github\\.com/"; "") | sub("/issues/"; "#")
+      | if startswith("#") then $pr_repo + . else . end
+    ] | any(. == "\($repo)#\($number)");
+  .data.repository.issue
+| [.closedByPullRequestsReferences.nodes[]?]
+  + [ .timelineItems.nodes[]?.source
+      | select(($external | not) and .number != null and .repository != null)
+      | select((.closingIssuesReferences.totalCount // 0) == 0)
+      | (.repository.nameWithOwner | ascii_downcase) as $pr_repo
+      | select(($pr_repo | split("/")[0]) == ($repo | split("/")[0]))
+      | select((.body // "") | part_of($pr_repo))
+      | del(.body, .repository, .closingIssuesReferences) ]
+| unique_by(.url)
+'
 
 GITHUB_ISSUE_RE='^https://github\.com/([^/]+)/([^/]+)/issues/([0-9]+)'
 
@@ -173,14 +202,16 @@ collect_ticket() { # collect_ticket <ticket-json> <sessions-json>
         -F owner="${BASH_REMATCH[1]}" -F name="${BASH_REMATCH[2]}" -F number="${BASH_REMATCH[3]}" 2>&1) \
        && jq_true '.data.repository.issue != null' <<< "$resp"; then
       issue=$(jq -c '.data.repository.issue | {state, stateReason}' <<< "$resp")
-      prs=$(jq -c '[.data.repository.issue.closedByPullRequestsReferences.nodes[]?]' <<< "$resp")
+      prs=$(jq -c --arg repo "${BASH_REMATCH[1]}/${BASH_REMATCH[2]}" --arg number "${BASH_REMATCH[3]}" \
+          --argjson external "$(jq '.external // false' <<< "$ticket")" "$ISSUE_PRS_JQ" <<< "$resp") \
+        || { prs='[]'; error="could not read the issue's PRs"; }
     else
       error="GitHub issue query failed: $(head -c 300 <<< "$resp")"
     fi
   fi
 
   # The coder registers its PR with `crow add-link --type pr` — that link is
-  # the fallback when the PR body lacks `Closes #N` (and the only source for a
+  # the fallback when the PR body has neither `Closes #N` nor `Part of #N` (and the only source for a
   # Jira ticket whose code lands on GitHub). Read it from *every* work session
   # on the ticket: a re-launched ticket has an old session and a new one, and a
   # PR registered on either must count toward the gate and toward drift.

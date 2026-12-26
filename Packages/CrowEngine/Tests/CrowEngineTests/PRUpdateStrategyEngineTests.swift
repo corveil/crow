@@ -283,10 +283,15 @@ struct PRUpdateStrategyEngineTests {
         #expect(github.hasPrefix("Crow detected merge conflicts on PR #1544 (\(Self.prURL)). "))
         #expect(github.contains("With no reviews on the PR, rebase (`git rebase origin/<base>`)."))
         #expect(github.contains("Once anyone has reviewed it, merge instead (`git merge origin/<base>`)"))
-        #expect(gitlab.contains("rebase (`git rebase origin/<target>`, or `glab mr rebase`)."))
+        #expect(gitlab.contains("rebase (`git rebase origin/<target>`)."))
         #expect(gitlab.contains("Once anyone has reviewed it, merge instead (`git merge origin/<target>`)"))
         for prompt in [github, gitlab] {
             #expect(prompt.contains("Push normally after a merge; after a rebase, force-push with `--force-with-lease`."))
+            // Crow's rebase can conflict where the host's test merge doesn't, so
+            // the host's word alone must not end the turn (#1967 review).
+            #expect(prompt.contains("git checkout --detach && git rebase origin/"))
+            #expect(prompt.contains("Only if that rebase ran clean and "))
+            #expect(!prompt.contains("no longer conflicts, report that and stop"))
             #expect(prompt.filter { $0 == "\n" }.count == 1)
         }
     }

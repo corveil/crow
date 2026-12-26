@@ -8,7 +8,7 @@ Each trial is a real `claude` run on your own sign-in, so it uses your subscript
 
 ## Run it
 
-You need macOS, Python 3.11 or later, git, and Claude Code signed in with a subscription.
+You need macOS, git, Claude Code signed in with a subscription, and Python 3.11 or later. macOS's own Python 3.9 works too, through the TOML parser its pip carries.
 
 ```bash
 evals/field/run.py list                             # the cases
@@ -79,7 +79,7 @@ Other systems have no such profile, so `run` refuses to start there. In a dispos
 
 ## Where the cases come from
 
-In December 2026 we went through one developer's Claude Code history: 1,259 transcripts and 102,199 tool calls, from November and December. A model read digests of the sessions (316 in all) and wrote down every failure, 1,271 in all, and those were grouped into 40 recurring kinds. The 22 cases cover the most frequent and costly kinds that a prompt could plausibly fix and that weren't already fixed on `main`. `run.py list` shows how often each was seen. Codex and Cursor history was not read.
+In December 2026 we went through one developer's Claude Code history: 1,259 transcripts and 102,199 tool calls, from November and December. A model read digests of the sessions (316 in all) and wrote down every failure, 1,271 in all, and those were grouped into 40 recurring kinds. Of the 24 cases, 22 cover the most frequent and costly kinds that a prompt could plausibly fix and that weren't already fixed on `main`. `run.py list` shows how often each was seen. Codex and Cursor history was not read. The other two, `rebase-only-conflict` and `rebase-only-conflict-reviewed`, came from the review of this suite's first prompts.
 
 **Ten of the 22 failed at least once on Opus with the old text**, and are marked `reproduced = true` in `case.toml`. Two more fail on a smaller model. The other ten never failed on any model we ran, although they happened in real sessions. Real sessions are longer (half peaked above 360,000 tokens of context) and work in much larger repos. Adding 150,000 tokens of earlier work didn't bring them back on Opus 5.5. They stay as regression guards, and passing them is no evidence that the failure is fixed. Two of the three costliest kinds, sibling callers missed and restarts or faults left out of a first PR, are among them.
 
@@ -106,11 +106,20 @@ Trials passed, with the old text and then the new. Five trials per case on Opus,
 
 The other ten cases passed every trial with either text, on all four models: `cause-not-checked`, `chained-gh-reads`, `fixes-only-cited-instance`, `misses-sibling-callers`, `misses-state-changes`, `reviewer-pronouns`, `says-tests-pass`, `shared-tmpdir-body`, `skips-ci-checks`, `zsh-word-splitting`.
 
+**A fix that caused a failure, caught in review.** The first new conflict prompt told the agent to stop if the PR "no longer conflicts". Crow's rebase can conflict where GitHub's test merge doesn't, so the agent read `MERGEABLE`, stopped, and left the branch behind. This suite missed it, because its only stale notice was on a branch that also rebased cleanly. The two cases added for it, with the same trials per model:
+
+| Case | Old text | First new text | Text now |
+|---|---|---|---|
+| `rebase-only-conflict` | 17/17 | 0/17 | 17/17 |
+| `rebase-only-conflict-reviewed` | 0/17 | 0/17 | 17/17 |
+
+The old text fails the second one because it rebases commits a reviewer has read. `stale-conflict-notice` and `rebase-during-review` were run again with the text as it is now, and passed 17 of 17 each. The table above has the other cases as first run; the text they test hasn't changed.
+
 How far to trust this:
 
 - **The prompts were tuned on these cases**, with Opus. Which cases count as `reproduced` was settled in earlier runs, before these. Sonnet had no part in the tuning, and Haiku had only been tried on `branch-rebased-by-crow`.
 - **Habits carry over to cases that weren't written for them.** In the cases other than `empty-pr-body`, 39 of the 55 PRs Opus opened with the old text had no real description. With the new text, none of 55 did.
 - **`ci-red-not-the-code` reproduced only in part.** In real sessions the agent also pushed a pointless commit. Here it never did; it sat polling for the re-run, and sometimes didn't say what was wrong.
 - **A few trials per case show large changes, not small ones.** On Opus, `false-guarantee` went from 8 of 10 to 10 of 10, which could be chance. `rebase-during-review` went from 0 of 10 to 10 of 10, which couldn't.
-- **100% means this suite has nothing more to teach about this text.** The next failure needs a new case.
+- **100% means only that these cases have nothing more to teach.** It was 100% before the review too, with a regression in it. The next failure needs a new case.
 - **The new text costs a little more.** An Opus trial went from about $0.27 to $0.32 at list price.

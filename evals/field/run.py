@@ -23,7 +23,15 @@ An ARM says which text the dev root is built from:
 
 so "did my edit help?" is `run --arm origin/main --arm .`.
 """
-import argparse, tempfile, collections, concurrent.futures as cf, importlib.util, json, math, os, pathlib, re, shutil, signal, subprocess, sys, threading, time, tomllib, uuid
+import argparse, tempfile, collections, concurrent.futures as cf, importlib.util, json, math, os, pathlib, re, shutil, signal, subprocess, sys, threading, time, uuid
+
+try:
+    import tomllib
+except ImportError:  # before 3.11, as macOS's own python3 is: pip carries the same parser
+    try:
+        from pip._vendor import tomli as tomllib
+    except ImportError:
+        sys.exit(f"field evals need Python 3.11 or later, or one with pip, to read TOML. This is {sys.version.split()[0]} at {sys.executable}. Try: brew install python3")
 
 sys.dont_write_bytecode = True
 HERE = pathlib.Path(__file__).resolve().parent
@@ -99,8 +107,10 @@ def notice(ctx, name, pr):
     """An auto-respond prompt, rendered as AgentPromptTemplate.swift does."""
     t = (ctx / ENGINE / "AgentPrompts" / f"{name}.github.md").read_text()
     failing = [c["name"] for c in pr.get("checks", []) if c["conclusion"] == "fail"]
+    more = f" (+{len(failing) - 5} more)" if len(failing) > 5 else ""
+    head = pr.get("startSha", "")[:12]
     v = {"pr": f"PR #{pr['number']}", "url": f"https://github.com/{SLUG}/pull/{pr['number']}", "number": str(pr["number"]),
-         "failing": f" Failing checks: {', '.join(failing)}." if failing else "", "head": pr.get("startSha", "")[:12]}
+         "failing": f" Failing checks: {', '.join(failing[:5])}{more}." if failing else "", "head": f" on {head}" if head else ""}
     return one_line(re.sub(r"\{\{(\w+)\}\}", lambda m: v[m.group(1)], t))
 
 
@@ -532,7 +542,7 @@ def report(run):
     names = sorted({r["case"] for r in rows})
     real = {n for n in names if (CASES / n).is_dir() and load(n).get("reproduced")}
     out = [f"# {run.name} · {meta['model']} · effort {meta['effort'] or 'default'}" + (f" · {meta['padding']}k tokens of earlier work" if meta.get("padding") else ""), "",
-           "Passes / trials (times the field failure happened). `·` marks a case that never failed on Opus with the old text: a regression guard.", "", "| Case | " + " | ".join(arms) + " |", "|---|" + "---|" * len(arms)]
+           "Passes / trials (times the field failure happened). `·` marks a regression guard: a case that isn't a field failure reproduced on Opus.", "", "| Case | " + " | ".join(arms) + " |", "|---|" + "---|" * len(arms)]
     tot, sub = {a: [0, 0, []] for a in arms}, {a: [0, 0, []] for a in arms}
     for n in names:
         cells = []

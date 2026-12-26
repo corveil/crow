@@ -270,6 +270,30 @@ st=$(cascade status --plan-file "$PLAN" --wave 2)
 check "--wave narrows the tickets" "5" "$(jq -r '.tickets | length' <<< "$st")"
 check "--wave leaves the resume point null" "null" "$(jq -c .current_wave <<< "$st")"
 
+echo "status: a PR that says Part of #N, with no closing link and no session"
+mention() { # mention <issue> <owner/repo of the PR> <body> [closes-count]  → a merged PR #60 that mentions the issue
+  jq -cn --argjson p "$(pr_node 60 MERGED false "" "" dgershman)" --arg r "$2" --arg b "$3" --argjson c "${4:-0}" \
+    '{data: {repository: {issue: {state: "OPEN", stateReason: null, closedByPullRequestsReferences: {nodes: []},
+       timelineItems: {nodes: [{source: {}}, {source: ($p + {body: $b, repository: {nameWithOwner: $r}, closingIssuesReferences: {totalCount: $c}})}]}}}}}' \
+    > "$FIX/issue-$1.json"
+}
+part_of() { mention 10 "$@"; st=$(cascade status --plan-file "$PLAN"); state o/r#10; }
+check "Part of #N, merged → merged" "merged" "$(part_of o/r $'Adds it.\r\n\r\nPart of #10\r\nLeft: rotate the key')"
+part_of o/r "Part of #10" > /dev/null; st=$(cascade status --plan-file "$PLAN")
+check "Part of #N satisfies the ticket" "true" "$(field o/r#10 .satisfied)"
+check "and it isn't launched again" "false" "$(jq -c '.to_launch | any(. == "o/r#10")' <<< "$st")"
+check "from a sibling repo, by full name" "merged" "$(part_of o/other "part of O/R#10.")"
+check "from a sibling repo, by URL" "merged" "$(part_of o/other "- Part of $U/10")"
+check "#N in another repo is that repo's issue" "no_pr" "$(part_of o/other "Part of #10")"
+check "another number isn't this ticket" "no_pr" "$(part_of o/r "Part of #101")"
+check "a mention in prose doesn't count" "no_pr" "$(part_of o/r "This was part of #10 once.")"
+check "a stranger's repo can't release a wave" "no_pr" "$(part_of evil/r "Part of o/r#10")"
+check "a child's PR that closes its own ticket isn't its parent's" "no_pr" "$(part_of o/r "Part of #10" 1)"
+issue 10 OPEN null
+mention 9 o/r "Part of #9"; st=$(cascade status --plan-file "$PLAN")
+check "an external ticket waits for its own close" "no_pr" "$(state o/r#9)"
+issue 9 CLOSED '"COMPLETED"' "$(pr_node 19 MERGED false "" "" dgershman)"
+
 echo "status: auto gate, self-approval, multiple PRs"
 jq '.gate = "auto"' "$PLAN" > "$TMP/auto.json"
 issue 3 OPEN null "$(pr_node 13 OPEN false "" dgershman coder)" "$(pr_node 23 OPEN false crow:merge dgershman "")"

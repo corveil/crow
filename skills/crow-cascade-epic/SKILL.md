@@ -19,7 +19,7 @@ Turns **one epic** into a **dependency-gated cascade** of Crow work sessions:
 1. Read the epic and its sub-tickets, and build the dependency DAG.
 2. Layer the DAG into **waves** (wave 1 = no dependencies; wave k+1 = everything whose dependencies sit in waves ≤ k).
 3. Start one Crow work session per ticket of the current wave — **sequentially**, through `/crow-workspace`'s `setup.sh`.
-4. Seed every coder with the **cascade contract**: one PR scoped to its ticket, `Closes #N`, a human reviewer requested, no self-approval, and the gate's label rule.
+4. Seed every coder with the **cascade contract**: one PR scoped to its ticket, `Closes #N` (or `Part of #N`, below), a human reviewer requested, no self-approval, and the gate's label rule.
 5. Arm a **wave watcher** that returns when every PR in the wave has **merged**, then launch the next wave.
 
 This skill is an **orchestrator** on top of `/crow-workspace`. It never creates worktrees, sessions, or terminals itself: every ticket goes through `${CLAUDE_SKILL_DIR}/../crow-workspace/setup.sh`, and every naming, ticket pre-fetch, custom-instructions, and prompt rule in `/crow-workspace` still applies. Read that skill for anything this one says "per `/crow-workspace`".
@@ -58,7 +58,7 @@ Re-running `/crow-cascade-epic <epic-url>` on an epic already in flight **resume
 
 These rules are the reason the skill exists. They go into every coder prompt and every ticket comment, and the watcher reports any PR that breaks them.
 
-- **One PR per ticket.** Scoped to that ticket only, `Closes #N` in the body, base = the repo's default branch.
+- **One PR per ticket.** Scoped to that ticket only, `Closes #N` in the body (`Part of #N`, on its own line, when the ticket has work left after the merge), base = the repo's default branch.
 - **No self-review.** Nobody approves or merges their own PR — not the coder, not this Manager. A human employee reviews: `--reviewer`, default **`dgershman`** (Danny Gershman).
 - **The gate is a merge.** A wave is released only when every ticket in it is satisfied — its PR **merged** (or a human closed the ticket as completed).
 
@@ -200,7 +200,7 @@ bash ${CLAUDE_SKILL_DIR}/cascade.sh status --plan-file {devRoot}/.claude/cascade
 
 | `state` | Meaning | Satisfies the gate? |
 |---|---|---|
-| `merged` | A PR that closes the ticket, or one registered on any of the ticket's work sessions, merged. A second PR still open is reported as drift. | yes |
+| `merged` | The ticket's PR merged: one that closes it, one registered on any of its work sessions, or one that says `Part of #N` on its own line and closes no other ticket (this last one not for an external ticket). A second PR still open is reported as drift. | yes |
 | `closed` | A human closed the ticket as completed, and no PR is still open | yes |
 | `in_review` / `draft` | An open PR | no |
 | `pr_closed` | Only closed-unmerged PRs. The ticket returns to `to_launch` only once it has **no** work session left — a leftover session, even a completed one, holds it (see **Idempotency and resume**). To restart it, reopen that session, or delete it and re-run. | no |
@@ -356,7 +356,7 @@ Fill the slots:
 
 **`human` gate** — `{gate_rule}`:
 
-> **Do NOT add the `crow:merge` label.** @{reviewer} reviews and merges by hand, and that merge is the gate — `{base_branch}` may be unprotected, so nothing else keeps unreviewed changes off it. Merging closes the ticket and releases the next wave.
+> **Do NOT add the `crow:merge` label.** @{reviewer} reviews and merges by hand, and that merge is the gate — `{base_branch}` may be unprotected, so nothing else keeps unreviewed changes off it. Merging releases the next wave.
 
 and `{gate_step}`:
 
@@ -411,11 +411,11 @@ If that prints `0`, write the body to `{devRoot}/.claude/cascades/comment-{owner
 🔗 **Merge-gated cascade — part of epic {epic_ref}** (wave {wave} of {wave_count})
 
 When this ticket's work is complete:
-1. Open a PR with `Closes #{number}` in the body, scoped to **this ticket only**, base branch `{base_branch}`.
+1. Open a PR with `Closes #{number}` in the body (or `Part of #{number}` on its own line, if the ticket has work left after the merge), scoped to **this ticket only**, base branch `{base_branch}`.
 2. Request **@{reviewer}** as reviewer: `gh pr edit --add-reviewer {reviewer}`.
 3. {comment_gate_line}
 
-Merging this PR closes the ticket and releases the next wave of the cascade.
+Merging this PR releases the next wave of the cascade.
 ~~~
 
 `{comment_gate_line}` for the **`human`** gate:
