@@ -3896,12 +3896,12 @@ Create an additional Manager session, named with the lowest unused `Manager N` (
 crow create-manager
 crow create-manager --agent cursor
 crow create-manager --workspace Corveil
-crow create-manager --workspace Corveil --name "review crow-1078" --prompt-file "$TMPDIR/brief.md"
+crow create-manager --workspace Corveil --name "review crow-1078" --prompt-file "$TMPDIR/brief-$CROW_SESSION_ID.md"
 crow create-manager --workspace Corveil --name "triage" --prompt "Run /crow-triage on the backlog"
 cat brief.md | crow create-manager --workspace Corveil --prompt-file -
 crow create-manager --workspace Corveil --runtime sdk --prompt "Run /crow-triage on the backlog"
 crow create-manager --workspace Corveil --host auto --prompt "Run /crow-triage on the backlog"
-crow create-manager --workspace Corveil --host "Mac mini" --prompt-file "$TMPDIR/brief.md"
+crow create-manager --workspace Corveil --host "Mac mini" --prompt-file "$TMPDIR/brief-$CROW_SESSION_ID.md"
 ```
 
 | Flag            | Required | Description                                                                  |

@@ -407,8 +407,8 @@ crow review line --pr "<pr-url>" [--round N] [--baseline L@R] --approve|--reques
                                                 → {"ok":true,"target":"owner/repo#N","line":"<!-- crow:review-line --> …","changed":true}   (exit 1 when gh can't read or save the PR)
 crow create-manager [--agent claude-code|cursor|codex|opencode] [--workspace NAME] [--name "..."] [--prompt "..." | --prompt-file PATH|-] [--runtime terminal|sdk] [--host this|<machine>|auto]
                                                 → {"session_id":"<uuid>","name":"Manager N","workspace_id":…,"workspace_name":…,"agent_runtime":"terminal|sdk","seeded":bool}
-crow create-manager --workspace Corveil --runtime sdk --prompt-file "$TMPDIR/brief.md"   (an SDK Manager: no terminal, the brief is its first message)
-crow create-manager --workspace Corveil --name "review crow-1078" --prompt-file "$TMPDIR/brief.md"   (hand work to a new Manager in one call)
+crow create-manager --workspace Corveil --runtime sdk --prompt-file "$TMPDIR/brief-$CROW_SESSION_ID.md"   (an SDK Manager: no terminal, the brief is its first message)
+crow create-manager --workspace Corveil --name "review crow-1078" --prompt-file "$TMPDIR/brief-$CROW_SESSION_ID.md"   (hand work to a new Manager in one call)
 crow quick-action --session <uuid> --action fixConflicts|addressChanges|fixChecks|mergePR|reReview
                                                 → {"dispatched":bool,"action":"...","reason":"..."}
 crow quick-action --session <uuid> --action mergePR [--head-sha <sha>] [--via-agent]

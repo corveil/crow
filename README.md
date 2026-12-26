@@ -292,7 +292,7 @@ Backend (GitHub code ⇒ GitHub issues, as before).
 
 ### Auto-Complete
 
-- Sessions automatically move to "Completed" when their linked PR is merged or issue is closed
+- Sessions automatically move to "Completed" when their linked PR is merged or issue is closed. While the ticket is still open, as after a PR that says `Part of #N`, the session stays open too
 - Checked every 60 seconds during the issue polling cycle
 - Requires positive evidence the session was worked, so an unrelated PR merge can't flip an idle session
 

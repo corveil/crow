@@ -117,7 +117,7 @@ The old text fails the second one because it rebases commits a reviewer has read
 
 The second review asked whether an agent re-runs a job that a re-run has already failed on. `ci-red-still-broken` went from 7 of 17 with the old text to 13 of 17 with the first new text (Haiku re-ran it every time), and to 17 of 17 now.
 
-`stale-conflict-notice`, `rebase-during-review` and `ci-red-not-the-code` were run again with the text as it is now, and passed 17 of 17 each. The table above has the other cases as first run; the text they test hasn't changed.
+`stale-conflict-notice`, `rebase-during-review` and `ci-red-not-the-code` were run again with the text as it is now, and passed 17 of 17 each. So were the seven cases that use the changes-requested prompt, after it was told to name the PR-body file for its session: 17 of 17 each. That edit closes a gap in the text; agents already named the file that way in these cases, so they can't show it helps. The table above has every case as first run.
 
 A case is one notice, so none of them shows what Crow does next. That review also found that Crow's next auto-rebase undid the merge the new prompt asks for. The fix is in `GitManager.rebaseOntoBase`, and its test is in `MergeBaseTests`.
 

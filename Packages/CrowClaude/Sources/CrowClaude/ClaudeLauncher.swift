@@ -104,7 +104,10 @@ public actor ClaudeLauncher {
     ) {
         let suffix = hasTicket ? " linked to the ticket" : ""
         // The same body the first prompt asks for (StartWorkPrompt, step 6).
-        let body = "Write its body to a file first: what changed and why, and how you verified it (the commands you ran and what they showed)."
+        // The file is named for the session, as there: a shared name can post
+        // another session's body (CROW-1543).
+        let file = "$TMPDIR/pr-body-$CROW_SESSION_ID.md"
+        let body = "Write its body to `\(file)` first (this session's own file: every session shares `$TMPDIR`): what changed and why, and how you verified it (the commands you ran and what they showed)."
         let closing = ticketNumber.map {
             " End it with `Closes #\($0)` if merging finishes everything the ticket asks for; if something is left for after the merge, with `Part of #\($0)` and what is left."
         } ?? ""
@@ -113,13 +116,13 @@ public actor ClaudeLauncher {
             lines.append("6. Open a pull request\(suffix). \(body)\(closing)")
             lines.append("")
             lines.append("```bash")
-            lines.append("gh pr create --title \"<summary>\" --body-file <file> --base main")
+            lines.append("gh pr create --title \"<summary>\" --body-file \"\(file)\" --base main")
             lines.append("```")
         case .gitlab:
             lines.append("6. Open a merge request\(suffix). \(body)\(closing)")
             lines.append("")
             lines.append("```bash")
-            lines.append("glab mr create --title \"<summary>\" --description \"$(cat <file>)\" --target-branch main")
+            lines.append("glab mr create --title \"<summary>\" --description \"$(cat \"\(file)\")\" --target-branch main")
             lines.append("```")
         case .jira, nil:
             // Task-only code providers shouldn't reach here — a Jira-tasked

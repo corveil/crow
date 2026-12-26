@@ -121,6 +121,7 @@
       ['rebase', 'Rebase and force-push (--force-with-lease)'],
       ['merge', 'Merge the base in, never force-push'],
     ], { help: 'How a behind or conflicting PR is updated, by auto-update and in the prompt that asks the agent to fix conflicts. '
+      + 'With Rebase, the agent merges the base in instead when a conflicting PR already has a review, and auto-update keeps merging that branch. '
       + 'Merge never rewrites history: a PR that is only behind is updated with GitHub\'s Update branch, and conflicts are merged '
       + 'and pushed normally. Use it where a reviewed branch must not be force-pushed. A workspace\'s own setting wins.' }));
     // crow#1811: an old PR goes to /crow-modernize instead of being updated.

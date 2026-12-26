@@ -7,7 +7,7 @@ A comment cites one place, so search for the same defect everywhere else it can 
 If you disagree with a comment, reply with evidence instead of changing the code: cite the code, a test, or the spec or ticket that shows the finding is wrong or does not apply.
 A preference or a restatement of the design is not evidence, and the reviewer judges the reply on its merits.
 If a comment is unclear, reply with a question rather than guessing.
-3) Bring the words up to date. Search the docs, code comments and MR description for what they say about the behaviour you changed, test counts included, and correct them (`glab mr update {{url}} --description "<text>"`).
+3) Bring the words up to date. Search the docs, code comments and MR description for what they say about the behaviour you changed, test counts included, and correct them. Write the new description to this session's own file, `$TMPDIR/pr-body-$CROW_SESSION_ID.md` (every session shares `$TMPDIR`), and post it with `glab mr update {{url}} --description "$(cat "$TMPDIR/pr-body-$CROW_SESSION_ID.md")"`.
 4) Commit, then read again. Run the step 1 command once more before you push, because reviews arrive and MRs merge while you work.
 Address any review you haven't seen in this same round, and stop as in step 1 if the MR has merged.
 5) Push so the MR updates, then re-request review from each reviewer who requested changes by running `glab mr update {{url}} --reviewer <login>` for each one (the reviewer logins are in the review data you already fetched).

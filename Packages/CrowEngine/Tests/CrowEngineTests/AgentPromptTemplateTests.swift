@@ -53,6 +53,19 @@ struct AgentPromptTemplateTests {
         #expect(prompt.filter(\.isNewline).count == 1)
     }
 
+    /// Every session shares `$TMPDIR`, so a prompt that has the agent write a
+    /// body names a file no other session uses (CROW-1543).
+    @Test func aBodyFileIsNamedForTheSession() {
+        let file = "$TMPDIR/pr-body-$CROW_SESSION_ID.md"
+        for (template, gitlab) in Self.shipped {
+            let prompt = template.render(gitlab: gitlab, .init(url: Self.url, number: 7))
+            #expect(!prompt.contains("<file>"), "\(template.rawValue) leaves the file name to the agent")
+            if template == .changesRequested || template == .selfReviewFailed {
+                #expect(prompt.contains(gitlab ? "--description \"$(cat \"\(file)\")\"" : "--body-file \"\(file)\""))
+            }
+        }
+    }
+
     /// Reviews arrive and PRs merge while an agent works, so both review
     /// prompts read again before the push, and stop on a merged PR.
     @Test func reviewPromptsReadAgainBeforePushing() throws {

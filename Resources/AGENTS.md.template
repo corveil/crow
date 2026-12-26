@@ -53,7 +53,8 @@ crow list-links --session <uuid>
 ## Important Notes
 
 - `--session` always expects a full UUID, not a session name.
-- Use `$TMPDIR` (not `/tmp`) for temporary files.
+- Use `$TMPDIR` (not `/tmp`) for temporary files. Every session shares it, so
+  put `$CROW_SESSION_ID` in each file name.
 - On macOS the shell is zsh. Quote each glob you pass to a program
   (`grep --include='*.py'`): unquoted, zsh drops the whole command line with
   `no matches found`. It doesn't split `$FLAGS` into words: keep flags in an

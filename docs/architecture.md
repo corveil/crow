@@ -153,6 +153,7 @@ Every 60 seconds (crowd's board poll):
   → IssueTracker.fetchPRStatus for linked PRs
   → fetchGitHubProjectStatuses (GraphQL, needs the write `project` scope)
   → Auto-complete sessions whose PR is merged or issue is closed
+    (not while the ticket is still open, as after a PR that says `Part of #N`)
   → EventHub broadcast → clients re-fetch the boards
 ```
 

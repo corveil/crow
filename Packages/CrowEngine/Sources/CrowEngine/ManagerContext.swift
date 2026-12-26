@@ -32,7 +32,7 @@ enum ManagerContext {
 
         See crow --help for CLI reference.
         All crow, gh, glab, and git worktree commands require dangerouslyDisableSandbox: true.
-        Write temp files to $TMPDIR, not /tmp.
+        Write temp files to $TMPDIR, not /tmp, with $CROW_SESSION_ID in each name: every session shares it.
 
         \(correctionsHeading)
         """

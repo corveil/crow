@@ -670,7 +670,7 @@ Worktrees are created **at the same level as the main repo**, not in a `worktree
 | ----------- | -------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | `active`    | Created via `/crow-workspace` or `crow new-session`                        | Green dot (or gray / yellow / blue during terminal init)      |
 | `inReview`  | PR opened or manually marked in review                                     | Gold eye icon                                                 |
-| `completed` | PR merged or issue closed (auto-detected), or manual "Mark as Completed"   | Gold checkmark                                                |
+| `completed` | PR merged and its ticket, if any, not still open, or issue closed (auto-detected), or manual "Mark as Completed" | Gold checkmark                                                |
 | `archived`  | Manual                                                                     | Gray archive icon                                             |
 | `paused`    | Manual                                                                     | Yellow indicator                                              |
 

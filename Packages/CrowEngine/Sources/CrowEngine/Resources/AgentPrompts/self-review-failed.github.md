@@ -6,6 +6,6 @@ Address every finding in code.
 A finding cites one place, so search for the same defect everywhere else it can happen (each other caller, writer or copy) and fix those in the same round.
 If you disagree with a finding, reply on the PR with evidence instead of changing the code: cite the code, a test, or the spec or ticket that shows the finding is wrong or does not apply.
 A preference or a restatement of the design is not evidence.
-3) Bring the words up to date. Search the docs, code comments and PR body for what they say about the behaviour you changed, test counts included, and correct them (`gh pr edit {{url}} --body-file <file>`).
+3) Bring the words up to date. Search the docs, code comments and PR body for what they say about the behaviour you changed, test counts included, and correct them. Write the new body to this session's own file, `$TMPDIR/pr-body-$CROW_SESSION_ID.md` (every session shares `$TMPDIR`), and post it with `gh pr edit {{url}} --body-file "$TMPDIR/pr-body-$CROW_SESSION_ID.md"`.
 4) Commit, run the step 1 command once more for a newer review, then push so the PR updates.
 Your push starts a fresh self-review of the new head, so don't request a reviewer and don't set the `crow/review` status yourself.
