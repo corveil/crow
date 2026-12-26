@@ -222,10 +222,11 @@ public actor DeterministicDispatcher {
             io.log(Self.logLine(outcome))
             io.record(outcome)
             let name = outcome.sessionName ?? "session"
+            let warning = StartWorkRunner.warningText(result).map { ". Warning: \(DispatchFallback.oneLine($0, limit: 300))" }
             await io.notify(
                 request.url,
                 request.explore ? "Exploration created — \(name)" : "Workspace created — \(name)",
-                request.label ?? request.url)
+                (request.label ?? request.url) + (warning ?? ""))
             return outcome
         }
         await handOff(&outcome)
@@ -317,7 +318,8 @@ public actor DeterministicDispatcher {
         if outcome.ok {
             let id = outcome.sessionID?.uuidString ?? "?"
             let name = outcome.sessionName.map { " (\($0))" } ?? ""
-            return "\(head) ok \(id)\(name)"
+            let warning = StartWorkRunner.warningText(outcome.result).map { " warning: \($0)" } ?? ""
+            return "\(head) ok \(id)\(name)\(warning)"
         }
         let step = outcome.result["step"]?.stringValue ?? "?"
         let message = (outcome.result["message"]?.stringValue ?? "")
