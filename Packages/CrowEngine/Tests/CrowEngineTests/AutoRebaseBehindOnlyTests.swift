@@ -396,6 +396,21 @@ struct AutoRebaseBehindOnlyTests {
         }
     }
 
+    /// The hold and the kept rule are timed by the watchers' own clock, the
+    /// one the poll compares them with, so the merge pipeline simulator tests
+    /// the real 15 minutes (PR #2000 review).
+    @Test func holdsAreTimedByTheWatchersClock() async throws {
+        try await Self.withRepo { repo in
+            let h = Harness(repo: repo, ticket: true, rule: .notRequired)
+            let clock = Date(timeIntervalSinceNow: 3600)
+            h.tracker.mergeIO.now = { clock }
+            try await h.poll(repo)
+            let due = clock + AutoRebaseController.autoRebaseUpToDateRecheckInterval
+            #expect(h.hold?.recheckAt == due)
+            #expect(h.tracker.autoRebase.baseUpToDateRules.values.first?.expiresAt == due)
+        }
+    }
+
     /// Required, unreadable and failing all update the PR, as before.
     @Test(arguments: [BaseRule.required, .hidden, .failing])
     private func anyOtherAnswerUpdatesThePR(rule: BaseRule) async throws {

@@ -1,6 +1,5 @@
 import Foundation
 import CrowCore
-import CrowGit
 import CrowPersistence
 import CrowProvider
 
@@ -268,9 +267,10 @@ public final class IssueTracker {
     /// `conflicts-unresolved` the agent has already been asked and couldn't.
     public var onAutoRebaseStuck: ((UUID, String, Int, AutoRebaseState) -> Void)?
 
-    /// Runs `git rebase` / force-push for the auto-rebase watcher. Owns its
-    /// own instance (no `WorkspaceConfig` needed for path-scoped operations).
-    let gitManager = GitManager()
+    /// The PR host, git, the clock and the attempt tasks, as the auto-merge,
+    /// auto-rebase and re-request watchers use them. Tests replace it before the first
+    /// poll (crow#1974).
+    lazy var mergeIO = MergeControllerIO.live(providerManager: providerManager)
 
     /// Previously seen review request IDs for delta detection.
     private var previousReviewRequestIDs: Set<String> = []

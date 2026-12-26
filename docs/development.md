@@ -78,6 +78,16 @@ bash scripts/swift-pkg.sh test CrowEngine --filter Foo  # extra arguments go to 
 
 Tests use the [Swift Testing](https://developer.apple.com/documentation/testing/) framework (`@Test` macros). Test files live under `Packages/*/Tests/`. Tests must never touch live data — see [ADR 0012](adr/0012-tests-never-touch-live-data.md).
 
+### The merge pipeline simulator
+
+```bash
+bash scripts/swift-pkg.sh test CrowEngine --filter MergePipelineSimulator
+```
+
+It runs the real auto-merge, auto-rebase and re-request watchers and the CI queue controller against a fake GitHub that follows the `ci:full` convention, through a few invented afternoons: a label fight, a full-stop PR beside busy ones, a stale approval, eight PRs at once, two Crows in one repo. It prints what each one cost (suites per merged PR, suites nobody asked for, branch updates, wait) beside its limit, and fails when a number passes its limit or a PR merges that the merge gate would refuse. It is part of the normal CrowEngine tests.
+
+The limits in `MergePipelineSimulatorTests.swift` are what the code does today. When a change to the watchers, the queue or the merge gate lowers a number, lower its limit in the same PR. Raise one only when the extra CI is the point of the change, and say so in the PR. Keep every PR number, name and time in a scenario invented.
+
 ### The parity gates
 
 ```bash

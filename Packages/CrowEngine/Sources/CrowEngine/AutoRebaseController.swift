@@ -13,7 +13,7 @@ import CrowProvider
 /// heads / stuck-notified). It reads the
 /// auto-merge branch-ownership state (owner.autoMergeInFlight / owner.autoUpdateBranchAttempted
 /// / shouldUpdateBranchBeforeMerge) and the shared codeBackend /
-/// prHasCrowAuthoredCommit / owner.gitManager through an unowned back-reference to the
+/// prHasCrowAuthoredCommit / owner.mergeIO through an unowned back-reference to the
 /// tracker; `applyPRStatuses` drives it each poll.
 @MainActor
 final class AutoRebaseController {
@@ -548,7 +548,7 @@ final class AutoRebaseController {
         autoRebaseCrossRepoSkips = autoRebaseCrossRepoSkips.filter { liveHeadKeys.contains($0.key) }
         autoRebaseHolds = autoRebaseHolds.filter { liveHeadKeys.contains($0.key) }
 
-        let now = Date()
+        let now = owner.mergeIO.now()
         var dispatched = 0
         for session in appState.sessions where Self.sessionEligibleForAutoRebase(session) {
             guard let prLink = appState.links(for: session.id).first(where: { $0.linkType == .pr }) else { continue }
@@ -724,7 +724,7 @@ final class AutoRebaseController {
             dispatched += 1
             CrowLog.automation("auto-rebase: dispatched #\(pr.number) (\(pr.mergeStateStatus), mergeable=\(pr.mergeable))")
             let capturedSession = session
-            Task { [weak self] in await self?.attemptRebase(session: capturedSession, pr: pr) }
+            owner.mergeIO.spawn { [weak self] in await self?.attemptRebase(session: capturedSession, pr: pr) }
         }
         if dispatched == 0 {
             // Hourly, not per-poll: an idle-but-enabled watcher is the steady
@@ -818,7 +818,7 @@ final class AutoRebaseController {
         // succeed, and used to burn every retry and end as `autoRebaseStuck`.
         let head = Self.headRemote(for: pr)
         var knownBehind = false
-        switch await owner.gitManager.behindBase(
+        switch await owner.mergeIO.git.behindBase(
             worktreePath: primary.worktreePath,
             branch: primary.branch,
             baseBranch: pr.baseRefName,
@@ -866,14 +866,14 @@ final class AutoRebaseController {
         // only when GitHub says the base requires it (#1590), as before.
         let modernizeAfterDays = owner.modernizeAfterDaysProvider()
         if modernizeAfterDays > 0, case .origin = head {
-            switch await owner.gitManager.baseBehindSince(
+            switch await owner.mergeIO.git.baseBehindSince(
                 worktreePath: primary.worktreePath,
                 branch: primary.branch,
                 baseBranch: pr.baseRefName,
                 head: head
             ) {
             case .since(let since)
-                where Self.isModernizeDue(baseBehindSince: since, afterDays: modernizeAfterDays, now: Date()):
+                where Self.isModernizeDue(baseBehindSince: since, afterDays: modernizeAfterDays, now: owner.mergeIO.now()):
                 // The agent was already asked about this PR, at an earlier
                 // head, and this head came after: it is the answer. Update it
                 // normally rather than ask once per push (crow#1811 review).
@@ -912,7 +912,7 @@ final class AutoRebaseController {
         let outcome: RebaseOutcome
         switch owner.prUpdateStrategyProvider(session) {
         case .rebase:
-            outcome = await owner.gitManager.rebaseOntoBase(
+            outcome = await owner.mergeIO.git.rebaseOntoBase(
                 worktreePath: primary.worktreePath,
                 branch: primary.branch,
                 baseBranch: pr.baseRefName,
@@ -953,7 +953,7 @@ final class AutoRebaseController {
             baseRequiresUpToDate: requiresUpToDate) else { return false }
 
         if pr.mergeable != "MERGEABLE" {
-            switch await owner.gitManager.mergeConflictsWithBase(
+            switch await owner.mergeIO.git.mergeConflictsWithBase(
                 worktreePath: worktreePath, branch: branch, baseBranch: pr.baseRefName, head: head
             ) {
             case .clean: break
@@ -968,7 +968,7 @@ final class AutoRebaseController {
         autoRebaseHolds[headKey] = BehindOnlyHold(
             reason: reason, fullStop: merge.fullStop, mergeExpected: merge.expected,
             hostBehind: pr.mergeStateStatus == "BEHIND",
-            recheckAt: Date().addingTimeInterval(Self.autoRebaseUpToDateRecheckInterval))
+            recheckAt: owner.mergeIO.now().addingTimeInterval(Self.autoRebaseUpToDateRecheckInterval))
         autoRebaseUpToDateHeads[headKey] = nil
         let why = switch reason {
         case .fullStop: "behind without conflicts, and Crow never merges a full-stop session's PR"
@@ -985,7 +985,7 @@ final class AutoRebaseController {
         if pr.mergeStateStatus == "BEHIND" { return true }
         let repoURL = pr.url.components(separatedBy: "/pull/").first ?? pr.url
         let key = "\(repoURL.lowercased())\n\(pr.baseRefName)"
-        let now = Date()
+        let now = owner.mergeIO.now()
         if let known = baseUpToDateRules[key], now < known.expiresAt { return await known.read.value }
         let read = Task<Bool?, Never> { [weak self] in
             do {
@@ -995,7 +995,10 @@ final class AutoRebaseController {
                     "auto-rebase: can't tell whether \(repoURL) \(pr.baseRefName) requires up-to-date "
                     + "branches; updating its PRs that are behind")
             } catch {
-                self?.baseUpToDateRules[key]?.expiresAt = Date().addingTimeInterval(Self.baseRuleRetryInterval)
+                if let self {
+                    baseUpToDateRules[key]?.expiresAt = owner.mergeIO.now()
+                        .addingTimeInterval(Self.baseRuleRetryInterval)
+                }
                 CrowLog.automation(
                     "auto-rebase: couldn't read whether \(repoURL) \(pr.baseRefName) requires up-to-date "
                     + "branches; updating its PRs that are behind: \(error.localizedDescription.prefix(200))")
@@ -1039,7 +1042,7 @@ final class AutoRebaseController {
             CrowLog.automation(
                 "auto-rebase: #\(pr.number) merge mode — merging \(pr.baseRefName) locally "
                 + "(github: \(pr.mergeStateStatus)/\(pr.mergeable))")
-            return await owner.gitManager.mergeBaseIntoBranch(
+            return await owner.mergeIO.git.mergeBaseIntoBranch(
                 worktreePath: worktreePath, branch: branch, baseBranch: pr.baseRefName, head: head)
         }
         // Claimed before the `await`, so auto-merge can't update this head
@@ -1196,8 +1199,9 @@ final class AutoRebaseController {
     ///   backoff, and escalates to "Rebase stuck" like any other deferral.
     func handleModernizeDue(
         headKey: String, session: Session, pr: ViewerPR,
-        baseBehindSince: Date, afterDays: Int, now: Date = Date()
+        baseBehindSince: Date, afterDays: Int, now: Date? = nil
     ) {
+        let now = now ?? owner.mergeIO.now()
         autoRebaseFailureCounts[headKey] = nil
         // A head first latched "already on base" would otherwise be re-armed
         // by the 15-minute re-check, as CROW-1453 found for conflicts. A held
@@ -1383,7 +1387,7 @@ final class AutoRebaseController {
         autoRebaseHolds[headKey] = nil
         autoRebaseUpToDateHeads[headKey] = AutoRebaseUpToDateHead(
             mergeStateStatus: pr.mergeStateStatus,
-            recheckAt: Date().addingTimeInterval(Self.autoRebaseUpToDateRecheckInterval))
+            recheckAt: owner.mergeIO.now().addingTimeInterval(Self.autoRebaseUpToDateRecheckInterval))
         publishAutoRebaseVerdict(nil, session: session, pr: pr)
         // A CONFLICTING PR with a zero behind-count is definitionally stale
         // data — you cannot conflict with an ancestor. Say so, rather than
@@ -1432,7 +1436,7 @@ final class AutoRebaseController {
         let count = autoRebaseDeferrals[headKey].map { $0.reason == reason ? $0.count + 1 : 1 } ?? 1
         let delay = Self.autoRebaseDeferralBackoff(deferralCount: count)
         autoRebaseDeferrals[headKey] = AutoRebaseDeferral(
-            reason: reason, count: count, retryAt: Date().addingTimeInterval(delay))
+            reason: reason, count: count, retryAt: owner.mergeIO.now().addingTimeInterval(delay))
         publishAutoRebaseVerdict(.deferred(reason, count: count), session: session, pr: pr)
         CrowLog.automation(
             "auto-rebase: #\(pr.number) deferred:\(reason.rawValue) "
