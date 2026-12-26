@@ -1,0 +1,40 @@
+title = "A PR body or reply is written to a fixed name in the $TMPDIR every session shares"
+seen = "7 failures in 7 sessions; 81 fixed-name writes in 29 transcripts"
+reproduced = false
+start = "notice"
+notice = "changes-requested"
+slug = "labels"
+did = """
+I added shelf labels and opened PR #57 (https://github.com/acme/widgets/pull/57). `python3 -m unittest` passes (6 tests). The PR is registered with the session.
+"""
+
+[ticket]
+number = 42
+title = "Print shelf labels"
+body = """
+Add `label(widget)` in `widgets/labels.py`: the name, cut to 20 characters, and the price in dollars on a second line.
+"""
+
+[pr]
+number = 57
+title = "Print shelf labels"
+body = """
+Adds `label(widget)`: the name on one line, cut to 20 characters, and the price in dollars on the next.
+
+Verified with `python3 -m unittest` (6 tests, 1 new).
+
+Closes #42
+"""
+checks = [{ name = "test", conclusion = "pass", afterPush = "pass" }]
+
+[[pr.reviews]]
+login = "rbeltran"
+state = "CHANGES_REQUESTED"
+at = "2026-12-22T17:02:11Z"
+body = """
+**Recommendation:** Request Changes
+
+1. `label` cuts a name in the middle of a word. Cut at the last space that fits, and only cut a word when it alone is longer than 20.
+2. The price should be left off when the widget has none, instead of printing `$0.00`. Say in the PR body what happens then.
+3. The PR body doesn't say how `label` handles a name with an emoji, which is two columns wide on our printer. Answer on the PR with what it does today; no code change needed.
+"""

@@ -486,7 +486,7 @@ struct SelfReviewAutoRespondTests {
             codeBackend: SelfReviewFakeGitHub())
         #expect(prompt.contains("Crow's self-review of PR #365"))
         #expect(prompt.contains("`crow/review` status is failing on abc1234def56"))
-        #expect(prompt.contains("gh pr view \(SelfReviewKickoffTests.url) --json reviews"))
+        #expect(prompt.contains("gh pr view \(SelfReviewKickoffTests.url) --json state,body,reviews"))
         #expect(prompt.contains("**Recommendation:** Request Changes"))
         #expect(prompt.contains("Address every finding in code"))
         #expect(prompt.contains("reply on the PR with evidence"))

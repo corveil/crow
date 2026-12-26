@@ -73,9 +73,12 @@ extension GitHubCodeBackend {
 
     /// Parse `gh pr list --json …` for a GitHub issue-number candidate (`#473`).
     /// Unlike the Jira-key filter, a match in the **body** is the whole point:
-    /// Crow's workspace skill writes `Closes #N` there. Require a GitHub closing
-    /// keyword (`close[sd]?` / `fix(e[sd])?` / `resolve[sd]?`) so a passing
-    /// "related to #473" does not attach a phantom PR (#520 analog, CROW-1221).
+    /// Crow's first prompt asks for `Closes #N` there when merging finishes the
+    /// ticket. Require a GitHub closing keyword (`close[sd]?` / `fix(e[sd])?` /
+    /// `resolve[sd]?`) so a passing "related to #473" does not attach a phantom
+    /// PR (#520 analog, CROW-1221). A PR that says `Part of #N` instead isn't
+    /// matched: an epic's child PRs say that about the epic too. Its session
+    /// finds it by branch, or by the link the agent registers.
     static func parseGitHubIssuePRMatches(_ output: String, candidate: KeyCandidate) -> [KeyPRMatch] {
         guard let issueNumber = Int(candidate.key.dropFirst()), issueNumber > 0,
               let data = output.data(using: .utf8),

@@ -35,9 +35,9 @@ Work in the session's worktree, on the PR branch.
 
 **The PR.** Take the URL from the arguments. Without one, use the PR for the current branch (`gh pr view --json url`). Same-repository PRs only: if its head is in a fork (`gh pr view <url> --json isCrossRepository` says `true`), stop and report. This skill records and pushes the branch on `origin`, and Crow doesn't send fork PRs here.
 
-**The strategy.** Take it from `--strategy`. Crow's prompt always passes it, and it is what auto-rebase would have used. Without it, read it: the session's workspace wins (`crow workspace get --workspace <name>` gives `pr_update_strategy`, where `null` means it follows the global setting). Otherwise use `crow automation get`, which gives `auto_respond.pr_update_strategy`. Default to `rebase`, which is also the answer when `crow` can't reach a Crow daemon: outside Crow, no setting forbids it.
+**The strategy.** Take it from `--strategy`. Crow's prompt always passes it, from the session's setting. Without it, read it: the session's workspace wins (`crow workspace get --workspace <name>` gives `pr_update_strategy`, where `null` means it follows the global setting). Otherwise use `crow automation get`, which gives `auto_respond.pr_update_strategy`. Default to `rebase`, which is also the answer when `crow` can't reach a Crow daemon: outside Crow, no setting forbids it.
 
-- `rebase`: rebase onto the base, and push with `--force-with-lease`.
+- `rebase`: rebase onto the base, and push with `--force-with-lease`. **Unless the base was already merged into this branch**: then use `merge`, as auto-rebase does, because a rebase drops that merge and any conflict resolved in it. `git log --merges origin/<base>..HEAD`, after the fetch below, shows such a merge.
 - `merge`: merge the base in, and push normally. Never rebase or force-push.
 
 **Fetch, and record where you start.** `<base>` is the PR's base branch and `<branch>` its head branch.
@@ -115,7 +115,7 @@ Compare the PR's goal with what landed. Look for conceptual conflicts, not just 
   git diff origin/<base>...HEAD
   ```
 
-  Run the focused checks and tests, and push normally with `git push origin HEAD:<branch>`. Never rebase or force-push in this mode: the workspace doesn't allow rewriting a branch's history.
+  Run the focused checks and tests, and push normally with `git push origin HEAD:<branch>`. Never rebase or force-push in this mode: either the workspace doesn't allow rewriting a branch's history, or a rebase would undo an earlier merge.
 
 **REWORK.** The goal still holds, but a mechanical update would keep the wrong design. Explain the smallest rewrite that fits the base as it is now, and stop. Push nothing. Do the rewrite only if the operator asks for it.
 

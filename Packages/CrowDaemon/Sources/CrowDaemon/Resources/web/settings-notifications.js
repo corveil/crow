@@ -34,7 +34,7 @@
     autoWorkspaceCreated: 'Crow auto-created a workspace for a crow:auto / crow:explore labeled issue.',
     autoMergeEnabled: 'Crow enabled auto-merge on a crow:merge-labeled PR.',
     autoMergeBlocked: "Crow gave up auto-merging a crow:merge PR — e.g. the repo has GitHub's \"Allow auto-merge\" off.",
-    autoRebasePushed: 'Crow rebased a PR branch onto its base and force-pushed.',
+    autoRebasePushed: 'Crow updated a PR branch from its base (rebase or merge) and pushed.',
     autoRebaseConflicts: 'An auto-rebase hit conflicts that need attention.',
     autoRebaseStuck: "An auto-rebase can't proceed — a dirty worktree, or local commits a force-push would destroy.",
     claudeOutsideReadsBlocked: 'A Claude auto-mode session launched with blockReadsOutsideWorkingDirectories on, so outside-path commands will wait for approval.',

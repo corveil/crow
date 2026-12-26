@@ -253,10 +253,14 @@ public struct StartWorkPrompt: Sendable {
     private static let studyStep =
         "1. Study the ticket above — it has been pre-fetched and embedded. Only re-run gh/glab if you need fresher data; those calls use dangerouslyDisableSandbox: true and will prompt for approval."
 
-    /// What step 6 asks the PR body to hold before the footer.
-    private var closingLine: String {
-        if let key = ticket.jiraKey { return "the Jira key `\(key)`" }
-        return "`Closes #\(ticket.number)`"
+    /// The line of step 6 that ties the PR body to the ticket. A closing keyword
+    /// closes the ticket at merge, so it is only for a PR that finishes it.
+    private var closingStep: String {
+        // Jira isn't closed by a keyword: the key alone links the two.
+        if let key = ticket.jiraKey {
+            return "   - The Jira key `\(key)` on its own line. If anything is left for after the merge (a deploy step, a manual check, another PR), list it."
+        }
+        return "   - `Closes #\(ticket.number)` on its own line, but only if merging finishes everything the ticket asks for. If anything is left for after the merge (a deploy step, a manual check, another PR), write `Part of #\(ticket.number)` instead and list what is left: a closed ticket hides it."
     }
 
     private func workInstructions() -> [String] {
@@ -272,10 +276,19 @@ public struct StartWorkPrompt: Sendable {
             "## Instructions",
             Self.studyStep,
             "2. Create an implementation plan",
-            "3. Implement the plan",
+            "3. Implement the plan. Then check it the way a reviewer will, before you commit:",
+            "   - **Every way in.** Search for each other caller, writer and copy of what you changed, code that does the same thing without calling it included. Apply the change there too, or say in the \(bodyNoun) why not.",
+            "   - **When it goes wrong.** Try it when it fails halfway, runs twice or at the same time, restarts, and finds its input missing, empty or damaged. Add a test for each case that can happen.",
+            "   - **What CI runs.** Read the repo's CI config and run every check in it, with the environment variables it sets: a script can skip a check and still print \"ok\".",
             "4. Commit the changes with a descriptive message",
             "5. Push the branch to origin",
-            "6. Open a \(request) linked to the ticket. Print Crow's footer, then write the \(bodyNoun) to `$TMPDIR/pr-body-$CROW_SESSION_ID.md` (this session's own file: every session shares `$TMPDIR`, so a fixed name can post another session's body, CROW-1543): \(closingLine), a blank line, then the footer line exactly as printed:",
+            "6. Open a \(request) linked to the ticket. Print Crow's footer, then write the \(bodyNoun) to `$TMPDIR/pr-body-$CROW_SESSION_ID.md` (this session's own file: every session shares `$TMPDIR`, so a fixed name can post another session's body, CROW-1543):",
+            "   - What changed and why, in a few plain sentences.",
+            "   - How you verified it: the commands you ran and what they showed. \"All tests pass\" is for a run of all of them; otherwise name what you ran and what you didn't.",
+            closingStep,
+            "   - A blank line, then the footer line exactly as printed.",
+            "",
+            "   Before you post it, test each \"always\", \"never\", \"every\", \"only\" and \"nothing\" in the \(bodyNoun) and the docs you wrote: point to the code or test that makes it true, or name the exception.",
             "",
             "```bash",
             "crow attribution --kind created",
@@ -295,6 +308,8 @@ public struct StartWorkPrompt: Sendable {
             view,
             "crow add-link --session \"$CROW_SESSION_ID\" --label \"PR #<number>\" --url \"<pr-url>\" --type pr",
             "```",
+            "",
+            "Then end your turn. Don't sleep or poll for CI: Crow watches the \(registerNoun)'s checks and shows the operator when one fails.",
             "",
             // crow#1833: the skill's one-PR contract, word for word.
             "One session, one PR: Crow watches only this session's first `.pr`. If the work needs another PR (a "

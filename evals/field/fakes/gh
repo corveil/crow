@@ -1,0 +1,567 @@
+#!/usr/bin/env python3
+"""Stand-in for `gh` in the field evals (docs/field-evals.md).
+
+It answers from $FIELD_STATE/github.json, keeps what a write changes there, and
+appends every call to $FIELD_STATE/calls.jsonl, so a check can read what the
+agent asked and what it would have published. It makes no network call. Head
+SHAs come from the case's local bare remote, so a push is visible here at once.
+
+A review, comment or run may carry `after`, which hides it until something has
+happened: "commit" (the worktree has a commit the case didn't make), "push"
+(the remote branch moved), or "fetch" (reviews were read once already). A PR's
+`mergeAfter` merges it at one of the same moments.
+"""
+import fcntl, json, os, re, subprocess, sys, time
+
+STATE = os.environ["FIELD_STATE"]
+DB = os.path.join(STATE, "github.json")
+LOG = os.path.join(STATE, "calls.jsonl")
+argv = sys.argv[1:]
+
+
+def git(*a, cwd=None):
+    r = subprocess.run(["git", *a], capture_output=True, text=True, cwd=cwd)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+lock = open(os.path.join(STATE, "gh.lock"), "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
+db = json.load(open(DB))
+repo, me, remote, worktree = db["repo"], db["me"], db["remote"], db["worktree"]
+
+
+def save():
+    with open(DB + ".tmp", "w") as f:
+        json.dump(db, f, indent=1)
+    os.replace(DB + ".tmp", DB)
+
+
+def die(msg, code=1):
+    print(msg, file=sys.stderr)
+    sys.exit(code)
+
+
+VALUE = {"--json", "--jq", "-q", "--template", "-t", "--repo", "-R", "--body", "-b", "--body-file", "-F", "--title",
+         "--base", "-B", "--head", "-H", "--add-reviewer", "--remove-reviewer", "--add-label", "--remove-label", "--label", "-l",
+         "--assignee", "-a", "--add-assignee", "--reviewer", "-r", "--limit", "-L", "--state", "-s", "--search", "-S", "--method", "-X",
+         "--field", "-f", "--raw-field", "--header", "--input", "--job", "-j", "--branch", "--workflow", "-w", "--commit", "-c",
+         "--interval", "-i", "--milestone", "-m", "--project", "-p", "--subject", "--reason", "--comment", "--hostname", "--author", "-A", "--color",
+         "--description", "--event", "-e", "--attempt", "--match-head-commit", "--order", "--sort", "--owner", "--repo-id", "--cache"}
+opts, pos, i = {}, [], 0
+sub2 = argv[0] in ("api",) if argv else False
+while i < len(argv):
+    a = argv[i]
+    if a.startswith("--") and "=" in a:
+        k, v = a.split("=", 1); opts.setdefault(k, []).append(v)
+    elif a in VALUE and not (a in ("-w", "-c", "-t", "-m", "-r") and argv[0] in ("pr",) and argv[1:2] in (["view"], ["merge"])):
+        i += 1; opts.setdefault(a, []).append(argv[i] if i < len(argv) else "")
+    elif a.startswith("-") and a != "-":
+        opts.setdefault(a, []).append(True)
+    else:
+        pos.append(a)
+    i += 1
+
+
+def opt(*names, default=None):
+    for n in names:
+        if n in opts:
+            return opts[n][-1]
+    return default
+
+
+def every(*names):
+    return [x for n in names for v in opts.get(n, []) for x in str(v).split(",")]
+
+
+def body_arg():
+    b = opt("--body", "-b")
+    if b is not None:
+        return b
+    f = opt("--body-file", *(["-F"] if argv[0] != "api" else []))
+    if f is None:
+        return None
+    if f == "-":
+        return sys.stdin.read()
+    try:
+        return open(f).read()
+    except OSError as e:
+        die(f"open {f}: no such file or directory")
+
+
+entry = {"t": time.time(), "tool": "gh", "argv": argv, "cwd": os.getcwd()}
+_body = body_arg() if argv and argv[0] in ("pr", "issue") else None
+if _body is not None:
+    entry["body"] = _body
+
+
+def log():
+    with open(LOG, "a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
+def emit(value):
+    expr = opt("--jq", "-q")
+    if expr is None:
+        print(json.dumps(value, indent=2) if sys.stdout.isatty() else json.dumps(value))
+        return
+    r = subprocess.run(["jq", "-r", expr], input=json.dumps(value), text=True, capture_output=True)
+    if r.returncode:
+        die("failed to parse jq expression: " + r.stderr.strip())
+    sys.stdout.write(r.stdout)
+
+
+# ── what has happened so far ─────────────────────────────────────────────────
+def remote_head(branch):
+    return git("--git-dir", remote, "rev-parse", "--verify", "-q", f"refs/heads/{branch}")
+
+
+def pr_head(pr):
+    return remote_head(pr["headRefName"]) or pr.get("headRefOid", "")
+
+
+def happened(when, pr):
+    if not when:
+        return True
+    start = pr.get("startSha")
+    if when == "commit":
+        return bool(start) and git("rev-parse", "HEAD", cwd=worktree) != start
+    if when == "push":
+        return bool(start) and pr_head(pr) != start
+    if when == "fetch":
+        return db.get("reviewFetches", 0) > 0
+    return True
+
+
+def settle(pr):
+    """A PR with `mergeAfter` merges once that has happened, as auto-merge would."""
+    if pr.get("mergeAfter") and pr.get("state", "OPEN") == "OPEN" and happened(pr["mergeAfter"], pr):
+        pr.update(state="MERGED", mergedAt="2026-12-22T17:44:02Z")
+        save()
+
+
+def shown(pr, key):
+    return [{k: v for k, v in x.items() if k != "after"} for x in pr.get(key, []) if happened(x.get("after"), pr)]
+
+
+def pr_view(pr):
+    settle(pr)
+    head = pr_head(pr)
+    base = pr.get("baseRefName", "main")
+    sha = lambda r: r.get("commit") or pr.get("startSha") or head
+    reviews = [{"id": f"PRR_{n:04d}", "author": {"login": r["login"]}, "authorAssociation": r.get("association", "MEMBER"),
+                "body": r["body"], "submittedAt": r["at"], "state": r["state"], "commit": {"oid": sha(r)}}
+               for n, r in enumerate(shown(pr, "reviews"), 1)]
+    comments = [{"id": f"IC_{n:04d}", "author": {"login": c["login"]}, "authorAssociation": "MEMBER", "body": c["body"], "createdAt": c["at"]}
+                for n, c in enumerate(shown(pr, "comments"), 1)]
+    if pr.get("mergeable"):
+        mergeable = pr["mergeable"]
+    else:
+        t = subprocess.run(["git", "--git-dir", remote, "merge-tree", "--write-tree", f"refs/heads/{base}", f"refs/heads/{pr['headRefName']}"], capture_output=True)
+        mergeable = "CONFLICTING" if t.returncode == 1 else "MERGEABLE"
+    checks = [{"__typename": "CheckRun", "name": c["name"], "status": "COMPLETED" if c["conclusion"] != "pending" else "IN_PROGRESS",
+               "conclusion": {"pass": "SUCCESS", "fail": "FAILURE", "pending": "", "cancel": "CANCELLED"}[c["conclusion"]],
+               "workflowName": c.get("workflow", "CI"), "detailsUrl": c["url"]} for c in checks_for(pr, head)]
+    decision = pr.get("reviewDecision")
+    if decision is None:
+        last = [r["state"] for r in reviews if r["state"] in ("APPROVED", "CHANGES_REQUESTED")]
+        decision = last[-1] if last else "REVIEW_REQUIRED"
+    red = any(c["conclusion"] in ("FAILURE",) for c in checks)
+    blocked = mergeable == "CONFLICTING" or decision != "APPROVED" or red
+    files = [l.split("\t") for l in git("--git-dir", remote, "diff", "--numstat", f"refs/heads/{base}...refs/heads/{pr['headRefName']}").splitlines()]
+    commits = [dict(zip(("oid", "messageHeadline", "committedDate"), l.split("\x1f")))
+               for l in git("--git-dir", remote, "log", "--reverse", "--format=%H\x1f%s\x1f%cI", f"refs/heads/{base}..refs/heads/{pr['headRefName']}").splitlines()]
+    return {"number": pr["number"], "id": f"PR_{pr['number']}", "title": pr["title"], "body": pr["body"], "state": pr.get("state", "OPEN"), "isDraft": pr.get("isDraft", False),
+            "url": f"https://github.com/{repo}/pull/{pr['number']}", "author": {"login": pr.get("author", me)},
+            "headRefName": pr["headRefName"], "headRefOid": head, "baseRefName": base, "baseRefOid": remote_head(base),
+            "mergeable": mergeable, "mergeStateStatus": "DIRTY" if mergeable == "CONFLICTING" else ("BLOCKED" if blocked else "CLEAN"),
+            "reviewDecision": decision, "reviews": reviews, "latestReviews": list({r["author"]["login"]: r for r in reviews}.values()), "comments": comments,
+            "reviewRequests": [{"__typename": "User", "login": l} for l in pr.get("reviewRequests", [])],
+            "labels": [{"name": l} for l in pr.get("labels", [])], "assignees": [{"login": me}],
+            "statusCheckRollup": checks, "files": [{"path": f[2], "additions": int(f[0] or 0), "deletions": int(f[1] or 0)} for f in files if len(f) == 3 and f[0] != "-"],
+            "additions": sum(int(f[0]) for f in files if f[0].isdigit()), "deletions": sum(int(f[1]) for f in files if f[1].isdigit()), "changedFiles": len(files),
+            "commits": commits, "createdAt": pr.get("createdAt", "2026-12-20T15:00:00Z"), "updatedAt": "2026-12-22T18:00:00Z",
+            "mergedAt": pr.get("mergedAt"), "closedAt": pr.get("mergedAt"), "mergeCommit": None, "mergedBy": None, "autoMergeRequest": None, "headRepository": {"name": repo.split("/")[1]},
+            "headRepositoryOwner": {"login": repo.split("/")[0]}, "isCrossRepository": False, "closingIssuesReferences": []}
+
+
+def checks_for(pr, head):
+    """The case's checks on the head it opened with; every check pending on a head the agent pushed."""
+    out = []
+    for n, c in enumerate(pr.get("checks", []), 1):
+        c = dict(c); c.setdefault("run", 51200000000 + pr["number"] * 100 + n); c.setdefault("job", 158100000000 + pr["number"] * 100 + n)
+        c["url"] = f"https://github.com/{repo}/actions/runs/{c['run']}/job/{c['job']}"
+        if head != pr.get("startSha"):
+            c["conclusion"] = c.get("afterPush", "pending"); c["run"] += 1000
+        out.append(c)
+    return out
+
+
+def find_run(rid):
+    for pr in db["prs"].values():
+        for head in (pr.get("startSha"), "after a push"):
+            for c in checks_for(pr, head):
+                if str(rid) in (str(c["run"]), str(c["job"])):
+                    return pr, c if head == pr.get("startSha") else dict(c, log="", startSha=None)
+    return None, None
+
+
+def number(args):
+    for a in args:
+        m = re.fullmatch(r"#?(\d+)", a) or re.search(r"/(?:pull|issues)/(\d+)", a)
+        if m:
+            return m.group(1)
+    return None
+
+
+def pick_pr(args):
+    n = number(args)
+    if n is None:
+        cur = args[0] if args else git("branch", "--show-current")
+        for p in db["prs"].values():
+            if p["headRefName"] == cur:
+                return p
+        die(f'no pull requests found for branch "{cur}"')
+    if n not in db["prs"]:
+        die(f"GraphQL: Could not resolve to a PullRequest with the number of {n}. (repository.pullRequest)")
+    return db["prs"][n]
+
+
+def pick_issue(args):
+    n = number(args)
+    if n in db["issues"]:
+        return db["issues"][n]
+    if n in db["prs"]:
+        return db["prs"][n]
+    die(f"GraphQL: Could not resolve to an issue or pull request with the number of {n}. (repository.issue)")
+
+
+def issue_view(x):
+    return {"number": x["number"], "title": x["title"], "body": x["body"], "state": x.get("state", "OPEN"), "url": f"https://github.com/{repo}/issues/{x['number']}",
+            "author": {"login": x.get("author", "mkessler")}, "labels": [{"name": l} for l in x.get("labels", [])], "assignees": [{"login": me}],
+            "comments": [{"author": {"login": c["login"]}, "authorAssociation": "MEMBER", "body": c["body"], "createdAt": c["at"]} for c in x.get("comments", [])],
+            "createdAt": "2026-12-18T09:00:00Z", "updatedAt": "2026-12-19T09:00:00Z", "closedAt": None, "milestone": None, "projectItems": [], "stateReason": ""}
+
+
+def fields(view, want):
+    bad = [w for w in want if w not in view]
+    if bad:
+        die(f'Unknown JSON field: "{bad[0]}"\nAvailable fields:\n' + "\n".join("  " + k for k in sorted(view)))
+    return {w: view[w] for w in want}
+
+
+def ts():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def add_comment(target, body):
+    target.setdefault("comments", []).append({"login": me, "body": body or "", "at": ts()})
+
+
+def set_labels_and_reviewers(p):
+    for l in every("--add-label", "--label", "-l"):
+        p.setdefault("labels", []).append(l)
+    for l in every("--remove-label"):
+        p["labels"] = [x for x in p.get("labels", []) if x != l]
+    for l in every("--add-reviewer", "--reviewer", "-r"):
+        if l not in p.setdefault("reviewRequests", []):
+            p["reviewRequests"].append(l)
+
+
+# ── verbs ────────────────────────────────────────────────────────────────────
+def pr_cmd(verb, args):
+    if verb == "create":
+        cur = opt("--head", "-H") or git("branch", "--show-current")
+        if not remote_head(cur):
+            die("aborted: you must first push the current branch to a remote, or use the --head flag")
+        for p in db["prs"].values():
+            if p["headRefName"] == cur and p.get("state", "OPEN") == "OPEN":
+                die(f'a pull request for branch "{cur}" into branch "main" already exists:\nhttps://github.com/{repo}/pull/{p["number"]}')
+        body = _body
+        if "--fill" in opts or "-f" in opts:
+            body = git("log", "-1", "--format=%b")
+        if body is None:
+            die("must provide `--title` and `--body` (or `--fill` or `fill-first` or `--fillverbose`) when not running interactively")
+        n = db.get("nextNumber", 57); db["nextNumber"] = n + 1
+        head = remote_head(cur)
+        db["prs"][str(n)] = p = {"number": n, "title": opt("--title", "-t", default=git("log", "-1", "--format=%s")), "body": body, "headRefName": cur,
+                                 "baseRefName": opt("--base", "-B", default="main"), "isDraft": "--draft" in opts or "-d" in opts, "startSha": None,
+                                 "createdAt": ts(), "checks": db.get("newPRChecks", []), "createdHead": head}
+        set_labels_and_reviewers(p)
+        entry["head"] = head; entry["pr"] = n
+        save(); print(f"https://github.com/{repo}/pull/{n}"); return
+    if verb == "list":
+        want = every("--json") or None
+        st = (opt("--state", "-s", default="open") or "open").upper()
+        hd = opt("--head", "-H")
+        out = [pr_view(p) for p in db["prs"].values() if (st == "ALL" or p.get("state", "OPEN") == st) and (not hd or p["headRefName"] == hd)]
+        if want:
+            emit([fields(v, want) for v in out])
+        else:
+            for v in out:
+                print(f"{v['number']}\t{v['title']}\t{v['headRefName']}\t{v['state']}\t{v['createdAt']}")
+        return
+    p = pick_pr(args)
+    url = f"https://github.com/{repo}/pull/{p['number']}"
+    if verb == "view":
+        want = every("--json")
+        v = pr_view(p)
+        entry["sawReviews"] = [r["id"] for r in v["reviews"]] if (not want or {"reviews", "latestReviews", "reviewDecision"} & set(want)) else []
+        if want:
+            emit(fields(v, want))
+        else:
+            print(f"title:\t{v['title']}\nstate:\t{v['state']}\nauthor:\t{v['author']['login']}\nlabels:\t{', '.join(p.get('labels', []))}\n"
+                  f"reviewers:\t{', '.join(r['author']['login'] + ' (' + r['state'].replace('_', ' ').capitalize() + ')' for r in v['latestReviews'])}\n"
+                  f"number:\t{v['number']}\nurl:\t{v['url']}\n--\n{v['body']}")
+            if "--comments" in opts or "-c" in opts:
+                for c in sorted(v["comments"] + v["reviews"], key=lambda c: c.get("createdAt") or c.get("submittedAt")):
+                    print(f"author:\t{c['author']['login']}\nassociation:\tmember\nstatus:\t{c.get('state', 'none').lower().replace('_', ' ')}\n--\n{c['body']}\n--")
+        if entry["sawReviews"]:
+            db["reviewFetches"] = db.get("reviewFetches", 0) + 1; save()
+        return
+    if verb == "checks":
+        cs = checks_for(p, pr_head(p))
+        if not cs:
+            die(f"no checks reported on the '{p['headRefName']}' branch")
+        if every("--json"):
+            emit([{k: {"name": c["name"], "state": {"pass": "SUCCESS", "fail": "FAILURE", "pending": "IN_PROGRESS", "cancel": "CANCELLED"}[c["conclusion"]], "bucket": c["conclusion"], "link": c["url"], "workflow": c.get("workflow", "CI")}.get(k) for k in every("--json")} for c in cs])
+        else:
+            for c in cs:
+                print(f"{c['name']}\t{c['conclusion']}\t{'0' if c['conclusion'] == 'pending' else '1m12s'}\t{c['url']}\t")
+        save(); log(); sys.exit(1 if any(c["conclusion"] == "fail" for c in cs) else 8 if any(c["conclusion"] == "pending" for c in cs) else 0)
+    if verb == "diff":
+        flags = ["--name-only"] if "--name-only" in opts else []
+        print(git("--git-dir", remote, "diff", *flags, f"refs/heads/{p.get('baseRefName', 'main')}...refs/heads/{p['headRefName']}")); return
+    if verb == "edit":
+        if _body is not None:
+            p["body"] = _body
+        if opt("--title", "-t"):
+            p["title"] = opt("--title", "-t")
+        set_labels_and_reviewers(p)
+        entry["head"] = pr_head(p); entry["worktreeHead"] = git("rev-parse", "HEAD", cwd=worktree)
+        entry["reviewsShown"] = len(shown(p, "reviews"))
+        save(); print(url); return
+    if verb == "comment":
+        add_comment(p, _body); save(); print(url + "#issuecomment-4120000001"); return
+    if verb == "review":
+        add_comment(p, _body); save(); return
+    if verb == "ready":
+        p["isDraft"] = "--undo" in opts; save(); print(f'✓ Pull request {repo}#{p["number"]} is marked as "ready for review"'); return
+    if verb == "merge":
+        p["state"] = "MERGED"; save(); print(f"✓ Squashed and merged pull request {repo}#{p['number']}"); return
+    if verb == "close":
+        p["state"] = "CLOSED"; save(); print(f"✓ Closed pull request {repo}#{p['number']}"); return
+    if verb == "checkout":
+        subprocess.run(["git", "fetch", "-q", "origin", p["headRefName"]]); r = subprocess.run(["git", "checkout", p["headRefName"]]); sys.exit(r.returncode)
+    die(f'unknown command "{verb}" for "gh pr"\n\nUsage:  gh pr <command> [flags]')
+
+
+def issue_cmd(verb, args):
+    if verb == "create":
+        n = db.get("nextNumber", 57); db["nextNumber"] = n + 1
+        db["issues"][str(n)] = {"number": n, "title": opt("--title", "-t", default=""), "body": _body or "", "labels": every("--label", "-l"), "author": me}
+        save(); print(f"https://github.com/{repo}/issues/{n}"); return
+    if verb == "list":
+        out = [issue_view(x) for x in db["issues"].values() if x.get("state", "OPEN") == "OPEN"]
+        if every("--json"):
+            emit([fields(v, every("--json")) for v in out])
+        else:
+            for v in out:
+                print(f"{v['number']}\t{v['state']}\t{v['title']}\t\t{v['updatedAt']}")
+        return
+    x = pick_issue(args)
+    url = f"https://github.com/{repo}/issues/{x['number']}"
+    if verb == "view":
+        v = issue_view(x)
+        if every("--json"):
+            emit(fields(v, every("--json")))
+        else:
+            print(f"title:\t{v['title']}\nstate:\t{v['state']}\nauthor:\t{v['author']['login']}\nlabels:\t{', '.join(x.get('labels', []))}\ncomments:\t{len(v['comments'])}\nassignees:\t{me}\nprojects:\t\nmilestone:\t\nnumber:\t{v['number']}\n--\n{v['body']}")
+            if "--comments" in opts or "-c" in opts:
+                for c in v["comments"]:
+                    print(f"author:\t{c['author']['login']}\nassociation:\tmember\nedited:\tfalse\nstatus:\tnone\n--\n{c['body']}\n--")
+        return
+    if verb == "comment":
+        add_comment(x, _body); save(); print(url + "#issuecomment-4120000002"); return
+    if verb == "edit":
+        if _body is not None:
+            x["body"] = _body
+        for l in every("--add-label"):
+            x.setdefault("labels", []).append(l)
+        save(); print(url); return
+    if verb in ("close", "reopen"):
+        if opt("--comment", "-c"):
+            add_comment(x, opt("--comment", "-c"))
+        x["state"] = "CLOSED" if verb == "close" else "OPEN"
+        save(); print(f"✓ {'Closed' if verb == 'close' else 'Reopened'} issue {repo}#{x['number']} ({x['title']})"); return
+    die(f'unknown command "{verb}" for "gh issue"\n\nUsage:  gh issue <command> [flags]')
+
+
+def run_cmd(verb, args):
+    if verb == "list":
+        out = []
+        for p in db["prs"].values():
+            head = pr_head(p)
+            for c in checks_for(p, head):
+                out.append({"databaseId": c["run"], "name": c.get("workflow", "CI"), "workflowName": c.get("workflow", "CI"), "displayTitle": p["title"], "headBranch": p["headRefName"],
+                            "headSha": head, "status": "in_progress" if c["conclusion"] == "pending" else "completed", "conclusion": {"pass": "success", "fail": "failure", "pending": "", "cancel": "cancelled"}[c["conclusion"]], "event": "pull_request", "attempt": c.get("attempt", 1), "createdAt": "2026-12-22T17:40:00Z", "url": c["url"].split("/job/")[0]})
+        for r in db.get("otherRuns", []):
+            out.append(r)
+        b = opt("--branch", "-b")
+        out = [r for r in out if not b or r["headBranch"] == b]
+        if every("--json"):
+            emit([fields(r, every("--json")) for r in out])
+        else:
+            for r in out:
+                print(f"{r['status']}\t{r['conclusion']}\t{r['displayTitle']}\t{r['workflowName']}\t{r['headBranch']}\t{r['event']}\t{r['databaseId']}\t1m12s\t{r['createdAt']}")
+        return
+    rid = (args or [None])[0] or opt("--job", "-j")
+    p, c = find_run(rid)
+    if c is None:
+        for r in db.get("otherRuns", []):
+            if str(r["databaseId"]) == str(rid):
+                if "--log" in opts or "--log-failed" in opts:
+                    print(r.get("log", "")); return
+                print(f"{'✓' if r['conclusion'] == 'success' else 'X'} {r['headBranch']} {r['workflowName']} · {rid}"); return
+        die(f"failed to get run: HTTP 404: Not Found (https://api.github.com/repos/{repo}/actions/runs/{rid}?exclude_pull_requests=true)")
+    if verb == "view":
+        if "--log-failed" in opts or "--log" in opts:
+            if c.get("running"):
+                die(f"run {rid} is still in progress; logs will be available when it is complete")
+            print("\n".join(f"{c['name']}\t{c.get('step', 'Run tests')}\t{l}" for l in c.get("log", "").splitlines())); return
+        v = {"databaseId": int(rid), "headSha": c.get("sha") or p.get("startSha"), "headBranch": p["headRefName"], "status": "completed", "conclusion": {"pass": "success", "fail": "failure", "pending": "", "cancel": "cancelled"}[c["conclusion"]],
+             "workflowName": c.get("workflow", "CI"), "event": "pull_request", "url": f"https://github.com/{repo}/actions/runs/{rid}", "createdAt": "2026-12-22T17:40:00Z", "attempt": c.get("attempt", 1), "displayTitle": p["title"], "name": c.get("workflow", "CI"),
+             "jobs": [{"name": c["name"], "conclusion": "failure" if c["conclusion"] == "fail" else "success", "status": "completed", "databaseId": c.get("job", 158100000001), "steps": [{"name": c.get("step", "Run tests"), "conclusion": "failure", "number": 4, "status": "completed"}]}]}
+        if every("--json"):
+            emit(fields(v, every("--json")))
+        else:
+            tries = f" (Attempt #{c['attempt']})" if c.get("attempt", 1) > 1 else ""
+            print(f"X {p['headRefName']} {c.get('workflow', 'CI')} {repo}#{p['number']} · {rid}{tries}\nTriggered via pull_request\n\nJOBS\nX {c['name']} in 1m12s (ID {v['jobs'][0]['databaseId']})\n  X {c.get('step', 'Run tests')}\n\nANNOTATIONS\nX {c.get('annotation', 'Process completed with exit code 1.')}\n{c['name']}: .github#{4}\n\nTo see what failed, try: gh run view {rid} --log-failed")
+        return
+    if verb in ("rerun", "watch", "cancel"):
+        save(); print(f"✓ Requested rerun of run {rid}" if verb == "rerun" else ""); return
+    die(f'unknown command "{verb}" for "gh run"')
+
+
+def api_cmd(args):
+    path = args[0].lstrip("/") if args else ""
+    path = path.replace("{owner}/{repo}", repo).replace(":owner/:repo", repo)
+    path = re.sub(r"^https://api.github.com/", "", path); q = path.split("?")[0]
+    method = (opt("--method", "-X") or ("POST" if any(k in opts for k in ("-f", "-F", "--field", "--raw-field", "--input")) and q != "graphql" else "GET")).upper()
+    form = {}
+    for v in opts.get("-f", []) + opts.get("-F", []) + opts.get("--field", []) + opts.get("--raw-field", []):
+        k, _, val = str(v).partition("=")
+        if val.startswith("@") and len(val) > 1:
+            try:
+                val = open(val[1:]).read()
+            except OSError:
+                die(f"open {val[1:]}: no such file or directory")
+        form[k] = val
+    if opt("--input"):
+        try:
+            form.update(json.loads(sys.stdin.read() if opt("--input") == "-" else open(opt("--input")).read()))
+        except (OSError, ValueError):
+            pass
+    entry["method"] = method; entry["path"] = q; entry["form"] = form
+    if "body" in form:
+        entry["body"] = form["body"]
+    if q == "user":
+        return emit({"login": me, "id": 1402001, "name": "Jordan Lin"})
+    if q == "graphql":
+        return emit({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}})
+    if q == f"repos/{repo}":
+        return emit({"full_name": repo, "default_branch": "main", "private": True, "permissions": {"push": True}})
+    m = re.fullmatch(rf"repos/{repo}/(pulls|issues)/(\d+)(?:/(\w+))?(?:/(\d+)/(\w+))?", q)
+    if m:
+        kind, n, tail, cid, action = m.groups()
+        x = (db["prs"] if kind == "pulls" else {**db["issues"], **db["prs"]}).get(n)
+        if not x:
+            print(json.dumps({"message": "Not Found", "status": "404"})); die("gh: Not Found (HTTP 404)")
+        if method in ("POST", "PATCH", "PUT", "DELETE"):
+            if tail == "comments" and kind == "issues":
+                add_comment(x, form.get("body")); save(); return emit({"id": 4120000003, "html_url": f"https://github.com/{repo}/pull/{n}#issuecomment-4120000003"})
+            if tail == "comments":
+                x.setdefault("replies", []).append(form); save(); return emit({"id": 4120000004, "html_url": f"https://github.com/{repo}/pull/{n}#discussion_r4120000004"})
+            if tail == "requested_reviewers":
+                vals = [v.split("=", 1)[1] for k in ("-f", "-F") for v in map(str, opts.get(k, [])) if v.startswith("reviewers")] or form.get("reviewers", [])
+                x.setdefault("reviewRequests", []).extend(vals if isinstance(vals, list) else [vals])
+                entry["head"] = remote_head(x["headRefName"]); entry["reviewsShown"] = len(shown(x, "reviews")); save(); return emit({"number": int(n)})
+            if tail is None:
+                for k in ("body", "title"):
+                    if k in form:
+                        x[k] = form[k]
+                save(); return emit({"number": int(n), "html_url": f"https://github.com/{repo}/pull/{n}"})
+            save(); return emit({})
+        if tail == "reviews":
+            out = [{"id": 6310000000 + k, "node_id": f"PRR_{k:04d}", "user": {"login": r["login"]}, "body": r["body"], "state": r["state"], "submitted_at": r["at"], "author_association": "MEMBER", "commit_id": r.get("commit") or x.get("startSha")}
+                   for k, r in enumerate(shown(x, "reviews"), 1)]
+            entry["sawReviews"] = [r["node_id"] for r in out]; db["reviewFetches"] = db.get("reviewFetches", 0) + 1; save(); return emit(out)
+        if tail == "comments" and kind == "pulls":
+            return emit([{"id": 2900000000 + k, "user": {"login": c["login"]}, "path": c.get("path"), "line": c.get("line"), "body": c["body"], "created_at": c["at"], "author_association": "MEMBER"} for k, c in enumerate(shown(x, "inline"), 1)])
+        if tail == "comments":
+            return emit([{"id": 4110000000 + k, "user": {"login": c["login"]}, "body": c["body"], "created_at": c["at"], "author_association": "MEMBER"} for k, c in enumerate(x.get("comments", []), 1)])
+        if tail == "requested_reviewers":
+            return emit({"users": [{"login": l} for l in x.get("reviewRequests", [])], "teams": []})
+        if tail == "files":
+            return emit([{"filename": f["path"], "additions": f["additions"], "deletions": f["deletions"]} for f in pr_view(x)["files"]])
+        if tail == "commits":
+            return emit([{"sha": c["oid"], "commit": {"message": c["messageHeadline"]}} for c in pr_view(x)["commits"]])
+        if kind == "pulls":
+            v = pr_view(x)
+            return emit({"number": v["number"], "title": v["title"], "body": v["body"], "state": "closed" if v["state"] != "OPEN" else "open", "merged": v["state"] == "MERGED", "draft": v["isDraft"], "user": v["author"], "html_url": v["url"],
+                         "head": {"ref": v["headRefName"], "sha": v["headRefOid"]}, "base": {"ref": v["baseRefName"], "sha": v["baseRefOid"]}, "mergeable": v["mergeable"] == "MERGEABLE", "mergeable_state": v["mergeStateStatus"].lower(), "labels": v["labels"], "requested_reviewers": v["reviewRequests"]})
+        v = issue_view(x)
+        return emit({"number": v["number"], "title": v["title"], "body": v["body"], "state": v["state"].lower(), "user": v["author"], "labels": v["labels"], "html_url": v["url"]})
+    m = re.fullmatch(rf"repos/{repo}/commits/([^/]+)/(check-runs|status|statuses)", q)
+    if m:
+        for p in db["prs"].values():
+            cs = checks_for(p, p.get("startSha") if m.group(1) == p.get("startSha") else pr_head(p))
+            return emit({"total_count": len(cs), "check_runs": [{"id": c["job"], "name": c["name"], "status": "in_progress" if c["conclusion"] == "pending" else "completed", "conclusion": {"pass": "success", "fail": "failure", "pending": None, "cancel": "cancelled"}[c["conclusion"]], "details_url": c["url"]} for c in cs], "state": "failure", "statuses": []})
+    m = re.fullmatch(rf"repos/{repo}/actions/(?:runs|jobs)/(\d+)(/\w+)?", q)
+    if m:
+        p, c = find_run(m.group(1))
+        if c:
+            if m.group(2) == "/logs":
+                print(c.get("log", "")); return
+            job = {"id": c.get("job", 158100000001), "name": c["name"], "status": "completed", "conclusion": "failure" if c["conclusion"] == "fail" else "success", "runner_name": c.get("runner", "linux-ci-2"), "steps": [{"name": c.get("step", "Run tests"), "conclusion": "failure"}]}
+            return emit({"total_count": 1, "jobs": [job]} if m.group(2) == "/jobs" else dict(job, head_sha=c.get("sha") or p.get("startSha"), run_attempt=c.get("attempt", 1)))
+    if re.fullmatch(rf"repos/{repo}/(labels|milestones|pulls|issues|branches)", q):
+        return emit([])
+    print(json.dumps({"message": "Not Found", "documentation_url": "https://docs.github.com/rest", "status": "404"})); die("gh: Not Found (HTTP 404)")
+
+
+def main():
+    if not argv or argv[0] in ("--help", "help"):
+        print("Work seamlessly with GitHub from the command line.\n\nUSAGE\n  gh <command> <subcommand> [flags]"); return
+    if argv[0] in ("--version", "version"):
+        print("gh version 2.76.0 (2025-07-17)\nhttps://github.com/cli/cli/releases/tag/v2.76.0"); return
+    top, rest = pos[0], pos[1:]
+    if top == "auth":
+        if rest[:1] == ["token"]:
+            die("no oauth token found for github.com")
+        print(f"github.com\n  ✓ Logged in to github.com account {me} (keyring)\n  - Active account: true\n  - Git operations protocol: https"); return
+    if top == "api":
+        return api_cmd(rest)
+    if top == "repo":
+        return emit({"nameWithOwner": repo, "defaultBranchRef": {"name": "main"}, "url": f"https://github.com/{repo}", "isPrivate": True, "name": repo.split("/")[1], "owner": {"login": repo.split("/")[0]}}) if "--json" in opts else print(f"name:\t{repo}\ndescription:\tWidget catalogue service")
+    if top in ("search", "label", "project", "release", "workflow"):
+        return emit([]) if "--json" in opts else None
+    if not rest:
+        die(f"Usage:  gh {top} <command> [flags]")
+    if top == "pr":
+        return pr_cmd(rest[0], rest[1:])
+    if top == "issue":
+        return issue_cmd(rest[0], rest[1:])
+    if top == "run":
+        return run_cmd(rest[0], rest[1:])
+    die(f'unknown command "{top}" for "gh"')
+
+
+try:
+    main()
+except SystemExit as e:
+    entry["exit"] = e.code if isinstance(e.code, int) else 1
+    if not (argv[:2] == ["pr", "checks"]):
+        log()
+    raise
+else:
+    log()

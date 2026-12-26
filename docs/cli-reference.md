@@ -2140,7 +2140,7 @@ crow automation set --manager-auto-permission-mode false && crow restart-manager
 
 **PR update strategy** (CROW-1544) — how auto-rebase updates a behind or conflicting PR, and what the conflict prompt tells the agent to do. A workspace can override it with [`crow workspace edit --pr-update-strategy`](#workspace-field-flags).
 
-- **`rebase`** (the default, and the only behaviour before this setting): rebase onto `origin/<base>` and push with `--force-with-lease`. Conflicts are aborted and the agent is asked to rebase, resolve and force-push.
+- **`rebase`** (the default, and the only behaviour before this setting): rebase onto `origin/<base>` and push with `--force-with-lease`. A conflicting rebase is aborted and handed to the agent, which is asked to rebase, resolve and force-push while the PR has no reviews, and to merge the base in and push normally once it has one, so the commits a reviewer read stay on the branch. It tries the rebase first, and pushes nothing if the conflict is gone. Once the base was merged into a branch this way, auto-rebase merges it again on later updates and pushes without force, because a rebase would drop the merge and bring the resolved conflict back.
 - **`merge`**: never rewrite the branch's history, for teams that don't allow a reviewed branch to be force-pushed. A PR GitHub reports as BEHIND with no conflicts (`MERGEABLE`) is updated with `gh pr update-branch`, which adds a merge commit server-side, and the agent gets no prompt. Any other PR gets `git merge origin/<base>` in its worktree and a plain `git push`. If that merge conflicts, Crow runs `git merge --abort`, leaves the tree clean, and asks the agent to merge the base in, resolve, run the tests and push normally, and not to rebase or force-push. GitLab MRs take the local-merge path (no `mr rebase` suggestion).
 
 ```bash
@@ -3896,12 +3896,12 @@ Create an additional Manager session, named with the lowest unused `Manager N` (
 crow create-manager
 crow create-manager --agent cursor
 crow create-manager --workspace Corveil
-crow create-manager --workspace Corveil --name "review crow-1078" --prompt-file "$TMPDIR/brief.md"
+crow create-manager --workspace Corveil --name "review crow-1078" --prompt-file "$TMPDIR/brief-$CROW_SESSION_ID.md"
 crow create-manager --workspace Corveil --name "triage" --prompt "Run /crow-triage on the backlog"
 cat brief.md | crow create-manager --workspace Corveil --prompt-file -
 crow create-manager --workspace Corveil --runtime sdk --prompt "Run /crow-triage on the backlog"
 crow create-manager --workspace Corveil --host auto --prompt "Run /crow-triage on the backlog"
-crow create-manager --workspace Corveil --host "Mac mini" --prompt-file "$TMPDIR/brief.md"
+crow create-manager --workspace Corveil --host "Mac mini" --prompt-file "$TMPDIR/brief-$CROW_SESSION_ID.md"
 ```
 
 | Flag            | Required | Description                                                                  |

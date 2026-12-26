@@ -59,7 +59,7 @@ To hand work to a new Manager, do it in one call: `crow create-manager --workspa
 - Use `/crow-workspace` skill for full workspace setup (worktrees + session + Claude Code). For one ticket URL it runs `crow start-work` and stops on `ok`; on an error it runs its full flow, with `--session-id` from `partial.session_id`
 - With the experimental deterministic dispatch on (`crow automation set --deterministic-dispatch true`), board, Scratch, MCP and `crow:auto` URLs run `start-work` and never reach the primary Manager. A failure opens a workspace-tagged `setup <repo>-<n>` Manager whose brief holds the error JSON: finish with `/crow-workspace`'s full flow (ADR 0041)
 - **Worktree paths go DIRECTLY under the workspace folder**: `{devRoot}/{workspace}/{repo}-{number}-{slug}` — NOT in a subfolder
-- Use `$TMPDIR` (not `/tmp`) for temporary files
+- Use `$TMPDIR` (not `/tmp`) for temporary files. Every session shares it, so put `$CROW_SESSION_ID` in each file name
 - The `crow` CLI is safe to run concurrently, and parallel `setup.sh` runs share nothing (each gets its own worktree, session and terminal)
 
 ## Never print the gateway key
@@ -134,6 +134,7 @@ The same prefix rule defeats `find -exec`: the rule engine can't see what gets e
 | Delete matches | `find . -name X -delete` | `find . -name X -exec rm {} \;` |
 | Run a command per match | `find ... -print0 \| xargs -0 CMD` | `find ... -exec CMD {} \;` |
 
+- **The shell is zsh.** Quote each glob you pass to a program (`grep --include='*.py'`): unquoted, zsh drops the whole command line with `no matches found` and nothing runs. It doesn't split `$FLAGS` into words either: keep flags in an array (`f=(--profile x --region y); cmd "${f[@]}"`). The same goes for commands you give the user to paste.
 - **Memory files** (`~/.claude/projects/*/memory/`): read them with Read and change them with Write or Edit. Never with shell redirection (`cat >>`, `printf >>`, `tee`, `python … >>`) or `sed -i`: the sandbox denies writes there, so every such call fails.
 - **macOS has no `timeout`.** To bound a command, use the Bash tool's `timeout` parameter, or `run_in_background` and wait for the notification. Don't call `timeout` (or `gtimeout`, which may not be installed).
 

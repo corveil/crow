@@ -85,6 +85,7 @@ struct PRUpdateStrategyEngineTests {
         let tracker: IssueTracker
         let session: Session
         var pushed = 0
+        var updates: [PRUpdateStrategy] = []
         var conflictPrompts = 0
 
         init(strategy: PRUpdateStrategy = .merge) {
@@ -102,7 +103,7 @@ struct PRUpdateStrategyEngineTests {
             tracker.autoMergeWatcherEnabledProvider = { false }
             tracker.autoRebaseAndResolveConflictsProvider = { true }
             tracker.prUpdateStrategyProvider = { _ in strategy }
-            tracker.onAutoRebasePushed = { [unowned self] _, _, _ in self.pushed += 1 }
+            tracker.onAutoRebasePushed = { [unowned self] _, _, _, update in self.pushed += 1; self.updates.append(update) }
             tracker.onAutoRebaseConflicts = { [unowned self] _, _, _ in self.conflictPrompts += 1 }
         }
 
@@ -111,6 +112,17 @@ struct PRUpdateStrategyEngineTests {
                 session: session, pr: pr, backend: backend,
                 worktreePath: "/nonexistent", branch: "feature/x", head: .origin)
         }
+    }
+
+    /// `rebase` mode merges a branch the base was already merged into, so the
+    /// notification must be told what happened, not the setting (#1967).
+    @Test(arguments: [PRUpdateStrategy.rebase, .merge])
+    func thePushedHookSaysWhatWasDoneWhateverTheSetting(_ setting: PRUpdateStrategy) {
+        let h = Harness(strategy: setting)
+        for outcome in [RebaseOutcome.mergedAndPushed, .rebasedAndPushed] {
+            h.tracker.autoRebase.applyUpdateOutcome(outcome, headKey: Self.headKey, session: h.session, pr: Self.behindOnly)
+        }
+        #expect(h.updates == [.merge, .rebase])
     }
 
     // MARK: - Acceptance criterion 2: BEHIND-only → update-branch, no prompt
@@ -271,18 +283,29 @@ struct PRUpdateStrategyEngineTests {
             .contains("origin/<target>"))
     }
 
-    /// Rebase mode — and every caller that doesn't pass a strategy — is
-    /// byte-identical to the prompt before CROW-1544.
-    @Test func rebaseModePromptIsUnchanged() {
-        let gh = RecordingBackend(provider: .github)
-        let legacyGitHub = "Crow detected merge conflicts on PR #1544 (\(Self.prURL)). Rebase your branch onto the latest base branch (`git fetch origin && git rebase origin/<base>`), resolve the conflicts in the affected files, run the relevant tests, then force-push with `--force-with-lease` to update the PR.\n"
-        #expect(fixConflicts(gh, url: Self.prURL, number: 1544, .rebase) == legacyGitHub)
+    /// Rebase mode, and every caller that doesn't pass a strategy: rebase while
+    /// nobody has reviewed, merge once somebody has, so the commits they read
+    /// stay on the branch.
+    @Test func rebaseModePromptKeepsReviewedCommits() {
+        let gh = RecordingBackend(provider: .github), gl = RecordingBackend(provider: .gitlab)
+        let github = fixConflicts(gh, url: Self.prURL, number: 1544, .rebase)
+        let gitlab = fixConflicts(gl, url: Self.mrURL, number: 45, .rebase)
         #expect(QuickActionPrompts.build(
-            action: .fixConflicts, codeBackend: gh, prURL: Self.prURL, prNumber: 1544) == legacyGitHub)
-
-        let gl = RecordingBackend(provider: .gitlab)
-        let legacyGitLab = "Crow detected merge conflicts on PR #45 (\(Self.mrURL)). Rebase your branch onto the latest target branch (`git fetch origin && git rebase origin/<target>` or `glab mr rebase`), resolve the conflicts in the affected files, run the relevant tests, then force-push with `--force-with-lease` to update the MR.\n"
-        #expect(fixConflicts(gl, url: Self.mrURL, number: 45, .rebase) == legacyGitLab)
+            action: .fixConflicts, codeBackend: gh, prURL: Self.prURL, prNumber: 1544) == github)
+        #expect(github.hasPrefix("Crow detected merge conflicts on PR #1544 (\(Self.prURL)). "))
+        #expect(github.contains("With no reviews on the PR, and no earlier merge of the base branch in it (`git log --merges origin/<base>..HEAD`), rebase (`git rebase origin/<base>`)."))
+        #expect(github.contains("Otherwise merge (`git merge origin/<base>`)"))
+        #expect(gitlab.contains("rebase (`git rebase origin/<target>`)."))
+        #expect(gitlab.contains("Otherwise merge (`git merge origin/<target>`)"))
+        for prompt in [github, gitlab] {
+            #expect(prompt.contains("Push normally after a merge; after a rebase, force-push with `--force-with-lease`."))
+            // Crow's rebase can conflict where the host's test merge doesn't, so
+            // the host's word alone must not end the turn (#1967 review).
+            #expect(prompt.contains("git checkout --detach && git rebase origin/"))
+            #expect(prompt.contains("Only if that rebase ran clean and "))
+            #expect(!prompt.contains("no longer conflicts, report that and stop"))
+            #expect(prompt.filter { $0 == "\n" }.count == 1)
+        }
     }
 
     // MARK: - Resolver

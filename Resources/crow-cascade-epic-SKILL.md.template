@@ -19,7 +19,7 @@ Turns **one epic** into a **dependency-gated cascade** of Crow work sessions:
 1. Read the epic and its sub-tickets, and build the dependency DAG.
 2. Layer the DAG into **waves** (wave 1 = no dependencies; wave k+1 = everything whose dependencies sit in waves ≤ k).
 3. Start one Crow work session per ticket of the current wave — **sequentially**, through `/crow-workspace`'s `setup.sh`.
-4. Seed every coder with the **cascade contract**: one PR scoped to its ticket, `Closes #N`, a human reviewer requested, no self-approval, and the gate's label rule.
+4. Seed every coder with the **cascade contract**: one PR scoped to its ticket, `Closes #N` (or `Part of #N`, below), a human reviewer requested, no self-approval, and the gate's label rule.
 5. Arm a **wave watcher** that returns when every PR in the wave has **merged**, then launch the next wave.
 
 This skill is an **orchestrator** on top of `/crow-workspace`. It never creates worktrees, sessions, or terminals itself: every ticket goes through `${CLAUDE_SKILL_DIR}/../crow-workspace/setup.sh`, and every naming, ticket pre-fetch, custom-instructions, and prompt rule in `/crow-workspace` still applies. Read that skill for anything this one says "per `/crow-workspace`".
@@ -50,7 +50,7 @@ This skill activates when:
 | `--wave <n>` | resume point | Start at wave `n`, treating waves `< n` as done (persisted as `start_wave`). |
 | `--dry-run` | off | Plan only: print the wave map and stop. No sessions, comments, or watcher. |
 | `--explore` | off | Create **exploration** sessions for one wave instead of work sessions (see **Explore mode**). |
-| `--no-comment` | off | Don't post the cascade contract as a comment on each ticket. |
+| `--no-comment` | off | Don't post the cascade contract as a comment on each ticket. A `Part of #N` PR then counts only while its session exists. |
 
 Re-running `/crow-cascade-epic <epic-url>` on an epic already in flight **resumes** it — see **Idempotency and resume**.
 
@@ -58,7 +58,7 @@ Re-running `/crow-cascade-epic <epic-url>` on an epic already in flight **resume
 
 These rules are the reason the skill exists. They go into every coder prompt and every ticket comment, and the watcher reports any PR that breaks them.
 
-- **One PR per ticket.** Scoped to that ticket only, `Closes #N` in the body, base = the repo's default branch.
+- **One PR per ticket.** Scoped to that ticket only, `Closes #N` in the body (`Part of #N`, on its own line, when the ticket has work left after the merge), base = the repo's default branch.
 - **No self-review.** Nobody approves or merges their own PR — not the coder, not this Manager. A human employee reviews: `--reviewer`, default **`dgershman`** (Danny Gershman).
 - **The gate is a merge.** A wave is released only when every ticket in it is satisfied — its PR **merged** (or a human closed the ticket as completed).
 
@@ -193,14 +193,14 @@ bash ${CLAUDE_SKILL_DIR}/cascade.sh status --plan-file {devRoot}/.claude/cascade
 
 `status` reads GitHub and Crow — nothing in the plan file is trusted for progress. If it can't read Crow's session list, it returns an error instead of guessing, so a ticket already in flight is never offered for launch again. Otherwise it returns:
 
-- `tickets[]` — each with `state` (below), `satisfied`, `blocked`, `prs`, `session` (the work session whose `ticket_url` matches, with its merge mode as `autonomy` when one is in force), `explore_session`, and `drift` (contract violations on its open PR).
+- `tickets[]` — each with `state` (below), `satisfied`, `blocked`, `prs`, `session` (the work session whose `ticket_url` matches, with its merge mode as `autonomy` when one is in force), `explore_session`, `drift` (contract violations on its open PR), and `notes` (work an open ticket may still need: a merged PR that doesn't close it, or a `Part of` PR that doesn't count).
 - `waves[]` — `{wave, total, satisfied, complete, skipped, blocked}`.
 - `current_wave` — the lowest wave that isn't complete, or `null` once `complete` is `true`.
 - `to_launch` — the tickets of `current_wave` with nothing in flight: no Crow session and no open PR. **This is the list Phase 5 launches.**
 
 | `state` | Meaning | Satisfies the gate? |
 |---|---|---|
-| `merged` | A PR that closes the ticket, or one registered on any of the ticket's work sessions, merged. A second PR still open is reported as drift. | yes |
+| `merged` | The ticket's PR merged: one that closes it, one registered on any of its work sessions, or one that says `Part of #N` on its own line and closes no other ticket (this last one only if it was opened after the cascade's comment on the ticket, and never for an external ticket). A second PR still open is reported as drift. | yes |
 | `closed` | A human closed the ticket as completed, and no PR is still open | yes |
 | `in_review` / `draft` | An open PR | no |
 | `pr_closed` | Only closed-unmerged PRs. The ticket returns to `to_launch` only once it has **no** work session left — a leftover session, even a completed one, holds it (see **Idempotency and resume**). To restart it, reopen that session, or delete it and re-run. | no |
@@ -211,6 +211,7 @@ bash ${CLAUDE_SKILL_DIR}/cascade.sh status --plan-file {devRoot}/.claude/cascade
 **Print the wave map** (see **Report**), then run these checks and include what they find:
 
 - Any `drift` → handle per **Contract drift**.
+- Any `notes` → tell the operator. **If a ticket in `to_launch` has a note, ask before you launch it**: a PR may already have done part of its work, or all of it. When you do launch it, name that PR in the coder's prompt.
 - Any `blocked` ticket → it stalls its wave for good. Ask the operator: reopen it, or drop it (remove its edges and re-plan).
 - **Auto-pickup would jump the gate:** if `crow automation get` shows `auto_create_watcher_enabled: true` and a ticket in a later wave carries `crow:auto`, Crow will start it now, ignoring its dependencies. Recommend removing the label (`gh issue edit {url} --remove-label crow:auto`), and do it only with the operator's OK.
 
@@ -263,9 +264,9 @@ It polls every 2 minutes, prints a line whenever a ticket's state or drift chang
 | `0` | `WAVE n COMPLETE — release wave n+1: …` | Tell the operator in one line, then go back to **Phase 4**: status → launch `to_launch` → arm a watcher on the new `current_wave`. |
 | `10` | `WAVE n still open after …s — re-arm the watcher` | Run the same command again. Say nothing unless a streamed line needs action. |
 | `3` | `WAVE n BLOCKED — needs the operator: …` | Stop and ask about the blocked tickets (see Phase 4). |
-| `2` | A JSON error, or `WAVE n status unavailable — …` | Report it. The watcher couldn't read the wave, so it released nothing — see **Error Handling**. |
+| `2` | A JSON error, or `WAVE n status unavailable 5 times in a row — …` | Report it. The watcher couldn't read the wave (it rides out up to four failed polls in a row), so it released nothing — see **Error Handling**. |
 
-A wave whose change lands as a GitLab MR never completes on its own — advance it by hand, per **Limitations**. Act on any `⚠ contract:` line in the stream per **Contract drift**. Arm **one** watcher per epic — if one you started for this plan file is still running, don't start another.
+A wave whose change lands as a GitLab MR never completes on its own — advance it by hand, per **Limitations**. Act on any `⚠ contract:` line in the stream per **Contract drift**, and pass any `⚠ still open:` line on to the operator. Arm **one** watcher per epic — if one you started for this plan file is still running, don't start another.
 
 Without background re-invocation (Cursor, Codex, and other Manager harnesses), skip the watcher. Tell the operator to re-run `/crow-cascade-epic {epic_url}` after a wave merges; it picks up exactly where the cascade stands.
 
@@ -301,17 +302,26 @@ This ticket is **{label} of epic {epic_ref}** ({epic_url}) — wave {wave} of {w
 
 The next wave starts only when this wave's PRs **merge**, so the PR you open is what the cascade waits on:
 
-- **One PR, this ticket only.** Base `{base_branch}`, `Closes {closes_ref}` in the body. Work that belongs to a sibling ticket stays out — mention it in the PR body instead. One session, one PR: if this ticket's work needs a second PR (another repo, say), hand it to a child session with `crow spawn-child --pr <url>`, and never link it as `custom`. If its branch is checked out in your primary worktree, switch that worktree back to your own branch first: `spawn-child` can't take the worktree you work in. If `spawn-child` can't take it at all (the `threads.children` trial is off, or it is a GitLab merge request: `spawn-child` takes only GitHub PRs), link it as `custom` and say so in your final summary.
+- **One PR, this ticket only.** Base `{base_branch}`, `Closes {closes_ref}` in the body (`Part of {closes_ref}` when step 6 calls for it: the wave waits for the merge, not for the ticket). Work that belongs to a sibling ticket stays out — mention it in the PR body instead. One session, one PR: if this ticket's work needs a second PR (another repo, say), hand it to a child session with `crow spawn-child --pr <url>`, and never link it as `custom`. If its branch is checked out in your primary worktree, switch that worktree back to your own branch first: `spawn-child` can't take the worktree you work in. If `spawn-child` can't take it at all (the `threads.children` trial is off, or it is a GitLab merge request: `spawn-child` takes only GitHub PRs), link it as `custom` and say so in your final summary.
 - **A human reviews it.** Request `@{reviewer}` (step 7). Never approve, merge, or admin-merge your own PR.
 - {gate_rule}
 
 ## Instructions
 1. Study the ticket above — it has been pre-fetched and embedded. Only re-run gh/glab if you need fresher data; those calls use dangerouslyDisableSandbox: true and will prompt for approval.
 2. Create an implementation plan scoped to this ticket only (see Cascade Contract)
-3. Implement the plan
+3. Implement the plan. Then check it the way a reviewer will, before you commit:
+   - **Every way in.** Search for each other caller, writer and copy of what you changed, code that does the same thing without calling it included. Apply the change there too, or say in the PR body why not.
+   - **When it goes wrong.** Try it when it fails halfway, runs twice or at the same time, restarts, and finds its input missing, empty or damaged. Add a test for each case that can happen.
+   - **What CI runs.** Read the repo's CI config and run every check in it, with the environment variables it sets: a script can skip a check and still print "ok".
 4. Commit the changes with a descriptive message
 5. Push the branch to origin
-6. Open ONE pull request linked to the ticket. Print Crow's footer, then write the PR body to `$TMPDIR/pr-body-$CROW_SESSION_ID.md` (this session's own file: every session shares `$TMPDIR`, so a fixed name can post another session's body, CROW-1543): `Closes {closes_ref}`, a blank line, then the footer line exactly as printed:
+6. Open ONE pull request linked to the ticket. Print Crow's footer, then write the PR body to `$TMPDIR/pr-body-$CROW_SESSION_ID.md` (this session's own file: every session shares `$TMPDIR`, so a fixed name can post another session's body, CROW-1543):
+   - What changed and why, in a few plain sentences.
+   - How you verified it: the commands you ran and what they showed. "All tests pass" is for a run of all of them; otherwise name what you ran and what you didn't.
+   - `Closes {closes_ref}` on its own line, but only if merging finishes everything the ticket asks for. If anything is left for after the merge (a deploy step, a manual check, another PR), write `Part of {closes_ref}` instead and list what is left: a closed ticket hides it.
+   - A blank line, then the footer line exactly as printed.
+
+   Before you post it, test each "always", "never", "every", "only" and "nothing" in the PR body and the docs you wrote: point to the code or test that makes it true, or name the exception.
 
 ```bash
 crow attribution --kind created
@@ -347,7 +357,7 @@ Fill the slots:
 
 **`human` gate** — `{gate_rule}`:
 
-> **Do NOT add the `crow:merge` label.** @{reviewer} reviews and merges by hand, and that merge is the gate — `{base_branch}` may be unprotected, so nothing else keeps unreviewed changes off it. Merging closes the ticket and releases the next wave.
+> **Do NOT add the `crow:merge` label.** @{reviewer} reviews and merges by hand, and that merge is the gate — `{base_branch}` may be unprotected, so nothing else keeps unreviewed changes off it. Merging releases the next wave.
 
 and `{gate_step}`:
 
@@ -402,11 +412,11 @@ If that prints `0`, write the body to `{devRoot}/.claude/cascades/comment-{owner
 🔗 **Merge-gated cascade — part of epic {epic_ref}** (wave {wave} of {wave_count})
 
 When this ticket's work is complete:
-1. Open a PR with `Closes #{number}` in the body, scoped to **this ticket only**, base branch `{base_branch}`.
+1. Open a PR with `Closes #{number}` in the body (or `Part of #{number}` on its own line, if the ticket has work left after the merge), scoped to **this ticket only**, base branch `{base_branch}`.
 2. Request **@{reviewer}** as reviewer: `gh pr edit --add-reviewer {reviewer}`.
 3. {comment_gate_line}
 
-Merging this PR closes the ticket and releases the next wave of the cascade.
+Merging this PR releases the next wave of the cascade.
 ~~~
 
 `{comment_gate_line}` for the **`human`** gate:

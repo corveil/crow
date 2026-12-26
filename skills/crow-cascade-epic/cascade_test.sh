@@ -55,6 +55,11 @@ cat > "$TMP/fake-crow" <<'SH'
 #!/usr/bin/env bash
 case "$1" in
   list-sessions)
+    # FAKE_CROW_FAILS=N fails the first N calls (counted in $FIX/crow-fails).
+    if [[ -n "${FAKE_CROW_FAILS:-}" ]]; then
+      n=$(cat "$FIX/crow-fails" 2>/dev/null || echo 0)
+      if (( n < FAKE_CROW_FAILS )); then echo $((n + 1)) > "$FIX/crow-fails"; echo "crow: socket timeout" >&2; exit 1; fi
+    fi
     [[ -n "${FAKE_CROW_FAIL:-}" ]] && { echo "crow: socket timeout" >&2; exit 1; }
     [[ -n "${FAKE_CROW_GARBAGE:-}" ]] && { echo '{"error": "no daemon"}'; exit 0; }
     cat "$FIX/sessions.json" ;;
@@ -265,6 +270,54 @@ st=$(cascade status --plan-file "$PLAN" --wave 2)
 check "--wave narrows the tickets" "5" "$(jq -r '.tickets | length' <<< "$st")"
 check "--wave leaves the resume point null" "null" "$(jq -c .current_wave <<< "$st")"
 
+echo "status: a PR that says Part of #N, with no closing link and no session"
+# The cascade comments on a ticket when it launches it; here at noon.
+mention() { # mention <issue> <owner/repo of the PR> <body> [closes-count] [created] [comment] [state]  → PR #60, which mentions the issue
+  jq -cn --argjson p "$(pr_node 60 "${7:-MERGED}" false "" "" dgershman)" --arg r "$2" --arg b "$3" --argjson c "${4:-0}" \
+    --arg at "${5:-2026-12-02T13:00:00Z}" --arg cm "${6-<!-- crow-cascade-epic: https://github.com/o/r/issues/100 -->}" \
+    '{data: {repository: {issue: {state: "OPEN", stateReason: null, closedByPullRequestsReferences: {nodes: []},
+       comments: {nodes: [{createdAt: "2026-12-01T09:00:00Z", body: "hi"}, {createdAt: "2026-12-02T12:00:00Z", body: $cm}]},
+       timelineItems: {nodes: [{source: {}}, {source: ($p + {createdAt: $at, body: $b, repository: {nameWithOwner: $r}, closingIssuesReferences: {totalCount: $c}})}]}}}}}' \
+    > "$FIX/issue-$1.json"
+}
+part_of() { mention 10 "$@"; st=$(cascade status --plan-file "$PLAN"); state o/r#10; }
+check "Part of #N, merged → merged" "merged" "$(part_of o/r $'Adds it.\r\n\r\nPart of #10\r\nLeft: rotate the key')"
+part_of o/r "Part of #10" > /dev/null; st=$(cascade status --plan-file "$PLAN")
+check "Part of #N satisfies the ticket" "true" "$(field o/r#10 .satisfied)"
+check "and it isn't launched again" "false" "$(jq -c '.to_launch | any(. == "o/r#10")' <<< "$st")"
+check "from a sibling repo, by full name" "merged" "$(part_of o/other "part of O/R#10.")"
+check "from a sibling repo, by URL" "merged" "$(part_of o/other "- Part of $U/10")"
+check "#N in another repo is that repo's issue" "no_pr" "$(part_of o/other "Part of #10")"
+check "another number isn't this ticket" "no_pr" "$(part_of o/r "Part of #101")"
+check "a mention in prose doesn't count" "no_pr" "$(part_of o/r "This was part of #10 once.")"
+check "a stranger's repo can't release a wave" "no_pr" "$(part_of evil/r "Part of o/r#10")"
+check "a child's PR that closes its own ticket isn't its parent's" "no_pr" "$(part_of o/r "Part of #10" 1)"
+mention 10 o/r "Part of #10"; st=$(cascade status --plan-file "$PLAN")
+contains "a counted partial PR still says the ticket is open" "$(field o/r#10 '.notes | join("|")')" "PR #60 merged but does not close the ticket"
+check "a note isn't drift" "0" "$(field o/r#10 '.drift | length')"
+contains "watch streams the note" "$(cascade watch --plan-file "$PLAN" --wave 2 --interval 0 --timeout 0)" "o/r#10 ⚠ still open: PR #60 merged"
+early="First slice.
+Part of #10
+Left: another PR for the API"
+check "a slice merged before the cascade doesn't finish the ticket" "no_pr" "$(part_of o/r "$early" 0 2026-12-02T11:00:00Z)"
+mention 10 o/r "$early" 0 2026-12-02T11:00:00Z; st=$(cascade status --plan-file "$PLAN")
+check "so its ticket is still launched" "true" "$(jq -c '.to_launch | any(. == "o/r#10")' <<< "$st")"
+contains "and the operator is told" "$(field o/r#10 '.notes | join("|")')" "PR #60 (merged) says \`Part of\` this ticket but does not count"
+check "nor does an open one from before" "no_pr" "$(part_of o/r "$early" 0 2026-12-02T11:00:00Z "<!-- crow-cascade-epic: x -->" OPEN)"
+check "with no cascade comment, a partial PR doesn't count" "no_pr" "$(part_of o/r "Part of #10" 0 2026-12-02T13:00:00Z "")"
+cp "$FIX/sessions.json" "$TMP/sessions.saved.json"
+jq '.sessions += [{"id": "S10", "kind": "work", "status": "active", "ticket_url": "'"$U"'/10"}]' "$TMP/sessions.saved.json" > "$FIX/sessions.json"
+echo '{"links": [{"type": "pr", "url": "https://github.com/o/r/pull/60"}]}' > "$FIX/links-S10.json"
+pr_resource 60 "$(pr_node 60 MERGED false "" "" dgershman)"
+check "unless its session links it" "merged" "$(part_of o/r "Part of #10" 0 2026-12-02T13:00:00Z "")"
+mention 10 o/r "Part of #10" 0 2026-12-02T13:00:00Z ""; st=$(cascade status --plan-file "$PLAN")
+check "and then it isn't called uncounted" "0" "$(field o/r#10 '.notes | map(select(contains("does not count"))) | length')"
+cp "$TMP/sessions.saved.json" "$FIX/sessions.json"; rm -f "$FIX/links-S10.json"
+issue 10 OPEN null
+mention 9 o/r "Part of #9"; st=$(cascade status --plan-file "$PLAN")
+check "an external ticket waits for its own close" "no_pr" "$(state o/r#9)"
+issue 9 CLOSED '"COMPLETED"' "$(pr_node 19 MERGED false "" "" dgershman)"
+
 echo "status: auto gate, self-approval, multiple PRs"
 jq '.gate = "auto"' "$PLAN" > "$TMP/auto.json"
 issue 3 OPEN null "$(pr_node 13 OPEN false "" dgershman coder)" "$(pr_node 23 OPEN false crow:merge dgershman "")"
@@ -352,7 +405,12 @@ check "an unreadable session list exits 2" "2" "$rc"
 contains "an unreadable session list is named" "$out" "crow list-sessions failed"
 out=$(FAKE_CROW_FAIL=1 bash "$CASCADE_SH" watch --plan-file "$PLAN" --wave 1 --interval 0 --timeout 60); rc=$?
 check "watch with crow unreachable exits 2" "2" "$rc"
-contains "watch says why" "$out" "WAVE 1 status unavailable — crow list-sessions failed"
+contains "watch says why" "$out" "WAVE 1 status unavailable 5 times in a row — crow list-sessions failed"
+rm -f "$FIX/crow-fails"
+out=$(FAKE_CROW_FAILS=4 bash "$CASCADE_SH" watch --plan-file "$PLAN" --wave 1 --interval 0 --timeout 60); rc=$?
+check "watch rides out four failed polls in a row" "0" "$rc"
+contains "and then reads the wave" "$out" "WAVE 1 COMPLETE"
+rm -f "$FIX/crow-fails"
 
 echo "fail closed: a jq that can't run the status filter"
 out=$(FAKE_JQ_BREAK="def classify" with_fake_jq bash "$CASCADE_SH" status --plan-file "$PLAN"); rc=$?

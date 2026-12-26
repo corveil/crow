@@ -407,8 +407,8 @@ crow review line --pr "<pr-url>" [--round N] [--baseline L@R] --approve|--reques
                                                 → {"ok":true,"target":"owner/repo#N","line":"<!-- crow:review-line --> …","changed":true}   (exit 1 when gh can't read or save the PR)
 crow create-manager [--agent claude-code|cursor|codex|opencode] [--workspace NAME] [--name "..."] [--prompt "..." | --prompt-file PATH|-] [--runtime terminal|sdk] [--host this|<machine>|auto]
                                                 → {"session_id":"<uuid>","name":"Manager N","workspace_id":…,"workspace_name":…,"agent_runtime":"terminal|sdk","seeded":bool}
-crow create-manager --workspace Corveil --runtime sdk --prompt-file "$TMPDIR/brief.md"   (an SDK Manager: no terminal, the brief is its first message)
-crow create-manager --workspace Corveil --name "review crow-1078" --prompt-file "$TMPDIR/brief.md"   (hand work to a new Manager in one call)
+crow create-manager --workspace Corveil --runtime sdk --prompt-file "$TMPDIR/brief-$CROW_SESSION_ID.md"   (an SDK Manager: no terminal, the brief is its first message)
+crow create-manager --workspace Corveil --name "review crow-1078" --prompt-file "$TMPDIR/brief-$CROW_SESSION_ID.md"   (hand work to a new Manager in one call)
 crow quick-action --session <uuid> --action fixConflicts|addressChanges|fixChecks|mergePR|reReview
                                                 → {"dispatched":bool,"action":"...","reason":"..."}
 crow quick-action --session <uuid> --action mergePR [--head-sha <sha>] [--via-agent]
@@ -715,7 +715,7 @@ Booleans take an explicit `true`/`false` — a bare flag can't express "leave al
 
 `--auto-re-request-review` (CROW-921) is the one auto-respond toggle that types nothing into a terminal: when a changes-requested PR's fix has landed and no review request is pending, the daemon runs `gh pr edit --add-reviewer` itself. That's deliberate — the PRs it rescues are exactly the ones no prompt can reach.
 
-`--pr-update-strategy` (CROW-1544) decides how auto-rebase updates a behind or conflicting PR and what the conflict prompt tells the agent. `rebase` (default): rebase onto base and push with `--force-with-lease`. `merge`: never rewrite history. A PR GitHub reports as BEHIND with no conflicts is updated with `gh pr update-branch`; anything else gets `git merge origin/<base>` and a plain push; conflicts are aborted and handed to the agent with "merge, resolve, push normally, do not rebase or force-push". A workspace's `--pr-update-strategy` wins. `automation get` reports it as `auto_respond.pr_update_strategy`.
+`--pr-update-strategy` (CROW-1544) decides how auto-rebase updates a behind or conflicting PR and what the conflict prompt tells the agent. `rebase` (default): rebase onto base and push with `--force-with-lease`; on conflicts the agent is asked to rebase while the PR has no reviews, and to merge once it has one; a branch the base was merged into is merged again, not rebased. `merge`: never rewrite history. A PR GitHub reports as BEHIND with no conflicts is updated with `gh pr update-branch`; anything else gets `git merge origin/<base>` and a plain push; conflicts are aborted and handed to the agent with "merge, resolve, push normally, do not rebase or force-push". A workspace's `--pr-update-strategy` wins. `automation get` reports it as `auto_respond.pr_update_strategy`.
 
 ```
 crow automation set --pr-update-strategy merge

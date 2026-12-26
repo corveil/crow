@@ -54,10 +54,19 @@ struct StartWorkPromptGoldenTests {
     ## Instructions
     1. Study the ticket above — it has been pre-fetched and embedded. Only re-run gh/glab if you need fresher data; those calls use dangerouslyDisableSandbox: true and will prompt for approval.
     2. Create an implementation plan
-    3. Implement the plan
+    3. Implement the plan. Then check it the way a reviewer will, before you commit:
+       - **Every way in.** Search for each other caller, writer and copy of what you changed, code that does the same thing without calling it included. Apply the change there too, or say in the PR body why not.
+       - **When it goes wrong.** Try it when it fails halfway, runs twice or at the same time, restarts, and finds its input missing, empty or damaged. Add a test for each case that can happen.
+       - **What CI runs.** Read the repo's CI config and run every check in it, with the environment variables it sets: a script can skip a check and still print "ok".
     4. Commit the changes with a descriptive message
     5. Push the branch to origin
-    6. Open a pull request linked to the ticket. Print Crow's footer, then write the PR body to `$TMPDIR/pr-body-$CROW_SESSION_ID.md` (this session's own file: every session shares `$TMPDIR`, so a fixed name can post another session's body, CROW-1543): `Closes #45`, a blank line, then the footer line exactly as printed:
+    6. Open a pull request linked to the ticket. Print Crow's footer, then write the PR body to `$TMPDIR/pr-body-$CROW_SESSION_ID.md` (this session's own file: every session shares `$TMPDIR`, so a fixed name can post another session's body, CROW-1543):
+       - What changed and why, in a few plain sentences.
+       - How you verified it: the commands you ran and what they showed. "All tests pass" is for a run of all of them; otherwise name what you ran and what you didn't.
+       - `Closes #45` on its own line, but only if merging finishes everything the ticket asks for. If anything is left for after the merge (a deploy step, a manual check, another PR), write `Part of #45` instead and list what is left: a closed ticket hides it.
+       - A blank line, then the footer line exactly as printed.
+
+       Before you post it, test each "always", "never", "every", "only" and "nothing" in the PR body and the docs you wrote: point to the code or test that makes it true, or name the exception.
 
     ```bash
     crow attribution --kind created
@@ -77,6 +86,8 @@ struct StartWorkPromptGoldenTests {
     gh pr view --json url,number
     crow add-link --session "$CROW_SESSION_ID" --label "PR #<number>" --url "<pr-url>" --type pr
     ```
+
+    Then end your turn. Don't sleep or poll for CI: Crow watches the PR's checks and shows the operator when one fails.
 
     One session, one PR: Crow watches only this session's first `.pr`. If the work needs another PR (a second repo, a separate change), give it its own session: `crow spawn-child --pr <url>` for a PR you already opened (`add-link --type pr` skips it with `"reason": "session_has_pr"`), or `crow spawn-child --repo <repo> --task "<what it should do>"` before you start it. Never link a second PR as `custom`: nothing watches a `custom` link. If its branch is checked out in your primary worktree, switch that worktree back to your own branch first: `spawn-child` can't take the worktree you work in. If `spawn-child` can't take it at all (the `threads.children` trial is off, or it is a GitLab merge request: `spawn-child` takes only GitHub PRs), link it as `custom` and say so in your final summary.
 
@@ -238,7 +249,7 @@ struct StartWorkPromptGoldenTests {
             rows: [], baseBranch: "main", explore: false, unattended: true)
         let rendered = prompt.render()
         #expect(!rendered.contains("Closes #6859"))
-        #expect(rendered.contains("the Jira key `MAXX-6859`, a blank line"))
+        #expect(rendered.contains("- The Jira key `MAXX-6859` on its own line."))
         #expect(rendered.contains("`jira_get_issue` for `MAXX-6859` with `comment_limit: 0`"))
     }
 }

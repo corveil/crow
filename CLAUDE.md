@@ -16,6 +16,8 @@ Crow scaffolds `{devRoot}/.claude/CLAUDE.md` on every launch, and every Crow ses
 
 The other bundled skills live in `skills/<name>/`, each with a twin in `Resources/<name>-SKILL.md.template` that release builds scaffold from (`make parity` checks the twins). The same `skills/` tree is also the `corveil-stack` Claude Code plugin (`.claude-plugin/marketplace.json`, [ADR 0040](docs/adr/0040-judgment-in-skills-mechanics-in-crowd.md)), so a `SKILL.md` must read correctly with nothing filled in: it names its own files as `${CLAUDE_SKILL_DIR}/…` and a sibling's as `${CLAUDE_SKILL_DIR}/../<name>/…` (Crow's scaffold turns both into `.claude/skills/<name>/…`), carries no `{{…}}` placeholder, and its `description:` names no slash command.
 
+The prompts Crow types into a session on a review, a red check or a conflict are in `Packages/CrowEngine/Sources/CrowEngine/Resources/AgentPrompts/`. After editing any of this text, `evals/field/run.py run --arm origin/main --arm .` shows whether it still stops the failures real sessions had ([`docs/field-evals.md`](docs/field-evals.md)).
+
 ## Architecture Decision Records
 
 Architectural decisions live in [`docs/adr/`](docs/adr/). Read [`docs/adr/README.md`](docs/adr/README.md) for the index, and copy [`docs/adr/template.md`](docs/adr/template.md) to start a new one. When superseding a decision, update the old ADR's `Status` field to `Superseded by NNNN` — don't delete it. The history is the point.

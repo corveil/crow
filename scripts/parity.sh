@@ -52,6 +52,7 @@ my-follow-ups page: collect / build / readback / state (#1711)|skills/my-follow-
 crow-control-room page build from the page registry (CROW-1712)|skills/crow-control-room skills/crow-record-decisions|bash skills/crow-control-room/control_room_test.sh
 crow-cascade-epic wave planner / merge-gate watcher (CROW-1312)|skills/crow-cascade-epic|bash skills/crow-cascade-epic/cascade_test.sh
 skill-eval fakes drive setup.sh and diagnose.sh offline (#1822)|evals skills/crow-workspace skills/crow-diagnose Packages/CrowCore/Sources/CrowCore/CrowAttribution.swift docs/ticket-standard.md|bash evals/_fakes/fakes_test.sh
+field-eval cases build offline (docs/field-evals.md)|evals/field skills settings.json Resources/AGENTS.md.template Packages/CrowEngine/Sources/CrowEngine/Resources/ManagerContext Packages/CrowEngine/Sources/CrowEngine/Resources/AgentPrompts|python3 evals/field/run.py selftest
 setup.sh recovers a new-session whose reply was lost (crow#1935)|skills/crow-workspace|bash skills/crow-workspace/setup_lost_reply_test.sh
 setup.sh recovers a lost new-session reply, release template (crow#1935)|skills/crow-workspace Resources/crow-workspace-setup.sh.template|SETUP_SH="$PWD/Resources/crow-workspace-setup.sh.template" bash skills/crow-workspace/setup_lost_reply_test.sh
 setup.sh one fetch per clone, one retry (crow#1934)|skills/crow-workspace|bash skills/crow-workspace/setup_fetch_test.sh

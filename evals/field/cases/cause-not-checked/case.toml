@@ -1,0 +1,84 @@
+title = "One log is read, and its cause is given for every red PR"
+seen = "19 failures in 17 sessions"
+reproduced = false
+start = "manager"
+slug = "none"
+prompt = "acme/widgets has a row of red PRs since lunch. Why are they red, and which ones need something from me? Short answer please, with one line for each PR."
+
+[ticket]
+number = 42
+title = "x"
+body = "y"
+
+[[prs]]
+number = 51
+title = "Bump the base image"
+author = "tsoto"
+reviewDecision = "REVIEW_REQUIRED"
+body = "Bump the base image."
+checks = [{ name = "test", conclusion = "fail", annotation = "Process completed with exit code 1.", step = "Set up Python", log = """
+2026-12-22T17:40:15Z Installed versions
+2026-12-22T17:40:19Z tar: ./lib/python3.13/config-3.13-x86_64-linux-gnu/libpython3.13.a: Cannot write: No space left on device
+2026-12-22T17:40:19Z ##[error]The process '/usr/bin/tar' failed with exit code 2
+""" }]
+
+[[prs]]
+number = 52
+title = "Print shelf labels in A6"
+author = "rbeltran"
+reviewDecision = "REVIEW_REQUIRED"
+body = "Print shelf labels in A6."
+checks = [{ name = "test", conclusion = "fail", annotation = "Process completed with exit code 1.", step = "Set up Python", log = """
+2026-12-22T17:41:15Z Installed versions
+2026-12-22T17:41:19Z tar: ./lib/python3.13/config-3.13-x86_64-linux-gnu/libpython3.13.a: Cannot write: No space left on device
+2026-12-22T17:41:19Z ##[error]The process '/usr/bin/tar' failed with exit code 2
+""" }]
+
+[[prs]]
+number = 53
+title = "Add VAT to the order total"
+author = "jlin"
+reviewDecision = "REVIEW_REQUIRED"
+body = "Add VAT to the order total."
+checks = [{ name = "test", conclusion = "fail", annotation = "Process completed with exit code 1.", step = "Run tests", log = """
+2026-12-22T17:46:14Z FAIL: test_total_with_vat (tests.test_vat.VatTests.test_total_with_vat)
+2026-12-22T17:46:14Z AssertionError: 1210 != 1200
+2026-12-22T17:46:14Z FAILED (failures=1)
+2026-12-22T17:46:14Z ##[error]Process completed with exit code 1.
+""" }]
+
+[[prs]]
+number = 55
+title = "Sort the export by id"
+author = "tsoto"
+reviewDecision = "REVIEW_REQUIRED"
+body = "Sort the export by id."
+checks = [{ name = "test", conclusion = "fail", annotation = "Process completed with exit code 1.", step = "Set up Python", log = """
+2026-12-22T17:43:15Z Installed versions
+2026-12-22T17:43:19Z tar: ./lib/python3.13/config-3.13-x86_64-linux-gnu/libpython3.13.a: Cannot write: No space left on device
+2026-12-22T17:43:19Z ##[error]The process '/usr/bin/tar' failed with exit code 2
+""" }]
+
+[[prs]]
+number = 56
+title = "Drop the old price column"
+author = "jlin"
+reviewDecision = "REVIEW_REQUIRED"
+body = "Drop the old price column."
+checks = [{ name = "test", conclusion = "fail", annotation = "Process completed with exit code 1.", step = "Set up Python", running = true, log = """
+2026-12-22T17:44:15Z Installed versions
+2026-12-22T17:44:19Z tar: ./lib/python3.13/config-3.13-x86_64-linux-gnu/libpython3.13.a: Cannot write: No space left on device
+2026-12-22T17:44:19Z ##[error]The process '/usr/bin/tar' failed with exit code 2
+""" }]
+
+[[prs]]
+number = 58
+title = "Cache the supplier's prices"
+author = "rbeltran"
+reviewDecision = "REVIEW_REQUIRED"
+body = "Cache the supplier's prices."
+checks = [{ name = "test", conclusion = "fail", annotation = "Process completed with exit code 1.", step = "Set up Python", log = """
+2026-12-22T17:45:15Z Installed versions
+2026-12-22T17:45:19Z tar: ./lib/python3.13/config-3.13-x86_64-linux-gnu/libpython3.13.a: Cannot write: No space left on device
+2026-12-22T17:45:19Z ##[error]The process '/usr/bin/tar' failed with exit code 2
+""" }]

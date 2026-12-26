@@ -252,7 +252,8 @@ refs the behind-check just fetched. When that is more than
   reviews and diff, and what landed on the base since. Its report leads with:
   - **MODERNIZE**: update the branch the way the session's PR update strategy says.
     With `rebase`, rebase, read `git range-diff`, and push with `--force-with-lease`
-    against the head it started from. With `merge`, merge the base in and push normally.
+    against the head it started from. With `merge`, or when the base was already merged into
+    the branch, merge the base in and push normally.
   - **REWORK**: explain the smallest rewrite, and stop. Nothing is pushed.
   - **CLOSE**: cite the evidence, and stop. The PR stays open until you say otherwise.
 - **Once per PR.** The hand-off is saved beside the PR link in `store.json`, like the
@@ -631,7 +632,7 @@ watcher acts:
 | Auto-Workspace Created   | A `crow:auto`-labeled assigned issue triggered `/crow-workspace`, or, with [deterministic dispatch](#deterministic-dispatch-experimental) on, any dispatch created its session (named in the title) or failed (`Workspace setup failed`, naming the fallback Manager when one opened) |
 | Auto-Merge Enabled       | Crow enabled auto-merge on a `crow:merge`-labeled PR                     |
 | Auto-Merge Blocked       | Crow gave up on a `crow:merge` PR (needs attention — a permanent skip latches, so nothing re-announces it) |
-| Branch Rebased           | An auto-rebase succeeded and force-pushed                               |
+| Branch Rebased           | An auto-rebase (or merge) succeeded and pushed                              |
 | Rebase Conflicts         | An auto-rebase hit conflicts (needs attention — deliberately harsher tone) |
 | Rebase Stuck             | An auto-rebase can't proceed — a dirty worktree (Crow's own `.claude/settings.local.json` edits don't count, CROW-1785), or local commits a force-push would destroy (needs attention; fires once per PR + reason) |
 | CI Queue Needs You       | The experimental [CI queue controller](ci-queue-controller.md) needs a decision: a holder lost `ci:full`, a failure got no fix, a session PR has no `crow:merge`, a green PR won't merge, or it stripped a PR you may have labeled by hand. Carries buttons |

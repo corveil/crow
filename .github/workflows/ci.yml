@@ -260,6 +260,12 @@ jobs:
       - name: Skill-eval fakes drive setup.sh and diagnose.sh offline (#1822)
         run: bash evals/_fakes/fakes_test.sh
 
+      # The field evals (docs/field-evals.md) run real agents, so CI can't score
+      # them. This builds every case from the prompts and skills in this
+      # checkout and checks that an agent that does nothing doesn't pass.
+      - name: Field-eval cases build offline
+        run: python3 evals/field/run.py selftest
+
       # jq 1.6 is still what some Macs resolve first (Homebrew), and it rejects
       # 1.7-only syntax such as a keyword used as an object key — which once
       # made `watch` release an unmerged wave. The runner's jq is newer, so run

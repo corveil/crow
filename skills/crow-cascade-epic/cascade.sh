@@ -27,6 +27,9 @@ WAVE=""
 INTERVAL=120
 # Keep under 3600: a re-arm must find the Claude Code prompt cache (~1h) still warm (CROW-1447).
 TIMEOUT=3000
+# How many polls in a row `watch` may fail to read the wave before it gives up:
+# one slow socket or refused exec isn't worth waking the operator for.
+MAX_BAD_POLLS=5
 
 die() { # die <step> <message>
   jq -cn --arg step "$1" --arg msg "$2" '{status:"error", step:$step, message:$msg}'
@@ -148,20 +151,55 @@ cmd_plan() {
 # ─── status ──────────────────────────────────────────────────────────────────
 
 # shellcheck disable=SC2016  # GraphQL variables, not shell expansion
-PR_FRAGMENT='fragment P on PullRequest { number url state mergedAt isDraft author { login } labels(first: 30) { nodes { name } } reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } } latestReviews(first: 20) { nodes { state author { login } } } latestOpinionatedReviews(first: 20) { nodes { state author { login } } } }'
+PR_FRAGMENT='fragment P on PullRequest { number url state mergedAt isDraft author { login } closingIssuesReferences(first: 1) { totalCount } labels(first: 30) { nodes { name } } reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } } latestReviews(first: 20) { nodes { state author { login } } } latestOpinionatedReviews(first: 20) { nodes { state author { login } } } }'
 # shellcheck disable=SC2016
-ISSUE_QUERY='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { state stateReason closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { ...P } } } } } '"$PR_FRAGMENT"
+ISSUE_QUERY='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { state stateReason closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { ...P } } comments(last: 100) { nodes { createdAt body } } timelineItems(last: 100, itemTypes: [CROSS_REFERENCED_EVENT]) { nodes { ... on CrossReferencedEvent { source { ... on PullRequest { ...P createdAt body repository { nameWithOwner } } } } } } } } } '"$PR_FRAGMENT"
 # shellcheck disable=SC2016
 PR_QUERY='query($url: URI!) { resource(url: $url) { ... on PullRequest { ...P } } } '"$PR_FRAGMENT"
+
+# The PRs of one issue: those that close it, plus those whose body says
+# `Part of #N` on a line of its own (the ticket has work left after the merge, so
+# it stays open). GitHub keeps no link for the second kind, only the mention, and
+# the Crow session that knows the PR can be deleted. Anyone can mention an issue
+# from their own repo, so only a PR under the ticket's owner counts. An epic's
+# children say `Part of #EPIC` too, so a PR that closes some other ticket doesn't
+# count, and neither does any mention of an external ticket, whose PRs don't
+# follow this contract. A slice merged before the cascade says `Part of #N` too,
+# and leaves the rest of the ticket to do: only a PR opened after the cascade's
+# comment on the ticket counts. The rest come back as `uncounted`.
+# shellcheck disable=SC2016  # jq program: the $names are jq variables
+ISSUE_PRS_JQ='
+($repo | ascii_downcase) as $repo
+| def part_of($pr_repo):
+    [ split("\n")[]
+      | capture("^\\s*([-*]\\s+)?part of:?\\s+(?<ref>\\S+)"; "i").ref
+      | ascii_downcase | sub("[.,;:)]+$"; "") | sub("^https://github\\.com/"; "") | sub("/issues/"; "#")
+      | if startswith("#") then $pr_repo + . else . end
+    ] | any(. == "\($repo)#\($number)");
+  .data.repository.issue
+| ([.comments.nodes[]? | select(.body | contains("<!-- crow-cascade-epic:")) | .createdAt] | min) as $started
+| [.closedByPullRequestsReferences.nodes[]?] as $closing
+| [ .timelineItems.nodes[]?.source
+      | select(($external | not) and .number != null and .repository != null)
+      | select((.closingIssuesReferences.totalCount // 0) == 0)
+      | (.repository.nameWithOwner | ascii_downcase) as $pr_repo
+      | select(($pr_repo | split("/")[0]) == ($repo | split("/")[0]))
+      | select((.body // "") | part_of($pr_repo))
+      | . + {counts: ($started != null and .createdAt >= $started)} | del(.body, .repository, .createdAt)
+    ] | unique_by(.url) as $partial
+| {prs: ($closing + [$partial[] | select(.counts)] | map(del(.counts)) | unique_by(.url)),
+   uncounted: [$partial[] | select(.counts | not) | {number, url, state}]}
+'
 
 GITHUB_ISSUE_RE='^https://github\.com/([^/]+)/([^/]+)/issues/([0-9]+)'
 
 # Raw facts for one ticket as a single JSON line — no interpretation here, so
 # the classification stays in one jq program (STATUS_JQ) that tests can reach.
-#   {id, issue: {state, stateReason}|null, prs: [PR nodes], error: str|null}
+#   {id, issue: {state, stateReason}|null, prs: [PR nodes],
+#    uncounted: [{number, url, state}], error: str|null}
 collect_ticket() { # collect_ticket <ticket-json> <sessions-json>
   local ticket="$1" sessions="$2"
-  local id url issue='null' prs='[]' error='' resp
+  local id url issue='null' prs='[]' uncounted='[]' error='' resp found
   id=$(jq -r '.id' <<< "$ticket")
   url=$(jq -r '.url' <<< "$ticket")
 
@@ -170,14 +208,20 @@ collect_ticket() { # collect_ticket <ticket-json> <sessions-json>
         -F owner="${BASH_REMATCH[1]}" -F name="${BASH_REMATCH[2]}" -F number="${BASH_REMATCH[3]}" 2>&1) \
        && jq_true '.data.repository.issue != null' <<< "$resp"; then
       issue=$(jq -c '.data.repository.issue | {state, stateReason}' <<< "$resp")
-      prs=$(jq -c '[.data.repository.issue.closedByPullRequestsReferences.nodes[]?]' <<< "$resp")
+      if found=$(jq -c --arg repo "${BASH_REMATCH[1]}/${BASH_REMATCH[2]}" --arg number "${BASH_REMATCH[3]}" \
+          --argjson external "$(jq '.external // false' <<< "$ticket")" "$ISSUE_PRS_JQ" <<< "$resp"); then
+        prs=$(jq -c '.prs' <<< "$found")
+        uncounted=$(jq -c '.uncounted' <<< "$found")
+      else
+        error="could not read the issue's PRs"
+      fi
     else
       error="GitHub issue query failed: $(head -c 300 <<< "$resp")"
     fi
   fi
 
   # The coder registers its PR with `crow add-link --type pr` — that link is
-  # the fallback when the PR body lacks `Closes #N` (and the only source for a
+  # the fallback when the PR body has neither `Closes #N` nor `Part of #N` (and the only source for a
   # Jira ticket whose code lands on GitHub). Read it from *every* work session
   # on the ticket: a re-launched ticket has an old session and a new one, and a
   # PR registered on either must count toward the gate and toward drift.
@@ -199,8 +243,8 @@ collect_ticket() { # collect_ticket <ticket-json> <sessions-json>
     done <<< "$link_urls"
   done <<< "$sids"
 
-  jq -cn --arg id "$id" --argjson issue "$issue" --argjson prs "$prs" --arg error "$error" \
-    '{id: $id, issue: $issue, prs: $prs, error: (if $error == "" then null else $error end)}'
+  jq -cn --arg id "$id" --argjson issue "$issue" --argjson prs "$prs" --argjson uncounted "$uncounted" --arg error "$error" \
+    '{id: $id, issue: $issue, prs: $prs, uncounted: ($uncounted | map(select(.url as $u | $prs | any(.url == $u) | not))), error: (if $error == "" then null else $error end)}'
 }
 
 # Classification, contract drift and the resume point.
@@ -218,6 +262,7 @@ STATUS_JQ='
 def pr: {
   number, url, state,
   merged: (.state == "MERGED"),
+  closes_nothing: (.closingIssuesReferences.totalCount == 0),
   draft: (.isDraft // false),
   author: (.author.login // null),
   labels: [.labels.nodes[]?.name],
@@ -274,6 +319,17 @@ def drift($gate; $reviewer; $prs; $autonomy):
            else empty end))
     ];
 
+# Work the ticket may still need, which its state alone hides. Not a contract
+# violation: `Part of #N` is allowed. Only for a ticket that is still open.
+def notes($issue; $prs; $uncounted):
+  if $issue == null or $issue.state != "OPEN" then []
+  else
+    [ ($prs[] | select(.merged and .closes_nothing)
+        | "PR #\(.number) merged but does not close the ticket, which is still open: something may be left to do"),
+      ($uncounted[] | select(.state != "CLOSED")
+        | "PR #\(.number) (\(.state | ascii_downcase)) says `Part of` this ticket but does not count: it is older than the cascade comment on the ticket, or there is no such comment") ]
+  end;
+
 def session_for($url; $explore):
   [$sessions[] | select(.kind == "work" and .ticket_url == $url and ((.is_explore // false) == $explore))]
   | sort_by(if .status == "completed" or .status == "archived" then 1 else 0 end)
@@ -300,6 +356,7 @@ def session_for($url; $explore):
         explore_session: session_for($t.url; true),
         drift: (if (.external // false) then []
                 else drift($plan.gate; $plan.reviewer; $prs; ($session.autonomy // null)) end),
+        notes: (if (.external // false) then [] else notes($f.issue; $prs; ($f.uncounted // [])) end),
         error: $f.error
       }
   ] as $tickets
@@ -393,7 +450,7 @@ cmd_status() {
 cmd_watch() {
   [[ -n "$WAVE" ]] || die "parse_args" "watch needs --wave N"
   require_planned
-  local started prev cur status now next
+  local started prev cur status now next bad=0
   started=$(date +%s)
   prev=$(mktemp "${TMPDIR:-/tmp}/crow-cascade-watch.XXXXXX")
   cur="$prev.cur"
@@ -405,9 +462,15 @@ cmd_watch() {
     # Only an ok status object may release a wave — an empty, blank, or error
     # document is not evidence that anything merged.
     if ! jq_true '.status == "ok"' <<< "$status"; then
-      echo "WAVE $WAVE status unavailable — $(jq -r '.message // "no status output"' <<< "$status" 2>/dev/null || echo "no status output")"
-      exit 2
+      bad=$((bad + 1))
+      if (( bad >= MAX_BAD_POLLS )); then
+        echo "WAVE $WAVE status unavailable $bad times in a row — $(jq -r '.message // "no status output"' <<< "$status" 2>/dev/null || echo "no status output")"
+        exit 2
+      fi
+      sleep "$INTERVAL"
+      continue
     fi
+    bad=0
 
     # One line per ticket state + one per drift finding; print only lines that
     # are new since the last poll, so the event stream carries changes only.
@@ -415,7 +478,8 @@ cmd_watch() {
       | "\($name) → \($t.state)"
         + (if ($t.prs | length) > 0 then " (" + ($t.prs | map("PR #\(.number) \(.state | ascii_downcase)") | join(", ")) + ")" else "" end)
         + (if $t.error then " — \($t.error)" else "" end),
-        ($t.drift[] | "\($name) ⚠ contract: \(.)")' <<< "$status" > "$cur"
+        ($t.drift[] | "\($name) ⚠ contract: \(.)"),
+        ($t.notes[] | "\($name) ⚠ still open: \(.)")' <<< "$status" > "$cur"
     grep -Fxv -f "$prev" "$cur" || true
     mv "$cur" "$prev"
 
