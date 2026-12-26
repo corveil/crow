@@ -16,7 +16,7 @@ public enum ReviewPromptStopJSON {
         guard activity == .idle || activity == .done else { return .null }
         return .object([
             "message": .string(stop.message),
-            "since": .string(ISO8601DateFormatter().string(from: stop.since)),
+            "since": .string(SharedISO8601.plain.string(from: stop.since)),
         ])
     }
 }

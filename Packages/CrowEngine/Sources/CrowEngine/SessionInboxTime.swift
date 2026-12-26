@@ -51,8 +51,6 @@ public enum SessionInboxTime {
     /// `inbox_at` as `list-sessions` prints it: ISO-8601 in UTC with
     /// milliseconds, since two sessions can come back in the same second.
     public nonisolated static func field(_ date: Date) -> JSONValue {
-        let fmt = ISO8601DateFormatter()
-        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return .string(fmt.string(from: date))
+        .string(SharedISO8601.fractional.string(from: date))
     }
 }

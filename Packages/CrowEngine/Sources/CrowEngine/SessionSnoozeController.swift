@@ -285,9 +285,7 @@ public final class SessionSnoozeController {
     }
 
     nonisolated static func iso(_ date: Date) -> String {
-        let fmt = ISO8601DateFormatter()
-        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fmt.string(from: date)
+        SharedISO8601.fractional.string(from: date)
     }
 }
 
