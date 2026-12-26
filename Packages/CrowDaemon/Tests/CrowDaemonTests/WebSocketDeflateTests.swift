@@ -14,7 +14,11 @@ import Testing
 
 /// permessage-deflate on the production WebSocket configuration
 /// (`WebSocketDeflate`), over a real loopback server.
-@Suite("WebSocket compression", .timeLimit(.minutes(1)))
+///
+/// One at a time, with messages no larger than they need to be: another suite
+/// (`fiftyMegabyteVideoStreamsInBoundedChunks`) bounds the whole process's heap
+/// while these run.
+@Suite("WebSocket compression", .serialized, .timeLimit(.minutes(1)))
 struct WebSocketDeflateTests {
     /// What the client saw on the wire, before inflating.
     private final class Wire: @unchecked Sendable {
@@ -101,14 +105,14 @@ struct WebSocketDeflateTests {
     ) async throws {
         let factory = WebSocketExtensionFactory {
             SpyBuilder(base: WebSocketExtensionFactory
-                .perMessageDeflate(maxDecompressedFrameSize: 8 << 20).build(), wire: wire)
+                .perMessageDeflate(maxDecompressedFrameSize: 2 << 20).build(), wire: wire)
         }
         let config = WebSocketClientConfiguration(
-            maxFrameSize: 8 << 20, extensions: deflate ? [factory] : [], closeTimeout: .seconds(5))
+            maxFrameSize: 2 << 20, extensions: deflate ? [factory] : [], closeTimeout: .seconds(5))
         try await makeApp().test(.live) { client in
             try await client.finishConnecting()
             let close = try await client.ws(path, configuration: config) { inbound, outbound, _ in
-                var replies = inbound.messages(maxSize: 8 << 20).makeAsyncIterator()
+                var replies = inbound.messages(maxSize: 2 << 20).makeAsyncIterator()
                 for message in messages {
                     try await outbound.write(message)
                     guard case .text(let text)? = try await replies.next() else { return }
@@ -202,7 +206,9 @@ struct WebSocketDeflateTests {
         #expect(await box.closeCode != .messageTooLarge)
     }
 
-    @Test("one byte more closes with 1009, not 1011", arguments: [1, 1024, 6 << 20])
+    /// 2 MiB over is past the inflater's own stop, which NIO's buffer rounding
+    /// puts as late as twice the ceiling. The others are caught after it.
+    @Test("one byte more closes with 1009, not 1011", arguments: [1, 1024, 2 << 20])
     func compressedMessagePastTheCeiling(extra: Int) async throws {
         // A few KB on the wire, so the frame decoder's own limit never sees it.
         let box = Recorder()
