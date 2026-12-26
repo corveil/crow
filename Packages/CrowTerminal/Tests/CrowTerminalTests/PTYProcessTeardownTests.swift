@@ -20,16 +20,23 @@ import Testing
 struct PTYProcessTeardownTests {
     enum Release: CaseIterable, Sendable { case terminate, dropLastReference }
 
-    /// Asserts the order itself, so no clock is involved: the child's TERM
-    /// handler writes to its terminal, which only succeeds while the master is
-    /// still open.
+    /// Asserts the order itself: the child's TERM handler writes to its
+    /// terminal, which only succeeds while the master is still open. It tries a
+    /// few times, because a process being spawned anywhere else in this one
+    /// holds a copy of the master until its exec, a few milliseconds at most.
+    /// In the wrong order the master stays open for the whole grace period.
     @Test(arguments: Release.allCases)
     func theMasterIsClosedBeforeTheChildIsSignalled(_ release: Release) throws {
         let report = NSTemporaryDirectory() + "crow-pty-order-\(UUID().uuidString)"
         defer { try? FileManager.default.removeItem(atPath: report) }
         let client = try Client(signalsUnblocked: true, command: """
             trap '' HUP
-            trap 'state=closed; /bin/echo x 2>/dev/null && state=open; echo $state > "\(report)"; exit 0' TERM
+            trap 'state=open
+                for i in 1 2 3 4 5 6 7 8 9 10; do
+                    /bin/echo x 2>/dev/null || { state=closed; break; }
+                    sleep 0.01
+                done
+                echo $state > "\(report)"; exit 0' TERM
             \(Client.announce)
             while :; do sleep 0.01; done
             """)
