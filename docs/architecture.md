@@ -156,6 +156,20 @@ Every 60 seconds (crowd's board poll):
   → EventHub broadcast → clients re-fetch the boards
 ```
 
+### A browser re-fetching the boards
+
+```
+EventHub pushes `changed` (up to once a second while agents work)
+  → each open tab re-reads its boards over /rpc, sending `if_digest`: the digest
+    of the reply it holds
+  → crowd runs each read, hashes the fresh reply, and answers `unchanged` when
+    the digests match, or the whole reply with its new digest (RPCReplyDigest)
+  → /rpc frames are compressed with permessage-deflate, except replies that can
+    carry a credential (WebSocketDeflate)
+```
+
+A client that sends no `if_digest` gets the whole reply every time.
+
 ### Moving a ticket to "In Progress" / "In Review"
 
 ```
