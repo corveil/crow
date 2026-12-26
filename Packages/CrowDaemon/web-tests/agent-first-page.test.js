@@ -17,6 +17,8 @@ const { loadClientSource, WEB } = require('./load-client');
 //     again after a failure;
 //   - a running call, a background task's call and an open approval above the
 //     first page show at once, and end in their place;
+//   - older pages that load by themselves leave the running turn the latest,
+//     so the composer keeps Stop;
 //   - an item larger than the page comes whole; a crowd that ignores
 //     `max_bytes` works; a drop during the first page asks for it again.
 const epilogue = `
@@ -77,13 +79,17 @@ const at = (ms) => new Date(Date.UTC(2026, 11, 25, 12, 0, 0) + ms).toISOString()
 function fakeCrowd({ honours = true } = {}) {
   const c = {
     seq: 0, items: [], turns: new Map(), tasks: [], requests: [], calls: [], down: false, hold: null, delay: 0,
+    // Open items crowd had no room for: named, not sent.
+    noRoom: new Set(),
     put(item) {
       c.seq += 1;
       const held = c.items.find((r) => r.item.item_id === item.item_id);
       if (held) { held.item = item; held.updated_session_seq = c.seq; } else {
         c.items.push({ item, ordinal: c.items.length + 1, updated_session_seq: c.seq });
       }
-      if (!c.turns.has(item.turn_id)) c.turns.set(item.turn_id, { turn_id: item.turn_id, status: 'running', started_at: at(0) });
+      if (!c.turns.has(item.turn_id)) {
+        c.turns.set(item.turn_id, { turn_id: item.turn_id, status: 'running', started_at: at(0), ordinal: c.turns.size + 1 });
+      }
       return { type: 'item.upserted', session_seq: c.seq, payload: item };
     },
     page(params, newest) {
@@ -101,11 +107,15 @@ function fakeCrowd({ honours = true } = {}) {
       const first = out.length ? out[0].ordinal : Infinity;
       const beside = (id) => c.items.filter((r) => r.item.item_id === id && r.ordinal < first);
       const live = new Set(c.tasks.filter((t) => t.status === 'running').map((t) => t.item_id));
+      const asked = newest ? c.requests.flatMap((r) => beside(r.item_id)) : [];
+      const open = newest && honours ? c.items.filter((r) => r.ordinal < first && !c.noRoom.has(r.item.item_id)
+        && (r.item.status === 'running' || live.has(r.item.item_id))) : [];
+      // As the store does: only the turns of what it sends, oldest first.
+      const sent = new Set([...out, ...asked, ...open].map((r) => r.item.turn_id));
       return {
-        items: out, turns: [...c.turns.values()], open_requests: newest ? c.requests : [], tasks: c.tasks,
-        request_items: newest ? c.requests.flatMap((r) => beside(r.item_id)) : [],
-        open_items: newest && honours ? c.items.filter((r) => r.ordinal < first
-          && (r.item.status === 'running' || live.has(r.item.item_id))) : [],
+        items: out, turns: [...c.turns.values()].filter((t) => sent.has(t.turn_id)),
+        open_requests: newest ? c.requests : [], tasks: c.tasks, request_items: asked, open_items: open,
+        open_items_left_out: newest && honours ? [...c.noRoom] : [],
         has_more_before: more, before_ordinal: more ? first : null, thread_id: 'main', snapshot_session_seq: c.seq,
         bytes,
       };
@@ -384,6 +394,49 @@ function fill(c, from, to, kb) {
     for (let i = 0; i < 60 && !T.log.querySelector('.agent-history.start'); i++) await T.scrollTo(0);
     eq('its page brings it back as it ended', T.agentView.items.get('long').status, 'completed');
     eq('nothing missing', T.messages(), replies(1, 402));
+  }
+
+  console.log('\nOlder pages that load by themselves leave the running turn the latest:');
+  for (const height of [200, 1400]) {
+    const c = fakeCrowd();
+    fill(c, 1, 300);
+    c.put(bash('live', 'now', 'running'));
+    const T = load(c, height);
+    await T.open();
+    const last = () => [...T.agentView.turns.keys()].at(-1);
+    const stop = () => T.doc.getElementById('agent-stop');
+    if (height === 1400) check('older pages loaded', c.pages().length > 0);
+    eq(height + ' px: the running turn is last', last(), 'now');
+    check(height + ' px: Stop is there', !!stop() && !stop().hidden);
+    for (let i = 0; i < 3; i++) await T.scrollTo(0);
+    check(height + ' px: and after a scroll back', !stop().hidden && last() === 'now');
+    eq(height + ' px: turns in order', [...T.agentView.turns.values()].map((t) => t.ordinal),
+      [...T.agentView.turns.values()].map((t) => t.ordinal).sort((a, b) => a - b));
+    // A turn that starts live has no ordinal: it still follows them all.
+    const prev = c.seq;
+    c.put(bash('live', 'now', 'completed'));
+    Object.assign(c.turns.get('now'), { status: 'completed', ended_at: at(2000) });
+    await T.push({ type: 'turn.completed', session_seq: ++c.seq, payload: { turn_id: 'now', status: 'completed' } }, prev);
+    check(height + ' px: over, Stop goes', stop().hidden);
+    await T.push({ type: 'turn.started', session_seq: ++c.seq, payload: { turn_id: 'next', status: 'running' } }, c.seq - 1);
+    await T.scrollTo(0);
+    check(height + ' px: the next turn brings it back, older pages or not', !stop().hidden && last() === 'next');
+  }
+
+  console.log('\nA later snapshot with no room for a running call it names keeps it:');
+  {
+    const c = fakeCrowd();
+    fill(c, 1, 100);
+    c.put(bash('long', 'now', 'running'));
+    for (const n of range(1, 40)) c.put(Object.assign(reply(1000 + n), { turn_id: 'now' }));
+    const T = load(c, 200);
+    await T.open();
+    for (const n of range(41, 210)) c.put(Object.assign(reply(1000 + n), { turn_id: 'now' }));
+    c.noRoom.add('long');
+    await T.reset('too_large');
+    eq('it joins what is held, with no page to fetch between', c.pages().length, 0);
+    check('the snapshot doesn\'t hold it', !c.page({}, true).items.some((r) => r.item.item_id === 'long'));
+    eq('it stays, running', (T.agentView.items.get('long') || {}).status, 'running');
   }
 
   console.log('\nAn approval older than the first page is shown and answered:');

@@ -42,7 +42,8 @@ struct RPCOutboundFrame: Sendable {
 /// Only that browser may ask: one that holds items needs the full page, since
 /// an item it holds that changed while it was away, and sits below the page,
 /// would stay as it was. So `max_bytes` is ignored beside a cursor. What is
-/// still at work above the page comes beside it (`open_items`).
+/// still at work above the page comes beside it (`open_items`), and what had
+/// no room there is named (`open_items_left_out`).
 /// A subagent's items never count against the main conversation's page
 /// (crow#1732); each open request's call, and the calls above it, come
 /// beside the page wherever they sit, so a subagent's approval shows its

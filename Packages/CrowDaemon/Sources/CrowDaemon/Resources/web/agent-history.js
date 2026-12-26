@@ -216,11 +216,8 @@ function agentTakePage(view, thread, page, kind) {
   // in a page also lacks the summary its event had. A turn a page adds is
   // older than the snapshot, so its usage is in the snapshot's total
   // (crow#1873).
-  for (const t of page.turns || []) {
-    if (!t || !t.turn_id || view.turns.has(t.turn_id)) continue;
-    const turn = agentTurnFromRow(t);
-    view.turns.set(t.turn_id, turn);
-    view.usageCounted.set(t.turn_id, agentTurnTokens(turn));
+  for (const id of agentPlaceTurns(view, page.turns, true)) {
+    view.usageCounted.set(id, agentTurnTokens(view.turns.get(id)));
   }
   const at = typeof page.snapshot_session_seq === 'number' ? page.snapshot_session_seq : 0;
   for (const t of page.tasks || []) {

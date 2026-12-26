@@ -436,7 +436,9 @@ and sits below a small page would stay drawn as running. A tall window fills
 itself without a scroll; scrolling to the top reaches the start with no gap, no
 duplicate and no jump. Older pages double on a quick link up to 1 MiB, halve on
 a slow one, and start small after a failure. A running call above the page shows
-and ends in its place, and goes when a later snapshot no longer names it. An
+and ends in its place, stays when a later snapshot only names it, and goes when
+one doesn't. Older pages that load by themselves leave the running turn the
+latest, so the composer keeps Stop. An
 approval older than the page is shown and answered. An item larger than the page,
 a crowd that ignores `max_bytes`, a drop during the first page, and one while the
 window still fills, after which it fills without a tap on Retry.

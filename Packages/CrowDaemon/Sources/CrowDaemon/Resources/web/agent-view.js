@@ -50,7 +50,8 @@
 //     (`request_items`), so an approval a subagent asks for shows its command
 //     and its subagent before that subagent's thread is loaded. So does what
 //     is still at work above the page (`open_items`): a running call shows
-//     running, and ends in its place, however small the first page.
+//     running, and ends in its place, however small the first page. One it
+//     had no room for is named (`open_items_left_out`), and stays if held.
 //   - Suggested next message (crow#1734): `suggestion.updated`, and the
 //     snapshot's status row, set `view.suggestion`; a new turn, a
 //     `session.started` or a send clears it. agent-suggestion.js shows it in
@@ -480,7 +481,42 @@ function agentTurnFromRow(t) {
     imported: t.imported === true, cause: t.cause || null,
     // What the turn used: the header's tokens read it (crow#1873).
     usage: t.usage && typeof t.usage === 'object' ? t.usage : null,
+    // Its place among the session's turns. A turn seen only live has none.
+    ordinal: typeof t.ordinal === 'number' ? t.ordinal : null,
   };
+}
+
+// Puts a snapshot's or a page's turns into the model and keeps the turns in
+// the session's order, whatever order their pages load in: the composer and
+// the status line read the last one as the current turn. A turn held takes a
+// snapshot's row, but keeps its own against a page's (`fromPage`), which may
+// be older. A turn not held goes after the last one it follows. Turns seen
+// live since have no ordinal: a page's turn is older than those, a
+// snapshot's newer. Returns the ids that weren't held.
+function agentPlaceTurns(view, rows, fromPage) {
+  const fresh = [];
+  for (const t of rows || []) {
+    if (!t || !t.turn_id) continue;
+    const held = view.turns.get(t.turn_id);
+    const turn = agentTurnFromRow(t);
+    if (!held) fresh.push(turn);
+    else if (!fromPage) view.turns.set(t.turn_id, turn);
+    else if (held.ordinal == null) held.ordinal = turn.ordinal;
+  }
+  if (!fresh.length) return [];
+  const order = [...view.turns.values()];
+  for (const turn of fresh) {
+    let to = turn.ordinal == null && !fromPage ? order.length : 0;
+    if (turn.ordinal != null) {
+      for (let i = order.length; i > 0 && !to; i--) {
+        if (order[i - 1].ordinal != null && order[i - 1].ordinal < turn.ordinal) to = i;
+      }
+      while (!fromPage && to < order.length && order[to].ordinal == null) to++;
+    }
+    order.splice(to, 0, turn);
+  }
+  view.turns = new Map(order.map((t) => [t.turn_id, t]));
+  return fresh.map((t) => t.turn_id);
 }
 
 // Puts a snapshot's or a page's rows ({ item, ordinal, updated_session_seq })
@@ -524,12 +560,15 @@ function agentMergeCarried(view, rows) {
 
 // Drops the open items held only from beside an earlier page, before a later
 // snapshot merges. They sit where nothing is loaded, so once the snapshot
-// doesn't bring one again, nothing says how it ended: it would stay drawn as
-// running. The older page that holds it brings it back.
-function agentDropCarriedOpen(view) {
+// doesn't name one again, nothing says how it ended: it would stay drawn as
+// running. The older page that holds it brings it back. One the snapshot had
+// no room for (`open_items_left_out`, `request_items_left_out`) is still at
+// work, and stays.
+function agentDropCarriedOpen(view, snap) {
+  const working = new Set([].concat(snap.open_items_left_out || [], snap.request_items_left_out || []));
   const drop = new Set([...view.carried].filter((id) => {
     const item = view.items.get(id);
-    return item && AGENT_OPEN_ITEM.has(item.status);
+    return item && AGENT_OPEN_ITEM.has(item.status) && !working.has(id);
   }));
   if (!drop.size) return;
   for (const id of drop) {
@@ -582,7 +621,7 @@ function agentOnSnapshot(view, snapshot) {
     ? agentSnapshotKeeps(view, rows, snap)
     : { meets: !snap.has_more_before, gap: false };
   if (!(keeps.meets || keeps.gap) || !view.items.size) agentResetModel(view);
-  agentDropCarriedOpen(view);
+  agentDropCarriedOpen(view, snap);
   view.requests = new Map();
   view.todoList = null;
   // The live tasks, and the ended ones the page's calls launched or its
@@ -604,9 +643,7 @@ function agentOnSnapshot(view, snapshot) {
     .filter((r) => r && r.item && r.item.item_id && !held.has(r.item.item_id));
   agentMergeCarried(view, beside);
   view.requestItemsLeftOut = agentLeftOutOf(snap);
-  for (const t of snap.turns || []) {
-    if (t && t.turn_id) view.turns.set(t.turn_id, agentTurnFromRow(t));
-  }
+  agentPlaceTurns(view, snap.turns, false);
   // What every turn used, the ones the page leaves out too (crow#1873).
   agentTakeUsageTotal(view, snap.usage_total);
   for (const r of snap.open_requests || []) {

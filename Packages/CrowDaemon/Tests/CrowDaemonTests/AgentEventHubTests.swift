@@ -454,6 +454,7 @@ struct AgentEventHubTests {
         let small = try #require(wire.result(id: 1)?["snapshot"]?.objectValue)
         #expect(!ids(small, "items").contains("running"))
         #expect(ids(small, "open_items") == ["dev-server", "running"], "the huge one has no room; the rest ended, or isn't the main thread's")
+        #expect(small["open_items_left_out"] == .array([.string("huge")]), "so it is named")
         #expect((small["turns"]?.arrayValue ?? []).compactMap { $0.objectValue?["turn_id"]?.stringValue } == ["t0", "t1"])
 
         // A page that holds them doesn't repeat them.
@@ -468,6 +469,40 @@ struct AgentEventHubTests {
         appState.sessions = [Session(id: session, name: "sdk", kind: .work, agentRuntime: .sdk)]
         let get = try #require(makeAgentEventsHandlers(store: temp.store, appState: appState)["get-agent-snapshot"])
         #expect(ids(try await get(["session_id": .string(session.uuidString), "limit": .int(1)]), "open_items").isEmpty)
+        await temp.cleanUp()
+    }
+
+    @Test("what still runs in a page cut to the frame is carried or named, never lost", arguments: [1 << 20, 300_000, 90_000])
+    func aCutPageLosesNothingAtWork(frameBytes: Int) async throws {
+        let temp = try TempStore()
+        let session = UUID()
+        let all = (1...160).map { "i\($0)" }
+        try await Self.append(temp.store, session, [
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "t0", status: .running)),
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "t1", status: .running)),
+        ] + all.map {
+            .itemUpserted(AgentRuntimeItem(
+                itemID: $0, turnID: "t1", kind: .toolCall, status: .running, toolName: "Bash", toolKind: .command,
+                input: .object(["command": .string(String(repeating: "m", count: 7_000))])))
+        })
+        let snapshot = try await temp.store.snapshot(session: session, maxBytes: frameBytes, carryOpen: true)
+        let openBytes = AgentEventHub.Limits().openItemBytes
+        let page = AgentEventsRPC.fit(snapshot, frameBytes: frameBytes, keepOne: true, openBytes: openBytes)
+        func ids(_ field: String) -> [String] {
+            (page[field]?.arrayValue ?? []).compactMap { $0.objectValue?["item"]?.objectValue?["item_id"]?.stringValue }
+        }
+        let items = ids("items")
+        let open = ids("open_items")
+        let named = (page["open_items_left_out"]?.arrayValue ?? []).compactMap(\.stringValue)
+        #expect(items.count < snapshot.items.count, "the frame cuts the store's page")
+        #expect(named + open + items == all, "each once: the page, the newest above it that fit, then the names")
+        #expect(open.count == 9, "64 KB of them")
+        #expect(try JSONEncoder().encode(JSONValue.object(page)).count <= frameBytes)
+
+        // A read that carries none (`get-agent-snapshot`) names none either.
+        let plain = AgentEventsRPC.fit(snapshot, frameBytes: frameBytes, keepOne: true)
+        #expect(plain["open_items"] == .array([]))
+        #expect(plain["open_items_left_out"] == .array([]))
         await temp.cleanUp()
     }
 

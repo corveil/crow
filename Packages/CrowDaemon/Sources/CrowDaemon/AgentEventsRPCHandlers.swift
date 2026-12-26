@@ -179,6 +179,9 @@ enum AgentEventsRPC {
     /// is loaded. `open_items` are the main thread's items still at work that
     /// are older than the page (`AgentSessionSnapshot.openItems`), the newest
     /// first up to `openBytes`: a small first page doesn't lose a running call.
+    /// They count from the page as cut here, so one the cut drops moves there.
+    /// `open_items_left_out` names the ones that had no room: still at work,
+    /// so a reader that holds one keeps it.
     static func fit(
         _ snapshot: AgentSessionSnapshot, frameBytes: Int, keepOne: Bool, openBytes: Int = 0
     ) -> [String: JSONValue] {
@@ -206,6 +209,7 @@ enum AgentEventsRPC {
             "request_items": .array([]),
             "request_items_left_out": .array([]),
             "open_items": .array([]),
+            "open_items_left_out": .array([]),
             "request_file_counts": .object(snapshot.requestFileCounts.mapValues { .int($0) }),
             "usage_total": snapshot.totalTokens.map { .object(["tokens": .int(Int($0))]) } ?? .null,
         ]
@@ -234,27 +238,51 @@ enum AgentEventsRPC {
             chosen.insert(item.item.itemID)
         }
         let carried = snapshot.requestItems.filter { chosen.contains($0.item.itemID) }
-        // What is still at work above the page, in room of its own.
-        var open: [AgentItemProjection] = []
-        var openTotal = 0
-        for item in snapshot.openItems.reversed() {
-            let size = encodedSize(json(item)) + 1
-            guard openTotal + size <= openBytes else { continue }
-            openTotal += size
-            open.insert(item, at: 0)
-        }
-        shape["open_items"] = .array(open.map(json))
         // Named, at most, are the ones not carried: counted before the page is cut.
         let notCarried = snapshot.requestItems.map(\.item.itemID).filter { !chosen.contains($0) }
         let leftOutBytes = encodedSize(.array(notCarried.map { .string($0) }))
         // The envelope around the snapshot: the response and subscribe fields.
         let overhead = encodedSize(.object(shape)) + carriedBytes + leftOutBytes + 512
-        var first = 0
-        var total = overhead + sizes.reduce(0, +)
-        while first < items.count, total > frameBytes, !(keepOne && first == items.count - 1) {
-            total -= sizes[first]
-            first += 1
+        // What is still at work above the page, in room of its own: the
+        // store's, then the page's own items as the cut below drops them.
+        let liveCalls = Set(snapshot.tasks.filter(\.status.isLive).compactMap(\.itemID))
+        var working = openBytes > 0 ? snapshot.openItems.map { (item: $0, size: encodedSize(json($0)) + 1) } : []
+        let isWorking = { (item: AgentRuntimeItem) -> Bool in
+            guard openBytes > 0, !chosen.contains(item.itemID) else { return false }
+            if liveCalls.contains(item.itemID) { return true }
+            return item.turnID == snapshot.status?.activeTurnID && item.kind != .todoList && AgentProjection.isOpen(item.status)
         }
+        var first = 0
+        var pageBytes = sizes.reduce(0, +)
+        var open: [AgentItemProjection] = []
+        var openLeftOut: [String] = []
+        // Each round chooses the newest of them that fit, then cuts the page
+        // to what is left. A cut that drops another starts the next round.
+        while true {
+            open = []
+            openLeftOut = []
+            var openTotal = 0
+            for (item, size) in working.reversed() {
+                if openTotal + size <= openBytes {
+                    openTotal += size
+                    open.append(item)
+                } else {
+                    openLeftOut.append(item.item.itemID)
+                }
+            }
+            open.reverse()
+            openLeftOut.reverse()
+            let beside = overhead + openTotal + encodedSize(.array(openLeftOut.map { .string($0) }))
+            let before = working.count
+            while first < items.count, beside + pageBytes > frameBytes, !(keepOne && first == items.count - 1) {
+                if isWorking(snapshot.items[first].item) { working.append((snapshot.items[first], sizes[first])) }
+                pageBytes -= sizes[first]
+                first += 1
+            }
+            if working.count == before { break }
+        }
+        shape["open_items"] = .array(open.map(json))
+        shape["open_items_left_out"] = .array(openLeftOut.map { .string($0) })
         let kept = Array(snapshot.items[first...])
         let keptItemIDs = Set(kept.map(\.item.itemID))
         let keptIDs = Set((kept + carried + open).map(\.item.turnID))
@@ -262,7 +290,8 @@ enum AgentEventsRPC {
         shape["items"] = .array(Array(items[first...]))
         shape["turns"] = .array(keptTurns.map(json))
         shape["request_items"] = .array(carried.filter { !keptItemIDs.contains($0.item.itemID) }.map(json))
-        shape["request_items_left_out"] = .array(notCarried.filter { !keptItemIDs.contains($0) }.map { .string($0) })
+        let sentIDs = keptItemIDs.union(open.map(\.item.itemID))
+        shape["request_items_left_out"] = .array(notCarried.filter { !sentIDs.contains($0) }.map { .string($0) })
         if first > 0 {
             let launched = keptItemIDs.union((carried + open).map(\.item.itemID))
             let woke = Set(keptTurns.compactMap { $0.cause?.taskID })
