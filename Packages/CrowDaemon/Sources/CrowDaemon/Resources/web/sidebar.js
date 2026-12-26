@@ -199,14 +199,14 @@ const GROUPS = [
 //   2. first-match grouping — each session lands in the FIRST group it matches,
 //      not every one, so a `kind:'review'` + `status:'inReview'` session can't
 //      appear in both "Reviews" and "In Review";
-//   3. collapse same-PR duplicates WITHIN a section, and only among
+//   3. collapse same-PR duplicates, only ever WITHIN a section: only among
 //      completed/archived rows — a merged PR (its completed work row + completed
 //      review clone both land in "Completed") and any pile-up of identical
 //      completed `review-<repo>-<pr>` clones become one row.
-// Collapsing AFTER assignment, never across sections, is deliberate: a live work
+// Collapsing only rows that share a section is deliberate: a live work
 // row in "Active"/"In Review" is never hidden by an open review clone in
-// "Reviews", and a collapse survivor can never be a row that matches no group —
-// the two failure modes of a pre-assignment collapse. Restricting collapse to
+// "Reviews", and a collapse survivor can never be a row that matches no group:
+// a finished row's section is always Completed. Restricting collapse to
 // TERMINAL rows is equally deliberate: two live sessions can legitimately share
 // a PR within one section (e.g. a manual "Start Review" racing the auto-review
 // clone lands two open reviews in "Reviews"), and hiding either would strand a
@@ -217,11 +217,12 @@ const GROUPS = [
 function isTerminal(s) {
   return s.status === 'completed' || s.status === 'archived';
 }
-// Collapse a PR's duplicate rows within one section, keeping one survivor.
+// Collapse a PR's duplicate rows in Completed, keeping one survivor each. The
+// survivor takes the place of the first of them; every other row keeps its own.
 // Returns { rows, collapsedIds }: the rows to render, plus the ids folded away
 // so the section's select-all can still reach them (they'd otherwise be
 // undeletable from the sidebar — CROW-877 review). Only terminal rows collapse,
-// so a live session is never hidden. A pair collapses only when at least one
+// so a live session is never hidden, and no snoozed one. A pair collapses only when at least one
 // side is a review CLONE — a merged PR's work row + its completed review clone,
 // or a pile-up of completed clones. Two independent work/job sessions that
 // happen to share a PR (a follow-up session, or a manual `add-link`) are NEVER
@@ -234,7 +235,7 @@ function collapsePRDuplicates(rows) {
   const collapsedIds = [];
   for (const s of rows) {
     const url = prUrlForSession(s);
-    if (!url || !isTerminal(s)) { out.push(s); continue; }
+    if (!url || !isTerminal(s) || s.kind === 'manager' || snoozedInSidebar(s)) { out.push(s); continue; }
     const idx = byPR.get(url);
     if (idx === undefined) { byPR.set(url, out.length); out.push(s); continue; }
     const prior = out[idx];
@@ -254,17 +255,18 @@ function collapsePRDuplicates(rows) {
 function groupSessions(list, now) {
   const inbox = threadsInboxOn;
   const at = now != null ? now : Date.now();
-  const seenIds = new Set();
   // Snoozed sits right above Completed (crow#1828).
   const titles = withSnoozedTitle(inbox ? INBOX_GROUP_TITLES : GROUPS.map((g) => g.title));
+  const unique = [...new Map(list.map((s) => [s.id, s])).values()];
+  // Same-PR duplicates fold before families are worked out (crow#1984), so a
+  // row that takes a clone's place never lands inside another family.
+  const { rows: kept, collapsedIds } = collapsePRDuplicates(unique);
   // A nested session goes where its parent does (crow#1984): each bucket holds
   // families, a session followed by the ones that draw under it.
-  const roots = nestedRoots(list);
-  const nested = nestedByRoot(list, roots);
+  const roots = nestedRoots(unique, new Set(collapsedIds));
+  const nested = nestedByRoot(kept, roots);
   const buckets = titles.map((title) => ({ title, assigned: [] }));
-  for (const s of list) {
-    if (seenIds.has(s.id)) continue;
-    seenIds.add(s.id);
+  for (const s of kept) {
     // A snoozed session, extra Managers included, sits in Snoozed until it
     // wakes (crow#1828): it says when it comes back.
     if (snoozedInSidebar(s)) {
@@ -282,12 +284,14 @@ function groupSessions(list, now) {
   const out = [];
   for (const b of buckets) {
     if (!b.assigned.length) continue;
-    const assigned = b.title === SNOOZED_TITLE ? bySoonestWake(b.assigned.flat())
-      : (inbox && INBOX_SORTED.has(b.title) ? familiesByInboxNewest(b.assigned) : b.assigned).flat();
-    const { rows, collapsedIds } = collapsePRDuplicates(assigned);
+    const families = b.title === SNOOZED_TITLE ? bySoonestWake(b.assigned.flat()).map((s) => [s])
+      : (inbox && INBOX_SORTED.has(b.title) ? familiesByInboxNewest(b.assigned) : b.assigned);
+    const rows = families.flat();
     // `allIds` = rendered survivors + folded-away ids, so a section's "select
     // all" (and thus bulk-delete) still reaches the hidden collapsed rows.
-    out.push({ title: b.title, rows, allIds: rows.map((r) => r.id).concat(collapsedIds) });
+    // Only finished rows fold, and those are all in Completed.
+    const ids = rows.map((r) => r.id);
+    out.push({ title: b.title, families, rows, allIds: b.title === 'Completed' ? ids.concat(collapsedIds) : ids });
   }
   return out;
 }
@@ -871,8 +875,7 @@ function sidebarPlan(now) {
   // A snoozed extra Manager is under Snoozed instead (crow#1828).
   const extras = extraManagersOf(sessions).filter((m) => !snoozedInSidebar(m));
   const drag = !selectionMode && extras.length > 1;
-  const roots = nestedRoots(sessions);
-  const nestedRows = nestedByRoot(sessions, roots);
+  const nestedRows = nestedByRoot(sessions, nestedRoots(sessions));
 
   // The sessions nested under `parent`: the line that counts and folds them,
   // then their rows (only the open session's while the line is folded).
@@ -899,21 +902,17 @@ function sidebarPlan(now) {
     for (const p of starting) add('quick-spawn:' + p.id, quickSpawnRowSignature(p), () => quickSpawnRow(p));
   }
 
-  // A section's rows, as groupSessions orders them: each session, then the
-  // ones nested under it. One whose parent was folded into another row of the
-  // same PR draws as its own row.
-  const addSectionRows = (rows) => {
-    for (let i = 0; i < rows.length;) {
-      const parent = rows[i++];
-      const from = i;
-      while (i < rows.length && roots.get(rows[i].id) === parent.id) i++;
+  // A section's families, as groupSessions orders them: each session, then the
+  // ones nested under it.
+  const addFamilies = (families) => {
+    for (const [parent, ...children] of families) {
       addRow(parent, false);
-      addNested(parent, rows.slice(from, i));
+      addNested(parent, children);
     }
   };
 
   let shown = 0;
-  for (const { title, rows, allIds } of groupSessions(sessions, now)) {
+  for (const { title, families, rows, allIds } of groupSessions(sessions, now)) {
     const selection = selectionMode ? [allIds, allSelected(allIds)] : null;
     if (title === WORKING_TITLE) {
       addHeading('divider:' + title, JSON.stringify([rows.length, workingCollapsed, selection]), selection,
@@ -921,7 +920,7 @@ function sidebarPlan(now) {
       // A folded shelf still counts: its sessions exist, so no "No sessions".
       shown += rows.length;
       if (workingCollapsed) continue;
-      addSectionRows(rows);
+      addFamilies(families);
       continue;
     }
     if (title === SNOOZED_TITLE) {
@@ -929,7 +928,7 @@ function sidebarPlan(now) {
         () => snoozedHeader(rows.length, allIds));
       shown += rows.length;
       if (!snoozedExpanded) continue;
-      addSectionRows(rows);
+      addFamilies(families);
       continue;
     }
     const collapsed = sectionsCollapsed.has(title);
@@ -940,7 +939,7 @@ function sidebarPlan(now) {
       () => sectionHeader(title, rows.length, allIds, collapsed, pill), pill);
     // Rows under a folded heading still count, as the folded shelf's do.
     shown += rows.length;
-    if (!collapsed) addSectionRows(rows);
+    if (!collapsed) addFamilies(families);
   }
   const anyManager = extras.length > 0 || sessions.some(isPrimaryManager);
   if ((sessionsLoaded || sidebarCacheHit) && !shown && !anyManager && !starting.length) {

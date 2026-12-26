@@ -875,6 +875,27 @@ const groupsAt = (list, now) => {
     check('an open grandchild nests under the open grandparent', outline() === 'D:Active | R:p | N:1 | R>gc | D:Completed | R:mid');
   }
 
+  console.log('\ncrow#1984 folding a PR\'s duplicate rows keeps every family whole');
+  {
+    const done = (id, extra) => term(id, Object.assign({ status: 'completed' }, extra));
+    const clone = (id, n, extra) => done(id, Object.assign({ kind: 'review', links: prLink(n) }, extra));
+    T.render([done('A'), done('k1', under('A')), done('W', { links: prLink(70) }), clone('R', 70, under('A')), done('k2', under('A'))]);
+    check('a work row that replaces another family\'s review clone stays out of that family',
+      outline() === 'D:Completed | R:A | N:2 | R>k1 | R>k2 | R:W');
+    T.render([clone('R', 70), done('X'), done('W', { links: prLink(70) }), done('k1', under('W')), done('k2', under('W'))]);
+    check('a work row that takes an earlier clone\'s place brings its children', outline() === 'D:Completed | R:W | N:2 | R>k1 | R>k2 | R:X');
+    T.render([done('A'), clone('R', 70, under('A')), done('B'), done('W', under('B', { links: prLink(70) })), done('k', under('B'))]);
+    check('…and one that is nested itself stays under its own parent', outline() === 'D:Completed | R:A | R:B | N:2 | R>W | R>k');
+    T.render([done('A'), done('W', { links: prLink(70) }), clone('R', 70, under('A')), done('c', under('R'))]);
+    check('a child of a folded clone nests under the next session up', outline() === 'D:Completed | R:A | N:1 | R>c | R:W');
+    T.render([done('W', { links: prLink(70) }), clone('R', 70), done('c', under('R')), done('gc', under('c'))]);
+    check('…and with none it tops its own family', outline() === 'D:Completed | R:W | R:c | N:1 | R>gc');
+    T.render([clone('R', 70), clone('R', 70)]);
+    check('a clone listed twice still draws once', outline() === 'D:Completed | R:R');
+    check('select-all reaches the folded clone, once', allIdsFor([done('A'), done('W', { links: prLink(70) }),
+      clone('R', 70, under('A'))], 'Completed').join() === 'A,W,R');
+  }
+
   console.log('\ncrow#1984 the line folds; this browser remembers it');
   {
     T.render(family());

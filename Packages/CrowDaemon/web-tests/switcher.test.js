@@ -157,6 +157,25 @@ console.log('\ncrow#1984 sidebar order follows the nesting:');
     T.switcherSidebarOrdered(list, withManagers).map((s) => s.id).join(',') === 'm,mc,loose,p,c,last');
   check('Managers left out: their sessions stay, once each',
     T.switcherSidebarOrdered(list, DEFAULT_INCLUDE).map((s) => s.id).join(',') === 'mc,loose,p,c,last');
+  const underReview = [
+    { id: 'x', kind: 'work', status: 'active' },
+    { id: 'rv', kind: 'review', status: 'active' },
+    { id: 'a', kind: 'work', status: 'active', parent_session_id: 'rv' },
+    { id: 'z', kind: 'work', status: 'inReview' },
+    { id: 'y', kind: 'work', status: 'active' },
+  ];
+  check('a review left out: its session keeps the place the sidebar gives it',
+    T.switcherSidebarOrdered(underReview, Object.assign({}, DEFAULT_INCLUDE, { reviews: false })).map((s) => s.id).join(',') === 'x,y,a,z');
+  const links = [{ label: 'PR #1', url: 'https://github.com/acme/api/pull/1', type: 'pr' }];
+  const pr = [
+    { id: 'rc', kind: 'review', status: 'completed', links },
+    { id: 'w', kind: 'work', status: 'archived', links },
+  ];
+  const finished = Object.assign({}, DEFAULT_INCLUDE, { completed: true });
+  check('a finished review stays when the row it folds into isn\'t listed',
+    T.switcherSidebarOrdered(pr, finished).map((s) => s.id).join(',') === 'rc');
+  check('…and folds when it is',
+    T.switcherSidebarOrdered(pr, Object.assign({}, finished, { archived: true })).map((s) => s.id).join(',') === 'w');
 }
 
 // CROW-980: the default is a *sequence*, not a chord — Esc is a prefix key, so

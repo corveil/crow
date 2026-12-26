@@ -60,8 +60,10 @@ function nestingShelf(s) {
 // Manager tops its family, and is never nested itself: Managers keep the order
 // they were dragged into. The primary Manager is no one's parent here: most
 // work starts there, and it has no row. A `parent_session_id` that loops nests
-// nothing.
-function nestedRoots(list) {
+// nothing. `folded` holds the ids drawn as another row of the same PR
+// (collapsePRDuplicates): none is a root, and its children go to the next
+// session up.
+function nestedRoots(list, folded = new Set()) {
   const byId = new Map(list.map((s) => [s.id, s]));
   const roots = new Map();
   for (const s of byId.values()) {
@@ -73,7 +75,7 @@ function nestedRoots(list) {
     while (p && !isPrimaryManager(p)) {
       if (seen.has(p.id)) { root = null; break; }
       seen.add(p.id);
-      if (nestingShelf(p) === shelf) root = p;
+      if (nestingShelf(p) === shelf && !folded.has(p.id)) root = p;
       if (p.kind === 'manager') break;
       p = byId.get(p.parent_session_id);
     }
