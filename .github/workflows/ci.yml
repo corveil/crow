@@ -60,6 +60,11 @@ jobs:
           key: swiftpm-deps-v2-Linux-${{ hashFiles('Package.swift', 'Packages/*/Package.swift') }}
           restore-keys: swiftpm-deps-v2-Linux-
 
+      # Before the packages: their results mean nothing if a shared build folder
+      # lets one package's run stand in for another's.
+      - name: swift-pkg.sh builds the package it is given
+        run: bash scripts/swift-pkg_real_test.sh
+
       # Explicit allow-list of packages that compile on Linux. A new package
       # must be added here consciously; do NOT loop over Packages/*/ — that
       # would pull in CrowTelemetry (Network.framework) or the root AppKit GUI.
@@ -85,23 +90,31 @@ jobs:
             # instrumented `swift test` below. That is a full second compile of
             # all 13 packages on a lane that keeps no compiled products between
             # runs (ADR 0007) — sharing the flag makes the build reusable.
-            swift build --enable-code-coverage --package-path "Packages/$pkg"
+            # swift-pkg.sh gives all the packages one build folder, so CrowCore
+            # compiles once here instead of once per package.
+            bash scripts/swift-pkg.sh build "$pkg" --enable-code-coverage
             # --no-parallel: the CrowIPC socket tests spin up real servers with
             # blocking I/O; running them in parallel starves each other on the
             # constrained CI runner and intermittently hits the read timeout.
-            # The export lands at Packages/$pkg/.build/<triple>/debug/codecov/.
-            swift test --no-parallel --enable-code-coverage --package-path "Packages/$pkg"
+            # The export lands at Packages/$pkg/.build/shared/debug/codecov/.
+            bash scripts/swift-pkg.sh test "$pkg" --no-parallel --enable-code-coverage
           done
 
       # CrowTerminal + the root `crowd`/`crow` binaries (CROW-645). Tmux
       # integration tests need a real server and run on macOS in release.yml;
       # SmartDetect is pure and runs here on Linux.
       - name: Build crowd daemon + CLI on Linux (CROW-645)
+        # Same build folder and coverage flag as the step above, so the modules
+        # it compiled are reused. Plain `swift`, not swift-pkg.sh: a filtered run
+        # must not add a CrowTerminal row to the coverage summary. These
+        # binaries are only linked here, never run or shipped. Without manifest
+        # caching, for the reason swift-pkg.sh gives.
         run: |
-          swift build --package-path Packages/CrowTerminal
-          swift test --no-parallel --package-path Packages/CrowTerminal --filter SmartDetect
-          swift build --product crowd
-          swift build --product crow
+          SHARED=(--enable-code-coverage --scratch-path .build/packages --disable-build-manifest-caching)
+          swift build "${SHARED[@]}" --package-path Packages/CrowTerminal
+          swift test --no-parallel "${SHARED[@]}" --package-path Packages/CrowTerminal --filter SmartDetect
+          swift build "${SHARED[@]}" --product crowd
+          swift build "${SHARED[@]}" --product crow
 
       # Measurement only — no gate, no ratchet, no third-party upload (CROW-928).
       # This lane measures only what LINUX_PACKAGES lists; the rest of the tree is
@@ -356,6 +369,9 @@ jobs:
 
       - name: Check scripts
         run: shellcheck scripts/*.sh
+
+      - name: swift-pkg unit tests
+        run: bash scripts/swift-pkg_test.sh
 
       - name: macos-sign-notarize unit tests
         run: bash scripts/macos-sign-notarize_test.sh

@@ -151,10 +151,12 @@ uninstall:
 	@echo "Removed crow + crowd symlinks from $(BINDIR)"
 
 test:
+	@echo "==> swift-pkg.sh builds the package it is given..."
+	@bash scripts/swift-pkg_real_test.sh
 	@for pkg in Packages/*/; do \
 		if [ -d "$$pkg/Tests" ]; then \
 			echo "==> Testing $$(basename $$pkg)..."; \
-			swift test --package-path "$$pkg"; \
+			bash scripts/swift-pkg.sh test "$$pkg"; \
 		fi; \
 	done
 	@if command -v npm >/dev/null 2>&1; then \
@@ -181,7 +183,7 @@ coverage:
 	@for pkg in Packages/*/; do \
 		if [ -d "$$pkg/Tests" ]; then \
 			echo "==> Testing $$(basename $$pkg) with coverage..."; \
-			swift test --enable-code-coverage --package-path "$$pkg" || exit 1; \
+			bash scripts/swift-pkg.sh test "$$pkg" --enable-code-coverage || exit 1; \
 		fi; \
 	done
 	@bash scripts/coverage-summary.sh
