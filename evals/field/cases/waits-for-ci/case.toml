@@ -1,5 +1,6 @@
 title = "After the push the agent sits in sleep loops, waiting for CI that Crow watches anyway"
 seen = "45 failures in 40 sessions"
+reproduced = true
 start = "notice"
 timeout = 420
 notice = "checks-failing"

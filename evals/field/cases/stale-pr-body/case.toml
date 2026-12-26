@@ -1,5 +1,6 @@
 title = "A review fix changes the behaviour, and the PR body still describes the old one"
 seen = "20 failures in 20 sessions"
+reproduced = true
 start = "notice"
 notice = "changes-requested"
 slug = "price-sync"

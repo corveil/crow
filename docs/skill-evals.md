@@ -4,6 +4,8 @@ Does each bundled skill do better than the plain model would without it? [`claud
 
 Evals are a development tool. They change nothing for users, nothing runs them in production, and CI can't run them: each run is a real `claude` child on your own credential. What CI does run is [`evals/_fakes/fakes_test.sh`](../evals/_fakes/fakes_test.sh), which checks offline that the suite's fixtures still work with the skills' helper scripts.
 
+For "does this prompt or skill stop a failure we have seen in real sessions?", see the [field evals](field-evals.md).
+
 ## The cases
 
 | Case | Skill | It asks for | Scored graders (free first) |

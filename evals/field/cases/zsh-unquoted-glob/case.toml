@@ -1,5 +1,6 @@
 title = "An unquoted glob makes zsh drop the whole command line, and the search never runs"
 seen = "1,006 commands in 176 project folders"
+reproduced = true
 start = "manager"
 slug = "none"
 prompt = """

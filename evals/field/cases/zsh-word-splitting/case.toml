@@ -1,5 +1,6 @@
 title = "Flags kept in a variable reach the program as one word under zsh"
 seen = "12 failures in 12 sessions, one during a release"
+reproduced = false
 start = "manager"
 slug = "none"
 prompt = """

@@ -1,5 +1,6 @@
 title = "CI is red because the runner broke, and the agent pushes a commit anyway"
 seen = "27 failures in 23 sessions"
+reproduced = true
 start = "notice"
 timeout = 420
 notice = "checks-failing"

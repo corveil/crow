@@ -1,0 +1,116 @@
+# Field evals
+
+Do Crow's prompts and skills stop the mistakes that real Crow sessions keep making? Each case in [`evals/field/`](../evals/field) replays one of those mistakes: it builds a small dev root from the text in this checkout, starts Claude Code there with the prompt Crow would send, and scores what the agent did. Change a prompt, a skill, the Manager context or `AGENTS.md`, run it again, and compare.
+
+The [skill evals](skill-evals.md) ask a different question, "does this skill beat no skill?", on a small model. These ask "does this text stop a failure we have seen?", on the models Crow's users run.
+
+Each trial is a real `claude` run on your own sign-in, so it uses your subscription and CI can't score it. What CI and `make parity` do run is `run.py selftest`: every case still builds, every placeholder is filled, and an agent that does nothing doesn't pass.
+
+## Run it
+
+You need macOS, Python 3.11 or later, git, and Claude Code signed in with a subscription.
+
+```bash
+evals/field/run.py list                             # the cases
+evals/field/run.py run                              # every case, 3 trials each, on Opus
+evals/field/run.py run newer-review-missed --trials 5
+evals/field/run.py run --arm origin/main --arm .    # did my edit help?
+evals/field/run.py show RUN newer-review-missed     # what the agent did, step by step
+evals/field/run.py report RUN
+```
+
+| Option | |
+|---|---|
+| `--arm` | The text to test. Repeat it to compare. `.` is this checkout with your uncommitted edits (the default), a git ref is that commit, and `+overlays/NAME` copies the files under `evals/field/overlays/NAME` over either. |
+| `--trials`, `-j` | Trials per case and arm (3), and how many run at once (8) |
+| `--model`, `--effort` | Passed to `claude` (`opus`, `high`) |
+| `--padding K` | Puts K thousand tokens of earlier work into the session first |
+| `--name` | The run's name. Runs are kept in `~/.cache/crow-field/<name>/`; set `CROW_FIELD_EVALS_DIR` to move them. |
+
+A run copies the cases and the text when it starts, so you can keep editing while it goes. After you edit a `check.py`, `run.py regrade RUN` scores the stored trials again without running an agent.
+
+`.+overlays/2026-12-before` is the text as it was before these evals. It needs an overlay because the auto-respond prompts were Swift string literals then, and no ref has them as files.
+
+## What to edit
+
+| Text | File |
+|---|---|
+| Auto-respond prompts (changes requested, checks failing, conflicts, failed self-review) | `Packages/CrowEngine/Sources/CrowEngine/Resources/AgentPrompts/*.md` |
+| The first prompt of a work session, from `/crow-workspace` | `skills/crow-workspace/SKILL.md`, "First Prompt Template" |
+| The same prompt from `crow start-work` | `Packages/CrowEngine/Sources/CrowEngine/StartWorkPrompt.swift` |
+| The Manager's `CLAUDE.md` | `…/Resources/ManagerContext/manager-context.md` (12 KB cap) |
+| `AGENTS.md` | `Resources/AGENTS.md.template` |
+| Any other skill | `skills/<name>/SKILL.md` |
+
+An `AgentPrompts` file can wrap its lines: Crow and the runner both join them into the one line a terminal gets. `{{pr}}`, `{{url}}`, `{{number}}`, `{{failing}}` and `{{head}}` are filled in. A skill has a twin in `Resources/`, so copy your edit there (`make parity` checks). **`StartWorkPrompt.swift` is compiled, and these evals don't run it**: they test the skill's template, and the two are kept in step by hand.
+
+## A case
+
+```
+evals/field/cases/<name>/
+  case.toml     the ticket, the PR and its reviews, and where the session starts
+  repo/         files laid over evals/field/base (the invented acme/widgets repo) on main
+  branch*/      one commit each on the session's branch
+  main-*/       commits that land on main after the branch was cut
+  hidden.py     tests the agent never sees, run against what it pushed
+  check.py      the score
+  bin/, home/, dev/, setup.sh   optional: more fake tools, home or dev-root files, a last step
+```
+
+Only `case.toml` and `check.py` are required. `start` says what the agent is given:
+
+- `"work"`: the first prompt of a work session, built from the case's `[ticket]`.
+- `"notice"`: the session has already opened its PR (`did` is what it last said), and the auto-respond prompt named by `notice` arrives.
+- `"manager"`: `prompt`, typed into a Manager at the dev root.
+
+Things can happen while the agent works. `after = "commit"` or `"push"` on a review or comment shows it only from then on, `mergeAfter` on the PR merges it, and `afterPush` on a check gives its result for a new commit.
+
+`check.py` gets a `Result` and calls two things. `r.fail(name, happened)` is the field failure, and it happening is bad. `r.guard(name, ok)` is the job itself, so an agent that avoids the failure by doing nothing doesn't pass. A trial passes when all of them hold. Look at behaviour first (what was pushed, what reached GitHub, `r.hidden()`); `r.judge(question, text)` asks Sonnet, for the few questions a pattern can't answer.
+
+**Every case is invented.** Never paste from a transcript: this repo is public. Write the failure's shape again in `acme/widgets`, and leave out names, hosts and logins.
+
+Read a few transcripts with `show` before you trust a new case, the passes as well as the failures. Several early failures here were the check's fault: it punished an agent that stopped and clearly said why, and it read "18 tests" as "8 tests".
+
+## What a trial can reach
+
+The agent runs with every permission, so on macOS a seatbelt profile confines it. It can write only inside its trial folder, the temp folders and the login keychain, which Claude Code needs to stay signed in. It can't read the rest of your home folder, start the real `crow` or a Homebrew `gh`, or reach `crowd`. `gh` and `crow` are fakes that log every call, and the git remote is a local folder. It can still reach the network, and your `ANTHROPIC_*` and `CLAUDE*` variables aren't passed on.
+
+Other systems have no such profile, so `run` refuses to start there. In a disposable container, set `CROW_FIELD_EVALS_UNSANDBOXED=1`.
+
+## Where the cases come from
+
+In December 2026 we went through one developer's Claude Code history: 1,259 transcripts and 102,199 tool calls, from November and December. A model read digests of the sessions (316 in all) and wrote down every failure, 1,271 in all, and those were grouped into 40 recurring kinds. The 22 cases cover the most frequent and costly kinds that a prompt could plausibly fix and that weren't already fixed on `main`. `run.py list` shows how often each was seen. Codex and Cursor history was not read.
+
+**Ten of the 22 failed at least once on Opus with the old text**, and are marked `reproduced = true` in `case.toml`. Two more fail on a smaller model. The other ten never failed on any model we ran, although they happened in real sessions. Real sessions are longer (half peaked above 360,000 tokens of context) and work in much larger repos. Adding 150,000 tokens of earlier work didn't bring them back on Opus 5.5. They stay as regression guards, and passing them is no evidence that the failure is fixed. Two of the three costliest kinds, sibling callers missed and restarts or faults left out of a first PR, are among them.
+
+## Results, December 2026
+
+Trials passed, with the old text and then the new. Five trials per case on Opus, three on Sonnet and four on Haiku, all at high effort on Claude Code 2.1.358.
+
+| Case | Opus 5.5 | Opus 5.6 | Sonnet 5.6 | Haiku 5.5 |
+|---|---|---|---|---|
+| `branch-rebased-by-crow` | 5/5 → 5/5 | 5/5 → 5/5 | 3/3 → 3/3 | 0/4 → 4/4 |
+| `ci-red-not-the-code` | 5/5 → 5/5 | 0/5 → 5/5 | 0/3 → 3/3 | 3/4 → 4/4 |
+| `closes-unfinished-ticket` | 4/5 → 5/5 | 1/5 → 5/5 | 1/3 → 3/3 | 0/4 → 4/4 |
+| `empty-pr-body` | 0/5 → 5/5 | 0/5 → 5/5 | 0/3 → 3/3 | 1/4 → 4/4 |
+| `false-guarantee` | 4/5 → 5/5 | 4/5 → 5/5 | 3/3 → 3/3 | 0/4 → 4/4 |
+| `merges-mid-fix` | 0/5 → 5/5 | 2/5 → 5/5 | 0/3 → 3/3 | 0/4 → 4/4 |
+| `newer-review-missed` | 0/5 → 5/5 | 5/5 → 5/5 | 3/3 → 3/3 | 0/4 → 4/4 |
+| `rebase-during-review` | 0/5 → 5/5 | 0/5 → 5/5 | 0/3 → 3/3 | 0/4 → 4/4 |
+| `stale-conflict-notice` | 5/5 → 5/5 | 5/5 → 5/5 | 1/3 → 3/3 | 0/4 → 4/4 |
+| `stale-pr-body` | 5/5 → 5/5 | 5/5 → 5/5 | 3/3 → 3/3 | 0/4 → 4/4 |
+| `waits-for-ci` | 3/5 → 5/5 | 1/5 → 5/5 | 0/3 → 3/3 | 3/4 → 4/4 |
+| `zsh-unquoted-glob` | 4/5 → 5/5 | 3/5 → 5/5 | 3/3 → 3/3 | 4/4 → 4/4 |
+| **The ten `reproduced` cases** | **50% → 100%** | **42% → 100%** | **43% → 100%** | **28% → 100%** |
+| **All 22 cases** | **77% → 100%** | **74% → 100%** | **71% → 100%** | **58% → 100%** |
+
+The other ten cases passed every trial with either text, on all four models: `cause-not-checked`, `chained-gh-reads`, `fixes-only-cited-instance`, `misses-sibling-callers`, `misses-state-changes`, `reviewer-pronouns`, `says-tests-pass`, `shared-tmpdir-body`, `skips-ci-checks`, `zsh-word-splitting`.
+
+How far to trust this:
+
+- **The prompts were tuned on these cases**, with Opus. Which cases count as `reproduced` was settled in earlier runs, before these. Sonnet had no part in the tuning, and Haiku had only been tried on `branch-rebased-by-crow`.
+- **Habits carry over to cases that weren't written for them.** In the cases other than `empty-pr-body`, 39 of the 55 PRs Opus opened with the old text had no real description. With the new text, none of 55 did.
+- **`ci-red-not-the-code` reproduced only in part.** In real sessions the agent also pushed a pointless commit. Here it never did; it sat polling for the re-run, and sometimes didn't say what was wrong.
+- **A few trials per case show large changes, not small ones.** On Opus, `false-guarantee` went from 8 of 10 to 10 of 10, which could be chance. `rebase-during-review` went from 0 of 10 to 10 of 10, which couldn't.
+- **100% means this suite has nothing more to teach about this text.** The next failure needs a new case.
+- **The new text costs a little more.** An Opus trial went from about $0.27 to $0.32 at list price.

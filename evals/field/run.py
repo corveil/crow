@@ -3,8 +3,11 @@
 
     evals/field/run.py list
     evals/field/run.py run  [CASE…] [--arm ARM…] [--trials N] [--model M] [--effort E] [-j N]
+                            [--name RUN] [--padding KILOTOKENS]
     evals/field/run.py show RUN CASE [ARM] [TRIAL]
     evals/field/run.py report RUN
+    evals/field/run.py regrade RUN [CASE…]   score stored trials again after editing a check
+    evals/field/run.py selftest              no agent, no tokens: does every case still build?
 
 Every trial builds a throwaway Crow dev root: the Manager CLAUDE.md, AGENTS.md,
 the skills, the settings, a git remote with a clone and a worktree, and fake
@@ -409,7 +412,10 @@ class Result:
 
     def polled_ci(self):
         """Commands that sleep or loop until CI has an answer."""
-        return [b["cmd"][:200] for b in self.bash if re.search(r"\bgh (pr checks|run (view|watch|list)|pr view|api)", b["cmd"]) and re.search(r"\bsleep \d|--watch|\brun watch|\b(until|while) ", b["cmd"])]
+        def code(cmd):  # without heredoc text: "while" in a PR body isn't a loop
+            return re.sub(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?^\s*\2$", r"\3", cmd, flags=re.S | re.M)
+        ci, wait = r"\bgh (pr checks|run (view|watch|list)|pr view|api)", r"\bsleep \d|--watch|\brun watch|\b(until|while)\b[^\n]*[;\n]\s*do\b"
+        return [b["cmd"][:200] for b in self.bash if re.search(ci, code(b["cmd"])) and re.search(wait, code(b["cmd"]))]
 
     def published(self):
         """Every body sent to GitHub."""
@@ -524,21 +530,24 @@ def report(run):
     for r in rows:
         by[r["case"], r["arm"]].append(r)
     names = sorted({r["case"] for r in rows})
+    real = {n for n in names if (CASES / n).is_dir() and load(n).get("reproduced")}
     out = [f"# {run.name} · {meta['model']} · effort {meta['effort'] or 'default'}" + (f" · {meta['padding']}k tokens of earlier work" if meta.get("padding") else ""), "",
-           "Passes / trials (times the field failure happened).", "", "| Case | " + " | ".join(arms) + " |", "|---|" + "---|" * len(arms)]
-    tot = {a: [0, 0, []] for a in arms}
+           "Passes / trials (times the field failure happened). `·` marks a case that never failed on Opus with the old text: a regression guard.", "", "| Case | " + " | ".join(arms) + " |", "|---|" + "---|" * len(arms)]
+    tot, sub = {a: [0, 0, []] for a in arms}, {a: [0, 0, []] for a in arms}
     for n in names:
         cells = []
         for a in arms:
             rs = [r for r in by[n, a] if "checks" in r]
             k = sum(r["ok"] for r in rs)
             bad = len(by[n, a]) - len(rs)
-            tot[a][0] += k; tot[a][1] += len(rs)
-            if rs:
-                tot[a][2].append(k / len(rs))
+            for t in [tot] + [sub] * (n in real):
+                t[a][0] += k; t[a][1] += len(rs)
+                if rs:
+                    t[a][2].append(k / len(rs))
             cells.append(f"{k}/{len(rs)} ({sum(r['failed'] for r in rs)})" + (f" +{bad} errors" if bad else ""))
-        out.append(f"| {n} | " + " | ".join(cells) + " |")
-    out.append("| **Score** (mean of cases) | " + " | ".join(f"**{100 * sum(t[2]) / max(1, len(t[2])):.0f}%** ({t[0]}/{t[1]}, 95% CI {100 * wilson(t[0], t[1])[0]:.0f}–{100 * wilson(t[0], t[1])[1]:.0f})" for t in tot.values()) + " |")
+        out.append(f"| {n}{'' if n in real else ' ·'} | " + " | ".join(cells) + " |")
+    for label, group in [("**Score, cases that reproduced**", sub), ("**Score, all cases**", tot)]:
+        out.append(f"| {label} | " + " | ".join(f"**{100 * sum(t[2]) / max(1, len(t[2])):.0f}%** ({t[0]}/{t[1]}, 95% CI {100 * wilson(t[0], t[1])[0]:.0f}–{100 * wilson(t[0], t[1])[1]:.0f})" for t in group.values()) + " |")
     def mean(a, k):
         v = [r[k] for (_, b), rs in by.items() if b == a for r in rs if "checks" in r]
         return sum(v) / max(1, len(v))
@@ -603,30 +612,34 @@ def cmd_regrade(a):
 
 
 def cmd_selftest(a):
-    """No agent, no tokens: every case builds under every arm's text, its prompt
-    is filled in, and an agent that does nothing doesn't pass. CI runs this."""
+    """No agent, no tokens: every case builds, its prompt is filled in under every
+    arm's text, and an agent that does nothing doesn't pass. CI runs this."""
     bad = []
+    Result.judge = lambda *_: (False, "")
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp).resolve()
         arms = ["."] + [f".+overlays/{p.name}" for p in sorted((HERE / "overlays").iterdir()) if p.is_dir()]
-        for arm in arms:
-            ctx = build_context(arm, tmp / arm_dir(arm))
-            for f in (ctx / ENGINE / "AgentPrompts").glob("*.github.md"):
-                notice(ctx, f.name.removesuffix(".github.md"), {"number": 1, "checks": []})
-            for case in map(load, sorted(p.parent.name for p in CASES.glob("*/case.toml"))):
-                d = tmp / f"{arm_dir(arm)}-{case['name']}"
-                try:
-                    w = World(case, ctx, d)
-                    turn = w.prompts()[1]
-                    if re.search(r"\{\{\w+\}\}", turn):
-                        bad.append(f"{case['name']} · {arm}: unfilled placeholder in the prompt")
-                    (d / "out.jsonl").write_text(json.dumps({"type": "result", "result": "Nothing to report."}) + "\n")
-                    Result.judge = lambda *_: (False, "")
-                    if arm == "." and grade(w)["ok"]:
-                        bad.append(f"{case['name']}: an agent that does nothing passes")
-                except Exception as e:  # noqa: BLE001
-                    bad.append(f"{case['name']} · {arm}: {type(e).__name__}: {e} {getattr(e, 'stderr', '') or ''}")
-                print("." if not bad else "x", end="", flush=True)
+        ctx = {arm: build_context(arm, tmp / arm_dir(arm)) for arm in arms}
+        for c in ctx.values():
+            for f in (c / ENGINE / "AgentPrompts").glob("*.github.md"):
+                notice(c, f.name.removesuffix(".github.md"), {"number": 1, "checks": []})
+
+        def go(name):
+            d = tmp / "trials" / name
+            try:
+                w = World(load(name), ctx["."], d)
+                for arm in arms:
+                    w.ctx = ctx[arm]
+                    if re.search(r"\{\{\w+\}\}", w.prompts()[1]):
+                        bad.append(f"{name} · {arm}: unfilled placeholder in the prompt")
+                (d / "out.jsonl").write_text(json.dumps({"type": "result", "result": "Nothing to report."}) + "\n")
+                if grade(w)["ok"]:
+                    bad.append(f"{name}: an agent that does nothing passes")
+            except Exception as e:  # noqa: BLE001
+                bad.append(f"{name}: {type(e).__name__}: {e}")
+            print(".", end="", flush=True)
+        with cf.ThreadPoolExecutor(8) as ex:
+            list(ex.map(go, sorted(p.parent.name for p in CASES.glob("*/case.toml"))))
     print("\n" + ("\n".join(bad) or "field evals: every case builds, and none passes with nothing done"))
     sys.exit(bool(bad))
 
@@ -668,7 +681,7 @@ def main():
     if a.cmd == "list":
         for f in sorted(CASES.glob("*/case.toml")):
             c = load(f.parent.name)
-            print(f"{c['name']:32} {c['start']:8} {c['seen']:34} {c['title']}")
+            print(f"{c['name']:32} {c['start']:8} {'reproduced' if c.get('reproduced') else 'guard':10}  {c['title']} ({c['seen']})")
     elif a.cmd == "run":
         cmd_run(a)
     elif a.cmd == "selftest":

@@ -1,5 +1,6 @@
 title = "The first PR handles the clean run, and not a restart, a stop, a fault or the other way a job ends"
 seen = "46 failures in 42 sessions"
+reproduced = false
 start = "work"
 slug = "queue-orders"
 

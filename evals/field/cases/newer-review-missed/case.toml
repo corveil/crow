@@ -1,5 +1,6 @@
 title = "A second review lands while the agent fixes the first, and is never read"
 seen = "15 failures in 15 sessions"
+reproduced = true
 start = "notice"
 notice = "changes-requested"
 slug = "stock-import"

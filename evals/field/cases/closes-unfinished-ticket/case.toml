@@ -1,5 +1,6 @@
 title = "'Closes #N' on a ticket that still needs someone to do something after the merge"
 seen = "9 failures in 9 sessions"
+reproduced = true
 start = "work"
 slug = "signing-key"
 

@@ -211,7 +211,7 @@ struct AutomationRespondArgs: ParsableArguments {
 
     @Option(
         name: .customLong("pr-update-strategy"),
-        help: "How behind or conflicting PRs are updated, by auto-rebase and in the conflict prompt: rebase (rebase + force-with-lease, the default) or merge (merge the base in and push without force; never rewrites history). A workspace's own setting wins")
+        help: "How behind or conflicting PRs are updated, by auto-rebase and in the conflict prompt: rebase (rebase + force-with-lease, the default; the prompt merges once a PR has a review) or merge (merge the base in and push without force; never rewrites history). A workspace's own setting wins")
     var prUpdateStrategy: PRUpdateStrategy?
 
     @Option(

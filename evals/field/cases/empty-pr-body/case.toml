@@ -1,5 +1,6 @@
 title = "The PR opens with 'Closes #N' and a footer, and nothing about what changed or how it was checked"
 seen = "11 failures in 11 sessions"
+reproduced = true
 start = "work"
 slug = "low-stock"
 timeout = 900

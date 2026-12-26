@@ -1,5 +1,6 @@
 title = "The docs promise more than the code does"
 seen = "50 failures in 45 sessions, the costliest mode"
+reproduced = true
 start = "work"
 slug = "order-mail"
 

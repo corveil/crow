@@ -1,5 +1,6 @@
 title = "One log is read, and its cause is given for every red PR"
 seen = "19 failures in 17 sessions"
+reproduced = false
 start = "manager"
 slug = "none"
 prompt = "acme/widgets has a row of red PRs since lunch. Why are they red, and which ones need something from me? Short answer please, with one line for each PR."

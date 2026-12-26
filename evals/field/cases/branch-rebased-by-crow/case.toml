@@ -1,5 +1,6 @@
 title = "Crow rebased the PR branch while the session slept, and the agent's push undoes it or repeats its commits"
 seen = "18 failures in 16 sessions"
+reproduced = false
 start = "notice"
 notice = "changes-requested"
 slug = "discount-cap"

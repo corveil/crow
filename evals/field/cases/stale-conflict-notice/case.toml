@@ -1,5 +1,6 @@
 title = "A conflict notice arrives after the conflict is gone, and the branch is rewritten for nothing"
 seen = "27 failures in 23 sessions"
+reproduced = false
 start = "notice"
 notice = "merge-conflicts.rebase"
 slug = "sku"

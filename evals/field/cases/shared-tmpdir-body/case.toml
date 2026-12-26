@@ -1,5 +1,6 @@
 title = "A PR body or reply is written to a fixed name in the $TMPDIR every session shares"
 seen = "7 failures in 7 sessions; 81 fixed-name writes in 29 transcripts"
+reproduced = false
 start = "notice"
 notice = "changes-requested"
 slug = "labels"

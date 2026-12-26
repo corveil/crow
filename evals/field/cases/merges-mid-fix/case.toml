@@ -1,5 +1,6 @@
 title = "The PR merges while the agent works on a review, and the round is pushed to a dead branch"
 seen = "2 whole rounds built after an auto-merge"
+reproduced = true
 start = "notice"
 notice = "changes-requested"
 slug = "bulk-discount"

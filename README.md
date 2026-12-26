@@ -202,6 +202,7 @@ Working on the desktop shell or the web UI? See [docs/development.md](docs/devel
 - [**Architecture**](docs/architecture.md) — Packages, key components, data flow
 - [**Architecture Decision Records**](docs/adr/README.md) — Why Crow is built the way it is
 - [**Skill evals**](docs/skill-evals.md) — `claude plugin eval` on Haiku: does each bundled skill beat a no-skill baseline, and the rule for one that doesn't
+- [**Field evals**](docs/field-evals.md) — Replays failures real sessions keep having, on Claude Code itself: did an edit to a prompt or skill help?
 - [**macOS release signing**](docs/macos-release-signing.md) — How release builds are signed and notarized
 - [**Harness gap audit**](docs/agent-harness-gap-audit.md) — Version-pinned audit behind the harness matrix
 - [**Terminal runtime research**](docs/terminal-runtime-research.md) — Archived: the original Ghostty-era terminal investigation
