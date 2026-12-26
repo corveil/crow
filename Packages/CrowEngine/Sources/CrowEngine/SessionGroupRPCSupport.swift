@@ -26,7 +26,8 @@ public struct SessionGroupService {
 
     /// Every session as the rules see it, with its board issue's epic.
     public func candidates() -> [SessionGroupCandidate] {
-        appState.sessions.map { SessionGroupCandidate(session: $0, issue: appState.assignedIssue(for: $0)) }
+        let issues = appState.assignedIssueLookup()
+        return appState.sessions.map { SessionGroupCandidate(session: $0, issue: issues.issue(for: $0)) }
     }
 
     /// Prune, place what qualifies while the flag is on, and save only when

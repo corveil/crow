@@ -916,6 +916,14 @@ public final class AppState {
         return assignedIssues.first { ticketMatches(session: session, issue: $0) }
     }
 
+    /// ``assignedIssue(for:)`` for many sessions at once, from the state as it
+    /// is now. Don't keep it past the main-actor turn that built it.
+    public func assignedIssueLookup() -> AssignedIssueLookup { AssignedIssueLookup(appState: self) }
+
+    /// ``linkedSession(for:)`` for many issues at once, from the state as it is
+    /// now. Don't keep it past the main-actor turn that built it.
+    public func linkedSessionLookup() -> LinkedSessionLookup { LinkedSessionLookup(appState: self) }
+
     /// The pull request a session PRODUCED, for the `crow_sessions` PR sidecar
     /// (CROW-1115) — the write-side of Corveil's AgentSession PR-outcome scoring
     /// (corveil#2569 sidecar, consumed by corveil#2702). Resolved from the PR Crow
@@ -990,7 +998,13 @@ public final class AppState {
 
     /// Labels for a session, sourced from its linked AssignedIssue or ReviewRequest.
     public func labels(forSession session: Session) -> [LabelInfo] {
-        if let issue = assignedIssue(for: session) {
+        labels(forSession: session, issue: assignedIssue(for: session))
+    }
+
+    /// ``labels(forSession:)`` for a caller that already has the session's
+    /// ``assignedIssue(for:)``.
+    public func labels(forSession session: Session, issue: AssignedIssue?) -> [LabelInfo] {
+        if let issue {
             return issue.labels
         }
         if let review = reviewRequest(for: session) {

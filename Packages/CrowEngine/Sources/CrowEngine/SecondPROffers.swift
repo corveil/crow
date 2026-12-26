@@ -145,7 +145,7 @@ public enum SecondPROffers {
             "repo": .string(offer.repo),
             "branch": .string(offer.branch),
             "reasons": .array(offer.reasons.map { .string($0.rawValue) }),
-            "since": .string(ISO8601DateFormatter().string(from: offer.since)),
+            "since": .string(SharedISO8601.plain.string(from: offer.since)),
             "headline": .string(offer.headline),
         ])
     }
