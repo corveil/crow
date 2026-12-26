@@ -22,12 +22,12 @@ Get the operator back into an old session with as little reading as possible, or
 ## When this runs
 
 - **In the session itself.** The operator asks to catch up, or to be caught up. With no argument, the target is this session, `$CROW_SESSION_ID`.
-- **From a Manager, on one session:** `--session <uuid>`. Crow's **Catch up** item in a work session's menu, and the **Catch up** button on a row idle 3 days or more, open a new Manager that runs this. Both appear while the `skills.catchUp` trial flag is on.
+- **From a Manager, on one session:** `--session <uuid>`. The operator asks a Manager to catch up on a named session.
 - **From a Manager, on every stale session:** `--stale [days]` (default 3) lists each active or paused work session idle that long, with a proposed verdict. It changes nothing.
 
 ## Guardrails
 
-- **Catching up authorizes reading, and nothing else until the operator says yes.** A DROP lists its actions and asks once (step 4). This version never acts on a DROP without that yes. Whether it ever may is decided at the `skills.catchUp` trial's verdict, in a separate change.
+- **Catching up authorizes reading, and nothing else until the operator says yes.** A DROP lists its actions and asks once (step 4). This version never acts on a DROP without that yes.
 - **Never merge anything.** Never close a PR that the `gh` viewer didn't author, or an issue the viewer didn't open. A teammate's PR gets at most one comment (step 4): never a close, a review or a label.
 - **With `--session`, send nothing into the target session.** No `crow send`, no `crow todo talk`, no message, no runtime switch, nothing typed into its terminal. A message makes a large idle session re-read its whole context at the cache-write price (crow#1499), and restarts a completed SDK session's runner (crow#1685). Read the session through `crow get-session`, `crow list-links`, `crow list-worktrees`, `git -C <worktree>` and `gh`.
 - **Leave the branch and worktree as they are.** No checkout, rebase, merge, reset, stash, commit or push. `git fetch` is the only git command here that writes, and it only moves remote-tracking refs. Bringing a branch up to date is the `crow-modernize` skill's job.
@@ -119,7 +119,7 @@ Also count how far the branch is behind: `git -C <worktree> rev-list --count HEA
 
 **CONTINUE** when the work is still needed, when the evidence is mixed, or when something that matters couldn't be checked. A borderline call is CONTINUE. A wrong DROP closes live work, while a wrong CONTINUE costs one more look.
 
-The report's first line is `DROP: <reason>` or `CONTINUE: <reason>`. The trial counts these lines.
+The report's first line is `DROP: <reason>` or `CONTINUE: <reason>`.
 
 ## 4. DROP: propose, ask once, then act
 
@@ -128,7 +128,7 @@ List the exact actions, each with its target and the command you will run. Keep 
 1. **Close the session's own PR**, when it is open and its `author.login` is the viewer: `gh pr close <pr-url> --comment "<one-line reason, with the evidence link>"`. A PR someone else authored stays open, and the plan says so.
 2. **Close its ticket**, when it is open, its `author.login` is the viewer, and the DROP rests on evidence that the ticket's own work is done or no longer wanted: the problem gone from `<base>`, a teammate's merged PR, or a maintainer's decision on the ticket. Never close a ticket because the session's PR merged or was closed. Run `gh issue close <ticket-url> --reason completed --comment "<reason>"`, or use `--reason "not planned"` when the work no longer applies rather than being done. Leave the ticket open when a teammate's **open** PR is what supersedes this work: their PR closes it when it merges.
 3. **Comment on the teammate's PR**, only when this work is dropped in favor of their **open** PR: `gh pr comment <their-pr-url> --body-file "$TMPDIR/pr-comment-$CROW_SESSION_ID.md"` (every session shares `$TMPDIR`, so keep the session id in the name). Say that ours (link it) was closed in favor of theirs, and ask them to say so on this thread if theirs won't merge. A merged PR gets no comment.
-4. **Settle the session**, last: `crow settle-session --session <id>`. If `crow flag list` shows `threads.settle` off, the plan says Crow will refuse this step, so the session stays where it is in the sidebar.
+4. **Snooze the session with no end time**, last: `crow snooze-session --session <id> --indefinitely`. If `crow flag list` shows `threads.snooze` off, the plan says Crow will refuse this step, so the session stays where it is in the sidebar.
 
 Every comment ends with a blank line and the line that `crow attribution --kind created` prints, copied in as text. Never put `$(crow attribution …)` in a comment or a command. If the command fails, end with this line instead:
 
@@ -138,12 +138,12 @@ Every comment ends with a blank line and the line that `crow attribution --kind 
 
 **Ask once.** Use AskUserQuestion where the harness has it. Otherwise ask in your reply and wait for the answer. Make the question stand on its own for someone who hasn't read this session: the session's name, the verdict, the evidence links and the numbered actions. Offer two answers: **Do it** and **Change nothing**. Nothing is written to GitHub or Crow before the answer: no comment, no label, no draft.
 
-- **Yes:** run the actions in order. Stop at the first one that fails and report it with its error. Don't settle after a failure: an unsettled session stays in front of the operator, which is what a half-done DROP needs.
-- **No:** change nothing, and end with `DROP declined: nothing changed.` The trial counts a declined DROP as a wrong drop.
+- **Yes:** run the actions in order. Stop at the first one that fails and report it with its error. Don't snooze after a failure: a session that isn't snoozed stays in front of the operator, which is what a half-done DROP needs.
+- **No:** change nothing, and end with `DROP declined: nothing changed.`
 
-**Settle** belongs to the `threads.settle` trial (crow#1827). It moves the session to the sidebar's Settled section and deletes nothing. Crow refuses it while `threads.settle` is off, while an approval or question is open in the session, and once the session is completed or archived. Crow completes a session by itself once its ticket is closed and its PR, if it has one, is merged or closed. With no ticket, it completes once its PR merges or closes. So after actions 1 and 2 the session may already be completed. That is done, not a failure: say so and skip the settle. Report any other refusal as a blocker, with Crow's message. In the session itself (no `--session`), settle is your last tool call.
+**The snooze** moves the session to the sidebar's Snoozed section and deletes nothing. It comes back when the operator sends it a message, or when it asks for an approval, asks a question or fails a run. Crow refuses it while `threads.snooze` is off, while an approval is open in the session, and once the session is completed or archived. Crow completes a session by itself once its ticket is closed and its PR, if it has one, is merged or closed. With no ticket, it completes once its PR merges or closes. So after actions 1 and 2 the session may already be completed. That is done, not a failure: say so and skip the snooze. Report any other refusal as a blocker, with Crow's message. In the session itself (no `--session`), the snooze is your last tool call.
 
-End with a short receipt: what was closed, what was commented on, and whether the session settled, each with its link.
+End with a short receipt: what was closed, what was commented on, and whether the session was snoozed, each with its link.
 
 ## 5. CONTINUE: where it stands
 
@@ -154,7 +154,7 @@ Print a summary of under 100 words, readable in 15 seconds, with no commit log a
 - **What's left:** one to three bullets on real blockers or remaining work.
 - **Next step:** one concrete action or one decision, the recommendation first.
 
-When the branch is behind `<base>`, **Where it's at** says by how many commits. If it has a PR, the next step is `/crow-modernize <pr-url>`, which decides whether the PR still belongs before updating it. Don't rebase, merge or push here. CONTINUE closes nothing and settles nothing.
+When the branch is behind `<base>`, **Where it's at** says by how many commits. If it has a PR, the next step is `/crow-modernize <pr-url>`, which decides whether the PR still belongs before updating it. Don't rebase, merge or push here. CONTINUE closes nothing and snoozes nothing.
 
 ## 6. `--stale [days]`: every stale session, read-only
 
@@ -165,21 +165,21 @@ crow list-sessions | jq -r --argjson days 3 '.sessions[]
   | select(.kind == "work" and (.status == "active" or .status == "paused"))
   | select(.context.last_request_at != null)
   | select(now - (.context.last_request_at | sub("\\.[0-9]+"; "") | fromdateiso8601) >= $days * 86400)
-  | [.id, .name, .context.last_request_at, ([.links[]? | select(.type == "pr") | .url] | first) // "", .ticket_url // "", .settled_at // "", .snoozed_until // ""]
+  | [.id, .name, .context.last_request_at, ([.links[]? | select(.type == "pr") | .url] | first) // "", .ticket_url // "", .snoozed_until // ""]
   | @tsv'
 ```
 
 A session with no `last_request_at` (one whose transcript Crow can't read) is left out. Say how many were.
 
-The last two columns say whether the session was already set aside: `settled_at` (settled by hand, by an earlier catch-up's DROP, or by auto-settle after 7 idle days) and `snoozed_until`. Such a session is still listed, since an auto-settled one is exactly what this sweep is for, but its line says it was set aside, so the operator doesn't judge it again as new.
+The last column, `snoozed_until`, says whether the session was already set aside, by the operator or by an earlier catch-up's DROP. A year of 9999 means it has no end time. Such a session is still listed, but its line says it is snoozed, so the operator doesn't judge it again as new.
 
 For each session, answer step 2's questions from what `gh` says alone: its PR's state, its ticket's state, and the PRs that cross-reference its ticket. Propose DROP only on clear evidence, as step 3 says; otherwise CONTINUE. The sweep reads states, not code, so it can't tell how much of an open ticket's work is done. While a session's ticket is open, propose CONTINUE whatever its PR's state, with a reason that says what `--session` should check, such as `PR merged, ticket still open`. The one exception is a teammate's open PR on the same ticket that is further along: that is a DROP, and step 4 leaves the ticket open. Print one line per session:
 
 ```
-<name> · idle <N>d · DROP|CONTINUE · <evidence link> · <a few words of reason>[ · settled | · snoozed until <time>]
+<name> · idle <N>d · DROP|CONTINUE · <evidence link> · <a few words of reason>[ · snoozed | · snoozed until <time>]
 ```
 
-For a DROP, the evidence link is what it would cite. For a CONTINUE, it is the PR, else the ticket. Then say that nothing was changed, and that to act on one the operator can press **Catch up** on its row or run this skill with `--session <uuid>`. The sweep never asks, closes, comments or settles, and sends nothing into any session.
+For a DROP, the evidence link is what it would cite. For a CONTINUE, it is the PR, else the ticket. Then say that nothing was changed, and that to act on one the operator can ask for this skill with `--session <uuid>`. The sweep never asks, closes, comments or snoozes, and sends nothing into any session.
 
 ## Credits
 

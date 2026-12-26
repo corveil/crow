@@ -570,10 +570,7 @@ async function openNewManagerDialog(opts) {
     opt.value = ws.name;
     wsSel.appendChild(opt);
   }
-  // `opts.workspace` (crow#1829: Catch up passes the session's own) is
-  // preselected when it names a configured workspace; else the default.
-  const preferred = opts.workspace ? resolveDefaultWorkspace(opts.workspace, workspaces) : null;
-  wsSel.value = preferred ? preferred.name : (known ? known.name : '');
+  wsSel.value = known ? known.name : '';
 
   const field = (label, control) => {
     const row = el('label', 'new-manager-field');

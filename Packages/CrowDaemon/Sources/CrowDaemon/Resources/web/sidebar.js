@@ -78,12 +78,6 @@ function restoreSidebarCache() {
     // The Working shelf's flag (crow#1819), so a reload doesn't draw the
     // old order until the first poll.
     if (data.inbox === true) threadsInboxOn = true;
-    // The Settled section's flag (crow#1827), likewise.
-    if (data.settle === true) threadsSettleOn = true;
-    // The session groups' (crow#1826), with the groups to draw.
-    if (data.groups === true || Array.isArray(data.sessionGroups)) {
-      applySessionGroups(data.groups === true, data.sessionGroups);
-    }
     // And the Snoozed section's (crow#1828), so a snoozed row doesn't flash
     // back into its old section.
     if (data.snooze === true) threadsSnoozeOn = true;
@@ -108,9 +102,6 @@ function persistSidebarCache() {
     localStorage.setItem(SIDEBAR_CACHE_KEY, JSON.stringify({
       sessions,
       inbox: threadsInboxOn,
-      settle: threadsSettleOn,
-      groups: threadsGroupsOn,
-      sessionGroups: sessionGroupList,
       snooze: threadsSnoozeOn,
       // Only once crowd (or an earlier cache) has said: a board refresh can
       // save the cache before the first list-sessions answer, and the
@@ -264,39 +255,35 @@ function groupSessions(list, now) {
   const inbox = threadsInboxOn;
   const at = now != null ? now : Date.now();
   const seenIds = new Set();
-  let titles = inbox ? INBOX_GROUP_TITLES : GROUPS.map((g) => g.title);
-  // Settled sits right above Completed (crow#1827).
-  if (threadsSettleOn) titles = titles.flatMap((t) => (t === 'Completed' ? [SETTLED_TITLE, t] : [t]));
-  // And Snoozed right above those (crow#1828).
-  titles = withSnoozedTitle(titles);
+  // Snoozed sits right above Completed (crow#1828).
+  const titles = withSnoozedTitle(inbox ? INBOX_GROUP_TITLES : GROUPS.map((g) => g.title));
+  // A nested session goes where its parent does (crow#1984): each bucket holds
+  // families, a session followed by the ones that draw under it.
+  const roots = nestedRoots(list);
+  const nested = nestedByRoot(list, roots);
   const buckets = titles.map((title) => ({ title, assigned: [] }));
   for (const s of list) {
     if (seenIds.has(s.id)) continue;
     seenIds.add(s.id);
     // A snoozed session, extra Managers included, sits in Snoozed until it
-    // wakes (crow#1828), settled or not: it says when it comes back.
+    // wakes (crow#1828): it says when it comes back.
     if (snoozedInSidebar(s)) {
-      buckets[titles.indexOf(SNOOZED_TITLE)].assigned.push(s);
+      buckets[titles.indexOf(SNOOZED_TITLE)].assigned.push([s]);
       continue;
     }
-    // A settled session leaves its section, whatever it is doing; an extra
-    // Manager leaves its place at the top too.
-    if (isSettledRow(s)) {
-      buckets[titles.indexOf(SETTLED_TITLE)].assigned.push(s);
-      continue;
-    }
+    if (roots.has(s.id)) continue;
     const gi = GROUPS.findIndex((g) => g.match(s));
     if (gi < 0) continue;
     let title = GROUPS[gi].title;
-    if (inbox && SHELF_FROM.has(title) && onWorkingShelf(s, at)) title = WORKING_TITLE;
-    buckets[titles.indexOf(title)].assigned.push(s);
+    const family = [s].concat(nested.get(s.id) || []);
+    if (inbox && SHELF_FROM.has(title) && familyOnWorkingShelf(family, at)) title = WORKING_TITLE;
+    buckets[titles.indexOf(title)].assigned.push(family);
   }
   const out = [];
   for (const b of buckets) {
     if (!b.assigned.length) continue;
-    const assigned = b.title === SNOOZED_TITLE ? bySoonestWake(b.assigned)
-      : b.title === SETTLED_TITLE ? bySettledNewest(b.assigned)
-      : (inbox && INBOX_SORTED.has(b.title) ? byInboxNewest(b.assigned) : b.assigned);
+    const assigned = b.title === SNOOZED_TITLE ? bySoonestWake(b.assigned.flat())
+      : (inbox && INBOX_SORTED.has(b.title) ? familiesByInboxNewest(b.assigned) : b.assigned).flat();
     const { rows, collapsedIds } = collapsePRDuplicates(assigned);
     // `allIds` = rendered survivors + folded-away ids, so a section's "select
     // all" (and thus bulk-delete) still reaches the hidden collapsed rows.
@@ -504,40 +491,20 @@ function byInboxNewest(rows) {
     .map((x) => x.s);
 }
 
-// ---------------------------------------------------------------------------
-// Settled sessions (crow#1827, trial flag `threads.settle`)
-// ---------------------------------------------------------------------------
-// With the flag on, a session set aside as done for now (`settled_at`, by
-// Settle on its row or menu, `crow settle-session` or auto-settle) leaves
-// Active, In Review, Reviews or Paused, and an extra Manager its place at the
-// top, for a Settled section above Completed. The section is folded to its
-// heading unless this browser opened it. Any new turn or request brings the
-// session back (crowd clears `settled_at`). With the flag off none of this
-// runs, and the sidebar is as it was.
-const SETTLE_FLAG_KEY = 'threads.settle';
-let threadsSettleOn = false;
-const SETTLED_TITLE = 'Settled';
-// Folded unless this browser opened it.
-const SETTLED_EXPANDED_KEY = 'crow.sidebar.settledExpanded';
-let settledExpanded = (() => {
-  try { return localStorage.getItem(SETTLED_EXPANDED_KEY) === '1'; } catch (_) { return false; }
-})();
-
-function setSettledExpanded(expanded) {
-  settledExpanded = !!expanded;
-  try {
-    if (settledExpanded) localStorage.setItem(SETTLED_EXPANDED_KEY, '1');
-    else localStorage.removeItem(SETTLED_EXPANDED_KEY);
-  } catch (_) { /* private mode: it holds for this page */ }
-  renderSidebar();
+// Families in the order of their newest session, so a parent comes to the top
+// with the child that finished or asked.
+function familiesByInboxNewest(families) {
+  const newest = (family) => family.reduce((a, b) => (inboxTime(b) > inboxTime(a) ? b : a));
+  const byHead = new Map(families.map((family) => [newest(family), family]));
+  return byInboxNewest([...byHead.keys()]).map((s) => byHead.get(s));
 }
 
 // ---------------------------------------------------------------------------
 // Snoozed section (crow#1828, trial flag `threads.snooze`)
 // ---------------------------------------------------------------------------
 // With the flag on, a snoozed session (`snoozed_until` set) leaves its section,
-// or Settled, for a Snoozed one above Settled and Completed. It is folded to
-// its heading by default, soonest wake first, and each row says when it wakes.
+// for a Snoozed one above Completed. It is folded to its heading by default,
+// soonest wake first, and each row says when it wakes.
 // When crowd wakes it, it goes back to its own section with a Woke pill until
 // it is opened (session-row.js). The menu items and the snooze dialog are in
 // session-snooze.js. With the flag off none of this runs, and the sidebar is
@@ -574,32 +541,6 @@ function setSnoozedExpanded(expanded) {
   renderSidebar();
 }
 
-// The sessions Settle applies to: open ones, never the primary Manager or a
-// job run. crowd refuses the rest.
-function settleOffered(s) {
-  return threadsSettleOn && !!s && !isPrimaryManager(s) && s.kind !== 'job'
-    && (s.status === 'active' || s.status === 'paused' || s.status === 'inReview');
-}
-
-// Drawn under Settled: settled and still open. A completed or archived
-// session keeps its own section, whatever `settled_at` says.
-function isSettledRow(s) {
-  return settleOffered(s) && !!s.settled_at;
-}
-
-function settledTime(s) {
-  const t = Date.parse(s && s.settled_at);
-  return isNaN(t) ? -Infinity : t;
-}
-
-// Most recently settled first, so the one just set aside is on top.
-function bySettledNewest(rows) {
-  return rows
-    .map((s, i) => ({ s, i, t: settledTime(s) }))
-    .sort((a, b) => (b.t === a.t ? a.i - b.i : (b.t > a.t ? 1 : -1)))
-    .map((x) => x.s);
-}
-
 // Whether the row belongs in the Snoozed section: the flag is on and crowd
 // holds a snooze for it. The primary Manager is never snoozed: it stays the
 // nav pill.
@@ -607,12 +548,10 @@ function snoozedInSidebar(s) {
   return threadsSnoozeOn && !!(s && s.snoozed_until) && !isPrimaryManager(s);
 }
 
-// The section titles with Snoozed before Settled (crow#1827) when it is
-// there, else before Completed.
+// The section titles with Snoozed before Completed.
 function withSnoozedTitle(titles) {
   if (!threadsSnoozeOn) return titles;
-  const settled = titles.indexOf(SETTLED_TITLE);
-  const at = settled >= 0 ? settled : titles.indexOf('Completed');
+  const at = titles.indexOf('Completed');
   return at < 0 ? titles.concat([SNOOZED_TITLE])
     : titles.slice(0, at).concat([SNOOZED_TITLE], titles.slice(at));
 }
@@ -684,20 +623,13 @@ async function refreshSessions() {
     // so an idle poll doesn't rewrite the sidebar cache.
     // The `threads.inbox` trial flag rides the same payload (crow#1819).
     const nextInbox = !!(res.flags && res.flags[INBOX_FLAG_KEY] === true);
-    // And `threads.settle`'s (crow#1827) and `threads.snooze`'s (crow#1828).
-    const nextSettle = !!(res.flags && res.flags[SETTLE_FLAG_KEY] === true);
+    // And `threads.snooze`'s (crow#1828).
     const nextSnooze = !!(res.flags && res.flags[SNOOZE_FLAG_KEY] === true);
     // And `threads.quickSpawn`'s, for "+" and the new-session draft (crow#1834).
     const nextQuickSpawn = !!(res.flags && res.flags[QUICK_SPAWN_FLAG_KEY] === true);
     // A cache written before the flag was kept in it is rewritten once.
     const quickSpawnFlipped = nextQuickSpawn !== threadsQuickSpawnOn || !quickSpawnFlagKnown;
-    // And the `threads.groups` flag with the groups themselves (crow#1826).
-    const nextGroupsOn = !!(res.flags && res.flags[GROUPS_FLAG_KEY] === true);
-    const nextGroups = Array.isArray(res.groups) ? res.groups : [];
-    const changed = nextInbox !== threadsInboxOn || nextSettle !== threadsSettleOn
-      || nextSnooze !== threadsSnoozeOn || quickSpawnFlipped
-      || nextGroupsOn !== threadsGroupsOn
-      || JSON.stringify(nextGroups) !== JSON.stringify(sessionGroupList)
+    const changed = nextInbox !== threadsInboxOn || nextSnooze !== threadsSnoozeOn || quickSpawnFlipped
       || JSON.stringify(sessionsSignatureView(sessions)) !== JSON.stringify(sessionsSignatureView(next));
     // The open session's Scratch link lives on this payload (CROW-1288).
     // Re-render the header when it appears or disappears so "Mark Scratch
@@ -709,7 +641,6 @@ async function refreshSessions() {
       : null;
     sessions = next;
     threadsInboxOn = nextInbox;
-    threadsSettleOn = nextSettle;
     threadsSnoozeOn = nextSnooze;
     threadsQuickSpawnOn = nextQuickSpawn;
     quickSpawnFlagKnown = true;
@@ -717,14 +648,8 @@ async function refreshSessions() {
     if (typeof quickSpawnOnSessions === 'function') quickSpawnOnSessions(next);
     // An open draft says whether the trial is on (quick-spawn.js).
     if (quickSpawnFlipped && typeof quickSpawnRerender === 'function') quickSpawnRerender();
-    // And `skills.catchUp` (crow#1829): the Catch up item and row button.
-    // Each row's signature carries whether it offers the button, so a flip
-    // redraws exactly the rows it changes.
-    if (typeof skillsCatchUpOn !== 'undefined') {
-      skillsCatchUpOn = !!(res.flags && res.flags[CATCH_UP_FLAG_KEY] === true);
-    }
     threadsChildrenOn = !!(res.flags && res.flags[CHILDREN_FLAG_KEY] === true);
-    applySessionGroups(nextGroupsOn, nextGroups);
+    pruneNestedCollapsed(next);
     sessionsLoaded = true;
     if (changed) persistSidebarCache();
     detectSessionSounds();
@@ -901,16 +826,16 @@ function sidebarPlan(now) {
     keys.set(key, n + 1);
     plan.push({ key: n ? key + '#' + n : key, sig, build, patch, shape, update });
   };
-  // `inGroup` indents a row under its group's heading (crow#1826). It isn't in
-  // the row's signature: a row that joins or leaves a group keeps its node.
-  const addRow = (s, drag, inGroup) => add('row:' + s.id, sessionRowSignature(s) + (drag ? '|drag' : ''), () => {
+  // `nested` indents a row under its parent's (crow#1984). It isn't in the
+  // row's signature: a row that becomes nested keeps its node.
+  const addRow = (s, drag, nested) => add('row:' + s.id, sessionRowSignature(s) + (drag ? '|drag' : ''), () => {
     const row = sessionRow(s);
     if (drag) attachExtraManagerDrag(row, s);
-    if (inGroup) row.classList.add('in-group');
+    if (nested) row.classList.add('nested');
     return row;
   }, (node) => {
     patchSessionRow(node, s);
-    if (node.classList.contains('in-group') !== !!inGroup) node.classList.toggle('in-group', !!inGroup);
+    if (node.classList.contains('nested') !== !!nested) node.classList.toggle('nested', !!nested);
   }, sessionRowShape(drag), updateSessionRow);
   const addHeading = (key, sig, selection, build, pill) => add(key, sig, build,
     (node) => patchHeading(node, pill), headingShape(selection), domMorph);
@@ -926,7 +851,7 @@ function sidebarPlan(now) {
     top.appendChild(sidebarIconColumn());
     return top;
   });
-  if (selectionMode) add('bulk', String(selectedSessionIDs.size) + '|' + threadsGroupsOn, bulkActionBar);
+  if (selectionMode) add('bulk', String(selectedSessionIDs.size), bulkActionBar);
 
   // Cold start only: structured skeleton rows so the left pane isn't blank
   // while list-sessions is in flight. A cached empty workspace keeps the
@@ -943,11 +868,28 @@ function sidebarPlan(now) {
   // Extra Managers render as rows, no section header. The primary is the nav
   // pill (`isPrimaryManager`), not "first manager in the array" — a drop must
   // not be able to move the pill onto a different session (CROW-1294).
-  // A settled extra Manager is under Settled instead (crow#1827), and a
-  // snoozed one under Snoozed (crow#1828).
-  const extras = extraManagersOf(sessions).filter((m) => !isSettledRow(m) && !snoozedInSidebar(m));
+  // A snoozed extra Manager is under Snoozed instead (crow#1828).
+  const extras = extraManagersOf(sessions).filter((m) => !snoozedInSidebar(m));
   const drag = !selectionMode && extras.length > 1;
-  for (const m of extras) addRow(m, drag);
+  const roots = nestedRoots(sessions);
+  const nestedRows = nestedByRoot(sessions, roots);
+
+  // The sessions nested under `parent`: the line that counts and folds them,
+  // then their rows (only the open session's while the line is folded).
+  const addNested = (parent, rows) => {
+    if (!rows.length) return;
+    const collapsed = nestedCollapsed.has(parent.id);
+    const pill = collapsed ? groupPill(rows) : null;
+    const ids = rows.map((s) => s.id);
+    const selection = selectionMode ? [ids, allSelected(ids)] : null;
+    addHeading('nested:' + parent.id, nestedHeadingSignature(rows, collapsed, pill, selection), selection,
+      () => nestedHeading(parent, rows, collapsed, pill), pill);
+    for (const s of rows) if (!collapsed || s.id === selectedId) addRow(s, false, true);
+  };
+  for (const m of extras) {
+    addRow(m, drag);
+    addNested(m, nestedRows.get(m.id) || []);
+  }
 
   // Sessions the new-session draft is starting, until their own rows arrive,
   // and the ones crowd refused (quick-spawn.js, crow#1834).
@@ -957,29 +899,17 @@ function sidebarPlan(now) {
     for (const p of starting) add('quick-spawn:' + p.id, quickSpawnRowSignature(p), () => quickSpawnRow(p));
   }
 
-  // A section's rows. With `threads.groups` on (crow#1826), each group with
-  // members here first, as a heading over its members (only the open session
-  // while the heading is folded), then the ungrouped rows.
-  const addSectionRows = (section, rows) => {
-    if (!threadsGroupsOn) {
-      for (const s of rows) addRow(s, false);
-      return;
+  // A section's rows, as groupSessions orders them: each session, then the
+  // ones nested under it. One whose parent was folded into another row of the
+  // same PR draws as its own row.
+  const addSectionRows = (rows) => {
+    for (let i = 0; i < rows.length;) {
+      const parent = rows[i++];
+      const from = i;
+      while (i < rows.length && roots.get(rows[i].id) === parent.id) i++;
+      addRow(parent, false);
+      addNested(parent, rows.slice(from, i));
     }
-    const { groups, ungrouped } = splitSectionByGroup(rows);
-    for (const { group, rows: members } of groups) {
-      const collapsed = isGroupCollapsed(section, group.id);
-      const pill = collapsed ? groupPill(members) : null;
-      const ids = members.map((s) => s.id);
-      const selection = selectionMode ? [ids, allSelected(ids)] : null;
-      addHeading('group:' + section + ':' + group.id,
-        groupHeadingSignature(section, group, members, collapsed, pill, selection), selection,
-        () => groupHeading(section, group, members, collapsed, pill), pill);
-      for (const s of members) {
-        if (collapsed && s.id !== selectedId) continue;
-        addRow(s, false, true);
-      }
-    }
-    for (const s of ungrouped) addRow(s, false);
   };
 
   let shown = 0;
@@ -991,16 +921,7 @@ function sidebarPlan(now) {
       // A folded shelf still counts: its sessions exist, so no "No sessions".
       shown += rows.length;
       if (workingCollapsed) continue;
-      addSectionRows(title, rows);
-      continue;
-    }
-    if (title === SETTLED_TITLE) {
-      addHeading('divider:' + title, JSON.stringify([rows.length, settledExpanded, selection]), selection,
-        () => settledSectionHeader(rows.length, allIds));
-      // A folded section still counts: its sessions exist.
-      shown += rows.length;
-      if (!settledExpanded) continue;
-      addSectionRows(title, rows);
+      addSectionRows(rows);
       continue;
     }
     if (title === SNOOZED_TITLE) {
@@ -1008,18 +929,18 @@ function sidebarPlan(now) {
         () => snoozedHeader(rows.length, allIds));
       shown += rows.length;
       if (!snoozedExpanded) continue;
-      addSectionRows(title, rows);
+      addSectionRows(rows);
       continue;
     }
     const collapsed = sectionsCollapsed.has(title);
     // Folded, the heading shows its most urgent row's pill, as a folded
-    // group's does, so a session that needs you isn't hidden.
+    // parent's line does, so a session that needs you isn't hidden.
     const pill = collapsed ? groupPill(rows, SECTION_PILL_RANK) : null;
     addHeading('divider:' + title, JSON.stringify([rows.length, collapsed, pillSignature(pill), selection]), selection,
       () => sectionHeader(title, rows.length, allIds, collapsed, pill), pill);
     // Rows under a folded heading still count, as the folded shelf's do.
     shown += rows.length;
-    if (!collapsed) addSectionRows(title, rows);
+    if (!collapsed) addSectionRows(rows);
   }
   const anyManager = extras.length > 0 || sessions.some(isPrimaryManager);
   if ((sessionsLoaded || sidebarCacheHit) && !shown && !anyManager && !starting.length) {
@@ -1447,14 +1368,6 @@ function workingShelfHeader(count, ids) {
   });
 }
 
-// The Settled section's heading (crow#1827): folded by default.
-function settledSectionHeader(count, ids) {
-  return foldableHeader({
-    title: SETTLED_TITLE, count, ids, collapsed: !settledExpanded, cls: 'divider-shelf divider-settled',
-    what: 'the settled sessions', onToggle: () => setSettledExpanded(!settledExpanded),
-  });
-}
-
 // The Snoozed section's heading (crow#1828): folded by default.
 function snoozedHeader(count, ids) {
   return foldableHeader({
@@ -1472,14 +1385,6 @@ function bulkActionBar() {
   cancel.title = 'Cancel selection';
   cancel.onclick = () => { selectionMode = false; selectedSessionIDs.clear(); renderSidebar(); };
   bar.appendChild(cancel);
-  // Put the ticked sessions in a group (crow#1826).
-  if (selectedSessionIDs.size && threadsGroupsOn) {
-    const group = el('button', 'bulk-group', 'Group…');
-    group.type = 'button';
-    group.title = 'Add the selected sessions to a group';
-    group.onclick = () => groupSelectedSessions(group);
-    bar.appendChild(group);
-  }
   if (selectedSessionIDs.size) {
     const del = el('button', 'bulk-delete');
     del.appendChild(icon('trash', 12));
@@ -1544,8 +1449,6 @@ const ICONS = {
   pin: '<path d="M8 2.2c.7 0 1.3.3 1.7.8.4.5.5 1.1.4 1.7-.2 1.1-1.1 2.1-2.1 3.6v3.2M8 2.2c-.7 0-1.3.3-1.7.8-.4.5-.5 1.1-.4 1.7.2 1.1 1.1 2.1 2.1 3.6"/><path d="M5.4 6.4h5.2"/>',
   paperclip: '<path d="M13 7.5 8.2 12.3a3 3 0 0 1-4.2-4.2l5.3-5.3a2 2 0 0 1 2.8 2.8L6.8 10.9a1 1 0 0 1-1.4-1.4L10 4.9"/>',
   tiles: '<rect x="2.5" y="2.5" width="4.6" height="4.6" rx=".8"/><rect x="8.9" y="2.5" width="4.6" height="4.6" rx=".8"/><rect x="2.5" y="8.9" width="4.6" height="4.6" rx=".8"/><rect x="8.9" y="8.9" width="4.6" height="4.6" rx=".8"/>',
-  // Settle a session as done for now (crow#1827): a tray.
-  settle: '<path d="M2.5 9.5h3l1 1.5h3l1-1.5h3"/><path d="M2.5 9.5v3a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-3L11.7 4.3a1 1 0 0 0-.9-.8H5.2a1 1 0 0 0-.9.8z"/>',
   // Running subagents on an SDK session's row (#1627).
   bot:'<rect x="3" y="5.5" width="10" height="7.5" rx="2"/><path d="M8 5.5V3.2"/><circle cx="8" cy="2.4" r=".8"/><path d="M6.2 8.6v1.2M9.8 8.6v1.2"/><path d="M1.5 8.5v2M14.5 8.5v2"/>',
 };

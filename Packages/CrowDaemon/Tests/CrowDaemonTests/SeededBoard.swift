@@ -139,8 +139,8 @@ enum SeededBoard {
             launchedGateway: rng.maybe(30) {
                 LaunchedGateway(baseURL: "https://gw.example.com", via: .launchLine, agentKind: .claudeCode, at: $0.date())
             },
-            agentParkedAt: rng.maybe(20) { $0.date() }, settledAt: rng.maybe(20) { $0.date() },
-            unsettledAt: rng.maybe(20) { $0.date() }, snoozedUntil: rng.maybe(20) { $0.date() },
+            agentParkedAt: rng.maybe(20) { $0.date() },
+            snoozedUntil: rng.maybe(20) { $0.date() },
             snoozedAt: rng.maybe(20) { $0.date() }, lastSnoozeWakeAt: rng.maybe(20) { $0.date() },
             parentSessionID: others.isEmpty ? nil : rng.maybe(30) { $0.pick(others).id })
     }

@@ -28,21 +28,14 @@ const epilogue = `
   get workingCollapsed(){ return workingCollapsed; },
   WORKING_COLLAPSED_KEY,
   SECTIONS_COLLAPSED_KEY,
-  // crow#1826: session groups behind the threads.groups trial flag.
-  setGroups(on, list){ applySessionGroups(on, list); },
-  get groupsOn(){ return threadsGroupsOn; },
-  get groupList(){ return sessionGroupList; },
+  // crow#1984: sessions nested under the session that started them.
   select(id){ selectedId = id; },
   groupPill(rows){ return groupPill(rows); },
   sessionRow(s){ return sessionRow(s); },
   activityIndicator(s){ return activityIndicator(s); },
   menuLabels(s){ return sessionMenuItems(s).filter((it) => !it.sep).map((it) => it.label); },
-  menuItem(s, label){ return sessionMenuItems(s).find((it) => it.label === label); },
-  get collapsedKeys(){ return [...groupsCollapsed]; },
-  GROUPS_COLLAPSED_KEY,
-  // crow#1827's Settled section, which groups draw inside too.
-  set settle(v){ threadsSettleOn = v; },
-  settledExpanded(v){ setSettledExpanded(v); },
+  get nestedCollapsedIDs(){ return [...nestedCollapsed]; },
+  NESTED_COLLAPSED_KEY,
   // crow#1828: the Snoozed section behind the threads.snooze trial flag.
   set snooze(v){ threadsSnoozeOn = v; },
   get snooze(){ return threadsSnoozeOn; },
@@ -804,17 +797,15 @@ const groupsAt = (list, now) => {
   }
 
   // -------------------------------------------------------------------------
-  // crow#1826: session groups, behind the `threads.groups` trial flag.
+  // crow#1984: sessions nested under the session that started them.
   // -------------------------------------------------------------------------
   const sidebarEl = window.document.getElementById('sidebar');
-  const G1 = { id: 'g-1', name: 'Threads epic', origin: 'epic' };
-  const G2 = { id: 'g-2', name: 'Release', origin: 'manual' };
-  // The sidebar as text: D:<section>, G:<name> <count>[ <pill>][ folded],
-  // R:<row> (R>: indented under a heading).
+  // The sidebar as text: D:<section>, N:<n>[ <pill>][ folded] for the line
+  // under a parent, R:<row> (R>: nested under the parent above it).
   const outline = () => Array.from(sidebarEl.children).map((n) => {
-    if (n.classList.contains('group-heading')) {
+    if (n.classList.contains('nested-heading')) {
       const pill = n.querySelector('.sdk-pill-label');
-      return 'G:' + n.querySelector('.group-name').textContent + ' ' + n.querySelector('.group-count').textContent
+      return 'N:' + parseInt(n.querySelector('.nested-count').textContent, 10)
         + (pill ? ' ' + pill.textContent : '') + (n.classList.contains('collapsed') ? ' folded' : '');
     }
     if (n.classList.contains('divider')) {
@@ -822,94 +813,92 @@ const groupsAt = (list, now) => {
       return 'D:' + (label ? label.textContent : n.textContent);
     }
     if (n.classList.contains('session-row') && !n.classList.contains('skeleton-row')) {
-      return (n.classList.contains('in-group') ? 'R>' : 'R:') + n.querySelector('.name').textContent;
+      return (n.classList.contains('nested') ? 'R>' : 'R:') + n.querySelector('.name').textContent;
     }
     return null;
   }).filter(Boolean).join(' | ');
-  const heading = (name, section) => Array.from(sidebarEl.querySelectorAll('.group-heading'))
-    .find((n) => n.querySelector('.group-name').textContent === name && (!section || n.dataset.section === section));
-  const fold = (name, section) => heading(name, section).querySelector('.group-toggle').onclick({ stopPropagation() {} });
-  const settle = () => new Promise((r) => setImmediate(r));
+  const line = (parentId) => Array.from(sidebarEl.querySelectorAll('.nested-heading')).find((n) => n.dataset.parentId === parentId);
+  const fold = (parentId) => line(parentId).querySelector('.nested-toggle').onclick({ stopPropagation() {} });
+  const under = (parent, extra) => Object.assign({ parent_session_id: parent }, extra);
+  const PRIMARY = { id: '00000000-0000-0000-0000-000000000000', name: 'Manager', kind: 'manager', status: 'active' };
+  const manager = (id) => ({ id, name: id, kind: 'manager', status: 'active' });
 
   T.inbox = false;
-  window.localStorage.removeItem(T.GROUPS_COLLAPSED_KEY);
+  window.localStorage.removeItem(T.NESTED_COLLAPSED_KEY);
   T.setNow(T0 + 60000);
   T.select(null);
-  const grouped = () => [
+  const family = () => [
     term('loose'),
-    term('a', { group_id: 'g-1' }),
-    term('b', { group_id: 'g-2' }),
-    term('c', { group_id: 'g-1' }),
-    term('done-a', { status: 'completed', group_id: 'g-1' }),
-    term('done-loose', { status: 'completed' }),
+    term('c1', under('p', { status: 'inReview' })),
+    term('p'),
+    term('c2', under('p')),
+    term('last'),
   ];
 
-  console.log('\ncrow#1826 flag off: rows with a group draw as before');
+  console.log('\ncrow#1984 a session nests under its parent, once');
   {
-    T.setGroups(false, [G1, G2]);
-    T.render(grouped());
-    const off = outline();
-    check('no headings while the flag is off', !sidebarEl.querySelector('.group-heading'));
-    T.render(grouped().map((s) => Object.assign({}, s, { group_id: undefined })));
-    check('…and the sidebar is the same as with no groups at all', outline() === off);
-    check('rows are in their sections, in store order',
-      off === 'D:Active | R:loose | R:a | R:b | R:c | D:Completed | R:done-a | R:done-loose');
-    check('no group items in the row menu', !T.menuLabels(term('a', { group_id: 'g-1' })).some((l) => /group/i.test(l)));
+    T.render(family());
+    check('children draw under their parent, in its section, whatever their own status',
+      outline() === 'D:Active | R:loose | R:p | N:2 | R>c1 | R>c2 | R:last');
+    check('no child draws a second time in its own section', sidebarEl.querySelectorAll('.session-row').length === 5
+      && !outline().includes('D:In Review'));
+    check('the line says how many', line('p').querySelector('.nested-count').textContent === '2 child sessions');
+    check('an open line shows no pill', !line('p').querySelector('.sdk-pill'));
+    T.render([term('p'), term('c', under('p')), term('gc', under('c')), term('ggc', under('gc'))]);
+    check('a child\'s own children sit in the same family, one level deep', outline() === 'D:Active | R:p | N:3 | R>c | R>gc | R>ggc');
+    T.render([term('c', under('gone')), term('d')]);
+    check('a session whose parent is gone is its own row', outline() === 'D:Active | R:c | R:d');
+    T.render([term('a', under('b')), term('b', under('a')), term('self', under('self'))]);
+    check('parents in a loop hide nothing', outline() === 'D:Active | R:a | R:b | R:self');
+    T.render([term('kid', under('a')), term('a', under('b')), term('b', under('a'))]);
+    check('…nor does a session below one', outline() === 'D:Active | R:kid | R:a | R:b');
   }
 
-  console.log('\ncrow#1826 headings inside sections, above the ungrouped rows');
+  console.log('\ncrow#1984 Managers: an extra one tops its family, the primary is no one\'s parent here');
   {
-    T.setGroups(true, [G1, G2]);
-    T.render(grouped());
-    check('each group with members in a section gets a heading there, in first-member order, then the loose rows',
-      outline() === 'D:Active | G:Threads epic 2 | R>a | R>c | G:Release 1 | R>b | R:loose'
-        + ' | D:Completed | G:Threads epic 1 | R>done-a | R:done-loose');
-    check('a group split over two sections has a heading in each',
-      !!heading('Threads epic', 'Active') && !!heading('Threads epic', 'Completed'));
-    check('an open heading shows no pill', !heading('Threads epic', 'Active').querySelector('.sdk-pill'));
-    T.render([term('x', { group_id: 'gone' })]);
-    check('a group_id the groups list doesn\'t name draws ungrouped', outline() === 'D:Active | R:x');
-    T.render([{ id: 'm', name: 'm', kind: 'manager', status: 'active', group_id: 'g-1' }]);
-    check('Managers stay out of sections and headings', !sidebarEl.querySelector('.group-heading'));
+    T.render([PRIMARY, term('w', under(PRIMARY.id)), manager('m1'), manager('m2'), term('c', under('m1')), term('gc', under('c')),
+      term('done', under('m1', { status: 'completed' }))]);
+    check('an extra Manager\'s sessions draw under its row at the top; the primary\'s stay in their sections',
+      outline() === 'R:m1 | N:2 | R>c | R>gc | R:m2 | D:Active | R:w | D:Completed | R:done');
+    T.render([manager('m1'), Object.assign(manager('m2'), under('m1')), term('c', under('m2'))]);
+    check('a Manager another one started keeps its own place, with its own family', outline() === 'R:m1 | R:m2 | N:1 | R>c');
+    T.render([PRIMARY, manager('m1'), term('c', under('m1'))]);
+    check('sessions only under a Manager: no "No sessions"', !sidebarEl.querySelector('.empty'));
   }
 
-  console.log('\ncrow#1826 a heading folds; this browser remembers it; a new heading starts open');
+  console.log('\ncrow#1984 open and finished sessions nest apart, so neither hides the other');
   {
-    T.render(grouped());
-    fold('Threads epic', 'Active');
-    check('folding hides its members and keeps the count',
-      outline().startsWith('D:Active | G:Threads epic 2 folded | G:Release 1 | R>b | R:loose'));
-    check('the same group\'s heading in another section stays open',
-      outline().includes('D:Completed | G:Threads epic 1 | R>done-a'));
-    check('the folded heading is remembered per section',
-      JSON.stringify(T.collapsedKeys) === JSON.stringify(['Active|g-1'])
-      && JSON.parse(window.localStorage.getItem(T.GROUPS_COLLAPSED_KEY)).includes('Active|g-1'));
-    T.render(grouped());
-    check('the next render keeps it folded', outline().includes('G:Threads epic 2 folded'));
-    T.render([term('a', { group_id: 'g-1' })]);
-    check('rows under a folded heading still count: no "No sessions"', !sidebarEl.querySelector('.empty'));
-    T.render(grouped().concat([term('d', { status: 'paused', group_id: 'g-1' })]));
-    check('a heading in a section the group just reached starts open', outline().includes('D:Paused | G:Threads epic 1 | R>d'));
-    T.render(grouped());
-    fold('Threads epic', 'Active');
-    check('a second click unfolds it', outline().startsWith('D:Active | G:Threads epic 2 | R>a | R>c')
-      && window.localStorage.getItem(T.GROUPS_COLLAPSED_KEY) === null);
+    T.render([term('p', { status: 'completed' }), term('open', under('p')), term('done', under('p', { status: 'completed' }))]);
+    check('an open child of a finished parent stays in Active; a finished one is under its parent',
+      outline() === 'D:Active | R:open | D:Completed | R:p | N:1 | R>done');
+    T.render([term('p'), term('mid', under('p', { status: 'completed' })), term('gc', under('mid'))]);
+    check('an open grandchild nests under the open grandparent', outline() === 'D:Active | R:p | N:1 | R>gc | D:Completed | R:mid');
   }
 
-  console.log('\ncrow#1826 the open session stays visible under a folded heading');
+  console.log('\ncrow#1984 the line folds; this browser remembers it');
   {
-    T.render(grouped());
-    fold('Threads epic', 'Active');
-    T.select('c');
-    T.render(grouped());
-    check('only the open member shows', outline().startsWith('D:Active | G:Threads epic 2 folded | R>c | G:Release 1'));
+    T.render(family());
+    fold('p');
+    check('folding hides the children and keeps the count', outline() === 'D:Active | R:loose | R:p | N:2 folded | R:last');
+    check('it is remembered by parent', T.nestedCollapsedIDs.join() === 'p'
+      && JSON.parse(window.localStorage.getItem(T.NESTED_COLLAPSED_KEY)).join() === 'p');
+    T.render(family());
+    check('the next render keeps it folded', outline().includes('N:2 folded'));
+    T.select('c2');
+    T.render(family());
+    check('the open session stays visible under it', outline() === 'D:Active | R:loose | R:p | N:2 folded | R>c2 | R:last');
     T.select(null);
-    T.render(grouped());
-    check('…and it folds away once another session is open', outline().startsWith('D:Active | G:Threads epic 2 folded | G:Release 1'));
-    fold('Threads epic', 'Active');
+    T.render(family());
+    fold('p');
+    check('a second click unfolds it', outline().includes('N:2 | R>c1 | R>c2')
+      && window.localStorage.getItem(T.NESTED_COLLAPSED_KEY) === null);
+    fold('p');
+    T.setRpc(async (method) => (method === 'list-sessions' ? { sessions: [term('last')], flags: {} } : {}));
+    await T.refreshSessions();
+    check('the fold of a parent that is gone is forgotten', T.nestedCollapsedIDs.length === 0);
   }
 
-  console.log('\ncrow#1826 a folded heading shows its most urgent member\'s pill, in sdkStatusPill\'s order');
+  console.log('\ncrow#1984 a folded line shows its most urgent session\'s pill, in sdkStatusPill\'s order');
   {
     const pillOf = (rows) => { const p = T.groupPill(rows); return p ? p.label : null; };
     const working = sdk('w', WORKING_SDK);
@@ -918,6 +907,8 @@ const groupsAt = (list, now) => {
     const exited = sdk('ex', { agent_state: 'exited' });
     const failed = sdk('f', { activity: 'waiting', last_error_class: 'provider_error' });
     const unread = sdk('u', { activity: 'done', unseen_completion: true });
+    const child = (id, status, pill) => ({ id, name: id, status, pill, pr: null });
+    const waiting = sdk('p', { activity: 'done', unseen_completion: true, children: [child('c1', 'active', 'question')] });
     check('an approval beats a question, Working and the rest', pillOf([unread, working, question, approval]) === 'Pending approval');
     check('a question beats Working', pillOf([working, question]) === 'Awaiting input');
     check('Working beats an exited agent', pillOf([exited, working]) === 'Working');
@@ -929,48 +920,22 @@ const groupsAt = (list, now) => {
     check('a terminal permission prompt reads Pending approval',
       pillOf([term('tp', { attention: 'permission_prompt' })]) === 'Pending approval');
     check('completed members never draw a pill', pillOf([sdk('c', { status: 'completed', unseen_completion: true })]) === null);
+    check('a parent\'s Waiting on N stands in for its unread completion (crow#1830)', pillOf([waiting]) === 'Waiting on 1');
+    check('…and outranks another member\'s', pillOf([unread, waiting]) === 'Waiting on 1');
+    check('…but not a question or a working agent', pillOf([waiting, question]) === 'Awaiting input' && pillOf([waiting, working]) === 'Working');
+    check('an In review or Paused parent waiting on its children says so too',
+      pillOf([Object.assign({}, waiting, { status: 'inReview' })]) === 'Waiting on 1'
+      && pillOf([Object.assign({}, waiting, { status: 'paused' })]) === 'Waiting on 1');
+    check('a completed parent draws nothing', pillOf([Object.assign({}, waiting, { status: 'completed' })]) === null);
     T.inbox = true;
     check('with threads.inbox on the labels are the inbox\'s', pillOf([question]) === 'Needs you');
     T.inbox = false;
 
-    const list = [sdk('w', Object.assign({ group_id: 'g-1' }, WORKING_SDK)),
-      sdk('q', { group_id: 'g-1', activity: 'waiting', pending_request: { id: 'r', kind: 'user_input' } })];
-    T.render(list);
-    fold('Threads epic', 'Active');
-    check('the folded heading shows the count and the most urgent pill',
-      outline() === 'D:Active | G:Threads epic 2 Awaiting input folded');
-    fold('Threads epic', 'Active');
-  }
-
-  console.log('\ncrow#1830 a parent waiting on its children, in its group\'s heading');
-  {
-    const pillOf = (rows) => { const p = T.groupPill(rows); return p ? p.label : null; };
-    const child = (id, status, pill) => ({ id, name: id, status, pill, pr: null });
-    // The parent's run ended with one child live; the child is in its group.
-    const parent = sdk('p', { group_id: 'g-1', activity: 'done', unseen_completion: true,
-      children: [child('c1', 'active', 'question'), child('c0', 'completed', null)] });
-    const asking = sdk('c1', { group_id: 'g-1', parent_session_id: 'p', activity: 'waiting',
-      pending_request: { id: 'r', kind: 'user_input', tool_name: 'AskUserQuestion' } });
-    const workingChild = sdk('c1', Object.assign({ group_id: 'g-1', parent_session_id: 'p' }, WORKING_SDK));
-    check('alone, the parent\'s Waiting on N stands in for its unread completion', pillOf([parent]) === 'Waiting on 1');
-    check('a child\'s Awaiting input outranks the parent\'s Waiting on N', pillOf([parent, asking]) === 'Awaiting input');
-    check('…and a child\'s approval does too', pillOf([parent, sdk('c2', { activity: 'waiting',
-      pending_request: { id: 'r', kind: 'command', tool_name: 'Bash' } })]) === 'Pending approval');
-    check('a working child outranks it too', pillOf([parent, workingChild]) === 'Working');
-    check('Waiting on N outranks another member\'s unread completion',
-      pillOf([sdk('u', { activity: 'done', unseen_completion: true }), parent]) === 'Waiting on 1');
-    check('an In review or Paused parent waiting on its children says so too',
-      pillOf([Object.assign({}, parent, { status: 'inReview' })]) === 'Waiting on 1'
-      && pillOf([Object.assign({}, parent, { status: 'paused' })]) === 'Waiting on 1');
-    check('…and its child\'s Awaiting input still outranks it',
-      pillOf([Object.assign({}, parent, { status: 'inReview' }), asking]) === 'Awaiting input');
-    check('a completed parent draws nothing', pillOf([Object.assign({}, parent, { status: 'completed' })]) === null);
-
-    T.render([parent, asking]);
-    fold('Threads epic', 'Active');
-    check('a folded parent group shows its most urgent child through the heading',
-      outline() === 'D:Active | G:Threads epic 2 Awaiting input folded');
-    fold('Threads epic', 'Active');
+    T.render([term('p'), sdk('w', under('p', WORKING_SDK)),
+      sdk('q', under('p', { activity: 'waiting', pending_request: { id: 'r', kind: 'user_input' } }))]);
+    fold('p');
+    check('the folded line shows the count and the most urgent pill', outline() === 'D:Active | R:p | N:2 Awaiting input folded');
+    fold('p');
   }
 
   console.log('\ncrow#1830 with threads.inbox on, a parent waiting on its children sits in Working');
@@ -998,148 +963,63 @@ const groupsAt = (list, now) => {
     check('flag off: no Working section', !('Working' in groupsAt([waiting], T0)));
   }
 
-  console.log('\ncrow#1826 group state is in the signature: joins, renames and folds repaint, idle polls don\'t');
+  console.log('\ncrow#1984 with threads.inbox on, a family moves to Working and back as one');
   {
-    T.render(grouped());
-    const head = heading('Threads epic', 'Active');
+    T.inbox = true;
+    const at = (sec) => new Date(T0 + sec * 1000).toISOString();
+    const parent = sdk('p', { inbox_at: at(1) });
+    const busy = sdk('w', under('p', Object.assign({ inbox_at: at(2) }, WORKING_SDK)));
+    const asks = sdk('q', under('p', { inbox_at: at(3), activity: 'waiting', pending_request: { id: 'r', kind: 'command', tool_name: 'Bash' } }));
+    const other = sdk('o', { inbox_at: at(2) });
+    let g = groupsAt([other, parent, busy], T0);
+    check('a working child takes its idle parent along', (g.Working || []).join(' ') === 'p w' && (g.Active || []).join(' ') === 'o');
+    g = groupsAt([other, parent, busy, asks], T0);
+    check('a child that needs you brings the family back to Active, at its own time', !('Working' in g)
+      && (g.Active || []).join(' ') === 'p q w o');
+    g = groupsAt([other, parent, sdk('i', under('p', { inbox_at: at(0) }))], T0);
+    check('an idle family sorts by its newest session', (g.Active || []).join(' ') === 'o p i');
+    T.inbox = false;
+  }
+
+  console.log('\ncrow#1984 nesting is in the signature: a new parent repaints, idle polls don\'t');
+  {
+    const list = () => [term('p'), term('c', under('p')), term('x')];
+    T.render(list());
     const rowOf = (name) => Array.from(sidebarEl.querySelectorAll('.session-row'))
       .find((n) => n.querySelector('.name').textContent === name);
-    const row = rowOf('loose');
-    T.repaint(grouped());
-    check('an idle poll keeps the heading and row nodes', heading('Threads epic', 'Active') === head && rowOf('loose') === row);
-    const joined = grouped().map((s) => (s.id === 'loose' ? Object.assign({}, s, { group_id: 'g-2' }) : s));
-    T.repaint(joined);
-    // `loose` is the section's first row, so its group's heading now leads.
-    check('a join moves the row under its heading',
-      outline().startsWith('D:Active | G:Release 2 | R>loose | R>b | G:Threads epic 2 | R>a | R>c'));
-    check('…keeping its node, now indented', rowOf('loose') === row && row.classList.contains('in-group'));
-    T.setGroups(true, [{ id: 'g-1', name: 'Threads', origin: 'epic' }, G2]);
-    T.repaint(joined);
-    check('a rename repaints the heading', outline().includes('G:Threads 2 | R>a') && !outline().includes('Threads epic'));
-    T.setGroups(true, [G1, G2]);
+    const head = line('p'), row = rowOf('x');
+    T.repaint(list());
+    check('an idle poll keeps the line and the rows', line('p') === head && rowOf('x') === row);
+    T.repaint([term('p'), term('c', under('p')), term('x', under('p'))]);
+    check('a session that gets a parent moves under it, keeping its node', outline() === 'D:Active | R:p | N:2 | R>c | R>x'
+      && rowOf('x') === row && line('p') === head);
+    T.repaint([term('c', under('p')), term('x', under('p'))]);
+    check('deleting the parent puts its children back as rows', outline() === 'D:Active | R:c | R:x' && rowOf('x') === row);
   }
 
-  console.log('\ncrow#1826 the flag and the groups come from list-sessions');
+  console.log('\ncrow#1984 multi-select, and what is left of groups and Settle');
   {
-    let flags = { 'threads.groups': true };
-    let groups = [G1];
-    const list = [term('a', { group_id: 'g-1' }), term('b')];
-    T.setRpc(async (method) => (method === 'list-sessions' ? { sessions: list, flags, groups } : {}));
-    await T.refreshSessions();
-    check('flags["threads.groups"] true draws the headings',
-      T.groupsOn === true && outline() === 'D:Active | G:Threads epic 1 | R>a | R:b');
-    groups = [{ id: 'g-1', name: 'Renamed', origin: 'epic' }];
-    await T.refreshSessions();
-    check('a renamed group repaints on the next poll', outline() === 'D:Active | G:Renamed 1 | R>a | R:b');
-    flags = { 'threads.groups': false };
-    await T.refreshSessions();
-    check('false turns them off at the next poll', T.groupsOn === false && outline() === 'D:Active | R:a | R:b');
-    flags = undefined;
-    groups = undefined;
-    await T.refreshSessions();
-    check('an older crowd with no flags or groups reads as off', T.groupsOn === false && T.groupList.length === 0);
-  }
-
-  console.log('\ncrow#1826 folded headings of deleted groups are forgotten');
-  {
-    T.setGroups(true, [G1, G2]);
-    T.render(grouped());
-    fold('Release', 'Active');
-    check('Release is folded', T.collapsedKeys.includes('Active|g-2'));
-    T.setGroups(true, [G1]);
-    check('a groups list without it forgets the fold', !T.collapsedKeys.includes('Active|g-2'));
-  }
-
-  console.log('\ncrow#1826 groups draw inside the Settled section (crow#1827) too');
-  {
-    T.setGroups(true, [G1, G2]);
-    T.settle = true;
-    const list = [
-      term('loose'),
-      term('a', { group_id: 'g-1' }),
-      term('parked', { group_id: 'g-1', settled_at: new Date(T0).toISOString() }),
-      term('parked-loose', { settled_at: new Date(T0).toISOString() }),
-    ];
-    T.settledExpanded(true);
-    T.render(list);
-    check('a settled member draws under its group\'s heading in Settled, above the loose settled rows',
-      outline() === 'D:Active | G:Threads epic 1 | R>a | R:loose | D:Settled | G:Threads epic 1 | R>parked | R:parked-loose');
-    T.settledExpanded(false);
-    T.render(list);
-    check('a folded Settled section draws no group heading',
-      outline() === 'D:Active | G:Threads epic 1 | R>a | R:loose | D:Settled');
-    T.settle = false;
-  }
-
-  console.log('\ncrow#1826 the row menu, the heading menu and multi-select');
-  {
-    T.setGroups(true, [G1, G2]);
-    const loose = term('loose');
-    const inOne = term('a', { group_id: 'g-1' });
-    check('a session in no group: Add to group…', T.menuLabels(loose).includes('Add to group…')
-      && !T.menuLabels(loose).includes('Remove from group'));
-    check('a session in a group: Move to group… and Remove from group',
-      T.menuLabels(inOne).includes('Move to group…') && T.menuLabels(inOne).includes('Remove from group')
-      && !T.menuLabels(inOne).includes('Add to group…'));
-    check('a review gets them too', T.menuLabels({ id: 'rv', kind: 'review', status: 'active' }).includes('Add to group…'));
-    check('a Manager doesn\'t', !T.menuLabels({ id: 'm', kind: 'manager', status: 'active' }).some((l) => /group/i.test(l)));
-
-    const calls = [];
-    T.setRpc(async (method, params) => {
-      calls.push([method, params]);
-      return method === 'list-sessions' ? { sessions: [inOne, loose], flags: { 'threads.groups': true }, groups: [G1, G2] } : {};
-    });
-    await T.menuItem(inOne, 'Remove from group').action();
-    check('Remove from group calls group-remove with the session',
-      JSON.stringify(calls[0]) === JSON.stringify(['group-remove', { session_ids: ['a'] }]));
-    check('…then refreshes the sidebar', calls.some(([m]) => m === 'list-sessions'));
-
-    calls.length = 0;
-    T.render([inOne, loose]);
-    T.menuItem(loose, 'Add to group…').action();
-    const picker = window.document.querySelector('.ctx-menu.group-picker');
-    const items = picker ? Array.from(picker.querySelectorAll('.ctx-item')).map((n) => n.textContent) : [];
-    check('Add to group… lists the groups and New group…', items.join(',') === 'Threads epic,Release,New group…');
-    if (picker) picker.querySelectorAll('.ctx-item')[1].onclick({ stopPropagation() {} });
-    await settle();
-    check('choosing one calls group-add with the group and the session',
-      JSON.stringify(calls[0]) === JSON.stringify(['group-add', { group_id: 'g-2', session_ids: ['loose'] }]));
-
-    T.menuItem(inOne, 'Move to group…').action();
-    const move = window.document.querySelector('.ctx-menu.group-picker');
-    const moveItems = move ? Array.from(move.querySelectorAll('.ctx-item')).map((n) => n.textContent) : [];
-    check('Move to group… leaves out the group it is in', !moveItems.includes('Threads epic') && moveItems.includes('Release'));
-    window.document.querySelectorAll('.ctx-menu').forEach((n) => n.remove());
-
-    T.render([inOne, term('c', { group_id: 'g-1' }), loose]);
-    heading('Threads epic', 'Active').querySelector('.group-more').onclick({ stopPropagation() {} });
-    const headMenu = window.document.querySelector('.ctx-menu');
-    check('a heading\'s menu renames and deletes the group', !!headMenu
-      && Array.from(headMenu.querySelectorAll('.ctx-item')).map((n) => n.textContent).join(',') === 'Rename group…,Delete group');
-    window.document.querySelectorAll('.ctx-menu').forEach((n) => n.remove());
-
-    T.render([inOne, term('c', { group_id: 'g-1' }), loose], { selecting: true });
-    const selAll = heading('Threads epic', 'Active').querySelector('.divider-selall');
-    check('in selection mode a heading has a select-all', !!selAll);
+    T.render(family(), { selecting: true });
+    const selAll = line('p').querySelector('.divider-selall');
+    check('in selection mode the line has a select-all', !!selAll);
     if (selAll) selAll.onclick({ stopPropagation() {} });
-    check('…that ticks its members only', T.selectedSessionIDs.has('a') && T.selectedSessionIDs.has('c')
-      && !T.selectedSessionIDs.has('loose'));
-    const bulk = sidebarEl.querySelector('.bulk-group');
-    check('the selection bar offers Group…', !!bulk && bulk.textContent === 'Group…');
-    calls.length = 0;
-    if (bulk) bulk.onclick();
-    const bulkPicker = window.document.querySelector('.ctx-menu.group-picker');
-    const release = bulkPicker && Array.from(bulkPicker.querySelectorAll('.ctx-item')).find((n) => n.textContent === 'Release');
-    if (release) release.onclick({ stopPropagation() {} });
-    await settle();
-    check('choosing a group adds every ticked session at once',
-      JSON.stringify(calls[0]) === JSON.stringify(['group-add', { group_id: 'g-2', session_ids: ['a', 'c'] }]));
-    window.document.querySelectorAll('.ctx-menu').forEach((n) => n.remove());
-    T.setGroups(false, [G1, G2]);
-    T.render([inOne, loose], { selecting: true });
-    check('no Group… with the flag off', !sidebarEl.querySelector('.bulk-group'));
+    check('…that ticks the children only', [...T.selectedSessionIDs].sort().join() === 'c1,c2');
+    check('the section\'s select-all reaches nested sessions', T.groupSessions(family())[0].allIds.length === 5);
+
+    const labels = T.menuLabels(term('a', under('p')));
+    check('the row menu has no Settle, group or Catch up item', !labels.some((l) => /settle|group|catch/i.test(l)));
+    // An older crowd still sends these: they change nothing.
+    T.setRpc(async (method) => (method === 'list-sessions' ? {
+      sessions: [term('a', { group_id: 'g' }), term('s', { settled_at: new Date(T0).toISOString() })],
+      flags: { 'threads.groups': true, 'threads.settle': true, 'skills.catchUp': true },
+      groups: [{ id: 'g', name: 'G', origin: 'manual' }],
+    } : {}));
+    await T.refreshSessions();
+    T.render([term('a', { group_id: 'g' }), term('s', { settled_at: new Date(T0).toISOString() })]);
+    check('sessions that were in a group, or settled, are plain rows', outline() === 'D:Active | R:a | R:s');
   }
 
+  // -------------------------------------------------------------------------
   // crow#1828: the Snoozed section, behind `threads.snooze`.
   // -------------------------------------------------------------------------
   const INDEFINITE = '9999-12-31T23:59:59.000Z';
@@ -1206,23 +1086,11 @@ const groupsAt = (list, now) => {
     check('the primary Manager is never in Snoozed', !('Snoozed' in groupsAt([primary], T0)));
   }
 
-  console.log('\ncrow#1828 with threads.settle on too (crow#1827)');
+  console.log('\ncrow#1828 where Snoozed sits');
   {
     T.snooze = true;
-    T.settle = true;
-    const list = [
-      term('a'),
-      term('settled', { settled_at: at(0) }),
-      term('both', { settled_at: at(0), snoozed_until: at(600) }),
-      term('z', { snoozed_until: at(1200) }),
-      term('done', { status: 'completed' }),
-    ];
-    const g = groupsAt(list, T0);
-    check('Snoozed sits above Settled, which sits above Completed',
-      titlesOf(list, T0) === 'Active,Snoozed,Settled,Completed');
-    check('a settled session that is snoozed is under Snoozed, not Settled',
-      (g.Snoozed || []).join(' ') === 'both z' && (g.Settled || []).join(' ') === 'settled');
-    T.settle = false;
+    const list = [term('a'), term('z', { snoozed_until: at(1200) }), term('done', { status: 'completed' })];
+    check('above Completed, below the rest', titlesOf(list, T0) === 'Active,Snoozed,Completed');
     T.snooze = false;
   }
 
@@ -1309,27 +1177,30 @@ const groupsAt = (list, now) => {
     T.selected = null;
   }
 
-  console.log('\ncrow#1828 with threads.groups on too (crow#1826): groups draw inside an open Snoozed');
+  console.log('\ncrow#1828 a snoozed session nests nowhere (crow#1984)');
   {
     T.snooze = true;
-    T.setGroups(true, [G1, G2]);
-    window.localStorage.removeItem(T.GROUPS_COLLAPSED_KEY);
     T.setSnoozedExpanded(true);
     T.select(null);
     const list = [
-      term('a', { group_id: 'g-1' }),
-      term('z1', { group_id: 'g-1', snoozed_until: at(3600) }),
+      term('p'),
+      term('c', under('p')),
+      term('z1', under('p', { snoozed_until: at(3600) })),
       term('z2', { snoozed_until: at(600) }),
+      term('open', under('z2')),
+      Object.assign(manager('zm'), { snoozed_until: at(1200) }),
+      term('mc', under('zm')),
     ];
     T.setNow(T0);
     T.render(list);
-    check('a snoozed member draws under its group\'s heading in Snoozed, as in any section',
-      outline() === 'D:Active | G:Threads epic 1 | R>a | D:Snoozed | G:Threads epic 1 | R>z1 | R:z2');
+    check('Snoozed stays one list in wake order; an awake child of a snoozed parent stays in its section',
+      outline() === 'D:Active | R:p | N:1 | R>c | R:open | R:mc | D:Snoozed | R:z2 | R:zm | R:z1');
     T.setSnoozedExpanded(false);
     T.render(list);
-    check('folded, Snoozed draws no headings or rows', outline() === 'D:Active | G:Threads epic 1 | R>a | D:Snoozed');
-    T.setGroups(false, [G1, G2]);
+    check('folded, Snoozed draws no rows', outline() === 'D:Active | R:p | N:1 | R>c | R:open | R:mc | D:Snoozed');
     T.snooze = false;
+    T.render(list);
+    check('with snoozing off they all nest again', outline() === 'R:zm | N:1 | R>mc | D:Active | R:p | N:2 | R>c | R>z1 | R:z2 | N:1 | R>open');
   }
 
   console.log('\ncrow#1828 the flag comes from list-sessions');

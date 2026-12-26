@@ -428,9 +428,9 @@ function showMachinePickToast(result, noun) {
   const text = machinePickToastText(result, noun);
   if (!text) return;
   dismissMachinePickToast();
-  const node = el('div', 'settle-toast machine-pick-toast');
+  const node = el('div', 'app-toast machine-pick-toast');
   node.setAttribute('role', 'status');
-  node.appendChild(el('span', 'settle-toast-text machine-pick-toast-text', text));
+  node.appendChild(el('span', 'app-toast-text machine-pick-toast-text', text));
   node.title = text;
   node.onclick = dismissMachinePickToast;
   document.body.appendChild(node);

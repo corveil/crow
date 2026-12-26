@@ -40,16 +40,15 @@ struct ExperimentFlagsTests {
         #expect(!ExperimentFlags.isOn(spec, in: AppConfig()), "it ships off")
     }
 
-    /// crow#1826: sidebar session groups ship as a global flag, off, with the
-    /// metric its trial reports against.
-    @Test func threadsGroupsIsRegisteredGlobalAndOff() {
-        let spec = ExperimentSpec.threadsGroups
-        #expect(ExperimentRegistry.spec("threads.groups") == spec)
-        #expect(spec.scope == .global)
-        #expect(spec.issue == 1826)
-        #expect(spec.owner == "dhilgaertner")
-        #expect(spec.metric.contains("collapsed"))
-        #expect(!ExperimentFlags.isOn(spec, in: AppConfig()), "it ships off")
+    /// crow#1984: the trials that ended on 2026-12-26 are gone from the
+    /// registry, and state a config still holds for them is ignored.
+    @Test func removedTrialsAreUnknownAndTheirStateIsIgnored() throws {
+        let json = #"{"experiments":{"threads.settle":{"enabled":true},"threads.groups":{"enabled":true},"skills.catchUp":{"enabled":true}}}"#
+        let config = try JSONDecoder().decode(AppConfig.self, from: Data(json.utf8))
+        for key in ["threads.settle", "threads.groups", "skills.catchUp"] {
+            #expect(ExperimentRegistry.spec(key) == nil)
+            #expect(config.experiments[key]?.enabled == true, "kept in the file, read by nothing")
+        }
     }
 
     @Test func problemsCatchAnIncompleteOrDuplicateSpec() {

@@ -270,12 +270,6 @@ public enum ParityLedger {
         .read("merge-gate", cli: "merge-gate"),
         .write("set-autonomy", cli: "set-autonomy"),
         .write("mark-wip", cli: "mark-wip"),
-        // crow#1827, behind the `threads.settle` trial flag: set a session
-        // aside as done for now (Settled), bring it back, and keep auto-settle
-        // off it. Not exported over MCP.
-        .write("settle-session", cli: "settle-session"),
-        .write("unsettle-session", cli: "unsettle-session"),
-        .write("set-auto-settle", cli: "set-auto-settle"),
         // crow#1828, behind the `threads.snooze` trial flag: hide a session
         // until a time, or until something newer than the snooze needs the
         // operator, and end a snooze early. Not exported over MCP.
@@ -749,18 +743,6 @@ public enum ParityLedger {
         .write("todo-ticket", cli: "todo ticket", mcp: .write(scope: .sessionsSpawn)),
         .write("todo-work", cli: "todo work"),
         .write("todo-talk", cli: "todo talk"),
-
-        // Sidebar session groups (crow#1826). Un-gated on `/rpc`: names and
-        // session ids only, and the web sidebar's row and heading menus call
-        // them from any browser. Not exported over MCP yet (agents organizing
-        // groups is a later ticket). The groups live in `store.json`, not
-        // `AppConfig`, so they have no `configFields` row.
-        .read("group-list", cli: "group list"),
-        .write("group-create", cli: "group create"),
-        .write("group-rename", cli: "group rename"),
-        .write("group-delete", cli: "group delete"),
-        .write("group-add", cli: "group add"),
-        .write("group-remove", cli: "group remove"),
 
         // Agent hooks — emitted by agent hook processes over the 0600 Unix
         // socket only; local-only on `/rpc` (RPCWebSocketHandler.localOnlyDenial,

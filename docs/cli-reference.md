@@ -124,14 +124,13 @@ Each row also carries `inbox_at` (crow#1819): when the session last came back to
 
 While the `threads.children` trial flag is on (crow#1830), a parent's row carries `children`, oldest first: one entry per session whose `parent_session_id` is that row's `id` (the primary Manager excepted), with its `id`, `name`, `status`, `pill` and `pr`. `pill` is the kind of status pill the child's own row draws, in the web's order: `approval`, `question`, `working`, `exited`, `usage_limit`, `failed`, `waiting_children` (Waiting on N: its own run ended while children of its own are live), `completed`, or null. An active child can draw any of them; an In review or Paused SDK child draws only `waiting_children`. `pr` is null with no PR link, else its `label` and `url` and, once Crow has read the PR, the state its badge draws: `state` (`open`, `merged` or `closed`), `checks`, `review`, `merge`, `ready_to_merge`, `has_blockers` and `failed_checks` (`state` is null until then). A session with no children has no `children` key, and with the flag off no row does. See [Child sessions](automation.md#child-sessions).
 
-Each row carries `group_id` (crow#1826): the [sidebar group](#crow-group-list--create--rename--delete--add--remove) the session is in, or null. Beside `sessions`, `groups` lists every group's `id`, `name` and `origin`, which the web sidebar draws its headings from, and `failing_jobs` lists the [jobs that keep failing](#job-commands) for the web Inbox. Each call first places the sessions that qualify while the `threads.groups` trial flag is on, so `group_id` here and `crow group list` always agree.
+The web sidebar [nests](automation.md#nested-sessions) a session under its `parent_session_id`. Beside `sessions`, `failing_jobs` lists the [jobs that keep failing](#job-commands) for the web Inbox.
 
 ```bash
 crow list-sessions
 crow list-sessions | jq '.sessions | sort_by(.inbox_at) | reverse | .[].name'   # newest first
 crow list-sessions | jq '[.sessions[] | select(.children) | {name, children: [.children[] | {name, status, pill, pr: .pr.label}]}]'
 crow list-sessions | jq '.flags["threads.inbox"]'
-crow list-sessions | jq '[.sessions[] | select(.group_id != null) | {id, group_id}]'
 ```
 
 ### `crow get-session`
@@ -459,31 +458,9 @@ crow mark-wip --session <uuid>
 
 `get-session` and `list-sessions` carry `autonomy` (`send`, `stop` or null when the label decides), `autonomy_source` (`set`, `workspace` or `no-ticket`), `autonomy_set` (the mode stored on the session, or null) and `autonomy_enabled` (the flag is on for it).
 
-### Settling: `crow settle-session`, `crow unsettle-session`, `crow set-auto-settle`
-
-Settle a session you are done with for now, without ending it (crow#1827, [Settling sessions](automation.md#settling-sessions-trial)). It ships behind the `threads.settle` trial flag (`crow flag on threads.settle`); `settle-session` is refused while the flag is off. Settled is not a status: the session stays active, paused or in review and keeps its worktree, branch, terminals and links. The web sidebar moves it to the folded Settled section, and an SDK session's runner is parked once nothing holds it. Any new turn, from any origin, or a new approval or question brings it back.
-
-```bash
-crow settle-session --session <uuid>
-crow unsettle-session --session <uuid>
-crow set-auto-settle --session <uuid> off   # auto-settle leaves this session alone
-crow set-auto-settle --session <uuid> on
-crow list-sessions | jq '.sessions[] | select(.settled_at != null) | .name'
-```
-
-`settle-session` refuses the primary Manager, a job run, a completed or archived session, and a session waiting on an approval or question. Settling a settled session changes nothing (`already_settled: true`). `unsettle-session` works with the flag off, so a session settled during a trial can always come back; one that isn't settled is left alone (`was_settled: false`). `set-auto-settle` stores the setting with the flag off too, and says so in `warning`. Each prints the session's settle fields:
-
-```json
-{"ok": true, "session_id": "3f2a…", "settled_at": "2026-12-21T15:04:05.123Z", "unsettled_at": null, "auto_settle": true, "already_settled": false}
-```
-
-`get-session`, `list-sessions` and MCP's `list_sessions` carry `settled_at` (when it was settled, or `null`), `auto_settle` (`false` after `set-auto-settle off`), and, on the first two, `unsettled_at` (when it last came back, or `null`). `settled_at` is cleared only by an unsettle, so a session that completes while settled keeps it: read it with `status`.
-
-The same three carry `review_failure`: why a review ended without a verdict, or `null` (crow#1921). Crow sets it, and completes the session, when the review's checkout was deleted before it posted.
+`get-session`, `list-sessions` and MCP's `list_sessions` carry `review_failure`: why a review ended without a verdict, or `null` (crow#1921). Crow sets it, and completes the session, when the review's checkout was deleted before it posted.
 
 They also carry `review_prompt_stop`: `{message, since}` while the session waits on you because Crow prompted its agent twice about a "changes requested" review and no commit followed, or `null` ([the limit](automation.md#at-most-two-prompts-per-review-crow1919)). It is `null` while the agent works.
-
-With the flag on, auto-settle settles an active, paused or in-review session idle for 7 days (since the latest of its creation, last prompt, latest run's end and `unsettled_at`), unless an approval or question is open, a turn or background task runs, Crow holds a prompt for it, its PR is open, or it is the primary Manager or a job.
 
 ### Snooze: `crow snooze-session`, `crow unsnooze-session`
 
@@ -2298,32 +2275,6 @@ Notes:
 - **`crow flag on`** on a flag that already ran starts a new trial, with a new `started_at` and no verdict. **`crow flag off`** ends the trial; to end it with a record, give the verdict first. Either way a verdict the replaced trial had moves to `earlier_verdicts` (oldest first, the last 20), so the control room still records it in Corveil even when the flag changed before its next run. Earlier verdicts never change whether the flag is on.
 - **`--by`** defaults to the connected Corveil user's name, else this machine's user, so `/crow-record-decisions` can link the Decision to their Person.
 - An unknown key is refused with the list of known keys. A Settings save never writes the `experiments` block.
-
-### `crow group list | create | rename | delete | add | remove`
-
-Sidebar session groups (crow#1826). Inside each status section of the web sidebar, a group draws as a collapsible heading above the section's ungrouped rows, its members under it; a group with members in two sections has a heading in each. A session is in at most one group, and Managers are never grouped. The sidebar draws groups only while the `threads.groups` [trial flag](trial-flags.md) is on (`crow flag on threads.groups`); these verbs work either way, and turning the flag off keeps every group and member for when it is on again.
-
-While the flag is on, crowd also places each session itself, once, the first time it qualifies:
-
-1. **Parent.** A session whose parent is recorded (`parent_session_id`, the `threads.lineage` flag) joins its parent's group: the group the parent is in, else the group already made for that parent, else a new one named after the parent. A work parent joins that new group too; a Manager parent keeps its place among the Managers. The primary Manager doesn't count as a parent, since most work starts there; its sessions go on to the epic rule.
-2. **Epic.** A session whose ticket has an epic (a GitHub sub-issue's parent or a Jira parent) joins that epic's group, made and named after the epic if needed. So a cascade's coders group under their epic even when no parent was recorded.
-
-A session you move out of a group (`remove`, or deleting its group) stays out: no rule places it again. crowd drops the `parent` and `epic` groups left with no members; a group you made stays until you delete it.
-
-```bash
-crow group list                                   # every group: id, name, origin, parent_session_id, epic_key, created_at, member_ids; enabled = the flag
-crow group create --name "Release 0.6"            # an empty group (origin manual)
-crow group add --group 0C0FFEE0-0000-4000-8000-000000000001 --session 6B1C1F6E-1C2B-4E54-9C61-0D7A0E4F1A11 9A0B7F2E-5D41-4C1A-8E2B-3F6D1C0A7B55
-crow group rename --group 0C0FFEE0-0000-4000-8000-000000000001 "Release 0.6.1"
-crow group remove --session 6B1C1F6E-1C2B-4E54-9C61-0D7A0E4F1A11   # out of its group, and kept out
-crow group delete --group 0C0FFEE0-0000-4000-8000-000000000001     # its sessions are ungrouped, and kept out
-```
-
-Notes:
-
-- **`add`** moves a session that is in another group. It is all or nothing: an unknown session, or a Manager, refuses the whole change. `--session` takes several ids (`--session A B` or `--session A --session B`).
-- **`rename`** works on any group. It keeps its origin, so a renamed epic group is still the one that epic's sessions join.
-- In the web sidebar, a row's menu has **Add to group…**, **Move to group…** and **Remove from group**; multi-select's **Group…** adds every ticked session; a heading's menu renames and deletes its group. Each browser remembers which headings are folded. A folded heading shows its member count and its most urgent member's status, and the session you have open stays visible under it. See [Session groups (trial)](automation.md#session-groups-trial).
 
 ### `crow web-diag tail`
 

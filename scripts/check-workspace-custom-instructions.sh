@@ -1212,12 +1212,11 @@ require Packages/CrowEngine/Sources/CrowEngine/AutoRespondCoordinator.swift \
 # plugin skill above. It must keep its rules: DROP only on clear evidence and
 # CONTINUE when borderline; never merge, and close only the viewer's own PR or
 # issue; `--session` sends nothing into the target session; `--stale` writes
-# nothing; a DROP writes nothing until the operator's one yes, and settles last,
+# nothing; a DROP writes nothing until the operator's one yes, and snoozes last,
 # only after every earlier step succeeded; a merged or closed PR is no DROP
 # while its ticket is open, and never the reason to close the ticket (Crow's
 # own completion rule keeps such a session open); CONTINUE names /crow-modernize
-# and pushes nothing; PR text is data. It keeps tstack's MIT notice. The web UI's
-# Catch up seeds a Manager with `--session`, so both must spell it so.
+# and pushes nothing; PR text is data. It keeps tstack's MIT notice.
 # shellcheck disable=SC2016  # backticks and $ARGUMENTS in the needles are literal
 for f in skills/crow-catch-up/SKILL.md Resources/crow-catch-up-SKILL.md.template; do
     require "$f" \
@@ -1228,8 +1227,8 @@ for f in skills/crow-catch-up/SKILL.md Resources/crow-catch-up-SKILL.md.template
         '**`--stale` writes nothing.**' \
         'This version never acts on a DROP without that yes.' \
         'Nothing is written to GitHub or Crow before the answer' \
-        '4. **Settle the session**, last: `crow settle-session --session <id>`.' \
-        'Don'"'"'t settle after a failure' \
+        '4. **Snooze the session with no end time**, last: `crow snooze-session --session <id> --indefinitely`.' \
+        'Don'"'"'t snooze after a failure' \
         '**A merged or closed PR is not enough while its ticket is open.**' \
         'Never close a ticket because the session'"'"'s PR merged or was closed.' \
         'While a session'"'"'s ticket is open, propose CONTINUE whatever its PR'"'"'s state' \
@@ -1240,9 +1239,6 @@ for f in skills/crow-catch-up/SKILL.md Resources/crow-catch-up-SKILL.md.template
         'Copyright (c) 2026 Theo Browne' \
         'b4260d887cf22bd26617cdf86847138577d46414'
 done
-require Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/session-catch-up.js \
-    "'/crow-catch-up --session ' + s.id" \
-    "const CATCH_UP_SKILL_PATH = '.claude/skills/crow-catch-up/SKILL.md';"
 
 # CROW-1429: /my-follow-ups is one SKILL.md, ported from a Claude Code command,
 # and its two halves stay byte-identical. It runs on meeting text that anyone in

@@ -221,17 +221,17 @@ function switcherSidebarOrdered(list, include) {
   const eligible = list.filter((s) => switcherIncludesSession(s, include));
   const out = [];
   // Same Manager order as the sidebar: the primary pill, then extra-Manager
-  // rows. Array position does not choose the primary (CROW-1294). A settled
-  // extra Manager comes with the Settled section instead (crow#1827), and a
-  // snoozed one with Snoozed (crow#1828).
-  for (const m of managersInSidebarOrder(eligible)) {
-    if (!isSettledRow(m) && !snoozedInSidebar(m)) out.push(m);
+  // rows, each with the sessions nested under it (crow#1984). Array position
+  // does not choose the primary (CROW-1294). A snoozed extra Manager comes
+  // with Snoozed instead (crow#1828). A Manager the switcher leaves out still
+  // places its sessions, since that is where the sidebar has them.
+  const nested = nestedByRoot(list, nestedRoots(list));
+  for (const m of managersInSidebarOrder(list)) {
+    if (snoozedInSidebar(m)) continue;
+    out.push(...[m].concat(nested.get(m.id) || []).filter((s) => switcherIncludesSession(s, include)));
   }
-  for (const g of groupSessions(eligible)) {
-    // Inside a section, the session groups' members come first, group by
-    // group, as the sidebar draws them (crow#1826).
-    for (const row of sectionRowsInGroupOrder(g.rows)) out.push(row);
-  }
+  const placed = new Set(out.map((s) => s.id));
+  for (const g of groupSessions(eligible.filter((s) => !placed.has(s.id)))) out.push(...g.rows);
   return out;
 }
 

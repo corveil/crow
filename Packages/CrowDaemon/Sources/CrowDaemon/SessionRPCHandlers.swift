@@ -183,12 +183,7 @@ func makeSessionHandlers(
             // `recording`.
             let recording = await RecordingStatusJSON.Context.load(devRoot: devRoot, config: config)
             let largeContext = (config?.contextCompaction ?? ContextCompactionSettings()).effectiveMinContextTokens
-            let (rows, contextSources, groups): ([[String: JSONValue]], [SessionContextReport.Source], SessionGroupState) = await MainActor.run {
-                // The sidebar's session groups (crow#1826): place the sessions
-                // that qualify (while `threads.groups` is on) before reading
-                // each row's `group_id`, so a join shows on this poll. Writes
-                // only when something moved.
-                let groups = SessionGroupService(appState: appState, store: store).reconcile(config: config)
+            let (rows, contextSources): ([[String: JSONValue]], [SessionContextReport.Source]) = await MainActor.run {
                 // One pass per poll. Newest open item wins when more than one
                 // Scratch points at the same Manager (Explore itself is 1:1;
                 // a later `todo link` is the one just attached).
@@ -274,6 +269,7 @@ func makeSessionHandlers(
                     ]
                     // The session that spawned it (crow#1820), whether or not
                     // that session still exists; null when none was recorded.
+                    // The web sidebar nests the row under it (crow#1984).
                     object["parent_session_id"] = session.parentSessionID.map { .string($0.uuidString) } ?? .null
                     // Whether its parent gets child notices from it: true or
                     // false for a child `spawn-child` started, null for every
@@ -284,8 +280,6 @@ func makeSessionHandlers(
                     // (crow#1824), for the session header; null otherwise.
                     object["dispatch_run_id"] = session.dispatchRunID.map { .string($0) } ?? .null
                     object["dispatch_requested_by"] = session.dispatchRequestedBy.map { .string($0) } ?? .null
-                    // Its sidebar group (crow#1826), or null.
-                    object["group_id"] = SessionGroupRPC.rowField(session.id, in: groups)
                     // Second PRs it opened that no session watches (crow#1833,
                     // `threads.children`): the Inbox's offer cards. Only when
                     // it has some.
@@ -304,9 +298,6 @@ func makeSessionHandlers(
                     object.merge(
                         SessionAutonomyJSON.fields(for: session, appState: appState, config: config),
                         uniquingKeysWith: { _, new in new })
-                    // Settled as done for now (crow#1827): the sidebar's
-                    // Settled section and the session menu read these.
-                    object.merge(SessionSettlement.fields(for: session), uniquingKeysWith: { _, new in new })
                     // Why a review ended without a verdict (crow#1921).
                     object["review_failure"] = session.reviewFailure.map { .string($0) } ?? .null
                     // Crow stopped prompting about its review (crow#1919).
@@ -382,7 +373,7 @@ func makeSessionHandlers(
                 if SessionChildren.isOn(config) {
                     SessionChildren.attach(to: &rows, appState: appState)
                 }
-                return (rows, contextSources, groups)
+                return (rows, contextSources)
             }
             // Context size (CROW-1493), the same object `get-session` returns.
             // Read here, off the MainActor (#892); a session's transcript is
@@ -405,7 +396,6 @@ func makeSessionHandlers(
             }
             return [
                 "sessions": .array(items), "flags": globalFlagsJSON(config),
-                "groups": SessionGroupRPC.sidebarJSON(groups),
                 "failing_jobs": JobRPC.failingJobsJSON(local + shared),
             ]
         },

@@ -231,28 +231,6 @@ public struct Session: Identifiable, Codable, Sendable {
     // before it existed, and a wrong-typed value reads as nil.
     public var agentParkedAt: Date?
 
-    // When the session was settled: set aside as done for now (crow#1827, the
-    // `threads.settle` trial), by `crow settle-session`, the web row's Settle
-    // or auto-settle. An attention state beside `status`, not a status: the
-    // session stays active, paused or in review, keeps its worktree, branch,
-    // terminals and links, and leaves the sidebar's Active, In Review and
-    // Reviews for a collapsed Settled section. Its SDK runner is parked once
-    // nothing holds it. Cleared by any new turn, a new approval or question,
-    // or `crow unsettle-session`. Read it through ``isSettled``. Nil on every
-    // row written before it existed, and a wrong-typed value reads as nil.
-    public var settledAt: Date?
-
-    // When the session last came back from settled (crow#1827): a new turn,
-    // a new approval or question, or `crow unsettle-session`. Auto-settle
-    // counts the session's 7 idle days from it too, so a session that just
-    // came back isn't settled again at once. Nil when it never came back.
-    public var unsettledAt: Date?
-
-    // Auto-settle leaves this session alone (crow#1827): `crow set-auto-settle
-    // --session <uuid> off`, or "Never auto-settle" in the session menu. It
-    // can still be settled by hand. False on every row written before it
-    // existed, and a wrong-typed value reads as false.
-    public var autoSettleDisabled: Bool
     // The session's snooze (crow#1828, the `threads.snooze` trial): hidden
     // from the sidebar's sections until `snoozedUntil`, or until something
     // that needs the operator happens after `snoozedAt` (an approval, a
@@ -366,15 +344,6 @@ public struct Session: Identifiable, Codable, Sendable {
     /// and so does one moved back to the terminal runtime.
     public var isAgentParked: Bool {
         agentParkedAt != nil && agentRuntime == .sdk && status != .completed && status != .archived
-    }
-
-    /// Whether the session is settled (crow#1827): set aside as done for now
-    /// and still open. A completed or archived session is out of the open
-    /// sections already, whatever ``settledAt`` says, and the primary Manager
-    /// is never settled.
-    public var isSettled: Bool {
-        settledAt != nil && (status == .active || status == .paused || status == .inReview)
-            && id != AppState.managerSessionID
     }
 
     /// Whether the session is snoozed (crow#1828): hidden until
@@ -655,9 +624,6 @@ public struct Session: Identifiable, Codable, Sendable {
         autonomy: SessionAutonomy? = nil,
         autonomySeeded: SessionAutonomy? = nil,
         agentParkedAt: Date? = nil,
-        settledAt: Date? = nil,
-        unsettledAt: Date? = nil,
-        autoSettleDisabled: Bool = false,
         snoozedUntil: Date? = nil,
         snoozedAt: Date? = nil,
         snoozeWakeOn: [SnoozePRWake] = [],
@@ -713,9 +679,6 @@ public struct Session: Identifiable, Codable, Sendable {
         self.autonomy = autonomy
         self.autonomySeeded = autonomySeeded
         self.agentParkedAt = agentParkedAt
-        self.settledAt = settledAt
-        self.unsettledAt = unsettledAt
-        self.autoSettleDisabled = autoSettleDisabled
         self.snoozedUntil = snoozedUntil
         self.snoozedAt = snoozedAt
         self.snoozeWakeOn = snoozeWakeOn
@@ -795,10 +758,6 @@ public struct Session: Identifiable, Codable, Sendable {
         autonomy = (try? container.decodeIfPresent(SessionAutonomy.self, forKey: .autonomy)) ?? nil
         autonomySeeded = (try? container.decodeIfPresent(SessionAutonomy.self, forKey: .autonomySeeded)) ?? nil
         agentParkedAt = (try? container.decodeIfPresent(Date.self, forKey: .agentParkedAt)) ?? nil
-        // Tolerant (crow#1827): absent or a wrong type reads as never settled.
-        settledAt = (try? container.decodeIfPresent(Date.self, forKey: .settledAt)) ?? nil
-        unsettledAt = (try? container.decodeIfPresent(Date.self, forKey: .unsettledAt)) ?? nil
-        autoSettleDisabled = (try? container.decodeIfPresent(Bool.self, forKey: .autoSettleDisabled)) ?? nil ?? false
         // Tolerant (crow#1828): a wrong type reads as unset, and an unknown
         // wake event (one a later build added) is dropped.
         snoozedUntil = (try? container.decodeIfPresent(Date.self, forKey: .snoozedUntil)) ?? nil

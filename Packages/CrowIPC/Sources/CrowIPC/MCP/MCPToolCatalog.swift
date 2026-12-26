@@ -791,9 +791,6 @@ public enum MCPToolCatalog {
         "working_since", "latest_run_completed_at", "unseen_completion",
         // When crowd parked the session's idle runner (crow#1818).
         "parked_at",
-        // Settled as done for now, and whether auto-settle may settle it
-        // (crow#1827). Every session's row carries them.
-        "settled_at", "auto_settle",
         // The session's snooze (crow#1828): every kind's row carries these.
         "snoozed_until", "snoozed_at", "snooze_wake_on", "last_snooze_wake_at", "last_snooze_wake_reason",
         "snooze_woke",

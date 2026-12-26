@@ -46,7 +46,6 @@ struct StoreEncoderTests {
             { $0.hookStates = $1 ? [:] : nil },
             { $0.todos = $1 ? [] : nil },
             { $0.reviewRounds = $1 ? [:] : nil },
-            { $0.sessionGroups = $1 ? SessionGroupState() : nil },
         ]
         for empty in [true, false] {
             var all = full
@@ -358,8 +357,7 @@ private enum Fixture {
         attentionSnapshots: [sessionKey: attentionSnapshot],
         todos: [TodoItem(text: "idea", createdAt: date, updatedAt: date)],
         reviewRounds: [prURL: ReviewRoundLedger(started: 2, updatedAt: date)],
-        prRoundHistory: [prURL: rounds],
-        sessionGroups: SessionGroupState(groups: [SessionGroup(name: "group", origin: .manual, createdAt: date)]))
+        prRoundHistory: [prURL: rounds])
 
     /// The fields of `store` that are nil or empty, and every such value
     /// anywhere inside the history.

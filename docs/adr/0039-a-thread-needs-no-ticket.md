@@ -4,6 +4,8 @@
 - **Date:** 2026-12-20
 - **Deciders:** @dhilgaertner, @dgershman
 
+> **Later change (#1984).** Settle, auto-settle and sidebar groups were removed. Where this ADR says a thread is settled, read snoozed with no end time; nothing hides an idle thread by itself, and the idle clock in rule 4 no longer has an unsettle. The sidebar nests a thread under its parent instead of grouping it.
+
 ## Context
 
 [ADR 0031](./0031-observations-are-diagnosed-before-they-become-tickets.md) decided that an observation stays raw at its source until a Crow session that has the code diagnoses it, and that every diagnosed ticket meets [the ticket standard](../ticket-standard.md). That ADR covers how work becomes a ticket. It says nothing about work that never becomes one.
