@@ -2,19 +2,28 @@
 // Crow web UI — older pages of an SDK session's threads (crow#1732).
 //
 // The subscribe's snapshot (agent-stream.js) holds the main thread's newest
-// items only: 200 at most, under 1 MiB. A subagent's items never count
-// against it, so a Manager that fanned out still opens at its first prompts.
-// Everything older, and each subagent's thread, comes from
-// `get-agent-snapshot {session_id, thread_id, before_ordinal?}`:
+// items only: about 64 KB of them for a view that holds nothing yet, else
+// 200 at most, under 1 MiB. A subagent's items never count against it, so a
+// Manager that fanned out still opens at its first prompts. Everything older,
+// and each subagent's thread, comes from
+// `get-agent-snapshot {session_id, thread_id, before_ordinal?, max_bytes?}`:
 //
 //   - The main thread pages back when it is scrolled to within a screen of
 //     its top and its last page said `has_more_before`. The rows go in above
 //     what is on screen without moving it (agent-view.js keeps the scroll).
+//     The same rule fills a window taller than the first page, one page
+//     after another, without a scroll.
 //   - A subagent's thread (`thread_id` = its task call's item id) fetches its
 //     newest page when it opens, then pages back the same way. A thread none
 //     of whose items are loaded waits for that page before the view decides
 //     the session doesn't have it.
-//   - One page request at a time. A failed one shows a Retry row.
+//   - Older pages start as small as the first and follow the link
+//     (`agentPageTook`): each that comes quickly doubles the next, up to a
+//     full page, so scrolling through a long session costs few round trips;
+//     one that comes slowly halves it, and a failed one starts small again.
+//   - One page request at a time. A failed one shows a Retry row, until the
+//     button or a new subscribe (`agentPagesOnSync`) asks again: a page lost
+//     with its connection comes once the connection is back.
 //   - The top of a timeline says where it stands: "Loading earlier
 //     messages…" while older items remain, and "Start of conversation" once
 //     a page says there are none. A subagent's thread starts with its
@@ -45,7 +54,22 @@ const AGENT_MAIN_THREAD = 'main';
 // pages.
 const AGENT_GAP_EVENTS = 1000;
 
+// How large an older page may be asked for: crowd's own ceiling, 1 MiB.
+const AGENT_MAX_PAGE_BYTES = 1024 * 1024;
+// A page that took less than this makes the next one twice as large, and one
+// that took more than the second half as large.
+const AGENT_PAGE_FAST_MS = 2000;
+const AGENT_PAGE_SLOW_MS = 4000;
+
 AGENT_LAYOUT_ROWS.add('history');
+
+// The size of the next older page, from how long the last one took. `ms`
+// null: it failed.
+function agentPageTook(view, ms) {
+  if (ms == null) view.pageBytes = AGENT_FIRST_PAGE_BYTES;
+  else if (ms < AGENT_PAGE_FAST_MS) view.pageBytes = Math.min(view.pageBytes * 2, AGENT_MAX_PAGE_BYTES);
+  else if (ms > AGENT_PAGE_SLOW_MS) view.pageBytes = Math.max(view.pageBytes / 2, AGENT_FIRST_PAGE_BYTES);
+}
 
 function agentPager(view, thread) {
   const key = thread || AGENT_MAIN_THREAD;
@@ -192,11 +216,8 @@ function agentTakePage(view, thread, page, kind) {
   // in a page also lacks the summary its event had. A turn a page adds is
   // older than the snapshot, so its usage is in the snapshot's total
   // (crow#1873).
-  for (const t of page.turns || []) {
-    if (!t || !t.turn_id || view.turns.has(t.turn_id)) continue;
-    const turn = agentTurnFromRow(t);
-    view.turns.set(t.turn_id, turn);
-    view.usageCounted.set(t.turn_id, agentTurnTokens(turn));
+  for (const id of agentPlaceTurns(view, page.turns, true)) {
+    view.usageCounted.set(id, agentTurnTokens(view.turns.get(id)));
   }
   const at = typeof page.snapshot_session_seq === 'number' ? page.snapshot_session_seq : 0;
   for (const t of page.tasks || []) {
@@ -228,9 +249,14 @@ async function agentLoadPage(view, thread, kind) {
   if (kind === 'older') {
     if (!pager.more || pager.before == null) return;
     params.before_ordinal = pager.before;
+    params.max_bytes = view.pageBytes;
   } else if (kind === 'gap') {
     if (pager.gap == null) return;
     params.before_ordinal = pager.gap;
+  } else if (!pager.fetched && !agentThreadHolds(view, thread)) {
+    // A thread the view holds nothing of opens small, like the session. One
+    // it holds items of needs the full page: they may be out of date.
+    params.max_bytes = AGENT_FIRST_PAGE_BYTES;
   }
   const generation = view.generation;
   const request = { thread: thread || AGENT_MAIN_THREAD };
@@ -240,6 +266,7 @@ async function agentLoadPage(view, thread, kind) {
   scheduleAgentRender();
   let page = null;
   let failure = null;
+  const askedAt = performance.now();
   try {
     page = await rpc('get-agent-snapshot', params);
   } catch (e) {
@@ -249,6 +276,9 @@ async function agentLoadPage(view, thread, kind) {
   if (agentView !== view || view.generation !== generation || view.paging !== request) return;
   view.paging = null;
   pager.loading = false;
+  if (kind === 'older') agentPageTook(view, failure ? null : performance.now() - askedAt);
+  // What the log shows from beside a page, before this one may bring it.
+  view.anchorBeside = new Set(view.carried);
   if (failure) pager.error = failure;
   else agentTakePage(view, thread, page || {}, kind);
   view.anchorTop = true;
@@ -276,6 +306,12 @@ function agentMaybeLoadOlder(view) {
   if (!pager.more) return;
   if (log.scrollTop > log.clientHeight) return;
   agentLoadPage(view, thread, 'older');
+}
+
+// The stream is in sync, so the connection works: a page that failed is
+// asked for again as if it had not been, after the render that follows.
+function agentPagesOnSync(view) {
+  for (const pager of view.pages.values()) pager.error = null;
 }
 
 // Retry after a failed page: the same page again.
