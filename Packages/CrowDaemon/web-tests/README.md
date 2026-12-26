@@ -835,6 +835,18 @@ with `prefers-reduced-motion: reduce` nothing animates, the live "Thinking" labe
 is solid text, and a working dot has a still ring that an idle one lacks; the
 rules use `*`, so new animations are covered too.
 
+## `motion-rest.test.js` — motion rests while nobody is using the window
+
+`motion.js` and the particle marks, with a manual clock, timers and frames.
+Coverage: rest on blur, on a hidden page and 30 s after the last input; wake on
+focus, input and the pointer over an unfocused window; an endless CSS animation is
+held on the first frame of its next cycle (at once if it starts at rest) and goes
+on from there, an animation that ends is never held; the crow's formation finishes
+and the ball stops at the peak of its beat, and both go on from the held frame.
+It also reads the stylesheets: every endless animation must be fully visible at
+0%, its resting frame, and none may use `animation-play-state`. jsdom has no Web
+Animations, so those are fakes: after changing `motion.js`, check a real browser.
+
 ## Run
 
 Tests must not evaluate a single concern file in isolation: `load-client.js`

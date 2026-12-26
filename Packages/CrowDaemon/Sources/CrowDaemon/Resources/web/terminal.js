@@ -380,7 +380,7 @@ function ensureTerminal() {
   // last consumer when ADR-0010 retired the macOS app — its crowWrite/crowInput
   // bridge has no caller — so it is no longer a front-end to stay in sync with.
   term = new Terminal({
-    cursorBlink: true,
+    cursorBlink: !crowMotion.resting(), // steady while nobody is using the window
     fontSize: 14,
     fontFamily: DEFAULT_TERM_FONT,
     theme: terminalTheme(),
@@ -396,6 +396,7 @@ function ensureTerminal() {
     // there'd be no way to select text inside an agent window at all.
     macOptionClickForcesSelection: true,
   });
+  crowMotion.onChange((resting) => { term.options.cursorBlink = !resting; });
   term.loadAddon(fitAddon);
   // CROW-1157: xterm.js defaults to Unicode 6 cell widths, so emoji and many
   // symbols in Claude Code's status line (`ctx: 0%`, mode glyphs) occupy 1
