@@ -195,7 +195,7 @@ public struct PRRecord: Sendable {
     /// query didn't select the timeline. Only older builds write the label.
     public let reviewingBy: String?
     /// Who the head's `crow/reviewing` status says is reviewing (crow#1975).
-    /// Nil when nobody is, and on paths that don't fetch the rollup.
+    /// Nil when nobody is, and on paths that don't fetch it.
     public let reviewingStatusBy: String?
     /// Whether the PR's head branch lives in a different repository than its
     /// base — a PR opened from a fork (GraphQL `isCrossRepository`; GitLab

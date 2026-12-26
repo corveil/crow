@@ -100,7 +100,7 @@ enum ReviewingLabelService {
         guard enabled ?? isEnabled(), let backend = supported(backend) else { return }
         let wrong = ReviewingLabel.statusCorrections(
             polled: polled, liveReviewPRURLs: livePRURLs, viewerLogin: viewerLogin)
-        for pr in wrong.start where failedStarts[startKey(pr.url, pr.headSHA), default: 0] < maxStartsPerHead {
+        for pr in wrong.start where !refusedStarts.contains(startKey(pr.url, pr.headSHA)) {
             await write(prURL: pr.url, headSHA: pr.headSHA, inProgress: true, backend: backend)
         }
         // Re-read first: the poll is seconds old, and somebody else's review
@@ -108,10 +108,10 @@ enum ReviewingLabelService {
         for pr in wrong.end { await markEnded(prURL: pr.url, backend: backend, enabled: true) }
     }
 
-    /// Failed starts by PR and head. A reviewer without write access would
-    /// otherwise fail the same call on every poll.
-    private static var failedStarts: [String: Int] = [:]
-    static let maxStartsPerHead = 3
+    /// PRs and heads GitHub refused a start on. A reviewer without write
+    /// access would otherwise fail the same call on every poll. Any other
+    /// failure, such as an outage, is tried again on the next one.
+    private static var refusedStarts: Set<String> = []
 
     private static func startKey(_ prURL: String, _ headSHA: String) -> String {
         ReviewingLabel.canonicalPRURL(prURL) + "@" + headSHA
@@ -123,7 +123,9 @@ enum ReviewingLabelService {
             try await backend.setReviewingStatus(prURL: prURL, headSHA: headSHA, inProgress: inProgress)
             CrowLog.info("[ReviewingLabel] \(ReviewingLabel.statusContext) on \(prURL): \(description)")
         } catch {
-            if inProgress { failedStarts[startKey(prURL, headSHA), default: 0] += 1 }
+            if inProgress, ReviewingLabel.isRefusal(error.localizedDescription) {
+                refusedStarts.insert(startKey(prURL, headSHA))
+            }
             CrowLog.info("[ReviewingLabel] could not set \(ReviewingLabel.statusContext) on \(prURL): \(error.localizedDescription)")
         }
     }

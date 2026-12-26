@@ -136,8 +136,8 @@ extension GitHubCodeBackend {
     /// actor. `reviewingLabelEventsQuery` fetches them for the rows that carry
     /// the label, which is what the `id` on every node is for. The status that
     /// replaced the label (crow#1975) is a direct lookup on the head commit, so
-    /// the open rows select it inline: about 0.5 s over 100 rows, on the half
-    /// that finishes first.
+    /// every open row selects it inline. It isn't read from the rollup, whose
+    /// page of contexts can be full without it.
     static let monitoredViewerPRsQuery = """
     query {
       viewerPRs: viewer {
@@ -154,10 +154,11 @@ extension GitHubCodeBackend {
                 nodes {
                   __typename
                   ... on CheckRun { name conclusion status startedAt completedAt checkSuite { workflowRun { workflow { name } } } }
-                  ... on StatusContext { context state createdAt description creator { login } }
+                  ... on StatusContext { context state createdAt }
                 }
               }
             }
+            head: \(reviewingStatusSelection)
             latestReviews(first: 20) { nodes { author { __typename login } state submittedAt commit { oid } } }
             reviewRequests(first: 20) {
               totalCount
@@ -809,7 +810,7 @@ extension GitHubCodeBackend {
             anyCheckPending: anyCheckPending,
             hasNonGateTerminalNonSuccess: hasNonGateTerminalNonSuccess,
             reviewingBy: reviewingBy(from: node, labels: labels),
-            reviewingStatusBy: contextNodes.lazy.compactMap { reviewer(fromStatus: $0) }.first,
+            reviewingStatusBy: reviewer(fromHeadOf: node),
             isCrossRepository: isCrossRepository,
             headRepoNameWithOwner: headRepoNameWithOwner,
             headRepoURL: headRepoURL,
@@ -1079,16 +1080,13 @@ extension GitHubCodeBackend {
         LenientJSON.nodes(node, "head").last?["commit"] as? [String: Any]
     }
 
-    /// Who a `StatusContext` node says is reviewing.
-    private static func reviewer(fromStatus node: [String: Any]?) -> String? {
-        ReviewingLabel.reviewer(
-            context: node?["context"] as? String,
-            description: node?["description"] as? String,
-            creator: (node?["creator"] as? [String: Any])?["login"] as? String)
-    }
-
+    /// Who that commit's status says is reviewing.
     private static func reviewer(fromHeadOf node: [String: Any]) -> String? {
-        reviewer(fromStatus: (headCommit(node)?["status"] as? [String: Any])?["context"] as? [String: Any])
+        let status = (headCommit(node)?["status"] as? [String: Any])?["context"] as? [String: Any]
+        return ReviewingLabel.reviewer(
+            context: status?["context"] as? String,
+            description: status?["description"] as? String,
+            creator: (status?["creator"] as? [String: Any])?["login"] as? String)
     }
 
     static func parseReviewingStatus(_ output: String) throws -> ReviewingStatus {

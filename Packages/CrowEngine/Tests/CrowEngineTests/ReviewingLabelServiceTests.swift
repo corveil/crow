@@ -143,22 +143,23 @@ struct ReviewingLabelServiceTests {
         #expect(backend.log.writes.isEmpty && backend.log.reads == 0)
     }
 
-    /// A reviewer without write access: the review runs, and the poll doesn't
-    /// fail the same call every minute.
-    @Test func aRefusedStatusIsTriedAFewTimesPerHead() async {
-        let url = "https://github.com/acme/read-only/pull/1"
-        var backend = backend()
-        backend.writeError = ProviderError.commandFailed("Not Found")
-        await ReviewingLabelService.markStarted(prURL: url, backend: backend, enabled: true)
-        func poll(_ head: String) async {
-            await ReviewingLabelService.correct(
-                polled: [.init(url: url, headSHA: head, statusBy: nil)], livePRURLs: [url], viewerLogin: "ada",
-                backend: backend, enabled: true)
+    /// Without write access the same call would fail on every poll, so one
+    /// refusal is enough for that head. An outage is tried until it passes.
+    @Test func aRefusedStatusIsTriedOncePerHeadAndAnOutageUntilItPasses() async {
+        func tries(_ url: String, _ output: String) async -> [String] {
+            var backend = backend()
+            backend.writeError = ShellRunnerError.nonZeroExit(exitCode: 1, output: output)
+            await ReviewingLabelService.markStarted(prURL: url, backend: backend, enabled: true)
+            for head in ["head-1", "head-1", "head-1", "head-2", "head-2"] {
+                await ReviewingLabelService.correct(
+                    polled: [.init(url: url, headSHA: head, statusBy: nil)], livePRURLs: [url], viewerLogin: "ada",
+                    backend: backend, enabled: true)
+            }
+            return backend.log.writes.map(\.head)
         }
-        for _ in 0..<5 { await poll("head-1") }
-        #expect(backend.log.writes.count == ReviewingLabelService.maxStartsPerHead)
-        await poll("head-2")
-        #expect(backend.log.writes.last?.head == "head-2")
+        #expect(await tries("https://github.com/acme/read-only/pull/1", "gh: Not Found (HTTP 404)")
+            == ["head-1", "head-2"])
+        #expect(await tries("https://github.com/acme/app/pull/12", "gh: Server Error (HTTP 502)").count == 6)
     }
 
     /// Every list the poll read feeds the check, and closed PRs don't.

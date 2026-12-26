@@ -110,6 +110,18 @@ struct ReviewingLabelTests {
         #expect(reviewer("crow/reviewing", "Review in progress", "") == nil)
     }
 
+    @Test func onlyAnAnswerThatWontChangeIsARefusal() {
+        for refused in [
+            "gh: Not Found (HTTP 404)", "gh: Resource not accessible by personal access token (HTTP 403)",
+            "gh: Validation Failed (HTTP 422)",
+        ] { #expect(ReviewingLabel.isRefusal(refused)) }
+        for passing in [
+            "gh: API rate limit exceeded for user ID 1 (HTTP 403)",
+            "gh: You have exceeded a secondary rate limit (HTTP 403)", "gh: Server Error (HTTP 502)",
+            "error connecting to api.github.com",
+        ] { #expect(!ReviewingLabel.isRefusal(passing)) }
+    }
+
     @Test func aPRInTwoListsIsCorrectedOnceAndAnyStatusOnItCounts() {
         let url = "https://github.com/acme/app/pull/1"
         let bare = ReviewingLabel.PolledPR(url: url, headSHA: "h", statusBy: nil)

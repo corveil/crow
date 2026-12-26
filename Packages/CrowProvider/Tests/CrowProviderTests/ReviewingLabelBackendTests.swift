@@ -51,12 +51,17 @@ final class ReviewingLabelBackendTests: XCTestCase {
         XCTAssertThrowsError(try GitHubCodeBackend.parseReviewingStatus(#"{"data":{"repository":null}}"#))
     }
 
-    func testAPolledPRSaysWhoIsReviewingFromTheStatus() {
-        XCTAssertEqual(
-            GitHubCodeBackend.parsePRNode(node([status("Review in progress")]))?.reviewingStatusBy, "ada")
-        XCTAssertNil(GitHubCodeBackend.parsePRNode(node([status("Review finished")]))?.reviewingStatusBy)
-        XCTAssertNil(GitHubCodeBackend.parsePRNode(
-            node([status("Review in progress", context: "other/check")]))?.reviewingStatusBy)
+    /// Read from the head commit, not the rollup: a head with more than a page
+    /// of check runs can leave the status off that page.
+    func testAPolledPRSaysWhoIsReviewingFromTheHeadCommit() {
+        func reviewer(_ status: [String: Any]) -> String? {
+            let run: [String: Any] = ["__typename": "CheckRun", "name": "Test", "status": "COMPLETED", "conclusion": "SUCCESS"]
+            var pr = node(Array(repeating: run, count: GitHubCodeBackend.rollupContextsPageSize))
+            pr["head"] = ["nodes": [["commit": ["oid": sha, "status": ["context": status]] as [String: Any]]]]
+            return GitHubCodeBackend.parsePRNode(pr)?.reviewingStatusBy
+        }
+        XCTAssertEqual(reviewer(status("Review in progress")), "ada")
+        XCTAssertNil(reviewer(status("Review finished")))
     }
 
     func testTheStatusAloneIsNotACheck() {
@@ -90,12 +95,15 @@ final class ReviewingLabelBackendTests: XCTestCase {
         XCTAssertNil(row(status: status("Review finished"), labeled: false)?.reviewingBy)
     }
 
-    func testTheOpenBoardRowsSelectTheStatus() {
+    func testEveryOpenRowSelectsTheStatus() async throws {
         let selection = GitHubCodeBackend.reviewingStatusSelection
         XCTAssertEqual(
             GitHubCodeBackend.monitoredReviewSearchesQuery.components(separatedBy: selection).count - 1, 2)
-        XCTAssertTrue(GitHubCodeBackend.monitoredViewerPRsQuery.contains(
-            "... on StatusContext { context state createdAt description creator { login } }"))
+        XCTAssertTrue(GitHubCodeBackend.monitoredViewerPRsQuery.contains("head: \(selection)"))
+        let fake = FakeShellRunner()
+        _ = try? await GitHubCodeBackend(shellRunner: fake)
+            .prStates(refs: [PRRef(owner: "acme", repo: "app", number: 1)], viewerLogin: nil)
+        XCTAssertTrue(fake.calls.first?.args.contains { $0.contains("head: \(selection)") } ?? false)
     }
 
     // MARK: The label older builds write

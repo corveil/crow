@@ -250,14 +250,16 @@ cat > "$FIX/prs-acme__api-open.json" <<'JSON'
  {"number":52,"title":"Billing CSV","url":"https://github.com/acme/api/pull/52","isDraft":false,"reviewDecision":"APPROVED","labels":[{"name":"crow:merge"}],"createdAt":"2026-10-21T00:00:00Z","headRefName":"feat/11","body":"Fixes: https://github.com/acme/api/issues/11","author":{"login":"jdoe"},"mergeable":"MERGEABLE"},
  {"number":53,"title":"WIP","url":"https://github.com/acme/api/pull/53","isDraft":true,"reviewDecision":"","labels":[],"createdAt":"2026-10-22T00:00:00Z","headRefName":"wip","body":"refs acme/web#5","author":{"login":"jdoe"},"mergeable":"UNKNOWN"},
  {"number":54,"title":"Failing","url":"https://github.com/acme/api/pull/54","isDraft":false,"reviewDecision":"REVIEW_REQUIRED","labels":[],"createdAt":"2026-10-22T00:00:00Z","headRefName":"x","body":"","author":{"login":"jdoe"},"mergeable":"MERGEABLE"},
- {"number":55,"title":"No checks","url":"https://github.com/acme/api/pull/55","isDraft":false,"reviewDecision":"APPROVED","labels":[],"createdAt":"2026-10-22T00:00:00Z","headRefName":"y","body":"","author":{"login":"jdoe"},"mergeable":"MERGEABLE"}
+ {"number":55,"title":"No checks","url":"https://github.com/acme/api/pull/55","isDraft":false,"reviewDecision":"APPROVED","labels":[],"createdAt":"2026-10-22T00:00:00Z","headRefName":"y","body":"","author":{"login":"jdoe"},"mergeable":"MERGEABLE"},
+ {"number":56,"title":"Only reviewed","url":"https://github.com/acme/api/pull/56","isDraft":false,"reviewDecision":"APPROVED","labels":[],"createdAt":"2026-10-22T00:00:00Z","headRefName":"z","body":"","author":{"login":"jdoe"},"mergeable":"MERGEABLE"}
 ]
 JSON
 echo '[]' > "$FIX/prs-acme__web-open.json"
-echo '[{"name":"build","bucket":"pass"},{"name":"lint","bucket":"skipping"}]' > "$FIX/checks-acme__api-51.json"
+echo '[{"name":"build","bucket":"pass"},{"name":"lint","bucket":"skipping"},{"name":"crow/reviewing","bucket":"pass"}]' > "$FIX/checks-acme__api-51.json"
 echo '[{"name":"build","bucket":"pending"}]' > "$FIX/checks-acme__api-52.json"; echo 8 > "$FIX/checks-acme__api-52.json.rc"
 echo '[{"name":"build","bucket":"pass"},{"name":"e2e","bucket":"fail"}]' > "$FIX/checks-acme__api-54.json"; echo 1 > "$FIX/checks-acme__api-54.json.rc"
 touch "$FIX/checks-acme__api-55.json.none"
+echo '[{"name":"crow/reviewing","bucket":"pass"}]' > "$FIX/checks-acme__api-56.json"
 echo '[{"number":49,"title":"Older fix","url":"https://github.com/acme/api/pull/49","mergedAt":"2026-10-25T10:00:00Z","author":{"login":"sam"}}]' > "$FIX/prs-acme__api-merged.json"
 echo '[]' > "$FIX/prs-acme__web-merged.json"
 cat > "$FIX/sessions.json" <<'JSON'
@@ -270,7 +272,7 @@ JSON
 : > "$FIX/gh.log"
 out=$(brief prs --config "$CONFIG" --scope "$SCOPE" --merged-since 2026-10-24T00:00:00Z)
 check "prs is ok" "ok" "$(jq -r .status <<<"$out")"
-check "check states from the latest runs" "green pending not_read failing none" "$(jq -r '[.prs[].checks] | join(" ")' <<<"$out")"
+check "check states from the latest runs" "green pending not_read failing none none" "$(jq -r '[.prs[].checks] | join(" ")' <<<"$out")"
 check "failing check names" '["e2e"]' "$(jq -c '.prs[] | select(.number == 54) | .failing' <<<"$out")"
 check "drafts aren't read for checks" "0" "$(grep -c '^pr checks 53' "$FIX/gh.log" | tr -d ' ')"
 check "ready to merge: approved, green, mergeable, no crow:merge" '["acme/api#51"]' "$(jq -c .ready_to_merge <<<"$out")"

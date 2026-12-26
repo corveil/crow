@@ -533,9 +533,11 @@ def links($repo):
 '
 # shellcheck disable=SC2016
 PRS_FILTER="$PR_LINKS_LIB"'
+# "crow/reviewing" only says that a Crow review ran, and always passes. Alone
+# it is no check at all (crow#1975).
 def check_state:
   if . == null then "unknown"
-  else (map(.bucket) as $b
+  else (map(select(.name != "crow/reviewing") | .bucket) as $b
         | if any($b[]; . == "fail" or . == "cancel") then "failing"
           elif any($b[]; . == "pending") then "pending"
           elif ($b | length) > 0 then "green"

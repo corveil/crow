@@ -38,6 +38,14 @@ public enum ReviewingLabel {
         return creator
     }
 
+    /// Whether GitHub's answer to setting the status will be the same next
+    /// time: no write access (404, or 403), or a commit that can take no more
+    /// (422). A rate limit is also a 403, and passes.
+    public static func isRefusal(_ message: String) -> Bool {
+        if message.localizedCaseInsensitiveContains("rate limit") { return false }
+        return ["HTTP 403", "HTTP 404", "HTTP 422"].contains { message.contains($0) }
+    }
+
     /// An open PR as the board poll read it.
     public struct PolledPR: Sendable, Equatable {
         public var url: String

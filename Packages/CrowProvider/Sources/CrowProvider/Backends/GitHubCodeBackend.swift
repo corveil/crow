@@ -244,6 +244,7 @@ public struct GitHubCodeBackend: CodeBackend {
                   mergeCommit { oid }
                   repository { nameWithOwner autoMergeAllowed }
                   labels(first: 20) { nodes { name color } }
+                  head: \(Self.reviewingStatusSelection)
                   timelineItems(last: 30, itemTypes: [LABELED_EVENT]) {
                     nodes {
                       ... on LabeledEvent {
@@ -259,7 +260,7 @@ public struct GitHubCodeBackend: CodeBackend {
                       nodes {
                         __typename
                         ... on CheckRun { name conclusion status startedAt completedAt checkSuite { workflowRun { workflow { name } } } }
-                        ... on StatusContext { context state createdAt description creator { login } }
+                        ... on StatusContext { context state createdAt }
                       }
                     }
                   }\(reviewsSelection)
