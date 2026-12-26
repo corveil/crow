@@ -402,6 +402,7 @@ struct SimulatedCodeBackend: CodeBackend {
     func updateBranch(prURL: String) async throws {
         guard github.updateFromBase(n(prURL)) else { throw SimulatedGitHub.Refused("already up to date") }
     }
+    func baseRequiresUpToDateBranch(prURL: String, baseBranch: String) async throws -> Bool? { github.settings.strict }
     func requestReviewers(prURL: String, logins: [String]) async throws { github.requestReview(n(prURL)) }
     func ensureMergeLabel(repo: String) async throws {}
     func addMergeLabel(prURL: String) async throws {
@@ -451,6 +452,10 @@ struct SimulatedGit: BranchUpdating {
     ) async -> BaseBehindSince {
         pr(branch).flatMap { github.behindSince($0) }.map { .since($0) } ?? .notBehind
     }
+    /// Nothing conflicts in this repo.
+    func mergeConflictsWithBase(
+        worktreePath: String, branch: String, baseBranch: String, head: HeadRemote
+    ) async -> BaseConflictState { .clean }
     func rebaseOntoBase(
         worktreePath: String, branch: String, baseBranch: String, head: HeadRemote
     ) async -> RebaseOutcome {

@@ -486,7 +486,7 @@ The settings behind **Settings → Automation**, editable there or from the CLI 
 | `autoKickoff.dailyLimit`                     | `3`     | The most tickets it labels in any 24 hours, across every brief (1–25) |
 | `autoRespond.respondToChangesRequested`      | `true`  | Changes-requested reviews                                         |
 | `autoRespond.respondToFailedChecks`          | `false` | Failed CI checks                                                  |
-| `autoRespond.autoRebaseAndResolveConflicts`  | `false` | Behind or conflicted PRs (updated per `prUpdateStrategy`)        |
+| `autoRespond.autoRebaseAndResolveConflicts`  | `false` | Behind or conflicted PRs (updated per `prUpdateStrategy`; [some that are only behind are left alone](automation.md#prs-auto-rebase-leaves-alone-crow1972)) |
 | `autoRespond.autoReRequestReview`            | `true`  | Changes-requested PRs whose fix has landed (re-adds the reviewers), and full-send PRs held only on a stale approval (re-adds the approvers) |
 | `autoRespond.prUpdateStrategy`               | `"rebase"` | How auto-rebase and the conflict prompt update a PR: `"rebase"` (rebase + `--force-with-lease`; the prompt has the agent merge instead once the PR has a review) or `"merge"` (never rewrites history) |
 | `autoRespond.modernizeAfterDays`             | `7`     | PRs that have gone more than this many days without their base's newer commits go to `/crow-modernize` instead of being updated; `0` turns it off (0–365) |

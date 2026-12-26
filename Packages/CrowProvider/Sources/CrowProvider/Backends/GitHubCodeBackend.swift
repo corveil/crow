@@ -554,6 +554,27 @@ public struct GitHubCodeBackend: CodeBackend {
         PRMergeSnapshot.isCommitSha(sha)
     }
 
+    /// One GraphQL read of the base branch's rulesets and classic branch
+    /// protection (crow#1972), on the PR's own host.
+    public func baseRequiresUpToDateBranch(prURL: String, baseBranch: String) async throws -> Bool? {
+        guard let parsed = Session.parseReviewPR(url: prURL),
+              let host = URL(string: prURL)?.host, !host.isEmpty, !baseBranch.isEmpty else {
+            throw ProviderError.commandFailed("baseRequiresUpToDateBranch: could not parse \(prURL)")
+        }
+        let output = try await shellRunner.run(
+            args: [
+                "gh", "api", "graphql", "--hostname", host,
+                "-f", "query=\(Self.baseUpToDateRuleQuery)",
+                "-f", "owner=\(parsed.owner)",
+                "-f", "name=\(parsed.repo)",
+                "-f", "ref=refs/heads/\(baseBranch)",
+            ],
+            env: [:],
+            cwd: NSTemporaryDirectory()
+        )
+        return try Self.parseBaseUpToDateRule(output)
+    }
+
     public func updateBranch(prURL: String) async throws {
         _ = try await shellRunner.run(
             args: ["gh", "pr", "update-branch", prURL],

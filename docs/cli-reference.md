@@ -2133,7 +2133,7 @@ crow automation set --manager-auto-permission-mode false && crow restart-manager
 | -------------------------------------- | ------- | ----------------------------------------------------------------- |
 | `--respond-to-changes-requested`       | `true`  | Respond to a changes-requested review                             |
 | `--respond-to-failed-checks`           | `false` | Respond to failed CI checks                                       |
-| `--auto-rebase-and-resolve-conflicts`  | `false` | Bring behind or conflicting PRs up to date with the base (per `--pr-update-strategy`) and hand conflicts to the agent |
+| `--auto-rebase-and-resolve-conflicts`  | `false` | Bring behind or conflicting PRs up to date with the base (per `--pr-update-strategy`) and hand conflicts to the agent. [Some PRs that are only behind are left alone](automation.md#prs-auto-rebase-leaves-alone-crow1972) |
 | `--auto-re-request-review`             | `true`  | Re-request review once a changes-requested PR's fix has landed, or when only a stale approval holds a full-send PR |
 | `--pr-update-strategy`                 | `rebase` | How behind or conflicting PRs are updated: `rebase` or `merge` (see below) |
 | `--modernize-after-days`               | `7`     | PRs this many days behind their base's newer commits go to `/crow-modernize` instead of being updated; `0` turns it off (0–365, see below) |

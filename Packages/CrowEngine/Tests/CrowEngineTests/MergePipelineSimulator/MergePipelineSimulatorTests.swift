@@ -37,7 +37,8 @@ struct MergePipelineSimulatorTests {
             name: "full-stop PR beside five merges", reviewingLabel: true,
             prs: [SimulatedPR(number: 1, mode: .stop)]
                 + (2...6).map { SimulatedPR(number: $0, opens: ($0 - 1) * 20) },
-            limits: limits(merged: 5, suites: 4, unasked: 5, label: 6, updates: 1.6, wait: 13.5)),
+            // The one unasked suite is `crow:reviewing` going on or off.
+            limits: limits(merged: 5, suites: 3.2, unasked: 1, label: 6, updates: 0.8, wait: 13.5)),
         // Pushed again after the approval, in a repo that keeps approvals.
         // The full-send PR waits for an approval of its head, and
         // Crow asks for one long before the reviewer would notice.

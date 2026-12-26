@@ -41,6 +41,9 @@ protocol BranchUpdating: Sendable {
     func baseBehindSince(
         worktreePath: String, branch: String, baseBranch: String, head: HeadRemote
     ) async -> BaseBehindSince
+    func mergeConflictsWithBase(
+        worktreePath: String, branch: String, baseBranch: String, head: HeadRemote
+    ) async -> BaseConflictState
     func rebaseOntoBase(
         worktreePath: String, branch: String, baseBranch: String, head: HeadRemote
     ) async -> RebaseOutcome

@@ -168,6 +168,42 @@ Consequences worth knowing:
   unconditional, so once auto-merge burned its one-shot per-head attempt and gave up,
   *nobody* brought the branch up to date.
 
+#### PRs auto-rebase leaves alone (crow#1972)
+
+After each merge, every other open PR is behind. Auto-rebase used to push all of them, and
+each push restarts that PR's CI, so on a repo that runs its full suite on `ci:full` a PR
+nobody was about to merge ran it again and again. A PR that is **only behind**, with no
+conflict, is now left alone when either is true:
+
+| The PR | Log reason |
+|---|---|
+| Its session is **full-stop**, set on it or the default for a session with no ticket ([merge modes](#merge-modes)) | `skipped:full-stop-behind-only` |
+| Its base branch doesn't require up-to-date branches, and the PR isn't set to merge | `skipped:up-to-date-not-required` |
+
+What doesn't change:
+
+- **A conflict is always acted on**, whatever the mode or the base: rebased, or handed to the
+  agent. When GitHub hasn't worked out whether there is one (`UNKNOWN`, common just after a
+  merge, and always on GitLab), Crow asks git with `git merge-tree`. If git can't say either
+  (it needs 2.38), the PR is updated as before and the log says `conflict-check inconclusive`.
+- **A failed `git fetch` is still a failure.** Crow leaves a PR alone only once git has said it
+  is behind. Otherwise the attempt runs, retries and can raise **Rebase Stuck**, as before.
+- **A PR set to merge is updated as before**: a full-send session's, or one with
+  `crow:merge`. A full-stop session's PR waits even with the label, which Crow takes off.
+- **An old PR still goes to [`/crow-modernize`](#old-prs-go-to-crow-modernize-crow1811)**,
+  full-stop or not: that check comes first. If the agent's answer still lacks the base's
+  commits, the new head is then left alone by the rules above.
+
+"Requires up-to-date branches" is GitHub's setting of that name, in a ruleset or in classic
+branch protection, read at most every 15 minutes per base branch. GitHub also reports `BEHIND`
+only when it is on. If Crow can't read it (classic protection is visible only to
+administrators, and GitLab isn't asked), PRs are updated as before, and the log says so. A read
+that failed is tried again after a minute.
+
+A PR left alone gets no chip and no notification. Crow looks at it again on the next poll
+after GitHub reports a conflict or its session's mode or label changes, and otherwise every 15
+minutes. A look that fails, such as on a network error, doesn't stop the next one. To update one yourself, press **Update branch** on GitHub.
+
 #### A wedged branch now says so
 
 `rebaseOntoBase` refuses to force-push a worktree that is ahead of, or diverged from,
@@ -283,8 +319,9 @@ refs the behind-check just fetched. When that is more than
   nothing waits on it: auto-rebase retries with backoff (reason `modernize-prompt-not-sent`)
   and, after five tries, raises **Rebase Stuck**.
 - **A new commit resumes auto-rebase.** Once the agent was asked, the branch's next head is
-  its answer, a MODERNIZE push or work pushed after REWORK, and auto-rebase updates it as
-  usual without asking again. When the branch is on its base, the hand-off is finished: if
+  its answer, a MODERNIZE push or work pushed after REWORK, and auto-rebase treats it as
+  usual without asking again (a PR that is only behind may be
+  [left alone](#prs-auto-rebase-leaves-alone-crow1972)). When the branch is on its base, the hand-off is finished: if
   the PR later goes longer than the limit without its base's commits again, Crow asks again.
   The record is also cleared when the PR merges or closes, or when you turn the check or
   **Rebase and resolve conflicts** off.
