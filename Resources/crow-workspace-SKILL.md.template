@@ -49,7 +49,7 @@ crow start-work --url "{ticket_url}" [--explore] [--unattended] [--runtime termi
 It prints `setup.sh`'s JSON and exits 1 on an error; read the JSON either way.
 
 - **`"status": "ok"`**: report the `session_id`, `worktree_path`, `branch` and
-  `runtime` (and any `retries`), then **stop**. Make no `gh`, `glab`, `git` or
+  `runtime` (and any `retries` and `warnings`), then **stop**. Make no `gh`, `glab`, `git` or
   other `crow` calls of your own: `start-work` already fetched the ticket and
   any PR, wrote the prompt and ran `setup.sh`.
 - **`"status": "error"` at `resolve_names`**: the ticket already has a
@@ -607,6 +607,11 @@ The script outputs JSON to stdout. On success:
 An SDK session reports `"runtime": "sdk"` and has no `terminal_id`: its agent
 runs in a runner, not a terminal. Follow it with `crow get-session` (its
 `agent_runner`), not `crow list-terminals`.
+
+`setup.sh` assigns the ticket and moves its board card while the agent starts.
+When either fails, or is still running 20 seconds after the launch, the result
+has a `"warnings"` array naming it and its log: tell the operator. The session
+itself is fine.
 
 On failure:
 ```json

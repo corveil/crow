@@ -27,10 +27,10 @@ enum StartWorkPRSearch {
         switch code.provider {
         case .github:
             // 1000 is all GitHub's search returns; `gh` pages up to it.
-            hits = await gh([
+            async let found = gh([
                 "pr", "list", "--repo", code.slug, "--search", search, "--state", "open",
                 "--json", "number,title,headRefName,url,isCrossRepository", "--limit", "1000",
-            ]).map(githubPRList)
+            ])
             if ticket.provider == .github {
                 closers = await gh([
                     "api", "graphql", "-f", "query=\(closersQuery)", "-f", "owner=\(ticket.namespace)",
@@ -41,6 +41,7 @@ enum StartWorkPRSearch {
             } else {
                 closers = .success([])
             }
+            hits = await found.map(githubPRList)
         case .gitlab:
             let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._"))
             let project = "projects/\(code.slug.addingPercentEncoding(withAllowedCharacters: unreserved) ?? code.slug)"

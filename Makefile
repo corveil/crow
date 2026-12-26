@@ -209,6 +209,9 @@ parity:
 	@echo "==> setup.sh one fetch per clone, one retry (crow#1934)..."
 	@bash skills/crow-workspace/setup_fetch_test.sh
 	@SETUP_SH="$(CURDIR)/Resources/crow-workspace-setup.sh.template" bash skills/crow-workspace/setup_fetch_test.sh
+	@echo "==> setup.sh assigns the ticket beside the agent's launch, and --fetch-only / --origin-fetched..."
+	@bash skills/crow-workspace/setup_housekeeping_test.sh
+	@SETUP_SH="$(CURDIR)/Resources/crow-workspace-setup.sh.template" bash skills/crow-workspace/setup_housekeeping_test.sh
 	@echo "==> setup.sh Grok Build 2.x ask-mode pin (CROW-1572)..."
 	@bash skills/crow-workspace/setup_grok_launch_test.sh
 	@echo "==> crow-cascade-epic wave planner / merge-gate watcher (CROW-1312)..."
