@@ -54,7 +54,7 @@ public struct PRAttributionRepository: Sendable {
                 closed += 1
             }
             reverts += (attribution.reverts ?? []).count { window.contains($0.detectedAt) }
-            fixes += (attribution.postMergeFixes ?? []).count { window.contains($0.detectedAt) }
+            if (attribution.regressionFixes ?? []).contains(where: { window.contains($0.detectedAt) }) { fixes += 1 }
         }
         let resolved = merged + closed
         return SessionReworkMetrics(
@@ -69,10 +69,10 @@ public struct PRAttributionRepository: Sendable {
 
 /// Per-session rework/merge-rate read values over a window (#694, ADR 0008
 /// follow-up 6). Category-A efficiency signal inputs — this type only
-/// carries the numbers; grading/weighting lives with the consumer. The v2
-/// combined score (follow-up 11, #699) consumes the same attribution records
-/// at whole-machine weekly grain via `CombinedScore.weeklyRework` in CrowCore
-/// (this per-session type is the drill-down counterpart). The churn hint
+/// carries the numbers, and nothing grades or weights them. The scorecard reads
+/// the same attribution records at whole-machine weekly grain via
+/// `WeeklyRework` in CrowCore (this per-session type is the drill-down
+/// counterpart). The churn hint
 /// (`SessionAnalytics.linesAdded/linesRemoved`) intentionally stays separate
 /// and informational-only.
 public struct SessionReworkMetrics: Equatable, Sendable {
@@ -87,7 +87,8 @@ public struct SessionReworkMetrics: Equatable, Sendable {
     public let mergeRate: Double?
     /// Reverts of the session's attributed commits detected inside the window.
     public let revertCount: Int
-    /// Post-merge fixes to the session's merged PRs detected inside the window.
+    /// The session's merged PRs that a landed commit named as a regression's
+    /// cause, detected inside the window.
     public let postMergeFixCount: Int
 
     public init(

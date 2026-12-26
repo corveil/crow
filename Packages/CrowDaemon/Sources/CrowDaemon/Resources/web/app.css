@@ -2198,8 +2198,7 @@ select.text-prompt-input { cursor: pointer; }
 .score-deduction-points { font-size: 12px; font-weight: 700; color: var(--red); font-variant-numeric: tabular-nums; }
 .score-deduction-hint { font-size: 11px; color: var(--text-muted); margin-top: 1px; line-height: 1.4; }
 
-.score-decomp { font-size: 12px; font-weight: 500; margin-top: 8px; font-variant-numeric: tabular-nums; }
-.score-decomp-sub { font-size: 11px; color: var(--text-muted); margin-top: 4px; font-variant-numeric: tabular-nums; }
+.score-outcomes { font-size: 12px; font-weight: 500; margin-top: 8px; font-variant-numeric: tabular-nums; }
 
 .score-insufficient { margin-top: 4px; }
 .score-insufficient-title { font-size: 20px; font-weight: 600; color: var(--text-secondary); }
@@ -2245,7 +2244,6 @@ select.text-prompt-input { cursor: pointer; }
 .score-prior-row { display: flex; align-items: center; gap: 10px; font-size: 12px; }
 .score-prior-week { color: var(--text-secondary); }
 .score-prior-shipped { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
-.score-prior-combined { color: var(--text-muted); font-variant-numeric: tabular-nums; min-width: 30px; text-align: right; }
 .score-prior-cost { color: var(--text-muted); font-variant-numeric: tabular-nums; min-width: 56px; text-align: right; }
 
 /* Manager usage (#767, CROW-983). Same row rhythm and chip vocabulary as the

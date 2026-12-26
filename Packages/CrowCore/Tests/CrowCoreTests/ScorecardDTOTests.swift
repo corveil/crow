@@ -85,26 +85,30 @@ private func snapshot(
     #expect(dto.telemetryEnabled)
 }
 
-@Test func dtoMirrorsCombinedScoreDecomposition() {
-    let snapshots = [snapshot(endedAt: date(2026, 7, 13), prompts: 10, cost: 3)]
-    let model = ScorecardModel.build(snapshots: snapshots, now: now, calendar: utc)
+// crow#1981: the combined score is gone from the API, and its parts are not.
+@Test func dtoCarriesTheReworkCountsAndNoCombinedScore() throws {
+    let merged = PRSessionAttribution(
+        prURL: "https://github.com/acme/app/pull/1", repoNameWithOwner: "acme/app", prNumber: 1,
+        sessionIDs: [UUID()], state: "MERGED", mergedAt: date(2026, 7, 14),
+        firstSeenAt: date(2026, 7, 13), updatedAt: date(2026, 7, 14),
+        regressionFixes: [RegressionFixRecord(fixCommitSHA: "abc1234", detectedAt: date(2026, 7, 15))])
+    let model = ScorecardModel.build(
+        snapshots: [snapshot(endedAt: date(2026, 7, 13), prompts: 10, cost: 3)],
+        attributions: [merged], now: now, calendar: utc)
     let dto = ScorecardDTO(model, telemetryEnabled: true, snapshotCount: 1)
 
-    guard case .scored(let factors) = model.currentWeek.combined else {
-        Issue.record("expected a scored combined result"); return
-    }
-    #expect(dto.currentWeek.combined.scored)
-    #expect(dto.currentWeek.combined.value == factors.value)
-    #expect(dto.currentWeek.combined.shippedCount == factors.shippedCount)
-    #expect(dto.currentWeek.combined.efficiencyMultiplier == factors.efficiencyMultiplier)
-    #expect(dto.currentWeek.combined.gradeScore == factors.gradeScore)
-    // No attributions ⇒ neutral hygiene, nil merge rate (never a fake 0/1).
-    #expect(dto.currentWeek.combined.hygieneFactor == 1.0)
-    #expect(dto.currentWeek.combined.mergeRate == nil)
+    #expect(dto.currentWeek.alignmentFactor == 1.0)
+    #expect(dto.currentWeek.mergedPRCount == 1)
+    #expect(dto.currentWeek.mergeRate == 1.0)
+    #expect(dto.currentWeek.revertCount == 0)
+    #expect(dto.currentWeek.postMergeFixCount == 1)
+
+    let json = String(decoding: try JSONEncoder().encode(dto), as: UTF8.self)
+    #expect(!json.localizedCaseInsensitiveContains("combined"))
 }
 
 @Test func dtoFlattensInsufficientData() {
-    // Below the minimum-sample floor ⇒ not graded, not scored.
+    // Below the minimum-sample floor ⇒ not graded.
     let snapshots = [snapshot(endedAt: date(2026, 7, 13), prompts: 2)]
     let model = ScorecardModel.build(snapshots: snapshots, now: now, calendar: utc)
     let dto = ScorecardDTO(model, telemetryEnabled: true, snapshotCount: 1)
@@ -112,8 +116,6 @@ private func snapshot(
     #expect(!dto.currentWeek.grade.graded)
     #expect(dto.currentWeek.grade.score == nil)
     #expect(dto.currentWeek.grade.promptCount == 2)
-    #expect(!dto.currentWeek.combined.scored)
-    #expect(dto.currentWeek.combined.promptCount == 2)
 }
 
 @Test func dtoCarriesBaselineWhenPriorWeeksExist() {
@@ -208,7 +210,7 @@ private func managerWeek(
     let with = ScorecardDTO(
         model, telemetryEnabled: true, snapshotCount: snapshots.count,
         // An implausibly expensive Manager week: if it leaked into the math at
-        // all, cost-per-shipped and the combined score would move.
+        // all, cost-per-shipped would move.
         managerUsage: [managerWeek(date(2026, 7, 13), prompts: 5000, cost: 999)])
 
     #expect(with.currentWeek == without.currentWeek)

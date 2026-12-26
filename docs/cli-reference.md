@@ -2891,6 +2891,14 @@ crow get-scorecard | jq '{telemetryEnabled, snapshotCount}'
 
 Takes no flags. The result object **is** the scorecard — grade, weekly rollups, baseline medians, per-session rows, and Manager usage weeks — not a wrapper around one. Grading runs daemon-side so the CLI, web, and desktop can never drift apart.
 
+Each week also counts what became of its PRs. None of it is graded or multiplied into a score:
+
+```bash
+crow get-scorecard | jq '.currentWeek | {sessionsShipped, mergedPRCount, mergeRate, revertCount, postMergeFixCount, alignmentFactor}'
+```
+
+`postMergeFixCount` is the PRs that a later commit on the default branch names as a cause (`Regression from #12`, `broken by #12`, `caused by #12`, `Fixes #12`). A fix that doesn't name the PR it repairs isn't counted. `mergeRate` is `null` when no PR merged or closed, and `alignmentFactor` when nothing shipped.
+
 With telemetry disabled the result is an empty shell; check `telemetryEnabled` and `snapshotCount` before reading grades. All timestamps are **epoch milliseconds**, not ISO 8601.
 
 The `attention` block (crow#1812) measures how often sessions needed you, per merged PR. It is computed from the sessions' attention records and their snapshots, so it is there with telemetry off too. Its keys are snake_case, unlike the rest of the scorecard. `weeks` runs oldest first: the last row is this week, so `jq '.attention.weeks[-1]'` reads it.

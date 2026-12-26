@@ -189,8 +189,8 @@ public final class AppState {
 
     /// Read-only mirror of the store's persisted PR→session attributions
     /// (#693/#694), keyed by PR URL — hydrated by SessionService on load and
-    /// resynced by IssueTracker after every attribution write. The v2
-    /// combined score (#699) computes its weekly rework/hygiene factor from
+    /// resynced by IssueTracker after every attribution write. The
+    /// scorecard counts its weekly merges, reverts and named fixes from
     /// this; the web client cannot read the store directly.
     public var prAttributions: [String: PRSessionAttribution] = [:]
 

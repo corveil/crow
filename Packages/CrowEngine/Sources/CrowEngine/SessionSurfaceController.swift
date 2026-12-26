@@ -44,8 +44,8 @@ final class SessionSurfaceController {
         // Mirror persisted analytics snapshots for the scorecard (#710) —
         // the web client can't read the store, so the scorecard computes from this.
         appState.analyticsSnapshots = data.analyticsSnapshots ?? [:]
-        // Same for PR attributions: the v2 combined score's hygiene factor
-        // (#699) reads this mirror; IssueTracker resyncs it after writes.
+        // Same for PR attributions: the scorecard's merged and rework counts
+        // read this mirror; IssueTracker resyncs it after writes.
         appState.prAttributions = data.prAttributions ?? [:]
         // And the Manager weekly usage rollups (#745, CROW-983).
         appState.managerUsageWeekly = data.managerUsageWeekly ?? [:]

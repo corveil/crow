@@ -1267,24 +1267,13 @@ final class BackendsTests: XCTestCase {
         XCTAssertTrue(endpoint.contains("per_page=100"))
     }
 
-    func testGitHubCodeBackendFetchPRChangedFilesParsesFilenames() async throws {
-        let fake = FakeShellRunner()
-        fake.responses = [.success(#"[{"filename":"Sources/App/Foo.swift"},{"filename":"README.md"},{"status":"no filename key"}]"#)]
-        let backend = GitHubCodeBackend(shellRunner: fake)
-        let files = try await backend.fetchPRChangedFiles(repoSlug: "a/b", prNumber: 7)
-        XCTAssertEqual(files, ["Sources/App/Foo.swift", "README.md"])
-        XCTAssertEqual(fake.calls[0].args.last, "/repos/a/b/pulls/7/files?per_page=100")
-    }
-
     func testNonGitHubBackendsInheritReworkFetchNoOps() async throws {
-        // GitLab inherits the protocol defaults — revert scan and file
-        // overlap degrade to no data, no calls.
+        // GitLab inherits the protocol default — the rework scan degrades to
+        // no data, no calls.
         let fake = FakeShellRunner()
         let backend = GitLabCodeBackend(shellRunner: fake, host: nil)
         let commits = try await backend.fetchRecentDefaultBranchCommits(repoSlug: "a/b", since: Date())
-        let files = try await backend.fetchPRChangedFiles(repoSlug: "a/b", prNumber: 1)
         XCTAssertTrue(commits.isEmpty)
-        XCTAssertTrue(files.isEmpty)
         XCTAssertTrue(fake.calls.isEmpty)
     }
 

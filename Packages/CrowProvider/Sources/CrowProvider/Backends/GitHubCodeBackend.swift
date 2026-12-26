@@ -343,21 +343,6 @@ public struct GitHubCodeBackend: CodeBackend {
         }
     }
 
-    // MARK: - fetchPRChangedFiles
-
-    /// File paths changed by a PR, for post-merge-fix overlap (#694).
-    /// Single page of 100 paths — the caller caps what it stores anyway,
-    /// and overlap detection only needs a representative set.
-    public func fetchPRChangedFiles(repoSlug: String, prNumber: Int) async throws -> [String] {
-        let endpoint = "/repos/\(repoSlug)/pulls/\(prNumber)/files?per_page=100"
-        let output = try await shellRunner.run(args: ["gh", "api", endpoint], env: [:], cwd: nil)
-        guard let data = output.data(using: .utf8),
-              let nodes = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            return []
-        }
-        return nodes.compactMap { $0["filename"] as? String }
-    }
-
     // MARK: - findRecentPRsForBranches
 
     public func findRecentPRsForBranches(_ candidates: [BranchCandidate]) async throws -> [BranchPRMatch] {

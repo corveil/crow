@@ -107,12 +107,12 @@ Deferred guardrails (explicit non-goals until their data exists): trivial-PR far
 | 3 | Persist a per-session compaction counter | Increment on `PostCompact` (completed compactions only — a failed/aborted compaction isn't graded waste) in the existing hook handler; persist with the session analytics snapshot from ticket 2, not on `PersistedHookState` (its documented contract is the color-driving UI subset and should stay that way). *Implemented (#704, completed in CROW-983):* the counter and the snapshot persist path landed with #704, but the increment was never called from the `hook-event` handler — `PostCompact` fell through to the state signal source's `default`, leaving the deduction inert on real data. CROW-983 wired it; see the Manager metering addendum below for the effect on existing grades. | v1 (depends on 2) |
 | 4 | Persist session wall-clock duration | Capture `SessionStart`/`SessionEnd` timestamps on the session model. | v1 |
 | 5 | PR→session attribution store | Persist `extractCrowSessionUUIDs` results; merged-PR-per-window counts per session (today the trailer parse is a discard-after-use auto-merge gate). | v2, 6 |
-| 6 | Rework / merge-rate metrics | Revert detection, merged-vs-closed PR rate, post-merge-fix tracking. *Implemented (#694):* all three attach to the #693 attribution records as optional fields and read out per session per window via `PRAttributionRepository.reworkMetrics` (`SessionReworkMetrics`: merged/closed counts, `mergeRate` — nil when no PRs resolved, revert + post-merge-fix counts). Reverts match git's `This reverts commit <sha>` line against stored branch/squash-merge SHAs, observed via attributed-PR commit fetches plus a throttled default-branch scan; a post-merge fix is another attributed PR, first seen after the merge, itself merged within 48h, touching ≥1 shared file, and not the revert (full heuristic documented on `PostMergeFixRecord`). Capture-only — grading/weighting stays with the v2 score (follow-up 11); the churn hint remains informational. | v2 |
+| 6 | Rework / merge-rate metrics | Revert detection, merged-vs-closed PR rate, post-merge-fix tracking. *Implemented (#694):* all three attach to the #693 attribution records as optional fields and read out per session per window via `PRAttributionRepository.reworkMetrics` (`SessionReworkMetrics`: merged/closed counts, `mergeRate` — nil when no PRs resolved, revert + post-merge-fix counts). Reverts match git's `This reverts commit <sha>` line against stored branch/squash-merge SHAs, observed via attributed-PR commit fetches plus a throttled default-branch scan; a post-merge fix is another attributed PR, first seen after the merge, itself merged within 48h, touching ≥1 shared file, and not the revert (full heuristic documented on `PostMergeFixRecord`). Capture-only — grading/weighting stays with the v2 score (follow-up 11); the churn hint remains informational. *The post-merge-fix rule was replaced in crow#1981; see its addendum.* | v2 |
 | 7 | Per-turn analytics reader | Model turns from `telemetry.db` raw rows instead of `promptCount` proxies; enables within-session context-trend detection. *Implemented (#695):* `TelemetryDatabase.turnAnalytics(for:)` (surfaced via `TelemetryService.turnAnalytics(for:)`) reconstructs one `TurnAnalytics` record per `user_prompt` event by segmenting stored token/cost delta rows on their timestamps; per-field sums across turns match the session aggregate. Empty when raw rows aged out of retention or telemetry is off — callers fall back to the `promptCount` average. `EfficiencyGrading.perTurnInputTrendSlope` exposes the rising-vs-flat signal (least-squares, nil below 3 turns); pure reader — the grade stays on the per-session average until a follow-up wires the trend in and picks its threshold. | — |
 | 8 | Alignment / KPI mapping | Extend `JiraTaskBackend` to read priority + epic/parent; org-goal tagging on sessions; alignment weight. Greenfield. | v2 |
 | 9 | GitLab throughput parity | Include GitLab in done-ticket counting. | — |
 | 10 | Cross-machine aggregation + team surface | Prerequisite for any leaderboard; out of scope here. | — |
-| 11 | Combined multiplicative score (v2) | `alignment-weighted throughput × efficiency multiplier`, per-user-per-week. *Implemented (#699):* see the follow-up 11 addendum below. | blocked on 5, 6, 8 — all landed |
+| 11 | Combined multiplicative score (v2) | `alignment-weighted throughput × efficiency multiplier`, per-user-per-week. *Implemented (#699), removed (crow#1981):* see both addenda below. | blocked on 5, 6, 8 — all landed |
 
 No prototype ships with this ADR: the smallest useful one requires persisting the compaction counter (a write-path model change, follow-up 3), which exceeds the read-only bar for a design PR.
 
@@ -126,6 +126,8 @@ The alignment capture shipped with these decisions:
 - **Read-only exposure**: `Session.alignmentWeight` (computed) and `SessionAnalyticsSnapshot.alignmentWeight`/`orgGoal` (persisted at session end, nil = neutral in pre-#696 snapshots). Nothing multiplies it into a live score — that remains follow-up 11.
 
 ### Follow-up 11 addendum (implemented in #699)
+
+> **Removed in crow#1981.** The combined score described here no longer exists. See the crow#1981 addendum below.
 
 The v2 combined score shipped with these decisions (`CombinedScore` in CrowCore):
 
@@ -171,6 +173,26 @@ The scorecard grades how efficiently a session ran. It never measured how often 
 - **No merges is not zero.** A week with no measured merges shows "no merges" with `null` rates. The baseline is the median of each rate over the prior four weeks that had merges, and it reports how many it had (`weeks_available`), the same rule that keeps data-less weeks out of the grade baseline.
 - **The record outlives the session.** `Session.attention` is optional, so an older store decodes. It is copied into `StoreData.attentionSnapshots` when the session completes or is archived, when a PR of its merges, and before it is deleted. That copy doesn't depend on telemetry, so the card works with telemetry off.
 - **Private self-comparison, unchanged.** The card names no one and ranks nothing: it is the operator's own trend on their own machine. Splitting by trial flag, terminal keystrokes, backfill and a cross-machine view are out of scope.
+
+### Combined score removed (crow#1981)
+
+The v2 combined score (follow-up 11) is gone from the Scorecard, `crow get-scorecard` and the `get-scorecard` RPC. A busy week read 0.00000000000002: hygiene was multiplied by 0.9 for every "post-merge fix", and one file path shared within 48 hours made a PR a fix.
+
+- **Making the penalty a share of merged PRs would not have saved it.** That stops volume alone from moving the score, but the share itself has to mean something, and no rule we tried finds fixes. Replaying about 590 merged PRs of this repo, looking at pairs where the second PR was opened after the first merged and landed within 48 hours:
+
+  | Rule for "B fixed A" | What it found |
+  |---|---|
+  | Share a file (the old rule) | Most PRs: 66 of 71 merged in the busiest week |
+  | Change lines A added | 50 of the same 71, mostly stacked feature work |
+  | Mention A's PR number | Mostly "follow-up to" and "builds on" |
+  | Change A's lines, with a title that starts with "Fix" | Close to right when it fires, but one PR since November has such a title |
+  | Say A caused a regression (no time limit) | Right each time, and rare: two PRs |
+
+  The broad rules measure how busy a repo is. The narrow ones measure how its PRs are worded. Neither is fit to multiply by, and with the honest rule the score is only shipped count × grade, both already on the page.
+- **The parts stay, unmultiplied.** Sessions shipped and the grade keep their cards. The shipped card adds a line with PRs merged, the merge rate when below 100%, reverts, PRs that needed a fix, and average alignment when it isn't neutral. In the API they are `alignmentFactor`, `mergedPRCount`, `mergeRate`, `revertCount` and `postMergeFixCount` on each week. `combined` and `medianCombinedScore` are gone.
+- **A post-merge fix is now one the author names.** A commit on the default branch has to blame the PR: `Regression from #12`, `broken by #12`, `caused by #12`, `Fixes #12`. It comes from the commit messages the revert scan already reads, so the per-merge file-list request is gone. Shared files are never looked at, so a changelog every PR touches can't make a fix. It undercounts, since a fix that doesn't name its cause isn't seen, and that is why it is only shown. A repo whose squash commits leave out the PR description undercounts more.
+- **Weeks already recorded are corrected too.** The old records are dropped when the store loads.
+- **What would bring a score back:** a fix signal that is recorded rather than guessed, such as the PR a bug ticket says it came from. It would need its own decision.
 
 ## Consequences
 
