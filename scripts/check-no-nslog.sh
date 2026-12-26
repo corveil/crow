@@ -25,10 +25,10 @@ cd "$ROOT"
 SINK="Packages/CrowCore/Sources/CrowCore/CrowLog.swift"
 
 # Match `NSLog(` with the paren so prose mentioning NSLog stays legal. The sink
-# itself is exempt (its doc comment explains what it replaced), as are tests and
-# vendored checkouts under .build.
-hits="$(grep -rn --include='*.swift' 'NSLog(' Packages Sources \
-        | grep -v '/\.build/' \
+# itself is exempt (its doc comment explains what it replaced), as are tests.
+# `git grep --untracked` reads new files too but skips what git ignores, so it
+# never walks the gigabytes under Packages/*/.build as `grep -r` did.
+hits="$(git grep -n --untracked -F 'NSLog(' -- 'Packages/*.swift' 'Sources/*.swift' \
         | grep -v '/Tests/' \
         | grep -v "^${SINK}:" || true)"
 

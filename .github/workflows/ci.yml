@@ -358,3 +358,8 @@ jobs:
 
       - name: write-release-notes unit tests
         run: bash scripts/write-release-notes_test.sh
+
+      # `make parity` skips suites that already passed; this checks that it skips
+      # only those. The suites themselves run in the jobs above, never skipped.
+      - name: parity runner unit tests
+        run: bash scripts/parity_test.sh

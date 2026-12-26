@@ -42,9 +42,13 @@ require() {
         fail=1
         return
     fi
-    local needle
+    # One read per file, matched in bash: a grep per phrase was over a thousand
+    # process launches, each of which an endpoint scanner on a Mac makes wait.
+    # No phrase holds a newline, so this matches what `grep -F` matched.
+    local needle content
+    content=$(<"$file")
     for needle in "$@"; do
-        if ! grep -Fq -- "$needle" "$file"; then
+        if [[ "$content" != *"$needle"* ]]; then
             echo "DRIFT: $file is missing required text: $needle" >&2
             fail=1
         fi
