@@ -487,7 +487,7 @@ The settings behind **Settings → Automation**, editable there or from the CLI 
 | `autoRespond.respondToChangesRequested`      | `true`  | Changes-requested reviews                                         |
 | `autoRespond.respondToFailedChecks`          | `false` | Failed CI checks                                                  |
 | `autoRespond.autoRebaseAndResolveConflicts`  | `false` | Behind or conflicted PRs (updated per `prUpdateStrategy`)        |
-| `autoRespond.autoReRequestReview`            | `true`  | Changes-requested PRs whose fix has landed (re-adds the reviewers) |
+| `autoRespond.autoReRequestReview`            | `true`  | Changes-requested PRs whose fix has landed (re-adds the reviewers), and full-send PRs held only on a stale approval (re-adds the approvers) |
 | `autoRespond.prUpdateStrategy`               | `"rebase"` | How auto-rebase and the conflict prompt update a PR: `"rebase"` (rebase + `--force-with-lease`; the prompt has the agent merge instead once the PR has a review) or `"merge"` (never rewrites history) |
 | `autoRespond.modernizeAfterDays`             | `7`     | PRs that have gone more than this many days without their base's newer commits go to `/crow-modernize` instead of being updated; `0` turns it off (0–365) |
 | `contextCompaction.autoCompact`              | `false` | Idle, large Claude Code sessions (types `/compact` before the prompt cache expires) |

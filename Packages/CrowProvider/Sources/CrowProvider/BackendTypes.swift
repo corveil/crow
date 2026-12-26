@@ -73,6 +73,10 @@ public struct PRRecord: Sendable {
     /// requires no review keeps an approval through later pushes. Empty when
     /// not fetched (the stale-PR query, GitLab).
     public let approvedCommitOids: [String]
+    /// Logins of the reviewers whose latest review is APPROVED, whichever
+    /// commit it was given on: who to ask again when none of them approved the
+    /// head (crow#1973). People only, no Apps. Empty when not fetched, like ``approvedCommitOids``.
+    public let approvedReviewerLogins: [String]
     /// Max `submittedAt` across CHANGES_REQUESTED reviews currently visible
     /// on the PR. Drives the stateless "needs refine" rule in `IssueTracker`
     /// (CROW-508): compared against `lastSubstantiveCommitAt` to decide
@@ -240,6 +244,7 @@ public struct PRRecord: Sendable {
         failedCheckNames: [String] = [],
         latestReviewStates: [String] = [],
         approvedCommitOids: [String] = [],
+        approvedReviewerLogins: [String] = [],
         lastChangesRequestedAt: Date? = nil,
         lastSubstantiveCommitAt: Date? = nil,
         changesRequestedReviewerLogins: [String] = [],
@@ -277,6 +282,7 @@ public struct PRRecord: Sendable {
         self.failedCheckNames = failedCheckNames
         self.latestReviewStates = latestReviewStates
         self.approvedCommitOids = approvedCommitOids
+        self.approvedReviewerLogins = approvedReviewerLogins
         self.lastChangesRequestedAt = lastChangesRequestedAt
         self.lastSubstantiveCommitAt = lastSubstantiveCommitAt
         self.changesRequestedReviewerLogins = changesRequestedReviewerLogins

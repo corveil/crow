@@ -86,7 +86,7 @@ final class ManualMergeBackendTests: XCTestCase {
 
     func testTheViewerQueryReadsTheCommitEachReviewWasGivenOn() {
         XCTAssertTrue(GitHubCodeBackend.monitoredViewerPRsQuery.contains(
-            "latestReviews(first: 20) { nodes { author { login } state submittedAt commit { oid } } }"))
+            "latestReviews(first: 20) { nodes { author { __typename login } state submittedAt commit { oid } } }"))
         let node: [String: Any] = [
             "number": 1, "url": "https://github.com/a/b/pull/1", "state": "OPEN", "headRefOid": "def5678",
             "repository": ["nameWithOwner": "a/b"],
@@ -94,9 +94,14 @@ final class ManualMergeBackendTests: XCTestCase {
                 ["author": ["login": "ada"], "state": "APPROVED", "commit": ["oid": "abc1234"]],
                 ["author": ["login": "bob"], "state": "APPROVED", "commit": ["oid": "def5678"]],
                 ["author": ["login": "cy"], "state": "COMMENTED", "commit": ["oid": "0000000"]],
+                ["author": ["__typename": "Bot", "login": "approver-app"], "state": "APPROVED",
+                 "commit": ["oid": "abc1234"]],
             ]],
         ]
-        XCTAssertEqual(GitHubCodeBackend.parsePRNode(node)?.approvedCommitOids, ["abc1234", "def5678"])
+        let record = GitHubCodeBackend.parsePRNode(node)
+        XCTAssertEqual(record?.approvedCommitOids, ["abc1234", "def5678", "abc1234"])
+        // Who to ask again when the approval goes stale: people, not Apps (crow#1973).
+        XCTAssertEqual(record?.approvedReviewerLogins, ["ada", "bob"])
     }
 
     func testHeadMatchesFullOrAbbreviatedPrefixOnly() {

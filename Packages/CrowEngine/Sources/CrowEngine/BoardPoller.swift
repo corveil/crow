@@ -299,6 +299,8 @@ final class BoardPoller {
             // Same "empty means not fetched" rule (crow#1817): only the
             // viewer-PR query reads which commit each approval was for.
             approvedCommitOids: winner.approvedCommitOids.isEmpty ? loser.approvedCommitOids : winner.approvedCommitOids,
+            approvedReviewerLogins: winner.approvedReviewerLogins.isEmpty
+                ? loser.approvedReviewerLogins : winner.approvedReviewerLogins,
             lastChangesRequestedAt: winner.lastChangesRequestedAt ?? loser.lastChangesRequestedAt,
             lastSubstantiveCommitAt: winner.lastSubstantiveCommitAt ?? loser.lastSubstantiveCommitAt,
             // Same rule as `latestReviewStates` above, for the same reason:
@@ -676,6 +678,7 @@ final class BoardPoller {
             failedCheckNames: pr.failedCheckNames,
             latestReviewStates: pr.latestReviewStates,
             approvedCommitOids: pr.approvedCommitOids,
+            approvedReviewerLogins: pr.approvedReviewerLogins,
             lastChangesRequestedAt: pr.lastChangesRequestedAt,
             lastSubstantiveCommitAt: pr.lastSubstantiveCommitAt,
             changesRequestedReviewerLogins: pr.changesRequestedReviewerLogins,
@@ -725,6 +728,7 @@ final class BoardPoller {
             failedCheckNames: pr.failedCheckNames,
             latestReviewStates: pr.latestReviewStates,
             approvedCommitOids: pr.approvedCommitOids,
+            approvedReviewerLogins: pr.approvedReviewerLogins,
             lastChangesRequestedAt: pr.lastChangesRequestedAt,
             lastSubstantiveCommitAt: pr.lastSubstantiveCommitAt,
             // These three were dropped here until CROW-945, contradicting the

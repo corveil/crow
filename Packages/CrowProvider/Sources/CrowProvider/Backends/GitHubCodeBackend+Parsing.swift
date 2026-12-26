@@ -155,7 +155,7 @@ extension GitHubCodeBackend {
                 }
               }
             }
-            latestReviews(first: 20) { nodes { author { login } state submittedAt commit { oid } } }
+            latestReviews(first: 20) { nodes { author { __typename login } state submittedAt commit { oid } } }
             reviewRequests(first: 20) {
               totalCount
               nodes { requestedReviewer { __typename ... on User { login } } }
@@ -519,6 +519,20 @@ extension GitHubCodeBackend {
             .filter { !$0.isEmpty }
     }
 
+    /// The people behind the APPROVED nodes of a `latestReviews` connection,
+    /// deduped in order (crow#1973). An App's approval (`Bot`) is left out:
+    /// its login isn't a user's, and one login `gh` can't resolve would fail
+    /// the request for everybody else.
+    static func approvedReviewerLogins(_ latestReviewNodes: [[String: Any]]) -> [String] {
+        var seen: Set<String> = []
+        return latestReviewNodes
+            .filter { ($0["state"] as? String) == "APPROVED" }
+            .compactMap { $0["author"] as? [String: Any] }
+            .filter { ($0["__typename"] as? String) != "Bot" }
+            .compactMap { $0["login"] as? String }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
     /// `effectiveChecksState` straight from a `statusCheckRollup` object, for
     /// a reader that needs only the state. `""` when there's no rollup.
     static func effectiveChecksState(rollup: [String: Any]?) -> String {
@@ -764,6 +778,7 @@ extension GitHubCodeBackend {
             failedCheckNames: failedCheckNames,
             latestReviewStates: reviewStates,
             approvedCommitOids: Self.approvedCommitOids(latestReviewNodes),
+            approvedReviewerLogins: Self.approvedReviewerLogins(latestReviewNodes),
             lastChangesRequestedAt: lastChangesRequestedAt,
             lastSubstantiveCommitAt: lastSubstantiveCommitAt,
             changesRequestedReviewerLogins: changesRequestedReviewerLogins,
