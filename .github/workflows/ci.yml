@@ -179,6 +179,12 @@ jobs:
           bash skills/crow-workspace/setup_housekeeping_test.sh
           SETUP_SH="$PWD/Resources/crow-workspace-setup.sh.template" bash skills/crow-workspace/setup_housekeeping_test.sh
 
+      - name: setup.sh Grok Build 2.x ask-mode pin (CROW-1572)
+        run: bash skills/crow-workspace/setup_grok_launch_test.sh
+
+      - name: "my-follow-ups page: collect / build / readback / state (#1711)"
+        run: bash skills/my-follow-ups/intake_test.sh
+
       - name: crow-cascade-epic wave planner / merge-gate watcher (CROW-1312)
         run: bash skills/crow-cascade-epic/cascade_test.sh
 
@@ -362,3 +368,8 @@ jobs:
 
       - name: write-release-notes unit tests
         run: bash scripts/write-release-notes_test.sh
+
+      # `make parity` skips suites that already passed; this checks that it skips
+      # only those. The suites themselves run in the jobs above, never skipped.
+      - name: parity runner unit tests
+        run: bash scripts/parity_test.sh

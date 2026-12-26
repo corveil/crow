@@ -74,6 +74,18 @@ make test     # or: swift test --package-path Packages/<name>
 
 Tests use the [Swift Testing](https://developer.apple.com/documentation/testing/) framework (`@Test` macros). Test files live under `Packages/*/Tests/`. Tests must never touch live data — see [ADR 0012](adr/0012-tests-never-touch-live-data.md).
 
+### The parity gates
+
+```bash
+make parity                       # the gates whose files changed
+scripts/parity.sh --fresh         # all of them
+scripts/parity.sh queue diagnose  # only gates matching a word
+```
+
+`make parity` runs the source-level drift checks and the bundled skills' shell suites. A gate that already passed on exactly the same files is skipped, for a week, in every worktree of the clone; the passes are empty files in the clone's `.git/crow-parity/`. The skill suites launch tens of thousands of short processes, and on a Mac with an endpoint scanner each launch waits, so a full run takes from 3 to over 10 minutes. CI runs every suite on every PR and never skips.
+
+To add a gate, add a line to the list in `scripts/parity.sh` with every file it reads (and a step to `ci.yml`). The gate runs in a folder that holds only those files, so one you leave out fails the gate. The exception is a file the suite reads only `if [[ -f … ]]`: leaving that out skips the check, so list it too.
+
 ## Regenerating the CLI reference
 
 [`cli.md`](cli.md) is generated from the commands themselves. After changing anything in `Packages/CrowCLI/Sources/CrowCLILib/Commands/`, run:

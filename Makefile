@@ -186,68 +186,12 @@ coverage:
 	done
 	@bash scripts/coverage-summary.sh
 
-# Source-level drift gates. Cheap, no build required, and both also run in CI —
-# see the `parity` job in .github/workflows/ci.yml.
+# Source-level drift gates; no build required. The list is in scripts/parity.sh,
+# which skips a gate whose files already passed and runs the rest side by side
+# (`scripts/parity.sh --help`). CI runs the same suites from the `parity` and
+# `shellcheck` jobs in .github/workflows/ci.yml, and never skips.
 parity:
-	@echo "==> Checking notification-event catalogs (CROW-768)..."
-	@./scripts/check-notification-events.sh
-	@echo "==> Checking CLI/RPC control-plane parity (CROW-807)..."
-	@./scripts/check-cli-parity.sh
-	@echo "==> Checking for banned NSLog (CROW-874)..."
-	@./scripts/check-no-nslog.sh
-	@echo "==> Checking bundled skill text and template twins (#683 / CROW-1429)..."
-	@bash scripts/check-workspace-custom-instructions.sh
-	@echo "==> setup.sh set-ticket / worktree launch gate (CROW-1166 / CROW-1218)..."
-	@bash skills/crow-workspace/setup_session_test.sh
-	@echo "==> setup.sh recovers a new-session whose reply was lost (crow#1935)..."
-	@bash skills/crow-workspace/setup_lost_reply_test.sh
-	@SETUP_SH="$(CURDIR)/Resources/crow-workspace-setup.sh.template" bash skills/crow-workspace/setup_lost_reply_test.sh
-	@echo "==> setup.sh runtime choice / SDK launch via start-agent (#1622)..."
-	@bash skills/crow-workspace/setup_runtime_test.sh
-	@echo "==> setup.sh worktree-path placement (CROW-1396)..."
-	@bash skills/crow-workspace/setup_worktree_path_test.sh
-	@echo "==> setup.sh one fetch per clone, one retry (crow#1934)..."
-	@bash skills/crow-workspace/setup_fetch_test.sh
-	@SETUP_SH="$(CURDIR)/Resources/crow-workspace-setup.sh.template" bash skills/crow-workspace/setup_fetch_test.sh
-	@echo "==> setup.sh assigns the ticket beside the agent's launch, and --fetch-only / --origin-fetched..."
-	@bash skills/crow-workspace/setup_housekeeping_test.sh
-	@SETUP_SH="$(CURDIR)/Resources/crow-workspace-setup.sh.template" bash skills/crow-workspace/setup_housekeeping_test.sh
-	@echo "==> setup.sh Grok Build 2.x ask-mode pin (CROW-1572)..."
-	@bash skills/crow-workspace/setup_grok_launch_test.sh
-	@echo "==> crow-cascade-epic wave planner / merge-gate watcher (CROW-1312)..."
-	@bash skills/crow-cascade-epic/cascade_test.sh
-	@echo "==> crow-triage page build / decisions readback (CROW-1325)..."
-	@bash skills/crow-triage/triage_test.sh
-	@echo "==> crow-ci-queue holder / update-before-label / watcher (CROW-1365)..."
-	@bash skills/crow-ci-queue/queue_test.sh
-	@echo "==> crow-backlog-brief scope / compose / card format / publish guards (CROW-1367)..."
-	@bash skills/crow-backlog-brief/brief_test.sh
-	@echo "==> crow-release-review scope / ids / build / readback / extract (CROW-1371)..."
-	@bash skills/crow-release-review/release_test.sh
-	@echo "==> crow-control-room page build from the page registry (CROW-1712)..."
-	@bash skills/crow-control-room/control_room_test.sh
-	@echo "==> crow-diagnose source / dupes / ticket-standard check / filing (CROW-1415)..."
-	@bash skills/crow-diagnose/diagnose_test.sh
-	@echo "==> crow-release-test scope / check-cases / build / tally (CROW-1724)..."
-	@bash skills/crow-release-test/release_test_test.sh
-	@echo "==> my-follow-ups page: collect / build / readback / state (#1711)..."
-	@bash skills/my-follow-ups/intake_test.sh
-	@echo "==> crow-record-decisions plan: what reaches Corveil, idempotency, skips (#1713)..."
-	@bash skills/crow-record-decisions/record_test.sh
-	@echo "==> skill-eval fakes drive setup.sh and diagnose.sh offline (#1822)..."
-	@bash evals/_fakes/fakes_test.sh
-	@echo "==> macos-sign-notarize helpers (CROW-1150)..."
-	@./scripts/macos-sign-notarize_test.sh
-	@echo "==> desktop sidecar helpers (CROW-1189)..."
-	@./scripts/prepare-desktop-sidecar_test.sh
-	@echo "==> package-release helpers (CROW-1192)..."
-	@./scripts/package-release_test.sh
-	@if command -v node >/dev/null 2>&1; then \
-		echo "==> build-agent-runtime licence / Mach-O checks (crow#1615)..."; \
-		./scripts/build-agent-runtime_test.sh; \
-	else \
-		echo "==> Skipping build-agent-runtime checks (node not found)"; \
-	fi
+	@bash scripts/parity.sh
 
 # Regenerate the CLI reference from the commands themselves (CROW-808). Run
 # after adding or changing a subcommand — a stale docs/cli.md fails CrowCLI's
