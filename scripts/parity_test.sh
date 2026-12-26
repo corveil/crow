@@ -101,5 +101,14 @@ GATES
 run "$R"; run "$R"; check "content edited while a gate ran isn't credited with its pass" "E 0" "$ran $rc"
 run "$R"; check "and is once the gate has run on it" " 0" "$ran $rc"
 
+# A gate may be skipped here only because CI always runs it, so every gate's
+# script must be a step in ci.yml (a comment naming it doesn't count).
+CI_YML="$SCRIPT_DIR/../.github/workflows/ci.yml"
+missing=$(unset PARITY_GATES_FILE; bash "$SCRIPT_DIR/parity.sh" --list \
+  | sed -n 's/^    .*bash \([^ ]*\.sh\)$/\1/p' | sort -u | while read -r s; do
+    grep -v '^ *#' "$CI_YML" | grep -E "bash $s( |\$)" >/dev/null || echo "$s"
+  done)
+check "every gate also runs in CI" "" "$missing"
+
 echo "parity_test: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

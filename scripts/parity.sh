@@ -66,7 +66,7 @@ setup.sh worktree-path placement (CROW-1396)|skills/crow-workspace|bash skills/c
 macos-sign-notarize helpers (CROW-1150)|scripts/macos-sign-notarize.sh scripts/macos-sign-notarize_test.sh Crow.entitlements|bash scripts/macos-sign-notarize_test.sh
 desktop sidecar helpers (CROW-1189)|scripts/prepare-desktop-sidecar.sh scripts/prepare-desktop-sidecar_test.sh|bash scripts/prepare-desktop-sidecar_test.sh
 package-release helpers (CROW-1192)|scripts/package-release.sh scripts/package-release_test.sh scripts/macos-sign-notarize.sh|bash scripts/package-release_test.sh
-this runner skips only what it should|scripts/parity.sh scripts/parity_test.sh|bash scripts/parity_test.sh
+this runner skips only what it should|scripts/parity.sh scripts/parity_test.sh .github/workflows/ci.yml|bash scripts/parity_test.sh
 bundled skill text and template twins (#683 / CROW-1429)|skills commands settings.json Resources .claude-plugin docs/my-follow-ups.md docs/decision-pages.md docs/ticket-standard.md scripts/check-workspace-custom-instructions.sh Packages/CrowCore/Sources/CrowCore/Models/CIGateConvention.swift Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/session-catch-up.js Packages/CrowEngine/Sources/CrowEngine/AutoRespondCoordinator.swift Packages/CrowEngine/Sources/CrowEngine/Scaffolder.swift|bash scripts/check-workspace-custom-instructions.sh
 build-agent-runtime licence / Mach-O checks (crow#1615)|-|bash scripts/build-agent-runtime_test.sh
 banned NSLog (CROW-874)|-|bash scripts/check-no-nslog.sh

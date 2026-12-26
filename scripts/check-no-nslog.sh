@@ -28,7 +28,15 @@ SINK="Packages/CrowCore/Sources/CrowCore/CrowLog.swift"
 # itself is exempt (its doc comment explains what it replaced), as are tests.
 # `git grep --untracked` reads new files too but skips what git ignores, so it
 # never walks the gigabytes under Packages/*/.build as `grep -r` did.
-hits="$(git grep -n --untracked -F 'NSLog(' -- 'Packages/*.swift' 'Sources/*.swift' \
+# It exits 1 for "no match"; anything higher means it couldn't search (not a
+# repository, dubious ownership), which must fail here, not read as "none found".
+rc=0
+all="$(git grep -n --untracked -F 'NSLog(' -- 'Packages/*.swift' 'Sources/*.swift')" || rc=$?
+if [ "$rc" -gt 1 ]; then
+  echo "ERROR: git grep failed (exit $rc), so NSLog() calls were not checked." >&2
+  exit 1
+fi
+hits="$(printf '%s\n' "$all" \
         | grep -v '/Tests/' \
         | grep -v "^${SINK}:" || true)"
 
