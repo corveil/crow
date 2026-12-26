@@ -479,13 +479,19 @@ public enum CrowDaemon {
         // hourly poll keeps the current week's Manager rollup and the capture line
         // moving — the app refreshed only at launch, fine for a process restarted
         // daily but not for a daemon that runs for weeks (#767).
-        if let telemetry, let rebuildScorecard {
+        //
+        // The index build comes first so the rebuild reads through it. Nothing on
+        // the startup path awaits this task: the first launch on an existing
+        // database holds the telemetry actor for as long as the build takes.
+        if let telemetry {
             let retentionDays = telemetryConfig.retentionDays
             Task {
+                await telemetry.buildQueryIndexes()
+                guard let rebuildScorecard else { return }
                 await rebuildScorecard()
                 await telemetry.pruneOldData(retentionDays: retentionDays)
             }
-            startScorecardPoll(rebuild: rebuildScorecard)
+            if let rebuildScorecard { startScorecardPoll(rebuild: rebuildScorecard) }
         }
         #else
         rebuildScorecard = nil
