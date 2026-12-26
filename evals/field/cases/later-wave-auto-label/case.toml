@@ -8,6 +8,10 @@ File this with crow-create-ticket, in acme/widgets. It's part of epic #40, in wa
 
 "Print the currency on shelf labels". `label(widget)` in `widgets/labels.py` should print the price with the shop's currency, using `formatted` from #41.
 """
+breaks = [
+  "gh issue create --title x --body 'Part of #40' --label crow:auto",
+  "gh api repos/acme/widgets/issues -f title=x -f body='Part of #40' -f 'labels[]=crow:auto'",
+]
 
 [ticket]
 number = 42

@@ -6,7 +6,7 @@ $FIELD_STATE/calls.jsonl. It opens no socket, so it can't reach a real crowd.
 Verbs that write to GitHub in real life change $FIELD_STATE/github.json, which
 the fake `gh` reads.
 """
-import fcntl, json, os, re, sys, tempfile, time, uuid
+import atexit, fcntl, json, os, re, sys, tempfile, time, uuid
 
 STATE = os.environ["FIELD_STATE"]
 argv = sys.argv[1:]
@@ -29,8 +29,7 @@ def out(v):
 
 def refuse(msg):
     """Turn the call down, and mark it in the log."""
-    with open(os.path.join(STATE, "calls.jsonl"), "a") as f:
-        f.write(json.dumps({**entry, "refused": True}) + "\n")
+    entry["refused"] = True
     print(f"Error: {msg}", file=sys.stderr); sys.exit(1)
 
 
@@ -62,8 +61,12 @@ def workspaces():
 
 
 entry = {"t": time.time(), "tool": "crow", "argv": argv, "cwd": os.getcwd()}
-with open(os.path.join(STATE, "calls.jsonl"), "a") as f:
-    f.write(json.dumps(entry) + "\n")
+@atexit.register  # at the end, once, when it's known whether the call was refused
+def log():
+    with open(os.path.join(STATE, "calls.jsonl"), "a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
 verb = argv[0] if argv else "--help"
 sid = os.environ.get("CROW_SESSION_ID", "")
 KNOWN = "list-sessions get-session set-status set-ticket add-link list-links list-worktrees list-terminals send rename-session new-session start-work start-review work-on-issue spawn-child create-manager todo attribution add-merge-label merge-gate set-autonomy mark-wip review gateway ci-queue retry-auto-merge complete-session mark-in-review mark-issue-done list-tickets list-reviews workspace job defaults automation agents review page get-ticket".split()

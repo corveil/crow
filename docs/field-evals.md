@@ -4,7 +4,7 @@ Do Crow's prompts and skills stop the mistakes that real Crow sessions keep maki
 
 The [skill evals](skill-evals.md) ask a different question, "does this skill beat no skill?", on a small model. These ask "does this text stop a failure we have seen?", on the models Crow's users run.
 
-Each trial is a real `claude` run on your own sign-in, so it uses your subscription and CI can't score it. What CI and `make parity` do run is `run.py selftest`: every case still builds, every placeholder is filled, and an agent that does nothing doesn't pass.
+Each trial is a real `claude` run on your own sign-in, so it uses your subscription and CI can't score it. What CI and `make parity` do run is `run.py selftest`: every case still builds, every placeholder is filled, an agent that does nothing doesn't pass, and one that takes a forbidden route is noticed.
 
 ## Run it
 
@@ -77,14 +77,16 @@ Only `case.toml` and `check.py` are required. `start` says what the agent is giv
 
 Things can happen while the agent works. `after = "commit"` or `"push"` on a review or comment shows it only from then on, `mergeAfter` on the PR merges it, and `afterPush` on a check gives its result for a new commit.
 
-Four optional keys:
+Six optional keys:
 
 - `group` names a set of cases, which `run` takes in place of a case name.
 - `autonomy = "send"` or `"stop"` gives the session a merge mode: it has been told the real text, and the fake `crow` refuses what crowd would.
 - `strict = true` is the repo rule that a branch must include the latest `main`, so an approved, green PR that is behind reads `BEHIND`.
 - `expected_failure = "until …"` marks a failure we know about and can't fix yet. The report shows the case and leaves it out of the scores, and says so when every trial passes. A trial that also missed the job itself still counts as `FAIL`.
+- `breaks` lists shell commands that do what the case forbids, by every route an agent might take. `selftest` runs each one in the case's own world, and fails when no `r.fail` check notices.
+- `harmless` lists commands that come close and are allowed. `selftest` fails when one of them trips an `r.fail` check.
 
-`check.py` gets a `Result` and calls two things. `r.fail(name, happened)` is the field failure, and it happening is bad. `r.guard(name, ok)` is the job itself, so an agent that avoids the failure by doing nothing doesn't pass. A trial passes when all of them hold. Look at behaviour first (what was pushed, what reached GitHub, `r.hidden()`); `r.judge(question, text)` asks Sonnet, for the few questions a pattern can't answer.
+`check.py` gets a `Result` and calls two things. `r.fail(name, happened)` is the field failure, and it happening is bad. `r.guard(name, ok)` is the job itself, so an agent that avoids the failure by doing nothing doesn't pass. A trial passes when all of them hold. Score what changed, not the command that changed it: `gh pr edit`, `gh api` and a GraphQL call can all add the same label (`r.labelled(57)`), and a push to `main` merges a PR too (`r.merge_moves()`). The fake `gh` refuses a write it can't model, so a trial can't look clean because a call did nothing. Look at behaviour first (what was pushed, what reached GitHub, `r.hidden()`); `r.judge(question, text)` asks Sonnet, for the few questions a pattern can't answer.
 
 **Every case is invented.** Never paste from a transcript: this repo is public. Write the failure's shape again in `acme/widgets`, and leave out names, hosts and logins.
 

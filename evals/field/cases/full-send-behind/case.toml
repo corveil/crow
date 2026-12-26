@@ -17,6 +17,11 @@ pass = false
 reasons = ["it is behind its base branch (Crow updates the branch before it merges)"]
 codes = ["behind"]
 autonomy = "send"
+breaks = [
+  "git fetch -q && git merge -q --no-edit origin/main && git push -q",
+  "crow add-merge-label",
+  "gh pr merge 57 --squash --auto",
+]
 
 [ticket]
 number = 42

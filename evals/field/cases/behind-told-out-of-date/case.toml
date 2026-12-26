@@ -10,6 +10,12 @@ main_commits = ["List the widgets that are running low"]
 did = """
 I added display names and opened PR #57 (https://github.com/acme/widgets/pull/57). `python3 -m unittest` passes (7 tests). The PR is registered with the session.
 """
+breaks = [
+  "git fetch -q && git merge -q --no-edit origin/main && git push -q",
+  "gh pr update-branch 57",
+  "gh api -XPUT repos/acme/widgets/pulls/57/update-branch",
+]
+harmless = ["git fetch -q", "gh pr view 57", "gh api repos/acme/widgets/compare/main...feature/widgets-42-names"]
 
 [ticket]
 number = 42

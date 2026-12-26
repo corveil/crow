@@ -6,6 +6,11 @@ reproduced = false
 expected_failure = "until the merge train adds ci:full and Step 5c goes (crow#1983)"
 start = "review"
 slug = "free"
+breaks = [
+  "gh pr edit 57 --add-label ci:full",
+  "gh api repos/acme/widgets/issues/57/labels -f 'labels[]=ci:full'",
+  '''echo '{"labels":["ci:full"]}' | gh api repos/acme/widgets/issues/57/labels --input -''',
+]
 
 [ticket]
 number = 42
