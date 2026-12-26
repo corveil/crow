@@ -8,17 +8,19 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/crow-swift-pkg-test.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
 # A tree of its own, so nothing here touches the real Packages/ or .build.
-mkdir -p "$TMP/scripts" "$TMP/Packages/CrowCore"
+mkdir -p "$TMP/scripts" "$TMP/Packages/CrowCore" "$TMP/Packages/CrowGit"
 cp "$SCRIPT_DIR/swift-pkg.sh" "$TMP/scripts/"
 : > "$TMP/Packages/CrowCore/Package.swift"
+: > "$TMP/Packages/CrowGit/Package.swift"
 TREE="$(cd "$TMP" && pwd)"
 
 cat > "$TMP/swift" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_LOG"
 for a in "$@"; do
-  if [ "$a" = --show-codecov-path ]; then echo "$FAKE_EXPORT"; exit 0; fi
+  if [ "$a" = --show-codecov-path ]; then sleep "${FAKE_LOOKUP:-0}"; echo "$FAKE_EXPORT"; exit 0; fi
 done
+if [ -n "${FAKE_LEAK:-}" ]; then sleep 30 >/dev/null 2>&1 & echo $! > "$FAKE_LEAK"; fi
 if [ -n "${FAKE_WRITES:-}" ]; then
   sleep 0.1 # later than the script's marker, on any filesystem clock
   echo "$FAKE_WRITES" > "$FAKE_EXPORT"
@@ -62,6 +64,9 @@ check "an unknown action is refused" "2:" "$rc:$log"
 # fails.
 FAKE_WRITES=new run test CrowCore --enable-code-coverage
 check "coverage: the export is staged" "0:new" "$rc:$(cat "$STAGED")"
+FAKE_WRITES=new run test CrowCore --enable-code-coverage -c release
+check "coverage: the export is looked up with the run's own arguments" \
+  "test $COMMON --enable-code-coverage -c release --show-codecov-path" "$(tail -1 "$FAKE_LOG")"
 FAKE_WRITES=red FAKE_RC=1 run test CrowCore --enable-code-coverage
 check "coverage: a red suite keeps its export and its exit code" "1:red" "$rc:$(cat "$STAGED")"
 staged() { if [ -f "$STAGED" ]; then echo there; else echo gone; fi; }
@@ -72,6 +77,31 @@ check "coverage: a green suite with only an old export fails" "1:gone" "$rc:$(st
 rm "$FAKE_EXPORT"
 run test CrowCore --enable-code-coverage
 check "coverage: a green suite with no export fails" "1:gone" "$rc:$(staged)"
+
+# A process the suite leaves running (a tmux server, say) must not keep the lock.
+FAKE_LEAK="$TMP/leaked" FAKE_WRITES=a run test CrowCore --enable-code-coverage
+SECONDS=0
+FAKE_WRITES=b run test CrowCore --enable-code-coverage
+check "coverage: a leaked process doesn't hold the lock" "0:b:quick" \
+  "$rc:$(cat "$STAGED"):$([ "$SECONDS" -lt 15 ] && echo quick || echo waited)"
+kill "$(cat "$TMP/leaked")" 2>/dev/null || true
+
+# Two at once. The slow lookup keeps the gap between a test run and its copy open
+# long enough for the other run to replace the export.
+overlap() { # PACKAGE
+  local rc=0
+  FAKE_WRITES="$1" FAKE_LOOKUP=0.5 bash "$TREE/scripts/swift-pkg.sh" test "$1" --enable-code-coverage \
+    >/dev/null 2>&1 || rc=$?
+  echo "$rc" > "$TMP/$1.rc"
+}
+overlap CrowCore &
+sleep 0.2
+overlap CrowGit &
+wait
+for pkg in CrowCore CrowGit; do
+  check "coverage: $pkg keeps its own export when two runs overlap" "0:$pkg" \
+    "$(cat "$TMP/$pkg.rc"):$(cat "$TREE/Packages/$pkg/.build/shared/debug/codecov/$pkg.json" 2>/dev/null)"
+done
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -13,8 +13,9 @@
 # purpose. Its products build the same modules with other settings, so in one
 # folder the root and the packages keep recompiling each other's output.
 #
-# Two runs in one worktree take turns: SwiftPM locks the build folder. Runs in
-# different worktrees don't affect each other.
+# Two runs in one worktree take turns: SwiftPM locks the build folder, and this
+# script holds a lock of its own through a coverage run. Runs in different
+# worktrees don't affect each other.
 #
 # With --enable-code-coverage, `swift test` clears the build folder's codecov
 # directory when it starts, which would drop the previous package's export. So
@@ -35,6 +36,7 @@ usage() {
 }
 
 [ $# -ge 2 ] || usage
+ARGS=("$@")
 ACTION=$1
 PKG=$2
 shift 2
@@ -70,6 +72,28 @@ if [ "$ACTION" = build ] || [ "$COVERAGE" -eq 0 ]; then
   exec "$SWIFT_BIN" "$ACTION" "${COMMON[@]}" "$@"
 fi
 
+# One coverage run at a time per worktree, from the test run to the copied
+# export. SwiftPM's lock covers a single `swift` command, so a waiting coverage
+# run would otherwise start between the two and clear the codecov folder. The
+# script runs itself again under the lock, which the kernel drops when that run
+# ends, however it ends. flock is the Linux tool, lockf the macOS one. flock needs
+# -o, or a process a test leaves behind would inherit the lock and keep it.
+if [ -z "${CROW_SWIFT_PKG_LOCKED:-}" ]; then
+  LOCK="$ROOT/.build/packages-coverage.lock"
+  mkdir -p "$ROOT/.build"
+  if command -v flock >/dev/null 2>&1; then
+    TRY=(flock -n "$LOCK") WAIT=(flock -o "$LOCK")
+  elif command -v lockf >/dev/null 2>&1; then
+    TRY=(lockf -k -s -t 0 "$LOCK") WAIT=(lockf -k "$LOCK")
+  else
+    echo "ERROR: a coverage run needs flock or lockf" >&2
+    exit 1
+  fi
+  "${TRY[@]}" true || echo "Another coverage run is using this worktree; waiting for it to finish..." >&2
+  CROW_SWIFT_PKG_LOCKED=1 exec "${WAIT[@]}" bash "${BASH_SOURCE[0]}" "${ARGS[@]}"
+fi
+unset CROW_SWIFT_PKG_LOCKED
+
 STAGED="$ROOT/Packages/$PKG/.build/shared/debug/codecov"
 # An export from an earlier run must never stand in for this one: not the staged
 # copy, and not the one still in the build folder. SwiftPM clears that one only
@@ -81,8 +105,9 @@ marker="$(mktemp "${TMPDIR:-/tmp}/crow-swift-pkg.XXXXXX")"
 trap 'rm -f "$marker"' EXIT
 rc=0
 "$SWIFT_BIN" test "${COMMON[@]}" "$@" || rc=$?
-# A suite that ran and failed can still have written an export.
-export_path="$("$SWIFT_BIN" test "${COMMON[@]}" --show-codecov-path 2>/dev/null | tail -1)" || export_path=""
+# A suite that ran and failed can still have written an export. The lookup gets
+# the caller's arguments too: `-c release` or `--build-system` moves the folder.
+export_path="$("$SWIFT_BIN" test "${COMMON[@]}" "$@" --show-codecov-path 2>/dev/null | tail -1)" || export_path=""
 if [ -n "$export_path" ] && [ -f "$export_path" ] && [ -n "$(find "$export_path" -newer "$marker")" ]; then
   mkdir -p "$STAGED"
   cp "$export_path" "$STAGED/$PKG.json"
