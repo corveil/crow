@@ -25,7 +25,7 @@ jobs:
           for pkg in Packages/*/; do
             if [ -d "$pkg/Tests" ]; then
               echo "==> Testing $(basename "$pkg")..."
-              swift test --enable-code-coverage --package-path "$pkg"
+              bash scripts/swift-pkg.sh test "$pkg" --enable-code-coverage
             fi
           done
 

@@ -69,8 +69,12 @@ Handy for Rust/window work, but each relaunch re-runs the launch logic and tears
 ## Testing
 
 ```bash
-make test     # or: swift test --package-path Packages/<name>
+make test                                               # every package
+bash scripts/swift-pkg.sh test CrowEngine               # one package
+bash scripts/swift-pkg.sh test CrowEngine --filter Foo  # extra arguments go to swift test
 ```
+
+`swift-pkg.sh` builds every package into one folder, `.build/packages`, so a module several packages depend on compiles once per worktree. Plain `swift test --package-path Packages/<name>` still works, but it compiles the package's whole dependency tree again into `Packages/<name>/.build`. The root build (`make daemon`) keeps its own `.build`: its settings differ, and in one folder the two would keep recompiling each other's output.
 
 Tests use the [Swift Testing](https://developer.apple.com/documentation/testing/) framework (`@Test` macros). Test files live under `Packages/*/Tests/`. Tests must never touch live data — see [ADR 0012](adr/0012-tests-never-touch-live-data.md).
 

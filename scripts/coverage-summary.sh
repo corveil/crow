@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Collect Swift test coverage into one repo-wide summary (CROW-928).
 #
-# `swift test --enable-code-coverage` leaves an llvm-cov export at
-# Packages/<Pkg>/.build/<triple>/debug/codecov/<Pkg>.json. This gathers whatever
+# `scripts/swift-pkg.sh test <Pkg> --enable-code-coverage` leaves an llvm-cov export
+# at Packages/<Pkg>/.build/shared/debug/codecov/<Pkg>.json. This gathers whatever
 # exports are on disk, merges them (scripts/coverage-summary.swift does the
 # arithmetic — read its header for the two ways this can silently go wrong), and
 # writes coverage-summary.json + coverage-summary.md into the output directory.
@@ -40,24 +40,23 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-# Pin the depth so this can only match Packages/<Pkg>/.build/<triple>/debug/
-# codecov/<file>.json. `find` does not follow the .build/debug symlink, so each
-# export is seen once. LC_ALL=C keeps the ordering (and therefore the output)
+# Only the exports swift-pkg.sh staged. A plain `swift test --package-path` leaves
+# its own under .build/<triple>/, and an old one of those must not be merged in. LC_ALL=C keeps the ordering (and therefore the output)
 # identical across machines.
 REPORTS=()
 while IFS= read -r report; do
   REPORTS+=("$report")
 done < <(find Packages -mindepth 6 -maxdepth 6 -type f \
-              -path 'Packages/*/.build/*/debug/codecov/*.json' | LC_ALL=C sort)
+              -path 'Packages/*/.build/shared/debug/codecov/*.json' | LC_ALL=C sort)
 
 if [ ${#REPORTS[@]} -eq 0 ]; then
   if [ "$ALLOW_EMPTY" -eq 1 ]; then
     echo "==> No coverage exports on disk; nothing to summarize."
     exit 0
   fi
-  echo "ERROR: no coverage exports found under Packages/*/.build/*/debug/codecov/." >&2
+  echo "ERROR: no coverage exports found under Packages/*/.build/shared/debug/codecov/." >&2
   echo "       Run the suites with coverage instrumentation first, e.g. 'make coverage'" >&2
-  echo "       or 'swift test --enable-code-coverage --package-path Packages/<Pkg>'." >&2
+  echo "       or 'bash scripts/swift-pkg.sh test <Pkg> --enable-code-coverage'." >&2
   exit 1
 fi
 
