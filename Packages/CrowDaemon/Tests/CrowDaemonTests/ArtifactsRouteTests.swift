@@ -380,8 +380,16 @@ struct ArtifactsRouteTests {
         // heap in use climbed past 50 MB by the last write. This samples bytes
         // currently allocated (not the ru_maxrss high-water mark, which an
         // earlier test can already have raised past any leak) at each write.
-        // The bound leaves room for suites allocating in parallel.
-        #expect(stats.maxHeapGrowth < 32 * 1024 * 1024)
+        // The figure covers the whole process, so suites allocating in parallel
+        // can push one stream past the bound. A leak shows in every stream.
+        let bound = 32 * 1024 * 1024
+        var growth = stats.maxHeapGrowth
+        for _ in 0..<2 where growth >= bound {
+            let again = WriteStats()
+            try await Artifacts.streamedFile(url, offset: 0, length: size).write(CountingWriter(stats: again))
+            growth = min(growth, again.maxHeapGrowth)
+        }
+        #expect(growth < bound)
         #endif
 
         // A range streams just its slice.
