@@ -60,8 +60,7 @@ public enum AgentStateReport {
         let lastPrompt = hook?.lastPromptAt
         // Fractional seconds: `crow send --wait-ack` compares this before and
         // after a send, and two prompts can land in the same second.
-        let fmt = ISO8601DateFormatter()
-        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let fmt = SharedISO8601.fractional
         return [
             "agent_state": state.map { .string($0.rawValue) } ?? .null,
             "last_prompt_at": lastPrompt.map { .string(fmt.string(from: $0)) } ?? .null,
@@ -112,8 +111,7 @@ public enum AgentStateReport {
     static func runtimeFields(for session: Session, appState: AppState, now: Date) -> [String: JSONValue] {
         let status = runtimeStatus(for: session, appState: appState, now: now)
         let hook = appState.existingHookState(for: session.id)
-        let fmt = ISO8601DateFormatter()
-        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let fmt = SharedISO8601.fractional
         let parkedAt = session.isAgentParked ? session.agentParkedAt : nil
         return [
             "agent_state": .string(status.agentState.rawValue),
@@ -219,7 +217,7 @@ public enum AgentStateReport {
     /// limit. `resets_at` is null when Crow couldn't read a reset time.
     public nonisolated static func usageLimitJSON(_ limit: AgentUsageLimit?) -> JSONValue {
         guard let limit else { return .null }
-        let fmt = ISO8601DateFormatter()
+        let fmt = SharedISO8601.plain
         return .object([
             "since": .string(fmt.string(from: limit.detectedAt)),
             "resets_at": limit.resetsAt.map { .string(fmt.string(from: $0)) } ?? .null,

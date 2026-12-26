@@ -32,10 +32,11 @@ func makeBoardHandlers(
                 // A failed deterministic dispatch shows on its row (crow#1806).
                 let failures = await dispatcher?.failureNotes() ?? [:]
                 return await MainActor.run {
-                    let fmt = ISO8601DateFormatter()
+                    let fmt = SharedISO8601.plain
+                    let linkedSessions = appState.linkedSessionLookup()
                     let issues: [JSONValue] = appState.filteredAssignedIssues.map { issue in
                         let status = issue.projectStatus == .unknown ? TicketStatus.backlog : issue.projectStatus
-                        let linked = appState.linkedSession(for: issue)
+                        let linked = linkedSessions.session(for: issue)
                         let row: [String: JSONValue] = [
                             "id": .string(issue.id),
                             "number": .int(issue.number),
