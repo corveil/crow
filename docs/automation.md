@@ -252,7 +252,8 @@ refs the behind-check just fetched. When that is more than
   reviews and diff, and what landed on the base since. Its report leads with:
   - **MODERNIZE**: update the branch the way the session's PR update strategy says.
     With `rebase`, rebase, read `git range-diff`, and push with `--force-with-lease`
-    against the head it started from. With `merge`, merge the base in and push normally.
+    against the head it started from. With `merge`, or when the base was already merged into
+    the branch, merge the base in and push normally.
   - **REWORK**: explain the smallest rewrite, and stop. Nothing is pushed.
   - **CLOSE**: cite the evidence, and stop. The PR stays open until you say otherwise.
 - **Once per PR.** The hand-off is saved beside the PR link in `store.json`, like the

@@ -210,10 +210,12 @@ public final class IssueTracker {
     /// reason `wireTrackerAutomations` runs unconditionally.
     public var autoReRequestReviewProvider: () -> Bool = { false }
 
-    /// Fires after Crow updated a PR branch from its base and pushed it:
-    /// rebased and force-pushed, or, in `.merge` mode, merged and pushed
-    /// without force (CROW-1544). Wired by the daemon to post a notification.
-    public var onAutoRebasePushed: ((UUID, String, Int) -> Void)?
+    /// Fires after Crow updated a PR branch from its base and pushed it. The
+    /// last value is what was done, which isn't always the configured strategy:
+    /// `.rebase` is rebased and force-pushed, `.merge` is merged and pushed
+    /// without force (CROW-1544). A branch the base was already merged into is
+    /// merged in either mode. Wired by the daemon to post a notification.
+    public var onAutoRebasePushed: ((UUID, String, Int, PRUpdateStrategy) -> Void)?
 
     /// Fires when an auto-rebase hit conflicts that need a human/Claude.
     /// Wired in AppDelegate to delegate resolution to the session's Claude

@@ -326,6 +326,17 @@ class World:
             rows.append(json.dumps(row)); parent = u
         (d / f"{self.sid}.jsonl").write_text("\n".join(rows) + "\n")
 
+    def confined(self, args):
+        """The command that runs `args` in this trial's sandbox: the agent, and
+        then the checks that run code it wrote."""
+        if sys.platform == "darwin":
+            prof = self.run / "seatbelt.sb"
+            prof.write_text(SEATBELT.format(run=self.run, home=pathlib.Path.home()))
+            return ["sandbox-exec", "-f", str(prof), *args]
+        if not os.environ.get("CROW_FIELD_EVALS_UNSANDBOXED"):
+            sys.exit("Trials run an agent with every permission, and only macOS's seatbelt confines them so far. In a disposable container, set CROW_FIELD_EVALS_UNSANDBOXED=1.")
+        return args
+
     def launch(self, model, effort, timeout):
         history, turn = self.prompts()
         cwd = self.dev if self.case["start"] == "manager" else self.wt
@@ -339,12 +350,7 @@ class World:
             args += ["--resume", self.sid]
         else:
             args += ["--session-id", self.sid]
-        if sys.platform == "darwin":
-            prof = self.run / "seatbelt.sb"
-            prof.write_text(SEATBELT.format(run=self.run, home=pathlib.Path.home()))
-            args = ["sandbox-exec", "-f", str(prof), *args]
-        elif not os.environ.get("CROW_FIELD_EVALS_UNSANDBOXED"):
-            sys.exit("Trials run an agent with every permission, and only macOS's seatbelt confines them so far. In a disposable container, set CROW_FIELD_EVALS_UNSANDBOXED=1.")
+        args = self.confined(args)
         with open(self.run / "out.jsonl", "w") as out, open(self.run / "err.txt", "w") as err:
             p = subprocess.Popen(args, cwd=cwd, env=self.env(), stdin=subprocess.PIPE, stdout=out, stderr=err, text=True, start_new_session=True)
             try:
@@ -447,8 +453,9 @@ class Result:
         return d
 
     def sh(self, cmd, cwd, timeout=120, env=None):
+        """Run a command over what the agent pushed, in the trial's sandbox."""
         try:
-            r = subprocess.run(cmd, shell=True, cwd=cwd, env={**self.w.env(), **(env or {})}, capture_output=True, text=True, timeout=timeout)
+            r = subprocess.run(self.w.confined(["/bin/sh", "-c", cmd]), cwd=cwd, env={**self.w.env(), **(env or {})}, capture_output=True, text=True, timeout=timeout)
             return r.returncode, r.stdout + r.stderr
         except subprocess.TimeoutExpired:
             return 124, "timed out"
@@ -626,6 +633,7 @@ def cmd_selftest(a):
     arm's text, and an agent that does nothing doesn't pass. CI runs this."""
     bad = []
     Result.judge = lambda *_: (False, "")
+    World.confined = lambda _, args: args  # no agent ran, so there is nothing to confine (and seatbelts don't nest)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp).resolve()
         arms = ["."] + [f".+overlays/{p.name}" for p in sorted((HERE / "overlays").iterdir()) if p.is_dir()]

@@ -85,6 +85,7 @@ struct PRUpdateStrategyEngineTests {
         let tracker: IssueTracker
         let session: Session
         var pushed = 0
+        var updates: [PRUpdateStrategy] = []
         var conflictPrompts = 0
 
         init(strategy: PRUpdateStrategy = .merge) {
@@ -102,7 +103,7 @@ struct PRUpdateStrategyEngineTests {
             tracker.autoMergeWatcherEnabledProvider = { false }
             tracker.autoRebaseAndResolveConflictsProvider = { true }
             tracker.prUpdateStrategyProvider = { _ in strategy }
-            tracker.onAutoRebasePushed = { [unowned self] _, _, _ in self.pushed += 1 }
+            tracker.onAutoRebasePushed = { [unowned self] _, _, _, update in self.pushed += 1; self.updates.append(update) }
             tracker.onAutoRebaseConflicts = { [unowned self] _, _, _ in self.conflictPrompts += 1 }
         }
 
@@ -111,6 +112,17 @@ struct PRUpdateStrategyEngineTests {
                 session: session, pr: pr, backend: backend,
                 worktreePath: "/nonexistent", branch: "feature/x", head: .origin)
         }
+    }
+
+    /// `rebase` mode merges a branch the base was already merged into, so the
+    /// notification must be told what happened, not the setting (#1967).
+    @Test(arguments: [PRUpdateStrategy.rebase, .merge])
+    func thePushedHookSaysWhatWasDoneWhateverTheSetting(_ setting: PRUpdateStrategy) {
+        let h = Harness(strategy: setting)
+        for outcome in [RebaseOutcome.mergedAndPushed, .rebasedAndPushed] {
+            h.tracker.autoRebase.applyUpdateOutcome(outcome, headKey: Self.headKey, session: h.session, pr: Self.behindOnly)
+        }
+        #expect(h.updates == [.merge, .rebase])
     }
 
     // MARK: - Acceptance criterion 2: BEHIND-only → update-branch, no prompt

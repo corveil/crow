@@ -880,7 +880,7 @@ final class AutoRebaseController {
             let priorState = pr.mergeable == "CONFLICTING" ? "CONFLICTING" : "BEHIND"
             CrowLog.automation(
                 "auto-rebase: #\(pr.number) rebased & force-pushed (was \(priorState), session \(session.id))")
-            owner.onAutoRebasePushed?(session.id, pr.url, pr.number)
+            owner.onAutoRebasePushed?(session.id, pr.url, pr.number, .rebase)
         case .mergedAndPushed:
             autoRebaseFailureCounts[headKey] = nil
             autoRebaseDeferrals[headKey] = nil
@@ -890,7 +890,7 @@ final class AutoRebaseController {
             CrowLog.automation(
                 "auto-rebase: #\(pr.number) updated from base by merge & pushed without force "
                 + "(was \(priorState), session \(session.id))")
-            owner.onAutoRebasePushed?(session.id, pr.url, pr.number)
+            owner.onAutoRebasePushed?(session.id, pr.url, pr.number, .merge)
         case .alreadyUpToDate:
             // The base moved, or somebody pushed a rebase, between the
             // pre-check above and `rebaseOntoBase`'s own fetch. Same answer,

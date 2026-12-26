@@ -73,7 +73,7 @@ Read a few transcripts with `show` before you trust a new case, the passes as we
 
 ## What a trial can reach
 
-The agent runs with every permission, so on macOS a seatbelt profile confines it. It can write only inside its trial folder, the temp folders and the login keychain, which Claude Code needs to stay signed in. It can't read the rest of your home folder, start the real `crow` or a Homebrew `gh`, or reach `crowd`. `gh` and `crow` are fakes that log every call, and the git remote is a local folder. It can still reach the network, and your `ANTHROPIC_*` and `CLAUDE*` variables aren't passed on.
+The agent runs with every permission, so on macOS a seatbelt profile confines it. It can write only inside its trial folder, the temp folders and the login keychain, which Claude Code needs to stay signed in. It can't read the rest of your home folder, start the real `crow` or a Homebrew `gh`, or reach `crowd`. `gh` and `crow` are fakes that log every call, and the git remote is a local folder. The checks that run what it pushed, such as `hidden.py`, run under the same profile. It can still reach the network, and your `ANTHROPIC_*` and `CLAUDE*` variables aren't passed on.
 
 Other systems have no such profile, so `run` refuses to start there. In a disposable container, set `CROW_FIELD_EVALS_UNSANDBOXED=1`.
 

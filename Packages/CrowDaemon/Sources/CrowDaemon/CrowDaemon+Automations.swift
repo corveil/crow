@@ -73,9 +73,10 @@ extension CrowDaemon {
         // Auto-rebase outcomes. The conflict hand-off dispatches to the session's
         // agent when a coordinator exists, but the notification fires either way —
         // conflicts need a human's attention even with no terminal to paste into.
-        tracker.onAutoRebasePushed = { sessionID, _, number in
-            // Same event name in both modes; only the copy says what happened.
-            switch prUpdateStrategy(sessionID) {
+        tracker.onAutoRebasePushed = { sessionID, _, number, update in
+            // Same event name for both; only the copy says what happened. Not
+            // read from the setting: `rebase` mode merges some branches too.
+            switch update {
             case .rebase:
                 notify(.autoRebasePushed, key: sessionID.uuidString,
                        title: "Branch rebased — \(sessionName(sessionID))",
@@ -108,8 +109,8 @@ extension CrowDaemon {
                 body = "PR #\(number) has conflicts that need attention."
             }
             notify(.autoRebaseConflicts, key: sessionID.uuidString,
-                   title: "\(prUpdateStrategy(sessionID) == .merge ? "Merge" : "Rebase") conflicts — "
-                       + sessionName(sessionID),
+                   // Not "rebase" or "merge": the setting doesn't decide which.
+                   title: "Conflicts with base — \(sessionName(sessionID))",
                    body: body)
         }
         // An old PR auto-rebase didn't update (crow#1811): ask the agent to run

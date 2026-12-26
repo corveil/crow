@@ -209,7 +209,7 @@ struct AutoRebaseModernizeGateTests {
                 self.requests.append($0)
                 return .sent
             }
-            tracker.onAutoRebasePushed = { [unowned self] _, _, _ in self.pushed += 1 }
+            tracker.onAutoRebasePushed = { [unowned self] _, _, _, _ in self.pushed += 1 }
             tracker.onAutoRebaseConflicts = { [unowned self] _, _, _ in self.conflicts += 1 }
         }
 
