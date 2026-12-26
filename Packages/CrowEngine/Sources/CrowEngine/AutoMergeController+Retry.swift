@@ -64,7 +64,7 @@ extension AutoMergeController {
     /// it runs. Every dispatch in `evaluateAutoMerge` goes through here.
     func runAttempt(prURL: String, _ attempt: @escaping @MainActor (AutoMergeController) async -> Void) {
         attemptsRunning.insert(prURL)
-        Task { [weak self] in
+        owner.mergeIO.spawn { [weak self] in
             guard let self else { return }
             await attempt(self)
             self.attemptsRunning.remove(prURL)
