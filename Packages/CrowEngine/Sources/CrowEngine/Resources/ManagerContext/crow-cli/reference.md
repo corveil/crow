@@ -525,17 +525,20 @@ crow page remove --url URL                       → {"removed":true,"url":"…"
 
 ## Release Commands
 
-One record per release and one recipe per repo (crow#2015, docs/releases.md). They plan and record. **No verb tags, approves or deploys**: the operator does that.
+One record per release and one recipe per repo (crow#2015, docs/releases.md). They plan and record, and `crowd` follows a planned release by itself, from its tag to what is live. **No verb tags, approves or deploys**: the operator does that.
 
 ```
-crow release plan --release owner/name@v1.2.0 [--commit SHA|tag|branch] [--since SHA|tag|branch] [--move] [--session UUID] [--page URL]
+crow release plan --release owner/name@v1.2.0 [--commit SHA|tag|branch] [--since SHA|tag|branch] [--move] [--session UUID] [--page URL] [--read "a read-only check it needs"]…
                                                  → {"created":bool,"warnings":[…],"release":{id,commit,since,since_chosen,changes,holds,questions,after,blockers,recipe,…}}
 crow release changes --repo owner/name [--commit …] [--since …]  → {commit,since,changes:[{id,pr,title,url,author,merged_at,commits}],warnings}   records nothing
 crow release hold --release R --reason "..." [--change 123]      → {"release":{…}}
 crow release ask --release R --question "..." [--change 123]     → {"release":{…}}
 crow release clear --release R --id h1|q1 [--note "..."]         → {"release":{…}}   a question needs --note, its answer
 crow release order --release R --after OTHER [--remove]          → {"release":{…}}   R waits until OTHER is live
-crow release list [--repo owner/name]            → {"releases":[{id,commit,since,change_count,blockers,recipe_version,live_at,session,page,…}],"unreadable":[{what,name,reason}]}
+crow release watch --release R                   → {"release":{…,watch:{state,reason,detail,tag,red_jobs,problem,history,…},run,live,watching},"warnings":[…]}   looks at GitHub now; only reads
+crow release add-read --release R --check "..."  → {"release":{…,reads:[{id,check,from_recipe,added_after_plan,…}]}}   lists it, runs nothing
+crow release urls [--repo owner/name]            → {"urls":[{repo,url,in_recipe,allowed,allowed_at}],"unreadable":[…]}
+crow release list [--repo owner/name]            → {"releases":[{id,state,commit,since,change_count,blockers,recipe_version,live_at,session,page,…}],"unreadable":[{what,name,reason}]}
 crow release show --release R                    → {"release":{…}}
 crow release recipe set --repo owner/name --file recipe.json|-   → {version,status:"draft",saved,recipe,lane_shared_with,warnings,…}
 crow release recipe show --repo owner/name [--recipe-version N]  → the same, without saved
@@ -543,6 +546,8 @@ crow release recipe show --repo owner/name [--recipe-version N]  → the same, w
 
 - `plan` needs a local clone in a workspace folder. It fetches `origin` and pins its default branch. Planning again lists the changes again and keeps the pin, holds and order; another `--commit` needs `--move`. Branches mean `origin`'s.
 - A release is blocked while `blockers` isn't empty: an open hold, an open question, or a release it waits for that isn't live. A hold blocks the whole release, even with `--change`.
+- **Read `watch.state` instead of the run's color**: `planned`, `tagged_elsewhere`, `tagged`, `running`, `failed_before_deploy`, `deploy_failed`, `live`, `live_with_failed_check`, `published`, `published_with_failed_check`, `publish_failed`, `nothing_to_deploy`, or `cant_tell` with a `reason`. `cant_tell` is not a failure. With `no_live_check` you have to look what is live yourself.
+- `url_not_allowed`: only the operator can allow a version URL, in the web UI under Settings → Integrations → Releases. Ask them to.
 - **A recipe is JSON with six fields** (`tag_starts`, `deploy`, `live`, `known_red`, `publish`, `lane`) and three kinds of check: `github_job` {workflow, job}, `version_url` {url, field, reports} and `release_files` {files}. A command or an unknown field is refused with a reason. A change is a new version and a draft again.
 - A damaged file is moved to `….json.corrupt` and stays in `unreadable`; tell the operator, and don't delete it yourself.
 

@@ -1,6 +1,6 @@
 # 0046 — One record per release, and a recipe for how each repo releases
 
-- **Status:** Accepted
+- **Status:** Accepted; amended 2026-12-27 (crow#2016, watching)
 - **Date:** 2026-12-26
 - **Deciders:** @dhilgaertner
 
@@ -48,6 +48,14 @@ The operator approved a design for one release flow ([the comment on #1996](http
 
 **A file that can't be read** is moved aside to `….json.corrupt`, and that release or recipe then fails with where the file is, until a person repairs or deletes it. Crow never starts it over by itself. Read as empty, it would forget a tag that was already pushed.
 
+**Watching (amended 2026-12-27, [#2016](https://github.com/corveil/crow/issues/2016)).** `crowd` follows each planned release by itself and writes what it saw to the record.
+
+- It only reads GitHub: the one function that calls it can only send a `GET`, and a test fails on anything else.
+- The recipe's deploy job decides, not the run. What isn't known is `cant_tell`, with a reason, and never becomes a failure by itself. A deploy job the run doesn't have is `cant_tell` too: the recipe may have the name wrong, and "production is unchanged" would then be false.
+- It judges by the repo's newest recipe, a draft included, not by the plan's. A tagged release can't be planned again, so a wrong recipe could otherwise never be put right for it. An approval still covers only the version it names.
+- A version URL is read only after the operator allowed that address for that repo, in the web UI. The yes is kept apart from the recipe, which an agent writes. Like the AWS profiles, this stops a mistake and not a determined agent.
+- The record lists the read-only checks a release needs and marks those added after the plan. That is the evidence for decision 4.
+
 **No verb tags, approves or deploys.** `crow release` plans, holds, asks, orders and shows. When approvals arrive (#2018) their RPC gets a written reason in the parity ledger instead of a verb ([ADR 0016](./0016-cli-control-plane-parity.md)).
 
 ## Consequences
@@ -79,4 +87,4 @@ The operator approved a design for one release flow ([the comment on #1996](http
 - Issue: https://github.com/corveil/crow/issues/2015
 - Related ADRs: [0012](./0012-tests-never-touch-live-data.md), [0016](./0016-cli-control-plane-parity.md), [0037](./0037-decision-pages-publish-items-as-data.md), [0040](./0040-judgment-in-skills-mechanics-in-crowd.md)
 - Guide: [`docs/releases.md`](../releases.md)
-- Code: `Packages/CrowCore/Sources/CrowCore/Release/`, `Packages/CrowEngine/Sources/CrowEngine/ReleaseRecipe.swift`, `ReleaseStore.swift`, `ReleasePlanner.swift`, `ReleaseRPCSupport.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/ReleaseRPCHandlers.swift`
+- Code: `Packages/CrowCore/Sources/CrowCore/Release/`, `Packages/CrowEngine/Sources/CrowEngine/ReleaseRecipe.swift`, `ReleaseStore.swift`, `ReleasePlanner.swift`, `ReleaseRPCSupport.swift`, `ReleaseWatcher.swift`, `ReleaseWatchJudge.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/ReleaseRPCHandlers.swift`

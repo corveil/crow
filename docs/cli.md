@@ -189,7 +189,8 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow recreate-terminal`](#crow-recreate-terminal) | Recreate a terminal to restore full scrollback (CROW-804) |
 | [`crow refresh-tickets`](#crow-refresh-tickets) | Re-poll the ticket provider now |
 | [`crow relaunch-agent`](#crow-relaunch-agent) | Relaunch a session's agent into a new terminal (CROW-1295) |
-| [`crow release`](#crow-release) | Plan releases and record how each repo releases. Never tags, approves or deploys |
+| [`crow release`](#crow-release) | Plan releases, follow them, and record how each repo releases. Never tags, approves or deploys |
+| [`crow release add-read`](#crow-release-add-read) | Note a read-only check a planned release turned out to need |
 | [`crow release ask`](#crow-release-ask) | Record a question that blocks a release until it is answered |
 | [`crow release changes`](#crow-release-changes) | List what a release of a repo would ship, and record nothing |
 | [`crow release clear`](#crow-release-clear) | End a hold, or answer a question |
@@ -201,6 +202,8 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow release recipe set`](#crow-release-recipe-set) | Save a repo's recipe as a draft |
 | [`crow release recipe show`](#crow-release-recipe-show) | Show a repo's recipe, and whether it is a draft |
 | [`crow release show`](#crow-release-show) | Show one release's whole record |
+| [`crow release urls`](#crow-release-urls) | List the version URLs in the recipes, and which of them Crow may read |
+| [`crow release watch`](#crow-release-watch) | Look at a release on GitHub now, and go on following it |
 | [`crow reload-tmux-config`](#crow-reload-tmux-config) | Reload the bundled tmux config into the running server |
 | [`crow remove-link`](#crow-remove-link) | Remove a link from a session |
 | [`crow rename-session`](#crow-rename-session) | Rename a session |
@@ -3303,13 +3306,30 @@ crow relaunch-agent --session <session>
 
 ## `crow release`
 
-Plan releases and record how each repo releases. Never tags, approves or deploys.
+Plan releases, follow them, and record how each repo releases. Never tags, approves or deploys.
 
 ```
-crow release <plan|changes|hold|ask|clear|order|list|show|recipe>
+crow release <plan|changes|hold|ask|clear|order|add-read|watch|list|show|urls|recipe>
 ```
 
-Subcommands: [`plan`](#crow-release-plan), [`changes`](#crow-release-changes), [`hold`](#crow-release-hold), [`ask`](#crow-release-ask), [`clear`](#crow-release-clear), [`order`](#crow-release-order), [`list`](#crow-release-list), [`show`](#crow-release-show), [`recipe`](#crow-release-recipe).
+Subcommands: [`plan`](#crow-release-plan), [`changes`](#crow-release-changes), [`hold`](#crow-release-hold), [`ask`](#crow-release-ask), [`clear`](#crow-release-clear), [`order`](#crow-release-order), [`add-read`](#crow-release-add-read), [`watch`](#crow-release-watch), [`list`](#crow-release-list), [`show`](#crow-release-show), [`urls`](#crow-release-urls), [`recipe`](#crow-release-recipe).
+
+---
+
+## `crow release add-read`
+
+Note a read-only check a planned release turned out to need.
+
+```
+crow release add-read --release <release> --check <check>
+```
+
+Crow only lists it, marked as added after the plan. It runs none of them. Checks known in time go in the plan: `crow release plan --read`.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
+| `--check` | `<check>` | yes | The check, in words or as the command |
 
 ---
 
@@ -3424,10 +3444,10 @@ Both must be planned. A circle is refused.
 Record a release: pin its commit and list the changes since the last tag.
 
 ```
-crow release plan --release <release> [--commit <commit>] [--since <since>] [--move] [--session <session>] [--page <page>]
+crow release plan --release <release> [--commit <commit>] [--since <since>] [--move] [--session <session>] [--page <page>] [--read <read> ...]
 ```
 
-Nothing is tagged. Run it again to list the changes again: the holds, questions and order stay, and so does the pinned commit unless --commit names another one and you pass --move. A start you chose with --since stays until you pass another. A version origin already has a tag for is refused.
+Nothing is tagged. Run it again to list the changes again: the holds, questions and order stay, and so does the pinned commit unless --commit names another one and you pass --move. A start you chose with --since stays until you pass another. A version origin already has a tag for is refused. From then on Crow looks for the tag on GitHub and follows what it starts: see `crow release show`.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -3437,6 +3457,7 @@ Nothing is tagged. Run it again to list the changes again: the holds, questions 
 | `--move` | — | no | Pin an existing plan to another commit |
 | `--session` | `<session>` | no | The session that works on it (default for a new plan: $CROW_SESSION_ID) |
 | `--page` | `<page>` | no | The release's page on claude.ai |
+| `--read` | `<read>` _(repeatable)_ | no | A read-only check this release needs that isn't in the recipe, in words or as the command. Repeatable. Crow only lists it |
 
 ---
 
@@ -3493,6 +3514,40 @@ Show one release's whole record.
 ```
 crow release show --release <release>
 ```
+
+watch.state says where it is: planned, tagged_elsewhere, tagged, running, failed_before_deploy, deploy_failed, live, live_with_failed_check, published, published_with_failed_check, publish_failed, nothing_to_deploy or cant_tell. watch.detail says it in words, watch.history has each change with its time, and watch.red_jobs lists the jobs that ended red. watching is false once Crow stopped looking.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
+
+---
+
+## `crow release urls`
+
+List the version URLs in the recipes, and which of them Crow may read.
+
+```
+crow release urls [--repo <repo>]
+```
+
+Only the operator allows one, in the web UI: Settings → Integrations → Releases.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | no | Only this repo: owner/name |
+
+---
+
+## `crow release watch`
+
+Look at a release on GitHub now, and go on following it.
+
+```
+crow release watch --release <release>
+```
+
+Crow follows a planned release by itself. Use this for an answer right now, or to follow one again that Crow stopped looking at, such as a failed run someone re-ran days later. It only reads.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

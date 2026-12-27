@@ -7,11 +7,39 @@ import Darwin
 import Glibc
 #endif
 
+/// The version URLs the operator allowed Crow to read for one repo, once, in
+/// the web UI (crow#2016). Kept apart from the recipe, which an agent writes:
+/// an address the recipe changes to isn't in here.
+public struct ReleaseAllowedURLs: Codable, Equatable, Sendable {
+    public struct Entry: Codable, Equatable, Sendable {
+        public var url: String
+        public var at: Date
+
+        public init(url: String, at: Date) {
+            self.url = url
+            self.at = at
+        }
+    }
+
+    public static let currentSchema = 1
+
+    public var schema: Int
+    public var repo: String
+    public var urls: [Entry]
+
+    public init(repo: String) {
+        schema = Self.currentSchema
+        self.repo = repo
+        urls = []
+    }
+}
+
 /// The release records and recipes, in `releases/` under Application Support
 /// (crow#2015, ADR 0046):
 ///
 ///     releases/records/acme/api/v0.6.0.json    one release
 ///     releases/recipes/acme/api.json           one repo's recipe, every version
+///     releases/urls/acme/api.json              the version URLs the operator allowed
 ///
 /// Not in the development root: a sandboxed agent can write there, and these
 /// files say what the operator approved and what was already done.
@@ -36,9 +64,9 @@ public final class ReleaseStore: @unchecked Sendable {
 
     /// A file that was moved aside, or can't be opened.
     public struct Unreadable: Equatable, Sendable {
-        public enum What: String, Sendable { case record, recipe }
+        public enum What: String, Sendable { case record, recipe, urls }
         public var what: What
-        /// `owner/name@version`, or the recipe's `owner/name`.
+        /// `owner/name@version`, or the `owner/name` of a recipe or a list of URLs.
         public var name: String
         public var reason: String
     }
@@ -60,6 +88,10 @@ public final class ReleaseStore: @unchecked Sendable {
 
     public func recipeURL(_ repo: String) -> URL {
         directory.appendingPathComponent("recipes/\(repo).json")
+    }
+
+    public func allowedURLsURL(_ repo: String) -> URL {
+        directory.appendingPathComponent("urls/\(repo).json")
     }
 
     /// Runs `body` with the store locked, so nothing changes between what it
@@ -102,6 +134,24 @@ public final class ReleaseStore: @unchecked Sendable {
         public func save(_ history: ReleaseRecipeHistory) throws {
             _ = try recipe(history.repo)
             try store.write(history, to: store.recipeURL(history.repo))
+        }
+
+        /// The version URLs Crow may read for `repo`. Throws when the file can't
+        /// be read, and a list that can't be read allows nothing.
+        public func allowedURLs(_ repo: String) throws -> ReleaseAllowedURLs {
+            try store.read(
+                ReleaseAllowedURLs.self, at: store.allowedURLsURL(repo), name: "the allowed URLs of \(repo)",
+                schema: ReleaseAllowedURLs.currentSchema, belongs: { $0.repo == repo }) ?? ReleaseAllowedURLs(repo: repo)
+        }
+
+        public func save(_ allowed: ReleaseAllowedURLs) throws {
+            _ = try allowedURLs(allowed.repo)
+            try store.write(allowed, to: store.allowedURLsURL(allowed.repo))
+        }
+
+        /// The repos with a list of allowed URLs.
+        public func reposWithAllowedURLs() -> [String] {
+            store.names(in: "urls").flatMap { owner in store.jsonNames(in: "urls/\(owner)").map { "\(owner)/\($0)" } }
         }
 
         /// Every release, newest first, and the files that can't be read.

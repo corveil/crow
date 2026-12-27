@@ -104,7 +104,7 @@
     webaccess: ['Web access password', 'Password', 'Session', 'Sign out', 'Connect an MCP client', 'MCP',
       'Public URL', 'Claude Code', 'MCP client config', 'Header', 'MCP access tokens',
       'Connected apps (OAuth)', 'Remote access'],
-    integrations: ['AWS', 'Profile name', 'Account number', 'Add profile', 'Corveil', 'Connect', 'Organization', 'Gateway', 'Claude Code', 'Sign in', 'Sign out',
+    integrations: ['AWS', 'Profile name', 'Account number', 'Add profile', 'Releases', 'Version URL', 'Corveil', 'Connect', 'Organization', 'Gateway', 'Claude Code', 'Sign in', 'Sign out',
       'Claude account', 'Backfill history', 'This machine', 'Machine ID', 'Machine label', 'Heartbeat',
       'machines.identity', 'Machines', 'Machine weight', 'Prefer', 'Less often', 'Manual only',
       'machines.picker'],

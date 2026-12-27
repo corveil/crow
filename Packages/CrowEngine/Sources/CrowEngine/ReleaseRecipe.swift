@@ -39,6 +39,15 @@ public struct ReleaseRecipe: Equatable, Sendable {
     public var lane: String?
 }
 
+extension ReleaseRecipe {
+    /// The addresses its checks read, each once.
+    var versionURLs: [String] {
+        var found: [String] = []
+        for case .versionURL(let url, _, _) in live where !found.contains(url) { found.append(url) }
+        return found
+    }
+}
+
 /// Every kind of check `crowd` runs from a recipe. None of them is a command.
 public enum ReleaseCheck: Equatable, Sendable {
     /// A job of a workflow run, by the name GitHub shows.

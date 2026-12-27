@@ -886,6 +886,12 @@ public enum CrowDaemon {
                 appState: appState, storeURL: store.storeURL, devRoot: options.devRoot, eventHub: eventHub)
         }
 
+        // Release records, and following each planned release from its tag to
+        // what is live (crow#2016). Asks GitHub only while one is under way,
+        // and never writes to it.
+        let releases = ReleaseRPC.live(devRoot: options.devRoot)
+        await releases.watcher?.start()
+
         // One durable startup line so "were automations even armed?" is
         // answerable from the log alone, without a rebuild (CROW-782).
         let cfg = ConfigStore.loadConfig(devRoot: options.devRoot)
@@ -1077,7 +1083,7 @@ public enum CrowDaemon {
             fleetPush: fleetPush,
             machineDispatch: machineDispatch,
             hostSampler: hostSampler,
-            releases: .live(devRoot: options.devRoot),
+            releases: releases,
             fallback: engineFallback)
         dispatchRouter.router = commandRouter
         _ = machineDispatch.start()
@@ -1260,6 +1266,7 @@ public enum CrowDaemon {
         // A sign-in still running stops with crowd (its whole process group).
         await claudeAuth.shutdown()
         await awsSignIn.shutdown()
+        await releases.watcher?.stop()
         #if canImport(Network)
         // Close the OTLP listener and the SQLite handle before we exit or re-exec —
         // the re-exec'd image binds the same port and opens the same db file (#772).

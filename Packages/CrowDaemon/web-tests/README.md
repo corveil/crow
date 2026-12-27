@@ -863,6 +863,12 @@ Settings → Integrations → AWS with `rpc` stubbed: the empty state, adding a
 profile with its account number, a refused one keeping what was typed, removing
 one behind a confirm, names drawn as text, and a remote browser that only reads.
 
+## `settings-releases.test.js` — version URLs in Settings (crow#2016)
+
+Settings → Integrations → Releases with `rpc` stubbed: no URL, allowing one, a
+refusal, stopping it, a phone, names drawn as text, an address the recipe
+dropped, and a list that can't be read.
+
 ## `version-banner.test.js` — version-update banner (#942)
 
 Drives `renderVersionUpdateBanner` / `refreshVersionUpdateBanner` against
