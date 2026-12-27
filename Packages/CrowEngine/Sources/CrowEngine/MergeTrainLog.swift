@@ -32,6 +32,8 @@ public final class MergeTrainLog: @unchecked Sendable {
             case labelAdded = "ci_full_added"
             case labelRemoved = "ci_full_removed"
             case suiteStarted = "suite_started"
+            /// The one that had started skipped its jobs, so it was none.
+            case suiteSkipped = "suite_skipped"
             case suitePassed = "suite_passed"
             case suiteFailed = "suite_failed"
             case merged
@@ -108,6 +110,11 @@ public final class MergeTrainLog: @unchecked Sendable {
         return kept
     }
 
+    /// The repos with a row from `since` on.
+    func repos(since: Date) -> Set<String> {
+        rows.reduce(into: []) { repos, row in if row.at >= since { repos.insert(row.repo) } }
+    }
+
     func append(_ row: Row) {
         lock.lock()
         kept.append(row)
@@ -150,9 +157,10 @@ public struct MergeTrainComparison: Sendable, Equatable {
     public enum Outcome: String, Sendable {
         /// It merged after the train planned to merge that head.
         case asPlanned = "merged_as_planned"
-        /// It merged while the train was still waiting for something.
+        /// It merged while the train was testing that head, or waiting for
+        /// something else after that.
         case early = "merged_before_the_plan"
-        /// It merged before the train got to it.
+        /// It merged before the train got to it, or to its last commit.
         case outOfTurn = "merged_out_of_turn"
         case open
         case closed
@@ -176,7 +184,7 @@ public struct MergeTrainComparison: Sendable, Equatable {
     public var prs: [PR]
     public var refusedMerges: Int
 
-    /// The PRs that merged after the train had taken them up: the ones both
+    /// The PRs that merged on a head the train had taken up: the ones both
     /// sides have numbers for.
     public var compared: [PR] { prs.filter { $0.outcome == .asPlanned || $0.outcome == .early } }
     public var merged: [PR] { prs.filter { $0.mergedAt != nil } }
@@ -210,11 +218,12 @@ public struct MergeTrainComparison: Sendable, Equatable {
 
     private static func pr(_ number: Int, _ rows: [MergeTrainLog.Row]) -> PR {
         let suites = rows.filter { $0.kind == .suite }
-        let merge = rows.last { $0.kind == .merge }
-        let mergedAt = rows.last { $0.kind == .merged }?.at
+        let merged = rows.last { $0.kind == .merged }
+        // A plan for another commit isn't a plan for what merged.
+        let merge = rows.last { $0.kind == .merge && (merged == nil || $0.head == merged?.head) }
         let outcome: Outcome
-        if mergedAt != nil {
-            outcome = merge != nil ? .asPlanned : suites.isEmpty ? .outOfTurn : .early
+        if let merged {
+            outcome = merge != nil ? .asPlanned : suites.contains { $0.head == merged.head } ? .early : .outOfTurn
         } else {
             switch rows.last(where: { $0.side == .happened })?.kind {
             case .closed: outcome = .closed
@@ -225,8 +234,8 @@ public struct MergeTrainComparison: Sendable, Equatable {
         return PR(
             number: number, outcome: outcome,
             plannedSuites: suites.count { $0.forced != true }, forcedSuites: suites.count { $0.forced == true },
-            suites: rows.count { $0.kind == .suiteStarted },
-            plannedMergeAt: merge?.at, mergedAt: mergedAt, rows: rows)
+            suites: rows.count { $0.kind == .suiteStarted } - rows.count { $0.kind == .suiteSkipped },
+            plannedMergeAt: merge?.at, mergedAt: merged?.at, rows: rows)
     }
 
     public var json: JSONValue {

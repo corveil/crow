@@ -35,11 +35,11 @@ Where the base branch requires up-to-date branches, one PR has the **turn**, and
 - When a PR merges outside the train while another is being tested, the tested one is behind and is updated at once. Its label stays on.
 - Before it starts a suite, the train waits up to 45 minutes for a suite running on a PR that isn't its own, such as another person's.
 - In a repo without the CI Gate convention no `ci:full` is planned, and `testing` means the PR's ordinary checks are running.
-- While it only plans, a step nobody else takes for 30 minutes passes the turn on, so that one PR doesn't hide the plan for the rest.
+- While it only plans, a step nobody else takes for 30 minutes passes the turn on, so that one PR doesn't hide the plan for the rest. A PR that gave up its turn gets it back only when something about it changes, a PR leaves the train, or the PR holding the turn needs a new step. With nobody acting, the plan goes quiet.
 
 ## Where it shows
 
-- **The Merge train page** (`#/merge-train`, a sidebar pill while the trial or the CI queue is on): each PR's place, state and reason, what merged today, and the comparison below. While the [CI queue](ci-queue-controller.md) is on, its queue and buttons are there too.
+- **The Merge train page** (`#/merge-train`, a sidebar pill while the trial or the CI queue is on): each PR's place, state and reason, what merged today, and the comparison below. A repo stays there for a week after its last PR merged. While the [CI queue](ci-queue-controller.md) is on, its queue and buttons are there too.
 - **The CI chip on a session**, with the `ci.fullChip` trial on: `Train 2 of 5 · ready`, or beside the label, `ci:full · running · train 1 of 5`. The tooltip says why it waits, and a click opens the page. While the CI queue is on, the chip shows the queue's place instead, because the queue is what adds the label.
 - `crow merge-train status [--repo owner/name]`.
 
@@ -54,12 +54,13 @@ Per repo it gives the full suites per merged PR, planned and happened, and per P
 
 | Outcome | Meaning |
 |---|---|
-| `merged_as_planned` | It merged after the train had planned its merge |
-| `merged_before_the_plan` | It merged while the train had it in testing |
-| `merged_out_of_turn` | It merged before the train got to it. Not in the suites per PR |
+| `merged_as_planned` | It merged on the commit the train had planned to merge |
+| `merged_before_the_plan` | It merged on a commit the train had tested or was testing, before it planned the merge |
+| `merged_out_of_turn` | It merged before the train got to it, or to its last commit. Not in the suites per PR |
 | `open`, `closed`, `left` | Not merged. `left`: its setting changed or its session ended |
 
 - `planned.merges_refused` counts merges the gate stopped on the read right before. No planned merge is ever one the gate refused at that moment.
+- A suite that passed before the PR got its turn counts as planned once the train plans the merge, because the train would have had to run it. A run that skipped its jobs isn't a suite.
 - `forced_suites` are suites the plan needed only because another PR merged out of turn. They aren't in `planned.suites_per_pr`.
 - What happened is read once a minute, so a suite that started and was replaced within one is missed. [`crow get-merge-numbers`](merge-numbers.md) has the exact counts.
 

@@ -509,6 +509,113 @@ struct MergeTrainTests {
         #expect(planned(train, 2).contains(.addLabel))
     }
 
+    /// Approved and left alone: each car is passed over once, then the
+    /// log is quiet until something changes.
+    @Test func inShadowCarsNobodyActsOnDoNotTradeTheTurn() async {
+        for n in 1...3 { add(n) }
+        let train = train(acting: false)
+        for _ in 0..<150 { await tick(train) }
+        #expect(train.log.rows.filter { $0.kind == .steppedAside }.map(\.pr) == [1, 2])
+        #expect(cars(train).first?.pr.number == 3)
+        let quiet = train.log.rows.count
+
+        // 1 gets its label at last, so the train goes back to it.
+        gh.label(1, .running)
+        await tick(train)
+        #expect(cars(train).first?.pr.number == 1 && state(train, 1) == .testing)
+        gh.suite(1, .success)
+        await tick(train)
+        #expect(planned(train, 1).last == .merge)
+        // A merge puts the rest behind: each is planned again, once.
+        gh.merge(1)
+        for _ in 0..<150 { await tick(train) }
+        #expect(planned(train, 2).count { $0 == .update } == 1 && planned(train, 3).count { $0 == .update } == 1)
+        #expect(train.log.rows.count < quiet + 20)
+    }
+
+    @Test func inShadowTheTurnLastsTheWholePatienceTheSecondTimeToo() async {
+        add(1)
+        add(2)
+        let train = train(acting: false)
+        await tick(train)
+        await tick(train, after: MergeTrain.shadowPatience)
+        #expect(cars(train).first?.pr.number == 2)
+        // It changed, but still needs the label planned half an hour ago.
+        gh.prs[1]?.checksState = "PENDING"
+        await tick(train, after: MergeTrain.shadowPatience)
+        #expect(cars(train).first?.pr.number == 1)
+        await tick(train, after: MergeTrain.shadowPatience - 60)
+        #expect(cars(train).first?.pr.number == 1)
+    }
+
+    /// A merge outside the train puts the car everything stopped at behind.
+    @Test func inShadowANewStepForTheLastCarLooksAtTheOthersAgain() async {
+        add(1)
+        add(2)
+        let train = train(acting: false)
+        for _ in 0..<130 { await tick(train) }
+        #expect(cars(train).first?.pr.number == 2)
+        gh.behind = [1: 1, 2: 1]
+        for _ in 0..<130 { await tick(train) }
+        #expect(planned(train, 2).contains(.update) && planned(train, 1).contains(.update))
+        #expect(train.log.rows.count { $0.kind == .steppedAside } <= 4)
+    }
+
+    private func compared(_ train: MergeTrain) -> MergeTrainComparison.PR? {
+        MergeTrainComparison.all(train.log.rows, since: .distantPast).first?.prs.first
+    }
+
+    /// Its suite passed before it was approved, so the plan starts at the
+    /// merge. In charge the train would have paid for that suite.
+    @Test func aSuiteThatPassedBeforeTheTurnIsCountedAsPlanned() async {
+        add(1, review: "REVIEW_REQUIRED")
+        gh.label(1, .success)
+        let train = train(acting: false)
+        await tick(train)
+        #expect(planned(train, 1).isEmpty)
+        gh.prs[1]?.review = "APPROVED"
+        await tick(train)
+        gh.merge(1)
+        await tick(train)
+        let one = compared(train)
+        #expect(one?.outcome == .asPlanned && one?.plannedSuites == 1 && one?.suites == 1)
+    }
+
+    @Test func aRunThatSkippedIsNoSuite() async {
+        add(1)
+        add(2)
+        // 1 is first seen skipped; 2 looks like it runs for a moment.
+        gh.label(1, .skipped)
+        gh.label(2, .running)
+        let train = train(acting: false)
+        await tick(train)
+        gh.suite(2, .skipped)
+        for _ in 0..<3 { await tick(train) }
+        let prs = MergeTrainComparison.all(train.log.rows, since: .distantPast).first?.prs
+        #expect(prs?.map(\.number) == [2] && prs?.first?.suites == 0)
+        #expect(train.log.rows.filter { $0.pr == 1 && $0.side == .happened }.isEmpty)
+        // Run again, it is one.
+        gh.suite(2, .running)
+        await tick(train)
+        #expect(MergeTrainComparison.all(train.log.rows, since: .distantPast).first?.prs.last?.suites == 1)
+    }
+
+    @Test func aMergePlannedForAnEarlierCommitIsNotAsPlanned() async {
+        add(1)
+        gh.label(1, .success)
+        let train = train(acting: false)
+        await tick(train)
+        #expect(planned(train, 1).last == .merge)
+        gh.push(1)
+        gh.prs[1]?.review = "REVIEW_REQUIRED"
+        gh.suite(1, .success)
+        await tick(train)
+        gh.merge(1)
+        await tick(train)
+        #expect(compared(train)?.outcome == .outOfTurn)
+        #expect(compared(train)?.plannedMergeAt == nil)
+    }
+
     /// Everything the daemon's train can run, for a PR that is due an update,
     /// one that is due `ci:full` and one that is due a merge.
     @Test func theLiveTrainOnlyReadsFromGitHub() async throws {
@@ -592,6 +699,29 @@ struct MergeTrainTests {
         // The CI queue is what adds the label while it is on.
         config.ciQueue.enabled = true
         #expect(chip() == nil)
+    }
+
+    /// A repo whose last PR merged is when someone looks at how it went.
+    @Test func aFinishedRepoStaysForAWeek() async {
+        add(1)
+        gh.label(1, .success)
+        var train = train(acting: false)
+        await tick(train)
+        gh.merge(1)
+        await tick(train)
+        func merged() -> Int? { train.statusJSON().arrayRepo?["merged"]?.arrayValue?.count }
+        #expect(cars(train).isEmpty && merged() == 1)
+        train.log.flush()
+        train = self.train(acting: false)
+        // The merge completes its session.
+        appState.sessions[0].status = .completed
+        let reads = gh.reads
+        await tick(train)
+        #expect(merged() == 1 && gh.reads == reads, "it costs no reads")
+        await tick(train, after: 2 * 86_400)
+        #expect(merged() == 0, "not today's, but the repo and its comparison are still there")
+        await tick(train, after: MergeTrain.shownFor)
+        #expect(merged() == nil)
     }
 
     // MARK: The log

@@ -149,6 +149,12 @@ const pill = (doc) => Array.from(doc.querySelectorAll('.nav-pill')).find((p) => 
     l.T.selectBoard('merge-train');
     await settle();
     check('with no Ship PR it says so', /No open PR is set to Ship/.test(text(l.doc)));
+    l = load({ 'get-merge-train': { enabled: true, shadow: true,
+      repos: [Object.assign({}, TRAIN.repos[0], { cars: [], turn: null, unreadable: [] })] } });
+    l.T.selectBoard('merge-train');
+    await settle();
+    check('a repo whose last PR merged keeps its merges and its comparison', /No open PR is set to Ship\./.test(text(l.doc))
+      && /Merged in the last 24 hours: #9/.test(text(l.doc)) && l.doc.querySelectorAll('.train-table').length === 2);
     l = load({ 'get-merge-train': null });
     l.T.selectBoard('merge-train');
     await settle();

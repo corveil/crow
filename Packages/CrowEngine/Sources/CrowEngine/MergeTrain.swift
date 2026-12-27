@@ -112,6 +112,10 @@ public final class MergeTrain {
         var conventionAt: Date?
         /// Cars that merged lately, by when.
         var merges: [Int: Date] = [:]
+        /// Shadow only: the cars that gave up the turn, by ``standing(_:)``
+        /// then. One isn't offered it again until that changes, or two cars
+        /// nobody acts on would hand it back and forth.
+        var passedOver: [Int: String] = [:]
     }
 
     /// One PR on the train, as the last pass left it.
@@ -167,6 +171,9 @@ public final class MergeTrain {
     /// How long a step that failed too often keeps a car from the turn.
     static let failedFor: TimeInterval = 3600
     static let conventionKept: TimeInterval = 86_400
+    /// How long a repo stays in the status after its last log row: as far back
+    /// as the page's comparison goes.
+    static let shownFor: TimeInterval = 7 * 86_400
     /// GraphQL points left below which a shadow pass waits: the board poll and
     /// the merge watchers need them more.
     static let rateLimitFloor = 1_000
@@ -258,7 +265,8 @@ public final class MergeTrain {
 
         let (tracked, _) = CIQueueController.trackedPRs(in: appState, mergeSetting: mergeSettingProvider)
         let before = memory
-        for repo in Set(tracked.keys).union(memory.keys).sorted() {
+        let logged = log.repos(since: io.now().addingTimeInterval(-Self.shownFor))
+        for repo in Set(tracked.keys).union(memory.keys).union(logged).sorted() {
             guard enabledProvider() else { break }
             await pass(repo, tracked: tracked[repo] ?? [])
         }
@@ -272,8 +280,10 @@ public final class MergeTrain {
         var m = memory[repo] ?? RepoMemory()
         var out = Repo(checkedAt: now)
         defer {
-            // A repo with nothing on the train and nothing to remember goes.
+            // A repo with nothing on the train and nothing to remember goes,
+            // once what merged there is no longer news.
             let empty = out.cars.isEmpty && out.unreadable.isEmpty && m.seen.isEmpty
+                && !log.repos(since: now.addingTimeInterval(-Self.shownFor)).contains(repo)
             repos[repo] = empty ? nil : out
             memory[repo] = empty ? nil : m
         }
@@ -363,8 +373,10 @@ public final class MergeTrain {
 
         func next(after number: Int?) -> CIQueuePR? {
             MergeTrainPolicy.next(
-                prs.filter { $0.number != number && !hasFailed($0, m, now: now) }, gated: out.gated, now: now,
-                timing: timing)
+                prs.filter {
+                    $0.number != number && !hasFailed($0, m, now: now)
+                        && (number == nil || m.passedOver[$0.number] != Self.standing($0))
+                }, gated: out.gated, now: now, timing: timing)
         }
         if m.turn == nil, let first = next(after: nil) { giveTurn(repo, &m, to: first, now: now) }
 
@@ -393,7 +405,8 @@ public final class MergeTrain {
             var givesUp = need.progress == .stopped
                 || need.progress == .stuck && now.timeIntervalSince(turn.stuckSince ?? now) >= patience
             if isShadow, let step = need.step, let planned = m.steps[key(step, pr)]?.plannedAt,
-               now.timeIntervalSince(planned) >= Self.shadowPatience { givesUp = true }
+               now.timeIntervalSince(max(planned, turn.since)) >= Self.shadowPatience { givesUp = true }
+            if givesUp, isShadow { m.passedOver[pr.number] = Self.standing(pr) }
             if givesUp, mayStepAside, let other = next(after: pr.number) {
                 record(repo, pr, .planned, .steppedAside, now, need.reasons.joined(separator: "; "))
                 giveTurn(repo, &m, to: other, now: now)
@@ -410,6 +423,14 @@ public final class MergeTrain {
             && (pr.run?.state == .running || pr.run?.state == .pending) {
             await act(.removeLabel, repo, &m, pr: pr, why: "it doesn't have the turn", now: now)
         }
+    }
+
+    /// What a car can change by itself or by what others do to it.
+    private static func standing(_ pr: CIQueuePR) -> String {
+        [
+            pr.head, "\(pr.labelConfirmed)", pr.run?.state.rawValue ?? "", pr.checksState, pr.mergeState ?? "",
+            "\(MergeTrainPolicy.gate(pr).pass)",
+        ].joined(separator: "|")
     }
 
     private func giveTurn(_ repo: String, _ m: inout RepoMemory, to pr: CIQueuePR, now: Date) {
@@ -461,7 +482,9 @@ public final class MergeTrain {
     private func take(
         _ repo: String, _ m: inout RepoMemory, pr: CIQueuePR, need: MergeTrainNeed, gated: Bool, now: Date
     ) async {
-        if gated, need.state == .testing { countSuite(repo, &m, pr: pr, now: now) }
+        // One that had passed before the car got its turn counts too: in
+        // charge, the train would have paid for it.
+        if gated, need.state == .testing || need.step == .merge { countSuite(repo, &m, pr: pr, now: now) }
         guard let step = need.step, !hasFailed(pr, m, now: now) else { return }
         await act(step, repo, &m, pr: pr, why: need.reasons.joined(separator: "; "), now: now)
     }
@@ -508,6 +531,9 @@ public final class MergeTrain {
         if memory == nil {
             record(repo, pr, .planned, .init(step), now, why.isEmpty ? nil : why)
             memory = .init(plannedAt: now)
+            // The car everything stopped at needs something new, such as an
+            // update after a merge outside the train. So may the others.
+            if m.turn?.pr == pr.number, m.passedOver[pr.number] != nil { m.passedOver = [:] }
         }
         defer { m.steps[key] = memory }
         guard let actuator else { return }
@@ -562,6 +588,13 @@ public final class MergeTrain {
 
     private func observeSuite(_ repo: String, _ m: inout RepoMemory, pr: CIQueuePR, now: Date) {
         guard var seen = m.seen[pr.number], let run = pr.run, let at = run.createdAt else { return }
+        // It ran no suite. Its first jobs can look like one for a moment.
+        if run.state == .skipped {
+            guard at == seen.suiteAt else { return }
+            record(repo, pr, .happened, .suiteSkipped, run.completedAt ?? now, nil)
+            m.seen[pr.number]?.suiteAt = nil
+            return
+        }
         if at != seen.suiteAt {
             record(repo, pr, .happened, .suiteStarted, at, nil)
             seen.suiteAt = at
@@ -590,6 +623,7 @@ public final class MergeTrain {
         }
         m.merges = m.merges.filter { now.timeIntervalSince($0.value) < 86_400 }
         m.seen[number] = nil
+        m.passedOver = [:]
         if m.turn?.pr == number { m.turn = nil }
         let mark = ":\(number):"
         m.steps = m.steps.filter { !$0.key.contains(mark) }

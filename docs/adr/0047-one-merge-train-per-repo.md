@@ -29,7 +29,7 @@ Each repo has **one merge train** in `crowd`. It is the only part of Crow that a
 - A PR holds its turn only while it gets somewhere: 10 minutes stuck, or 30 when its suite has passed and only a review is missing, because the next merge would waste that suite.
 - Two people's Crows still have two trains. Before a train starts a suite it waits, for up to 45 minutes, for one that isn't its own. That keeps two of them from undoing each other's work, without either knowing the other's order.
 - The state is one file beside crowd's store. Nearly everything in it can be read from GitHub again, so a restart goes on where it was, and a lost file costs at most a turn.
-- Until part 2, the five parts keep acting, so what happens isn't what the train planned. The comparison counts a suite that another PR's merge out of turn forced separately, and leaves out PRs that merged before the train got to them.
+- Until part 2, the five parts keep acting, so what happens isn't what the train planned. The comparison counts a suite that another PR's merge out of turn forced separately, and leaves out PRs that merged before the train got to them, or to the commit that merged.
 - Shadow costs GitHub reads: about one GraphQL query per Ship PR a minute, and none while fewer than 1,000 points are left.
 
 ## Alternatives considered
