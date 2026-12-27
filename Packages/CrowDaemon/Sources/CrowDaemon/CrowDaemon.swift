@@ -888,7 +888,10 @@ public enum CrowDaemon {
         // Release records, and following each planned release from its tag to
         // what is live (crow#2016). Asks GitHub only while one is under way,
         // and never writes to it.
-        let releases = ReleaseRPC.live(devRoot: options.devRoot)
+        let releases = ReleaseRPC.live(devRoot: options.devRoot, changed: {
+            // Open pages draw a release's card again (crow#2017).
+            Task { await eventHub.broadcast() }
+        })
         await releases.watcher?.start()
 
         // One durable startup line so "were automations even armed?" is

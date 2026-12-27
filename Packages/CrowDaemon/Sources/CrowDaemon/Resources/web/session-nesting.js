@@ -153,6 +153,9 @@ function groupMemberPill(s) {
   if (mergeAsked(s)) {
     return { kind: 'question', label: 'Needs you', color: 'var(--orange)', pulse: true, title: s.merge_ask.message };
   }
+  // So does a release that waits on them (crow#2017).
+  const release = releaseAsks(s);
+  if (release) return { kind: 'question', label: 'Needs you', color: 'var(--orange)', pulse: true, title: release };
   const pill = s.agent_runtime === 'sdk' ? sdkStatusPill(s) : terminalMemberPill(s);
   if (s.status === 'active') return pill;
   return pill && pill.kind !== 'working' && pill.kind !== 'completed' ? pill : attentionPill(s);

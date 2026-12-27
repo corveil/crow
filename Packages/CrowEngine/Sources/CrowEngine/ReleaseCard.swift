@@ -1,0 +1,333 @@
+import CrowCore
+import CrowIPC
+import Foundation
+
+/// A release as its card shows it (crow#2017): four steps, where it stands in
+/// a few words, what production serves, and whether it waits on the operator.
+///
+/// Worked out here and not in the web page, so the card in the session, the
+/// Inbox and `crow release show` can't disagree. Pure: the same record at the
+/// same time gives the same card. It says nothing about AWS: which sessions
+/// wait on a sign-in is ``AWSSignInService``'s, and the page puts the two
+/// together.
+struct ReleaseCard: Equatable {
+    /// How a step stands. The page gives each its own sign and word, so colour
+    /// is never the only one.
+    enum Mark: String, CaseIterable {
+        case done
+        /// Done, and something about it needs a look.
+        case flawed
+        /// Under way.
+        case now
+        /// Waits on the operator.
+        case waits
+        /// Stopped on purpose, or behind another release.
+        case held
+        case problem
+        case unknown
+        case later
+    }
+
+    struct Step: Equatable {
+        var key: String
+        var label: String
+        var mark: Mark
+        var text: String
+        /// When it was done, or failed.
+        var at: Date?
+    }
+
+    struct Waits: Equatable {
+        var text: String
+        var since: Date
+    }
+
+    var steps: [Step]
+    /// Where the release stands, in a few words.
+    var headline: String
+    /// What production serves; nil before the tag, and for a repo that
+    /// publishes instead of deploying.
+    var production: String?
+    /// What the operator has to do or decide; nil when it waits for nobody, or
+    /// for something else.
+    var waits: Waits?
+    /// Nothing more is expected to happen to it.
+    var finished: Bool
+
+    // MARK: - Working it out
+
+    /// A look that shows the old version is normal just after a deploy.
+    static let slowToShow: TimeInterval = 15 * 60
+
+    /// - Parameters:
+    ///   - waitsFor: the releases it waits for that aren't live.
+    ///   - others: the repo's other releases.
+    init(_ record: ReleaseRecord, recipe: ReleaseRecipe?, waitsFor: [String], others: [ReleaseRecord], now: Date) {
+        let facts = Facts(record, recipe: recipe, waitsFor: waitsFor, others: others, now: now)
+        steps = [facts.plan, facts.tag, facts.deploy, facts.test]
+        headline = facts.headline
+        production = facts.production
+        waits = facts.waits
+        finished = facts.finished
+    }
+
+    private struct Facts {
+        let record: ReleaseRecord
+        let recipe: ReleaseRecipe?
+        let waitsFor: [String]
+        let others: [ReleaseRecord]
+        let now: Date
+
+        let state: ReleaseWatch.State
+        /// The tag is on GitHub at the planned commit.
+        let tagged: ReleaseWatch.Tag?
+        let failedChecks: [ReleaseNote]
+        let checks: [ReleaseNote]
+        let missingBaselines: [ReleaseNote]
+
+        init(_ record: ReleaseRecord, recipe: ReleaseRecipe?, waitsFor: [String], others: [ReleaseRecord], now: Date) {
+            self.record = record
+            self.recipe = recipe
+            self.waitsFor = waitsFor
+            self.others = others
+            self.now = now
+            state = record.watch?.state ?? .planned
+            tagged = record.watch?.tag.flatMap { $0.commit == record.commit ? $0 : nil }
+            let notes = record.notes ?? []
+            checks = notes.filter { $0.kind == .check && $0.commit == record.commit }
+            failedChecks = checks.filter { $0.result == "failed" }
+            missingBaselines = notes.filter { $0.kind == .baseline && $0.result == "missing" }
+        }
+
+        // MARK: Plan and tag
+
+        /// Nothing stands between the plan and its tag. A plan without one
+        /// check isn't ready: nobody looked at it yet.
+        var clear: Bool {
+            record.openQuestions.isEmpty && record.openHolds.isEmpty && waitsFor.isEmpty
+                && failedChecks.isEmpty && missingBaselines.isEmpty && !checks.isEmpty
+        }
+
+        /// It is, and nobody tagged it.
+        var ready: Bool { state == .planned && clear }
+
+        /// When the last thing the plan needed was in.
+        var plannedAt: Date {
+            let cleared = record.holds.compactMap(\.cleared?.at) + record.questions.compactMap(\.cleared?.at)
+            let noted = (record.notes ?? []).filter { $0.kind != .check || $0.commit == record.commit }.map(\.at)
+            let last = (cleared + noted).reduce(record.plannedAt, max)
+            return tagged.map { min(last, $0.seenAt) } ?? last
+        }
+
+        var plan: Step {
+            func step(_ mark: Mark, _ text: String, at: Date? = nil) -> Step {
+                Step(key: "plan", label: "Plan", mark: mark, text: text, at: at)
+            }
+            if tagged != nil || clear { return step(.done, count(record.changes.count, "change"), at: plannedAt) }
+            let questions = record.openQuestions.count
+            if questions > 0 { return step(.waits, count(questions, "open question")) }
+            if !record.openHolds.isEmpty { return step(.held, "on hold") }
+            if !failedChecks.isEmpty { return step(.problem, count(failedChecks.count, "failed check")) }
+            if !waitsFor.isEmpty { return step(.held, "behind \(waitsFor[0])") }
+            if !missingBaselines.isEmpty { return step(.now, "\(count(missingBaselines.count, "baseline")) to take") }
+            return step(.now, "no checks yet")
+        }
+
+        var tag: Step {
+            func step(_ mark: Mark, _ text: String, at: Date? = nil) -> Step {
+                Step(key: "tag", label: "Tag", mark: mark, text: text, at: at)
+            }
+            if let tagged { return step(.done, "pushed", at: tagged.seenAt) }
+            if state == .taggedElsewhere { return step(.problem, "at another commit", at: record.watch?.tag?.seenAt) }
+            return ready ? step(.waits, "your go") : step(.later, "not yet")
+        }
+
+        // MARK: Deploy
+
+        var publishes: Bool {
+            switch state {
+            case .published, .publishedWithFailedCheck, .publishFailed: true
+            default: recipe?.publish != nil
+            }
+        }
+
+        var deploy: Step {
+            func step(_ mark: Mark, _ text: String, at: Date? = nil) -> Step {
+                Step(key: "deploy", label: publishes ? "Publish" : "Deploy", mark: mark, text: text, at: at)
+            }
+            guard tagged != nil else { return step(.later, "not yet") }
+            let since = record.watch?.since
+            switch state {
+            case .planned, .taggedElsewhere: return step(.later, "not yet")
+            case .tagged: return step(.now, "waiting for it to start")
+            case .running: return step(.now, "running")
+            case .failedBeforeDeploy: return step(.problem, "never started", at: since)
+            case .deployFailed, .publishFailed: return step(.problem, "failed", at: since)
+            case .live: return step(.done, "live", at: record.live?.at ?? since)
+            case .published: return step(.done, "published", at: record.live?.at ?? since)
+            case .liveWithFailedCheck: return step(.flawed, "live, a check failed", at: record.live?.at ?? since)
+            case .publishedWithFailedCheck:
+                return step(.flawed, "published, a check failed", at: record.live?.at ?? since)
+            case .nothingToDeploy: return step(.done, "nothing to deploy", at: since)
+            case .cantTell: return step(.unknown, "can't tell yet")
+            }
+        }
+
+        /// It is out: there is something to test.
+        var shipped: Bool {
+            guard tagged != nil else { return false }
+            switch state {
+            case .live, .liveWithFailedCheck, .published, .publishedWithFailedCheck, .nothingToDeploy: return true
+            default: return false
+            }
+        }
+
+        // MARK: Test
+
+        var openTests: Int { record.tests.count { $0.result == nil } }
+        var failedTests: Int { record.tests.count { $0.result == "failed" } }
+
+        var test: Step {
+            func step(_ mark: Mark, _ text: String, at: Date? = nil) -> Step {
+                Step(key: "test", label: "Test", mark: mark, text: text, at: at)
+            }
+            guard shipped else { return step(.later, "not yet") }
+            let all = record.tests.count
+            guard all > 0 else { return step(.later, "none listed") }
+            let failed = failedTests > 0 ? "\(failedTests) of \(all) failed" : nil
+            if openTests > 0 {
+                return step(failed == nil ? .now : .problem, (failed.map { $0 + ", " } ?? "") + "\(openTests) of \(all) to go")
+            }
+            let at = record.tests.compactMap(\.at).max()
+            if let failed { return step(.problem, failed, at: at) }
+            let skipped = record.tests.count { $0.result == "skipped" }
+            return step(.done, "\(all - skipped) passed" + (skipped > 0 ? ", \(skipped) skipped" : ""), at: at)
+        }
+
+        // MARK: Words
+
+        var headline: String {
+            guard tagged != nil else {
+                if state == .taggedElsewhere { return "\(record.version) was tagged at another commit" }
+                if ready { return "Ready to tag" }
+                if !record.openQuestions.isEmpty { return "Waiting for an answer" }
+                if !record.openHolds.isEmpty { return "On hold" }
+                if !failedChecks.isEmpty { return "A check failed" }
+                if !waitsFor.isEmpty { return "Waiting for another release" }
+                return "Being planned"
+            }
+            switch state {
+            case .planned, .taggedElsewhere, .tagged: return "Tagged. Nothing has started yet"
+            case .running: return publishes ? "Publishing" : "Deploying"
+            case .failedBeforeDeploy: return "It failed before the deploy. Production is unchanged"
+            case .deployFailed: return "The deploy failed"
+            case .publishFailed: return "Publishing failed"
+            case .live, .published, .nothingToDeploy:
+                let out = state == .live ? "Live" : state == .published ? "Published" : "Tagged, with nothing to deploy"
+                if failedTests > 0 { return "\(out). \(count(failedTests, "test")) failed" }
+                return !record.tests.isEmpty && openTests == 0 ? "\(out) and tested" : out
+            case .liveWithFailedCheck: return "Live, with a failed check"
+            case .publishedWithFailedCheck: return "Published, with a failed check"
+            case .cantTell: return "Crow can't tell yet how it went"
+            }
+        }
+
+        /// A later version of the repo that was seen live.
+        var replacedBy: ReleaseRecord? {
+            guard let live = record.live else { return nil }
+            return others.filter { $0.live.map { $0.at > live.at } == true }.max { $0.live!.at < $1.live!.at }
+        }
+
+        var production: String? {
+            guard tagged != nil, !publishes, state != .nothingToDeploy else { return nil }
+            switch state {
+            case .planned, .taggedElsewhere: return nil
+            case .tagged: return "Unchanged so far"
+            case .running:
+                return record.run?.deployStatus == "in_progress" ? "The deploy job is changing it now" : "Unchanged so far"
+            case .failedBeforeDeploy: return "Unchanged"
+            case .live, .liveWithFailedCheck:
+                return replacedBy.map { "\($0.version) has replaced \(record.version)" } ?? "Serves \(record.version)"
+            case .deployFailed, .publishFailed, .published, .publishedWithFailedCheck, .nothingToDeploy, .cantTell:
+                return record.watch?.serving ?? "Not known"
+            }
+        }
+
+        // MARK: Waiting on the operator
+
+        /// A later version was planned, so what is left here is that one's.
+        var superseded: Bool { others.contains { $0.createdAt > record.createdAt } }
+        /// A later version was tagged.
+        var overtaken: Bool {
+            others.contains { $0.createdAt > record.createdAt && $0.watch?.tag?.commit == $0.commit }
+        }
+
+        var waits: Waits? {
+            let since = record.watch?.since ?? record.plannedAt
+            guard tagged != nil || state == .taggedElsewhere else {
+                guard !overtaken else { return nil }
+                if let first = record.openQuestions.map(\.at).min() {
+                    return Waits(
+                        text: record.openQuestions.count == 1
+                            ? "Answer: \(record.openQuestions[0].question)"
+                            : "Answer \(record.openQuestions.count) questions", since: first)
+                }
+                return ready ? Waits(text: "Ready to tag. Tag it, or say what holds it", since: plannedAt) : nil
+            }
+            guard !superseded else { return nil }
+            switch state {
+            case .taggedElsewhere:
+                return Waits(text: "The tag is at another commit than the plan. Plan the next version, or look into it", since: since)
+            case .failedBeforeDeploy, .deployFailed, .publishFailed:
+                return Waits(text: "\(headline). Decide how to go on", since: since)
+            case .liveWithFailedCheck, .publishedWithFailedCheck:
+                // A test that ran means someone went on.
+                guard !record.tests.contains(where: { $0.result != nil }) else { return nil }
+                return Waits(text: "\(headline). Look into it, or go on to test", since: since)
+            case .cantTell:
+                switch record.watch?.reason {
+                case .urlNotAllowed:
+                    return Waits(text: "Allow the version URL in Settings → Integrations → Releases", since: since)
+                case .notPublished: return Waits(text: "The GitHub release isn't complete. Look at it", since: since)
+                case .runNotStarted: return Waits(text: "The run hasn't started. Look at it on GitHub", since: since)
+                case .runOverdue: return Waits(text: "The run takes far longer than usual. Look at it", since: since)
+                case .notSeenLive where now.timeIntervalSince(since) >= ReleaseCard.slowToShow:
+                    return Waits(text: "The deploy passed, and production doesn't show \(record.version). Look at it", since: since)
+                // GitHub comes back by itself, and the session's agent looks
+                // into the rest.
+                case .notSeenLive, .githubUnreachable, .noRecipe, .noDeployJob, .deploySkipped, .noLiveCheck, nil:
+                    return nil
+                }
+            case .planned, .tagged, .running, .live, .published, .nothingToDeploy: return nil
+            }
+        }
+
+        var finished: Bool {
+            if waits != nil { return false }
+            if tagged == nil { return overtaken }
+            return superseded || (shipped && openTests == 0)
+        }
+
+        private func count(_ number: Int, _ what: String) -> String { "\(number) \(what)\(number == 1 ? "" : "s")" }
+    }
+}
+
+extension ReleaseCard {
+    /// `card` on the wire. `look` says how old what it knows of GitHub is.
+    func json(look: JSONValue) -> JSONValue {
+        func date(_ date: Date?) -> JSONValue { date.map { .string(SharedISO8601.plain.string(from: $0)) } ?? .null }
+        return .object([
+            "headline": .string(headline),
+            "steps": .array(steps.map { step in
+                .object([
+                    "key": .string(step.key), "label": .string(step.label), "state": .string(step.mark.rawValue),
+                    "text": .string(step.text), "at": date(step.at),
+                ])
+            }),
+            "production": production.map(JSONValue.string) ?? .null,
+            "waits_on_you": waits.map { .object(["text": .string($0.text), "since": date($0.since)]) } ?? .null,
+            "finished": .bool(finished),
+            "look": look,
+        ])
+    }
+}

@@ -17,6 +17,8 @@ struct ReleaseCommandParsingTests {
         #expect(try Release.parseAsRoot(["clear"] + Self.release + ["--id", "h1"]) is ReleaseClear)
         #expect(try Release.parseAsRoot(["order"] + Self.release + ["--after", "acme/infra@v2.0"]) is ReleaseOrder)
         #expect(try Release.parseAsRoot(["add-read"] + Self.release + ["--check", "aws ecs list-services"]) is ReleaseAddRead)
+        #expect(try Release.parseAsRoot(["note"] + Self.release + ["--kind", "check", "--name", "CI", "--result", "passed"])
+            is ReleaseNoteCommand)
         #expect(try Release.parseAsRoot(["watch"] + Self.release) is ReleaseWatchCommand)
         #expect(try Release.parseAsRoot(["urls", "--repo", "acme/api"]) is ReleaseURLs)
         #expect(try Release.parseAsRoot(["list"]) is ReleaseList)
@@ -36,7 +38,7 @@ struct ReleaseCommandParsingTests {
         }
         let verbs = names(Release.configuration.subcommands)
         #expect(verbs == [
-            "plan", "changes", "hold", "ask", "clear", "order", "add-read", "watch", "list", "show", "urls", "recipe",
+            "plan", "changes", "hold", "ask", "clear", "order", "add-read", "note", "watch", "list", "show", "urls", "recipe",
             "set",
         ])
     }
@@ -66,6 +68,9 @@ struct ReleaseCommandParsingTests {
         ["order", "--release", "acme/api@v1", "--after", "ACME/api@v1"], ["order", "--release", "acme/api@v1", "--after", "x"],
         ["recipe", "set", "--repo", "acme/api"], ["recipe", "set", "--repo", "acme/api", "--file", "/no/such/recipe.json"],
         ["add-read", "--release", "acme/api@v1"], ["add-read", "--release", "acme/api@v1", "--check", " "],
+        ["note", "--release", "acme/api@v1", "--kind", "check"], ["note", "--release", "acme/api@v1", "--name", "CI"],
+        ["note", "--release", "acme/api@v1", "--kind", "approval", "--name", "Tag"],
+        ["note", "--release", "acme/api@v1", "--kind", "check", "--name", " "],
         ["plan", "--release", "acme/api@v1", "--read", ""], ["watch"], ["urls", "--repo", "api"],
         ["recipe", "show"], ["tag", "--release", "acme/api@v1"],
     ])

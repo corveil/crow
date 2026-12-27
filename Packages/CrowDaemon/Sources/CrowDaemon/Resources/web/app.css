@@ -302,7 +302,7 @@ body.mgr-reordering, body.mgr-reordering * { cursor: grabbing; }
 /* The session's agent exited to a shell (CROW-1540). */
 .agent-exited-badge, .review-failed-badge { color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
 /* Crow stopped prompting about a review, so it waits on the operator (crow#1919). */
-.review-stopped-badge { color: var(--orange); background: color-mix(in srgb, var(--orange) 14%, transparent); }
+.review-stopped-badge, .release-waits-badge { color: var(--orange); background: color-mix(in srgb, var(--orange) 14%, transparent); }
 /* Who merges the session's PR (crow#1977, merge-setting.js): one word on the
    row and in the header, a button that opens the three choices. Drawn as an
    outline, so it reads as a control beside the filled badges. */
@@ -622,6 +622,7 @@ button.ctx-item.merge-setting-item:hover, button.ctx-item.merge-setting-item:foc
 #app.tui-playback-active #tui-playback { display: flex; }
 #app.tui-playback-active #terminal-wrap,
 #app.tui-playback-active #tabbar,
+#app.tui-playback-active #detail-release,
 #app.tui-playback-active #detail-artifacts,
 #app.tui-playback-active #detail-recordings,
 #app.tui-playback-active #board { display: none; }
@@ -862,6 +863,7 @@ body.update-banner-visible #back-to-sidebar {
 #board { display: none; flex: 1; min-height: 0; overflow-y: auto; padding: 16px; }
 #app.board-active #board { display: block; }
 #app.board-active #detail-header,
+#app.board-active #detail-release,
 #app.board-active #detail-artifacts,
 #app.board-active #tabbar,
 #app.board-active #terminal-wrap { display: none; }

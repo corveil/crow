@@ -617,6 +617,8 @@ public enum ParityLedger {
         // Following a planned release (crow#2016). It only reads GitHub.
         .write("release-watch", cli: "release watch"),
         .write("release-read-add", cli: "release add-read"),
+        // What the release's card shows (crow#2017).
+        .write("release-note", cli: "release note"),
         .read("release-urls", cli: "release urls"),
         .write("release-version-url-allow", noCLI: releaseURLNoCLI),
         .read(

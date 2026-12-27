@@ -1,6 +1,6 @@
 # Releases
 
-Crow keeps one **record** per release and one **recipe** per repo ([ADR 0046](adr/0046-one-record-per-release-and-a-recipe-per-repo.md), part of [#2013](https://github.com/corveil/crow/issues/2013)). Crow follows a planned release once it is tagged. It never tags, approves or deploys: you still do that by hand. The verbs are in the [CLI guide](cli-reference.md#release-commands).
+Crow keeps one **record** per release and one **recipe** per repo ([ADR 0046](adr/0046-one-record-per-release-and-a-recipe-per-repo.md), part of [#2013](https://github.com/corveil/crow/issues/2013)). Crow follows a planned release once it is tagged, and shows it as [one card](#the-release-card) in its session. It never tags, approves or deploys: you still do that by hand. The verbs are in the [CLI guide](cli-reference.md#release-commands).
 
 ## The record
 
@@ -83,6 +83,39 @@ It is a plain `GET` over `https`, with no cookies or credentials, made after the
 ### Checks added after the plan
 
 `reads` lists the read-only checks a release needs: those in the recipe, and those named with `crow release plan --read "…"`. One added later, to the recipe or with `crow release add-read --check "…"`, has `added_after_plan: true`. Crow only lists them. This shows whether one approval of reads per release will be enough ([#2018](https://github.com/corveil/crow/issues/2018)).
+
+## The release card
+
+A session that works on a release has a card at its top, above the conversation or the terminal, and it stays there while those scroll ([#2017](https://github.com/corveil/crow/issues/2017)). A release belongs to the session that planned it, or to the one `crow release plan --session` names. A session with several has a menu to pick from.
+
+The card has four steps: **Plan**, **Tag**, **Deploy** (or **Publish**, for a repo with no deploy) and **Test**. Each has a sign, a few words, and the time once it is done. Below them, before the tag: how many changes ship, the risky ones, what is held or unanswered, the last checks and the baselines. After it: what production serves, what happened, what failed and how the tests stand. It links to the release's page, its run and its tag. **Less** and **Details** fold it, and on a phone it starts folded.
+
+**It only shows.** You still tag by hand. The one thing you can do on it is sign in to AWS while the session waits for that ([AWS sign-ins](automation.md#aws-sign-ins)): it lists what waits and which tests can run without it. An agent can't draw this card or change how it looks.
+
+**In the Inbox**, a release that waits on you shows once, with **Open session**, and its session's row says **Release needs you**. If the session waits for an AWS sign-in too, that card is the one entry, and it names the release. A release waits on you when:
+
+- the plan has an open question, or is ready to tag;
+- the tag is at another commit than the plan;
+- the deploy or the publishing failed, or something before the deploy did. This ends when a later version is planned;
+- it is live or published with a failed check, and no test has a result yet;
+- Crow can't tell how it went for a reason you can look into: the version URL needs your yes, the run hasn't started or takes too long, the GitHub release isn't complete, or production still doesn't show the version 15 minutes later.
+
+**It says how old it is.** The card follows the record by itself. When GitHub or the record can't be read, or Crow has stopped following the release, it says so with the time of what it shows.
+
+`crow release show` has the same words under `card`, so the card, the Inbox and the CLI can't disagree.
+
+### What the session notes
+
+Crow doesn't judge a change or run a check, so the session's agent notes what it found:
+
+```bash
+crow release note --release acme/api@v0.6.0 --kind risk --name 612 --note "The migration locks the table"
+crow release note --release acme/api@v0.6.0 --kind check --name "CI on the commit" --result passed
+crow release note --release acme/api@v0.6.0 --kind baseline --name "Error rate" --result taken
+crow release note --release acme/api@v0.6.0 --kind test --name "The sign-in page loads" --result open
+```
+
+The same kind and name again replaces the note. A check counts only for the commit that was pinned when it was noted. A plan is **ready to tag** once it has a check that passed for its commit and none that failed, no missing baseline, and nothing that blocks it. With nothing noted, the card says *no checks yet*. The release skills don't note these yet; that comes with [#2020](https://github.com/corveil/crow/issues/2020).
 
 ## The recipe
 

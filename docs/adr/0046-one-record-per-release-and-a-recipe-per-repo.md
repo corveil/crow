@@ -1,6 +1,6 @@
 # 0046 — One record per release, and a recipe for how each repo releases
 
-- **Status:** Accepted; amended 2026-12-27 (crow#2016, watching)
+- **Status:** Accepted; amended 2026-12-27 (crow#2016, watching; crow#2017, the card)
 - **Date:** 2026-12-26
 - **Deciders:** @dhilgaertner
 
@@ -56,6 +56,13 @@ The operator approved a design for one release flow ([the comment on #1996](http
 - A version URL is read only after the operator allowed that address for that repo, in the web UI. The yes is kept apart from the recipe, which an agent writes. Like the AWS profiles, this stops a mistake and not a determined agent.
 - The record lists the read-only checks a release needs and marks those added after the plan. That is the evidence for decision 4.
 
+**The card (amended 2026-12-27, [#2017](https://github.com/corveil/crow/issues/2017)).** A release shows as one card in its session and at most once in the Inbox.
+
+- `crowd` works out the steps, the words and whether it waits on the operator (`ReleaseCard`), and `crow release show` prints them. The page only draws them, so the card, the Inbox and the CLI can't disagree. It adds one thing: whether the session waits on an AWS sign-in.
+- It is Crow's own card, not a component an agent shows, so nothing an agent draws can pass for it.
+- Risks, checks, baselines and tests are in the record as notes the session's agent makes (`crow release note`). Crow shows them and runs none. A check counts only for the commit it was made at.
+- A plan with no check noted isn't ready to tag. Nobody has looked at it yet, and "ready" would say someone had.
+
 **No verb tags, approves or deploys.** `crow release` plans, holds, asks, orders and shows. When approvals arrive (#2018) their RPC gets a written reason in the parity ledger instead of a verb ([ADR 0016](./0016-cli-control-plane-parity.md)).
 
 ## Consequences
@@ -87,4 +94,4 @@ The operator approved a design for one release flow ([the comment on #1996](http
 - Issue: https://github.com/corveil/crow/issues/2015
 - Related ADRs: [0012](./0012-tests-never-touch-live-data.md), [0016](./0016-cli-control-plane-parity.md), [0037](./0037-decision-pages-publish-items-as-data.md), [0040](./0040-judgment-in-skills-mechanics-in-crowd.md)
 - Guide: [`docs/releases.md`](../releases.md)
-- Code: `Packages/CrowCore/Sources/CrowCore/Release/`, `Packages/CrowEngine/Sources/CrowEngine/ReleaseRecipe.swift`, `ReleaseStore.swift`, `ReleasePlanner.swift`, `ReleaseRPCSupport.swift`, `ReleaseWatcher.swift`, `ReleaseWatchJudge.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/ReleaseRPCHandlers.swift`
+- Code: `Packages/CrowCore/Sources/CrowCore/Release/`, `Packages/CrowEngine/Sources/CrowEngine/ReleaseRecipe.swift`, `ReleaseStore.swift`, `ReleasePlanner.swift`, `ReleaseRPCSupport.swift`, `ReleaseWatcher.swift`, `ReleaseWatchJudge.swift`, `ReleaseCard.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/ReleaseRPCHandlers.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/release-card.js`

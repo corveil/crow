@@ -196,6 +196,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow release clear`](#crow-release-clear) | End a hold, or answer a question |
 | [`crow release hold`](#crow-release-hold) | Say a release must not be tagged, and why |
 | [`crow release list`](#crow-release-list) | List the releases, newest first |
+| [`crow release note`](#crow-release-note) | Note a risky change, a check, a baseline or a test, for the release's card |
 | [`crow release order`](#crow-release-order) | Make a release wait until another one is live |
 | [`crow release plan`](#crow-release-plan) | Record a release: pin its commit and list the changes since the last tag |
 | [`crow release recipe`](#crow-release-recipe) | Read and write how a repo releases |
@@ -3316,10 +3317,10 @@ crow relaunch-agent --session <session>
 Plan releases, follow them, and record how each repo releases. Never tags, approves or deploys.
 
 ```
-crow release <plan|changes|hold|ask|clear|order|add-read|watch|list|show|urls|recipe>
+crow release <plan|changes|hold|ask|clear|order|add-read|note|watch|list|show|urls|recipe>
 ```
 
-Subcommands: [`plan`](#crow-release-plan), [`changes`](#crow-release-changes), [`hold`](#crow-release-hold), [`ask`](#crow-release-ask), [`clear`](#crow-release-clear), [`order`](#crow-release-order), [`add-read`](#crow-release-add-read), [`watch`](#crow-release-watch), [`list`](#crow-release-list), [`show`](#crow-release-show), [`urls`](#crow-release-urls), [`recipe`](#crow-release-recipe).
+Subcommands: [`plan`](#crow-release-plan), [`changes`](#crow-release-changes), [`hold`](#crow-release-hold), [`ask`](#crow-release-ask), [`clear`](#crow-release-clear), [`order`](#crow-release-order), [`add-read`](#crow-release-add-read), [`note`](#crow-release-note), [`watch`](#crow-release-watch), [`list`](#crow-release-list), [`show`](#crow-release-show), [`urls`](#crow-release-urls), [`recipe`](#crow-release-recipe).
 
 ---
 
@@ -3425,6 +3426,34 @@ blockers says what stands between each one and its tag. unreadable lists the rec
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--repo` | `<repo>` | no | Only this repo: owner/name |
+
+---
+
+## `crow release note`
+
+Note a risky change, a check, a baseline or a test, for the release's card.
+
+```
+crow release note --release <release> --kind <kind> --name <name> [--result <result>] [--note <note>] [--remove]
+```
+
+The card in the release's session shows them. Crow runs none of them. The same kind and name again replaces the note. A check counts only for the commit the release was pinned to when you noted it. A plan reads Ready to tag once it has a passed check for its commit, none that failed, no missing baseline, and nothing that blocks it.
+
+risk      --name is a change (#123, 123 or a SHA), --note says why
+check     --result passed or failed
+baseline  --result taken or missing
+test      --result open, passed, failed or skipped
+
+Give a test that needs AWS the same name in `crow aws wait --step`, so the card can tell it from the tests that can run without it.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
+| `--kind` | `<kind>` | yes | What it is: risk, check, baseline or test |
+| `--name` | `<name>` | yes | The change, or what was checked, measured or tested |
+| `--result` | `<result>` | no | How it went. What it can be depends on the kind |
+| `--note` | `<note>` | no | Why the change is risky, or a few words more |
+| `--remove` | — | no | Take the note away |
 
 ---
 

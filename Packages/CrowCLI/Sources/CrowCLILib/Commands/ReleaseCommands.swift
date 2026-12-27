@@ -12,8 +12,8 @@ public struct Release: ParsableCommand {
         abstract: "Plan releases, follow them, and record how each repo releases. Never tags, approves or deploys",
         subcommands: [
             ReleasePlan.self, ReleaseChanges.self, ReleaseHoldCommand.self, ReleaseAsk.self, ReleaseClear.self,
-            ReleaseOrder.self, ReleaseAddRead.self, ReleaseWatchCommand.self, ReleaseList.self, ReleaseShow.self,
-            ReleaseURLs.self, ReleaseRecipeCommand.self,
+            ReleaseOrder.self, ReleaseAddRead.self, ReleaseNoteCommand.self, ReleaseWatchCommand.self, ReleaseList.self,
+            ReleaseShow.self, ReleaseURLs.self, ReleaseRecipeCommand.self,
         ]
     )
 
@@ -251,6 +251,74 @@ public struct ReleaseAddRead: ParsableCommand {
     public func run() throws {
         printJSON(try rpc("release-read-add", params: releaseParams(
             ["release": target.release, "check": check], environment: ProcessInfo.processInfo.environment)))
+    }
+}
+
+public struct ReleaseNoteCommand: ParsableCommand {
+    /// Each kind, and the results it takes. `crowd` checks them again.
+    static let results: [String: [String]] = [
+        "risk": [], "check": ["passed", "failed"], "baseline": ["taken", "missing"],
+        "test": ["open", "passed", "failed", "skipped"],
+    ]
+
+    public static let configuration = CommandConfiguration(
+        commandName: "note",
+        abstract: "Note a risky change, a check, a baseline or a test, for the release's card",
+        discussion: """
+        The card in the release's session shows them. Crow runs none of them. \
+        The same kind and name again replaces the note. A check counts only for \
+        the commit the release was pinned to when you noted it. A plan reads \
+        Ready to tag once it has a passed check for its commit, none that \
+        failed, no missing baseline, and nothing that blocks it.
+
+        risk      --name is a change (#123, 123 or a SHA), --note says why
+        check     --result passed or failed
+        baseline  --result taken or missing
+        test      --result open, passed, failed or skipped
+
+        Give a test that needs AWS the same name in `crow aws wait --step`, so \
+        the card can tell it from the tests that can run without it.
+        """
+    )
+
+    @OptionGroup var target: ReleaseOption
+    @Option(name: .long, help: "What it is: risk, check, baseline or test")
+    var kind: String
+    @Option(name: .long, help: "The change, or what was checked, measured or tested")
+    var name: String
+    @Option(name: .long, help: "How it went. What it can be depends on the kind")
+    var result: String?
+    @Option(name: .long, help: "Why the change is risky, or a few words more")
+    var note: String?
+    @Flag(name: .long, help: "Take the note away")
+    var remove = false
+
+    public init() {}
+
+    public func validate() throws {
+        guard let results = Self.results[kind] else { throw ValidationError("--kind must be risk, check, baseline or test") }
+        try validateReleaseText(name, flag: "--name")
+        if let note { try validateReleaseText(note, flag: "--note") }
+        if remove {
+            guard result == nil, note == nil else { throw ValidationError("--remove goes with --kind and --name only") }
+            return
+        }
+        if results.isEmpty {
+            guard result == nil else { throw ValidationError("a \(kind) has no --result") }
+            guard note != nil else { throw ValidationError("say why it is risky with --note") }
+        } else {
+            guard let result, results.contains(result) else {
+                throw ValidationError("--result of a \(kind) must be \(results.joined(separator: " or "))")
+            }
+        }
+    }
+
+    public func run() throws {
+        var params = releaseParams(
+            ["release": target.release, "kind": kind, "name": name, "result": result, "note": note],
+            environment: ProcessInfo.processInfo.environment)
+        if remove { params["remove"] = .bool(true) }
+        printJSON(try rpc("release-note", params: params))
     }
 }
 

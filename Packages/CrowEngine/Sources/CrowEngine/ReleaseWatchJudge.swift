@@ -268,7 +268,10 @@ struct ReleaseWatchJudge {
         return "\(url) doesn't show it" + (field.map { ": its answer has no \($0)" } ?? "")
     }
 
-    /// What production answers after a failed deploy, when that can be read.
+    /// What production answers while this version isn't seen live, when that
+    /// can be read.
+    var serving: String? { recipe.flatMap { serving($0) } }
+
     private func serving(_ recipe: ReleaseRecipe) -> String? {
         for case .versionURL(let url, let field, let reports) in recipe.live {
             guard case .answered(let text)? = facts.readings[url] else { continue }

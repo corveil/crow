@@ -19,7 +19,10 @@ approval, at 320, 390 and 820 px; Fix Checks shows on screen that it was
 sent, is on hold, was refused or failed; and each CI chip is on screen in the
 header, on one line and clear of the parts beside it. The Scorecard's
 Pipeline and Evals cards (crow#1982), every table open and with the widest
-numbers, fit with no sideways scroll.
+numbers, fit with no sideways scroll. The release card (crow#2017), in each
+state, theme and size, open and closed: it fits, every text on it has a
+contrast of at least 4.5, it leaves the session room, it stays while the log
+scrolls, the keyboard reaches everything on it, and a terminal session has it.
 
 It uses `$CROW_WEB_TEST_CHROME`, else a Playwright headless shell, else an
 installed Chrome or Chromium. With none it is skipped, except in CI, where that
@@ -810,6 +813,17 @@ The Chat view's composer follows the same rule for clicks, pastes (a
 screenshot attaches) and keys; after a click on its log, ↑ in an empty box
 scrolls the log instead of recalling the last message, until you click in
 the box. A terminal session with Chat off moves no focus. `index.html` and `StaticAssets.swift` both load the script.
+
+## `release-card.test.js` — the release card (crow#2017)
+
+`release-card.js` against what `crowd` sends in each state
+(`fixtures/release-cards.json`, which CrowEngine's `ReleaseCardTests` writes and
+checks): the four steps with a sign, words and a time each; what it lists before
+and after the tag; a repo that publishes, and a tag that starts nothing; the AWS
+block with the Inbox's own sign-in controls; no other button that acts; text an
+agent wrote drawn as text; redrawing in place; what it says when its data is old
+or can't be read; several releases in one session; and the release's one Inbox
+entry and its session's row.
 
 ## `inbox.test.js` — the Inbox of open questions and approvals (crow#1714)
 
