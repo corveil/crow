@@ -86,6 +86,17 @@ import Testing
         }
     }
 
+    /// A call that lasts as long as a setup takes none of the permits the
+    /// tab's other calls need.
+    @Test func onlyStartsThatWaitTakeAStartPermit() {
+        #expect(RPCLanePolicy.permit(for: request("work-on-issue", ["wait": .bool(true)])) == .sessionStart)
+        #expect(RPCLanePolicy.permit(for: request("spawn-child")) == .sessionStart)
+        #expect(RPCLanePolicy.permit(for: request("start-work")) == .sessionStart)
+        for method in ["work-on-issue", "batch-work-on-issues", "list-sessions", "approve", "send"] {
+            #expect(RPCLanePolicy.permit(for: request(method)) == .ordinary, "\(method)")
+        }
+    }
+
     @Test func terminalAndJobWritesKeyOnTheirOwnIdentifiers() {
         let tid = UUID().uuidString
         #expect(

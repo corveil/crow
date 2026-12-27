@@ -167,7 +167,9 @@ enum RPCWebSocketHandler {
 
                             let lane = RPCLanePolicy.lane(for: request)
                             let (routed, held) = RPCReplyDigest.take(from: request)
-                            let accepted = await dispatcher.dispatch(lane: lane) {
+                            let accepted = await dispatcher.dispatch(
+                                lane: lane, permit: RPCLanePolicy.permit(for: request)
+                            ) {
                                 let response = await RPCCaller.$isWebUI.withValue(true) {
                                     await commandRouter.handle(request: routed)
                                 }

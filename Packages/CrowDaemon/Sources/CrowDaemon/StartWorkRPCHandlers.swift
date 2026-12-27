@@ -13,11 +13,14 @@ import Foundation
 /// "ok"` with `session_id`, `terminal_id`, `runtime`, `worktree_path` and
 /// `branch`, or `status: "error"` with `step`, `message` and `partial`. Only a
 /// malformed request is an RPC error. New, the board, Scratch, MCP and the
-/// label watchers run the same steps through ``makeLiveDispatcher(appState:devRoot:eventHub:sessionService:io:log:)`` (crow#1804).
+/// label watchers run the same steps through ``makeLiveDispatcher(appState:devRoot:eventHub:sessionService:io:log:sdkHost:)`` (crow#1804).
 ///
 /// Lane: on `url` (`RPCLanePolicy`), so a double-click can't race two
 /// sessions onto one ticket; the second finds the worktree and is refused.
-func makeStartWorkHandlers(devRoot: String, io: StartWorkIO? = nil) -> [String: CommandRouter.Handler] {
+func makeStartWorkHandlers(
+    devRoot: String, io: StartWorkIO? = nil,
+    sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil }
+) -> [String: CommandRouter.Handler] {
     let handlers: [String: CommandRouter.Handler] = [
         "start-work": { params in
             try await mapRPCError {
@@ -25,7 +28,8 @@ func makeStartWorkHandlers(devRoot: String, io: StartWorkIO? = nil) -> [String: 
                 guard let config = ConfigStore.loadConfig(devRoot: devRoot) else {
                     throw RPCError.applicationError("No Crow config under \(devRoot)/.claude/config.json")
                 }
-                let result = await runStartWork(request, config: config, devRoot: devRoot, io: io)
+                let result = await runStartWork(
+                    request, config: config, devRoot: devRoot, io: io, sdkHost: sdkHost)
                 let status = result["status"]?.stringValue ?? "?"
                 let detail = status == "ok"
                     ? (result["session_id"]?.stringValue ?? "")
@@ -42,12 +46,13 @@ func makeStartWorkHandlers(devRoot: String, io: StartWorkIO? = nil) -> [String: 
 /// One `start-work` run against `config`, on the live IO unless a test
 /// passes its own. Shared by the RPC and deterministic dispatch (crow#1804).
 func runStartWork(
-    _ request: StartWorkRequest, config: AppConfig, devRoot: String, io: StartWorkIO? = nil
+    _ request: StartWorkRequest, config: AppConfig, devRoot: String, io: StartWorkIO? = nil,
+    sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil }
 ) async -> [String: JSONValue] {
     let liveIO = io ?? StartWorkIO.live(jiraAuthorization: {
         config.jiraCredential.flatMap { JiraCredentialResolver.resolve($0) }
     })
-    return await StartWorkRunner(devRoot: devRoot, config: config, io: liveIO).run(request)
+    return await StartWorkRunner(devRoot: devRoot, config: config, io: liveIO, sdkHost: sdkHost).run(request)
 }
 
 /// The dispatcher every ticket link runs through (crow#1804): live
@@ -64,7 +69,8 @@ func runStartWork(
 /// stays on the board row and in the notification. Never the primary.
 func makeLiveDispatcher(
     appState: AppState, devRoot: String, eventHub: EventHub, sessionService: SessionService? = nil,
-    io: StartWorkIO? = nil, log: DispatchLog? = nil
+    io: StartWorkIO? = nil, log: DispatchLog? = nil,
+    sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil }
 ) -> DeterministicDispatcher {
     DeterministicDispatcher(io: .init(
         run: { request in
@@ -75,7 +81,7 @@ func makeLiveDispatcher(
                     "partial": .object([:]), "retries": .array([]),
                 ]
             }
-            return await runStartWork(request, config: config, devRoot: devRoot, io: io)
+            return await runStartWork(request, config: config, devRoot: devRoot, io: io, sdkHost: sdkHost)
         },
         sessionName: { id in
             await MainActor.run { appState.sessions.first { $0.id == id }?.name }

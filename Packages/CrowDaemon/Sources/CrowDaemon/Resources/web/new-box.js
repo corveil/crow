@@ -96,9 +96,24 @@ function newBoxLinkName(d) {
   return name + (answer.title ? ' “' + answer.title + '”' : '');
 }
 
+// Whether this start has a remembered model, effort or mode that can't be
+// checked yet, because crowd hasn't said what each agent takes. Sending the
+// start without it would run the agent some other way than you picked.
+function newBoxChoiceHeld(d, mode) {
+  if (d.options || d.elsewhere || !d.choices) return false;
+  const { agent, byAgent, modes } = d.choices;
+  // A review takes them only once you name its agent.
+  if (mode === 'pr-review' && !agent) return false;
+  if (modes[newBoxKind(mode)]) return true;
+  // With none picked, whose choices apply is crowd's to say too, but for a
+  // session with no ticket.
+  const known = agent || (mode === 'task' || mode === 'pr-work' ? newBoxDefaultAgent(d, mode) : null);
+  return (known ? [byAgent[known]] : Object.values(byAgent)).some((own) => own && (own.model || own.effort));
+}
+
 // The one line under the box: what Start will do. { text, problem, waiting }.
 // `waiting` holds Start back: a pull request's link isn't known to be yours or
-// not until crowd answers.
+// not until crowd answers, nor is what the agent you picked takes.
 function newBoxPlan(d) {
   const mode = newBoxMode(d);
   const p = newBoxPreview(d);
@@ -116,6 +131,11 @@ function newBoxPlan(d) {
     return { text: 'Looking at ' + newBoxLinkName(d) + '…', waiting: true };
   }
   if (answer.kind === 'unsupported') return { text: answer.problem || 'Crow can’t start from this link.', problem: true, blocked: true };
+  if (newBoxChoiceHeld(d, mode)) {
+    return d.optionsError
+      ? { text: d.optionsError + '. Start waits for them, so it doesn’t drop the model, effort or permission mode you picked.', problem: true, waiting: true }
+      : { text: 'Checking the model, effort or permission mode you picked…', waiting: true };
+  }
   // What a read couldn't say is worth knowing, and doesn't stop a start:
   // crowd checks again, and says so if it can't.
   const caveat = p && p.state === 'error' ? ' Crow couldn’t check the link first: ' + p.error + '.'

@@ -414,6 +414,56 @@ function load({ storage, options, sessions } = {}) {
     check('with no agent list, a start still goes, with the defaults', h.starts().length === 1 && !('agent_kind' in h.starts()[0].params));
   }
 
+  // A remembered choice is never dropped because crowd hasn't said yet what the
+  // agents take: Start waits for it (the review of crow#2026).
+  const REMEMBERED = { 'crow.newBox.options': JSON.stringify({
+    agent: null, byAgent: { 'claude-code': { model: 'haiku' } }, modes: { manager: 'default' } }) };
+  {
+    const h = load({ storage: REMEMBERED });
+    let answer;
+    h.server['start-options'] = () => new Promise((resolve) => { answer = resolve; });
+    await h.open();
+    h.choose('.qs-repo', '/manager');
+    h.type('Triage');
+    check('it says it is checking the choice', /Checking the model, effort or permission mode/.test(h.plan()) && h.q('.qs-send').disabled);
+    h.key();
+    h.key({ metaKey: true });
+    await drain();
+    check('and starts nothing', h.starts().length === 0 && h.q('.qs-prompt').value === 'Triage');
+    answer(OPTIONS);
+    await drain();
+    h.key();
+    await drain();
+    const p = (h.starts()[0] || {}).params || {};
+    check('then the remembered model and mode go with it', h.starts().length === 1 && p.model === 'haiku' && p.permission_mode === 'default');
+  }
+  {
+    const h = load({ storage: REMEMBERED });
+    h.server['start-options'] = () => { throw new Error('rpc: down'); };
+    await h.open();
+    await h.paste(ISSUE);
+    h.key();
+    await drain();
+    check('agents that failed to load hold it back, and say so', h.starts().length === 0
+      && /Could not load the agents: rpc: down/.test(h.plan()) && h.q('.nb-plan').classList.contains('nb-plan-problem'));
+    h.server['start-options'] = () => OPTIONS;
+    Array.from(h.q('.qs-note').querySelectorAll('button')).find((b) => b.textContent === 'Try again').click();
+    await drain();
+    h.key();
+    await drain();
+    check('Try again asks for them, and it goes', h.starts().length === 1 && h.starts()[0].params.model === 'haiku');
+  }
+  {
+    // A review's options wait for you to name its agent, so none is held back.
+    const h = load({ storage: REMEMBERED });
+    h.server['start-options'] = () => new Promise(() => {});
+    await h.open();
+    await h.paste(PR);
+    h.key();
+    await drain();
+    check('a review with no agent named goes without them', h.starts().length === 1 && h.starts()[0].method === 'start-review');
+  }
+
   console.log('\nA refused start keeps the text');
   for (const [what, set] of [
     ['a Manager', (h) => { h.choose('.qs-repo', '/manager'); h.type('Triage'); }],

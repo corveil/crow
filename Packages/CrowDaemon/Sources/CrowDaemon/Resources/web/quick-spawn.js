@@ -338,11 +338,12 @@ async function quickSpawnLoadRepos(workspace, gen) {
 // (app.js). That is a workspace list or repo listing that failed (a draft
 // opened or reloaded while crowd restarts), and one that came back empty, so
 // a workspace added from the note's Settings link, or a repo cloned since,
-// shows up. A draft with something to pick is left as it is.
+// shows up. Agents that failed to load are asked for again too. A draft with something to pick is left as it is.
 function quickSpawnRetryLoad() {
   if (!quickSpawnOnDraft()) return;
   const d = quickSpawnDraft;
   if (d.loadError || (d.workspaces && !d.workspaces.length)) { refreshQuickSpawnDraft(); return; }
+  if (d.optionsError) quickSpawnLoadOptions();
   const entry = d.workspace && !quickSpawnWorkspaceGone(d) ? d.repos[d.workspace.toLowerCase()] : null;
   if (entry && (entry.error || (entry.repos && !entry.repos.length))) {
     quickSpawnLoadRepos(d.workspace, quickSpawnLoadGen);
@@ -575,6 +576,10 @@ function quickSpawnUpdate(card) {
   const retry = ['Try again', () => quickSpawnRetryLoad()];
   const agentProblem = newBoxAgentProblem(d);
   if (d.loadError && !isLink) { noteText = d.loadError; noteAction = retry; }
+  else if (d.optionsError && newBoxChoiceHeld(d, newBoxMode(d))) {
+    noteText = 'The agents didn’t load.';
+    noteAction = retry;
+  }
   else if (quickSpawnSdkOff(d)) {
     noteText = 'A session with no ticket runs on the SDK runtime, which is off for work sessions. Turn it on in '
       + 'Settings → Experimental' + (isLink ? '.' : ', or pick No repo to start a Manager.');

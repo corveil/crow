@@ -74,6 +74,10 @@ public enum DispatchFallback {
             // the workspace the start was refused for.
             return "the ticket would be set up outside the workspace its start was for"
         }
+        if step == StartWorkRunner.optionsStep {
+            // Nothing to finish: the same start works without the option.
+            return "the model, effort or permission mode it asked for can't be used, so start it again without that"
+        }
         return collidingSteps.contains(step)
             ? "the ticket already has a worktree or is being set up, so a Manager would collide with it"
             : nil

@@ -123,6 +123,22 @@ struct DispatchFallbackTests {
         #expect(recorder.notes.first?.title == "Exploration setup failed — handed to setup api-45")
     }
 
+    /// crow#1988: refused before anything was made, there is nothing for a
+    /// Manager to finish.
+    @Test func anOptionTheSessionCantTakeOpensNoManager() async throws {
+        let fake = FakeStartWorkIO()
+        let recorder = Recorder()
+        let d = dispatcher(fake, config: config([Self.corveil], managerWorkspace: "Corveil"), recorder: recorder)
+        let outcome = try #require(await d.dispatch(
+            DispatchRequest(url: Self.url, origin: .board, choice: AgentStartChoice(model: "opus"))))
+        #expect(!outcome.ok)
+        #expect(outcome.result["step"] == .string("agent_options"))
+        #expect(outcome.fallbackManager == nil)
+        #expect(outcome.noFallbackReason?.contains("start it again without that") == true)
+        #expect(recorder.created.isEmpty)
+        #expect(fake.with { fake.setupCalls.isEmpty })
+    }
+
     @Test("a ticket that already has a worktree gets no Manager, only the row and a notification")
     func collidingFailureOpensNoManager() async throws {
         let fake = FakeStartWorkIO()

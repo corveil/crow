@@ -85,6 +85,42 @@ struct StartWorkRepoCloneTests {
         #expect(StartWorkRunnerTests.value(world.fake.call(0), "--workspace") == "Acme")
     }
 
+    /// crow#1988: a session here runs in a terminal, which takes none of these.
+    /// Refused with no lookup, clone or `setup.sh`, so the next try isn't
+    /// stopped by a worktree this one left.
+    @Test(arguments: [
+        AgentStartChoice(model: "opus"), AgentStartChoice(effort: "high"), AgentStartChoice(permissionMode: "auto"),
+    ])
+    func anOptionTheSessionCantTakeIsRefusedBeforeAnythingIsMade(_ choice: AgentStartChoice) async {
+        let world = World()
+        let result = await world.runner([Self.claims]).run(StartWorkRequest(url: Self.url, choice: choice))
+        #expect(result["step"] == .string("agent_options"))
+        #expect(result["message"]?.stringValue?.contains("SDK runtime") == true)
+        #expect(result["cloned_path"] == nil)
+        #expect(world.lookups.isEmpty && world.cloned.isEmpty)
+        #expect(world.fake.with { world.fake.setupCalls.isEmpty && world.fake.fetchedHosts.isEmpty })
+    }
+
+    /// On the SDK runtime a wrong effort is refused the same way, and one the
+    /// agent has goes on to `setup.sh`.
+    @Test func onTheSDKRuntimeOnlyAWrongOptionIsRefused() async {
+        let world = World()
+        var config = AppConfig()
+        config.workspaces = [Self.claims]
+        config.sdkRuntime = SDKRuntimeSettings(enabled: true, byKind: [SessionKind.work.rawValue: .sdk])
+        let runner = StartWorkRunner(devRoot: "/dev", config: config, io: world.io, claims: StartWorkClaims())
+        let wrong = await runner.run(StartWorkRequest(url: Self.url, choice: AgentStartChoice(effort: "hihg")))
+        #expect(wrong["step"] == .string("agent_options"))
+        #expect(world.cloned.isEmpty)
+        // `--runtime terminal` wins over the default, so it takes none.
+        let terminal = await runner.run(
+            StartWorkRequest(url: Self.url, runtime: "terminal", choice: AgentStartChoice(effort: "high")))
+        #expect(terminal["step"] == .string("agent_options"))
+        let right = await runner.run(StartWorkRequest(url: Self.url, choice: AgentStartChoice(effort: "high")))
+        #expect(right["status"] == .string("ok"))
+        #expect(StartWorkRunnerTests.value(world.fake.call(0), "--effort") == "high")
+    }
+
     @Test func aClonedRepoAsksGitHubNothing() async {
         let world = World(["/dev/Acme": [Self.clone("/dev/Acme/api", "git@github.com:acme/api.git")]])
         let result = await world.runner([Self.claims]).run(StartWorkRequest(url: Self.url))

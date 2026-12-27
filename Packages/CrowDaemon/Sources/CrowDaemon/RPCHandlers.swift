@@ -224,7 +224,8 @@ func makeCommandRouter(
     ) { existing, _ in existing }
     handlers.merge(makeMachinePickerHandlers(picker: machinePicker)) { existing, _ in existing }
     handlers.merge(makeWebDiagHandlers(log: webDiag)) { existing, _ in existing }
-    handlers.merge(makeStartWorkHandlers(devRoot: devRoot)) { existing, _ in existing }
+    handlers.merge(makeStartWorkHandlers(
+        devRoot: devRoot, sdkHost: { await agentRuntimeStatus?.status() })) { existing, _ in existing }
     // crow#1988: what New says a link is, and the agents it offers.
     handlers.merge(
         makeStartPreviewHandlers(

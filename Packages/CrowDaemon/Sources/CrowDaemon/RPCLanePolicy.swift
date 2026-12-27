@@ -165,7 +165,8 @@ enum RPCLanePolicy {
         "reload-tmux-config": .fixed(.manager),
         // No Manager is involved since crow#1988: `DeterministicDispatcher`
         // starts each ticket link once and answers `already_dispatching` for a
-        // repeat, and `wait` holds the call for as long as the setup takes.
+        // repeat. `wait` holds the call for as long as the setup takes: see
+        // ``permit(for:)``.
         "work-on-issue": .concurrent,
         "batch-work-on-issues": .concurrent,
 
@@ -370,6 +371,17 @@ enum RPCLanePolicy {
         // an exemption.
         "hook-event": .on("session_id"),
     ]
+
+    /// Session starts answer only when the setup has finished, so they take
+    /// their permit from a pool of their own. The rest of `work-on-issue`
+    /// answers at once.
+    static func permit(for request: JSONRPCRequest) -> RPCDispatcher.Permit {
+        switch request.method {
+        case "start-work", "spawn-child": .sessionStart
+        case "work-on-issue": request.params?["wait"]?.boolValue == true ? .sessionStart : .ordinary
+        default: .ordinary
+        }
+    }
 
     /// The lane for `request`, or `nil` when it may run concurrently with
     /// everything else on the connection.

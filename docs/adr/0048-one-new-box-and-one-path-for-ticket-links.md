@@ -18,7 +18,7 @@ A ticket link also had two paths. [ADR 0041](./0041-deterministic-dispatch-prima
 - **New decides from what is in the box.** Text with a repo is `spawn-child` with no parent; text with **No repo** is `create-manager`; an issue link is `work-on-issue`; a pull request link is `start-review`, or `spawn-child --pr` when it is yours. These are the verbs the boards and the CLI use. New adds none of its own that starts a session.
 - **It says so before Start.** `start-preview` reads the link and answers what it is, whose it is, where it would be set up and which live session already has it. It creates nothing, and the start makes its own checks again, so a stale preview costs a sentence and never a session.
 - **Only a text that is nothing but a link is a link.** "Fix `<link>`" is a request that names one.
-- **The agent choice is four optional params on the verbs that start sessions**: `agent_kind`, `model`, `effort` and `permission_mode` (`AgentStartChoice`). A model, an effort and a mode belong to the SDK runtime, so a session that would run in a terminal refuses them instead of dropping them. MCP callers can't send them: how much an agent may do unasked is the operator's choice.
+- **The agent choice is four optional params on the verbs that start sessions**: `agent_kind`, `model`, `effort` and `permission_mode` (`AgentStartChoice`). A model, an effort and a mode belong to the SDK runtime, so a session that would run in a terminal refuses them instead of dropping them. `start-work` checks them before it clones or makes anything, and that refusal opens no Manager. MCP callers can't send them: how much an agent may do unasked is the operator's choice.
 - **A failed start keeps your text.** `work-on-issue` takes `wait`, so New hears that a setup failed and can name the Manager finishing it. Every other caller still gets its answer at once.
 
 This supersedes the flag and the lock in ADR 0041. Its rules for failures, clones and `/crow-workspace` stand.
@@ -28,7 +28,7 @@ This supersedes the flag and the lock in ADR 0041. Its rules for failures, clone
 - A start costs no model turn in the primary, whichever way it is made, and the primary can be used while starts run.
 - CROW-1501's `auto-dispatch` Managers go too. They kept a cold primary from rebuilding its cache for a dispatch, and no dispatch reaches it now.
 - `/crow-workspace` still works in any Manager, for descriptions, several repos, or because you like asking.
-- `work-on-issue` no longer takes the Manager lane in `crowd`: a waited-for start would hold up every other one. The dispatcher's own limit of three holds instead.
+- `work-on-issue` no longer takes the Manager lane in `crowd`: a waited-for start would hold up every other one. The dispatcher's own limit of three holds instead. A waited-for start also takes its `/rpc` permit from a pool of its own, so a tab with many of them still gets its other calls answered.
 - MCP `start_work` still honours **Block MCP writes** on the primary Manager, though nothing is typed there. Operators already use it to turn the tool off, and dropping it would widen access without anyone asking.
 - The four options grow every verb that starts a session. They share one parser, one check and one CLI option group.
 - New offers Claude and Codex. The other harnesses start as before: from Settings' defaults, or `--agent` on the CLI.
