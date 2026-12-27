@@ -3,9 +3,10 @@ import Foundation
 /// One release: one repo, one version, one commit (crow#2015, ADR 0046).
 ///
 /// `crowd` keeps it in Application Support (`ReleaseStore`). `crow release`
-/// writes the plan, the holds, the questions and the order. The approvals,
-/// actions, run, live state and tests have their place here, and stay empty
-/// until the tickets that fill them (#2016, #2018, #2020).
+/// writes the plan, the holds, the questions and the order. `ReleaseWatcher`
+/// writes `watch`, `run` and `live` (crow#2016). The approvals, actions and
+/// tests have their place here, and stay empty until the tickets that fill
+/// them (#2018, #2020).
 ///
 /// A field added later must be optional, or raise ``currentSchema``: an older
 /// `crowd` refuses a newer schema and leaves the file alone.
@@ -46,6 +47,11 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
     public var run: ReleaseRun?
     /// Set once this version was seen live (or published, with no deploy).
     public var live: ReleaseLive?
+    /// What Crow saw since the plan; nil until its first look.
+    public var watch: ReleaseWatch?
+    /// The read-only checks it needs, and which came after the plan; nil in a
+    /// record from before they were kept.
+    public var reads: [ReleaseRead]?
     public var tests: [ReleaseTest]
 
     /// The Crow session that works on it.
@@ -96,7 +102,7 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case schema, repo, version, commit, createdAt = "created_at", plannedAt = "planned_at"
         case since, sinceCommit = "since_commit", sinceChosen = "since_chosen", changes, holds, questions, after
-        case recipeVersion = "recipe_version", approvals, actions, run, live, tests, session, page
+        case recipeVersion = "recipe_version", approvals, actions, run, live, watch, reads, tests, session, page
     }
 }
 
@@ -243,16 +249,23 @@ public struct ReleaseAction: Codable, Equatable, Sendable {
     }
 }
 
-/// The workflow run the tag started, as last read (#2016).
+/// The workflow run the tag started, as it was last seen (#2016).
 public struct ReleaseRun: Codable, Equatable, Sendable {
     public var id: Int
     public var url: String
+    public var workflow: String?
+    /// Goes up when someone re-runs it.
+    public var attempt: Int?
+    public var startedAt: Date?
     public var status: String
     public var conclusion: String?
+    /// The longest of the workflow's last runs, in seconds; 0 when it has none.
+    public var longestRecent: Int?
     /// The recipe's deploy job, read apart from the run: a run can end red
     /// although its deploy passed.
     public var deployStatus: String?
     public var deployConclusion: String?
+    /// When it was first read as it is here.
     public var readAt: Date
 
     public init(id: Int, url: String, status: String, readAt: Date) {
@@ -263,7 +276,8 @@ public struct ReleaseRun: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, url, status, conclusion, deployStatus = "deploy_status"
+        case id, url, workflow, attempt, startedAt = "started_at", status, conclusion
+        case longestRecent = "longest_recent_seconds", deployStatus = "deploy_status"
         case deployConclusion = "deploy_conclusion", readAt = "read_at"
     }
 }
@@ -272,11 +286,17 @@ public struct ReleaseRun: Codable, Equatable, Sendable {
 public struct ReleaseLive: Codable, Equatable, Sendable {
     public var at: Date
     public var evidence: String
+    /// The recipe whose checks showed it. It counts only while the repo's
+    /// recipe still tells what is live in the same way.
+    public var recipeVersion: Int?
 
-    public init(at: Date, evidence: String) {
+    public init(at: Date, evidence: String, recipeVersion: Int? = nil) {
         self.at = at
         self.evidence = evidence
+        self.recipeVersion = recipeVersion
     }
+
+    enum CodingKeys: String, CodingKey { case at, evidence, recipeVersion = "recipe_version" }
 }
 
 /// One test of the released version (#2020).

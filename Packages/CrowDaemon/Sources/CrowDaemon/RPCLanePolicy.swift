@@ -230,7 +230,11 @@ enum RPCLanePolicy {
         "release-ask": .on("release"),
         "release-clear": .on("release"),
         "release-order": .on("release"),
+        // Reads GitHub first, as a plan does (crow#2016).
+        "release-watch": .on("release"),
+        "release-read-add": .on("release"),
         "release-recipe-set": .on("repo"),
+        "release-version-url-allow": .on("repo"),
         "workspace-add": .fixed(.config),
         "workspace-edit": .fixed(.config),
         "workspace-remove": .fixed(.config),

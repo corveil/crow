@@ -39,6 +39,22 @@ public struct ReleaseRecipe: Equatable, Sendable {
     public var lane: String?
 }
 
+extension ReleaseRecipe {
+    /// Whether both tell what is live in the same way, so what one showed
+    /// still counts under the other. The known red jobs have no part in it.
+    func tellsLive(as other: ReleaseRecipe) -> Bool {
+        tagStarts.map(\.workflow) == other.tagStarts.map(\.workflow) && deploy == other.deploy && live == other.live
+            && publish == other.publish
+    }
+
+    /// The addresses its checks read, each once.
+    var versionURLs: [String] {
+        var found: [String] = []
+        for case .versionURL(let url, _, _) in live where !found.contains(url) { found.append(url) }
+        return found
+    }
+}
+
 /// Every kind of check `crowd` runs from a recipe. None of them is a command.
 public enum ReleaseCheck: Equatable, Sendable {
     /// A job of a workflow run, by the name GitHub shows.

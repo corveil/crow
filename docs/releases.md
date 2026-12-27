@@ -1,6 +1,6 @@
 # Releases
 
-Crow keeps one **record** per release and one **recipe** per repo ([ADR 0046](adr/0046-one-record-per-release-and-a-recipe-per-repo.md), part of [#2013](https://github.com/corveil/crow/issues/2013)). So far they only record: nothing here tags, approves or deploys. The verbs are in the [CLI guide](cli-reference.md#release-commands).
+Crow keeps one **record** per release and one **recipe** per repo ([ADR 0046](adr/0046-one-record-per-release-and-a-recipe-per-repo.md), part of [#2013](https://github.com/corveil/crow/issues/2013)). Crow follows a planned release once it is tagged. It never tags, approves or deploys: you still do that by hand. The verbs are in the [CLI guide](cli-reference.md#release-commands).
 
 ## The record
 
@@ -26,6 +26,64 @@ A release is **blocked** while `blockers` isn't empty:
 
 A hold blocks the whole release, also when it names one change: a pinned commit can't leave a change out.
 
+## Following a release
+
+From the plan on, Crow looks for the tag on GitHub, whoever pushes it, then follows what it starts. Nothing has to be running but `crowd`, and a restart picks up where it was.
+
+```bash
+crow release show --release acme/api@v0.6.0 | jq .release.watch
+crow release watch --release acme/api@v0.6.0     # look right now
+```
+
+`watch.state` says where the release is, and `watch.detail` says it in words:
+
+| `state` | What it means |
+|---|---|
+| `planned` | The tag isn't on GitHub yet |
+| `tagged_elsewhere` | The tag is at another commit than the planned one. It isn't this release, and Crow doesn't follow it |
+| `tagged` | Tagged as planned. The run hasn't started |
+| `running` | The run is under way, and the deploy job isn't done |
+| `failed_before_deploy` | Something failed and the deploy job never ran: production is unchanged |
+| `deploy_failed` | The deploy job failed |
+| `live` | The deploy job passed, and the recipe's checks show this version. When the tag starts nothing on GitHub, the checks alone decide |
+| `live_with_failed_check` | The same, and a job the recipe doesn't expect to be red failed |
+| `published`, `published_with_failed_check`, `publish_failed` | The same for a repo with no deploy: the GitHub release exists and has its files, or the run failed without them |
+| `nothing_to_deploy` | The tag starts nothing, and the recipe has no `live` check |
+| `cant_tell` | Crow can't tell yet, and `watch.reason` says why |
+
+**The deploy job decides, not the color of the run.** `watch.red_jobs` lists the other jobs that ended red. One in the recipe's `known_red` has its reason in `known`, and changes nothing.
+
+**`cant_tell` never turns into a failure by itself.** The reasons:
+
+| `reason` | |
+|---|---|
+| `github_unreachable` | Three looks in a row failed. `watch.problem` has the error |
+| `run_not_started` | No run 10 minutes after the tag |
+| `run_overdue` | The run takes over twice as long as the longest of its workflow's last five, and over half an hour (3 hours with no earlier run) |
+| `no_recipe`, `no_live_check` | The repo has no recipe, or one that can't say what is live. The session's agent looks |
+| `no_deploy_job`, `deploy_skipped` | The run has no job by the recipe's name, or skipped it with nothing red |
+| `url_not_allowed` | You haven't allowed the version URL yet |
+| `not_seen_live` | The deploy passed or the tag starts none, and the check doesn't show this version, or couldn't be read |
+| `not_published` | The run passed, and the GitHub release is missing, a draft, or lacks a file |
+
+`watch.history` has each change with its time. `run` is the run as last seen. `live` is set when this version was first seen live or published, and stays: the next release changes what the address answers, not that this one was live. It counts only while the recipe tells what is live in the same way. If you correct that part, Crow checks again, by itself within a day and after that with `crow release watch`. A release that a later one has replaced keeps its `live`, because an address only answers for what runs now. A release that waits for it (`crow release order`) is then free.
+
+Crow judges by the repo's **newest** recipe, draft or not, so a wrong name in it can be fixed while a release is under way. `watch.recipe_version` says which one it used.
+
+**How often it looks:** every 30 seconds while tagged or running, every minute for a new plan. After that it slows down, and stops when the outcome is settled: at once for `live`, a day after a failure in case someone runs it again, a week for one it can't tell, 30 days for a plan nobody tags. Time that `crowd` was off or the Mac asleep doesn't end a release: Crow looks again and carries on. `watching` is `false` then, and `crow release watch` starts it again. With no release under way Crow asks GitHub nothing.
+
+It only reads: every call to GitHub is a `GET`.
+
+### Version URLs need your yes
+
+Crow reads a `version_url` only after you allow it for that repo, once, in the web UI: **Settings → Integrations → Releases**. There is no `crow` verb for it, because an agent writes the recipe the address is in. If the recipe changes to another address, that one needs its own yes. `crow release urls` lists them.
+
+It is a plain `GET` over `https`, with no cookies or credentials, made after the deploy job ends, or from the tag on when the tag starts nothing on GitHub. Crow doesn't follow a redirect to another server.
+
+### Checks added after the plan
+
+`reads` lists the read-only checks a release needs: those in the recipe, and those named with `crow release plan --read "…"`. One added later, to the recipe or with `crow release add-read --check "…"`, has `added_after_plan: true`. Crow only lists them. This shows whether one approval of reads per release will be enough ([#2018](https://github.com/corveil/crow/issues/2018)).
+
 ## The recipe
 
 A recipe is a JSON file that says how a repo releases. Every field:
@@ -49,7 +107,7 @@ A recipe is a JSON file that says how a repo releases. Every field:
 
 | Field | What it says |
 |---|---|
-| `tag_starts` | Every workflow a tag starts, and what it does. `[]`: a tag starts nothing. |
+| `tag_starts` | Every workflow a tag starts, and what it does. `[]`: a tag starts nothing on GitHub. If the repo is deployed by hand or by another service, give it a `live` check, or Crow takes a tagged release as done. |
 | `deploy` | The job that deploys, a `github_job`. A release is judged by this job, not by the color of the run. |
 | `live` | How to tell which version is live: any of the three kinds. `[]` when only a command can tell; the session's agent then looks. |
 | `known_red` | Jobs that are red on a good release, and why. Never the deploy job. |
@@ -63,7 +121,7 @@ There are three kinds of check:
 | `kind` | Fields |
 |---|---|
 | `github_job` | `workflow` (a file in `.github/workflows`), `job` (the name GitHub shows) |
-| `version_url` | `url` (`https`, no user name or password), `field` (the dotted path in a JSON answer; leave it out when the answer is plain text), `reports` (`version`, the default, or `commit`) |
+| `version_url` | `url` (`https`, no user name or password), `field` (the dotted path in a JSON answer; leave it out when the answer is plain text), `reports` (`version`, the default, or `commit`). For the tag `web-v1.0` a version is `web-v1.0`, `v1.0` or `1.0` |
 | `release_files` | `files`: names on the GitHub release. `{version}` is the version without its leading `v`, `{tag}` the tag |
 
 Anything else is refused with a reason, including a shell command and a field Crow doesn't know.
@@ -92,5 +150,6 @@ Save one with `crow release recipe set --repo acme/api --file recipe.json`. It i
 |---|---|
 | `~/Library/Application Support/crow/releases/records/<owner>/<name>/<version>.json` | One release |
 | `~/Library/Application Support/crow/releases/recipes/<owner>/<name>.json` | One repo's recipe, every version |
+| `~/Library/Application Support/crow/releases/urls/<owner>/<name>.json` | The version URLs you allowed for one repo |
 
 A file that can't be read is moved to `….json.corrupt`. `crow release list` shows it under `unreadable`, and every command on that release or recipe says where it is. Repair the file and take off `.corrupt`, or delete it to start over. Crow won't start over by itself, because the record may say that a tag was already pushed.

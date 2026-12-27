@@ -3254,7 +3254,7 @@ crow page remove --url https://claude.ai/artifact/CGuQYfkktKUpf7ZGxFDdxZ
 
 ## Release Commands
 
-One record per release, and a recipe for how each repo releases (crow#2015, [ADR 0046](adr/0046-one-record-per-release-and-a-recipe-per-repo.md)). `crowd` keeps both in Application Support. [Releases](releases.md) explains them and the recipe format. **No verb tags, approves or deploys.**
+One record per release, and a recipe for how each repo releases (crow#2015, [ADR 0046](adr/0046-one-record-per-release-and-a-recipe-per-repo.md)). `crowd` keeps both in Application Support. It follows a planned release from its tag to what is live (crow#2016). [Releases](releases.md) explains all of it, with the recipe format. **No verb tags, approves or deploys.**
 
 `--release` is `owner/name@version`, with the version spelled as the tag will be. A write records the session it ran in (`$CROW_SESSION_ID`). Every verb about one release prints `{"release": {…}}`, the whole record.
 
@@ -3269,9 +3269,36 @@ crow release plan --release acme/api@v0.6.0
 #   "holds":[],"questions":[],"after":[],"blockers":[],"recipe":{"version":2,"status":"draft","current_version":2},…}}
 crow release plan --release acme/api@v0.6.0 --commit main --move       # pin it to the new tip of main
 crow release plan --release acme/api@web-v1.0 --since 4f2c91a          # no earlier web-v tag
+crow release plan --release acme/api@v0.6.0 --read "aws ecs describe-services --cluster acme"   # a check it needs
 ```
 
-`--commit` and `--since` take a SHA, or a tag or branch of `origin`; a branch never means your local one. A tag wins over a branch of the same name, with a warning: `origin/<name>` is the branch. Planning again lists the changes again and keeps the pin, holds, questions and order, and a start you chose with `--since` (`since_chosen`). A start Crow found can move to a newer tag, which is a warning. Another commit needs `--move`. Refused: a version `origin` already has a tag for, a commit that isn't on a branch `origin` has now, and a release Crow has already acted on. `--session` and `--page` set the record's session and page; a new plan takes `$CROW_SESSION_ID`.
+`--commit` and `--since` take a SHA, or a tag or branch of `origin`; a branch never means your local one. A tag wins over a branch of the same name, with a warning: `origin/<name>` is the branch. Planning again lists the changes again and keeps the pin, holds, questions and order, and a start you chose with `--since` (`since_chosen`). A start Crow found can move to a newer tag, which is a warning. Another commit needs `--move`. Refused: a version `origin` already has a tag for, a commit that isn't on a branch `origin` has now, and a release Crow has already acted on. `--session` and `--page` set the record's session and page; a new plan takes `$CROW_SESSION_ID`. `--read` (repeatable) lists a read-only check the release needs that isn't in the recipe. Crow doesn't run it.
+
+### `crow release watch`
+
+Look at a release on GitHub now, and go on following it. Crow follows a planned release by itself, so this is for an answer right away, or for one it stopped looking at (`"watching": false`). It only reads. A look that failed is in `warnings`. The [states](releases.md#following-a-release) are in the releases guide.
+
+```bash
+crow release watch --release acme/api@v0.6.0 | jq '.release.watch | {state, reason, detail}'
+# {"state":"live","reason":null,"detail":"'Deploy to production' passed. https://api.example.com/version answers with this version"}
+```
+
+### `crow release add-read`
+
+Note a read-only check that a planned release turned out to need. It is listed in `reads` with `"added_after_plan": true`, and Crow doesn't run it.
+
+```bash
+crow release add-read --release acme/api@v0.6.0 --check "aws logs tail /acme/api --since 10m"
+```
+
+### `crow release urls`
+
+The version URLs in the recipes, and which of them Crow may read. Only the operator allows one, in the web UI under Settings → Integrations → Releases.
+
+```bash
+crow release urls --repo acme/api
+# {"urls":[{"repo":"acme/api","url":"https://api.example.com/version","in_recipe":true,"allowed":false,"allowed_at":null}],"unreadable":[]}
+```
 
 ### `crow release changes`
 
@@ -3303,10 +3330,10 @@ crow release order --release acme/app@v3.1.0 --after acme/infra@v0.9.0 --remove
 
 ### `crow release list` and `show`
 
-`list` has one row per release, newest first, with its `blockers` (`{kind, id, change, text}`, `kind` one of `hold`, `question`, `after`). `unreadable` names each record or recipe whose file is damaged, and where it is. `show` prints one whole record.
+`list` has one row per release, newest first, with its `state` (null before Crow's first look) and its `blockers` (`{kind, id, change, text}`, `kind` one of `hold`, `question`, `after`). `unreadable` names each record or recipe whose file is damaged, and where it is. `show` prints one whole record.
 
 ```bash
-crow release list --repo acme/api | jq '.releases[] | {id, change_count, blockers}'
+crow release list --repo acme/api | jq '.releases[] | {id, state, change_count, blockers}'
 crow release show --release acme/api@v0.6.0
 ```
 

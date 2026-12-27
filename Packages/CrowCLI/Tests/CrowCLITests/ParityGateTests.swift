@@ -386,6 +386,8 @@ struct ParityGateTests {
         // — a read — but it is named after its CLI path `crow release changes`,
         // so the heuristic presumes a write (crow#2015).
         "release-changes",
+        // The same for `crow release urls`, a list (crow#2016).
+        "release-urls",
     ]
 
     /// `isWrite` is hand-set per row, deliberately, because a `get-`/`list-`
@@ -432,6 +434,9 @@ struct ParityGateTests {
         "claude-auth-login-code",
         "claude-auth-login-start",
         "claude-auth-logout",
+        // crow#2016: the operator's yes to reading a release's version URL. An
+        // agent writes the recipe the address is in, so it gets no verb.
+        "release-version-url-allow",
         "run-job",
         "run-setup",
         "set-config",

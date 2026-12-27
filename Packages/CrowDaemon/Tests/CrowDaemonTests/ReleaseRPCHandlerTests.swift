@@ -61,6 +61,31 @@ struct ReleaseRPCHandlerTests {
         }
     }
 
+    /// `POST /rpc` and the Unix socket, so the CLI and an agent, are refused
+    /// (crow#2016).
+    @Test func onlyTheWebUIAllowsAVersionURL() async throws {
+        let url = "https://api.example.com/version"
+        let handlers = handlers()
+        _ = try await handlers["release-recipe-set"]!([
+            "repo": .string("acme/api"),
+            "recipe": .object([
+                "tag_starts": .array([.object(["workflow": .string("d.yml"), "does": .string("Deploys")])]),
+                "deploy": .object(["kind": .string("github_job"), "workflow": .string("d.yml"), "job": .string("D")]),
+                "live": .array([.object(["kind": .string("version_url"), "url": .string(url)])]),
+                "lane": .string("acme-prod"),
+            ]),
+        ])
+        let params: [String: JSONValue] = ["repo": .string("acme/api"), "url": .string(url), "allowed": .bool(true)]
+        func allowed() async throws -> JSONValue? {
+            try await handlers["release-urls"]!([:])["urls"]?.arrayValue?.first?.objectValue?["allowed"]
+        }
+        let error = await #expect(throws: DaemonRPCError.self) { _ = try await handlers["release-version-url-allow"]!(params) }
+        #expect(error?.localizedDescription.contains("web UI") == true)
+        #expect(try await allowed() == .bool(false))
+        _ = try await RPCCaller.$isWebUI.withValue(true) { try await handlers["release-version-url-allow"]!(params) }
+        #expect(try await allowed() == .bool(true))
+    }
+
     /// Nothing an agent can call approves a release (ADR 0046).
     @Test func noMethodTagsApprovesOrDeploys() {
         let words = ["tag", "approve", "deploy", "push", "rollback"]

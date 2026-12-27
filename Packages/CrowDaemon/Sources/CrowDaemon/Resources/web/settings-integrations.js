@@ -342,6 +342,7 @@
     renderClaudeCard(body);
     renderCodexCard(body);
     renderAwsCard(body);
+    renderReleaseUrlsCard(body);
     body.appendChild(S.group('Corveil'));
     body.appendChild(el('div', 'st-help',
       'Connect Crow to your Corveil account to provision AI-gateway keys and ship '
@@ -480,6 +481,80 @@
       + 'about a sign-in. Your AWS config stays as it is.',
       { title: 'Remove AWS profile', okLabel: 'Remove', danger: true })) return;
     await awsWrite(card, 'aws-profile-remove', { name: p.name }, () => 'Removed ' + p.name + '.');
+  }
+
+  // ---- Releases (crow#2016) -------------------------------------------------
+  //
+  // The version URLs in the repos' release recipes. After a deploy Crow reads
+  // one to see which version is live, but only after a yes here. An agent
+  // writes the recipe, so `release-version-url-allow` answers this web UI alone.
+  let releaseUrls = null;   // the last answer, so a re-render paints at once
+  let releaseUrlsNote = '';
+
+  function renderReleaseUrlsCard(body) {
+    releaseUrlsNote = '';
+    body.appendChild(S.group('Releases'));
+    body.appendChild(el('div', 'st-help',
+      'A repo’s release recipe can name an address that answers with the version that is live. Crow reads it after a '
+      + 'deploy, once you allow it here: a plain request, with no credentials. If the recipe changes to another '
+      + 'address, that one needs its own yes.'));
+    const card = el('div', 'st-release-urls');
+    body.appendChild(card);
+    if (releaseUrls) paintReleaseUrls(card);
+    else card.appendChild(el('div', 'st-perm-status', 'Loading…'));
+    loadReleaseUrls(card);
+  }
+
+  async function loadReleaseUrls(card) {
+    try {
+      releaseUrls = await rpc('release-urls');
+    } catch (e) {
+      if (card.isConnected && !releaseUrls) {
+        card.replaceChildren(el('div', 'st-perm-status',
+          'Could not read the version URLs: ' + ((e && e.message) || String(e || 'error'))));
+      }
+      return;
+    }
+    if (card.isConnected) paintReleaseUrls(card);
+  }
+
+  function paintReleaseUrls(card) {
+    card.replaceChildren();
+    const rows = releaseUrls.urls || [];
+    if (!rows.length) card.appendChild(el('div', 'st-empty', 'No recipe names a version URL.'));
+    for (const u of rows) {
+      const row = el('div', 'st-row st-release-url');
+      const main = el('div', 'st-row-main');
+      main.appendChild(el('div', 'st-row-title', u.repo));
+      main.appendChild(el('div', 'st-row-sub', u.url));
+      main.appendChild(el('div', 'st-row-sub', (u.allowed ? 'Crow may read it' : 'Not allowed: Crow doesn’t read it')
+        + (u.in_recipe ? '' : ' · no longer in the recipe')));
+      row.appendChild(main);
+      const button = el('button', 'action-btn ' + (u.allowed ? 'action-danger' : 'action-primary'),
+        u.allowed ? 'Stop reading' : 'Allow');
+      button.type = 'button';
+      button.setAttribute('aria-label', (u.allowed ? 'Stop reading ' : 'Allow ') + u.url + ' for ' + u.repo);
+      button.onclick = () => setReleaseUrl(card, u);
+      row.appendChild(button);
+      card.appendChild(row);
+    }
+    for (const bad of releaseUrls.unreadable || []) {
+      card.appendChild(el('div', 'st-perm-status', bad.name + ': ' + bad.reason));
+    }
+    const note = el('div', 'st-perm-status st-release-urls-note', releaseUrlsNote);
+    note.setAttribute('role', 'status');
+    card.appendChild(note);
+  }
+
+  async function setReleaseUrl(card, u) {
+    card.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    try {
+      releaseUrls = await rpc('release-version-url-allow', { repo: u.repo, url: u.url, allowed: !u.allowed });
+      releaseUrlsNote = (u.allowed ? 'Crow no longer reads ' : 'Crow may read ') + u.url + '.';
+    } catch (e) {
+      releaseUrlsNote = 'Failed: ' + ((e && e.message) || String(e || 'error'));
+    }
+    if (card.isConnected) paintReleaseUrls(card);
   }
 
   // ---- This machine (crow#1821) -------------------------------------------

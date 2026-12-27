@@ -209,6 +209,14 @@ public enum ParityLedger {
         would print a one-time sign-in link and code into an agent's transcript.
         """
 
+    /// Why a release's version URL can't be allowed with a `crow` verb (crow#2016).
+    static let releaseURLNoCLI = """
+        Allowing an address is the operator's yes to Crow reading it. An agent \
+        writes the recipe the address is in and drives the CLI, so a verb would \
+        let it give that yes itself. The web UI's Settings → Integrations → \
+        Releases is the only way in, and `crow release urls` reads the result.
+        """
+
     /// Why the live agent-event stream has no `crow` verb (crow#1620).
     static let agentEventsStreamNoCLI = """
         Binds a push stream to one WebSocket connection: the browser's `/rpc` \
@@ -602,6 +610,11 @@ public enum ParityLedger {
         .read("release-get", cli: "release show"),
         .write("release-recipe-set", cli: "release recipe set"),
         .read("release-recipe-get", cli: "release recipe show"),
+        // Following a planned release (crow#2016). It only reads GitHub.
+        .write("release-watch", cli: "release watch"),
+        .write("release-read-add", cli: "release add-read"),
+        .read("release-urls", cli: "release urls"),
+        .write("release-version-url-allow", noCLI: releaseURLNoCLI),
         .read(
             "get-config",
             noCLI: """

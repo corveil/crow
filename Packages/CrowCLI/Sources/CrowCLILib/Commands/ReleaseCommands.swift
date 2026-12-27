@@ -9,10 +9,11 @@ import Foundation
 public struct Release: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "release",
-        abstract: "Plan releases and record how each repo releases. Never tags, approves or deploys",
+        abstract: "Plan releases, follow them, and record how each repo releases. Never tags, approves or deploys",
         subcommands: [
             ReleasePlan.self, ReleaseChanges.self, ReleaseHoldCommand.self, ReleaseAsk.self, ReleaseClear.self,
-            ReleaseOrder.self, ReleaseList.self, ReleaseShow.self, ReleaseRecipeCommand.self,
+            ReleaseOrder.self, ReleaseAddRead.self, ReleaseWatchCommand.self, ReleaseList.self, ReleaseShow.self,
+            ReleaseURLs.self, ReleaseRecipeCommand.self,
         ]
     )
 
@@ -45,7 +46,8 @@ public struct ReleasePlan: ParsableCommand {
         questions and order stay, and so does the pinned commit unless \
         --commit names another one and you pass --move. A start you chose with \
         --since stays until you pass another. A version origin already has a \
-        tag for is refused.
+        tag for is refused. From then on Crow looks for the tag on GitHub and \
+        follows what it starts: see `crow release show`.
         """
     )
 
@@ -60,10 +62,13 @@ public struct ReleasePlan: ParsableCommand {
     var session: String?
     @Option(name: .long, help: "The release's page on claude.ai")
     var page: String?
+    @Option(name: .long, help: "A read-only check this release needs that isn't in the recipe, in words or as the command. Repeatable. Crow only lists it")
+    var read: [String] = []
 
     public init() {}
 
     public func validate() throws {
+        for check in read { try validateReleaseText(check, flag: "--read") }
         if let session { try validateUUID(session, label: "session") }
         if let page {
             do { _ = try PageRegistry.validatedURL(page) } catch let error as PageRegistryError {
@@ -85,6 +90,7 @@ public struct ReleasePlan: ParsableCommand {
                                    environment: environment)
         if let session { params["session"] = .string(session) }
         if move { params["move"] = .bool(true) }
+        if !read.isEmpty { params["reads"] = .array(read.map(JSONValue.string)) }
         return params
     }
 }
@@ -224,6 +230,72 @@ public struct ReleaseOrder: ParsableCommand {
     }
 }
 
+public struct ReleaseAddRead: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "add-read",
+        abstract: "Note a read-only check a planned release turned out to need",
+        discussion: """
+        Crow only lists it, marked as added after the plan. It runs none of \
+        them. Checks known in time go in the plan: `crow release plan --read`.
+        """
+    )
+
+    @OptionGroup var target: ReleaseOption
+    @Option(name: .long, help: "The check, in words or as the command")
+    var check: String
+
+    public init() {}
+
+    public func validate() throws { try validateReleaseText(check, flag: "--check") }
+
+    public func run() throws {
+        printJSON(try rpc("release-read-add", params: releaseParams(
+            ["release": target.release, "check": check], environment: ProcessInfo.processInfo.environment)))
+    }
+}
+
+public struct ReleaseWatchCommand: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "watch",
+        abstract: "Look at a release on GitHub now, and go on following it",
+        discussion: """
+        Crow follows a planned release by itself. Use this for an answer right \
+        now, or to follow one again that Crow stopped looking at, such as a \
+        failed run someone re-ran days later. It only reads.
+        """
+    )
+
+    @OptionGroup var target: ReleaseOption
+
+    public init() {}
+
+    public func run() throws {
+        let result = try rpc(
+            "release-watch", params: releaseParams(["release": target.release]), timeoutSeconds: planTimeoutSeconds)
+        warnReleaseWarnings(result)
+        printJSON(result)
+    }
+}
+
+public struct ReleaseURLs: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "urls",
+        abstract: "List the version URLs in the recipes, and which of them Crow may read",
+        discussion: "Only the operator allows one, in the web UI: Settings → Integrations → Releases."
+    )
+
+    @Option(name: .long, help: "Only this repo: owner/name")
+    var repo: String?
+
+    public init() {}
+
+    public func validate() throws { if let repo { try validateReleaseRepo(repo) } }
+
+    public func run() throws {
+        printJSON(try rpc("release-urls", params: releaseParams(["repo": repo])))
+    }
+}
+
 public struct ReleaseList: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "list",
@@ -249,7 +321,15 @@ public struct ReleaseList: ParsableCommand {
 public struct ReleaseShow: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "show",
-        abstract: "Show one release's whole record"
+        abstract: "Show one release's whole record",
+        discussion: """
+        watch.state says where it is: planned, tagged_elsewhere, tagged, \
+        running, failed_before_deploy, deploy_failed, live, \
+        live_with_failed_check, published, published_with_failed_check, \
+        publish_failed, nothing_to_deploy or cant_tell. watch.detail says it in \
+        words, watch.history has each change with its time, and watch.red_jobs \
+        lists the jobs that ended red. watching is false once Crow stopped looking.
+        """
     )
 
     @OptionGroup var target: ReleaseOption
