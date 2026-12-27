@@ -109,6 +109,16 @@ function releaseOnSession() {
   if (row) loadRelease(row.id);
 }
 
+// The login expired: nothing of a release stays, on the page or in memory, and
+// a read that is still under way brings nothing back.
+function clearReleaseData() {
+  releaseRows = [];
+  releaseReads.clear();
+  releaseSessionOf.clear();
+  releasePicks.clear();
+  renderReleaseCard();
+}
+
 async function loadRelease(id) {
   let read = releaseReads.get(id);
   if (!read) {
@@ -120,6 +130,7 @@ async function loadRelease(id) {
   read.loading = true;
   try {
     const res = await rpc('release-get', { release: id });
+    if (releaseReads.get(id) !== read) return;
     if (!res || !res.release || !res.release.card) throw new Error('crowd sent no card');
     read.data = res.release;
     read.at = Date.now();
@@ -185,7 +196,7 @@ function releaseView(card, waits) {
   let steps = card.steps || [];
   if (!waits.length) return { steps, headline: card.headline };
   const [plan, tag, deploy] = steps;
-  const at = !deploy || ['done', 'flawed'].includes(deploy.state) ? 'test'
+  const at = !deploy || ['done', 'flawed', 'unknown'].includes(deploy.state) ? 'test'
     : plan && tag && tag.state !== 'done' && plan.state !== 'done' ? 'plan' : null;
   const goingWell = (s) => ['done', 'now', 'later'].includes(s.state);
   const well = !card.waits_on_you && steps.every(goingWell);
@@ -431,6 +442,8 @@ function renderReleaseCard() {
   root.classList.toggle('has-release', !!row);
   if (!row) {
     if (root.firstChild) root.textContent = '';
+    root.removeAttribute('role');
+    root.removeAttribute('aria-label');
     releaseDrawn = null;
     return;
   }

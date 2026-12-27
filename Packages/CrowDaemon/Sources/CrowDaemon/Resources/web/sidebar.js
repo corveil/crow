@@ -66,6 +66,7 @@ function clearPageDataOnExpiry() {
   if (typeof cancelChatFollow === 'function') cancelChatFollow(); // #1507
   if (typeof chatState !== 'undefined') chatState = null;
   if (typeof leaveAgentView === 'function') leaveAgentView(); // crow#1626
+  if (typeof clearReleaseData === 'function') clearReleaseData(); // crow#2017
   ['sidebar', 'board', 'detail-header', 'detail-release', 'detail-artifacts', 'detail-recordings', 'tabbar', 'chat-view', 'agent-view']
     .forEach((id) => { const n = document.getElementById(id); if (n) n.textContent = ''; });
 }

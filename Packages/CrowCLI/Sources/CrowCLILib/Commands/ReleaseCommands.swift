@@ -269,7 +269,7 @@ public struct ReleaseNoteCommand: ParsableCommand {
         The same kind and name again replaces the note. A check counts only for \
         the commit the release was pinned to when you noted it. A plan reads \
         Ready to tag once it has a passed check for its commit, none that \
-        failed, no missing baseline, and nothing that blocks it.
+        failed or is still to repeat from another commit, no missing baseline, and nothing that blocks it.
 
         risk      --name is a change (#123, 123 or a SHA), --note says why
         check     --result passed or failed

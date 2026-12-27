@@ -14,6 +14,12 @@ private let release: JSONValue = .string("acme/api@v0.6.0")
 private let session = "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21"
 private let tests = ["The new version answers", "Read the task count", "Read the service log", "The sign-in page loads"]
 
+/// A deploy job, and no way to tell what is live.
+private let noLiveCheck = """
+    {"tag_starts": [{"workflow": "deploy.yml", "does": "Deploys"}],
+     "deploy": {"kind": "github_job", "workflow": "deploy.yml", "job": "Deploy to production"}, "live": [], "lane": "acme-prod"}
+    """
+
 /// A planned release and what was found out about it, through the same calls
 /// the CLI makes.
 private final class Scene: @unchecked Sendable {
@@ -169,6 +175,12 @@ private let scenes: [(name: String, make: @Sendable () async throws -> Scene)] =
         try await scene.tagged { [$0.deployRun(passed)] }
         return scene
     }),
+    ("no_live_check", {
+        let scene = try Scene(recipe: noLiveCheck)
+        try await scene.tagged { [$0.deployRun(passed)] }
+        for (index, test) in tests.enumerated() { try scene.note("test", test, index == 0 ? "failed" : "open") }
+        return scene
+    }),
     ("live_failed_check", {
         let scene = try Scene()
         scene.github.version = .success(#"{"build":{"version":"0.6.0"}}"#)
@@ -218,6 +230,7 @@ struct ReleaseCardTests {
         ("failed_before_deploy", ["done 9 changes", "done pushed", "problem never started", "later not yet"]),
         ("deploy_failed", ["done 9 changes", "done pushed", "problem failed", "later not yet"]),
         ("cant_tell", ["done 9 changes", "done pushed", "unknown can't tell yet", "later not yet"]),
+        ("no_live_check", ["done 9 changes", "done pushed", "unknown the job passed", "problem 1 of 4 failed, 3 of 4 to go"]),
         ("live_failed_check", ["done 9 changes", "done pushed", "flawed live, a check failed", "later none listed"]),
         ("testing", ["done 9 changes", "done pushed", "done live", "now 3 of 4 to go"]),
         ("tested", ["done 9 changes", "done pushed", "done live", "done 3 passed, 1 skipped"]),
@@ -265,8 +278,49 @@ struct ReleaseCardTests {
     @Test func aCheckOfAnotherCommitDoesntMakeItReady() async throws {
         let scene = try await scene("ready")
         try scene.change { $0.commit = Fixture.other }
-        #expect(try scene.steps()[0] == "now no checks yet")
+        #expect(try scene.steps()[0] == "now 2 checks to repeat")
         #expect(try scene.waits() == nil)
+    }
+
+    /// One check that passes on the new commit doesn't speak for the one that
+    /// failed on the old one.
+    @Test func aCheckThatFailedAtTheOldCommitHasToRunAgain() async throws {
+        let scene = try Scene()
+        try scene.note("check", "CI", "failed")
+        try scene.change { $0.commit = Fixture.other }
+        try scene.note("check", "Nothing deploys to acme-prod", "passed")
+        #expect(try scene.steps()[0] == "now 1 check to repeat")
+        #expect(try scene.waits() == nil)
+        try scene.note("check", "CI", "passed")
+        #expect(try scene.card()["headline"] == .string("Ready to tag"))
+    }
+
+    // MARK: A recipe that can't tell what is live
+
+    @Test(arguments: [
+        ([], "later none listed", "Deployed. Crow can't tell what is live", false),
+        (["open", "open"], "now 2 of 2 to go", "Deployed. Crow can't tell what is live", false),
+        (["passed", "passed"], "done 2 passed", "Deployed. Crow can't tell what is live. The tests are done", true),
+        (["passed", "failed"], "problem 1 of 2 failed", "Deployed. Crow can't tell what is live. 1 test failed", true),
+        (["open", "failed"], "problem 1 of 2 failed, 1 of 2 to go", "Deployed. Crow can't tell what is live. 1 test failed", false),
+    ] as [([String], String, String, Bool)])
+    func theTestsShowWithoutALiveCheck(_ results: [String], _ step: String, _ headline: String, _ finished: Bool) async throws {
+        let scene = try Scene(recipe: noLiveCheck)
+        try await scene.tagged { [$0.deployRun(passed)] }
+        #expect(scene.github.watch.reason == .noLiveCheck)
+        for (index, result) in results.enumerated() { try scene.note("test", "Test \(index)", result) }
+        #expect(try scene.steps()[3] == step)
+        #expect(try scene.card()["headline"] == .string(headline))
+        #expect(try scene.card()["finished"] == .bool(finished))
+        #expect(try scene.waits() == nil)
+    }
+
+    /// In every state after the tag, a failed test is in the step.
+    @Test(arguments: ["tagged", "deploying", "deploy_failed", "cant_tell", "live_failed_check", "published"])
+    func aFailedTestIsNeverNotYet(_ name: String) async throws {
+        let scene = try await scene(name)
+        try scene.note("test", "It answers", "failed")
+        #expect(try scene.steps()[3] == "problem 1 of 1 failed")
     }
 
     @Test(arguments: ["deploy_failed", "failed_before_deploy", "tagged_elsewhere"])

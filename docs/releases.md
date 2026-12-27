@@ -117,7 +117,7 @@ crow release note --release acme/api@v0.6.0 --kind baseline --name "Error rate" 
 crow release note --release acme/api@v0.6.0 --kind test --name "The sign-in page loads" --result open
 ```
 
-The same kind and name again replaces the note. A check counts only for the commit that was pinned when it was noted. A plan is **ready to tag** once it has a check that passed for its commit and none that failed, no missing baseline, and nothing that blocks it. With nothing noted, the card says *no checks yet*. The release skills don't note these yet; that comes with [#2020](https://github.com/corveil/crow/issues/2020).
+The same kind and name again replaces the note. A check counts only for the commit that was pinned when it was noted. A plan is **ready to tag** once it has a check that passed for its commit and none that failed, every check noted at another commit has been noted again (or taken off with `--remove`), no baseline is missing, and nothing blocks it. With nothing noted, the card says *no checks yet*. The release skills don't note these yet; that comes with [#2020](https://github.com/corveil/crow/issues/2020).
 
 ## The recipe
 

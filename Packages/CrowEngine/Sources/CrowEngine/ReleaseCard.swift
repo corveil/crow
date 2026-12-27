@@ -83,6 +83,8 @@ struct ReleaseCard: Equatable {
         let tagged: ReleaseWatch.Tag?
         let failedChecks: [ReleaseNote]
         let checks: [ReleaseNote]
+        /// Noted at another commit, so to be done again for this one.
+        let staleChecks: [ReleaseNote]
         let missingBaselines: [ReleaseNote]
 
         init(_ record: ReleaseRecord, recipe: ReleaseRecipe?, waitsFor: [String], others: [ReleaseRecord], now: Date) {
@@ -95,6 +97,7 @@ struct ReleaseCard: Equatable {
             tagged = record.watch?.tag.flatMap { $0.commit == record.commit ? $0 : nil }
             let notes = record.notes ?? []
             checks = notes.filter { $0.kind == .check && $0.commit == record.commit }
+            staleChecks = notes.filter { $0.kind == .check && $0.commit != record.commit }
             failedChecks = checks.filter { $0.result == "failed" }
             missingBaselines = notes.filter { $0.kind == .baseline && $0.result == "missing" }
         }
@@ -102,10 +105,11 @@ struct ReleaseCard: Equatable {
         // MARK: Plan and tag
 
         /// Nothing stands between the plan and its tag. A plan without one
-        /// check isn't ready: nobody looked at it yet.
+        /// check isn't ready: nobody looked at it yet. Nor is one whose checks
+        /// were noted at another commit: one of them may have failed there.
         var clear: Bool {
             record.openQuestions.isEmpty && record.openHolds.isEmpty && waitsFor.isEmpty
-                && failedChecks.isEmpty && missingBaselines.isEmpty && !checks.isEmpty
+                && failedChecks.isEmpty && missingBaselines.isEmpty && staleChecks.isEmpty && !checks.isEmpty
         }
 
         /// It is, and nobody tagged it.
@@ -130,6 +134,7 @@ struct ReleaseCard: Equatable {
             if !failedChecks.isEmpty { return step(.problem, count(failedChecks.count, "failed check")) }
             if !waitsFor.isEmpty { return step(.held, "behind \(waitsFor[0])") }
             if !missingBaselines.isEmpty { return step(.now, "\(count(missingBaselines.count, "baseline")) to take") }
+            if !staleChecks.isEmpty { return step(.now, "\(count(staleChecks.count, "check")) to repeat") }
             return step(.now, "no checks yet")
         }
 
@@ -169,9 +174,13 @@ struct ReleaseCard: Equatable {
             case .publishedWithFailedCheck:
                 return step(.flawed, "published, a check failed", at: record.live?.at ?? since)
             case .nothingToDeploy: return step(.done, "nothing to deploy", at: since)
-            case .cantTell: return step(.unknown, "can't tell yet")
+            case .cantTell: return step(.unknown, deployedUnseen ? "the job passed" : "can't tell yet")
             }
         }
+
+        /// The deploy job passed, and the recipe can't say what is live. Crow
+        /// stops there, and the session's agent goes on.
+        var deployedUnseen: Bool { state == .cantTell && record.watch?.reason == .noLiveCheck }
 
         /// It is out: there is something to test.
         var shipped: Bool {
@@ -191,7 +200,10 @@ struct ReleaseCard: Equatable {
             func step(_ mark: Mark, _ text: String, at: Date? = nil) -> Step {
                 Step(key: "test", label: "Test", mark: mark, text: text, at: at)
             }
-            guard shipped else { return step(.later, "not yet") }
+            // A result that was noted shows, whatever Crow knows of the deploy.
+            guard shipped || deployedUnseen || record.tests.contains(where: { $0.result != nil }) else {
+                return step(.later, "not yet")
+            }
             let all = record.tests.count
             guard all > 0 else { return step(.later, "none listed") }
             let failed = failedTests > 0 ? "\(failedTests) of \(all) failed" : nil
@@ -224,12 +236,18 @@ struct ReleaseCard: Equatable {
             case .publishFailed: return "Publishing failed"
             case .live, .published, .nothingToDeploy:
                 let out = state == .live ? "Live" : state == .published ? "Published" : "Tagged, with nothing to deploy"
-                if failedTests > 0 { return "\(out). \(count(failedTests, "test")) failed" }
-                return !record.tests.isEmpty && openTests == 0 ? "\(out) and tested" : out
-            case .liveWithFailedCheck: return "Live, with a failed check"
-            case .publishedWithFailedCheck: return "Published, with a failed check"
-            case .cantTell: return "Crow can't tell yet how it went"
+                return withTests(out, tested: "\(out) and tested")
+            case .liveWithFailedCheck: return withTests("Live, with a failed check")
+            case .publishedWithFailedCheck: return withTests("Published, with a failed check")
+            case .cantTell:
+                return withTests(deployedUnseen ? "Deployed. Crow can't tell what is live" : "Crow can't tell yet how it went")
             }
+        }
+
+        /// `out`, with how the tests went once that is known.
+        private func withTests(_ out: String, tested: String? = nil) -> String {
+            if failedTests > 0 { return "\(out). \(count(failedTests, "test")) failed" }
+            return !record.tests.isEmpty && openTests == 0 ? tested ?? "\(out). The tests are done" : out
         }
 
         /// A later version of the repo that was seen live.
@@ -320,7 +338,7 @@ struct ReleaseCard: Equatable {
             case .taggedElsewhere, .failedBeforeDeploy, .deployFailed, .publishFailed: return true // answered
             // Its deploy still goes on, whatever came after.
             case .tagged, .running: return false
-            case .cantTell: return overtaken
+            case .cantTell: return overtaken || (deployedUnseen && !record.tests.isEmpty && openTests == 0)
             case .live, .liveWithFailedCheck, .published, .publishedWithFailedCheck, .nothingToDeploy:
                 return overtaken || openTests == 0
             }

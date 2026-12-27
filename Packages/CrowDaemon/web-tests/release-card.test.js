@@ -30,6 +30,8 @@ const epilogue = `
   refreshSessions: () => refreshSessions(),
   releaseOnSession: () => releaseOnSession(),
   releaseReads,
+  expire() { sessionDead = true; clearPageDataOnExpiry(); },
+  releaseMemory: () => ({ rows: releaseRows.length, reads: releaseReads.size, sessions: releaseSessionOf.size, picks: releasePicks.size }),
   inboxCount: () => inboxCount(),
   groupMemberPill: (s) => groupMemberPill(s),
   stub(opened) {
@@ -163,6 +165,7 @@ const EXPECTED = {
   failed_before_deploy: { steps: ['done', 'done', 'problem', 'later'], headline: 'It failed before the deploy. Production is unchanged' },
   deploy_failed: { steps: ['done', 'done', 'problem', 'later'], headline: 'The deploy failed' },
   cant_tell: { steps: ['done', 'done', 'unknown', 'later'], headline: 'Crow can\'t tell yet how it went' },
+  no_live_check: { steps: ['done', 'done', 'unknown', 'problem'], headline: 'Deployed. Crow can\'t tell what is live. 1 test failed' },
   live_failed_check: { steps: ['done', 'done', 'flawed', 'later'], headline: 'Live, with a failed check' },
   testing: { steps: ['done', 'done', 'done', 'now'], headline: 'Live' },
   tested: { steps: ['done', 'done', 'done', 'done'], headline: 'Live and tested' },
@@ -316,6 +319,10 @@ async function run() {
     eq('…and an open question', [T.steps()[0].querySelector('.release-step-text').textContent, T.text('.release-headline')],
       ['1 open question, needs AWS', 'Waiting for an answer. Sign in to AWS to go on']);
 
+    await T.land(state('no_live_check'));
+    eq('a repo whose version only AWS can tell waits in Test', [T.steps()[2].dataset.state, T.steps()[3].querySelector('.release-step-text').textContent],
+      ['unknown', '1 of 4 failed, 3 of 4 to go, needs AWS']);
+
     T.server.aws_waits = [aws(['Take the baselines'])];
     await T.land(state('planned'));
     eq('a plan can wait on AWS too', [T.steps()[0].dataset.state, T.steps()[3].dataset.state], ['waits', 'later']);
@@ -423,6 +430,28 @@ async function run() {
     await T.land();
     check('a first read that fails still names the release, and why', T.text('.release-name') === 'acme/api v0.6.0'
       && T.text('.release-headline') === 'Ready to tag' && /can’t read this release/.test(T.text('.release-age')) && !T.$('.release-toggle'));
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nAfter the login expires (CROW-1460)');
+  {
+    const T = load();
+    await T.land(state('asked'));
+    let answer = null;
+    T.server.records['acme/api@v0.6.0'] = () => new Promise((resolve) => { answer = resolve; });
+    T.releaseOnSession();
+    await settle();
+    T.expire();
+    const gone = () => [T.root().outerHTML, T.releaseMemory()];
+    const empty = ['<div id="detail-release" class=""></div>', { rows: 0, reads: 0, sessions: 0, picks: 0 }];
+    eq('nothing of the release stays, on the page or in memory', gone(), empty);
+    answer({ release: state('asked').release });
+    await settle();
+    eq('a read that was under way brings nothing back', gone(), empty);
+    T.server.down = true;
+    await T.refreshSessions();
+    await settle();
+    eq('nor does the next poll', gone(), empty);
   }
 
   // -------------------------------------------------------------------------
