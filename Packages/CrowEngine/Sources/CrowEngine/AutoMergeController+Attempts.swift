@@ -31,13 +31,13 @@ extension AutoMergeController {
     /// (`--match-head-commit`, as Merge PR merges): a push after the check
     /// makes GitHub refuse, and the next poll checks the gate on the new head.
     ///
-    /// A merge refused because the head moved or the PR isn't mergeable right
-    /// now merged nothing, so it isn't latched. **Every** other failure is
-    /// latched as permanent, including a transient one: a rate limit or a
-    /// network blip parks the PR until a retry or a restart (review #899). A
-    /// merge acts at once, so a loop of retries is the one failure mode that
-    /// could merge on stale state, and telling the two apart would mean
-    /// pattern-matching `gh` stderr. Stop and let a human look.
+    /// A merge refused because the head or the base moved, or the PR isn't
+    /// mergeable right now, merged nothing, so the next poll runs the gate
+    /// again (``mergeRefusal(_:)``). Any other failure may be a network blip or
+    /// may never go away, and gh's output doesn't reliably say which. It gets
+    /// ``maxMergeFailures`` tries on one head, a poll apart, then latches
+    /// until a retry or a restart. A second try can't merge on stale state:
+    /// the gate runs again first, and the merge is pinned to the head it saw.
     func attemptDirectMerge(session: Session, pr: ViewerPR) async {
         guard let backend = codeBackend(for: session) else {
             autoMergeInFlight.remove(pr.url)
@@ -71,30 +71,37 @@ extension AutoMergeController {
         do {
             try await backend.merge(prURL: pr.url, method: .squash, matchHeadCommit: pr.headRefOid)
             recordAutoMergeSuccess(session: session, pr: pr)
-        } catch where ManualMergePolicy.isHeadMismatch(error) || Self.isNotMergeableNow(error) {
-            releaseRefusedPinnedMerge(pr: pr, headMoved: ManualMergePolicy.isHeadMismatch(error))
         } catch {
+            if let refusal = Self.mergeRefusal(error) {
+                releaseRefusedPinnedMerge(pr: pr, why: refusal)
+                return
+            }
+            let headKey = "\(pr.url)\n\(pr.headRefOid)"
+            let failures = (mergeFailureCounts[headKey] ?? 0) + 1
+            guard failures >= Self.maxMergeFailures else {
+                mergeFailureCounts[headKey] = failures
+                releaseRefusedPinnedMerge(
+                    pr: pr, why: "try \(failures) of \(Self.maxMergeFailures) failed: "
+                        + String(error.localizedDescription.prefix(200)))
+                return
+            }
+            mergeFailureCounts[headKey] = nil
             autoMergePermanentSkips[pr.url] = AutoMergeSkipReason.directMergeFailed.rawValue
             CrowLog.automation(
-                "auto-merge: #\(pr.number) merge failed (will NOT retry): "
+                "auto-merge: #\(pr.number) merge failed \(failures) times (will NOT retry): "
                 + error.localizedDescription)
             publishAutoMergeVerdict(.directMergeFailed, session: session, pr: pr)
         }
     }
 
-    /// A pinned merge refused because the PR's head moved after the merge
-    /// gate checked it, or because GitHub no longer reports it mergeable
-    /// (crow#1817): nothing merged. Clear the in-flight marker so the next
-    /// poll runs the gate again.
-    private func releaseRefusedPinnedMerge(pr: ViewerPR, headMoved: Bool) {
+    /// A pinned merge that didn't go through and gets another try: clear the
+    /// in-flight marker so the next poll runs the gate again.
+    private func releaseRefusedPinnedMerge(pr: ViewerPR, why: String) {
         autoMergeInFlight.remove(pr.url)
         autoMergePermanentSkips[pr.url] = nil
         CrowLog.automation(
-            "auto-merge: #\(pr.number) not merged: "
-            + (headMoved
-                ? "the head moved after the merge gate checked \(pr.headRefOid.prefix(7))"
-                : "GitHub no longer reports it mergeable")
-            + " — the next poll checks the gate again")
+            "auto-merge: #\(pr.number) not merged at \(pr.headRefOid.prefix(7)): \(why) "
+            + "— the next poll checks the gate again")
     }
 
     /// Persist the one-shot merge guard and publish the success verdict.

@@ -125,8 +125,10 @@ struct HoldMergeForSelfReviewTests {
             workspaces: [Self.workspace()],
             shell: Base.ScriptedGitHub(failing: ["--match-head-commit"], failureOutput: "Resource not accessible"))
         h.shell.crowSession = h.session.id
-        _ = evaluate(h, Self.pr(review: .passing))
-        try await Base.drain(h)
+        for _ in 1...AutoMergeController.maxMergeFailures {
+            _ = evaluate(h, Self.pr(review: .passing))
+            try await Base.drain(h)
+        }
         let state = h.state.autoMergeState[h.session.id]
         #expect(state?.reason == "direct-merge-failed")
         #expect(state?.message.contains("forbids") == false)

@@ -153,7 +153,7 @@ extension AutoMergeController {
             case .directMergeFailed:
                 return AutoMergeState(
                     phase: .blocked, reason: rawValue,
-                    message: "Crow's merge of this PR failed. Check the PR on GitHub — Crow will not retry.",
+                    message: "Crow tried to merge this PR \(maxMergeFailures) times and it failed each time. Check the PR on GitHub — Crow will not retry.",
                     permanent: true)
             }
         }
@@ -177,18 +177,30 @@ extension AutoMergeController {
         pr.labels.contains { $0.name.caseInsensitiveCompare(autoMergeLabel) == .orderedSame }
     }
 
-    /// Whether a merge was refused because the PR isn't mergeable right now
-    /// (crow#1817), so nothing merged: gh's own check ("Pull request
-    /// owner/repo#N is not mergeable: …") or GitHub's ("Pull Request is not
-    /// mergeable").
-    nonisolated static func isNotMergeableNow(_ error: Error) -> Bool {
+    /// How many merges of one head may fail, for a reason Crow doesn't know,
+    /// before the watcher gives up on it.
+    nonisolated static let maxMergeFailures = 3
+
+    /// Why GitHub refused a merge that can go through later, or nil for any
+    /// other failure. Nothing merged. The head moved after the gate checked it;
+    /// another merge moved the base meanwhile ("Base branch was modified.
+    /// Review and try the merge again."), which Crow's own merges in one poll
+    /// can cause; or the PR isn't mergeable right now (crow#1817), in gh's
+    /// words ("Pull request owner/repo#N is not mergeable: …") or GitHub's
+    /// ("Pull Request is not mergeable").
+    nonisolated static func mergeRefusal(_ error: Error) -> String? {
+        if ManualMergePolicy.isHeadMismatch(error) { return "the head moved after the merge gate checked it" }
         let message: String
         if case ShellRunnerError.nonZeroExit(_, let output) = error {
             message = output
         } else {
             message = error.localizedDescription
         }
+        if message.localizedCaseInsensitiveContains("Base branch was modified") {
+            return "the base branch moved during the merge"
+        }
         return message.localizedCaseInsensitiveContains("is not mergeable")
+            ? "GitHub no longer reports it mergeable" : nil
     }
 
     /// Whether the missing review is all that holds a PR the gate reports only

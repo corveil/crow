@@ -112,6 +112,7 @@ extension AutoMergeController {
             for key in failed { autoUpdateBranchFailureCounts[key] = nil }
             cleared.append("update-branch-failures")
         }
+        mergeFailureCounts = mergeFailureCounts.filter { !$0.key.hasPrefix(headPrefix) }
         // A block the retry hits again is announced again: the operator asked.
         clearAutoMergeBlockNotifications(prURL: prURL)
         appState.autoMergeState.removeValue(forKey: sessionID)

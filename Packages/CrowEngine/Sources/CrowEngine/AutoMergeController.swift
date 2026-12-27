@@ -50,8 +50,9 @@ final class AutoMergeController {
     nonisolated static let autoMergeLabel = "crow:merge"
 
     /// PR URLs we've already started a merge attempt for. Cleared when the
-    /// merge was refused with nothing merged (so the next poll retries). Left
-    /// set on permanent outcomes (a failed merge, missing Crow authorship) so
+    /// merge was refused with nothing merged or may be tried again (so the next
+    /// poll retries). Left set on permanent outcomes (a merge that failed
+    /// `maxMergeFailures` times, missing Crow authorship) so
     /// we don't re-log every poll.
     /// Note: a transient error while *fetching* commits for the authorship
     /// check also leaves the marker set today (pre-existing); that path
@@ -109,6 +110,10 @@ final class AutoMergeController {
     /// ``autoRebaseFailureCounts``. Cleared on success; pruned alongside
     /// `autoUpdateBranchAttempted`. In-memory only.
     var autoUpdateBranchFailureCounts: [String: Int] = [:]
+
+    /// Failed merges per head, keyed as `autoUpdateBranchAttempted` is and
+    /// pruned with it: see ``attemptDirectMerge(session:pr:)``. In-memory only.
+    var mergeFailureCounts: [String: Int] = [:]
 
     /// Repos whose `crow:merge` label we have already created — or confirmed
     /// present — this process lifetime. Keyed `"<provider>\n<owner/repo>"`,
@@ -222,6 +227,7 @@ final class AutoMergeController {
         autoUpdateBranchFailureCounts = autoUpdateBranchFailureCounts.filter {
             liveHeadKeys.contains($0.key)
         }
+        mergeFailureCounts = mergeFailureCounts.filter { liveHeadKeys.contains($0.key) }
 
         var updateBranchCount = 0
         var directMergeCount = 0

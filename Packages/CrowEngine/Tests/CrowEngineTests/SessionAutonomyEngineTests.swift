@@ -707,33 +707,66 @@ struct SessionAutonomyEngineTests {
         #expect(h.state.autoMergeState[h.session.id]?.phase == .merged)
     }
 
-    /// A pinned merge refused because the head moved, or because GitHub no
-    /// longer reports the PR mergeable, merged nothing: it isn't latched, and
-    /// the next poll runs the gate on what GitHub reports then. Any other
-    /// failure latches, as every direct merge does.
+    /// A pinned merge refused because the head or the base moved, or because
+    /// GitHub no longer reports the PR mergeable, merged nothing: it never
+    /// latches, and each poll runs the gate on what GitHub reports then.
     @Test(arguments: [
-        ("GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)", true),
-        ("X Pull request acme/tools#42 is not mergeable: the base branch policy prohibits the merge.", true),
-        ("GraphQL: Resource not accessible by integration (mergePullRequest)", false),
+        "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)",
+        "GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)",
+        "X Pull request acme/tools#42 is not mergeable: the base branch policy prohibits the merge.",
     ])
-    func aRefusedShipMergeIsCheckedAgainOnlyWhenNothingMerged(output: String, retried: Bool) async throws {
+    func aShipMergeGitHubRefusedForNowIsCheckedAgain(output: String) async throws {
         let h = Self.harness(
             setting: .ship,
             shell: ScriptedGitHub(failing: ["--match-head-commit"], failureOutput: output))
         h.shell.crowSession = h.session.id
         let approved = Self.pr(latestReviewStates: ["APPROVED"])
-        #expect(h.tracker.evaluateAutoMerge(session: h.session, byURL: [approved.url: approved])
-            .dispatch == .directMerge)
-        try await Self.drain(h)
+        for _ in 0...AutoMergeController.maxMergeFailures {
+            #expect(h.tracker.evaluateAutoMerge(session: h.session, byURL: [approved.url: approved])
+                .dispatch == .directMerge)
+            try await Self.drain(h)
+        }
         #expect(h.state.sessions.first?.autoMergeEnabledAt == nil, "nothing merged")
-        #expect(h.tracker.autoMergeInFlight.contains(Self.prURL) == !retried)
-        #expect(h.tracker.autoMerge.autoMergePermanentSkips[Self.prURL]
-            == (retried ? nil : AutoMergeController.AutoMergeSkipReason.directMergeFailed.rawValue))
-        guard retried else { return }
+        #expect(h.tracker.autoMerge.autoMergePermanentSkips.isEmpty)
+        #expect(h.tracker.autoMerge.mergeFailureCounts.isEmpty)
         // The next poll sees the pushed head: the approval no longer covers it.
         let moved = Self.pr(latestReviewStates: ["APPROVED"], head: "def5678", approvedOn: "abc1234")
         #expect(h.tracker.evaluateAutoMerge(session: h.session, byURL: [moved.url: moved]).skip
             == "#42:merge-gate-hold(approval-stale)")
+    }
+
+    /// Any other failure may be a blip or may never go away: a few tries on
+    /// one head, then the PR says Crow gave up.
+    @Test func anUnknownMergeFailureIsTriedThreeTimes() async throws {
+        let h = Self.harness(
+            setting: .ship,
+            shell: ScriptedGitHub(failing: ["--match-head-commit"], failureOutput: "error connecting to api.github.com"))
+        h.shell.crowSession = h.session.id
+        let approved = Self.pr(latestReviewStates: ["APPROVED"])
+        for attempt in 1...AutoMergeController.maxMergeFailures {
+            #expect(h.state.autoMergeState[h.session.id]?.reason != "direct-merge-failed", "before try \(attempt)")
+            #expect(h.tracker.evaluateAutoMerge(session: h.session, byURL: [approved.url: approved])
+                .dispatch == .directMerge)
+            try await Self.drain(h)
+        }
+        #expect(h.state.autoMergeState[h.session.id]?.reason == "direct-merge-failed")
+        #expect(h.tracker.evaluateAutoMerge(session: h.session, byURL: [approved.url: approved]).skip?
+            .hasSuffix(":direct-merge-failed") == true)
+        #expect(h.calls(with: "--match-head-commit").count == AutoMergeController.maxMergeFailures)
+    }
+
+    @Test func aShipMergeRecoversFromABlip() async throws {
+        let h = Self.harness(
+            setting: .ship,
+            shell: ScriptedGitHub(failing: ["--match-head-commit"], failureOutput: "error connecting to api.github.com"))
+        h.shell.crowSession = h.session.id
+        let approved = Self.pr(latestReviewStates: ["APPROVED"])
+        _ = h.tracker.evaluateAutoMerge(session: h.session, byURL: [approved.url: approved])
+        try await Self.drain(h)
+        h.shell.failing = []
+        _ = h.tracker.evaluateAutoMerge(session: h.session, byURL: [approved.url: approved])
+        try await Self.drain(h)
+        #expect(h.state.autoMergeState[h.session.id]?.phase == .merged)
     }
 
     // MARK: - mark-wip
