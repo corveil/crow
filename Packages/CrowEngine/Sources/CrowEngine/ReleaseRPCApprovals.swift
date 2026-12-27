@@ -271,11 +271,27 @@ extension ReleaseRPC {
 
     // MARK: - Telling the session
 
+    public struct PendingMessage: Sendable {
+        /// Nil for a release that never had one.
+        public var session: UUID?
+        public var release: String
+        public var message: ReleaseMessage
+        /// Others wait for the release, so what the operator chose has to be
+        /// done, also when its session is gone.
+        public var holdsLane: Bool
+    }
+
     /// What the sessions still have to be told, oldest first, one per release.
-    public func pendingMessages() -> [(session: UUID, release: String, message: ReleaseMessage)] {
-        store.transaction { $0.records().records }.compactMap { record in
-            guard let message = record.messages?.first, let session = record.session.flatMap(UUID.init) else { return nil }
-            return (session, record.id, message)
+    public func pendingMessages() -> [PendingMessage] {
+        store.transaction { store in
+            let read = store.records()
+            let waiting = read.records.filter { $0.messages?.isEmpty == false }
+            guard !waiting.isEmpty else { return [] }
+            let lane = ReleaseLane(store, read: read, now: now())
+            return waiting.map {
+                PendingMessage(
+                    session: $0.session.flatMap(UUID.init), release: $0.id, message: $0.messages![0], holdsLane: lane.isHeld(by: $0.id))
+            }
         }
     }
 

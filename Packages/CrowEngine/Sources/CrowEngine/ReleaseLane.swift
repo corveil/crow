@@ -72,6 +72,9 @@ struct ReleaseLane {
         }
     }
 
+    /// Whether other releases wait for this one.
+    func isHeld(by id: String) -> Bool { holders.contains { $0.lock.id == id } }
+
     /// The other repos whose recipe names this repo's lane.
     func sharing(with repo: String) -> [String] {
         guard let lane = recipes[repo]?.current?.recipe.lane else { return [] }

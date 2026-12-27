@@ -1058,6 +1058,70 @@ struct ReleaseRecoveryStopTests {
         #expect(scene.finished && scene.laneLocks().isEmpty)
     }
 
+    /// GitHub is gone for good, whatever Crow last knew. A day later the card
+    /// asks, and closing the release frees its lane.
+    @Test(arguments: ["tagged", "running", "overdue", "run again", "run again, answer lost", "pushed", "push, answer lost"])
+    func afterADayWithoutGitHubAnyReleaseCanBeClosed(_ before: String) async throws {
+        let scene: Scene
+        switch before {
+        case "tagged":
+            scene = try await Scene()
+            scene.github.tag = Fixture.planned
+            await scene.look()
+        case "running": scene = try await running()
+        case "overdue":
+            scene = try await running()
+            await scene.look(minutes: 5 * 60)
+            #expect(scene.github.watch.reason == .runOverdue)
+        case "pushed", "push, answer lost":
+            scene = try await Scene()
+            try scene.pushed()
+            if before != "pushed" { try scene.change { ($0.actions[0].outcome, $0.actions[0].finishedAt) = (nil, nil) } }
+        default:
+            scene = try await deployFailed()
+            if before == "run again" { scene.github.onPost = { _ in } } else { await scene.runner.stop() }
+            try await scene.approve("rerun")
+            await scene.runner.idle()
+            #expect(scene.github.record.actions.last?.outcome == (before == "run again" ? "started" : nil))
+        }
+        #expect(scene.laneLocks().count == 1 && scene.approvals["can_close"] == false)
+
+        scene.github.offline = true
+        await scene.watcher.load()
+        for _ in 0..<(23 * 6) {
+            scene.github.wait(minutes: 10)
+            await scene.watcher.tick()
+        }
+        #expect(scene.laneLocks().count == 1 && scene.approvals["can_close"] == false && scene.offers == [])
+        for _ in 0..<12 {
+            scene.github.wait(minutes: 10)
+            await scene.watcher.tick()
+        }
+        #expect(scene.waits?.contains("couldn't be read for a day") == true && !scene.finished)
+        #expect(scene.laneLocks().count == 1 && scene.approvals["can_close"] == true)
+        scene.restart()
+        _ = try await scene.service.close(["release": release, "reason": "The repo is gone"])
+        #expect(scene.finished && scene.waits == nil && scene.laneLocks().isEmpty)
+    }
+
+    /// It holds its lane for as long as it goes, so Crow doesn't look away.
+    @Test func aRunThatIsOverdueIsFollowedUntilItEnds() async throws {
+        let scene = try await running()
+        await scene.watcher.load()
+        func days(_ count: Double) async throws {
+            let end = scene.github.now.addingTimeInterval(count * 24 * 3600)
+            while let next = await scene.watcher.nextLook, next < end {
+                scene.github.wait(minutes: max(1, next.timeIntervalSince(scene.github.now) / 60))
+                await scene.watcher.tick()
+            }
+        }
+        try await days(8)
+        #expect(scene.github.watch.reason == .runOverdue && !scene.github.watch.ended)
+        scene.run(attempt: 1, failed, conclusion: "failure")
+        try await days(0.1)
+        #expect(scene.headline == "The deploy failed")
+    }
+
     /// Closing answers what was known then, and not a deploy that comes later.
     @Test func aDeployAfterTheCloseCounts() async throws {
         let scene = try await Scene { _ in [] }

@@ -135,6 +135,32 @@ struct ReleaseLaneTests {
         #expect(try card()["waits_on_you"] == .null && card()["finished"] == true && scene.api.locks().isEmpty)
     }
 
+    /// Only its card can free the lane, so it is listed when no session has it.
+    @Test func aReleaseWithoutASessionIsListedWhileOthersWaitForIt() async throws {
+        let scene = try await LaneScene()
+        try scene.add("acme/api@v0.5.1", .deployFailed)
+        try scene.add("acme/api@v0.5.0", .live, created: -7200)
+        func row() -> [String: JSONValue]? {
+            scene.api.service.sessionsJSON().arrayValue?.compactMap(\.objectValue).first { $0["id"] == "acme/api@v0.5.1" }
+        }
+        #expect(row()?["session_id"] == .null && row()?["holds_lane"] == true)
+        #expect(row()?["waits_on_you"]?.objectValue?["text"] == "The deploy failed. Decide how to go on")
+        #expect(scene.api.service.sessionsJSON().arrayValue?.contains { $0.objectValue?["id"] == "acme/api@v0.5.0" } == false)
+
+        // Someone has to write the roll-back.
+        let release: JSONValue = "acme/api@v0.5.1"
+        func choose(_ kind: JSONValue) async throws {
+            let card = try scene.api.service.get(["release": release]).release["card"]?.objectValue
+            let choice = try #require(card?["approvals"]?.objectValue?.list("choices").first { $0["kind"] == kind }?["id"])
+            _ = try await scene.api.service.choose(["release": release, "id": choice])
+        }
+        try await choose("rollback")
+        let told = scene.api.service.pendingMessages().first { $0.release == "acme/api@v0.5.1" }
+        #expect(told?.session == nil && told?.holdsLane == true && told?.message.text.contains("Work out the exact commands") == true)
+        try await choose("next_version")
+        #expect(row() == nil && scene.api.locks().isEmpty)
+    }
+
     /// In every state, with every company: a release that others wait for isn't
     /// finished, and one that holds for the operator's answer asks for it.
     @Test func whatHoldsTheLaneIsNeverFinishedAndAsks() async throws {

@@ -573,7 +573,8 @@ public struct ReleaseRPC: Sendable {
 
     /// `list-sessions`' `releases` (crow#2017): a line for each release a
     /// session works on, for that session's card and the Inbox, and one for
-    /// each record that can't be read.
+    /// each record that can't be read. A release that others wait for is there
+    /// without a session too: only its card can free them (crow#2019).
     public func sessionsJSON() -> JSONValue {
         let on = approving()
         return inbox.rows(writes: store.writeCount, approving: on, now: now()) {
@@ -581,7 +582,7 @@ public struct ReleaseRPC: Sendable {
                 let (records, unreadable) = store.records()
                 let recipes = store.recipes().recipes
                 let lane = on ? ReleaseLane(store, read: (records, unreadable), now: now()) : nil
-                let rows = records.filter { $0.session != nil }.map { record -> JSONValue in
+                let rows = records.filter { $0.session != nil || lane?.isHeld(by: $0.id) == true }.map { record -> JSONValue in
                     let card = card(
                         record, in: store, among: records, recipe: recipes.first { $0.repo == record.repo }, lane: lane,
                         approving: on)
@@ -590,6 +591,7 @@ public struct ReleaseRPC: Sendable {
                         "session_id": Self.string(record.session), "headline": .string(card.headline),
                         "waits_on_you": card.waitsJSON,
                         "finished": .bool(card.finished), "created_at": Self.date(record.createdAt),
+                        "holds_lane": .bool(lane?.isHeld(by: record.id) == true),
                     ])
                 }
                 return .array(rows + unreadable.map {

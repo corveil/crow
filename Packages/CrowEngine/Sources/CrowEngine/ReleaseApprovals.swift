@@ -363,9 +363,8 @@ extension ReleaseRecord {
         }
     }
 
-    /// A line for its session, when it has one.
+    /// A line for its session, or for whoever stands in for it.
     mutating func tell(_ text: String, at now: Date) {
-        guard session != nil else { return }
         messages = (messages ?? []) + [ReleaseMessage(
             text: "[crow] \(text)\nConfirm it with `crow release show --release \(id)` before you act on it.\n", at: now)]
     }

@@ -64,14 +64,18 @@ public actor ReleaseWatcher {
             func every(_ interval: TimeInterval, upTo limit: TimeInterval, from: Date) -> Date? {
                 looked.timeIntervalSince(from) < limit ? looked.addingTimeInterval(interval) : nil
             }
+            /// It may deploy, so it holds its lane, and this doesn't end by itself.
+            var onHold: Date? {
+                !record.isClosed && record.stage(at: looked) == .deploying ? looked.addingTimeInterval(idle) : nil
+            }
             switch watch.state {
             case .planned, .taggedElsewhere:
                 let start = max(start, record.plannedAt)
                 return every(minute, upTo: day, from: start) ?? every(idle, upTo: 30 * day, from: start)
             case .tagged, .running:
-                return every(busy, upTo: 3 * 3600, from: start) ?? every(slow, upTo: 7 * day, from: start)
+                return every(busy, upTo: 3 * 3600, from: start) ?? every(slow, upTo: 7 * day, from: start) ?? onHold
             case .cantTell:
-                return every(minute, upTo: 2 * 3600, from: start) ?? every(idle, upTo: 7 * day, from: start)
+                return every(minute, upTo: 2 * 3600, from: start) ?? every(idle, upTo: 7 * day, from: start) ?? onHold
             case .live, .published:
                 // Live, with jobs after the deploy still going.
                 return every(minute, upTo: day, from: start)
@@ -511,17 +515,17 @@ public actor ReleaseWatcher {
     }
 
     /// GitHub didn't answer. What was already known stays known; only a release
-    /// that is being tagged or deployed becomes "can't tell yet".
+    /// that is being tagged or deployed becomes "can't tell yet", also one whose
+    /// run was overdue: from here a day without GitHub counts.
     private static func applyUnreachable(_ problem: String, to record: inout ReleaseRecord, now: Date) {
-        switch record.watch?.state {
-        case .tagged?, .running?:
-            move(
-                &record, to: .cantTell, reason: .githubUnreachable,
-                detail: "GitHub can't be reached, so Crow can't tell how it goes on", now: now)
-        case nil:
+        if let watch = record.watch {
+            if [.tagged, .running].contains(watch.state) || watch.reason == .runOverdue {
+                move(
+                    &record, to: .cantTell, reason: .githubUnreachable,
+                    detail: "GitHub can't be reached, so Crow can't tell how it goes on", now: now)
+            }
+        } else {
             move(&record, to: .planned, reason: nil, detail: "Waiting for the tag \(record.version) on GitHub", now: now)
-        default:
-            break
         }
         record.watch?.problem = problem
     }

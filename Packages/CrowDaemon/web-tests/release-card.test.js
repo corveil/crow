@@ -17,7 +17,9 @@ const { WEB, loadClientSource } = require('./load-client');
 //   - it follows crowd by itself, in place, keeping the focus;
 //   - what it says when its data is old, unreadable or no longer followed;
 //   - several releases in one session;
-//   - one Inbox entry per waiting release, and the row that asks.
+//   - one Inbox entry per waiting release, and the row that asks;
+//   - a release that others wait for whose session is gone (crow#2019): the
+//     Inbox leads to the Manager, and its card is answered there.
 //   - with the trial release.approvals on (crow#2018, release-approve.js): what
 //     each dialog lists, that Enter doesn't tag, what is sent back, a refusal
 //     and a second click, the countdown and its Cancel, the locks, holding and
@@ -555,6 +557,53 @@ async function run() {
     T.server.sessions = [PRIMARY, Object.assign({}, T.session, { status: 'completed' })];
     await show(state('deploy_failed'));
     eq('a completed session\'s release asks nobody', [T.inboxCount(), cards().length, T.inboxHasItems()], [0, 0, false]);
+
+    // Unless other releases wait for it: only its card frees them (crow#2019).
+    const held = () => state('approve_deploy_failed');
+    const cardOf = async (id) => { T.selectedId = id; T.releaseOnSession(); await settle(); return T.text('.release-headline'); };
+    await show(held());
+    eq('…but one that others wait for asks all the same', [T.inboxCount(), cards().length], [1, 1]);
+    eq('…in its own session', [await cardOf(SESSION), await cardOf(PRIMARY.id), T.$('.release-orphan')], ['The deploy failed', undefined, null]);
+    for (const [what, gone, why] of [['was deleted', held(), 'Its session is gone'],
+      ['never was', state('approve_deploy_failed', { row: { session_id: null }, release: { session: null } }), 'It has no session']]) {
+      const U = load();
+      U.server.sessions = [PRIMARY];
+      await U.land(gone);
+      U.selectBoard('inbox');
+      await settle();
+      const entry = U.$$('#board .inbox-card');
+      eq('its session ' + what + ': it is in the Inbox, with the Manager', [entry.length, entry[0].querySelector('.inbox-session').textContent],
+        [1, 'Manager']);
+      [...entry[0].querySelectorAll('button')].pop().click();
+      eq('…which opens there', U.opened, [PRIMARY.id]);
+      U.selectedId = PRIMARY.id;
+      U.releaseOnSession();
+      await settle();
+      eq('…with its card, and why', [U.text('.release-name'), U.text('.release-headline'), U.text('.release-orphan').split(',')[0]],
+        ['acme/api v0.6.0', 'The deploy failed', why]);
+      U.server['release-choose'] = () => ({ chosen: true, refused: null, release: gone.release });
+      U.$('[data-offer^="next_version"]').click();
+      await settle();
+      check('…and says nothing of telling a session', !U.$('.modal-dialog-backdrop').textContent.includes('session is told'));
+      U.$('.modal-dialog-backdrop .text-prompt-btn.primary').click();
+      await settle();
+      eq('…where it is answered', U.called('release-choose').map((c) => c.params.release), ['acme/api@v0.6.0']);
+      // Nobody waits any more.
+      U.server.releases = [];
+      await U.land();
+      eq('…and then it is gone from there', [U.text('.release-headline'), U.inboxCount()], [undefined, 0]);
+    }
+    {
+      const U = load();
+      await U.land(held());
+      U.server.sessions = [PRIMARY];
+      U.selectedId = PRIMARY.id;
+      await U.land();
+      eq('a session deleted while the page is open hands its card over', U.text('.release-headline'), 'The deploy failed');
+      await U.land(state('approve_in_test'));
+      eq('a release nobody waits for doesn\'t move', U.text('.release-headline'), undefined);
+    }
+    T.selectedId = null;
     T.server.releases = [{ id: 'acme/api@v0.6.0', unreadable: 'its file is damaged' }];
     await show();
     eq('a damaged record shows, with why', [cards().length, cards()[0].querySelector('.inbox-offer-text').textContent], [1, 'its file is damaged']);

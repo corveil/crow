@@ -53,11 +53,9 @@ extension ReleaseRecord {
     // MARK: Under way
 
     /// GitHub was asked to run the failed jobs again, and the new attempt
-    /// hasn't shown yet. What Crow saw of the run is about the old one.
-    func isRerunning(at now: Date) -> Bool {
-        guard let action = unshownRerun else { return false }
-        return action.outcome == nil || action.isJustDone(at: now)
-    }
+    /// hasn't shown yet. What Crow saw of the run is about the old one. An
+    /// answer that got lost counts no longer: then GitHub can't be read.
+    func isRerunning(at now: Date) -> Bool { unshownRerun?.isJustDone(at: now) == true }
 
     /// The run again whose new attempt hasn't shown, unless nothing came of it.
     private var unshownRerun: ReleaseAction? {
@@ -66,11 +64,11 @@ extension ReleaseRecord {
         return action
     }
 
-    /// The tag that went to GitHub and isn't seen there: not yet, or not any
-    /// more.
+    /// The tag that went to GitHub, or may have, and isn't seen there: not yet,
+    /// or not any more.
     private var unshownTag: ReleaseAction? {
         guard !isTagged, watch?.tag == nil, let action = tagAction,
-              [ReleaseAction.TagOutcome.pushed.rawValue, ReleaseAction.TagOutcome.outside.rawValue].contains(action.outcome) else { return nil }
+              [nil, ReleaseAction.TagOutcome.pushed.rawValue, ReleaseAction.TagOutcome.outside.rawValue].contains(action.outcome) else { return nil }
         return action
     }
 
@@ -139,7 +137,7 @@ extension ReleaseRecord {
 
     func stage(at now: Date) -> ReleaseStage {
         guard isTagged else {
-            if countingTag != nil || isPushing { return .tagging }
+            if countingTag != nil { return .tagging }
             guard let action = unshownTag else { return .planned }
             // Only a read that didn't find it says that it is gone.
             if action.unseenAt != nil { return .tagGone }

@@ -159,7 +159,8 @@ async function stopRelease(r, stopped) {
 // Says how to go on. Two of them have more behind them than their name says.
 async function chooseRelease(r, choice) {
   const body = {
-    next_version: 'This version stays as it is, and the session is told to fix it in the next one. The next release may then be tagged.',
+    next_version: 'This version stays as it is' + (releaseAgent(r) ? ', and the session is told to fix it in the next one' : '')
+      + '. The next release may then be tagged.',
     rollback: 'The session works out the exact commands and shows them here. It runs none of them until you approve them.',
   }[choice.kind];
   if (body) {

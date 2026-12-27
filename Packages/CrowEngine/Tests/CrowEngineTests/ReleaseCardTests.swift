@@ -153,7 +153,9 @@ private final class Scene: @unchecked Sendable {
 
     func shown() throws -> [String: JSONValue] { try service.get(["release": release]).release }
     func card() throws -> [String: JSONValue] { try shown()["card"]?.objectValue ?? [:] }
-    func row() throws -> [String: JSONValue] { try #require(service.sessionsJSON().arrayValue?.first?.objectValue) }
+    func row() throws -> [String: JSONValue] {
+        try #require(service.sessionsJSON().arrayValue?.compactMap(\.objectValue).first { $0["id"] == .string(github.id.description) })
+    }
 
     /// "done live", one per step.
     func steps() throws -> [String] {

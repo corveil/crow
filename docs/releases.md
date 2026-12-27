@@ -92,7 +92,7 @@ The card has four steps: **Plan**, **Tag**, **Deploy** (or **Publish**, for a re
 
 **It only shows**, unless [approvals](#approving-on-the-card) are on. You still tag by hand. The one thing you can do on it is sign in to AWS while the session waits for that ([AWS sign-ins](automation.md#aws-sign-ins)): it lists what waits and which tests can run without it. It shows this whenever its session waits, also when no test is listed. An agent can't draw this card or change how it looks.
 
-**In the Inbox**, a release that waits on you shows once, with **Open session**, and its session's row says **Release needs you**. If the session waits for an AWS sign-in too, that card is the one entry, and it names the release. A release waits on you when:
+**In the Inbox**, a release that waits on you shows once, with **Open session**, and its session's row says **Release needs you**. A completed or archived session's release isn't there, unless [other releases may wait for it](#one-release-at-a-time). If the session waits for an AWS sign-in too, that card is the one entry, and it names the release. A release waits on you when:
 
 - the plan has an open question, or is ready to tag;
 - with [approvals](#approving-on-the-card) on, something it needs isn't approved: the recipe, until it is tagged; its checks, until it is known how it went, and after that only those the session adds; a test that hasn't run; a finding to file;
@@ -221,7 +221,7 @@ The card says what is live and what you can do. Crow does none of it by itself.
    ```
 2. The card shows exactly those commands, and you approve them. The agent runs them, in that order, once, and says how it went with `--result done` or `--result failed`. Crow runs none of them and can't check it: *Rolled back* is the session's word.
 
-When the commands change or are removed after you approved them, the approval ends and the session is told to run nothing. Some may have run by then, so the card says that production isn't known, and the release holds its lane until you say how to go on or a new roll-back is done. To run anything again, it writes the commands again, and you approve again. While an approved roll-back isn't reported, no other release of the repo or its lane can be tagged. If the session is gone, report it yourself with the same command.
+When the commands change or are removed after you approved them, the approval ends and the session is told to run nothing. Some may have run by then, so the card says that production isn't known, and the release holds its lane until you say how to go on or a new roll-back is done. To run anything again, it writes the commands again, and you approve again. While an approved roll-back isn't reported, no other release of the repo or its lane can be tagged. If the session is gone, the card shows [in the primary Manager](#one-release-at-a-time), and you can report it with the same command.
 
 A release that is live can be rolled back too: the session writes the commands, and the card offers them.
 
@@ -235,13 +235,13 @@ Crow looks at a release for a day after its roll-back. When someone runs it agai
 
 When Crow pushed a tag and it isn't on GitHub any more, as when someone deleted it before its run was seen, the card says so. See that nothing deploys, then stop the release. The card says it only once a read of GitHub didn't find the tag.
 
-While GitHub can't be read after a push, or after a run was started again, the release may be deploying. The card says that Crow can't tell, the release holds its lane, and it can't be stopped or closed. After a day it can be closed.
+While GitHub can't be read after a push, or after a run was started again, the release may be deploying. The card says that Crow can't tell, the release holds its lane, and it can't be stopped or closed. After a day the card asks, and it can be closed.
 
 After 7 days in which nothing happened to a plan, Crow asks once whether to stop it. **Keep it** ends the question for good.
 
 ### Closing without testing
 
-After the deploy, **Close without testing** ends a release that still has open tests. It asks for a reason, and can't be taken back. The open tests move to the next release, and what tests left in production stays listed until it is cleaned up. A release can't be closed during a deploy. One that Crow can't tell about can be closed, unless it may still be deploying. When GitHub couldn't be reached for a day, it can be closed too. A deploy that fails after the close opens the release again.
+After the deploy, **Close without testing** ends a release that still has open tests. It asks for a reason, and can't be taken back. The open tests move to the next release, and what tests left in production stays listed until it is cleaned up. A release can't be closed during a deploy. One that Crow can't tell about can be closed, unless it may still be deploying. When GitHub couldn't be reached for a day, it can be closed too, whatever Crow last knew: also when its run was overdue, or when Crow never heard whether GitHub took a push or a run again. A deploy that fails after the close opens the release again.
 
 ### One release at a time
 
@@ -255,6 +255,8 @@ After the deploy, **Close without testing** ends a release that still has open t
 - went in a way Crow can't tell, until you close it, or a later version of it is tagged.
 
 Whenever it waits for your answer, the card of that release asks for it, and isn't finished until then.
+
+You can always reach that card. When the release has no session, or its session was deleted, the card shows in the primary Manager, and the Inbox leads there, for as long as other releases may wait for it. What you ask of the session, such as the commands of a roll-back, then goes to that Manager. It also goes there when the session is archived.
 
 Two releases of one lane that are approved at the same moment are taken one after the other: the second is refused, and says why. The lock is read from the records, so it holds after a restart. A release that was tagged counts in each lane its recipe named since the plan, also when it is run again or rolled back: a recipe that changes frees nothing. A record or a recipe that can't be read locks the tag as well.
 

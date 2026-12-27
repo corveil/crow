@@ -126,5 +126,25 @@ struct ReleaseMessengerTests {
         await pass(messenger())
         #expect(runner.sent.isEmpty && releases.pendingMessages().isEmpty)
     }
+
+    /// Its card shows in the primary Manager then (crow#2019), so that is told.
+    @Test(arguments: ["deleted", "archived", "none", "nobody waits"])
+    func theManagerStandsInWhileOthersWaitForTheRelease(_ session: String) async throws {
+        try write(["roll it back"])
+        try ReleaseStore(directory: folder).transaction { store in
+            var record = try #require(try store.record(ReleaseID("acme/api@v1.0")))
+            if session == "none" { record.session = nil }
+            record.watch = ReleaseWatch(at: .now, state: session == "nobody waits" ? .live : .deployFailed, detail: "")
+            record.watch?.tag = .init(commit: record.commit, seenAt: .now)
+            try store.save(record)
+        }
+        let manager = Session(id: AppState.managerSessionID, name: "Manager", kind: .manager, agentRuntime: .sdk)
+        var archived = self.session
+        archived.status = .archived
+        appState.sessions = session == "archived" ? [manager, archived] : [manager]
+        await pass(messenger())
+        #expect(runner.sent.map(\.session) == (session == "nobody waits" ? [] : [AppState.managerSessionID]))
+        #expect(releases.pendingMessages().isEmpty)
+    }
 }
 #endif
