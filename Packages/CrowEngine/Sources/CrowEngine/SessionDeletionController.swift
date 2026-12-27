@@ -160,7 +160,8 @@ final class SessionDeletionController {
             TerminalRouter.destroy(terminal)
         }
 
-        appState.sessions.removeAll { $0.id == id }
+        // The sessions below it stay in its family in the sidebar (crow#2032).
+        SessionLineage.remove(id, from: &appState.sessions)
         appState.worktrees.removeValue(forKey: id)
         appState.links.removeValue(forKey: id)
         // Clean up auto-launch and remote-control sets for deleted session's terminals
@@ -185,7 +186,7 @@ final class SessionDeletionController {
         appState.isDeletingSession.removeValue(forKey: id)
 
         store.mutate { data in
-            data.sessions.removeAll { $0.id == id }
+            SessionLineage.remove(id, from: &data.sessions)
             data.worktrees.removeAll { $0.sessionID == id }
             data.links.removeAll { $0.sessionID == id }
             data.terminals.removeAll { $0.sessionID == id }

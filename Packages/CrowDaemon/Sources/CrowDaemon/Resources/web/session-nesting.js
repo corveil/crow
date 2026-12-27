@@ -1,17 +1,19 @@
 'use strict';
 // Crow web UI — Sessions nested under the session that started them
-// (crow#1984).
+// (crow#1984), Managers included (crow#2032).
 //
 // `list-sessions` gives each row the session that started it
-// (`parent_session_id`). A session whose parent is listed draws indented
-// under the parent's own row, and nowhere else: a family sits in one place,
-// under Needs you while any of it needs you, else in its parent's section, or
-// under its parent's row at the top for an extra Manager. A line under the parent counts the sessions and folds them; this
-// browser remembers the folded ones, and a folded line shows its most urgent
-// session's pill. The session you have open stays visible under it.
+// (`parent_session_id`) and, once that one is deleted, the nearest session
+// above it that still exists (`family_parent_id`). A session with an open one
+// above it draws indented under that one's row, and nowhere else: a family sits
+// in one place, under Needs you while any of it needs you, else in its first
+// session's section, or at the top when that is an extra Manager. A line under
+// the parent counts the sessions and folds them; this browser remembers the
+// folded ones, and a folded line shows its most urgent session's pill. The
+// session you have open stays visible under it.
 //
-// Nothing is stored about a family: it is worked out from the rows on every
-// render, so a session whose parent is deleted is simply its own row again.
+// Families are worked out from the rows on every render. A session with nothing
+// left above it is its own row again.
 
 const NESTED_COLLAPSED_KEY = 'crow.sidebar.childrenCollapsed';
 // The folded parents, by session id.
@@ -59,29 +61,43 @@ function nestingShelf(s) {
   }
 }
 
+// The next session up from `s`.
+function nestingParentId(s) {
+  return s.family_parent_id || s.parent_session_id || null;
+}
+
+// `list` without a session this page just deleted. Those below it go on from
+// the next one up, as crowd keeps them (`SessionLineage.remove`), so a family
+// doesn't come apart until the next poll.
+function withoutSession(list, id) {
+  const gone = list.find((s) => s.id === id);
+  const next = gone ? nestingParentId(gone) : null;
+  return list.filter((s) => s.id !== id)
+    .map((s) => (nestingParentId(s) === id ? Object.assign({}, s, { family_parent_id: next }) : s));
+}
+
 // The session each nested session draws under, by id: the topmost one above
-// it on its shelf, so a child's own children sit in the same family. An extra
-// Manager tops its family, and is never nested itself: Managers keep the order
-// they were dragged into. The primary Manager is no one's parent here: most
-// work starts there, and it has no row. A `parent_session_id` that loops nests
-// nothing. `folded` holds the ids drawn as another row of the same PR
-// (collapsePRDuplicates): none is a root, and its children go to the next
-// session up.
+// it on its shelf, so a child's own children sit in the same family. A Manager
+// nests like any other session (crow#2032): one a session started to run part
+// of its work belongs with that work. The primary Manager is no one's parent
+// here: most work starts there, and it has no row. So a Manager it started, or
+// that you opened, has nothing above it, stays at the top and keeps the order
+// it was dragged into. Parents that loop nest nothing. `folded` holds the ids
+// drawn as another row of the same PR (collapsePRDuplicates): none is a root,
+// and its children go to the next session up.
 function nestedRoots(list, folded = new Set()) {
   const byId = new Map(list.map((s) => [s.id, s]));
   const roots = new Map();
   for (const s of byId.values()) {
     const shelf = nestingShelf(s);
-    if (s.kind === 'manager') continue;
     const seen = new Set([s.id]);
     let root = null;
-    let p = byId.get(s.parent_session_id);
+    let p = byId.get(nestingParentId(s));
     while (p && !isPrimaryManager(p)) {
       if (seen.has(p.id)) { root = null; break; }
       seen.add(p.id);
       if (nestingShelf(p) === shelf && !folded.has(p.id)) root = p;
-      if (p.kind === 'manager') break;
-      p = byId.get(p.parent_session_id);
+      p = byId.get(nestingParentId(p));
     }
     if (root) roots.set(s.id, root.id);
   }

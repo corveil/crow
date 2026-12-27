@@ -285,6 +285,10 @@ func makeSessionHandlers(
                     // that session still exists; null when none was recorded.
                     // The web sidebar nests the row under it (crow#1984).
                     object["parent_session_id"] = session.parentSessionID.map { .string($0.uuidString) } ?? .null
+                    // Once that one is deleted, the nearest session above it
+                    // that still exists: the nesting goes on from there
+                    // (crow#2032). Null while the parent exists.
+                    object["family_parent_id"] = session.familyParentID.map { .string($0.uuidString) } ?? .null
                     // Whether its parent gets child notices from it: true or
                     // false for a child `spawn-child` started, null for every
                     // other session (crow#1831). The web's Stop asks about the

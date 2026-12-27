@@ -45,6 +45,8 @@ const epilogue = `
   menuLabels(s){ return sessionMenuItems(s).filter((it) => !it.sep).map((it) => it.label); },
   get nestedCollapsedIDs(){ return [...nestedCollapsed]; },
   NESTED_COLLAPSED_KEY,
+  // crow#2032: a session this page deleted.
+  withoutSession(list, id){ return withoutSession(list, id); },
   // crow#1828: a snoozed session.
   snoozeBadgeView(s, now){ return snoozeBadgeView(s, now); },
   snoozeTimeLabel(until, now){ return snoozeTimeLabel(until, now); },
@@ -720,10 +722,102 @@ const groupsAt = (list, now) => {
       term('done', under('m1', { status: 'completed' }))]);
     check('an extra Manager\'s sessions draw under its row at the top; the primary\'s stay in their sections',
       outline() === 'R:m1 | N:2 | R>c | R>gc | R:m2 | D:Working | R:w | D:Done | R:done');
-    T.render([manager('m1'), Object.assign(manager('m2'), under('m1')), term('c', under('m2'))]);
-    check('a Manager another one started keeps its own place, with its own family', outline() === 'R:m1 | R:m2 | N:1 | R>c');
+    T.render([manager('m1'), Object.assign(manager('m2'), under('m1', { inbox_at: at(30) })), term('c', under('m2'))]);
+    check('a Manager an extra one started nests under it, with what it started itself (crow#2032)', outline() === 'R:m1 | N:2 | R>m2 | R>c');
     T.render([PRIMARY, manager('m1'), term('c', under('m1'))]);
     check('sessions only under a Manager: no "No sessions"', !sidebarEl.querySelector('.empty'));
+  }
+
+  console.log('\ncrow#2032 a Manager a session started nests under it, and so does its work');
+  {
+    // The ticket's tree: A started B, B (finished) started Manager C, C started D.
+    const tree = (over = {}) => [
+      PRIMARY,
+      term('A', over.A), term('B', under('A', { status: 'completed' })),
+      Object.assign(manager('C'), { inbox_at: at(30) }, under('B', over.C)), term('D', under('C', over.D)),
+    ];
+    // As crowd lists it once B is deleted.
+    const withoutB = (over = {}) => tree(over).filter((s) => s.id !== 'B')
+      .map((s) => (s.id === 'C' ? Object.assign(s, { family_parent_id: 'A' }) : s));
+    const open = 'R:A | N:2 | R>C | R>D';
+    T.render(tree());
+    check('A has both while B is finished', outline() === 'D:Working | ' + open + ' | D:Done | R:B');
+    check('…and says 2 child sessions', line('A').querySelector('.nested-count').textContent === '2 child sessions');
+    T.repaint(withoutB());
+    check('…and both once B is deleted', outline() === 'D:Working | ' + open);
+    T.repaint(T.withoutSession(tree(), 'B'));
+    check('…at once, when this page deleted it', outline() === 'D:Working | ' + open);
+    T.render(tree({ C: { attention: 'question' } }));
+    check('a nested Manager that needs you takes the family to Needs you', outline() === 'D:Needs you | ' + open + ' | D:Done | R:B');
+    T.render(tree({ D: { attention: 'question' } }));
+    check('…and so does a session it started', outline() === 'D:Needs you | R:A | N:2 | R>D | R>C | D:Done | R:B');
+
+    T.render([manager('m1'), manager('m2')].concat(tree()));
+    const grips = [...sidebarEl.querySelectorAll('.session-row[data-extra-manager]')].map((n) => n.dataset.sessionId);
+    check('only the Managers at the top can be dragged', grips.join() === 'm1,m2');
+    T.render([PRIMARY, manager('mine'), Object.assign(manager('primarys'), under(PRIMARY.id)), Object.assign(manager('orphan'), under('gone')), term('w')]);
+    check('one you opened, one the primary started and one with nothing left above it stay at the top',
+      outline() === 'R:mine | R:primarys | R:orphan | D:Working | R:w');
+    T.render([PRIMARY, Object.assign(manager('m'), { parent_session_id: 'gone', family_parent_id: PRIMARY.id })]);
+    check('…and so does one whose family leads up to the primary', outline() === 'R:m');
+
+    T.setFolded('Later', false);
+    T.render(tree({ C: { snoozed_until: at(9000) } }));
+    check('a snoozed Manager is under Later, and its open session stays with A',
+      outline() === 'D:Working | R:A | N:1 | R>D | D:Later | R:C | D:Done | R:B');
+    T.render(tree({ A: { snoozed_until: at(9000) } }));
+    check('A snoozed: the Manager is its own row again', outline() === 'R:C | N:1 | R>D | D:Later | R:A | D:Done | R:B');
+    T.setFolded('Later', true);
+    T.render(tree({ A: { status: 'completed' } }));
+    check('A finished: so too', outline() === 'R:C | N:1 | R>D | D:Done | R:A | N:1 | R>B');
+    T.render(T.withoutSession(T.withoutSession(tree(), 'A'), 'B'));
+    check('A deleted: so too', outline() === 'R:C | N:1 | R>D');
+
+    // A nested Manager's turn moves its family, so it is held as any row is.
+    const busy = Object.assign(manager('C'), under('A', { activity: 'working' }));
+    const idle = Object.assign(manager('C'), under('A', { activity: 'idle' }));
+    T.track([term('A'), busy], T0);
+    T.track([term('A'), idle], T0 + 1000);
+    check('a nested Manager whose turn just ended holds its place for the grace', T.isRunning(idle, T0 + 1500) && !T.isRunning(idle, T0 + 4000));
+    T.track([], T0 + 60000);
+  }
+
+  console.log('\ncrow#2032 every listed session gets one row, whoever started it and whatever was deleted');
+  {
+    let seed = 2032;
+    const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; };
+    T.setFolded('Later', false);
+    let bad = null;
+    let nestedRows = 0;
+    for (let round = 0; round < 120 && !bad; round++) {
+      const n = 1 + rnd(12);
+      // Any session may name any other as its parent, itself, the primary or a
+      // deleted one, so chains, loops and gaps all come up.
+      const pick = () => { const k = rnd(n + 4); return k < n ? 's' + k : k === n ? PRIMARY.id : k === n + 1 ? 'gone' : null; };
+      let list = [PRIMARY];
+      for (let i = 0; i < n; i++) {
+        const s = rnd(3) ? term('s' + i) : manager('s' + i);
+        s.parent_session_id = pick();
+        if (!rnd(4)) s.family_parent_id = pick();
+        const place = rnd(6);
+        if (place === 0) s.status = 'completed';
+        else if (place === 1) s.snoozed_until = at(9000 + i);
+        else if (place === 2) s.attention = 'question';
+        list.push(s);
+      }
+      // Then delete sessions one by one, as the page does.
+      while (list.length > 1 && !bad) {
+        T.render(list);
+        const drawn = [...sidebarEl.querySelectorAll('.session-row')].map((row) => row.querySelector('.name').textContent).sort();
+        nestedRows += sidebarEl.querySelectorAll('.session-row.nested').length;
+        const want = list.filter((s) => s !== PRIMARY).map((s) => s.id).sort();
+        if (drawn.join() !== want.join()) bad = JSON.stringify({ round, drawn, want });
+        list = T.withoutSession(list, list[1 + rnd(list.length - 1)].id);
+      }
+    }
+    T.setFolded('Later', true);
+    if (bad) console.log('    ' + bad);
+    check('in 120 random forests, and after each deletion from them', !bad && nestedRows > 120);
   }
 
   console.log('\ncrow#1984 open and finished sessions nest apart, so neither hides the other');
