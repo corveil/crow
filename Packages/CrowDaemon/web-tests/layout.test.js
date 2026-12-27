@@ -10,7 +10,9 @@ const { findChrome, launch } = require('./browser');
 //   - the message box stays at least 200 px wide during a question and an
 //     approval at 390 px, and every control stays on the screen;
 //   - Fix Checks says on screen, not in the hidden terminal, that it was sent,
-//     is held, was refused or failed, with the reason.
+//     is held, was refused or failed, with the reason;
+//   - the Scorecard's Pipeline and Evals cards (crow#1982), every table open,
+//     fit a phone with no sideways scroll and no number cut off.
 //
 // Needs a Chrome. Without one it is skipped, except in CI, where that fails.
 // CROW_WEB_TEST_SHOTS=<dir> also saves a screenshot of each state.
@@ -291,6 +293,54 @@ async function quickActions(chrome, where, size) {
   await page.close();
 }
 
+// ---------------------------------------------------------------------------
+// The Scorecard's Pipeline and Evals cards, with the widest invented numbers.
+// ---------------------------------------------------------------------------
+async function scorecard(chrome, where, size) {
+  const page = await chrome.open(size);
+  const big = { suites_per_merged_pr: 128.4, unasked_suites: 12, branch_updates_per_merge: 104.2, approval_to_merge_minutes: 1091.3 };
+  const days = Array.from({ length: 30 }, (_, i) => Object.assign({ day: new Date(Date.UTC(2026, 11, 28 - i)).toISOString().slice(0, 10),
+    merged: 136, suites: 900, branch_updates: 700, unmatched_runs: i === 3 ? 2 : 0, complete: i > 0 },
+  i % 7 === 4 ? { merged: 0, suites_per_merged_pr: null, unasked_suites: null, branch_updates_per_merge: null, approval_to_merge_minutes: null } : big));
+  const repo = (name, gated) => ({ repo: name, read_at: AT, error: null, label_gated: gated, suite_workflows: ['.github/workflows/test.yml'],
+    recent: Object.assign({ from: '2026-12-27', to: '2026-12-28', merged: 272 }, big),
+    normal: Object.assign({}, big, { unasked_suites: null }),
+    alerts: [{ metric: 'suites_per_merged_pr', text: '128.4 full suites per merged PR. Normal here is 3.2.' }], days });
+  const cases = ['empty-pr-body', 'rebase-only-conflict-reviewed', 'reviewer-approves-while-held-and-the-label-comes-back']
+    .map((name) => ({ name, passed: 2, total: 3, errors: 1, expected_failure: false, delta: 0.67, change: 'worse', before: { passed: 3, total: 3, at: AT } }));
+  await page.run((numbers) => {
+    window.__server['get-merge-numbers'] = numbers;
+    window.__server['get-scorecard'] = { telemetryEnabled: false, telemetryCapturing: false, snapshotCount: 0,
+      currentWeek: { weekStartMillis: 1766966400000 }, priorWeeks: [], sessions: [] };
+  }, {
+    pipeline: { targets: { suites_per_merged_pr: 1.5, unasked_suites: 0, branch_updates_per_merge: 1, approval_to_merge_minutes: 30 },
+      repos: [repo('acme-industries/warehouse-inventory-api', true), repo('acme/site', false)], not_read: [] },
+    evals: [
+      { suite: 'field', title: 'Field evals', command: 'x', folder: '/x', unreadable_runs: 0, last: { at: AT, model: 'claude-haiku-4-5-20251001',
+        commit: '0123456789abcdef', uncommitted: true, partial: true, unreadable: 1, passed: 6, total: 9, cases } },
+      { suite: 'skills', title: 'Skill evals', command: 'bash evals/run-skills.sh', folder: '/x', unreadable_runs: 0, last: null },
+    ],
+  });
+  await page.run(() => { selectBoard('scorecard'); });
+  await page.until('the cards', () => document.querySelectorAll('.score-pipeline, .score-evals').length === 2);
+  await shot(page, where + '-scorecard');
+  await page.run(() => { document.querySelectorAll('.merge-details').forEach((d) => { d.open = true; }); });
+  await page.frames();
+  const wide = await page.run(() => {
+    const board = document.getElementById('board');
+    const right = Math.min(innerWidth, board.getBoundingClientRect().right);
+    const out = [...board.querySelectorAll('.score-pipeline *, .score-evals *')]
+      .filter((n) => n.getClientRects().length && (n.getBoundingClientRect().right > right + 0.5 || n.scrollWidth > n.clientWidth + 1 && n.clientWidth > 0))
+      .map((n) => n.tagName + '.' + n.className + ' ' + n.textContent.slice(0, 40));
+    if (board.scrollWidth > board.clientWidth) out.push('#board scrolls sideways');
+    if (document.documentElement.scrollWidth > innerWidth) out.push('the page scrolls sideways');
+    return out;
+  });
+  check(where + ': the Scorecard’s Pipeline and Evals cards fit', wide.length === 0, wide.slice(0, 6).join('\n       '));
+  await shot(page, where + '-scorecard-open');
+  await page.close();
+}
+
 // The CI chip (crow#2007) in the header and on the sidebar row: every state on
 // screen and clear of its neighbours, in the light and dark skins.
 const CI_CHIPS = [
@@ -354,6 +404,9 @@ async function ciChips(chrome, where, size) {
     console.log('Quick actions:');
     await quickActions(chrome, 'desktop', DESKTOP);
     await quickActions(chrome, 'phone', PHONE);
+    console.log('The Scorecard’s Pipeline and Evals cards:');
+    await scorecard(chrome, 'desktop', DESKTOP);
+    await scorecard(chrome, 'phone', PHONE);
     console.log('The CI chip:');
     await ciChips(chrome, 'desktop', DESKTOP);
     await ciChips(chrome, 'phone', PHONE);

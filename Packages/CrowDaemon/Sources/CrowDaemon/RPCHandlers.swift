@@ -87,6 +87,10 @@ func makeCommandRouter(
     // The CI queue controller (crow#1787). Nil: `get-ci-queue` reports the
     // flag only and `ci-queue-control` answers with an application error.
     ciQueue: CIQueueController? = nil,
+    // What each merge costs, per repo and day (crow#1982). Nil, the default:
+    // `get-merge-numbers` answers with the evals only, and `list-sessions`
+    // has no merge alerts.
+    mergeNumbers: MergeNumbersService? = nil,
     // The web client's diagnostic log (crow#1801). Nil, the default, keeps a
     // test router off `~/.local/share/crow`: `web-diag` and `list-web-diag`
     // then answer with an application error. Production passes `.live`.
@@ -130,7 +134,8 @@ func makeCommandRouter(
             autoRespond: autoRespond, agentRuntime: agentRuntime,
             // `new-session` asks the host check whether Codex can start on
             // the SDK here (crow#1872). No status service: it can't.
-            sdkHost: { await agentRuntimeStatus?.status() }, sharedJobs: sharedJobs)
+            sdkHost: { await agentRuntimeStatus?.status() }, sharedJobs: sharedJobs,
+            mergeNumbers: mergeNumbers)
     ) { existing, _ in existing }
     handlers.merge(
         makeBoardHandlers(
@@ -199,6 +204,7 @@ func makeCommandRouter(
     handlers.merge(makeClaudeAuthHandlers(service: claudeAuth)) { existing, _ in existing }
     handlers.merge(makeAgentEventsHandlers(store: agentEventStore, appState: appState)) { existing, _ in existing }
     handlers.merge(makeCIQueueHandlers(controller: ciQueue, devRoot: devRoot)) { existing, _ in existing }
+    handlers.merge(makeMergeNumbersHandlers(service: mergeNumbers)) { existing, _ in existing }
     handlers.merge(makeFlagHandlers(appState: appState, store: store, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeMachineHandlers(heartbeat: machineHeartbeat, fleet: fleetPush, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(

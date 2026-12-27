@@ -1,0 +1,88 @@
+# What each merge costs
+
+The Scorecard's **Pipeline** and **Evals** cards, and `crow get-merge-numbers`, answer two questions without an audit ([crow#1982](https://github.com/corveil/crow/issues/1982), part of #1970): how much CI does it take to merge a PR here, and do the evals still pass? When a pipeline number jumps, the repo gets one card in the Inbox.
+
+The numbers are per repo, whoever opened the PRs. They rank no one.
+
+## Pipeline
+
+For each repo, one row per UTC day for the last 30 days:
+
+| Number | Key | Target | How it is counted |
+|---|---|---|---|
+| Full suites per merged PR | `suites_per_merged_pr` | ≤ 1.5 | Every full suite that started that day, over the PRs merged that day. Suites on PRs that never merge count too. |
+| Unasked suites on held PRs | `unasked_suites` | 0 | Full suites on a PR Crow may not merge, started by a branch update or by a label other than `ci:full`. |
+| Branch updates per merge | `branch_updates_per_merge` | ≤ 1 | Merges of the base into a PR branch, and rebases that change nothing else, over the PRs merged that day. |
+| Approval to merge | `approval_to_merge_minutes` | ≤ 30 | The median time from a PR's first approval to its merge, for the PRs merged that day. |
+
+The targets for suites and unasked suites come from #1970. The other two are first guesses, and so are the alert limits below: change them in `MergeNumbers.swift` once there are weeks of days to judge them by.
+
+**A number that can't be given is `null`, drawn "–", never 0.** That is a day with no merges, no approvals or no held PR, and any day before this Crow began noting which PRs are held.
+
+**The number at the top of a repo** covers its newest days that hold at least five merges between them, going back a week at most. Its **normal** is the median day of the 14 days before those, and needs at least five days with merges and 15 merges.
+
+### What a full suite is
+
+- **Where `ci:full` gates the suite** (a repo with the `CI Gate` check whose PRs use the label), it is a run of the gated workflow that started while `ci:full` was on the PR. Without the label the same workflow starts, skips its jobs and stops at the gate, so that run isn't a suite.
+- **Everywhere else**, all the workflows one push or label starts are one suite.
+
+A cancelled suite counts, because it took runners until then.
+
+### Checking a day against GitHub
+
+```bash
+gh run list -R acme/api --created 2026-03-20 --event pull_request -L 1000 --json databaseId --jq length
+crow get-merge-numbers --repo acme/api | jq '.pipeline.repos[0].days[] | select(.day == "2026-03-20")'
+```
+
+With one ungated workflow the two agree. They differ when:
+
+- the repo is gated: `gh run list` also lists the runs without the label and the other workflows;
+- a push starts several workflows: they are several runs and one suite;
+- `unmatched_runs` isn't 0: no PR was found for those runs, so they are in no other number;
+- the day isn't over (`complete` is `false`): crowd's last read can be 15 minutes old.
+
+### Where the numbers come from
+
+crowd reads each repo's workflow runs and PR timelines from GitHub about every 15 minutes, starting three minutes after it launches, and only for days that can still change. It counts from GitHub and not from what it saw itself, so a suite cancelled between two polls counts, and so do one another person's Crow started and any from while crowd was off. The first read of a repo covers 30 days and can take a few minutes.
+
+It reads the ten repos with the most session PRs in the last 30 days and names the others under `not_read`. It waits while fewer than 1,000 points of GitHub's GraphQL limit are left. When a read fails, the repo keeps its days and shows the `error`.
+
+GitHub can't say later which PRs were held, so crowd notes that itself, every minute: the open PRs of live [full-stop](automation.md#merge-modes) sessions on this machine. A PR stops being held when it merges or closes, or when its session completes or is archived.
+
+Two limits:
+
+- crowd reads a PR's last 100 timeline events (commits, labels, force-pushes and reviews). On a PR with more, the earliest ones are missing.
+- On a repo that took up `CI Gate` in the last 30 days, the days before it show no full suites, because no PR had the label yet. That lowers its normal until those days are gone.
+
+The days, held PRs and standing alerts are in `merge-numbers.json`, beside crowd's `store.json`. If the file is damaged or deleted, crowd counts the 30 days again. Only the record of held PRs is lost.
+
+### When a number jumps
+
+A repo gets one card in the Inbox, with a line per number, when
+
+- a suites, updates or wait number is at least 1.5 times the repo's normal, over its target, and up by at least 0.5 suites, 0.5 updates or 15 minutes; or
+- a held PR got an unasked suite in the last 24 hours.
+
+The card stays, without repeating itself, until the number is back within 1.25 times normal or meets its target. A standing alert keeps the normal it was raised against for 14 days, so a jump that lasts doesn't become the normal and clear itself. A repo with too little data for a normal never alerts on a rate.
+
+Jobs that keep failing are in the same place ([crow#1980](https://github.com/corveil/crow/issues/1980)).
+
+## Evals
+
+For each suite, the last run on this machine: its date, model and commit, each case's passes, and the change since that case's last earlier run on the same model.
+
+| Suite | Run it, from a checkout of this repo | Results |
+|---|---|---|
+| [Merge simulator](development.md#the-merge-pipeline-simulator) | `bash evals/run-simulator.sh` | `~/.cache/crow-simulator/`, or `$CROW_SIMULATOR_EVALS_DIR` |
+| [Field evals](field-evals.md) | `evals/field/run.py run` | `~/.cache/crow-field/`, or `$CROW_FIELD_EVALS_DIR` |
+| [Skill evals](skill-evals.md) | `bash evals/run-skills.sh` | `~/.cache/crow-skill-evals/`, or `$CROW_SKILL_EVALS_DIR` |
+
+If you move a folder, set its variable where crowd runs too.
+
+- **Crow never starts an eval.** The card only reads those folders. The field and skill evals use your Claude subscription, and nothing runs them on a schedule.
+- A suite that never ran here says so and shows its command.
+- A field run compares versions of the text. The card shows the last `--arm`, the one being tried.
+- A case marked as expected to fail is listed, and left out of the total.
+- A run that is still going, or was stopped, says it isn't finished.
+- A damaged result is counted and named. The card then shows the newest run it can read.

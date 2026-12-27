@@ -12,6 +12,9 @@ const epilogue = `
   get boardData(){return boardData;},
   set selectedBoard(v){selectedBoard=v;},
   renderBoard(){ return renderBoard(); },
+  set mergeNumbers(v){ mergeNumbers = v; },
+  set rpc(v){ rpc = v; },
+  refreshBoard(k){ return refreshBoard(k); },
   groupManagerWeeks(w){ return groupManagerWeeks(w); },
   gradeBadgeEl(g){ return gradeBadgeEl(g); },
   set liveById(v){liveById=v;},
@@ -375,5 +378,112 @@ console.log('\nAttention card, a daemon without the block:');
 render([managerWeek()]);
 check('no Attention card', q('.score-attention').length === 0);
 
-console.log(`\n${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+// ---------------------------------------------------------------------------
+// crow#1982: the Pipeline and Evals cards. Repos and numbers are invented.
+// ---------------------------------------------------------------------------
+const TARGETS = { suites_per_merged_pr: 1.5, unasked_suites: 0, branch_updates_per_merge: 1, approval_to_merge_minutes: 30 };
+const none = { suites_per_merged_pr: null, unasked_suites: null, branch_updates_per_merge: null, approval_to_merge_minutes: null };
+const mergeRepo = (over) => Object.assign({
+  repo: 'acme/api', read_at: '2026-03-20T12:00:00Z', error: null, label_gated: true,
+  suite_workflows: ['.github/workflows/test.yml'],
+  recent: Object.assign({}, none, { from: '2026-03-19', to: '2026-03-20', merged: 12, suites_per_merged_pr: 5.24,
+    branch_updates_per_merge: 0.5, approval_to_merge_minutes: 66.3 }),
+  normal: Object.assign({}, none, { suites_per_merged_pr: 3.25 }),
+  alerts: [{ metric: 'suites_per_merged_pr', text: '5.2 full suites per merged PR. Normal here is 3.2.' }],
+  days: [
+    Object.assign({}, none, { day: '2026-03-20', merged: 2, suites: 3, branch_updates: 0, unmatched_runs: 0, complete: false,
+      suites_per_merged_pr: 1.5, branch_updates_per_merge: 0, approval_to_merge_minutes: 0.4, unasked_suites: 0 }),
+    Object.assign({}, none, { day: '2026-03-19', merged: 0, suites: 4, branch_updates: 1, unmatched_runs: 1, complete: true }),
+  ],
+}, over);
+const never = (suite, title, command) => ({ suite, title, command, folder: '/x/' + suite, unreadable_runs: 0, last: null });
+const EVALS = [
+  { suite: 'field', title: 'Field evals', command: 'evals/field/run.py run', folder: '/x/field', unreadable_runs: 0, last: {
+    run: 'r1', at: '2026-03-18T09:00:00Z', model: 'claude-test', commit: 'abc1234def', uncommitted: true, partial: false,
+    unreadable: 0, passed: 4, total: 6, cases: [
+      { name: 'empty-pr-body', passed: 3, total: 3, errors: 0, expected_failure: false, delta: null, change: 'better', before: { passed: 1, total: 3, at: '2026-03-10T09:00:00Z' } },
+      { name: 'waits-for-ci<img>', passed: 1, total: 3, errors: 1, expected_failure: false, delta: null, change: 'worse', before: { passed: 3, total: 3, at: '2026-03-10T09:00:00Z' } },
+      { name: 'new-case', passed: 0, total: 0, errors: 0, expected_failure: true, delta: -0.25, change: null, before: null },
+    ] } },
+  never('merge-simulator', 'Merge simulator', 'bash evals/run-simulator.sh'),
+];
+const numbers = (repos, over) => Object.assign({ pipeline: { targets: TARGETS, repos, not_read: [] }, evals: EVALS }, over);
+const one = (sel) => { const n = window.document.querySelector(sel); return n ? n.textContent : null; };
+const metric = (key) => '.merge-number[data-metric="' + key + '"]';
+function renderMerges(value) {
+  T.mergeNumbers = value;
+  T.boardData.scorecard = Object.assign(payload([]), { telemetryEnabled: false });
+  T.selectedBoard = 'scorecard';
+  T.renderBoard();
+}
+
+console.log('\nPipeline card (crow#1982):');
+renderMerges(numbers([mergeRepo()]));
+check('shown with no telemetry', q('.score-empty-msg').length === 1 && q('.score-pipeline').length === 1);
+check('a number, its target and its normal together', one(metric('suites_per_merged_pr')) === 'Full suites per merged PR5.2Target ≤ 1.5 · normal 3.3');
+check('over its target is marked', q(metric('suites_per_merged_pr') + '.over').length === 1);
+check('under its target is not', q(metric('branch_updates_per_merge') + '.over').length === 0);
+check('no held PR reads as –, not 0', one(metric('unasked_suites')) === 'Unasked suites on held PRs–Target 0');
+check('a wait reads as time', one(metric('approval_to_merge_minutes')).includes('1h 6m'));
+check('the alert is said', one('.merge-alert') === '5.2 full suites per merged PR. Normal here is 3.2.');
+const cells = (day) => Array.from(q('tr[data-day="' + day + '"] td')).map((n) => n.textContent);
+check('a day in its own UTC date, marked while not over', /20\*$/.test(cells('2026-03-20')[0]));
+check('a day\'s numbers', cells('2026-03-20').slice(1).join('|') === '1.5|0|0|<1m|2');
+check('a day with no merges has no rates', cells('2026-03-19').slice(1).join('|') === '–|–|–|–|0');
+check('the targets head the columns', textOf('.merge-th-target').join('|') === '≤ 1.5|0|≤ 1|≤ 30m');
+check('says how the count differs from gh run list', /test\.yml that started while ci:full/.test(one('.merge-counting')));
+check('says what is left out', /^1 run is left out/.test(one('.merge-unmatched')));
+const details = q('.score-pipeline details')[0];
+details.open = true;
+details.dispatchEvent(new window.Event('toggle'));
+T.renderBoard();
+check('an opened table stays open over a redraw', q('.score-pipeline details')[0].open === true);
+check('the others stay closed', q('.score-evals details')[0].open === false);
+
+console.log('\nPipeline card, little data:');
+renderMerges(numbers([mergeRepo({ recent: null, normal: none, alerts: [], error: 'HTTP 502' })]));
+check('every number is –', textOf('.merge-number .score-chip-value').join('') === '––––');
+check('none is over', q('.merge-number.over').length === 0);
+check('says why', /too few for a rate/.test(one('.merge-recent')));
+check('a failed read is said', /HTTP 502/.test(one('.merge-error')));
+renderMerges(numbers([mergeRepo({ read_at: null, recent: null, days: [], alerts: [] })]));
+check('a repo not counted yet says so', /Not counted yet/.test(one('.merge-repo')) && q('.merge-number').length === 0);
+renderMerges(numbers([], { pipeline: { targets: TARGETS, repos: [], not_read: ['acme/old'] } }));
+check('no repos', /nothing to count/.test(one('.score-pipeline')));
+check('the repos left out are named', /acme\/old/.test(one('.merge-not-read')));
+
+console.log('\nEvals card (crow#1982):');
+renderMerges(numbers([mergeRepo()]));
+const suite = (name) => '.eval-suite[data-suite="' + name + '"] ';
+check('model, commit and edits', /claude-test · commit abc1234d plus uncommitted edits$/.test(one(suite('field') + '.eval-facts')));
+check('passes', one(suite('field') + '.eval-passed') === '4 of 6 passed');
+check('change since the run before', one(suite('field') + '.eval-change') === '1 better, 1 worse than the run before');
+check('a case and its run before', one(suite('field') + '.eval-case') === 'empty-pr-bodybetter, was 1/33/3');
+check('a case with nothing to compare', textOf(suite('field') + '.eval-case')[2] === 'new-caseexpected to fail · −0.25 with skill–');
+check('names are text', q('.score-evals img').length === 0);
+check('never run says so, with the command', /Never run on this machine/.test(one(suite('merge-simulator') + '.eval-never'))
+  && one(suite('merge-simulator') + '.eval-command') === 'bash evals/run-simulator.sh');
+check('nothing on the card starts an eval', q('.score-evals button, .score-evals a').length === 0);
+renderMerges(numbers([], { evals: [Object.assign(never('skills', 'Skill evals', 'x'), { unreadable_runs: 2 })] }));
+check('damaged results are said', /^2 newer runs have no results that can be read/.test(one('.eval-suite .merge-alert')));
+
+console.log('\nReading the numbers:');
+(async () => {
+  T.mergeNumbers = null;
+  T.renderBoard();
+  check('nothing before the first answer', q('.score-pipeline, .score-evals').length === 0);
+  const asked = [];
+  let answer = async () => numbers([mergeRepo()]);
+  T.rpc = async (method) => { asked.push(method); return method === 'get-merge-numbers' ? answer() : payload([]); };
+  await T.refreshBoard('scorecard');
+  await new Promise((r) => setImmediate(r));
+  check('opening the board only reads', asked.sort().join() === 'get-merge-numbers,get-scorecard');
+  check('and draws both cards', q('.score-pipeline, .score-evals').length === 2);
+  answer = async () => { throw new Error('unknown method'); };
+  await T.refreshBoard('scorecard');
+  await new Promise((r) => setImmediate(r));
+  check('a failed read keeps the last answer', q('.score-pipeline').length === 1);
+
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})();

@@ -50,6 +50,11 @@
 // failed at least twice in a row and is still on (`failing_jobs`). Each one
 // shows as a card with its last error and Open job, until it succeeds or is
 // turned off. These need no SDK session either.
+//
+// Merge alerts (crow#1982): `list-sessions` lists every repo where a number
+// of the Scorecard's Pipeline card is well above that repo's own normal, or
+// where a held PR got a full suite nobody asked for (`merge_alerts`). Each
+// repo shows as one card until its numbers recover.
 
 // ---------------------------------------------------------------------------
 // State
@@ -82,6 +87,8 @@ const inboxOfferSettled = new Set();
 let inboxOfferSig = '[]';
 // The failing jobs the last `list-sessions` carried (crow#1980).
 let inboxJobs = [];
+// The merge alerts the last `list-sessions` carried (crow#1982).
+let inboxMergeAlerts = [];
 
 // ---------------------------------------------------------------------------
 // Reading
@@ -227,6 +234,15 @@ function inboxOnFailingJobs(jobs) {
   inboxChanged();
 }
 
+// After each `list-sessions`: the repos whose merges cost more than usual, its
+// `merge_alerts`.
+function inboxOnMergeAlerts(alerts) {
+  const next = Array.isArray(alerts) ? alerts.filter((a) => a && a.repo && Array.isArray(a.alerts)) : [];
+  if (JSON.stringify(next) === JSON.stringify(inboxMergeAlerts)) return;
+  inboxMergeAlerts = next;
+  inboxChanged();
+}
+
 // The runs waiting for approval on this machine. A read a newer one
 // overtook is dropped; a failed one keeps the last runs listed.
 async function loadInboxDispatch() {
@@ -301,14 +317,16 @@ function inboxEntries() {
     }
   }
   for (const job of inboxJobs) list.push({ job, created_at: job.since || '' });
+  for (const merges of inboxMergeAlerts) list.push({ merges, created_at: merges.since || '' });
   return list.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))
     || inboxEntryKey(a).localeCompare(inboxEntryKey(b)));
 }
 
-// A card's key: its request, its dispatch run, its offer, its job, or its
-// session.
+// A card's key: its request, its dispatch run, its offer, its job, its repo,
+// or its session.
 function inboxEntryKey(entry) {
   if (entry.job) return 'j:' + entry.job.job_id;
+  if (entry.merges) return 'm:' + entry.merges.repo;
   if (entry.dispatch) return 'd:' + entry.dispatch.run_id;
   if (entry.offer) return inboxOfferKey(entry.session.id, entry.offer.url);
   return entry.request ? 'r:' + entry.request.request_id : 's:' + entry.session.id;
@@ -332,7 +350,7 @@ function inboxChanged() {
 // ---------------------------------------------------------------------------
 
 function inboxCountText(n) {
-  if (inboxJobs.length) return n + (n === 1 ? ' item waits' : ' items wait') + ' in the Inbox';
+  if (inboxJobs.length || inboxMergeAlerts.length) return n + (n === 1 ? ' item waits' : ' items wait') + ' in the Inbox';
   return n + (n === 1 ? ' question or approval waits' : ' questions and approvals wait') + ' in the Inbox';
 }
 
@@ -348,8 +366,8 @@ function inboxOffered() {
   // and neither does a second-PR offer (crow#1833).
   if (inboxDispatchRuns().length) return true;
   if (sessions.some((s) => inboxSessionOffers(s).length)) return true;
-  // Nor does a job that keeps failing (crow#1980).
-  if (inboxJobs.length) return true;
+  // Nor does a job that keeps failing (crow#1980), or a merge alert (crow#1982).
+  if (inboxJobs.length || inboxMergeAlerts.length) return true;
   return sessions.some((s) => s.agent_runtime === 'sdk'
     && s.status !== 'completed' && s.status !== 'archived');
 }
@@ -464,7 +482,7 @@ function renderInboxBoard(root) {
   let list = inboxChild(board, 'inbox-list');
   if (!list) {
     board.appendChild(el('div', 'inbox-intro',
-      'Every open question and approval from this machine\u2019s SDK sessions, and every job that keeps failing, oldest first.'));
+      'Every open question and approval from this machine\u2019s SDK sessions, every job that keeps failing, and every repo whose merges cost more than usual, oldest first.'));
     list = el('div', 'inbox-list');
     list.setAttribute('role', 'list');
     board.appendChild(list);
@@ -517,6 +535,7 @@ function renderInboxBoard(root) {
 // draft drawing creates reads as one with no picks, so the next render keeps
 // the card.
 function inboxCardSig(entry) {
+  if (entry.merges) return JSON.stringify(['merges', entry.merges]);
   if (entry.job) return JSON.stringify(['job', entry.job, inboxJobSession(entry.job) != null]);
   if (entry.offer) {
     const key = inboxEntryKey(entry);
@@ -564,6 +583,7 @@ function inboxRestoreFocus(node, focus) {
 
 function inboxCard(entry) {
   if (entry.job) return inboxJobCard(entry.job);
+  if (entry.merges) return inboxMergeCard(entry.merges);
   if (entry.dispatch) return inboxDispatchCard(entry.dispatch);
   if (entry.offer) return inboxOfferCard(entry.session, entry.offer);
   const s = entry.session;
@@ -1009,6 +1029,39 @@ function inboxJobCard(job) {
 
 function openInboxJob(job) {
   if (window.openJobSettings) window.openJobSettings(job.job_id);
+}
+
+// ---------------------------------------------------------------------------
+// Merge alerts (crow#1982)
+// ---------------------------------------------------------------------------
+
+// A repo whose merges cost more than usual: one card, a line per number. It
+// has nothing to answer: it goes once the numbers recover.
+function inboxMergeCard(merges) {
+  const card = el('article', 'inbox-card inbox-card-merges');
+  card.setAttribute('role', 'listitem');
+  card.dataset.repo = merges.repo;
+  const head = el('div', 'inbox-card-head');
+  head.appendChild(el('span', 'inbox-kind', 'Pipeline'));
+  const name = el('button', 'inbox-session', merges.repo);
+  name.type = 'button';
+  name.title = 'Open the Scorecard';
+  name.onclick = (e) => { e.preventDefault(); selectBoard('scorecard'); };
+  head.appendChild(name);
+  card.appendChild(head);
+  const body = el('div', 'inbox-body');
+  for (const alert of merges.alerts) body.appendChild(el('div', 'inbox-merge-line', alert.text || alert.metric));
+  const at = new Date(merges.since || '');
+  body.appendChild(el('div', 'inbox-note inbox-job-streak',
+    (isNaN(at.getTime()) ? '' : 'Since ' + at.toLocaleString() + '. ') + 'This stays here until it recovers.'));
+  card.appendChild(body);
+  const actions = el('div', 'agent-request-actions');
+  const open = el('button', 'agent-request-btn primary inbox-merge-open', 'Open Scorecard');
+  open.type = 'button';
+  open.onclick = (e) => { e.preventDefault(); selectBoard('scorecard'); };
+  actions.appendChild(open);
+  card.appendChild(actions);
+  return card;
 }
 
 // ---------------------------------------------------------------------------

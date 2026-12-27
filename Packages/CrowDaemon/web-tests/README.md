@@ -17,7 +17,9 @@ the rows after it down, alone and inside a group; the message box is at least
 200 px wide and every composer control is on screen during a question and an
 approval, at 320, 390 and 820 px; Fix Checks shows on screen that it was
 sent, is on hold, was refused or failed; and each CI chip is on screen in the
-header, on one line and clear of the parts beside it.
+header, on one line and clear of the parts beside it. The Scorecard's
+Pipeline and Evals cards (crow#1982), every table open and with the widest
+numbers, fit with no sideways scroll.
 
 It uses `$CROW_WEB_TEST_CHROME`, else a Playwright headless shell, else an
 installed Chrome or Chromium. With none it is skipped, except in CI, where that
@@ -88,6 +90,12 @@ when a pre-#767 daemon sends no `managerWeeks` field at all.
 Also pins the framing that keeps a Manager legible as *outside* the graded
 aggregate: the "efficiency only" pill, the explainer naming the excluded
 outcome surfaces, and the absence of any shipped count on a Manager row.
+
+The Pipeline and Evals cards (crow#1982): each number beside its target and
+normal, "–" and never 0 for one crowd can't give, the day table and why it can
+differ from `gh run list`, an opened table surviving a redraw, a repo not read
+yet or whose read failed, a suite that never ran with its command, damaged
+results, and nothing on the page that could start an eval.
 
 ## `analytics-strip.test.js` — session-header analytics strip (CROW-1439)
 
@@ -832,6 +840,8 @@ question that arrives shows "just now", its wait moves on without a redraw,
 and it leaves when answered elsewhere. Failing jobs (crow#1980): one card per
 `failing_jobs` entry, shown with no SDK session, with its error as text, how
 often it failed, Open job and Open session, gone once crowd stops listing it.
+Merge alerts (crow#1982): one card per repo in `merge_alerts`, the same card
+while it stands, Open Scorecard, gone once crowd stops listing it.
 `index.html` and `StaticAssets.swift` both load the script.
 
 ## `version-banner.test.js` — version-update banner (#942)

@@ -808,6 +808,9 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
 .inbox-card.inbox-card-job { border-left-color: var(--red); }
 .inbox-job-error { font-size: 14px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .inbox-job-streak { color: var(--text-muted); }
+.inbox-card-merges .inbox-kind { color: var(--orange); }
+.inbox-card.inbox-card-merges { border-left-color: var(--orange); }
+.inbox-merge-line { font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
 .inbox-question { display: flex; flex-direction: column; gap: 8px; }
 .inbox-question + .inbox-question { border-top: 1px solid var(--border-subtle); padding-top: 10px; }
 /* The agent's ten-second brief, then the question: kept as written. */

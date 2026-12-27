@@ -35,7 +35,9 @@ const { WEB, loadClientSource } = require('./load-client');
 //     started) shown in a dialog, saying whether the parent's agent was told;
 //   - failing jobs (crow#1980): one card per `failing_jobs` entry, shown with
 //     no SDK session, the error drawn as text, Open job and Open session, and
-//     the card gone once crowd stops listing it.
+//     the card gone once crowd stops listing it;
+//   - merge alerts (crow#1982): one card per repo, not per number, kept in
+//     place while it stands, and gone once crowd stops listing it.
 const epilogue = `
 ;globalThis.__t = {
   get sessions() { return sessions; }, set sessions(v) { sessions = v; },
@@ -178,8 +180,11 @@ function load() {
   T.setRpc(async (method, params) => {
     T.calls.push({ method, params });
     if (method === 'list-sessions') {
-      return { sessions: T.server.sessions, flags: T.server.flags || {}, failing_jobs: T.server.failing_jobs };
+      return { sessions: T.server.sessions, flags: T.server.flags || {}, failing_jobs: T.server.failing_jobs,
+        merge_alerts: T.server.merge_alerts };
     }
+    // Open Scorecard goes there; what it draws is scorecard.test.js's.
+    if (method === 'get-scorecard' || method === 'get-merge-numbers') throw new Error('not here');
     if (method === 'get-agent-snapshot') {
       const snap = T.server.snapshots[params.session_id];
       if (typeof snap === 'function') return snap(params);
@@ -1079,6 +1084,48 @@ async function run() {
     eq('…and so does the last one', T.$$('#board .inbox-card').length, 0);
     T.renderSidebar();
     check('…with the pill', T.pillBadge() === undefined);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nMerge alerts: list-sessions merge_alerts (crow#1982)');
+  {
+    const T = load();
+    T.sessionsLoaded = true;
+    const repo = (name, minutes, ...lines) => ({ repo: name, since: ago(minutes),
+      alerts: lines.map((text) => ({ metric: 'suites_per_merged_pr', text })) });
+
+    await T.land([PRIMARY]);
+    eq('a crowd that lists none: nothing waits', T.inboxCount(), 0);
+
+    T.server.merge_alerts = [
+      repo('acme/api', 60, '4.1 full suites per merged PR. Normal here is 2.', 'A second line <img src=x>'),
+      repo('acme/site', 300, 'PR #7 is held, and a branch update started a full suite on it.'),
+    ];
+    await T.land([PRIMARY]);
+    T.renderSidebar();
+    eq('one item per repo, however many numbers', T.pillBadge().textContent, '2');
+    check('…not called questions', /2 items wait in the Inbox/.test(T.pillBadge().title));
+
+    T.selectBoard('inbox');
+    await settle();
+    const cards = T.$$('#board .inbox-card-merges');
+    eq('oldest first', cards.map((c) => c.dataset.repo), ['acme/site', 'acme/api']);
+    eq('a line per number, as text', [...cards[1].querySelectorAll('.inbox-merge-line')].map((n) => n.textContent),
+      ['4.1 full suites per merged PR. Normal here is 2.', 'A second line <img src=x>']);
+    check('it says when it goes', /^Since .*stays here until it recovers\.$/.test(cards[0].querySelector('.inbox-job-streak').textContent));
+    check('nothing to dismiss', cards[0].querySelectorAll('.agent-request-actions button').length === 1);
+
+    await T.land([PRIMARY]);
+    check('the same alert on the next poll is the same card', T.$$('#board .inbox-card-merges')[0] === cards[0]);
+
+    T.server.merge_alerts = T.server.merge_alerts.slice(0, 1);
+    await T.land([PRIMARY]);
+    eq('a repo that recovered leaves', T.$$('#board .inbox-card-merges').map((c) => c.dataset.repo), ['acme/api']);
+    T.click(T.button(T.$$('#board .inbox-card-merges')[0], 'Open Scorecard'));
+    eq('Open Scorecard opens it', T.selectedBoard, 'scorecard');
+    T.server.merge_alerts = undefined;
+    await T.land([PRIMARY]);
+    eq('…and so does the last one', T.inboxCount(), 0);
   }
 
   // -------------------------------------------------------------------------

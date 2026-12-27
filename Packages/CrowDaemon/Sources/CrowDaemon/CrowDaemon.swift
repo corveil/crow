@@ -862,6 +862,13 @@ public enum CrowDaemon {
                 appState: appState, devRoot: options.devRoot, autoRespond: autoRespond, eventHub: eventHub)
         }
 
+        // What each merge costs (crow#1982): reads GitHub every quarter of an
+        // hour, and never writes to it.
+        let mergeNumbers = await MainActor.run {
+            startMergeNumbers(
+                appState: appState, storeURL: store.storeURL, devRoot: options.devRoot, eventHub: eventHub)
+        }
+
         // One durable startup line so "were automations even armed?" is
         // answerable from the log alone, without a rebuild (CROW-782).
         let cfg = ConfigStore.loadConfig(devRoot: options.devRoot)
@@ -1043,6 +1050,7 @@ public enum CrowDaemon {
             httpPort: options.httpPort,
             seenOrigin: .shared,
             ciQueue: ciQueue,
+            mergeNumbers: mergeNumbers,
             webDiag: .live,
             dispatcher: dispatcher,
             dispatchLog: dispatchLog,

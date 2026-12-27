@@ -422,6 +422,7 @@ public enum ParityLedger {
 
         // Analytics
         .read("get-scorecard", cli: "get-scorecard"),
+        .read("get-merge-numbers", cli: "get-merge-numbers"),
         .write("rebuild-scorecard", cli: "rebuild-scorecard"),
         .read("get-state", cli: "get-state"),
         .read("list-artifacts", cli: "list-artifacts"),

@@ -26,6 +26,38 @@ public struct GetScorecard: ParsableCommand {
     }
 }
 
+public struct GetMergeNumbers: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "get-merge-numbers",
+        abstract: "Print what each merge costs, and the last eval results, as JSON",
+        discussion: """
+        pipeline: per repo and UTC day for 30 days, full suites and branch \
+        updates per merged PR, unasked suites on held PRs, and minutes from \
+        approval to merge, with targets and each repo's own normal. evals: per \
+        suite, its last run on this machine, or a null last and the command \
+        that runs it. A number that can't be given is null. Reading never \
+        starts an eval.
+        """
+    )
+
+    @Option(name: .long, help: "Only this repo, as owner/name")
+    var repo: String?
+
+    public init() {}
+
+    public func validate() throws {
+        guard let repo else { return }
+        let parts = repo.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty }) else {
+            throw ValidationError("--repo must be owner/name")
+        }
+    }
+
+    public func run() throws {
+        printJSON(try rpc("get-merge-numbers", params: repo.map { ["repo": .string($0)] } ?? [:]))
+    }
+}
+
 public struct RebuildScorecard: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "rebuild-scorecard",

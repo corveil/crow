@@ -668,6 +668,8 @@ async function refreshSessions() {
     }
     // And the scheduled jobs that keep failing (inbox.js, crow#1980).
     if (typeof inboxOnFailingJobs === 'function') inboxOnFailingJobs(res.failing_jobs);
+    // And the repos whose merges cost more than usual (inbox.js, crow#1982).
+    if (typeof inboxOnMergeAlerts === 'function') inboxOnMergeAlerts(res.merge_alerts);
     // The New Manager dialog's Host field, while `machines.picker` is on
     // (machine-picker.js, crow#1832).
     if (typeof machinePickerOnFlags === 'function') machinePickerOnFlags(res.flags);
