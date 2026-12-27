@@ -503,6 +503,36 @@ struct MergeTrainTests {
         #expect(gh.writes == ["label 1"])
     }
 
+    /// One on Ask me isn't on the train, and may merge. A held one won't.
+    @Test func aSuiteOnYourOwnPROffTheTrainIsWaitedForUnlessItIsHeld() async {
+        for (setting, waits) in [(SessionAutonomy.ask, true), (.hold, false)] {
+            let test = MergeTrainTests()
+            test.add(1)
+            test.add(2, setting)
+            test.gh.label(2, .running)
+            let train = test.train(acting: true)
+            await test.tick(train)
+            #expect(test.gh.writes == (waits ? [] : ["label 1"]), "\(setting)")
+            await test.tick(train, after: train.timing.yield)
+            #expect(test.gh.writes == ["label 1"], "\(setting)")
+        }
+    }
+
+    @Test func aRelabelThatNeverHelpsIsGivenUpAndTheNextCarGoes() async {
+        add(1)
+        add(2)
+        gh.label(1, .skipped)
+        let train = train(acting: true)
+        for _ in 0..<30 where !gh.writes.contains("label 2") {
+            await tick(train, after: 130)
+            // The suite skips again each time.
+            if gh.prs[1]?.run?.state == .pending { gh.suite(1, .skipped) }
+        }
+        #expect(gh.writes.count { $0 == "label 1" } == train.timing.attempts)
+        #expect(gh.writes.last == "label 2")
+        #expect(cars(train).first { $0.pr.number == 1 }?.hasTurn == false)
+    }
+
     @Test func aStepThatKeepsFailingIsGivenUpAndTheNextCarGoes() async {
         add(1)
         add(2)
@@ -580,6 +610,100 @@ struct MergeTrainTests {
         for _ in 0..<150 { await tick(train) }
         #expect(planned(train, 2).count { $0 == .update } == 1 && planned(train, 3).count { $0 == .update } == 1)
         #expect(train.log.rows.count < quiet + 20)
+    }
+
+    /// An approval is what a stale PR waits for, and with no label the rest
+    /// of it reads the same before and after.
+    @Test func inShadowAReapprovedCarGetsTheTurnBack() async {
+        for updated in [true, false] {
+            let test = MergeTrainTests()
+            let gh = test.gh
+            test.add(1)
+            test.add(2)
+            if updated { gh.behind = [1: 1] }
+            let train = test.train(acting: false)
+            await test.tick(train)
+            if updated { gh.behind = [:]; gh.push(1) }
+            gh.prs[1]?.review = "REVIEW_REQUIRED"
+            for _ in 0..<15 { await test.tick(train) }
+            #expect(test.cars(train).first?.pr.number == 2, "updated: \(updated)")
+            gh.prs[1]?.review = "APPROVED"
+            for _ in 0..<40 { await test.tick(train) }
+            #expect(test.cars(train).first?.pr.number == 1, "updated: \(updated)")
+            #expect(test.planned(train, 1).contains(.addLabel), "updated: \(updated)")
+        }
+    }
+
+    /// It was idle and approved when it gave up the turn, so it ends as it was.
+    @Test func inShadowAnApprovalLostAndGivenBackIsAChange() async {
+        add(1)
+        add(2)
+        let train = train(acting: false)
+        for _ in 0..<90 { await tick(train) }
+        #expect(cars(train).first?.pr.number == 2)
+        gh.prs[1]?.review = "REVIEW_REQUIRED"
+        await tick(train)
+        #expect(cars(train).first?.pr.number == 2)
+        gh.prs[1]?.review = "APPROVED"
+        await tick(train)
+        #expect(cars(train).first?.pr.number == 1)
+    }
+
+    /// The simulator runs with writes on, so it never sees how the turn moves in
+    /// shadow. Here anything happens to three PRs for a while, and then nothing:
+    /// each one that could go must have had its next step planned, and the log
+    /// must go quiet.
+    @Test func inShadowWhateverHappensEveryReadyCarIsPlanned() async {
+        for seed in 1...20 as ClosedRange<UInt64> {
+            var random = SplitMix(state: seed)
+            let test = MergeTrainTests()
+            let gh = test.gh
+            for n in 1...3 { test.add(n) }
+            let train = test.train(acting: false)
+            var story: [String] = []
+            for _ in 0..<14 {
+                let n = Int.random(in: 1...3, using: &random)
+                let event = Int.random(in: 0..<9, using: &random)
+                story.append("\(event):\(n)")
+                switch event {
+                case 0: gh.prs[n]?.review = "REVIEW_REQUIRED"
+                case 1, 2: gh.prs[n]?.review = "APPROVED"
+                case 3: gh.label(n, .running)
+                case 4: gh.unlabel(n)
+                case 5: if gh.prs[n]?.run?.state == .running { gh.suite(n, .success) }
+                case 6: gh.push(n)
+                case 7: gh.behind[n] = 0; gh.push(n)
+                // A merge outside the train.
+                default: for other in 1...3 { gh.behind[other] = ((gh.behind[other] ?? 0) ?? 0) + 1 }
+                }
+                for _ in 0..<[1, 2, 8].randomElement(using: &random)! { await test.tick(train, after: 300) }
+            }
+            // A suite that never ends would rightly keep the turn.
+            for n in 1...3 where gh.prs[n]?.run?.state == .running { gh.suite(n, .success) }
+            for _ in 0..<48 { await test.tick(train, after: 300) }
+            for car in test.cars(train) where car.need.state != .queued && car.need.stop == nil {
+                let pr = car.pr
+                let due: MergeTrainLog.Row.Kind? = ((gh.behind[pr.number] ?? 0) ?? 0) > 0 ? .update
+                    : !pr.fullLabel ? .addLabel : pr.run?.state == .success ? .merge : nil
+                guard let due else { continue }
+                #expect(train.log.rows.contains { $0.pr == pr.number && $0.head == pr.head && $0.kind == due },
+                        "seed \(seed): #\(pr.number) is due \(due) after \(story.joined(separator: " "))")
+            }
+            let rows = train.log.rows.count
+            for _ in 0..<24 { await test.tick(train, after: 300) }
+            #expect(train.log.rows.count == rows, "seed \(seed) isn't quiet after \(story.joined(separator: " "))")
+        }
+    }
+
+    private struct SplitMix: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
     }
 
     @Test func inShadowTheTurnLastsTheWholePatienceTheSecondTimeToo() async {

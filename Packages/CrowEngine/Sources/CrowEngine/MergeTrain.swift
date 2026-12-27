@@ -78,6 +78,8 @@ public final class MergeTrain {
             var stuckSince: Date?
             /// Waiting for a suite outside the train since.
             var yieldingSince: Date?
+            /// Commits it was behind at the last pass.
+            var behind: Int?
             /// When the train last counted a suite in this turn.
             var testedAt: Date?
         }
@@ -336,8 +338,11 @@ public final class MergeTrain {
             countSuite(repo, &m, pr: pr, now: now)
         }
         var needs: [Int: MergeTrainNeed] = [:]
+        // A held PR never merges, so its suite puts nothing behind. One on Ask
+        // me may, and isn't on the train.
+        let held = tracked.filter { $0.session.mergeSetting == .hold }.map(\.number)
         await runStrict(repo, &m, out: out, prs: prs.filter { out.strict.contains($0.number) },
-                        ownPRs: Set(tracked.map(\.number)), needs: &needs, now: now)
+                        notAwaited: Set(sessions.keys).union(held), needs: &needs, now: now)
         // Off a strict base no merge puts another PR behind, so each goes as
         // soon as it can.
         for pr in prs where !out.strict.contains(pr.number) {
@@ -377,7 +382,7 @@ public final class MergeTrain {
     // MARK: The turn
 
     private func runStrict(
-        _ repo: String, _ m: inout RepoMemory, out: Repo, prs: [CIQueuePR], ownPRs: Set<Int>,
+        _ repo: String, _ m: inout RepoMemory, out: Repo, prs: [CIQueuePR], notAwaited: Set<Int>,
         needs: inout [Int: MergeTrainNeed], now: Date
     ) async {
         for pr in prs {
@@ -391,11 +396,17 @@ public final class MergeTrain {
             m.turn = nil
         }
 
+        // Judged on each pass, so that one that lost its approval and got it
+        // back has changed too. The front's is written when it gives up.
+        for pr in prs where pr.number != m.turn?.pr && !MergeTrainPolicy.isUnknown(pr)
+            && m.passedOver[pr.number].map({ $0 != Self.standing(pr) }) ?? false {
+            m.passedOver[pr.number] = nil
+        }
         func next(after number: Int?) -> CIQueuePR? {
             MergeTrainPolicy.next(
                 prs.filter {
                     $0.number != number && !hasFailed($0, m, now: now)
-                        && (number == nil || m.passedOver[$0.number] != Self.standing($0))
+                        && (number == nil || m.passedOver[$0.number] == nil)
                 }, gated: out.gated, now: now, timing: timing)
         }
         if m.turn == nil, let first = next(after: nil) { giveTurn(repo, &m, to: first, now: now) }
@@ -404,12 +415,15 @@ public final class MergeTrain {
         for mayStepAside in [true, false] {
             guard var turn = m.turn, let pr = prs.first(where: { $0.number == turn.pr }) else { break }
             let behind = await io.behindBy(repo, pr.base, pr.head)
+            // The base moved, so the others may be due an update too.
+            if let behind, behind > turn.behind ?? behind { m.passedOver = [:] }
+            turn.behind = behind ?? turn.behind
             var need = MergeTrainPolicy.need(
                 pr, strict: true, gated: out.gated,
                 turn: .init(
                     behind: behind, headSince: m.seen[pr.number]?.headSince ?? now, gatedWorkflows: m.gatedWorkflows, last: turn.state),
                 now: now, timing: timing)
-            need = await yielding(repo, &turn, pr: pr, need: need, gated: out.gated, ownPRs: ownPRs, now: now)
+            need = await yielding(repo, &turn, pr: pr, need: need, gated: out.gated, notAwaited: notAwaited, now: now)
             if hasFailed(pr, m, now: now) {
                 need.progress = .stopped
                 need.reasons += m.steps.filter { isStep($0.key, of: pr) }.compactMap(\.value.error).prefix(1)
@@ -445,10 +459,13 @@ public final class MergeTrain {
         }
     }
 
-    /// What a car can change by itself or by what others do to it.
+    /// Everything about a car that ``MergeTrainPolicy/need(_:strict:gated:turn:last:now:timing:)``
+    /// goes by.
     private static func standing(_ pr: CIQueuePR) -> String {
         [
-            pr.head, "\(pr.labelConfirmed)", pr.run?.state.rawValue ?? "", pr.checksState, pr.mergeState ?? "",
+            pr.head, pr.base, "\(pr.draft)", "\(pr.labelConfirmed)", pr.run?.state.rawValue ?? "",
+            "\(pr.run?.createdAt?.timeIntervalSince1970 ?? 0)", pr.checksState, pr.mergeable ?? "", pr.mergeState ?? "",
+            pr.reviewReasons.joined(separator: ","), "\(MergeTrainPolicy.isStaleApproval(pr))",
             "\(MergeTrainPolicy.gate(pr).pass)",
         ].joined(separator: "|")
     }
@@ -459,18 +476,18 @@ public final class MergeTrain {
     }
 
     /// Before it starts a suite, the train lets one end that isn't its own: on
-    /// another person's Crow, or labeled by hand. The two would put each other
+    /// another person's Crow, on Ask me, or labeled by hand. The two would put each other
     /// behind, and one suite would be wasted.
     private func yielding(
         _ repo: String, _ turn: inout RepoMemory.Turn, pr: CIQueuePR, need: MergeTrainNeed, gated: Bool,
-        ownPRs: Set<Int>, now: Date
+        notAwaited: Set<Int>, now: Date
     ) async -> MergeTrainNeed {
         guard gated, !pr.labelConfirmed, need.step == .update || need.step == .addLabel else {
             turn.yieldingSince = nil
             return need
         }
         if let since = turn.yieldingSince, now.timeIntervalSince(since) >= timing.yield { return need }
-        for foreign in (await io.labeledOpen(repo) ?? []).filter({ !ownPRs.contains($0.number) }).prefix(3) {
+        for foreign in (await io.labeledOpen(repo) ?? []).filter({ !notAwaited.contains($0.number) }).prefix(3) {
             guard case .success(let other) = await io.readPR(repo, foreign.number), other.base == pr.base,
                   MergeTrainPolicy.isUnderWay(other, now: now, timing: timing) else { continue }
             turn.yieldingSince = turn.yieldingSince ?? now
@@ -491,7 +508,7 @@ public final class MergeTrain {
 
     private func isStep(_ key: String, of pr: CIQueuePR) -> Bool { key.contains(":\(pr.number):\(pr.head)") }
 
-    /// A step failed too often on this head.
+    /// A step failed, or didn't help, too often on this head.
     private func hasFailed(_ pr: CIQueuePR, _ m: RepoMemory, now: Date) -> Bool {
         m.steps.contains { key, step in
             isStep(key, of: pr) && step.tries >= timing.attempts && step.error != nil
@@ -537,6 +554,14 @@ public final class MergeTrain {
             // GitHub's reads can lag the write.
             if let memory, memory.error == nil, let tried = memory.triedAt,
                now.timeIntervalSince(tried) < timing.settle { return }
+            // GitHub took it each time and it is still due, such as a suite
+            // that skips again after each relabel.
+            if var spent = memory, spent.error == nil, spent.tries >= timing.attempts {
+                spent.error = "\(step.rawValue) didn't help, \(spent.tries) times"
+                spent.triedAt = now
+                m.steps[key] = spent
+                return
+            }
         }
         if step == .merge {
             // The gate again, on what GitHub says right now.

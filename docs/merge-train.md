@@ -33,9 +33,9 @@ Where the base branch requires up-to-date branches, one PR has the **turn**, and
 - A PR that needs a new commit gives up its turn at once. One that waits on something else keeps it for 10 minutes, or for 30 once its suite has passed on an up-to-date commit. Either happens only when another PR could go.
 - When GitHub says `UNKNOWN`, the PR keeps its state and nothing is planned. A suite that is already running because of the train still counts.
 - When a PR merges outside the train while another is being tested, the tested one is behind and is updated at once. Its label stays on.
-- Before it starts a suite, the train waits up to 45 minutes for a suite running on a PR that isn't its own, such as another person's.
+- Before it starts a suite, the train waits up to 45 minutes for a suite running on a PR that isn't on it: another person's, or one of yours on Ask me. It doesn't wait for one on Hold, which won't merge.
 - In a repo without the CI Gate convention no `ci:full` is planned, and `testing` means the PR's ordinary checks are running.
-- While it only plans, a step nobody else takes for 30 minutes passes the turn on, so that one PR doesn't hide the plan for the rest. A PR that gave up its turn gets it back only when something about it changes, a PR leaves the train, or the PR holding the turn needs a new step. With nobody acting, the plan goes quiet.
+- While it only plans, a step nobody else takes for 30 minutes passes the turn on, so that one PR doesn't hide the plan for the rest. A PR that gave up its turn gets it back only when something about it changes, such as a new approval, a PR leaves the train, the base moves on, or the PR holding the turn needs a new step. With nobody acting, the plan goes quiet.
 
 ## Where it shows
 
