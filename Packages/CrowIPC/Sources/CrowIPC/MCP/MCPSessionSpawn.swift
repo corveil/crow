@@ -493,11 +493,11 @@ public struct MCPSpawnURL: Sendable, Equatable {
         guard !segments.contains("") else { throw refuse("its path has an empty segment") }
 
         // GitHub: owner/repo/(issues|pull)/n, and for a pull request an
-        // optional tab after the number (/files, /commits), which is dropped.
+        // optional tab after the number, which is dropped.
         if host == githubHost {
             let marker = kind == .issue ? "issues" : "pull"
             let fits = segments.count == 4
-                || (kind == .pullRequest && segments.count == 5 && ["files", "commits", "checks"].contains(segments[4]))
+                || (kind == .pullRequest && segments.count > 4 && isPullRequestTab(segments.dropFirst(4)))
             guard fits, segments[2] == marker else {
                 throw refuse("the path isn't /<owner>/<repo>/\(marker)/<number>")
             }
@@ -531,6 +531,16 @@ public struct MCPSpawnURL: Sendable, Equatable {
                                number: try number(segments[segments.count - 1], refuse))
         }
         throw refuse("the path isn't an issue's")
+    }
+
+    /// What GitHub puts after a pull request's number: a tab (`/changes` is the
+    /// Files changed page's address now, `/files` its older one), and on some a
+    /// commit or a range of them. new-box.js and setup.sh's `link_url_key` know
+    /// the same ones.
+    private static func isPullRequestTab(_ rest: ArraySlice<String>) -> Bool {
+        rest.joined(separator: "/").range(
+            of: #"^(files|changes|commits|checks|conflicts)(/[0-9A-Za-z]+(\.{2,3}[0-9A-Za-z]+)?)?$"#,
+            options: .regularExpression) != nil
     }
 
     /// Parse `raw`, then require a configured workspace to track it. What crowd

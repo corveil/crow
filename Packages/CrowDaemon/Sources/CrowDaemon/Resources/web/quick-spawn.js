@@ -680,6 +680,7 @@ function quickSpawnHostFor(cfg, d) {
   const manager = d.manager;
   cfg.noun = manager ? 'Manager' : 'session';
   cfg.ticketless = !manager;
+  cfg.staysHere = () => manager && newBoxStaysHere(newBoxOptionParams(d));
   cfg.listParams = manager ? { mode: 'manager' } : { mode: 'work', route: 'local', ticketless: true };
   return cfg.noun;
 }
@@ -726,7 +727,7 @@ function quickSpawnCall(d, mode, prompt, hostParams) {
   const options = newBoxOptionParams(d);
   const link = newBoxLink(d.text);
   const answer = (newBoxPreview(d) || {}).answer || {};
-  const url = (link && (answer.url || link.url)) || null;
+  const url = (link && (answer.url || link.pull || link.url)) || null;
   if (mode === 'issue') {
     return {
       method: 'work-on-issue', params: Object.assign({ url, wait: true }, options), timeoutMs: NEW_BOX_ISSUE_TIMEOUT_MS,
@@ -736,8 +737,7 @@ function quickSpawnCall(d, mode, prompt, hostParams) {
   if (mode === 'pr-work') return { method: 'spawn-child', params: Object.assign({ pr_url: url }, options) };
   if (mode === 'manager') {
     const params = Object.assign({ workspace: d.workspace }, options, hostParams || {});
-    // Another machine takes none of these, so Automatic stays here for them.
-    if (params.host === 'auto' && (params.model || params.effort || params.permission_mode)) params.host = 'this';
+    if (params.host === 'auto' && newBoxStaysHere(params)) params.host = 'this';  // the Host note says so
     if (prompt.trim()) params.prompt = prompt.trim();
     const seed = quickSpawnSeed(d);
     if (seed && seed.name) params.name = seed.name;

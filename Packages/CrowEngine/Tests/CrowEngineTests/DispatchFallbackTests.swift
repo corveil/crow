@@ -125,12 +125,13 @@ struct DispatchFallbackTests {
 
     /// crow#1988: refused before anything was made, there is nothing for a
     /// Manager to finish.
-    @Test func anOptionTheSessionCantTakeOpensNoManager() async throws {
+    @Test(arguments: [AgentStartChoice(model: "opus"), AgentStartChoice(agent: AgentKind(rawValue: "cluade-code"))])
+    func anOptionTheSessionCantTakeOpensNoManager(_ choice: AgentStartChoice) async throws {
         let fake = FakeStartWorkIO()
         let recorder = Recorder()
         let d = dispatcher(fake, config: config([Self.corveil], managerWorkspace: "Corveil"), recorder: recorder)
         let outcome = try #require(await d.dispatch(
-            DispatchRequest(url: Self.url, origin: .board, choice: AgentStartChoice(model: "opus"))))
+            DispatchRequest(url: Self.url, origin: .board, choice: choice)))
         #expect(!outcome.ok)
         #expect(outcome.result["step"] == .string("agent_options"))
         #expect(outcome.fallbackManager == nil)

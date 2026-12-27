@@ -316,6 +316,38 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     check('no host in the answer, no toast', h.T.toastText({ session_id: 's' }) === null);
   }
 
+  console.log('Automatic with a model picked: it stays here, and the note says so:');
+  {
+    const h = load({ handler: (m) => {
+      if (m === 'create-manager') return Promise.resolve({ session_id: 's1' });
+      if (m === 'start-options') {
+        return Promise.resolve({
+          agents: [{ kind: 'claude-code', name: 'Claude Code', available: true, manager_runtime: 'sdk', work_runtime: 'sdk',
+            review_runtime: 'sdk', sdk_problem: null, models: [{ value: 'opus', display_name: 'Opus' }], effort_levels: [],
+            permission_modes: [] }],
+          defaults: { manager: { agent: 'claude-code' } },
+        });
+      }
+      return Promise.reject(new Error(m));
+    } });
+    const card = await openDialog(h);
+    say(card, 'Hello');
+    await settle();
+    const note = () => card.querySelector('.machine-host-note').textContent;
+    check('before a model, Automatic picks the Mini', note() === 'Automatic picks Mini now, through Corveil dispatch.');
+    const pick = (value) => { const s = card.querySelector('.nb-model'); s.value = value; s.onchange(); };
+    pick('opus');
+    check('with one, the note says it stays on this machine', note()
+      === 'Automatic keeps it on this machine: another one can’t take the model, effort or permission mode you picked.');
+    pick('');
+    check('without it again, the Mini', note() === 'Automatic picks Mini now, through Corveil dispatch.');
+    pick('opus');
+    buttonByText(card, 'Start').click();
+    await settle();
+    const create = h.calls.find((c) => c.method === 'create-manager');
+    check('and it starts here, on that model', !!create && create.params.host === 'this' && create.params.model === 'opus');
+  }
+
   console.log('No machine fits: New says why and keeps the message:');
   {
     const message = 'No machine can take it: laptop (over 95% CPU), Mini (offline)';

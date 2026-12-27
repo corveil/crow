@@ -1347,15 +1347,14 @@ setup_worktree() {
 # ─── Crow Session ────────────────────────────────────────────────────────────
 
 # The form link URLs are compared in: no fragment, query or trailing slash,
-# no PR tab (`/files`, `/commits`, `/checks`), and lowercase, since GitHub
-# owners and repos ignore case. For comparing only: links keep the URL given.
+# no PR tab (`/files`, `/changes`, `/commits/<sha>`, …), and lowercase, since
+# GitHub owners and repos ignore case. For comparing only: links keep the URL given.
 link_url_key() {
   local url="${1%%#*}"
+  local pull='^(.*/pull/[0-9]+)/(files|changes|commits|checks|conflicts)(/[^/]+)?$'
   url="${url%%\?*}"
   while [[ "$url" == */ ]]; do url="${url%/}"; done
-  case "$url" in
-    */files|*/commits|*/checks) url="${url%/*}" ;;
-  esac
+  if [[ "$url" =~ $pull ]]; then url="${BASH_REMATCH[1]}"; fi
   printf '%s' "$url" | tr '[:upper:]' '[:lower:]'
 }
 

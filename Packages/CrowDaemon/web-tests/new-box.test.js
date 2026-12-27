@@ -165,10 +165,28 @@ function load({ storage, options, sessions } = {}) {
     check('GitHub, GitLab and Jira issues, and a Jira key', [ISSUE, ISSUE + '#issuecomment-1',
       'https://gitlab.com/a/b/c/-/issues/3', 'https://acme.atlassian.net/browse/OPS-9', 'OPS-9'].every((t) => kind(t) === 'issue'));
     check('a pull request, and its files page', kind(PR) === 'pr' && kind(PR + '/files') === 'pr');
+    check('every other tab of it, one commit\'s and a range\'s too', ['/changes', '/changes/abc123', '/changes/abc..def', '/commits',
+      '/commits/abc123', '/checks?check_run_id=9', '/conflicts', '/files/abc123..def456', '/changes#diff-1'].every((t) => kind(PR + t) === 'pr'));
+    check('its own address is the pull request\'s', T.link(PR + '/changes?w=1#diff-1').pull === PR);
+    check('a page that isn\'t one of its tabs is text', kind(PR + '/settings') === null && kind(PR + '/commits/a/b') === null);
     check('spaces around it don\'t matter', kind('  ' + ISSUE + '\n') === 'issue');
     check('a request that names a link is text', kind('Look at ' + ISSUE) === null);
     check('a merge request is a link Crow can\'t start', kind('https://gitlab.com/a/b/-/merge_requests/3') === 'other');
     check('another page, and a script URL, are text', kind('https://example.com/x') === null && kind('javascript:alert(1)') === null);
+  }
+
+  console.log('\nA pull request\'s Files changed link');
+  {
+    const h = load();
+    h.server['start-preview'] = () => { throw new Error('crowd is busy'); };
+    await h.open();
+    h.choose('.qs-repo', 'widgets');
+    await h.paste(PR + '/changes');
+    check('it is a review, though crowd couldn\'t read it', /^Reviews acme\/widgets#7 /.test(h.plan()));
+    h.key();
+    await drain();
+    check('start-review gets the pull request\'s own address', h.starts().length === 1
+      && h.starts()[0].method === 'start-review' && h.starts()[0].params.url === PR);
   }
 
   console.log('\nText: a session in the repo');

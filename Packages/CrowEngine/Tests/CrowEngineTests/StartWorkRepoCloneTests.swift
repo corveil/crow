@@ -1,3 +1,6 @@
+import CrowAntigravity
+import CrowClaude
+import CrowCodex
 import CrowCore
 import CrowIPC
 import Foundation
@@ -99,6 +102,42 @@ struct StartWorkRepoCloneTests {
         #expect(result["cloned_path"] == nil)
         #expect(world.lookups.isEmpty && world.cloned.isEmpty)
         #expect(world.fake.with { world.fake.setupCalls.isEmpty && world.fake.fetchedHosts.isEmpty })
+    }
+
+    /// An agent no one has, one that isn't installed, and one `setup.sh`
+    /// doesn't launch are refused the same way, never swapped for the
+    /// configured one. An installed one goes on to `setup.sh`.
+    @Test(arguments: [("cluade-code", "Use one of: claude-code."), ("codex", "isn't installed"), ("antigravity", "Use one of")])
+    func anAgentThisCantStartIsRefusedBeforeAnythingIsMade(kind: String, says: String) async {
+        let world = World()
+        let registry = AgentRegistry()
+        registry.registerKnown(ClaudeCodeAgent(), available: true)
+        registry.registerKnown(OpenAICodexAgent(), available: false)
+        registry.registerKnown(AntigravityAgent(), available: true)
+        var config = AppConfig()
+        config.workspaces = [Self.claims]
+        let runner = StartWorkRunner(
+            devRoot: "/dev", config: config, io: world.io, claims: StartWorkClaims(), agents: registry)
+        let result = await runner.run(
+            StartWorkRequest(url: Self.url, choice: AgentStartChoice(agent: AgentKind(rawValue: kind))))
+        #expect(result["step"] == .string("agent_options"))
+        #expect(result["message"]?.stringValue?.contains(says) == true)
+        #expect(world.lookups.isEmpty && world.cloned.isEmpty)
+        #expect(world.fake.with { world.fake.setupCalls.isEmpty && world.fake.fetchedHosts.isEmpty })
+
+        let right = await runner.run(StartWorkRequest(url: Self.url, choice: AgentStartChoice(agent: .claudeCode)))
+        #expect(right["status"] == .string("ok"))
+        #expect(StartWorkRunnerTests.value(world.fake.call(0), "--agent-kind") == "claude-code")
+    }
+
+    /// The runner's list of agents is the script's.
+    @Test func theAgentsAreTheOnesSetupTakes() throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let script = try String(
+            contentsOf: root.appendingPathComponent("skills/crow-workspace/setup.sh"), encoding: .utf8)
+        let kinds = StartWorkRunner.agentKinds.map(\.rawValue).joined(separator: "|")
+        #expect(script.contains("      \(kinds)) ;;\n"))
     }
 
     /// On the SDK runtime a wrong effort is refused the same way, and one the

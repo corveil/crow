@@ -102,6 +102,8 @@ function machineHostOptions(list, isLocal) {
 //   - `ticketless`: a session with no ticket, which Automatic never sends to
 //     another machine, and which one picked by hand starts only with what it
 //     doesn't advertise;
+//   - `staysHere()`: the start has something only this machine takes, so
+//     Automatic keeps it here, and the note says so;
 //   - `picked`, `onPick`: a host picked by hand that outlives the field. The
 //     box is built again whenever its pane is (crow#1941), so it
 //     keeps the pick (`{ value, label, machine }`) and hands it back.
@@ -122,6 +124,7 @@ function machineHostField(context, c) {
   let seq = 0;
   let asked = null;     // the message's state last asked for
   let answered = null;  // the message's state `list` answers for
+  let saidStaysHere = false;  // what the note last went by
   const seed = c.picked && c.picked.value ? c.picked : null;
   let userPicked = !!seed;  // a host chosen by hand stays chosen
   // That host's option, for when an answer leaves it out.
@@ -197,7 +200,10 @@ function machineHostField(context, c) {
     sayNote();
   }
 
+  function staysHere() { return !!(c.staysHere && c.staysHere()); }
+
   function sayNote(problem) {
+    saidStaysHere = staysHere();
     const o = selected();
     const stuck = !!o && !!o.disabled;
     note.classList.toggle('machine-host-problem', !!problem || stuck);
@@ -209,7 +215,9 @@ function machineHostField(context, c) {
       text += unavailable(o);
     } else if (o && o.value === 'auto') {
       const auto = list && list.auto;
-      if (answered !== null && answered !== messageState()) {
+      if (saidStaysHere) {
+        text += 'Automatic keeps it on this machine: another one can’t take the model, effort or permission mode you picked.';
+      } else if (answered !== null && answered !== messageState()) {
         // Asked again; until it answers, say nothing that may not hold.
         text += 'Automatic picks the least-loaded machine that can take it when you ' + action.toLowerCase() + ' it.';
       } else if (auto && !auto.this_machine) {
@@ -291,9 +299,13 @@ function machineHostField(context, c) {
 
   // Whether this browser is local changed since the options were worked out
   // (`loadUIConfig` answered after the field was built): work them out again
-  // from the listing it has.
+  // from the listing it has. The note follows a model, effort or mode picked
+  // since it was written.
   function sync() {
-    if (localNow() === isLocal) return;
+    if (localNow() === isLocal) {
+      if (saidStaysHere !== staysHere()) sayNote();
+      return;
+    }
     options = optionsFor(list);
     paint();
   }

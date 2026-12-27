@@ -198,11 +198,14 @@ public struct StartWorkRunner: Sendable {
     let repoLocks: StartWorkRepoLocks
     /// This host's SDK runtime check, asked only when an option needs it.
     let sdkHost: @Sendable () async -> AgentRuntimeStatus?
+    /// The agents this machine can start.
+    let agents: AgentRegistry
 
     public init(
         devRoot: String, config: AppConfig, io: StartWorkIO, claims: StartWorkClaims = .shared,
         fetchGate: ChildSpawnFetchGate = .shared, repoLocks: StartWorkRepoLocks = .shared,
-        sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil }
+        sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil },
+        agents: AgentRegistry = .shared
     ) {
         self.devRoot = devRoot.hasSuffix("/") ? String(devRoot.dropLast()) : devRoot
         self.config = config
@@ -211,6 +214,7 @@ public struct StartWorkRunner: Sendable {
         self.fetchGate = fetchGate
         self.repoLocks = repoLocks
         self.sdkHost = sdkHost
+        self.agents = agents
     }
 
     public var scriptPath: String { "\(devRoot)/.claude/skills/crow-workspace/setup.sh" }
@@ -313,8 +317,11 @@ public struct StartWorkRunner: Sendable {
         }
     }
 
-    /// The step of a start whose model, effort or permission mode the session
-    /// can't take.
+    /// The agents `setup.sh` launches: the ones its `--agent-kind` takes.
+    static let agentKinds: [AgentKind] = [.claudeCode, .cursor, .codex, .openCode, .grok, .muse]
+
+    /// The step of a start whose agent, model, effort or permission mode the
+    /// session can't take.
     static let optionsStep = "agent_options"
 
     /// Refuses such a start while there is still nothing to clean up: by the
@@ -322,8 +329,13 @@ public struct StartWorkRunner: Sendable {
     /// also stops the next try. The agent and runtime are the ones
     /// `new-session` would resolve.
     private func checkOptions(_ request: StartWorkRequest) async throws {
+        do {
+            try request.choice.checkAgent(in: agents, among: Self.agentKinds)
+        } catch {
+            throw StartWorkFailure(Self.optionsStep, error.localizedDescription)
+        }
         guard request.choice.setsRuntimeOptions else { return }
-        let agent = AgentRegistry.shared.registeredKind(request.choice.agent) ?? config.agentKind(for: .work)
+        let agent = request.choice.agent ?? config.agentKind(for: .work)
         let host = config.sdkRuntime.enabled && SDKRuntimeSettings.needsHostCheck(agent: agent)
             ? await sdkHost() : nil
         do {

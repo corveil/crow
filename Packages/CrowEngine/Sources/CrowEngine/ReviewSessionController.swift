@@ -109,6 +109,13 @@ final class ReviewSessionController {
         let prNumber = parsed.number
         let repoSlug = "\(owner)/\(repoName)"
 
+        // An agent asked for is never swapped for the configured one.
+        do {
+            try choice.checkAgent()
+        } catch {
+            return fail(error.localizedDescription)
+        }
+
         // Determine clone path
         guard let devRoot = devRootProvider() else {
             return fail("no devRoot")
@@ -128,7 +135,7 @@ final class ReviewSessionController {
         // other model family from the one the PR's work session runs
         // (crow#1816), so it is resolved per PR, not once for every review.
         let config = ConfigStore.loadConfig(devRoot: devRoot)
-        let reviewAgentKind = AgentRegistry.shared.registeredKind(choice.agent)
+        let reviewAgentKind = choice.agent
             ?? reviewAgentKind(forPRURL: prURL, config: config, devRoot: devRoot)
         let sdkSettings = config?.sdkRuntime ?? SDKRuntimeSettings()
         // Which severities gate this review's verdict (CROW-963). Resolved by repo

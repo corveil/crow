@@ -26,7 +26,9 @@ const NEW_BOX_OPTIONS_KEY = 'crow.newBox.options';
 
 // The text as a link, or null when it is a request in words. Only a text that
 // is nothing but the link counts: "fix <link>" is a request that names one.
-// Returns { url, kind: 'issue' | 'pr' | 'other' }.
+// Returns { url, kind: 'issue' | 'pr' | 'other' }, and for a pull request
+// `pull`, its own address: any of its tabs is the pull request. crowd's
+// MCPSpawnURL knows the same tabs.
 function newBoxLink(text) {
   const t = String(text || '').trim();
   if (!t || /\s/.test(t) || t.length > 2048) return null;
@@ -36,7 +38,8 @@ function newBoxLink(text) {
   try { u = new URL(t); } catch (_) { return null; }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
   const path = u.pathname.replace(/\/+$/, '');
-  if (/^\/[^/]+\/[^/]+\/pull\/[0-9]+(\/(files|commits|checks))?$/.test(path)) return { url: t, kind: 'pr' };
+  const pull = /^(\/[^/]+\/[^/]+\/pull\/[0-9]+)(\/(files|changes|commits|checks|conflicts)(\/[0-9A-Za-z]+(\.{2,3}[0-9A-Za-z]+)?)?)?$/.exec(path);
+  if (pull) return { url: t, kind: 'pr', pull: u.origin + pull[1] };
   if (/^\/[^/]+\/[^/]+\/issues\/[0-9]+$/.test(path)
     || /\/-\/(issues|work_items)\/[0-9]+$/.test(path)
     || /^\/browse\/[A-Z][A-Z0-9]{1,19}-[0-9]+$/.test(path)) return { url: t, kind: 'issue' };
@@ -299,6 +302,12 @@ function newBoxOptionParams(d) {
   // A model is one agent's: with it, the agent is named too.
   if (o.picked || out.model || out.effort) out.agent_kind = o.agent;
   return out;
+}
+
+// Another machine takes none of these three, so Automatic keeps a Manager that
+// has one on this machine.
+function newBoxStaysHere(params) {
+  return !!(params.model || params.effort || params.permission_mode);
 }
 
 function newBoxModeLabel(o, value) {

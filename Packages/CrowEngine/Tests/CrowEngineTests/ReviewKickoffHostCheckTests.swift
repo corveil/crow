@@ -100,6 +100,17 @@ struct ReviewKickoffHostCheckTests {
         #expect(f.checks.count == 0)
     }
 
+    /// crow#1988: an agent asked for that can't run is refused, not swapped for
+    /// the configured one.
+    @Test func anUnknownAgentIsRefused() async throws {
+        let f = try fixture(agent: .claudeCode, reviewDefault: .sdk)
+        defer { f.cleanUp() }
+        let result = await f.service.startReviewSession(
+            prURL: Self.prURL, choice: AgentStartChoice(agent: AgentKind(rawValue: "cluade-code")))
+        guard case .failure(let failure) = result else { Issue.record("started"); return }
+        #expect(failure.reason.contains("cluade-code isn't an agent this can start"))
+    }
+
     /// An explicit `--runtime terminal` never waits, whatever the default.
     @Test func anExplicitTerminalNeverWaits() async throws {
         let f = try fixture(agent: .codex, reviewDefault: .sdk)

@@ -3757,12 +3757,12 @@ crow spawn-child --workspace Corveil --repo crow --task "Bump the SDK" --agent c
 
 | Flag                | Description |
 | ------------------- | ----------- |
-| `--agent`           | The agent kind, `claude-code` or `codex` say. Default: the one configured for that kind of session |
+| `--agent`           | The agent kind, `claude-code` or `codex` say. Default: the one configured for that kind of session. `start-work`, `work-on-issue`, `start-review` and `spawn-child` refuse one they can't start here, with nothing created |
 | `--model`           | A model the agent takes. It isn't checked until the agent starts |
 | `--effort`          | One of the agent's `effort_levels` |
 | `--permission-mode` | `plan`, `default`, `acceptEdits` or `auto`, where the agent has it |
 
-A model, an effort and a mode need the [SDK runtime](agent-runtime.md). A session that would run its agent in a terminal refuses them, with nothing created, rather than drop them (`start-work` and `work-on-issue` at step `agent_options`, and no Manager opens). `crow set-agent-options` changes them later. Over MCP, `spawn_child` and `start_work` don't take them.
+A model, an effort and a mode need the [SDK runtime](agent-runtime.md). A session that would run its agent in a terminal refuses them, with nothing created, rather than drop them (`start-work` and `work-on-issue` at step `agent_options`, as for an agent they can't start, and no Manager opens). `crow set-agent-options` changes them later. Over MCP, `spawn_child` and `start_work` don't take them.
 
 ### `crow start-work`
 

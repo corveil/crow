@@ -124,6 +124,11 @@ struct MCPSessionSpawnTests {
             ("https://github.com/corveil/crow/issues/1#issuecomment-9", .issue, "https://github.com/corveil/crow/issues/1"),
             ("  https://github.com/corveil/crow/pull/1570  ", .pullRequest, "https://github.com/corveil/crow/pull/1570"),
             ("https://github.com/corveil/crow/pull/1570/files", .pullRequest, "https://github.com/corveil/crow/pull/1570"),
+            ("https://github.com/corveil/crow/pull/1570/changes", .pullRequest, "https://github.com/corveil/crow/pull/1570"),
+            ("https://github.com/corveil/crow/pull/1570/changes/abc..def", .pullRequest,
+             "https://github.com/corveil/crow/pull/1570"),
+            ("https://github.com/corveil/crow/pull/1570/commits/abc123/", .pullRequest,
+             "https://github.com/corveil/crow/pull/1570"),
             ("https://gitlab.example.com/platform/infra/api/-/issues/7", .issue,
              "https://gitlab.example.com/platform/infra/api/-/issues/7"),
             ("https://acme.atlassian.net/browse/PROPS-42?focused=1", .issue, "https://acme.atlassian.net/browse/PROPS-42"),
@@ -165,6 +170,10 @@ struct MCPSessionSpawnTests {
         let pulls = [
             "https://github.com/corveil/crow/issues/1",
             "https://github.com/corveil/crow/pull/1/settings",
+            "https://github.com/corveil/crow/pull/1/commits/abc/def",
+            "https://github.com/corveil/crow/pull/1/commits/..",
+            "https://github.com/corveil/crow/pull/1/changes/$(id)",
+            "https://github.com/corveil/crow/issues/1/changes",
             "https://gitlab.example.com/platform/api/-/merge_requests/1",
         ]
         for raw in pulls {

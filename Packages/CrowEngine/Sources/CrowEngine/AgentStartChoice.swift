@@ -71,6 +71,22 @@ public struct AgentStartChoice: Equatable, Sendable {
 
     public var isEmpty: Bool { agent == nil && !setsRuntimeOptions }
 
+    /// Refuses an agent this machine can't start, for a verb that would
+    /// otherwise run the configured one in its place or fail halfway. `kinds`
+    /// are the ones the verb starts, when that isn't all of them.
+    public func checkAgent(in registry: AgentRegistry = .shared, among kinds: [AgentKind]? = nil) throws {
+        guard let agent else { return }
+        let listings = registry.agentListings().filter { kinds?.contains($0.kind) ?? true }
+        let usable = listings.filter(\.available).map(\.kind)
+        guard !usable.contains(agent) else { return }
+        if let missing = listings.first(where: { $0.kind == agent }) {
+            throw Invalid("\(missing.displayName) isn't installed on this machine: `\(missing.binary)` isn't on PATH.")
+        }
+        let names = usable.map(\.rawValue).sorted().joined(separator: ", ")
+        throw Invalid(
+            "\(agent.rawValue) isn't an agent this can start." + (names.isEmpty ? "" : " Use one of: \(names)."))
+    }
+
     /// Checks the choice against the agent and runtime the session gets.
     /// Models aren't checked: only a running session's own list says which it
     /// takes (`set-agent-options`).
