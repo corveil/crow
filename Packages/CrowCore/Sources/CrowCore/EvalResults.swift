@@ -95,7 +95,7 @@ public struct EvalResults: Sendable {
         public var commit: String?
         /// The checkout had uncommitted edits, so the commit isn't all of it.
         public var uncommitted = false
-        /// The suite stopped before the end.
+        /// Not every trial has a result: it is still going, or was stopped.
         public var partial = false
         public var cases: [Case]
         /// Result files of this run that can't be read.
@@ -257,6 +257,8 @@ public struct EvalResults: Sendable {
         if !(base == "." || base.isEmpty) { run.uncommitted = false }
         let files = FileManager.default
         var cases: [String: (case: Case, unexpected: Int)] = [:]
+        // Trials with a result, readable or not, by case.
+        var results: [String: Int] = [:]
         for folder in (try? files.contentsOfDirectory(atPath: candidate.url.path)) ?? []
         where folder != "suite" {
             let armURL = candidate.url.appendingPathComponent(folder)
@@ -268,10 +270,12 @@ public struct EvalResults: Sendable {
                     guard files.fileExists(atPath: file.path) else { continue }
                     guard let row = Self.object(file), let rowArm = row["arm"] as? String else {
                         run.unreadable += 1
+                        results[name, default: 0] += 1
                         continue
                     }
                     // A folder holds one arm.
                     guard rowArm == arm else { break }
+                    results[name, default: 0] += 1
                     var tally = cases[name] ?? (Case(name: name, passed: 0, total: 0), 0)
                     if let ok = row["ok"] as? Bool {
                         tally.case.total += 1
@@ -288,6 +292,13 @@ public struct EvalResults: Sendable {
             var item = tally.case
             if tally.unexpected > 0 { item.expectedFailure = false }
             return item
+        }
+        // The runner writes the cases it will run, and the report once they
+        // have run. Runs from before it wrote the cases have only the report.
+        if let planned = meta["cases"] as? [String], let trials = meta["trials"] as? Int {
+            run.partial = planned.contains { (results[$0] ?? 0) < trials }
+        } else {
+            run.partial = !files.fileExists(atPath: candidate.url.appendingPathComponent("report.md").path)
         }
         return run
     }

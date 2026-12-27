@@ -39,7 +39,7 @@ With one ungated workflow the two agree. They differ when:
 
 - the repo is gated: `gh run list` also lists the runs without the label and the other workflows;
 - a push starts several workflows: they are several runs and one suite;
-- `unmatched_runs` isn't 0: GitHub no longer says which PR started those runs, so they are in no other number;
+- `unmatched_runs` isn't 0: no PR was found for those runs, so they are in no other number;
 - the day isn't over (`complete` is `false`): crowd's last read can be 15 minutes old.
 
 ### Where the numbers come from
@@ -48,7 +48,12 @@ crowd reads each repo's workflow runs and PR timelines from GitHub about every 1
 
 It reads the ten repos with the most session PRs in the last 30 days and names the others under `not_read`. It waits while fewer than 1,000 points of GitHub's GraphQL limit are left. When a read fails, the repo keeps its days and shows the `error`.
 
-GitHub can't say later which PRs were held, so crowd notes that itself, every minute: the PRs of [full-stop](automation.md#merge-modes) sessions on this machine.
+GitHub can't say later which PRs were held, so crowd notes that itself, every minute: the open PRs of live [full-stop](automation.md#merge-modes) sessions on this machine. A PR stops being held when it merges or closes, or when its session completes or is archived.
+
+Two limits:
+
+- crowd reads a PR's last 100 timeline events (commits, labels, force-pushes and reviews). On a PR with more, the earliest ones are missing.
+- On a repo that took up `CI Gate` in the last 30 days, the days before it show no full suites, because no PR had the label yet. That lowers its normal until those days are gone.
 
 The days, held PRs and standing alerts are in `merge-numbers.json`, beside crowd's `store.json`. If the file is damaged or deleted, crowd counts the 30 days again. Only the record of held PRs is lost.
 
@@ -79,4 +84,5 @@ If you move a folder, set its variable where crowd runs too.
 - A suite that never ran here says so and shows its command.
 - A field run compares versions of the text. The card shows the last `--arm`, the one being tried.
 - A case marked as expected to fail is listed, and left out of the total.
+- A run that is still going, or was stopped, says it isn't finished.
 - A damaged result is counted and named. The card then shows the newest run it can read.

@@ -20,7 +20,7 @@ struct MergeNumbersRPCHandlerTests {
             sessionID: session.id, label: "PR #1", url: "https://github.com/acme/api/pull/1", linkType: .pr)]
         return MergeNumbersService(
             appState: appState, url: root.appendingPathComponent("merge-numbers.json"),
-            io: .init(prs: { _, _, _ in [] }, runs: { _, _, _, _ in [] }, gatedWorkflows: { _ in [] }),
+            io: .init(prs: { _, _ in [] }, runs: { _, _, _, _ in [] }, gatedWorkflows: { _ in [] }),
             configProvider: { nil })
     }
 

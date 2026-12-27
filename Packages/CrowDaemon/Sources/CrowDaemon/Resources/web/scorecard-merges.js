@@ -155,7 +155,7 @@ function pipelineDaysEl(repo, targets) {
   const unmatched = days.reduce((n, d) => n + (d.unmatched_runs || 0), 0);
   if (unmatched) {
     node.appendChild(el('div', 'score-muted merge-unmatched', unmatched + (unmatched === 1 ? ' run is' : ' runs are')
-      + ' left out: GitHub no longer says which PR started ' + (unmatched === 1 ? 'it' : 'them') + '.'));
+      + ' left out: no PR was found for ' + (unmatched === 1 ? 'it' : 'them') + '.'));
   }
   return node;
 }
@@ -211,7 +211,7 @@ function evalSuiteEl(report) {
   line.appendChild(el('span', 'eval-passed' + (last.passed < last.total ? ' over' : ''), last.passed + ' of ' + last.total + ' passed'));
   line.appendChild(el('span', 'eval-change', evalChangeText(last.cases || [])));
   box.appendChild(line);
-  if (last.partial) box.appendChild(el('div', 'merge-alert', 'This run stopped before the end.'));
+  if (last.partial) box.appendChild(el('div', 'merge-alert', 'This run isn\'t finished: it is still going, or it was stopped. Some results are missing.'));
   if (last.unreadable) {
     box.appendChild(el('div', 'merge-alert', last.unreadable + (last.unreadable === 1 ? ' result' : ' results') + ' of this run can\'t be read.'));
   }

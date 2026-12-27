@@ -31,7 +31,7 @@ struct MergeNumbersServiceTests {
 
         func io() -> MergeNumbersService.IO {
             .init(
-                prs: { repo, _, _ in
+                prs: { repo, _ in
                     if self.failing.contains(repo) { throw Offline() }
                     return self.prs[repo] ?? []
                 },
@@ -88,6 +88,7 @@ struct MergeNumbersServiceTests {
         appState.sessions.append(session)
         appState.links[session.id] = [SessionLink(
             sessionID: session.id, label: "PR #\(number)", url: "https://github.com/\(repo)/pull/\(number)", linkType: .pr)]
+        appState.prStatus[session.id] = PRStatus(checksPass: .passing, reviewStatus: .approved)
         return session.id
     }
 
@@ -279,6 +280,47 @@ struct MergeNumbersServiceTests {
         #expect(changes == 2)
     }
 
+    @Test func aClosedPROrAFinishedSessionHoldsNothing() async {
+        let merged = session("o/r", 7, autonomy: .stop)
+        let done = session("o/r", 8, autonomy: .stop)
+        let service = service()
+        service.noteHeld()
+        let closed = gh.now + 60
+        gh.now = closed
+        appState.prStatus[merged]?.isOpen = false
+        appState.sessions[appState.sessions.firstIndex { $0.id == done }!].status = .completed
+        service.noteHeld()
+        #expect(service.state.repos["o/r"]?.held.map(\.to) == [closed, closed])
+        gh.now += 2 * 86_400
+        service.noteHeld()
+        await service.refresh()
+        #expect(day(service, "2026-03-20")["unasked_suites"] == .double(0))
+        #expect(day(service, "2026-03-21")["unasked_suites"] == .null, "nothing was held, so not 0")
+    }
+
+    @Test func aPRThatClosedWhileCrowdWasOffWasHeldUntilThen() async {
+        let id = session("o/r", 7, autonomy: .stop)
+        service().noteHeld()
+
+        // Back three days later. Until the board has read the PR, the span
+        // stands; then GitHub says when it closed.
+        let closed = gh.now + 3_600
+        gh.now += 3 * 86_400
+        appState.prStatus[id] = nil
+        let after = service()
+        after.noteHeld()
+        #expect(after.state.repos["o/r"]?.held == [.init(pr: 7, from: closed - 3_600)])
+        gh.prs["o/r"] = [.init(number: 7, branch: "b7", createdAt: closed - 7_200, closedAt: closed)]
+        await after.refresh()
+        #expect(after.state.repos["o/r"]?.held.map(\.to) == [closed])
+        #expect(day(after, "2026-03-22")["unasked_suites"] == .null)
+
+        // A PR nobody has read isn't noted as held.
+        appState.prStatus[session("o/r", 9, autonomy: .stop)] = nil
+        after.noteHeld()
+        #expect(after.state.repos["o/r"]?.held.map(\.pr) == [7])
+    }
+
     @Test func aRepoNumberWellAboveItsNormalAlertsOnceAndClears() async {
         session("o/r", 1)
         var number = 1
@@ -327,8 +369,8 @@ struct MergeNumbersServiceTests {
                 + #""messageHeadline":"\#(subject)","additions":3,"deletions":1}"#
         }
         let text = """
-        {"data":{"search":{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[{
-          "number":5,"headRefName":"b5","isCrossRepository":false,"createdAt":"2026-03-10T00:00:00Z",
+        {"data":{"search":{"issueCount":40,"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[{
+          "number":5,"updatedAt":"2026-03-10T09:00:00Z","headRefName":"b5","isCrossRepository":false,"createdAt":"2026-03-10T00:00:00Z",
           "mergedAt":"2026-03-10T09:00:00Z","closedAt":"2026-03-10T09:00:00Z",
           "timelineItems":{"nodes":[
             {"__typename":"PullRequestCommit","commit":\(commit("m1", "Merge branch 'main' into b5"))},
@@ -344,6 +386,8 @@ struct MergeNumbersServiceTests {
         """
         let page = try MergeNumbersParse.prs(text)
         #expect(page.next == "c1")
+        #expect(page.total == 40)
+        #expect(page.updated == [ISO8601DateFormatter().date(from: "2026-03-10T09:00:00Z")!])
         let pr = try #require(page.prs.first)
         #expect(page.prs.count == 1)
         #expect(pr.pushes.mapValues(\.isBranchUpdate) == ["m1": true, "w1": false, "w2": true, "w3": false])
@@ -355,6 +399,88 @@ struct MergeNumbersServiceTests {
     @Test func anErrorAnswerIsNotAnEmptyOne() {
         #expect(throws: (any Error).self) { try MergeNumbersParse.prs(#"{"errors":[{"message":"no"}]}"#) }
         #expect(throws: (any Error).self) { try MergeNumbersParse.runs("", repo: "o/r") }
+    }
+
+    /// GitHub's PR search, two to a page: sorted by last update, with PRs that
+    /// can change between two pages.
+    final class SearchShell: ShellRunner, @unchecked Sendable {
+        let lock = NSLock()
+        var updated: [Int: Date]
+        var searches: [String] = []
+        /// Called before each answer, with its number from 1.
+        let change: (Int, inout [Int: Date]) -> Void
+
+        init(_ updated: [Int: Date], change: @escaping (Int, inout [Int: Date]) -> Void) {
+            self.updated = updated
+            self.change = change
+        }
+
+        func run(args: [String], env: [String: String], cwd: String?) async throws -> String {
+            lock.withLock {
+                func value(_ key: String) -> String? {
+                    args.first { $0.hasPrefix(key + "=") }.map { String($0.dropFirst(key.count + 1)) }
+                }
+                let search = value("search") ?? ""
+                searches.append(search)
+                change(searches.count, &updated)
+                let from = search.split(separator: " ").first { $0.hasPrefix("updated:>=") }
+                    .flatMap { ISO8601DateFormatter().date(from: String($0.dropFirst(10))) } ?? .distantPast
+                let all = updated.filter { $0.value >= from }.sorted { ($0.value, $0.key) < ($1.value, $1.key) }
+                let offset = value("after").flatMap(Int.init) ?? 0
+                let nodes = all.dropFirst(offset).prefix(2).map {
+                    #"{"number":\#($0.key),"headRefName":"b","createdAt":"2026-03-01T00:00:00Z","#
+                        + #""updatedAt":"\#(CIQueueController.iso($0.value))","timelineItems":{"nodes":[]}}"#
+                }
+                return #"{"data":{"search":{"issueCount":\#(all.count),"pageInfo":{"hasNextPage":"#
+                    + #"\#(offset + 2 < all.count),"endCursor":"\#(offset + 2)"},"nodes":["#
+                    + nodes.joined(separator: ",") + "]}}}"
+            }
+        }
+    }
+
+    @Test func aPRUpdatedWhileTheOthersAreReadIsStillRead() async throws {
+        let now = gh.now
+        let old = Dictionary(uniqueKeysWithValues: (1...6).map { ($0, now - Double(20 - $0) * 86_400) })
+        // Before the second page: PR 1, already read, and PR 4, not read yet.
+        let shell = SearchShell(old) { answer, updated in
+            if answer == 2 { (updated[1], updated[4]) = (now + 5, now + 6) }
+        }
+        let prs = try await MergeNumbersService.IO.live(shell: shell, now: { now }).prs("o/r", now - 30 * 86_400)
+        #expect(Set(prs.map(\.number)) == Set(1...6))
+        #expect(shell.searches.allSatisfy { $0.hasSuffix("sort:updated-asc") && !$0.contains("..") })
+    }
+
+    @Test func aPlaceThatMovedInTheNewestPRsFailsTheReadInsteadOfLosingOne() async throws {
+        // All just updated, so only page numbers tell them apart.
+        let now = gh.now
+        let recent = Dictionary(uniqueKeysWithValues: (1...5).map { ($0, now - Double(10 - $0)) })
+        let moved = SearchShell(recent) { answer, updated in if answer == 2 { updated[1] = now + 5 } }
+        await #expect(throws: (any Error).self) {
+            try await MergeNumbersService.IO.live(shell: moved, now: { now }).prs("o/r", now - 3_600)
+        }
+        let still = SearchShell(recent) { _, _ in }
+        #expect(try await MergeNumbersService.IO.live(shell: still, now: { now }).prs("o/r", now - 3_600).count == 5)
+    }
+
+    @Test func aDayWithMoreRunsThanGitHubListsIsReadInHalves() async throws {
+        final class Busy: ShellRunner, @unchecked Sendable {
+            let lock = NSLock()
+            var windows: [String] = []
+            func run(args: [String], env: [String: String], cwd: String?) async throws -> String {
+                let window = args.first { $0.hasPrefix("created=") } ?? ""
+                lock.withLock { if !windows.contains(window) { windows.append(window) } }
+                let whole = window.hasSuffix("T00:00:00Z..2026-03-10T23:59:59Z")
+                let row = #"{"id":1,"path":"ci.yml","branch":"b","sha":"s","at":"2026-03-10T00:00:00Z","from":"o/r"}"#
+                return "[" + Array(repeating: row, count: whole ? 100 : 60).joined(separator: ",") + "]"
+            }
+        }
+        let shell = Busy()
+        let start = MergeNumbers.start(ofDay: "2026-03-10")!
+        let runs = try await MergeNumbersService.IO.live(shell: shell).runs("o/r", nil, start, start + 86_399)
+        #expect(runs.count == 120)
+        #expect(shell.windows.dropFirst() == [
+            "created=2026-03-10T00:00:00Z..2026-03-10T11:59:59Z", "created=2026-03-10T12:00:00Z..2026-03-10T23:59:59Z",
+        ])
     }
 
     @Test func ghIsAskedPageByPageAndTheGateIsReadFromARunThatEnded() async throws {

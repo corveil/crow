@@ -681,7 +681,7 @@ def cmd_run(a):
     arms = a.arm or ["."]
     run = CACHE / (a.name or time.strftime("%m%d-%H%M%S"))
     run.mkdir(parents=True)
-    (run / "meta.json").write_text(json.dumps({"arms": arms, "model": a.model, "effort": a.effort, "trials": a.trials, "padding": a.padding, "head": sh("git", "-C", ROOT, "rev-parse", "HEAD").stdout.strip(),
+    (run / "meta.json").write_text(json.dumps({"arms": arms, "cases": names, "model": a.model, "effort": a.effort, "trials": a.trials, "padding": a.padding, "head": sh("git", "-C", ROOT, "rev-parse", "HEAD").stdout.strip(),
                                                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "uncommitted": bool(sh("git", "-C", ROOT, "status", "--porcelain").stdout.strip()),
                                                "commits": {arm: sh("git", "-C", ROOT, "rev-parse", ("HEAD" if arm.split("+")[0] in (".", "") else arm.split("+")[0]) + "^{commit}").stdout.strip() for arm in arms},
                                                "claude": sh("claude", "--version").stdout.strip()}))

@@ -19,8 +19,9 @@ public final class MergeNumbersService {
     // MARK: I/O
 
     public struct IO: Sendable {
-        /// PRs of the repo updated between two moments.
-        public var prs: @Sendable (_ repo: String, _ from: Date, _ to: Date) async throws -> [MergeNumbers.PR]
+        /// Every PR of the repo updated since a moment, those updated while
+        /// this reads too. Throws rather than leave one out.
+        public var prs: @Sendable (_ repo: String, _ since: Date) async throws -> [MergeNumbers.PR]
         /// Runs pull requests started between two moments; of one workflow
         /// file, or of all.
         public var runs: @Sendable (_ repo: String, _ workflow: String?, _ from: Date, _ to: Date) async throws
@@ -30,7 +31,7 @@ public final class MergeNumbersService {
         public var now: @Sendable () -> Date
 
         public init(
-            prs: @escaping @Sendable (String, Date, Date) async throws -> [MergeNumbers.PR],
+            prs: @escaping @Sendable (String, Date) async throws -> [MergeNumbers.PR],
             runs: @escaping @Sendable (String, String?, Date, Date) async throws -> [MergeNumbers.Run],
             gatedWorkflows: @escaping @Sendable (String) async throws -> [String],
             now: @escaping @Sendable () -> Date = { Date() }
@@ -142,11 +143,17 @@ public final class MergeNumbersService {
 
     // MARK: Held PRs
 
-    /// The PRs Crow may not merge, by repo: those of a full-stop session.
-    private func heldPRs() -> [String: Set<Int>] {
+    /// The open PRs Crow may not merge, by repo: those of a live full-stop
+    /// session. `unknown` are the ones the board hasn't read since crowd
+    /// started, so whether they are still open isn't known.
+    private func heldPRs() -> (held: [String: Set<Int>], unknown: [String: Set<Int>]) {
         let config = configProvider()
         var held: [String: Set<Int>] = [:]
-        for session in appState.sessions where session.kind == .work {
+        var unknown: [String: Set<Int>] = [:]
+        for session in appState.sessions
+        where session.kind == .work && session.status != .completed && session.status != .archived {
+            let status = appState.prStatus[session.id]
+            if status?.isOpen == false { continue }
             let links = appState.links(for: session.id)
             guard links.contains(where: { $0.linkType == .pr }),
                   SessionAutonomy.resolve(
@@ -154,21 +161,27 @@ public final class MergeNumbersService {
                   )?.mode == .stop else { continue }
             for link in links where link.linkType == .pr {
                 guard let (repo, number) = CIQueueTracked.parse(url: link.url) else { continue }
-                held[repo.lowercased(), default: []].insert(number)
+                if status == nil {
+                    unknown[repo.lowercased(), default: []].insert(number)
+                } else {
+                    held[repo.lowercased(), default: []].insert(number)
+                }
             }
         }
-        return held
+        return (held, unknown)
     }
 
     func noteHeld() {
         let now = io.now()
-        let held = heldPRs()
+        let (held, unknown) = heldPRs()
         var next = state
         if next.heldSince == nil { next.heldSince = now }
         for repo in Set(held.keys).union(next.repos.keys) {
             let numbers = held[repo] ?? []
+            // One that isn't known stays as it was.
+            let kept = numbers.union(unknown[repo] ?? [])
             var spans = next.repos[repo]?.held ?? []
-            for i in spans.indices where spans[i].to == nil && !numbers.contains(spans[i].pr) { spans[i].to = now }
+            for i in spans.indices where spans[i].to == nil && !kept.contains(spans[i].pr) { spans[i].to = now }
             for number in numbers.sorted() where !spans.contains(where: { $0.pr == number && $0.to == nil }) {
                 spans.append(.init(pr: number, from: now))
             }
@@ -243,18 +256,13 @@ public final class MergeNumbersService {
 
         // A PR's last update is after everything that happened on it, so the
         // PRs updated since `start` are all the ones the missing days need.
-        // In slices: a GitHub search gives 1,000 results at most.
-        var prs: [Int: MergeNumbers.PR] = [:]
-        var from = start
-        while from < now {
-            let to = min(from.addingTimeInterval(5 * 86_400), now.addingTimeInterval(60))
-            for pr in try await io.prs(repo, from, to) { prs[pr.number] = pr }
-            from = to
-        }
+        // `now` is from before any repo was read: a day that ended since then
+        // isn't complete yet.
+        let prs = try await io.prs(repo, start)
 
         var gated = record.gatedWorkflows
         var checkedAt = record.gateCheckedAt
-        let usesLabel = !gated.isEmpty || prs.values.contains(where: \.usesFullSuiteLabel)
+        let usesLabel = !gated.isEmpty || prs.contains(where: \.usesFullSuiteLabel)
         // A repo that uses the label should have a gate, so look again soon.
         let recheck = gated.isEmpty ? Self.refreshInterval : Self.gateRecheck
         if usesLabel, checkedAt.map({ now.timeIntervalSince($0) >= recheck }) ?? true {
@@ -272,8 +280,16 @@ public final class MergeNumbersService {
 
         // Read again: a held PR may have been noted during the awaits.
         var next = state.repos[repo] ?? RepoRecord()
+        // A PR that closed while crowd was off was held until then, not until
+        // crowd was back.
+        for pr in prs {
+            guard let closed = pr.closedAt ?? pr.mergedAt else { continue }
+            for i in next.held.indices where next.held[i].pr == pr.number && next.held[i].from <= closed {
+                next.held[i].to = min(next.held[i].to ?? closed, closed)
+            }
+        }
         let counted = MergeNumbers.count(
-            runs: runs, prs: Array(prs.values), labelGated: !gated.isEmpty, held: next.held,
+            runs: runs, prs: prs, labelGated: !gated.isEmpty, held: next.held,
             heldSince: state.heldSince, days: missing, now: now)
         next.days = (kept + counted).sorted { $0.day < $1.day }
         next.gatedWorkflows = gated
@@ -421,7 +437,9 @@ extension MergeNumbersService.IO {
 
     /// `gh`, as the CI queue controller runs it: direct argv, `$TMPDIR` cwd,
     /// read-only calls.
-    public static func live(shell: ShellRunner = ProcessShellRunner()) -> Self {
+    public static func live(
+        shell: ShellRunner = ProcessShellRunner(), now: @escaping @Sendable () -> Date = { Date() }
+    ) -> Self {
         @Sendable func gh(_ repo: String, _ args: [String]) async throws -> String {
             guard CIQueueControlsStore.isRepoSlug(repo) else { throw Failure(description: "not an owner/name repo") }
             do {
@@ -431,33 +449,61 @@ extension MergeNumbersService.IO {
             }
         }
         return Self(
-            prs: { repo, from, to in
-                let window = "repo:\(repo) is:pr updated:\(CIQueueController.iso(from))..\(CIQueueController.iso(to))"
-                var prs: [MergeNumbers.PR] = []
+            prs: { repo, since in
+                // Oldest update first, each page starting at the last PR of
+                // the one before. A PR updated meanwhile goes to the end, so
+                // it is read again. By page number it would move the rest up
+                // a place, past the page being read. It also keeps each search
+                // under GitHub's 1,000 results.
+                let settled = now().addingTimeInterval(-600)
+                var prs: [Int: MergeNumbers.PR] = [:]
+                var from = since
+                var seen = Set<Int>()
                 var cursor: String?
-                repeat {
-                    var args = ["api", "graphql", "-f", "query=\(MergeNumbersParse.prQuery)", "-f", "search=\(window)"]
+                while true {
+                    let search = "repo:\(repo) is:pr updated:>=\(CIQueueController.iso(from)) sort:updated-asc"
+                    var args = ["api", "graphql", "-f", "query=\(MergeNumbersParse.prQuery)", "-f", "search=\(search)"]
                     if let cursor { args += ["-f", "after=\(cursor)"] }
                     let page = try MergeNumbersParse.prs(try await gh(repo, args))
-                    prs += page.prs
-                    cursor = page.next
-                } while cursor != nil
-                return prs
+                    for pr in page.prs { prs[pr.number] = pr }
+                    seen.formUnion(page.prs.map(\.number))
+                    guard let next = page.next else {
+                        // By page number after all, so a place may have moved.
+                        if cursor != nil, seen.count < page.total {
+                            throw Failure(description: "pull requests changed while they were read; trying again soon")
+                        }
+                        return Array(prs.values)
+                    }
+                    // The search index lags, so a PR updated just now can sit
+                    // at its old place with its new time. Don't start there.
+                    if let last = page.updated.filter({ $0 < settled }).max(), last > from {
+                        (from, cursor, seen) = (last, nil, [])
+                    } else {
+                        cursor = next
+                    }
+                }
             },
             runs: { repo, workflow, from, to in
                 let scope = workflow.map { "workflows/\(($0 as NSString).lastPathComponent)/" } ?? ""
-                var runs: [MergeNumbers.Run] = []
-                for page in 1...10 {  // GitHub's own limit: 1,000 results
-                    let text = try await gh(repo, [
-                        "api", "--method", "GET", "repos/\(repo)/actions/\(scope)runs", "-f", "event=pull_request",
-                        "-f", "created=\(CIQueueController.iso(from))..\(CIQueueController.iso(to))",
-                        "-F", "per_page=100", "-F", "page=\(page)", "--jq", MergeNumbersParse.runsFilter,
-                    ])
-                    let batch = try MergeNumbersParse.runs(text, repo: repo)
-                    runs += batch
-                    if batch.count < 100 { break }
+                @Sendable func read(_ from: Date, _ to: Date) async throws -> [MergeNumbers.Run] {
+                    var runs: [MergeNumbers.Run] = []
+                    for page in 1...10 {
+                        let text = try await gh(repo, [
+                            "api", "--method", "GET", "repos/\(repo)/actions/\(scope)runs", "-f", "event=pull_request",
+                            "-f", "created=\(CIQueueController.iso(from))..\(CIQueueController.iso(to))",
+                            "-F", "per_page=100", "-F", "page=\(page)", "--jq", MergeNumbersParse.runsFilter,
+                        ])
+                        let batch = try MergeNumbersParse.runs(text, repo: repo)
+                        runs += batch
+                        if batch.count < 100 { return runs }
+                    }
+                    // GitHub lists 1,000 at most, so there may be more: read
+                    // the halves.
+                    guard to.timeIntervalSince(from) > 2 else { return runs }
+                    let middle = from.addingTimeInterval((to.timeIntervalSince(from) / 2).rounded(.down))
+                    return try await read(from, middle) + read(middle.addingTimeInterval(1), to)
                 }
-                return runs
+                return try await read(from, to)
             },
             gatedWorkflows: { repo in
                 // Runs that ended by themselves: the gate waits for the other
@@ -477,7 +523,8 @@ extension MergeNumbersService.IO {
                     }
                 }
                 return gated.sorted()
-            })
+            },
+            now: now)
     }
 }
 
@@ -488,9 +535,10 @@ enum MergeNumbersParse {
     static let prQuery = """
     query($search: String!, $after: String) {
       search(type: ISSUE, first: 25, after: $after, query: $search) {
+        issueCount
         pageInfo { hasNextPage endCursor }
         nodes { ... on PullRequest {
-          number headRefName isCrossRepository createdAt mergedAt closedAt
+          number headRefName isCrossRepository createdAt updatedAt mergedAt closedAt
           timelineItems(last: 100, itemTypes: [
             LABELED_EVENT, UNLABELED_EVENT, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, PULL_REQUEST_REVIEW
           ]) { nodes {
@@ -535,14 +583,19 @@ enum MergeNumbersParse {
         }
     }
 
-    static func prs(_ text: String) throws -> (prs: [MergeNumbers.PR], next: String?) {
+    /// One page: its PRs, when each was updated, the next page's cursor, and
+    /// how many PRs the search has in all.
+    static func prs(_ text: String) throws -> (prs: [MergeNumbers.PR], updated: [Date], next: String?, total: Int) {
         guard let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
               let search = (root["data"] as? [String: Any])?["search"] as? [String: Any] else {
             throw MergeNumbersService.IO.Failure(description: "GitHub's answer has no pull requests: \(text.prefix(200))")
         }
         let page = search["pageInfo"] as? [String: Any]
         let next = page?["hasNextPage"] as? Bool == true ? page?["endCursor"] as? String : nil
-        return (CIQueueGitHubParse.nodes(search).compactMap(pr), next)
+        let nodes = CIQueueGitHubParse.nodes(search)
+        return (
+            nodes.compactMap(pr), nodes.compactMap { CIQueueGitHubParse.date($0["updatedAt"]) }, next,
+            search["issueCount"] as? Int ?? 0)
     }
 
     private static func pr(_ node: [String: Any]) -> MergeNumbers.PR? {

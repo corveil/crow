@@ -77,6 +77,27 @@ struct EvalResultsTests {
         #expect(try report(.field).last?.commit == "03a30d88")
     }
 
+    @Test func aFieldRunWithoutEveryTrialIsNotFinished() throws {
+        try write("field/going/meta.json", #"""
+        {"arms": ["origin/main", "."], "cases": ["waits", "reads"], "trials": 2, "model": "opus", "at": "2026-03-05T10:00:00Z"}
+        """#)
+        for n in 1...2 {
+            for name in ["waits", "reads"] { try trial("going", "origin_main", arm: "origin/main", name, n, ok: true) }
+            try trial("going", "work", arm: ".", "waits", n, ok: true)
+        }
+        try trial("going", "work", arm: ".", "reads", 1, ok: true)
+        #expect(try report(.field).last?.partial == true, "the other arm's trials don't fill in")
+        try write("field/going/work/reads/2/result.json", #"{"case": "reads", "arm": ".", "error": "no network"}"#)
+        #expect(try report(.field).last?.partial == false, "a trial that broke has run")
+
+        // From before the runner wrote its cases: the report comes last.
+        try field("older", day: 6, arms: #"["."]"#)
+        try trial("older", "work", arm: ".", "waits", 1, ok: true)
+        #expect(try report(.field).last?.partial == true)
+        try write("field/older/report.md", "done")
+        #expect(try report(.field).last?.partial == false)
+    }
+
     @Test func damagedFilesAreCountedAndTheRestIsRead() throws {
         try field("good", day: 1, arms: #"["."]"#)
         try trial("good", "work", arm: ".", "waits", 1, ok: true)
