@@ -29,7 +29,7 @@
 #                     what the operator decided on the page (default RUN/dbdump)
 #                     and what waits on Claude. With --apply, each Hold and
 #                     Question goes on Crow's record, and one taken off the page
-#                     ends there
+#                     ends there. A note alone ends none
 #   report    --dir RUN [--out F]
 #                     the page as Markdown, for a harness without Artifact
 #   adopt     --from OLD --dir RUN [--repo-id ID] [--shipped VERSION] [--data DIR]
@@ -586,8 +586,11 @@ load_docs() { # load_docs <path> → {id: {b, version, bad?}}
 # What each decision asks of Claude and of the record. The page is where the
 # operator writes; the record is what locks the tag. So a Hold or a Question on
 # the page goes on the record with the page named in its words, which is also how
-# a later read finds it again. Only an explicit change on the page ends one: a
-# doc that is missing (a failed read, a page never opened) ends nothing.
+# a later read finds it again. Only an explicit change of the mark on this page
+# ends one. A doc that is missing (a failed read, a page never opened) ends
+# nothing, and neither does a note: its doc has no mark and no marked_at, which
+# the page writes with every change of the mark. One that came from a stopped
+# release (from) was never marked on this page, so only OK to ship ends it.
 # shellcheck disable=SC2016
 READBACK="$COMMON"'
 def str: if type == "string" then . else "" end;
@@ -604,7 +607,7 @@ def clip($n): if length > $n then .[0:$n - 1] + "…" else . end;
     | { id, title, change: $change, lead: $lead, risk_level,
         exists: ($d != null), version: ($d.version // null),
         ok: ($d == null or (($d.b | type) == "object" and ($b.status == null or $b.status == "ship" or $b.status == "question" or $b.status == "hold"))),
-        said: ($b | has("status")), status: ($b.status | str), note: ($b.note | str), by: ($b.by // null), at: ($b.at | str),
+        said: (($b.status | str) != "" or ($b.marked_at | str) != ""), status: ($b.status | str), note: ($b.note | str), by: ($b.by // null), at: ($b.at | str),
         result: ($b.result // null), ticket: ($b.ticket // null),
         seen: ($seen[$it.id].b.at? // null), seen_exists: ($seen[$it.id] != null), seen_version: ($seen[$it.id].version // null) } ] as $rows
 | [ $rows[] | select(.ok) | . as $i
@@ -614,8 +617,9 @@ def clip($n): if length > $n then .[0:$n - 1] + "…" else . end;
     | {id, title, change, decision: .status, note, by, at, ticket, result, follow_up: $again, version,
        write: "update", seen_write: (if .seen_exists then "update" else "set" end), seen_version} ] as $to_act
 | [ $rows[] | select(.ok and .exists and .said) | . as $i
-    | [($r.holds // [])[] | select(.change == $i.change and (.reason | startswith($i.lead)))] as $holds
-    | [($r.questions // [])[] | select(.change == $i.change and (.question | startswith($i.lead)))] as $asks
+    | [($r.holds // [])[] | select(.change == $i.change and (.reason | startswith($i.lead)))] as $all_holds
+    | [($r.questions // [])[] | select(.change == $i.change and (.question | startswith($i.lead)))] as $all_asks
+    | [$all_holds[] | select((.from // null) == null)] as $holds | [$all_asks[] | select((.from // null) == null)] as $asks
     | ($lead_none[$i.status] // "") as $none
     | (($i.lead + (if $i.note != "" then $i.note else $none end)) | clip(1900)) as $text
     | def put($do; $mine; $f):
@@ -627,7 +631,8 @@ def clip($n): if length > $n then .[0:$n - 1] + "…" else . end;
       def drop($mine; $why): [$mine[] | select(.cleared == null) | {do: "clear", id: $i.id, record_id: .id, note: $why}];
       (if $i.status == "hold" then put("hold"; $holds; "reason") + drop($asks; "The page now says Hold.")
        elif $i.status == "question" then put("ask"; $asks; "question") + drop($holds; "The page now says Question.")
-       else (if $i.status == "ship" then "The page now says OK to ship." else "The mark was taken off on the page." end) as $w | drop($holds; $w) + drop($asks; $w) end)
+       elif $i.status == "ship" then "The page now says OK to ship." as $w | drop($all_holds; $w) + drop($all_asks; $w)
+       else "The mark was taken off on the page." as $w | drop($holds; $w) + drop($asks; $w) end)
     | .[] ] as $moves
 | ([$rows[].id]) as $ids
 | { status: "ok", release: ($r.id // null),

@@ -83,7 +83,8 @@
 #                       due after today
 #   ops-finish  --dir RUN [--now T]
 #                       once no check is left that may still run, delete that
-#                       job. left_out names those that ended without a run
+#                       job. Any check that is later or due counts, whatever
+#                       runs it. left_out names those that ended without a run
 #
 # RUN is {devRoot}/.claude/release/{name}-{version}. A folder from before the two
 # release skills were one, {devRoot}/.claude/release-test/{slug}, works too: the
@@ -137,7 +138,7 @@ die() { # die <step> <message>
 }
 
 usage() {
-  sed -n '2,99p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,100p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -2016,15 +2017,29 @@ run_query() { # run_query <query> <start> <end> <log groups json>
   fi
 }
 
+# What the page's last dump says of each case, for a check that a person did or
+# ended there. → $WORK/page.json: {case: {status, operator}}, {} with no dump.
+ops_page() { # ops_page <step>
+  [[ ! -f "$WORK/page.json" ]] || return 0
+  if [[ ! -e "${DATA_DIR:-$RUN_DIR/dbdump/results}" ]]; then echo '{}' > "$WORK/page.json"; return 0; fi
+  tally_json "$1"
+  # shellcheck disable=SC2016
+  jq -c '[.operator_set[].id] as $op | [.rows[] | .id as $id | {key: $id, value: {status, operator: ($op | index([$id]) != null)}}] | from_entries' \
+    "$WORK/tally.json" > "$WORK/page.json" || die "$1" "could not read the results"
+}
+
 # What the card says, right now, of each case (references/testing.md, The card).
 # An ops check reads production with nobody watching, days later, so it is asked
 # here and not left to whoever starts it. A dry run: it tells Crow nothing.
 # → $WORK/gate.json: {case: {why, ended}} for each case that may not run. ended:
 # no approval on the card lets it run any more. Empty for a release Crow has no
-# record of: what was approved is in approvals.md then, in words.
+# record of, but for what is skipped on its page: what was approved is in
+# approvals.md then, in words.
 ops_gate() { # ops_gate <step>
   local rec="$RUN_DIR/record.json" planned out rc
-  echo '{}' > "$WORK/gate.json"
+  ops_page "$1"
+  jq -c 'with_entries(select(.value.status == "skip" or .value.status == "superseded") | .value = {why: "it is skipped", ended: true})' "$WORK/page.json" > "$WORK/gate.json" \
+    || die "$1" "could not read the results"
   [[ -f "$rec" ]] || return 0
   planned=$(jq -r 'if type != "object" then error("not an object") else .planned != false end' "$rec" 2>/dev/null) \
     || die "$1" "record.json can't be read, so it isn't known what is approved: run release.sh facts first"
@@ -2126,6 +2141,8 @@ ops_schedule() { # → $WORK/due.json
   # timed check that isn't an ops query is done once a source dated on or
   # after its due day covers it, so the daily job runs it once, as ops-run
   # does an ops check (ops/runs.json). An unreadable source covers nothing.
+  # What a person does is done too once the page has its case's result.
+  ops_page due
   local f
   : > "$WORK/covered.jsonl"
   if [[ -d "$RUN_DIR/auto" ]]; then
@@ -2138,7 +2155,7 @@ ops_schedule() { # → $WORK/due.json
     done < <(find "$RUN_DIR/auto" -maxdepth 1 -type f -name '*.json' | LC_ALL=C sort)
   fi
   # shellcheck disable=SC2016
-  jq -c --arg deploy "$DEPLOY_AT" --arg now "$NOW" --slurpfile runs "$WORK/runs.json" --slurpfile cov "$WORK/covered.jsonl" "$OPS"'
+  jq -c --arg deploy "$DEPLOY_AT" --arg now "$NOW" --slurpfile runs "$WORK/runs.json" --slurpfile cov "$WORK/covered.jsonl" --slurpfile page "$WORK/page.json" "$OPS"'
     ($deploy | fromdateiso8601) as $dep | ($now | fromdateiso8601) as $n
     | ($runs[0].checks // {}) as $done
     | (reduce $cov[] as $c ({}; .[$c.key] = ([.[$c.key] // "", $c.date] | max))) as $covered
@@ -2148,6 +2165,7 @@ ops_schedule() { # → $WORK/due.json
            state: (if $at > $n then "later"
                    elif .how == "ops" then (if ($done[$k] // null) != null then "done" else "due" end)
                    elif ($covered[$k] // "") >= ($at | day_of) then "done"
+                   elif by_person and ($page[0][$id] | .status == "pass" or (.status == "fail" and .operator)) then "done"
                    else "due" end)} ] as $all
     | { status: "ok", deploy_at: $deploy, now: $now,
         due: [$all[] | select(.state == "due")],
@@ -2358,11 +2376,17 @@ cmd_ops_finish() {
   ops_schedule
   local left dropped id name out
   name=$(ops_job_name)
-  # A check that no approval lets run any more doesn't keep the job: it would
-  # start a Manager every day for nothing. One that waits for approval does.
+  # A check that has not run keeps the job, whatever runs it: one that is later,
+  # and one that is due and waits for approval, a sign-in or a person. One that
+  # no approval lets run any more, or whose result the operator set, doesn't: it
+  # would start a Manager every day for nothing. It is named, never called run.
   # shellcheck disable=SC2016
-  jq -c --slurpfile g "$WORK/gate.json" '[.later[], (.due[] | select(.how == "ops")) | $g[0][.case] as $no
-      | {key, when, due_at, ended: ($no.ended == true)} + (if $no != null then {why: $no.why} else {} end)]
+  jq -c --slurpfile g "$WORK/gate.json" --slurpfile page "$WORK/page.json" '[.later[], .due[] | $page[0][.case] as $p
+      | ($g[0][.case] // (if .state != "due" or .how == "ops" then null
+           elif $p.operator and ($p.status == "pass" or $p.status == "fail") then {why: "the operator set its case to \($p.status) on the page", ended: true}
+           elif .how == "human" then {why: "a person does it, and the page has no result yet", ended: false}
+           else null end)) as $no
+      | {key, how, when, due_at, ended: ($no.ended == true)} + (if $no != null then {why: $no.why} else {} end)]
       | {left: map(select(.ended | not) | del(.ended)), dropped: map(select(.ended) | {key, why})}' "$WORK/due.json" > "$WORK/finish.json" \
     || die "ops-finish" "could not tell which checks are left"
   left=$(jq -c '.left' "$WORK/finish.json"); dropped=$(jq -c '.dropped' "$WORK/finish.json")
@@ -2381,7 +2405,7 @@ cmd_ops_finish() {
   jq -e '.deleted == true' <<<"$out" >/dev/null 2>&1 || die "ops-finish" "crow job delete did not confirm: ${out:0:300}"
   set_release_ops_job "$(jq -cn --arg id "$id" --arg name "$name" --arg now "$NOW" '{id: $id, name: $name, deleted_at: $now}')" merge
   jq -cn --arg id "$id" --arg name "$name" --argjson dropped "$dropped" '{status: "ok", deleted: true, job_id: $id, name: $name, left_out: $dropped,
-    note: (if ($dropped | length) == 0 then "every check has run: the job deleted itself" else "nothing that is left may run any more: the job deleted itself" end)}'
+    note: (if ($dropped | length) == 0 then "every check has run: the job deleted itself" else "what is in left_out ended without a run, and nothing else is left: the job deleted itself" end)}'
 }
 
 sub="${1:-}"

@@ -185,7 +185,9 @@ out=$(r report --dir "$D" --out "$D/report.md"); contains "the report is Markdow
 echo "== read-back =="
 fresh_db; r facts --dir "$D" --release acme/api@v2.4.0 >/dev/null
 B="$D/dbdump"; mkdir -p "$B/decisions" "$B/seen"
-dec() { jq -n --arg s "$2" --arg n "$3" --arg at "$4" '{status: (if $s == "" then null else $s end), note: $n, by: "user_1", at: $at}' > "$B/decisions/$1.json"; }
+# As the page writes them: dec changes the mark, noted only types a note.
+dec() { jq -n --arg s "$2" --arg n "$3" --arg at "$4" '{status: (if $s == "" then null else $s end), note: $n, by: "user_1", at: $at, marked_at: $at}' > "$B/decisions/$1.json"; }
+noted() { jq -n --arg n "$2" --arg at "$3" '{status: null, note: $n, by: "user_1", at: $at}' > "$B/decisions/$1.json"; }
 # shellcheck disable=SC2016
 dec pr-52 hold 'Wait for the workers $(touch /tmp/never) `x`' 2026-12-27T09:00:00Z
 dec pr-51 question "" 2026-12-27T09:01:00Z
@@ -249,6 +251,28 @@ out=$(r facts --dir "$D")
 check "facts leaves out what moved to the next release" "$open_holds 1 acme/api@v2.5.0" "$(jq -r '"\(.holds | length) \(.tests.open) \(.replaced_by)"' <<<"$out")"
 check "and says what is left in production, and whether a roll-back may run" '["Key 1"] true rerun started' "$(jq -r '"\([.left_in_production[].name]) \(.rollback.approved) \(.last_action.kind) \(.last_action.outcome)"' <<<"$out")"
 lacks "no call tags or approves" "$(cut -d'|' -f2 "$FAKE_CROW_DB.log" | sort -u | tr '\n' ' ')" "tag"
+
+# A hold or a question that Crow moved here from a stopped release keeps the old
+# page's words. This page never had its mark.
+moved_in() { # the plan after a stopped one, with a hold and a question that moved
+  fresh_db; rm -f "$B/decisions"/*.json "$B/seen"/*.json
+  db '.release.holds = [{id: "h1", change: "#52", reason: "On the page: needs the drain first", at: "2026-12-26T10:00:00Z", cleared: null, from: "acme/api@v2.3.9"}]
+    | .release.questions = [{id: "q1", change: "#51", question: "On the page: which clients?", at: "2026-12-26T10:00:00Z", cleared: null, from: "acme/api@v2.3.9"}]'
+}
+still_open() { r read-back --dir "$D" --apply >/dev/null; jq -c '[(.release.holds[], .release.questions[]) | select(.cleared == null) | .id]' "$FAKE_CROW_DB"; }
+moved_in; noted pr-52 "Who tested this?" 2026-12-27T09:00:00Z; noted pr-51 "And this?" 2026-12-27T09:00:00Z
+check "a note alone ends no hold and no question that moved in" '["h1","q1"]' "$(still_open)"
+check "and it still waits for an answer" '["pr-51","pr-52"]' "$(r read-back --dir "$D" | jq -c '[.to_act[].id]')"
+dec pr-52 hold "Mine" 2026-12-27T09:10:00Z; dec pr-51 hold "" 2026-12-27T09:10:00Z
+check "a mark of this page stands beside what moved in" '["h1","h2","h3","q1"]' "$(still_open)"
+dec pr-52 "" "" 2026-12-27T09:20:00Z; dec pr-51 question "Why?" 2026-12-27T09:20:00Z
+check "taking it off, or changing it, ends this page's own only" '["h1","q1","q2"]' "$(still_open)"
+dec pr-52 ship "" 2026-12-27T09:30:00Z; dec pr-51 ship "" 2026-12-27T09:30:00Z
+check "OK to ship ends what moved in too" '[]' "$(still_open)"
+fresh_db; rm -f "$B/decisions"/*.json; dec pr-52 hold "Wait" 2026-12-27T09:00:00Z; still_open >/dev/null
+noted pr-52 "A new page, and only a note" 2026-12-27T10:00:00Z
+check "nor does a note alone end a hold of this release, on a page that never had the mark" '["h1"]' "$(still_open)"
+contains "the page says when the mark changed, and only then" "$(cat "$SCRIPT_DIR/page.html")" 'if (q.col === "decisions" && "status" in patch) patch.marked_at = patch.at;'
 
 echo "== a repo with capitals in its name =="
 # Crow writes owner/name in lower case; GitHub, and so every URL, as its owner did.

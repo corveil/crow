@@ -174,7 +174,7 @@ A count in the logs, before and after the deploy. The format is in `S/case-brief
 
 1. **Baselines.** `T ops-baseline --dir D` counts each query over the days before the deploy. It needs `deploy_at`, so it runs once the release is live: logs keep the past. `zero_drops` means that the query matched nothing before, so it could prove nothing after. Fix the query. A number that is gone after the deploy is a baseline on the record instead, taken before the tag.
 2. **Run what is due:** `T ops-run --dir D`. Look at a failure again with `--rerun`. `access` means that a sign-in expired: the cases wait on it.
-3. **What is due later** (`later`): `T ops-job --dir D --workspace {ws} --at {HH:MM}` adds one daily job that runs them, and deletes itself once no check is left that may still run. A check that waits for approval keeps the job. One that is skipped, or whose release is over, doesn't. Tell the operator its name and the dates.
+3. **What is due later** (`later`): `T ops-job --dir D --workspace {ws} --at {HH:MM}` adds one daily job that runs them, and deletes itself once no check is left that may still run. Any check that hasn't run keeps the job, whatever runs it: one for a later date, and one that is due and waits for approval, a sign-in or a person. One that is skipped, whose result the operator set, or whose release is over, doesn't. Tell the operator its name and the dates.
 
 ### Ops re-checks
 
@@ -183,8 +183,8 @@ A count in the logs, before and after the deploy. The format is in `S/case-brief
 1. List `results` from the page into `D/dbdump`: a case the operator skipped there doesn't run. Then `T card --dir D` when Crow has a record, or read `D/approvals.md`. Run only what they cover.
 2. `T ops-run --dir D`, then each check in `due_other` that needs no person, into `D/auto/timed-{date}.json`. Leave what is in `not_allowed`.
 3. Record, as **After each tier** says. Link anything new to this Manager and to `ops.job.lead_session`.
-4. `T ops-finish --dir D`. `left_out` are checks that ended without a run.
-5. Report: the tally line, each check with both counts, any failure, what was not allowed or left out and why, and whether the job is gone. A new failure goes in `D/findings.md`.
+4. `T ops-finish --dir D`. `left` is what keeps the job, with what it waits on. `left_out` are checks that ended without a run: never report one as run.
+5. Report: the tally line, each check with both counts, any failure, what was not allowed or left out and why, and whether the job is gone. For a check that a person does, say that it stays until they set its result on the page, or skip it. A new failure goes in `D/findings.md`.
 
 ## Clean up
 

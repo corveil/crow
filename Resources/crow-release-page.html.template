@@ -5,7 +5,8 @@
   the write-ups or the cases and build again. What people decide and what the
   tests found are not in this file: they live in the artifact's db, keyed by the
   ids in the data. `decisions/{item id}` keeps the decision-page contract
-  (docs/decision-pages.md): {status, note, by, at}, plus ticket, result and
+  (docs/decision-pages.md): {status, note, by, at}, plus marked_at, when the
+  status last changed (a note alone leaves it out), and ticket, result and
   corveil, which only Claude writes. `results/{case id}` is {id, status, note, at,
   status_by, waiting_on, next}. `seen/{item id}` is {at}, the decision Claude
   last acted on. Approvals are not here: they are given on the release's card in
@@ -337,6 +338,9 @@ __RELEASE_DATA__
     // page knows it. A result says who set its status, so that Claude never
     // overwrites a person's: a note alone leaves that as it is.
     if (q.col === "decisions" && myId) patch.by = myId;
+    // A mark taken off and a note on its own both have no status. marked_at tells
+    // them apart: only the first ends a hold on Crow's record (release.sh read-back).
+    if (q.col === "decisions" && "status" in patch) patch.marked_at = patch.at;
     if (q.col === "results" && "status" in patch) patch.status_by = myId || "viewer";
     let ok = false, err = null;
     try { await send(q.col, q.id, patch); ok = true; }

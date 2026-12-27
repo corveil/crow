@@ -1723,10 +1723,22 @@ out=$(ort ops-finish --now 2026-12-19T15:00:00Z)
 check "ops-finish keeps the job while a +7d check is left" "false 2026-12-23T14:00:00Z" "$(jq -r '"\(.deleted) \(.next_at)"' <<<"$out")"
 check "  …and calls no delete" "0" "$(grep -c 'job delete' "$FAKE_OPS/crow-calls")"
 out=$(ort ops-finish --now 2026-12-23T15:00:00Z)
-check "after deploy+7d the job deletes itself" "true job-7" "$(jq -r '"\(.deleted) \(.job_id)"' <<<"$out")"
+check "a check that is due and has not run keeps the job, whatever runs it" 'false ["commit-warn#2","weekly-page#0"] 0' \
+  "$(jq -r '"\(.deleted) \([.left[].key])"' <<<"$out") $(grep -c 'job delete' "$FAKE_OPS/crow-calls")"
+echo '{"prefix": "Runs (2026-12-23, timed):", "date": "2026-12-23", "results": {"commit-warn": {"verdict": "pass", "covered": [2], "evidence": ["it renders"]}, "weekly-page": {"verdict": "pass", "covered": [0], "evidence": ["it renders"]}}}' > "$O/auto/timed-2026-12-23.json"
+out=$(ort ops-finish --now 2026-12-23T15:00:00Z)
+check "once they have run, the job deletes itself" "true job-7" "$(jq -r '"\(.deleted) \(.job_id)"' <<<"$out")"
 check "  …with crow job delete" "crow job delete --id job-7" "$(grep 'job delete' "$FAKE_OPS/crow-calls")"
 check "  …and release.json says when" "2026-12-23T15:00:00Z" "$(jq -r '.ops.job.deleted_at' "$O/release.json")"
+rm "$O/auto/timed-2026-12-23.json"; mkdir -p "$TMP/keep"; cp -R "$O/dbdump" "$TMP/keep/"
+for c in commit-warn weekly-page; do echo '{"status": "skip", "note": "n", "status_by": "u1"}' > "$O/dbdump/results/$c.json"; done
 out=$(ort ops-finish --now 2026-12-24T15:00:00Z)
+check "with no record, a case skipped on the page doesn't keep it either, and is named" '["commit-warn#2","weekly-page#0"] it is skipped' "$(jq -r '"\([.left_out[].key]) \([.left_out[].why] | unique | join(","))"' <<<"$out")"
+: > "$FAKE_OPS/calls"; out=$(orun ops-run --rerun --now 2026-12-24T15:00:00Z)
+check "  …nor is it queried" "0 0" "$(grep -c . "$FAKE_OPS/calls") $(jq '.ran' <<<"$out")"
+rm -rf "$O/dbdump"; cp -R "$TMP/keep/dbdump" "$O/dbdump"
+echo '{"prefix": "Runs (2026-12-23, timed):", "date": "2026-12-23", "results": {"commit-warn": {"verdict": "open", "covered": [2], "evidence": ["x"]}, "weekly-page": {"verdict": "open", "covered": [0], "evidence": ["x"]}}}' > "$TMP/timed.json"; cp "$TMP/timed.json" "$O/auto/timed.json"
+out=$(ort ops-finish --now 2026-12-24T15:00:00Z); rm "$O/auto/timed.json"
 check "a second ops-finish finds no job and deletes nothing" "false 1" "$(jq -r '.deleted' <<<"$out") $(grep -c 'job delete' "$FAKE_OPS/crow-calls")"
 out=$(ort merge --now 2026-12-23T15:00:00Z)
 check "a wait for a date that has come goes back to the agent in merge" "agent" \
@@ -1903,11 +1915,33 @@ fresh5; job5() { g5 "$@" --now "${AT5:-2026-12-17T15:00:00Z}"; }
 out=$(job5 ops-job --workspace acme --at 09:30)
 check "a check that waits for approval still gets the job" "true" "$(jq -r '.registered' <<<"$out")"
 out=$(AT5=2026-12-24T15:00:00Z job5 ops-finish)
-check "  …and keeps it, saying why" 'false ["purge#0","weekly#0","writes#1"] true' "$(jq -r '"\(.deleted) \([.left[].key] | sort) \(all(.left[]; .why | contains("waits for approval")))"' <<<"$out")"
+check "  …and keeps it, saying why" 'false ["purge#0","purge#1","weekly#0","writes#1"] true' "$(jq -r '"\(.deleted) \([.left[].key] | sort) \(all(.left[]; .why | contains("waits for approval")))"' <<<"$out")"
 page5 weekly skip; page5 purge skip; page5 writes skip
 out=$(job5 ops-finish)
-check "once every check left is skipped, the job is deleted" 'true ["purge#0","weekly#0","writes#1"]' "$(jq -r '"\(.deleted) \([.left_out[].key] | sort)"' <<<"$out")"
-contains "  …and it doesn't say that they ran" "$(jq -r '.note' <<<"$out")" "nothing that is left may run any more"
+check "once every check left is skipped, the job is deleted" 'true ["purge#0","purge#1","weekly#0","writes#1"]' "$(jq -r '"\(.deleted) \([.left_out[].key] | sort)"' <<<"$out")"
+contains "  …and it doesn't say that they ran" "$(jq -r '.note' <<<"$out")" "ended without a run"
+
+# One api check, a day past its date and never run (crow#2020, review round 6).
+fresh5; jq '[.[0] | .expected = ["The page shows it"] | .checks = [{expect: 0, how: "api", needs: "auth-read", when: "deploy+3d"}]]' "$G5/cases/ops.json" > "$TMP/x" && mv "$TMP/x" "$G5/cases/ops.json"
+g5 card >/dev/null; job5 ops-job --workspace acme --at 09:30 >/dev/null
+fin() { AT5=2026-12-20T15:00:00Z job5 ops-finish; }
+out=$(fin)
+check "a due check that isn't a log query keeps the job while it waits for approval" 'false purge#0 api []' "$(jq -r '"\(.deleted) \(.left[0].key) \(.left[0].how) \(.left_out)"' <<<"$out")"
+approve5 "$READS"
+check "  …and once approved, until it has run" 'false purge#0' "$(fin | jq -r '"\(.deleted) \(.left[0].key)"')"
+page5 purge blocked
+check "  …blocked is no run" 'false' "$(fin | jq -r '.deleted')"
+page5 purge pass; out=$(fin)
+check "the operator's own result ends it, and it is named, not called run" 'true purge#0 the operator set its case to pass on the page' "$(jq -r '"\(.deleted) \(.left_out[0].key) \(.left_out[0].why)"' <<<"$out")"
+lacks "  …in the note either" "$(jq -r '.note' <<<"$out")" "every check has run"
+job5 ops-job --workspace acme --at 09:30 >/dev/null
+jq '.status_by = "agent" | .status = "fail"' "$G5/dbdump/results/purge.json" > "$TMP/x" && mv "$TMP/x" "$G5/dbdump/results/purge.json"
+check "a failure Claude recorded for another part doesn't end it" 'false' "$(fin | jq -r '.deleted')"
+jq '.[0].checks[0] |= (.how = "human" | .needs = "none")' "$G5/cases/ops.json" > "$TMP/x" && mv "$TMP/x" "$G5/cases/ops.json"; rm -rf "$G5/dbdump"; g5 card >/dev/null; approve5 'Checks a person does'
+check "one a person does keeps it until the page has a result" 'false a person does it, and the page has no result yet' "$(fin | jq -r '"\(.deleted) \(.left[0].why)"')"
+page5 purge pass; out=$(fin)
+check "  …and then it is done" 'true []' "$(jq -r '"\(.deleted) \(.left_out)"' <<<"$out")"
+
 fresh5; job5 ops-job --workspace acme --at 09:30 >/dev/null; db5 '.release.closed = {at: "t", by: "x", reason: "r"}'
 check "nor does a release that is over keep it" "true" "$(job5 ops-finish | jq -r '.deleted')"
 out=$(job5 ops-job --workspace acme --at 09:30)
