@@ -21,7 +21,9 @@ const { WEB, loadClientSource } = require('./load-client');
 //   - with the trial release.approvals on (crow#2018, release-approve.js): what
 //     each dialog lists, that Enter doesn't tag, what is sent back, a refusal
 //     and a second click, the countdown and its Cancel, the locks, holding and
-//     stopping, and nothing of it with the trial off.
+//     stopping, and nothing of it with the trial off;
+//   - after a failure (crow#2019): running it again, cancelling, the commands of
+//     a roll-back, choosing how to go on, and closing without tests.
 // layout.test.js has it laid out, in an SDK and in a terminal session.
 const FIXTURES = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'release-cards.json'), 'utf8'));
 
@@ -577,8 +579,18 @@ async function run() {
       approve_tag: [['Tag and deploy…', 'Hold…', 'Stop…'], 'Ready to tag'],
       approve_counting: [['Cancel', 'Hold…', 'Stop…'], 'Approved. Tagging in a few seconds'],
       approve_stopped: [['Take back the stop'], 'Stopped'],
-      approve_tests: [['Approve 2 tests…', 'File 1 finding…'], 'Live'],
+      approve_tests: [['Approve 2 tests…', 'File 1 finding…', 'Close without testing…'], 'Live'],
       approve_outside: [['Approve the recipe…', 'Approve 1 check…'], 'Tagged. Nothing has started yet'],
+      approve_waiting: [['Tag and deploy… (off)', 'Hold…', 'Stop…'], 'Waiting for acme/api@v0.5.10'],
+      approve_quiet: [['Keep it', 'Tag and deploy…', 'Hold…', 'Stop…'], 'Ready to tag'],
+      approve_deploying: [['Cancel the run…'], 'Deploying'],
+      approve_failed_before_deploy: [['Run again…', 'Fix it in the next version…'], 'It failed before the deploy. Production is unchanged'],
+      approve_deploy_failed: [['Run again…', 'Fix it in the next version…', 'Roll back…'], 'The deploy failed'],
+      approve_rollback: [['Run again…', 'Roll back…', 'Fix it in the next version…'], 'The deploy failed'],
+      approve_failed_check: [['Look into it', 'Go on to Test'], 'Live, with a failed check'],
+      approve_cant_tell: [['Keep waiting', 'Close without testing…'], 'Crow can\'t tell yet how it went'],
+      approve_in_test: [['Approve 1 check…', 'Close without testing…'], 'Live'],
+      approve_closed: [[], 'Closed without testing. 1 test object to clean up'],
     };
     eq('every state with approvals is checked', Object.keys(FIXTURES).filter((k) => k.startsWith('approve_')).sort(), Object.keys(want).sort());
     for (const [name, [buttons, headline]] of Object.entries(want)) {
@@ -727,8 +739,71 @@ async function run() {
       ['The recipe: Sam Doe. In force', 'Checks that only read (1): Sam Doe. In force', 'The tag: Sam Doe. Used: the tag was pushed']);
     eq('what was found', facts.Found, ['○ Not filed: The total is off by a cent (File it in acme/web)']);
     eq('what ran without an approval', facts['Not approved'], ['Ran without your approval: The new version answers']);
+    await T.land(state('approve_closed'));
+    eq('closed: why, what moved, and what is still in production', [/^By Sam Doe, .*: The next one is due today$/.test(T.facts().Closed),
+      T.facts()['Tests that moved'], T.facts()['Left in production']],
+    [true, ['The new version answers → acme/api@v0.6.1'], ['○ Test customer 42: Delete it in the admin page']]);
     await T.land(state('approve_outside'));
     eq('a tag from elsewhere', T.text('.release-note'), 'Tagged outside this card');
+  }
+  {
+    // crow#2019: going on after a failure.
+    const T = load();
+    await T.land(state('approve_rollback'));
+    await press(T, '[data-offer="rollback-1"]');
+    eq('a roll-back lists its commands to the letter', [...dialog(T).querySelectorAll('.release-commands code')].map((c) => c.textContent),
+      ['gh workflow run rollback.yml -f to=v0.5.9', './scripts/check-version  v0.5.9']);
+    check('…with what the session says of them', /Deploys v0\.5\.9 again/.test(dialog(T).textContent) && /Crow runs none of them/.test(dialog(T).textContent));
+    key(T, 'Enter');
+    await settle();
+    eq('Enter alone approves nothing', T.called('release-approve').length, 0);
+    await answerDialog(T, true);
+    const sent = T.called('release-approve').pop().params;
+    eq('it sends the commands it showed', [sent.id, sent.shown.items], ['rollback-1', ['gh workflow run rollback.yml -f to=v0.5.9', './scripts/check-version  v0.5.9']]);
+
+    await T.land(state('approve_deploy_failed'));
+    await press(T, '[data-offer="rerun-1"]');
+    check('Run again names the run', /^Run the failed jobs of run 700 of deploy\.yml, attempt 1 again$/.test(listed(T)[0]));
+    await answerDialog(T, true);
+    eq('…and asks once', T.called('release-approve').pop().params.id, 'rerun-1');
+    await press(T, '.release-choice[data-offer^="next_version"]');
+    eq('the next version is chosen in a dialog', T.called('release-choose').length, 0);
+    await answerDialog(T, true);
+    check('…and sent by its id', /^next_version-\d+\.1$/.test(T.called('release-choose').pop().params.id));
+
+    const locked = state('approve_deploy_failed');
+    locked.release.card.approvals.offers.find((o) => o.id === 'rerun-1').locks = ['Waits for acme/web@v2.0.0: it is deploying'];
+    await T.land(locked);
+    eq('a locked one says what it waits for', [T.$('[data-offer="rerun-1"]').disabled, T.text('#release-locks-rerun-1 li')],
+      [true, 'Waits for acme/web@v2.0.0: it is deploying']);
+
+    const said = state('approve_deploy_failed');
+    said.release.card.approvals.report = 'Cancel the run: it was too late';
+    await T.land(said);
+    eq('what GitHub did', T.text('.release-report'), 'Cancel the run: it was too late');
+
+    await T.land(state('approve_cant_tell'));
+    const run = T.$('.release-open-run');
+    eq('Open the run is a link', [run.tagName, run.href, run.rel], ['A', 'https://github.com/acme/api/actions/runs/700', 'noopener noreferrer']);
+    await press(T, '.release-choice');
+    check('Keep waiting asks nothing more', !dialog(T) && /^wait-/.test(T.called('release-choose').pop().params.id));
+
+    await T.land(state('approve_in_test'));
+    await press(T, '.release-close-btn');
+    check('closing says what it leaves', /1 open test will move to the next release/.test(dialog(T).textContent) && /Test customer 42/.test(dialog(T).textContent));
+    await answerDialog(T, true);
+    check('without a reason nothing is closed', T.called('release-close').length === 0 && /say why/.test(T.text('.release-refused')));
+    await press(T, '.release-close-btn');
+    T.$('#release-close-reason').value = ' Due today ';
+    await answerDialog(T, true);
+    eq('the reason goes along', T.called('release-close').pop().params, { release: ID, reason: 'Due today' });
+
+    await T.land(state('approve_deploying'));
+    const approvedBefore = T.called('release-approve').length;
+    await press(T, '[data-offer="cancel_run-1"]');
+    eq('its other button lets the run go on', dialog(T).querySelector('.text-prompt-btn:not(.primary)').textContent, 'Let it run');
+    await answerDialog(T, false);
+    eq('…and cancels nothing', T.called('release-approve').length, approvedBefore);
   }
   {
     // Nothing an agent wrote becomes a control, and with the trial off there is none.

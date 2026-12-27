@@ -1,6 +1,6 @@
 # 0046 — One record per release, and a recipe for how each repo releases
 
-- **Status:** Accepted; amended 2026-12-27 (crow#2016, watching; crow#2017, the card; crow#2018, approving and the tag)
+- **Status:** Accepted; amended 2026-12-27 (crow#2016, watching; crow#2017, the card; crow#2018, approving and the tag; crow#2019, going on after a failure, and one release at a time)
 - **Date:** 2026-12-26
 - **Deciders:** @dhilgaertner
 
@@ -75,18 +75,30 @@ The operator approved a design for one release flow ([the comment on #1996](http
 - **The session is told**, one message each, kept in the record until it is delivered. `crow release show` is what the skill goes by; the message only wakes it.
 - A record that uses any of this is `schema` 2. One that doesn't stays at 1, so an older Crow can still read it.
 
+**Going on after a failure (amended 2026-12-27, [#2019](https://github.com/corveil/crow/issues/2019)).** Behind the same trial.
+
+- **What changes production is an approval; what doesn't is a choice.** Run again, cancel and roll back are approved like a tag: an id known before the click, what was shown, once. "Fix it in the next version" or "Keep waiting" only says how to go on, and counts for the state it answered.
+- **`crowd` asks GitHub Actions for two things only:** the failed jobs of one run again, and the end of one run. One type names both, and there is no third. The entry comes before the request. A lost answer, or a restart, is settled by reading the run's attempt, never by asking again. Running the same run again leaves the tag alone.
+- **A cancel is judged by how the run ended**, not by GitHub's answer to the request, which can come too late.
+- **`crowd` doesn't roll back.** The commands differ per repo, and `crowd` takes none from an agent. The session writes them, the operator approves those words, the session runs them. Other words end the approval. That it is done is the session's word, and the card says so.
+- **A lane is worked out from the records, never kept as a lock.** Who goes first follows from what each release is doing, so a restart needs no cleanup, and nothing can be left locked by a crash. An approval is checked and written in one store transaction, so of two at one moment the second finds the first. What can't be read locks.
+- **A recipe that changes during a deploy frees nothing:** a release counts in every lane it was planned, approved or followed with.
+- **What a release leaves open moves by itself**, in the transaction of what caused it, and each side keeps where it went or came from. Doing it again moves nothing twice.
+- A record that uses any of this is `schema` 3.
+
 **No verb tags, approves or deploys.** `crow release` plans, holds, asks, orders and shows. The approvals' RPCs are taken from the web UI only, and have a written reason in the parity ledger instead of a verb ([ADR 0016](./0016-cli-control-plane-parity.md)). There is no MCP tool either.
 
 ## Consequences
 
-**Easier.** Watching (#2016), the card (#2017) and the approvals (#2018) read and write one place, and survive a restart. What a repo's red job means is written down once.
+**Easier.** Watching (#2016), the card (#2017), the approvals (#2018) and the lanes (#2019) read and write one place, and survive a restart. What a repo's red job means is written down once.
 
 **Harder.** Someone has to write each repo's recipe, and approve it again when it changes. Until the skill drafts it (#2020), that is an agent or a person with a JSON file. A repo whose live version only an AWS command can tell has an empty `live`, and Crow says so.
 
 **Live with.**
 
 - Having no approve verb prevents mistakes, not a determined agent: one that runs as the operator can call Crow's local API, or push a tag itself. For a hard limit, use GitHub's tag rules or required reviewers on the deploy environment.
-- Two people's Crows keep separate records. Only the tag is shared.
+- Two people's Crows keep separate records. Only the tag is shared. So a lane holds back only the releases planned in the same Crow.
+- A roll-back that was approved and never reported keeps its lane locked until someone reports it. Freeing it after a while would let a deploy run into it.
 - A plan needs a local clone and GitHub, and it fetches `origin` into the clone. If GitHub can't say which pull request each commit came from, nothing is recorded.
 - Tags with a `/` or `@` in them, and repos that deploy on merge without a tag, aren't covered.
 - A field added to the record later must be optional or raise its `schema`. An older Crow refuses a newer schema and leaves the file alone.
@@ -100,6 +112,9 @@ The operator approved a design for one release flow ([the comment on #1996](http
 - **Ignore keys a recipe doesn't know.** A misspelled `known_red` would then turn a good release into a failed one without a word.
 - **Count down in the page.** Closing it would cancel the tag, or two pages would each push one.
 - **Push again after a lost reply, since the push can't move a tag.** It would be safe, and it would still act on an approval whose ten seconds and last check are long past.
+- **Keep a lock file per lane.** A crash would leave it behind, and someone would have to decide that it is stale. The records say the same.
+- **Free a lane when a deploy takes too long.** It may still be going on.
+- **Let `crowd` run the approved roll-back commands.** It would then run whatever an agent wrote, with the operator's rights and outside the agent's own permission checks.
 - **Keep it in the skill.** A skill can't watch a run while no session is open, or make sure a tag is pushed once.
 - **Start over when a record can't be read, as the dispatch ledger does.** There the worst case is a budget that resets. Here it is a second deploy.
 
@@ -108,4 +123,4 @@ The operator approved a design for one release flow ([the comment on #1996](http
 - Issue: https://github.com/corveil/crow/issues/2015
 - Related ADRs: [0012](./0012-tests-never-touch-live-data.md), [0016](./0016-cli-control-plane-parity.md), [0037](./0037-decision-pages-publish-items-as-data.md), [0040](./0040-judgment-in-skills-mechanics-in-crowd.md)
 - Guide: [`docs/releases.md`](../releases.md)
-- Code: `Packages/CrowCore/Sources/CrowCore/Release/`, `Packages/CrowEngine/Sources/CrowEngine/ReleaseRecipe.swift`, `ReleaseStore.swift`, `ReleasePlanner.swift`, `ReleaseRPCSupport.swift`, `ReleaseWatcher.swift`, `ReleaseWatchJudge.swift`, `ReleaseCard.swift`, `ReleaseApprovals.swift`, `ReleaseRPCApprovals.swift`, `ReleaseTagger.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/ReleaseRPCHandlers.swift`, `ReleaseMessenger.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/release-card.js`, `release-approve.js`
+- Code: `Packages/CrowCore/Sources/CrowCore/Release/`, `Packages/CrowEngine/Sources/CrowEngine/ReleaseRecipe.swift`, `ReleaseStore.swift`, `ReleasePlanner.swift`, `ReleaseRPCSupport.swift`, `ReleaseWatcher.swift`, `ReleaseWatchJudge.swift`, `ReleaseCard.swift`, `ReleaseApprovals.swift`, `ReleaseRPCApprovals.swift`, `ReleaseTagger.swift`, `ReleaseRecovery.swift`, `ReleaseRecoveryOffers.swift`, `ReleaseRPCRecovery.swift`, `ReleaseRunner.swift`, `ReleaseLane.swift`, `ReleaseHandOn.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/ReleaseRPCHandlers.swift`, `ReleaseMessenger.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/release-card.js`, `release-approve.js`

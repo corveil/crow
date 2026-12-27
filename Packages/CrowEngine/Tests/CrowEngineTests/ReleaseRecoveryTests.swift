@@ -1,0 +1,647 @@
+import CrowCore
+import CrowIPC
+import Foundation
+import Testing
+@testable import CrowEngine
+
+private typealias Fixture = ReleaseWatchFixture
+private let passed = (status: "completed", conclusion: "success" as String?, ran: true)
+private let failed = (status: "completed", conclusion: "failure" as String?, ran: true)
+private let skipped = (status: "completed", conclusion: "skipped" as String?, ran: false)
+private let going = (status: "in_progress", conclusion: nil as String?, ran: true)
+private let waiting = (status: "waiting", conclusion: nil as String?, ran: false)
+private let release: JSONValue = "acme/api@v0.6.0"
+private let rerunPath = "repos/acme/api/actions/runs/700/rerun-failed-jobs"
+private let cancelPath = "repos/acme/api/actions/runs/700/cancel"
+private let session = "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21"
+
+/// A tagged release with the trial on. GitHub is ``ReleaseWatchFixture``, which
+/// fails the test when it is asked to do something the test didn't allow.
+private final class Scene: @unchecked Sendable {
+    let github = Fixture()
+    private(set) var watcher: ReleaseWatcher
+    private(set) var runner: ReleaseRunner
+    private(set) var service: ReleaseRPC
+    private let lock = NSLock()
+    private var _on = true
+    var on: Bool { get { lock.withLock { _on } } set { lock.withLock { _on = newValue } } }
+
+    init(_ runs: ((Fixture) -> [Fixture.Run])? = nil, recipe: String = Fixture.deployRecipe, version: String = "0.5.9") async throws {
+        try github.plan(recipe)
+        github.version = .success(#"{"build":{"version":"\#(version)"}}"#)
+        watcher = github.watcher(handsOn: true)
+        runner = github.runner(watcher)
+        service = github.service(watcher, runner: runner, approving: true)
+        restart()
+        try change { $0.session = session }
+        guard let runs else { return }
+        github.tag = Fixture.planned
+        await look()
+        github.runs = runs(github)
+        github.wait(minutes: 11)
+        await look()
+    }
+
+    /// New ones on the same files: a restarted crowd.
+    func restart() {
+        watcher = github.watcher(handsOn: true)
+        runner = github.runner(watcher) { [weak self] in self?.on ?? false }
+        service = ReleaseRPC(
+            store: github.store, planner: ReleasePlanner(io: .init(clone: { _ in nil }, git: { _, _ in "" }, gh: { _ in "" })),
+            watcher: watcher, runner: runner, approving: { [weak self] in self?.on ?? false }, now: { [github] in github.now })
+    }
+
+    func look(minutes: Double = 0) async {
+        github.wait(minutes: minutes)
+        await watcher.look(github.id)
+    }
+
+    func change(_ version: String = "v0.6.0", _ change: (inout ReleaseRecord) -> Void) throws {
+        try github.store.transaction { store in
+            var record = try store.record(ReleaseID(repo: "acme/api", version: version))!
+            change(&record)
+            try store.save(record)
+        }
+    }
+
+    func record(_ version: String) throws -> ReleaseRecord {
+        try github.store.transaction { try $0.record(ReleaseID(repo: "acme/api", version: version))! }
+    }
+
+    /// The run as attempt `attempt`, with the deploy job as given.
+    func run(attempt: Int, _ deploy: (status: String, conclusion: String?, ran: Bool), done: Bool = true, conclusion: String? = "success") {
+        var run = github.deployRun(deploy, done: done, conclusion: conclusion)
+        run.attempt = attempt
+        github.runs = [run]
+    }
+
+    var shown: [String: JSONValue] { try! service.get(["release": release]).release }
+    var card: [String: JSONValue] { shown["card"]?.objectValue ?? [:] }
+    var approvals: [String: JSONValue] { card["approvals"]?.objectValue ?? [:] }
+    var headline: String { card["headline"]?.stringValue ?? "" }
+    var production: String? { card["production"]?.stringValue }
+    var waits: String? { card["waits_on_you"]?.objectValue?["text"]?.stringValue }
+    var finished: Bool { card["finished"] == true }
+    var report: String? { approvals["report"]?.stringValue }
+    /// Of what recovers it: not the recipe, the reads and the like.
+    var offers: [String] {
+        approvals.list("offers").compactMap { $0["kind"]?.stringValue }.filter { ["rerun", "cancel_run", "rollback"].contains($0) }
+    }
+    var choices: [String] { approvals.list("choices").compactMap { $0["kind"]?.stringValue } }
+    var told: [String] { github.record.messages?.map(\.text) ?? [] }
+    func offer(_ kind: String) -> [String: JSONValue]? { approvals.list("offers").first { $0["kind"] == .string(kind) } }
+
+    @discardableResult
+    func approve(_ offer: [String: JSONValue]?) async throws -> [String: JSONValue] {
+        let offer = try #require(offer)
+        return try await service.approve(["release": release, "id": try #require(offer["id"]), "shown": try #require(offer["shown"])])
+    }
+    @discardableResult
+    func approve(_ kind: String) async throws -> [String: JSONValue] { try await approve(offer(kind)) }
+
+    @discardableResult
+    func choose(_ kind: String) async throws -> [String: JSONValue] {
+        let choice = try #require(approvals.list("choices").first { $0["kind"] == .string(kind) })
+        return try await service.choose(["release": release, "id": try #require(choice["id"])])
+    }
+
+    func rollback(_ more: [String: JSONValue]) throws { _ = try service.rollback(more.merging(["release": release]) { $1 }) }
+
+    /// Another release of the repo, only planned.
+    func plan(_ version: String, changes: [ReleaseChange] = []) throws {
+        try github.store.transaction { store in
+            let id = try ReleaseID(repo: "acme/api", version: version)
+            try store.save(ReleaseRecord(
+                id: id, commit: Fixture.other, createdAt: github.now, since: "v0.5.9", sinceCommit: Fixture.other, changes: changes))
+            try ReleaseHandOn.run(id, in: store, now: github.now)
+        }
+    }
+}
+
+private func deployFailed() async throws -> Scene { try await Scene { [$0.deployRun(failed, conclusion: "failure")] } }
+private func failedBefore() async throws -> Scene {
+    try await Scene { [$0.deployRun(skipped, build: "failure", conclusion: "failure")] }
+}
+private func running(_ deploy: (status: String, conclusion: String?, ran: Bool) = waiting) async throws -> Scene {
+    try await Scene { [$0.deployRun(deploy, done: false)] }
+}
+private func live() async throws -> Scene { try await Scene({ [$0.deployRun(passed)] }, version: "0.6.0") }
+
+@Suite("ReleaseRecovery: what a failure offers (crow#2019)")
+struct ReleaseRecoveryOfferTests {
+    @Test func aFailureBeforeTheDeploySaysProductionIsUnchanged() async throws {
+        let scene = try await failedBefore()
+        #expect(scene.headline == "It failed before the deploy. Production is unchanged")
+        #expect(scene.production == "Unchanged")
+        #expect(scene.offers == ["rerun"] && scene.choices == ["next_version"])
+        #expect(scene.waits?.contains("Decide how to go on") == true)
+    }
+
+    @Test func aFailedDeploySaysWhatIsLiveNow() async throws {
+        let scene = try await deployFailed()
+        #expect(scene.headline == "The deploy failed")
+        #expect(scene.production?.contains("0.5.9") == true)
+        #expect(scene.offers == ["rerun"] && scene.choices == ["next_version", "rollback"])
+    }
+
+    /// Nothing can be read, so the last version Crow saw live is named.
+    @Test func aFailedDeployThatCantBeReadNamesTheVersionBefore() async throws {
+        let scene = try await Scene()
+        let before = try scene.github.anotherRelease("v0.5.9", state: .live)
+        scene.github.version = .failure(ReleaseError("no answer"))
+        scene.github.wait(minutes: 5)
+        scene.github.tag = Fixture.planned
+        await scene.look()
+        scene.github.runs = [scene.github.deployRun(failed, conclusion: "failure")]
+        await scene.look(minutes: 11)
+        #expect(scene.production == "Not known. \(before.version) was live before")
+    }
+
+    @Test func aFailureAfterTheDeployIsLiveWithAFailedCheck() async throws {
+        let scene = try await Scene({ github in
+            var run = github.deployRun(passed, conclusion: "failure")
+            run.jobs.append(.init(name: "Upload the source maps", conclusion: "failure"))
+            return [run]
+        }, version: "0.6.0")
+        #expect(scene.headline == "Live, with a failed check")
+        #expect(scene.offers.isEmpty && scene.choices == ["look", "test"])
+        #expect(scene.waits?.contains("Look into it, or go on to test") == true)
+
+        try await scene.choose("look")
+        #expect(scene.headline.contains("Being looked into") && scene.choices == ["test"])
+        #expect(scene.told.last?.contains("look into the check") == true)
+        try await scene.choose("test")
+        #expect(scene.headline == "Live, with a failed check" && scene.choices == ["look"])
+        #expect(scene.waits?.contains("Look into it") != true)
+    }
+
+    @Test func whatCrowCantTellOffersToWaitAndTheRun() async throws {
+        let scene = try await Scene { [$0.deployRun(passed)] }
+        #expect(scene.github.watch.reason == .notSeenLive)
+        scene.github.wait(minutes: 20)
+        #expect(scene.waits?.contains("doesn't show v0.6.0") == true)
+        #expect(scene.choices == ["wait"] && scene.offers.isEmpty)
+        #expect(scene.approvals["run_url"] == "https://github.com/acme/api/actions/runs/700")
+        try await scene.choose("wait")
+        #expect(scene.waits == nil && scene.choices.isEmpty)
+        // It asks again after an hour.
+        scene.github.wait(minutes: 61)
+        #expect(scene.waits?.contains("doesn't show v0.6.0") == true && scene.choices == ["wait"])
+    }
+
+    @Test func aRunThatNeverStartedHasTheListOfRuns() async throws {
+        let scene = try await Scene { _ in [] }
+        #expect(scene.github.watch.reason == .runNotStarted)
+        #expect(scene.approvals["run_url"] == "https://github.com/acme/api/actions")
+    }
+
+    @Test func aChoiceIsMadeOnceAndIsAboutThisFailure() async throws {
+        let scene = try await deployFailed()
+        let stale = try #require(scene.approvals.list("choices").first?["id"])
+        try await scene.choose("next_version")
+        #expect(scene.waits == nil && scene.finished)
+        #expect(scene.headline == "The deploy failed. To be fixed in the next version")
+        let again = try await scene.service.choose(["release": release, "id": stale])
+        #expect(again["chosen"] == true)
+        #expect(scene.github.record.choices?.count == 1)
+
+        // Someone runs it again on GitHub, and it fails again.
+        scene.run(attempt: 2, going, done: false)
+        await scene.look(minutes: 5)
+        #expect(scene.headline == "Deploying")
+        scene.run(attempt: 2, failed, conclusion: "failure")
+        await scene.look(minutes: 5)
+        #expect(scene.waits?.contains("Decide how to go on") == true)
+        let old = try await scene.service.choose(["release": release, "id": "next_version-1.1"])
+        #expect(old["chosen"] == false && old["refused"]?.stringValue?.contains("no longer offers") == true)
+    }
+
+    /// Crow looks at a failed release for a day. `onPost` is nil, so asking
+    /// GitHub for anything fails the test.
+    @Test func crowDoesNothingByItself() async throws {
+        for scene in [try await deployFailed(), try await failedBefore(), try await running()] {
+            for _ in 0..<5 { await scene.look(minutes: 60) }
+            scene.restart()
+            await scene.runner.start()
+            await scene.runner.idle()
+            await scene.look()
+            #expect(scene.github.posts.isEmpty && scene.github.record.actions.isEmpty)
+        }
+    }
+
+    @Test func withTheTrialOffNothingOfItIsThere() async throws {
+        let scene = try await deployFailed()
+        scene.on = false
+        #expect(scene.card["approvals"] == nil)
+        #expect(await refusal { _ = try await scene.service.choose(["release": release, "id": "next_version-1.1"]) }.contains("trial"))
+        #expect(await refusal { _ = try await scene.service.close(["release": release, "reason": "x"]) }.contains("trial"))
+        #expect(await refusal { try scene.rollback(["commands": .array(["x"])]) }.contains("trial"))
+        #expect(scene.github.record.neededSchema < 3)
+    }
+}
+
+@Suite("ReleaseRecovery: run again (crow#2019)")
+struct ReleaseRecoveryRerunTests {
+    @Test func itRunsTheFailedJobsOfTheSameRunOnce() async throws {
+        let scene = try await deployFailed()
+        scene.github.onPost = { _ in scene.run(attempt: 2, going, done: false) }
+        let offer = scene.offer("rerun")
+        #expect(offer?["shown"]?.objectValue?.strings("items").first == "Run the failed jobs of run 700 of deploy.yml, attempt 1 again")
+        #expect(try await scene.approve(offer)["approved"] == true)
+        let second = try await scene.approve(offer)
+        #expect(second["approved"] == false && second["already"] == true)
+        await scene.runner.idle()
+        #expect(scene.github.posts == [rerunPath])
+        let action = try #require(scene.github.record.actions.last)
+        #expect(action.outcome == "started" && action.run == 700 && action.attempt == 1 && action.approval == "rerun-1")
+        // The tag was pushed once, by whoever did. Nothing tags it again.
+        #expect(scene.offer("tag") == nil)
+
+        await scene.look()
+        #expect(scene.headline == "Deploying" && scene.offers.isEmpty)
+        scene.run(attempt: 2, passed)
+        scene.github.version = .success(#"{"build":{"version":"0.6.0"}}"#)
+        await scene.look(minutes: 5)
+        #expect(scene.headline == "Live")
+        #expect(scene.github.posts == [rerunPath])
+    }
+
+    @Test func untilGitHubShowsItItIsUnderWay() async throws {
+        let scene = try await deployFailed()
+        scene.github.onPost = { _ in }
+        try await scene.approve("rerun")
+        await scene.runner.idle()
+        await scene.look()
+        #expect(scene.headline == "Running the failed jobs again" && scene.waits == nil && !scene.finished)
+        #expect(scene.offers.isEmpty && scene.choices.isEmpty)
+        // GitHub took it, and nothing came of it: the operator is asked again.
+        await scene.look(minutes: 11)
+        #expect(scene.waits?.contains("Decide how to go on") == true)
+        #expect(scene.offer("rerun")?["id"] == "rerun-2")
+        #expect(scene.github.posts.count == 1)
+    }
+
+    @Test func aRefusalByGitHubIsSaidAndCanBeTriedAgain() async throws {
+        let scene = try await deployFailed()
+        scene.github.onPost = { _ in throw ReleaseError("gh exited 1: gh: This workflow run cannot be retried (HTTP 403)") }
+        try await scene.approve("rerun")
+        await scene.runner.idle()
+        #expect(scene.report?.contains("cannot be retried") == true)
+        #expect(scene.github.record.actions.last?.outcome == "not_done")
+        #expect(scene.waits?.contains("Decide") == true && scene.offer("rerun")?["id"] == "rerun-2")
+    }
+
+    /// The answer got lost. The run says whether GitHub took it, and nothing is
+    /// asked twice.
+    @Test(arguments: [true, false])
+    func aLostAnswerIsSettledByReading(_ arrived: Bool) async throws {
+        let scene = try await deployFailed()
+        scene.github.onPost = { _ in
+            if arrived { scene.run(attempt: 2, going, done: false) }
+            throw ReleaseError("gh exited 1: connection reset")
+        }
+        try await scene.approve("rerun")
+        await scene.runner.idle()
+        #expect(scene.github.posts == [rerunPath])
+        #expect(scene.github.record.actions.last?.outcome == (arrived ? "started" : "not_done"))
+    }
+
+    @Test(arguments: [true, false])
+    func aRestartSettlesItAndAsksNothingAgain(_ arrived: Bool) async throws {
+        let scene = try await deployFailed()
+        // Crow stopped after the entry was written.
+        await scene.runner.stop()
+        try await scene.approve("rerun")
+        #expect(scene.github.record.actions.last?.outcome == nil)
+        if arrived { scene.run(attempt: 2, going, done: false) }
+        scene.restart()
+        #expect(scene.headline == "Running the failed jobs again")
+        await scene.runner.start()
+        await scene.runner.idle()
+        #expect(scene.github.posts.isEmpty)
+        #expect(scene.github.record.actions.last?.outcome == (arrived ? "started" : "not_done"))
+    }
+
+    @Test func whatChangedSinceTheCardIsLookedAtBeforeAsking() async throws {
+        let outside = try await deployFailed()
+        outside.run(attempt: 2, going, done: false)
+        try await outside.approve("rerun")
+        await outside.runner.idle()
+        #expect(outside.github.record.actions.last?.outcome == "outside" && outside.github.posts.isEmpty)
+
+        let off = try await deployFailed()
+        let offer = off.offer("rerun")
+        off.github.beforeAnswer = nil
+        await off.runner.stop()
+        try await off.approve(offer)
+        off.restart()
+        off.on = false
+        await off.runner.start()
+        await off.runner.idle()
+        #expect(off.github.record.actions.last?.outcome == "not_done" && off.github.posts.isEmpty)
+    }
+
+    @Test func aRunThatIsStillGoingCantBeRunAgain() async throws {
+        let scene = try await Scene { github in
+            var run = github.deployRun(failed, done: false)
+            run.jobs.append(.init(name: "Clean up", status: "in_progress"))
+            return [run]
+        }
+        #expect(scene.offer("rerun")?.strings("locks") == ["The run hasn't ended yet"])
+        #expect(try await scene.approve("rerun")["approved"] == false)
+    }
+}
+
+@Suite("ReleaseRecovery: cancel the run (crow#2019)")
+struct ReleaseRecoveryCancelTests {
+    @Test func itShowsOnlyUntilTheDeployJobStarts() async throws {
+        let scene = try await running()
+        #expect(scene.offers == ["cancel_run"])
+        #expect(scene.waits?.contains("cancel") != true)
+        scene.run(attempt: 1, going, done: false)
+        await scene.look()
+        #expect(scene.offers.isEmpty)
+    }
+
+    @Test func theCardSaysThatItStoppedInTime() async throws {
+        let scene = try await running()
+        scene.github.onPost = { _ in }
+        try await scene.approve("cancel_run")
+        await scene.runner.idle()
+        #expect(scene.github.posts == [cancelPath])
+        await scene.look()
+        #expect(scene.headline == "Cancelling the run")
+        #expect(scene.offers.isEmpty)
+
+        scene.run(attempt: 1, (status: "completed", conclusion: "cancelled", ran: false), conclusion: "cancelled")
+        await scene.look(minutes: 1)
+        #expect(scene.github.record.actions.last?.outcome == "stopped")
+        #expect(scene.headline == "Cancelled before the deploy. Production is unchanged")
+        #expect(scene.report == "Cancel the run: it stopped before the deploy. GitHub stopped the run before the deploy job started")
+        #expect(scene.offers == ["rerun"] && scene.choices == ["next_version"])
+    }
+
+    @Test func theCardSaysThatItWasTooLate() async throws {
+        // The deploy job started since the card was drawn.
+        let started = try await running()
+        let offer = started.offer("cancel_run")
+        started.run(attempt: 1, going, done: false)
+        try await started.approve(offer)
+        await started.runner.idle()
+        #expect(started.github.posts.isEmpty && started.github.record.actions.last?.outcome == "too_late")
+        #expect(started.report?.contains("too late") == true)
+
+        // GitHub says no.
+        let refused = try await running()
+        refused.github.onPost = { _ in throw ReleaseError("gh exited 1: gh: Cannot cancel a workflow run that is completed. (HTTP 409)") }
+        try await refused.approve("cancel_run")
+        await refused.runner.idle()
+        #expect(refused.github.record.actions.last?.outcome == "too_late")
+
+        // GitHub took it, and the deploy went on all the same.
+        let raced = try await running()
+        raced.github.onPost = { _ in }
+        try await raced.approve("cancel_run")
+        await raced.runner.idle()
+        raced.run(attempt: 1, (status: "completed", conclusion: "cancelled", ran: true), conclusion: "cancelled")
+        await raced.look(minutes: 2)
+        #expect(raced.github.record.actions.last?.outcome == "too_late")
+        #expect(raced.report?.contains("cancelled partway") == true)
+        #expect(raced.headline == "The deploy failed")
+    }
+
+    @Test func aRestartWaitsForTheRunToSayHowItEnded() async throws {
+        let scene = try await running()
+        await scene.runner.stop()
+        try await scene.approve("cancel_run")
+        scene.restart()
+        await scene.runner.start()
+        await scene.runner.idle()
+        #expect(scene.github.posts.isEmpty && scene.github.record.actions.last?.outcome == "asked")
+        scene.run(attempt: 1, passed)
+        scene.github.version = .success(#"{"build":{"version":"0.6.0"}}"#)
+        await scene.look(minutes: 5)
+        #expect(scene.headline == "Live" && scene.github.record.actions.last?.outcome == "too_late")
+    }
+}
+
+@Suite("ReleaseRecovery: roll back (crow#2019)")
+struct ReleaseRecoveryRollbackTests {
+    private let commands: JSONValue = .array(["gh workflow run rollback.yml -f to=v0.5.9", "./scripts/check-version v0.5.9"])
+
+    @Test func theAgentRunsTheExactCommandsTheOperatorApproved() async throws {
+        let scene = try await deployFailed()
+        try await scene.choose("rollback")
+        #expect(scene.headline == "The deploy failed. The session writes the roll-back")
+        #expect(scene.waits == nil && !scene.finished)
+        #expect(scene.told.last?.contains("crow release rollback") == true)
+
+        try scene.rollback(["commands": commands, "note": "Deploys v0.5.9 again"])
+        #expect(scene.waits == "Approve the roll-back")
+        let offer = try #require(scene.offer("rollback"))
+        #expect(offer["shown"]?.objectValue?["items"] == commands)
+        #expect(scene.shown["rollback"]?.objectValue?["approval"] == .null)
+
+        try await scene.approve(offer)
+        #expect(try await scene.approve(offer)["already"] == true)
+        #expect(scene.shown["rollback"]?.objectValue?["approval"] == "rollback-1")
+        #expect(scene.told.last?.contains("gh workflow run rollback.yml -f to=v0.5.9\n- ./scripts/check-version v0.5.9") == true)
+        #expect(scene.headline == "Being rolled back" && scene.offers.isEmpty)
+        // Crow ran nothing itself.
+        #expect(scene.github.posts.isEmpty)
+
+        try scene.rollback(["result": "done", "note": "v0.5.9 answers"])
+        #expect(scene.headline == "Rolled back" && scene.production == "Rolled back: v0.5.9 answers")
+        #expect(scene.finished && scene.offers.isEmpty && scene.shown["rollback"] == .null)
+        #expect(scene.github.record.actions.last?.approval == "rollback-1")
+    }
+
+    @Test func commandsThatChangeNeedANewApproval() async throws {
+        let scene = try await deployFailed()
+        try scene.rollback(["commands": commands])
+        let old = scene.offer("rollback")
+        try scene.rollback(["commands": .array(["./scripts/roll-back --hard"])])
+        let refused = try await scene.approve(old)
+        #expect(refused["approved"] == false)
+        #expect(refused.strings("difference").contains("New step: ./scripts/roll-back --hard"))
+
+        try await scene.approve("rollback")
+        #expect(scene.shown["rollback"]?.objectValue?["approval"] == "rollback-1")
+        try scene.rollback(["commands": commands])
+        #expect(scene.shown["rollback"]?.objectValue?["approval"] == .null)
+        #expect(scene.github.record.approvals.last?.ended?.why == "Its commands changed")
+        #expect(scene.told.last?.contains("Run nothing until") == true)
+        #expect(scene.offer("rollback")?["id"] == "rollback-2")
+    }
+
+    @Test func oneThatFailedAsksAgain() async throws {
+        let scene = try await deployFailed()
+        try await scene.choose("rollback")
+        try scene.rollback(["commands": commands])
+        try await scene.approve("rollback")
+        scene.github.wait(minutes: 1)
+        try scene.rollback(["result": "failed", "note": "the workflow is disabled"])
+        #expect(scene.waits?.contains("Decide how to go on") == true)
+        #expect(scene.choices == ["next_version", "rollback"])
+        #expect(scene.report == "Roll back: the session ran it, and says it failed. the workflow is disabled")
+    }
+
+    @Test func oneThatRanWithoutAnApprovalSaysSo() async throws {
+        let scene = try await deployFailed()
+        try scene.rollback(["commands": commands])
+        try scene.rollback(["result": "done"])
+        #expect(scene.report?.contains("No approval covered it") == true)
+    }
+
+    @Test func nothingIsRolledBackThatNeverReachedProduction() async throws {
+        let scene = try await failedBefore()
+        try scene.rollback(["commands": commands])
+        #expect(scene.offers == ["rerun"])
+    }
+
+    @Test(arguments: ["ls\nrm -r x", "echo \u{202E}abc", "echo a\u{200B}b", "echo\u{00A0}x", "echo \u{1B}[2K"])
+    func aCommandThatWouldntShowIsRefused(_ command: String) async throws {
+        let scene = try await deployFailed()
+        #expect(await refusal { try scene.rollback(["commands": .array([.string(command)])]) }.contains("wouldn't show"))
+        #expect(scene.github.record.rollback == nil)
+    }
+
+    @Test func theCallTakesOneThing() async throws {
+        let scene = try await deployFailed()
+        #expect(await refusal { try scene.rollback([:]) }.contains("one of them alone"))
+        #expect(await refusal { try scene.rollback(["result": "done"]) }.contains("no roll-back"))
+        try scene.rollback(["commands": commands])
+        #expect(await refusal { try scene.rollback(["result": "perhaps"]) }.contains("done or failed"))
+        try scene.rollback(["remove": true])
+        #expect(scene.github.record.rollback == nil)
+    }
+}
+
+@Suite("ReleaseRecovery: stopping and closing (crow#2019)")
+struct ReleaseRecoveryStopTests {
+    private func change(_ pr: Int) -> ReleaseChange { ReleaseChange(pr: pr, title: "Change \(pr)", commits: [Fixture.planned]) }
+
+    private func planned() async throws -> Scene {
+        let scene = try await Scene()
+        try scene.change { $0.changes = [change(11), change(12)] }
+        _ = try scene.service.hold(["release": release, "reason": "Not tried on a copy", "change": "12"])
+        _ = try scene.service.hold(["release": release, "reason": "Wait for the audit"])
+        _ = try scene.service.ask(["release": release, "question": "Ship it on a Friday?"])
+        _ = try scene.service.note(["release": release, "kind": "test", "name": "It answers", "result": "open", "effects": .array(["none"])])
+        return scene
+    }
+
+    /// Whether the next plan is there already, or comes later.
+    @Test(arguments: [true, false])
+    func aStoppedReleaseHandsItsHoldsToTheNextPlan(_ isPlanned: Bool) async throws {
+        let scene = try await planned()
+        scene.github.wait(minutes: 1)
+        if isPlanned { try scene.plan("v0.6.1", changes: [change(11), change(12), change(13)]) }
+        _ = try await scene.service.stop(["release": release, "stopped": true])
+        if !isPlanned {
+            #expect(scene.github.record.stopped?.movedTo == nil)
+            try scene.plan("v0.6.1", changes: [change(11), change(12), change(13)])
+        }
+        let next = try scene.record("v0.6.1"), old = scene.github.record
+        #expect(next.openHolds.map(\.reason) == ["Not tried on a copy", "Wait for the audit"])
+        #expect(next.openHolds.map(\.change) == ["#12", nil] && next.openHolds.allSatisfy { $0.from == old.id })
+        #expect(next.openQuestions.map(\.question) == ["Ship it on a Friday?"])
+        #expect(next.openTests.map(\.title) == ["It answers"] && next.openTests[0].effects == [])
+        #expect(old.stopped?.movedTo == next.id && old.openHolds.isEmpty && old.openTests.isEmpty)
+
+        // Again moves nothing twice.
+        try scene.github.store.transaction { try ReleaseHandOn.run(ReleaseID("acme/api@v0.6.1"), in: $0, now: scene.github.now) }
+        #expect(try scene.record("v0.6.1") == next)
+
+        // Taken back, it holds here as well.
+        _ = try await scene.service.stop(["release": release, "stopped": false])
+        #expect(scene.github.record.openHolds.count == 2)
+        #expect(try scene.record("v0.6.1").openHolds.count == 2)
+    }
+
+    @Test func aHoldOfAChangeTheNextPlanDoesntListHoldsAllOfIt() async throws {
+        let scene = try await planned()
+        scene.github.wait(minutes: 1)
+        _ = try await scene.service.stop(["release": release, "stopped": true])
+        try scene.plan("v0.6.1", changes: [change(11)])
+        #expect(try scene.record("v0.6.1").openHolds.first?.reason == "#12: Not tried on a copy")
+        #expect(try scene.record("v0.6.1").openHolds.first?.change == nil)
+    }
+
+    @Test func aPlanThatWentQuietIsAskedAboutOnce() async throws {
+        let scene = try await Scene()
+        scene.github.wait(minutes: 6 * 24 * 60)
+        #expect(scene.waits?.contains("7 days") != true && scene.choices.isEmpty)
+        scene.github.wait(minutes: 25 * 60)
+        #expect(scene.waits == "Nothing has happened for 7 days. Stop it, or keep it" && scene.choices == ["keep"])
+        try await scene.choose("keep")
+        #expect(scene.waits?.contains("7 days") != true)
+        scene.github.wait(minutes: 30 * 24 * 60)
+        #expect(scene.waits?.contains("7 days") != true && scene.choices.isEmpty)
+    }
+
+    @Test func somethingNotedStartsTheWeekAgain() async throws {
+        let scene = try await Scene()
+        scene.github.wait(minutes: 6 * 24 * 60)
+        _ = try scene.service.note(["release": release, "kind": "check", "name": "CI", "result": "passed"])
+        scene.github.wait(minutes: 2 * 24 * 60)
+        #expect(scene.choices.isEmpty)
+    }
+
+    @Test func aReleaseCantBeClosedDuringADeploy() async throws {
+        for scene in [try await running(), try await running(going)] {
+            #expect(scene.approvals["can_close"] == false && scene.approvals["close_lock"] == "It can't be closed during a deploy")
+            #expect(await refusal { _ = try await scene.service.close(["release": release, "reason": "x"]) }.contains("during a deploy"))
+            #expect(scene.github.record.closed == nil)
+        }
+        let again = try await deployFailed()
+        again.github.onPost = { _ in }
+        try await again.approve("rerun")
+        #expect(await refusal { _ = try await again.service.close(["release": release, "reason": "x"]) }.contains("during a deploy"))
+        await again.runner.idle()
+    }
+
+    @Test func afterTheDeployItCanBeClosedWithAReason() async throws {
+        let scene = try await live()
+        for name in ["It answers", "Buy a plan"] {
+            _ = try scene.service.note(["release": release, "kind": "test", "name": .string(name), "result": "open", "effects": .array(["writes"])])
+        }
+        _ = try scene.service.note(["release": release, "kind": "test", "name": "It answers", "result": "passed"])
+        _ = try scene.service.note([
+            "release": release, "kind": "object", "name": "Test customer 42", "result": "left", "note": "Delete it in the admin page"])
+        #expect(!scene.finished && scene.approvals["can_close"] == true)
+        #expect(await refusal { _ = try await scene.service.close(["release": release]) }.contains("reason"))
+
+        _ = try await scene.service.close(["release": release, "reason": "The next one is due today"])
+        #expect(scene.shown["closed"]?.objectValue?["reason"] == "The next one is due today")
+        #expect(scene.headline == "Closed without testing. 1 test object to clean up" && !scene.finished)
+        #expect(scene.waits == nil)
+        #expect(scene.told.last?.contains("Test customer 42: Delete it in the admin page") == true)
+
+        // The next release takes the test that hadn't run.
+        scene.github.wait(minutes: 1)
+        try scene.plan("v0.6.1")
+        #expect(try scene.record("v0.6.1").openTests.map(\.title) == ["Buy a plan"])
+        #expect(scene.github.record.tests.first { $0.title == "Buy a plan" }?.movedTo == "acme/api@v0.6.1")
+        #expect(await refusal {
+            _ = try scene.service.note(["release": release, "kind": "test", "name": "Buy a plan", "result": "passed"])
+        }.contains("moved to acme/api@v0.6.1"))
+
+        _ = try scene.service.note(["release": release, "kind": "object", "name": "Test customer 42", "result": "cleaned"])
+        #expect(scene.headline == "Closed without testing" && scene.finished)
+        #expect(scene.shown.list("objects").first?["cleaned_at"]?.stringValue != nil)
+    }
+
+    @Test func onlyAReleaseThatIsOutIsClosed() async throws {
+        let planned = try await Scene(), failed = try await deployFailed()
+        #expect(await refusal { _ = try await planned.service.close(["release": release, "reason": "x"]) }.contains("stop it instead"))
+        #expect(await refusal { _ = try await failed.service.close(["release": release, "reason": "x"]) }.contains("choose how to go on"))
+    }
+
+    /// Nothing says how it went, and nobody will look: closing it is the way out.
+    @Test func whatCrowCantTellCanBeClosed() async throws {
+        let scene = try await Scene { _ in [] }
+        _ = try await scene.service.close(["release": release, "reason": "Deployed by hand"])
+        #expect(scene.finished && scene.waits == nil)
+    }
+}

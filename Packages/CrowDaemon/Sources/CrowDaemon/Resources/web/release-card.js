@@ -270,6 +270,12 @@ function releaseFact(facts, label, value) {
   facts.appendChild(row);
 }
 
+// What a test left in production stays on the card until it is cleaned up.
+function releaseLeft(facts, r) {
+  const left = r.objects.filter((o) => !o.cleaned_at);
+  if (left.length) releaseFact(facts, 'Left in production', left.map((o) => '○ ' + o.name + (o.note ? ': ' + o.note : '')));
+}
+
 function releaseShips(r) { return releaseCount(r.changes.length, 'change') + ' since ' + r.since; }
 
 const RELEASE_BLOCKER = { hold: 'On hold', question: 'Not answered', after: 'Waits' };
@@ -282,6 +288,7 @@ function releaseBeforeTag(facts, r) {
     ? risky.map(([n, c]) => [releaseLink(c.id, c.url), ' ' + c.title + ': ' + n.note]) : 'None noted');
   releaseFact(facts, 'Held or unanswered', r.blockers.length
     ? r.blockers.map((b) => (RELEASE_BLOCKER[b.kind] || b.kind) + (b.change ? ' (' + b.change + ')' : '') + ': ' + b.text) : 'None');
+  if (r.no_tag) releaseFact(facts, 'Not to be tagged', r.no_tag.windows.join('; ') + ' (' + r.no_tag.time_zone + ')');
   const checks = notes('check').map((n) => (n.commit === r.commit
     ? (n.result === 'passed' ? '✓ Passed: ' : '✗ Failed: ') + n.name + (n.note ? ' (' + n.note + ')' : '') + ', ' + releaseWhen(n.at)
     : '○ Not checked at this commit: ' + n.name + ' ' + n.result + ' at ' + n.commit.slice(0, 7)));
@@ -308,7 +315,11 @@ function releaseAfterTag(facts, r) {
   if (failed.length) releaseFact(facts, 'What failed', failed);
   const expected = red(true);
   if (expected.length) releaseFact(facts, 'Red as expected', expected);
-  const tests = r.tests;
+  if (r.closed) releaseFact(facts, 'Closed', 'By ' + r.closed.by + ', ' + releaseWhen(r.closed.at) + ': ' + r.closed.reason);
+  releaseLeft(facts, r);
+  const tests = r.tests.filter((t) => !t.moved_to);
+  const moved = r.tests.filter((t) => t.moved_to).map((t) => t.title + ' → ' + t.moved_to);
+  if (moved.length) releaseFact(facts, 'Tests that moved', moved);
   const bad = tests.filter((t) => t.result === 'failed');
   if (tests.length) {
     const done = tests.filter((t) => t.result).length;
@@ -334,7 +345,7 @@ function releaseAwsBlock(waits, r) {
     releaseFact(facts, 'Waiting on it', steps);
     if (r && aws === waits[waits.length - 1].aws) {
       // `crow aws wait` keeps each step on one line, so compare them that way.
-      const free = r.tests.filter((t) => !t.result && !waiting.has(t.title.split(/\s+/).join(' '))).map((t) => t.title);
+      const free = r.tests.filter((t) => !t.result && !t.moved_to && !waiting.has(t.title.split(/\s+/).join(' '))).map((t) => t.title);
       releaseFact(facts, 'Can run without it', free.length ? free : 'No other test is listed');
     }
     part.appendChild(facts);

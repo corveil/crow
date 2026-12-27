@@ -13,7 +13,7 @@ public struct Release: ParsableCommand {
         abstract: "Plan releases, follow them, and record how each repo releases. Never tags, approves or deploys",
         subcommands: [
             ReleasePlan.self, ReleaseChanges.self, ReleaseHoldCommand.self, ReleaseAsk.self, ReleaseClear.self,
-            ReleaseOrder.self, ReleaseAddRead.self, ReleaseNoteCommand.self, ReleaseWatchCommand.self, ReleaseList.self,
+            ReleaseOrder.self, ReleaseAddRead.self, ReleaseNoteCommand.self, ReleaseRollbackCommand.self, ReleaseWatchCommand.self, ReleaseList.self,
             ReleaseShow.self, ReleaseURLs.self, ReleaseRecipeCommand.self,
         ]
     )
@@ -65,11 +65,18 @@ public struct ReleasePlan: ParsableCommand {
     var page: String?
     @Option(name: .long, help: "A read-only check this release needs that isn't in the recipe, in words or as the command. Repeatable. Crow only lists it")
     var read: [String] = []
+    @Option(name: .long, help: "Hours in which it must not be tagged, in this Mac's time: 22:00-06:00, or with days 'fri 16:00-24:00'. Repeatable. 'none' ends them")
+    var noTag: [String] = []
 
     public init() {}
 
     public func validate() throws {
         for check in read { try validateReleaseText(check, flag: "--read") }
+        if noTag != ["none"] {
+            for hours in noTag {
+                do { _ = try ReleaseNoTagHours.Window(hours) } catch let error as ReleaseError { throw ValidationError(error.description) }
+            }
+        }
         if let session { try validateUUID(session, label: "session") }
         if let page {
             do { _ = try PageRegistry.validatedURL(page) } catch let error as PageRegistryError {
@@ -92,6 +99,7 @@ public struct ReleasePlan: ParsableCommand {
         if let session { params["session"] = .string(session) }
         if move { params["move"] = .bool(true) }
         if !read.isEmpty { params["reads"] = .array(read.map(JSONValue.string)) }
+        if !noTag.isEmpty { params["no_tag"] = .array(noTag.map(JSONValue.string)) }
         return params
     }
 }
@@ -259,13 +267,13 @@ public struct ReleaseNoteCommand: ParsableCommand {
     /// Each kind, and the results it takes. `crowd` checks them again.
     static let results: [String: [String]] = [
         "risk": [], "check": ["passed", "failed"], "baseline": ["taken", "missing"],
-        "test": ["open", "passed", "failed", "skipped"], "finding": ["open", "filed"],
+        "test": ["open", "passed", "failed", "skipped"], "finding": ["open", "filed"], "object": ["left", "cleaned"],
     ]
     static let effects = ["none", "writes", "spends", "reaches_people"]
 
     public static let configuration = CommandConfiguration(
         commandName: "note",
-        abstract: "Note a risky change, a check, a baseline, a test or a finding, for the release's card",
+        abstract: "Note a risky change, a check, a baseline, a test, a finding or a test object, for the release's card",
         discussion: """
         The card in the release's session shows them. Crow runs none of them. \
         The same kind and name again replaces the note. A check counts only for \
@@ -278,6 +286,7 @@ public struct ReleaseNoteCommand: ParsableCommand {
         baseline  --result taken or missing
         test      --result open, passed, failed or skipped
         finding   --result open or filed: what the tests turned up
+        object    --result left or cleaned: what a test made in production, with how to clean it up in --note
 
         While the trial release.approvals is on, say what a test does when you \
         list it, with --does and one --effect for each thing it does. \
@@ -290,9 +299,9 @@ public struct ReleaseNoteCommand: ParsableCommand {
     )
 
     @OptionGroup var target: ReleaseOption
-    @Option(name: .long, help: "What it is: risk, check, baseline, test or finding")
+    @Option(name: .long, help: "What it is: risk, check, baseline, test, finding or object")
     var kind: String
-    @Option(name: .long, help: "The change, or what was checked, measured, tested or found")
+    @Option(name: .long, help: "The change, or what was checked, measured, tested, found or left")
     var name: String
     @Option(name: .long, help: "How it went. What it can be depends on the kind")
     var result: String?
@@ -308,7 +317,7 @@ public struct ReleaseNoteCommand: ParsableCommand {
     public init() {}
 
     public func validate() throws {
-        guard let results = Self.results[kind] else { throw ValidationError("--kind must be risk, check, baseline, test or finding") }
+        guard let results = Self.results[kind] else { throw ValidationError("--kind must be risk, check, baseline, test, finding or object") }
         try validateReleaseText(name, flag: "--name")
         if let note { try validateReleaseText(note, flag: "--note") }
         if let does { try validateReleaseText(does, flag: "--does") }
@@ -337,6 +346,55 @@ public struct ReleaseNoteCommand: ParsableCommand {
         if !effect.isEmpty { params["effects"] = .array(effect.map(JSONValue.string)) }
         if remove { params["remove"] = .bool(true) }
         printJSON(try rpc("release-note", params: params))
+    }
+}
+
+public struct ReleaseRollbackCommand: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "rollback",
+        abstract: "Write down the commands that roll a release back, or how running them went. Runs nothing",
+        discussion: """
+        The card shows the exact commands, and the operator approves those \
+        words. Run them only once rollback.approval in `crow release show` \
+        names an approval: those commands, in that order, once. Other commands \
+        end the approval, and need a new one. Then say how it went with \
+        --result. Until then no other release of the repo or its lane is tagged.
+
+        It needs the trial release.approvals.
+        """
+    )
+
+    @OptionGroup var target: ReleaseOption
+    @Option(name: .long, help: "A command, as it will be run, on one line. Repeatable, in order")
+    var command: [String] = []
+    @Option(name: .long, help: "How running them went: done or failed")
+    var result: String?
+    @Option(name: .long, help: "What the commands do, or what happened")
+    var note: String?
+    @Flag(name: .long, help: "Take the commands away")
+    var remove = false
+
+    public init() {}
+
+    public func validate() throws {
+        guard [!command.isEmpty, result != nil, remove].count(where: { $0 }) == 1 else {
+            throw ValidationError("pass --command, --result or --remove, and one of them alone")
+        }
+        for command in command { try validateReleaseText(command, flag: "--command") }
+        if let note { try validateReleaseText(note, flag: "--note") }
+        if let result, !["done", "failed"].contains(result) { throw ValidationError("--result must be done or failed") }
+        if remove, note != nil { throw ValidationError("--remove takes no --note") }
+    }
+
+    public func run() throws {
+        printJSON(try rpc("release-rollback", params: params(environment: ProcessInfo.processInfo.environment)))
+    }
+
+    func params(environment: [String: String]) -> [String: JSONValue] {
+        var params = releaseParams(["release": target.release, "result": result, "note": note], environment: environment)
+        if !command.isEmpty { params["commands"] = .array(command.map(JSONValue.string)) }
+        if remove { params["remove"] = .bool(true) }
+        return params
     }
 }
 

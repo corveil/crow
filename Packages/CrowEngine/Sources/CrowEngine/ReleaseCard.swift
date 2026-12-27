@@ -129,6 +129,15 @@ struct ReleaseCard: Equatable {
         }
 
         /// It is, and nobody tagged it.
+        /// The releases of its repo or lane that go first (crow#2019).
+        var lane: [ReleaseLane.Lock] { approvals?.lane ?? [] }
+
+        /// What the operator chose about how it went.
+        var choice: ReleaseChoice.Kind? { record.choice(at: now) }
+        var stage: ReleaseStage { record.stage(at: now) }
+        /// GitHub or the session is doing what the operator approved.
+        var isUnderWay: Bool { record.isRerunning(at: now) || record.openRollback != nil }
+
         var ready: Bool { state == .planned && clear && approvals?.push == nil }
 
         /// When the last thing the plan needed was in.
@@ -153,6 +162,10 @@ struct ReleaseCard: Equatable {
             if !missingBaselines.isEmpty { return step(.now, "\(count(missingBaselines.count, "baseline")) to take") }
             if !staleChecks.isEmpty { return step(.now, "\(count(staleChecks.count, "check")) to repeat") }
             if checks.isEmpty { return step(.now, "no checks yet") }
+            if approvals?.recipeApproval != nil {
+                if let first = lane.first { return step(.held, "behind \(first.id)") }
+                if record.noTag?.lock(at: now) != nil { return step(.held, "not at this hour") }
+            }
             return recipe == nil ? step(.now, "no recipe yet") : step(.waits, "recipe to approve")
         }
 
@@ -186,6 +199,9 @@ struct ReleaseCard: Equatable {
             }
             guard tagged != nil else { return step(.later, "not yet") }
             let since = record.watch?.since
+            if record.isRerunning(at: now) { return step(.now, "running again") }
+            if record.openRollback != nil { return step(.now, "being rolled back") }
+            if stage == .rolledBack { return step(.held, "rolled back", at: record.lastAction(ReleaseAction.rollback)?.finishedAt) }
             switch state {
             case .planned, .taggedElsewhere: return step(.later, "not yet")
             case .tagged: return step(.now, "waiting for it to start")
@@ -217,7 +233,7 @@ struct ReleaseCard: Equatable {
 
         // MARK: Test
 
-        var openTests: Int { record.tests.count { $0.result == nil } }
+        var openTests: Int { record.openTests.count }
         var failedTests: Int { record.tests.count { $0.result == "failed" } }
 
         var test: Step {
@@ -228,7 +244,11 @@ struct ReleaseCard: Equatable {
             guard shipped || deployedUnseen || record.tests.contains(where: { $0.result != nil }) else {
                 return step(.later, "not yet")
             }
-            let all = record.tests.count
+            let all = record.tests.count { $0.movedTo == nil }
+            if let moved = record.tests.first(where: { $0.movedTo != nil })?.movedTo, openTests == 0 {
+                return step(.held, "\(count(record.tests.count - all, "test")) moved to \(moved.split(separator: "@").last ?? "")")
+            }
+            if let closed = record.closed { return step(.held, "closed without it", at: closed.at) }
             guard all > 0 else { return step(.later, "none listed") }
             let failed = failedTests > 0 ? "\(failedTests) of \(all) failed" : nil
             if openTests > 0 {
@@ -257,13 +277,42 @@ struct ReleaseCard: Equatable {
                 if !record.openHolds.isEmpty { return "On hold" }
                 if !failedChecks.isEmpty { return "A check failed" }
                 if !waitsFor.isEmpty { return "Waiting for another release" }
+                if approvals?.recipeApproval != nil, checks.isEmpty == false, missingBaselines.isEmpty, staleChecks.isEmpty {
+                    if let first = lane.first { return "Waiting for \(first.id)" }
+                    if record.noTag?.lock(at: now) != nil { return "Not to be tagged at this hour" }
+                }
                 if approvals?.asks != nil { return "Waiting for your approval" }
                 return "Being planned"
             }
+            if record.closed != nil {
+                let left = record.leftObjects.count
+                return "Closed without testing" + (left > 0 ? ". \(count(left, "test object")) to clean up" : "")
+            }
+            if record.isRerunning(at: now) { return "Running the failed jobs again" }
+            if record.openRollback != nil { return "Being rolled back" }
+            if stage == .rolledBack { return "Rolled back" }
+            if let replaced = record.replaced {
+                let by = "eplaced by \(replaced.by.split(separator: "@").last ?? "a later version")"
+                return stage == .failed ? "\(outcome). R\(by)" : "R\(by)"
+            }
+            if record.openCancel != nil, state == .running || record.watch?.reason == .runOverdue { return "Cancelling the run" }
+            switch choice {
+            case .nextVersion: return "\(outcome). To be fixed in the next version"
+            case .rollback where record.rollback == nil: return "\(outcome). The session writes the roll-back"
+            case .look: return "\(outcome). Being looked into"
+            default: return outcome
+            }
+        }
+
+        /// How it went, whatever was chosen since.
+        private var outcome: String {
             switch state {
             case .planned, .taggedElsewhere, .tagged: return "Tagged. Nothing has started yet"
             case .running: return publishes ? "Publishing" : "Deploying"
-            case .failedBeforeDeploy: return "It failed before the deploy. Production is unchanged"
+            case .failedBeforeDeploy:
+                let cancel = record.lastAction(ReleaseAction.cancelRun)
+                let isCancelled = cancel?.outcome == ReleaseAction.CancelOutcome.stopped.rawValue && cancel?.attempt == record.run?.attempt
+                return (isCancelled ? "Cancelled" : "It failed") + " before the deploy. Production is unchanged"
             case .deployFailed: return "The deploy failed"
             case .publishFailed: return "Publishing failed"
             case .live, .published, .nothingToDeploy:
@@ -279,7 +328,7 @@ struct ReleaseCard: Equatable {
         /// `out`, with how the tests went once that is known.
         private func withTests(_ out: String, tested: String? = nil) -> String {
             if failedTests > 0 { return "\(out). \(count(failedTests, "test")) failed" }
-            return !record.tests.isEmpty && openTests == 0 ? tested ?? "\(out). The tests are done" : out
+            return record.tests.contains { $0.result != nil } && openTests == 0 ? tested ?? "\(out). The tests are done" : out
         }
 
         /// A later version of the repo that was seen live.
@@ -290,6 +339,10 @@ struct ReleaseCard: Equatable {
 
         var production: String? {
             guard tagged != nil, !publishes, state != .nothingToDeploy else { return nil }
+            if record.openRollback != nil { return "The session is rolling it back" }
+            if stage == .rolledBack {
+                return "Rolled back" + (record.lastAction(ReleaseAction.rollback)?.detail.map { ": \($0)" } ?? "")
+            }
             switch state {
             case .planned, .taggedElsewhere: return nil
             case .tagged: return "Unchanged so far"
@@ -299,8 +352,15 @@ struct ReleaseCard: Equatable {
             case .live, .liveWithFailedCheck:
                 return replacedBy.map { "\($0.version) has replaced \(record.version)" } ?? "Serves \(record.version)"
             case .deployFailed, .publishFailed, .published, .publishedWithFailedCheck, .nothingToDeploy, .cantTell:
-                return record.watch?.serving ?? "Not known"
+                return record.watch?.serving ?? "Not known" + (before.map { ". \($0.version) was live before" } ?? "")
             }
+        }
+
+        /// The version that was live when a deploy failed (crow#2019).
+        private var before: ReleaseRecord? {
+            guard approvals != nil, state == .deployFailed, let since = record.watch?.since else { return nil }
+            return others.filter { $0.live.map { $0.at < since } == true && $0.lastRollback != .done }
+                .max { $0.live!.at < $1.live!.at }
         }
 
         // MARK: Waiting on the operator
@@ -309,6 +369,10 @@ struct ReleaseCard: Equatable {
         /// planned, tagged or seen live since. One that was planned already
         /// says nothing about it.
         var answered: Bool {
+            if choice != nil { return true }
+            // On the card the operator says how to go on. A plan says nothing
+            // about the release that failed.
+            if approvals != nil, state != .taggedElsewhere { return overtaken }
             let since = record.watch?.since ?? record.plannedAt
             return others.contains { other in
                 guard other.createdAt > record.createdAt else { return false }
@@ -323,7 +387,7 @@ struct ReleaseCard: Equatable {
 
         var waits: Waits? {
             if let waits = decision { return waits }
-            guard let approvals, let asks = approvals.asks, !overtaken else { return nil }
+            guard let approvals, let asks = approvals.asks, !overtaken, record.closed == nil else { return nil }
             if ready, approvals.waiting.map(\.kind) == [.tag] { return Waits(text: asks, since: plannedAt) }
             return Waits(text: asks, since: approvals.waiting.map(\.since).min() ?? record.plannedAt)
         }
@@ -333,6 +397,11 @@ struct ReleaseCard: Equatable {
             let since = record.watch?.since ?? record.plannedAt
             guard tagged != nil || state == .taggedElsewhere else {
                 guard !overtaken, record.stopped == nil else { return nil }
+                if let quiet = approvals?.quietSince {
+                    return Waits(
+                        text: "Nothing has happened for 7 days. Stop it, or keep it",
+                        since: quiet.addingTimeInterval(ReleaseRecovery.quietFor))
+                }
                 if let first = record.openQuestions.map(\.at).min() {
                     return Waits(
                         text: record.openQuestions.count == 1
@@ -341,6 +410,7 @@ struct ReleaseCard: Equatable {
                 }
                 return ready && approvals == nil ? Waits(text: "Ready to tag. Tag it, or say what holds it", since: plannedAt) : nil
             }
+            guard !isUnderWay, stage != .rolledBack, record.closed == nil, record.replaced == nil else { return nil }
             switch state {
             case .taggedElsewhere:
                 guard !answered else { return nil }
@@ -350,11 +420,14 @@ struct ReleaseCard: Equatable {
                 return Waits(text: "\(headline). Decide how to go on", since: since)
             case .liveWithFailedCheck, .publishedWithFailedCheck:
                 // A test that ran means someone went on.
-                guard !overtaken, !record.tests.contains(where: { $0.result != nil }) else { return nil }
+                guard !overtaken, choice == nil, !record.tests.contains(where: { $0.result != nil }) else { return nil }
                 return Waits(text: "\(headline). Look into it, or go on to test", since: since)
             case .cantTell:
-                guard !overtaken else { return nil }
+                guard !overtaken, choice != .wait else { return nil }
                 switch record.watch?.reason {
+                case .noRecipe where approvals != nil, .noDeployJob where approvals != nil, .deploySkipped where approvals != nil:
+                    // Crow has stopped looking, and the next release waits.
+                    return Waits(text: "Crow can't tell how it went. Look at the run, then close it or wait", since: since)
                 case .urlNotAllowed:
                     return Waits(text: "Allow the version URL in Settings → Integrations → Releases", since: since)
                 case .notPublished: return Waits(text: "The GitHub release isn't complete. Look at it", since: since)
@@ -373,6 +446,11 @@ struct ReleaseCard: Equatable {
 
         var finished: Bool {
             if waits != nil { return false }
+            // Whatever came after: what a test left in production is still there.
+            if !record.leftObjects.isEmpty { return false }
+            if isUnderWay { return false }
+            if record.closed != nil || record.replaced != nil || stage == .rolledBack { return true }
+            if choice == .rollback { return false }
             switch state {
             case .planned: return overtaken || record.stopped != nil
             case .taggedElsewhere, .failedBeforeDeploy, .deployFailed, .publishFailed: return true // answered

@@ -225,8 +225,9 @@ crow release show --release {V}
 5. **Read `crow release show` before you act on a message.** Each entry of `release.tests` has its `approval`, or `null`: run only those that have one. Add them to `D/approvals.md`, one line each, with the approval's id, who and when, so subagents and permission classifiers see them. Other words for a case, or a new case, need a new approval. So does another run of a case that changes something: note it `open` again, and wait for the card before you repeat it. That includes the rerun of a FAIL (**Phase 5**).
 6. **Note each result** as you record it: the same `--kind test --name`, with `--result passed`, `failed` or `skipped`, and no `--does` or `--effect`.
 7. **Filing** (Phase 9): note each ticket you drafted with `--kind finding --name "{title}" --note "{where it goes}" --result open`, end the turn, and file only those with an `approval`. Then note each as `filed`.
+8. **What a case leaves in production** is noted as soon as it exists: `crow release note --release {V} --kind object --name "{what, with its id}" --note "{how to remove it}" --result left`, and `--result cleaned` once it is gone. It stays on the card until then.
 
-**A stopped release** (`release.card.approvals.stopped`): run nothing more. Never approve for the operator, through Crow's API, a browser or its files. A yes in chat doesn't replace the card.
+**A release that is stopped, closed or replaced** (`release.card.approvals.stopped`, `release.closed`, `release.replaced`): run nothing more for it but the cleanup of its objects. Its open tests are on the release that `moved_to` names. **A failed or rolled-back release** isn't tested: the operator chooses on the card how to go on. Never approve for the operator, through Crow's API, a browser or its files. A yes in chat doesn't replace the card.
 
 ## Phase 0: Preflight and access survey
 

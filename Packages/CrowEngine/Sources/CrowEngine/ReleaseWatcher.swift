@@ -50,6 +50,11 @@ public actor ReleaseWatcher {
         public func next(_ record: ReleaseRecord, after looked: Date) -> Date? {
             guard let watch = record.watch else { return looked.addingTimeInterval(minute) }
             guard !watch.ended else { return nil }
+            // The operator asked GitHub for something, and the answer is in the
+            // run (crow#2019).
+            if record.isRerunning(at: looked) || record.openCancel.map({ looked.timeIntervalSince($0.startedAt) < 3 * 3600 }) == true {
+                return looked.addingTimeInterval(busy)
+            }
             let start = max(watch.since, watch.resumedAt ?? .distantPast)
             func every(_ interval: TimeInterval, upTo limit: TimeInterval, from: Date) -> Date? {
                 looked.timeIntervalSince(from) < limit ? looked.addingTimeInterval(interval) : nil
@@ -80,6 +85,8 @@ public actor ReleaseWatcher {
 
     private let store: ReleaseStore
     private let io: IO
+    /// Whether what a release leaves open is handed to the next one (crow#2019).
+    private let handsOn: @Sendable () -> Bool
     private let now: @Sendable () -> Date
     private let timing: Timing
     private let log: @Sendable (String) -> Void
@@ -99,13 +106,14 @@ public actor ReleaseWatcher {
     private var timer: Task<Void, Never>?
 
     public init(
-        store: ReleaseStore, io: IO, timing: Timing = Timing(),
+        store: ReleaseStore, io: IO, timing: Timing = Timing(), handsOn: @escaping @Sendable () -> Bool = { false },
         now: @escaping @Sendable () -> Date = ReleaseRPC.wholeSeconds,
         log: @escaping @Sendable (String) -> Void = { CrowLog.info($0) }
     ) {
         self.store = store
         self.io = io
         self.timing = timing
+        self.handsOn = handsOn
         self.now = now
         self.log = log
     }
@@ -382,6 +390,13 @@ public actor ReleaseWatcher {
             if timing.next(record, after: now()) == nil { record.watch?.ended = true }
             if record != before { try store.save(record) }
             cameToNothing = Self.mayRun(before) && !Self.mayRun(record)
+            if handsOn(), record.isTagged, !before.isTagged || record.watch?.state != before.watch?.state {
+                do {
+                    try ReleaseHandOn.run(id, in: store, now: now())
+                } catch {
+                    log("[release] what is open for the release after \(id) isn't handed on: \(error.localizedDescription)")
+                }
+            }
             if let state = record.watch?.state, state != before.watch?.state {
                 log("[release] \(id): \(state.rawValue)")
             }
@@ -472,6 +487,7 @@ public actor ReleaseWatcher {
         if record.live == nil, let evidence = verdict.evidence {
             record.live = ReleaseLive(at: now, evidence: evidence, recipeVersion: start.recipe?.version)
         }
+        record.settleCancel(at: now)
     }
 
     /// GitHub didn't answer. What was already known stays known; only a release
