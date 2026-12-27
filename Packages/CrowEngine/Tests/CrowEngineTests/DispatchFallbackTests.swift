@@ -371,6 +371,10 @@ struct WorkspaceSkillFastPathTests {
             url: "https://github.com/o/r/issues/1", origin: .board, choice: AgentStartChoice(agent: .codex, model: "gpt-x"))
         let result: [String: JSONValue] = ["status": .string("error"), "step": .string("setup"), "message": .string("x")]
         #expect(DispatchFallback.brief(request: request, result: result).contains("`--agent-kind codex --model gpt-x`"))
+        // A model a shell would expand is quoted.
+        let long = DispatchRequest(
+            url: "https://github.com/o/r/issues/1", origin: .board, choice: AgentStartChoice(model: "opus[1m]"))
+        #expect(DispatchFallback.brief(request: long, result: result).contains("`--model 'opus[1m]'`"))
         #expect(!DispatchFallback.brief(request: DispatchRequest(url: "https://github.com/o/r/issues/1", origin: .board), result: result)
             .contains("--agent-kind"))
     }

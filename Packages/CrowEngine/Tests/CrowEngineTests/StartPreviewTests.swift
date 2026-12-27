@@ -80,6 +80,18 @@ struct StartPreviewTests {
         #expect(answer.problem?.contains("is a pull request") == true)
     }
 
+    /// New sends a bare Jira key's start by this address, and holds Start
+    /// when there is none.
+    @Test func aJiraKeyGetsItsAddress() async {
+        let jira = WorkspaceInfo(name: "Acme", taskProvider: "jira", jiraProjectKey: "OPS", jiraSite: "acme.atlassian.net")
+        let answer = await preview("OPS-9", config: AppConfig(workspaces: [jira]))
+        #expect(answer.kind == .issue)
+        #expect(answer.url == "https://acme.atlassian.net/browse/OPS-9")
+        let unknown = await preview("OPS-9", config: AppConfig(workspaces: []))
+        #expect(!unknown.url.hasPrefix("http"))
+        #expect(unknown.problem?.isEmpty == false)
+    }
+
     @Test func anotherPageIsUnsupported() async {
         for url in ["https://github.com/acme/api", "https://example.com", "nonsense"] {
             let answer = await preview(url)

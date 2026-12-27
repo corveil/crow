@@ -47,6 +47,10 @@ function newBoxLink(text) {
   return null;
 }
 
+function newBoxIsURL(text) {
+  return /^https?:\/\//i.test(text || '');
+}
+
 // The `start-preview` answer for the link in the draft now, or null.
 function newBoxPreview(d) {
   const link = newBoxLink(d.text);
@@ -132,7 +136,8 @@ function newBoxChoiceHeld(d, mode) {
 
 // The one line under the box: what Start will do. { text, problem, waiting }.
 // `waiting` holds Start back: a pull request's link isn't known to be yours or
-// not until crowd answers, nor is what the agent you picked takes.
+// not until crowd answers, nor is a Jira key's address, nor what the agent you
+// picked takes.
 function newBoxPlan(d) {
   const mode = newBoxMode(d);
   const p = newBoxPreview(d);
@@ -146,8 +151,15 @@ function newBoxPlan(d) {
   if (holder) {
     return { text: newBoxLinkName(d) + ' already has a session, ' + holder.name + '. Start opens it.' };
   }
-  if (link && link.kind === 'pr' && (!p || p.state === 'loading')) {
+  const isKey = !!link && link.kind === 'issue' && !newBoxIsURL(link.url);
+  if (link && (link.kind === 'pr' || isKey) && (!p || p.state === 'loading')) {
     return { text: 'Looking at ' + newBoxLinkName(d) + '…', waiting: true };
+  }
+  // A start takes the ticket's address, and only crowd knows a key's.
+  if (isKey && !newBoxIsURL(answer.url)) {
+    const why = p.state === 'error' ? 'Crow couldn’t look ' + link.url + ' up: ' + p.error + '.'
+      : answer.problem || 'Crow doesn’t know which Jira site ' + link.url + ' is on.';
+    return { text: why + ' Paste the ticket’s link instead.', problem: true, blocked: true };
   }
   if (answer.kind === 'unsupported') return { text: answer.problem || 'Crow can’t start from this link.', problem: true, blocked: true };
   if (newBoxChoiceHeld(d, mode)) {

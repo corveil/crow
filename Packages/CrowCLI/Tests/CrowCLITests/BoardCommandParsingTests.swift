@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import ArgumentParser
 import CrowCore
+import CrowIPC
 @testable import CrowCLILib
 
 // MARK: - Board & workflow command parsing (CROW-817)
@@ -26,6 +27,16 @@ private let prURL = "https://github.com/corveil/crow/pull/842"
             _ = try WorkOnIssue.parse(["--url", bad])
         }
     }
+}
+
+/// `--wait` exits 0 only for a setup that finished (crow#1988).
+@Test func workOnIssueWaitFailsWithoutAnOutcome() {
+    func failed(_ status: String, wait: Bool) -> Bool { WorkOnIssue.failed(["status": .string(status)], wait: wait) }
+    #expect(!failed("ok", wait: true))
+    #expect(failed("error", wait: true))
+    #expect(failed("already_dispatching", wait: true))
+    #expect(!failed("already_dispatching", wait: false))
+    #expect(!failed("dispatched", wait: false))
 }
 
 // MARK: batch-work-on-issues

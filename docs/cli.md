@@ -5081,7 +5081,7 @@ crow work-on-issue --url <url> [--wait] [--agent <agent>] [--model <model>] [--e
 
 crowd runs `crow start-work` for each URL, with no LLM and no Manager, and answers once the start is under way: "route":"start-work" and a status of dispatched or already_dispatching. What came of it goes to the dispatch log (`crow dispatch-log`). A setup that fails opens a Manager to finish it.
 
---wait answers when the setup has finished: status ok with session_id and session_name, or status error with step, message and the fallback_manager finishing it (exit 1).
+--wait answers when the setup has finished: status ok with session_id and session_name, or status error with step, message and the fallback_manager finishing it (exit 1). When the ticket is already being set up there is nothing to wait for: status already_dispatching, and exit 1 too.
 
 --agent, --model, --effort and --permission-mode pick how the session's agent runs; `crow start-options` lists what each agent takes. A model, an effort or a mode needs the SDK runtime: a session that would run in a terminal refuses them, and nothing is created.
 

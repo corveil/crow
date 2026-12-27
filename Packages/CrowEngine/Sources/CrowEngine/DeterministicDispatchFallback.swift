@@ -171,7 +171,7 @@ public enum DispatchFallback {
         if !chosen.isEmpty {
             lines.append(
                 "The operator picked how the session's agent runs. Pass these to `setup.sh` too, unless the error "
-                    + "above is about them: `\(chosen.joined(separator: " "))`.")
+                    + "above is about them: `\(chosen.map(ChildSpawnRunner.shellWord).joined(separator: " "))`.")
             lines.append("")
         }
         lines.append(

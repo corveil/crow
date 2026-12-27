@@ -546,6 +546,45 @@ function load({ storage, options, sessions } = {}) {
     check(what + ': another pull request starts from its default', pressed() !== action);
   }
 
+  console.log('\nA Jira key starts by its address');
+  {
+    const BROWSE = 'https://acme.atlassian.net/browse/OPS-9';
+    const h = load();
+    await h.open();
+    const slow = deferred();
+    h.server['start-preview'] = () => slow.promise;
+    await h.paste('OPS-9');
+    h.key();
+    h.key({ metaKey: true });
+    await drain();
+    check('until crowd knows it, Start waits and says so', h.starts().length === 0 && h.q('.qs-send').disabled
+      && h.plan() === 'Looking at OPS-9…' && h.q('.qs-prompt').value === 'OPS-9');
+    slow.resolve(issueAnswer({ url: BROWSE, repo: null, number: 9, title: 'Rotate logs' }));
+    await drain();
+    h.key();
+    await drain();
+    check('then it starts, by its address', h.starts().length === 1 && h.starts()[0].method === 'work-on-issue'
+      && h.starts()[0].params.url === BROWSE);
+    for (const [what, answer, says] of [
+      ['a lookup that failed', () => { throw new Error('crowd is busy'); }, 'Crow couldn’t look OPS-9 up: crowd is busy.'],
+      ['a key no workspace has', () => issueAnswer({ url: 'OPS-9', repo: null, workspace: null, problem: 'No workspace uses Jira.' }),
+        'No workspace uses Jira.'],
+    ]) {
+      const k = load();
+      await k.open();
+      k.server['start-preview'] = answer;
+      await k.paste('OPS-9');
+      k.key();
+      await drain();
+      check(what + ' starts nothing, and says what to paste', k.starts().length === 0 && k.q('.qs-send').disabled
+        && k.plan() === says + ' Paste the ticket’s link instead.');
+    }
+    const u = load();
+    await u.open();
+    u.type(BROWSE);
+    check('its link needs no wait', !u.q('.qs-send').disabled);
+  }
+
   console.log('\nAn issue link that is a pull request');
   {
     const h = load();

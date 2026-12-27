@@ -401,7 +401,7 @@ crow list-tickets                               → {issues:[...], counts:{...},
 crow list-reviews                               → {reviews:[...], loading:bool, unseen:N, group_counts:{...}, group_order:[...], group_announces_new_request:{...}, hidden_by_filters:N}
 crow refresh-tickets                            → {"ok":true}   (awaits the poll; see note below)
 crow work-on-issue --url "..." [--wait] [--agent KIND] [--model M] [--effort E] [--permission-mode plan|default|acceptEdits|auto]
-                                                → {"ok":true,"route":"start-work","status":"dispatched"|"already_dispatching"}; with --wait the outcome: {"status":"ok","session_id","session_name"} | {"status":"error","step","message","fallback_manager":{"id","name"}?,"no_fallback_reason"?} (exit 1)
+                                                → {"ok":true,"route":"start-work","status":"dispatched"|"already_dispatching"}; with --wait the outcome: {"status":"ok","session_id","session_name"} | {"status":"error","step","message","fallback_manager":{"id","name"}?,"no_fallback_reason"?} (exit 1) | {"status":"already_dispatching"} (exit 1: another start has it)
 crow batch-work-on-issues --url "..." [--url "..."] [--urls-file FILE|-]  → {"ok":true,"sent":N,"rejected":[...],"results":[{"url","status"}]}
 crow explore-issue --url "..."                  → the same as work-on-issue, for a read-only exploration
 crow batch-explore-issues --url "..." [--url "..."] [--urls-file FILE|-]  → {"ok":true,"sent":N,"rejected":[...],"results":[{"url","status"}]}

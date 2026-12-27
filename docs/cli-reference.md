@@ -3640,7 +3640,7 @@ crow work-on-issue --url "https://github.com/corveil/crow/issues/817" --agent co
 | Flag    | Required | Description         |
 | ------- | -------- | ------------------- |
 | `--url` | yes      | Ticket / issue URL  |
-| `--wait` | no      | Answer when the setup has finished, and exit 1 if it failed (up to 10 minutes) |
+| `--wait` | no      | Answer when the setup has finished, and exit 1 if it failed or was already under way (up to 10 minutes) |
 | `--agent`, `--model`, `--effort`, `--permission-mode` | no | [How the session's agent runs](#the-agent-a-session-starts-with) |
 
 The URL must be an `http(s)` URL with no whitespace or control characters. The answer comes once the setup is under way: `{"ok": true, "route": "start-work", "url": "...", "explore": false, "status": "dispatched"}`, or `"status": "already_dispatching"` when the same URL is already being set up. What came of it goes to the [dispatch log](#crow-dispatch-log). With `--wait` the answer is the outcome:
@@ -3650,7 +3650,7 @@ The URL must be an `http(s)` URL with no whitespace or control characters. The a
 {"ok": false, "route": "start-work", "url": "https://github.com/acme/api/issues/5", "explore": false, "status": "error", "step": "resolve_workspace", "message": "No clone of acme/api …", "fallback_manager": {"id": "…", "name": "setup api-5"}}
 ```
 
-A failure has either `fallback_manager`, the Manager [finishing the setup](automation.md#starting-from-a-ticket-link), or `no_fallback_reason`.
+A failure has either `fallback_manager`, the Manager [finishing the setup](automation.md#starting-from-a-ticket-link), or `no_fallback_reason`. When the ticket is already being set up, `--wait` has nothing to wait for: it answers `"ok": false, "status": "already_dispatching"` at once and exits 1.
 
 ### `crow explore-issue`
 

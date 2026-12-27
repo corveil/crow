@@ -38,7 +38,9 @@ public struct WorkOnIssue: ParsableCommand {
 
         --wait answers when the setup has finished: status ok with session_id \
         and session_name, or status error with step, message and the \
-        fallback_manager finishing it (exit 1).
+        fallback_manager finishing it (exit 1). When the ticket is already \
+        being set up there is nothing to wait for: status already_dispatching, \
+        and exit 1 too.
 
         \(AgentStartOptions.note)
         """
@@ -68,7 +70,13 @@ public struct WorkOnIssue: ParsableCommand {
         // worktree and an agent launch.
         let result = try rpc("work-on-issue", params: sentParams(), timeoutSeconds: wait ? 600 : boardTimeout)
         printJSON(result)
-        if result["status"]?.stringValue == "error" { throw ExitCode.failure }
+        if Self.failed(result, wait: wait) { throw ExitCode.failure }
+    }
+
+    /// With `--wait`, anything but a finished setup is a failure.
+    static func failed(_ result: [String: JSONValue], wait: Bool) -> Bool {
+        let status = result["status"]?.stringValue
+        return wait ? status != "ok" : status == "error"
     }
 }
 
