@@ -63,6 +63,9 @@ func makeCommandRouter(
     // Claude sign-in and account status (crow#1616). Nil: its RPCs answer
     // with an application error.
     claudeAuth: ClaudeAuthService? = nil,
+    // Noticing an AWS sign-in (crow#2014): the `aws-*` RPCs, and `aws_waits`
+    // on `list-sessions`. Nil: they answer with an application error.
+    awsSignIn: AWSSignInService? = nil,
     // The SDK runtime supervisor (crow#1618): `agent_runner` on
     // `list-sessions` rows, and `start-agent` (crow#1622). Nil reports a
     // stopped runner for SDK sessions, and `start-agent` answers with an
@@ -135,7 +138,7 @@ func makeCommandRouter(
             // `new-session` asks the host check whether Codex can start on
             // the SDK here (crow#1872). No status service: it can't.
             sdkHost: { await agentRuntimeStatus?.status() }, sharedJobs: sharedJobs,
-            mergeNumbers: mergeNumbers)
+            mergeNumbers: mergeNumbers, awsSignIn: awsSignIn)
     ) { existing, _ in existing }
     handlers.merge(
         makeBoardHandlers(
@@ -202,6 +205,7 @@ func makeCommandRouter(
             status: agentRuntimeStatus, appState: appState, agentRuntime: agentRuntime, sessionService: sessionService)
     ) { existing, _ in existing }
     handlers.merge(makeClaudeAuthHandlers(service: claudeAuth)) { existing, _ in existing }
+    handlers.merge(makeAWSSignInHandlers(service: awsSignIn)) { existing, _ in existing }
     handlers.merge(makeAgentEventsHandlers(store: agentEventStore, appState: appState)) { existing, _ in existing }
     handlers.merge(makeCIQueueHandlers(controller: ciQueue, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeMergeNumbersHandlers(service: mergeNumbers)) { existing, _ in existing }

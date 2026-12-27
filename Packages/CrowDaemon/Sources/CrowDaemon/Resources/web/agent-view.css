@@ -812,6 +812,18 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
 .inbox-card-merges .inbox-kind { color: var(--orange); }
 .inbox-card.inbox-card-merges { border-left-color: var(--orange); }
 .inbox-merge-line { font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+/* An AWS sign-in a session waits on (crow#2014): where the profile stands,
+   the steps that wait, then the running sign-in's link and code. */
+.inbox-aws-profile { font-weight: 700; overflow-wrap: anywhere; min-width: 0; }
+.inbox-aws-state { font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.inbox-aws-wait { margin-top: 8px; overflow-wrap: anywhere; }
+.inbox-aws-steps { margin: 4px 0 0; padding-left: 20px; color: var(--text-secondary); }
+.inbox-aws-flow {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 10px 12px;
+  background: var(--bg-elev); border: 1px solid var(--border-subtle); border-radius: 8px; min-width: 0;
+}
+.inbox-aws-link { overflow-wrap: anywhere; color: var(--accent); }
+.inbox-aws-code { font-size: 20px; font-weight: 700; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; user-select: all; }
 .inbox-question { display: flex; flex-direction: column; gap: 8px; }
 .inbox-question + .inbox-question { border-top: 1px solid var(--border-subtle); padding-top: 10px; }
 /* The agent's ten-second brief, then the question: kept as written. */

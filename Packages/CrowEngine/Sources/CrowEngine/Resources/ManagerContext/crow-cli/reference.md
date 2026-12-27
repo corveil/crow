@@ -346,6 +346,24 @@ crow set-agent-options --session <uuid> [--model ID|default] [--effort LEVEL|def
 - Crow's own prompts (auto-respond, quick actions, the merge notice) reach SDK sessions as queued messages. They are held while the runner isn't attached, while a request is open, or while the runner's usage limit (`agent_runner.usage_limit`) is in force, and sent once that clears: the reset passes, a turn completes, or the runner reports nothing rejected.
 - `approve` and `answer-question` read requests from Crow's event store. A request the runner holds that the store hasn't recorded yet can't be answered; the error names it and points at `crow interrupt`.
 
+## AWS Sign-in Commands
+
+Wait for the operator to sign in to AWS instead of asking them to say they did (crow#2014).
+
+```
+crow aws check --profile <name>                 → {profile, state, signed_in, expected_account, found_account, message}; asks AWS now
+crow aws wait --session <uuid> --profile <name> --step "read the logs" [--step "..."]
+                                                → {session_id, waiting, ...same fields}
+crow aws cancel-wait --session <uuid> [--profile <name>] → {session_id, cancelled: [profile]}
+crow aws status                                 → {profiles: [{name, account}], waits: [{session_id, session_name, profile, steps, since, state, ...}]}; runs no AWS command
+```
+
+- Just before a step that needs AWS, run `check`. Go on only with `signed_in: true`. Otherwise `wait` with one `--step` per step that waits, do what needs no AWS, and end the turn. Crow sends the session one message naming the steps once the profile reaches the expected account. `waiting: false` means it is signed in already: go on, no message follows.
+- `state`: `signed_in`, `signed_out`, `other_account` (`found_account`: run nothing against it), `not_added`, `no_profile`, `no_cli`, `no_answer`, `failed`, `unknown`. All exit 0.
+- `not_added`: Crow runs no AWS command until the operator adds the profile and its account number in Settings → Integrations → AWS (no verb). Tell them once and leave the wait in place.
+- Waiting again on the same profile adds steps. A wait survives a crowd restart and ends when the session is told, withdraws it, or is completed, archived or deleted.
+- The operator signs in from the Inbox card, on their Mac or from a phone, or with `aws sso login` anywhere on this machine.
+
 ## Maintenance Commands
 
 Need tmux on the daemon host; otherwise they error with "… requires tmux on the daemon host".

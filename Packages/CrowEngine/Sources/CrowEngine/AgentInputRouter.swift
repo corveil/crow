@@ -76,6 +76,9 @@ public enum AgentInputOrigin: String, Sendable, CaseIterable {
     /// runs ended, its PR merged or closed, or it opened a question or an
     /// approval.
     case childNotice = "child_notice"
+    /// The one message a session waiting on an AWS sign-in gets once the
+    /// profile is signed in to the expected account (crow#2014).
+    case awsSignIn = "aws_sign_in"
 
     /// Whether a message from here starts an SDK session's stopped runner
     /// before it goes (crow#1685). Only the operator's own messages do, as a
@@ -92,8 +95,11 @@ public enum AgentInputOrigin: String, Sendable, CaseIterable {
     ///
     /// A child notice (crow#1831) starts one too: the parent asked for its
     /// children's news by starting them, and a notice that waited for a
-    /// runner would wait until someone typed into the parent.
-    public var startsStoppedRunner: Bool { self == .operatorSend || self == .session || self == .childNotice }
+    /// runner would wait until someone typed into the parent. So does the
+    /// AWS sign-in message (crow#2014): the session asked for it.
+    public var startsStoppedRunner: Bool {
+        self == .operatorSend || self == .session || self == .childNotice || self == .awsSignIn
+    }
 
     /// Whether a message from here ends a Stop (``AppState/agentStoppedAt``,
     /// crow#1831): one from the operator, another session or MCP. Crow's
@@ -111,7 +117,7 @@ public enum AgentInputOrigin: String, Sendable, CaseIterable {
         case .mcp: .mcp
         case .session: .session
         case .autoRespond, .quickAction, .heldPrompt, .mergeNotice, .scheduledJob, .workOnIssue, .autoDispatch,
-             .scratch, .childNotice:
+             .scratch, .childNotice, .awsSignIn:
             .automation
         }
     }

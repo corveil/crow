@@ -124,7 +124,7 @@ Each row also carries `inbox_at` (crow#1819): when the session last came back to
 
 A parent's row carries `children` (crow#1830), oldest first: one entry per session whose `parent_session_id` is that row's `id` (the primary Manager excepted), with its `id`, `name`, `kind`, `status`, `pill` and `pr`. `pill` is the kind of status pill the child's own row draws, in the web's order: `approval`, `question`, `working`, `exited`, `usage_limit`, `failed`, `waiting_children` (Waiting on N: its own run ended while children of its own, other than Managers, are live), `completed`, or null. An active child can draw any of them; an In review or Paused SDK child draws only `waiting_children`. `pr` is null with no PR link, else its `label` and `url` and, once Crow has read the PR, the state its badge draws: `state` (`open`, `merged` or `closed`), `checks`, `review`, `merge`, `ready_to_merge`, `has_blockers` and `failed_checks` (`state` is null until then). A session with no children has no `children` key. See [Child sessions](automation.md#child-sessions).
 
-The web sidebar [nests](automation.md#nested-sessions) a session under its `parent_session_id`. Beside `sessions`, `failing_jobs` lists the [jobs that keep failing](#job-commands), and `merge_alerts` the repos [whose merges cost more than usual](merge-numbers.md#when-a-number-jumps), for the web Inbox.
+The web sidebar [nests](automation.md#nested-sessions) a session under its `parent_session_id`. Beside `sessions`, `failing_jobs` lists the [jobs that keep failing](#job-commands), and `merge_alerts` the repos [whose merges cost more than usual](merge-numbers.md#when-a-number-jumps), and `aws_waits` the AWS profiles [a session waits on](automation.md#aws-sign-ins), for the web Inbox.
 
 ```bash
 crow list-sessions
@@ -489,6 +489,38 @@ crowd checks every snoozed session every 30 s and ends the snooze at its time, o
 | `last_snooze_wake_at` | ISO 8601: when a snooze last ended on its own, or `null` |
 | `last_snooze_wake_reason` | Why: `timer`, `approval`, `question`, `failed_run`, `operator_message`, `review`, `checks` or `closed`, or `null` |
 | `snooze_woke` | `true` while it shows the Woke pill: it woke after you last opened it ([`crow mark-session-visited`](#crow-mark-session-visited) clears it) |
+
+### AWS sign-ins: `crow aws`
+
+A session whose next steps need AWS says so, and Crow tells it when the operator has signed in (crow#2014). [AWS sign-ins](automation.md#aws-sign-ins) covers the Inbox card and adding a profile.
+
+```bash
+crow aws check --profile demo                          # ask now, just before a step that needs AWS
+crow aws wait --session <uuid> --profile demo \
+  --step "read the API logs" --step "check the alarms"  # say what waits, then end the turn
+crow aws status                                        # the profiles and every wait; runs no AWS command
+crow aws cancel-wait --session <uuid> --profile demo   # no longer needed; without --profile, all of the session's
+```
+
+`wait` asks AWS first. With `waiting: false` the profile is signed in to the expected account: go on, no message follows. With `waiting: true` the session gets one message when it is, after its turn if it is busy. Waiting again on the same profile adds steps.
+
+```json
+{"session_id": "3f2a…", "waiting": true, "profile": "demo", "state": "signed_out", "signed_in": false,
+ "expected_account": "111122223333", "found_account": null, "message": "AWS profile demo is signed out."}
+```
+
+| `state` | Meaning |
+| ------- | ------- |
+| `signed_in` | Signed in to the expected account |
+| `signed_out` | Signed out, or the sign-in expired |
+| `other_account` | Signed in to another account: `found_account`. The session isn't told to go on |
+| `not_added` | The operator hasn't added the profile, so Crow ran no AWS command. The wait is kept |
+| `no_profile` | The AWS CLI has no profile by that name |
+| `no_cli` | `aws` isn't installed on this machine |
+| `no_answer` | AWS didn't answer in 20 s, or couldn't be reached. Crow asks again within a minute |
+| `failed`, `unknown` | It failed for another reason; not asked yet |
+
+`check` answers the same fields without `session_id` and `waiting`. Both exit 0 whatever the state. There is no verb to add a profile or to start a sign-in: those are the operator's, in the web UI.
 
 ### `crow handoff-agent`
 

@@ -597,6 +597,8 @@ async function refreshSessions() {
     if (typeof inboxOnFailingJobs === 'function') inboxOnFailingJobs(res.failing_jobs);
     // And the repos whose merges cost more than usual (inbox.js, crow#1982).
     if (typeof inboxOnMergeAlerts === 'function') inboxOnMergeAlerts(res.merge_alerts);
+    // And the AWS sign-ins sessions wait on (inbox.js, crow#2014).
+    if (typeof inboxOnAwsWaits === 'function') inboxOnAwsWaits(res.aws_waits);
     // The New Manager dialog's Host field, while `machines.picker` is on
     // (machine-picker.js, crow#1832).
     if (typeof machinePickerOnFlags === 'function') machinePickerOnFlags(res.flags);

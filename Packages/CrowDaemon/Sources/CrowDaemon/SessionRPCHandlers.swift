@@ -67,7 +67,8 @@ func makeSessionHandlers(
     agentRuntime: (any AgentRuntimeControl)? = nil,
     sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil },
     sharedJobs: SharedJobsService? = nil,
-    mergeNumbers: MergeNumbersService? = nil
+    mergeNumbers: MergeNumbersService? = nil,
+    awsSignIn: AWSSignInService? = nil
 ) -> [String: CommandRouter.Handler] {
     // The explicit annotation is load-bearing, not decoration: a large
     // dictionary of closures without a contextual type blows Swift's
@@ -398,6 +399,9 @@ func makeSessionHandlers(
                 // Repos whose merges cost well above their normal, or whose
                 // held PR got an unasked suite (crow#1982), for the Inbox too.
                 "merge_alerts": await MainActor.run { mergeNumbers?.alertsJSON() } ?? .array([]),
+                // AWS profiles that sessions wait on (crow#2014), for the
+                // Inbox's sign-in cards.
+                "aws_waits": await MainActor.run { awsSignIn?.inboxJSON() } ?? .array([]),
             ]
         },
 

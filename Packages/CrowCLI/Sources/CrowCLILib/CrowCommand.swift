@@ -34,6 +34,7 @@ public struct CrowCommand: ParsableCommand {
             MarkWIP.self,
             SnoozeSession.self,
             UnsnoozeSession.self,
+            AWSCommand.self,
             HandoffAgent.self,
             StartAgent.self,
             SetRuntime.self,

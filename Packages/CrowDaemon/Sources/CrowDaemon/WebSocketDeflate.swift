@@ -32,8 +32,8 @@ enum WebSocketDeflate {
     /// guesses at the secret (CRIME, BREACH). `localOnlyRPCMethods` holds
     /// every method whose reply can carry one (`gateway-get --reveal`,
     /// `mcp-token-mint`). A remote peer is refused those already, so this is a
-    /// second line. The Claude sign-in URL holds a one-time sign-in state and
-    /// does go to remote peers.
+    /// second line. The Claude and AWS sign-in links hold a one-time sign-in state
+    /// or code and do go to remote peers.
     ///
     /// This covers what crowd sends. The browser decides what it compresses, so a
     /// request that carries a secret (a pasted sign-in code) may be compressed.
@@ -42,7 +42,7 @@ enum WebSocketDeflate {
     }
 
     static let uncompressedMethods = ParityLedger.localOnlyRPCMethods.union([
-        ClaudeAuthRPC.loginStartMethod, ClaudeAuthRPC.loginCodeMethod,
+        ClaudeAuthRPC.loginStartMethod, ClaudeAuthRPC.loginCodeMethod, AWSSignInRPC.loginStartMethod,
     ])
 
     /// The extension for `WebSocketServerConfiguration`. `maxMessageSize` is

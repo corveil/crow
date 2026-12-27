@@ -32,7 +32,7 @@ Packages the release a Manager prepared and shipped by hand on 25 Oct 2026: thre
 - What the decision-page reference needs: Claude Code signed in to claude.ai, with the `Artifact` and `ArtifactData` tools.
 - `git`, and `gh` authenticated for every repo. `jq` 1.6 or newer.
 - A local clone of each repo (see **Phase 0**).
-- Whatever read-only access the test steps need (a cloud CLI profile, a product CLI). The study names it per step in `needs`.
+- Whatever read-only access the test steps need (a cloud CLI profile, a product CLI). The study names it per step in `needs`. An AWS profile that is signed out is waited for through Crow (**Phase 8**, step 3).
 
 **The fallback without the Artifact tools** is a Markdown report:
 
@@ -354,7 +354,7 @@ One repo at a time, in the runbook's order:
    gh pr view {N} -R {owner/name} --json state,reviewDecision,mergeable,mergeStateStatus
    ```
 
-3. **Capture the baselines.** `R readback --items D/items.json --data D/raw --repo {id}` lists `baselines_needed`. Run each one (read-only) and record it as a check with an empty status: `{"status": "", "note": "Baseline: …", "by": "agent", "at": "…"}` (**Write discipline**).
+3. **Capture the baselines.** `R readback --items D/items.json --data D/raw --repo {id}` lists `baselines_needed`. Run each one (read-only; for one that needs AWS, first **Phase 8**, step 3) and record it as a check with an empty status: `{"status": "", "note": "Baseline: …", "by": "agent", "at": "…"}` (**Write discipline**).
 4. **Let in-flight work finish**: whatever **Phase 2** found has to drain (worker runs, deploys in progress).
 5. **Ask for the go.** Name the repo, the version, the exact commit, the exact command, and what it triggers. **Wait for an explicit go in chat, for this tag.** A go covers one tag only. A runbook tick, a note, or a decision on the page is not a go.
 6. **Run the tag command exactly as the runbook has it.** Then watch the runs it starts (`gh run list -R {owner/name} --limit 5`). Set that stage's `progress` to `running`, with the run's URL, and republish.
@@ -364,6 +364,14 @@ One repo at a time, in the runbook's order:
 1. **Confirm it is live** with the repo's `live` command. Run nothing against a release that isn't serving yet.
 2. **Read back** (**Phase 6**), then take `to_run` for the repo: `R readback … --repo {id}`.
 3. **Run every step in `to_run`.** Read-only against prod, always. Record each result as `pass` or `fail` with one or two lines of evidence (**Write discipline**). A step that can't run yet gets an empty status and a note saying why.
+   - **Before the first `agent+aws` step, ask Crow whether the AWS profile is signed in. Never ask the operator to say they signed in.** `crow` needs `dangerouslyDisableSandbox: true`:
+
+     ```bash
+     crow aws check --profile {p}
+     crow aws wait --session "$CROW_SESSION_ID" --profile {p} --step "{item id}: {what the step checks}"
+     ```
+
+     Go on when `signed_in` is true. Otherwise run the second line, with one `--step` for each step that waits: the operator sees it in Crow's Inbox, with buttons to sign in on their Mac or from a phone. Run the `agent` steps meanwhile, then end the turn. Crow sends this session one message naming the steps once the profile reaches the expected account. `state: not_added` means that Crow doesn't know the profile yet: tell the operator once to add it, with its account number, in Settings → Integrations → AWS, and leave the wait in place. `other_account` is a sign-in to the wrong account: run nothing against it. Withdraw a wait that is no longer needed with `crow aws cancel-wait`. If this Crow has no `crow aws`, give the operator `aws sso login --profile {p}` instead.
 4. **A stale expectation is not a failure.** An RDS instance renamed since the study, an image tag one hex digit longer: record the actual value and the discrepancy in the note, and judge the step on what it was checking.
 5. **A pre-existing problem is not the release's risk.** When a check surfaces something the release didn't cause (in the reference run, a stray prod DB-dump bucket), add it to `findings`, not to the item's risk, and offer a ticket.
 6. **Update the page.** Set the stage's `progress` to `done` (or `held`, with why), add any findings, rebuild with `--url-file`, and republish.

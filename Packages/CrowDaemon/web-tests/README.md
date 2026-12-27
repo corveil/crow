@@ -840,7 +840,17 @@ and it leaves when answered elsewhere. Failing jobs (crow#1980): one card per
 often it failed, Open job and Open session, gone once crowd stops listing it.
 Merge alerts (crow#1982): one card per repo in `merge_alerts`, the same card
 while it stands, Open Scorecard, gone once crowd stops listing it.
+AWS sign-ins (crow#2014): one card per `aws_waits` entry with the sessions and
+steps that wait, Sign in on this Mac only in a local browser, the link and code
+only on the page that started the sign-in, Cancel, a failed or refused start,
+another account, and a profile that isn't added.
 `index.html` and `StaticAssets.swift` both load the script.
+
+## `settings-aws.test.js` — AWS profiles in Settings (crow#2014)
+
+Settings → Integrations → AWS with `rpc` stubbed: the empty state, adding a
+profile with its account number, a refused one keeping what was typed, removing
+one behind a confirm, names drawn as text, and a remote browser that only reads.
 
 ## `version-banner.test.js` — version-update banner (#942)
 

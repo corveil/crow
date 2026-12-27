@@ -143,6 +143,16 @@ enum RPCLanePolicy {
         "claude-auth-logout": .on("account"),
         "claude-auth-login-code": .on("flow_id"),
         "claude-auth-login-cancel": .on("flow_id"),
+        // Noticing an AWS sign-in (crow#2014). A session's waits run in the
+        // order sent; a check only asks, and joins an ask on its way. The
+        // operator's profile and sign-in writes are ordered on the profile.
+        "aws-check": .concurrent,
+        "aws-wait": .on("session_id"),
+        "aws-wait-cancel": .on("session_id"),
+        "aws-profile-set": .on("name"),
+        "aws-profile-remove": .on("name"),
+        "aws-login-start": .on("profile"),
+        "aws-login-cancel": .on("flow_id"),
         // These two carry only a `terminal_id`.
         "launch-agent": .on("terminal_id"),
         "retry-readiness": .on("terminal_id"),
