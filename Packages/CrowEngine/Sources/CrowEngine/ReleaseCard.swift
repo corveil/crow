@@ -205,7 +205,7 @@ struct ReleaseCard: Equatable {
             if record.isRerunning(at: now) { return step(.now, "running again") }
             if record.openRollback != nil { return step(.now, "being rolled back") }
             if stage == .rolledBack { return step(.held, "rolled back", at: record.rollbackAction?.finishedAt) }
-            if stage == .halfRolledBack { return step(.problem, "roll-back failed", at: record.rollbackAction?.finishedAt) }
+            if stage == .halfRolledBack { return step(.problem, record.lastRollback == .failed ? "roll-back failed" : "roll-back not reported", at: record.rollbackAction?.finishedAt) }
             switch state {
             case .planned, .taggedElsewhere: return step(.later, "not yet")
             case .tagged: return step(.now, "waiting for it to start")
@@ -310,6 +310,10 @@ struct ReleaseCard: Equatable {
             }
         }
 
+        private var rollbackTrouble: String {
+            record.lastRollback == .failed ? "The roll-back failed" : "The roll-back wasn't reported"
+        }
+
         private var closed: String {
             let left = record.leftObjects.count
             return "Closed without testing" + (left > 0 ? ". \(count(left, "test object")) to clean up" : "")
@@ -317,7 +321,7 @@ struct ReleaseCard: Equatable {
 
         /// How it went, whatever was chosen since.
         private var outcome: String {
-            if stage == .halfRolledBack { return "The roll-back failed" }
+            if stage == .halfRolledBack { return rollbackTrouble }
             switch state {
             case .planned, .taggedElsewhere, .tagged: return "Tagged. Nothing has started yet"
             case .running: return publishes ? "Publishing" : "Deploying"
@@ -361,7 +365,7 @@ struct ReleaseCard: Equatable {
             }
             // Some of its commands may have run.
             if record.isHalfRolledBack {
-                return "Not known. The roll-back failed" + (record.rollbackAction?.detail.map { ": \($0)" } ?? "")
+                return "Not known. \(rollbackTrouble)" + (record.rollbackAction?.detail.map { ": \($0)" } ?? "")
             }
             switch state {
             case .planned, .taggedElsewhere: return nil

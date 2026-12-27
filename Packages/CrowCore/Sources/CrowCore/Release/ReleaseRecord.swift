@@ -417,11 +417,16 @@ public struct ReleaseAction: Codable, Equatable, Sendable {
         case partway
         case tooLate = "too_late"
         case notDone = "not_done"
+        /// Another run took its place before Crow saw how it ended.
+        case lost
     }
 
     /// What the session said of the roll-back it ran (crow#2019).
     public enum RollbackOutcome: String, Sendable, CaseIterable {
         case done, failed
+        /// Its commands were changed or removed after the operator approved
+        /// them, before the session said how it went. Some may have run.
+        case unreported
     }
 
     public static let tag = "tag"

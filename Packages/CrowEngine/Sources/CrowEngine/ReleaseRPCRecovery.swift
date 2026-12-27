@@ -105,13 +105,16 @@ extension ReleaseRPC {
     /// `release-rollback {release, commands | result | remove, note?}`: the
     /// commands that would roll it back, or how running them went.
     public func rollback(_ params: [String: JSONValue]) async throws -> [String: JSONValue] {
-        let reply = try writeRollback(params)
+        var ended = false
+        let reply = try writeRollback(params, ended: &ended)
         // Someone may run it again on GitHub, so Crow goes on looking.
-        if case .string? = params["result"] { await watcher?.planned(try refusing { try release(params) }) }
+        if ended { await watcher?.planned(try refusing { try release(params) }) }
         return reply
     }
 
-    private func writeRollback(_ params: [String: JSONValue]) throws -> [String: JSONValue] {
+    /// - Parameter ended: set when a roll-back was reported, or an approved one
+    ///   given up.
+    private func writeRollback(_ params: [String: JSONValue], ended: inout Bool) throws -> [String: JSONValue] {
         let commands = try refusing {
             try requireOn()
             return try texts(params, "commands")
@@ -124,9 +127,22 @@ extension ReleaseRPC {
                 throw ReleaseError("pass the commands, their result, or remove, and one of them alone")
             }
             let time = now()
-            func endUnused(_ why: String) {
+            /// Ends the approval of commands that aren't the ones to run any
+            /// more. They may have been running, and nobody said how far they
+            /// got: that stays in the record, and holds the lane.
+            func giveUp(_ rollback: ReleaseRollback?, _ why: String) {
                 guard let open = record.openRollback else { return }
+                ended = true
                 record.endApprovals(why, by: nil, at: time) { $0.id == open.id }
+                var action = ReleaseAction(
+                    id: "a\(record.actions.count + 1)", kind: ReleaseAction.rollback, approval: open.id, startedAt: open.at)
+                action.finishedAt = time
+                action.outcome = ReleaseAction.RollbackOutcome.unreported.rawValue
+                action.detail = "\(why) after they were approved, and some may have run"
+                action.run = rollback?.run ?? record.run?.id
+                action.attempt = rollback?.attempt ?? record.run?.attempt ?? 1
+                record.actions.append(action)
+                record.noteRollbackDuringDeploy(at: time)
                 record.tell("The approval \(open.id) to roll back \(record.id) has ended. \(why). Run nothing until the operator approves again.", at: time)
             }
 
@@ -152,12 +168,14 @@ extension ReleaseRPC {
                 // To run anything again, its commands are written again.
                 record.rollback = nil
                 record.noteRollbackDuringDeploy(at: time)
+                ended = true
                 return
             }
             if remove {
                 guard record.rollback != nil else { throw ReleaseError("\(record.id) has no roll-back") }
+                let old = record.rollback
                 record.rollback = nil
-                endUnused("Its commands were removed")
+                giveUp(old, "Its commands were removed")
                 return
             }
             for command in commands { try Self.requirePlain(command) }
@@ -165,8 +183,9 @@ extension ReleaseRPC {
                 if let note { record.rollback?.note = note }
                 return
             }
+            let old = record.rollback
             record.rollback = ReleaseRollback(commands: commands, note: note, at: time, session: try uuid(params, "from_session"))
-            endUnused("Its commands changed")
+            giveUp(old, "Its commands changed")
         }
     }
 

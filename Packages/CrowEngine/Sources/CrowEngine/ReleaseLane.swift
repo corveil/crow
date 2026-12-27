@@ -124,7 +124,8 @@ extension ReleaseRecord {
             return overtaken || isClosed || choice(at: now) == .nextVersion ? nil : "it failed, and you haven't chosen how to go on"
         case .halfRolledBack:
             return overtaken || isClosed || choice(at: now) == .nextVersion
-                ? nil : "rolling it back failed, and you haven't chosen how to go on"
+                ? nil : (lastRollback == .failed ? "rolling it back failed" : "how far its roll-back got isn't known")
+                    + ", and you haven't chosen how to go on"
         case .unclear:
             return overtaken || isClosed ? nil : "Crow can't tell yet how it went. Wait, or close it"
         }

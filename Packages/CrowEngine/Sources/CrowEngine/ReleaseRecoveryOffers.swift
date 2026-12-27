@@ -120,12 +120,14 @@ extension ReleaseApprovals {
             case .partway: "It stopped, and how far it got isn't known"
             case .tooLate: "It was too late"
             case .notDone: "It wasn't cancelled"
+            case .lost: "What came of it isn't known"
             case nil: "GitHub is being asked"
             }
         default:
             switch action.outcome.flatMap(ReleaseAction.RollbackOutcome.init) {
             case .done: "The session ran it, and says it is rolled back"
             case .failed: "The session ran it, and says it failed"
+            case .unreported: "How far it got isn't known"
             case nil: "How it went isn't known"
             }
         }

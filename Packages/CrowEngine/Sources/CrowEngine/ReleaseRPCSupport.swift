@@ -747,7 +747,7 @@ public struct ReleaseRPC: Sendable {
             do {
                 guard let other = try store.record(try ReleaseID(id)) else { return (id, "there is no release \(id) any more") }
                 if other.lastRollback == .done { return (id, "\(id) was rolled back") }
-                if other.isHalfRolledBack { return (id, "the roll-back of \(id) failed, so whether it is live isn't known") }
+                if other.isHalfRolledBack { return (id, "the roll-back of \(id) \(other.lastRollback == .failed ? "failed" : "wasn't reported"), so whether it is live isn't known") }
                 return other.live == nil ? (id, "\(id) isn't live yet") : nil
             } catch {
                 // Not known to be live, so it still blocks.

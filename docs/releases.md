@@ -205,7 +205,7 @@ The card says what is live and what you can do. Crow does none of it by itself.
 | The publishing failed, in a repo with no deploy | **Run again**, **Fix it in the next version** |
 | It is live, with a failed check | **Look into it**, **Go on to Test** |
 | Crow can't tell yet | **Keep waiting**, **Open the run** |
-| A roll-back of a release that was out failed, so what production runs isn't known | **Fix it in the next version**, **Roll back**, **It is still live. Go on** |
+| A roll-back of a release that was out failed, or its approved commands changed before a result, so what production runs isn't known | **Fix it in the next version**, **Roll back**, **It is still live. Go on** |
 
 **Run again** and **Roll back** need your approval, each works once, and each is locked while [another release goes first](#one-release-at-a-time). The others are choices: they change nothing in production, and the session is told. **Keep waiting** counts for an hour. Then the card asks again.
 
@@ -221,7 +221,7 @@ The card says what is live and what you can do. Crow does none of it by itself.
    ```
 2. The card shows exactly those commands, and you approve them. The agent runs them, in that order, once, and says how it went with `--result done` or `--result failed`. Crow runs none of them and can't check it: *Rolled back* is the session's word.
 
-When the commands change after you approved them, the approval ends and the session is told to run nothing. To run anything again, it writes the commands again, and you approve again. While an approved roll-back isn't reported, no other release of the repo or its lane can be tagged. If the session is gone, report it yourself with the same command.
+When the commands change or are removed after you approved them, the approval ends and the session is told to run nothing. Some may have run by then, so the card says that production isn't known, and the release holds its lane until you say how to go on or a new roll-back is done. To run anything again, it writes the commands again, and you approve again. While an approved roll-back isn't reported, no other release of the repo or its lane can be tagged. If the session is gone, report it yourself with the same command.
 
 A release that is live can be rolled back too: the session writes the commands, and the card offers them.
 
@@ -249,7 +249,7 @@ After the deploy, **Close without testing** ends a release that still has open t
 
 - is being tagged, deployed, run again or rolled back;
 - failed, until you choose **Fix it in the next version**, or it is rolled back;
-- was out and its roll-back failed, until you say how to go on or close it;
+- was out and its roll-back failed or was never reported, until you say how to go on or close it;
 - had its tag pushed by Crow and lost it on GitHub, until you stop it;
 - was tagged or started again by Crow, and GitHub can't be read since;
 - went in a way Crow can't tell, until you close it, or a later version of it is tagged.

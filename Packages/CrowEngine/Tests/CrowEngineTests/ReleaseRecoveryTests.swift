@@ -517,6 +517,22 @@ struct ReleaseRecoveryCancelTests {
         #expect(scene.waits == "Publishing was cancelled partway. Decide how to go on")
     }
 
+    /// The tag was pushed again after the cancel: its run is another one.
+    @Test func aCancelEndsWhenAnotherRunTakesItsPlace() async throws {
+        let scene = try await running()
+        scene.github.onPost = { _ in }
+        try await scene.approve("cancel_run")
+        await scene.runner.idle()
+        await scene.look(minutes: 1)
+        #expect(scene.headline == "Cancelling the run")
+        var other = scene.github.deployRun(waiting, done: false)
+        other.id = 701
+        scene.github.runs = [other]
+        await scene.look(minutes: 1)
+        #expect(scene.headline == "Deploying" && scene.offers == ["cancel_run"])
+        #expect(scene.report == "Cancel the run: what came of it isn't known. Another run of the tag started since")
+    }
+
     @Test func aPublishThatWasOutBeforeTheCancelWasTooLate() async throws {
         let scene = try await Scene({ github in
             [Fixture.Run(id: 700, status: "in_progress", started: github.now, jobs: [Fixture.Job(name: "Publish", status: "in_progress")])]
@@ -681,6 +697,67 @@ struct ReleaseRecoveryRollbackTests {
         await scene.look(minutes: 5)
         scene.restart()
         isOpen()
+    }
+
+    /// The approved commands may have been running when they were changed, and
+    /// nobody said how far they got.
+    @Test(arguments: [true, false])
+    func approvedCommandsThatChangeOrGoStillHoldTheLane(_ areRemoved: Bool) async throws {
+        let scene = try await live()
+        try await scene.rollback(["commands": .array(["./one", "./two"])])
+        try await scene.approve("rollback")
+        #expect(scene.laneLocks() == ["Waits for acme/api@v0.6.0: it is being rolled back"])
+        scene.github.wait(minutes: 1)
+        try await scene.rollback(areRemoved ? ["remove": true] : ["commands": .array(["./one --fixed", "./two"])])
+        func isOpen() {
+            #expect(scene.headline == "The roll-back wasn't reported" && !scene.finished)
+            #expect(scene.production?.hasPrefix("Not known. The roll-back wasn't reported") == true)
+            #expect(scene.waits?.contains("Decide how to go on") == true)
+            #expect(scene.laneLocks() == [
+                "Waits for acme/api@v0.6.0: how far its roll-back got isn't known, and you haven't chosen how to go on"])
+            #expect(scene.waitsForIt() == ["the roll-back of acme/api@v0.6.0 wasn't reported, so whether it is live isn't known"])
+            #expect(scene.report?.contains("some may have run") == true)
+        }
+        isOpen()
+        await scene.look(minutes: 5)
+        scene.restart()
+        isOpen()
+
+        if areRemoved {
+            #expect(scene.choices == ["next_version", "rollback", "test"])
+            try await scene.choose("test")
+            #expect(scene.headline == "Live" && scene.laneLocks().isEmpty)
+        } else {
+            // The new commands need their own approval, and their result counts.
+            #expect(scene.shown["rollback"]?.objectValue?["approval"] == .null && scene.offer("rollback")?["id"] == "rollback-2")
+            try await scene.approve("rollback")
+            #expect(scene.laneLocks() == ["Waits for acme/api@v0.6.0: it is being rolled back"])
+            scene.github.wait(minutes: 1)
+            try await scene.rollback(["result": "done"])
+            #expect(scene.headline == "Rolled back" && scene.laneLocks().isEmpty)
+        }
+    }
+
+    /// Commands nobody approved ran nowhere.
+    @Test func commandsThatWereNeverApprovedChangeFreely() async throws {
+        let scene = try await live()
+        try await scene.rollback(["commands": commands])
+        try await scene.rollback(["commands": .array(["./other"])])
+        try await scene.rollback(["remove": true])
+        #expect(scene.headline == "Live" && scene.laneLocks().isEmpty && scene.github.record.actions.isEmpty)
+    }
+
+    /// Choosing the next version before the roll-back doesn't answer for it.
+    @Test func approvedCommandsThatChangeAskAgainAfterAFailedDeploy() async throws {
+        let scene = try await deployFailed()
+        try await scene.choose("next_version")
+        #expect(scene.laneLocks().isEmpty)
+        scene.github.wait(minutes: 1)
+        try await scene.rollback(["commands": commands])
+        try await scene.approve("rollback")
+        try await scene.rollback(["remove": true])
+        #expect(scene.laneLocks().count == 1 && scene.waits?.contains("Decide how to go on") == true)
+        #expect(scene.production?.hasPrefix("Not known") == true)
     }
 
     @Test(arguments: ["next_version", "rollback", "test", "close"])

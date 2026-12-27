@@ -24,7 +24,8 @@ enum ReleaseStage: Equatable {
     case out
     /// Its roll-back is done.
     case rolledBack
-    /// Its roll-back failed, so what production runs isn't known.
+    /// Its roll-back failed or was never reported, so what production runs
+    /// isn't known.
     case halfRolledBack
 }
 
@@ -117,10 +118,10 @@ extension ReleaseRecord {
         rollbackAction?.outcome.flatMap(ReleaseAction.RollbackOutcome.init)
     }
 
-    /// The last roll-back failed, and the operator hasn't said since that this
-    /// version is still live.
+    /// The last roll-back failed or was never reported, and the operator hasn't
+    /// said since that this version is still live.
     var isHalfRolledBack: Bool {
-        guard lastRollback == .failed, let ended = rollbackAction?.finishedAt else { return false }
+        guard lastRollback == .failed || lastRollback == .unreported, let ended = rollbackAction?.finishedAt else { return false }
         return choices?.contains { $0.kind == .test && $0.at >= ended } != true
     }
 
@@ -256,9 +257,11 @@ extension ReleaseRecord {
     ///   the run began to change what users get.
     mutating func settleCancel(publishes: Bool, at now: Date) {
         guard let open = openCancel, let index = actions.firstIndex(where: { $0.id == open.id }), let run, let watch,
-              run.id == open.run else { return }
+              run.id == open.run || open.outcome != nil else { return }
         let outcome: ReleaseAction.CancelOutcome, detail: String
-        if (run.attempt ?? 1) > (open.attempt ?? 1) {
+        if run.id != open.run {
+            (outcome, detail) = (.lost, "Another run of the tag started since")
+        } else if (run.attempt ?? 1) > (open.attempt ?? 1) {
             (outcome, detail) = (.notDone, "The run was started again meanwhile")
         } else if run.status != "completed" {
             return

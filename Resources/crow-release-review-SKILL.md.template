@@ -152,7 +152,7 @@ crow flag list | jq -r '.flags[] | select(.key == "release.approvals") | .enable
      crow release rollback --release {V} --note "{what they do, and to which version}" --command "…" --command "…"
      ```
 
-     End the turn. Once `crow release show --release {V} | jq .release.rollback.approval` isn't `null`, run exactly those commands, in that order, once. If one fails, stop. Then check what is live, and report with `crow release rollback --release {V} --result done` or `--result failed`, with `--note`. Any other command needs to be written down and approved first. After a `failed`, the operator chooses again on the card.
+     End the turn. Once `crow release show --release {V} | jq .release.rollback.approval` isn't `null`, run exactly those commands, in that order, once. If one fails, stop. Then check what is live, and report with `crow release rollback --release {V} --result done` or `--result failed`, with `--note`. Report before you change or remove the commands. Any other command needs to be written down and approved first. After a `failed`, the operator chooses again on the card.
 
 **The reviewed commit changed:** `crow release plan --release {V} --commit {sha} --move`. Every approval but the recipe's has ended, and each check has to be done and noted again. A check you find you need later: `crow release add-read --release {V} --check "…"`, then wait for its approval.
 
