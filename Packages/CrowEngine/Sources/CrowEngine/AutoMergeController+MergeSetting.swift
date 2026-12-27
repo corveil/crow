@@ -14,9 +14,12 @@ import CrowProvider
 // sees the same, while the setting says otherwise, has a label to write.
 
 extension AutoMergeController {
-    /// Failed label writes, or failed attempts to turn off GitHub auto-merge,
-    /// before crowd stops retrying a PR until its setting changes.
+    /// Failures in a row to bring a PR into line with its setting before crowd
+    /// says so on the session and slows down to one try every
+    /// ``labelWriteRetryInterval``. It never stops trying, so an outage or a
+    /// rate limit passes by itself.
     nonisolated static let maxLabelWriteFailures = 3
+    nonisolated static let labelWriteRetryInterval: TimeInterval = 600
 
     /// How long after crowd wrote a label a poll that disagrees is read as one
     /// that started before the write, or as GitHub lagging behind it. A person
@@ -73,13 +76,32 @@ extension AutoMergeController {
     }
 
     func applyMergeSetting(sessionID: UUID, byURL: [String: ViewerPR]) {
+        guard let work = mergeSettingWork(sessionID: sessionID, byURL: byURL) else { return }
+        owner.mergeIO.spawn { [weak self, weak tracker = owner] in
+            guard let self, let tracker else { return }
+            // `owner` is unowned, and this can outlast the caller.
+            defer { withExtendedLifetime(tracker) {} }
+            await work(self)
+        }
+    }
+
+    /// Store what this look at the PR says its setting is, and return what
+    /// GitHub has to be told, or nil when nothing is due: the PR is in line,
+    /// or crowd failed lately and `now` isn't set (a retry sets it).
+    func mergeSettingWork(
+        sessionID: UUID, byURL: [String: ViewerPR], now: Bool = false
+    ) -> (@MainActor (AutoMergeController) async -> Void)? {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }),
               let link = appState.links(for: sessionID).first(where: { $0.linkType == .pr }),
-              let pr = byURL[link.url], pr.state == "OPEN",
-              // Only a host whose labels crowd can both write and take off
-              // (GitHub): elsewhere the setting has no label to mirror.
-              let backend = codeBackend(for: session), Self.canMirrorLabel(backend),
-              !labelWriting.contains(sessionID) else { return }
+              let pr = byURL[link.url] else { return nil }
+        guard pr.state == "OPEN" else {
+            settingInLine(sessionID: sessionID, prURL: link.url)
+            return nil
+        }
+        // Only a host whose labels crowd can both write and take off (GitHub):
+        // elsewhere the setting has no label to mirror.
+        guard let backend = codeBackend(for: session), Self.canMirrorLabel(backend),
+              !labelWriting.contains(sessionID) else { return nil }
         let settling = labelWrittenAt[link.url].map {
             owner.mergeIO.now().timeIntervalSince($0) < Self.labelWriteSettleTime
         } ?? false
@@ -95,36 +117,96 @@ extension AutoMergeController {
         owner.storeMergeSetting(sessionID: sessionID, sync.setting)
 
         let armed = sync.setting.mode != .ship && session.autoMergeEnabledAt != nil
-        guard sync.write != nil || armed,
-              (labelWriteFailures[link.url] ?? 0) < Self.maxLabelWriteFailures else { return }
+        // A PR on Hold with `ci:full`: a reviewer on another Crow, which can't
+        // see this setting, added it on approving. Off again, so no later push
+        // runs the suite.
+        let suite = sync.setting.mode == .hold && pr.labels.contains {
+            $0.name.caseInsensitiveCompare(CIGateConvention.fullSuiteLabel) == .orderedSame
+        }
+        guard sync.write != nil || armed || suite else {
+            settingInLine(sessionID: sessionID, prURL: link.url)
+            return nil
+        }
+        guard now || labelWriteFailures[link.url]?.waits(at: owner.mergeIO.now()) != true else { return nil }
         let url = link.url
-        owner.mergeIO.spawn { [weak self, weak tracker = owner] in
-            guard let self, let tracker else { return }
-            // `owner` is unowned, and this can outlast the caller.
-            defer { withExtendedLifetime(tracker) {} }
+        return { controller in
             var failures: [String] = []
             if let present = sync.write {
                 do {
-                    try await self.writeMergeLabel(sessionID: sessionID, prURL: url, present: present, backend: backend)
+                    try await controller.writeMergeLabel(
+                        sessionID: sessionID, prURL: url, present: present, backend: backend)
                 } catch {
-                    failures.append(error.localizedDescription)
+                    failures.append("couldn't \(present ? "add crow:merge to" : "take crow:merge off") it: "
+                        + String(error.localizedDescription.prefix(200)))
                 }
             }
-            if armed, let failure = await self.turnOffGitHubAutoMerge(sessionID: sessionID, prURL: url) {
+            if suite {
+                do {
+                    try await backend.removeLabel(prURL: url, name: CIGateConvention.fullSuiteLabel)
+                    CrowLog.automation("merge-setting: took ci:full off \(url), which is on Hold")
+                } catch {
+                    failures.append("couldn't take ci:full off it, so a push may still start its full suite: "
+                        + String(error.localizedDescription.prefix(200)))
+                }
+            }
+            if armed, let failure = await controller.turnOffGitHubAutoMerge(sessionID: sessionID, prURL: url) {
                 failures.append(failure)
             }
             guard let failure = failures.first else {
-                self.labelWriteFailures[url] = nil
+                controller.settingInLine(sessionID: sessionID, prURL: url)
                 return
             }
-            let count = (self.labelWriteFailures[url] ?? 0) + 1
-            self.labelWriteFailures[url] = count
+            let count = (controller.labelWriteFailures[url]?.count ?? 0) + 1
+            controller.labelWriteFailures[url] = LabelWriteFailure(
+                count: count, last: controller.owner.mergeIO.now(), message: failure)
             CrowLog.automation(
                 "merge-setting: #\(pr.number) couldn't be brought in line with \(sync.setting.mode.displayName) "
-                + "(attempt \(count)/\(Self.maxLabelWriteFailures)"
-                + (count >= Self.maxLabelWriteFailures ? ", giving up until its setting changes" : "") + "): "
-                + String(failure.prefix(200)))
+                + "(failure \(count)"
+                + (count >= Self.maxLabelWriteFailures
+                    ? ", next try in \(Int(Self.labelWriteRetryInterval / 60)) minutes" : "") + "): "
+                + failure)
+            if let session = controller.appState.sessions.first(where: { $0.id == sessionID }) {
+                controller.publishSettingNotApplied(session: session, prURL: url)
+            }
         }
+    }
+
+    /// Failures in a row to bring one PR into line with its setting.
+    struct LabelWriteFailure: Equatable {
+        var count: Int
+        var last: Date
+        /// What failed, for the session's row.
+        var message: String
+
+        /// Whether the next try has to wait.
+        func waits(at now: Date) -> Bool {
+            count >= maxLabelWriteFailures && now.timeIntervalSince(last) < labelWriteRetryInterval
+        }
+    }
+
+    /// The PR agrees with its setting: forget its failures, and what they put
+    /// on the session's row.
+    private func settingInLine(sessionID: UUID, prURL: String) {
+        labelWriteFailures[prURL] = nil
+        if appState.autoMergeState[sessionID]?.reason == AutoMergeSkipReason.settingNotApplied.rawValue {
+            appState.autoMergeState[sessionID] = nil
+        }
+    }
+
+    /// Say on the session's row that its setting isn't in force on the PR, once
+    /// crowd has failed ``maxLabelWriteFailures`` times in a row. False, with
+    /// nothing published, before that.
+    @discardableResult
+    func publishSettingNotApplied(session: Session, prURL: String) -> Bool {
+        guard let failure = labelWriteFailures[prURL], failure.count >= Self.maxLabelWriteFailures,
+              let mode = owner.autonomy(for: session)?.mode else { return false }
+        appState.autoMergeState[session.id] = AutoMergeState(
+            phase: .stalled, reason: AutoMergeSkipReason.settingNotApplied.rawValue,
+            message: "This PR is set to \(mode.displayName), but that isn't in force on GitHub yet: Crow "
+                + failure.message + ". Crow tries again every \(Int(Self.labelWriteRetryInterval / 60)) minutes. "
+                + "To try now, run `crow retry-auto-merge --session \(session.id.uuidString)`.",
+            permanent: false)
+        return true
     }
 
     nonisolated static func canMirrorLabel(_ backend: CodeBackend) -> Bool {

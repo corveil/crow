@@ -224,7 +224,8 @@ public enum MergeGateReason: String, Sendable, Equatable, CaseIterable {
         case .mergeabilityUnknown: return "GitHub hasn't worked out whether it can merge yet"
         case .checksNotPassing:
             return f.checksState.isEmpty
-                ? "no check has reported on it"
+                ? "no check has reported on it, and Crow merges only a PR whose checks passed. If its repo has no "
+                    + "CI, merge it on GitHub"
                 : "its checks aren't all passing (\(f.checksState.lowercased()))"
         case .behind: return "it is behind its base branch (Crow updates the branch before it merges)"
         case .notClean:

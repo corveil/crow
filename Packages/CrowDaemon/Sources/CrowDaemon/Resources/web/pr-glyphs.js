@@ -71,7 +71,12 @@ const PR_AUTOMERGE_GLYPH = {
 // `enabled` is the persisted `session.auto_merge` bool, which is ALL an older
 // daemon sends — so it stays the fallback rather than the primary source.
 function prAutoMergeGlyph(am, enabled) {
-  const base = am && am.phase && PR_AUTOMERGE_GLYPH[am.phase];
+  let base = am && am.phase && PR_AUTOMERGE_GLYPH[am.phase];
+  // Crow couldn't put the PR's merge setting in force on GitHub (crow#1977).
+  // On Hold that isn't a merge waiting, so it gets its own words.
+  if (base && am.reason === 'setting-not-applied') {
+    base = Object.assign({}, base, { label: 'Setting not applied', a11yLabel: 'Merge setting not applied on GitHub' });
+  }
   if (base) return am.message ? Object.assign({}, base, { detail: am.message }) : base;
   return enabled ? PR_AUTOMERGE_GLYPH.enabled : null;
 }

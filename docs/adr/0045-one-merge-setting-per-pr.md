@@ -25,6 +25,8 @@ Each PR a session owns has one stored setting: **Ship** (Crow merges it when the
 - An approved PR on Ask me shows as needing you, instead of waiting unseen.
 - Merges happen on Crow's poll, not the moment GitHub sees the last check. In the merge-pipeline simulator the median wait grew by 0.3 to 4.3 minutes. Nothing merges while `crowd` is down.
 - A labeled PR in a repo that requires no review now waits for an approval of its head, unless the repo is on a merge-without-review list.
+- Ship doesn't work in a repo with no CI: the gate needs a passing check. `gh pr merge --auto` merged there. The PR's chip says to merge it on GitHub.
+- Hold is known only to the Crow that owns the session. A reviewer on another one may still add `ci:full`, which starts one suite before the owner takes the label off.
 - crowd can't tell which person, or which agent, used the GitHub account that changed a label. An agent that adds `crow:merge` with `gh` reads as the operator choosing Ship. The merge gate, which still needs an approval, is what stands behind that.
 - After an older build has run on the store, Ask me can come back as Hold. That is the safe side.
 

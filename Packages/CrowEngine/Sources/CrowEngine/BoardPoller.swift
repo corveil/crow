@@ -767,6 +767,53 @@ final class BoardPoller {
         )
     }
 
+    /// Copy `pr` with everything the merge gate reads taken from `snapshot`,
+    /// a fresh read of that one PR with its reviews (crow#1977). Its labels
+    /// stay `pr`'s.
+    nonisolated static func withSnapshot(_ pr: ViewerPR, _ snapshot: PRMergeSnapshot) -> ViewerPR {
+        PRRecord(
+            number: pr.number,
+            url: pr.url,
+            state: snapshot.state,
+            mergeable: snapshot.mergeable,
+            mergeStateStatus: snapshot.mergeStateStatus,
+            reviewDecision: snapshot.reviewDecision,
+            isDraft: snapshot.isDraft,
+            headRefName: pr.headRefName,
+            headRefOid: snapshot.headRefOid,
+            baseRefName: pr.baseRefName,
+            repoNameWithOwner: pr.repoNameWithOwner,
+            labels: pr.labels,
+            linkedIssueReferences: pr.linkedIssueReferences,
+            checksState: snapshot.checksState,
+            failedCheckNames: pr.failedCheckNames,
+            latestReviewStates: snapshot.latestReviewStates,
+            approvedCommitOids: snapshot.approvedCommitOids,
+            approvedReviewerLogins: pr.approvedReviewerLogins,
+            lastChangesRequestedAt: pr.lastChangesRequestedAt,
+            lastSubstantiveCommitAt: pr.lastSubstantiveCommitAt,
+            changesRequestedReviewerLogins: snapshot.changesRequestedReviewerLogins,
+            pendingReviewerLogins: snapshot.pendingReviewerLogins,
+            hasPendingReviewRequest: snapshot.hasPendingReviewRequest,
+            reviewsFetched: snapshot.reviewsFetched,
+            viewerLastReviewedAt: pr.viewerLastReviewedAt,
+            updatedAt: pr.updatedAt,
+            mergeCommitOid: pr.mergeCommitOid,
+            repoAutoMergeAllowed: pr.repoAutoMergeAllowed,
+            ciGatePresent: pr.ciGatePresent,
+            anyCheckPending: pr.anyCheckPending,
+            hasNonGateTerminalNonSuccess: pr.hasNonGateTerminalNonSuccess,
+            ciGatePassed: pr.ciGatePassed,
+            reviewingBy: pr.reviewingBy,
+            reviewingStatus: pr.reviewingStatus,
+            isCrossRepository: pr.isCrossRepository,
+            headRepoNameWithOwner: pr.headRepoNameWithOwner,
+            headRepoURL: pr.headRepoURL,
+            selfReviewState: snapshot.selfReviewState,
+            selfReviewAt: pr.selfReviewAt
+        )
+    }
+
     /// Parse a GitLab MR URL into (host, slug, number). Robust to nested
     /// groups (slug is everything between the host and `/-/merge_requests/`).
     /// Returns nil for non-GitLab-MR URLs. Kept here (not in CrowProvider)

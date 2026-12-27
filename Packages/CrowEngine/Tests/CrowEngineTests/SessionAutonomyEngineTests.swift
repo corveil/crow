@@ -31,7 +31,7 @@ struct SessionAutonomyEngineTests {
         private let latestReviewStates: [String]
         /// A call whose args contain one of these fails, as gh would, with
         /// `failureOutput`.
-        private let failing: Set<String>
+        private var _failing: Set<String>
         private let failureOutput: String
         /// The session whose `Crow-Session` trailer the PR's commit carries,
         /// so a merge attempt gets past the authorship check.
@@ -47,13 +47,19 @@ struct SessionAutonomyEngineTests {
             _labels = labels
             self.checksState = checksState
             self.latestReviewStates = latestReviewStates
-            self.failing = failing
+            _failing = failing
             self.failureOutput = failureOutput
         }
 
         var crowSession: UUID? {
             get { lock.withLock { _crowSession } }
             set { lock.withLock { _crowSession = newValue } }
+        }
+
+        /// Changeable, so an outage can end.
+        var failing: Set<String> {
+            get { lock.withLock { _failing } }
+            set { lock.withLock { _failing = newValue } }
         }
 
         var calls: [[String]] { lock.withLock { recorded } }
@@ -65,7 +71,8 @@ struct SessionAutonomyEngineTests {
 
         func run(args: [String], env: [String: String], cwd: String?) async throws -> String {
             lock.withLock { recorded.append(args) }
-            if args.contains(where: { failing.contains($0) }) {
+            let failing = self.failing
+            if args.contains(where: { arg in failing.contains { arg.contains($0) } }) {
                 throw ShellRunnerError.nonZeroExit(exitCode: 1, output: failureOutput)
             }
             if args == ["gh", "api", "/repos/acme/tools/pulls/42/commits"] {
@@ -158,18 +165,19 @@ struct SessionAutonomyEngineTests {
         isDraft: Bool = false, labeled: Bool = true, reviewDecision: String = "",
         checksState: String = "SUCCESS", repoAutoMergeAllowed: Bool? = true, latestReviewStates: [String] = [],
         head: String = "abc1234", approvedOn: String? = nil, pendingReviewers: [String] = [],
-        changesRequestedBy: [String] = []
+        changesRequestedBy: [String] = [], otherLabels: [String] = [], reviewsFetched: Bool = true
     ) -> PRRecord {
         let approved = reviewDecision == "APPROVED" || latestReviewStates.contains("APPROVED")
         return PRRecord(
             number: 42, url: prURL, state: "OPEN", mergeable: "MERGEABLE",
             mergeStateStatus: isDraft ? "DRAFT" : "CLEAN", reviewDecision: reviewDecision, isDraft: isDraft,
             headRefName: "feature/x", headRefOid: head, baseRefName: "main", repoNameWithOwner: "acme/tools",
-            labels: labeled ? [LabelInfo(name: "crow:merge", color: "0E8A16")] : [],
+            labels: (labeled ? [LabelInfo(name: "crow:merge", color: "0E8A16")] : [])
+                + otherLabels.map { LabelInfo(name: $0) },
             checksState: checksState, latestReviewStates: latestReviewStates,
             approvedCommitOids: approved ? [approvedOn ?? head] : [],
             changesRequestedReviewerLogins: changesRequestedBy, pendingReviewerLogins: pendingReviewers,
-            hasPendingReviewRequest: !pendingReviewers.isEmpty, reviewsFetched: true,
+            hasPendingReviewRequest: !pendingReviewers.isEmpty, reviewsFetched: reviewsFetched,
             repoAutoMergeAllowed: repoAutoMergeAllowed)
     }
 
@@ -413,6 +421,7 @@ struct SessionAutonomyEngineTests {
         #expect(h.shell.writes.count == writes, "nothing left to do")
     }
 
+    /// Then only every ten minutes: see `MergeSettingInForceTests`.
     @Test func aFailingLabelWriteIsRetriedUpToTheCap() async throws {
         let h = Self.harness(setting: .hold, shell: ScriptedGitHub(labels: ["crow:merge"], failing: ["--remove-label"]))
         let cap = AutoMergeController.maxLabelWriteFailures
@@ -420,7 +429,7 @@ struct SessionAutonomyEngineTests {
             h.tracker.autoMerge.applyAutoMerge(viewerPRs: [Self.pr(labeled: true)])
             try await Self.waitFor {
                 h.tracker.autoMerge.labelWriting.isEmpty
-                    && h.tracker.autoMerge.labelWriteFailures[Self.prURL] == min(attempt, cap)
+                    && h.tracker.autoMerge.labelWriteFailures[Self.prURL]?.count == min(attempt, cap)
             }
             #expect(h.calls(with: "--remove-label").count == min(attempt, cap))
         }
@@ -510,6 +519,10 @@ struct SessionAutonomyEngineTests {
                 key: "session.autonomy", summary: "retired", owner: "x", metric: "none", scope: .perSession,
                 issue: 1817),
             now: Date(), in: &config)
+        // A config that can't be read says nothing about who had a default
+        // mode, so the move waits for a start that can read it.
+        tracker.migrateMergeSettings(config: nil)
+        #expect(store.data.mergeSettingsMigratedAt == nil)
         tracker.migrateMergeSettings(config: config)
         let modes = { state.sessions.map { tracker.autonomy(for: $0)?.mode } }
         #expect(modes() == [.ship, .hold, .ask])

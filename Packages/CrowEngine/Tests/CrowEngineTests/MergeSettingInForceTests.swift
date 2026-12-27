@@ -1,0 +1,207 @@
+import Foundation
+import Testing
+import CrowCore
+import CrowProvider
+@testable import CrowEngine
+
+/// crow#1977: a PR's setting is in force on GitHub, or its session says it
+/// isn't, whatever fails on the way and however Crow found the PR.
+@Suite("The merge setting is in force, or says it isn't (crow#1977)")
+@MainActor
+struct MergeSettingInForceTests {
+    typealias Base = SessionAutonomyEngineTests
+    typealias GitHub = SessionAutonomyEngineTests.ScriptedGitHub
+
+    /// Poll until crowd has failed as often as it does before it slows down.
+    private func failToTheCap(_ h: Base.Harness, _ pr: PRRecord) async throws {
+        for attempt in 1...AutoMergeController.maxLabelWriteFailures {
+            h.tracker.autoMerge.applyAutoMerge(viewerPRs: [pr])
+            try await Base.waitFor { h.tracker.autoMerge.labelWriteFailures[Base.prURL]?.count == attempt }
+        }
+    }
+
+    // MARK: - A label that can't be written
+
+    @Test func aShipPRRecoversFromAnOutageByItself() async throws {
+        let h = Base.harness(setting: .ship, shell: GitHub(latestReviewStates: ["APPROVED"], failing: ["--add-label"]))
+        h.shell.crowSession = h.session.id
+        let start = Date()
+        h.tracker.mergeIO.now = { start }
+        let unlabeled = Base.pr(labeled: false, reviewDecision: "APPROVED")
+        try await failToTheCap(h, unlabeled)
+
+        // The session says so, and goes on saying so on the next polls.
+        for _ in 0..<2 {
+            let state = try #require(h.state.autoMergeState[h.session.id])
+            #expect(state.reason == "setting-not-applied")
+            #expect(state.phase == .stalled)
+            #expect(state.message.contains("set to Ship"))
+            #expect(state.message.contains("couldn't add crow:merge"))
+            #expect(state.message.contains("retry-auto-merge"))
+            h.tracker.autoMerge.applyAutoMerge(viewerPRs: [unlabeled])
+            await Base.settle()
+        }
+        #expect(h.calls(with: "--add-label").count == AutoMergeController.maxLabelWriteFailures)
+
+        // GitHub is back. The next slow try gets through, and the PR merges.
+        h.shell.failing = []
+        h.tracker.mergeIO.now = { start + AutoMergeController.labelWriteRetryInterval + 1 }
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [unlabeled])
+        try await Base.waitFor { h.shell.labels == ["crow:merge"] && h.tracker.autoMerge.labelWriteFailures.isEmpty }
+        #expect(h.state.autoMergeState[h.session.id] == nil)
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [Base.pr(reviewDecision: "APPROVED")])
+        try await Base.drain(h)
+        #expect(h.calls(with: "--match-head-commit").count == 1)
+    }
+
+    @Test func aRetryTriesTheLabelAtOnceAndMerges() async throws {
+        let h = Base.harness(setting: .ship, shell: GitHub(latestReviewStates: ["APPROVED"], failing: ["--add-label"]))
+        h.shell.crowSession = h.session.id
+        let unlabeled = Base.pr(labeled: false, reviewDecision: "APPROVED")
+        h.tracker.autoMerge.targetedPRFetch = { _ in .init(prs: [unlabeled], complete: true, events: []) }
+        try await failToTheCap(h, unlabeled)
+
+        let failed = try await h.tracker.retryAutoMerge(sessionID: h.session.id)
+        #expect(failed.warning?.contains("couldn't add crow:merge") == true)
+        #expect(failed.current?.reason == "setting-not-applied")
+        #expect(failed.cleared.isEmpty)
+
+        h.shell.failing = []
+        let result = try await h.tracker.retryAutoMerge(sessionID: h.session.id)
+        #expect(result.cleared == ["setting-not-applied"])
+        #expect(result.dispatch == "directMerge")
+        #expect(result.warning == nil)
+        try await Base.drain(h)
+        #expect(h.calls(with: "--match-head-commit").count == 1)
+    }
+
+    /// With the watcher on or off: GitHub merges an armed PR by itself.
+    @Test(arguments: [true, false])
+    func aHoldPRThatStaysArmedSaysSoAndIsDisarmedLater(watcherOn: Bool) async throws {
+        let h = Base.harness(setting: .hold, shell: GitHub(failing: ["--disable-auto"]), autoMergeEnabledAt: Date())
+        h.tracker.autoMergeWatcherEnabledProvider = { watcherOn }
+        let start = Date()
+        h.tracker.mergeIO.now = { start }
+        let pr = Base.pr(labeled: false)
+        try await failToTheCap(h, pr)
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [pr])
+        let state = try #require(h.state.autoMergeState[h.session.id])
+        #expect(state.message.contains("set to Hold"))
+        #expect(state.message.contains("GitHub may still merge it"))
+
+        h.shell.failing = []
+        h.tracker.mergeIO.now = { start + AutoMergeController.labelWriteRetryInterval + 1 }
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [pr])
+        try await Base.waitFor { h.state.sessions.first?.autoMergeEnabledAt == nil }
+        try await Base.waitFor { h.state.autoMergeState[h.session.id] == nil }
+    }
+
+    // MARK: - Hold and a reviewer on another Crow
+
+    /// The other Crow's `merge-gate` can't see this session's setting, so its
+    /// reviewer adds `ci:full`. This one takes it off again.
+    @Test func aHoldPRLosesTheSuiteLabelAnotherCrowAdded() async throws {
+        let h = Base.harness(setting: .hold, shell: GitHub(labels: ["ci:full"]))
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [Base.pr(labeled: false, otherLabels: ["ci:full"])])
+        try await Base.waitFor { h.shell.labels.isEmpty }
+        #expect(h.setting?.mode == .hold)
+    }
+
+    @Test func onlyHoldLosesTheSuiteLabel() async throws {
+        for setting in [SessionAutonomy.ship, .ask] {
+            let h = Base.harness(setting: setting, shell: GitHub(labels: ["ci:full"]))
+            h.tracker.autoMerge.applyAutoMerge(viewerPRs: [
+                Base.pr(labeled: setting == .ship, otherLabels: ["ci:full"]),
+            ])
+            await Base.settle()
+            #expect(h.shell.labels == ["ci:full"])
+            try await Base.drain(h)
+        }
+    }
+
+    // MARK: - A PR the poll read without its reviews
+
+    @Test(arguments: ["APPROVED", ""])
+    func aShipPRReadWithoutItsReviewsMerges(decision: String) async throws {
+        let h = Base.harness(setting: .ship, shell: GitHub(latestReviewStates: ["APPROVED"]))
+        h.shell.crowSession = h.session.id
+        let stale = Base.pr(reviewDecision: decision, reviewsFetched: false)
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [stale])
+        try await Base.waitFor { h.calls(with: "--match-head-commit").count == 1 }
+        try await Base.drain(h)
+        #expect(h.calls(with: "--match-head-commit").first?.contains("abc1234def5678") == true,
+                "the head its approval was read with")
+    }
+
+    @Test func theFullReadStillHoldsAnUnapprovedPR() async throws {
+        let h = Base.harness(setting: .ship)
+        let stale = Base.pr(reviewsFetched: false)
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [stale])
+        try await Base.waitFor { h.state.autoMergeState[h.session.id]?.reason == "merge-gate-hold" }
+        #expect(h.state.autoMergeState[h.session.id]?.message.contains("it isn't approved") == true)
+        #expect(!h.tracker.autoMergeInFlight.contains(Base.prURL), "the next poll looks again")
+        #expect(h.shell.writes.isEmpty)
+    }
+
+    @Test func aFailedFullReadSaysSoAndIsTriedAgain() async throws {
+        let h = Base.harness(
+            setting: .ship, shell: GitHub(latestReviewStates: ["APPROVED"], failing: ["squashMergeAllowed"]))
+        h.shell.crowSession = h.session.id
+        let stale = Base.pr(reviewDecision: "APPROVED", reviewsFetched: false)
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [stale])
+        try await Base.waitFor {
+            h.state.autoMergeState[h.session.id]?.message.contains("its reviews weren't read") == true
+        }
+        h.shell.failing = []
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [stale])
+        try await Base.waitFor { h.calls(with: "--match-head-commit").count == 1 }
+        try await Base.drain(h)
+    }
+
+    /// Nothing is read for a PR that can't merge whatever its reviews say.
+    @Test func aPRHeldByAnythingElseCostsNoRead() async {
+        for pr in [
+            Base.pr(checksState: "PENDING", reviewsFetched: false),
+            Base.pr(isDraft: true, reviewsFetched: false),
+            Base.pr(reviewDecision: "REVIEW_REQUIRED", reviewsFetched: false),
+        ] {
+            let h = Base.harness(setting: .ship)
+            h.tracker.autoMerge.applyAutoMerge(viewerPRs: [pr])
+            await Base.settle()
+            #expect(h.shell.calls.isEmpty)
+        }
+    }
+
+    @Test func choosingShipMergesAnApprovedPRAtOnce() async throws {
+        let h = Base.harness(setting: .ask, shell: GitHub(latestReviewStates: ["APPROVED"]))
+        h.shell.crowSession = h.session.id
+        let stale = Base.pr(labeled: false, reviewDecision: "APPROVED", reviewsFetched: false)
+        h.tracker.autoMerge.targetedPRFetch = { _ in .init(prs: [stale], complete: true, events: []) }
+        let warnings = try await h.tracker.setMergeSetting(sessionID: h.session.id, to: .ship)
+        #expect(warnings.isEmpty)
+        try await Base.waitFor { h.calls(with: "--match-head-commit").count == 1 }
+        try await Base.drain(h)
+    }
+
+    @Test func anAskMePRReadWithoutItsReviewsAsksOnceApproved() async throws {
+        let h = Base.harness(setting: .ask, shell: GitHub(latestReviewStates: ["APPROVED"]))
+        let stale = Base.pr(labeled: false, reviewsFetched: false)
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [stale])
+        try await Base.waitFor { h.state.mergeAsks[h.session.id] != nil }
+        let reads = h.shell.calls.count
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [stale])
+        await Base.settle()
+        #expect(h.state.mergeAsks[h.session.id] != nil, "it stays while the next read waits")
+        #expect(h.shell.calls.count == reads, "not on every poll")
+        #expect(h.shell.writes.isEmpty)
+    }
+
+    // MARK: - A repo with no CI
+
+    @Test func aPRWithNoChecksSaysHowToMergeIt() {
+        let h = Base.harness(setting: .ship)
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [Base.pr(reviewDecision: "APPROVED", checksState: "")])
+        let message = h.state.autoMergeState[h.session.id]?.message
+        #expect(message?.contains("no CI, merge it on GitHub") == true)
+    }
+}

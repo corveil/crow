@@ -159,9 +159,11 @@ final class AutoMergeController {
     /// ``labelWriteSettleTime`` has passed, a poll that disagrees isn't read as
     /// a person's change. In memory: a restart reads the label as it is.
     var labelWrittenAt: [String: Date] = [:]
-    /// Consecutive failures to bring a PR in line with its setting. Past
-    /// ``maxLabelWriteFailures`` crowd stops until the setting changes.
-    var labelWriteFailures: [String: Int] = [:]
+    /// PRs crowd couldn't bring into line with their setting, by URL.
+    var labelWriteFailures: [String: LabelWriteFailure] = [:]
+    /// When crowd last read the reviews of an Ask me PR its poll reads without
+    /// them, by URL (``readReviewsForAsk(session:pr:)``).
+    var askReviewsReadAt: [String: Date] = [:]
 
     /// How a targeted evaluation fetches its one PR. Tests replace it so a
     /// retry or `add-merge-label` pass can see a chosen PR without a provider.
@@ -255,9 +257,9 @@ final class AutoMergeController {
     /// verdict without standing up a fake provider backend, matching
     /// ``pendingMergeLabelSessions``.
     func publishWatcherOffVerdict(session: Session, byURL: [String: ViewerPR]) {
-        guard let prLink = appState.links(for: session.id).first(where: { $0.linkType == .pr }),
-              let pr = byURL[prLink.url],
-              Self.hasAutoMergeLabel(pr: pr) else {
+        let prLink = appState.links(for: session.id).first(where: { $0.linkType == .pr })
+        if let prLink, publishSettingNotApplied(session: session, prURL: prLink.url) { return }
+        guard let prLink, let pr = byURL[prLink.url], Self.hasAutoMergeLabel(pr: pr) else {
             appState.autoMergeState.removeValue(forKey: session.id)
             return
         }
@@ -295,7 +297,9 @@ final class AutoMergeController {
         let mode = session.mergeSetting == nil && byURL[prLink.url].map(Self.hasAutoMergeLabel) == true
             ? .ship : owner.autonomy(for: session)?.mode ?? .ask
         guard mode == .ship else {
-            appState.autoMergeState.removeValue(forKey: session.id)
+            if !publishSettingNotApplied(session: session, prURL: prLink.url) {
+                appState.autoMergeState.removeValue(forKey: session.id)
+            }
             let ref = byURL[prLink.url].map { "#\($0.number)" } ?? prLink.url
             return AutoMergeOutcome(skip: "\(ref):\(mode.rawValue)")
         }
@@ -336,7 +340,9 @@ final class AutoMergeController {
             return AutoMergeOutcome(skip: "\(prLink.url):\(AutoMergeSkipReason.notInViewerPRs.rawValue)")
         }
         if let reason = Self.autoMergeSkipReason(pr: pr, session: session) {
-            publishAutoMergeVerdict(reason, session: session, pr: pr)
+            if reason != .noMergeLabel || !publishSettingNotApplied(session: session, prURL: prLink.url) {
+                publishAutoMergeVerdict(reason, session: session, pr: pr)
+            }
             return AutoMergeOutcome(skip: "#\(pr.number):\(reason.rawValue)")
         }
 
@@ -372,13 +378,20 @@ final class AutoMergeController {
             pr.repoNameWithOwner, config: config, approval: .forMode(.ship, otherwise: .decision))
         let facts = MergeGateFacts(pr)
         let verdict = MergeGate.evaluate(facts, rules: rules, setting: .ship)
+        // Only its reviews are left to know, and this record came without them.
+        if Self.needsReviewRead(pr) {
+            readReviewsThenEvaluate(session: session, pr: pr, prURL: prLink.url)
+            return AutoMergeOutcome(skip: "#\(pr.number):reading-reviews")
+        }
         guard verdict.pass else {
+            // Unread reviews are news only when nothing else holds the PR.
+            let said = verdict.reasons.filter { $0 != .reviewsNotFetched || verdict.reasons.count == 1 }
             // Only the missing review holds a green PR: name the opt-in.
             let optInCommand = verdict.reasons == [.notApproved] && Self.isGreenButUnreviewed(pr: pr, rules: rules)
                 ? Self.mergeWithoutReviewOptInCommand(repo: pr.repoNameWithOwner, config: config) : nil
             publishAutoMergeVerdict(
                 .mergeGateHold, session: session, pr: pr, optInCommand: optInCommand,
-                gateReasons: verdict.reasons.map { $0.sentence(facts) }.joined(separator: "; "))
+                gateReasons: said.map { $0.sentence(facts) }.joined(separator: "; "))
             return AutoMergeOutcome(
                 skip: "#\(pr.number):\(AutoMergeSkipReason.mergeGateHold.rawValue)("
                     + verdict.reasons.map(\.rawValue).joined(separator: ",") + ")")
@@ -436,7 +449,7 @@ final class AutoMergeController {
     func reevaluateAutoMergeTargeted(
         session: Session, prURL: String, assumeLabel: Bool, trigger: String
     ) async -> AutoMergeOutcome {
-        let fetched = await fetchTargeted(prURL: prURL, assumeLabel: assumeLabel)
+        let fetched = await fetchTargeted(session: session, prURL: prURL, assumeLabel: assumeLabel)
         return evaluateTargeted(session: session, prURL: prURL, fetched: fetched, trigger: trigger)
     }
 
@@ -453,12 +466,15 @@ final class AutoMergeController {
     /// `add-merge-label` proved the label landed. A retry has no such proof,
     /// so it reads the label as the fetch reports it. If someone removed
     /// `crow:merge`, the retry must not put it back (CROW-1793).
-    func fetchTargeted(prURL: String, assumeLabel: Bool) async -> TargetedFetch {
+    func fetchTargeted(session: Session, prURL: String, assumeLabel: Bool) async -> TargetedFetch {
         let result = await targetedPRFetch(prURL)
         for event in result.events {
             owner.applyGitHubBackendEvent(event)
         }
         var byURL = Dictionary(result.prs.map { ($0.url, $0) }, uniquingKeysWith: IssueTracker.mergePRRecords)
+        if let pr = byURL[prURL], Self.needsReviewRead(pr), let full = await withReviews(pr, session: session) {
+            byURL[prURL] = full
+        }
 
         // Read-your-write: `backend.addMergeLabel` threw on failure, so the
         // label provably IS on the PR — but the provider's read side can lag a

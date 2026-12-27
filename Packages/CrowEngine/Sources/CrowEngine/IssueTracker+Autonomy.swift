@@ -147,6 +147,12 @@ extension IssueTracker {
     /// poll looks at a PR's label.
     public func migrateMergeSettings(config: AppConfig?) {
         guard store.data.mergeSettingsMigratedAt == nil else { return }
+        // The config says which sessions had a default mode. Without it, leave
+        // the move for the next start.
+        guard let config else {
+            CrowLog.automation("merge-setting: not migrated yet, since config.json couldn't be read")
+            return
+        }
         var migrated: [UUID: Session] = [:]
         // Not a `where` clause: Swift 6.1 crashes on one that takes `&session`.
         for original in appState.sessions {
@@ -263,24 +269,32 @@ extension IssueTracker {
     /// Show each Ask me session whose PR is approved as waiting on the
     /// operator, or take that back. Runs after a poll has settled the setting.
     func applyMergeAsks(byURL: [String: PRRecord]) {
-        for session in appState.sessions {
-            let link = appState.links(for: session.id).first { $0.linkType == .pr }
-            guard autonomy(for: session)?.mode == .ask, let link else {
-                if appState.mergeAsks[session.id] != nil { appState.mergeAsks[session.id] = nil }
-                continue
-            }
-            guard let pr = byURL[link.url] else { continue }
-            let message = Self.mergeAsk(
-                for: MergeGateFacts(pr),
-                rules: mergeGateRules(sessionID: session.id, repoSlug: pr.repoNameWithOwner, approval: .board))
-            guard let message else {
-                if appState.mergeAsks[session.id] != nil { appState.mergeAsks[session.id] = nil }
-                continue
-            }
-            let since = appState.mergeAsks[session.id].flatMap { $0.prURL == link.url ? $0.since : nil }
-            let ask = MergeAsk(message: message, prURL: link.url, prNumber: pr.number, since: since ?? mergeIO.now())
-            if appState.mergeAsks[session.id] != ask { appState.mergeAsks[session.id] = ask }
+        for session in appState.sessions { applyMergeAsk(sessionID: session.id, byURL: byURL) }
+    }
+
+    func applyMergeAsk(sessionID: UUID, byURL: [String: PRRecord]) {
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }) else { return }
+        let link = appState.links(for: sessionID).first { $0.linkType == .pr }
+        guard autonomy(for: session)?.mode == .ask, let link else {
+            if appState.mergeAsks[sessionID] != nil { appState.mergeAsks[sessionID] = nil }
+            return
         }
+        guard let pr = byURL[link.url] else { return }
+        // Approved or not isn't known yet: keep what the row says meanwhile.
+        if AutoMergeController.needsReviewRead(pr), pr.reviewDecision.isEmpty {
+            autoMerge.readReviewsForAsk(session: session, pr: pr, prURL: link.url)
+            return
+        }
+        let message = Self.mergeAsk(
+            for: MergeGateFacts(pr),
+            rules: mergeGateRules(sessionID: sessionID, repoSlug: pr.repoNameWithOwner, approval: .board))
+        guard let message else {
+            if appState.mergeAsks[sessionID] != nil { appState.mergeAsks[sessionID] = nil }
+            return
+        }
+        let since = appState.mergeAsks[sessionID].flatMap { $0.prURL == link.url ? $0.since : nil }
+        let ask = MergeAsk(message: message, prURL: link.url, prNumber: pr.number, since: since ?? mergeIO.now())
+        if appState.mergeAsks[sessionID] != ask { appState.mergeAsks[sessionID] = ask }
     }
 
     // MARK: crow merge-gate

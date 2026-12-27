@@ -134,7 +134,18 @@ extension AutoMergeController {
         let wasInFlight = autoMergeInFlight.contains(prURL)
         retriesRunning.insert(prURL)
         autoMergeInFlight.insert(prURL)
-        let fetched = await fetchTargeted(prURL: prURL, assumeLabel: false)
+        var fetched = await fetchTargeted(session: session, prURL: prURL, assumeLabel: false)
+        // A setting Crow couldn't put in force on the PR is tried again now,
+        // before the PR is judged, so a Ship PR can merge on this retry.
+        let hadFailures = labelWriteFailures[prURL] != nil
+        if hadFailures, let work = mergeSettingWork(sessionID: session.id, byURL: fetched.byURL, now: true) {
+            await work(self)
+            if labelWriteFailures[prURL] == nil, let pr = fetched.byURL[prURL], !Self.hasAutoMergeLabel(pr: pr),
+               appState.sessions.first(where: { $0.id == session.id })?.mergeSetting?.mode == .ship {
+                fetched.byURL[prURL] = IssueTracker.withLabels(
+                    pr, labels: pr.labels + [LabelInfo(name: Self.autoMergeLabel)])
+            }
+        }
         retriesRunning.remove(prURL)
 
         // The session may have changed (or gone) while the fetch ran.
@@ -144,6 +155,7 @@ extension AutoMergeController {
         }
         var cleared = clearAutoMergeLatches(sessionID: session.id, prURL: prURL)
         if !wasInFlight { cleared.removeAll { $0 == "in-flight" } }
+        if hadFailures, labelWriteFailures[prURL] == nil { cleared.append("setting-not-applied") }
         CrowLog.automation(
             "auto-merge: retry requested for \(prURL) (session \(session.id.uuidString)) — cleared "
             + (cleared.isEmpty ? "nothing" : cleared.joined(separator: ",")))
@@ -169,6 +181,7 @@ extension AutoMergeController {
            session.mergeSetting != nil, let mode = owner.autonomy(for: session)?.mode, mode != .ship {
             return "This PR is set to \(mode.displayName), so Crow won't merge it. Set it to Ship first."
         }
+        if let current, current.reason == AutoMergeSkipReason.settingNotApplied.rawValue { return current.message }
         guard let current, current.phase == .blocked else { return nil }
         return "Retried, and auto-merge is blocked again: \(current.message)"
     }

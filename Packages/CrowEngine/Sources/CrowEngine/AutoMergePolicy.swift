@@ -67,6 +67,10 @@ extension AutoMergeController {
         /// The PR is set to Ship and doesn't pass the merge gate yet
         /// (crow#1817), so Crow doesn't merge it. Re-checked every poll.
         case mergeGateHold = "merge-gate-hold"
+        /// Crow couldn't bring the PR into line with its setting several times
+        /// in a row (crow#1977): `crow:merge` is missing or left over, or
+        /// GitHub auto-merge is still armed. It goes on trying.
+        case settingNotApplied = "setting-not-applied"
 
         /// Whether retrying could change the outcome. Drives whether the UI
         /// warns loudly and whether a notification fires at all.
@@ -76,7 +80,7 @@ extension AutoMergeController {
                 true
             case .alreadyEnabled, .notOpen, .draft, .noMergeLabel, .conflicting,
                  .changesRequested, .inFlight, .notInViewerPRs,
-                 .updateBranchAlreadyAttempted, .watcherOff, .mergeGateHold:
+                 .updateBranchAlreadyAttempted, .watcherOff, .mergeGateHold, .settingNotApplied:
                 false
             }
         }
@@ -103,7 +107,8 @@ extension AutoMergeController {
                     message += " To merge this repo's PRs without a review, run: \(optInCommand)"
                 }
                 return AutoMergeState(phase: .stalled, reason: rawValue, message: message, permanent: false)
-            case .notOpen, .draft, .noMergeLabel, .conflicting, .changesRequested:
+            // `publishSettingNotApplied` writes that one: it names what failed.
+            case .notOpen, .draft, .noMergeLabel, .conflicting, .changesRequested, .settingNotApplied:
                 return nil
             case .alreadyEnabled:
                 return AutoMergeState(

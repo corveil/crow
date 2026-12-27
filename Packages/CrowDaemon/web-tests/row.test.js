@@ -204,6 +204,10 @@ check('aria still names the blocked state itself',
 
 r = render(GREEN_PR, {}, { phase: 'stalled', reason: 'not-in-viewer-prs', permanent: false, message: 'Not in the last fetch.' });
 check('stalled verdict is orange, not red', autoIco(r.row).style.color === 'var(--orange)');
+r = render(GREEN_PR, {}, { phase: 'stalled', reason: 'setting-not-applied', permanent: false, message: 'This PR is set to Hold, but GitHub may still merge it.' });
+check('a setting GitHub refused is not called a waiting merge',
+  /Merge setting not applied/.test(badge(r.row).getAttribute('aria-label')) && !/waiting/.test(badge(r.row).getAttribute('aria-label')));
+check('and says why', badge(r.row).title.includes('GitHub may still merge it'));
 r = render(GREEN_PR, {}, { phase: 'off', reason: 'watcher-off', permanent: false, message: 'The watcher is off.' });
 check('watcher-off verdict is muted', autoIco(r.row).style.color === 'var(--text-muted)');
 r = render(GREEN_PR, {}, { phase: 'enabled', reason: 'already-enabled', permanent: false, message: 'Waiting on GitHub.' });
