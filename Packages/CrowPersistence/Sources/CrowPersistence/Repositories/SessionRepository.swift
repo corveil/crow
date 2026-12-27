@@ -36,7 +36,7 @@ public struct SessionRepository: Sendable {
     /// trail must outlive the Manager / work session it spawned.
     public func delete(id: UUID) {
         store.mutate { data in
-            data.sessions.removeAll { $0.id == id }
+            SessionLineage.remove(id, from: &data.sessions)
             data.worktrees.removeAll { $0.sessionID == id }
             data.links.removeAll { $0.sessionID == id }
             data.terminals.removeAll { $0.sessionID == id }

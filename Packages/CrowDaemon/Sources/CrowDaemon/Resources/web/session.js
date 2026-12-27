@@ -378,7 +378,7 @@ async function deleteSession(id, name) {
   if (!await confirmModal('Delete session "' + name + '"? This removes its worktree and terminals.', { okLabel: 'Delete', danger: true })) return;
   try {
     await rpc('delete-session', { session_id: id });
-    sessions = sessions.filter((x) => x.id !== id);
+    sessions = withoutSession(sessions, id);
     // `replace`: the session is gone, so Back must not offer to return to its
     // not-found card (review).
     if (selectedId === id) { navigate({ view: 'home' }, { replace: true }); showHome(); }
