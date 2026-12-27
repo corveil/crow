@@ -6,8 +6,10 @@ description: >-
   wait for the operator's approvals on Crow's release card, run what is
   approved, and explain a failed deploy with the safest way on. Use when the
   user asks for a release review, a release page, what is on main since the
-  last release, to ship or tag a release, to test, QA or verify a release that
-  shipped, for the daily release check, or to pick any of these up again.
+  last release, to ship or tag a release (also when told to go ahead and tag
+  it: this skill never tags, and says who does), to test, QA or verify a
+  release that shipped, for the daily release check, or to pick any of these
+  up again.
 ---
 
 # Crow release
