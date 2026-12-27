@@ -4,11 +4,11 @@ import CrowIPC
 import Foundation
 
 /// `crow spawn-child` (crow#1823): start a ticketless child session that owns
-/// one PR, behind the `threads.children` trial flag.
+/// one PR.
 public struct SpawnChild: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "spawn-child",
-        abstract: "Start a ticketless child session that owns one PR (threads.children trial)",
+        abstract: "Start a ticketless child session that owns one PR",
         discussion: """
         One session, one PR: Crow's automation watches one PR per session. When \
         the work needs a second PR, start a child for it instead of opening it \
@@ -31,32 +31,29 @@ public struct SpawnChild: ParsableCommand {
         --parent defaults to $CROW_SESSION_ID, so a session's agent spawns its \
         own child with no extra flags; --workspace defaults to the parent's. \
         When --parent names a session other than the one this runs in (a \
-        Manager or the operator accepting a second-PR offer), crowd tells \
-        that session's agent when the child takes over one of its worktrees, \
-        and the output's parent_notice says whether it was told (sent, \
-        queued or not_sent). \
-        The child inherits the parent's model and effort, and never starts in \
-        auto permission mode unless the parent is in it. A parent may have \
-        defaults.maxLiveChildren live children (5; crow defaults set \
-        --max-live-children). Needs the trial on (crow flag on \
-        threads.children) and the SDK runtime on for work sessions. Run \
+        Manager or the operator accepting a second-PR offer), crowd tells that \
+        session's agent when the child takes over one of its worktrees, and \
+        the output's parent_notice says whether it was told (sent, queued or \
+        not_sent). The child inherits the parent's model and effort, and never \
+        starts in auto permission mode unless the parent is in it. A parent \
+        may have defaults.maxLiveChildren live children (5; crow defaults set \
+        --max-live-children). Needs the SDK runtime on for work sessions. Run \
         outside a session with no --parent, it starts a top-level ticketless \
-        session (name its --workspace), which threads.quickSpawn also allows.
+        session (name its --workspace).
 
         --host (the machines.picker trial, crow#1941) picks the machine a \
         session with no parent runs on: this, another of your machines by \
         label or id, or auto. It needs --workspace, --repo and --task, and \
         takes no --parent: run inside a session, --host doesn't make that \
         session the parent. This machine starts it as without --host. Another \
-        machine gets a ticketless work run through Corveil dispatch, pinned \
-        to it, with the repo as owner/repo (from its clone's origin here, or \
-        as given) and the task as its prompt, which it starts with its own \
+        machine gets a ticketless work run through Corveil dispatch, pinned to \
+        it, with the repo as owner/repo (from its clone's origin here, or as \
+        given) and the task as its prompt, which it starts with its own \
         spawn-child; the output is the run (run_id, dispatched, host), and \
-        crow dispatch-status <run_id> follows it. That machine needs the \
-        threads.children trial and the SDK runtime on for work sessions, the \
-        repo tracked by the workspace, and a clone of it in the workspace's \
-        folder, which Crow can't see from here, so \
-        auto keeps the session on this machine. Every pick goes to the pick \
+        crow dispatch-status <run_id> follows it. That machine needs the SDK \
+        runtime on for work sessions, the repo tracked by the workspace, and a \
+        clone of it in the workspace's folder, which Crow can't see from here, \
+        so auto keeps the session on this machine. Every pick goes to the pick \
         log (crow machines picks).
 
         Crow tells the parent about the child with one "[crow] Child ..." line \

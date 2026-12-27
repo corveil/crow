@@ -742,8 +742,8 @@ the stuck PR can't act on it) unsolved.
 ## Amendment: child sessions over MCP (crow#1823)
 
 **Status of this amendment:** proposed, awaiting approval. crow#1823 implements
-option (a) below, behind the `threads.children` trial flag; this records what that
-widens.
+option (a) below, at first behind the `threads.children` trial flag (kept, and removed with
+crow#1986, so the tool is now always on); this records what that widens.
 
 **What it adds.** One tool under `sessions:spawn`:
 
@@ -782,8 +782,7 @@ one under a parent the caller may name, and the parent shapes it:
 - **3b.** `task` is checked as `create_manager`'s prompt is, and the child's first
   message starts with the `[via MCP: <label> <id>] ` marker. The marker stays out of
   the worktree's slug and branch.
-- **3c.** The shared budget of 3 starts an hour per grant. The trial flag is checked
-  before it, so a call the trial refuses costs no budget.
+- **3c.** The shared budget of 3 starts an hour per grant.
 - **3d.** The named parent's `mcpWritesBlocked` refuses the spawn.
 - **3g.** `pr_url` must be a GitHub pull request in a repository a workspace tracks,
   and is rebuilt from its parts. crowd then requires the PR to be open, not from a
@@ -794,9 +793,8 @@ one under a parent the caller may name, and the parent shapes it:
 - **3e doesn't apply.** Nothing is typed into a pane. The child gets its first
   message as the SDK runtime's prompt.
 
-The tool is listed whenever the grant holds `sessions:spawn`, even while the trial is
-off: `MCPToolCatalog.tools(for:)` filters by scope alone and reads no config. Its
-description says it is refused while the trial is off.
+The tool is listed whenever the grant holds `sessions:spawn`:
+`MCPToolCatalog.tools(for:)` filters by scope alone and reads no config.
 
 **Options.** (a) under `sessions:spawn`; (b) a new write scope for it (say
 `sessions:children`); (c) not over MCP, CLI only.

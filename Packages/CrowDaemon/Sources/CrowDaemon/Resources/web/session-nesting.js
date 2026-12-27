@@ -85,7 +85,7 @@ function nestedRoots(list, folded = new Set()) {
 }
 
 // The sessions that draw under each parent, by its id, in the order they draw:
-// newest `inbox_at` first with `threads.inbox` on, else as listed.
+// newest `inbox_at` first.
 function nestedByRoot(list, roots) {
   const out = new Map();
   const seen = new Set();
@@ -96,7 +96,7 @@ function nestedByRoot(list, roots) {
     if (!out.has(root)) out.set(root, []);
     out.get(root).push(s);
   }
-  if (threadsInboxOn) for (const [id, rows] of out) out.set(id, byInboxNewest(rows));
+  for (const [id, rows] of out) out.set(id, byInboxNewest(rows));
   return out;
 }
 
@@ -126,13 +126,10 @@ const SECTION_PILL_RANK = Object.assign({}, GROUP_PILL_RANK, { working: 5.5 });
 // The pill for a row's `attention`, or null. An exited agent's is stale.
 function attentionPill(s) {
   if (!s.attention || agentExited(s)) return null;
-  const inbox = threadsInboxOn;
   if (s.attention === 'question') {
-    return inbox
-      ? { kind: 'question', label: 'Needs you', color: 'var(--orange)', pulse: true, title: 'Needs you: the agent asked you a question' }
-      : { kind: 'question', label: 'Awaiting input', color: 'var(--blue)', pulse: true, title: 'The agent asked you a question' };
+    return { kind: 'question', label: 'Needs you', color: 'var(--orange)', pulse: true, title: 'Needs you: the agent asked you a question' };
   }
-  return { kind: 'approval', label: inbox ? 'Needs you' : 'Pending approval', color: 'var(--orange)', pulse: true,
+  return { kind: 'approval', label: 'Needs you', color: 'var(--orange)', pulse: true,
     title: 'Waiting for you to approve a tool' };
 }
 

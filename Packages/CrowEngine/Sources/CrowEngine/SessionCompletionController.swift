@@ -99,10 +99,9 @@ public final class SessionCompletionController {
     /// is their integrity check.
     ///
     /// `childrenByParentID` holds each session's children (crow#1830), as
-    /// ``SessionChildren/byParent(_:)`` reads them while `threads.children` is
-    /// on; empty (the default) while it is off. A session that would complete
-    /// but has a live child (``ChildSpawn/isLive(_:)``: not completed, not
-    /// archived) goes to `held` instead: a finished parent with live child
+    /// ``SessionChildren/byParent(_:)`` reads them. A session that would
+    /// complete but has a live child (``ChildSpawn/isLive(_:)``: not completed,
+    /// not archived) goes to `held` instead: a finished parent with live child
     /// work is not done. Nothing about the hold is stored, so the first cycle
     /// after its last child completes or is archived completes it, as long as
     /// its own evidence still holds then. A closed ticket can drop out of
@@ -473,16 +472,15 @@ public final class SessionCompletionController {
     /// Delegates to `decideSessionCompletions` so the decision logic is
     /// covered by unit tests without a shell/Process abstraction.
     ///
-    /// With `threads.children` on in `config` (crow#1830), a session with a
-    /// live child is held until its last child completes or is archived. A
-    /// ticket a hold was decided on, or a parent's ticket a direct read found
-    /// closed, counts as closed after it leaves `closedIssueURLs`.
+    /// A session with a live child (crow#1830) is held until its last child
+    /// completes or is archived. A ticket a hold was decided on, or a parent's
+    /// ticket a direct read found closed, counts as closed after it leaves
+    /// `closedIssueURLs`.
     func autoCompleteFinishedSessions(
         openIssues: [AssignedIssue],
         closedIssueURLs: Set<String>,
         viewerPRs: [ViewerPR],
         prDataComplete: Bool,
-        config: AppConfig = AppConfig(),
         now: Date = Date()
     ) {
         let openIssueURLs = Set(openIssues.map(\.url))
@@ -497,7 +495,7 @@ public final class SessionCompletionController {
             linksBySessionID[session.id] = appState.links(for: session.id)
         }
 
-        let childrenByParentID = SessionChildren.isOn(config) ? SessionChildren.byParent(appState.sessions) : [:]
+        let childrenByParentID = SessionChildren.byParent(appState.sessions)
         // A ticket known closed (crow#1830) counts until its session is done
         // or it shows up open again.
         func ticket(_ id: UUID, _ session: Session) -> String? {

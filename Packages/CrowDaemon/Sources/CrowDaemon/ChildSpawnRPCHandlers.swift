@@ -4,9 +4,8 @@ import CrowIPC
 import CrowPersistence
 import Foundation
 
-/// `spawn-child` (crow#1823, behind the `threads.children` trial flag): start
-/// a ticketless child session that owns one PR. `crow spawn-child` and MCP
-/// `spawn_child` call it.
+/// `spawn-child` (crow#1823): start a ticketless child session that owns one
+/// PR. `crow spawn-child` and MCP `spawn_child` call it.
 ///
 /// Params: `parent_session_id` (optional: without it, a top-level ticketless
 /// session, crow#1834), `workspace` (default: the parent's), exactly one of
@@ -108,9 +107,7 @@ func runSpawnChild(
         spawned = try await runner.run(request, appState: appState, store: store)
     } catch let refusal as ChildSpawnRefusal {
         CrowLog.automation("spawn-child: refused (\(refusal.code)): \(refusal.message.prefix(300))")
-        // Thrown as it is: callers read it by its message (`mapRPCError`
-        // makes it the RPC's application error), and auto-adopt by its code
-        // (crow#1833: a temporary one is tried again).
+        // Thrown as it is: `mapRPCError` makes it the RPC's application error.
         throw refusal
     }
     var result = spawned.result
@@ -156,12 +153,12 @@ func agentNotifier(_ autoRespond: AutoRespondCoordinator?) -> AgentNotifier? {
 }
 
 /// After a spawn the parent's agent didn't run itself (the Inbox's **Spawn a
-/// child**, auto-adopt; crow#1833): when the child took over one of the
-/// parent's worktrees, tell the parent's agent to stop working there, since
-/// the answer's `warning` never reaches it. Sets `parent_notice` on the
-/// answer: `sent`; `queued`, an SDK agent that gets it once it can take a
-/// message; or `not_sent`, an agent nothing can reach now (not running, a
-/// usage-limited terminal agent). No takeover, no notice.
+/// child**; crow#1833): when the child took over one of the parent's worktrees,
+/// tell the parent's agent to stop working there, since the answer's `warning`
+/// never reaches it. Sets `parent_notice` on the answer: `sent`; `queued`, an
+/// SDK agent that gets it once it can take a message; or `not_sent`, an agent
+/// nothing can reach now (not running, a usage-limited terminal agent). No
+/// takeover, no notice.
 @MainActor
 func tellParentOfTakeover(_ result: inout [String: JSONValue], notify: AgentNotifier?) {
     guard result["took_over_worktree"]?.boolValue == true,

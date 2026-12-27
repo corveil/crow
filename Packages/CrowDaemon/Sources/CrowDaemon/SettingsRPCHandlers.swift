@@ -212,13 +212,12 @@ func makeSettingsHandlers(
         //
         // Writes the automation booleans, the `contextCompaction` knobs
         // (CROW-1493), the backlog brief's `autoKickoff` (#1608) and the
-        // experimental `deterministicDispatch` flag (crow#1804) and
-        // `threads.children.autoAdopt` (crow#1833) only. The Automation tab also renders three
-        // board-filter lists, but those are `AppConfig.defaults` fields owned by
-        // `defaults-set` (CROW-810) — two writers for one field with two sets of
-        // list semantics is exactly the drift the parity work exists to prevent.
-        // `automation-get` echoes them read-only so the tab still reads as a
-        // whole from one call.
+        // experimental `deterministicDispatch` flag (crow#1804) only. The
+        // Automation tab also renders three board-filter lists, but those are
+        // `AppConfig.defaults` fields owned by `defaults-set` (CROW-810) — two
+        // writers for one field with two sets of list semantics is exactly the
+        // drift the parity work exists to prevent. `automation-get` echoes them
+        // read-only so the tab still reads as a whole from one call.
         //
         // Writing config is the *whole* job here: flipping one of these in the
         // web Settings modal has no side effect either (`toggleField`'s onchange
@@ -264,13 +263,12 @@ func makeSettingsHandlers(
                 let autoKickoffLimit = try SettingsRPC.patchInt(
                     params, "auto_kickoff_daily_limit", in: AutoKickoffSettings.dailyLimitRange)
                 let deterministicDispatch = try SettingsRPC.patchBool(params, "deterministic_dispatch")
-                let childrenAutoAdopt = try SettingsRPC.patchBool(params, "children_auto_adopt")
 
                 let booleans = [
                     remoteControl, managerMode, reviewMode, coderViewMode, jobsMode, trailers,
                     attributionModel,
                     autoCreate, autoMerge, reviewInProgress, changesRequested, failedChecks,
-                    autoRebase, autoReRequest, autoKickoff, deterministicDispatch, childrenAutoAdopt,
+                    autoRebase, autoReRequest, autoKickoff, deterministicDispatch,
                 ]
                 let numbers = [compactMinTokens, compactIdleMinutes, autoKickoffLimit, modernizeAfterDays]
                 guard booleans.contains(where: { $0 != nil }) || autoCompact != nil
@@ -311,7 +309,6 @@ func makeSettingsHandlers(
                     if let autoKickoff { config.autoKickoff.enabled = autoKickoff }
                     if let autoKickoffLimit { config.autoKickoff.dailyLimit = autoKickoffLimit }
                     if let deterministicDispatch { config.deterministicDispatch.enabled = deterministicDispatch }
-                    if let childrenAutoAdopt { config.threads.children.autoAdopt = childrenAutoAdopt }
                     return (config, managerModeBefore != config.managerAutoPermissionMode)
                 }
                 return [

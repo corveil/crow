@@ -133,7 +133,7 @@ read as they are at that moment:
 | `agent` | It names an agent that isn't installed or allowlisted, names one for a review run (`start-review` picks the review's agent itself, and with cross-model review it can take the other model family from the pull request's work session), or names one other than this machine's for a work run (a ticketless one starts Claude Code). Only a manager run chooses its agent. |
 | `autonomy` | It carries an `autonomy` that isn't `full-send` or `full-stop`, carries one for a review or manager run, or carries one while the `session.autonomy` trial is off on this machine (the mode would be stored but do nothing). A merge mode is never dropped: the sender would get a session without it. |
 | `request` | The request doesn't fit the mode: work needs a `ticket_url`, or a `prompt` with a `repo` (`owner/repo`) for ticketless work; explore a `ticket_url`; review a `pr_url`; manager a `prompt`. |
-| `ticketless` | A ticketless work run, on a machine without the `threads.children` trial on, or with the SDK runtime off for work sessions: `spawn-child` needs both. |
+| `ticketless` | A ticketless work run, on a machine with the SDK runtime off for work sessions: `spawn-child` needs it. |
 | `repo` | A ticketless work run's repo isn't tracked by the run's workspace, or that workspace's folder holds no clone of it. |
 | `url` | The URL doesn't parse, its repository isn't tracked by the run's own workspace, or the session would open in another workspace. `work-on-issue` and `start-review` find the workspace again from the repo (a workspace naming the repo exactly beats one matching it by a glob, then the earlier in the config wins; for a Jira issue, the first workspace tracking its project). If that isn't the run's workspace, the session would run on that workspace's gateway, perhaps another org's, so the run is refused. The URL is rebuilt from its validated parts, as for MCP spawns ([ADR 0019](adr/0019-read-only-mcp-server.md)). |
 | `workspace` (placement) | A work or explore run whose issue `start-work` wouldn't set up in the run's workspace. `start-work` puts an issue in the workspace that claims its repo only when that workspace's folder holds a clone of it (in the folder, or through its worktrees); otherwise in the one workspace whose folder does, whichever org's gateway it is on. crowd works out the placement the same way (`StartWorkPlacement.resolve` over the workspace folders) before claiming, and refuses unless it is the run's workspace. That check reads only the folders, so a run for a repo with no clone here, or one whose clone has the repo's old name, is refused, though `start-work` itself would [clone or find it](cli-reference.md#crow-start-work). The reason doesn't name the other workspace. |
@@ -342,7 +342,7 @@ hasn't turned dispatch off. Before `crow dispatch --host auto` pins a run to
 this machine, it asks this machine's own dispatch policy, the checks the run
 meets when it arrives, about the run as it would be sent: the agent, the
 issue's repo tracked and cloned so it opens in the workspace, a ticketless
-run's trial and clone, `--autonomy`'s trial, and the hourly budget. A run it
+run's SDK runtime and clone, `--autonomy`'s trial, and the hourly budget. A run it
 would refuse isn't pinned here (`refused_here`, with the policy's words in
 `refusal`), since a pinned run that fails a check is claimed and failed.
 `crow machines list` is told only the agent, so it checks that alone.
@@ -412,16 +412,16 @@ one and why it was skipped, and nothing is started. A remote browser can
 start a Manager only on this machine: sending one elsewhere spends the
 workspace gateway's Corveil key, so it is local-only, like `crow dispatch`.
 
-**The new-session draft.** With the `threads.quickSpawn` trial on too
-(crow#1941), the sidebar's new-session draft gets the same Host select, and
-`crow spawn-child` takes `--host` for a session with no parent. This machine
-starts the session as before. Another machine gets a ticketless `work` run,
+**The new-session draft** (crow#1941). The sidebar's
+[new-session draft](automation.md#new-sessions-from-the-sidebar) gets the
+same Host select, and `crow spawn-child` takes `--host` for a session with no
+parent. This machine starts the session as before. Another machine gets a ticketless `work` run,
 pinned to it, with the workspace, the repo as `owner/repo` (read from the
 `origin` of its clone here) and the prompt, which it starts with its own
 `spawn-child` (above). There is no session to wait for here, so the draft's
 row goes once crowd answers, and a toast names the machine and the run for
 `crow dispatch-status`. That machine refuses the run unless the
-`threads.children` trial and the SDK runtime for work sessions are on there,
+SDK runtime for work sessions is on there,
 the repo is tracked by its workspace, and that workspace's folder holds a
 clone of it (the `ticketless` and `repo` refusals above), none of which it
 advertises, so a
@@ -441,8 +441,8 @@ machine chosen, each candidate's weight, CPU, free memory, score or skip
 reason, and whether the session started, was queued or failed. `crow machines
 picks --days N` sums it: each machine's share of the picks that landed, how
 many no machine could take or failed, and how many dispatch runs were left
-to Corveil's routing. A Manager started without a host (the sidebar's **+**)
-isn't a pick.
+to Corveil's routing. A Manager started without a host
+(`crow create-manager` without `--host`) isn't a pick.
 
 `machines.picker` is a one-week trial owned by `dhilgaertner`. It is
 measured by the always-on Mac mini's share of the sessions the picker

@@ -35,20 +35,12 @@ public final class PRLinkReconciler {
     /// Internal (not private) so `@testable` tests can seed it.
     var canonicalRepoSlugCache: [String: String] = [:]
 
-    /// Second-PR offers auto-adopt has already tried this run of crowd
-    /// (crow#1833), as `"<session uuid>#<pr key>"`. A spawn that fails leaves
-    /// its offer in the Inbox for the operator rather than retrying on every
-    /// poll. An offer is marked when it is handed over, and unmarked through
-    /// ``retryAutoAdopt(_:)`` if the adopter didn't spawn for it. Internal
-    /// so `@testable` tests can read it.
-    var autoAdoptTried: Set<String> = []
-
     /// Reads and keeps each clone's `origin`. Internal so `@testable` tests
     /// can put a fake git behind it.
     var originCache = RepoOriginCache()
 
-    /// The answers of the last ``readOrigins(viewerPRs:secondPRs:)``. nil
-    /// before the first one.
+    /// The answers of the last ``readOrigins(viewerPRs:)``. nil before the
+    /// first one.
     private var repoOrigins: [String: RepoOriginCache.Origin]?
 
     // MARK: - Session PR Link Detection (piggyback)
@@ -765,11 +757,10 @@ public final class PRLinkReconciler {
     /// hasn't changed costs a few `stat` calls (``RepoOriginCache``).
     ///
     /// - Parameters:
-    ///   - viewerPRs: this poll's PRs. ``applySecondPROffers(viewerPRs:config:)``
+    ///   - viewerPRs: this poll's PRs. ``applySecondPROffers(viewerPRs:)``
     ///     asks about worktrees whose branch heads an open one.
-    ///   - secondPRs: whether that pass will run.
-    func readOrigins(viewerPRs: [ViewerPR] = [], secondPRs: Bool = false) async {
-        let openBranches = secondPRs ? Set(viewerPRs.lazy.filter { $0.state == "OPEN" }.map(\.headRefName)) : []
+    func readOrigins(viewerPRs: [ViewerPR] = []) async {
+        let openBranches = Set(viewerPRs.lazy.filter { $0.state == "OPEN" }.map(\.headRefName))
         var paths: Set<String> = []
         for session in appState.sessions where !session.isManager {
             let worktrees = appState.worktrees(for: session.id)
@@ -784,7 +775,7 @@ public final class PRLinkReconciler {
         repoOrigins = await originCache.origins(for: paths)
     }
 
-    /// The repo of `worktree`'s clone, from the last ``readOrigins(viewerPRs:secondPRs:)``.
+    /// The repo of `worktree`'s clone, from the last ``readOrigins(viewerPRs:)``.
     /// Falls back to an `org/repo` repo name when the clone has no usable
     /// `origin`. Empty while ``isOriginUnread(_:)``: the session waits for a
     /// later pass instead of being matched against a guess.

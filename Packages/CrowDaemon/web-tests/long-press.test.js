@@ -14,6 +14,7 @@ const { loadClientSource } = require('./load-client');
 // top-level lexical scope exposes the module-scope bindings the menu reads.
 const epilogue = `
 ;globalThis.__t = {
+  get board(){ return selectedBoard; },
   set term(v){ term = v; },
   set activeTerminal(v){ activeTerminal = v; },
   set rpc(v){ rpc = v; },
@@ -236,9 +237,9 @@ console.log('\nDesktop right-click is unchanged:');
 }
 
 // The sidebar's "+" uses the same bridge: a hold opens the New Manager dialog,
-// a tap creates a Manager on the default workspace. It had its own
-// attachLongPress, which session-menu.js's (loaded later) silently replaced; a
-// flag only the swallowed click could clear then ate the next tap.
+// a tap opens the new-session draft. It had its own attachLongPress, which
+// session-menu.js's (loaded later) silently replaced; a flag only the swallowed
+// click could clear then ate the next tap.
 async function plusButton() {
   const rpcCalls = [];
   const answers = {
@@ -282,7 +283,7 @@ async function plusButton() {
     send(plus, 'touchstart', [[20, 20]]);
     if (!send(plus, 'touchend', []).defaultPrevented) plus.click();
     await drain();
-    check('the next tap creates a Manager', created() === 1);
+    check('the next tap opens the new-session draft', T.board === 'new-session' && created() === 0);
   }
 }
 

@@ -6,10 +6,9 @@ import CrowIPC
 import CrowPersistence
 @testable import CrowDaemon
 
-/// crow#1830: with `threads.children` on, a parent's `list-sessions` row
-/// carries `children` (oldest first: id, name, status, pill, pr), and `crow
-/// set-status <id> completed` says how many children are still live. Off,
-/// neither changes.
+/// crow#1830: a parent's `list-sessions` row carries `children` (oldest first:
+/// id, name, status, pill, pr), and `crow set-status <id> completed` says how
+/// many children are still live.
 @Suite struct ListSessionsChildrenTests {
     @MainActor
     private func router(_ appState: AppState, devRoot: String) -> CommandRouter {
@@ -21,16 +20,11 @@ import CrowPersistence
             cockpit: nil)
     }
 
-    private func tempDevRoot(flagOn: Bool) throws -> String {
+    private func tempDevRoot() throws -> String {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("crow-children-\(UUID().uuidString)")
         try FileManager.default.createDirectory(
             at: dir.appendingPathComponent(".claude"), withIntermediateDirectories: true)
-        if flagOn {
-            var config = AppConfig()
-            try ExperimentFlags.startTrial(.threadsChildren, now: Date(), in: &config)
-            try ConfigStore.saveConfig(config, devRoot: dir.path)
-        }
         return dir.path
     }
 
@@ -74,16 +68,9 @@ import CrowPersistence
         return (appState, parent, withPR, done, loner)
     }
 
-    @Test @MainActor func flagOffNoRowCarriesChildren() async throws {
-        let (appState, _, _, _, _) = family()
-        let listed = rows(try await call(router(appState, devRoot: try tempDevRoot(flagOn: false)), "list-sessions"))
-        #expect(listed.count == 4)
-        #expect(listed.values.allSatisfy { $0["children"] == nil })
-    }
-
-    @Test @MainActor func flagOnAParentListsItsChildrenOldestFirst() async throws {
+    @Test @MainActor func aParentListsItsChildrenOldestFirst() async throws {
         let (appState, parent, withPR, done, loner) = family()
-        let listed = rows(try await call(router(appState, devRoot: try tempDevRoot(flagOn: true)), "list-sessions"))
+        let listed = rows(try await call(router(appState, devRoot: try tempDevRoot()), "list-sessions"))
 
         let children = try #require(listed[parent.id.uuidString]?["children"]?.arrayValue).compactMap(\.objectValue)
         #expect(children.map { $0["id"]?.stringValue } == [done.id.uuidString, withPR.id.uuidString])
@@ -115,30 +102,22 @@ import CrowPersistence
 
     @Test @MainActor func completingAParentByHandSaysHowManyChildrenAreLive() async throws {
         let (appState, parent, _, _, loner) = family()
-        let on = router(appState, devRoot: try tempDevRoot(flagOn: true))
-        let result = try await call(on, "set-status", [
+        let router = router(appState, devRoot: try tempDevRoot())
+        let result = try await call(router, "set-status", [
             "session_id": .string(parent.id.uuidString), "status": .string("completed"),
         ])
         #expect(result["status"] == .string("completed"))
         #expect(result["live_children"] == .int(1))
         #expect(appState.sessions.first { $0.id == parent.id }?.status == .completed, "it still completes")
 
-        let none = try await call(on, "set-status", [
+        let none = try await call(router, "set-status", [
             "session_id": .string(loner.id.uuidString), "status": .string("completed"),
         ])
         #expect(none["live_children"] == .int(0))
 
-        let paused = try await call(on, "set-status", [
+        let paused = try await call(router, "set-status", [
             "session_id": .string(loner.id.uuidString), "status": .string("paused"),
         ])
         #expect(paused["live_children"] == nil, "only a completion says it")
-
-        let off = router(appState, devRoot: try tempDevRoot(flagOn: false))
-        let plain = try await call(off, "set-status", [
-            "session_id": .string(parent.id.uuidString), "status": .string("completed"),
-        ])
-        #expect(plain == [
-            "session_id": .string(parent.id.uuidString), "status": .string("completed"),
-        ], "flag off: as before")
     }
 }

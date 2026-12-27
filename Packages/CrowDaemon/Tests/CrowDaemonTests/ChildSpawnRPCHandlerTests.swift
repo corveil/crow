@@ -28,12 +28,11 @@ struct ChildSpawnRPCHandlerTests {
         let handlers: [String: CommandRouter.Handler]
     }
 
-    private func fixture(flag: Bool, sdk: Bool = true, cap: Int = 5) throws -> Fixture {
+    private func fixture(sdk: Bool = true, cap: Int = 5) throws -> Fixture {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spawn-child-rpc-\(UUID().uuidString)")
         try FileManager.default.createDirectory(
             at: dir.appendingPathComponent(".claude"), withIntermediateDirectories: true)
         var config = AppConfig(workspaces: [WorkspaceInfo(name: "Corveil", alwaysInclude: ["acme/*"])])
-        if flag { try ExperimentFlags.startTrial(.threadsChildren, now: Date(), in: &config) }
         config.sdkRuntime = SDKRuntimeSettings(enabled: sdk, byKind: ["work": .sdk])
         config.defaults.maxLiveChildren = cap
         try ConfigStore.saveConfig(config, devRoot: dir.path)
@@ -54,23 +53,15 @@ struct ChildSpawnRPCHandlerTests {
         }
     }
 
-    @Test func theFlagOffIsRefusedNamingIt() async throws {
-        let f = try fixture(flag: false)
-        defer { try? FileManager.default.removeItem(atPath: f.root) }
-        let text = await message(f, ["task": .string("x"), "repo": .string("widgets")])
-        #expect(text?.contains("threads.children") == true)
-        #expect(f.appState.sessions.isEmpty)
-    }
-
     @Test func theSDKRuntimeOffIsRefusedNamingTheSetting() async throws {
-        let f = try fixture(flag: true, sdk: false)
+        let f = try fixture(sdk: false)
         defer { try? FileManager.default.removeItem(atPath: f.root) }
         let text = await message(f, ["task": .string("x"), "repo": .string("widgets")])
         #expect(text?.contains("--work-runtime sdk") == true)
     }
 
     @Test func aParentAtItsCapIsRefusedListingItsChildren() async throws {
-        let f = try fixture(flag: true, cap: 1)
+        let f = try fixture(cap: 1)
         defer { try? FileManager.default.removeItem(atPath: f.root) }
         let parent = Session(name: "parent")
         f.appState.sessions = [parent, Session(name: "first-child", parentSessionID: parent.id)]
@@ -82,7 +73,7 @@ struct ChildSpawnRPCHandlerTests {
     }
 
     @Test func malformedParamsAreInvalidParams() async throws {
-        let f = try fixture(flag: true)
+        let f = try fixture()
         defer { try? FileManager.default.removeItem(atPath: f.root) }
         for params: [String: JSONValue] in [
             [:], ["task": .string("x")], ["pr_url": .string("https://github.com/acme/w/pull/1"), "repo": .string("w")],
@@ -93,14 +84,14 @@ struct ChildSpawnRPCHandlerTests {
     }
 
     @Test func anMCPCallIsRefusedTheSameWay() async throws {
-        let f = try fixture(flag: false)
+        let f = try fixture(sdk: false)
         defer { try? FileManager.default.removeItem(atPath: f.root) }
         let caller = MCPCaller.stdio(session: nil)
         let text = await message(f, [
             "task": .string("x"), "repo": .string("widgets"),
             MCPWriteOrigin.paramKey: MCPWriteOrigin(caller: caller, tool: "spawn_child").json,
         ])
-        #expect(text?.contains("threads.children") == true)
+        #expect(text?.contains("--work-runtime sdk") == true)
     }
 
     @Test func theLaneIsTheParent() {

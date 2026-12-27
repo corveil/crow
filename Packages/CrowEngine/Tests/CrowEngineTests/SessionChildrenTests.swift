@@ -5,7 +5,7 @@ import Testing
 @testable import CrowEngine
 
 /// crow#1830: a parent's children on its `list-sessions` row, and the rules
-/// behind them (behind the `threads.children` trial flag).
+/// behind them.
 @Suite("SessionChildren")
 struct SessionChildrenTests {
     private let t0 = Date(timeIntervalSince1970: 1_797_000_000)
@@ -47,21 +47,13 @@ struct SessionChildrenTests {
         #expect(SessionChildren.liveCount(of: UUID(), in: sessions) == 0)
     }
 
-    @Test func flagGatesIt() throws {
-        var config = AppConfig()
-        #expect(!SessionChildren.isOn(config))
-        #expect(!SessionChildren.isOn(nil))
-        try ExperimentFlags.startTrial(.threadsChildren, now: Date(), in: &config)
-        #expect(SessionChildren.isOn(config))
-    }
-
     // MARK: - pill
 
     private func sdkRow(_ fields: [String: JSONValue]) -> [String: JSONValue] {
         var row: [String: JSONValue] = [
             "status": .string("active"), "kind": .string("work"), "agent_runtime": .string("sdk"), "activity": .string("idle"),
             "agent_state": .string("idle"), "pending_request": .null, "usage_limit": .null,
-            "last_error_class": .null, "unseen_completion": .bool(false), "parked_at": .null,
+            "last_error_class": .null, "unseen_completion": .bool(false),
         ]
         row.merge(fields) { _, new in new }
         return row
@@ -101,9 +93,6 @@ struct SessionChildrenTests {
         // An exited agent's request is stale, and it can't be working.
         #expect(SessionChildren.pillKind(row: sdkRow([
             "agent_state": .string("exited"), "pending_request": approval, "activity": .string("working")])) == "exited")
-        // A parked runner reads idle, not exited (crow#1818).
-        #expect(SessionChildren.pillKind(row: sdkRow([
-            "agent_state": .string("exited"), "parked_at": .string("2026-12-20T10:00:00Z")])) == nil)
         // An interrupted run keeps its error class but reads idle.
         #expect(SessionChildren.pillKind(row: sdkRow(["last_error_class": .string("interrupted")])) == nil)
     }

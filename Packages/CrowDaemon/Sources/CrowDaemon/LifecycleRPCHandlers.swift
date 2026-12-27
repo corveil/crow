@@ -111,7 +111,7 @@ func makeLifecycleHandlers(
             let id = sessionService.createManagerSession(
                 name: name, cwd: devRoot, agentKind: requestedAgentKind,
                 initialPrompt: prompt, workspaceID: tag.workspaceID, runtime: requestedRuntime,
-                parentSessionID: SessionLineage.parent(of: caller, sessions: appState.sessions, config: config),
+                parentSessionID: SessionLineage.parent(of: caller, sessions: appState.sessions),
                 sdkHost: host)
             return (id, name, sessionService.isSDKManager(id))
         }

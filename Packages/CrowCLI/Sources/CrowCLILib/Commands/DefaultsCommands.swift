@@ -89,23 +89,23 @@ public struct DefaultsSet: ParsableCommand {
         binaries[corveil] (a previous source-build path is adopted, not \
         skipped). Pass false to leave an operator path, including out/, alone.
 
-        --manager-workspace is the workspace `crow create-manager` and the web \
-        "+" button tag a new extra Manager with when they name none. Every \
-        extra Manager needs a workspace, so with this unset, `create-manager` \
-        without --workspace fails and "+" opens the workspace dialog. It is \
+        --manager-workspace is the workspace `crow create-manager` tags a new \
+        extra Manager with when it names none, and the one the web's New \
+        Manager dialog starts on. Every extra Manager needs a workspace, so \
+        with this unset, `create-manager` without --workspace fails. It is \
         stored by name, follows a workspace rename, is cleared when that \
         workspace is removed, and never applies to the primary Manager; pass \
         '' to clear it.
 
         --max-live-children is how many live children (not completed or \
         archived) one session may have at once through `crow spawn-child` \
-        (crow#1823, behind the threads.children trial flag): 1 to 50, \
-        default 5. The next spawn is refused and lists the live ones.
+        (crow#1823): 1 to 50, default 5. The next spawn is refused and lists \
+        the live ones.
 
         --child-notice-minutes is the fewest minutes between two lines about \
-        one child in its parent's child notices (crow#1831, behind the \
-        threads.children trial flag): 1 to 1440, default 10. Newer news from \
-        that child waits for the next notice after it.
+        one child in its parent's child notices (crow#1831): 1 to 1440, \
+        default 10. Newer news from that child waits for the next notice after \
+        it.
         """
     )
 

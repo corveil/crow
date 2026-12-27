@@ -573,7 +573,7 @@ public final class AgentInputRouter {
         let started = ContinuousClock.now
         do {
             let info = try await runtime.start(session: session.id)
-            // A wake's cost for the threads.idlePark trial's readout (crow#1818).
+            // What a wake costs (crow#1818).
             let elapsed = started.duration(to: .now)
             let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
             CrowLog.info("[AgentInput] the \(why) SDK runner of session \(session.id.uuidString) started in "

@@ -1290,10 +1290,10 @@ struct AgentInputRouterRPCTests {
         var runtime: FakeAgentRuntime { base.runtime }
     }
 
-    static func family(trial: Bool = true) -> Family {
+    static func family() -> Family {
         let base = AgentInputRouterTests.fixture()
         let handlers = makeEngineAgentInputHandlers(
-            inputRouter: base.router, mcpRateLimiter: MCPRateLimiter(), childrenEnabled: { trial })
+            inputRouter: base.router, mcpRateLimiter: MCPRateLimiter())
         let parent = base.sdk.id
         // `spawn-child` children store notifyParent, true or false.
         let working = Session(name: "working", agentRuntime: .sdk, parentSessionID: parent, notifyParent: true)
@@ -1301,7 +1301,7 @@ struct AgentInputRouterRPCTests {
         let terminal = Session(name: "in-a-terminal", agentRuntime: .terminal, parentSessionID: parent, notifyParent: true)
         let done = Session(name: "done", status: .completed, agentRuntime: .sdk, parentSessionID: parent, notifyParent: true)
         let stranger = Session(name: "stranger", agentRuntime: .sdk)
-        // threads.lineage alone recorded its parent: not a spawn-child child.
+        // Only recorded its parent: not a spawn-child child.
         let lineageOnly = Session(name: "started-by-start-work", agentRuntime: .sdk, parentSessionID: parent)
         base.appState.sessions += [working, idle, terminal, done, stranger, lineageOnly]
         base.runtime.attach(parent, turn: "running")
@@ -1361,20 +1361,8 @@ struct AgentInputRouterRPCTests {
         #expect(f.runtime.interrupts == [f.parent.id])
     }
 
-    @Test("interrupt --with-children is refused with the trial off, for a non-boolean, and over MCP")
+    @Test("interrupt --with-children is refused for a non-boolean, and over MCP")
     func interruptWithChildrenRefused() async throws {
-        let off = Self.family(trial: false)
-        let params: [String: JSONValue] = [
-            "session_id": .string(off.parent.id.uuidString), "with_children": .bool(true),
-        ]
-        await #expect(throws: (any Error).self) { _ = try await off.handlers["interrupt"]!(params) }
-        do {
-            _ = try await off.handlers["interrupt"]!(params)
-        } catch {
-            #expect(error.localizedDescription.contains("crow flag on threads.children"))
-        }
-        #expect(off.runtime.interrupts.isEmpty, "a refused stop stops nothing, the parent included")
-
         let f = Self.family()
         do {
             _ = try await f.handlers["interrupt"]!([
@@ -1384,8 +1372,9 @@ struct AgentInputRouterRPCTests {
         } catch {
             #expect(error.localizedDescription.contains("with_children must be true or false"))
         }
-        var mcp = params
-        mcp["session_id"] = .string(f.parent.id.uuidString)
+        var mcp: [String: JSONValue] = [
+            "session_id": .string(f.parent.id.uuidString), "with_children": .bool(true),
+        ]
         mcp[MCPWriteOrigin.paramKey] = MCPWriteOrigin(caller: Self.caller, tool: "interrupt_session").json
         do {
             _ = try await f.handlers["interrupt"]!(mcp)
@@ -1393,7 +1382,7 @@ struct AgentInputRouterRPCTests {
         } catch {
             #expect(error.localizedDescription.contains("stays with the operator"))
         }
-        #expect(f.runtime.interrupts.isEmpty)
+        #expect(f.runtime.interrupts.isEmpty, "a refused stop stops nothing, the parent included")
     }
 
     // MARK: stop-agent-task (crow#1697)

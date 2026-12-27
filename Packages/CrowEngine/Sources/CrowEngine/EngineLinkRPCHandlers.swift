@@ -11,8 +11,7 @@ import Foundation
 @MainActor
 func makeEngineLinkHandlers(
     appState: AppState,
-    store: JSONStore,
-    loadConfig: @escaping @Sendable () async -> (String, AppConfig)? = { nil }
+    store: JSONStore
 ) -> [String: CommandRouter.Handler] {
     let capturedAppState = appState
     let capturedStore = store
@@ -42,10 +41,6 @@ func makeEngineLinkHandlers(
                 }
             }
             let link = SessionLink(sessionID: sessionID, label: label, url: url, linkType: linkType)
-            // crow#1833: with the `threads.children` trial on, a second PR's
-            // skip says why and what to do, and is recorded for the PR-link
-            // pass to offer. Off, the skip stays as it was.
-            let childrenOn = linkType == .pr ? await threadsChildrenOn(loadConfig) : false
             return await MainActor.run {
                 // CROW-1220: `--type pr` is idempotent so the coder can re-run
                 // after `gh pr create` without stacking extras. Automation
@@ -63,7 +58,9 @@ func makeEngineLinkHandlers(
                         "link_id": .string(match.id.uuidString),
                         "skipped": .bool(true),
                     ]
-                    if childrenOn, let own = existing.first(where: { $0.linkType == .pr }), !samePR(own.url, url) {
+                    // crow#1833: a second PR's skip says why and what to do,
+                    // and is recorded for the PR-link pass to offer.
+                    if linkType == .pr, let own = existing.first(where: { $0.linkType == .pr }), !samePR(own.url, url) {
                         result.merge(
                             secondPRSkip(
                                 sessionID: sessionID, url: url, sessionPR: own.url,
@@ -201,13 +198,6 @@ func makeEngineLinkHandlers(
         },
     ]
     return handlers
-}
-
-/// Whether the `threads.children` trial is on (crow#1833). No config reads
-/// as off.
-private func threadsChildrenOn(_ loadConfig: @Sendable () async -> (String, AppConfig)?) async -> Bool {
-    guard let (_, config) = await loadConfig() else { return false }
-    return ExperimentFlags.isOn(.threadsChildren, in: config)
 }
 
 /// Whether two URLs name one pull request: by ``ChildSpawn/prKey(_:)`` when

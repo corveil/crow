@@ -205,7 +205,7 @@ struct SpawnChildHostRouteTests {
         #expect(host["this_machine"] == .bool(false))
         #expect(host["automatic"] == .bool(false))
         let warning = try #require(out["warning"]?.stringValue)
-        #expect(warning.contains("Mini starts it only with the threads.children trial and the SDK runtime for work "
+        #expect(warning.contains("Mini starts it only with the SDK runtime for work "
             + "sessions on there, acme/widgets tracked by workspace Acme, and a clone of it in that workspace's "
             + "folder there"), "\(warning)")
         #expect(warning.contains("Corveil doesn't say whether Mini takes dispatch"), "\(warning)")

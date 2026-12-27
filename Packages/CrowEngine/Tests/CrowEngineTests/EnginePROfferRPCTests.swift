@@ -12,7 +12,7 @@ import CrowIPC
 struct EnginePROfferRPCTests {
     static let infra = "https://github.com/acme/infra/pull/42"
 
-    private func harness(flagOn: Bool = true) throws -> (CommandRouter, AppState, JSONStore, Session) {
+    private func harness() throws -> (CommandRouter, AppState, JSONStore, Session) {
         let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("crow-pr-offer-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
@@ -22,12 +22,10 @@ struct EnginePROfferRPCTests {
         let session = Session(name: "app-work")
         appState.sessions.append(session)
         store.mutate { $0.sessions.append(session) }
-        var config = AppConfig()
-        if flagOn { try ExperimentFlags.startTrial(.threadsChildren, now: Date(), in: &config) }
         let ctx = EngineContext(
             appState: appState, store: store, sessionService: service, issueTracker: nil, telemetryPort: nil,
             devRoot: tmp.path, hostBridge: NoopHostBridge(),
-            loadConfig: { [config, path = tmp.path] in (path, config) },
+            loadConfig: { nil },
             applyConfig: { _ in nil })
         return (makeEngineRouter(ctx), appState, store, session)
     }
@@ -52,7 +50,6 @@ struct EnginePROfferRPCTests {
         ]
         let all = await call(router, "pr-offer-list", [:])
         #expect(all.error == nil)
-        #expect(all.result?["flag_on"] == .bool(true))
         guard case .array(let rows)? = all.result?["offers"] else { Issue.record("no offers array"); return }
         #expect(rows.map { $0.objectValue?["url"]?.stringValue } == ["https://github.com/acme/docs/pull/7", Self.infra])
         #expect(rows.last?.objectValue?["session_id"] == .string(session.id.uuidString))
@@ -63,28 +60,6 @@ struct EnginePROfferRPCTests {
         let one = await call(router, "pr-offer-list", ["session_id": .string(session.id.uuidString)])
         guard case .array(let mine)? = one.result?["offers"] else { Issue.record("no offers array"); return }
         #expect(mine.map { $0.objectValue?["url"]?.stringValue } == [Self.infra])
-    }
-
-    /// Offers left over from before the trial went off (the next poll drops
-    /// them) aren't listed: with the trial off there are none.
-    @Test func listSaysWhenTheTrialIsOff() async throws {
-        let (router, appState, _, session) = try harness(flagOn: false)
-        appState.prOffers = [session.id: [offer(session)]]
-        let response = await call(router, "pr-offer-list", [:])
-        #expect(response.result?["flag_on"] == .bool(false))
-        #expect(response.result?["offers"] == .array([]))
-    }
-
-    @Test func turningTheTrialOffDropsTheOffersAtOnce() throws {
-        let appState = AppState()
-        let session = Session(name: "app-work")
-        appState.prOffers = [session.id: [offer(session)]]
-        var on = AppConfig()
-        try ExperimentFlags.startTrial(.threadsChildren, now: Date(), in: &on)
-        SecondPROffers.dropUnlessTrialOn(on, appState: appState)
-        #expect(appState.prOffers[session.id]?.count == 1)
-        SecondPROffers.dropUnlessTrialOn(AppConfig(), appState: appState)
-        #expect(appState.prOffers.isEmpty)
     }
 
     @Test func listRefusesABadOrUnknownSession() async throws {
@@ -115,14 +90,6 @@ struct EnginePROfferRPCTests {
         #expect(appState.sessions.first?.prOfferDismissals == ["acme/infra#42"])
     }
 
-    @Test func dismissWorksWithTheTrialOff() async throws {
-        let (router, appState, _, session) = try harness(flagOn: false)
-        let response = await call(router, "pr-offer-dismiss", [
-            "session_id": .string(session.id.uuidString), "url": .string(Self.infra),
-        ])
-        #expect(response.error == nil)
-        #expect(appState.sessions.first?.prOfferDismissals == ["acme/infra#42"])
-    }
 
     @Test func dismissRefusesWhatIsntAPullRequestOrASession() async throws {
         let (router, _, _, session) = try harness()

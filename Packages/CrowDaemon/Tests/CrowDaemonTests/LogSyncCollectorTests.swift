@@ -663,15 +663,9 @@ import CrowPersistence
             extraLogDirs: [AgentKind: URL] = [:],
             devRootConfigured: Bool = true,
             locateConversation: (@Sendable (AgentKind, String, String) -> (path: String, format: AgentLogFormat)?)? = nil,
-            log: LogSyncLog = LogSyncLog(sink: { _ in }),
-            lineage: Bool = false
+            log: LogSyncLog = LogSyncLog(sink: { _ in })
         ) -> LogSyncCollector {
-            // The `threads.lineage` trial (crow#1820), running or never started.
-            let config: AppConfig = {
-                var config = AppConfig(workspaces: [workspace])
-                if lineage { try? ExperimentFlags.startTrial(.threadsLineage, now: Date(), in: &config) }
-                return config
-            }()
+            let config = AppConfig(workspaces: [workspace])
             let claudeRoot = claudeRoot, codexRoot = codexRoot
             return LogSyncCollector(
                 devRoot: devRoot,
@@ -1111,9 +1105,9 @@ import CrowPersistence
         return Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { first, _ in first })
     }
 
-    /// With the trial on, a work session's upload names itself and its parent,
-    /// next to the hints it always sent.
-    @Test @MainActor func workSessionUploadCarriesLineageWhileTheTrialRuns() async throws {
+    /// A work session's upload names itself and its parent, next to the hints it
+    /// always sent.
+    @Test @MainActor func workSessionUploadCarriesLineage() async throws {
         let f = try Fixture()
         defer { try? FileManager.default.removeItem(at: f.root) }
         try f.writeClaudeLog()
@@ -1122,7 +1116,7 @@ import CrowPersistence
         let session = Session(
             name: "thing", status: .completed, kind: .work, agentKind: .claudeCode, parentSessionID: parent)
 
-        await f.collector(transport: transport, lineage: true).sweep(appState: f.appState(with: session))
+        await f.collector(transport: transport).sweep(appState: f.appState(with: session))
 
         let items = try query(transport.requests.first)
         #expect(items["crow_session_id"] == session.id.uuidString)
@@ -1131,23 +1125,6 @@ import CrowPersistence
         #expect(items["status"] == "completed")
         #expect(items["agent_kind"] == "claude-code")
         #expect(items["repo"] == "crow")
-    }
-
-    /// With the trial off, the same upload carries neither hint.
-    @Test @MainActor func workSessionUploadCarriesNoLineageWithTheTrialOff() async throws {
-        let f = try Fixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
-        try f.writeClaudeLog()
-        let transport = RecordingTransport()
-        let session = Session(
-            name: "thing", status: .completed, kind: .work, agentKind: .claudeCode, parentSessionID: UUID())
-
-        await f.collector(transport: transport).sweep(appState: f.appState(with: session))
-
-        let items = try query(transport.requests.first)
-        #expect(items["crow_session_id"] == nil)
-        #expect(items["parent_session_id"] == nil)
-        #expect(items["name"] == "thing")
     }
 
     /// A Manager uploads under its conversation's id; `crow_session_id` ties
@@ -1159,7 +1136,7 @@ import CrowPersistence
         let transcript = f.root.appendingPathComponent("conv-a.jsonl")
         try "{\"type\":\"user\"}\n".write(to: transcript, atomically: true, encoding: .utf8)
         let transport = RecordingTransport()
-        let collector = f.collector(transport: transport, managerTranscript: transcript.path, lineage: true)
+        let collector = f.collector(transport: transport, managerTranscript: transcript.path)
         let session = taggedManager(f)
 
         await collector.uploadBeforeDelete(sessionID: session.id, appState: f.appState(with: session))

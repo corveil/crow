@@ -1,7 +1,7 @@
 import CrowCore
 import Foundation
 
-// Child notices (crow#1831, behind the `threads.children` trial flag).
+// Child notices (crow#1831).
 //
 // A child `spawn-child` started tells its parent when its run ends, when its
 // PR merges or closes, and when it opens a question or an approval, so the

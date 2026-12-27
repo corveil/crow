@@ -335,23 +335,18 @@ enum MachineDispatchPolicy {
     }
 
     /// A ticketless work run's repo (crow#1823), when this machine can start
-    /// one: the `threads.children` trial and the SDK runtime for work
-    /// sessions on (`spawn-child` needs both), the repo an `owner/repo`
-    /// tracked by the run's own workspace, and a clone of it in that
-    /// workspace's folder. `spawn-child` is told the workspace, so the
+    /// one: the SDK runtime on for work sessions (`spawn-child` needs it), the
+    /// repo an `owner/repo` tracked by the run's own workspace, and a clone of
+    /// it in that workspace's folder. `spawn-child` is told the workspace, so the
     /// session opens in it and nowhere else.
     static func ticketlessRepo(
         _ raw: String?, workspace: String, context: DispatchPolicyContext
     ) -> Result<String, CheckFailure> {
         let config = context.config
-        guard ExperimentFlags.isOn(.threadsChildren, in: config) else {
-            return .failure(CheckFailure(check: "ticketless", message:
-                "a work run with a prompt and no issue starts a ticketless session, which needs the "
-                    + "threads.children trial on this machine (crow flag on threads.children)"))
-        }
         guard config.sdkRuntime.runtime(for: .work) == .sdk else {
             return .failure(CheckFailure(check: "ticketless", message:
-                "a ticketless session runs Claude Code on the SDK runtime, which is off for work sessions on this machine"))
+                "a work run with a prompt and no issue starts a ticketless session on the SDK runtime, which is off "
+                    + "for work sessions on this machine"))
         }
         guard let repo = raw?.trimmingCharacters(in: .whitespaces), !repo.isEmpty else {
             return .failure(CheckFailure(check: "request", message: "a ticketless work run needs a repo (owner/repo)"))

@@ -38,11 +38,10 @@ const { loadClientSource, WEB } = require('./load-client');
 //     on Esc without the key going further, doesn't send on Enter while open,
 //     stays closed when the list fails or isn't supported, in an approval,
 //     and after a send; a session switch reads the new session's list;
-//   - Stop on a parent whose children are working (crow#1831, the
-//     `threads.children` trial): the parent stops at once, then "Also stop
+//   - Stop on a parent whose children are working (crow#1831): the parent stops at once, then "Also stop
 //     its N children?" with Stop all (the same interrupt again with
-//     `with_children`) and Only this one (nothing more); no question with the
-//     trial off, with no child working, on a repeat Stop, or for a session
+//     `with_children`) and Only this one (nothing more); no question
+//     with no child working, on a repeat Stop, or for a session
 //     that only records its parent (`notify_parent` null);
 //   - isolation: agent-composer.js and agent-slash.js call none of chat.js's
 //     functions.
@@ -58,7 +57,6 @@ const epilogue = `
   get agentView() { return agentView; },
   get sessions() { return sessions; }, set sessions(v) { sessions = v; },
   set sessionsLoaded(v) { sessionsLoaded = v; },
-  set threadsChildrenOn(v) { threadsChildrenOn = v; },
   uiConfig,
   stub() {
     ensureTerminal = function () {};
@@ -304,7 +302,7 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
       child('c4', 'done-one', { status: 'completed' }),
       child('c5', 'in-a-terminal', { agent_runtime: 'terminal', agent_runner: null }),
       child('c6', 'not-mine', { parent_session_id: 'someone-else' }),
-      // A session that only records its parent (threads.lineage): not a spawn-child child.
+      // A session that only records its parent: not a spawn-child child.
       child('c7', 'lineage-only', { notify_parent: null }),
       // A spawn-child child with notices off still counts.
       child('c8', 'quiet-child', { notify_parent: false }),
@@ -312,10 +310,9 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     const dialog = (T) => T.doc.querySelector('.modal-dialog-backdrop');
     const button = (T, label) => [...T.doc.querySelectorAll('.modal-dialog-backdrop button')]
       .find((b) => b.textContent === label);
-    const setUp = async (on) => {
+    const setUp = async () => {
       const T = load();
       T.server.sessions.push(...family());
-      T.threadsChildrenOn = on;
       await open(T, [started('turn:a', 0)]);
       click(T, T.$('agent-stop'));
       await settle();
@@ -323,7 +320,7 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     };
 
     {
-      const T = await setUp(true);
+      const T = await setUp();
       eq('the parent stops at once, before any question', T.called('interrupt').length, 1);
       const first = T.called('interrupt')[0].params;
       check('as a plain Stop', first.session_id === SDK_ID && !first.with_children && !first.force);
@@ -353,21 +350,15 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
         && !T.called('interrupt')[2].params.with_children);
     }
     {
-      const T = await setUp(true);
+      const T = await setUp();
       click(T, button(T, 'Only this one'));
       await settle();
       eq('Only this one: the parent alone', T.called('interrupt').length, 1);
       check('and the dialog goes', !dialog(T));
     }
     {
-      const T = await setUp(false);
-      eq('trial off: Stop stops the parent', T.called('interrupt').length, 1);
-      check('and asks nothing', !dialog(T));
-    }
-    {
       const T = load();
       T.server.sessions.push(child('c9', 'only-child'));
-      T.threadsChildrenOn = true;
       await open(T, [started('turn:a', 0)]);
       click(T, T.$('agent-stop'));
       await settle();
@@ -377,7 +368,6 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     {
       const T = load();
       T.server.sessions.push(child('c10', 'resting', { agent_runner: { state: 'stopped', connected: false, turn_state: 'idle', pending_requests: [] } }));
-      T.threadsChildrenOn = true;
       await open(T, [started('turn:a', 0)]);
       click(T, T.$('agent-stop'));
       await settle();
@@ -386,7 +376,6 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     {
       const T = load();
       T.server.sessions.push(child('c11', 'started-by-start-work', { notify_parent: null }));
-      T.threadsChildrenOn = true;
       await open(T, [started('turn:a', 0)]);
       click(T, T.$('agent-stop'));
       await settle();

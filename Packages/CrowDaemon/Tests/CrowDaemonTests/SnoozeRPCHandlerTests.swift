@@ -7,7 +7,7 @@ import Testing
 @testable import CrowDaemon
 
 /// `snooze-session` and `unsnooze-session` (crow#1828): the params, the
-/// `threads.snooze` gate, the refusals and the stored record.
+/// refusals and the stored record.
 @Suite("snooze-session / unsnooze-session (crow#1828)")
 @MainActor
 struct SnoozeRPCHandlerTests {
@@ -28,7 +28,7 @@ struct SnoozeRPCHandlerTests {
         @MainActor var live: Session? { appState.sessions.first { $0.id == session.id } }
     }
 
-    func fixture(flag: Bool = true) -> Fixture {
+    func fixture() -> Fixture {
         let session = Session(name: "feature/x", kind: .work)
         let manager = Session(id: AppState.managerSessionID, name: "Manager", kind: .manager)
         let appState = AppState()
@@ -36,7 +36,6 @@ struct SnoozeRPCHandlerTests {
         let store = JSONStore.temporary()
         store.mutate { $0.sessions = [manager, session] }
         let service = SessionService(store: store, appState: appState)
-        service.snooze.isEnabled = { flag }
         return Fixture(appState: appState, store: store, service: service, session: session,
                        handlers: makeSnoozeHandlers(sessionService: service))
     }
@@ -115,17 +114,6 @@ struct SnoozeRPCHandlerTests {
             _ = try await f.call("snooze-session", ["until": .string("2020-01-01T00:00:00Z")])
         }
         #expect(past != nil)
-    }
-
-    @Test func withTheFlagOffBothVerbsRefuseAndNameTheFlag() async throws {
-        let f = fixture(flag: false)
-        for method in ["snooze-session", "unsnooze-session"] {
-            let message = await applicationError {
-                _ = try await f.call(method, method == "snooze-session" ? ["indefinitely": .bool(true)] : [:])
-            }
-            #expect(message?.contains("threads.snooze") == true, "\(method)")
-        }
-        #expect(f.stored?.isSnoozed == false)
     }
 
     @Test func unsnoozeEndsItWithoutAWake() async throws {

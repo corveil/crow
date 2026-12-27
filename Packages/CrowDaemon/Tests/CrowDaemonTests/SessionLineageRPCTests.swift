@@ -9,9 +9,8 @@ import Testing
 @testable import CrowDaemon
 
 /// crow#1820: `new-session` records the session that ran it as the new
-/// session's parent while the `threads.lineage` trial runs, and `list-sessions`
-/// reports it. A missing, stale or unknown caller records none and never fails
-/// the create.
+/// session's parent, and `list-sessions` reports it. A missing, stale or
+/// unknown caller records none and never fails the create.
 @Suite("Session lineage over RPC (crow#1820)")
 struct SessionLineageRPCTests {
 
@@ -39,16 +38,14 @@ struct SessionLineageRPCTests {
         }
     }
 
-    /// A dev root of its own whose config runs the trial, or doesn't, and an
-    /// existing Manager to be the caller.
+    /// A dev root of its own with a default config, and an existing Manager to
+    /// be the caller.
     @MainActor
-    private func harness(lineage: Bool) throws -> Harness {
+    private func harness() throws -> Harness {
         AgentRegistry.shared.register(ClaudeCodeAgent())
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("crow-1820-\(UUID().uuidString.prefix(8))").path
-        var config = AppConfig()
-        if lineage { try ExperimentFlags.startTrial(.threadsLineage, now: Date(), in: &config) }
-        try ConfigStore.saveConfig(config, devRoot: root)
+        try ConfigStore.saveConfig(AppConfig(), devRoot: root)
         let appState = AppState()
         appState.defaultAgentKind = .claudeCode
         let parent = Session(name: "Manager 2", kind: .manager)
@@ -61,7 +58,7 @@ struct SessionLineageRPCTests {
 
     @Test("the calling session becomes the parent, stored and listed")
     func callerBecomesParent() async throws {
-        let h = try await harness(lineage: true)
+        let h = try await harness()
         let created = await h.create(["from_session": .string(h.parent.id.uuidString)])
         #expect(created.error == nil)
         #expect(h.stored(created)?.parentSessionID == h.parent.id)
@@ -73,7 +70,7 @@ struct SessionLineageRPCTests {
 
     @Test("no caller, an unknown one or a stale value records none, and the create still works")
     func noUsableCallerRecordsNone() async throws {
-        let h = try await harness(lineage: true)
+        let h = try await harness()
         for params: [String: JSONValue] in [
             [:],
             ["from_session": .string(UUID().uuidString)],
@@ -86,16 +83,6 @@ struct SessionLineageRPCTests {
             let child = try #require(h.stored(created), "\(params)")
             #expect(child.parentSessionID == nil, "\(params)")
         }
-    }
-
-    @Test("with the trial off, nothing is recorded")
-    func trialOffRecordsNothing() async throws {
-        let h = try await harness(lineage: false)
-        let created = await h.create(["from_session": .string(h.parent.id.uuidString)])
-        #expect(created.error == nil)
-        #expect(h.stored(created)?.parentSessionID == nil)
-        let id = try #require(created.result?["session_id"]?.stringValue)
-        #expect(try await h.row(id)["parent_session_id"] == .null)
     }
 
     @Test("start-work takes its caller from from_session, and a stale one as none")

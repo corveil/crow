@@ -545,7 +545,7 @@ parse_flags_mark_args() {
   [[ -z "$NOW" || "$NOW" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
     || die "parse_args" "--now must be an ISO 8601 UTC time such as 2026-10-12T09:00:00Z (got $NOW)"
   [[ -n "$RECORDED" ]] || die "parse_args" "--recorded is required: the mark file, .claude/crow-flags/recorded.json"
-  [[ "$M_KEY" =~ $FLAG_KEY_RE ]] || die "parse_args" "--key must be a flag key such as threads.idlePark (got ${M_KEY:-nothing})"
+  [[ "$M_KEY" =~ $FLAG_KEY_RE ]] || die "parse_args" "--key must be a flag key such as ci.fullChip (got ${M_KEY:-nothing})"
   [[ "$M_STARTED" =~ $ISO_Z_RE ]] || die "parse_args" "--started-at must be the trial's started_at, an ISO 8601 UTC time (got ${M_STARTED:-nothing})"
   [[ "$M_VERDICT" == "keep" || "$M_VERDICT" == "kill" ]] || die "parse_args" "--verdict must be keep or kill (got ${M_VERDICT:-nothing})"
   [[ "$M_VERDICT_AT" =~ $ISO_Z_RE ]] || die "parse_args" "--verdict-at must be the verdict's verdict_at, an ISO 8601 UTC time (got ${M_VERDICT_AT:-nothing})"

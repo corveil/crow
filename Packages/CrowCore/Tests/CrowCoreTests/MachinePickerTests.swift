@@ -353,8 +353,8 @@ struct MachinePickerTests {
     }
 
     @Test func automaticNeverSendsATicketlessSessionToAnotherMachine() {
-        // crow#1941: whether another machine can start one (threads.children,
-        // the SDK runtime for work, the repo tracked) isn't advertised.
+        // crow#1941: whether another machine can start one (the SDK
+        // runtime for work, the repo tracked) isn't advertised.
         var here = machine("laptop", resources: sample(cpu: 0.6))
         here.isThisMachine = true
         let request = MachinePickRequest(

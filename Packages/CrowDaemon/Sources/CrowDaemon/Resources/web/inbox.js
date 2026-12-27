@@ -37,14 +37,13 @@
 // (`machine-dispatch-decline`) fails it. These cards don't need the SDK
 // runtime, so the Inbox is offered whenever one waits.
 //
-// Second PRs (crow#1833): while the `threads.children` flag is on, crowd
-// offers each open PR a live work session opened that no session watches,
-// on that session's `list-sessions` row (`pr_offers`). Each one shows as an
-// offer card: "PR #N in owner/repo isn't watched. Give it its own session?"
-// Spawn a child (`spawn-child` with the session as parent and the PR's URL)
-// hands the PR to a child session; Not separate work (`pr-offer-dismiss`)
-// records that the PR is never offered to that session again. Like Dispatch
-// cards, these need no SDK session.
+// Second PRs (crow#1833): crowd offers each open PR a live work session opened
+// that no session watches, on that session's `list-sessions` row (`pr_offers`).
+// Each one shows as an offer card: "PR #N in owner/repo isn't watched. Give it
+// its own session?" Spawn a child (`spawn-child` with the session as parent and
+// the PR's URL) hands the PR to a child session; Not separate work
+// (`pr-offer-dismiss`) records that the PR is never offered to that session
+// again. Like Dispatch cards, these need no SDK session.
 //
 // Failing jobs (crow#1980): `list-sessions` lists every scheduled job that
 // failed at least twice in a row and is still on (`failing_jobs`). Each one

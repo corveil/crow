@@ -3,50 +3,21 @@ import Testing
 @testable import CrowCore
 
 /// Which session spawned which (crow#1820): the stored field, the one rule that
-/// decides a parent, the trial flag that gates it, and the upload hints.
+/// decides a parent, and the upload hints.
 @Suite("Session lineage (crow#1820)")
 struct SessionLineageTests {
     let parent = Session(name: "Manager 2", kind: .manager)
     let other = Session(name: "work")
 
-    /// A config with the `threads.lineage` trial running, or not.
-    func config(lineage: Bool) throws -> AppConfig {
-        var config = AppConfig()
-        if lineage { try ExperimentFlags.startTrial(.threadsLineage, now: Date(), in: &config) }
-        return config
-    }
-
-    // MARK: The flag
-
-    @Test func theFlagIsRegisteredGlobalAndOffByDefault() {
-        #expect(ExperimentRegistry.spec("threads.lineage") == .threadsLineage)
-        #expect(ExperimentSpec.threadsLineage.scope == .global)
-        #expect(ExperimentSpec.threadsLineage.issue == 1820)
-        #expect(!SessionLineage.isOn(AppConfig()))
-    }
-
-    @Test func aKilledTrialRecordsNothing() throws {
-        var config = try config(lineage: true)
-        try ExperimentFlags.recordVerdict(.kill, on: .threadsLineage, by: nil, note: nil, now: Date(), in: &config)
-        #expect(SessionLineage.parent(of: parent.id, sessions: [parent], config: config) == nil)
-    }
-
     // MARK: The parent rule
 
-    @Test func theCallerIsTheParentWhenTheFlagIsOnAndItExists() throws {
-        let on = try config(lineage: true)
-        #expect(SessionLineage.parent(of: parent.id, sessions: [other, parent], config: on) == parent.id)
+    @Test func theCallerIsTheParentWhenItExists() {
+        #expect(SessionLineage.parent(of: parent.id, sessions: [other, parent]) == parent.id)
     }
 
-    @Test func noParentWithTheFlagOff() throws {
-        let off = try config(lineage: false)
-        #expect(SessionLineage.parent(of: parent.id, sessions: [parent], config: off) == nil)
-    }
-
-    @Test func anUnknownOrMissingCallerRecordsNone() throws {
-        let on = try config(lineage: true)
-        #expect(SessionLineage.parent(of: UUID(), sessions: [parent], config: on) == nil)
-        #expect(SessionLineage.parent(of: nil, sessions: [parent], config: on) == nil)
+    @Test func anUnknownOrMissingCallerRecordsNone() {
+        #expect(SessionLineage.parent(of: UUID(), sessions: [parent]) == nil)
+        #expect(SessionLineage.parent(of: nil, sessions: [parent]) == nil)
     }
 
     @Test func aCallerThatIsNotAUUIDReadsAsNone() {
@@ -100,7 +71,7 @@ struct SessionLineageTests {
     @Test func theHintsGoOnTheUploadWhenSet() throws {
         let child = Session(name: "child", parentSessionID: parent.id)
         let base = LogSyncSessionMetadata(name: "child", status: "active", agentKind: "claude-code", repo: "o/r")
-        let items = try query(base.withLineage(of: child, lineage: true))
+        let items = try query(base.withLineage(of: child))
         #expect(items["crow_session_id"] == child.id.uuidString)
         #expect(items["parent_session_id"] == parent.id.uuidString)
         // The hints already sent are unchanged.
@@ -112,17 +83,8 @@ struct SessionLineageTests {
     }
 
     @Test func aSessionWithNoParentSendsOnlyItsOwnID() throws {
-        let items = try query(LogSyncSessionMetadata(name: "w").withLineage(of: other, lineage: true))
+        let items = try query(LogSyncSessionMetadata(name: "w").withLineage(of: other))
         #expect(items["crow_session_id"] == other.id.uuidString)
-        #expect(items["parent_session_id"] == nil)
-    }
-
-    @Test func withTheFlagOffNoHintIsAdded() throws {
-        let child = Session(name: "child", parentSessionID: parent.id)
-        let base = LogSyncSessionMetadata(name: "child")
-        #expect(base.withLineage(of: child, lineage: false) == base)
-        let items = try query(base.withLineage(of: child, lineage: false))
-        #expect(items["crow_session_id"] == nil)
         #expect(items["parent_session_id"] == nil)
     }
 }

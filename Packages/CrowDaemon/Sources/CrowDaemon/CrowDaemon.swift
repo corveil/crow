@@ -677,12 +677,12 @@ public enum CrowDaemon {
             autoRespond.startRuntimeReleaseLoop()
         }
 
-        // Child notices (crow#1831, the `threads.children` trial): a child's
-        // run ending or request opening (from the committed batches) and its
-        // PR merging or closing (from the board poll's completion) become one
-        // coalesced message to its parent, sent through the same input route
-        // once the parent can take it. The flag and the per-child cap are read
-        // from config.json at each use, and only while news waits.
+        // Child notices (crow#1831): a child's run ending or request opening
+        // (from the committed batches) and its PR merging or closing (from the
+        // board poll's completion) become one coalesced message to its parent,
+        // sent through the same input route once the parent can take it. The
+        // per-child cap is read from config.json at each use, and only while
+        // news waits.
         let childNoticeDevRoot = options.devRoot
         let childNotices = await MainActor.run { () -> ChildNoticeController in
             let config: @MainActor () -> AppConfig? = {
@@ -693,7 +693,6 @@ public enum CrowDaemon {
                 router: AgentInputRouter(
                     appState: appState, runtime: agentRuntimeSupervisor, requests: agentRequests,
                     attention: sessionService?.attention),
-                isEnabled: { config().map { ExperimentFlags.isOn(.threadsChildren, in: $0) } ?? false },
                 intervalMinutes: { config()?.defaults.childNoticeMinutes ?? ConfigDefaults.defaultChildNoticeMinutes })
             tracker.onSessionPRFinished = { [weak controller] id, merged, number in
                 controller?.notePRFinished(childID: id, merged: merged, prNumber: number)
@@ -741,19 +740,12 @@ public enum CrowDaemon {
             }
         }
 
-        // Session snoozes (crow#1828): the `threads.snooze` trial, read afresh
-        // at each use; a push, so open browsers move a row the moment it is
-        // snoozed or wakes; and the 30 s check, so a snooze ends on time, or on
-        // a wake event, with every browser closed.
+        // Session snoozes (crow#1828): a push, so open browsers move a row the
+        // moment it is snoozed or wakes; and the 30 s check, so a snooze ends on
+        // time, or on a wake event, with every browser closed.
         if let sessionService {
-            let snoozeDevRoot = options.devRoot
             await MainActor.run {
                 let snooze = sessionService.snooze
-                snooze.isEnabled = {
-                    let root = ConfigStore.loadDevRoot() ?? snoozeDevRoot
-                    guard let config = ConfigStore.loadConfig(devRoot: root) else { return false }
-                    return ExperimentFlags.isOn(.threadsSnooze, in: config)
-                }
                 snooze.onChange = { Task { await eventHub.broadcast() } }
                 snooze.start()
             }
@@ -823,11 +815,6 @@ public enum CrowDaemon {
             wireTrackerAutomations(
                 tracker: tracker, appState: appState, devRoot: options.devRoot,
                 autoRespond: autoRespond, eventHub: eventHub)
-            // Second PRs adopted without asking (crow#1833), behind
-            // `threads.children` and `threads.children.autoAdopt`.
-            wireSecondPRAutoAdopt(
-                tracker: tracker, appState: appState, store: store, devRoot: options.devRoot,
-                agentRuntime: agentRuntimeSupervisor, sessionService: sessionService, autoRespond: autoRespond)
         }
 
         // Wire the automations that DO need a terminal / SessionService to act:

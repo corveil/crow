@@ -1,8 +1,7 @@
 import Foundation
 
 /// An open pull request that a live work session opened but no session
-/// watches, offered to that session as a child (crow#1833, behind the
-/// `threads.children` trial flag).
+/// watches, offered to that session as a child (crow#1833).
 ///
 /// Crow's automation follows one PR per session (#946). When a session opens
 /// a second one, the agent can't link it as `pr` (`add-link` skips it), so it

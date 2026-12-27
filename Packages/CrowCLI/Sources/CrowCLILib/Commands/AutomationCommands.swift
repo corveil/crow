@@ -300,25 +300,18 @@ struct AutomationKickoffArgs: ParsableArguments {
 }
 
 /// Experimental switches. Deterministic dispatch (crow#1804):
-/// `AppConfig.deterministicDispatch`. Second-PR auto-adopt (crow#1833):
-/// `AppConfig.threads.children.autoAdopt`.
+/// `AppConfig.deterministicDispatch`.
 struct AutomationExperimentalArgs: ParsableArguments {
     @Option(
         name: .customLong("deterministic-dispatch"),
         help: "Experimental. Set up work sessions for ticket URLs with crowd's start-work, not by typing /crow-workspace into the primary Manager (true or false)")
     var deterministicDispatch: Bool?
 
-    @Option(
-        name: .customLong("children-auto-adopt"),
-        help: "Experimental (threads.children trial). Spawn a child session for a second PR a session opened as soon as Crow finds it, instead of offering it in the Inbox (true or false)")
-    var childrenAutoAdopt: Bool?
-
-    var isEmpty: Bool { deterministicDispatch == nil && childrenAutoAdopt == nil }
+    var isEmpty: Bool { deterministicDispatch == nil }
 
     var params: [String: JSONValue] {
         var params: [String: JSONValue] = [:]
         if let deterministicDispatch { params["deterministic_dispatch"] = .bool(deterministicDispatch) }
-        if let childrenAutoAdopt { params["children_auto_adopt"] = .bool(childrenAutoAdopt) }
         return params
     }
 }
@@ -370,13 +363,6 @@ public struct AutomationSet: ParsableCommand {
         the dispatch has started; each one writes a line to \
         crowd-automation.log, and a created session sends the Auto-Workspace \
         Created notification. Label dispatches run --unattended.
-
-        --children-auto-adopt is experimental and off by default, and read only \
-        while the threads.children trial is on (crow flag on threads.children). \
-        While both are on, a second PR a session opened that no session watches \
-        gets a child session at once (crow spawn-child --pr), instead of an \
-        Inbox offer (crow pr-offer list). The trial's verdict decides whether \
-        it becomes the default.
 
         The tab's three board-filter lists (excluded review repos, ignored review \
         labels, excluded ticket repos) are `AppConfig.defaults` fields, so they \

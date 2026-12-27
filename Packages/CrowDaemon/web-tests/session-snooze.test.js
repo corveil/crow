@@ -7,8 +7,7 @@ const { loadClientSource } = require('./load-client');
 //   - the presets, worked out with a fixed clock in this browser's time zone:
 //     across midnight, after 18:00 ("this evening" is tomorrow's), on a Monday
 //     (a week out) and on a Sunday;
-//   - the session menu offers Snooze… / Unsnooze only with the threads.snooze
-//     flag on, never for the primary Manager or a finished session;
+//   - the session menu offers Snooze… / Unsnooze, never for the primary Manager or a finished session;
 //   - the dialog sends snooze-session with the time as UTC, or indefinitely,
 //     and the PR events picked (offered only for a session with a PR);
 //   - snoozing the open session goes home, so its SDK view lets go.
@@ -21,7 +20,6 @@ const epilogue = `
   snooze(id, until, wakeOn){ return snoozeSession(id, until, wakeOn); },
   unsnooze(id){ return unsnoozeSession(id); },
   localInput(v){ return snoozeLocalInput(v); },
-  set flag(v){ threadsSnoozeOn = v; },
   get sessions(){ return sessions; },
   set sessions(v){ sessions = v; },
   set rpc(v){ rpc = v; },
@@ -140,11 +138,8 @@ function work(extra) {
 
   console.log('\ncrow#1828 the session menu');
   {
-    T.flag = false;
     const labels = (s) => T.menuItems(s).filter((i) => !i.sep).map((i) => i.label);
-    check('flag off: no snooze item', !labels(work()).some((l) => /nooze/.test(l)));
-    T.flag = true;
-    check('flag on: Snooze…', labels(work()).includes('Snooze…'));
+    check('an awake session: Snooze…', labels(work()).includes('Snooze…'));
     check('a snoozed session: Unsnooze', labels(work({ snoozed_until: '2026-12-22T15:00:00.000Z' })).includes('Unsnooze')
       && !labels(work({ snoozed_until: '2026-12-22T15:00:00.000Z' })).includes('Snooze…'));
     check('never the primary Manager', T.snoozeItems({ id: '00000000-0000-0000-0000-000000000000',
@@ -157,7 +152,6 @@ function work(extra) {
 
   console.log('\ncrow#1828 the dialog');
   {
-    T.flag = true;
     const now = local(2026, 12, 21, 15, 0);
     window.localStorage.removeItem(T.SNOOZE_WAKE_ON_KEY);
     let pending = T.dialog(work(), now);
@@ -237,7 +231,6 @@ function work(extra) {
     check('…and the row is awake at once', T.sessions[0].snoozed_until === null);
   }
 
-  T.flag = false;
   console.log(failed ? `\n${failed} failed` : '\nall passed');
   process.exit(failed ? 1 : 0);
 })();

@@ -45,11 +45,10 @@ function reviewPromptStopped(s) {
 
 // `agent_state` from `list-sessions` (CROW-1475) says the session's agent is
 // gone: its pane fell back to a shell, or a relaunch never came up (CROW-1540).
-// Not shown for completed/archived sessions, whose panes are expected to idle,
-// nor for an SDK session whose idle runner crowd parked (`parked_at`,
-// crow#1818): it reads `idle`, and the next message starts a runner again.
+// Not shown for completed/archived sessions, whose panes are expected to idle.
+// An SDK session whose idle runner crowd parked (crow#1818) reads `idle`.
 function agentExited(s) {
-  return s.agent_state === 'exited' && s.status !== 'completed' && s.status !== 'archived' && !s.parked_at;
+  return s.agent_state === 'exited' && s.status !== 'completed' && s.status !== 'archived';
 }
 
 // `Usage limit until 6:06 PM` from `list-sessions` `usage_limit` (CROW-1541).
@@ -79,12 +78,12 @@ function usesSdkPill(s) {
 }
 
 // The pill for an active SDK session, from #1621's `list-sessions` fields, or
-// null for an idle row (plain green dot, no pill). The first match wins:
-// Pending approval, Awaiting input, Working, then the red states (agent
-// exited, usage limit, failed run), then Completed. Working is the Working
-// section's own test (sidebar.js readsWorking), so a turn that ended with only
-// a background command or Monitor running isn't it: the row's "1 running"
-// badge says what runs.
+// null for an idle row (plain green dot, no pill). The first match wins: an
+// approval, a question, Working, then the red states (agent exited, usage
+// limit, failed run), then Unread. Working is the Working section's own test
+// (sidebar.js readsWorking), so a turn that ended with only a background
+// command or Monitor running isn't it: the row's "1 running" badge says what
+// runs.
 //
 // crowd already holds `working` for 2 s after a run ends, and publishes a
 // pending request, an exited agent or a usage limit at once. The pill adds no
@@ -95,33 +94,28 @@ function usesSdkPill(s) {
 // `since` is the run's start for the Working timer: the elapsed text is not
 // part of the row data (see tickSdkElapsed). `now` is for tests.
 //
-// With the `threads.inbox` trial flag on (crow#1819) the labels read as the
-// sidebar's inbox does: any approval or question is **Needs you** (orange,
-// the tooltip says which), a plan waiting for approval (`ExitPlanMode`) is
-// **Plan ready**, and an unseen completion is **Unread**. The order and the
-// other states are the same.
+// The labels read as the sidebar's inbox does (crow#1819): any approval or
+// question is **Needs you** (orange, the tooltip says which), a plan waiting
+// for approval (`ExitPlanMode`) is **Plan ready**, and an unseen completion is
+// **Unread**.
 function sdkStatusPill(s, now) {
-  const inbox = threadsInboxOn;
   // An exited agent can't take an answer, so a request it left open is stale,
   // as on terminal rows (CROW-1540).
   const exited = agentExited(s);
   const pending = !exited && s.pending_request;
   if (pending && pending.kind !== 'user_input') {
-    if (inbox && pending.tool_name === 'ExitPlanMode') {
+    if (pending.tool_name === 'ExitPlanMode') {
       return { kind: 'plan', label: 'Plan ready', color: 'var(--orange)', pulse: true,
         title: 'Needs you: the agent has a plan for you to approve' };
     }
     return {
-      kind: 'approval', label: inbox ? 'Needs you' : 'Pending approval', color: 'var(--orange)', pulse: true,
-      title: (inbox ? 'Needs you: approve ' : 'Waiting for you to approve ') + (pending.tool_name || 'a tool'),
+      kind: 'approval', label: 'Needs you', color: 'var(--orange)', pulse: true,
+      title: 'Needs you: approve ' + (pending.tool_name || 'a tool'),
     };
   }
   if (pending) {
-    return inbox
-      ? { kind: 'question', label: 'Needs you', color: 'var(--orange)', pulse: true,
-        title: 'Needs you: the agent asked you a question' }
-      : { kind: 'question', label: 'Awaiting input', color: 'var(--blue)', pulse: true,
-        title: 'The agent asked you a question' };
+    return { kind: 'question', label: 'Needs you', color: 'var(--orange)', pulse: true,
+      title: 'Needs you: the agent asked you a question' };
   }
   if (readsWorking(s, now ? now.getTime() : Date.now())) {
     const since = s.working_since && !isNaN(Date.parse(s.working_since)) ? s.working_since : null;
@@ -145,25 +139,25 @@ function sdkStatusPill(s, now) {
   }
   // A finished turn with live child work is not done (crow#1830): while a
   // child is live, a parent whose own run ended waits on it, in place of
-  // Completed or an idle row. Its unseen completion shows once the last child
-  // finishes. With `threads.children` off there are no `children`. An In
-  // review or Paused parent draws this one too (waitingOnChildrenPillOf).
+  // Unread or an idle row. Its unseen completion shows once the last child
+  // finishes. An In review or Paused parent draws this one too
+  // (waitingOnChildrenPillOf).
   const waiting = liveChildCount(s);
   if (waiting > 0) return waitingOnChildrenPill(s, waiting);
   // The latest run completed after the session was last opened. Opening it
   // (`mark-session-visited`) clears the flag on the server.
   if (s.unseen_completion === true) {
-    return { kind: 'completed', label: inbox ? 'Unread' : 'Completed', color: 'var(--accent)',
+    return { kind: 'completed', label: 'Unread', color: 'var(--accent)',
       title: 'Finished since you last opened it' };
   }
   return null;
 }
 
-// A terminal session's pill, with the `threads.inbox` trial flag on
-// (crow#1819): **Needs you** from `attention` (a permission prompt or a
-// question; the tooltip says which), else **Working** from `activity`, timed
-// from the last prompt when crowd has one. Null otherwise: an exited agent, a
-// usage limit, Waiting and Done keep the row's badges and dot as before.
+// A terminal session's pill (crow#1819): **Needs you** from `attention` (a
+// permission prompt or a question; the tooltip says which), else **Working**
+// from `activity`, timed from the last prompt when crowd has one. Null
+// otherwise: an exited agent, a usage limit, Waiting and Done keep the row's
+// badges and dot as before.
 function terminalStatusPill(s) {
   if (agentExited(s)) return null;
   if (s.attention) {
@@ -182,22 +176,21 @@ function terminalStatusPill(s) {
   return null;
 }
 
-// Active terminal work and review rows draw `terminalStatusPill` with the
-// flag on. Managers keep their dot alone, as they keep no activity badge.
+// Active terminal work and review rows draw `terminalStatusPill`. Managers keep
+// their dot alone, as they keep no activity badge.
 function usesTerminalPill(s) {
-  return threadsInboxOn && s.agent_runtime !== 'sdk' && s.status === 'active' && s.kind !== 'manager';
+  return s.agent_runtime !== 'sdk' && s.status === 'active' && s.kind !== 'manager';
 }
 
 // ---------------------------------------------------------------------------
-// A parent's children (crow#1830, trial flag `threads.children`)
+// A parent's children (crow#1830)
 // ---------------------------------------------------------------------------
-// With the flag on, a parent's `list-sessions` row carries `children`, oldest
-// first: each session it started, with its id, name, status, `pill` (the kind
-// its own row's pill is, or null) and `pr` (its PR link and the state its own
-// badge draws, or null). The row and the session header draw one chip per
-// child after the parent's own PR badge, and an SDK parent whose own run
-// ended reads Waiting on N while any child is live (sdkStatusPill). With the
-// flag off there is no key, and nothing here draws.
+// A parent's `list-sessions` row carries `children`, oldest first: each session
+// it started, with its id, name, status, `pill` (the kind its own row's pill
+// is, or null) and `pr` (its PR link and the state its own badge draws, or
+// null). The row and the session header draw one chip per child after the
+// parent's own PR badge, and an SDK parent whose own run ended reads Waiting on
+// N while any child is live (sdkStatusPill).
 
 // Chips drawn before the rest fold into "+N".
 const CHILD_CHIP_LIMIT = 4;
@@ -231,19 +224,16 @@ function waitingOnChildrenPillOf(s) {
 // The pill a child's `pill` kind names, labeled and colored as its own row's
 // (sdkStatusPill), or null.
 function childPillView(kind) {
-  const inbox = threadsInboxOn;
   switch (kind) {
-    case 'approval': return { label: inbox ? 'Needs you' : 'Pending approval', color: 'var(--orange)', pulse: true };
-    case 'question':
-      return inbox ? { label: 'Needs you', color: 'var(--orange)', pulse: true }
-        : { label: 'Awaiting input', color: 'var(--blue)', pulse: true };
+    case 'approval':
+    case 'question': return { label: 'Needs you', color: 'var(--orange)', pulse: true };
     case 'working': return { label: 'Working', color: 'var(--green)', pulse: true };
     case 'exited': return { label: 'Agent exited', color: 'var(--red)' };
     case 'usage_limit': return { label: 'Usage limit', color: 'var(--red)' };
     case 'failed': return { label: 'Failed', color: 'var(--red)' };
     // The child waits on children of its own.
     case 'waiting_children': return { label: 'Waiting on children', color: 'var(--text-secondary)' };
-    case 'completed': return { label: inbox ? 'Unread' : 'Completed', color: 'var(--accent)' };
+    case 'completed': return { label: 'Unread', color: 'var(--accent)' };
     default: return null;
   }
 }
@@ -637,11 +627,10 @@ function latestSession(s) {
   return list.find((x) => x.id === s.id) || s;
 }
 
-// A row's pill and dot: an active SDK session draws its pill (#1627); with the
-// `threads.inbox` flag on an active terminal row draws one while it needs you
-// or works (crow#1819); every other row keeps activityIndicator. An In review
-// or Paused SDK parent adds Waiting on N, and keeps its status dot
-// (crow#1830).
+// A row's pill and dot: an active SDK session draws its pill (#1627); an active
+// terminal row draws one while it needs you or works (crow#1819); every other
+// row keeps activityIndicator. An In review or Paused SDK parent adds Waiting
+// on N, and keeps its status dot (crow#1830).
 function sessionRowPill(s) {
   const sdk = usesSdkPill(s);
   const termPill = !sdk && usesTerminalPill(s) ? terminalStatusPill(s) : null;
@@ -680,7 +669,7 @@ function sessionRowSignature(s) {
   const pr = s.pending_request;
   return JSON.stringify([
     s.id, s.name, s.agent_kind, s.status, s.kind, s.activity, s.attention || null,
-    s.usage_limit || null, s.agent_state || null, !!s.parked_at, s.agent_runtime || null,
+    s.usage_limit || null, s.agent_state || null, s.agent_runtime || null,
     pr ? [pr.kind, pr.tool_name || null] : null,
     s.last_error_class || null, s.unseen_completion === true,
     reviewPromptStopped(s) ? s.review_prompt_stop.message : null,
@@ -701,7 +690,7 @@ function sessionRowSignature(s) {
     subagents,
     recordingRowView(s), contextBadgeView(s), roundsBadgeText(s),
     selectionMode, selectionMode && selectedSessionIDs.has(s.id), !selectionMode && s.id === selectedId,
-    !!uiConfig.hideSessionDetails, !!uiConfig.debugMode, !!threadsInboxOn,
+    !!uiConfig.hideSessionDetails, !!uiConfig.debugMode,
     // The snooze's wake time (its text moves with the day) and the Woke pill
     // (crow#1828).
     snoozeBadgeView(s), snoozeWokeView(s),
@@ -750,9 +739,9 @@ function sessionRow(s) {
     showSessionMenu({ preventDefault() {}, clientX: x, clientY: y }, latestSession(s));
   });
   // An active SDK session's row is drawn from its pill (#1627): the dot takes
-  // the pill's color and pulse, and an idle one is a plain green dot. With the
-  // `threads.inbox` flag on, an active terminal row gets a pill too while it
-  // needs you or works (crow#1819); otherwise it keeps activityIndicator.
+  // the pill's color and pulse, and an idle one is a plain green dot. An active
+  // terminal row gets a pill too while it needs you or works (crow#1819);
+  // otherwise it keeps activityIndicator.
   const { sdk, termPill, pill, ind } = sessionRowPill(s);
   // Left accent hue: amber for attention (permission/question), green for done,
   // neutral otherwise (mirrors the desktop rowBackgroundColor logic).
@@ -979,7 +968,7 @@ function sessionRow(s) {
 }
 
 // ---------------------------------------------------------------------------
-// Snooze badges (crow#1828, trial flag `threads.snooze`)
+// Snooze badges (crow#1828)
 // ---------------------------------------------------------------------------
 
 // What each wake reason (`last_snooze_wake_reason`) means, for the Woke pill's
@@ -1041,9 +1030,9 @@ function snoozeBadge(view) {
 }
 
 // The Woke pill: the snooze ended on its own after the session was last
-// opened (`snooze_woke`). Null otherwise, and with the flag off.
+// opened (`snooze_woke`). Null otherwise.
 function snoozeWokeView(s) {
-  if (!threadsSnoozeOn || !s || s.snooze_woke !== true || s.snoozed_until) return null;
+  if (!s || s.snooze_woke !== true || s.snoozed_until) return null;
   const why = SNOOZE_WAKE_PHRASE[s.last_snooze_wake_reason];
   return { reason: s.last_snooze_wake_reason || null,
     title: 'Woke from its snooze' + (why ? ': ' + why : '') + '.\nOpening the session clears this.' };
