@@ -72,19 +72,16 @@ struct MergeNumbersServiceTests {
     let appState = AppState()
     let url = FileManager.default.temporaryDirectory
         .appendingPathComponent("merge-numbers-\(UUID().uuidString)").appendingPathComponent("merge-numbers.json")
-    var config: AppConfig = {
-        var config = AppConfig()
-        try? ExperimentFlags.startTrial(.sessionAutonomy, now: Date(), in: &config)
-        return config
-    }()
+    var config = AppConfig()
 
     func service() -> MergeNumbersService {
         MergeNumbersService(appState: appState, url: url, io: gh.io(), configProvider: { [config] in config })
     }
 
     @discardableResult
-    func session(_ repo: String, _ number: Int, autonomy: SessionAutonomy? = nil) -> UUID {
-        let session = Session(name: "s\(number)", status: .active, kind: .work, autonomy: autonomy)
+    func session(_ repo: String, _ number: Int, setting: SessionAutonomy? = nil) -> UUID {
+        let session = Session(name: "s\(number)", status: .active, kind: .work,
+            mergeSetting: setting.map { .init(mode: $0, source: .set) })
         appState.sessions.append(session)
         appState.links[session.id] = [SessionLink(
             sessionID: session.id, label: "PR #\(number)", url: "https://github.com/\(repo)/pull/\(number)", linkType: .pr)]
@@ -242,7 +239,7 @@ struct MergeNumbersServiceTests {
     // MARK: Held PRs
 
     @Test func aHeldPRsUnaskedSuiteAlertsAndSurvivesARestart() async {
-        let id = session("o/r", 7, autonomy: .stop)
+        let id = session("o/r", 7, setting: .hold)
         let service = service()
         service.noteHeld()
         #expect(service.state.repos["o/r"]?.held.map(\.pr) == [7])
@@ -271,7 +268,7 @@ struct MergeNumbersServiceTests {
         #expect(service.alertsJSON().arrayValue == alerts)
 
         // Released, and a day later it is gone.
-        appState.sessions[appState.sessions.firstIndex { $0.id == id }!].autonomy = .send
+        appState.sessions[appState.sessions.firstIndex { $0.id == id }!].mergeSetting = .init(mode: .ship, source: .set)
         service.noteHeld()
         #expect(service.state.repos["o/r"]?.held.first?.to == gh.now)
         gh.now += 86_400
@@ -281,8 +278,8 @@ struct MergeNumbersServiceTests {
     }
 
     @Test func aClosedPROrAFinishedSessionHoldsNothing() async {
-        let merged = session("o/r", 7, autonomy: .stop)
-        let done = session("o/r", 8, autonomy: .stop)
+        let merged = session("o/r", 7, setting: .hold)
+        let done = session("o/r", 8, setting: .hold)
         let service = service()
         service.noteHeld()
         let closed = gh.now + 60
@@ -299,7 +296,7 @@ struct MergeNumbersServiceTests {
     }
 
     @Test func aPRThatClosedWhileCrowdWasOffWasHeldUntilThen() async {
-        let id = session("o/r", 7, autonomy: .stop)
+        let id = session("o/r", 7, setting: .hold)
         service().noteHeld()
 
         // Back three days later. Until the board has read the PR, the span
@@ -315,8 +312,10 @@ struct MergeNumbersServiceTests {
         #expect(after.state.repos["o/r"]?.held.map(\.to) == [closed])
         #expect(day(after, "2026-03-22")["unasked_suites"] == .null)
 
+        // Ask me isn't Hold: Crow may still update that PR's branch.
+        session("o/r", 8, setting: .ask)
         // A PR nobody has read isn't noted as held.
-        appState.prStatus[session("o/r", 9, autonomy: .stop)] = nil
+        appState.prStatus[session("o/r", 9, setting: .hold)] = nil
         after.noteHeld()
         #expect(after.state.repos["o/r"]?.held.map(\.pr) == [7])
     }

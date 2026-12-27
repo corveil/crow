@@ -275,7 +275,7 @@ struct WorkspaceRPCSupportTests {
         #expect(WorkspaceRPC.hasAnyField(["clear_self_review_repos": .bool(true)]))
     }
 
-    /// crow#1817: the full-send list, same replace-and-clear semantics.
+    /// crow#1817: the start-on-Ship list, same replace-and-clear semantics.
     @Test func applyPatchReplacesAndClearsFullSendRepos() throws {
         var target = WorkspaceInfo(name: "Acme", fullSendRepos: ["acme/old"])
         #expect(try WorkspaceRPC.applyPatch(
@@ -293,6 +293,25 @@ struct WorkspaceRPCSupportTests {
             WorkspaceInfo(name: "Acme", fullSendRepos: ["acme/docs"])).objectValue)
         #expect(echoed["full_send_repos"] == .array([.string("acme/docs")]))
         #expect(try #require(WorkspaceRPC.workspaceJSON(workspace()).objectValue)["full_send_repos"] == .array([]))
+    }
+
+    /// crow#1977: a workspace's own default merge setting. The old words map.
+    @Test func applyPatchSetsAndClearsTheDefaultMergeSetting() throws {
+        var target = WorkspaceInfo(name: "Acme")
+        #expect(try #require(WorkspaceRPC.workspaceJSON(target).objectValue)["default_merge"] == .null)
+        for (word, setting) in [("ship", SessionAutonomy.ship), ("ask", .ask), ("hold", .hold), ("send", .ship)] {
+            #expect(try WorkspaceRPC.applyPatch(["default_merge": .string(word)], to: &target))
+            #expect(target.defaultMergeSetting == setting)
+            #expect(try #require(WorkspaceRPC.workspaceJSON(target).objectValue)["default_merge"]
+                == .string(setting.rawValue))
+        }
+        #expect(throws: RPCError.self) {
+            _ = try WorkspaceRPC.applyPatch(["default_merge": .string("maybe")], to: &target)
+        }
+        #expect(try WorkspaceRPC.applyPatch(["clear_default_merge": .bool(true)], to: &target))
+        #expect(target.defaultMergeSetting == nil)
+        #expect(WorkspaceRPC.hasAnyField(["default_merge": .string("ask")]))
+        #expect(WorkspaceRPC.hasAnyField(["clear_default_merge": .bool(true)]))
     }
 
     @Test func workspaceJSONEchoesSelfReviewRepos() throws {

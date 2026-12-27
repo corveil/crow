@@ -32,36 +32,36 @@ struct MergePipelineSimulatorTests {
                 SimulatedPR(number: 1), SimulatedPR(number: 2, opens: 4, brokenContent: [1]),
                 SimulatedPR(number: 3, opens: 8, pushes: [30]), SimulatedPR(number: 4, opens: 12),
             ],
-            limits: limits(merged: 4, suites: 2.25, updates: 1.5, wait: 66.51)),
+            limits: limits(merged: 4, suites: 2.25, updates: 1.5, wait: 67.25)),
         Scenario(
-            name: "full-stop PR beside five merges", showsReviewing: true,
-            prs: [SimulatedPR(number: 1, mode: .stop)]
+            name: "PR on Hold beside five merges", showsReviewing: true,
+            prs: [SimulatedPR(number: 1, setting: .hold)]
                 + (2...6).map { SimulatedPR(number: $0, opens: ($0 - 1) * 20) },
-            limits: limits(merged: 5, suites: 2, updates: 0.8, wait: 13)),
+            limits: limits(merged: 5, suites: 1.2, updates: 0.8, wait: 12.75)),
         // Pushed again after the approval, in a repo that keeps approvals.
-        // The full-send PR waits for an approval of its head, and
+        // A Ship PR waits for an approval of its head, and
         // Crow asks for one long before the reviewer would notice.
         Scenario(
             name: "stale approval",
             settings: .init(dismissesStaleApprovals: false),
             prs: [
-                SimulatedPR(number: 1, mode: .send, pushes: [18]), SimulatedPR(number: 2, opens: 5),
-                SimulatedPR(number: 3, opens: 10, mode: .send),
+                SimulatedPR(number: 1, setting: .ship, pushes: [18]), SimulatedPR(number: 2, opens: 5),
+                SimulatedPR(number: 3, opens: 10, setting: .ship),
             ],
             reReviewStarts: 60,
-            limits: limits(merged: 3, suites: 2, updates: 1, wait: 38.75)),
+            limits: limits(merged: 3, suites: 2, updates: 1, wait: 39)),
         Scenario(
             name: "eight PRs at once, queue off", queue: false,
             prs: (1...8).map { SimulatedPR(number: $0) },
-            limits: limits(merged: 8, suites: 4.5, updates: 3.5, wait: 57.38)),
+            limits: limits(merged: 8, suites: 4.5, updates: 3.5, wait: 61.63)),
         Scenario(
             name: "eight PRs at once, queue on",
             prs: (1...8).map { SimulatedPR(number: $0) },
-            limits: limits(merged: 8, suites: 1.88, updates: 3.25, wait: 58.51)),
+            limits: limits(merged: 8, suites: 1.88, updates: 3.25, wait: 59.13)),
         Scenario(
             name: "two Crows, a queue each",
             prs: (1...6).map { SimulatedPR(number: $0, crow: $0 % 2, opens: $0 * 2) },
-            limits: limits(merged: 6, suites: 2.17, updates: 2.17, wait: 40.62)),
+            limits: limits(merged: 6, suites: 2.17, updates: 2.34, wait: 42)),
     ]
 
     @Test func theScenariosStayWithinTheirLimits() async throws {
@@ -101,7 +101,7 @@ struct MergePipelineSimulatorTests {
     /// Zero refused merges in the table means something only if one counts.
     @Test func aMergeTheGateRefusesIsCounted() throws {
         let simulation = try MergePipelineSimulation(Scenario(
-            name: "forced merge", prs: [SimulatedPR(number: 1, mode: .stop)],
+            name: "forced merge", prs: [SimulatedPR(number: 1, setting: .hold)],
             limits: Self.limits(merged: 0, suites: 0, updates: 0, wait: 0)))
         let github = simulation.github
         Self.openGreen(github, 1)

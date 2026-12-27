@@ -456,8 +456,15 @@ If the command fails, or its output is not one line that starts with `[🐦‍�
 - `--request-changes` does not add `ci:full`. Stop after that review posts.
 - `--no-post` / `--dry-run` (`POST=false`) does not add `ci:full`. Step 5 never posts, so this step does not run.
 - A PR with no check named exactly `CI Gate` does not get `ci:full`. Do not create the label in that repo.
+- A PR on **Hold** does not get `ci:full` (crow#1977). Someone decided to leave it alone, so nothing starts its suite.
 
 After `--approve` succeeds, run this on its own (one Bash call):
+
+```bash
+crow merge-gate --pr "<the PR URL Step 1 printed>"
+```
+
+If its JSON has `"autonomy": "hold"`, stop: do not add `ci:full`, and say in your final message that the PR is on Hold. Go on with any other answer, or if the command fails. `null` means another Crow owns the PR's session, so this one can't see its setting: if it is on Hold there, that Crow takes `ci:full` off again. Then run:
 
 ```bash
 gh pr view "$PR" --json statusCheckRollup --jq '[.statusCheckRollup[]? | (.name // .context)] | any(. == "CI Gate")'

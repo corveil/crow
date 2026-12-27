@@ -27,12 +27,12 @@ private func newSessionReply(_ session: Session) -> [String: JSONValue] {
         "agent_kind": .string(session.agentKind.rawValue),
         "agent_runtime": .string(session.agentRuntime.rawValue),
     ]
-    if let autonomy = session.autonomy {
-        body["autonomy"] = .string(autonomy.rawValue)
-        // The mode's contract. crowd gives it to the session's agent
+    if let setting = session.mergeSetting?.mode {
+        body["autonomy"] = .string(setting.rawValue)
+        // The setting's contract. crowd gives it to the session's agent
         // itself once the agent is up (`deliverAutonomySeeds`), so a
         // caller needn't pass it on.
-        body["seed"] = .string(autonomy.seed)
+        body["seed"] = .string(setting.seed)
     }
     return body
 }
@@ -117,8 +117,8 @@ func makeSessionHandlers(
             let requestedAgentKind = params["agent_kind"]?.stringValue
                 .flatMap { $0.isEmpty ? nil : AgentKind(rawValue: $0) }
             let isExplore = params["explore"]?.boolValue == true
-            // The merge mode at creation (crow#1817): `send` or `stop`.
-            // Absent: none of its own, so `SessionAutonomy.resolve` derives it.
+            // The merge setting at creation (crow#1817, crow#1977). Absent:
+            // the default, which `SessionAutonomy.resolve` derives.
             let autonomy = try parseAutonomyParam(params["autonomy"])
             // One per caller's attempt (crow#1935): a repeat with the same key
             // gets the session the first call created.
@@ -159,7 +159,8 @@ func makeSessionHandlers(
                 }
                 let parent = SessionLineage.parent(of: caller, sessions: appState.sessions)
                 let session = Session(name: name, kind: .work, agentKind: agentKind,
-                                      agentRuntime: runtime, isExplore: isExplore, autonomy: autonomy,
+                                      agentRuntime: runtime, isExplore: isExplore,
+                                      mergeSetting: autonomy.map { StoredMergeSetting(mode: $0, source: .set) },
                                       parentSessionID: parent, creationKey: requestKey)
                 appState.sessions.append(session)
                 store.mutate { $0.sessions.append(session) }
@@ -292,8 +293,8 @@ func makeSessionHandlers(
                     // org names and text only — `list-sessions` is remote-readable
                     // (see the ⚠️ REDACTION note on `RecordingStatusJSON`).
                     if let recording { object["recording"] = recording.row(for: session, appState: appState) }
-                    // The merge mode (crow#1817): the web session menu's
-                    // "Merge mode" items read these.
+                    // The merge setting, and whether it waits on the operator
+                    // (crow#1977): the web's row, header and Inbox read these.
                     object.merge(
                         SessionAutonomyJSON.fields(for: session, appState: appState, config: config),
                         uniquingKeysWith: { _, new in new })

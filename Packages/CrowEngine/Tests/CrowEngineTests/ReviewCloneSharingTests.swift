@@ -271,6 +271,8 @@ struct ReviewCloneSharingTests {
             viewerPRs: [pr], workSessionPRURLs: [prURL], selfReviews: { _ in true })
         #expect(candidates.map(\.url) == [prURL])
         #expect(PRStatusController.buildPRStatus(from: pr).checksPass == .unknown, "no failing CI to fix")
-        #expect(AutoMergeController.selfReviewHold(pr: pr) == .errored)
+        #expect(MergeGate.reviewReasons(
+            MergeGateFacts(pr), rules: MergeGateRules(approval: .unattended, mergeWithoutReview: true, selfReview: true))
+            .contains(.selfReviewMissing))
     }
 }

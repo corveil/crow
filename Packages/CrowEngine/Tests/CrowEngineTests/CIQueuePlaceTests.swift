@@ -90,6 +90,17 @@ struct CIQueuePlaceTests {
         #expect(place(f, 12) == nil)
     }
 
+    /// crow#1977: a PR on Ask me says so, and one on Hold waits for nothing.
+    @Test func thePlaceOfAPRNotSetToShip() async {
+        let f = C().fixture([11, 12], prs: [C.pr(11, labels: []), C.pr(12, labels: [])])
+        f.appState.sessions[0].mergeSetting = .chosen(.ask)
+        f.appState.sessions[1].mergeSetting = .chosen(.hold)
+        f.controller.mergeSettingProvider = { $0.mergeSetting?.mode }
+        await f.controller.tick()
+        #expect(place(f, 11) == CIQueuePlace(phase: .waiting, reasons: ["set to Ask me"]))
+        #expect(place(f, 12) == nil)
+    }
+
     @Test func turnedOffTheQueueForgetsEveryPlace() async {
         let f = C().fixture([11, 12], prs: [C.holding(11)])
         await f.controller.tick()

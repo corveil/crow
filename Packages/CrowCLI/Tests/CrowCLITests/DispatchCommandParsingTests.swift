@@ -77,13 +77,13 @@ func dispatchRefusesBadArguments(args: [String]) {
 @Test func aCompletedRunsWarningsArePrinted() {
     #expect(DispatchSend.warning(output: nil) == nil)
     #expect(DispatchSend.warning(output: ["session_id": .string("s")]) == nil)
-    #expect(DispatchSend.warning(output: ["autonomy_error": .string("couldn't set full-stop")])
-        == "the session started without the autonomy you asked for: couldn't set full-stop")
+    #expect(DispatchSend.warning(output: ["autonomy_error": .string("couldn't set Hold")])
+        == "the session started without the merge setting you asked for: couldn't set Hold")
     #expect(DispatchSend.warning(output: ["start_warning": .string("its agent didn't start")])
         == "its agent didn't start")
     #expect(DispatchSend.warning(output: [
-        "autonomy_error": .string("couldn't set full-stop"), "start_warning": .string("its agent didn't start"),
-    ]) == "the session started without the autonomy you asked for: couldn't set full-stop; its agent didn't start")
+        "autonomy_error": .string("couldn't set Hold"), "start_warning": .string("its agent didn't start"),
+    ]) == "the session started without the merge setting you asked for: couldn't set Hold; its agent didn't start")
 }
 
 @Test func theWaitsWarningKeepsTheSendsOwn() {

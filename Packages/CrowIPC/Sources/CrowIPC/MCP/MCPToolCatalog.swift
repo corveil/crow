@@ -796,6 +796,9 @@ public enum MCPToolCatalog {
         "review_failure",
         // Crow stopped prompting about its review (crow#1919); null otherwise.
         "review_prompt_stop",
+        // The merge setting (ship, ask or hold), where it came from, and what
+        // an approved Ask me PR asks the operator (crow#1977).
+        "autonomy", "autonomy_source", "merge_ask",
     ]
 
     /// Every `list-tickets` field except `body`.
@@ -945,6 +948,15 @@ public enum MCPToolCatalog {
             var reason: [String: JSONValue] = ["reason": .string("waiting_on_input")]
             reason["detail"] = stop["message"]
             reason["since"] = stop["since"]
+            reasons.append(reason)
+        }
+
+        // An approved PR set to Ask me waits for the operator to pick Ship or
+        // Hold (crow#1977).
+        if let ask = row["merge_ask"]?.objectValue {
+            var reason: [String: JSONValue] = ["reason": .string("waiting_on_input")]
+            reason["detail"] = ask["message"]
+            reason["since"] = ask["since"]
             reasons.append(reason)
         }
 

@@ -15,7 +15,7 @@ struct AutoReReviewStaleApprovalTests {
     private let approvedHead = "aaaaaaa1"
     private let newHead = "bbbbbbb2"
 
-    /// An approved full-send PR. `approvedOn` is the commit GitHub reports the
+    /// An approved PR set to Ship. `approvedOn` is the commit GitHub reports the
     /// approvals on.
     private func pr(
         head: String, approvedOn: [String], approvers: [String] = ["alice"], pending: [String] = [],
@@ -40,10 +40,10 @@ struct AutoReReviewStaleApprovalTests {
     }
 
     private func harness(
-        enabled: Bool = true, autonomy: SessionAutonomy? = .send, failing: Set<String> = []
+        enabled: Bool = true, setting: SessionAutonomy? = .ship, failing: Set<String> = []
     ) -> Base.Harness {
         let h = Base.harness(
-            flagOn: true, autonomy: autonomy, ticket: true,
+            setting: setting, ticket: true,
             shell: Base.ScriptedGitHub(labels: ["crow:merge"], failing: failing))
         h.tracker.autoReRequestReviewProvider = { enabled }
         return h
@@ -176,17 +176,16 @@ struct AutoReReviewStaleApprovalTests {
     @Test func aPRTheGateDoesNotHoldOnTheApprovalIsLeftAlone() async throws {
         // Nobody asked Crow to merge it.
         let unlabeled = harness()
-        // The label rule: GitHub's own decision counts, stale commit or not.
-        let labelRule = harness(autonomy: nil)
-        let fullStop = harness(autonomy: .stop)
+        let ask = harness(setting: .ask)
+        let hold = harness(setting: .hold)
         unlabeled.tracker.applyPRStatuses(viewerPRs: [
             pr(head: newHead, approvedOn: [approvedHead], labeled: false),
         ])
         #expect(unlabeled.tracker.autoReRequestAttempted.isEmpty)
-        try await poll(labelRule, stalePR())
-        #expect(requests(labelRule).isEmpty)
-        try await poll(fullStop, stalePR())
-        #expect(requests(fullStop).isEmpty)
+        try await poll(ask, stalePR())
+        #expect(requests(ask).isEmpty)
+        try await poll(hold, stalePR())
+        #expect(requests(hold).isEmpty)
     }
 
     // MARK: - Failures

@@ -81,3 +81,4 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 | 0042 | [Codex joins the SDK runtime through a per-session `codex app-server`](./0042-codex-on-the-sdk-runtime.md) | Accepted (amended by [crow#1875](https://github.com/corveil/crow/issues/1875)) | 2026-12-21 |
 | 0043 | [Fewer skills: one owner per rule, and a shared reference for decision pages](./0043-fewer-skills-one-owner-per-rule.md) | Accepted | 2026-12-26 |
 | 0044 | [Work, review and job sessions get their Crow skills from a plugin named at launch](./0044-session-skills-plugin.md) | Accepted | 2026-12-26 |
+| 0045 | [One merge setting per PR, and Crow does the merging itself](./0045-one-merge-setting-per-pr.md) | Accepted | 2026-12-26 |

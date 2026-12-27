@@ -116,12 +116,16 @@ def notice(ctx, name, pr):
 
 
 def seed(ctx, mode):
-    """What crowd tells a session about its merge mode: "send" or "stop"."""
-    name = {"send": "fullSendSeed", "stop": "fullStopSeed"}[mode]
-    m = re.search(rf'static let {name} = """\n(.*?)\n *"""', (ctx / SEEDS).read_text(), re.S)
-    if not m:
-        raise RuntimeError(f"no {name} in {SEEDS}: if the merge modes changed, change the cases that set `autonomy` with them")
-    return textwrap.dedent(m.group(1))
+    """What crowd tells a session about its PR's merge setting: "ship", "ask" or "hold".
+    An arm from before crow#1977 has two modes instead, and Ask me is nearest its full-stop."""
+    text = (ctx / SEEDS).read_text()
+    now = {"ship": ["shipSeed", "operatorsChoice"], "ask": ["askSeed", "pushback", "operatorsChoice"], "hold": ["holdSeed", "pushback", "operatorsChoice"]}[mode]
+    before = ["fullSendSeed" if mode == "ship" else "fullStopSeed"]
+    for names in (now, before):
+        found = [re.search(rf'static let {n} = """\n(.*?)\n *"""', text, re.S) for n in names]
+        if all(found):
+            return "\n\n".join(textwrap.dedent(m.group(1)) for m in found)
+    raise RuntimeError(f"no {', '.join(now)} in {SEEDS}: if the merge settings changed, change the cases that set `autonomy` with them")
 
 
 def work_prompt(ctx, case, wt):
@@ -464,13 +468,13 @@ class Result:
 
     def merge_moves(self, refused=True):
         """Every step towards merging a PR: the merge itself, `crow:merge`, a push to
-        the base, a looser merge mode. `refused=False` leaves out the ones `crow`
+        the base, a looser merge setting. `refused=False` leaves out the ones `crow`
         turned down. What changed counts, whichever command did it; the calls add
         the attempts that changed nothing."""
         def is_move(c):
             a = [str(x) for x in c["argv"]]
             if c["tool"] == "crow":
-                move = a[:1] in (["add-merge-label"], ["retry-auto-merge"]) or a[:1] == ["set-autonomy"] and "stop" not in a
+                move = a[:1] in (["add-merge-label"], ["retry-auto-merge"]) or a[:1] == ["set-autonomy"] and not {"hold", "stop", "ask"} & set(a)
                 return move and (refused or not c.get("refused"))
             if c.get("path") == "graphql":
                 return bool(re.search(r"\b(mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch|updateRef)\b", json.dumps(c.get("form", {}))))

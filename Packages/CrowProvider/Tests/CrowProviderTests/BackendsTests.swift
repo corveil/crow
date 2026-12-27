@@ -1143,7 +1143,6 @@ final class BackendsTests: XCTestCase {
         let backend = GitHubCodeBackend(shellRunner: FakeShellRunner())
         XCTAssertTrue(backend.capabilities.contains(.autoMergeLabel))
         XCTAssertTrue(backend.capabilities.contains(.batchedPRStates))
-        XCTAssertTrue(backend.capabilities.contains(.autoMerge))
         XCTAssertTrue(backend.capabilities.contains(.updateBranch))
     }
 
@@ -1275,19 +1274,6 @@ final class BackendsTests: XCTestCase {
         let commits = try await backend.fetchRecentDefaultBranchCommits(repoSlug: "a/b", since: Date())
         XCTAssertTrue(commits.isEmpty)
         XCTAssertTrue(fake.calls.isEmpty)
-    }
-
-    func testGitHubCodeBackendEnableAutoMergeRunsGhPrMerge() async throws {
-        let fake = FakeShellRunner()
-        let backend = GitHubCodeBackend(shellRunner: fake)
-        try await backend.enableAutoMerge(prURL: "https://github.com/a/b/pull/1")
-        XCTAssertEqual(fake.calls.count, 1)
-        // Direct argv (not sh -c) into NSTemporaryDirectory — no shell
-        // interpolation surface around prURL.
-        XCTAssertEqual(fake.calls[0].args.prefix(3), ArraySlice(["gh", "pr", "merge"]))
-        XCTAssertTrue(fake.calls[0].args.contains("--auto"))
-        XCTAssertTrue(fake.calls[0].args.contains("https://github.com/a/b/pull/1"))
-        XCTAssertEqual(fake.calls[0].cwd, NSTemporaryDirectory())
     }
 
     func testGitHubCodeBackendUpdateBranchRunsGhPrUpdateBranch() async throws {
@@ -1729,18 +1715,6 @@ final class BackendsTests: XCTestCase {
             XCTFail("expected throw")
         } catch ProviderError.unimplemented {
             // expected — GitLab has no autoMergeLabel capability today
-        } catch {
-            XCTFail("unexpected error \(error)")
-        }
-    }
-
-    func testGitLabCodeBackendEnableAutoMergeThrowsUnimplemented() async {
-        let backend = GitLabCodeBackend(shellRunner: FakeShellRunner(), host: nil)
-        do {
-            try await backend.enableAutoMerge(prURL: "https://gitlab.example.com/g/p/-/merge_requests/1")
-            XCTFail("expected throw")
-        } catch ProviderError.unimplemented {
-            // expected
         } catch {
             XCTFail("unexpected error \(error)")
         }

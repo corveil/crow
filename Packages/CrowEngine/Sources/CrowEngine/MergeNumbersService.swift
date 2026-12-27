@@ -143,8 +143,8 @@ public final class MergeNumbersService {
 
     // MARK: Held PRs
 
-    /// The open PRs Crow may not merge, by repo: those of a live full-stop
-    /// session. `unknown` are the ones the board hasn't read since crowd
+    /// The open PRs set to Hold, by repo: those of live sessions. Not Ask me:
+    /// Crow asks about those, and may still update their branches. `unknown` are the ones the board hasn't read since crowd
     /// started, so whether they are still open isn't known.
     private func heldPRs() -> (held: [String: Set<Int>], unknown: [String: Set<Int>]) {
         let config = configProvider()
@@ -158,7 +158,7 @@ public final class MergeNumbersService {
             guard links.contains(where: { $0.linkType == .pr }),
                   SessionAutonomy.resolve(
                       session: session, links: links, worktrees: appState.worktrees(for: session.id), config: config
-                  )?.mode == .stop else { continue }
+                  )?.mode == .hold else { continue }
             for link in links where link.linkType == .pr {
                 guard let (repo, number) = CIQueueTracked.parse(url: link.url) else { continue }
                 if status == nil {

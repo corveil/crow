@@ -315,6 +315,11 @@ public final class AppState {
     /// Cleared alongside `prStatus` when a session is deleted.
     public var reviewPromptStops: [UUID: ReviewPromptStop] = [:]
 
+    /// Ask me sessions whose PR is approved, so they wait on the operator
+    /// (crow#1977). In-memory only: each poll derives it again. Read it through
+    /// `SessionAutonomyJSON`, which drops one whose setting changed since the poll.
+    public var mergeAsks: [UUID: MergeAsk] = [:]
+
     // MARK: - Review Requests
 
     /// PRs where the current user has been requested as a reviewer.
@@ -798,8 +803,8 @@ public final class AppState {
     public var canAddMergeLabelResolver: ((Session) -> Bool)?
 
     /// Whether the session's provider supports adding the `crow:merge` label to
-    /// its PR, based on the `CodeBackend` capability set. Used to gate the
-    /// "Add label crow:merge to PR" sidebar context-menu item.
+    /// its PR, based on the `CodeBackend` capability set. Without it the merge
+    /// setting has no label to mirror.
     public func canAddMergeLabel(for session: Session) -> Bool {
         canAddMergeLabelResolver?(session) ?? false
     }

@@ -40,18 +40,20 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
     /// older config decodes to) changes nothing: a review of your own PR still
     /// can't post.
     public var selfReviewRepos: [String]
-    /// Repos whose work sessions default to **full-send** (crow#1817).
+    /// Repos whose ticketless sessions start as **Ship** (crow#1817,
+    /// crow#1977), whatever ``defaultMergeSetting`` says.
     ///
-    /// Read only while the `session.autonomy` trial flag is on for a session,
-    /// and only for a session with no ticket and no mode of its own: such a
-    /// session is full-stop (Crow never merges its PR) unless its repo is
-    /// listed here, in which case it is full-send (Crow adds `crow:merge` once
-    /// the PR is ready for review, and merges it once the merge gate passes).
     /// Same `owner/repo` glob syntax as ``mergeWithoutReviewRepos``, matched
     /// against the session's PR repo (or, before it has a PR, its worktree's
-    /// repo name). Empty (the default, and what an older config decodes to)
-    /// leaves every ticketless session full-stop.
+    /// repo name). Empty is the default, and what an older config decodes to.
+    /// The key keeps the name it had while Ship was called full-send, so an
+    /// older build still reads it.
     public var fullSendRepos: [String]
+    /// The merge setting this workspace's sessions start with (crow#1977):
+    /// Ship, Ask me or Hold. Nil, the default and what an older config decodes
+    /// to, is Ask me. A `crow:merge` label already on the PR, or a setting
+    /// someone chose for the session, wins over it.
+    public var defaultMergeSetting: SessionAutonomy?
     /// Review a PR with an agent from the other model family (crow#1816).
     ///
     /// When on, a review of a PR whose owning local work session runs Claude
@@ -63,15 +65,11 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
     /// its gateway is: the worktree path first, then the repo slug. Off (the
     /// default, and what an older config decodes to) changes nothing.
     public var crossModelReview: Bool
-    /// Hold `crow:merge` in Crow for this workspace's ``selfReviewRepos``
-    /// until the merge gate passes, whatever GitHub's `autoMergeAllowed` says
-    /// (crow#1896).
-    ///
-    /// Without it, a repo that reports auto-merge allowed gets
-    /// `gh pr merge --auto`, which merges at once when nothing is required, so
-    /// a PR can merge before its `crow/review` finishes. With it, the watcher
-    /// never arms auto-merge there: it merges the head the gate checked. Off
-    /// (the default, and what an older config decodes to) changes nothing.
+    /// Does nothing since crow#1977. It held `crow:merge` in this workspace's
+    /// ``selfReviewRepos`` on Crow's own merge gate (crow#1896) instead of
+    /// arming GitHub auto-merge, and Crow holds every Ship PR that way now.
+    /// Kept so a config that sets it, and the older Crow that reads it, still
+    /// work.
     public var holdMergeForSelfReview: Bool
     public var customInstructions: String? // free-text instructions appended to session prompts
     /// Standing guidance for this workspace's **review** sessions (CROW-1340),
@@ -195,6 +193,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         mergeWithoutReviewRepos: [String] = [],
         selfReviewRepos: [String] = [],
         fullSendRepos: [String] = [],
+        defaultMergeSetting: SessionAutonomy? = nil,
         crossModelReview: Bool = false,
         holdMergeForSelfReview: Bool = false,
         customInstructions: String? = nil,
@@ -221,6 +220,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.mergeWithoutReviewRepos = mergeWithoutReviewRepos
         self.selfReviewRepos = selfReviewRepos
         self.fullSendRepos = fullSendRepos
+        self.defaultMergeSetting = defaultMergeSetting
         self.crossModelReview = crossModelReview
         self.holdMergeForSelfReview = holdMergeForSelfReview
         self.customInstructions = customInstructions
@@ -256,6 +256,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         // Absent in every config written before crow#1817: no repo defaults to
         // full-send. `try?`: a wrong-typed value reads as empty, the safe side.
         fullSendRepos = (try? container.decodeIfPresent([String].self, forKey: .fullSendRepos)) ?? []
+        defaultMergeSetting = (try? container.decodeIfPresent(SessionAutonomy.self, forKey: .defaultMergeSetting)) ?? nil
         // Absent in every config written before crow#1816: the configured
         // review agent reviews every PR. `try?`: a wrong-typed value reads as
         // off rather than failing the whole config.
@@ -312,7 +313,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case id, name, provider, cli, host, alwaysInclude, autoReviewRepos, excludeReviewRepos, customInstructions
         case reviewInstructions, reviewBlockingSeverities, mergeWithoutReviewRepos, selfReviewRepos, crossModelReview
-        case fullSendRepos, holdMergeForSelfReview
+        case fullSendRepos, defaultMergeSetting, holdMergeForSelfReview
         case taskProvider, jiraProjectKey, jiraJQL, jiraSite, jiraStatusMap, sessionEnv, uploadSessionLogs, gateway
         case prUpdateStrategy
     }

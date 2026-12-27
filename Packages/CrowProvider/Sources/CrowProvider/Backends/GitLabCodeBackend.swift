@@ -167,10 +167,6 @@ public struct GitLabCodeBackend: CodeBackend {
         return matches
     }
 
-    public func enableAutoMerge(prURL: String) async throws {
-        throw ProviderError.unimplemented("GitLabCodeBackend.enableAutoMerge: no autoMerge capability")
-    }
-
     public func updateBranch(prURL: String) async throws {
         throw ProviderError.unimplemented("GitLabCodeBackend.updateBranch: no updateBranch capability")
     }

@@ -35,7 +35,7 @@ const EVENT_LABEL = {
   taskComplete: 'Task Complete', agentWaiting: 'Agent Waiting',
   reviewRequested: 'Review Requested', changesRequested: 'Changes Requested',
   checksFailing: 'CI Failing',
-  autoWorkspaceCreated: 'Auto-Workspace Created', autoMergeEnabled: 'Auto-Merge Enabled',
+  autoWorkspaceCreated: 'Auto-Workspace Created', autoMergeEnabled: 'PR Merged by Crow',
   autoMergeBlocked: 'Auto-Merge Blocked',
   autoRebasePushed: 'Branch Rebased', autoRebaseConflicts: 'Rebase Conflicts',
   autoRebaseStuck: 'Rebase Stuck',
@@ -53,8 +53,8 @@ const EVENT_DESC = {
   changesRequested: 'A reviewer requested changes on your PR',
   checksFailing: 'CI checks started failing on your PR',
   autoWorkspaceCreated: 'Crow auto-created a workspace for an assigned issue',
-  autoMergeEnabled: 'Crow enabled auto-merge on a PR',
-  autoMergeBlocked: "Crow can't auto-merge a crow:merge PR and has stopped trying",
+  autoMergeEnabled: 'Crow merged a PR that was set to Ship',
+  autoMergeBlocked: "Crow can't merge a PR set to Ship and has stopped trying",
   autoRebasePushed: 'Crow updated a PR branch from its base (rebase or merge) and pushed',
   autoRebaseConflicts: 'An auto-rebase hit conflicts that need attention',
   autoRebaseStuck: "An auto-rebase can't proceed and needs you",
@@ -374,7 +374,7 @@ const VOICE_DEFAULTS = {
   changesRequested: { enabled: true, template: 'Changes requested on {session}' },
   checksFailing: { enabled: true, template: 'CI failing on {session}' },
   autoWorkspaceCreated: { enabled: true, template: '{title}' },
-  autoMergeEnabled: { enabled: false, template: 'Auto-merge enabled on {session}' },
+  autoMergeEnabled: { enabled: false, template: 'Crow merged {session}' },
   autoMergeBlocked: { enabled: true, template: 'Auto-merge blocked on {session}' },
   autoRebasePushed: { enabled: false, template: '{session} was updated from its base' },
   autoRebaseConflicts: { enabled: true, template: 'Conflicts on {session}' },
@@ -878,7 +878,7 @@ async function onServerNotify(params) {
 // methods below may be called, whatever a frame (or a tampered localStorage
 // history) says: a button is a shortcut for a verb the operator could type,
 // never a way for a frame to reach an arbitrary RPC.
-const NOTIF_ACTION_METHODS = ['ci-queue-control', 'add-merge-label'];
+const NOTIF_ACTION_METHODS = ['ci-queue-control', 'set-autonomy'];
 
 // A frame's or a stored entry's actions, reduced to well-formed ones.
 function notifActions(list) {

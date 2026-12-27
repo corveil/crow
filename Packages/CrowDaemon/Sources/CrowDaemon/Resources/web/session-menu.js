@@ -142,25 +142,6 @@ function mcpWritesMenuItem(s) {
 }
 
 // Menu items mirror the desktop sessionContextMenu, gated by kind/status/provider/PR.
-// The session's merge mode (crow#1817), while the session.autonomy trial flag
-// is on for it: full-send (Crow labels the ready PR and merges it once the
-// merge gate passes) or full-stop (only a person merges it). The mode in force
-// carries a check mark; `autonomy` is null when the crow:merge label decides.
-// "default" clears a mode set on the session, so it follows the ticketless
-// default again (or the label, for a session with a ticket).
-function autonomyMenuItems(s) {
-  if (!s.autonomy_enabled) return [];
-  const mark = (mode) => (s.autonomy === mode ? '  ✓' : '');
-  const items = [
-    { label: 'Merge mode: full-send' + mark('send'), action: () => sessionAction('set-autonomy', s.id, { autonomy: 'send' }) },
-    { label: 'Merge mode: full-stop' + mark('stop'), action: () => sessionAction('set-autonomy', s.id, { autonomy: 'stop' }) },
-  ];
-  if (s.autonomy_set) {
-    items.push({ label: 'Merge mode: default', action: () => sessionAction('set-autonomy', s.id, { autonomy: null }) });
-  }
-  return items;
-}
-
 // Mount `menu` at (x, y), kept on screen, and arm its outside-click close.
 function placeContextMenu(menu, x, y) {
   document.body.appendChild(menu);
@@ -188,10 +169,6 @@ function sessionMenuItems(s) {
     if (s.org_goal) items.push({ label: 'Clear org goal', action: () => clearSessionGoal(s.id) });
     items.push({ sep: true });
   }
-  const hasPR = (s.links || []).some((l) => l.type === 'pr');
-  // Not offered once the PR has it (crow#1979).
-  const pr = liveFor(s.id).pr;
-  const canAddMergeLabel = hasPR && !(pr && pr.has_merge_label);
   if (s.kind === 'manager') {
     // Maintenance actions (restart manager / reload tmux) live in Settings → About;
     // the manager row menu stays minimal: rename and delete.
@@ -213,7 +190,6 @@ function sessionMenuItems(s) {
     return items;
   }
   if (s.kind === 'review') {
-    if (canAddMergeLabel) items.push({ label: 'Add label crow:merge to PR', action: () => sessionAction('add-merge-label', s.id) });
     // Retention deletes completed and archived sessions. Offer the same
     // Lock/Unlock a work session gets, so a finished review can outlive
     // cleanup.retentionHours (CROW-1304). An in-progress review keeps this
@@ -239,11 +215,6 @@ function sessionMenuItems(s) {
   if (s.status === 'active' || s.status === 'inReview') {
     items.push({ label: 'Mark as Completed', action: () => sessionAction('complete-session', s.id) });
   }
-  // A full-stop session's PR never gets crow:merge: crowd refuses it (crow#1817).
-  if (canAddMergeLabel && s.autonomy !== 'stop') {
-    items.push({ label: 'Add label crow:merge to PR', action: () => sessionAction('add-merge-label', s.id) });
-  }
-  items.push(...autonomyMenuItems(s));
   items.push({ label: s.locked ? 'Unlock' : 'Lock', action: () => sessionAction('set-locked', s.id, { locked: !s.locked }) });
   items.push(mcpWritesMenuItem(s));
   // Mid-session agent switch when credits run out (CROW-627).
@@ -312,7 +283,7 @@ async function openHandoffAgentMenu(session, anchorEl) {
 
 // Fire a session RPC from the row menu. A verb can succeed and still not have
 // done the whole job: the RPC returns `ok:true` plus an additive `warning`
-// (e.g. the crow:merge label landed but the auto-merge watcher is off). That's
+// (e.g. the PR is set to Ship but the auto-merge watcher is off). That's
 // not an error — but staying quiet about it is exactly how #888 happened, so
 // surface it. Read generically rather than per-verb: any of these verbs may
 // grow a warning, and a special case for one is how the next one gets missed.
@@ -352,7 +323,7 @@ async function sessionAction(method, id, extra) {
     if (e && e.rpcTimeout) {
       // NOT "failed": we stopped waiting, the daemon did not stop working.
       // Saying otherwise invites the user to retry an action that is already in
-      // flight — which for `add-merge-label` or `complete-session` is a
+      // flight — which for `set-autonomy` or `complete-session` is a
       // duplicate write, and for all of them is a lie (#931).
       advisoryUp = true;
       alertModal(

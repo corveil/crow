@@ -152,6 +152,24 @@ public struct ReviewPromptStop: Sendable, Equatable {
     }
 }
 
+/// An Ask me session's PR is approved, so it waits for the operator to choose
+/// Ship or Hold (crow#1977).
+public struct MergeAsk: Sendable, Equatable {
+    /// The daemon's own sentence, shown verbatim.
+    public var message: String
+    public var prURL: String
+    public var prNumber: Int
+    /// When crowd first saw it waiting. In memory, so a restart starts it again.
+    public var since: Date
+
+    public init(message: String, prURL: String, prNumber: Int, since: Date) {
+        self.message = message
+        self.prURL = prURL
+        self.prNumber = prNumber
+        self.since = since
+    }
+}
+
 /// How many times the auto-rebase watcher has handed one PR head's merge
 /// conflicts to the session's agent (CROW-1453).
 ///

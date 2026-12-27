@@ -220,7 +220,11 @@ public enum CrowDaemon {
         // run, so we drive it with an explicit async tick (`startBoardPoll`)
         // instead of `tracker.start()`.
         let tracker: IssueTracker = await MainActor.run {
-            IssueTracker(appState: appState, providerManager: providerManager, store: store)
+            let tracker = IssueTracker(appState: appState, providerManager: providerManager, store: store)
+            // Once per store, and before the first poll reads a PR's label
+            // (crow#1977).
+            tracker.migrateMergeSettings(config: ConfigStore.loadConfig(devRoot: options.devRoot))
+            return tracker
         }
         // Fan-out hub for server-initiated `changed` nudges over `/rpc`, so
         // connected clients re-fetch on state change instead of polling
@@ -804,7 +808,7 @@ public enum CrowDaemon {
 
         // Wire the IssueTracker's config-flag providers and its notification-only
         // outcome hooks. Terminal-INDEPENDENT, so this runs whenever `crowd` runs —
-        // enabling GitHub native auto-merge is a pure gh/GraphQL call and
+        // merging a Ship PR is a pure gh/GraphQL call and
         // auto-rebase is pure git; neither needs tmux, and a broadcast needs only
         // the event hub. Bundling these behind the cockpit is what silently killed
         // every automation on a daemon started without tmux (CROW-782): the
@@ -847,7 +851,8 @@ public enum CrowDaemon {
         // `ciQueue.enabled`; terminal-independent, so it runs on any crowd.
         let ciQueue = await MainActor.run {
             startCIQueueController(
-                appState: appState, devRoot: options.devRoot, autoRespond: autoRespond, eventHub: eventHub)
+                appState: appState, tracker: tracker, devRoot: options.devRoot, autoRespond: autoRespond,
+                eventHub: eventHub)
         }
 
         // What each merge costs (crow#1982): reads GitHub every quarter of an

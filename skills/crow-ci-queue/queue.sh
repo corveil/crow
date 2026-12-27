@@ -276,22 +276,21 @@ fetch_pr() { # fetch_pr <owner/name> <number> → facts (exit 0), or {"error": �
 # `review` is the half that applies here (a PR waiting for ci:full can't be
 # green yet). Its answer replaces the rule above, `reviewDecision == APPROVED`,
 # so a PR in a repo on a workspace's merge-without-review list is ready without
-# an approval (in a self-review repo, once crow/review passes on its head),
-# with the session.autonomy trial flag on or off (crow#1909), as crowd's
-# watcher and queue controller treat it. A crowd without the verb, or one we can't
+# an approval (in a self-review repo, once crow/review passes on its head;
+# crow#1909), as crowd's watcher and queue controller treat it. A crowd without the verb, or one we can't
 # reach, leaves the facts as they are.
 #
-# A full-send session's PR is asked even when GitHub's decision is APPROVED:
+# A PR set to Ship (crow#1977) is asked even when GitHub's decision is APPROVED:
 # its approval rule is `unattended`, which counts only an approval of the
 # head with no review request pending, and its answer replaces the decision's
-# whatever the decision says, as in crowd's queue. FULL_SEND_PRS holds those
+# whatever the decision says, as in crowd's queue. SHIP_PRS holds those
 # PRs' lowercased URLs, set by `collect` from list-sessions.
-FULL_SEND_PRS='[]'
+SHIP_PRS='[]'
 gate_review() { # gate_review <facts> → facts
   local facts="$1" gate
   # shellcheck disable=SC2016
-  if jq_true --argjson fs "$FULL_SEND_PRS" \
-       '.state == "OPEN" and (.review != "APPROVED" or ((.url | ascii_downcase) as $u | any($fs[]; . == $u)))' <<< "$facts" \
+  if jq_true --argjson ship "$SHIP_PRS" \
+       '.state == "OPEN" and (.review != "APPROVED" or ((.url | ascii_downcase) as $u | any($ship[]; . == $u)))' <<< "$facts" \
      && gate=$("$CROW_BIN" merge-gate --pr "$(jq -r .url <<< "$facts")" 2>/dev/null) \
      && jq_true '(.review.pass | type == "boolean")
                  and (.review.reasons | type == "array")' <<< "$gate"; then
@@ -382,13 +381,13 @@ load_cfgs() {
 session_pr_lines() {
   local sid
   jq -c '.[] | select(.kind == "work" and (.status == "active" or .status == "inReview") and .links != null)
-         | {id, name, status, branch} as $s | .links[]? | select(.type == "pr") | {url, session: $s}' <<< "$SESSIONS"
+         | {id, name, status, branch, autonomy} as $s | .links[]? | select(.type == "pr") | {url, session: $s}' <<< "$SESSIONS"
   # A crowd that doesn't inline `links` in list-sessions: ask per session.
   while IFS= read -r sid; do
     [[ -n "$sid" ]] || continue
     # shellcheck disable=SC2016  # $s / $id are jq variables
     "$CROW_BIN" list-links --session "$sid" 2>/dev/null \
-      | jq -c --argjson s "$(jq -c --arg id "$sid" '.[] | select(.id == $id) | {id, name, status, branch}' <<< "$SESSIONS")" \
+      | jq -c --argjson s "$(jq -c --arg id "$sid" '.[] | select(.id == $id) | {id, name, status, branch, autonomy}' <<< "$SESSIONS")" \
           '.links[]? | select(.type == "pr") | {url, session: $s}' 2>/dev/null || true
   done < <(jq -r '.[] | select(.kind == "work" and (.status == "active" or .status == "inReview") and .links == null) | .id' <<< "$SESSIONS")
 }
@@ -407,14 +406,15 @@ tracked_prs() {
            else {repo: ("\($m.o)/\($m.n)" | ascii_downcase), number: ($m.num | tonumber)} end)'
 }
 
-# The PRs tracked in one repo, without reading GitHub: [{number, branch, added}],
-# where branch is the linking session's branch (null when unknown).
+# The PRs tracked in one repo, without reading GitHub:
+# [{number, branch, added, merge_setting}], where branch and merge_setting are
+# the linking session's (null when unknown).
 queued_prs() { # queued_prs <owner/name>
   load_sessions || return 1
   load_cfgs || return 1
   # shellcheck disable=SC2016
   tracked_prs | jq -c -s --arg r "$1" \
-    '[.[] | select(.repo == $r) | {number, branch: (.session.branch // null), added}] | unique_by(.number)'
+    '[.[] | select(.repo == $r) | {number, branch: (.session.branch // null), added, merge_setting: (.session.autonomy // null)}] | unique_by(.number)'
 }
 
 # A repo's convention marker, {queue-dir}/.convention-{owner}-{name}: touched
@@ -448,9 +448,11 @@ seen_repos() { # seen_repos <entries-file> → JSON array of the tracked repos w
 
 # Entries (one per tracked PR, with its facts) → {status, repos, ignored}.
 #
-# Only PRs that carry crow:merge are queued: they merge on their own once
-# green, so the queue can advance past them. One without it is merged by hand
-# (a human-gate cascade, an operator's call). It goes in manual_merge and is
+# Only PRs set to Ship are queued: they carry crow:merge and merge on their own
+# once green, so the queue can advance past them. Without the label a PR is set
+# to Ask me or Hold, and a person decides when it merges. A PR on Hold isn't
+# queued even while it still carries the label, which crowd takes off on its
+# next poll (crow#1977). Both go in manual_merge, with their setting, and are
 # never stripped or labeled, or the queue would cancel a suite it can never
 # restart.
 #
@@ -478,12 +480,12 @@ def build($repo; $entries; $cfg; $labeled):
   ($cfg.hold // []) as $hold
   | ($cfg.order // []) as $order
   | [$entries[] | select(.facts != null)
-     | .facts + {session, added}
+     | .facts + {session, added, merge_setting: (.session.autonomy // null)}
      | (.number as $n | any($hold[]; . == $n)) as $held
      | .held = $held
      | if $held then .ready = false | .reasons += ["held by the operator"] else . end] as $prs
-  | [$prs[] | select(.state == "OPEN" and .merge_label)] as $open
-  | [$prs[] | select(.state == "OPEN" and (.merge_label | not))] as $manual
+  | [$prs[] | select(.state == "OPEN" and .merge_label and .merge_setting != "hold")] as $open
+  | [$prs[] | select(.state == "OPEN" and ((.merge_label | not) or .merge_setting == "hold"))] as $manual
   | ([$open[] | select(.full_label and .ready)] | sort_by([rank, (.labeled_at // "")]) | .[0]) as $holder
   | ($holder.number // null) as $hn
   | ([$open[] | select(.number != $hn) | . + {pos: (.number as $n | ($order | index($n)) // 1000000)}]
@@ -496,7 +498,7 @@ def build($repo; $entries; $cfg; $labeled):
       queue: $queue,
       to_strip: [$queue[] | select(.full_label) | .number],
       held: [$prs[] | select(.held) | .number],
-      manual_merge: [$manual[] | {number, title, url, full_label, run_state: (.run.state // null), reasons, session, added}],
+      manual_merge: [$manual[] | {number, title, url, full_label, run_state: (.run.state // null), reasons, session, added, merge_setting}],
       done: [$prs[] | select(.state != "OPEN") | {number, state}],
       # Open PRs with ci:full that no live session (or queue file) owns:
       # Dependabot, teammates. Reported, never touched. null = unreadable.
@@ -530,10 +532,10 @@ collect() { # collect <owner/name or empty>
   # A tracked list we couldn't build must not read as "nothing queued".
   tracked=$(tracked_prs) || { LOAD_ERROR="could not list the PRs linked from live sessions"; return 1; }
   # shellcheck disable=SC2016
-  FULL_SEND_PRS=$(jq -c -s --argjson ss "$SESSIONS" '
-    [$ss[] | select(.autonomy == "send" and .autonomy_enabled == true) | .id] as $ids
+  SHIP_PRS=$(jq -c -s --argjson ss "$SESSIONS" '
+    [$ss[] | select(.autonomy == "ship" or (.autonomy == "send" and .autonomy_enabled == true)) | .id] as $ids
     | [.[] | select(.session != null) | select(.session.id as $i | any($ids[]; . == $i))
-       | .url | ascii_downcase] | unique' <<< "$tracked") || FULL_SEND_PRS='[]'
+       | .url | ascii_downcase] | unique' <<< "$tracked") || SHIP_PRS='[]'
   entries=$(mktemp "${TMPDIR:-/tmp}/crow-ci-queue.XXXXXX")
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
@@ -600,8 +602,12 @@ require_queued() { # require_queued <step> <pr> <repo-object>
   # shellcheck disable=SC2016
   jq_true --argjson n "$2" '[.holder // empty, .queue[]] | any(.[]; .number == $n)' <<< "$3" && return 0
   # shellcheck disable=SC2016
+  if jq_true --argjson n "$2" 'any(.manual_merge[]; .number == $n and .merge_setting == "hold")' <<< "$3"; then
+    die "$1" "#$2 is set to Hold, so the queue leaves it alone"
+  fi
+  # shellcheck disable=SC2016
   if jq_true --argjson n "$2" 'any(.manual_merge[]; .number == $n)' <<< "$3"; then
-    die "$1" "#$2 has no crow:merge, so it merges by hand and stays outside the queue — add crow:merge to queue it"
+    die "$1" "#$2 isn't set to Ship (it has no crow:merge), so it stays outside the queue — set it to Ship to queue it"
   fi
   die "$1" "#$2 is not an open PR in the $REPO queue — link it to a session, or add it to the queue file"
 }
@@ -718,7 +724,7 @@ try_advance() { # try_advance <pr>
     done
     # corveil/corveil keeps approvals across a push (dismiss_stale_reviews_on_push
     # is off), but another repo's ruleset may dismiss them. Check anyway. A
-    # full-send PR's gate answer decides whatever the decision says: the
+    # Ship PR's gate answer decides whatever the decision says: the
     # update is a new head, and its unattended rule wants an approval of it.
     review=$(jq -r '.review // "none"' <<< "$FACTS")
     if jq_true '.gate_review_pass == false' <<< "$FACTS"; then
@@ -819,15 +825,18 @@ def short: (. // "") | .[0:9];
 . as $f
 | (age($f.run.completed_at // null) // 0) as $since_done
 # Contention: another labeled PR that is queued — tracked, on the branch of
-# its session (see `own`), and carrying crow:merge. Others are only reported.
+# its session (see `own`), carrying crow:merge and not on Hold. Others are only
+# reported.
 | def tracked: . as $l | any(($queued // [])[]; .number == $l.number);
+  def on_hold: . as $l | any(($queued // [])[]; .number == $l.number and .merge_setting == "hold");
   def owned: . as $l | any(($queued // [])[]; .number == $l.number and (.added or .branch == null or .branch == $l.head_ref));
   [($labeled // [])[] | select(.number != $f.number)] as $other_labeled
 | (if $queued == null or $labeled == null then null
-   else [$other_labeled[] | select(owned and .merge_label) | .number] end) as $others
+   else [$other_labeled[] | select(owned and .merge_label and (on_hold | not)) | .number] end) as $others
 | (if $labeled == null then null
-   else [$other_labeled[] | select((owned and .merge_label) | not)
-         | "#\(.number) (" + (if owned then "no crow:merge, merged by hand"
+   else [$other_labeled[] | select((owned and .merge_label and (on_hold | not)) | not)
+         | "#\(.number) (" + (if on_hold then "set to Hold"
+                              elif owned then "no crow:merge, not set to Ship"
                               elif tracked then "not on the branch of its session"
                               else (.author // "not a Crow session PR") end) + ")"] end) as $foreign
 | ("pr=\($f.number) sha=\($f.head | short) mss=\($f.merge_state // "?") suite=\($f.run.state // "none")"
@@ -868,7 +877,7 @@ else
   | ("idle · "
      + (if (.queue | length) == 0 then "nothing queued"
         else "\(.queue | length) queued, none ready: " + (.queue | map("#\(.number) (\(.reasons | join(", ")))") | join("; ")) end)
-     + (if (.manual_merge | length) > 0 then " · merged by hand, not queued: " + (.manual_merge | map("#\(.number)") | join(", ")) else "" end)
+     + (if (.manual_merge | length) > 0 then " · not set to Ship, not queued: " + (.manual_merge | map("#\(.number)") | join(", ")) else "" end)
      + (if (.unreadable | length) > 0 then " · unreadable: " + (.unreadable | map("#\(.number)") | join(", ")) else "" end)) as $line
   | if ($lab | length) > 0 then {event: "LABELED", detail: "prs=\($lab | map(tostring) | join(","))", line: $line}
     elif .next != null then {event: "READY", detail: "pr=\(.next)", line: $line}

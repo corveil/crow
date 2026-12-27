@@ -126,8 +126,7 @@ public enum MergeNumbers {
 
     // MARK: Held PRs
 
-    /// A stretch in which Crow wasn't allowed to merge a PR (its session was
-    /// full-stop), so nobody wanted its suites run again. GitHub doesn't know
+    /// A stretch in which a PR was set to Hold, which leaves it alone, so nobody wanted its suites run again. GitHub doesn't know
     /// this, so crowd notes it as it happens.
     public struct HeldSpan: Codable, Sendable, Equatable {
         public var pr: Int
@@ -440,7 +439,7 @@ public enum MergeNumbers {
             let causes = Array(Set(suites.map { $0.cause == "branch update" ? "a branch update" : "the \($0.cause) label" }))
                 .sorted()
             let count = suites.count == 1 ? "A full suite" : "\(suites.count) full suites"
-            return "\(count) nobody asked for in the last day, on full-stop PR\(prs.count == 1 ? "" : "s") "
+            return "\(count) nobody asked for in the last day, on held PR\(prs.count == 1 ? "" : "s") "
                 + "\(prs.joined(separator: ", ")). Started by \(causes.joined(separator: " and "))."
         }
 

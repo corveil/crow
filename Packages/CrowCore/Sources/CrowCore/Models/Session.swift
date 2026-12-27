@@ -206,21 +206,27 @@ public struct Session: Identifiable, Codable, Sendable {
     // written before it existed, and a wrong-typed value reads as nil.
     public var experimentOverrides: [String: Bool]?
 
-    // The session's merge mode (crow#1817): full-send or full-stop, set by
-    // `crow set-autonomy`, `new-session --autonomy` or the web menu. Read only
-    // through `SessionAutonomy.resolve`, which applies it while the
-    // `session.autonomy` trial flag is on and derives a default for a
-    // ticketless session that has none. Nil on every row written before it
-    // existed; a wrong-typed or unknown value reads as nil.
-    public var autonomy: SessionAutonomy?
+    // Who merges the session's PR: Ship, Ask me or Hold (crow#1977), where that
+    // came from, and what crowd last knew of the PR's `crow:merge` label. Read
+    // it through `SessionAutonomy.resolve`, which falls back to the setting a
+    // session starts with. Nil until someone sets it or crowd first sees the
+    // session's PR.
+    public var mergeSetting: StoredMergeSetting? {
+        didSet { autonomy = mergeSetting.map { LegacyMergeMode($0.mode) } }
+    }
 
-    // The mode whose contract (its seed) crowd last gave this session's agent
-    // (crow#1817). crowd delivers the seed when the resolved mode first
-    // applies or no longer matches this, so the agent hears each mode once,
-    // however the mode came about: `set-autonomy`, the web menu, or a
-    // ticketless session's default. Nil on every row written before it
-    // existed; a wrong-typed or unknown value reads as nil.
-    public var autonomySeeded: SessionAutonomy?
+    // The setting whose contract (its seed) crowd last gave this session's
+    // agent. crowd delivers the seed when the setting first applies or no
+    // longer matches this, so the agent hears each one once.
+    public var mergeSettingSeeded: SessionAutonomy? {
+        didSet { autonomySeeded = mergeSettingSeeded.map(LegacyMergeMode.init) }
+    }
+
+    // crow#1817's keys for the two above, which builds before crow#1977 read.
+    // Written so an older build that opens this store treats Ask me and Hold
+    // as full-stop; read only when the new key is absent.
+    private(set) var autonomy: LegacyMergeMode?
+    private(set) var autonomySeeded: LegacyMergeMode?
 
     // When crowd parked this SDK session's idle runner (crow#1818): it stopped
     // the runner and its `claude` to free their memory, and the next input that
@@ -618,8 +624,8 @@ public struct Session: Identifiable, Codable, Sendable {
         harnessConversationHistory: [HarnessConversationRef] = [],
         launchedGateway: LaunchedGateway? = nil,
         experimentOverrides: [String: Bool]? = nil,
-        autonomy: SessionAutonomy? = nil,
-        autonomySeeded: SessionAutonomy? = nil,
+        mergeSetting: StoredMergeSetting? = nil,
+        mergeSettingSeeded: SessionAutonomy? = nil,
         agentParkedAt: Date? = nil,
         snoozedUntil: Date? = nil,
         snoozedAt: Date? = nil,
@@ -673,8 +679,10 @@ public struct Session: Identifiable, Codable, Sendable {
         self.harnessConversationHistory = harnessConversationHistory
         self.launchedGateway = launchedGateway
         self.experimentOverrides = experimentOverrides
-        self.autonomy = autonomy
-        self.autonomySeeded = autonomySeeded
+        self.mergeSetting = mergeSetting
+        self.mergeSettingSeeded = mergeSettingSeeded
+        self.autonomy = mergeSetting.map { LegacyMergeMode($0.mode) }
+        self.autonomySeeded = mergeSettingSeeded.map(LegacyMergeMode.init)
         self.agentParkedAt = agentParkedAt
         self.snoozedUntil = snoozedUntil
         self.snoozedAt = snoozedAt
@@ -752,8 +760,18 @@ public struct Session: Identifiable, Codable, Sendable {
             [HarnessConversationRef].self, forKey: .harnessConversationHistory) ?? []
         launchedGateway = try container.decodeIfPresent(LaunchedGateway.self, forKey: .launchedGateway)
         experimentOverrides = (try? container.decodeIfPresent([String: Bool].self, forKey: .experimentOverrides)) ?? nil
-        autonomy = (try? container.decodeIfPresent(SessionAutonomy.self, forKey: .autonomy)) ?? nil
-        autonomySeeded = (try? container.decodeIfPresent(SessionAutonomy.self, forKey: .autonomySeeded)) ?? nil
+        // The setting, else crow#1817's mode, which someone chose (crow#1977).
+        // Tolerant: an unknown value reads as unset, not as a lost session.
+        let legacyMode = (try? container.decodeIfPresent(LegacyMergeMode.self, forKey: .autonomy)) ?? nil
+        let setting = (try? container.decodeIfPresent(StoredMergeSetting.self, forKey: .mergeSetting)) ?? nil
+            ?? legacyMode.map { StoredMergeSetting(mode: $0.setting, source: .set) }
+        mergeSetting = setting
+        autonomy = setting.map { LegacyMergeMode($0.mode) }
+        let legacySeed = (try? container.decodeIfPresent(LegacyMergeMode.self, forKey: .autonomySeeded)) ?? nil
+        let seeded = (try? container.decodeIfPresent(SessionAutonomy.self, forKey: .mergeSettingSeeded)) ?? nil
+            ?? legacySeed?.setting
+        mergeSettingSeeded = seeded
+        autonomySeeded = seeded.map(LegacyMergeMode.init)
         agentParkedAt = (try? container.decodeIfPresent(Date.self, forKey: .agentParkedAt)) ?? nil
         // Tolerant (crow#1828): a wrong type reads as unset, and an unknown
         // wake event (one a later build added) is dropped.

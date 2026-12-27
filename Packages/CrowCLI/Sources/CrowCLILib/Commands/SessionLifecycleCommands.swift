@@ -101,19 +101,23 @@ public struct MarkIssueDone: ParsableCommand {
     }
 }
 
-/// Add the auto-merge label to the session's linked PR.
+/// Set the session's PR to Ship and add the `crow:merge` label now.
 public struct AddMergeLabel: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "add-merge-label",
-        abstract: "Add the crow:merge label to the session's PR",
+        abstract: "Set the session's PR to Ship and add the crow:merge label",
         discussion: """
-        Requires a linked PR (attach one with `crow add-link --type pr --url …`) \
-        and a provider whose backend supports auto-merge labels.
+        The same setting as `crow set-autonomy --session <uuid> ship`, with the \
+        label put on the PR right away. Requires a linked PR (attach one with \
+        `crow add-link --type pr --url …`) and a provider whose backend supports \
+        labels.
 
-        The label is applied even when Crow's auto-merge watcher can't act on it \
-        (the watcher is off, or the repo has GitHub "Allow auto-merge" disabled). \
-        In that case the response carries an additional `warning` field explaining \
-        why nothing will merge; `ok` is still true, because the label did land.
+        The setting is stored even when the auto-merge watcher is off. In that \
+        case the response carries an additional `warning` field explaining why \
+        nothing will merge; `ok` is still true, because the label did land.
+
+        Run inside a session, it is refused for that session's own PR unless the \
+        PR is already set to Ship: loosening the setting is the operator's call.
         """
     )
 
@@ -123,9 +127,16 @@ public struct AddMergeLabel: ParsableCommand {
 
     public func validate() throws { try validateUUID(session, label: "session UUID") }
 
+    /// The `add-merge-label` payload. Run inside a Crow session, it names that
+    /// session as `from_session`, as `set-autonomy` does.
+    func sentParams(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: JSONValue] {
+        var params: [String: JSONValue] = ["session_id": .string(session)]
+        if let caller = callerSession(environment) { params["from_session"] = caller }
+        return params
+    }
+
     public func run() throws {
-        printJSON(try rpc(
-            "add-merge-label", params: ["session_id": .string(session)], timeoutSeconds: 60))
+        printJSON(try rpc("add-merge-label", params: sentParams(), timeoutSeconds: 60))
     }
 }
 
@@ -137,14 +148,14 @@ public struct RetryAutoMerge: ParsableCommand {
         abstract: "Retry auto-merge on the session's PR after its blocker is fixed",
         discussion: """
         Crow's auto-merge watcher stops trying a PR it can't merge (a failed \
-        direct merge, a repo that forbids auto-merge, no Crow-Session trailer, \
+        merge, no Crow-Session trailer, \
         an update-branch that already ran at this commit) and remembers that \
         until crowd restarts. Once the blocker is fixed, this clears what the \
         watcher remembers about the PR and re-evaluates it now, on a fresh \
         fetch, with every merge gate applied again.
 
         The response lists what was cleared (`cleared`), the attempt the \
-        re-evaluation started (`dispatch`: none, enable, updateBranch or \
+        re-evaluation started (`dispatch`: none, updateBranch or \
         directMerge), and the verdict before and after (`previous_state`, \
         `auto_merge_state`). A `warning` means nothing will merge the PR: the \
         watcher is off, or the same block came back. Refused for Manager and \

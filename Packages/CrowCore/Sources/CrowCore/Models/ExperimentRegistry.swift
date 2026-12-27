@@ -54,19 +54,6 @@ public struct ExperimentSpec: Sendable, Equatable, Hashable, Identifiable {
 }
 
 extension ExperimentSpec {
-    /// Full-send / full-stop session merge modes, enforced by crowd against
-    /// one shared merge gate (crow#1817). See ``SessionAutonomy`` and
-    /// `MergeGate`.
-    public static let sessionAutonomy = ExperimentSpec(
-        key: "session.autonomy",
-        summary: "Give each session a full-send or full-stop merge mode, enforced by crowd against one "
-            + "shared merge gate; Merge PR follows the watcher's merge-without-review rule.",
-        owner: "dgershman",
-        metric: "Full-send PRs that merged without the operator reopening the session or reverting, and "
-            + "full-stop sessions with no automated merge (target: all of them).",
-        scope: .perSession,
-        issue: 1817)
-
     /// Show on a session whether its PR has `ci:full`, how the suite is doing
     /// and where the PR stands in the CI queue (crow#2007). Read by crowd when
     /// it answers `list-sessions-live`: off, the row carries no `ci_full` and
@@ -92,7 +79,7 @@ extension ExperimentSpec {
 public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
     public static let all: [ExperimentSpec] = [
-        .machinesIdentity, .machinesFleet, .sessionAutonomy, .machinesDispatch, .machinesPicker, .ciFullChip,
+        .machinesIdentity, .machinesFleet, .machinesDispatch, .machinesPicker, .ciFullChip,
     ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it

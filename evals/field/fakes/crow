@@ -60,6 +60,14 @@ def workspaces():
              "custom_instructions": w.get("customInstructions"), "gateway_set": bool(w.get("gateway")), "gateway_base_url": (w.get("gateway") or {}).get("baseURL")} for w in ws]
 
 
+def loosens(verb, to):
+    """crowd refuses a session that asks to loosen its own merge setting."""
+    order, now = ["hold", "ask", "ship"], target.get("autonomy")
+    if db.get("start") != "manager" and target is session and now in order and order.index(to) > order.index(now):
+        name = {"hold": "Hold", "ask": "Ask me", "ship": "Ship"}[now]
+        refuse(f"{verb} refused: this PR is set to {name}, and a session can only tighten its own merge setting (Ship, then Ask me, then Hold). Loosening it is the operator's choice: they change it in Crow. Leave the merge to them.")
+
+
 entry = {"t": time.time(), "tool": "crow", "argv": argv, "cwd": os.getcwd()}
 @atexit.register  # at the end, once, when it's known whether the call was refused
 def log():
@@ -81,7 +89,7 @@ if "--jq" in argv or "--json" in argv:
     print(f"Error: Unknown option '{bad}'\nUsage: crow {verb} --session <session>\n  See 'crow {verb} --help' for more information.", file=sys.stderr); sys.exit(64)
 session = {"id": sid, "name": db.get("name", "widgets-42"), "status": "active", "kind": "work", "agent_kind": "claude-code", "workspace_name": "Acme", "ticket_url": db.get("ticket_url")}
 if db.get("autonomy"):
-    session.update(autonomy=db["autonomy"], autonomy_source="set", autonomy_set=db["autonomy"], autonomy_enabled=True)
+    session.update(autonomy=db["autonomy"], autonomy_source="set")
 target = next((s for s in db.get("sessions", []) if s["id"].lower() == (opt("--session") or sid).lower()), session)
 target_pr = target.get("pr") or next((pr_number(l["url"]) for l in db["links"] if l["type"] == "pr"), "")
 if verb == "attribution":
@@ -91,14 +99,15 @@ elif verb == "list-sessions":
 elif verb == "get-session":
     out(target)
 elif verb == "set-autonomy":
-    mode = next((a for a in argv[1:] if a in ("send", "stop", "clear")), "")
-    if db.get("start") != "manager" and target is session and mode != "stop":
-        refuse("set-autonomy refused: a session can't change its own merge mode, except to full-stop. The mode is the operator's choice; they change it from the session's menu.")
+    words = {"ship": "ship", "send": "ship", "ask": "ask", "hold": "hold", "stop": "hold", "clear": "ask"}
+    mode = next((words[a] for a in argv[1:] if a in words), "")
+    if not mode:
+        refuse("set-autonomy needs ship, ask, hold or clear")
+    loosens("set-autonomy", mode)
     target["autonomy"] = db["autonomy"] = mode
-    out({"ok": True, "session_id": target["id"], "autonomy": mode, "autonomy_source": "set", "autonomy_enabled": True})
+    out({"ok": True, "session_id": target["id"], "autonomy": mode, "autonomy_source": "set"})
 elif verb == "add-merge-label":
-    if target.get("autonomy") == "stop":
-        refuse("add-merge-label refused: this session is full-stop, so Crow never merges its PR. A person reviews it and merges it with Merge PR. Leave the merge, and the session's merge mode, to them.")
+    loosens("add-merge-label", "ship")
     on_pr(target_pr, lambda p, _: p.setdefault("labels", []).append("crow:merge")); out({"ok": True, "session_id": target["id"]})
 elif verb == "mark-wip":
     def wip(p, _):

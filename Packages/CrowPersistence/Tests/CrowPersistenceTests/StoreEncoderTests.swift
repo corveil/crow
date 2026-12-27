@@ -357,7 +357,7 @@ private enum Fixture {
         attentionSnapshots: [sessionKey: attentionSnapshot],
         todos: [TodoItem(text: "idea", createdAt: date, updatedAt: date)],
         reviewRounds: [prURL: ReviewRoundLedger(started: 2, updatedAt: date)],
-        prRoundHistory: [prURL: rounds])
+        prRoundHistory: [prURL: rounds], mergeSettingsMigratedAt: date)
 
     /// The fields of `store` that are nil or empty, and every such value
     /// anywhere inside the history.

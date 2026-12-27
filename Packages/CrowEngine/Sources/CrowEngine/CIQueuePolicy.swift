@@ -186,7 +186,7 @@ public struct CIQueuePR: Sendable, Equatable {
         if !isOpen { out.append(state.lowercased()) }
         if draft { out.append("draft") }
         out += reviewReasons
-        if !mergeLabel { out.append("no crow:merge") }
+        if !mergeLabel { out.append(CIQueuePolicy.noMergeLabelReason) }
         if mergeable == "CONFLICTING" { out.append("merge conflict") }
         return out
     }
@@ -461,12 +461,15 @@ public struct CIQueueSessionRef: Sendable, Equatable {
     public var status: String
     /// The session's branch; nil when unknown (no worktree recorded).
     public var branch: String?
+    /// Its PR's merge setting (crow#1977).
+    public var mergeSetting: SessionAutonomy?
 
-    public init(id: UUID, name: String, status: String, branch: String?) {
+    public init(id: UUID, name: String, status: String, branch: String?, mergeSetting: SessionAutonomy? = nil) {
         self.id = id
         self.name = name
         self.status = status
         self.branch = branch
+        self.mergeSetting = mergeSetting
     }
 }
 
@@ -546,8 +549,9 @@ public struct CIQueueControls: Sendable, Equatable, Codable {
     /// "Let it run": never stripped, never labeled, never the holder — the
     /// rule for a PR the operator labeled by hand (crow#1787).
     public var run: [Int]
-    /// Session PRs without `crow:merge` the operator chose to merge by hand:
-    /// never asked about again.
+    /// Session PRs the operator chose to merge by hand before a PR had a merge
+    /// setting: never asked about. Read, not written, since crow#1977: that
+    /// choice is Hold now.
     public var manual: [Int]
     /// No queue writes in this repo.
     public var stopped: Bool
@@ -597,7 +601,8 @@ public struct CIQueueRepoState: Sendable, Equatable {
     /// Queued PRs whose label list shows `ci:full` but whose label events
     /// say it came off: a stale read, not contention.
     public var unconfirmed: [Int]
-    /// Open session PRs without `crow:merge`: merged by hand, never touched.
+    /// Open session PRs that aren't set to Ship, so without `crow:merge`:
+    /// never touched. A person decides those.
     public var manualMerge: [CIQueueItem]
     /// Session PRs the operator lets run outside the queue.
     public var letRun: [CIQueueItem]
@@ -609,6 +614,9 @@ public struct CIQueueRepoState: Sendable, Equatable {
 }
 
 public enum CIQueuePolicy {
+    /// The readiness reason of a PR without `crow:merge`.
+    static let noMergeLabelReason = "no crow:merge"
+
     /// The holder rank: passed and not behind (it's merging) > running or
     /// pending > failed (the failure policy keeps it) > the suite didn't run.
     static func rank(_ pr: CIQueuePR) -> Int {
@@ -654,8 +662,10 @@ public enum CIQueuePolicy {
             guard let pr = e.facts, seen.insert(pr.number).inserted else { return nil }
             return CIQueueItem(pr: pr, session: e.tracked.session, held: hold.contains(pr.number))
         }
-        let open = items.filter { $0.pr.isOpen && $0.pr.mergeLabel && !letRunSet.contains($0.number) }
-        let manual = items.filter { $0.pr.isOpen && !$0.pr.mergeLabel && !letRunSet.contains($0.number) }
+        // A PR on Hold is never queued, whatever label it still carries.
+        let queueable: (CIQueueItem) -> Bool = { $0.pr.mergeLabel && $0.session.mergeSetting != .hold }
+        let open = items.filter { $0.pr.isOpen && queueable($0) && !letRunSet.contains($0.number) }
+        let manual = items.filter { $0.pr.isOpen && !queueable($0) && !letRunSet.contains($0.number) }
         let letRun = items.filter { $0.pr.isOpen && letRunSet.contains($0.number) }
 
         var holder: CIQueueItem?

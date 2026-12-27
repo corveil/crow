@@ -16,7 +16,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | Command | Summary |
 | --- | --- |
 | [`crow add-link`](#crow-add-link) | Add a link to a session (idempotent for --type pr) |
-| [`crow add-merge-label`](#crow-add-merge-label) | Add the crow:merge label to the session's PR |
+| [`crow add-merge-label`](#crow-add-merge-label) | Set the session's PR to Ship and add the crow:merge label |
 | [`crow add-worktree`](#crow-add-worktree) | Register a worktree for a session |
 | [`crow agent-events`](#crow-agent-events) | Print an SDK session's runtime events after a cursor |
 | [`crow agents`](#crow-agents) | Show and change which coding agent Crow launches |
@@ -42,7 +42,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow ci-queue`](#crow-ci-queue) | Serialize the ci:full suite across session PRs (experimental) |
 | [`crow ci-queue ack`](#crow-ci-queue-ack) | Keep waiting on the holder's failed suite for another 45 minutes |
 | [`crow ci-queue hold`](#crow-ci-queue-hold) | Hold a PR: never labeled, and stripped if it carries ci:full |
-| [`crow ci-queue leave`](#crow-ci-queue-leave) | Leave a session PR without crow:merge to be merged by hand; don't ask again |
+| [`crow ci-queue leave`](#crow-ci-queue-leave) | Put a session's PR on Hold: the queue and the rest of Crow leave it alone |
 | [`crow ci-queue let-run`](#crow-ci-queue-let-run) | Let a PR run outside the queue: ci:full back on, never stripped, never labeled |
 | [`crow ci-queue order`](#crow-ci-queue-order) | Move a PR to the front of its repo's queue |
 | [`crow ci-queue relabel`](#crow-ci-queue-relabel) | Re-add ci:full to a PR and make it the holder |
@@ -200,7 +200,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow select-session`](#crow-select-session) | Switch to a session |
 | [`crow send`](#crow-send) | Send text to a session's agent, or to a terminal |
 | [`crow set-agent-options`](#crow-set-agent-options) | Change an SDK session's model, effort or permission mode |
-| [`crow set-autonomy`](#crow-set-autonomy) | Set a session's merge mode: full-send, full-stop, or clear |
+| [`crow set-autonomy`](#crow-set-autonomy) | Set who merges a session's PR: ship, ask or hold |
 | [`crow set-goal`](#crow-set-goal) | Set or clear the org-goal tag on a session |
 | [`crow set-locked`](#crow-set-locked) | Lock/unlock a session to protect it from auto-cleanup |
 | [`crow set-mcp-writes-blocked`](#crow-set-mcp-writes-blocked) | Block/allow MCP writes (send_prompt, answer_question, set_session_status, retry_auto_merge, start_work, explore_todo, ticket_todo) for a session |
@@ -305,15 +305,17 @@ crow add-link --session <session> --label <label> --url <url> [--type <type>] [-
 
 ## `crow add-merge-label`
 
-Add the crow:merge label to the session's PR.
+Set the session's PR to Ship and add the crow:merge label.
 
 ```
 crow add-merge-label --session <session>
 ```
 
-Requires a linked PR (attach one with `crow add-link --type pr --url …`) and a provider whose backend supports auto-merge labels.
+The same setting as `crow set-autonomy --session <uuid> ship`, with the label put on the PR right away. Requires a linked PR (attach one with `crow add-link --type pr --url …`) and a provider whose backend supports labels.
 
-The label is applied even when Crow's auto-merge watcher can't act on it (the watcher is off, or the repo has GitHub "Allow auto-merge" disabled). In that case the response carries an additional `warning` field explaining why nothing will merge; `ok` is still true, because the label did land.
+The setting is stored even when the auto-merge watcher is off. In that case the response carries an additional `warning` field explaining why nothing will merge; `ok` is still true, because the label did land.
+
+Run inside a session, it is refused for that session's own PR unless the PR is already set to Ship: loosening the setting is the operator's call.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -610,7 +612,7 @@ The tab's three board-filter lists (excluded review repos, ignored review labels
 | `--respond-to-changes-requested` | `<respond-to-changes-requested>` | no | Type a fix-it instruction into the session on a changes-requested review (true or false) |
 | `--respond-to-failed-checks` | `<respond-to-failed-checks>` | no | Type a fix-it instruction into the session when CI checks fail (true or false) |
 | `--auto-rebase-and-resolve-conflicts` | `<auto-rebase-and-resolve-conflicts>` | no | Bring behind or conflicting Crow PRs up to date with the base, per --pr-update-strategy, and hand conflicts to the agent (true or false) |
-| `--auto-re-request-review` | `<auto-re-request-review>` | no | Re-request review once a changes-requested PR's findings are addressed, or when only a stale approval holds a full-send PR (true or false) |
+| `--auto-re-request-review` | `<auto-re-request-review>` | no | Re-request review once a changes-requested PR's findings are addressed, or when only a stale approval holds a PR set to Ship (true or false) |
 | `--pr-update-strategy` | `<pr-update-strategy>` | no | How behind or conflicting PRs are updated, by auto-rebase and in the conflict prompt: rebase (rebase + force-with-lease, the default; the prompt merges once a PR has a review) or merge (merge the base in and push without force; never rewrites history). A workspace's own setting wins. Values: `rebase`, `merge`. |
 | `--modernize-after-days` | `<modernize-after-days>` | no | Days a Crow PR may go without its base's newer commits before auto-rebase stops updating it and asks the agent to run /crow-catch-up (MODERNIZE, REWORK or CLOSE) instead. 0 turns this off (0-365, default 7) |
 | `--auto-compact` | `<auto-compact>` | no | Type /compact into large, idle Claude Code sessions before their prompt cache expires. Compaction loses detail (true or false) |
@@ -834,13 +836,13 @@ The "Skip" answer to a holder whose ci:full was removed or whose failure got no 
 
 ## `crow ci-queue leave`
 
-Leave a session PR without crow:merge to be merged by hand; don't ask again.
+Put a session's PR on Hold: the queue and the rest of Crow leave it alone.
 
 ```
 crow ci-queue leave --repo <repo> --pr <pr>
 ```
 
-The "Leave by hand" answer. To queue it instead, add crow:merge: crow add-merge-label --session <uuid>.
+The same as crow set-autonomy --session <uuid> hold. To queue the PR instead, set it to ship.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1388,7 +1390,7 @@ Send a session to another of your machines through Corveil.
 crow dispatch [--host <host>] --workspace <workspace> [--url <url>] [--prompt <prompt>] [--repo <repo>] [--mode <mode>] [--agent <agent>] [--autonomy <autonomy>] [--expires-in <expires-in>] [--no-wait] [--wait-seconds <wait-seconds>]
 ```
 
-Queues a crow-session run in Corveil for the machine --host names (its machine id or label, or auto for any of your machines that has the workspace and is online), then waits for that machine to start it and prints the session id. With the machines.picker trial on, auto runs the picker (crow machines list --workspace --mode work shows the scores): the run is pinned to the best machine that can take it and has confirmed it takes dispatch (this one only if its own dispatch policy would take the run as sent). When the best one is a machine whose opt-in Corveil doesn't report, or such a machine sends no load sample and so might be the best, the run isn't pinned: it is left to Corveil's routing, as with the trial off (routing: corveil, best_unconfirmed and a warning name the machine passed over). When none fits, the error says why each was skipped and nothing is sent. --url takes an issue (work, explore) or a pull request (review); --prompt starts a Manager, or with --repo a ticketless work session on that repo (the receiving machine needs the SDK runtime on for work sessions). --mode defaults from the URL. --autonomy (full-send or full-stop) is for work sessions; a mode the machine couldn't put in force comes back as output.autonomy_error, and a session whose agent didn't start or a Manager that didn't get its prompt as output.start_warning, both printed as a warning. The run goes only through --workspace's own Corveil gateway, so the workspace must be configured here. The receiving machine checks the run against its own allowlist (crow machine dispatch enable). Local-only.
+Queues a crow-session run in Corveil for the machine --host names (its machine id or label, or auto for any of your machines that has the workspace and is online), then waits for that machine to start it and prints the session id. With the machines.picker trial on, auto runs the picker (crow machines list --workspace --mode work shows the scores): the run is pinned to the best machine that can take it and has confirmed it takes dispatch (this one only if its own dispatch policy would take the run as sent). When the best one is a machine whose opt-in Corveil doesn't report, or such a machine sends no load sample and so might be the best, the run isn't pinned: it is left to Corveil's routing, as with the trial off (routing: corveil, best_unconfirmed and a warning name the machine passed over). When none fits, the error says why each was skipped and nothing is sent. --url takes an issue (work, explore) or a pull request (review); --prompt starts a Manager, or with --repo a ticketless work session on that repo (the receiving machine needs the SDK runtime on for work sessions). --mode defaults from the URL. --autonomy (ship, ask or hold) is for work sessions; a setting the machine couldn't put in force comes back as output.autonomy_error, and a session whose agent didn't start or a Manager that didn't get its prompt as output.start_warning, both printed as a warning. The run goes only through --workspace's own Corveil gateway, so the workspace must be configured here. The receiving machine checks the run against its own allowlist (crow machine dispatch enable). Local-only.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1399,7 +1401,7 @@ Queues a crow-session run in Corveil for the machine --host names (its machine i
 | `--repo` | `<repo>` | no | The repository a prompt is for (owner/repo) |
 | `--mode` | `<mode>` | no | work, explore, review or manager |
 | `--agent` | `<agent>` | no | The agent kind (manager runs only) |
-| `--autonomy` | `<autonomy>` | no | full-send or full-stop for a work session |
+| `--autonomy` | `<autonomy>` | no | The merge setting of a work session: ship, ask or hold |
 | `--expires-in` | `<expires-in>` | no | How long the run may wait: seconds or a duration (24h) |
 | `--no-wait` | — | no | Print the queued run and return without waiting |
 | `--wait-seconds` | `<wait-seconds>` | no | How long to wait for the session (default 900). Default: `900`. |
@@ -2500,7 +2502,7 @@ Turn the session's PR into a draft titled "WIP: …" (on pushback).
 crow mark-wip --session <session>
 ```
 
-Behind the session.autonomy trial flag (crow#1817). The agent decides what counts as pushback and runs this once; crowd does the rest: the PR becomes a draft and its title gets "WIP: " in front. A PR already a draft, or already titled "WIP:", is left as it is, so running it again changes nothing (made_draft and retitled are then false).
+The agent decides what counts as pushback and runs this once; crowd does the rest: the PR becomes a draft and its title gets "WIP: " in front. A PR already a draft, or already titled "WIP:", is left as it is, so running it again changes nothing (made_draft and retitled are then false).
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -2701,9 +2703,9 @@ Say whether Crow's automation may merge a PR now, and if not, why.
 crow merge-gate --pr <pr>
 ```
 
-Reads the PR fresh and writes nothing. This is the gate the auto-merge watcher, Merge PR and the CI queue share (crow#1817): open, not a draft, crow:merge, MERGEABLE, checks passing, CLEAN, and the review rule. The review rule is an approval, or, in a repo on a merge-without-review list, an empty review decision with at least one check, no standing change request and, in a self-review repo, a passing crow/review. A PR whose session is full-stop never passes.
+Reads the PR fresh and writes nothing. This is the gate Crow's own merges, Merge PR and the CI queue share: open, not a draft, crow:merge, MERGEABLE, checks passing, CLEAN, and the review rule. The review rule is an approval of the current head, or, in a repo on a merge-without-review list, an empty review decision with at least one check, no standing change request and, in a self-review repo, a passing crow/review. A PR set to Ask me or Hold never passes.
 
-Prints {pass, reasons, codes, review: {pass, rule, reasons}} plus the PR, its session and that session's merge mode (autonomy, autonomy_source).
+Prints {pass, reasons, codes, review: {pass, rule, reasons}} plus the PR, its session and that session's merge setting (autonomy, autonomy_source).
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -2716,7 +2718,7 @@ Prints {pass, reasons, codes, review: {pass, rule, reasons}} plus the PR, its se
 Create a new session.
 
 ```
-crow new-session --name <name> [--kind <kind>] [--agent <agent>] [--explore] [--runtime <terminal|sdk>] [--autonomy <send|stop>] [--request-key <uuid>]
+crow new-session --name <name> [--kind <kind>] [--agent <agent>] [--explore] [--runtime <terminal|sdk>] [--autonomy <ship|ask|hold>] [--request-key <uuid>]
 ```
 
 Run inside a Crow session, it sends $CROW_SESSION_ID as from_session, and the new session records that session as its parent_session_id (crow get-session). setup.sh runs it with the CROW_SESSION_ID of the agent that ran /crow-workspace (crow start-work passes it on), so a work session a Manager sets up records that Manager. A missing, stale or unknown $CROW_SESSION_ID records none and is never an error.
@@ -2730,7 +2732,7 @@ Exits 75 when crowd didn't answer (no connection, a timeout, or a connection clo
 | `--agent` | `<agent>` | no | Agent kind (e.g. claude-code). Defaults to the configured default agent. |
 | `--explore` | — | no | Mark this as an exploration session (read/explain only; no build) |
 | `--runtime` | `<terminal\|sdk>` | no | How the agent runs: terminal or sdk. Defaults to the configured runtime for work sessions. |
-| `--autonomy` | `<send\|stop>` | no | The session's merge mode (crow#1817): send (full-send) or stop (full-stop). |
+| `--autonomy` | `<ship\|ask\|hold>` | no | The session's merge setting: ship, ask (Ask me) or hold. |
 | `--request-key` | `<uuid>` | no | A UUID you generate for this session, so the command can be repeated safely. |
 
 ---
@@ -3270,9 +3272,9 @@ Retry auto-merge on the session's PR after its blocker is fixed.
 crow retry-auto-merge --session <session>
 ```
 
-Crow's auto-merge watcher stops trying a PR it can't merge (a failed direct merge, a repo that forbids auto-merge, no Crow-Session trailer, an update-branch that already ran at this commit) and remembers that until crowd restarts. Once the blocker is fixed, this clears what the watcher remembers about the PR and re-evaluates it now, on a fresh fetch, with every merge gate applied again.
+Crow's auto-merge watcher stops trying a PR it can't merge (a failed merge, no Crow-Session trailer, an update-branch that already ran at this commit) and remembers that until crowd restarts. Once the blocker is fixed, this clears what the watcher remembers about the PR and re-evaluates it now, on a fresh fetch, with every merge gate applied again.
 
-The response lists what was cleared (`cleared`), the attempt the re-evaluation started (`dispatch`: none, enable, updateBranch or directMerge), and the verdict before and after (`previous_state`, `auto_merge_state`). A `warning` means nothing will merge the PR: the watcher is off, or the same block came back. Refused for Manager and review sessions, sessions without a linked PR, and while an attempt is running on the PR.
+The response lists what was cleared (`cleared`), the attempt the re-evaluation started (`dispatch`: none, updateBranch or directMerge), and the verdict before and after (`previous_state`, `auto_merge_state`). A `warning` means nothing will merge the PR: the watcher is off, or the same block came back. Refused for Manager and review sessions, sessions without a linked PR, and while an attempt is running on the PR.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -3470,28 +3472,32 @@ The session keeps the change, so every later start, restart or recovery of its r
 
 ## `crow set-autonomy`
 
-Set a session's merge mode: full-send, full-stop, or clear.
+Set who merges a session's PR: ship, ask or hold.
 
 ```
-crow set-autonomy --session <session> <send|stop|clear>
+crow set-autonomy --session <session> <ship|ask|hold|clear>
 ```
 
-Behind the session.autonomy trial flag (crow#1817); the mode is stored either way, and a warning says when the flag is off for the session.
+The one merge setting per PR (crow#1977). The crow:merge label on the PR mirrors it: adding the label on GitHub sets ship, removing it sets ask.
 
-send (full-send): once the session's PR is ready for review (not a draft), Crow adds crow:merge itself, and merges it only when the merge gate passes (crow merge-gate).
+ship: Crow merges the PR once it is approved, its checks pass and the merge gate has nothing else against it (crow merge-gate). Crow puts crow:merge on it.
 
-stop (full-stop): Crow never merges the PR. add-merge-label is refused and the watcher skips it; a person merges it with Merge PR. Setting it takes crow:merge off the PR and turns off GitHub auto-merge Crow armed. On pushback, the agent runs crow mark-wip.
+ask (Ask me): Crow never merges it on its own. Once it is approved, the session shows as needing you, with Ship and Hold buttons.
 
-clear: no mode of its own. A session with no ticket is then full-stop (full-send in a repo its workspace lists with --full-send-repo); one with a ticket keeps the crow:merge label rule.
+hold: Crow leaves the PR alone: no merge, no branch update for being behind, no full test suite (ci:full comes off), and no place in the CI queue. You can still press Merge PR.
 
-The response carries the mode in force (autonomy, autonomy_source) and, when there is one, its seed: the text that tells the session's agent what the mode means for it. crowd gives the seed to the agent itself, so there is nothing to pass on; seed_delivery says what became of it (sent, held, pending, or given when the agent already has it).
+clear: back to the setting the session starts with. That is ask, unless the workspace sets another (crow workspace edit --default-merge), or lists the repo with --ship-repo and the session has no ticket.
 
-Run inside a session, it sets that session's own mode only to stop: loosening it is the operator's call.
+The older words still work: send and full-send mean ship, stop and full-stop mean hold.
+
+The response carries the setting in force (autonomy, autonomy_source) and its seed: the text that tells the session's agent what the setting means for it. crowd gives the seed to the agent itself, so there is nothing to pass on; seed_delivery says what became of it (sent, held, pending, or given when the agent already has it).
+
+Run inside a session, it can only tighten that session's own setting (ship to ask to hold): loosening it is the operator's call.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
-| _(positional)_ | `<send\|stop\|clear>` | yes | The mode |
+| _(positional)_ | `<ship\|ask\|hold\|clear>` | yes | The setting |
 
 ---
 
@@ -4700,7 +4706,7 @@ Subcommands: [`list`](#crow-workspace-list), [`get`](#crow-workspace-get), [`rep
 Create a workspace.
 
 ```
-crow workspace add --name <name> [--provider <provider>] [--host <host>] [--task-provider <task-provider>] [--jira-site <jira-site>] [--jira-project-key <jira-project-key>] [--jira-jql <jira-jql>] [--jira-status-backlog <jira-status-backlog>] [--jira-status-ready <jira-status-ready>] [--jira-status-in-progress <jira-status-in-progress>] [--jira-status-in-review <jira-status-in-review>] [--jira-status-done <jira-status-done>] [--clear-jira-status-map] [--custom-instructions <custom-instructions>] [--custom-instructions-file <custom-instructions-file>] [--review-instructions <review-instructions>] [--review-instructions-file <review-instructions-file>] [--always-include <always-include> ...] [--clear-always-include] [--auto-review-repo <auto-review-repo> ...] [--clear-auto-review-repos] [--exclude-review-repo <exclude-review-repo> ...] [--clear-exclude-review-repos] [--merge-without-review-repo <merge-without-review-repo> ...] [--clear-merge-without-review-repos] [--self-review-repo <self-review-repo> ...] [--clear-self-review-repos] [--hold-merge-for-self-review <hold-merge-for-self-review>] [--full-send-repo <full-send-repo> ...] [--clear-full-send-repos] [--cross-model-review <cross-model-review>] [--session-env <session-env> ...] [--clear-session-env] [--upload-session-logs <upload-session-logs>] [--review-blocking-severity <review-blocking-severity> ...] [--clear-review-blocking-severities] [--pr-update-strategy <pr-update-strategy>] [--clear-pr-update-strategy]
+crow workspace add --name <name> [--provider <provider>] [--host <host>] [--task-provider <task-provider>] [--jira-site <jira-site>] [--jira-project-key <jira-project-key>] [--jira-jql <jira-jql>] [--jira-status-backlog <jira-status-backlog>] [--jira-status-ready <jira-status-ready>] [--jira-status-in-progress <jira-status-in-progress>] [--jira-status-in-review <jira-status-in-review>] [--jira-status-done <jira-status-done>] [--clear-jira-status-map] [--custom-instructions <custom-instructions>] [--custom-instructions-file <custom-instructions-file>] [--review-instructions <review-instructions>] [--review-instructions-file <review-instructions-file>] [--always-include <always-include> ...] [--clear-always-include] [--auto-review-repo <auto-review-repo> ...] [--clear-auto-review-repos] [--exclude-review-repo <exclude-review-repo> ...] [--clear-exclude-review-repos] [--merge-without-review-repo <merge-without-review-repo> ...] [--clear-merge-without-review-repos] [--self-review-repo <self-review-repo> ...] [--clear-self-review-repos] [--hold-merge-for-self-review <hold-merge-for-self-review>] [--default-merge <default-merge>] [--clear-default-merge] [--ship-repo|--full-send-repo <ship-repo> ...] [--clear-ship-repos|--clear-full-send-repos] [--cross-model-review <cross-model-review>] [--session-env <session-env> ...] [--clear-session-env] [--upload-session-logs <upload-session-logs>] [--review-blocking-severity <review-blocking-severity> ...] [--clear-review-blocking-severities] [--pr-update-strategy <pr-update-strategy>] [--clear-pr-update-strategy]
 ```
 
 Only --name is required; every other field takes its documented default and can be set later with `crow workspace edit`. The name becomes a directory under the dev root, so it cannot contain / or :, cannot be "." or "..", and must not collide with an existing workspace (case-insensitively).
@@ -4732,13 +4738,15 @@ Creating a workspace does not create its directory — the daemon scaffolds it o
 | `--clear-auto-review-repos` | — | no | Empty the auto-review list |
 | `--exclude-review-repo` | `<exclude-review-repo>` _(repeatable)_ | no | Repo hidden from the review board (repeatable; replaces the whole list) |
 | `--clear-exclude-review-repos` | — | no | Empty the exclude-from-reviews list |
-| `--merge-without-review-repo` | `<merge-without-review-repo>` _(repeatable)_ | no | Repo whose crow:merge PRs Crow may merge without a review when GitHub auto-merge is off for it (repeatable; replaces the whole list) |
+| `--merge-without-review-repo` | `<merge-without-review-repo>` _(repeatable)_ | no | Repo whose Ship PRs Crow may merge without a review (repeatable; replaces the whole list) |
 | `--clear-merge-without-review-repos` | — | no | Empty the merge-without-review list |
 | `--self-review-repo` | `<self-review-repo>` _(repeatable)_ | no | Repo where a review of your own PR posts a comment review and a crow/review status (repeatable; replaces the whole list) |
 | `--clear-self-review-repos` | — | no | Empty the self-review list |
-| `--hold-merge-for-self-review` | `<hold-merge-for-self-review>` | no | Hold crow:merge in this workspace's self-review repos until the merge gate passes (checks and crow/review, or an approval), even when GitHub reports auto-merge allowed: true or false (default false) |
-| `--full-send-repo` | `<full-send-repo>` _(repeatable)_ | no | Repo whose ticketless sessions default to full-send while the session.autonomy flag is on (repeatable; replaces the whole list) |
-| `--clear-full-send-repos` | — | no | Empty the full-send list |
+| `--hold-merge-for-self-review` | `<hold-merge-for-self-review>` | no | No longer needed: every PR set to Ship waits for the merge gate. Accepted and stored, true or false, and does nothing |
+| `--default-merge` | `<default-merge>` | no | The merge setting this workspace's sessions start with: ship, ask or hold (unset means ask) |
+| `--clear-default-merge` | — | no | Go back to starting sessions as ask |
+| `--ship-repo`, `--full-send-repo` | `<ship-repo>` _(repeatable)_ | no | Repo whose ticketless sessions start as Ship (repeatable; replaces the whole list). --full-send-repo is its older name |
+| `--clear-ship-repos`, `--clear-full-send-repos` | — | no | Empty the Ship list |
 | `--cross-model-review` | `<cross-model-review>` | no | Review a PR with the other model family from its work session's agent (Claude Code ↔ Codex): true or false |
 | `--session-env` | `<session-env>` _(repeatable)_ | no | KEY=VALUE exported into agents in this workspace (repeatable; replaces the whole map) |
 | `--clear-session-env` | — | no | Drop every session env var |
@@ -4755,7 +4763,7 @@ Creating a workspace does not create its directory — the daemon scaffolds it o
 Change fields on an existing workspace.
 
 ```
-crow workspace edit --workspace <workspace> [--name <name>] [--provider <provider>] [--host <host>] [--task-provider <task-provider>] [--jira-site <jira-site>] [--jira-project-key <jira-project-key>] [--jira-jql <jira-jql>] [--jira-status-backlog <jira-status-backlog>] [--jira-status-ready <jira-status-ready>] [--jira-status-in-progress <jira-status-in-progress>] [--jira-status-in-review <jira-status-in-review>] [--jira-status-done <jira-status-done>] [--clear-jira-status-map] [--custom-instructions <custom-instructions>] [--custom-instructions-file <custom-instructions-file>] [--review-instructions <review-instructions>] [--review-instructions-file <review-instructions-file>] [--always-include <always-include> ...] [--clear-always-include] [--auto-review-repo <auto-review-repo> ...] [--clear-auto-review-repos] [--exclude-review-repo <exclude-review-repo> ...] [--clear-exclude-review-repos] [--merge-without-review-repo <merge-without-review-repo> ...] [--clear-merge-without-review-repos] [--self-review-repo <self-review-repo> ...] [--clear-self-review-repos] [--hold-merge-for-self-review <hold-merge-for-self-review>] [--full-send-repo <full-send-repo> ...] [--clear-full-send-repos] [--cross-model-review <cross-model-review>] [--session-env <session-env> ...] [--clear-session-env] [--upload-session-logs <upload-session-logs>] [--review-blocking-severity <review-blocking-severity> ...] [--clear-review-blocking-severities] [--pr-update-strategy <pr-update-strategy>] [--clear-pr-update-strategy] [--force]
+crow workspace edit --workspace <workspace> [--name <name>] [--provider <provider>] [--host <host>] [--task-provider <task-provider>] [--jira-site <jira-site>] [--jira-project-key <jira-project-key>] [--jira-jql <jira-jql>] [--jira-status-backlog <jira-status-backlog>] [--jira-status-ready <jira-status-ready>] [--jira-status-in-progress <jira-status-in-progress>] [--jira-status-in-review <jira-status-in-review>] [--jira-status-done <jira-status-done>] [--clear-jira-status-map] [--custom-instructions <custom-instructions>] [--custom-instructions-file <custom-instructions-file>] [--review-instructions <review-instructions>] [--review-instructions-file <review-instructions-file>] [--always-include <always-include> ...] [--clear-always-include] [--auto-review-repo <auto-review-repo> ...] [--clear-auto-review-repos] [--exclude-review-repo <exclude-review-repo> ...] [--clear-exclude-review-repos] [--merge-without-review-repo <merge-without-review-repo> ...] [--clear-merge-without-review-repos] [--self-review-repo <self-review-repo> ...] [--clear-self-review-repos] [--hold-merge-for-self-review <hold-merge-for-self-review>] [--default-merge <default-merge>] [--clear-default-merge] [--ship-repo|--full-send-repo <ship-repo> ...] [--clear-ship-repos|--clear-full-send-repos] [--cross-model-review <cross-model-review>] [--session-env <session-env> ...] [--clear-session-env] [--upload-session-logs <upload-session-logs>] [--review-blocking-severity <review-blocking-severity> ...] [--clear-review-blocking-severities] [--pr-update-strategy <pr-update-strategy>] [--clear-pr-update-strategy] [--force]
 ```
 
 Only the provided flags change. A repeatable list flag replaces the whole list rather than appending, matching `crow job edit`; use the matching --clear-* flag to empty one. The --jira-status-* flags patch individually — each sets one mapping and leaves the other four alone.
@@ -4790,13 +4798,15 @@ An edit whose values already hold is reported as "saved": false and skips the wr
 | `--clear-auto-review-repos` | — | no | Empty the auto-review list |
 | `--exclude-review-repo` | `<exclude-review-repo>` _(repeatable)_ | no | Repo hidden from the review board (repeatable; replaces the whole list) |
 | `--clear-exclude-review-repos` | — | no | Empty the exclude-from-reviews list |
-| `--merge-without-review-repo` | `<merge-without-review-repo>` _(repeatable)_ | no | Repo whose crow:merge PRs Crow may merge without a review when GitHub auto-merge is off for it (repeatable; replaces the whole list) |
+| `--merge-without-review-repo` | `<merge-without-review-repo>` _(repeatable)_ | no | Repo whose Ship PRs Crow may merge without a review (repeatable; replaces the whole list) |
 | `--clear-merge-without-review-repos` | — | no | Empty the merge-without-review list |
 | `--self-review-repo` | `<self-review-repo>` _(repeatable)_ | no | Repo where a review of your own PR posts a comment review and a crow/review status (repeatable; replaces the whole list) |
 | `--clear-self-review-repos` | — | no | Empty the self-review list |
-| `--hold-merge-for-self-review` | `<hold-merge-for-self-review>` | no | Hold crow:merge in this workspace's self-review repos until the merge gate passes (checks and crow/review, or an approval), even when GitHub reports auto-merge allowed: true or false (default false) |
-| `--full-send-repo` | `<full-send-repo>` _(repeatable)_ | no | Repo whose ticketless sessions default to full-send while the session.autonomy flag is on (repeatable; replaces the whole list) |
-| `--clear-full-send-repos` | — | no | Empty the full-send list |
+| `--hold-merge-for-self-review` | `<hold-merge-for-self-review>` | no | No longer needed: every PR set to Ship waits for the merge gate. Accepted and stored, true or false, and does nothing |
+| `--default-merge` | `<default-merge>` | no | The merge setting this workspace's sessions start with: ship, ask or hold (unset means ask) |
+| `--clear-default-merge` | — | no | Go back to starting sessions as ask |
+| `--ship-repo`, `--full-send-repo` | `<ship-repo>` _(repeatable)_ | no | Repo whose ticketless sessions start as Ship (repeatable; replaces the whole list). --full-send-repo is its older name |
+| `--clear-ship-repos`, `--clear-full-send-repos` | — | no | Empty the Ship list |
 | `--cross-model-review` | `<cross-model-review>` | no | Review a PR with the other model family from its work session's agent (Claude Code ↔ Codex): true or false |
 | `--session-env` | `<session-env>` _(repeatable)_ | no | KEY=VALUE exported into agents in this workspace (repeatable; replaces the whole map) |
 | `--clear-session-env` | — | no | Drop every session env var |

@@ -69,7 +69,7 @@ public struct PRRecord: Sendable {
     public let failedCheckNames: [String]
     public let latestReviewStates: [String]
     /// The commit each latest APPROVED review was given on (crow#1817). A
-    /// full-send merge counts only an approval of the head: a repo that
+    /// Ship merge counts only an approval of the head: a repo that
     /// requires no review keeps an approval through later pushes. Empty when
     /// not fetched (the stale-PR query, GitLab).
     public let approvedCommitOids: [String]

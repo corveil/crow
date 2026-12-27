@@ -178,6 +178,7 @@ final class SessionDeletionController {
         appState.autoMergeState.removeValue(forKey: id)
         appState.autoRebaseState.removeValue(forKey: id)
         appState.reviewPromptStops.removeValue(forKey: id)
+        appState.mergeAsks.removeValue(forKey: id)
         appState.isMarkingInReview.removeValue(forKey: id)
         appState.isMarkingIssueDone.removeValue(forKey: id)
         appState.isAddingMergeLabel.removeValue(forKey: id)

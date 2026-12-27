@@ -105,8 +105,8 @@
     }));
 
     body.appendChild(S.group('Auto-merge'));
-    body.appendChild(S.toggleField('Enable crow:merge auto-merge for Crow-authored PRs', S.cfg, 'autoMergeWatcherEnabled',
-      'A crow:merge label on a Crow-authored PR enables GitHub native auto-merge (squash + delete branch). Off by default.'));
+    body.appendChild(S.toggleField('Merge PRs set to Ship', S.cfg, 'autoMergeWatcherEnabled',
+      'Crow merges a session\'s PR (squash, then deletes the branch) once it is approved, green and set to Ship. Pick Ship, Ask me or Hold on the session. The crow:merge label on GitHub mirrors it: adding the label sets Ship, removing it sets Ask me. Off by default, and then Crow merges nothing on its own.'));
 
     body.appendChild(S.group('Auto-respond'));
     body.appendChild(S.toggleField("Respond to 'changes requested' reviews", S.cfg.autoRespond, 'respondToChangesRequested',
@@ -135,7 +135,7 @@
     }));
     body.appendChild(S.toggleField('Re-request review once changes are addressed', S.cfg.autoRespond, 'autoReRequestReview',
       'Re-adds the reviewers who requested changes once the fix lands, so the PR goes back on their queue instead of stalling. '
-        + 'Also asks the approvers of a full-send PR again when a push left their approval on an earlier commit and nothing else holds the merge.'));
+        + 'Also asks the approvers of a PR set to Ship again when a push left their approval on an earlier commit and nothing else holds the merge.'));
 
     // Context size + pre-expiry compaction (CROW-1493).
     S.cfg.contextCompaction = S.cfg.contextCompaction || {};

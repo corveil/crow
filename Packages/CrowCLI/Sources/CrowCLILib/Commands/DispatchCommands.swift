@@ -325,8 +325,8 @@ public struct DispatchSend: ParsableCommand {
         --url takes an issue (work, explore) or a pull request (review); \
         --prompt starts a Manager, or with --repo a ticketless work session on \
         that repo (the receiving machine needs the SDK runtime on for work \
-        sessions). --mode defaults from the URL. --autonomy (full-send or \
-        full-stop) is for work sessions; a mode the machine couldn't put in \
+        sessions). --mode defaults from the URL. --autonomy (ship, ask \
+        or hold) is for work sessions; a setting the machine couldn't put in \
         force comes back as output.autonomy_error, and a session whose agent \
         didn't start or a Manager that didn't get its prompt as \
         output.start_warning, both printed as a warning. The run goes only \
@@ -357,7 +357,7 @@ public struct DispatchSend: ParsableCommand {
     @Option(name: .customLong("agent"), help: "The agent kind (manager runs only)")
     var agent: String?
 
-    @Option(name: .customLong("autonomy"), help: "full-send or full-stop for a work session")
+    @Option(name: .customLong("autonomy"), help: "The merge setting of a work session: ship, ask or hold")
     var autonomy: String?
 
     @Option(name: .customLong("expires-in"), help: "How long the run may wait: seconds or a duration (24h)")
@@ -383,7 +383,7 @@ public struct DispatchSend: ParsableCommand {
         }
         if let autonomy {
             guard SessionAutonomy(argument: autonomy) != nil else {
-                throw ValidationError("--autonomy must be full-send or full-stop.")
+                throw ValidationError("--autonomy must be ship, ask or hold.")
             }
             let effective = mode?.lowercased()
                 ?? (url.map { $0.contains("/pull/") ? "review" : "work" } ?? (repo != nil ? "work" : "manager"))
@@ -449,7 +449,7 @@ public struct DispatchSend: ParsableCommand {
     static func warning(output: [String: JSONValue]?) -> String? {
         var parts: [String] = []
         if let problem = output?["autonomy_error"]?.stringValue {
-            parts.append("the session started without the autonomy you asked for: \(problem)")
+            parts.append("the session started without the merge setting you asked for: \(problem)")
         }
         if let problem = output?["start_warning"]?.stringValue { parts.append(problem) }
         return parts.isEmpty ? nil : parts.joined(separator: "; ")

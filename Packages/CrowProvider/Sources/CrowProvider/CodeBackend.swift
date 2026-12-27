@@ -86,22 +86,6 @@ public protocol CodeBackend: Sendable {
     /// inherit the default no-op-throw in the protocol extension below.
     func addMergeLabel(prURL: String) async throws
 
-    /// Enable auto-merge on the PR at `prURL` (squash + delete branch).
-    /// Capability-gated on `.autoMerge`. Backends without the capability throw
-    /// `ProviderError.unimplemented`.
-    func enableAutoMerge(prURL: String) async throws
-
-    /// Merge the PR at `prURL` **right now** (squash + delete branch), without
-    /// queueing it behind the host's checks/reviews gate. Capability-gated on
-    /// `.directMerge`.
-    ///
-    /// This is the escape hatch for repos with GitHub's "Allow auto-merge"
-    /// turned off, where `enableAutoMerge` can never succeed (#888). It is a
-    /// strictly more dangerous operation than `enableAutoMerge`: nothing on the
-    /// host side re-checks eligibility, so the *caller* owes a full green-state
-    /// verification before invoking it (see `IssueTracker.shouldDirectMerge`).
-    func mergeNow(prURL: String) async throws
-
     /// Fetch a fresh ``PRMergeSnapshot`` for the PR at `prURL`: its state,
     /// mergeability, review decision, head check rollup, head commit and the
     /// repository's allowed merge methods, in one host call. The operator's
@@ -173,12 +157,18 @@ public protocol CodeBackend: Sendable {
     func failPendingSelfReview(prURL: String, shas: [String], description: String) async throws -> [String]
 
     /// Remove the label `name` from the PR at `prURL`. A label the PR doesn't
-    /// carry is success. Used when a session turns full-stop (crow#1817).
+    /// carry is success. Used when a PR's merge setting leaves
+    /// Ship (crow#1977).
     func removeLabel(prURL: String, name: String) async throws
 
     /// Turn off the host's auto-merge on the PR at `prURL`, so nothing merges
-    /// it on its own. Used when a session turns full-stop (crow#1817).
+    /// it on its own. A PR whose auto-merge is already off is success. Used
+    /// when a PR's merge setting leaves Ship and an earlier Crow had armed it
+    /// (crow#1977).
     func disableAutoMerge(prURL: String) async throws
+
+    /// Whether the host's auto-merge is off on the PR at `prURL`. Read-only.
+    func isAutoMergeOff(prURL: String) async throws -> Bool
 
     /// Turn the PR at `prURL` back into a draft (crow#1817, `crow mark-wip`).
     func convertToDraft(prURL: String) async throws
@@ -220,14 +210,6 @@ public extension CodeBackend {
     /// caller that slips through degrades to an error rather than a silent no-op.
     func addMergeLabel(prURL: String) async throws {
         throw ProviderError.unimplemented("addMergeLabel not supported by \(provider)")
-    }
-
-    /// Default: backends without `.directMerge` can't merge a PR outright.
-    /// GitHub overrides this; others inherit the throw. Defaulted rather than
-    /// required so adding the direct-merge fallback (#888) didn't force every
-    /// conformer to grow a method that only the GitHub path can use.
-    func mergeNow(prURL: String) async throws {
-        throw ProviderError.unimplemented("mergeNow not supported by \(provider)")
     }
 
     /// Default: backends without `.directMerge` can't read a merge snapshot.
@@ -291,6 +273,10 @@ public extension CodeBackend {
         throw ProviderError.unimplemented("disableAutoMerge not supported by \(provider)")
     }
 
+    func isAutoMergeOff(prURL: String) async throws -> Bool {
+        throw ProviderError.unimplemented("isAutoMergeOff not supported by \(provider)")
+    }
+
     func convertToDraft(prURL: String) async throws {
         throw ProviderError.unimplemented("convertToDraft not supported by \(provider)")
     }
@@ -312,20 +298,12 @@ public enum CodeCapability: Sendable, Hashable {
     /// API upgrade can flip this on without rewriting callers.
     case batchedPRStates
 
-    /// Supports `gh pr merge --auto` (or equivalent). Gates `enableAutoMerge`.
-    /// GitHub declares this; GitLab does not (the `glab` CLI doesn't expose an
-    /// equivalent "merge when checks pass" toggle).
-    case autoMerge
-
     /// Supports `gh pr update-branch` (or equivalent). Gates `updateBranch`.
     /// GitHub declares this; GitLab does not.
     case updateBranch
 
     /// Supports merging a PR outright (`gh pr merge --squash`, no `--auto`).
-    /// Gates `mergeNow`. GitHub declares this; GitLab does not. Distinct from
-    /// `.autoMerge` on purpose: a repo can forbid the host's auto-merge queue
-    /// while still allowing an ordinary merge, which is exactly the case that
-    /// used to leave `crow:merge` PRs stranded forever (#888).
+    /// Gates `merge`. GitHub declares this; GitLab does not.
     case directMerge
 
     /// Supports re-requesting review from named logins (`gh pr edit
@@ -343,7 +321,7 @@ public enum CodeCapability: Sendable, Hashable {
 
     /// Can turn a PR back into a draft, retitle it, remove a label and turn
     /// off its auto-merge (crow#1817): the session merge modes' mechanics
-    /// (`crow mark-wip`, a session turning full-stop). GitHub declares this.
+    /// (`crow mark-wip`, a PR leaving Ship). GitHub declares this.
     case prModeMechanics
 }
 

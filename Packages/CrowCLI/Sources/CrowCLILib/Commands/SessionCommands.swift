@@ -42,11 +42,11 @@ public struct NewSession: ParsableCommand {
         valueName: "terminal|sdk"))
     var runtime: String?
     @Option(name: .long, help: ArgumentHelp(
-        "The session's merge mode (crow#1817): send (full-send) or stop (full-stop).",
-        discussion: "Applies while the session.autonomy trial flag is on. Without it, a session with no "
-            + "ticket defaults to stop (send in a repo its workspace lists with --full-send-repo), and one "
-            + "with a ticket keeps the crow:merge label rule.",
-        valueName: "send|stop"))
+        "The session's merge setting: ship, ask (Ask me) or hold.",
+        discussion: "Without it the session starts as ask, unless its workspace sets another default "
+            + "(crow workspace edit --default-merge) or it has no ticket and its repo is listed with --ship-repo. "
+            + "The older send and stop still work, and mean ship and hold.",
+        valueName: "ship|ask|hold"))
     var autonomy: String?
     @Option(name: .long, help: ArgumentHelp(
         "A UUID you generate for this session, so the command can be repeated safely.",
@@ -64,7 +64,7 @@ public struct NewSession: ParsableCommand {
             throw ValidationError("kind must be one of: work, manager")
         }
         if let autonomy, SessionAutonomy(argument: autonomy) == nil {
-            throw ValidationError("autonomy must be one of: send, stop")
+            throw ValidationError("autonomy must be one of: ship, ask, hold")
         }
         if autonomy != nil, kind == "manager" {
             throw ValidationError("--autonomy is only valid for work sessions")

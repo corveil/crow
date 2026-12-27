@@ -727,7 +727,7 @@ actor MachineDispatchService {
             url: run.ticketURL ?? run.prURL, requestedBy: run.requestedBy, source: run.source,
             destinationID: destinationID, claimedAt: at, startedAt: nil, finishedAt: finished ? at : nil,
             sessionID: nil, sessionName: nil, error: error, approvedBy: approvedBy,
-            autonomy: autonomy?.displayName)
+            autonomy: autonomy?.rawValue)
         entry.runToken = runToken
         save(entry)
         return entry
@@ -866,7 +866,7 @@ actor MachineDispatchService {
         + "nothing will finish it (the issue may already have a worktree there); `crow machine dispatch show` "
         + "there has the reason"
 
-    /// Why a run's merge mode isn't in force on its session: what the
+    /// Why a run's merge setting isn't in force on its session: what the
     /// sender is told (fixed text, as `autonomy_error`), and the reason here
     /// in full, which can name the session's pull request and local state.
     struct AutonomyProblem: Equatable, Sendable {
@@ -876,9 +876,9 @@ actor MachineDispatchService {
 
     /// Set the run's autonomy on its session, and read back whether it is
     /// in force. The session exists either way, so the run still completes
-    /// with it; a problem (nil when the mode is in force, or none was asked
+    /// with it; a problem (nil when it is in force, or none was asked
     /// for) goes to the sender as `autonomy_error`, so it learns whenever
-    /// the mode it asked for isn't in force.
+    /// the setting it asked for isn't in force.
     private func applyAutonomy(
         _ autonomy: SessionAutonomy?, to sessionID: UUID, runID: String
     ) async -> AutonomyProblem? {
@@ -899,28 +899,25 @@ actor MachineDispatchService {
         return problem
     }
 
-    /// What `set-autonomy`'s answer says is wrong with the mode, or nil
-    /// when it is in force. It answers `ok` even when the mode does nothing:
-    /// `autonomy_enabled: false` (`session.autonomy` off for the session),
-    /// or a mode in force other than the one set. Its `warning` with the
-    /// mode in force is full-stop's disarm failing: `crow:merge` or GitHub
-    /// auto-merge may still be on the session's pull request.
+    /// What `set-autonomy`'s answer says is wrong with the setting, or nil
+    /// when it is in force. Its `warning` with the setting in force is a part
+    /// that failed on the session's pull request: `crow:merge` that wouldn't
+    /// go on or come off, or a merge that provably won't follow.
     static func autonomyProblem(_ result: [String: JSONValue], autonomy: SessionAutonomy) -> AutonomyProblem? {
         let name = autonomy.displayName
         let warning = result["warning"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
-        let enabled = result["autonomy_enabled"]?.boolValue == true
         let inForce = result["autonomy"]?.stringValue
-        guard enabled, inForce == autonomy.rawValue else {
+        guard inForce == autonomy.rawValue else {
             return AutonomyProblem(
-                sender: "\(name) is stored on the session but isn't in force there, so the ordinary merge rules "
-                    + "apply; `crow machine dispatch show` on that machine has the reason",
+                sender: "\(name) isn't in force on the session; `crow machine dispatch show` on that machine has "
+                    + "the reason",
                 detail: "\(name) isn't in force on the session: " + (warning
-                    ?? "set-autonomy answered autonomy_enabled \(enabled) with mode \(inForce ?? "none") in force"))
+                    ?? "set-autonomy answered with \(inForce ?? "nothing") in force"))
         }
         if let warning {
             return AutonomyProblem(
-                sender: "\(name) is set, but crowd couldn't take the session's pull request off every automated-merge "
-                    + "path; `crow machine dispatch show` on that machine has the reason",
+                sender: "\(name) is set, but crowd couldn't bring the session's pull request into line with it; "
+                    + "`crow machine dispatch show` on that machine has the reason",
                 detail: "\(name) is set, but: \(warning)")
         }
         return nil

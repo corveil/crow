@@ -43,9 +43,7 @@ final class SimulatedCrow {
         nextPoll = SimulatedGitHub.start + offset
         nextTick = SimulatedGitHub.start + offset + 30
 
-        var config = AppConfig(workspaces: [])
-        // Merge modes apply only with this trial on.
-        try ExperimentFlags.startTrial(.sessionAutonomy, now: Date(), in: &config)
+        let config = AppConfig(workspaces: [])
         self.config = config
 
         var sessions: [Int: UUID] = [:]
@@ -53,7 +51,7 @@ final class SimulatedCrow {
             let session = Session(
                 name: "widget-\(pr.number)", status: .active, kind: .work,
                 ticketURL: "https://github.com/\(SimulatedGitHub.repo)/issues/\(pr.number + 1000)",
-                provider: .github, autonomy: pr.mode)
+                provider: .github, mergeSetting: pr.setting.map { .chosen($0) })
             sessions[pr.number] = session.id
             appState.sessions.append(session)
             appState.links[session.id] = [SessionLink(
@@ -87,6 +85,7 @@ final class SimulatedCrow {
         queue.tickAfterActions = false
         queue.autoMergeWatcherEnabledProvider = { true }
         queue.respondToFailedChecksProvider = { true }
+        queue.mergeSettingProvider = { [tracker] in tracker.autonomy(for: $0)?.mode }
         let appState = appState
         queue.mergeGateRulesProvider = { id, repo in
             .forSession(id, repoSlug: repo, approval: .decision, appState: appState, config: config)
@@ -107,7 +106,7 @@ final class SimulatedCrow {
             facts,
             rules: .forSession(
                 session?.id, repoSlug: SimulatedGitHub.repo, approval: .decision, appState: appState, config: config),
-            fullStop: session.flatMap { tracker.autonomy(for: $0) }?.mode == .stop)
+            setting: session.flatMap { tracker.autonomy(for: $0) }?.mode)
     }
 
     /// Run what is due at `now`: the board poll each minute, and the queue's

@@ -58,9 +58,8 @@ extension AutoRespondCoordinator {
             return .failed(reason: "couldn't read the PR from \(backend.provider): \(error.localizedDescription)")
         }
 
-        // The review rule (crow#1817): the board's, unless `session.autonomy`
-        // is on for the session, when the repo's merge-without-review list
-        // applies too, as it does for the watcher.
+        // The review rule (crow#1817): the board's, plus the repo's
+        // merge-without-review and self-review lists, as for the watcher.
         let repo = snapshot.repoNameWithOwner.isEmpty
             ? (SessionAutonomy.prRepoSlug(fromURL: prURL) ?? "") : snapshot.repoNameWithOwner
         switch ManualMergePolicy.decide(

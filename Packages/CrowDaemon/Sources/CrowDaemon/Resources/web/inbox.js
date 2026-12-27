@@ -45,6 +45,11 @@
 // (`pr-offer-dismiss`) records that the PR is never offered to that session
 // again. Like Dispatch cards, these need no SDK session.
 //
+// Approved PRs (crow#1977): a session set to Ask me whose PR is approved
+// carries `merge_ask` on its row. It shows as a card with Ship and Hold, the
+// same `set-autonomy` as the word on its row (merge-setting.js), and leaves
+// once one is picked. These need no SDK session either.
+//
 // Failing jobs (crow#1980): `list-sessions` lists every scheduled job that
 // failed at least twice in a row and is still on (`failing_jobs`). Each one
 // shows as a card with its last error and Open job, until it succeeds or is
@@ -84,6 +89,8 @@ const inboxOfferErrors = new Map();
 const inboxOfferSettled = new Set();
 // The offers the last `list-sessions` carried, to tell when they changed.
 let inboxOfferSig = '[]';
+// The same, for the approved PRs that wait for Ship or Hold (crow#1977).
+let inboxAskSig = '[]';
 // The failing jobs the last `list-sessions` carried (crow#1980).
 let inboxJobs = [];
 // The merge alerts the last `list-sessions` carried (crow#1982).
@@ -136,6 +143,9 @@ function inboxOnSessions() {
     .filter((row) => row[1].length));
   let changed = offerSig !== inboxOfferSig;
   inboxOfferSig = offerSig;
+  const askSig = JSON.stringify(sessions.filter(mergeAsked).map((s) => [s.id, s.name, s.merge_ask]));
+  if (askSig !== inboxAskSig) changed = true;
+  inboxAskSig = askSig;
   const waiting = new Map();
   for (const s of sessions) if (inboxSessionWaits(s)) waiting.set(s.id, s);
   for (const id of [...inboxSessions.keys()]) {
@@ -315,6 +325,7 @@ function inboxEntries() {
       list.push({ session: s, offer, created_at: offer.since || '' });
     }
   }
+  for (const s of sessions) if (mergeAsked(s)) list.push({ session: s, ask: s.merge_ask, created_at: s.merge_ask.since || '' });
   for (const job of inboxJobs) list.push({ job, created_at: job.since || '' });
   for (const merges of inboxMergeAlerts) list.push({ merges, created_at: merges.since || '' });
   return list.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))
@@ -322,12 +333,13 @@ function inboxEntries() {
 }
 
 // A card's key: its request, its dispatch run, its offer, its job, its repo,
-// or its session.
+// its asking PR's session, or its session.
 function inboxEntryKey(entry) {
   if (entry.job) return 'j:' + entry.job.job_id;
   if (entry.merges) return 'm:' + entry.merges.repo;
   if (entry.dispatch) return 'd:' + entry.dispatch.run_id;
   if (entry.offer) return inboxOfferKey(entry.session.id, entry.offer.url);
+  if (entry.ask) return 'a:' + entry.session.id;
   return entry.request ? 'r:' + entry.request.request_id : 's:' + entry.session.id;
 }
 
@@ -349,7 +361,7 @@ function inboxChanged() {
 // ---------------------------------------------------------------------------
 
 function inboxCountText(n) {
-  if (inboxJobs.length || inboxMergeAlerts.length) return n + (n === 1 ? ' item waits' : ' items wait') + ' in the Inbox';
+  if (inboxJobs.length || inboxMergeAlerts.length || sessions.some(mergeAsked)) return n + (n === 1 ? ' item waits' : ' items wait') + ' in the Inbox';
   return n + (n === 1 ? ' question or approval waits' : ' questions and approvals wait') + ' in the Inbox';
 }
 
@@ -365,6 +377,8 @@ function inboxOffered() {
   // and neither does a second-PR offer (crow#1833).
   if (inboxDispatchRuns().length) return true;
   if (sessions.some((s) => inboxSessionOffers(s).length)) return true;
+  // Nor does an approved PR that waits for Ship or Hold (crow#1977).
+  if (sessions.some(mergeAsked)) return true;
   // Nor does a job that keeps failing (crow#1980), or a merge alert (crow#1982).
   if (inboxJobs.length || inboxMergeAlerts.length) return true;
   return sessions.some((s) => s.agent_runtime === 'sdk'
@@ -481,7 +495,7 @@ function renderInboxBoard(root) {
   let list = inboxChild(board, 'inbox-list');
   if (!list) {
     board.appendChild(el('div', 'inbox-intro',
-      'Every open question and approval from this machine\u2019s SDK sessions, every job that keeps failing, and every repo whose merges cost more than usual, oldest first.'));
+      'Every open question and approval from this machine\u2019s SDK sessions, every approved PR set to Ask me, every job that keeps failing, and every repo whose merges cost more than usual, oldest first.'));
     list = el('div', 'inbox-list');
     list.setAttribute('role', 'list');
     board.appendChild(list);
@@ -536,6 +550,7 @@ function renderInboxBoard(root) {
 function inboxCardSig(entry) {
   if (entry.merges) return JSON.stringify(['merges', entry.merges]);
   if (entry.job) return JSON.stringify(['job', entry.job, inboxJobSession(entry.job) != null]);
+  if (entry.ask) return JSON.stringify(['ask', entry.session.id, entry.session.name, entry.session.ticket_title || null, entry.ask]);
   if (entry.offer) {
     const key = inboxEntryKey(entry);
     return JSON.stringify(['offer', entry.session.id, entry.session.name, entry.offer,
@@ -585,6 +600,7 @@ function inboxCard(entry) {
   if (entry.merges) return inboxMergeCard(entry.merges);
   if (entry.dispatch) return inboxDispatchCard(entry.dispatch);
   if (entry.offer) return inboxOfferCard(entry.session, entry.offer);
+  if (entry.ask) return inboxAskCard(entry.session, entry.ask);
   const s = entry.session;
   const req = entry.request;
   const card = el('article', 'inbox-card');
@@ -904,6 +920,12 @@ function inboxDispatchSource(run) {
 // A run queued for this machine whose source isn't `interactive` (a
 // Corveil decision, say), or any run when approval is required.
 // Everything it shows is the requester's text, drawn as text.
+// A run's `autonomy` in the words the page uses. An older Crow's runs carry
+// crow#1817's words.
+const INBOX_MERGE_WORD = {
+  ship: 'Ship', send: 'Ship', 'full-send': 'Ship', ask: 'Ask me', hold: 'Hold', stop: 'Hold', 'full-stop': 'Hold',
+};
+
 function inboxDispatchCard(run) {
   const card = el('article', 'inbox-card inbox-card-dispatch');
   card.setAttribute('role', 'listitem');
@@ -926,7 +948,7 @@ function inboxDispatchCard(run) {
   fact(run.url ? 'URL' : 'Repo', run.url || run.repo, 'inbox-dispatch-target');
   fact('Mode', run.mode, 'inbox-dispatch-kind');
   fact('Agent', run.agent, 'inbox-dispatch-agent');
-  if (run.autonomy) fact('Merge mode', run.autonomy === 'send' ? 'full-send' : run.autonomy === 'stop' ? 'full-stop' : run.autonomy);
+  if (run.autonomy) fact('Merge setting', INBOX_MERGE_WORD[run.autonomy] || run.autonomy);
   card.appendChild(facts);
   if (run.prompt) {
     const prompt = el('pre', 'inbox-dispatch-prompt', run.prompt);
@@ -993,6 +1015,44 @@ function inboxJobStreak(job) {
   const at = new Date(job.since || '');
   const since = isNaN(at.getTime()) ? '' : ' since ' + at.toLocaleString();
   return (job.retrying ? 'Keeps failing' : 'Failed ' + job.failures + ' times in a row') + since + '.';
+}
+
+// An approved PR set to Ask me (crow#1977): Crow won't merge it until the
+// operator picks Ship, and Hold puts it away.
+function inboxAskCard(s, ask) {
+  const card = el('article', 'inbox-card inbox-card-ask');
+  card.setAttribute('role', 'listitem');
+  card.dataset.sessionId = s.id;
+  const head = el('div', 'inbox-card-head');
+  head.appendChild(el('span', 'inbox-kind', 'Approved PR'));
+  const name = el('button', 'inbox-session', s.name);
+  name.type = 'button';
+  name.title = 'Open ' + s.name;
+  name.onclick = (e) => { e.preventDefault(); openInboxSession(s.id); };
+  head.appendChild(name);
+  head.appendChild(inboxWaitedNode(ask.since || null));
+  card.appendChild(head);
+  const body = el('div', 'inbox-body');
+  body.appendChild(el('div', 'inbox-offer-text', ask.message || 'This PR is approved. Ship it?'));
+  if (ask.pr_url) {
+    const link = el('a', 'inbox-offer-link', ask.pr_url);
+    if (/^https:\/\//.test(String(ask.pr_url))) link.href = ask.pr_url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    body.appendChild(link);
+  }
+  card.appendChild(body);
+  const actions = el('div', 'agent-request-actions');
+  actions.appendChild(inboxOpenButton(s.id));
+  for (const [setting, cls] of [['hold', 'secondary'], ['ship', 'primary']]) {
+    const b = el('button', 'agent-request-btn ' + cls + ' inbox-ask-' + setting, MERGE_SETTING_WORD[setting]);
+    b.type = 'button';
+    b.title = MERGE_SETTING_WORD[setting] + ': ' + MERGE_SETTING_HELP[setting] + '.';
+    b.onclick = (e) => { e.preventDefault(); setMergeSetting(s.id, setting); };
+    actions.appendChild(b);
+  }
+  card.appendChild(actions);
+  return card;
 }
 
 // A scheduled job that failed at least twice in a row. It has nothing to

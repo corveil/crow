@@ -102,7 +102,7 @@ final class SimulatedGitHub: @unchecked Sendable {
     /// changes: building and parsing the JSON is most of a run's cost.
     private var parsed: [Int: CIQueuePR] = [:]
 
-    /// PRs Crow may not merge: their sessions are full-stop.
+    /// PRs Crow may not merge: their sessions are on Hold.
     var held: Set<Int> = []
     /// Review was requested on a PR; people act on it later.
     private(set) var reviewRequests: [Int] = []
@@ -210,6 +210,7 @@ final class SimulatedGitHub: @unchecked Sendable {
     }
 
     func disableAutoMerge(_ number: Int) { write(number) { $0.armed = false } }
+    func isAutoMergeOff(_ number: Int) -> Bool { prs[number]?.armed != true }
 
     /// `gh pr merge`. GitHub's own rules refuse it, never Crow's.
     func mergeNow(_ number: Int, matchHead: String? = nil) throws {
@@ -403,9 +404,8 @@ struct SimulatedCodeBackend: CodeBackend {
 
     private func n(_ url: String) -> Int { SimulatedGitHub.number(url) }
 
-    func enableAutoMerge(prURL: String) async throws { github.enableAutoMerge(n(prURL)) }
     func disableAutoMerge(prURL: String) async throws { github.disableAutoMerge(n(prURL)) }
-    func mergeNow(prURL: String) async throws { try github.mergeNow(n(prURL)) }
+    func isAutoMergeOff(prURL: String) async throws -> Bool { github.isAutoMergeOff(n(prURL)) }
     func merge(prURL: String, method: PRMergeMethod, matchHeadCommit: String) async throws {
         try github.mergeNow(n(prURL), matchHead: matchHeadCommit)
     }

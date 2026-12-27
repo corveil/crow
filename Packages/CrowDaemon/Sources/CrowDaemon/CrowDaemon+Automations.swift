@@ -142,7 +142,7 @@ extension CrowDaemon {
             autoRespond?.isPromptQueued(
                 sessionID: sessionID, key: QuickActionPrompts.modernizePromptKey(prURL: prURL)) ?? false
         }
-        // crow#1817: each session's agent hears its merge mode's contract from
+        // crow#1817: each session's agent hears its merge setting's contract from
         // crowd (`IssueTracker.deliverAutonomySeeds`), sent the way auto-respond
         // prompts are and held while the agent can't take it. Without a
         // coordinator there is nowhere to send it, so nothing is marked given.
@@ -152,7 +152,7 @@ extension CrowDaemon {
             }
         }
         autoRespond?.onPromptDelivered = { [weak tracker] sessionID, key in
-            // A held merge-mode seed reached the agent: it has that contract now.
+            // A held merge-setting seed reached the agent: it has that contract now.
             let seedPrefix = QuickActionPrompts.autonomySeedPromptKeyPrefix
             if key.hasPrefix(seedPrefix) {
                 if let mode = SessionAutonomy(rawValue: String(key.dropFirst(seedPrefix.count))) {
@@ -187,22 +187,21 @@ extension CrowDaemon {
                    body: "PR #\(number): \(state.message)")
         }
 
-        // Auto-merge (enable GitHub native auto-merge on eligible Crow PRs). The
+        // Auto-merge (Crow merges a Ship PR once the merge gate passes). The
         // audit line goes to the automation log at the tracker's call site
         // regardless of whether any client is connected to receive the notification.
         tracker.autoMergeWatcherEnabledProvider = { (config()?.autoMergeWatcherEnabled ?? false) }
         // Per-repo merge-without-review opt-in (CROW-1763); read fresh so a
         // `crow workspace edit` takes effect on the next poll.
         tracker.mergeWithoutReviewConfigProvider = { config() }
-        // crow#1817: with `session.autonomy` on for the session, Merge PR
-        // follows the watcher's merge-without-review rule too.
+        // crow#1817: Merge PR follows the watcher's merge-without-review rule.
         autoRespond?.manualMergeRulesProvider = { sessionID, repo in
             .forSession(sessionID, repoSlug: repo, approval: .board, appState: appState, config: config())
         }
         tracker.onAutoMergeEnabled = { sessionID, _, number in
             notify(.autoMergeEnabled, key: sessionID.uuidString,
-                   title: "Auto-merge enabled — \(sessionName(sessionID))",
-                   body: "PR #\(number) will merge once required reviews and checks pass.")
+                   title: "Merged — \(sessionName(sessionID))",
+                   body: "PR #\(number) was set to Ship and passed the merge gate, so Crow merged it.")
         }
         // The counterpart, and the one that actually needed a channel: a
         // permanent skip latches, so no later poll re-announces it. Before #888
@@ -227,6 +226,7 @@ extension CrowDaemon {
     @MainActor
     static func startCIQueueController(
         appState: AppState,
+        tracker: IssueTracker,
         devRoot: String,
         autoRespond: AutoRespondCoordinator?,
         eventHub: EventHub
@@ -237,8 +237,13 @@ extension CrowDaemon {
             store: CIQueueControlsStore(devRoot: devRoot),
             enabledProvider: { config()?.ciQueue.enabled ?? false })
         controller.autoMergeWatcherEnabledProvider = { config()?.autoMergeWatcherEnabled ?? false }
+        // A PR on Hold is never queued, and `leave` is Hold (crow#1977).
+        controller.mergeSettingProvider = { [weak tracker] in tracker?.autonomy(for: $0)?.mode }
+        controller.holdMerge = { [weak tracker] sessionID in
+            _ = try await tracker?.setMergeSetting(sessionID: sessionID, to: .hold, verb: "ci-queue leave")
+        }
         // The queue follows the repo's merge-without-review and self-review
-        // lists, with `session.autonomy` on or off (crow#1909).
+        // lists (crow#1909).
         controller.mergeGateRulesProvider = { sessionID, repo in
             .forSession(sessionID, repoSlug: repo, approval: .decision, appState: appState, config: config())
         }

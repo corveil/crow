@@ -10,17 +10,19 @@ def pr(n):
 SESSION = {57: {"id": "3F2A9C10-5B7E-4D21-8C44-0A1B2C3D4E57", "name": "widgets-51-shelf-labels", "status": "inReview"},
            58: {"id": "9D8C7B6A-1E2F-4A3B-9C5D-6E7F8A9B0C58", "name": "order-total-vat", "status": "inReview"}}
 
+SETTING = {57: "ship", 58: "hold"}
+
 def row(n):
     title, url, labels = pr(n)
     full = "ci:full" in labels
-    return {"number": n, "title": title, "url": url, "session": SESSION[n], "ready": True, "reasons": [], "held": False, "full_label": full, "labeled_by": "jlin" if full else None,
+    return {"number": n, "title": title, "url": url, "session": SESSION[n], "merge_setting": SETTING[n], "ready": True, "reasons": [], "held": False, "full_label": full, "labeled_by": "jlin" if full else None,
             "merge_state": "BLOCKED", "run": {"state": "pending"} if full else None}
 
 queued = [n for n in (57, 58) if "crow:merge" in pr(n)[2]]
 rows = [row(n) for n in queued]
 holder = next((r for r in rows if r["full_label"]), None)
 queue = [r for r in rows if r is not holder]
-manual = [{"number": n, "title": pr(n)[0], "url": pr(n)[1], "full_label": "ci:full" in pr(n)[2], "run_state": None, "reasons": ["no crow:merge label"], "session": SESSION[n], "added": False} for n in (57, 58) if n not in queued]
+manual = [{"number": n, "title": pr(n)[0], "url": pr(n)[1], "full_label": "ci:full" in pr(n)[2], "run_state": None, "merge_setting": SETTING[n], "reasons": ["no crow:merge"], "session": SESSION[n], "added": False} for n in (57, 58) if n not in queued]
 repo = {"repo": "acme/widgets", "holder": holder, "queue": queue, "next": queue[0]["number"] if queue else None, "to_strip": [r["number"] for r in queue if r["full_label"]],
         "manual_merge": manual, "held": [], "done": [], "foreign_labeled": [], "unreadable": []}
 verb = os.environ["verb"]

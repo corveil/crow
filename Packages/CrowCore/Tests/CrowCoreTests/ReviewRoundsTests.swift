@@ -174,16 +174,13 @@ struct ReviewRoundsTests {
                 + #""provider": "github", "cli": "gh", "selfReviewRepos": ["acme/app"]\#(extra)}]}"#
             let config = try JSONDecoder().decode(AppConfig.self, from: Data(json.utf8))
             #expect(config.workspaces[0].holdMergeForSelfReview == false)
-            #expect(!config.holdsMergeForSelfReview(repoSlug: "acme/app"))
         }
         let on = AppConfig(workspaces: [
             WorkspaceInfo(name: "rm", selfReviewRepos: ["acme/*"], holdMergeForSelfReview: true),
             WorkspaceInfo(name: "other", selfReviewRepos: ["beta/app"]),
         ])
         let decoded = try JSONDecoder().decode(AppConfig.self, from: JSONEncoder().encode(on))
-        #expect(decoded.holdsMergeForSelfReview(repoSlug: "Acme/app"))
-        #expect(!decoded.holdsMergeForSelfReview(repoSlug: "beta/app"))
-        #expect(!decoded.holdsMergeForSelfReview(repoSlug: ""))
+        #expect(decoded.workspaces.map(\.holdMergeForSelfReview) == [true, false])
     }
 
     @Test func linkLedgerRoundTripsAndOlderLinksDecodeWithout() throws {

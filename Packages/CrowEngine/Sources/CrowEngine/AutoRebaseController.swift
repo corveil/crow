@@ -276,15 +276,15 @@ final class AutoRebaseController {
 
     /// Heads left alone because they are only behind and nothing is about to
     /// merge them (crow#1972), keyed like `autoRebaseAttempted`, whose key
-    /// stays set while the head is held. See ``shouldRecheckHold(_:pr:fullStop:mergeExpected:now:)``
+    /// stays set while the head is held. See ``shouldRecheckHold(_:pr:onHold:mergeExpected:now:)``
     /// for what re-arms it. In-memory only. Internal for `@testable` tests.
     var autoRebaseHolds: [String: BehindOnlyHold] = [:]
 
     /// Why a PR that is only behind is left alone. Raw values are grep-stable:
     /// they are written verbatim to the automation log.
     enum BehindOnlyHoldReason: String {
-        /// The session is full-stop, so Crow never merges the PR.
-        case fullStop = "full-stop-behind-only"
+        /// The PR is on Hold, so Crow never merges it.
+        case onHold = "hold-behind-only"
         /// The base branch merges PRs that are behind it.
         case upToDateNotRequired = "up-to-date-not-required"
     }
@@ -295,7 +295,7 @@ final class AutoRebaseController {
     /// attempt gets past the hold: updated, handed off, or already on base.
     struct BehindOnlyHold: Equatable {
         let reason: BehindOnlyHoldReason
-        var fullStop: Bool
+        var onHold: Bool
         var mergeExpected: Bool
         var hostConflict = false
         var hostBehind = false
@@ -449,21 +449,20 @@ final class AutoRebaseController {
     /// alone, or `nil` to update it (crow#1972). Every push restarts the PR's
     /// CI, so it has to be for a PR that needs it:
     ///
-    /// - **Full-stop**: Crow never merges it, so it waits, even if someone put
-    ///   `crow:merge` on it by hand (the auto-merge watcher takes that off).
-    /// - **`mergeExpected`** (full-send, or `crow:merge`): always updated.
+    /// - **Hold**: Crow never merges it, so it waits (crow#1977).
+    /// - **`mergeExpected`** (Ship): always updated.
     /// - **Otherwise**: only an explicit `false` from the host holds it. `nil`
     ///   (the setting couldn't be read) updates it.
     nonisolated static func behindOnlyHoldReason(
-        fullStop: Bool, mergeExpected: Bool, baseRequiresUpToDate: Bool?
+        onHold: Bool, mergeExpected: Bool, baseRequiresUpToDate: Bool?
     ) -> BehindOnlyHoldReason? {
-        if fullStop { return .fullStop }
+        if onHold { return .onHold }
         if mergeExpected { return nil }
         return baseRequiresUpToDate == false ? .upToDateNotRequired : nil
     }
 
     /// Whether a held head is due for another look: GitHub now reports a
-    /// conflict, the session's merge mode or the PR's label changed, GitHub
+    /// conflict, the PR's merge setting changed, GitHub
     /// says `BEHIND` (it does so only when the base requires up-to-date
     /// branches) on a head held because the base didn't, or the re-check
     /// interval ran out. The clock is what finds a conflict on a host that
@@ -472,11 +471,11 @@ final class AutoRebaseController {
     /// Each of these counts once, when it differs from the last look: a head
     /// whose re-check keeps failing waits for the clock, not for every poll.
     nonisolated static func shouldRecheckHold(
-        _ hold: BehindOnlyHold, pr: ViewerPR, fullStop: Bool, mergeExpected: Bool, now: Date
+        _ hold: BehindOnlyHold, pr: ViewerPR, onHold: Bool, mergeExpected: Bool, now: Date
     ) -> Bool {
         now >= hold.recheckAt
             || (hostReportsConflict(pr: pr) && !hold.hostConflict)
-            || hold.fullStop != fullStop
+            || hold.onHold != onHold
             || hold.mergeExpected != mergeExpected
             || (hold.reason == .upToDateNotRequired && pr.mergeStateStatus == "BEHIND" && !hold.hostBehind)
     }
@@ -702,10 +701,10 @@ final class AutoRebaseController {
             // above: if this attempt fails partway, nothing else would re-arm
             // the head (PR #2000 review).
             if var hold = autoRebaseHolds[key] {
-                let merge = mergeOutlook(session: session, pr: pr)
+                let merge = mergeOutlook(session: session)
                 if Self.shouldRecheckHold(
-                    hold, pr: pr, fullStop: merge.fullStop, mergeExpected: merge.expected, now: now) {
-                    hold.fullStop = merge.fullStop
+                    hold, pr: pr, onHold: merge.onHold, mergeExpected: merge.expected, now: now) {
+                    hold.onHold = merge.onHold
                     hold.mergeExpected = merge.expected
                     hold.hostConflict = Self.hostReportsConflict(pr: pr)
                     hold.hostBehind = pr.mergeStateStatus == "BEHIND"
@@ -897,7 +896,7 @@ final class AutoRebaseController {
             }
         }
 
-        // After the modernize check, so an old full-stop PR still goes to it.
+        // After the modernize check, so an old PR on Hold still goes to it.
         // Only when git answered: after a failed fetch nothing says the PR is
         // merely behind, and a hold would hide the failure from the retry
         // count and "Rebase stuck" (PR #2000 review).
@@ -926,11 +925,11 @@ final class AutoRebaseController {
         applyUpdateOutcome(outcome, headKey: headKey, session: session, pr: pr)
     }
 
-    /// Whether Crow may merge `pr`, and whether it is set to: what decides if
-    /// a PR that is only behind is worth a push (crow#1972).
-    private func mergeOutlook(session: Session, pr: ViewerPR) -> (fullStop: Bool, expected: Bool) {
+    /// Whether the session's PR is on Hold, and whether it is set to Ship: what
+    /// decides if a PR that is only behind is worth a push (crow#1972).
+    private func mergeOutlook(session: Session) -> (onHold: Bool, expected: Bool) {
         let mode = owner.autonomy(for: session)?.mode
-        return (mode == .stop, mode == .send || AutoMergeController.hasAutoMergeLabel(pr: pr))
+        return (mode == .hold, mode == .ship)
     }
 
     /// Leave `pr` alone when it is behind without conflicts and nothing is
@@ -941,15 +940,15 @@ final class AutoRebaseController {
         worktreePath: String, branch: String, head: HeadRemote
     ) async -> Bool {
         guard !Self.hostReportsConflict(pr: pr) else { return false }
-        // The operator may have changed the mode while git was fetching.
+        // The operator may have changed the setting while git was fetching.
         let current = appState.sessions.first { $0.id == session.id } ?? session
-        let merge = mergeOutlook(session: current, pr: pr)
+        let merge = mergeOutlook(session: current)
         var requiresUpToDate: Bool?
-        if !merge.fullStop, !merge.expected {
+        if !merge.onHold, !merge.expected {
             requiresUpToDate = await baseRequiresUpToDate(pr: pr, backend: backend)
         }
         guard let reason = Self.behindOnlyHoldReason(
-            fullStop: merge.fullStop, mergeExpected: merge.expected,
+            onHold: merge.onHold, mergeExpected: merge.expected,
             baseRequiresUpToDate: requiresUpToDate) else { return false }
 
         if pr.mergeable != "MERGEABLE" {
@@ -966,12 +965,12 @@ final class AutoRebaseController {
         }
 
         autoRebaseHolds[headKey] = BehindOnlyHold(
-            reason: reason, fullStop: merge.fullStop, mergeExpected: merge.expected,
+            reason: reason, onHold: merge.onHold, mergeExpected: merge.expected,
             hostBehind: pr.mergeStateStatus == "BEHIND",
             recheckAt: owner.mergeIO.now().addingTimeInterval(Self.autoRebaseUpToDateRecheckInterval))
         autoRebaseUpToDateHeads[headKey] = nil
         let why = switch reason {
-        case .fullStop: "behind without conflicts, and Crow never merges a full-stop session's PR"
+        case .onHold: "behind without conflicts, and the PR is on Hold"
         case .upToDateNotRequired: "behind without conflicts, and \(pr.baseRefName) doesn't require up-to-date branches"
         }
         recordRebaseSkip(headKey: headKey, session: session, pr: pr, reason: reason.rawValue, detail: why)

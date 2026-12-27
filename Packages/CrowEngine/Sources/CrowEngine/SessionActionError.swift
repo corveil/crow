@@ -1,3 +1,4 @@
+import CrowCore
 import Foundation
 
 /// Why a provider-side session action (`mark-issue-done`, `add-merge-label`)
@@ -24,12 +25,9 @@ public enum SessionActionError: Error, LocalizedError, Equatable {
     case providerFailed(String)
     /// The action can't run right now; the message says why and when to retry.
     case busy(String)
-    /// The session is full-stop (crow#1817): the action would let Crow merge
-    /// its PR. Carries the verb.
-    case fullStop(verb: String)
-    /// The `session.autonomy` trial flag is off for the session, and the
-    /// action only exists behind it (crow#1817). Carries the verb.
-    case autonomyOff(String)
+    /// A session asked to loosen its own merge setting (crow#1977), which only
+    /// the operator may. Carries the verb and the setting it has.
+    case loosensOwnSetting(verb: String, current: SessionAutonomy)
 
     public var errorDescription: String? {
         switch self {
@@ -53,14 +51,11 @@ public enum SessionActionError: Error, LocalizedError, Equatable {
             "Provider call failed: \(detail)"
         case .busy(let message):
             message
-        case .fullStop(let verb):
-            // The caller is usually the session's own agent, so this names no
-            // way out: the merge and the mode are the operator's.
-            "\(verb) refused: this session is full-stop, so Crow never merges its PR. A person reviews "
-                + "it and merges it with Merge PR. Leave the merge, and the session's merge mode, to them."
-        case .autonomyOff(let verb):
-            "\(verb) needs the session.autonomy trial flag, which is off for this session: "
-                + "crow flag on session.autonomy (add --session <uuid> for one session)"
+        case .loosensOwnSetting(let verb, let current):
+            // The caller is the session's own agent, so this names no way out.
+            "\(verb) refused: this PR is set to \(current.displayName), and a session can only tighten its own "
+                + "merge setting (Ship, then Ask me, then Hold). Loosening it is the operator's choice: they "
+                + "change it in Crow. Leave the merge to them."
         }
     }
 }

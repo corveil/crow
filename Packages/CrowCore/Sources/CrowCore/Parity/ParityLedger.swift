@@ -262,11 +262,10 @@ public enum ParityLedger {
         // latches on a stuck PR and re-evaluates it, under the same guards as
         // `set_session_status`. No agent runs.
         .write("retry-auto-merge", cli: "retry-auto-merge", mcp: .write(scope: .sessionsStatus)),
-        // crow#1817, behind the `session.autonomy` trial flag: the one merge
-        // gate the watcher, Merge PR and the CI queue share (read-only), the
-        // session's full-send / full-stop mode, and full-stop's pushback
-        // mechanics (the PR becomes a draft titled `WIP: …`). Not exported
-        // over MCP.
+        // crow#1817, crow#1977: the one merge gate the watcher, Merge PR and
+        // the CI queue share (read-only), the session's merge setting (Ship,
+        // Ask me or Hold), and the pushback mechanics (the PR becomes a draft
+        // titled `WIP: …`). Not exported over MCP.
         .read("merge-gate", cli: "merge-gate"),
         .write("set-autonomy", cli: "set-autonomy"),
         .write("mark-wip", cli: "mark-wip"),
@@ -1231,6 +1230,7 @@ public enum ParityLedger {
         .field("workspaces[].mergeWithoutReviewRepos", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].selfReviewRepos", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].fullSendRepos", read: "workspace get", write: "workspace edit"),
+        .field("workspaces[].defaultMergeSetting", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].crossModelReview", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].holdMergeForSelfReview", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].customInstructions", read: "workspace get", write: "workspace edit"),

@@ -392,7 +392,7 @@ Work through `earlier_to_act`, then `to_act`, in page order. A card leaves the l
 
 **`go` on a `waiting` card:** do what its `go` button says. For a running session, relay the answer: find the session whose `ticket_url` is the ticket, `crow list-terminals`, then `crow send`. **Crow's auto-respond watches only a session's first PR link**, so relay feedback on a second PR by hand.
 
-**Ready-to-merge PRs:** the operator merges, one at a time. **Never bulk-add merge labels.** A button or note that asks you to merge is the yes that `/crow-workspace`'s **Who adds `crow:merge`** wants, for that PR. Do one PR at a time: add `crow:merge` to one PR (or use `/crow-ci-queue` on a repo with a `CI Gate` check), wait for it to merge, then the next.
+**Ready-to-merge PRs:** the operator merges, one at a time. **Never bulk-add merge labels.** A button or note that asks you to merge is the yes that `/crow-workspace`'s **Who adds `crow:merge`** wants, for that PR. Do one PR at a time: set one PR to Ship (`crow set-autonomy --session {id} ship`; add `crow:merge` when no session owns it; or use `/crow-ci-queue` on a repo with a `CI Gate` check), wait for it to merge, then the next.
 
 **`later`: relabel, with one comment.** Add `defer_label`. Ask once if it's unset, and save it to `config.json`. If the repo doesn't have that label yet, create it with `gh label create`. Then:
 

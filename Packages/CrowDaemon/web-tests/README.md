@@ -29,8 +29,7 @@ of each state.
 ## `action-feedback.test.js` — what an action came to (#1979)
 
 A quick action's toast (sent) or dialog (on hold, refused, failed, timed out)
-with its reason, a failed rename's dialog, neither written to the terminal, and
-"Add label crow:merge to PR" gone once the PR has the label.
+with its reason, and a failed rename's dialog, neither written to the terminal.
 
 ## `ci-full-chip.test.js` — the CI chip (crow#2007)
 

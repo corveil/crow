@@ -525,7 +525,7 @@ extension GitHubCodeBackend {
     }
 
     /// The commit each APPROVED node of a `latestReviews` connection was
-    /// given on (`commit { oid }`), for the full-send merge gate (crow#1817):
+    /// given on (`commit { oid }`), for a Ship PR's merge gate (crow#1817):
     /// a repo that requires no review keeps an approval through later pushes,
     /// so the gate counts only an approval of the head. Shared with crowd's CI
     /// queue, which reads the same connection.

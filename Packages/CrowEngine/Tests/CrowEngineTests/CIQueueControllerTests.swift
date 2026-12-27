@@ -172,7 +172,7 @@ struct CIQueueControllerTests {
         #expect(f.gh.writes == ["add 12"], "the holder runs; nothing else is labeled")
     }
 
-    /// crow#1909: `session.autonomy` off, a repo on both lists, an empty
+    /// crow#1909: a repo on both lists, an empty
     /// review decision and the red `CI Gate` every unlabeled PR has.
     @Test func aPassingSelfReviewIsReadyWithTheAutonomyFlagOff() async throws {
         let listed = AppConfig(workspaces: [WorkspaceInfo(
@@ -362,7 +362,7 @@ struct CIQueueControllerTests {
         await f.controller.tick()
         let ask = try #require(f.notices.notices.first)
         #expect(ask.actions.map(\.label) == ["Open PR"])
-        #expect(ask.body.contains("auto-merge isn't armed"))
+        #expect(ask.body.contains("crow merge-gate --pr"))
     }
 
     // MARK: Label removed
@@ -402,7 +402,7 @@ struct CIQueueControllerTests {
 
     // MARK: Manual-merge PRs
 
-    @Test func aNewSessionPRWithoutCrowMergeIsAskedAboutOnce() async throws {
+    @Test func aNewSessionPRThatIsntShipIsAskedAboutOnce() async throws {
         let f = fixture([11, 14], prs: [Self.holding(11), Self.pr(14, labels: [])])
         try f.store.update(repo: "o/r") { $0.holder = 11 }
         await f.controller.tick()
@@ -419,13 +419,45 @@ struct CIQueueControllerTests {
         await f.controller.tick()
         #expect(f.notices.notices.count == 1)
         let ask = try #require(f.notices.notices.first)
-        #expect(ask.actions[0].method == "add-merge-label")
-        #expect(ask.actions[0].params["session_id"] == .string(s.id.uuidString))
-        #expect(ask.actions[1].params["action"] == .string("leave"))
+        #expect(ask.actions.map(\.label) == ["Ship", "Hold"])
+        #expect(ask.actions.map(\.method) == ["set-autonomy", "set-autonomy"])
+        #expect(ask.actions[0].params == ["session_id": .string(s.id.uuidString), "autonomy": .string("ship")])
+        #expect(ask.actions[1].params["autonomy"] == .string("hold"))
         #expect(f.gh.writes.isEmpty, "never adds crow:merge without a yes")
+    }
 
-        try await f.controller.perform(.leave, repo: "o/r", pr: 15)
-        #expect(try f.store.load(repo: "o/r")?.manual == [15])
+    /// `leave` is the PR's own setting, Hold (crow#1977): the queue file keeps
+    /// no list of its own, and a PR on Hold isn't asked about.
+    @Test func leaveSetsHoldAndAPROnHoldIsNeverAskedAbout() async throws {
+        let f = fixture([11, 14, 15], prs: [Self.holding(11), Self.pr(14, labels: []), Self.pr(15, labels: [])])
+        let appState = f.appState
+        f.controller.mergeSettingProvider = { $0.mergeSetting?.mode }
+        f.controller.holdMerge = { id in
+            let i = try #require(appState.sessions.firstIndex { $0.id == id })
+            appState.sessions[i].mergeSetting = .chosen(.hold)
+        }
+        try f.store.update(repo: "o/r") { $0.holder = 11 }
+        await f.controller.tick()
+        try await f.controller.perform(.leave, repo: "o/r", pr: 14)
+        #expect(appState.sessions[1].mergeSetting?.mode == .hold)
+        #expect(try f.store.load(repo: "o/r")?.manual == [])
+        // The controller restarted: it has seen neither PR before.
+        f.controller.runtimes["o/r"]?.seenManual = []
+        await f.controller.tick()
+        #expect(f.notices.notices.map(\.pr) == [15])
+        await #expect(throws: Error.self) { try await f.controller.perform(.leave, repo: "o/r", pr: 99) }
+    }
+
+    /// Hold wins over a `crow:merge` still on the PR: it leaves the queue and
+    /// its suite isn't started.
+    @Test func aPROnHoldIsNeverQueuedWhateverItsLabels() async throws {
+        let f = fixture([11, 12])
+        f.appState.sessions[0].mergeSetting = .chosen(.hold)
+        f.controller.mergeSettingProvider = { $0.mergeSetting?.mode }
+        await f.controller.tick()
+        #expect(f.gh.writes == ["add 12"])
+        let state = try #require(f.controller.runtimes["o/r"]?.state)
+        #expect(state.manualMerge.map(\.number) == [11])
     }
 
     // MARK: Off, stopped, fail closed

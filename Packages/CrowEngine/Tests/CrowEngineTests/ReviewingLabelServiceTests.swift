@@ -33,7 +33,6 @@ private struct RecordingReviewBackend: CodeBackend, @unchecked Sendable {
     func prStates(refs: [PRRef], viewerLogin: String?) async throws -> [PRRef: PRRecord] { [:] }
     func fetchCrowAuthoredCommits(prURL: String, repoSlug: String, prNumber: Int) async throws -> [CommitInfo] { [] }
     func findRecentPRsForBranches(_ candidates: [BranchCandidate]) async throws -> [BranchPRMatch] { [] }
-    func enableAutoMerge(prURL: String) async throws {}
     func updateBranch(prURL: String) async throws {}
     func fetchPRMetadata(prURL: String) async throws -> PRMetadata {
         PRMetadata(title: "", number: 0, headRefName: "", headRefOid: "", baseRefName: "")
@@ -82,7 +81,6 @@ private final class SharedHeads: CodeBackend, @unchecked Sendable {
     func prStates(refs: [PRRef], viewerLogin: String?) async throws -> [PRRef: PRRecord] { [:] }
     func fetchCrowAuthoredCommits(prURL: String, repoSlug: String, prNumber: Int) async throws -> [CommitInfo] { [] }
     func findRecentPRsForBranches(_ candidates: [BranchCandidate]) async throws -> [BranchPRMatch] { [] }
-    func enableAutoMerge(prURL: String) async throws {}
     func updateBranch(prURL: String) async throws {}
     func fetchPRMetadata(prURL: String) async throws -> PRMetadata {
         PRMetadata(title: "", number: 0, headRefName: "", headRefOid: "", baseRefName: "")

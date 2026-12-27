@@ -8,15 +8,16 @@ struct SimulatedPR {
     /// Which Crow has its session.
     var crow = 0
     var opens = 0
-    /// The session's merge mode; nil is a ticketed session with none.
-    var mode: SessionAutonomy?
+    /// The PR's merge setting; nil is a ticketed session whose `crow:merge`
+    /// label makes it Ship.
+    var setting: SessionAutonomy?
     /// When the author pushes new content.
     var pushes: [Int] = []
     /// Content versions whose suite fails; the first is 1.
     var brokenContent: Set<Int> = []
 
     /// Crow may not merge it, so nobody asked for its suites to run again.
-    var held: Bool { mode == .stop }
+    var held: Bool { setting == .hold }
 }
 
 /// A made-up afternoon in one repo, and the most it may cost.
@@ -120,9 +121,9 @@ final class MergePipelineSimulation {
         }
         for pr in scenario.prs {
             schedule(minutes: pr.opens) { [self] in
-                // Crow doesn't ask to merge a full-stop PR.
+                // Only a Ship PR carries the label.
                 github.open(
-                    pr.number, labels: pr.mode == .stop ? [] : [AutoMergeController.autoMergeLabel],
+                    pr.number, labels: pr.held ? [] : [AutoMergeController.autoMergeLabel],
                     brokenContent: pr.brokenContent)
                 review(pr.number, after: scenario.reviewStarts)
             }

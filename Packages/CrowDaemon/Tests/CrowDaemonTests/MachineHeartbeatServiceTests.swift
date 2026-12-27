@@ -1042,6 +1042,18 @@ struct MachineHeartbeatServiceTests {
         #expect(body["mode"] as? String == "work")
         #expect(body["repo"] as? String == "acme/widgets")
         #expect(body["autonomy"] as? String == "full-send")
+
+        // The new words go as ones an older Crow on the other machine knows,
+        // where there is one.
+        for (word, wire) in [("ship", "full-send"), ("hold", "full-stop"), ("ask", "ask")] {
+            _ = try? await handlers["dispatch-send"]!([
+                "workspace": .string("Acme"), "url": .string("https://github.com/acme/widgets/issues/3"),
+                "autonomy": .string(word),
+            ])
+            let sent = try #require(
+                try JSONSerialization.jsonObject(with: f.transport.requests.last?.httpBody ?? Data()) as? [String: Any])
+            #expect(sent["autonomy"] as? String == wire)
+        }
     }
 
     /// `crow machines list`'s machine, registered as Crow mints its id: uppercase.

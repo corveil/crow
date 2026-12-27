@@ -255,10 +255,10 @@ struct MachinePickerTests {
 
     @Test func thisMachineIsntPickedForARunItsOwnPolicyWouldRefuse() {
         // This machine is idle and takes dispatch, but its policy would refuse
-        // the run (crowd asks it: here, the session.autonomy trial is off).
+        // the run (crowd asks it: here, it doesn't know the word).
         var here = remote("laptop", resources: sample(cpu: 0.0))
         here.isThisMachine = true
-        let reason = "it asks for Full send, but the session.autonomy trial is off on this machine"
+        let reason = "it asks for turbo, which isn't a merge setting this machine knows"
         here.dispatchRefusal = reason
         let mini = remote(resources: sample(cpu: 0.6))
         let request = MachinePickRequest(workspace: "Crow", mode: .work)

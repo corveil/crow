@@ -148,6 +148,11 @@ function groupMemberPill(s) {
         title: s.review_failure + '.\nNo verdict was posted. Start the review again.' }
       : null;
   }
+  // An approved PR that waits for Ship or Hold (crow#1977) needs the operator
+  // whatever its agent does.
+  if (mergeAsked(s)) {
+    return { kind: 'question', label: 'Needs you', color: 'var(--orange)', pulse: true, title: s.merge_ask.message };
+  }
   const pill = s.agent_runtime === 'sdk' ? sdkStatusPill(s) : terminalMemberPill(s);
   if (s.status === 'active') return pill;
   return pill && pill.kind !== 'working' && pill.kind !== 'completed' ? pill : attentionPill(s);

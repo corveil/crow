@@ -8,12 +8,10 @@ import CrowProvider
 // the rule lived in three places that each restated it: the auto-merge
 // watcher's direct-merge gates (`AutoMergePolicy`), the operator's Merge PR
 // action (`ManualMergePolicy`) and the CI queue's readiness (`CIQueuePolicy`).
-// They now all ask the review half here, each with its own `MergeGateRules`.
-// The CI queue follows the watcher's merge-without-review and self-review
-// lists (crow#1909); Merge PR does so only with the `session.autonomy` trial
-// flag on, and keeps its old answer with it off. `crow merge-gate --pr <url>`
-// prints the whole gate, and the watcher holds a full-send session's merge on
-// it.
+// They now all ask the review half here, each with its own `MergeGateRules`,
+// and all follow the repo's merge-without-review and self-review lists.
+// `crow merge-gate --pr <url>` prints the whole gate, and the watcher holds
+// every merge it makes on it.
 //
 // Pure: facts in, reasons out. Callers read the PR and the repo's lists.
 
@@ -111,14 +109,14 @@ public struct MergeGateFacts: Sendable, Equatable {
 
 /// What counts as an approval before any merge-without-review relaxation.
 public enum MergeGateApproval: String, Sendable, Equatable {
-    /// `reviewDecision == "APPROVED"`: the watcher's rule and the CI queue's.
+    /// `reviewDecision == "APPROVED"`: the CI queue's rule for a PR no session
+    /// of this Crow ships.
     case decision
     /// The board's rule (`PRStatus.ReviewStatus.from`): an approving latest
     /// review also counts when the repo requires none. The Merge PR action's
     /// rule, so the card that offered Merge PR and the gate agree.
     case board
-    /// The board's rule for a merge nobody presses (crow#1817, a full-send
-    /// session): the approving latest review must have been given on the PR's
+    /// The board's rule for a merge nobody presses (crow#1817, a Ship PR): the approving latest review must have been given on the PR's
     /// head, and no review request may be pending. A repo that requires no
     /// review keeps an approval through later pushes, and GitHub hides a
     /// change request from `latestReviews` once its author is re-requested,
@@ -126,15 +124,14 @@ public enum MergeGateApproval: String, Sendable, Equatable {
     /// merge while the reviewer who objected is still looking.
     case unattended
 
-    /// The rule for a PR whose session is in `mode` (crow#1817). A full-send
-    /// session's merge is unattended, so every automated reader of the gate
-    /// for its PR (the watcher's hold and its direct merge, `crow
-    /// merge-gate`, both CI queues) uses ``unattended`` and they give one
-    /// answer. `.board` stays as it is: it is Merge PR's rule, and a person
-    /// pressing the button is the human step `unattended` stands in for. Any
-    /// other session keeps `fallback`, the caller's own rule.
+    /// The rule for a PR whose session's setting is `mode` (crow#1817). A Ship
+    /// PR's merge is unattended, so every automated reader of the gate for it
+    /// (the watcher, `crow merge-gate`, both CI queues) uses ``unattended``
+    /// and they give one answer. `.board` stays as it is: it is Merge PR's
+    /// rule, and a person pressing the button is the human step `unattended`
+    /// stands in for. Any other PR keeps `fallback`, the caller's own rule.
     public static func forMode(_ mode: SessionAutonomy?, otherwise fallback: MergeGateApproval) -> MergeGateApproval {
-        guard mode == .send, fallback != .board else { return fallback }
+        guard mode == .ship, fallback != .board else { return fallback }
         return .unattended
     }
 }
@@ -201,8 +198,9 @@ public enum MergeGateReason: String, Sendable, Equatable, CaseIterable {
     /// The unattended approval only: no approving review was given on the
     /// PR's head, only on earlier commits.
     case approvalStale = "approval-stale"
-    /// The PR's session is full-stop (crow#1817): only a person merges it.
-    case fullStop = "full-stop"
+    /// The PR's setting is Hold or Ask me (crow#1977): only a person merges it.
+    case onHold = "hold"
+    case askMe = "ask-me"
 
     /// Whether this is a review-half reason (``MergeGate/reviewReasons(_:rules:)``).
     public var isReview: Bool {
@@ -226,7 +224,8 @@ public enum MergeGateReason: String, Sendable, Equatable, CaseIterable {
         case .mergeabilityUnknown: return "GitHub hasn't worked out whether it can merge yet"
         case .checksNotPassing:
             return f.checksState.isEmpty
-                ? "no check has reported on it"
+                ? "no check has reported on it, and Crow merges only a PR whose checks passed. If its repo has no "
+                    + "CI, merge it on GitHub"
                 : "its checks aren't all passing (\(f.checksState.lowercased()))"
         case .behind: return "it is behind its base branch (Crow updates the branch before it merges)"
         case .notClean:
@@ -246,7 +245,8 @@ public enum MergeGateReason: String, Sendable, Equatable, CaseIterable {
             let head = f.headRefOid.isEmpty ? "" : " (\(f.headRefOid.prefix(7)))"
             return "it was approved on an earlier commit, not its head\(head): an unattended merge needs an "
                 + "approval of the head"
-        case .fullStop: return "its session is full-stop: only a person merges it"
+        case .onHold: return "it is on Hold: only a person merges it"
+        case .askMe: return "it is set to Ask me: Crow merges it only once you choose Ship"
         }
     }
 }
@@ -266,15 +266,20 @@ public enum MergeGate {
     ///
     /// The PR state half (``stateReasons(_:requireMergeLabel:)``) plus the
     /// review half (``reviewReasons(_:rules:)``). This is exactly the
-    /// watcher's direct-merge bar (`AutoMergePolicy.directMergeGatesPass`),
-    /// minus its per-session bookkeeping: open, not a draft, `crow:merge`
+    /// watcher's bar, minus its per-session bookkeeping: open, not a draft, `crow:merge`
     /// (when `requireMergeLabel`), `MERGEABLE`, checks `SUCCESS`, `CLEAN`,
-    /// and the review rule. `fullStop` adds the full-stop reason first.
+    /// and the review rule. `setting` is its session's merge setting: Hold and
+    /// Ask me add their reason first. Nil when no session of this Crow owns it.
     public static func evaluate(
-        _ facts: MergeGateFacts, rules: MergeGateRules, requireMergeLabel: Bool = true, fullStop: Bool = false
+        _ facts: MergeGateFacts, rules: MergeGateRules, requireMergeLabel: Bool = true, setting: SessionAutonomy? = nil
     ) -> MergeGateVerdict {
-        var reasons: [MergeGateReason] = fullStop ? [.fullStop] : []
-        let state = stateReasons(facts, requireMergeLabel: requireMergeLabel)
+        var reasons: [MergeGateReason] = switch setting {
+        case .hold: [.onHold]
+        case .ask: [.askMe]
+        case .ship, nil: []
+        }
+        // Off is what the label should be then: its setting already says why.
+        let state = stateReasons(facts, requireMergeLabel: requireMergeLabel && reasons.isEmpty)
         reasons += state
         // A closed or merged PR has nothing left to explain.
         guard !state.contains(.notOpen) else { return MergeGateVerdict(reasons: reasons) }
@@ -314,7 +319,7 @@ public enum MergeGate {
     ///
     /// - Approved under `rules.approval` → passes. That path takes none of
     ///   the gates below.
-    /// - `unattended` (crow#1817, a full-send merge) counts the board's
+    /// - `unattended` (crow#1817, a Ship merge) counts the board's
     ///   approval only when the reviews were fetched, an approving review was
     ///   given on the head, and no review request is pending
     ///   (``unattendedApprovalHolds(_:)``). Otherwise those holds are the
