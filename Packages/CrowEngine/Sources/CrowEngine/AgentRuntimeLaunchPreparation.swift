@@ -122,8 +122,11 @@ extension SessionService {
         }
     }
 
-    /// The extra `start` options a session's runner gets: a Claude Code
-    /// review's settings sources and flag settings (``ReviewSDKLaunch``); a
+    /// The extra `start` options a session's runner gets. Every work, review
+    /// and job session gets `skills_plugin`, the folder of Crow's session
+    /// skills (``SessionSkills``, crow#1989), when it is installed. It is
+    /// Crow's own folder outside the clone, so a review can take it. Then: a
+    /// Claude Code review's settings sources and flag settings (``ReviewSDKLaunch``); a
     /// Codex session's `exclude_env` and, when its gateway routes Codex,
     /// `gateway` (``AgentRuntimeEnvironment/codexStartOptions(gateway:)``, read
     /// from config only: no header is resolved), and for a Codex review
@@ -133,13 +136,21 @@ extension SessionService {
     /// (CROW-1478), any other session's by its workspace.
     public func agentRuntimeStartOptions(sessionID: UUID) -> [String: JSONValue] {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }) else { return [:] }
+        var options = harnessStartOptions(session)
+        if !session.isManager, let plugin = SessionSkills.installedPlugin(devRoot: managerDevRoot()) {
+            options["skills_plugin"] = .string(plugin)
+        }
+        return options
+    }
+
+    private func harnessStartOptions(_ session: Session) -> [String: JSONValue] {
         if session.agentKind == .codex {
             return AgentRuntimeEnvironment.codexStartOptions(
                 gateway: codexCandidateGateway(for: session), review: session.kind == .review)
         }
         guard session.kind == .review else { return [:] }
         // The `crow` a terminal launch writes into its hooks (tests inject one).
-        return ReviewSDKLaunch.startOptions(sessionID: sessionID, crowPath: handoffCrowBinary())
+        return ReviewSDKLaunch.startOptions(sessionID: session.id, crowPath: handoffCrowBinary())
     }
 
     /// Put a Claude Code review runner's gateway in its environment

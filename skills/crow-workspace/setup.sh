@@ -2043,6 +2043,24 @@ write_prompt() {
 # Usage: resolve_binary <path_token> <config_key> <candidate1> [candidate2 ...]
 # (Implementation lives in the Binary discovery section above — CROW-484.)
 
+# " --plugin-dir '<dir>'" when Crow's session skills are installed (crow#1989):
+# a worktree is its own repository, so Claude Code never finds the skills in
+# {devRoot}/.claude/skills. Keep the path in step with SessionSkills in Swift.
+claude_skills_args() {
+  local plugin="$DEV_ROOT/.claude/session-plugin"
+  [[ -f "$plugin/.claude-plugin/plugin.json" ]] || return 0
+  printf ' --plugin-dir %s' "$(posix_quote "$plugin")"
+}
+
+# The same skills for Codex: crowd keeps a copy in Codex's plugin cache, and
+# only a launch with this override loads it. Keep it in step with
+# CodexSessionSkills in Swift.
+codex_skills_override() {
+  local cache="${CODEX_HOME:-$HOME/.codex}/plugins/cache/crow-sessions/crow/local"
+  [[ -f "$cache/.claude-plugin/plugin.json" ]] || return 0
+  printf ' -c plugins.crow@crow-sessions.enabled=true'
+}
+
 launch_claude_code() {
   local prompt_path="$1"
   local override_bin="$2"   # from --agent-binary or legacy --claude-binary
@@ -2094,7 +2112,7 @@ launch_claude_code() {
     perm_mode="auto"
     log "coderViewAutoPermissionMode enabled — launching with --permission-mode auto"
   fi
-  local launch_cmd="cd $WORKTREE_PATH && $(eval_prompt_launch "${gw_prefix}$bin --permission-mode $perm_mode$rc_args" "$prompt_path")"
+  local launch_cmd="cd $WORKTREE_PATH && $(eval_prompt_launch "${gw_prefix}$bin$(claude_skills_args) --permission-mode $perm_mode$rc_args" "$prompt_path")"
   create_agent_terminal "Claude Code" "$launch_cmd"
 }
 
@@ -2157,7 +2175,7 @@ launch_codex() {
   # a Codex launch, which is what arms the daemon's watch for the
   # model-migration screen. Keep it in step with
   # CodexStartupNotices.configOverrides; it goes before the gateway overrides.
-  local launch_cmd="cd $WORKTREE_PATH && $(eval_prompt_launch "$bin -c check_for_update_on_startup=false$(codex_gateway_overrides) --no-alt-screen" "$prompt_path")"
+  local launch_cmd="cd $WORKTREE_PATH && $(eval_prompt_launch "$bin -c check_for_update_on_startup=false$(codex_gateway_overrides)$(codex_skills_override) --no-alt-screen" "$prompt_path")"
   create_agent_terminal "OpenAI Codex" "$launch_cmd"
 }
 

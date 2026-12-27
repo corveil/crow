@@ -29,6 +29,11 @@
 //   trusted, and sets `project_doc_max_bytes = 0`, so the PR's `AGENTS.md`
 //   never reaches the model. Every load first asks `config/read` for the
 //   clone's layers and refuses one that would load a project layer anyway.
+// - Crow's own skills for the session (`options.skillsPlugin`, crowd's
+//   `skills_plugin`, crow#1989) are one extra skills root of the app-server
+//   (`skills/extraRoots/set`), set before the thread loads. The root belongs
+//   to the process and is never saved. One Codex refuses is logged, and the
+//   session starts without them.
 //
 // What Codex asks (crow#1871): every server request it waits on, an
 // approval, a permission, an MCP elicitation or a question, opens a live
@@ -231,6 +236,7 @@ export function codexStartProblem(o, env = process.env) {
   if (o.review_isolation != null && typeof o.review_isolation !== 'boolean') {
     return 'options.review_isolation must be true or false';
   }
+  if (o.skills_plugin != null && !isAbsolutePath(o.skills_plugin)) return 'options.skills_plugin must be an absolute folder';
   // `import_history` is both harnesses' (crow#1874): Codex reads the earlier turns back with `thread/turns/list`.
   for (const key of ['setting_sources', 'settings', 'additional_directories', 'chrome', 'prompt_suggestions']) {
     if (o[key] != null) return `options.${key} is Claude Code's; Codex doesn't take it`;
@@ -390,7 +396,7 @@ export function codexUserInput(blocks) {
  * @param {string}   deps.sessionId
  * @param {Function} deps.emit            One contract envelope per event.
  * @param {object}   deps.options         `{cwd, binary, resume, permissionMode, model, effort, gateway, excludeEnv, mcpServers,
- *                                         writableRoots, reviewIsolation}`.
+ *                                         writableRoots, reviewIsolation, skillsPlugin}`.
  * @param {Function} deps.spawnAppServer  codex-app-server.mjs `spawnCodexAppServer`.
  * @param {object}   [deps.env]           The runner's environment: the app-server's, less what names another session.
  * @param {Function} [deps.onFatal]       `(message) => void`: the app-server died on its own.
@@ -415,6 +421,9 @@ export function createCodexBridge(deps) {
   /** A review's clone, under each name Codex may know it by: marked untrusted on every load (crow#1875). */
   const reviewIsolation = options.reviewIsolation === true;
   const isolatedFolders = reviewIsolation ? [...new Set([cwd, realpath(cwd)].filter(isAbsolutePath))] : null;
+
+  /** Crow's own skills for the session (crow#1989), or null. */
+  const skillsPlugin = isAbsolutePath(options.skillsPlugin) ? options.skillsPlugin : null;
 
   /** The live app-server's client, or null between a force stop and the next message. */
   let client = null;
@@ -606,6 +615,15 @@ export function createCodexBridge(deps) {
         if (loaded.length) {
           throw new Error(`Crow won't run this review: Codex would load the pull request's own config from ${loaded.join(', ')}, `
             + `because your Codex config trusts ${cwd}. Remove that folder's [projects] entry from config.toml, then start the review again.`);
+        }
+      }
+      if (skillsPlugin) {
+        try {
+          await step(c.request('skills/extraRoots/set', { extraRoots: [`${skillsPlugin}/skills`] }, { timeoutMs: left() }));
+        } catch (e) {
+          // Only a refusal: a process that died or ran out of time fails the load.
+          if (e?.kind !== 'rpc') throw e;
+          log(`codex: the session starts without Crow's skills: ${oneLine(e.message, 300)}`);
         }
       }
       const config = isRecord(read) && isRecord(read.config) ? read.config : {};

@@ -764,7 +764,7 @@ Claude Code's OpenTelemetry exporter is wired up so each session emits standard 
 | Notification events + defaults   | `Packages/CrowCore/Sources/CrowCore/Models/NotificationEvent.swift`                                                       |
 | Snooze (crow#1828)               | `Packages/CrowCore/Sources/CrowCore/Models/SessionSnooze.swift` (the rules) + `Packages/CrowEngine/Sources/CrowEngine/SessionSnoozeController.swift` (the 30 s check) + `Packages/CrowDaemon/Sources/CrowDaemon/SnoozeRPCHandlers.swift` + `.../web/session-snooze.js` |
 | Nested sessions (crow#1984)      | `.../web/session-nesting.js` (`nestedRoots`, `nestedByRoot`) + `.../web/sidebar.js` (`groupSessions`) |
-| Catch up (crow#1829)             | `skills/crow-catch-up/SKILL.md` (the skill, twinned in `Resources/`, installed by `Scaffolder`) |
+| Catch up (crow#1829)             | `skills/crow-catch-up/SKILL.md` (the skill, twinned in `Resources/`, installed by `Scaffolder` for Managers and, in the session plugin, for every other session: [ADR 0044](adr/0044-session-skills-plugin.md)) |
 | Chime / browser notification     | `Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/notifications.js` (`onServerNotify`, `emitEvent`)                             |
 
 ## See also

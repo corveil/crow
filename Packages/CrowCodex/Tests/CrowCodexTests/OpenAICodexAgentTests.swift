@@ -39,6 +39,30 @@ struct OpenAICodexAgentTests {
         #expect(cmd?.contains(".crow-job-prompt.md") == false)
     }
 
+    /// crow#1989: Codex loads Crow's skills only on a launch that turns them
+    /// on, so every session's does and a Manager's doesn't.
+    @Test func everySessionButAManagerTurnsOnTheSkills() async throws {
+        let withSkills = OpenAICodexAgent(
+            threadProviders: .init(recorded: { _ in "openai" }, configured: { "openai" }),
+            skillsOverride: { CodexSessionSkills.configOverride })
+        #expect(CodexSessionSkills.configOverride == " -c plugins.crow@crow-sessions.enabled=true")
+        for kind in SessionKind.allCases where kind != .manager {
+            let cmd = try #require(withSkills.autoLaunchCommand(
+                session: Session(name: "s", kind: kind, agentKind: .codex), worktreePath: "/tmp/wt",
+                remoteControlEnabled: false, autoPermissionMode: false, telemetryPort: nil))
+            #expect(cmd.contains(CodexSessionSkills.configOverride), "\(cmd)")
+        }
+        #expect(!withSkills.managerLaunchCommand(
+            sessionName: "m", remoteControlEnabled: false, autoPermissionMode: false,
+            telemetryPort: nil).contains("plugins."))
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("codex-handoff-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let handoff = try await withSkills.launchCommand(sessionID: UUID(), worktreePath: dir.path, prompt: "go")
+        #expect(handoff.contains(CodexSessionSkills.configOverride))
+    }
+
     @Test func autoLaunchCommandIgnoresTelemetryAndRemoteControl() {
         // Codex has no OTEL exporter and ships no `--rc` flag — toggling these
         // shouldn't change the launch text.

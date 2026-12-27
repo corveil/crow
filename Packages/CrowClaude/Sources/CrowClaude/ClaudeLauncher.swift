@@ -138,8 +138,11 @@ public actor ClaudeLauncher {
     }
 
 
-    /// Write prompt to temp file and return the launch command.
-    public func launchCommand(sessionID: UUID, worktreePath: String, prompt: String) throws -> String {
+    /// Write prompt to temp file and return the launch command. `skillsPlugin`
+    /// is the folder of Crow's session skills (crow#1989), nil for none.
+    public func launchCommand(
+        sessionID: UUID, worktreePath: String, prompt: String, skillsPlugin: String? = nil
+    ) throws -> String {
         let tmpDir = FileManager.default.temporaryDirectory
         let promptPath = tmpDir.appendingPathComponent("rmide-\(sessionID.uuidString)-prompt.md")
         try prompt.write(to: promptPath, atomically: true, encoding: .utf8)
@@ -148,7 +151,7 @@ public actor ClaudeLauncher {
             [.posixPermissions: 0o600], ofItemAtPath: promptPath.path)
         return "cd \(Self.shellEscape(worktreePath)) && "
             + ShellLaunchArgs.evalPromptLaunch(
-                prefix: "claude",
+                prefix: "claude" + ClaudeLaunchArgs.skillsPluginSuffix(skillsPlugin),
                 promptPath: promptPath.path).trimmingCharacters(in: .newlines) + "\n"
     }
 

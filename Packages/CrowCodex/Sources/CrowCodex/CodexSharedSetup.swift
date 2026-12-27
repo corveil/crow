@@ -4,6 +4,7 @@ import Foundation
 /// whichever runtime starts it (crow#1872):
 ///
 /// - `{devRoot}/AGENTS.md` (``CodexScaffolder``), Codex's `CLAUDE.md`;
+/// - Crow's session skills in Codex's plugin cache (``CodexSessionSkills``);
 /// - the hook subsystem switched on in `<codexHome>/config.toml`
 ///   (``CodexHookConfigWriter/installGlobalTomlConfig(codexHome:)``), so a
 ///   worktree's `.codex/hooks.json` loads;
@@ -19,7 +20,8 @@ public enum CodexSharedSetup {
     /// logged and the next step still runs. Returns the MCP servers newly
     /// mirrored (none when mirroring is off or nothing was missing).
     ///
-    /// `devRoot` nil skips `AGENTS.md`: there is no folder to write it to.
+    /// `devRoot` nil skips `AGENTS.md` and the skills: there is no folder to
+    /// write the first to or read the second from.
     @discardableResult
     public static func install(
         devRoot: String?,
@@ -30,6 +32,7 @@ public enum CodexSharedSetup {
     ) -> [String] {
         if let devRoot {
             attempt("Codex scaffold") { try CodexScaffolder.scaffold(devRoot: devRoot) }
+            attempt("Codex session skills") { try CodexSessionSkills.install(devRoot: devRoot, codexHome: codexHome) }
         }
         attempt("Codex config.toml") { try CodexHookConfigWriter.installGlobalTomlConfig(codexHome: codexHome) }
         var added: [String] = []
