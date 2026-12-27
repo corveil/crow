@@ -126,6 +126,9 @@ extension IssueTracker {
         if !ship, let failure = await autoMerge.turnOffGitHubAutoMerge(sessionID: sessionID, prURL: prLink.url) {
             warnings.append(failure.prefix(1).uppercased() + failure.dropFirst())
         }
+        if ship, !autoMerge.autoMergeInFlight.contains(prLink.url) {
+            await autoMerge.noticeGitHubAutoMergeOff(sessionID: sessionID, prURL: prLink.url)
+        }
         if mode == .hold, changed {
             do {
                 try await backend.removeLabel(prURL: prLink.url, name: CIGateConvention.fullSuiteLabel)

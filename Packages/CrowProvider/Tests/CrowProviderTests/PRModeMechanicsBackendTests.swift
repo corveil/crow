@@ -107,6 +107,42 @@ final class PRModeMechanicsBackendTests: XCTestCase {
         }
     }
 
+    /// gh fails when nothing is armed. The PR reads as off, so that is success.
+    func testTurningOffAutoMergeThatIsAlreadyOffIsFine() async throws {
+        let url = "https://github.com/acme/app/pull/7"
+        let fake = FakeShellRunner()
+        fake.responses = [
+            .failure(ShellRunnerError.nonZeroExit(
+                exitCode: 1, output: "GraphQL: Can't disable auto-merge for this pull request (disablePullRequestAutoMerge)")),
+            .success("true\n"),
+        ]
+        try await GitHubCodeBackend(shellRunner: fake).disableAutoMerge(prURL: url)
+        XCTAssertEqual(fake.calls.map(\.args), [
+            ["gh", "pr", "merge", url, "--disable-auto"],
+            ["gh", "pr", "view", url, "--json", "autoMergeRequest", "--jq", ".autoMergeRequest == null"],
+        ])
+    }
+
+    /// Still armed, or not readable: the first error is the one reported.
+    func testAFailureThatLeavesItArmedStillThrows() async {
+        let refused = ShellRunnerError.nonZeroExit(exitCode: 1, output: "refused")
+        let reads: [Result<String, Error>] = [
+            .success("false\n"), .success(""),
+            .failure(ShellRunnerError.nonZeroExit(exitCode: 1, output: "read failed")),
+        ]
+        for read in reads {
+            let fake = FakeShellRunner()
+            fake.responses = [.failure(refused), read]
+            do {
+                try await GitHubCodeBackend(shellRunner: fake).disableAutoMerge(
+                    prURL: "https://github.com/acme/app/pull/7")
+                XCTFail("treated as turned off")
+            } catch ShellRunnerError.nonZeroExit(_, let output) {
+                XCTAssertEqual(output, "refused")
+            } catch { XCTFail("\(error)") }
+        }
+    }
+
     func testGitHubDeclaresTheMechanicsAndGitLabDoesNot() async {
         XCTAssertTrue(GitHubCodeBackend.declaredCapabilities.contains(.prModeMechanics))
         let gitlab = GitLabCodeBackend(shellRunner: FakeShellRunner(), host: nil)

@@ -123,7 +123,12 @@ extension AutoMergeController {
         let suite = sync.setting.mode == .hold && pr.labels.contains {
             $0.name.caseInsensitiveCompare(CIGateConvention.fullSuiteLabel) == .orderedSame
         }
-        guard sync.write != nil || armed || suite else {
+        // On Ship an armed PR stays armed, and Crow leaves the merge to GitHub.
+        // Once somebody (or GitHub) turned that off, nothing would merge it.
+        // In flight means Crow itself just merged it.
+        let maybeOff = sync.setting.mode == .ship && session.autoMergeEnabledAt != nil
+            && !autoMergeInFlight.contains(link.url)
+        guard sync.write != nil || armed || suite || maybeOff else {
             settingInLine(sessionID: sessionID, prURL: link.url)
             return nil
         }
@@ -152,6 +157,7 @@ extension AutoMergeController {
             if armed, let failure = await controller.turnOffGitHubAutoMerge(sessionID: sessionID, prURL: url) {
                 failures.append(failure)
             }
+            if maybeOff { await controller.noticeGitHubAutoMergeOff(sessionID: sessionID, prURL: url) }
             guard let failure = failures.first else {
                 controller.settingInLine(sessionID: sessionID, prURL: url)
                 return
@@ -238,8 +244,8 @@ extension AutoMergeController {
     }
 
     /// Turn off the GitHub auto-merge an earlier Crow armed on the PR, else
-    /// GitHub would still merge it. Returns what went wrong, or nil. Crow
-    /// itself hasn't armed any since crow#1977.
+    /// GitHub would still merge it. Returns what went wrong, or nil, also when
+    /// it was already off. Crow itself hasn't armed any since crow#1977.
     func turnOffGitHubAutoMerge(sessionID: UUID, prURL: String) async -> String? {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }),
               session.autoMergeEnabledAt != nil, let backend = codeBackend(for: session) else { return nil }
@@ -249,6 +255,26 @@ extension AutoMergeController {
             return "couldn't turn off GitHub auto-merge on \(prURL), so GitHub may still merge it: "
                 + String(error.localizedDescription.prefix(200))
         }
+        forgetGitHubAutoMerge(sessionID: sessionID)
+        return nil
+    }
+
+    /// A Ship PR an earlier Crow armed, whose auto-merge is off on GitHub by
+    /// now: forget that it was armed, so Crow merges it itself. A read that
+    /// fails changes nothing, and the next poll asks again.
+    func noticeGitHubAutoMergeOff(sessionID: UUID, prURL: String) async {
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }),
+              session.autoMergeEnabledAt != nil, let backend = codeBackend(for: session),
+              (try? await backend.isAutoMergeOff(prURL: prURL)) == true else { return }
+        CrowLog.automation(
+            "merge-setting: GitHub auto-merge is off on \(prURL), so Crow merges it (session \(sessionID.uuidString))")
+        forgetGitHubAutoMerge(sessionID: sessionID)
+        if appState.autoMergeState[sessionID]?.reason == AutoMergeSkipReason.alreadyEnabled.rawValue {
+            appState.autoMergeState[sessionID] = nil
+        }
+    }
+
+    private func forgetGitHubAutoMerge(sessionID: UUID) {
         if let idx = appState.sessions.firstIndex(where: { $0.id == sessionID }) {
             appState.sessions[idx].autoMergeEnabledAt = nil
         }
@@ -257,6 +283,5 @@ extension AutoMergeController {
                 data.sessions[idx].autoMergeEnabledAt = nil
             }
         }
-        return nil
     }
 }

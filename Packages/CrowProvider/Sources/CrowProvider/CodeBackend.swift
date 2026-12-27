@@ -162,9 +162,13 @@ public protocol CodeBackend: Sendable {
     func removeLabel(prURL: String, name: String) async throws
 
     /// Turn off the host's auto-merge on the PR at `prURL`, so nothing merges
-    /// it on its own. Used when a PR's merge setting leaves Ship and an earlier
-    /// Crow had armed it (crow#1977).
+    /// it on its own. A PR whose auto-merge is already off is success. Used
+    /// when a PR's merge setting leaves Ship and an earlier Crow had armed it
+    /// (crow#1977).
     func disableAutoMerge(prURL: String) async throws
+
+    /// Whether the host's auto-merge is off on the PR at `prURL`. Read-only.
+    func isAutoMergeOff(prURL: String) async throws -> Bool
 
     /// Turn the PR at `prURL` back into a draft (crow#1817, `crow mark-wip`).
     func convertToDraft(prURL: String) async throws
@@ -267,6 +271,10 @@ public extension CodeBackend {
 
     func disableAutoMerge(prURL: String) async throws {
         throw ProviderError.unimplemented("disableAutoMerge not supported by \(provider)")
+    }
+
+    func isAutoMergeOff(prURL: String) async throws -> Bool {
+        throw ProviderError.unimplemented("isAutoMergeOff not supported by \(provider)")
     }
 
     func convertToDraft(prURL: String) async throws {

@@ -33,6 +33,8 @@ struct SessionAutonomyEngineTests {
         /// `failureOutput`.
         private var _failing: Set<String>
         private let failureOutput: String
+        /// What the PR reads as when asked whether its auto-merge is off.
+        private var _autoMergeOff = false
         /// The session whose `Crow-Session` trailer the PR's commit carries,
         /// so a merge attempt gets past the authorship check.
         private var _crowSession: UUID?
@@ -56,6 +58,11 @@ struct SessionAutonomyEngineTests {
             set { lock.withLock { _crowSession = newValue } }
         }
 
+        var autoMergeOff: Bool {
+            get { lock.withLock { _autoMergeOff } }
+            set { lock.withLock { _autoMergeOff = newValue } }
+        }
+
         /// Changeable, so an outage can end.
         var failing: Set<String> {
             get { lock.withLock { _failing } }
@@ -67,13 +74,18 @@ struct SessionAutonomyEngineTests {
         var title: String { lock.withLock { _title } }
         var labels: [String] { lock.withLock { _labels } }
         /// Calls that change the PR on GitHub.
-        var writes: [[String]] { calls.filter { !($0.count > 2 && $0[1] == "api" && $0[2] == "graphql") } }
+        var writes: [[String]] {
+            calls.filter { !($0.count > 2 && ($0[1] == "api" && $0[2] == "graphql" || $0[1] == "pr" && $0[2] == "view")) }
+        }
 
         func run(args: [String], env: [String: String], cwd: String?) async throws -> String {
             lock.withLock { recorded.append(args) }
             let failing = self.failing
             if args.contains(where: { arg in failing.contains { arg.contains($0) } }) {
                 throw ShellRunnerError.nonZeroExit(exitCode: 1, output: failureOutput)
+            }
+            if args.starts(with: ["gh", "pr", "view"]), args.contains("autoMergeRequest") {
+                return autoMergeOff ? "true\n" : "false\n"
             }
             if args == ["gh", "api", "/repos/acme/tools/pulls/42/commits"] {
                 let trailer = lock.withLock { _crowSession }.map { "\\n\\nCrow-Session: \($0.uuidString)" } ?? ""

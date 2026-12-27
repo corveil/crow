@@ -5,9 +5,10 @@ import CrowPersistence
 import CrowProvider
 
 /// The auto-merge watcher (CROW-299), extracted from `IssueTracker`
-/// (CROW-1094). Ensures the `crow:merge` label, enables GitHub native
-/// auto-merge (or direct-merges / updates-branch as a fallback) for
-/// Crow-authored PRs, and publishes the per-session verdict. Owns all its
+/// (CROW-1094). Keeps `crow:merge` in step with each PR's merge setting, merges
+/// a Crow-authored PR set to Ship once the merge gate passes on its head (or
+/// updates its branch first), and publishes the per-session verdict. It never
+/// arms GitHub's own auto-merge (crow#1977). Owns all its
 /// merge bookkeeping. Reaches `appState`, `providerManager`, the shared
 /// `JSONStore`, the board poll's stale-PR fetch, PR attribution, and the
 /// auto-merge callbacks/toggle through an unowned back-reference. The shared

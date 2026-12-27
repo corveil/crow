@@ -719,12 +719,28 @@ public struct GitHubCodeBackend: CodeBackend {
         output.localizedCaseInsensitiveContains("'\(name)' not found")
     }
 
+    /// gh also fails when auto-merge is already off (someone turned it off on
+    /// GitHub, or GitHub did). Its message doesn't say which, so a failure
+    /// counts only if the PR doesn't read as off.
     public func disableAutoMerge(prURL: String) async throws {
-        _ = try await shellRunner.run(
-            args: ["gh", "pr", "merge", prURL, "--disable-auto"],
+        do {
+            _ = try await shellRunner.run(
+                args: ["gh", "pr", "merge", prURL, "--disable-auto"],
+                env: [:],
+                cwd: NSTemporaryDirectory()
+            )
+        } catch {
+            guard (try? await isAutoMergeOff(prURL: prURL)) == true else { throw error }
+        }
+    }
+
+    public func isAutoMergeOff(prURL: String) async throws -> Bool {
+        let output = try await shellRunner.run(
+            args: ["gh", "pr", "view", prURL, "--json", "autoMergeRequest", "--jq", ".autoMergeRequest == null"],
             env: [:],
             cwd: NSTemporaryDirectory()
         )
+        return output.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
     }
 
     /// `gh pr ready --undo`: back to a draft.

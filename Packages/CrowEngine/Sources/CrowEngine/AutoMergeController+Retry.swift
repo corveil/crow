@@ -89,7 +89,9 @@ extension AutoMergeController {
     /// the latches it cleared. Callers check ``retryRefusal(prURL:)`` first.
     ///
     /// Leaves `Session.autoMergeEnabledAt` alone: that records a merge GitHub
-    /// accepted or Crow made, which is not a latch on a stuck PR.
+    /// accepted or Crow made, which is not a latch on a stuck PR. A retry
+    /// clears it only if GitHub says auto-merge is off
+    /// (``noticeGitHubAutoMergeOff(sessionID:prURL:)``).
     @discardableResult
     func clearAutoMergeLatches(sessionID: UUID, prURL: String) -> [String] {
         var cleared: [String] = []
@@ -146,6 +148,7 @@ extension AutoMergeController {
                     pr, labels: pr.labels + [LabelInfo(name: Self.autoMergeLabel)])
             }
         }
+        if !wasInFlight { await noticeGitHubAutoMergeOff(sessionID: session.id, prURL: prURL) }
         retriesRunning.remove(prURL)
 
         // The session may have changed (or gone) while the fetch ran.

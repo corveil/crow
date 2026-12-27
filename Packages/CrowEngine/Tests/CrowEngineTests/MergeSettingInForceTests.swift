@@ -96,6 +96,76 @@ struct MergeSettingInForceTests {
         try await Base.waitFor { h.state.autoMergeState[h.session.id] == nil }
     }
 
+    // MARK: - Auto-merge an earlier Crow armed, turned off on GitHub since
+
+    private static let cantDisable = "GraphQL: Can't disable auto-merge for this pull request (disablePullRequestAutoMerge)"
+
+    /// `gh pr merge --disable-auto` fails when nothing is armed. That is what
+    /// was wanted, so nothing is reported, and Ship merges the PR.
+    @Test(arguments: [SessionAutonomy.ask, .hold])
+    func anAlreadyDisarmedPRIsInLineAndCanShip(setting: SessionAutonomy) async throws {
+        let h = Base.harness(
+            setting: setting,
+            shell: GitHub(latestReviewStates: ["APPROVED"], failing: ["--disable-auto"], failureOutput: Self.cantDisable),
+            autoMergeEnabledAt: Date())
+        h.shell.crowSession = h.session.id
+        h.shell.autoMergeOff = true
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [Base.pr(labeled: false, reviewDecision: "APPROVED")])
+        try await Base.waitFor { h.state.sessions.first?.autoMergeEnabledAt == nil }
+        try await Base.waitFor { h.tracker.autoMerge.labelWriteFailures.isEmpty }
+        #expect(h.state.autoMergeState[h.session.id] == nil)
+        #expect(h.stored == h.setting)
+
+        _ = try await h.tracker.setMergeSetting(sessionID: h.session.id, to: .ship)
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [Base.pr(reviewDecision: "APPROVED")])
+        try await Base.waitFor { h.calls(with: "--match-head-commit").count == 1 }
+        try await Base.drain(h)
+    }
+
+    /// The same turned off while the PR is on Ship: Crow takes the merge over.
+    @Test func aShipPRDisarmedOnGitHubIsMergedByCrow() async throws {
+        let h = Base.harness(
+            setting: .ship, shell: GitHub(latestReviewStates: ["APPROVED"]), autoMergeEnabledAt: Date())
+        h.shell.crowSession = h.session.id
+        let pr = Base.pr(reviewDecision: "APPROVED")
+
+        // Still armed: GitHub merges it, and Crow stays out of the way.
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [pr])
+        await Base.settle()
+        #expect(h.state.sessions.first?.autoMergeEnabledAt != nil)
+        #expect(h.state.autoMergeState[h.session.id]?.reason == "already-enabled")
+        #expect(h.shell.writes.isEmpty)
+
+        h.shell.autoMergeOff = true
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [pr])
+        try await Base.waitFor { h.state.sessions.first?.autoMergeEnabledAt == nil }
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [pr])
+        try await Base.waitFor { h.calls(with: "--match-head-commit").count == 1 }
+        try await Base.drain(h)
+        #expect(h.calls(with: "--disable-auto").isEmpty)
+
+        // Crow's own merge sets the same field. While a poll still reads the
+        // PR as open, that isn't an armed PR somebody turned off.
+        #expect(h.state.sessions.first?.autoMergeEnabledAt != nil)
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [pr])
+        await Base.settle()
+        #expect(h.state.sessions.first?.autoMergeEnabledAt != nil)
+        #expect(h.calls(with: "--match-head-commit").count == 1)
+    }
+
+    @Test func aRetryNoticesItAtOnce() async throws {
+        let h = Base.harness(
+            setting: .ship, shell: GitHub(latestReviewStates: ["APPROVED"]), autoMergeEnabledAt: Date())
+        h.shell.crowSession = h.session.id
+        h.shell.autoMergeOff = true
+        let pr = Base.pr(reviewDecision: "APPROVED")
+        h.tracker.autoMerge.targetedPRFetch = { _ in .init(prs: [pr], complete: true, events: []) }
+        let result = try await h.tracker.retryAutoMerge(sessionID: h.session.id)
+        #expect(result.dispatch == "directMerge")
+        try await Base.drain(h)
+        #expect(h.calls(with: "--match-head-commit").count == 1)
+    }
+
     // MARK: - Hold and a reviewer on another Crow
 
     /// The other Crow's `merge-gate` can't see this session's setting, so its
