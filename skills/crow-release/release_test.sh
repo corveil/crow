@@ -182,6 +182,17 @@ out=$(r build --dir "$T"); rc=$?
 check "a test pass from before builds too: tests, no write-ups" "0 0 1 Acme v2.2.0 release" "$rc $(jq -r '"\(.items) \(.cases) \(.title)"' <<<"$out")"
 out=$(r report --dir "$D" --out "$D/report.md"); contains "the report is Markdown" "$(cat "$D/report.md")" "## Verdict: medium risk"
 
+# The recipe's own list. The record only names its version.
+cp "$FAKE_CROW_DB" "$TMP/db-r"; db '.release.changes |= map(select(.id != "#60"))'
+starts() { r facts --dir "$D" >/dev/null; r build --dir "$D" --out "$TMP/starts/page.html" >/dev/null; sed -n '/id="data"/,/<\/script>/p' "$TMP/starts/page.html" | sed '1d;$d' | jq -c '.record.starts'; }
+check "with no recipe to read, the page says nothing of its own" '[]' "$(starts)"
+db '.recipes = [{version: 1, status: "draft", recipe: {tag_starts: [{workflow: "deploy.yml", does: "Builds <it> and deploys it"}]}}, {version: 2, recipe: {tag_starts: []}}]'
+check "what the tag starts is on the page" '["deploy.yml: Builds <it> and deploys it"]' "$(starts)"
+contains "and in the report" "$(r report --dir "$D")" "- deploy.yml: Builds <it> and deploys it"
+jq '.recipe.version = 2' "$D/record.json" > "$D/x" && mv "$D/x" "$D/record.json"
+lacks "never of another version than the release uses" "$(r report --dir "$D")" "deploy.yml"
+cp "$TMP/db-r" "$FAKE_CROW_DB"
+
 echo "== read-back =="
 fresh_db; r facts --dir "$D" --release acme/api@v2.4.0 >/dev/null
 B="$D/dbdump"; mkdir -p "$B/decisions" "$B/seen"
@@ -243,6 +254,35 @@ dec pr-52 ship " " 2026-12-27T11:31:00.600Z; r read-back --dir "$D" --apply >/de
 check "OK to ship ends a hold whose note is blank" "0" "$(on_52 holds)"
 check "a blank note alone asks nothing" "false" "$(noted pr-52 $' \n' 2026-12-27T11:31:00.700Z; r read-back --dir "$D" | jq '[.to_act[].id] | index("pr-52") != null')"
 dec pr-52 "" "" 2026-12-27T11:31:00.800Z
+# An open pull request the release waits for: pr-60 is no change of it until it
+# merges, and its mark is one hold all the way.
+cp "$D/items.json" "$TMP/items-60"; cp "$FAKE_CROW_DB" "$TMP/db-60"; cp -R "$B" "$TMP/dump-60"
+of_60() { jq -r --arg f "$1" '[.release[$f][] | select(.reason // .question | startswith("On the page, pr-60: ") or startswith("On the page: ")) | select(.change == "#60" or .change == null) | select(.cleared == null)] | length' "$FAKE_CROW_DB"; }
+changes_60() { grep -vc '|show|' "$FAKE_CROW_DB.log"; }
+merge_60() { db '.release.changes += [{id: "#60", pr: 60, title: "The other half", url: "https://github.com/acme/api/pull/60", commits: ["ccc"]}]'; jq '(.items[] | select(.id == "pr-60")) |= del(.not_merged)' "$D/items.json" > "$D/x" && mv "$D/x" "$D/items.json"; }
+unmerge_60() { db '.release.changes |= map(select(.id != "#60"))'; }
+for mark in hold:holds question:questions; do
+  cp "$TMP/db-60" "$FAKE_CROW_DB"; f="${mark#*:}"
+  jq --argjson i "$(item 60 "The other half" '.id = "pr-60" | .not_merged = true')" '.items += [$i]' "$TMP/items-60" > "$D/items.json"
+  dec pr-60 "${mark%%:*}" "Until it merges" 2026-12-27T11:32:00Z; r read-back --dir "$D" --apply >/dev/null
+  check "${mark%%:*} on an open pull request: one on the record, on no change" "1 null" "$(of_60 "$f") $(jq -c --arg f "$f" '.release[$f][-1].change' "$FAKE_CROW_DB")"
+  merge_60; n=$(changes_60); r read-back --dir "$D" --apply >/dev/null
+  check "${mark%%:*}: it merged, and the same mark is still that one" "1 $n" "$(of_60 "$f") $(changes_60)"
+  dec pr-60 "${mark%%:*}" "Until the workers are out" 2026-12-27T11:33:00Z; r read-back --dir "$D" --apply >/dev/null
+  check "${mark%%:*}: other words replace it, on the change now" '1 "#60"' "$(of_60 "$f") $(jq -c --arg f "$f" '.release[$f][-1].change' "$FAKE_CROW_DB")"
+  unmerge_60; n=$(changes_60); r read-back --dir "$D" --apply >/dev/null
+  check "${mark%%:*}: the plan moved back without it, and nothing changes" "1 $n" "$(of_60 "$f") $(changes_60)"
+  dec pr-60 ship "" 2026-12-27T11:34:00Z; r read-back --dir "$D" --apply >/dev/null
+  check "${mark%%:*}: OK to ship ends it" "0" "$(of_60 "$f")"
+  dec pr-60 "${mark%%:*}" "Until it has merged" 2026-12-27T11:35:00Z; r read-back --dir "$D" --apply >/dev/null; merge_60
+  dec pr-60 ship "" 2026-12-27T11:36:00Z; r read-back --dir "$D" --apply >/dev/null
+  check "${mark%%:*}: set while it was open, OK to ship after it merged ends it" "0" "$(of_60 "$f")"
+  unmerge_60; dec pr-60 "${mark%%:*}" "Until it merges, please" 2026-12-27T11:37:00Z; r read-back --dir "$D" --apply >/dev/null; merge_60
+  db --arg f "$f" '.release[$f] |= map(.cleared = (.cleared // {at: "2026-12-27T11:38:00Z", note: "Ended on the card"}))'
+  r read-back --dir "$D" --apply >/dev/null
+  check "${mark%%:*}: ended on the card before it merged, it stays ended" "0" "$(of_60 "$f")"
+done
+mv "$TMP/items-60" "$D/items.json"; cp "$TMP/db-60" "$FAKE_CROW_DB"; rm -rf "$B"; mv "$TMP/dump-60" "$B"
 dec infra-51 hold "Not yet" 2026-12-27T11:40:00Z
 r read-back --dir "$D" --apply >/dev/null
 check "a hold on another repo's change names the item, not a change" "null On the page, infra-51: Not yet" "$(jq -r '.release.holds[-1] | "\(.change) \(.reason)"' "$FAKE_CROW_DB")"

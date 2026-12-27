@@ -386,6 +386,39 @@ check "a line nobody approved just grows" '["Only reads: Docs page (docs-page); 
 fresh_card; add r2; card >/dev/null; approve "$DOCS"; card >/dev/null
 jq '(.cases[] | select(.id == "r2")).title = "Something else"' "$C/cases/b-customer.json" > "$C/x" && mv "$C/x" "$C/cases/b-customer.json"
 check "a case with another title isn't the one that was approved" '[false,["Read-only checks: Docs, part 2"]]' "$(card | where r2)"
+# Text put right after a run: the test stays the one that was approved.
+retitle() { jq --arg t "$1" '.[0].title = $t' "$C/cases/a-gateway.json" > "$C/x" && mv "$C/x" "$C/cases/a-gateway.json"; }
+NEW='Retry-After on every 429 (retry-after)'
+own() { jq -c '[.release.tests[] | select(.title | endswith("(retry-after)")) | [.title, .result, (.unapproved // false)]]' "$FAKE_CROW_DB"; }
+fresh_card; card >/dev/null; approve "$KEY"; ran t1 retry-after pass '[0, 1]'; result retry-after pass; card >/dev/null
+retitle "Retry-After on every 429"; n=$(notes); out=$(card)
+check "another title after a run: the same test, approved" "$n [] $(jq -cn --arg k "$KEY" '[[$k, "passed", false]]')" "$(notes) $(jq -c '.ran_without_approval' <<<"$out") $(own)"
+result retry-after fail; ran t2 retry-after fail '[0, 1]'; card >/dev/null
+check "a result put right goes to it too" "$(jq -cn --arg k "$KEY" '[[$k, "failed", false]]')" "$(own)"
+rm "$C/card.json"; out=$(card)
+check "also when card.json is lost" "[] [] $(jq -cn --arg k "$KEY" '[[$k, "failed", false]]')" "$(jq -r '"\(.ran_without_approval) \(.may_run)"' <<<"$out") $(own)"
+card --reopen retry-after >/dev/null
+check "opened again, it has the title of now" "$(jq -cn --arg k "$NEW" '[[$k, null, false]]')" "$(own)"
+approve "$NEW"
+check "and waits for its own approval" '["retry-after"]' "$(card | jq -c '.may_run')"
+fresh_card; card >/dev/null; approve "$KEY"; ran t1 retry-after pass '[0, 1]'; retitle "Retry-After on every 429"; out=$(card)
+check "another title before Crow has heard of the run" "[] $(jq -cn --arg k "$KEY" '[[$k, "passed", false]]')" "$(jq -c '.ran_without_approval' <<<"$out") $(own)"
+fresh_card; card >/dev/null; approve "$KEY"; ran t1 retry-after blocked '[]'; changed t1 retry-after true; card >/dev/null; retitle "Retry-After on every 429"
+check "one that ran and has no verdict keeps it as well" '[] ["retry-after"]' "$(card | jq -r '"\(.may_run) \(.may_finish)"')"
+card --reopen retry-after >/dev/null
+check "opened again under a new title, the old approval is used up" "$(jq -cn --arg k "$NEW" '[[$k, null, false]]') 1 []" "$(own) $(grep -c "^release|note|.*|--name|Retry-After on 429s .*|--result|failed|" "$FAKE_CROW_DB.log") $(card | jq -c '.may_run')"
+fresh_card; card >/dev/null; approve "$KEY"; retitle "Retry-After on every 429"; out=$(card)
+check "another title before it ran needs its own approval" "[] $(jq -cn --arg k "$NEW" '[[$k, null, false]]')" "$(jq -c '.may_run' <<<"$out") $(own)"
+fresh_card; card >/dev/null; approve "$KEY"; ran t1 retry-after pass '[0, 1]'; result retry-after pass; card >/dev/null
+jq '.[0] |= (del(.does) | .checks[1].needs = "auth-read")' "$C/cases/a-gateway.json" > "$C/x" && mv "$C/x" "$C/cases/a-gateway.json"; out=$(card)
+check "it turns out to change nothing: its run is still the approved one" "[] [] [] $(jq -cn --arg k "$KEY" '[[$k, "passed", false]]')" "$(jq -r '"\(.ran_without_approval) \(.may_run) \(.undescribed - ["globex-sso"])"' <<<"$out") $(own)"
+area() { jq --arg i "$1" --arg a "$2" '(.cases[] | select(.id == $i)).area = $a' "$C/cases/b-customer.json" > "$C/x" && mv "$C/x" "$C/cases/b-customer.json"; }
+fresh_card; add r2; card >/dev/null; approve "$DOCS"; ran t1 docs-page pass '[0]'; result docs-page pass; card >/dev/null
+area docs-page Guides; area r2 Guides; out=$(card)
+check "another area after a run: it stays on its line, and what has not run moves" '[] [] ["r2"] "passed"' "$(jq -r '"\(.ran_without_approval) \(.may_run | map(select(. == "r2"))) \([.waits[] | select(.name == "Read-only checks: Guides") | .cases[]])"' <<<"$out") $(line "$DOCS" | jq -c '.[2]')"
+fresh_card; add r2; card >/dev/null; approve "$DOCS"; ran t1 r2 fail '[0]'; result r2 fail; card >/dev/null
+jq '(.cases[] | select(.id == "r2")) |= (.checks[0].needs = "prod-write" | .does = "Deletes a page.")' "$C/cases/b-customer.json" > "$C/x" && mv "$C/x" "$C/cases/b-customer.json"
+check "a read that turns out to write is not covered by the read-only line" '[] ["Page r2 (r2)"]' "$(card | jq -r '"\(.may_run | map(select(. == "r2"))) \(.ran_without_approval)"')"
 # A failure with no approval: what hasn't run still waits.
 fresh_card; add r2; card >/dev/null; ran t1 docs-page fail '[0]'; result docs-page fail
 check "a result with no approval frees nothing, and hides nothing" '[false,["Read-only checks: Docs, part 2"]] ["Read-only checks: Docs"]' "$(card | where r2) $(card | jq -c '.ran_without_approval')"

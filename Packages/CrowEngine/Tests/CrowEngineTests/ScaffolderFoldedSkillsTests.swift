@@ -121,6 +121,31 @@ struct ScaffolderFoldedSkillsTests {
         }
     }
 
+    /// The same for a folder in it, however deep: Crow's file names behind the
+    /// link are the operator's files.
+    @Test(arguments: ["profiles", "profiles/corveil-corveil"])
+    func leavesASymlinkedSubfolderAlone(_ folder: String) throws {
+        try withDevRoot { devRoot in
+            let dir = "\(devRoot)/.claude/skills/crow-release-test", own = "\(devRoot)/mine"
+            let retired = try #require(Scaffolder.retiredSkills.first { $0.name == "crow-release-test" })
+            let behind = retired.files.filter { $0.hasPrefix(folder + "/") }
+            #expect(!behind.isEmpty)
+            for file in retired.files where !behind.contains(file) { try write("old", to: "\(dir)/\(file)") }
+            for file in behind { try write("mine", to: "\(own)/\(file.dropFirst(folder.count + 1))") }
+            let link = "\(dir)/\(folder)"
+            try? fm.removeItem(atPath: link)
+            try fm.createDirectory(
+                atPath: (link as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try fm.createSymbolicLink(atPath: link, withDestinationPath: own)
+            try scaffold(devRoot)
+            #expect(try fm.destinationOfSymbolicLink(atPath: link) == own)
+            for file in behind {
+                #expect(try String(contentsOfFile: "\(own)/\(file.dropFirst(folder.count + 1))", encoding: .utf8) == "mine")
+            }
+            #expect(try fm.contentsOfDirectory(atPath: dir) == ["profiles"])
+        }
+    }
+
     /// An old name someone types still leads somewhere, and the model never
     /// sees it in its skill list.
     @Test func everyRetiredNameKeepsACommand() throws {

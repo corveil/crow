@@ -992,17 +992,20 @@ public struct Scaffolder {
         let fm = FileManager.default
         for skill in Self.retiredSkills {
             let dir = (claudeDir as NSString).appendingPathComponent("skills/\(skill.name)")
-            // A symlink is the operator's own copy of the skill: leave it.
-            guard (try? fm.attributesOfItem(atPath: dir))?[.type] as? FileAttributeType == .typeDirectory else { continue }
+            // A symlink is the operator's own copy, of the skill or of a folder
+            // in it: leave it, and what it leads to.
+            func isOwnFolder(_ path: String) -> Bool {
+                (try? fm.attributesOfItem(atPath: path))?[.type] as? FileAttributeType == .typeDirectory
+            }
+            guard isOwnFolder(dir) else { continue }
+            let linked = skill.folders.filter { !isOwnFolder((dir as NSString).appendingPathComponent($0)) }
             do {
-                for file in skill.files {
+                for file in skill.files where !linked.contains(where: { file.hasPrefix($0 + "/") }) {
                     let path = (dir as NSString).appendingPathComponent(file)
                     if fm.fileExists(atPath: path) { try fm.removeItem(atPath: path) }
                 }
-                for folder in skill.folders.map({ (dir as NSString).appendingPathComponent($0) }) + [dir] {
-                    // As above: a symlinked folder is the operator's, and is left.
-                    guard (try? fm.attributesOfItem(atPath: folder))?[.type] as? FileAttributeType == .typeDirectory
-                    else { continue }
+                let folders = skill.folders.filter { folder in !linked.contains { folder == $0 || folder.hasPrefix($0 + "/") } }
+                for folder in folders.map({ (dir as NSString).appendingPathComponent($0) }) + [dir] {
                     let left = try fm.contentsOfDirectory(atPath: folder).filter { $0 != ".DS_Store" }
                     if left.isEmpty { try fm.removeItem(atPath: folder) }
                 }

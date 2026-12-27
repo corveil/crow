@@ -198,7 +198,7 @@ Only after the result is written down.
 
 ## Findings
 
-Keep `D/findings.md` from the first one: the case, the evidence with secrets taken out, the code at the commit (`file:line`), and `held` or `filed #N`. Add what the operator reports in their own words. A mistake in a case's text is fixed in the case, not filed.
+Keep `D/findings.md` from the first one: the case, the evidence with secrets taken out, the code at the commit (`file:line`), and `held` or `filed #N`. Add what the operator reports in their own words. A mistake in a case's text is fixed in the case, not filed. A test that ran keeps the name it was approved under on the card, and gets the new one when it is opened again.
 
 **Before you record one,** look at `known_open` in `D/regressions.json` and at the last release's findings epic (`gh issue list -R {owner/name} --state all --search "test pass findings in:title"`). One that was ruled "by design", or is still open, is linked and not raised again. A `fix:` case that fails is a new finding that links the old one.
 

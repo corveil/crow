@@ -9,6 +9,11 @@ printf '%s\n' "$(printf '%s|' "$@")" >> "$db.log"
 [[ "${FAKE_CROW_DOWN:-}" != "1" ]] || { echo "Error: connection failed" >&2; exit 1; }
 [[ "$1" == "release" ]] || { echo "Error: unexpected crow $1" >&2; exit 1; }
 verb="$2"; shift 2
+if [[ "$verb" == recipe ]]; then # recipe show --repo R --recipe-version N, from .recipes
+  [[ "$1 $2 $4" == "show --repo --recipe-version" ]] || { echo "Error: unexpected recipe $*" >&2; exit 64; }
+  jq -e --argjson v "$5" '.recipes // [] | map(select(.version == $v)) | first // empty' "$db" && exit 0
+  echo "Error: the recipe of $3 has no version $5" >&2; exit 1
+fi
 save() { jq "$@" "$db" > "$db.tmp" && mv "$db.tmp" "$db"; }
 name=""; result=""; note=""; does=""; effects='[]'; remove=0; reason=""; question=""; change=""; id=""; said_effects=0; since=""
 while [[ $# -gt 0 ]]; do

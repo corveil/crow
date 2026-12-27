@@ -10,7 +10,8 @@
 #   facts     --dir RUN [--release ID | --repo R --version V [--since REV] [--commit REV]]
 #                     ask Crow for the release and save it as RUN/record.json:
 #                     what is in it, what waits, what is approved, how the
-#                     deploy went, what is live. Prints the short form, and the
+#                     deploy went, what is live. What the tag starts, in the
+#                     recipe's words, goes to RUN/recipe.json. Prints the short form, and the
 #                     changes the page has no write-up for (to_study). With
 #                     --repo and --version: a release Crow has no record of
 #   news      --dir RUN
@@ -84,7 +85,7 @@ die() { # die <step> <message>
 }
 
 usage() {
-  sed -n '2,55p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,56p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -254,6 +255,14 @@ cmd_facts() {
     jq '{planned: true} + .release' "$WORK/show.json" > "$WORK/record.json" || die "facts" "could not read the release"
   fi
   write_atomic "$rec" < "$WORK/record.json" || die "facts" "could not write $rec"
+  # The record only names the recipe's version. The page also says what the tag
+  # starts, in the recipe's own words. Without them it still has the write-up.
+  local used
+  used=$(jq -r '.recipe.version // "" | tostring' "$rec")
+  if [[ -n "$used" ]] && "$CROW_BIN" release recipe show --repo "$(jq -r '.repo' "$rec")" --recipe-version "$used" > "$WORK/recipe.json" 2>/dev/null \
+     && jq -e '(.recipe.tag_starts | type) == "array"' "$WORK/recipe.json" >/dev/null 2>&1; then
+    jq '{version, tag_starts: .recipe.tag_starts}' "$WORK/recipe.json" | write_atomic "$RUN_DIR/recipe.json" || die "facts" "could not write $RUN_DIR/recipe.json"
+  fi
 
   # The run's config follows the record: which release, and when it went live.
   local cfg="$RUN_DIR/release.json"
@@ -488,8 +497,11 @@ page_json() {
     echo '{"customer": {"name": "", "blurb": ""}, "smoke": [], "sections": [], "cases": 0, "missing": [], "extra_prs": [], "warnings": []}' > "$WORK/tests.json"
   fi
   # shellcheck disable=SC2016
+  # One of another version than the release uses says nothing about it.
+  jq -e 'objects' "$RUN_DIR/recipe.json" > "$WORK/recipe.json" 2>/dev/null || echo '{}' > "$WORK/recipe.json"
+  # shellcheck disable=SC2016
   jq -n --slurpfile i "$WORK/items.json" --slurpfile r "$WORK/record.json" --slurpfile c "$WORK/release.json" --slurpfile t "$WORK/tests.json" \
-     --arg url "$url" --arg now "$NOW" '
+     --slurpfile recipe "$WORK/recipe.json" --arg url "$url" --arg now "$NOW" '
     $i[0] as $i | ($r[0] // {}) as $r | $c[0] as $c | $t[0] as $t
     | ($r.repo // $c.repo // "") as $repo
     | ($r.version // $c.tag // "") as $version
@@ -506,7 +518,7 @@ page_json() {
           questions: [($r.questions // [])[] | select(.cleared == null and (.moved_to // null) == null) | {id, change, text: .question}],
           checks: [($r.notes // [])[] | select(.kind == "check" or .kind == "baseline") | {kind, name, result, note, stale: (.kind == "check" and .commit != null and .commit != $commit)}],
           reads: [($r.reads // [])[] | .check],
-          starts: [($r.recipe.recipe.tag_starts // $r.recipe.tag_starts // [])[] | select(type == "object") | .does] } end),
+          starts: [select($recipe[0].version != null and $recipe[0].version == $r.recipe.version) | $recipe[0].tag_starts[]? | select(type == "object") | "\(.workflow): \(.does)"] } end),
         smoke: $t.smoke, sections: $t.sections, missing: $t.missing }' > "$WORK/page.json" 2>"$WORK/page.err" \
     || die "build" "could not put the page together: $(cat "$WORK/page.err")"
 }
@@ -604,6 +616,9 @@ load_docs() { # load_docs <path> → {id: {b, version, bad?}}
 # nothing, and neither does a note: its doc has no mark and no marked_at, which
 # the page writes with every change of the mark. One that came from a stopped
 # release (from) was never marked on this page, so only OK to ship ends it.
+# An open pull request is no change of the release until it merges, and can stop
+# being one when the plan moves. So a hold is known by both of its openings: the
+# one that names the item, and the one for the change it is about.
 # shellcheck disable=SC2016
 READBACK="$COMMON"'
 def str: if type == "string" then . else "" end;
@@ -615,9 +630,9 @@ def clip($n): if length > $n then .[0:$n - 1] + "…" else . end;
 | (($r.watch.state // "planned") as $s | ($s == "planned" or $s == "tagged_elsewhere") and ($r.stopped // null) == null) as $before_tag
 | [ .items[] | . as $it | ($dec[$it.id] // null) as $d
     | ($d.b | if type == "object" then . else {} end) as $b
-    | (own_change($r.repo // "") as $c | if $c != null and ($changes | index([$c])) != null then $c else null end) as $change
-    | (if $change != null then "On the page: " else "On the page, \($it.id): " end) as $lead
-    | { id, title, change: $change, lead: $lead, risk_level,
+    | own_change($r.repo // "") as $own
+    | (if $own != null and ($changes | index([$own])) != null then $own else null end) as $change
+    | { id, title, change: $change, own: $own, risk_level,
         exists: ($d != null), version: ($d.version // null),
         ok: ($d == null or (($d.b | type) == "object" and ($b.status == null or $b.status == "ship" or $b.status == "question" or $b.status == "hold"))),
         said: (($b.status | str) != "" or ($b.marked_at | str) != ""), status: ($b.status | str), note: ($b.note | str | trim), by: ($b.by // null), at: ($b.at | str),
@@ -630,17 +645,21 @@ def clip($n): if length > $n then .[0:$n - 1] + "…" else . end;
     | {id, title, change, decision: .status, note, by, at, ticket, result, follow_up: $again, version,
        write: "update", seen_write: (if .seen_exists then "update" else "set" end), seen_version} ] as $to_act
 | [ $rows[] | select(.ok and .exists and .said) | . as $i
-    | [($r.holds // [])[] | select(.change == $i.change and (.reason | startswith($i.lead)))] as $all_holds
-    | [($r.questions // [])[] | select(.change == $i.change and (.question | startswith($i.lead)))] as $all_asks
+    | "On the page: " as $on_change | "On the page, \($i.id): " as $on_item
+    | def mine($f): (.[$f] | startswith($on_item)) or ($i.own != null and .change == $i.own and (.[$f] | startswith($on_change)));
+      [($r.holds // [])[] | select(mine("reason"))] as $all_holds
+    | [($r.questions // [])[] | select(mine("question"))] as $all_asks
     | [$all_holds[] | select((.from // null) == null)] as $holds | [$all_asks[] | select((.from // null) == null)] as $asks
     | ($lead_none[$i.status] // "") as $none
-    | (($i.lead + (if $i.note != "" then $i.note else $none end)) | clip(1900)) as $text
+    | (if $i.note != "" then $i.note else $none end) as $words
+    | [$on_change, $on_item | . + $words | clip(1900)] as $texts
+    | (if $i.change != null then $texts[0] else $texts[1] end) as $text
     | def put($do; $mine; $f):
-        [$mine[] | select(.[$f] == $text)] as $same
+        [$mine[] | select(.[$f] | IN($texts[]))] as $same
         | if any($same[]; .cleared == null) then []
           elif any($same[]; .cleared.at > $i.at) then [{do: "leave", what: $do, id: $i.id, change: $i.change, text: $text, why: "it was ended in Crow after this was written on the page"}]
           else [{do: $do, id: $i.id, change: $i.change, text: $text}] end
-        + [$mine[] | select(.cleared == null and .[$f] != $text) | {do: "clear", id: $i.id, record_id: .id, note: "The page now has other words."}];
+        + [$mine[] | select(.cleared == null and (.[$f] | IN($texts[]) | not)) | {do: "clear", id: $i.id, record_id: .id, note: "The page now has other words."}];
       def drop($mine; $why): [$mine[] | select(.cleared == null) | {do: "clear", id: $i.id, record_id: .id, note: $why}];
       (if $i.status == "hold" then put("hold"; $holds; "reason") + drop($asks; "The page now says Hold.")
        elif $i.status == "question" then put("ask"; $asks; "question") + drop($holds; "The page now says Question.")
@@ -742,7 +761,7 @@ def link: if (.url // null) != null then " (\(.url))" else "" end;
         (l("deploy_prereqs")[] | "- **Operator step:** \(line)"), (l("questions")[] | "- **Open question:** \(line)") ])
   + section("Tests"; [ (.smoke[] | "- **\(.title | line)** (`\(.id)`): \(.steps | map(line) | join("; ")). Expect: \(.expected | map(line) | join("; "))"),
                        (.sections[] | "", "### \(.area | line)", "", (.cases[] | "- **\(.title | line)** (`\(.id)`): \(.steps | map(line) | join("; ")). Expect: \(.expected | map(line) | join("; "))")) ])
-  + section("What the tag starts"; ($p | l("how") | bullets))
+  + section("What the tag starts"; (($r.starts // []) + ($p | l("how")) | bullets))
   + section("Order"; ([($r.after // [])[] | "- After \(.) is live"] + ($p | l("order") | bullets)))
   + section("Rollback"; [$p | l("rollback")[] | "- \(.text | line)" + (if .cmd then " `\(.cmd | line)`" else "" end)])
   + section("Found on the way"; [$p | l("findings")[] | "- **\(.title | line)** \(.why | line)" + link])

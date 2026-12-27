@@ -779,22 +779,52 @@ def lines($name; $head; $there; $st; $on):
   | ($kept.loose + [([range(1; ($mine | length) + ($new | length) + 1)] - [$mine[].n])[] | if . == 1 then $name else "\($more)\(.)" end]) as $names
   | $kept.rows + [$new | to_entries[] | {name: $names[.key], does: ($head + ([.value[] | entry] | join("; "))), cases: [.value[].id]}]
   | .[] | . + {described: true, effects: []};
+# What a case ran under stays its test when its text is put right: an approval
+# covers a name and words, so under a new name the run would look unapproved.
+# A case that has not run, or is opened again, goes by the text it has now.
+def own_name: "\(.title | oneline | clip(180)) (\(.id))";
+def reads_line: "Read-only checks: ";
+# Input: a case. → {test, stays} for the test of its own that Crow has, or null.
+def own_test($there; $state; $reopen):
+  . as $c | own_name as $now | $state[$c.id] as $s
+  | ([ $there[] | select((.title | endswith(" (\($c.id))")) and (.title | startswith(reads_line) | not) or .title == $now) ]
+      | sort_by((.approval // null) != null, (.result // null) != null, .title == $now) | last) as $t
+  | if $t == null then null
+    else {test: $t, stays: ($c.id != $reopen and (($t.moved_to // null) != null or ($t.result // null) != null
+            or (($t.approval // null) != null and ($s.ran or $s.status != "open"))))} end;
+# Input: a case that only reads. → the line it ran on, when that is one of the
+# read-only lines: its area may be another one now. A line of another kind
+# allowed something else, so it is not counted.
+def ran_on($there; $state; $reopen):
+  . as $c
+  | if $c.id == $reopen or $state[$c.id].status == "open" then null
+    else first($there[] | select((.title | startswith(reads_line)) and ((.approval // null) != null or (.result // null) != null)
+             and ((.does // "") | split("; ") | any(endswith("(\($c.id))"))))
+           | .title | sub(", part [0-9]{1,4}$"; "")) // null end;
 # → [{name, does, effects, cases}]: the smoke test, then the cases in page order.
+# `was`: the name Crow has for it, when that is not its name any more.
 # $there: the tests Crow has. $st: each case with its status. $on: the card
 # takes approvals.
-def tests($rel; $there; $st; $on):
+def tests($rel; $there; $state; $on; $reopen):
+  ($state | map_values(.status)) as $st |
   sections($rel) as $s
-  | ([.smoke[] | . + {area: "Smoke test"}] + [$s.sections[] | .area as $a | .cases[] | . + {area: $a}]) as $cases
+  | ([.smoke[] | . + {area: "Smoke test"}] + [$s.sections[] | .area as $a | .cases[] | . + {area: $a}]
+      | map(. + {_own: own_test($there; $state; $reopen)})) as $cases
   # A does is never dropped: with checks that only read, it is shown all the same.
-  | [$cases[] | select((effects | length) > 0 or ((.does | nonempty) and (.checks | all(on_local or by_person) | not)))] as $changing
-  | ($cases - $changing) as $rest
-  | [$rest[] | select(.checks | all(by_person))] as $person
-  | [$rest[] | select(.checks | all(by_person) | not)] as $reads
-  | [$reads[] | select(.checks | all(on_local or by_person))] as $local
+  | [$cases[] | select(._own.stays == true or (effects | length) > 0 or ((.does | nonempty) and (.checks | all(on_local or by_person) | not)))] as $changing
+  | [($cases - $changing)[] | . + {_line: ran_on($there; $state; $reopen)}] as $rest
+  | [$rest[] | select(._line == null and (.checks | all(by_person)))] as $person
+  | ($rest - $person) as $reads
+  | [$reads[] | select(._line == null and (.checks | all(on_local or by_person)))] as $local
   | [ $changing[] | (words != null and (.checks | arr | length) > 0) as $said
-      | {name: ("\(.title | oneline | clip(180)) (\(.id))"), does: (if $said then words else "Nobody said what it does" end | oneline | clip(1900)),
-         described: $said, effects: effects, cases: [.id]} ]
-    + [ ($reads - $local | group_by(.area))[] | "Read-only checks: \(.[0].area)" as $name | lines($name; "Only reads: "; $there; $st; $on) ]
+      | ._own as $own | own_name as $now
+      | (if $own.stays then $own.test.title else $now end) as $name
+      | {name: $name, was: (if $own != null and $own.test.title != $name then $own.test.title else null end)}
+      # It says no longer that it changes anything, but its run was one that did.
+      + if $own.stays and (effects | length) == 0 and ((.does | nonempty) | not) then
+          {does: ($own.test.does // ""), described: true, effects: ($own.test.effects // []), cases: [.id]} else {does: (if $said then words else "Nobody said what it does" end | oneline | clip(1900)),
+         described: $said, effects: effects, cases: [.id]} end ]
+    + [ ($reads - $local | map(._line //= reads_line + .area) | group_by(._line))[] | .[0]._line as $name | lines($name; "Only reads: "; $there; $st; $on) ]
     + [ $local | lines("Checks on a local build"; "Builds the version and runs it on this machine, with its own database. Touches nothing in production: "; $there; $st; $on) ]
     + [ $person | lines("Checks a person does"; "You do these yourself, from the page: "; $there; $st; $on) ];
 def say($st):
@@ -858,7 +888,7 @@ cmd_card() {
     | states($st[0]; $srcs; $was; ($known[0].skipped | arr); ($known[0].ran | arr); $reopen) as $state
     | ($state | map_values(.status)) as $st
     | (reduce $there[] as $t ({}; .[$t.title] = $t)) as $by
-    | [tests($rel[0] | obj; $there; $st; ($show[0].release.card.approvals // null) != null)[] | . + {ran: any(.cases[]; $state[.].ran)}] as $tests
+    | [tests($rel[0] | obj; $there; $state; ($show[0].release.card.approvals // null) != null; $reopen)[] | . + {ran: any(.cases[]; $state[.].ran)}] as $tests
     | ($show[0].release | over) as $over
     | { tests: $tests, over: $over, not_live: ($show[0].release | not_live($rel[0] | obj | .deploy_at // null)),
         ran: [$state | to_entries[] | select(.value.sure) | .key],
@@ -877,17 +907,21 @@ cmd_card() {
             | ($t | result_of($st)) as $r | ($t | say($st)) as $say
             | (($c.effects // [] | sort) != ($t.effects | sort) or ($c.does // "") != $t.does) as $words
             | ($c.result // "open") as $was
-            | if ($c.moved_to // null) != null or ($c == null and $over != null) then empty
+            | (if $t.was != null then $by[$t.was] else $c end) as $old
+            # An approval that no result used up is used first (use). A test that
+            # gets another name leaves it behind under the old one.
+            | (if $reopen != "" and ($t.cases | index($reopen)) != null and $over == null
+                 and ($old.effects // [] | length) > 0 and ($old.approval // null) != null and $old.result != "passed" and $old.result != "failed"
+               then {do: "use", name: $old.title, result: (if ($state[$reopen] | .page == "pass" or .auto == "pass") then "passed" else "failed" end),
+                     note: (if $old.result == "skipped" then "Was skipped. It is opened again, and needs a new approval" else "Ran once, and is opened to run again" end)} else empty end),
+              if ($c.moved_to // null) != null or ($c == null and $over != null) then empty
               elif $c == null or ($over == null and $words and $r == "open" and ($t.ran | not) and ($reopen == "" or ($t.cases | index($reopen)) == null)) then {do: "register", name: $t.name, does: $t.does, effects: $t.effects, result: "open", note: $say},
                                             (if $r != "open" then {do: "result", name: $t.name, result: $r, note: $say} else empty end)
               elif $reopen != "" and ($t.cases | index($reopen)) != null then
-                (if ($t.effects | length) > 0 and ($c.approval // null) != null and $was != "passed" and $was != "failed"
-                 then {do: "use", name: $t.name, result: (if ($state[$reopen] | .page == "pass" or .auto == "pass") then "passed" else "failed" end),
-                       note: (if $was == "skipped" then "Was skipped. It is opened again, and needs a new approval" else "Ran once, and is opened to run again" end)} else empty end),
                 {do: "reopen", name: $t.name, does: $t.does, effects: $t.effects, result: "open", note: $say}
               elif $r != "open" and ($r != $was or ($say // "") != ($c.note // "")) then {do: "result", name: $t.name, result: $r, note: $say}
               else empty end ]
-          + [ $known[0].tests[] | . as $n | select($by[$n] != null and ($tests | map(.name == $n) | any | not))
+          + [ [$known[0].tests[], ($tests[].was // empty)] | unique | .[] | . as $n | select($by[$n] != null and ($tests | map(.name == $n) | any | not))
               | select($over == null and ($by[$n].moved_to // null) == null) | {do: "remove", name: $n} ]) }' "$WORK/valid.json" > "$WORK/card.json" 2>"$WORK/card.err" \
     || die "card" "could not work out the card: $(head -c 400 "$WORK/card.err")"
 
