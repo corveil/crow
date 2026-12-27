@@ -132,12 +132,12 @@ struct SnoozeAcrossRestartTests {
         await c.run(minutes: 40)
         #expect(c.stuck)
         try c.setAside()
-        #expect(c.session.snoozeKnownNeeds == [.rebaseStuck])
+        #expect(c.session.snoozeKnownNeeds == [.rebaseStuck: ["dirty-worktree"]])
 
         c.restart()
         await c.run(minutes: 10)
         #expect(!c.stuck, "Crow hasn't found it again yet")
-        #expect(c.session.snoozeKnownNeeds == [.rebaseStuck])
+        #expect(c.session.snoozeKnownNeeds == [.rebaseStuck: ["dirty-worktree"]])
         await c.run(minutes: 40)
         #expect(c.stuck)
         #expect(c.session.isHeld)
@@ -147,7 +147,7 @@ struct SnoozeAcrossRestartTests {
         c.worktree.dirty = false
         await c.run(minutes: 40)
         #expect(!c.stuck)
-        #expect(c.session.snoozeKnownNeeds == [])
+        #expect(c.session.snoozeKnownNeeds == [:])
         c.worktree.dirty = true
         await c.run(minutes: 60)
         #expect(c.session.lastSnoozeWakeReason == .rebaseStuck)
@@ -163,7 +163,7 @@ struct SnoozeAcrossRestartTests {
         await c.run(minutes: 50)
         #expect(c.stuck)
         #expect(c.session.isHeld)
-        #expect(c.session.snoozeKnownNeeds == [.rebaseStuck])
+        #expect(c.session.snoozeKnownNeeds == [.rebaseStuck: ["dirty-worktree"]])
     }
 
     @Test("GitHub can stay out of reach for as long as it likes")
@@ -175,7 +175,7 @@ struct SnoozeAcrossRestartTests {
         c.restart()
         c.online = false
         await c.run(minutes: 120)
-        #expect(c.session.snoozeKnownNeeds == [.rebaseStuck])
+        #expect(c.session.snoozeKnownNeeds == [.rebaseStuck: ["dirty-worktree"]])
         // Snoozed again before Crow has read the PR.
         try c.setAside()
         c.online = true
@@ -191,7 +191,7 @@ struct SnoozeAcrossRestartTests {
         c.worktree.dirty = false
         await c.run(minutes: 10)
         try c.setAside()
-        #expect(c.session.snoozeKnownNeeds == [])
+        #expect(c.session.snoozeKnownNeeds == [:])
         c.worktree.dirty = true
         if restarts { c.restart() }
         await c.run(minutes: 60)
@@ -296,7 +296,7 @@ struct SnoozeAcrossRestartTests {
         c.snooze.paneCommands = { commands }
         c.clock.advance(SessionSnooze.needsSettle)
         try c.setAside()
-        #expect(c.session.snoozeKnownNeeds?.contains(.agentExited) == true)
+        #expect(c.session.snoozeKnownNeeds?[.agentExited] != nil)
 
         // The machine restarted: the pane isn't there, then its shell is.
         commands = [:]
@@ -304,13 +304,13 @@ struct SnoozeAcrossRestartTests {
         c.appState.terminalReadiness[pane.id] = .shellReady
         commands = [pane.id: "zsh"]
         c.snooze.tick()
-        #expect(c.session.snoozeKnownNeeds?.contains(.agentExited) == true)
+        #expect(c.session.snoozeKnownNeeds?[.agentExited] != nil)
         #expect(c.session.isSnoozed)
 
         c.appState.terminalReadiness[pane.id] = .agentLaunched
         commands = [pane.id: "claude"]
         c.snooze.tick()
-        #expect(c.session.snoozeKnownNeeds?.contains(.agentExited) == false)
+        #expect(c.session.snoozeKnownNeeds?[.agentExited] == nil)
         commands = [pane.id: "zsh"]
         c.snooze.tick()
         c.snooze.tick()

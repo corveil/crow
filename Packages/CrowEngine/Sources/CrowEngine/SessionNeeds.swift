@@ -101,7 +101,7 @@ public enum SessionNeeds {
             let message = notification.message.trimmingCharacters(in: .whitespacesAndNewlines)
             return SessionNeed(
                 .attention, message: message.isEmpty ? "The agent raised something." : message,
-                since: notification.timestamp)
+                since: notification.timestamp, ids: [message])
         }
     }
 
@@ -139,18 +139,22 @@ public enum SessionNeeds {
         let status = appState.prStatus[session.id]
         if status.map({ $0.isOpen && !$0.isMerged }) ?? true {
             if let merge = appState.autoMergeState[session.id], merge.phase == .blocked {
-                out.append(SessionNeed(.mergeBlocked, message: merge.message))
+                out.append(SessionNeed(.mergeBlocked, message: merge.message, ids: [merge.reason]))
             }
             if let rebase = appState.autoRebaseState[session.id], rebase.phase == .blocked {
-                out.append(SessionNeed(.rebaseStuck, message: rebase.message))
+                out.append(SessionNeed(.rebaseStuck, message: rebase.message, ids: [rebase.reason]))
             }
         }
         if case .object = ReviewPromptStopJSON.field(for: session, appState: appState),
            let stop = appState.reviewPromptStops[session.id] {
-            out.append(SessionNeed(.reviewStopped, message: stop.message, since: stop.since))
+            // Whole seconds, which is what `store.json` keeps.
+            out.append(SessionNeed(
+                .reviewStopped, message: stop.message, since: stop.since,
+                ids: [String(Int(stop.since.timeIntervalSince1970))]))
         }
-        if let offer = appState.prOffers[session.id]?.first {
-            out.append(SessionNeed(.secondPR, message: offer.headline, since: offer.since))
+        if let offers = appState.prOffers[session.id], let offer = offers.first {
+            out.append(SessionNeed(
+                .secondPR, message: offer.headline, since: offer.since, ids: offers.map(\.url)))
         }
         return out
     }
@@ -163,7 +167,7 @@ public enum SessionNeeds {
             worktrees: appState.worktrees(for: session.id), config: config)?.mode
         guard case .object = SessionAutonomyJSON.mergeAsk(for: session, appState: appState, setting: setting)
         else { return nil }
-        return SessionNeed(.mergeAsk, message: ask.message, since: ask.since)
+        return SessionNeed(.mergeAsk, message: ask.message, since: ask.since, ids: [ask.prURL])
     }
 
     /// A review Crow completed without a verdict (crow#1921), until it is
@@ -186,18 +190,22 @@ public enum SessionNeeds {
 
     // MARK: - The release
 
-    /// What the newest release `session` answers for waits on the operator for.
+    /// What the newest release `session` answers for waits on the operator for,
+    /// with the `ids` of all that wait.
     /// A session that is over answers only for one that other releases wait
     /// for. When that one's session is gone, the primary Manager answers for it
     /// (crow#2019): its card is there, and only that frees the others.
     static func release(for session: Session, appState: AppState) -> SessionNeed? {
         let open = SessionSnooze.isOpen(session)
-        return appState.releaseWaits.first { wait in
+        let waits = appState.releaseWaits.filter { wait in
             guard open || wait.holdsLane else { return false }
             if wait.session == session.id { return true }
             return wait.holdsLane && session.id == AppState.managerSessionID
                 && !appState.sessions.contains { $0.id == wait.session }
-        }?.need
+        }
+        guard var need = waits.first?.need else { return nil }
+        need.ids = waits.flatMap(\.need.ids)
+        return need
     }
 
     // MARK: - A week idle

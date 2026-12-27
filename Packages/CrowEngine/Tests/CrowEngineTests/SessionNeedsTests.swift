@@ -80,7 +80,8 @@ struct SessionNeedsTests {
         ]))
         #expect(waits.count == 3)
         #expect(waits.first?.need == SessionNeed(
-            .release, message: "acme/api 2: Tag v2", since: Date(timeIntervalSince1970: 1_798_279_200)))
+            .release, message: "acme/api 2: Tag v2", since: Date(timeIntervalSince1970: 1_798_279_200),
+            ids: ["acme/api 2 2026-12-26T10:00:00Z: Tag v2"]))
         f.appState.releaseWaits = waits
         #expect(kinds(f, f.sdk.id) == [.release])
         #expect(kinds(f, manager.id) == [.release])
@@ -286,6 +287,84 @@ struct SessionNeedsTests {
             session: f.term.id, need: SessionNeed(.release, message: "acme/api v2: Ready to tag"))]
         f.controller.tick()
         #expect(session(f, f.term.id).lastSnoozeWakeReason == .release)
+    }
+
+    /// The rows `ReleaseRPC.sessionsJSON` sends for these waits.
+    func waiting(_ id: UUID, _ waits: [(version: String, text: String, since: String)]) -> [ReleaseWait] {
+        ReleaseRPC.waits(in: .array(waits.map {
+            .object([
+                "session_id": .string(id.uuidString), "repo": .string("acme/api"), "version": .string($0.version),
+                "waits_on_you": .object(["text": .string($0.text), "since": .string($0.since)]),
+            ])
+        }))
+    }
+
+    @Test("Another need of a kind that was there wakes it: the check compares the need, not its kind", arguments: [
+        SnoozeWakeReason.release, .secondPR, .mergeBlocked, .rebaseStuck, .mergeAsk, .reviewStopped, .attention,
+    ])
+    func anotherOfTheSameKindWakes(kind: SnoozeWakeReason) throws {
+        let f = Self.fixture()
+        let id = f.term.id
+        linkPR(f, id)
+        edit(f, id) { $0.mergeSetting = .chosen(.ask) }
+        f.appState.prStatus[id] = PRStatus(reviewStatus: .changesRequested)
+        func offer(_ number: Int) -> SessionPROffer {
+            SessionPROffer(
+                sessionID: id, url: "https://github.com/acme/api/pull/\(number)", number: number, repo: "acme/api",
+                branch: "b\(number)", reasons: [.worktree], since: f.clock.now)
+        }
+        func put(_ step: Int) {
+            switch kind {
+            case .release:
+                f.appState.releaseWaits = waiting(id, [step == 1
+                    ? ("2", "The run takes far longer than usual. Look at it", "2026-12-26T10:00:00Z")
+                    : ("2", "The deploy failed. Decide how to go on", "2026-12-26T10:20:00Z")])
+            case .secondPR: f.appState.prOffers[id] = step == 1 ? [offer(8)] : [offer(8), offer(9)]
+            case .mergeBlocked:
+                f.appState.autoMergeState[id] = AutoMergeState(
+                    phase: .blocked, reason: "reason-\(step)", message: "Blocked.", permanent: true)
+            case .rebaseStuck:
+                f.appState.autoRebaseState[id] = AutoRebaseState(
+                    phase: .blocked, reason: "reason-\(step)", message: "Stuck.", permanent: true)
+            case .mergeAsk:
+                // Its PR link was edited to another approved PR.
+                let url = "https://github.com/acme/api/pull/\(step)"
+                f.appState.links[id] = [SessionLink(sessionID: id, label: "PR", url: url, linkType: .pr)]
+                f.appState.mergeAsks[id] = MergeAsk(
+                    message: "Approved.", prURL: url, prNumber: step, since: f.clock.now)
+            case .reviewStopped:
+                f.appState.reviewPromptStops[id] = ReviewPromptStop(
+                    message: "Stopped.", since: Date(timeIntervalSince1970: Double(step)))
+            default:
+                f.appState.hookState(for: id).pendingNotification = HookNotification(
+                    message: "Raised \(step)", notificationType: "bridge_unavailable", timestamp: f.clock.now)
+            }
+        }
+        put(1)
+        #expect(kinds(f, id).count == 1)
+        try f.controller.snooze(sessionID: id, until: SessionSnooze.indefiniteUntil, wakeOn: [])
+        f.clock.advance(60)
+        put(1)
+        f.controller.tick()
+        #expect(session(f, id).isSnoozed, "the same need, seen again, isn't new")
+        put(2)
+        f.controller.tick()
+        #expect(session(f, id).lastSnoozeWakeReason == kind)
+    }
+
+    @Test("A second release that waits wakes it, and one of two that is answered doesn't")
+    func twoReleases() throws {
+        let f = Self.fixture()
+        let id = f.term.id
+        let two = ("2", "Tag v2", "2026-12-26T10:00:00Z"), three = ("3", "Tag v3", "2026-12-26T11:00:00Z")
+        f.appState.releaseWaits = waiting(id, [three, two])
+        try f.controller.snooze(sessionID: id, until: SessionSnooze.indefiniteUntil, wakeOn: [])
+        f.appState.releaseWaits = waiting(id, [two])
+        f.controller.tick()
+        #expect(session(f, id).isSnoozed)
+        f.appState.releaseWaits = waiting(id, [three, two])
+        f.controller.tick()
+        #expect(session(f, id).lastSnoozeWakeReason == .release)
     }
 
     @Test("Right after crowd starts nothing is compared, so a restart wakes nothing")

@@ -232,16 +232,16 @@ public final class SessionSnoozeController {
     /// record.
     private func compareNeeds(
         _ session: Session, config: AppConfig?, panes: PaneRead, at: Date
-    ) -> (wake: SnoozeWakeReason?, known: [SessionNeedKind]?) {
+    ) -> (wake: SnoozeWakeReason?, known: [SessionNeedKind: [String]]?) {
         var needs = SessionNeeds.needs(
             for: session, appState: appState, config: config, paneCommands: panes.commands, now: at)
         let known = session.snoozeKnownNeeds
         if panes.failed(for: session) {
             guard let known else { return (nil, nil) }
-            if known.contains(.agentExited), !needs.contains(where: { $0.kind == .agentExited }) {
+            if known[.agentExited] != nil, !needs.contains(where: { $0.kind == .agentExited }) {
                 needs.append(SessionNeed(.agentExited, message: ""))
             }
-        } else if session.agentRuntime != .sdk, let known, !known.contains(.agentExited),
+        } else if session.agentRuntime != .sdk, let known, known[.agentExited] == nil,
                   let exit = needs.firstIndex(where: { $0.kind == .agentExited }), needs[exit].since == nil {
             // `since` is the monitor's mark: without one, only the pane says so.
             if shellSeen.insert(session.id).inserted { needs.remove(at: exit) }
@@ -249,7 +249,7 @@ public final class SessionSnoozeController {
             shellSeen.remove(session.id)
         }
         var unsettled = Set((unsettledNeeds?(session) ?? [:]).keys)
-        if known?.contains(.agentExited) == true, !agentSeen(session, panes: panes, at: at) {
+        if known?[.agentExited] != nil, !agentSeen(session, panes: panes, at: at) {
             unsettled.insert(.agentExited)
         }
         let compared = SessionSnooze.newNeed(known: known, needs: needs, unsettled: unsettled)

@@ -21,7 +21,7 @@ On a repo that follows the **CI Gate convention** (ADR 0082; today `corveil/corv
 
 This skill runs those PRs **one at a time, per repo**:
 
-1. **Collect** the PRs of every `active` / `inReview` work session that are set to **Ship** (they carry `crow:merge`), in repos that follow the convention. There is one queue per repo.
+1. **Collect** the PRs of every `active` / `inReview` work session, except one the operator snoozed with no end time, that are set to **Ship** (they carry `crow:merge`), in repos that follow the convention. There is one queue per repo.
 2. **Normalize:** strip `ci:full` from every queued PR except one, the **holder**.
 3. **Order** the rest: ready PRs, oldest first. PRs that aren't ready are listed with the reason.
 4. **Advance:** update the next ready PR from `main` if it's behind, confirm it's still approved, then add `ci:full`.

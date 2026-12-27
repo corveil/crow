@@ -276,24 +276,35 @@ public enum SessionSnooze {
     public static let needsSettle: TimeInterval = 300
 
     /// The first of `needs` that wasn't there when the session was snoozed,
-    /// as a wake reason, and the kinds to remember from here: one that has
-    /// gone is forgotten, so it wakes the session if it comes back. A
-    /// session snoozed before Crow kept this (`known` nil) remembers what is
-    /// there now, and wakes for nothing.
+    /// as a wake reason, and what to remember from here: a need that has gone
+    /// is forgotten, so it wakes the session if it comes back. A session
+    /// snoozed before Crow kept this (`known` nil) remembers what is there now,
+    /// and wakes for nothing.
+    ///
+    /// Another need of a kind that was there is new, too, told by its
+    /// `SessionNeed.ids`: a second PR beside the first, or a release that was
+    /// slow and has now failed. A kind known without any is one Crow couldn't
+    /// name when it was recorded, and takes the ones it finds first.
     ///
     /// `unsettled` are the kinds Crow can't rule out yet. One of them that
     /// isn't in `needs` hasn't gone: Crow restarted and hasn't found it again.
     /// It stays known, and counts as known when nothing was recorded.
     public static func newNeed(
-        known: [SessionNeedKind]?, needs: [SessionNeed], unsettled: Set<SessionNeedKind> = []
-    ) -> (wake: SnoozeWakeReason?, known: [SessionNeedKind]) {
-        func kept(_ isKept: (SessionNeedKind) -> Bool) -> [SessionNeedKind] {
-            SessionNeedKind.allCases.filter { $0.baselineWake != nil && isKept($0) }
+        known: [SessionNeedKind: [String]]?, needs: [SessionNeed], unsettled: Set<SessionNeedKind> = []
+    ) -> (wake: SnoozeWakeReason?, known: [SessionNeedKind: [String]]) {
+        var kept: [SessionNeedKind: [String]] = [:]
+        for need in needs where need.kind.baselineWake != nil { kept[need.kind, default: []] += need.ids }
+        let fresh = known.flatMap { known in
+            SessionNeedKind.allCases.first { kind in
+                guard let ids = kept[kind] else { return false }
+                guard let had = known[kind] else { return true }
+                return !had.isEmpty && !Set(ids).isSubset(of: had)
+            }
         }
-        let now = Set(needs.map(\.kind))
-        guard let known else { return (nil, kept { now.contains($0) || unsettled.contains($0) }) }
-        return (kept { now.contains($0) && !known.contains($0) }.first?.baselineWake,
-                kept { now.contains($0) || (known.contains($0) && unsettled.contains($0)) })
+        for kind in unsettled where kind.baselineWake != nil && kept[kind] == nil {
+            kept[kind] = known == nil ? [] : known?[kind]
+        }
+        return (fresh?.baselineWake, kept)
     }
 
     // MARK: - A week idle

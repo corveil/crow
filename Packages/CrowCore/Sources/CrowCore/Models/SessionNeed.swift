@@ -54,17 +54,26 @@ public enum SessionNeedKind: String, Codable, Sendable, CaseIterable {
     }
 }
 
+/// `Session.snoozeKnownNeeds` is stored under these words.
+extension SessionNeedKind: CodingKeyRepresentable {}
+
 /// A reason with its words and, when Crow knows it, since when.
 public struct SessionNeed: Sendable, Equatable {
     public var kind: SessionNeedKind
     /// One sentence for a person.
     public var message: String
     public var since: Date?
+    /// What tells this need from another of its kind, for a snooze
+    /// (``SessionSnooze/newNeed(known:needs:unsettled:)``): each second PR's
+    /// URL, or why the merge is blocked. The same after a crowd restart. Empty
+    /// for a kind that is only so or not so, such as an agent that exited.
+    public var ids: [String]
 
-    public init(_ kind: SessionNeedKind, message: String, since: Date? = nil) {
+    public init(_ kind: SessionNeedKind, message: String, since: Date? = nil, ids: [String] = []) {
         self.kind = kind
         self.message = message
         self.since = since
+        self.ids = ids
     }
 }
 
@@ -72,6 +81,7 @@ public struct SessionNeed: Sendable, Equatable {
 public struct ReleaseWait: Sendable, Equatable {
     /// The session that works on it. It can be over, or gone.
     public var session: UUID?
+    /// Its `ids` tell this release and what it waits for from another.
     public var need: SessionNeed
     /// Other releases may wait for this one, and only its card frees them
     /// (crow#2019).

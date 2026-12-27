@@ -260,14 +260,15 @@ public struct Session: Identifiable, Codable, Sendable {
     public var lastSnoozeWakeAt: Date?
     public var lastSnoozeWakeReason: SnoozeWakeReason?
     // crow#1987. What already needed the operator when the session was
-    // snoozed, so only something new wakes it (`SessionSnooze.newNeed`): nil
-    // on a snooze from before Crow kept it. `snoozedForIdle` marks the snooze
+    // snoozed, each kind with its `SessionNeed.ids`, so only something new
+    // wakes it (`SessionSnooze.newNeed`): nil on a snooze from before Crow kept
+    // it. `snoozedForIdle` marks the snooze
     // Crow started itself after a week idle, which also ends when the session
     // works again. `snoozeEndedAt` is when the last snooze ended, however it
     // did: the week counts from there too. `snoozeHoldEndedAt` is the same for
     // a snooze that held the session (``isHeld``): a job run's time limit
     // counts from there. All tolerant, like the rest.
-    public var snoozeKnownNeeds: [SessionNeedKind]?
+    public var snoozeKnownNeeds: [SessionNeedKind: [String]]?
     public var snoozedForIdle: Bool = false
     public var snoozeEndedAt: Date?
     public var snoozeHoldEndedAt: Date?
@@ -813,8 +814,12 @@ public struct Session: Identifiable, Codable, Sendable {
         lastSnoozeWakeAt = (try? container.decodeIfPresent(Date.self, forKey: .lastSnoozeWakeAt)) ?? nil
         lastSnoozeWakeReason = ((try? container.decodeIfPresent(String.self, forKey: .lastSnoozeWakeReason)) ?? nil)
             .flatMap(SnoozeWakeReason.init(rawValue:))
-        snoozeKnownNeeds = ((try? container.decodeIfPresent([String].self, forKey: .snoozeKnownNeeds)) ?? nil)
-            .map { $0.compactMap(SessionNeedKind.init(rawValue:)) }
+        snoozeKnownNeeds = ((try? container.decodeIfPresent([String: [String]].self, forKey: .snoozeKnownNeeds)) ?? nil)
+            .map { known in
+                Dictionary(uniqueKeysWithValues: known.compactMap { word, ids in
+                    SessionNeedKind(rawValue: word).map { ($0, ids) }
+                })
+            }
         snoozedForIdle = (try? container.decodeIfPresent(Bool.self, forKey: .snoozedForIdle)) ?? nil ?? false
         snoozeEndedAt = (try? container.decodeIfPresent(Date.self, forKey: .snoozeEndedAt)) ?? nil
         snoozeHoldEndedAt = (try? container.decodeIfPresent(Date.self, forKey: .snoozeHoldEndedAt)) ?? nil

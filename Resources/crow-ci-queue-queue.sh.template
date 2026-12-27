@@ -377,10 +377,16 @@ load_cfgs() {
 }
 
 # One JSON line per PR link on a live (active / inReview) work session.
-# Review sessions are excluded: the PRs they link belong to other people.
+# Review sessions are excluded: the PRs they link belong to other people. So is
+# a session the operator snoozed with no end time (a year of 9999): Crow holds
+# it back from the queue, as crowd's own does (`Session.isHeld`, crow#1987). A
+# snooze until a time, or one Crow made after a week idle, holds nothing.
+# shellcheck disable=SC2016  # jq, not shell
+QUEUEABLE='select(.kind == "work" and (.status == "active" or .status == "inReview")
+  and ((((.snoozed_until // "") | startswith("9999-")) and (.snoozed_for_idle != true)) | not))'
 session_pr_lines() {
   local sid
-  jq -c '.[] | select(.kind == "work" and (.status == "active" or .status == "inReview") and .links != null)
+  jq -c '.[] | '"$QUEUEABLE"' | select(.links != null)
          | {id, name, status, branch, autonomy} as $s | .links[]? | select(.type == "pr") | {url, session: $s}' <<< "$SESSIONS"
   # A crowd that doesn't inline `links` in list-sessions: ask per session.
   while IFS= read -r sid; do
@@ -389,7 +395,7 @@ session_pr_lines() {
     "$CROW_BIN" list-links --session "$sid" 2>/dev/null \
       | jq -c --argjson s "$(jq -c --arg id "$sid" '.[] | select(.id == $id) | {id, name, status, branch, autonomy}' <<< "$SESSIONS")" \
           '.links[]? | select(.type == "pr") | {url, session: $s}' 2>/dev/null || true
-  done < <(jq -r '.[] | select(.kind == "work" and (.status == "active" or .status == "inReview") and .links == null) | .id' <<< "$SESSIONS")
+  done < <(jq -r '.[] | '"$QUEUEABLE"' | select(.links == null) | .id' <<< "$SESSIONS")
 }
 
 # Every PR the queue tracks, once each: {url, repo, number, session, added}.

@@ -607,11 +607,13 @@ public struct ReleaseRPC: Sendable {
         (rows.arrayValue ?? []).compactMap(\.objectValue).compactMap { row in
             guard let wait = row["waits_on_you"]?.objectValue, let text = wait["text"]?.stringValue else { return nil }
             let name = [row["repo"], row["version"]].compactMap { $0?.stringValue }.joined(separator: " ")
+            let since = wait["since"]?.stringValue
             return ReleaseWait(
                 session: row["session_id"]?.stringValue.flatMap(UUID.init(uuidString:)),
                 need: SessionNeed(
                     .release, message: "\(name): \(text)",
-                    since: wait["since"]?.stringValue.flatMap { SharedISO8601.plain.date(from: $0) }),
+                    since: since.flatMap { SharedISO8601.plain.date(from: $0) },
+                    ids: ["\(name) \(since ?? ""): \(text)"]),
                 holdsLane: row["holds_lane"]?.boolValue == true)
         }
     }
