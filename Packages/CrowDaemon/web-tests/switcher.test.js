@@ -111,33 +111,28 @@ console.log('CROW-976 session switcher helpers:');
   check('binding is case-insensitive', T.eventMatchesSwitcherBinding(e, 'Shift+Tab'));
 }
 
-// crow#1813: with switcher.order = sidebar the list is built from the sidebar's
-// groups, which used to drop paused work sessions and jobs even with
-// include.paused on.
-console.log('\ncrow#1813 sidebar order keeps paused sessions:');
+// crow#1813, crow#1987: with switcher.order = sidebar the list is built from
+// the sidebar's headings, and `include.paused` is about the ones under Later.
+console.log('\ncrow#1987 sidebar order keeps snoozed sessions:');
 {
+  const snoozed_until = '9999-12-31T23:59:59.000Z';
   const list = [
+    { id: 'w', kind: 'work', status: 'active', snoozed_until },
+    { id: 'j', kind: 'job', status: 'active', snoozed_until },
+    { id: 'r', kind: 'review', status: 'inReview', snoozed_until },
     { id: 'a', kind: 'work', status: 'active' },
-    { id: 'pw', kind: 'work', status: 'paused' },
-    { id: 'pj', kind: 'job', status: 'paused' },
-    { id: 'pr', kind: 'review', status: 'paused' },
+    { id: 'q', kind: 'work', status: 'active', needs_you: [{ kind: 'question', message: 'm' }] },
   ];
   const withJobs = Object.assign({}, DEFAULT_INCLUDE, { jobs: true });
   const on = T.switcherSidebarOrdered(list, withJobs).map((s) => s.id);
-  check('sidebar order lists a paused work session', on.includes('pw'));
-  check('sidebar order lists a paused job', on.includes('pj'));
-  check('sidebar order still lists a paused review', on.includes('pr'));
-  check('sidebar order lists each paused session once',
-    on.filter((id) => id === 'pw').length === 1 && on.filter((id) => id === 'pj').length === 1);
-  check('paused rows follow the sidebar: after Active and Reviews',
-    on.join(',') === 'a,pr,pw,pj');
-  const off = T.switcherSidebarOrdered(list, Object.assign({}, withJobs, { paused: false }))
-    .map((s) => s.id);
-  check('include.paused off drops paused sessions in sidebar order',
-    off.join(',') === 'a');
+  check('the headings\' order: Needs you, Working, Later', on.join(',') === 'q,a,w,j,r');
+  const off = T.switcherSidebarOrdered(list, Object.assign({}, withJobs, { paused: false })).map((s) => s.id);
+  check('include.paused off drops the ones under Later', off.join(',') === 'q,a');
   const mru = T.switcherMruOrdered(list, withJobs).map((s) => s.id);
-  check('MRU order lists the same sessions as sidebar order',
-    mru.slice().sort().join(',') === on.slice().sort().join(','));
+  check('MRU order lists the same sessions as sidebar order', mru.slice().sort().join(',') === on.slice().sort().join(','));
+  const mgr = { id: 'm', kind: 'manager', status: 'active', needs_you: [{ kind: 'question', message: 'm' }] };
+  check('a Manager that needs you is listed once, under Needs you',
+    T.switcherSidebarOrdered([list[3], mgr], Object.assign({}, withJobs, { managers: true })).map((s) => s.id).join() === 'm,a');
 }
 
 // crow#1984: the sidebar draws a session under the one that started it, and an
@@ -165,7 +160,7 @@ console.log('\ncrow#1984 sidebar order follows the nesting:');
     { id: 'y', kind: 'work', status: 'active' },
   ];
   check('a review left out: its session keeps the place the sidebar gives it',
-    T.switcherSidebarOrdered(underReview, Object.assign({}, DEFAULT_INCLUDE, { reviews: false })).map((s) => s.id).join(',') === 'x,y,a,z');
+    T.switcherSidebarOrdered(underReview, Object.assign({}, DEFAULT_INCLUDE, { reviews: false })).map((s) => s.id).join(',') === 'x,a,z,y');
   const links = [{ label: 'PR #1', url: 'https://github.com/acme/api/pull/1', type: 'pr' }];
   const pr = [
     { id: 'rc', kind: 'review', status: 'completed', links },

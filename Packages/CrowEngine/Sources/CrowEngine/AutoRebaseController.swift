@@ -17,7 +17,7 @@ import CrowProvider
 /// tracker; `applyPRStatuses` drives it each poll.
 @MainActor
 final class AutoRebaseController {
-    private unowned let owner: IssueTracker
+    unowned let owner: IssueTracker
     private var appState: AppState { owner.appState }
     private var providerManager: ProviderManager { owner.providerManager }
 

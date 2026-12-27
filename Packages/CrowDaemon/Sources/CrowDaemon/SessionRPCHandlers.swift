@@ -192,7 +192,12 @@ func makeSessionHandlers(
             // `recording`.
             let recording = await RecordingStatusJSON.Context.load(devRoot: devRoot, config: config)
             let largeContext = (config?.contextCompaction ?? ContextCompactionSettings()).effectiveMinContextTokens
+            // The releases sessions work on (crow#2017), for each one's card and
+            // the Inbox. What one waits for is a reason its session needs you.
+            let releaseRows = releases?.sessionsJSON() ?? .array([])
+            let releaseWaits = releases.map { _ in ReleaseRPC.waits(in: releaseRows) }
             let (rows, contextSources): ([[String: JSONValue]], [SessionContextReport.Source]) = await MainActor.run {
+                if let releaseWaits { appState.releaseWaits = releaseWaits }
                 // One pass per poll. Newest open item wins when more than one
                 // Scratch points at the same Manager (Explore itself is 1:1;
                 // a later `todo link` is the one just attached).
@@ -369,6 +374,12 @@ func makeSessionHandlers(
                     object.merge(
                         AgentStateReport.fields(for: session, appState: appState, paneCommands: paneCommands),
                         uniquingKeysWith: { _, new in new })
+                    // What it needs the operator for, and which of the four
+                    // sections that puts it in (crow#1987).
+                    object.merge(
+                        SessionNeeds.fields(for: session, needs: SessionNeeds.needs(
+                            for: session, appState: appState, config: config, paneCommands: paneCommands)),
+                        uniquingKeysWith: { _, new in new })
                     // When the session last came back to the operator: the
                     // sidebar's inbox order (crow#1819). Every session kind.
                     object["inbox_at"] = SessionInboxTime.field(
@@ -409,9 +420,7 @@ func makeSessionHandlers(
                 // AWS profiles that sessions wait on (crow#2014), for the
                 // Inbox's sign-in cards.
                 "aws_waits": await MainActor.run { awsSignIn?.inboxJSON() } ?? .array([]),
-                // The releases sessions work on (crow#2017), for each one's
-                // card and the Inbox.
-                "releases": releases?.sessionsJSON() ?? .array([]),
+                "releases": releaseRows,
             ]
         },
 
@@ -624,14 +633,28 @@ func makeSessionHandlers(
                     guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else {
                         throw DaemonRPCError.applicationError("Session not found")
                     }
-                    appState.sessions[idx].status = status
-                    appState.sessions[idx].updatedAt = Date()
-                    store.mutate { data in
-                        if let i = data.sessions.firstIndex(where: { $0.id == id }) {
-                            data.sessions[i].status = status
-                            data.sessions[i].updatedAt = Date()
+                    let snooze = sessionService?.snooze ?? SessionSnoozeController(appState: appState, store: store)
+                    // `paused` is an older Crow's word for setting a session
+                    // aside: it is snoozed with no end time (crow#1987), and
+                    // nothing stores it. One that is finished is reopened
+                    // first, as it was then.
+                    if status == .paused {
+                        if !SessionSnooze.isOpen(appState.sessions[idx]) {
+                            storeSessionStatus(id, .active, appState: appState, store: store)
                         }
+                        let paused: Session
+                        do { paused = try snooze.pause(sessionID: id) } catch {
+                            throw DaemonRPCError.applicationError(error.localizedDescription)
+                        }
+                        var result: [String: JSONValue] = [
+                            "session_id": .string(id.uuidString), "status": .string(paused.status.rawValue),
+                        ]
+                        result.merge(SessionSnoozeJSON.fields(for: paused), uniquingKeysWith: { _, new in new })
+                        return result
                     }
+                    storeSessionStatus(id, status, appState: appState, store: store)
+                    // Back to work ends a snooze, as it ended a pause.
+                    if status == .active { _ = try? snooze.unsnooze(sessionID: id) }
                     // The attention record's durable copy (crow#1812), as
                     // `updateSessionStatus` takes it.
                     if status == .completed || status == .archived {
@@ -1070,4 +1093,19 @@ func makeSessionHandlers(
         },
     ]
     return handlers
+}
+
+/// Write a session's status, for `set-status`. The operator has dealt with a
+/// review that failed, so its failure goes with it (crow#1987).
+@MainActor
+private func storeSessionStatus(_ id: UUID, _ status: SessionStatus, appState: AppState, store: JSONStore) {
+    let now = Date()
+    func write(_ sessions: inout [Session]) {
+        guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
+        sessions[i].status = status
+        sessions[i].updatedAt = now
+        sessions[i].reviewFailure = nil
+    }
+    write(&appState.sessions)
+    store.mutate { write(&$0.sessions) }
 }

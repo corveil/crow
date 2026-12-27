@@ -536,6 +536,24 @@ struct CIQueueControllerTests {
         #expect(byRepo["o/r"]?.map(\.number) == [12])
     }
 
+    /// A session set aside with no end time gets no automatic work, as a paused
+    /// one didn't (crow#1987). The merge train reads the same list.
+    @Test func heldSessionsAreNotTracked() {
+        let f = fixture([12])
+        func add(_ number: Int, _ change: (inout Session) -> Void) {
+            var s = Session(name: "s-\(number)", status: .active, kind: .work)
+            change(&s)
+            f.appState.sessions.append(s)
+            f.appState.links[s.id] = [SessionLink(
+                sessionID: s.id, label: "PR", url: "https://github.com/o/r/pull/\(number)", linkType: .pr)]
+        }
+        add(13) { $0.snoozedUntil = SessionSnooze.indefiniteUntil }
+        add(14) { $0.snoozedUntil = Date().addingTimeInterval(3600) }
+        add(15) { $0.snoozedUntil = SessionSnooze.indefiniteUntil; $0.snoozedForIdle = true }
+        let (byRepo, _) = f.controller.trackedPRs()
+        #expect(byRepo["o/r"]?.map(\.number) == [12, 14, 15], "only the held one is left out")
+    }
+
     @Test func prLinksWhoseRepoIsNotASlugAreNotTracked() {
         // The repo goes to `gh -F owner=…`, where a leading `@` reads a file.
         let f = fixture([12])

@@ -17,7 +17,8 @@ const { WEB, loadClientSource } = require('./load-client');
 //   - it follows crowd by itself, in place, keeping the focus;
 //   - what it says when its data is old, unreadable or no longer followed;
 //   - several releases in one session;
-//   - one Inbox entry per waiting release, and the row that asks;
+//   - one Inbox entry per waiting release, and the row that asks. The session's
+//     `needs_you` is made here as crowd's `SessionNeeds` makes it;
 //   - a release that others wait for whose session is gone (crow#2019): the
 //     Inbox leads to the Manager, and its card is answered there.
 //   - with the trial release.approvals on (crow#2018, release-approve.js): what
@@ -43,7 +44,7 @@ const epilogue = `
     acts: releaseActs.size }),
   releaseTick: () => releaseTick(),
   inboxCount: () => inboxCount(),
-  inboxHasItems: () => inboxHasItems(),
+  needsYou: (s) => needsYou(s),
   groupMemberPill: (s) => groupMemberPill(s),
   stub(opened) {
     refreshLive = async function () {};
@@ -88,6 +89,21 @@ function state(name, over = {}, min = 1) {
   return moved;
 }
 
+// What crowd adds to a session's row for its newest release that waits on you.
+// One that others wait for asks when its session is over too, and with the
+// primary Manager when that is gone.
+function needing(s, releases, sessions) {
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  const open = s.status !== 'completed' && s.status !== 'archived';
+  const row = (releases || []).find((r) => {
+    if (!r.waits_on_you || !(open || r.holds_lane)) return false;
+    const own = r.session_id && (sessions || [s]).find((o) => same(o.id, r.session_id));
+    return own ? same(own.id, s.id) : !!r.holds_lane && s.id === PRIMARY.id;
+  });
+  return Object.assign({}, s, { needs_you: row
+    ? [{ kind: 'release', message: row.repo + ' ' + row.version + ': ' + row.waits_on_you.text, since: row.waits_on_you.since }] : [] });
+}
+
 function load(options = {}) {
   const dom = new JSDOM(`<!doctype html><html>${BODY}</html>`,
     { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/' });
@@ -120,7 +136,7 @@ function load(options = {}) {
     T.calls.push({ method, params });
     if (method === 'list-sessions') {
       if (T.server.down) throw new Error('the connection is closed');
-      return { sessions: T.server.sessions, flags: {}, releases: T.server.releases, aws_waits: T.server.aws_waits };
+      return { sessions: T.server.sessions.map((s) => needing(s, T.server.releases, T.server.sessions)), flags: {}, releases: T.server.releases, aws_waits: T.server.aws_waits };
     }
     if (method === 'release-get') {
       const record = T.server.records[params.release];
@@ -360,7 +376,7 @@ async function run() {
       eq('…and the Inbox names it', T.$$('#board .inbox-card').map((c) => c.querySelector('.inbox-aws-release').textContent),
         ['Release acme/api v0.6.0: ' + out]);
       T.renderSidebar();
-      eq('…and so does its row', T.$('.release-waits-badge').title, 'Sign in to AWS to go on');
+      eq('…and Needs you has the sign-in, once', [T.inboxCount(), T.$$('.needs-item').length, T.$('.need-badge[data-need="release"]')], [1, 1, null]);
       T.selectedId = SESSION;
     }
     await T.land(state('tested'));
@@ -544,9 +560,9 @@ async function run() {
     [...cards()[0].querySelectorAll('button')].pop().click();
     eq('Open session opens it', T.opened, [SESSION]);
     T.renderSidebar();
-    const badge = T.$('.release-waits-badge');
+    const badge = T.$('.need-badge[data-need="release"]');
     eq('the row says so in words', [badge.textContent, badge.title], ['Release needs you', 'acme/api v0.6.0: The deploy failed. Decide how to go on']);
-    eq('so does its group', T.groupMemberPill(T.session).label, 'Needs you');
+    eq('so does its group', T.groupMemberPill(needing(T.session, T.server.releases)).label, 'Needs you');
 
     T.server.aws_waits = [aws(['Read the task count'])];
     await show(state('live_failed_check'));
@@ -556,7 +572,7 @@ async function run() {
     T.server.aws_waits = [];
     T.server.sessions = [PRIMARY, Object.assign({}, T.session, { status: 'completed' })];
     await show(state('deploy_failed'));
-    eq('a completed session\'s release asks nobody', [T.inboxCount(), cards().length, T.inboxHasItems()], [0, 0, false]);
+    eq('a completed session\'s release asks nobody', [T.inboxCount(), cards().length, T.needsYou(T.server.sessions[1])], [0, 0, false]);
 
     // Unless other releases wait for it: only its card frees them (crow#2019).
     const held = () => state('approve_deploy_failed');
@@ -606,6 +622,8 @@ async function run() {
     T.selectedId = null;
     T.server.releases = [{ id: 'acme/api@v0.6.0', unreadable: 'its file is damaged' }];
     await show();
+    T.renderSidebar();
+    eq('a damaged record has its own row under Needs you', [T.inboxCount(), T.$$('.needs-item').map((r) => r.textContent)], [1, ['Releaseacme/api@v0.6.0 can\u2019t be read']]);
     eq('a damaged record shows, with why', [cards().length, cards()[0].querySelector('.inbox-offer-text').textContent], [1, 'its file is damaged']);
     T.server.releases = undefined;
     await T.land();

@@ -89,9 +89,7 @@ function buildHeader(root, s) {
   nameEl.ondblclick = () => renameSession(s.id, s.name);
   top.appendChild(nameEl);
   if (liveFor(s.id).remote_control_active) top.appendChild(rcGlyph());
-  const badge = el('span', 'status-badge', s.status);
-  badge.style.color = STATUS_COLOR[s.status] || 'var(--text-muted)';
-  top.appendChild(badge);
+  top.appendChild(sessionStateBadge(s));
   if (s.is_explore) top.appendChild(el('span', 'explore-badge', 'Exploring'));
   // Terminal | SDK runtime pill for work sessions and Managers (crow#1624,
   // crow#1634, runtime-switch.js).
@@ -211,8 +209,8 @@ function buildHeader(root, s) {
   if (kids) headerRow.appendChild(kids);
 
   // Right-aligned action cluster. Managers lead with Mark Scratch Done (when a
-  // linked item is still open) and Delete, then Reload. Everyone else leads with
-  // Reload, then PR quick-actions and status transitions.
+  // linked item is still open) and Delete. Then Reload, the PR quick-actions,
+  // Finish and Snooze, and Delete last on a finished session.
   const actions = el('div', 'actions-cluster');
   // Terminal reload (CROW-979). `reloadTerminal()` was reachable only from the
   // terminal's right-click menu, which a touch device has no way to open — so on a
@@ -249,7 +247,7 @@ function buildHeader(root, s) {
   // same confirm + `deleteSession` path as the row menu — the primary Manager
   // is still offered it, and the daemon's "Cannot delete manager session"
   // comes back through that path. Work sessions linked by `todo work` stay
-  // out of this branch; they already have their own completion buttons.
+  // out of this branch; they have Finish.
   if (s.kind === 'manager') {
     const scratch = s.linked_scratch;
     const scratchBusy = scratchDoneBusy(s.id, scratch);
@@ -320,20 +318,11 @@ function buildHeader(root, s) {
     if (uiConfig.isLocal && s.worktree_path) {
       actions.appendChild(actionBtn('Open Terminal', 'terminal', null, () => sessionAction('open-terminal', s.id)));
     }
-    // In Review — active + linked ticket + a project-board-capable provider
-    // (native `canSetProjectStatus`). In-flight: swap to a spinner until the
-    // status transition lands and the re-render drops the button (CROW-749).
-    if (s.status === 'active' && s.ticket_url && s.can_set_project_status) {
-      actions.appendChild(actionBtn('In Review', 'eye', null, (ev) => markInReviewAction(ev.currentTarget, s.id)));
-    }
-    if (s.status === 'active' || s.status === 'inReview') {
-      actions.appendChild(actionBtn('Mark as Completed', 'check', null, () => sessionAction('complete-session', s.id)));
-    }
-    if (s.status === 'completed') {
-      actions.appendChild(actionBtn('Move to Active', 'uturn', null, () => sessionAction('set-session-active', s.id)));
-    }
-    actions.appendChild(actionBtn('Delete', 'trash', 'danger', () => deleteSession(s.id, s.name)));
   }
+  // One way to finish it and one to set it aside (crow#1987), then Delete once
+  // it is finished.
+  for (const it of sessionStateItems(s)) actions.appendChild(actionBtn(it.label, it.icon, null, () => it.action()));
+  if (s.kind !== 'manager' && canDeleteSession(s)) actions.appendChild(actionBtn('Delete', 'trash', 'danger', () => deleteSession(s.id, s.name)));
   if (actions.children.length) headerRow.appendChild(actions);
   if (headerRow.children.length) root.appendChild(headerRow);
 }

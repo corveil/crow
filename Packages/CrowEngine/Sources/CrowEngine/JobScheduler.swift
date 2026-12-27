@@ -38,7 +38,7 @@ public final class JobScheduler {
     /// How often to evaluate jobs. A job fires within one tick of becoming due.
     private let tickInterval: TimeInterval = 30
     /// Gap between consecutive prompt sends after Claude has launched.
-    private let promptGap: TimeInterval = 20
+    var promptGap: TimeInterval = 20
     /// Max polls (× 5s) to wait for `.agentLaunched` before giving up on the
     /// follow-up prompts for a run.
     private let maxLaunchWaitPolls = 60
@@ -46,7 +46,7 @@ public final class JobScheduler {
     /// Grace period after the final prompt is delivered before a run is eligible
     /// to auto-complete. Prevents catching a stale top-level `.done` from an
     /// earlier prompt before the agent has picked up the last one (CROW-561).
-    private let finishSettleDelay: TimeInterval = 20
+    var finishSettleDelay: TimeInterval = 20
     /// Safety cap: stop watching a run for completion after this long so a
     /// blocked/erroring run doesn't linger in memory forever (CROW-561).
     private let maxWatchDuration: TimeInterval = 12 * 3600
@@ -69,6 +69,15 @@ public final class JobScheduler {
     /// In-memory only: an app relaunch mid-run drops the watch, reverting that run
     /// to the pre-CROW-561 "linger until manually completed" behavior.
     private var watchedRuns: [UUID: RunWatch] = [:]
+
+    /// Terminal runs whose next prompt goes out after `promptGap`. What is left
+    /// to send is on the session (`Session.jobPromptsToSend`).
+    private var delivering: Set<UUID> = []
+    /// Types a prompt into a run's terminal, or throws when tmux can't. Tests
+    /// swap in a recorder.
+    var sendPrompt: (SessionTerminal, String) throws -> Void = { try TerminalRouter.deliver($0, text: $1) }
+    /// What runs in each pane now, to tell the agent from a shell.
+    var paneCommands: () -> [UUID: String]? = { TerminalRouter.paneCurrentCommands() }
 
     /// Reads the current job list (from AppDelegate's `appConfig`).
     public var jobsProvider: () -> [JobConfig] = { [] }
@@ -311,6 +320,8 @@ public final class JobScheduler {
         // Auto-complete any job runs that have finished successfully. Runs on
         // every tick regardless of whether jobs are due (CROW-561).
         checkFinishedRuns(now: now)
+        // Terminal runs with prompts left go on (crow#1987).
+        resumeDeliveries()
         // SDK runs move on their turns' ends; the tick is the fallback for a
         // poke that never came (crow#1633).
         sdkJobs?.advanceAll()
@@ -633,17 +644,15 @@ public final class JobScheduler {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .dropFirst()
-        guard !remaining.isEmpty else {
-            // Single-prompt job: the sole prompt launches with the agent, so the
-            // run is fully delivered as soon as the terminal reports launched.
-            waitForAgentLaunched(terminalID: terminalID, polls: 0) { [weak self] in
-                self?.markPromptsDelivered(sessionID: sessionID)
-            }
-            return
-        }
-
+        setPromptsToSend(Array(remaining), sessionID: sessionID)
         waitForAgentLaunched(terminalID: terminalID, polls: 0) { [weak self] in
-            self?.sendSequentially(Array(remaining), sessionID: sessionID, terminalID: terminalID)
+            if remaining.isEmpty {
+                // Single-prompt job: the sole prompt launches with the agent, so
+                // the run is fully delivered once the terminal reports launched.
+                self?.markPromptsDelivered(sessionID: sessionID)
+            } else {
+                self?.deliverNextPrompt(sessionID: sessionID)
+            }
         }
     }
 
@@ -663,27 +672,94 @@ public final class JobScheduler {
         }
     }
 
-    /// Send prompts one at a time, waiting `promptGap` before each so they don't
-    /// collide with Claude still processing the previous one. Stops if the
-    /// terminal disappears (e.g. the session was deleted).
-    private func sendSequentially(_ prompts: [String], sessionID: UUID, terminalID: UUID) {
-        guard !prompts.isEmpty else {
-            // Every prompt has been sent — the run is now eligible to finish.
-            markPromptsDelivered(sessionID: sessionID)
-            return
+    /// Go on with every terminal run that has prompts left: one whose snooze
+    /// ended, one a previous crowd was sending, one whose agent wasn't there. A
+    /// finished run's prompts are dropped, so reopening it sends nothing.
+    private func resumeDeliveries() {
+        for session in appState.sessions where session.kind == .job && session.jobPromptsToSend?.isEmpty == false {
+            if SessionSnooze.isOpen(session) {
+                // Its terminal was recreated: the next tick watches the new one.
+                if let run = watchedRuns[session.id],
+                   appState.terminals[session.id]?.contains(where: { $0.id == run.terminalID }) != true {
+                    watchedRuns[session.id] = nil
+                }
+                deliverNextPrompt(sessionID: session.id)
+            } else {
+                CrowLog.info("[JobScheduler] job session \(session.id) is finished; its remaining prompts aren't sent")
+                setPromptsToSend([], sessionID: session.id)
+            }
         }
+    }
+
+    /// Send the run's next prompt after `promptGap`, so it doesn't collide with
+    /// Claude still processing the previous one, then go on with the one after
+    /// it. One at a time per run. What is in the way is looked at before the gap
+    /// and after it, and leaves the prompt for a later tick.
+    private func deliverNextPrompt(sessionID: UUID) {
+        guard !delivering.contains(sessionID), nextPrompt(sessionID: sessionID) != nil else { return }
+        delivering.insert(sessionID)
         DispatchQueue.main.asyncAfter(deadline: .now() + promptGap) { [weak self] in
             guard let self else { return }
-            guard let terminal = self.appState.terminals.values
-                .flatMap({ $0 })
-                .first(where: { $0.id == terminalID }) else {
-                CrowLog.info("[JobScheduler] terminal \(terminalID) gone; stopping prompt delivery")
-                // Delivery aborted — stop watching this run for completion too.
-                self.watchedRuns[sessionID] = nil
+            self.delivering.remove(sessionID)
+            guard let next = self.nextPrompt(sessionID: sessionID) else { return }
+            do {
+                try self.sendPrompt(next.terminal, next.prompts[0] + "\n")
+            } catch {
+                CrowLog.info("[JobScheduler] job session \(sessionID): a prompt didn't go in (\(error)); trying again")
                 return
             }
-            TerminalRouter.send(terminal, text: prompts[0] + "\n")
-            self.sendSequentially(Array(prompts.dropFirst()), sessionID: sessionID, terminalID: terminalID)
+            self.setPromptsToSend(Array(next.prompts.dropFirst()), sessionID: sessionID)
+            if next.prompts.count == 1 {
+                // Every prompt has been sent: the run is now eligible to finish.
+                self.markPromptsDelivered(sessionID: sessionID)
+            } else {
+                self.deliverNextPrompt(sessionID: sessionID)
+            }
+        }
+    }
+
+    /// The prompts `sessionID`'s terminal run has left and the terminal they go
+    /// to, or nil while none may be sent: the session is finished, set aside
+    /// with no end time (crow#1987), or on the SDK runtime now, the run is out
+    /// of time, or its agent isn't there to take it.
+    private func nextPrompt(sessionID: UUID) -> (prompts: [String], terminal: SessionTerminal)? {
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }),
+              let prompts = session.jobPromptsToSend, !prompts.isEmpty,
+              SessionSnooze.isOpen(session), !session.isHeld, session.agentRuntime == .terminal,
+              // As an SDK run's limit: from its start, or from when the
+              // operator let it go.
+              Date().timeIntervalSince(max(session.createdAt, session.snoozeHoldEndedAt ?? .distantPast)) < maxWatchDuration,
+              let terminal = appState.terminals[sessionID]?.first(where: \.isManaged),
+              appState.terminalReadiness[terminal.id] == .agentLaunched,
+              agentTakesPrompts(session, terminal: terminal)
+        else { return nil }
+        return (prompts, terminal)
+    }
+
+    /// Whether a prompt typed into `terminal` now reaches the agent as one.
+    /// What waits is kept, so anything short of a clear yes waits. A shell, or
+    /// a pane tmux can't name, would run the prompt as a command, also while a
+    /// launch is still pending there, which reads `starting` and not `exited`.
+    /// An approval would take it as its answer, and at a usage limit it is lost.
+    private func agentTakesPrompts(_ session: Session, terminal: SessionTerminal) -> Bool {
+        guard let panes = paneCommands(), let command = panes[terminal.id],
+              !AgentReadiness.paneIsShell(command) else { return false }
+        switch SessionNeeds.agentState(for: session, appState: appState, paneCommands: panes, now: Date()) {
+        case .idle?, .working?: return true
+        case .starting?, .waitingPermission?, .usageLimited?, .exited?, nil: return false
+        }
+    }
+
+    /// Keep what a terminal run still has to send on its session, in the store
+    /// too, so a restart doesn't lose it.
+    private func setPromptsToSend(_ prompts: [String], sessionID: UUID) {
+        guard let index = appState.sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        let left = prompts.isEmpty ? nil : prompts
+        guard appState.sessions[index].jobPromptsToSend != left else { return }
+        appState.sessions[index].jobPromptsToSend = left
+        sessionService.store.mutate { data in
+            guard let i = data.sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+            data.sessions[i].jobPromptsToSend = left
         }
     }
 
@@ -702,8 +778,11 @@ public final class JobScheduler {
     /// never watched: the app was relaunched after the run finished (the
     /// in-memory `watchedRuns` was lost), or the run predates CROW-566.
     ///
-    /// The adopted watch stamps both `startedAt` and `promptsDeliveredAt` at
-    /// `now`, which does two things:
+    /// A run with prompts left to send (`Session.jobPromptsToSend`) isn't
+    /// finished until they are sent: its watch has no `promptsDeliveredAt` yet.
+    ///
+    /// Otherwise the adopted watch stamps both `startedAt` and
+    /// `promptsDeliveredAt` at `now`, which does two things:
     /// - The run is inside the settle window, so `finishDecision` won't complete
     ///   it until a later tick when it is *still* at rest — i.e. at rest across a
     ///   full tick. That guards against completing a multi-prompt job mid-gap.
@@ -717,6 +796,7 @@ public final class JobScheduler {
         for session in appState.sessions where Self.shouldReconcile(
             kind: session.kind,
             status: session.status,
+            held: session.isHeld,
             alreadyWatched: watchedRuns[session.id] != nil
         ) {
             // An SDK run (crow#1633) has no terminal to judge: it resumes from
@@ -733,7 +813,7 @@ public final class JobScheduler {
             watchedRuns[session.id] = RunWatch(
                 terminalID: terminalID,
                 startedAt: now,
-                promptsDeliveredAt: now
+                promptsDeliveredAt: (session.jobPromptsToSend ?? []).isEmpty ? now : nil
             )
         }
     }
@@ -741,13 +821,15 @@ public final class JobScheduler {
     /// Whether an unwatched session should be adopted for finish-watching on
     /// reconciliation (CROW-579). Pure so it's unit-testable without an
     /// `AppState`. The stateful caller additionally requires a managed terminal
-    /// to derive readiness.
+    /// to derive readiness. A job the operator set aside with no end time
+    /// (`Session.isHeld`) is adopted once that ends.
     static func shouldReconcile(
         kind: SessionKind,
         status: SessionStatus,
+        held: Bool,
         alreadyWatched: Bool
     ) -> Bool {
-        kind == .job && status == .active && !alreadyWatched
+        kind == .job && status == .active && !held && !alreadyWatched
     }
 
     /// Auto-complete watched job runs whose agent has finished successfully.
@@ -761,10 +843,14 @@ public final class JobScheduler {
         // Mutating `watchedRuns` inside the loop is safe: `for (_, _) in dict`
         // iterates a value copy, so the mutation just triggers copy-on-write.
         for (sessionID, run) in watchedRuns {
+            let session = appState.sessions.first { $0.id == sessionID }
+            // Set aside with no end time: not completed, and its time limit
+            // counts from when that ends.
+            if session?.isHeld == true { continue }
             let decision = Self.finishDecision(
                 now: now,
-                status: appState.sessions.first(where: { $0.id == sessionID })?.status,
-                startedAt: run.startedAt,
+                status: session?.status,
+                startedAt: max(run.startedAt, session?.snoozeHoldEndedAt ?? .distantPast),
                 promptsDeliveredAt: run.promptsDeliveredAt,
                 readiness: appState.terminalReadiness[run.terminalID],
                 activityState: appState.hookState(for: sessionID).activityState,

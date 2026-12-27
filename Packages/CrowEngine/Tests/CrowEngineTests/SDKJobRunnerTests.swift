@@ -791,6 +791,41 @@ struct SDKJobRunnerTests {
         #expect(launchedOn == [.terminal])
     }
 
+    @Test("a run set aside with no end time waits, over a restart too, and goes on when that ends")
+    func heldRunWaits() async throws {
+        // Older than the time limit, so only the hold's end keeps it eligible.
+        let f = try Fixture(prompts: ["one", "two"], createdAt: Date().addingTimeInterval(-13 * 3600))
+        _ = try await f.store.append(
+            session: f.id, events: [],
+            command: AgentCommand(id: Runner.commandID(session: f.id, index: 0), type: "job_prompt", sessionID: f.id))
+        try await f.runTurn(0)
+        let snooze = SessionSnoozeController(appState: f.appState, store: nil)
+        try snooze.pause(sessionID: f.id)
+        for runner in [f.runner(), f.runner()] {
+            runner.adopt(f.id)
+            await runner.advance(f.id)
+            #expect(runner.isWatching(f.id))
+        }
+        #expect(f.runtime.sent.isEmpty && f.completed.ids.isEmpty)
+
+        try snooze.unsnooze(sessionID: f.id)
+        let runner = f.runner()
+        runner.adopt(f.id)
+        await runner.advance(f.id)
+        #expect(f.sentTexts() == ["two"])
+    }
+
+    @Test("one snoozed until a time goes on")
+    func timedSnoozeDoesNotHold() async throws {
+        let f = try Fixture(prompts: ["one", "two"])
+        let snooze = SessionSnoozeController(appState: f.appState, store: nil)
+        try snooze.snooze(sessionID: f.id, until: Date().addingTimeInterval(3600), wakeOn: [])
+        let runner = f.runner()
+        runner.adopt(f.id)
+        await runner.advance(f.id)
+        #expect(f.sentTexts() == ["one"])
+    }
+
     @Test("after a restart the tick adopts an SDK job session and delivers its next prompt once ready")
     func schedulerAdoptsAfterRestart() async throws {
         let f = try Fixture(prompts: ["one", "two"])

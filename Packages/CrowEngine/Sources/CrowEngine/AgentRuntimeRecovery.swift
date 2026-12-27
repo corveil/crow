@@ -218,18 +218,22 @@ public enum AgentRuntimeRecoveryPolicy {
         /// An approval or question was open on the turn.
         public var requestOpen: Bool
         public var sessionStatus: SessionStatus
+        /// The operator set the session aside with no end time
+        /// (`Session.isHeld`).
+        public var held: Bool
         public var flagEnabled: Bool
         public var continueAfterRestart: Bool
         /// Continuations already chained to the turn inside the window.
         public var priorContinuations: Int
 
         public init(
-            cutShort: Bool, requestOpen: Bool, sessionStatus: SessionStatus, flagEnabled: Bool,
+            cutShort: Bool, requestOpen: Bool, sessionStatus: SessionStatus, held: Bool = false, flagEnabled: Bool,
             continueAfterRestart: Bool, priorContinuations: Int
         ) {
             self.cutShort = cutShort
             self.requestOpen = requestOpen
             self.sessionStatus = sessionStatus
+            self.held = held
             self.flagEnabled = flagEnabled
             self.continueAfterRestart = continueAfterRestart
             self.priorContinuations = priorContinuations
@@ -241,6 +245,7 @@ public enum AgentRuntimeRecoveryPolicy {
         case notCutShort
         case requestOpen
         case sessionNotActive
+        case held
         case flagOff
         case settingOff
         case chainLimit
@@ -252,7 +257,7 @@ public enum AgentRuntimeRecoveryPolicy {
     }
 
     /// Continue only a turn the runner's exit cut short, with nothing open on
-    /// it, in a session still at work (not completed, archived or paused),
+    /// it, in a session still at work (not completed, archived or held),
     /// with the flag and `continueAfterRestart` on, and fewer than
     /// `maxContinuations` already chained to it.
     public static func continuation(_ input: ContinuationInput) -> ContinuationDecision {
@@ -262,6 +267,7 @@ public enum AgentRuntimeRecoveryPolicy {
         case .completed, .archived, .paused: return .stop(.sessionNotActive)
         case .active, .inReview: break
         }
+        guard !input.held else { return .stop(.held) }
         guard input.flagEnabled else { return .stop(.flagOff) }
         guard input.continueAfterRestart else { return .stop(.settingOff) }
         guard input.priorContinuations < maxContinuations else { return .stop(.chainLimit) }
@@ -540,7 +546,7 @@ public actor AgentRuntimeRecovery {
         let prior = try await priorContinuations(id, cut: cut, endedAt: endedAt, turns: view.recentTurns)
         let decision = Policy.continuation(Policy.ContinuationInput(
             cutShort: true, requestOpen: Policy.requestWasOpenAtCut(view.latestTurnRequests),
-            sessionStatus: session.status, flagEnabled: flagEnabled,
+            sessionStatus: session.status, held: session.isHeld, flagEnabled: flagEnabled,
             continueAfterRestart: await environment.continueAfterRestart(), priorContinuations: prior))
         switch decision {
         case .send:

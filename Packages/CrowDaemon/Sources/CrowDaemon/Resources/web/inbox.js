@@ -1,14 +1,22 @@
 'use strict';
-// Crow web UI — the Inbox (crow#1714): every open question and approval
-// across this machine's SDK sessions on one board, oldest first, each
-// answered in place.
+// Crow web UI — the Inbox (crow#1714, crow#1987): everything that waits on you
+// on one board, oldest first, each answered in place where it can be. It lists
+// the same sessions as the sidebar's Needs you heading, from the same
+// `needs_you` (session-needs.js), and has the same count.
 //
-// Where it reads them:
+// A session has a card for each thing it waits on that the Inbox can answer: a
+// question or an approval of an SDK session, an approved PR to ship or hold, a
+// second PR. For the rest (a terminal session's question, an agent that failed
+// or exited, a review with no verdict, a blocked merge, a stuck rebase) it has
+// one card with what crowd says about it and Open session. A snoozed session
+// is in Later, not here.
+//
+// Where the SDK requests come from:
 //   - `list-sessions` (sidebar.js `sessions`) says which SDK sessions wait on
 //     the operator: `pending_request` (the oldest open request) and
 //     `agent_runner.pending_requests` (the live ids). An exited agent's
 //     requests are stale, as on its sidebar pill (session-row.js), and a
-//     completed or archived session waits on no one.
+//     finished or snoozed session's aren't asked here.
 //   - For each of those, `get-agent-snapshot` with `limit: 1` gives every
 //     open request in full (`open_requests`: the questions and their options,
 //     the decisions offered) and each one's tool call (`request_items`, or the
@@ -25,8 +33,11 @@
 // The question's text is the agent's ten-second brief: the runner's system
 // prompt asks for one (agent-runtime/question-brief.mjs).
 //
-// The count (`inboxCount`) shows on the sidebar's Inbox pill and, at phone
-// width, on the ☰ button that brings the sidebar back.
+// The count (`inboxCount`) is the sessions that need you, plus the entries
+// below that are no session: dispatch runs, failing jobs, merge alerts, AWS
+// sign-ins and release records that can't be read. It shows on the Needs you
+// heading, the sidebar's Inbox pill and, at phone width, the ☰ button that
+// brings the sidebar back.
 //
 // Dispatch (crow#1824): while the `machines.dispatch` flag is on, each
 // `list-sessions` poll also reads `machine-dispatch-get`, and every run
@@ -34,8 +45,7 @@
 // as a Dispatch card: who asked, from where, the workspace, the repo or URL,
 // the mode, the agent, and the prompt behind the marker the session would
 // get. Approve (`machine-dispatch-approve`) claims and starts it; Decline
-// (`machine-dispatch-decline`) fails it. These cards don't need the SDK
-// runtime, so the Inbox is offered whenever one waits.
+// (`machine-dispatch-decline`) fails it.
 //
 // Second PRs (crow#1833): crowd offers each open PR a live work session opened
 // that no session watches, on that session's `list-sessions` row (`pr_offers`).
@@ -43,17 +53,17 @@
 // its own session?" Spawn a child (`spawn-child` with the session as parent and
 // the PR's URL) hands the PR to a child session; Not separate work
 // (`pr-offer-dismiss`) records that the PR is never offered to that session
-// again. Like Dispatch cards, these need no SDK session.
+// again.
 //
 // Approved PRs (crow#1977): a session set to Ask me whose PR is approved
 // carries `merge_ask` on its row. It shows as a card with Ship and Hold, the
 // same `set-autonomy` as the word on its row (merge-setting.js), and leaves
-// once one is picked. These need no SDK session either.
+// once one is picked.
 //
 // Failing jobs (crow#1980): `list-sessions` lists every scheduled job that
 // failed at least twice in a row and is still on (`failing_jobs`). Each one
 // shows as a card with its last error and Open job, until it succeeds or is
-// turned off. These need no SDK session either.
+// turned off.
 //
 // Merge alerts (crow#1982): `list-sessions` lists every repo where a number
 // of the Scorecard's Pipeline card is well above that repo's own normal, or
@@ -104,8 +114,8 @@ const inboxOfferErrors = new Map();
 const inboxOfferSettled = new Set();
 // The offers the last `list-sessions` carried, to tell when they changed.
 let inboxOfferSig = '[]';
-// The same, for the approved PRs that wait for Ship or Hold (crow#1977).
-let inboxAskSig = '[]';
+// The same, for what every session needs you for (crow#1987).
+let inboxNeedsSig = '[]';
 // The failing jobs the last `list-sessions` carried (crow#1980).
 let inboxJobs = [];
 // The merge alerts the last `list-sessions` carried (crow#1982).
@@ -125,7 +135,7 @@ const inboxAwsErrors = new Map();
 // Whether a `list-sessions` row has requests for the Inbox.
 function inboxSessionWaits(s) {
   return !!s && s.agent_runtime === 'sdk' && !!s.pending_request
-    && s.status !== 'completed' && s.status !== 'archived'
+    && !isTerminal(s) && !snoozedInSidebar(s)
     && !(typeof agentExited === 'function' && agentExited(s));
 }
 
@@ -134,6 +144,15 @@ function inboxRowSig(s) {
   const runner = s.agent_runner || {};
   return JSON.stringify([s.pending_request, runner.runner_id || null,
     Array.isArray(runner.pending_requests) ? runner.pending_requests : []]);
+}
+
+// Whether every request the row says is open was answered or put away in this
+// browser (session-needs.js). False until they have been read.
+function inboxRequestsAnswered(s) {
+  const held = inboxSessions.get(s.id);
+  if (!held || !held.requests || held.sig !== inboxRowSig(s)) return false;
+  const gone = agentDismissed.get(s.id);
+  return held.requests.every((r) => inboxSettled.has(r.request_id) || !!(gone && gone.has(r.request_id)));
 }
 
 // A session's open second-PR offers (crow#1833): its row's `pr_offers`,
@@ -165,9 +184,9 @@ function inboxOnSessions() {
     .filter((row) => row[1].length));
   let changed = offerSig !== inboxOfferSig;
   inboxOfferSig = offerSig;
-  const askSig = JSON.stringify(sessions.filter(mergeAsked).map((s) => [s.id, s.name, s.merge_ask]));
-  if (askSig !== inboxAskSig) changed = true;
-  inboxAskSig = askSig;
+  const needsSig = JSON.stringify(sessions.filter(needsYou).map((s) => [s.id, s.name, sessionNeeds(s)]));
+  if (needsSig !== inboxNeedsSig) changed = true;
+  inboxNeedsSig = needsSig;
   const waiting = new Map();
   for (const s of sessions) if (inboxSessionWaits(s)) waiting.set(s.id, s);
   for (const id of [...inboxSessions.keys()]) {
@@ -339,10 +358,12 @@ function inboxQuestionAnswerable(req) {
 
 // Every entry the Inbox lists, oldest first: `{session, request, item}`, or
 // `{session, summary}` for a session not read yet (or whose read failed),
-// its row's `pending_request` standing in.
+// its row's `pending_request` standing in, or `{session, need}` for what can't
+// be answered here.
 function inboxEntries() {
   const list = [];
-  for (const s of sessions) {
+  const waiting = sessions.filter(needsYou);
+  for (const s of waiting) {
     if (!inboxSessionWaits(s)) continue;
     const held = inboxSessions.get(s.id);
     if (!held) continue;
@@ -359,35 +380,46 @@ function inboxEntries() {
         harness: held.harness || agentHarnessForSession(s.id), items: held.items, leftOut: held.leftOut || null });
     }
   }
-  for (const run of inboxDispatchRuns()) {
-    list.push({ dispatch: run, created_at: run.created_at || run.seen_at || '' });
-  }
-  for (const s of sessions) {
+  for (const s of waiting) {
     for (const offer of inboxSessionOffers(s)) {
       if (inboxOfferSettled.has(inboxOfferKey(s.id, offer.url))) continue;
       list.push({ session: s, offer, created_at: offer.since || '' });
     }
+    if (mergeAsked(s)) list.push({ session: s, ask: s.merge_ask, created_at: s.merge_ask.since || '' });
+    if (hasNeed(s, 'release')) {
+      for (const release of releaseRowsOf(s.id)) {
+        if (!release.waits_on_you || (isTerminal(s) && !release.holds_lane)) continue;
+        list.push({ session: s, release, created_at: release.waits_on_you.since || '' });
+      }
+    }
   }
-  for (const s of sessions) if (mergeAsked(s)) list.push({ session: s, ask: s.merge_ask, created_at: s.merge_ask.since || '' });
-  for (const job of inboxJobs) list.push({ job, created_at: job.since || '' });
-  for (const merges of inboxMergeAlerts) list.push({ merges, created_at: merges.since || '' });
-  for (const aws of inboxAwsWaits) list.push({ aws, created_at: aws.since || '' });
-  list.push(...inboxReleaseEntries());
+  // One card for what the ones above don't cover. A session that needs you
+  // always has a card, so the count never says more than the board shows.
+  const covered = new Map();
+  for (const e of list) covered.set(e.session.id, (covered.get(e.session.id) || new Set()).add(inboxEntryCovers(e)));
+  for (const s of waiting) {
+    const has = covered.get(s.id) || new Set();
+    const needs = sessionNeeds(s).filter((n) => !has.has(REQUEST_NEEDS.has(n.kind) ? 'request' : n.kind));
+    if (needs.length) list.push({ session: s, needs, created_at: needs.map((n) => n.since).filter(Boolean).sort()[0] || '' });
+  }
+  list.push(...inboxLooseEntries());
   return list.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))
     || inboxEntryKey(a).localeCompare(inboxEntryKey(b)));
 }
 
-// The releases that wait on the operator, and the records that can't be read. A
-// session that is over waits on nobody, unless other releases wait for its own,
-// and an AWS sign-in's card names its own.
-function inboxReleaseEntries() {
+// The kind of need a session's card answers.
+function inboxEntryCovers(entry) {
+  return entry.offer ? 'second_pr' : entry.ask ? 'merge_ask' : entry.release ? 'release' : 'request';
+}
+
+// The entries that are no session.
+function inboxLooseEntries() {
   const list = [];
-  for (const release of releaseRows) {
-    if (release.unreadable) { list.push({ release, created_at: '' }); continue; }
-    const s = release.waits_on_you && inboxListedSession(releaseHome(release));
-    if (!s || (releaseIsOver(s) && !release.holds_lane) || releaseAwsWaits(s.id).length) continue;
-    list.push({ release, session: s, created_at: release.waits_on_you.since || '' });
-  }
+  for (const run of inboxDispatchRuns()) list.push({ dispatch: run, created_at: run.created_at || run.seen_at || '' });
+  for (const job of inboxJobs) list.push({ job, created_at: job.since || '' });
+  for (const merges of inboxMergeAlerts) list.push({ merges, created_at: merges.since || '' });
+  for (const aws of inboxAwsWaits) list.push({ aws, created_at: aws.since || '' });
+  for (const release of releaseRows) if (release.unreadable) list.push({ release, created_at: '' });
   return list;
 }
 
@@ -401,10 +433,13 @@ function inboxEntryKey(entry) {
   if (entry.dispatch) return 'd:' + entry.dispatch.run_id;
   if (entry.offer) return inboxOfferKey(entry.session.id, entry.offer.url);
   if (entry.ask) return 'a:' + entry.session.id;
+  if (entry.needs) return 'n:' + entry.session.id;
   return entry.request ? 'r:' + entry.request.request_id : 's:' + entry.session.id;
 }
 
-function inboxCount() { return inboxEntries().length; }
+// How many sessions need you, plus the entries that are no session. A session
+// with two cards counts once.
+function inboxCount() { return sessions.filter(needsYou).length + inboxLooseEntries().length; }
 
 function inboxRequest(sessionId, requestId) {
   const held = inboxSessions.get(sessionId);
@@ -419,41 +454,12 @@ function inboxChanged() {
   renderReleaseCard();
 }
 
-// The entries that are no question or approval of an agent's.
-function inboxHasItems() {
-  return inboxJobs.length > 0 || inboxMergeAlerts.length > 0 || inboxAwsWaits.length > 0
-    || inboxReleaseEntries().length > 0;
-}
-
 // ---------------------------------------------------------------------------
 // The count: the sidebar pill and the phone's ☰
 // ---------------------------------------------------------------------------
 
 function inboxCountText(n) {
-  const items = inboxHasItems() || sessions.some(mergeAsked);
-  if (items) return n + (n === 1 ? ' item waits' : ' items wait') + ' in the Inbox';
-  return n + (n === 1 ? ' question or approval waits' : ' questions and approvals wait') + ' in the Inbox';
-}
-
-// Whether the sidebar offers the Inbox. It lists SDK sessions only, so it
-// shows where the SDK runtime is: while its flag is on, or while a session
-// still runs on the SDK (one the flag left there when it was turned off), as
-// the header's runtime switch does (runtimeSwitchOffered). With the flag off
-// and every session in a terminal, an Inbox that says nothing waits would be
-// wrong about every terminal session sitting at a question.
-function inboxOffered() {
-  if (typeof uiConfig !== 'undefined' && !!uiConfig && uiConfig.sdkRuntimeEnabled === true) return true;
-  // A dispatch run waiting for approval needs no SDK session (crow#1824),
-  // and neither does a second-PR offer (crow#1833).
-  if (inboxDispatchRuns().length) return true;
-  if (sessions.some((s) => inboxSessionOffers(s).length)) return true;
-  // Nor does an approved PR that waits for Ship or Hold (crow#1977).
-  if (sessions.some(mergeAsked)) return true;
-  // Nor does a job that keeps failing (crow#1980), a merge alert (crow#1982),
-  // an AWS sign-in a session waits on (crow#2014), or a release (crow#2017).
-  if (inboxHasItems()) return true;
-  return sessions.some((s) => s.agent_runtime === 'sdk'
-    && s.status !== 'completed' && s.status !== 'archived');
+  return n + (n === 1 ? ' thing waits' : ' things wait') + ' on you';
 }
 
 function inboxPill() {
@@ -525,15 +531,9 @@ function inboxChild(parent, cls) {
   return null;
 }
 
-// The empty board's note. With the SDK off (the board reached at #/inbox, its
-// pill hidden), it says why it is empty rather than that nothing waits.
-function inboxEmptyText() {
-  return inboxOffered()
-    ? 'Nothing waits on you. When an SDK session asks a question or needs an approval, it shows here.'
-    : 'The Inbox lists questions and approvals from SDK sessions, and no session runs on the Agent SDK: '
-      + 'a terminal session asks in its own terminal. To run sessions on the SDK, turn on '
-      + '“Run sessions on the Agent SDK” in Settings → Experimental.';
-}
+// The empty board's note.
+const INBOX_EMPTY_TEXT = 'Nothing waits on you. A question, an approval, a failed or stopped agent, a blocked merge '
+  + 'and an approved PR set to Ask me show here, and under Needs you in the sidebar.';
 
 // Kept across renders so a half-typed answer survives a poll: each card is
 // rebuilt only when what it draws changed, and moved when the order did.
@@ -548,14 +548,15 @@ function renderInboxBoard(root) {
   const entries = inboxEntries();
   const loading = [...inboxSessions.values()].some((h) => h.loading);
 
-  const headSig = JSON.stringify([entries.length, loading]);
+  const count = inboxCount();
+  const headSig = JSON.stringify([count, loading]);
   if (board.__headSig !== headSig) {
     board.__headSig = headSig;
     const head = el('div', 'board-head');
     const title = el('div', 'board-title', 'Inbox');
     if (loading) title.appendChild(el('span', 'action-spinner'));
     head.appendChild(title);
-    if (entries.length) head.appendChild(el('span', 'done-chip inbox-total', entries.length + ' waiting'));
+    if (count) head.appendChild(el('span', 'done-chip inbox-total', count + ' waiting'));
     const refresh = el('button', 'action-btn', 'Refresh');
     refresh.onclick = () => refreshInbox();
     head.appendChild(refresh);
@@ -566,16 +567,14 @@ function renderInboxBoard(root) {
   let list = inboxChild(board, 'inbox-list');
   if (!list) {
     board.appendChild(el('div', 'inbox-intro',
-      'Every open question and approval from this machine\u2019s SDK sessions, every approved PR set to Ask me, every AWS sign-in a session waits on, every release that waits on you, every job that keeps failing, and every repo whose merges cost more than usual, oldest first.'));
+      'Everything that waits on you, oldest first: every session under Needs you, every AWS sign-in a session waits on, every release record that can\u2019t be read, every job that keeps failing, and every repo whose merges cost more than usual.'));
     list = el('div', 'inbox-list');
     list.setAttribute('role', 'list');
     board.appendChild(list);
   }
   const empty = inboxChild(board, 'inbox-empty');
   if (!entries.length) {
-    const text = inboxEmptyText();
-    if (!empty) board.appendChild(el('div', 'board-empty inbox-empty', text));
-    else if (empty.textContent !== text) empty.textContent = text;
+    if (!empty) board.appendChild(el('div', 'board-empty inbox-empty', INBOX_EMPTY_TEXT));
   } else if (empty) {
     empty.remove();
   }
@@ -628,6 +627,10 @@ function inboxCardSig(entry) {
   if (entry.merges) return JSON.stringify(['merges', entry.merges]);
   if (entry.job) return JSON.stringify(['job', entry.job, inboxJobSession(entry.job) != null]);
   if (entry.ask) return JSON.stringify(['ask', entry.session.id, entry.session.name, entry.session.ticket_title || null, entry.ask]);
+  if (entry.needs) {
+    return JSON.stringify(['needs', entry.session.id, entry.session.name, entry.session.ticket_title || null,
+      entry.session.ticket_badge || null, entry.needs]);
+  }
   if (entry.offer) {
     const key = inboxEntryKey(entry);
     return JSON.stringify(['offer', entry.session.id, entry.session.name, entry.offer,
@@ -680,6 +683,7 @@ function inboxCard(entry) {
   if (entry.dispatch) return inboxDispatchCard(entry.dispatch);
   if (entry.offer) return inboxOfferCard(entry.session, entry.offer);
   if (entry.ask) return inboxAskCard(entry.session, entry.ask);
+  if (entry.needs) return inboxNeedsCard(entry);
   const s = entry.session;
   const req = entry.request;
   const card = el('article', 'inbox-card');
@@ -1135,6 +1139,73 @@ function inboxAskCard(s, ask) {
   }
   card.appendChild(actions);
   return card;
+}
+
+// What a card with no answer of its own is about.
+const INBOX_NEED_TITLE = {
+  question: 'Question', approval: 'Approval', plan: 'Plan', attention: 'Agent',
+  run_failed: 'Failed run', agent_exited: 'Agent exited', review_failed: 'Review failed',
+  merge_ask: 'Approved PR', merge_blocked: 'Merge blocked', rebase_stuck: 'Rebase stuck',
+  review_stopped: 'Review', second_pr: 'Second PR', release: 'Release',
+};
+
+// A session that needs you for something the Inbox can't answer: what crowd
+// says about it, a line for each, and the way to it.
+function inboxNeedsCard({ session: s, needs, created_at }) {
+  const card = el('article', 'inbox-card inbox-card-needs');
+  card.setAttribute('role', 'listitem');
+  card.dataset.sessionId = s.id;
+  card.dataset.need = needs[0].kind;
+  const head = el('div', 'inbox-card-head');
+  head.appendChild(el('span', 'inbox-kind', INBOX_NEED_TITLE[needs[0].kind] || 'Needs you'));
+  const name = el('button', 'inbox-session', s.name);
+  name.type = 'button';
+  name.title = 'Open ' + s.name;
+  name.onclick = (e) => { e.preventDefault(); openInboxSession(s.id); };
+  head.appendChild(name);
+  head.appendChild(inboxWaitedNode(created_at || null));
+  card.appendChild(head);
+  if (s.ticket_title) {
+    const ticket = el('div', 'inbox-ticket');
+    if (s.ticket_badge) ticket.appendChild(el('span', 'inbox-ticket-badge', s.ticket_badge));
+    ticket.appendChild(el('span', 'inbox-ticket-title', s.ticket_title));
+    card.appendChild(ticket);
+  }
+  const body = el('div', 'inbox-body');
+  for (const need of needs) body.appendChild(el('div', 'inbox-need-text', need.message || INBOX_NEED_TITLE[need.kind] || ''));
+  body.appendChild(inboxOpenActions(s.id));
+  card.appendChild(body);
+  return card;
+}
+
+// What the sidebar's Needs you section shows for an entry that is no session:
+// a small row that opens the Inbox.
+function inboxLooseView(entry) {
+  if (entry.dispatch) {
+    const run = entry.dispatch;
+    return { kind: 'Dispatch', text: (DISPATCH_MODE_TEXT[run.mode] || run.mode || 'Session') + (run.requested_by ? ', asked by ' + run.requested_by : '') };
+  }
+  if (entry.aws) return { kind: 'AWS sign-in', text: entry.aws.profile };
+  if (entry.release) return { kind: 'Release', text: releaseName(entry.release) + ' can\u2019t be read' };
+  if (entry.job) return { kind: 'Job failed', text: entry.job.name || '(unnamed)' };
+  return { kind: 'Pipeline', text: entry.merges.repo };
+}
+
+function inboxLooseSignature(entry) {
+  const view = inboxLooseView(entry);
+  return JSON.stringify([view.kind, view.text]);
+}
+
+function inboxLooseRow(entry) {
+  const view = inboxLooseView(entry);
+  const row = el('button', 'needs-item');
+  row.type = 'button';
+  row.dataset.entry = inboxEntryKey(entry);
+  row.title = 'Open the Inbox';
+  row.appendChild(el('span', 'needs-item-kind', view.kind));
+  row.appendChild(el('span', 'needs-item-text', view.text));
+  row.onclick = () => selectBoard('inbox');
+  return row;
 }
 
 // A scheduled job that failed at least twice in a row. It has nothing to

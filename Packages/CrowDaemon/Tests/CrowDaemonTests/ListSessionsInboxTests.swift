@@ -68,6 +68,28 @@ import CrowPersistence
         #expect(listed[job.id.uuidString]?["inbox_at"] == .string("2026-12-11T14:40:00.000Z"))
     }
 
+    /// crow#1987: every row says what it needs the operator for, and which of
+    /// the four sections that puts it in.
+    @Test @MainActor func everyRowCarriesNeedsYouAndState() async throws {
+        let appState = AppState()
+        let asking = Session(name: "asking")
+        let idle = Session(name: "idle")
+        var later = Session(name: "later")
+        later.snoozedUntil = SessionSnooze.indefiniteUntil
+        let done = Session(name: "done", status: .completed)
+        appState.sessions = [asking, idle, later, done]
+        appState.hookState(for: asking.id).pendingNotification = HookNotification(
+            message: "Which one?", notificationType: "question")
+        let listed = rows(try await listSessions(router(appState, devRoot: try tempDevRoot())))
+        for (session, state) in [(asking, "needs_you"), (idle, "working"), (later, "later"), (done, "done")] {
+            #expect(listed[session.id.uuidString]?["state"] == .string(state), "\(session.name)")
+        }
+        let need = listed[asking.id.uuidString]?["needs_you"]?.arrayValue?.first?.objectValue
+        #expect(need?["kind"] == .string("question"))
+        #expect(need?["message"]?.stringValue?.isEmpty == false && need?["since"]?.stringValue != nil)
+        #expect(listed[idle.id.uuidString]?["needs_you"] == .array([]))
+    }
+
     @Test @MainActor func flagsSayWhetherAGlobalTrialIsOn() async throws {
         let devRoot = try tempDevRoot()
         let appState = AppState()

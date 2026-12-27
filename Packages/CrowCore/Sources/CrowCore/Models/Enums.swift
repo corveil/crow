@@ -23,6 +23,8 @@ public enum SessionKind: String, Codable, Sendable, CaseIterable {
 /// becoming a value `list_sessions --status` rejects.
 public enum SessionStatus: String, Codable, Sendable, CaseIterable {
     case active
+    /// An older Crow's word for a session set aside. Still accepted, never
+    /// stored: it means snoozed with no end time (crow#1987).
     case paused
     case inReview
     case completed

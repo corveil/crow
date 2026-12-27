@@ -470,14 +470,7 @@ func makeEngineHookHandlers(
                     case .set(let activity):
                         state.lastToolActivity = activity
                     }
-                    switch transition.lastTopLevelStopAt {
-                    case .leave:
-                        break
-                    case .clear:
-                        state.lastTopLevelStopAt = nil
-                    case .set(let date):
-                        state.lastTopLevelStopAt = date
-                    }
+                    state.applyTurnEnd(transition)
                 }
 
                 // Trigger notification/sound for this event

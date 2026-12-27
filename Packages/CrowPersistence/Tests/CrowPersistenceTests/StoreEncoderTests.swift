@@ -350,14 +350,14 @@ private enum Fixture {
             sessionID: sessionID, repoName: "app", repoPath: "/app", worktreePath: "/app-9", branch: "feature/x")],
         links: [SessionLink(sessionID: sessionID, label: "PR #9", url: prURL, linkType: .pr)],
         terminals: [SessionTerminal(sessionID: sessionID, name: "Agent", cwd: "/app-9", isManaged: true)],
-        hookStates: [sessionKey: PersistedHookState(activityState: .waiting, lastTopLevelStopAt: date)],
+        hookStates: [sessionKey: PersistedHookState(activityState: .waiting, lastTopLevelStopAt: date, lastTurnFailed: true)],
         analyticsSnapshots: [sessionKey: snapshot],
         prAttributions: [prURL: attribution],
         managerUsageWeekly: ["2027-01-11|\(sessionKey)": usage],
         attentionSnapshots: [sessionKey: attentionSnapshot],
         todos: [TodoItem(text: "idea", createdAt: date, updatedAt: date)],
         reviewRounds: [prURL: ReviewRoundLedger(started: 2, updatedAt: date)],
-        prRoundHistory: [prURL: rounds], mergeSettingsMigratedAt: date)
+        prRoundHistory: [prURL: rounds], mergeSettingsMigratedAt: date, terminalVisitsSince: date)
 
     /// The fields of `store` that are nil or empty, and every such value
     /// anywhere inside the history.

@@ -2,6 +2,7 @@ const fs = require('fs');
 const vm = require('vm');
 const { JSDOM } = require('jsdom');
 const { loadClientSource } = require('./load-client');
+const { withNeeds, withNeedsAll } = require('./needs-fixture');
 
 // Sidebar session-row regression tests (CROW-773) — PR-pill status glyphs,
 // the merge setting's word (crow#1977), and ticket-label pills. Same loader shape as
@@ -19,7 +20,7 @@ const epilogue = `
   renderSidebar(){ return renderSidebar(); },
   rowSig(s){ return sessionRowSignature(s); },
   sidebarSignature(){ return sidebarSignature(); },
-  set sessions(v){ sessions = v; sessionsLoaded = true; },
+  setSessions(v){ sessions = v; sessionsLoaded = true; },
   get sessionsRaw(){ return sessions; },
   refreshSessions(){ return refreshSessions(); },
   // Swap module-scope functions (rpc, persistSidebarCache) for the length of a test.
@@ -71,6 +72,12 @@ try { vm.runInContext(appjs, ctx, { filename: 'app.js' }); }
 catch (e) { console.log('[load warn]', e.message); }
 const T = ctx.__t;
 if (!T) { console.log('FATAL: epilogue did not run (app.js threw before it)'); process.exit(2); }
+// Rows as crowd sends them: with what each needs you for.
+Object.defineProperty(T, 'sessions', { set(v) { T.setSessions(withNeedsAll(v)); } });
+for (const name of ['sessionRow', 'activityIndicator', 'sdkStatusPill', 'terminalStatusPill', 'rowSig', 'renderHeader']) {
+  const real = T[name];
+  T[name] = (s, ...rest) => real(withNeeds(s), ...rest);
+}
 
 let pass = 0, fail = 0;
 const check = (name, cond) => { if (cond) { pass++; console.log('  ✓ ' + name); } else { fail++; console.log('  ✗ ' + name); } };
@@ -764,8 +771,8 @@ console.log('\nPR rounds badge (crow#1911):');
   check('a terminal row ignores SDK-shaped fields',
     !T.sessionRow({ ...term, pending_request: { kind: 'command' }, running_subagents: 2, unseen_completion: true })
       .querySelector('.sdk-pill, .subagent-badge'));
-  check('an SDK session in review keeps the status dot, no pill',
-    !T.sessionRow({ ...SDK, ...STATES[5][3], status: 'inReview' }).querySelector('.sdk-pill'));
+  check('an SDK session in review draws its pill as any open one does',
+    pills(T.sessionRow({ ...SDK, ...STATES[5][3], status: 'inReview' }))[0].textContent === 'Unread');
 
   console.log('\nCSS');
   const sheet = new JSDOM(`<style>${fs.readFileSync(require.resolve('../Sources/CrowDaemon/Resources/web/app.css'), 'utf8')}</style>`)
@@ -825,8 +832,9 @@ console.log('\nPR rounds badge (crow#1911):');
   check('terminal Working with no prompt time reads plain Working',
     pills(sdkRow({ ...TERM, activity: 'working', last_prompt_at: null }))[0].textContent === 'Working');
   const termDone = sdkRow({ ...TERM, activity: 'done' });
-  check('terminal Done keeps its old badge, no pill',
-    !pills(termDone).length && termDone.querySelector('.activity-badge').textContent === 'Done');
+  // Done is a section now (crow#1987): a run that ended is Finished.
+  check('a terminal run that ended reads Finished in its old badge, no pill',
+    !pills(termDone).length && termDone.querySelector('.activity-badge').textContent === 'Finished');
   const termExited = sdkRow({ ...TERM, activity: 'working', agent_state: 'exited', attention: 'question' });
   check('an exited terminal agent keeps its Agent exited badge, no pill',
     !pills(termExited).length && !!termExited.querySelector('.agent-exited-badge'));
@@ -834,8 +842,8 @@ console.log('\nPR rounds badge (crow#1911):');
     !pills(sdkRow({ ...TERM, activity: 'working', usage_limit: LIMIT })).length);
   check('a terminal Manager keeps its dot alone',
     !pills(sdkRow({ ...TERM, kind: 'manager', activity: 'working' })).length);
-  check('a terminal session in review draws no pill',
-    !pills(sdkRow({ ...TERM, status: 'inReview', attention: 'question' })).length);
+  check('a terminal session in review draws its pill as any open one does',
+    pills(sdkRow({ ...TERM, status: 'inReview', attention: 'question' }))[0].textContent === 'Needs you');
 }
 
 
@@ -888,7 +896,7 @@ console.log('\nPR rounds badge (crow#1911):');
     && unread.style.color === 'var(--accent)' && !unread.querySelector('.ico, .pr-ico'));
   const paused = chipsOf(T.sessionRow({ ...PARENT, children: [{ ...NO_PR, status: 'paused', pill: null }] }))[0];
   check('a child with no PR and no pill says its status', paused.textContent === 'No PR yet'
-    && /Paused$/.test(paused.title));
+    && /Later$/.test(paused.title));
   const nested = chipsOf(T.sessionRow({ ...PARENT, children: [{ ...NO_PR, pill: 'waiting_children' }] }))[0];
   check('a child waiting on children of its own says so', nested.textContent === 'Waiting on children'
     && nested.style.color === 'var(--text-secondary)' && /No PR yet · Waiting on children$/.test(nested.title));
@@ -971,14 +979,15 @@ console.log('\nPR rounds badge (crow#1911):');
     /\nchild-no-pr: Run finished$/.test(pillOf({ children: [{ ...NO_PR, pill: 'completed' }] }).title));
 
   // crowd holds an In review or Paused parent the same way, so it says so too.
-  for (const [status, color] of [['inReview', 'var(--accent)'], ['paused', 'var(--yellow)']]) {
+  for (const status of ['inReview', 'paused']) {
     const held = T.sessionRow({ ...SDK_PARENT, status });
     const pill = held.querySelector('.sdk-pill');
     check(status + ': an SDK parent with live children reads Waiting on N', !!pill && pill.textContent === 'Waiting on 2'
       && /still going/.test(pill.title));
-    check(status + ': its dot keeps the status color', held.querySelector('.row-trail .dot').style.background === color);
-    check(status + ': with its own run going, no pill', !T.sessionRow({ ...SDK_PARENT, status, activity: 'working',
-      agent_state: 'working' }).querySelector('.sdk-pill'));
+    check(status + ': its dot goes with the pill, as on any open row',
+      held.querySelector('.row-trail .dot').style.background === pill.style.color);
+    check(status + ': its own run going wins', T.sessionRow({ ...SDK_PARENT, status, activity: 'working',
+      agent_state: 'working' }).querySelector('.sdk-pill').textContent === 'Working');
     check(status + ': with no live child, no pill', !T.sessionRow({ ...SDK_PARENT, status, children: [MERGED] })
       .querySelector('.sdk-pill'));
     check(status + ': a terminal parent draws none', !T.sessionRow({ ...PARENT, status }).querySelector('.sdk-pill'));

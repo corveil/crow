@@ -34,7 +34,7 @@ This skill answers one question about old work: **is this still worth it?** What
 
 - **In the session itself.** The operator asks to catch up, or to be caught up. With no argument, the target is this session, `$CROW_SESSION_ID`.
 - **From a Manager, on one session:** `--session <uuid>`. The operator asks a Manager to catch up on a named session.
-- **From a Manager, on every stale session:** `--stale [days]` (default 3) lists each active or paused work session idle that long, with a proposed verdict. It changes nothing.
+- **From a Manager, on every stale session:** `--stale [days]` (default 3) lists each active work session, snoozed ones included, idle that long, with a proposed verdict. It changes nothing.
 - **From Crow's auto-rebase, with a PR's URL.** The PR's branch has gone longer than `autoRespond.modernizeAfterDays` (default 7) without its base's newer commits, so Crow didn't update it. It asks once per PR (**What Crow does after PR mode**).
 - **On a PR someone asks about:** to modernize, rebase or update an old one.
 
@@ -168,7 +168,7 @@ Every comment ends with a blank line and the line that `crow attribution --kind 
 - **Yes:** run the actions in order. Stop at the first one that fails and report it with its error. Don't snooze after a failure: a session that isn't snoozed stays in front of the operator, which is what a half-done DROP needs.
 - **No:** change nothing, and end with `DROP declined: nothing changed.`
 
-**The snooze** moves the session to the sidebar's Snoozed section and deletes nothing. It comes back when the operator sends it a message, or when it asks for an approval, asks a question or fails a run. Crow refuses it while an approval is open in the session, and once the session is completed or archived. Crow completes a session by itself once its ticket is closed and its PR, if it has one, is merged or closed. With no ticket, it completes once its PR merges or closes. So after actions 1 and 2 the session may already be completed. That is done, not a failure: say so and skip the snooze. Report any other refusal as a blocker, with Crow's message. In the session itself (no `--session`), the snooze is your last tool call.
+**The snooze** moves the session to Later in the sidebar and deletes nothing. It comes back when the operator sends it a message, or when it needs them: it asks something, fails a run, or its agent stops. Crow refuses it while an approval is open in the session, and once the session is completed or archived. Crow completes a session by itself once its ticket is closed and its PR, if it has one, is merged or closed. With no ticket, it completes once its PR merges or closes. So after actions 1 and 2 the session may already be completed. That is done, not a failure: say so and skip the snooze. Report any other refusal as a blocker, with Crow's message. In the session itself (no `--session`), the snooze is your last tool call.
 
 End with a short receipt: what was closed, what was commented on, and whether the session was snoozed, each with its link.
 
@@ -185,11 +185,11 @@ When the branch is behind `<base>`, **Where it's at** says by how many commits. 
 
 ## 6. `--stale [days]`: every stale session, read-only
 
-Run it from a Manager. `days` defaults to 3. List the work sessions that are active or paused and whose last model call is at least that old:
+Run it from a Manager. `days` defaults to 3. List the active work sessions (a snoozed one is active too) whose last model call is at least that old:
 
 ```
 crow list-sessions | jq -r --argjson days 3 '.sessions[]
-  | select(.kind == "work" and (.status == "active" or .status == "paused"))
+  | select(.kind == "work" and .status == "active")
   | select(.context.last_request_at != null)
   | select(now - (.context.last_request_at | sub("\\.[0-9]+"; "") | fromdateiso8601) >= $days * 86400)
   | [.id, .name, .context.last_request_at, ([.links[]? | select(.type == "pr") | .url] | first) // "", .ticket_url // "", .snoozed_until // ""]

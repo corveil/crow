@@ -1,6 +1,7 @@
 const { JSDOM } = require('jsdom');
 const vm = require('vm');
 const { loadClientSource } = require('./load-client');
+const { withNeeds } = require('./needs-fixture');
 
 // crow#1977: who merges a session's PR, one word: Ship, Ask me or Hold
 // (merge-setting.js). Runs the real client scripts under jsdom against a
@@ -69,11 +70,11 @@ const ID = 'EEEEEEEE-EEEE-EEEE-EEEE-EEEEEEEEEEEE';
 const PR = { type: 'pr', label: 'PR #7', url: 'https://github.com/o/r/pull/7' };
 
 function work(extra) {
-  return Object.assign({
+  return withNeeds(Object.assign({
     id: ID, name: 'modey', status: 'active', kind: 'work',
     agent_kind: 'claude-code', agent_runtime: 'terminal', worktree_path: '/wt',
     links: [PR],
-  }, extra || {});
+  }, extra || {}));
 }
 const labels = (row) => T.menuItems(row).filter((i) => !i.sep).map((i) => i.label);
 const word = (node) => { const b = node.querySelector('.merge-setting'); return b && b.textContent; };

@@ -601,6 +601,23 @@ public struct ReleaseRPC: Sendable {
         }
     }
 
+    /// The releases that wait on the operator, from the rows of
+    /// ``sessionsJSON()``, newest first. `SessionNeeds` says whose need each is.
+    public static func waits(in rows: JSONValue) -> [ReleaseWait] {
+        (rows.arrayValue ?? []).compactMap(\.objectValue).compactMap { row in
+            guard let wait = row["waits_on_you"]?.objectValue, let text = wait["text"]?.stringValue else { return nil }
+            let name = [row["repo"], row["version"]].compactMap { $0?.stringValue }.joined(separator: " ")
+            let since = wait["since"]?.stringValue
+            return ReleaseWait(
+                session: row["session_id"]?.stringValue.flatMap(UUID.init(uuidString:)),
+                need: SessionNeed(
+                    .release, message: "\(name): \(text)",
+                    since: since.flatMap { SharedISO8601.plain.date(from: $0) },
+                    ids: ["\(name) \(since ?? ""): \(text)"]),
+                holdsLane: row["holds_lane"]?.boolValue == true)
+        }
+    }
+
     // MARK: Recipes
 
     /// `release-recipe-set`: save a recipe as a draft.

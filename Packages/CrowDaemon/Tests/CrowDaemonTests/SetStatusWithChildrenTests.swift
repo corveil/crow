@@ -42,7 +42,7 @@ struct SetStatusWithChildrenTests {
         let parent = Session(name: "parent")
         let live = [
             Session(name: "api-retry-backoff", parentSessionID: parent.id, notifyParent: true),
-            Session(name: "infra-terraform", status: .paused, parentSessionID: parent.id, notifyParent: false),
+            Session(name: "infra-terraform", status: .inReview, parentSessionID: parent.id, notifyParent: false),
         ]
         let done = Session(name: "done", status: .completed, parentSessionID: parent.id, notifyParent: true)
         let stranger = Session(name: "stranger")
@@ -112,7 +112,7 @@ struct SetStatusWithChildrenTests {
         #expect(resp.error == nil)
         #expect(status(f, f.live[0]) == .archived)
         #expect(status(f, f.parent) == .active)
-        #expect(status(f, f.live[1]) == .paused, "nor its sibling")
+        #expect(status(f, f.live[1]) == .inReview, "nor its sibling")
         #expect(resp.result?["children"] == nil, "it has no children of its own")
     }
 

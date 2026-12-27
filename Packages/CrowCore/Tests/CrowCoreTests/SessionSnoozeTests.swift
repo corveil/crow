@@ -40,6 +40,19 @@ struct SessionSnoozeTests {
         #expect(!old.isSnoozed)
     }
 
+    @Test func onlyAnOpenSessionTheOperatorSnoozedWithNoEndTimeIsHeld() throws {
+        var s = snoozed(until: SessionSnooze.indefiniteUntil)
+        #expect(s.isHeld)
+        #expect(try JSONDecoder().decode(Session.self, from: JSONEncoder().encode(s)).isHeld, "over a restart")
+        s.snoozedForIdle = true
+        #expect(!s.isHeld, "Crow set it aside, for being idle")
+        s.snoozedForIdle = false
+        s.status = .completed
+        #expect(!s.isHeld)
+        #expect(!snoozed(until: after).isHeld, "until a time")
+        #expect(!Session(name: "open").isHeld)
+    }
+
     @Test func wrongTypesAndUnknownWordsDecodeTolerantly() throws {
         let wrong = #"""
             {"id":"6B1C1F6E-1C2B-4E54-9C61-0D7A0E4F1A11","name":"old","status":"active","createdAt":0,"updatedAt":0,
@@ -250,5 +263,37 @@ struct SessionSnoozeTests {
         }
         #expect(SnoozeWakeReason.failedRun.rawValue == "failed_run")
         #expect(SnoozeWakeReason.operatorMessage.rawValue == "operator_message")
+    }
+
+    // MARK: - What was already there
+
+    @Test("What a snooze remembers survives the store, as readable words")
+    func knownNeedsRoundTrip() throws {
+        var session = Session(name: "s")
+        session.snoozeKnownNeeds = [.release: ["acme/api 2: Tag v2"], .agentExited: []]
+        let data = try JSONEncoder().encode(session)
+        #expect(String(decoding: data, as: UTF8.self).contains(#""agent_exited":[]"#))
+        #expect(try JSONDecoder().decode(Session.self, from: data).snoozeKnownNeeds == session.snoozeKnownNeeds)
+        // A kind a later build added is dropped; another shape reads as none.
+        func decode(_ known: String) throws -> [SessionNeedKind: [String]]? {
+            var row = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            row["snoozeKnownNeeds"] = try JSONSerialization.jsonObject(with: Data(known.utf8))
+            return try JSONDecoder().decode(
+                Session.self, from: JSONSerialization.data(withJSONObject: row)).snoozeKnownNeeds
+        }
+        #expect(try decode(#"{"release": ["a"], "later": ["b"]}"#) == [.release: ["a"]])
+        #expect(try decode(#"["release"]"#) == nil)
+    }
+
+    @Test("A kind recorded before Crow could name it takes what it finds first, then wakes for another")
+    func unnamedNeed() {
+        func need(_ ids: String...) -> [SessionNeed] { [SessionNeed(.secondPR, message: "", ids: ids)] }
+        let start = SessionSnooze.newNeed(known: nil, needs: [], unsettled: [.secondPR])
+        #expect(start.known == [.secondPR: []] && start.wake == nil)
+        let found = SessionSnooze.newNeed(known: start.known, needs: need("a"))
+        #expect(found.known == [.secondPR: ["a"]] && found.wake == nil)
+        #expect(SessionSnooze.newNeed(known: found.known, needs: need("a", "b")).wake == .secondPR)
+        // Not found yet after a restart: it keeps its name.
+        #expect(SessionSnooze.newNeed(known: found.known, needs: [], unsettled: [.secondPR]).known == found.known)
     }
 }

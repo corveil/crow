@@ -303,7 +303,9 @@ public final class CIQueueController {
         ignored = newIgnored
     }
 
-    /// The PR links of live work sessions, by repo; and the links skipped.
+    /// The PR links of live work sessions, by repo; and the links skipped. A
+    /// held session (`Session.isHeld`) is left out, as a paused one was: the
+    /// queue would update its branch, run its suite and have its agent fix it.
     func trackedPRs() -> ([String: [CIQueueTracked]], [(url: String, reason: String)]) {
         Self.trackedPRs(in: appState, mergeSetting: mergeSettingProvider)
     }
@@ -316,7 +318,8 @@ public final class CIQueueController {
         var skipped: [(url: String, reason: String)] = []
         var seen = Set<String>()
         for session in appState.sessions
-        where session.kind == .work && (session.status == .active || session.status == .inReview) {
+        where session.kind == .work && !session.isHeld
+            && (session.status == .active || session.status == .inReview) {
             for link in appState.links(for: session.id) where link.linkType == .pr {
                 guard let (repo, number) = CIQueueTracked.parse(url: link.url) else {
                     skipped.append((link.url, "not a github.com pull request URL"))

@@ -99,14 +99,14 @@ console.log('Mark Scratch Done is only on a Manager with an open linked Scratch:
   T.selectedId = null;
   T.renderHeader(headerSession());
   check('plain manager has no Mark Scratch Done', !markBtn());
-  check('plain manager is Delete then Reload', labels().join('|') === 'Delete|Reload');
+  check('plain manager is Delete then Reload', labels().join('|') === 'Delete|Reload|Snooze…');
   check('plain manager Delete is red', !!deleteBtn() && deleteBtn().classList.contains('action-danger'));
 
   T.renderHeader(headerSession({
     linked_scratch: { id: SCRATCH, text: 'look at the top bar', state: 'done' },
   }));
   check('done scratch hides the button', !markBtn());
-  check('done scratch is still Delete then Reload', labels().join('|') === 'Delete|Reload');
+  check('done scratch is still Delete then Reload', labels().join('|') === 'Delete|Reload|Snooze…');
 
   T.renderHeader(headerSession({
     kind: 'work',
@@ -121,19 +121,20 @@ console.log('Mark Scratch Done is only on a Manager with an open linked Scratch:
   check('exploring manager shows the button', !!btn);
   check('tooltip names the item', !!btn && btn.title.includes('look at the top bar'));
   check('order is Mark Scratch Done, Delete, Reload',
-    labels().join('|') === 'Mark Scratch Done|Delete|Reload');
+    labels().join('|') === 'Mark Scratch Done|Delete|Reload|Snooze…');
 }
 
-console.log('\nwork and review headers keep their own Delete after Reload:');
+console.log('\nwork and review headers finish or set aside, and delete once done (crow#1987):');
 for (const kind of ['work', 'review']) {
   T.sessions = [];
   T.selectedId = null;
   T.renderHeader(headerSession({ kind, status: 'active', name: kind + ' sess' }));
-  check(kind + ' starts with Reload', labels()[0] === 'Reload');
-  check(kind + ' ends with Delete', labels()[labels().length - 1] === 'Delete');
-  check(kind + ' Delete stays danger', !!deleteBtn() && deleteBtn().classList.contains('action-danger'));
+  check(kind + ': one Finish and one Snooze, and no Delete while it is open', labels().join('|') === 'Reload|Finish|Snooze…');
   check(kind + ' has no Mark Scratch Done', !markBtn());
-  check(kind + ' Delete is not left of Reload', labels().indexOf('Delete') > labels().indexOf('Reload'));
+  T.renderHeader(headerSession({ kind, status: 'active', snoozed_until: '9999-12-31T23:59:59.000Z' }));
+  check(kind + ' set aside: Unsnooze', labels().join('|') === 'Reload|Finish|Unsnooze');
+  T.renderHeader(headerSession({ kind, status: 'completed' }));
+  check(kind + ' finished: Reopen and a red Delete', labels().join('|') === 'Reload|Reopen|Delete' && deleteBtn().classList.contains('action-danger'));
 }
 
 function flush() {
