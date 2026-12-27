@@ -247,6 +247,7 @@ public enum SettingsRPC {
             "sidebar": .object([
                 "hide_session_details": .bool(sidebar.hideSessionDetails),
                 "brandmark_color": .string(sidebar.brandmarkColor.rawValue),
+                "move_idle_to_later": .bool(sidebar.moveIdleToLater),
             ]),
             "switcher": switcherJSON(switcher),
             "chat_view": .object([

@@ -518,9 +518,13 @@ import Testing
             await f.recovery().runnerExited(session: f.id)
             #expect(f.runtime.sent.isEmpty, "\(status)")
         }
-        // Paused: resumed, but told instead of continued.
+        // Set aside with no end time, as `paused` is now: resumed, but told
+        // instead of continued.
         do {
-            let f = try Fixture(status: .paused)
+            let f = try Fixture()
+            var held = f.session
+            held.snoozedUntil = SessionSnooze.indefiniteUntil
+            f.world.put(held)
             try await f.startTurn()
             await f.recovery().recoverAll()
             #expect(f.runtime.starts.count == 1)
@@ -574,7 +578,7 @@ import Testing
         let refusals: [(Policy.ContinuationInput, Policy.ContinuationRefusal)] = [
             ({ var i = ok; i.cutShort = false; return i }(), .notCutShort),
             ({ var i = ok; i.requestOpen = true; return i }(), .requestOpen),
-            ({ var i = ok; i.sessionStatus = .paused; return i }(), .sessionNotActive),
+            ({ var i = ok; i.held = true; return i }(), .held),
             ({ var i = ok; i.sessionStatus = .completed; return i }(), .sessionNotActive),
             ({ var i = ok; i.sessionStatus = .archived; return i }(), .sessionNotActive),
             ({ var i = ok; i.flagEnabled = false; return i }(), .flagOff),

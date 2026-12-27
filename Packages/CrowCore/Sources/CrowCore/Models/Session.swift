@@ -54,6 +54,13 @@ public struct Session: Identifiable, Codable, Sendable {
     // and for terminal job runs. Decoded tolerantly: a wrong-typed value
     // reads as nil.
     public var jobPrompts: [String]?
+    // The prompts a scheduled job's terminal run still has to send, after the
+    // first, which launches the agent (crow#1987). Each leaves the list as it is
+    // sent, so what waits survives a snooze with no end time and a crowd
+    // restart, and a run with prompts left never reads as finished. Nil once all
+    // are sent or the session is finished, and for every other session. Decoded
+    // tolerantly.
+    public var jobPromptsToSend: [String]?
     // Set by every runtime switch (crow#1624): the conversation moved between
     // the terminal and the SDK runtime, so a later terminal launch must resume
     // it by `harnessConversationID`, never with `--continue` (which skips
@@ -252,6 +259,19 @@ public struct Session: Identifiable, Codable, Sendable {
     public var snoozeWakeOn: [SnoozePRWake]
     public var lastSnoozeWakeAt: Date?
     public var lastSnoozeWakeReason: SnoozeWakeReason?
+    // crow#1987. What already needed the operator when the session was
+    // snoozed, each kind with its `SessionNeed.ids`, so only something new
+    // wakes it (`SessionSnooze.newNeed`): nil on a snooze from before Crow kept
+    // it. `snoozedForIdle` marks the snooze
+    // Crow started itself after a week idle, which also ends when the session
+    // works again. `snoozeEndedAt` is when the last snooze ended, however it
+    // did: the week counts from there too. `snoozeHoldEndedAt` is the same for
+    // a snooze that held the session (``isHeld``): a job run's time limit
+    // counts from there. All tolerant, like the rest.
+    public var snoozeKnownNeeds: [SessionNeedKind: [String]]?
+    public var snoozedForIdle: Bool = false
+    public var snoozeEndedAt: Date?
+    public var snoozeHoldEndedAt: Date?
 
     // The session whose agent created this one (crow#1820): the Manager whose
     // `/crow-workspace` made a work session, the session that ran `crow
@@ -353,6 +373,17 @@ public struct Session: Identifiable, Codable, Sendable {
     /// Whether the session is snoozed (crow#1828): hidden until
     /// ``snoozedUntil`` or a wake event.
     public var isSnoozed: Bool { snoozedUntil != nil }
+
+    /// Whether the operator set the session aside with no end time, which
+    /// `paused` used to say (crow#1987). Crow then starts no work in it by
+    /// itself: it doesn't continue a turn a runner's exit cut short, doesn't
+    /// drive its job run, and leaves its PR off the CI queue and the merge
+    /// train. A snooze until a time, and the one Crow makes after a week idle,
+    /// only move the session to Later.
+    public var isHeld: Bool {
+        guard let snoozedUntil, !snoozedForIdle, SessionSnooze.isOpen(self) else { return false }
+        return SessionSnooze.isIndefinite(snoozedUntil)
+    }
 
     /// Whether a snooze ended on its own (``lastSnoozeWakeAt``) after the
     /// operator last opened the session: the sidebar's Woke pill (crow#1828).
@@ -735,6 +766,7 @@ public struct Session: Identifiable, Codable, Sendable {
         lastVisitedAt = (try? container.decodeIfPresent(Date.self, forKey: .lastVisitedAt)) ?? nil
         attention = (try? container.decodeIfPresent(SessionAttention.self, forKey: .attention)) ?? nil
         jobPrompts = (try? container.decodeIfPresent([String].self, forKey: .jobPrompts)) ?? nil
+        jobPromptsToSend = (try? container.decodeIfPresent([String].self, forKey: .jobPromptsToSend)) ?? nil
 
         resumeByID = (try? container.decodeIfPresent(Bool.self, forKey: .resumeByID)) ?? nil ?? false
         ticketURL = try container.decodeIfPresent(String.self, forKey: .ticketURL)
@@ -782,6 +814,15 @@ public struct Session: Identifiable, Codable, Sendable {
         lastSnoozeWakeAt = (try? container.decodeIfPresent(Date.self, forKey: .lastSnoozeWakeAt)) ?? nil
         lastSnoozeWakeReason = ((try? container.decodeIfPresent(String.self, forKey: .lastSnoozeWakeReason)) ?? nil)
             .flatMap(SnoozeWakeReason.init(rawValue:))
+        snoozeKnownNeeds = ((try? container.decodeIfPresent([String: [String]].self, forKey: .snoozeKnownNeeds)) ?? nil)
+            .map { known in
+                Dictionary(uniqueKeysWithValues: known.compactMap { word, ids in
+                    SessionNeedKind(rawValue: word).map { ($0, ids) }
+                })
+            }
+        snoozedForIdle = (try? container.decodeIfPresent(Bool.self, forKey: .snoozedForIdle)) ?? nil ?? false
+        snoozeEndedAt = (try? container.decodeIfPresent(Date.self, forKey: .snoozeEndedAt)) ?? nil
+        snoozeHoldEndedAt = (try? container.decodeIfPresent(Date.self, forKey: .snoozeHoldEndedAt)) ?? nil
         // Tolerant: absent or a wrong type reads as no parent (crow#1820).
         parentSessionID = (try? container.decodeIfPresent(UUID.self, forKey: .parentSessionID)) ?? nil
         // Tolerant: absent or a wrong type reads as no key (crow#1935).

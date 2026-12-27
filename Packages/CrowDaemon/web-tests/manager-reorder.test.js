@@ -4,7 +4,7 @@ const { loadClientSource } = require('./load-client');
 
 // CROW-1294: extra Manager rows reorder among themselves. The nav pill is the
 // primary (`is_primary_manager`), and the sidebar-ordered switcher follows
-// the same Manager order. Jobs / Active stay grouped.
+// the same Manager order.
 const epilogue = `
 ;globalThis.__t = {
   setSessions(v){ sessions = v; lastSidebarSig = null; },
@@ -85,17 +85,17 @@ async function main() {
   const pill = sidebar.querySelector('.nav-pill[data-session-id]');
   check('pill is the primary, not the first Manager in the array',
     pill && pill.dataset.sessionId === 'P');
-  check('extra Managers render in array order above the groups',
-    rowNames().join(',') === 'Beta,Alpha,Job,Work');
+  check('extra Managers render in array order above the headings',
+    rowNames().join(',') === 'Beta,Alpha,Work,Job');
   const dividers = [...sidebar.querySelectorAll('.divider-label')].map((n) => n.textContent);
-  check('Jobs and Active stay grouped', dividers.join(',') === 'Jobs,Active');
+  check('a job and a work session are both under Working', dividers.join(',') === 'Working');
   check('each extra Manager has a drag grip when there are two or more',
     sidebar.querySelectorAll('.mgr-grip').length === 2);
   check('work and job rows are not draggable',
     [...sidebar.querySelectorAll('.session-row')].filter((r) => !r.dataset.extraManager)
       .every((r) => !r.querySelector('.mgr-grip')));
   check('sidebar-ordered switcher lists primary then extras then groups',
-    T.switcherSidebarOrdered(base(), INCLUDE).map((s) => s.id).join(',') === 'P,B,A,J,W');
+    T.switcherSidebarOrdered(base(), INCLUDE).map((s) => s.id).join(',') === 'P,B,A,W,J');
 
   const moved = T.reorderExtraManagers(base(), 'B', null);
   check('move to end keeps the primary and the other rows in their slots',
@@ -105,11 +105,11 @@ async function main() {
   T.setSessions(moved);
   T.renderSidebar();
   check('sidebar paints the new extra order immediately',
-    rowNames().join(',') === 'Alpha,Beta,Job,Work');
+    rowNames().join(',') === 'Alpha,Beta,Work,Job');
   check('pill is still the primary after the drop',
     window.document.querySelector('#sidebar .nav-pill[data-session-id]').dataset.sessionId === 'P');
   check('switcher follows the sidebar after the drop',
-    T.switcherSidebarOrdered(moved, INCLUDE).map((s) => s.id).join(',') === 'P,A,B,J,W');
+    T.switcherSidebarOrdered(moved, INCLUDE).map((s) => s.id).join(',') === 'P,A,B,W,J');
 
   const server = [
     mgr('A', 'Alpha-fresh', false),

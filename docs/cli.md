@@ -245,7 +245,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow skin get`](#crow-skin-get) | Show one skin with every token resolved |
 | [`crow skin list`](#crow-skin-list) | List the skins crowd serves, built in and custom, and the default |
 | [`crow skin remove`](#crow-skin-remove) | Remove a custom skin (built-ins cannot be removed) |
-| [`crow snooze-session`](#crow-snooze-session) | Hide a session until a time; it wakes early only when it needs you |
+| [`crow snooze-session`](#crow-snooze-session) | Set a session aside until a time; it wakes early only when it needs you |
 | [`crow spawn-child`](#crow-spawn-child) | Start a ticketless child session that owns one PR |
 | [`crow start-agent`](#crow-start-agent) | Start an SDK session's agent with its first prompt |
 | [`crow start-options`](#crow-start-options) | List the agents a session can start with, and their models, efforts and modes |
@@ -4078,6 +4078,8 @@ Set session status.
 crow set-status --session <session> <status> [--with-children]
 ```
 
+paused is an older name for setting a session aside: it snoozes the session with no end time, as crow snooze-session --indefinitely --wake-on review,checks,closed does. An open session keeps its status; a completed or archived one is reopened as active. active ends a snooze.
+
 Archiving a session that has live children (sessions crow spawn-child started from it, not completed or archived) leaves them running and says so in a warning. --with-children archives them too; it goes with archived only. Archiving a child never touches its parent.
 
 | Flag | Value | Required | Description |
@@ -4272,17 +4274,21 @@ Browsers using it fall back to the default. If it was the default, the default i
 
 ## `crow snooze-session`
 
-Hide a session until a time; it wakes early only when it needs you.
+Set a session aside until a time; it wakes early only when it needs you.
 
 ```
 crow snooze-session --session <session> [--until <until>] [--for <for>] [--indefinitely] [--wake-on <wake-on>]
 ```
 
-The session moves to the sidebar's folded Snoozed section, and an SDK session's runner parks as soon as nothing holds it. It keeps working: Crow's own prompts (a failing check, a change request) still reach its agent and don't end the snooze.
+The session moves to Later in the sidebar, folded by default, and an SDK session's runner parks as soon as nothing holds it. It keeps working: Crow's own prompts (a failing check, a change request) still reach its agent and don't end the snooze.
 
-crowd checks every 30 s, browsers or not, and ends the snooze at its time, or earlier on the first of these that happens after it was snoozed: an approval, a question, a failed run, a message you send it (not another session's, an MCP client's or Crow's), or a PR event named in --wake-on (review: a change request or a failing self-review; checks: a check newly failing; closed: merged or closed). A finished run never wakes it. A woken session shows a Woke pill until you open it.
+crowd checks every 30 s, browsers or not, and ends the snooze at its time, or earlier on the first of these that happens after it was snoozed: an approval, a question, a failed run, a message you send it (not another session's, an MCP client's or Crow's), its agent stopping, anything else that puts a session under Needs you (a merge or rebase Crow gave up on, an approved PR set to Ask me, a second PR, a release that waits on you), or a PR event named in --wake-on (review: a change request or a failing self-review; checks: a check newly failing; closed: merged or closed). A finished run never wakes it. A woken session shows a Woke pill until you open it.
 
 Give one of --until (ISO 8601; with no zone it is local time), --for (90m, 3h, 1h30m, 2d, 1w) or --indefinitely. It is refused while the agent waits on an approval; with a question open it is allowed, and the question stays open. The primary Manager and a completed or archived session can't be snoozed.
+
+With --indefinitely Crow also starts no work in the session by itself: it doesn't continue a turn a runner's exit cut short, a job run's remaining prompts wait until the snooze ends, and its PR isn't on the CI queue or the merge train.
+
+Crow snoozes a session by itself, with no end time, once it has been idle for 7 days (snoozed_for_idle: true). Such a snooze also ends when the agent works again. Turn it off with crow ui set --move-idle-to-later false.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -4981,7 +4987,7 @@ crow ui get
 Change UI display preferences.
 
 ```
-crow ui set [--hide-session-details <hide-session-details>] [--brandmark-color <brandmark-color>] [--switcher-enabled <switcher-enabled>] [--switcher-binding <switcher-binding>] [--switcher-capture-in-terminal <switcher-capture-in-terminal>] [--switcher-order <switcher-order>] [--switcher-preview <switcher-preview>] [--switcher-include <switcher-include> ...] [--chat-view <chat-view>] [--debug-mode <debug-mode>]
+crow ui set [--hide-session-details <hide-session-details>] [--brandmark-color <brandmark-color>] [--move-idle-to-later <move-idle-to-later>] [--switcher-enabled <switcher-enabled>] [--switcher-binding <switcher-binding>] [--switcher-capture-in-terminal <switcher-capture-in-terminal>] [--switcher-order <switcher-order>] [--switcher-preview <switcher-preview>] [--switcher-include <switcher-include> ...] [--chat-view <chat-view>] [--debug-mode <debug-mode>]
 ```
 
 Only the flags you pass change; at least one is required. Connected browsers pick the change up within a couple of seconds — no reload.
@@ -4994,6 +5000,7 @@ Only the flags you pass change; at least one is required. Connected browsers pic
 | --- | --- | --- | --- |
 | `--hide-session-details` | `<hide-session-details>` | no | Hide ticket title and repo/branch lines in sidebar rows (true or false) |
 | `--brandmark-color` | `<brandmark-color>` | no | Color of the particle crow brandmark: gold (default) or pink |
+| `--move-idle-to-later` | `<move-idle-to-later>` | no | Move a session to Later by itself after 7 days idle (true or false; default true) |
 | `--switcher-enabled` | `<switcher-enabled>` | no | Enable the session switcher overlay (true or false) |
 | `--switcher-binding` | `<switcher-binding>` | no | Session switcher key chord (default: cmd+/; shift+tab is reserved by agents) |
 | `--switcher-capture-in-terminal` | `<switcher-capture-in-terminal>` | no | Capture the switcher binding inside focused terminals (true or false) |
@@ -5013,7 +5020,7 @@ End a session's snooze now.
 crow unsnooze-session --session <session>
 ```
 
-The session goes back to its own sidebar section. This is your choice, not a wake, so it shows no Woke pill and last_snooze_wake_at stays as it was. A session that isn't snoozed is left as it is (was_snoozed: false).
+The session goes back to Needs you or Working in the sidebar. This is your choice, not a wake, so it shows no Woke pill and last_snooze_wake_at stays as it was. A session that isn't snoozed is left as it is (was_snoozed: false).
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

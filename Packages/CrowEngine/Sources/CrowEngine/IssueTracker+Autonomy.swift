@@ -341,6 +341,7 @@ extension IssueTracker {
             autoMerge.readReviewsForAsk(session: session, pr: pr, prURL: link.url)
             return
         }
+        mergeAsksDecided.insert(link.url)
         let message = Self.mergeAsk(
             for: MergeGateFacts(pr),
             rules: mergeGateRules(sessionID: sessionID, repoSlug: pr.repoNameWithOwner, approval: .board))

@@ -14,7 +14,7 @@ or Settings → Experimental → Trials. `crowd` looks within a minute, and then
 
 ## Who is on it, and in what order
 
-The open PRs of `active` and `inReview` work sessions, each on its session's branch, set to Ship ([the merge setting](automation.md#the-merge-setting)). Approved ones come first, then the oldest. PRs on Ask me or Hold aren't on it.
+The open PRs of `active` and `inReview` work sessions, each on its session's branch, set to Ship ([the merge setting](automation.md#the-merge-setting)). Approved ones come first, then the oldest. PRs on Ask me or Hold aren't on it, and neither is one whose session is [snoozed with no end time](automation.md#snooze).
 
 Where the base branch requires up-to-date branches, one PR has the **turn**, and only it is updated and tested. It goes to a PR that can merge as it is, then to one whose suite has passed or is running on its current commit, then to the first in order. Where the base doesn't require that, there are no turns: nothing is updated, and each PR goes as soon as it can. A rule that can't be read counts as required.
 

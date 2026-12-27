@@ -2,6 +2,7 @@ const fs = require('fs');
 const vm = require('vm');
 const { JSDOM } = require('jsdom');
 const { loadClientSource } = require('./load-client');
+const { withNeeds, withNeedsAll } = require('./needs-fixture');
 
 // Sidebar grouping/dedup regression tests (CROW-877). Runs the REAL app.js in a
 // jsdom VM and drives `groupSessions` directly — the pure section-assignment
@@ -16,16 +17,26 @@ const epilogue = `
     selectedSessionIDs.clear(); lastSidebarSig = null; renderSidebar();
   },
   get selectedSessionIDs(){ return selectedSessionIDs; },
-  // crow#1819: the Working shelf.
-  track(list, now){ trackWorkingShelf(list, now); },
+  // crow#1819: what runs, first under Working.
+  track(list, now){ trackWorkingHolds(list, now); },
+  isRunning(s, now){ return isRunning(s, now); },
   setNow(ms){ Date.now = () => ms; },
   // Re-render with the sessions as they are, as a poll would.
   repaint(list){ sessions = list; renderSidebar(); },
   setRpc(fn){ rpc = fn; },
   refreshSessions(){ return refreshSessions(); },
-  get workingCollapsed(){ return workingCollapsed; },
-  WORKING_COLLAPSED_KEY,
-  SECTIONS_COLLAPSED_KEY,
+  // crow#1987: the four headings.
+  get folded(){ return [...sectionsFolded]; },
+  setFolded(title, v){ setSectionFolded(title, v); },
+  loadFoldedSections(){ return [...loadFoldedSections()]; },
+  SECTIONS_FOLDED_KEY,
+  inboxCount(){ return inboxCount(); },
+  managersOnTop(list){ return managersOnTop(list).map((f) => f.map((s) => s.id)); },
+  stateWord(s){ return sessionStateView(s).word; },
+  reviewLineText(s){ return reviewLineText(s); },
+  setLive(v){ liveById = v; },
+  onFailingJobs(v){ inboxOnFailingJobs(v); },
+  onMergeAlerts(v){ inboxOnMergeAlerts(v); },
   // crow#1984: sessions nested under the session that started them.
   select(id){ selectedId = id; },
   groupPill(rows){ return groupPill(rows); },
@@ -34,10 +45,7 @@ const epilogue = `
   menuLabels(s){ return sessionMenuItems(s).filter((it) => !it.sep).map((it) => it.label); },
   get nestedCollapsedIDs(){ return [...nestedCollapsed]; },
   NESTED_COLLAPSED_KEY,
-  // crow#1828: the Snoozed section.
-  get snoozedExpanded(){ return snoozedExpanded; },
-  setSnoozedExpanded(v){ setSnoozedExpanded(v); },
-  SNOOZED_EXPANDED_KEY,
+  // crow#1828: a snoozed session.
   snoozeBadgeView(s, now){ return snoozeBadgeView(s, now); },
   snoozeTimeLabel(until, now){ return snoozeTimeLabel(until, now); },
   set selected(id){ selectedId = id; },
@@ -58,7 +66,7 @@ window.WebSocket = function () {
     set onopen(v) {}, set onmessage(v) {}, set onclose(v) {}, set onerror(v) {} };
 };
 window.setInterval = () => 0;
-// Recorded, never fired on their own: the Working shelf's repaint when a
+// Recorded, never fired on their own: the repaint when a
 // terminal row's hold ends (crow#1819) is fired by hand.
 const timeouts = [];
 window.setTimeout = (fn, ms) => { timeouts.push({ fn, ms }); return timeouts.length; };
@@ -72,6 +80,15 @@ try { vm.runInContext(appjs, ctx, { filename: 'app.js' }); }
 catch (e) { console.log('[load warn]', e.message); }
 const T = ctx.__t;
 if (!T) { console.log('FATAL: epilogue did not run (app.js threw before it)'); process.exit(2); }
+// Rows as crowd sends them: with what each needs you for.
+for (const name of ['groupSessions', 'render', 'track', 'repaint', 'groupPill', 'managersOnTop']) {
+  const real = T[name];
+  T[name] = (list, ...rest) => real(withNeedsAll(list), ...rest);
+}
+for (const name of ['sessionRow', 'activityIndicator', 'menuLabels', 'isRunning', 'stateWord']) {
+  const real = T[name];
+  T[name] = (s, ...rest) => real(withNeeds(s), ...rest);
+}
 
 let pass = 0, fail = 0;
 const check = (name, cond) => { if (cond) { pass++; console.log('  ✓ ' + name); } else { fail++; console.log('  ✗ ' + name); } };
@@ -97,40 +114,26 @@ const prLink = (n) => [{ label: `PR #${n}`, url: PR(n), type: 'pr' }];
 
 console.log('CROW-877 sidebar grouping:');
 
-// 1. First-match: a review session that is also inReview lands only in Reviews.
+// 1. A review session that is also inReview has one row.
 {
   const s = { id: 'r1', kind: 'review', status: 'inReview', links: prLink(1) };
-  const g = groupsOf([s]);
-  check('review+inReview appears only in Reviews (first-match)',
-    (g['Reviews'] || []).includes('r1') && !(g['In Review'] || []).includes('r1'));
-  check('review+inReview renders exactly one row total', rowCount([s]) === 1);
+  check('a review in review is one row, in Working', groupsOf([s]).Working.join() === 'r1' && rowCount([s]) === 1);
 }
 
 // 2. A live work session is NEVER hidden by an open review clone for the same
-//    PR. Collapse runs within a section, not across, so an active work row in
-//    "Active" and its open review clone in "Reviews" both survive (CROW-877
-//    review, Red 1 — a pre-assignment collapse dropped the developer's live row).
+//    PR: only finished rows collapse (CROW-877 review, Red 1).
 {
   const work = { id: 'w2', kind: 'work', status: 'active', links: prLink(2) };
   const rev = { id: 'v2', kind: 'review', status: 'active', links: prLink(2) };
-  const g = groupsOf([work, rev]);
-  check('active work row stays in Active', (g['Active'] || []).includes('w2'));
-  check('open review clone stays in Reviews', (g['Reviews'] || []).includes('v2'));
-  check('a live work session is never hidden by its open review', rowCount([work, rev]) === 2);
+  check('a live work session is never hidden by its open review', groupsOf([work, rev]).Working.join() === 'w2,v2');
 }
 
-// 2b. Collapse never crosses sections. A paused work row and the completed
-//     review clone for the same PR land in different sections (Paused and
-//     Completed), so neither hides the other (CROW-877 review, Red 2). Before
-//     crow#1813 the paused row matched no group and rendered nowhere.
+// 2b. Nor does the finished clone of its PR hide one that is set aside.
 {
-  const work = { id: 'w2b', kind: 'work', status: 'paused', links: prLink(12) };
+  const work = { id: 'w2b', kind: 'work', status: 'active', snoozed_until: '9999-12-31T23:59:59.000Z', links: prLink(12) };
   const rev = { id: 'v2b', kind: 'review', status: 'completed', links: prLink(12) };
   const g = groupsOf([work, rev]);
-  check('paused work row renders in Paused', (g['Paused'] || []).includes('w2b'));
-  check('completed review clone still renders in Completed',
-    (g['Completed'] || []).includes('v2b'));
-  check('paused work row and completed review both render', rowCount([work, rev]) === 2);
+  check('a snoozed work row and the completed review of its PR both render', g.Later.join() === 'w2b' && g.Done.join() === 'v2b');
 }
 
 // 3. Once the review closes, the work row represents the PR.
@@ -138,9 +141,9 @@ console.log('CROW-877 sidebar grouping:');
   const work = { id: 'w3', kind: 'work', status: 'completed', links: prLink(3) };
   const rev = { id: 'v3', kind: 'review', status: 'completed', links: prLink(3) };
   const g = groupsOf([work, rev]);
-  check('closed review yields to the work row in Completed',
-    (g['Completed'] || []).includes('w3') && !(g['Completed'] || []).includes('v3'));
-  check('merged PR renders one Completed row', rowCount([work, rev]) === 1);
+  check('closed review yields to the work row in Done',
+    (g.Done || []).includes('w3') && !(g.Done || []).includes('v3'));
+  check('merged PR renders one Done row', rowCount([work, rev]) === 1);
 }
 
 // 4. Pile-up of identical completed review clones collapses to one row.
@@ -170,8 +173,7 @@ console.log('CROW-877 sidebar grouping:');
   const a = { id: 'n7', kind: 'work', status: 'active' };
   const b = { id: 'm7', kind: 'work', status: 'active' };
   const g = groupsOf([a, b]);
-  check('PR-less work rows both render in Active',
-    (g['Active'] || []).length === 2);
+  check('PR-less work rows both render', g.Working.length === 2);
 }
 
 // 8. Managers drop out of the grouped output (rendered separately by renderSidebar).
@@ -182,14 +184,11 @@ console.log('CROW-877 sidebar grouping:');
 
 // 9. Two LIVE sessions for one PR in the same section are never collapsed — a
 //    manual "Start Review" racing the auto-review clone lands two open reviews
-//    in "Reviews", and hiding either would strand a running agent (CROW-877
+//    side by side, and hiding either would strand a running agent (CROW-877
 //    review, Yellow 1). Collapse is gated to terminal rows only.
 {
   const r1 = { id: 'live1', kind: 'review', status: 'active', links: prLink(9) };
   const r2 = { id: 'live2', kind: 'review', status: 'inReview', links: prLink(9) };
-  const g = groupsOf([r1, r2]);
-  check('two open reviews for one PR both stay in Reviews',
-    (g['Reviews'] || []).includes('live1') && (g['Reviews'] || []).includes('live2'));
   check('a live session is never collapsed away', rowCount([r1, r2]) === 2);
 }
 
@@ -202,7 +201,7 @@ console.log('CROW-877 sidebar grouping:');
   const w2 = { id: 'ww2', kind: 'work', status: 'archived', links: prLink(10) };
   const g = groupsOf([w1, w2]);
   check('two work rows for one PR both render (not a clone pair)',
-    (g['Completed'] || []).includes('ww1') && (g['Completed'] || []).includes('ww2'));
+    (g.Done || []).includes('ww1') && (g.Done || []).includes('ww2'));
   check('work+work sharing a PR is never collapsed', rowCount([w1, w2]) === 2);
 }
 
@@ -213,108 +212,55 @@ console.log('CROW-877 sidebar grouping:');
   const work = { id: 'w11', kind: 'work', status: 'completed', links: prLink(11) };
   const clone = { id: 'c11', kind: 'review', status: 'completed', links: prLink(11) };
   check('merged PR renders only the work row', rowCount([work, clone]) === 1);
-  const ids = allIdsFor([work, clone], 'Completed');
+  const ids = allIdsFor([work, clone], 'Done');
   check('select-all still reaches the collapsed review clone',
     ids.includes('w11') && ids.includes('c11'));
 }
 
-console.log('\ncrow#1813 paused sessions:');
+// 12. A failed review is finished and still needs you: it never folds away.
+{
+  const work = { id: 'w12', kind: 'work', status: 'completed', links: prLink(13) };
+  const rev = { id: 'v12', kind: 'review', status: 'completed', review_failure: 'no verdict', links: prLink(13) };
+  const g = groupsOf([work, rev]);
+  check('a review that failed is under Needs you, not folded into Done', g['Needs you'].join() === 'v12' && g.Done.join() === 'w12');
+}
 
-// 12. Every status of a work session or job lands in exactly one section, so
-//     none disappears from the sidebar.
+console.log('\ncrow#1987 four headings, and a place for every session:');
+const INDEFINITE = '9999-12-31T23:59:59.000Z';
 {
   const statuses = ['active', 'paused', 'inReview', 'completed', 'archived'];
-  for (const kind of ['work', 'job']) {
-    for (const status of statuses) {
-      const s = { id: `${kind}-${status}`, kind, status };
-      const hits = T.groupSessions([s]).filter((g) => g.rows.some((r) => r.id === s.id));
-      check(`${kind} / ${status} renders in exactly one section`, hits.length === 1);
+  let misplaced = 0;
+  for (const kind of ['work', 'job', 'review']) for (const status of statuses) for (const snoozed_until of [null, INDEFINITE]) {
+    for (const attention of [null, 'question']) {
+      const s = { id: 'x', kind, status, snoozed_until, attention };
+      const groups = T.groupSessions([s]);
+      const over = status === 'completed' || status === 'archived';
+      const want = over ? 'Done' : snoozed_until ? 'Later' : attention ? 'Needs you' : 'Working';
+      if (groups.length !== 1 || groups[0].title !== want || groups[0].rows.length !== 1) misplaced++;
     }
   }
-}
-
-// 13. A paused work session and a paused job each render once, in Paused.
-{
-  const work = { id: 'pw13', kind: 'work', status: 'paused' };
-  const job = { id: 'pj13', kind: 'job', status: 'paused' };
-  const g = groupsOf([work, job]);
-  check('paused work session renders in Paused', (g['Paused'] || []).includes('pw13'));
-  check('paused job renders in Paused', (g['Paused'] || []).includes('pj13'));
-  check('paused job is not under Jobs', !(g['Jobs'] || []).includes('pj13'));
-  check('paused work is not under Active', !(g['Active'] || []).includes('pw13'));
-  check('each paused row renders once', rowCount([work, job]) === 2);
-}
-
-// 14. A paused review stays under Reviews, not Paused.
-{
-  const rev = { id: 'pr14', kind: 'review', status: 'paused', links: prLink(14) };
-  const g = groupsOf([rev]);
-  check('paused review renders under Reviews', (g['Reviews'] || []).includes('pr14'));
-  check('paused review is not in Paused', !(g['Paused'] || []).includes('pr14'));
-  check('paused review renders once', rowCount([rev]) === 1);
-}
-
-// 15. A paused Manager still drops out of the groups (renderSidebar's own
-//     Manager pass draws it).
-{
-  const mgr = { id: 'pm15', kind: 'manager', status: 'paused' };
-  check('paused Manager is in no group', rowCount([mgr]) === 0);
-}
-
-// 16. Paused sits between In Review and Completed.
-{
-  const list = [
-    { id: 'c16', kind: 'work', status: 'completed' },
-    { id: 'p16', kind: 'work', status: 'paused' },
-    { id: 'i16', kind: 'work', status: 'inReview' },
-    { id: 'a16', kind: 'work', status: 'active' },
-  ];
-  const titles = T.groupSessions(list).map((g) => g.title).join(',');
-  check('section order is Active, In Review, Paused, Completed',
-    titles === 'Active,In Review,Paused,Completed');
-}
-
-// 17. Select-all reaches paused rows: the Paused section's allIds lists them.
-{
-  const list = [
-    { id: 'pw17', kind: 'work', status: 'paused' },
-    { id: 'pj17', kind: 'job', status: 'paused' },
-  ];
-  const ids = allIdsFor(list, 'Paused');
-  check('Paused allIds lists the paused work session and job',
-    ids.length === 2 && ids.includes('pw17') && ids.includes('pj17'));
-}
-
-// 18. The real sidebar: an all-paused list shows its rows, not "No sessions",
-//     and the Paused section's "All" button selects them.
-{
-  const sidebar = window.document.getElementById('sidebar');
-  const list = [
-    { id: 'pw18', name: 'paused-work', kind: 'work', status: 'paused' },
-    { id: 'pj18', name: 'paused-job', kind: 'job', status: 'paused' },
-  ];
-  T.render(list);
-  const dividers = [...sidebar.querySelectorAll('.divider-label')].map((n) => n.textContent);
-  check('all-paused sidebar shows a Paused section', dividers.includes('Paused'));
-  check('all-paused sidebar does not say "No sessions"', !sidebar.querySelector('.empty'));
-  const names = [...sidebar.querySelectorAll('.session-row .name')].map((n) => n.textContent);
-  check('both paused rows render in the sidebar',
-    names.includes('paused-work') && names.includes('paused-job'));
-
-  T.render(list, { selecting: true });
-  const head = [...sidebar.querySelectorAll('.divider-sel')]
-    .find((n) => n.querySelector('.divider-label').textContent === 'Paused');
-  check('selection mode gives Paused a select-all header', !!head);
-  if (head) head.querySelector('.divider-selall').onclick({ stopPropagation() {} });
-  check('Paused select-all selects both paused rows',
-    T.selectedSessionIDs.has('pw18') && T.selectedSessionIDs.has('pj18'));
-
+  check('every kind and status lands under exactly one of the four', misplaced === 0);
+  const titles = T.groupSessions([
+    { id: 'd', kind: 'work', status: 'completed' }, { id: 'l', kind: 'work', status: 'active', snoozed_until: INDEFINITE },
+    { id: 'w', kind: 'job', status: 'active' }, { id: 'n', kind: 'review', status: 'inReview', attention: 'question' },
+  ]).map((g) => g.title).join();
+  check('in this order: Needs you, Working, Later, Done', titles === 'Needs you,Working,Later,Done');
+  const needs = (kind) => ({ id: kind, name: kind, kind: kind === 'review_failed' ? 'review' : 'work',
+    status: kind === 'review_failed' ? 'completed' : 'inReview', needs_you: [{ kind, message: 'm', since: null }] });
+  const kinds = ['question', 'approval', 'plan', 'attention', 'run_failed', 'agent_exited', 'review_failed', 'merge_ask',
+    'merge_blocked', 'rebase_stuck', 'review_stopped', 'second_pr'];
+  check('whatever crowd says it needs you for puts it under Needs you',
+    groupsOf(kinds.map(needs))['Needs you'].length === kinds.length);
+  check('a notice that the agent is at its prompt does not', groupsOf([{ id: 'g', kind: 'work', status: 'active', attention: 'idle_prompt' }]).Working.join() === 'g');
   T.render([]);
-  check('an empty list still says "No sessions"', !!sidebar.querySelector('.empty'));
+  check('an empty list still says "No sessions"', !!window.document.querySelector('#sidebar .empty'));
+  const word = (over) => T.stateWord(Object.assign({ id: 'x', kind: 'work', status: 'active' }, over));
+  check('the header and the switcher say the state in a word', [word({ attention: 'question' }), word({ activity: 'working' }), word({}),
+    word({ snoozed_until: INDEFINITE }), word({ status: 'archived' })].join() === 'Needs you,Working,Idle,Later,Done');
 }
 
 // ---------------------------------------------------------------------------
-// crow#1819: the Working shelf and inbox order.
+// crow#1819: what runs comes first under Working, in inbox order.
 // ---------------------------------------------------------------------------
 const T0 = Date.parse('2026-12-20T15:00:00Z');
 const at = (sec) => new Date(T0 + sec * 1000).toISOString();
@@ -331,32 +277,24 @@ const groupsAt = (list, now) => {
 };
 
 (async () => {
-  console.log('\ncrow#1819 a running session moves to Working');
+  const running = (list, now) => withNeedsAll(list).filter((s) => T.isRunning(s, now)).map((s) => s.id);
+
+  console.log('\ncrow#1819 what runs comes first under Working, then the idle ones');
   {
     const list = [
-      term('idle'),
-      term('busy', WORKING_TERM),
-      sdk('sdkBusy', WORKING_SDK),
-      sdk('sdkIdle'),
-      { id: 'rev', name: 'rev', kind: 'review', status: 'active', activity: 'working', agent_state: 'working' },
-      term('inrev', Object.assign({ status: 'inReview' }, WORKING_TERM)),
-      { id: 'job', name: 'job', kind: 'job', status: 'active', activity: 'working', agent_state: 'working' },
+      term('idle', { inbox_at: at(90) }),
+      term('busy', Object.assign({ inbox_at: at(1) }, WORKING_TERM)),
+      sdk('sdkBusy', Object.assign({ inbox_at: at(2) }, WORKING_SDK)),
+      sdk('sdkIdle', { inbox_at: at(80) }),
+      { id: 'job', name: 'job', kind: 'job', status: 'active', activity: 'working', agent_state: 'working', inbox_at: at(3) },
+      term('inrev', { status: 'inReview', inbox_at: at(85) }),
     ];
     const g = groupsAt(list, T0);
-    check('a working terminal row is in Working, not Active',
-      (g.Working || []).includes('busy') && !(g.Active || []).includes('busy'));
-    check('a working SDK row is in Working', (g.Working || []).includes('sdkBusy'));
-    check('a working review leaves Reviews', (g.Working || []).includes('rev') && !('Reviews' in g));
-    check('a working session in review leaves In Review', (g.Working || []).includes('inrev') && !('In Review' in g));
-    check('idle rows stay in Active', (g.Active || []).join(' ') === 'idle sdkIdle');
-    check('a working job keeps its Jobs section', (g.Jobs || []).includes('job') && !(g.Working || []).includes('job'));
-    check('Working sits right below Active', titlesOf(list, T0) === 'Jobs,Active,Working');
-    const all = T.groupSessions(list, T0).find((x) => x.title === 'Working');
-    check('Working\'s select-all ids are its rows', all.allIds.length === 4);
+    check('one heading, whatever their kind and status', titlesOf(list, T0) === 'Working');
+    check('running rows first, newest first in each part', g.Working.join(' ') === 'job sdkBusy busy idle inrev sdkIdle');
+    check('Working\'s select-all ids are its rows', T.groupSessions(list, T0)[0].allIds.length === list.length);
     const extra = { id: 'mgr', name: 'm', kind: 'manager', status: 'active', activity: 'working' };
-    check('a Manager is still in no section', !T.groupSessions([extra], T0).length);
-    check('a paused session stays in Paused',
-      (groupsAt([term('p', Object.assign({ status: 'paused' }, WORKING_TERM))], T0).Paused || []).includes('p'));
+    check('a Manager that needs nothing is in no section', !T.groupSessions([extra], T0).length);
   }
 
   console.log('\ncrow#1819 a session that needs you is never Working');
@@ -368,11 +306,12 @@ const groupsAt = (list, now) => {
       sdk('plan', Object.assign({ pending_request: { id: 'r2', kind: 'plan', tool_name: 'ExitPlanMode' } }, WORKING_SDK)),
       sdk('question', Object.assign({ pending_request: { id: 'r3', kind: 'user_input', tool_name: 'AskUserQuestion' } }, WORKING_SDK)),
       term('exited', Object.assign({ agent_state: 'exited' }, { activity: 'working' })),
-      term('limited', Object.assign({ usage_limit: { since: at(0) } }, WORKING_TERM)),
     ];
     const g = groupsAt(list, T0);
-    check('no row with a request, an exited agent or a usage limit is in Working', !('Working' in g));
-    check('all of them stay in Active', (g.Active || []).length === list.length);
+    check('all of them are under Needs you', !('Working' in g) && g['Needs you'].length === list.length);
+    const limited = [term('limited', Object.assign({ usage_limit: { since: at(0) } }, WORKING_TERM))];
+    check('a usage limit ends by itself: under Working, and not running', groupsAt(limited, T0).Working.join() === 'limited'
+      && !running(limited, T0).length);
   }
 
   console.log('\nan SDK turn that ended with background work running');
@@ -380,24 +319,24 @@ const groupsAt = (list, now) => {
     const task = (id, kind, parent) => ({ task_id: id, kind, parent_task_id: parent || null });
     const bg = (tasks, over) => sdk('bg', Object.assign(
       { activity: 'working', agent_state: 'idle', background_tasks: tasks }, over));
-    const where = (s) => Object.keys(groupsAt([s], T0)).join(',');
-    check('only a command (a dev server, say): back in Active', where(bg([task('b1', 'shell')])) === 'Active');
-    check('…a Monitor too', where(bg([task('m1', 'monitor')])) === 'Active');
-    check('subagents still running: in Working',
-      where(bg([task('a1', 'subagent'), task('a2', 'subagent')])) === 'Working');
-    check('…beside commands too', where(bg([task('b1', 'shell'), task('a1', 'subagent')])) === 'Working');
-    check('a workflow counts as subagents do', where(bg([task('w1', 'workflow')])) === 'Working');
-    check('from In Review as well', where(bg([task('a1', 'subagent')], { status: 'inReview' })) === 'Working');
-    check('the last task ended and crowd holds `working` for the turn that reads it: still in Working',
-      where(bg([])) === 'Working');
-    check('a request still brings it back', where(bg([task('a1', 'subagent')],
-      { activity: 'waiting', agent_state: 'waiting_permission', pending_request: { id: 'r', kind: 'command' } })) === 'Active');
-    check('a usage limit too', where(bg([task('a1', 'subagent')], { usage_limit: { since: at(0) } })) === 'Active');
-    check('a failed run too', where(bg([task('a1', 'subagent')],
-      { activity: 'waiting', last_error_class: 'provider_error' })) === 'Active');
+    const where = (s) => ('Needs you' in groupsAt([s], T0) ? 'Needs you' : running([s], T0).length ? 'Running' : 'Idle');
+    check('only a command (a dev server, say): not running', where(bg([task('b1', 'shell')])) === 'Idle');
+    check('…a Monitor too', where(bg([task('m1', 'monitor')])) === 'Idle');
+    check('subagents still running: running',
+      where(bg([task('a1', 'subagent'), task('a2', 'subagent')])) === 'Running');
+    check('…beside commands too', where(bg([task('b1', 'shell'), task('a1', 'subagent')])) === 'Running');
+    check('a workflow counts as subagents do', where(bg([task('w1', 'workflow')])) === 'Running');
+    check('from In Review as well', where(bg([task('a1', 'subagent')], { status: 'inReview' })) === 'Running');
+    check('the last task ended and crowd holds `working` for the turn that reads it: still running',
+      where(bg([])) === 'Running');
+    check('a request puts it under Needs you', where(bg([task('a1', 'subagent')],
+      { activity: 'waiting', agent_state: 'waiting_permission', pending_request: { id: 'r', kind: 'command' } })) === 'Needs you');
+    check('a usage limit stops it', where(bg([task('a1', 'subagent')], { usage_limit: { since: at(0) } })) === 'Idle');
+    check('a failed run puts it under Needs you', where(bg([task('a1', 'subagent')],
+      { activity: 'waiting', last_error_class: 'provider_error' })) === 'Needs you');
   }
 
-  console.log('\ncrow#1979 the Working pill and the Working section use one test');
+  console.log('\ncrow#1979 the Working pill and the order under Working use one test');
   {
     const task = (id, kind) => ({ task_id: id, kind, parent_task_id: null });
     const activities = ['working', 'idle', 'waiting', 'done'];
@@ -412,14 +351,14 @@ const groupsAt = (list, now) => {
     for (const make of [term, sdk]) {
       for (const activity of activities) for (const agent_state of states) for (const extra of extras) {
         const s = make('x', Object.assign({ activity, agent_state }, extra));
-        const inSection = 'Working' in groupsAt([s], T0);
+        const inSection = running([s], T0).length > 0;
         if (inSection) working++;
         // The row's pill, and the label the session switcher's card draws.
         const says = [drawn(s) === 'working', T.activityIndicator(s).label === 'Working'];
         if (says.some((v) => v !== inSection)) wrong.push([s.agent_runtime, activity, agent_state, Object.keys(extra)[0]].join('/'));
       }
     }
-    check('every state of an active session: its row and its switcher card say Working exactly when it is in Working', !wrong.length);
+    check('every state of an active session: its row and its switcher card say Working exactly when it runs', !wrong.length);
     if (wrong.length) console.log('    ' + wrong.join('\n    '));
     check('…and some are', working > 0);
     const server = T.sessionRow(sdk('dev', { activity: 'working', agent_state: 'idle', background_tasks: [task('b', 'shell')] }));
@@ -432,14 +371,14 @@ const groupsAt = (list, now) => {
     check('the primary Manager\'s dot pulses during a turn', managerDot({ agent_state: 'working' }));
     check('…and rests, on the next poll, with only a dev server left',
       !managerDot({ agent_state: 'idle', background_tasks: [task('b', 'shell')] }));
-    // Held on the shelf, a row keeps its pill. The pill reads the real clock.
+    // Held, a row keeps its pill. The pill reads the real clock.
     const now = Date.now();
     T.track([term('held', WORKING_TERM)], now);
     const after = term('held', { activity: 'done' });
     T.track([after], now);
     check('a terminal row held in Working for the 2 s grace still says Working',
-      'Working' in groupsAt([after], now) && drawn(after) === 'working');
-    check('…and isn\'t tinted as done yet', T.sessionRow(after).style.background !== 'var(--bg-done)');
+      running([after], now).length === 1 && drawn(after) === 'working');
+    check('…and isn\'t tinted as finished yet', T.sessionRow(after).style.background !== 'var(--bg-done)');
     T.track([], now + 9000);
     check('…and then not', drawn(after) === null && T.sessionRow(after).style.background === 'var(--bg-done)');
   }
@@ -449,7 +388,7 @@ const groupsAt = (list, now) => {
     const task = (id, kind) => ({ task_id: id, kind, parent_task_id: null });
     const row = (tasks, over) => [sdk('s', Object.assign(
       { activity: 'working', agent_state: 'idle', background_tasks: tasks }, over))];
-    const step = (list, now) => { T.track(list, now); return Object.keys(groupsAt(list, now)).join(','); };
+    const step = (list, now) => { T.track(list, now); return 'Needs you' in groupsAt(list, now) ? 'Needs you' : running(list, now).length ? 'Working' : 'Idle'; };
     for (const kind of ['shell', 'monitor']) {
       const other = task('x', kind);
       let t = T0 + 100000;
@@ -460,21 +399,21 @@ const groupsAt = (list, now) => {
       check('…with a repaint for the end of the wait', timeouts.some((x) => x.ms > 4900 && x.ms <= 5100));
       check('…at 4.9 s too', step(row([other]), t + 4900) === 'Working');
       check('…that turn runs: Working', step(row([other], { agent_state: 'working' }), t += 4950) === 'Working');
-      check('…it ends with only the ' + kind + ' left: Active at once', step(row([other]), t += 1000) === 'Active');
-      check('…and stays there', step(row([other]), t += 1000) === 'Active');
+      check('…it ends with only the ' + kind + ' left: idle at once', step(row([other]), t += 1000) === 'Idle');
+      check('…and stays so', step(row([other]), t += 1000) === 'Idle');
       // No turn comes.
       step(row([other, task('b', 'subagent')]), t += 1000);
       step(row([other]), t += 1000);
-      check('…no turn in 5 s: back in Active', step(row([other]), t + 5001) === 'Active');
+      check('…no turn in 5 s: idle', step(row([other]), t + 5001) === 'Idle');
       // The wait never hides something for you.
-      for (const [what, over] of [
-        ['a question', { activity: 'waiting', agent_state: 'waiting_permission', pending_request: { id: 'q', kind: 'user_input' } }],
-        ['a failed run', { activity: 'waiting', last_error_class: 'provider_error' }],
-        ['a usage limit', { usage_limit: { since: at(0) } }],
+      for (const [what, over, where] of [
+        ['a question', { activity: 'waiting', agent_state: 'waiting_permission', pending_request: { id: 'q', kind: 'user_input' } }, 'Needs you'],
+        ['a failed run', { activity: 'waiting', last_error_class: 'provider_error' }, 'Needs you'],
+        ['a usage limit', { usage_limit: { since: at(0) } }, 'Idle'],
       ]) {
         step(row([other, task('c', 'subagent')]), t += 10000);
         step(row([other]), t += 1000);
-        check('…' + what + ' ends the wait', step(row([other], over), t += 100) === 'Active');
+        check('…' + what + ' ends the wait', step(row([other], over), t += 100) === where);
       }
     }
     // Two holds of different lengths: the first to end schedules the next.
@@ -505,75 +444,74 @@ const groupsAt = (list, now) => {
       term('done2', { status: 'completed', inbox_at: at(99) }),
     ];
     const g = groupsAt(list, T0);
-    check('Active sorts newest first; rows with no inbox_at follow in store order',
-      (g.Active || []).join(' ') === 'c b a none1 none2');
-    check('In Review sorts too', (g['In Review'] || []).join(' ') === 'ir2 ir1');
-    check('Reviews sorts too', (g.Reviews || []).join(' ') === 'rv2 rv1');
-    check('Completed keeps store order', (g.Completed || []).join(' ') === 'done1 done2');
+    check('Working sorts newest first, whatever the kind; rows with no inbox_at follow in store order',
+      g.Working.join(' ') === 'ir2 c b a ir1 rv2 rv1 none1 none2');
+    check('Done keeps store order', g.Done.join(' ') === 'done1 done2');
+    check('Needs you sorts newest first too', groupsAt([term('q1', { attention: 'question', inbox_at: at(1) }),
+      term('q2', { attention: 'question', inbox_at: at(2) })], T0)['Needs you'].join(' ') === 'q2 q1');
   }
 
-  console.log('\ncrow#1819 a session that stops working returns to the top');
+  console.log('\ncrow#1819 a session that stops working tops the idle ones');
   {
     // An SDK session: crowd holds `working` for 2 s itself, so the row
     // comes back on the first payload that isn't working.
     const before = [sdk('a', { inbox_at: at(10) }), sdk('b', { inbox_at: at(20) }),
       sdk('c', Object.assign({ inbox_at: at(30) }, WORKING_SDK))];
     let g = groupsAt(before, T0);
-    check('while it works: Active is the rest, newest first', (g.Active || []).join(' ') === 'b a'
-      && (g.Working || []).join(' ') === 'c');
+    check('while it works it is first', g.Working.join(' ') === 'c b a');
     const after = [before[0], before[1],
       sdk('c', { activity: 'done', agent_state: 'idle', inbox_at: at(40), unseen_completion: true })];
     T.track(before, T0);
     T.track(after, T0 + 1000);
     g = groupsAt(after, T0 + 1000);
-    check('when its run ends it is back in Active, at the top, at once',
-      (g.Active || []).join(' ') === 'c b a' && !('Working' in g));
+    check('when its run ends it is idle at once, and at the top of the idle ones',
+      g.Working.join(' ') === 'c b a' && !running(after, T0 + 1000).length);
     const failed = [before[0], before[1], sdk('c', { activity: 'waiting', agent_state: 'idle',
       last_error_class: 'provider_error', inbox_at: at(41) })];
-    check('a failed run comes back to the top', (groupsAt(failed, T0).Active || [])[0] === 'c');
+    check('a failed run moves to Needs you', groupsAt(failed, T0)['Needs you'].join() === 'c');
     const asks = [before[0], before[1], sdk('c', { activity: 'waiting', agent_state: 'waiting_permission',
       attention: 'question', pending_request: { id: 'q', kind: 'user_input' }, inbox_at: at(42) })];
-    check('a question brings it to the top', (groupsAt(asks, T0).Active || [])[0] === 'c');
+    check('so does a question', groupsAt(asks, T0)['Needs you'].join() === 'c');
   }
 
-  console.log('\ncrow#1819 a terminal row is held on Working for 2 s');
+  console.log('\ncrow#1819 a terminal row is held as running for 2 s');
   {
     const working = [term('old', { inbox_at: at(5) }), term('t', Object.assign({ inbox_at: at(10) }, WORKING_TERM))];
     const doneRows = [working[0], term('t', { activity: 'done', inbox_at: at(20) })];
     T.track(working, T0);
     T.track(doneRows, T0 + 100);
-    check('just after its turn ends it is still in Working', (groupsAt(doneRows, T0 + 100).Working || []).includes('t'));
-    check('…at 1.9 s too', (groupsAt(doneRows, T0 + 2099).Working || []).includes('t'));
-    check('…and after 2 s it is back in Active, at the top',
-      (groupsAt(doneRows, T0 + 2101).Active || []).join(' ') === 't old');
+    check('just after its turn ends it is still running', running(doneRows, T0 + 100).includes('t'));
+    check('…at 1.9 s too', running(doneRows, T0 + 2099).includes('t'));
+    check('…and after 2 s it is idle, at the top',
+      groupsAt(doneRows, T0 + 2101).Working.join(' ') === 't old' && !running(doneRows, T0 + 2101).length);
     T.track(doneRows, T0 + 300);
     check('seeing it idle again does not restart the hold',
-      (groupsAt(doneRows, T0 + 2101).Active || [])[0] === 't');
+      !running(doneRows, T0 + 2101).length);
 
     // A chained turn: it works again inside the grace, and stays put.
     T.track(working, T0 + 3000);
     T.track(doneRows, T0 + 3100);
     T.track(working, T0 + 3500);
-    check('a turn that starts again within the grace keeps it in Working',
-      (groupsAt(working, T0 + 6000).Working || []).includes('t'));
+    check('a turn that starts again within the grace keeps it running',
+      running(working, T0 + 6000).includes('t'));
 
     // Needing you is never held.
     const asking = [working[0], term('t', { activity: 'waiting', attention: 'permission_prompt', inbox_at: at(30) })];
     T.track(working, T0 + 7000);
     T.track(asking, T0 + 7100);
-    check('a turn that ends in a permission prompt comes back at once',
-      (groupsAt(asking, T0 + 7100).Active || [])[0] === 't' && !('Working' in groupsAt(asking, T0 + 7100)));
+    check('a turn that ends in a permission prompt needs you at once',
+      groupsAt(asking, T0 + 7100)['Needs you'].join() === 't');
     const exited = [working[0], term('t', { activity: 'working', agent_state: 'exited', inbox_at: at(31) })];
     T.track(working, T0 + 8000);
     T.track(exited, T0 + 8100);
-    check('an agent that exited comes back at once', (groupsAt(exited, T0 + 8100).Active || [])[0] === 't');
+    check('an agent that exited too', groupsAt(exited, T0 + 8100)['Needs you'].join() === 't');
 
     // An SDK row gets no hold from the browser: crowd's is the only one.
     const sdkWorking = [sdk('s', WORKING_SDK)];
     const sdkDone = [sdk('s', { activity: 'done', agent_state: 'idle' })];
     T.track(sdkWorking, T0 + 9000);
     T.track(sdkDone, T0 + 9100);
-    check('an SDK row is not held a second time', (groupsAt(sdkDone, T0 + 9100).Active || []).includes('s'));
+    check('an SDK row is not held a second time', !running(sdkDone, T0 + 9100).length);
   }
 
   console.log('\ncrow#1819 the real sidebar: the hold ends with a repaint');
@@ -593,139 +531,119 @@ const groupsAt = (list, now) => {
     const doneRows = [working[0], term('t', { activity: 'done', inbox_at: at(20) })];
     T.setNow(T0 + 20000);
     T.render(working);
-    check('the row renders under Working', namesUnder('Working').join(' ') === 't');
+    check('the running row is first', namesUnder('Working').join(' ') === 't old');
+    const pillOf = () => { const p = sidebar.querySelector('.session-row .sdk-pill'); return p ? p.dataset.state : null; };
     timeouts.length = 0;
     T.setNow(T0 + 20100);
     T.repaint(doneRows);
-    check('its turn ended: still under Working for the grace', namesUnder('Working').join(' ') === 't');
+    check('its turn ended: it still says Working for the grace', pillOf() === 'working');
     const repaint = timeouts.find((x) => x.ms >= 2000);
     check('…and a repaint is scheduled for when the hold ends', !!repaint && repaint.ms <= 2100);
     T.setNow(T0 + 22200);
     if (repaint) repaint.fn();
-    check('when it fires the row is back at the top of Active, with no new poll',
-      namesUnder('Active').join(' ') === 't old' && !namesUnder('Working').length);
+    check('when it fires the row is idle, with no new poll', namesUnder('Working').join(' ') === 't old' && pillOf() === null);
   }
 
-  console.log('\ncrow#1819 Working folds, and remembers it');
+  console.log('\ncrow#1987 each heading folds, Later at first, and this browser remembers it');
+  const headOf = (title) => [...window.document.querySelectorAll('#sidebar .divider')]
+    .find((n) => n.querySelector('.divider-label').textContent === title);
+  const toggleOf = (title) => headOf(title).querySelector('.shelf-toggle');
+  const click = (title) => toggleOf(title).onclick({ stopPropagation() {} });
+  const isOpen = (title) => toggleOf(title).getAttribute('aria-expanded') === 'true';
+  const count = (title) => toggleOf(title).querySelector('.shelf-count').textContent;
   {
-    window.localStorage.removeItem(T.WORKING_COLLAPSED_KEY);
     const sidebar = window.document.getElementById('sidebar');
-    const list = [term('idle'), term('w1', WORKING_TERM), term('w2', WORKING_TERM)];
-    T.setNow(T0 + 30000);
-    T.render(list);
-    let head = sidebar.querySelector('.divider-shelf');
-    const toggle = head && head.querySelector('.shelf-toggle');
-    check('Working has a toggle heading with its count',
-      !!toggle && toggle.querySelector('.divider-label').textContent === 'Working'
-      && toggle.querySelector('.shelf-count').textContent === '2' && toggle.getAttribute('aria-expanded') === 'true');
-    check('…and its rows', sidebar.querySelectorAll('.session-row').length === 3);
-    toggle.onclick({ stopPropagation() {} });
-    head = sidebar.querySelector('.divider-shelf');
-    check('a click folds it to the heading', sidebar.querySelectorAll('.session-row').length === 1
-      && head.querySelector('.shelf-toggle').getAttribute('aria-expanded') === 'false'
-      && head.querySelector('.shelf-count').textContent === '2');
-    check('…and this browser remembers it', window.localStorage.getItem(T.WORKING_COLLAPSED_KEY) === '1');
-    T.render(list);
-    check('the next render keeps it folded', sidebar.querySelectorAll('.session-row').length === 1);
-    T.render([term('w1', WORKING_TERM)]);
-    check('a folded shelf with every session on it is not "No sessions"',
-      !sidebar.querySelector('.empty') && !!sidebar.querySelector('.divider-shelf'));
-    T.render(list, { selecting: true });
-    const sel = sidebar.querySelector('.divider-shelf .divider-selall');
-    check('selection mode gives Working a select-all', !!sel);
-    if (sel) sel.onclick({ stopPropagation() {} });
-    check('…that selects the working rows, folded or not',
-      T.selectedSessionIDs.has('w1') && T.selectedSessionIDs.has('w2') && !T.selectedSessionIDs.has('idle'));
-    T.render(list);
-    sidebar.querySelector('.divider-shelf .shelf-toggle').onclick({ stopPropagation() {} });
-    check('a second click unfolds it', sidebar.querySelectorAll('.session-row').length === 3
-      && window.localStorage.getItem(T.WORKING_COLLAPSED_KEY) === null);
-  }
-
-  console.log('\nevery status section folds, and remembers it');
-  {
-    window.localStorage.removeItem(T.SECTIONS_COLLAPSED_KEY);
-    const sidebar = window.document.getElementById('sidebar');
-    const headOf = (title) => [...sidebar.querySelectorAll('.divider')]
-      .find((n) => n.querySelector('.divider-label').textContent === title);
-    const toggleOf = (title) => headOf(title).querySelector('.shelf-toggle');
-    const click = (title) => toggleOf(title).onclick({ stopPropagation() {} });
     const names = () => [...sidebar.querySelectorAll('.session-row .name')].map((n) => n.textContent).join(' ');
-    const list = [term('a1'), term('a2'), term('rev', { status: 'inReview' }), term('p', { status: 'paused' }),
-      { id: 'job', name: 'job', kind: 'job', status: 'active' },
-      { id: 'rv', name: 'rv', kind: 'review', status: 'active' },
+    const label = (title) => { const p = headOf(title).querySelector('.sdk-pill-label'); return p ? p.textContent : null; };
+    const list = [term('n1', { attention: 'question' }), term('a1'), term('w1', WORKING_TERM), term('z', { snoozed_until: at(9000) }),
       term('d1', { status: 'completed' }), term('d2', { status: 'completed' })];
     T.setNow(T0 + 35000);
     T.render(list);
-    const titles = ['Jobs', 'Active', 'Reviews', 'In Review', 'Paused', 'Completed'];
-    check('each starts open, with a toggle', titles.every((t) => toggleOf(t).getAttribute('aria-expanded') === 'true'));
-    check('…and its count', toggleOf('Active').querySelector('.shelf-count').textContent === '2');
-    click('Completed');
-    check('a click folds Completed alone', names() === 'job a1 a2 rv rev p'
-      && toggleOf('Completed').getAttribute('aria-expanded') === 'false'
-      && toggleOf('Completed').querySelector('.shelf-count').textContent === '2');
-    click('Active');
-    check('Active folds too', names() === 'job rv rev p');
-    check('this browser remembers both',
-      JSON.parse(window.localStorage.getItem(T.SECTIONS_COLLAPSED_KEY)).join(',') === 'Completed,Active');
-    check('a quiet folded section shows no pill', !headOf('Active').querySelector('.sdk-pill'));
-    T.repaint([term('a1'), term('a2', { attention: 'question' })].concat(list.slice(2)));
-    const pill = headOf('Active').querySelector('.sdk-pill-label');
-    check('a folded section says when a session in it needs you', !!pill && pill.textContent === 'Needs you'
-      && names() === 'job rv rev p');
-    T.repaint([sdk('a1', { activity: 'done', unseen_completion: true }),
-      sdk('a2', { activity: 'waiting', last_error_class: 'provider_error' })].concat(list.slice(2)));
-    check('a failed session shows ahead of an unread one',
-      headOf('Active').querySelector('.sdk-pill-label').textContent === 'Failed');
-    // Sections other than Active, with a request on a row in them.
-    click('In Review');
-    click('Paused');
-    const label = (title) => { const p = headOf(title).querySelector('.sdk-pill-label'); return p ? p.textContent : null; };
-    for (const [title, status] of [['In Review', 'inReview'], ['Paused', 'paused']]) {
-      T.repaint([term('x', { status, attention: 'permission_prompt' })]);
-      check(title + ' says a terminal session waits on an approval',
-        label(title) === 'Needs you');
-      T.repaint([sdk('x', { status, activity: 'waiting', agent_state: 'waiting_permission', attention: 'question',
-        pending_request: { id: 'q', kind: 'user_input' } })]);
-      check(title + ' says an SDK session asked a question',
-        label(title) === 'Needs you');
-      for (const [runtime, make] of [['terminal', term], ['SDK', sdk]]) {
-        const says = (over) => { T.repaint([make('x', Object.assign({ status }, over))]); return label(title); };
-        check(title + ' says a ' + runtime + ' agent exited', says({ agent_state: 'exited' }) === 'Agent exited');
-        check('…and not its stale question',
-          says({ agent_state: 'exited', attention: 'question' }) === 'Agent exited');
-        check('…and a usage limit', says({ usage_limit: { since: at(0) } }) === 'Usage limit');
-        // A working In Review row is in Working instead.
-        if (title === 'In Review') continue;
-        check('…but not Working, which its open row doesn\'t say',
-          says({ activity: 'working', agent_state: 'working' }) === null);
-      }
-      T.repaint([sdk('x', { status, activity: 'waiting', last_error_class: 'provider_error' })]);
-      check(title + ' says a run failed', label(title) === 'Failed');
-      T.repaint([sdk('x', { status, activity: 'done', unseen_completion: true })]);
-      check('…but not an unseen completion', label(title) === null);
-    }
-    T.repaint([term('x', { status: 'inReview' })]);
-    check('a quiet In Review shows no pill', label('In Review') === null);
-    // Completed is still folded.
-    T.repaint([term('x', { status: 'completed', attention: 'question' }),
-      sdk('y', { status: 'completed', pending_request: { id: 'q', kind: 'user_input' } })]);
-    check('Completed says nothing of a request a session left behind', label('Completed') === null);
-    T.repaint([{ id: 'x', name: 'x', kind: 'review', status: 'completed', review_failure: 'The review ended without a verdict' }]);
-    check('…but says a review failed', label('Completed') === 'Review failed');
-    T.repaint(list);
-    click('In Review');
-    click('Paused');
-    T.render([term('a1')]);
+    check('Later starts folded, the rest open', ['Needs you', 'Working', 'Done'].every(isOpen) && !isOpen('Later')
+      && names() === 'n1 w1 a1 d1 d2');
+    check('each has its count', [count('Needs you'), count('Working'), count('Later'), count('Done')].join() === '1,2,1,2');
+    click('Done');
+    click('Working');
+    click('Later');
+    check('a click folds or unfolds one alone', names() === 'n1 z' && count('Done') === '2');
+    check('this browser remembers the folded ones',
+      JSON.parse(window.localStorage.getItem(T.SECTIONS_FOLDED_KEY)).sort().join() === 'Done,Working');
+    T.render(list);
+    check('the next render keeps them so', names() === 'n1 z');
+    check('a folded Working shows no pill for what runs', label('Working') === null);
+    T.repaint([term('a1', { usage_limit: { since: at(0) } })]);
+    check('…but says a session hit its usage limit', label('Working') === 'Usage limit');
+    T.repaint([term('a1')]);
     check('a folded section alone is not "No sessions"', !sidebar.querySelector('.empty') && names() === '');
+    T.repaint(list);
+    click('Needs you');
+    check('a folded Needs you says the most urgent thing', label('Needs you') === 'Needs you');
+    T.repaint([term('x', { status: 'inReview', agent_state: 'exited', attention: 'question' })]);
+    check('…an exited agent, and not its stale question', label('Needs you') === 'Agent exited');
+    T.repaint([sdk('x', { activity: 'waiting', last_error_class: 'provider_error' })]);
+    check('…a failed run', label('Needs you') === 'Failed');
+    T.repaint([{ id: 'x', name: 'x', kind: 'review', status: 'completed', review_failure: 'The review ended without a verdict' }]);
+    check('…a failed review', label('Needs you') === 'Review failed');
+    T.repaint([term('x', { status: 'completed', attention: 'question' })]);
+    check('Done says nothing of a request a session left behind', label('Done') === null);
+    T.repaint([term('x', { attention: 'question' })]);
+    click('Needs you');
     T.render(list, { selecting: true });
-    headOf('Completed').querySelector('.divider-selall').onclick({ stopPropagation() {} });
+    headOf('Done').querySelector('.divider-selall').onclick({ stopPropagation() {} });
     check('select-all reaches a folded section', [...T.selectedSessionIDs].join(' ') === 'd1 d2');
     T.render(list);
-    click('Completed');
-    click('Active');
-    check('a second click unfolds them', names() === 'job a1 a2 rv rev p d1 d2'
-      && window.localStorage.getItem(T.SECTIONS_COLLAPSED_KEY) === null);
+    click('Done');
+    click('Working');
+    click('Later');
+    check('a second click puts each back', names() === 'n1 w1 a1 d1 d2' && T.folded.join() === 'Later');
+
+    const store = window.localStorage;
+    const migrated = (old) => {
+      store.removeItem(T.SECTIONS_FOLDED_KEY);
+      for (const [k, v] of Object.entries(old)) store.setItem('crow.sidebar.' + k, v);
+      const first = T.loadFoldedSections().join();
+      return [first, T.loadFoldedSections().join(), store.getItem('crow.sidebar.sectionsCollapsed')];
+    };
+    check('a folded Completed becomes a folded Done, once', migrated({ sectionsCollapsed: '["Completed","Active"]' }).join('|') === 'Done,Later|Done,Later|');
+    check('an unfolded Snoozed becomes an open Later', migrated({ snoozedExpanded: '1' })[0] === '');
+    check('a folded Working is not carried over: it would hide idle sessions', migrated({ workingCollapsed: '1' })[0] === 'Later');
+  }
+
+  console.log('\ncrow#1987 the Needs you heading and the Inbox count the same things');
+  {
+    const sidebar = window.document.getElementById('sidebar');
+    const list = [term('p'), term('q', { parent_session_id: 'p', attention: 'question' }),
+      term('two', { attention: 'permission_prompt', pr_offers: [{ url: PR(1), number: 1, repo: 'a/b' }] }),
+      term('z', { attention: 'question', snoozed_until: at(9000) })];
+    T.onFailingJobs([{ job_id: 'j', name: 'Nightly', failures: 2 }]);
+    T.onMergeAlerts([{ repo: 'acme/api', alerts: [{ metric: 'm', text: 't' }] }]);
+    T.render(list);
+    check('sessions that need you once each, plus a failing job and a merge alert: not a parent brought along, nor a snoozed one',
+      count('Needs you') === '4' && T.inboxCount() === 4 && sidebar.querySelector('.inbox-badge').textContent === '4');
+    check('what is no session is a row that opens the Inbox', [...sidebar.querySelectorAll('.needs-item')].map((n) => n.textContent).join() === 'Job failedNightly,Pipelineacme/api');
+    T.render([]);
+    check('they keep the heading with no session at all', count('Needs you') === '2' && !sidebar.querySelector('.empty'));
+    T.onFailingJobs([]);
+    T.onMergeAlerts([]);
+    T.render([term('a')]);
+    check('nothing waits: no heading, no badge, and the Inbox pill stays', !headOf('Needs you') && !sidebar.querySelector('.inbox-badge')
+      && !!sidebar.querySelector('.inbox-pill'));
+  }
+
+  console.log('\ncrow#1987 jobs and reviews are an icon, and In Review is a line about the PR');
+  {
+    const kindOf = (kind) => { const n = T.sessionRow(term('x', { kind })).querySelector('.kind-icon'); return n ? n.title : null; };
+    check('a job and a review have an icon, work has none', [kindOf('job'), kindOf('review'), kindOf('work')].join() === 'Scheduled job,Review,');
+    const says = (pr, over) => { T.setLive({ x: { pr } }); return T.reviewLineText(term('x', Object.assign({ status: 'inReview', links: prLink(7) }, over))); };
+    check('an In Review row says how its PR stands', [says(null), says({ has_pr: true, is_open: true, review: 'approved' }),
+      says({ has_pr: true, is_open: true, review: 'changesRequested' }), says({ has_pr: true, is_merged: true })].join('|')
+      === 'PR #7 in review|PR #7 approved|PR #7 in review: changes requested|PR #7 merged');
+    check('…or just that it is in review, with no PR; and no other status says it', says(null, { links: [] }) === 'In review' && says(null, { status: 'active' }) === null);
+    T.setLive({});
+    check('the line is on the row', T.sessionRow(term('x', { status: 'inReview', links: prLink(7) })).querySelector('.row-review-line').textContent === 'PR #7 in review');
+    const badge = (kind) => { const n = T.sessionRow(term('x', { needs_you: [{ kind, message: 'why' }] })).querySelector('.need-badge'); return n && n.textContent + ':' + n.title; };
+    check('a blocked merge, a stuck rebase and a second PR say so in words', ['merge_blocked', 'rebase_stuck', 'second_pr'].map(badge).join()
+      === 'Merge blocked:why,Rebase stuck:why,Second PR:why');
   }
 
   console.log('\ncrow#1819 an idle poll still does not rebuild (crow#1799)');
@@ -781,19 +699,19 @@ const groupsAt = (list, now) => {
   {
     T.render(family());
     check('children draw under their parent, in its section, whatever their own status',
-      outline() === 'D:Active | R:loose | R:p | N:2 | R>c1 | R>c2 | R:last');
+      outline() === 'D:Working | R:loose | R:p | N:2 | R>c1 | R>c2 | R:last');
     check('no child draws a second time in its own section', sidebarEl.querySelectorAll('.session-row').length === 5
-      && !outline().includes('D:In Review'));
+      && outline().split('D:').length === 2);
     check('the line says how many', line('p').querySelector('.nested-count').textContent === '2 child sessions');
     check('an open line shows no pill', !line('p').querySelector('.sdk-pill'));
     T.render([term('p'), term('c', under('p')), term('gc', under('c')), term('ggc', under('gc'))]);
-    check('a child\'s own children sit in the same family, one level deep', outline() === 'D:Active | R:p | N:3 | R>c | R>gc | R>ggc');
+    check('a child\'s own children sit in the same family, one level deep', outline() === 'D:Working | R:p | N:3 | R>c | R>gc | R>ggc');
     T.render([term('c', under('gone')), term('d')]);
-    check('a session whose parent is gone is its own row', outline() === 'D:Active | R:c | R:d');
+    check('a session whose parent is gone is its own row', outline() === 'D:Working | R:c | R:d');
     T.render([term('a', under('b')), term('b', under('a')), term('self', under('self'))]);
-    check('parents in a loop hide nothing', outline() === 'D:Active | R:a | R:b | R:self');
+    check('parents in a loop hide nothing', outline() === 'D:Working | R:a | R:b | R:self');
     T.render([term('kid', under('a')), term('a', under('b')), term('b', under('a'))]);
-    check('…nor does a session below one', outline() === 'D:Active | R:kid | R:a | R:b');
+    check('…nor does a session below one', outline() === 'D:Working | R:kid | R:a | R:b');
   }
 
   console.log('\ncrow#1984 Managers: an extra one tops its family, the primary is no one\'s parent here');
@@ -801,7 +719,7 @@ const groupsAt = (list, now) => {
     T.render([PRIMARY, term('w', under(PRIMARY.id)), manager('m1'), manager('m2'), term('c', under('m1')), term('gc', under('c')),
       term('done', under('m1', { status: 'completed' }))]);
     check('an extra Manager\'s sessions draw under its row at the top; the primary\'s stay in their sections',
-      outline() === 'R:m1 | N:2 | R>c | R>gc | R:m2 | D:Active | R:w | D:Completed | R:done');
+      outline() === 'R:m1 | N:2 | R>c | R>gc | R:m2 | D:Working | R:w | D:Done | R:done');
     T.render([manager('m1'), Object.assign(manager('m2'), under('m1')), term('c', under('m2'))]);
     check('a Manager another one started keeps its own place, with its own family', outline() === 'R:m1 | R:m2 | N:1 | R>c');
     T.render([PRIMARY, manager('m1'), term('c', under('m1'))]);
@@ -811,10 +729,10 @@ const groupsAt = (list, now) => {
   console.log('\ncrow#1984 open and finished sessions nest apart, so neither hides the other');
   {
     T.render([term('p', { status: 'completed' }), term('open', under('p')), term('done', under('p', { status: 'completed' }))]);
-    check('an open child of a finished parent stays in Active; a finished one is under its parent',
-      outline() === 'D:Active | R:open | D:Completed | R:p | N:1 | R>done');
+    check('an open child of a finished parent stays under Working; a finished one is under its parent',
+      outline() === 'D:Working | R:open | D:Done | R:p | N:1 | R>done');
     T.render([term('p'), term('mid', under('p', { status: 'completed' })), term('gc', under('mid'))]);
-    check('an open grandchild nests under the open grandparent', outline() === 'D:Active | R:p | N:1 | R>gc | D:Completed | R:mid');
+    check('an open grandchild nests under the open grandparent', outline() === 'D:Working | R:p | N:1 | R>gc | D:Done | R:mid');
   }
 
   console.log('\ncrow#1984 folding a PR\'s duplicate rows keeps every family whole');
@@ -823,33 +741,33 @@ const groupsAt = (list, now) => {
     const clone = (id, n, extra) => done(id, Object.assign({ kind: 'review', links: prLink(n) }, extra));
     T.render([done('A'), done('k1', under('A')), done('W', { links: prLink(70) }), clone('R', 70, under('A')), done('k2', under('A'))]);
     check('a work row that replaces another family\'s review clone stays out of that family',
-      outline() === 'D:Completed | R:A | N:2 | R>k1 | R>k2 | R:W');
+      outline() === 'D:Done | R:A | N:2 | R>k1 | R>k2 | R:W');
     T.render([clone('R', 70), done('X'), done('W', { links: prLink(70) }), done('k1', under('W')), done('k2', under('W'))]);
-    check('a work row that takes an earlier clone\'s place brings its children', outline() === 'D:Completed | R:W | N:2 | R>k1 | R>k2 | R:X');
+    check('a work row that takes an earlier clone\'s place brings its children', outline() === 'D:Done | R:W | N:2 | R>k1 | R>k2 | R:X');
     T.render([done('A'), clone('R', 70, under('A')), done('B'), done('W', under('B', { links: prLink(70) })), done('k', under('B'))]);
-    check('…and one that is nested itself stays under its own parent', outline() === 'D:Completed | R:A | R:B | N:2 | R>W | R>k');
+    check('…and one that is nested itself stays under its own parent', outline() === 'D:Done | R:A | R:B | N:2 | R>W | R>k');
     T.render([done('A'), done('W', { links: prLink(70) }), clone('R', 70, under('A')), done('c', under('R'))]);
-    check('a child of a folded clone nests under the next session up', outline() === 'D:Completed | R:A | N:1 | R>c | R:W');
+    check('a child of a folded clone nests under the next session up', outline() === 'D:Done | R:A | N:1 | R>c | R:W');
     T.render([done('W', { links: prLink(70) }), clone('R', 70), done('c', under('R')), done('gc', under('c'))]);
-    check('…and with none it tops its own family', outline() === 'D:Completed | R:W | R:c | N:1 | R>gc');
+    check('…and with none it tops its own family', outline() === 'D:Done | R:W | R:c | N:1 | R>gc');
     T.render([clone('R', 70), clone('R', 70)]);
-    check('a clone listed twice still draws once', outline() === 'D:Completed | R:R');
+    check('a clone listed twice still draws once', outline() === 'D:Done | R:R');
     check('select-all reaches the folded clone, once', allIdsFor([done('A'), done('W', { links: prLink(70) }),
-      clone('R', 70, under('A'))], 'Completed').join() === 'A,W,R');
+      clone('R', 70, under('A'))], 'Done').join() === 'A,W,R');
   }
 
   console.log('\ncrow#1984 the line folds; this browser remembers it');
   {
     T.render(family());
     fold('p');
-    check('folding hides the children and keeps the count', outline() === 'D:Active | R:loose | R:p | N:2 folded | R:last');
+    check('folding hides the children and keeps the count', outline() === 'D:Working | R:loose | R:p | N:2 folded | R:last');
     check('it is remembered by parent', T.nestedCollapsedIDs.join() === 'p'
       && JSON.parse(window.localStorage.getItem(T.NESTED_COLLAPSED_KEY)).join() === 'p');
     T.render(family());
     check('the next render keeps it folded', outline().includes('N:2 folded'));
     T.select('c2');
     T.render(family());
-    check('the open session stays visible under it', outline() === 'D:Active | R:loose | R:p | N:2 folded | R>c2 | R:last');
+    check('the open session stays visible under it', outline() === 'D:Working | R:loose | R:p | N:2 folded | R>c2 | R:last');
     T.select(null);
     T.render(family());
     fold('p');
@@ -894,11 +812,11 @@ const groupsAt = (list, now) => {
     T.render([term('p'), sdk('w', under('p', WORKING_SDK)),
       sdk('q', under('p', { activity: 'waiting', pending_request: { id: 'r', kind: 'user_input' } }))]);
     fold('p');
-    check('the folded line shows the count and the most urgent pill', outline() === 'D:Active | R:p | N:2 Needs you folded');
+    check('the folded line shows the count and the most urgent pill', outline() === 'D:Needs you | R:p | N:2 Needs you folded');
     fold('p');
   }
 
-  console.log('\ncrow#1830 a parent waiting on its children sits in Working');
+  console.log('\ncrow#1830 a parent waiting on its children counts as running');
   {
     const kids = [{ id: 'k', name: 'k', status: 'active', pill: 'working', pr: null }];
     const waiting = sdk('wp', { activity: 'done', unseen_completion: true, children: kids });
@@ -906,34 +824,42 @@ const groupsAt = (list, now) => {
       children: [{ id: 'k2', name: 'k2', status: 'completed', pill: null, pr: null }] });
     const asking = sdk('ap', { activity: 'waiting', children: kids,
       pending_request: { id: 'r', kind: 'command', tool_name: 'Bash' } });
-    const terminalParent = term('tp', { children: kids });
-    const g = groupsAt([waiting, done, asking, terminalParent], T0);
-    check('a waiting parent is in Working', (g.Working || []).includes('wp') && !(g.Active || []).includes('wp'));
-    check('one whose children all finished is back in Active', (g.Active || []).includes('dp'));
-    check('one that needs you is in Active', (g.Active || []).includes('ap'));
-    check('a terminal parent keeps its place', (g.Active || []).includes('tp'));
     const inReview = sdk('rp', { status: 'inReview', activity: 'done', unseen_completion: true, children: kids });
-    const paused = sdk('pp', { status: 'paused', activity: 'done', unseen_completion: true, children: kids });
-    const g2 = groupsAt([inReview, paused], T0);
-    check('an In review parent waiting on its children is in Working too',
-      (g2.Working || []).includes('rp') && !(g2['In Review'] || []).includes('rp'));
-    check('a Paused one stays in Paused, which the shelf doesn\'t draw from', (g2.Paused || []).includes('pp'));
+    const all = [done, asking, term('tp', { children: kids }), waiting, inReview];
+    check('an SDK parent does, in review too; not one whose children finished, nor a terminal one', running(all, T0).join() === 'wp,rp');
+    const g = groupsAt(all, T0);
+    check('…and one that needs you is under Needs you', g['Needs you'].join() === 'ap' && g.Working.join() === 'wp,rp,dp,tp');
   }
 
-  console.log('\ncrow#1984 a family moves to Working and back as one');
+  console.log('\ncrow#1984 a family moves as one');
   {
-    const at = (sec) => new Date(T0 + sec * 1000).toISOString();
     const parent = sdk('p', { inbox_at: at(1) });
     const busy = sdk('w', under('p', Object.assign({ inbox_at: at(2) }, WORKING_SDK)));
-    const asks = sdk('q', under('p', { inbox_at: at(3), activity: 'waiting', pending_request: { id: 'r', kind: 'command', tool_name: 'Bash' } }));
-    const other = sdk('o', { inbox_at: at(2) });
-    let g = groupsAt([other, parent, busy], T0);
-    check('a working child takes its idle parent along', (g.Working || []).join(' ') === 'p w' && (g.Active || []).join(' ') === 'o');
-    g = groupsAt([other, parent, busy, asks], T0);
-    check('a child that needs you brings the family back to Active, at its own time', !('Working' in g)
-      && (g.Active || []).join(' ') === 'p q w o');
-    g = groupsAt([other, parent, sdk('i', under('p', { inbox_at: at(0) }))], T0);
-    check('an idle family sorts by its newest session', (g.Active || []).join(' ') === 'o p i');
+    const asks = sdk('q', under('p', { inbox_at: at(1), activity: 'waiting', pending_request: { id: 'r', kind: 'command', tool_name: 'Bash' } }));
+    const other = sdk('o', { inbox_at: at(3) });
+    check('a working child takes its idle parent to the front', groupsAt([other, parent, busy], T0).Working.join(' ') === 'p w o');
+    const g = groupsAt([other, parent, busy, asks], T0);
+    check('a child that needs you takes the family to Needs you, and is first in it', g['Needs you'].join(' ') === 'p q w' && g.Working.join() === 'o');
+    check('an idle family sorts by its newest session', groupsAt([parent, sdk('i', under('p', { inbox_at: at(4) })), other], T0).Working.join(' ') === 'p i o');
+    const failed = { id: 'rv', name: 'rv', kind: 'review', status: 'completed', review_failure: 'x', parent_session_id: 'p' };
+    check('a failed review nests under its open parent and takes it along', groupsAt([parent, failed], T0)['Needs you'].join(' ') === 'p rv');
+  }
+
+  console.log('\ncrow#1987 a Manager that needs you, or whose session does, is under Needs you');
+  {
+    T.render([PRIMARY, manager('m1'), manager('m2'), term('c', under('m2', { attention: 'question' }))]);
+    check('an extra one leaves the top with its family', outline() === 'R:m1 | D:Needs you | R:m2 | N:1 | R>c');
+    T.render([Object.assign({}, PRIMARY, { attention: 'question' }), manager('m1')]);
+    check('the primary gets a row there, and keeps its pill', outline() === 'R:m1 | D:Needs you | R:Manager'
+      && !!sidebarEl.querySelector('.nav-pill[data-session-id="' + PRIMARY.id + '"]'));
+  }
+
+  console.log('\ncrow#1987 a child shows once: no chip on its parent for one that has a row below it');
+  {
+    const child = (id) => ({ id, name: id, status: 'active', pill: null, pr: null });
+    T.render([term('p', { children: [child('below'), child('elsewhere')] }), term('below', under('p')),
+      term('elsewhere', under('p', { snoozed_until: at(9000) }))]);
+    check('only the snoozed one keeps its chip', [...sidebarEl.querySelectorAll('.child-chip')].map((n) => n.dataset.childId).join() === 'elsewhere');
   }
 
   console.log('\ncrow#1984 nesting is in the signature: a new parent repaints, idle polls don\'t');
@@ -946,10 +872,10 @@ const groupsAt = (list, now) => {
     T.repaint(list());
     check('an idle poll keeps the line and the rows', line('p') === head && rowOf('x') === row);
     T.repaint([term('p'), term('c', under('p')), term('x', under('p'))]);
-    check('a session that gets a parent moves under it, keeping its node', outline() === 'D:Active | R:p | N:2 | R>c | R>x'
+    check('a session that gets a parent moves under it, keeping its node', outline() === 'D:Working | R:p | N:2 | R>c | R>x'
       && rowOf('x') === row && line('p') === head);
     T.repaint([term('c', under('p')), term('x', under('p'))]);
-    check('deleting the parent puts its children back as rows', outline() === 'D:Active | R:c | R:x' && rowOf('x') === row);
+    check('deleting the parent puts its children back as rows', outline() === 'D:Working | R:c | R:x' && rowOf('x') === row);
   }
 
   console.log('\ncrow#1984 multi-select, and what is left of groups and Settle');
@@ -971,13 +897,12 @@ const groupsAt = (list, now) => {
     } : {}));
     await T.refreshSessions();
     T.render([term('a', { group_id: 'g' }), term('s', { settled_at: new Date(T0).toISOString() })]);
-    check('sessions that were in a group, or settled, are plain rows', outline() === 'D:Active | R:a | R:s');
+    check('sessions that were in a group, or settled, are plain rows', outline() === 'D:Working | R:a | R:s');
   }
 
   // -------------------------------------------------------------------------
-  // crow#1828: the Snoozed section.
+  // crow#1828: snoozed sessions, under Later.
   // -------------------------------------------------------------------------
-  const INDEFINITE = '9999-12-31T23:59:59.000Z';
   const sidebar = window.document.getElementById('sidebar');
   const rowsUnder = (title) => {
     const out = [];
@@ -994,79 +919,30 @@ const groupsAt = (list, now) => {
   };
   const namesOf = (rows) => rows.map((r) => r.querySelector('.name').textContent).join(' ');
 
-  console.log('\ncrow#1828 a snoozed session moves to Snoozed, soonest wake first');
+  console.log('\ncrow#1828 a snoozed session moves to Later, soonest wake first');
   {
     const list = [
       term('a'),
       term('later', { snoozed_until: at(7200) }),
       term('forever', { snoozed_until: INDEFINITE }),
       term('soon', { snoozed_until: at(600) }),
-      term('p', { status: 'paused', snoozed_until: at(900) }),
       { id: 'rv', name: 'rv', kind: 'review', status: 'active', snoozed_until: at(1200) },
-      term('done', { status: 'completed' }),
+      term('w', Object.assign({ snoozed_until: at(1300) }, WORKING_TERM)),
+      { id: 'mgr2', name: 'Manager 2', kind: 'manager', status: 'active', snoozed_until: at(60) },
+      { id: '00000000-0000-0000-0000-000000000000', name: 'Manager', kind: 'manager', status: 'active', snoozed_until: at(60) },
     ];
     const g = groupsAt(list, T0);
-    check('snoozed rows leave Active, Paused and Reviews',
-      (g.Active || []).join(' ') === 'a' && !('Paused' in g) && !('Reviews' in g));
-    check('Snoozed sorts soonest wake first, indefinitely last',
-      (g.Snoozed || []).join(' ') === 'soon p rv later forever');
-    check('Snoozed sits just above Completed', titlesOf(list, T0) === 'Active,Snoozed,Completed');
-
-    check('a snoozed working row is Snoozed, not Working',
-      (groupsAt([term('w', Object.assign({ snoozed_until: at(60) }, WORKING_TERM))], T0).Snoozed || []).join() === 'w');
-
-    const extra = { id: 'mgr2', name: 'Manager 2', kind: 'manager', status: 'active', snoozed_until: at(60) };
-    check('a snoozed extra Manager is under Snoozed', (groupsAt([extra], T0).Snoozed || []).join() === 'mgr2');
-    const primary = { id: '00000000-0000-0000-0000-000000000000', name: 'Manager', kind: 'manager',
-      status: 'active', snoozed_until: at(60) };
-    check('the primary Manager is never in Snoozed', !('Snoozed' in groupsAt([primary], T0)));
-  }
-
-  console.log('\ncrow#1828 where Snoozed sits');
-  {
-    const list = [term('a'), term('z', { snoozed_until: at(1200) }), term('done', { status: 'completed' })];
-    check('above Completed, below the rest', titlesOf(list, T0) === 'Active,Snoozed,Completed');
-  }
-
-  console.log('\ncrow#1828 Snoozed is folded by default, with a count, and remembers an unfold');
-  {
-    window.localStorage.removeItem(T.SNOOZED_EXPANDED_KEY);
-    T.setSnoozedExpanded(false);
-    const list = [term('a'), term('z1', { snoozed_until: at(3600) }), term('z2', { snoozed_until: INDEFINITE }),
-      { id: 'mgr2', name: 'Manager 2', kind: 'manager', status: 'active', snoozed_until: at(60) }];
+    check('all but the primary Manager, a working one and an extra Manager included, no end time last',
+      g.Working.join() === 'a' && g.Later.join(' ') === 'mgr2 soon rv w later forever');
+    T.setFolded('Later', false);
     T.setNow(T0);
     T.render(list);
-    let head = sidebar.querySelector('.divider-snoozed');
-    const toggle = head && head.querySelector('.shelf-toggle');
-    check('a Snoozed heading with its count', !!toggle
-      && toggle.querySelector('.divider-label').textContent === 'Snoozed'
-      && toggle.querySelector('.shelf-count').textContent === '3');
-    check('folded by default: no snoozed rows', toggle && toggle.getAttribute('aria-expanded') === 'false'
-      && rowsUnder('Snoozed').length === 0 && namesOf([...sidebar.querySelectorAll('.session-row')]) === 'a');
-    check('the snoozed extra Manager is not drawn with the Managers',
-      ![...sidebar.querySelectorAll('.session-row .name')].some((n) => n.textContent === 'Manager 2'));
-    toggle.onclick({ stopPropagation() {} });
-    head = sidebar.querySelector('.divider-snoozed');
-    check('a click unfolds it', head.querySelector('.shelf-toggle').getAttribute('aria-expanded') === 'true'
-      && namesOf(rowsUnder('Snoozed')) === 'Manager 2 z1 z2');
-    check('…and this browser remembers it', window.localStorage.getItem(T.SNOOZED_EXPANDED_KEY) === '1');
-    const badges = rowsUnder('Snoozed').map((r) => (r.querySelector('.snooze-badge') || {}).textContent);
-    check('each row says when it wakes', badges[1] && badges[1].startsWith('Until ') && badges[2] === 'Snoozed');
-    const z1 = rowsUnder('Snoozed')[1].querySelector('.snooze-badge');
-    check('…and its tooltip says what else wakes it',
-      /Snoozed until/.test(z1.title) && /an approval, a question, a failed run or your message/.test(z1.title));
-    T.render(list, { selecting: true });
-    const sel = sidebar.querySelector('.divider-snoozed .divider-selall');
-    if (sel) sel.onclick({ stopPropagation() {} });
-    check('selection mode gives Snoozed a select-all',
-      !!sel && T.selectedSessionIDs.has('z1') && T.selectedSessionIDs.has('z2') && !T.selectedSessionIDs.has('a'));
-    T.render(list);
-    sidebar.querySelector('.divider-snoozed .shelf-toggle').onclick({ stopPropagation() {} });
-    check('a second click folds it again', rowsUnder('Snoozed').length === 0
-      && window.localStorage.getItem(T.SNOOZED_EXPANDED_KEY) === null);
-    T.render([term('z1', { snoozed_until: at(3600) })]);
-    check('a folded Snoozed with every session in it is not "No sessions"',
-      !sidebar.querySelector('.empty') && !!sidebar.querySelector('.divider-snoozed'));
+    const badges = rowsUnder('Later').map((r) => r.querySelector('.snooze-badge'));
+    check('each row says when it comes back', badges[1].textContent.startsWith('Until ') && badges[5].textContent === 'Snoozed');
+    check('…and its tooltip what brings it back early', /^Snoozed until .*\nIt comes back early when it needs you or when you message it\.$/.test(badges[1].title));
+    const idle = T.snoozeBadgeView({ id: 'x', snoozed_until: INDEFINITE, snoozed_for_idle: true });
+    check('one set aside after a week idle says so, and how to turn that off', idle.text === 'Idle for a week' && /Settings/.test(idle.title));
+    T.setFolded('Later', true);
   }
 
   console.log('\ncrow#1828 the wake time reads in this browser\'s day');
@@ -1084,7 +960,7 @@ const groupsAt = (list, now) => {
     check('next year: with the year', label(later).includes('2027'));
     check('indefinitely', T.snoozeTimeLabel(INDEFINITE, now) === 'Indefinitely');
     const view = T.snoozeBadgeView({ id: 'x', snoozed_until: tomorrow.toISOString(), snooze_wake_on: ['review', 'closed'] }, now);
-    check('picked PR events are in the tooltip', /a change request or a merge or close\.$/.test(view.title));
+    check('picked PR events are in the tooltip', /when its PR gets a change request or a merge or close, or when you message it\.$/.test(view.title));
   }
 
   console.log('\ncrow#1828 a woken session shows Woke until it is opened');
@@ -1093,7 +969,7 @@ const groupsAt = (list, now) => {
     T.render([term('w', { snooze_woke: true, last_snooze_wake_reason: 'failed_run', last_snooze_wake_at: at(0) })]);
     const pill = sidebar.querySelector('.snooze-woke-badge');
     check('a Woke pill on its row, back in its own section', !!pill && pill.textContent === 'Woke'
-      && namesOf(rowsUnder('Active')) === 'w');
+      && namesOf(rowsUnder('Working')) === 'w');
     check('…naming why it woke', pill && pill.dataset.reason === 'failed_run' && /a run failed/.test(pill.title));
     T.render([term('w', { snooze_woke: false, last_snooze_wake_reason: 'failed_run' })]);
     check('gone once crowd says it was seen', !sidebar.querySelector('.snooze-woke-badge'));
@@ -1109,9 +985,9 @@ const groupsAt = (list, now) => {
     T.selected = null;
   }
 
-  console.log('\ncrow#1828 a snoozed session nests nowhere (crow#1984)');
+  console.log('\ncrow#1987 snoozed sessions nest among themselves');
   {
-    T.setSnoozedExpanded(true);
+    T.setFolded('Later', false);
     T.select(null);
     const list = [
       term('p'),
@@ -1119,18 +995,19 @@ const groupsAt = (list, now) => {
       term('z1', under('p', { snoozed_until: at(3600) })),
       term('z2', { snoozed_until: at(600) }),
       term('open', under('z2')),
+      term('z3', under('z2', { snoozed_until: at(5000) })),
       Object.assign(manager('zm'), { snoozed_until: at(1200) }),
       term('mc', under('zm')),
     ];
     T.setNow(T0);
     T.render(list);
-    check('Snoozed stays one list in wake order; an awake child of a snoozed parent stays in its section',
-      outline() === 'D:Active | R:p | N:1 | R>c | R:open | R:mc | D:Snoozed | R:z2 | R:zm | R:z1');
-    T.setSnoozedExpanded(false);
+    check('an awake child of a snoozed parent stays under Working, and a snoozed one of an open parent goes to Later',
+      outline() === 'D:Working | R:p | N:1 | R>c | R:open | R:mc | D:Later | R:z2 | N:1 | R>z3 | R:zm | R:z1');
+    T.setFolded('Later', true);
     T.render(list);
-    check('folded, Snoozed draws no rows', outline() === 'D:Active | R:p | N:1 | R>c | R:open | R:mc | D:Snoozed');
+    check('folded, Later draws no rows', outline() === 'D:Working | R:p | N:1 | R>c | R:open | R:mc | D:Later');
     T.render(list.map((s) => Object.assign({}, s, { snoozed_until: null })));
-    check('awake, they all nest again', outline() === 'R:zm | N:1 | R>mc | D:Active | R:p | N:2 | R>c | R>z1 | R:z2 | N:1 | R>open');
+    check('awake, they all nest again', outline() === 'R:zm | N:1 | R>mc | D:Working | R:p | N:2 | R>c | R>z1 | R:z2 | N:2 | R>open | R>z3');
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);

@@ -53,7 +53,31 @@ struct MCPSessionStatusRouterTests {
         let resp = await router.handle(request: JSONRPCRequest(
             id: 1, method: "set-status", params: params(session, status: "paused")))
         #expect(resp.error == nil)
-        #expect(appState.sessions.first?.status == .paused)
+        // `paused` is an older name for a snooze with no end time (crow#1987).
+        #expect(resp.result?["status"] == .string("active"))
+        #expect(appState.sessions.first?.status == .active)
+        #expect(appState.sessions.first?.snoozedUntil == SessionSnooze.indefiniteUntil)
+
+        let back = await router.handle(request: JSONRPCRequest(
+            id: 2, method: "set-status", params: params(session, status: "active")))
+        #expect(back.error == nil)
+        #expect(appState.sessions.first?.isSnoozed == false, "active ends it, as it ended a pause")
+    }
+
+    @Test @MainActor func pausedReopensAFinishedSessionAndARefusalWritesNothing() async {
+        let done = Session(name: "done", status: .completed, kind: .work, agentKind: .claudeCode)
+        let asking = Session(name: "asking", kind: .work, agentKind: .claudeCode)
+        let (router, appState) = router([done, asking])
+        appState.hookState(for: asking.id).pendingNotification = HookNotification(
+            message: "Allow Bash?", notificationType: "permission_prompt")
+        let reopened = await router.handle(request: JSONRPCRequest(
+            id: 1, method: "set-status", params: params(done, status: "paused", origin: false)))
+        #expect(reopened.error == nil)
+        #expect(appState.sessions[0].status == .active && appState.sessions[0].isSnoozed)
+        let refused = await router.handle(request: JSONRPCRequest(
+            id: 2, method: "set-status", params: params(asking, status: "paused", origin: false)))
+        #expect(refused.error?.code == RPCErrorCode.applicationError, "a snooze is refused while an approval waits")
+        #expect(!appState.sessions[1].isSnoozed)
     }
 
     @Test @MainActor func mcpSetStatusRefusesCompletedButLocalCallStillCan() async {

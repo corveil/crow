@@ -55,7 +55,7 @@ Crow shows token counts, not dollars. The repo has no price table to take prices
 Once a minute Crow looks at each Claude Code session. It types `/compact` into a session only when all of these hold:
 
 - auto-compaction is on;
-- the session is active, paused or in review (not completed or archived);
+- the session is active or in review (not completed or archived);
 - its context is at least `minContextTokens` (default 200,000) and it hasn't been compacted since its last call;
 - its last model call was at least `idleMinutes` ago (default 50);
 - its cache is still warm: the lifetime is recorded, and more than a minute of it is left;

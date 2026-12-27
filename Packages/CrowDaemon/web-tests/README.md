@@ -295,6 +295,14 @@ approval keeps the row and its pulsing dots, which never leave the DOM; badges
 that go are removed, none turns into another, and the parts end in the order a
 fresh row has; and a Manager row keeps its drag grip.
 
+## `sidebar-groups.test.js` and `session-finish.test.js` — the four sections (crow#1987)
+
+The first: which of Needs you, Working, Later and Done each session is under,
+families moving as one, the counts, folding and the state it carries over from
+older browsers. The second: Finish and Snooze… (or Reopen and Unsnooze) in the
+menu and the header for each kind and state, and Finish asking about an open
+issue. `needs-fixture.js` gives a test's rows the `needs_you` crowd would send.
+
 ## `rpc-timeout.test.js` — JSON-RPC deadlines + late responses (#931)
 
 Drives `rpc`, `rpcTimeoutFor`, `sessionAction` and `dismissModalDialog` against
@@ -858,12 +866,11 @@ read failed stands in with what its row knows and Open session. The count:
 the sidebar's rows read Scorecard · Reviews, Scratch · Inbox, Manager
 (Scratch · Inbox and no third row without a primary Manager), the Inbox pill's badge and title,
 and the phone's ☰ badge and label, both dropping as requests are answered.
-The SDK runtime flag: with it off and every session in a terminal there is no
-Inbox pill (the Manager beside Scratch, or Scratch alone on row 2), and the board,
-reached at `#/inbox`, says it lists SDK sessions rather than that nothing
-waits; a config reload that turns the flag on repaints the sidebar with the
-pill, and a session still on the SDK (not an archived one) keeps it with the
-flag off. An empty inbox reads nothing and says nothing waits, with no badge; a
+The pill
+always shows (crow#1987): a terminal session's question counts, on a card that
+says what it waits for and opens it, as do an exited agent and a blocked merge
+or stuck rebase (one card, a line each); a snoozed session is neither counted
+nor listed; and with nothing waiting the board says so. An empty inbox reads nothing and says nothing waits, with no badge; a
 question that arrives shows "just now", its wait moves on without a redraw,
 and it leaves when answered elsewhere. Failing jobs (crow#1980): one card per
 `failing_jobs` entry, shown with no SDK session, with its error as text, how

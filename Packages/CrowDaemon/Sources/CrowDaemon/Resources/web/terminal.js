@@ -35,8 +35,7 @@ function paintTerminalReloadState() {
 // Repaint only when the button is actually out of date. `refreshTerminals` runs on
 // paths where nothing about the button changed (add/close terminal, a background
 // "terminals changed" push), and an unconditional renderHeader there would also
-// throw away an in-flight `markInReviewAction`, which parks its spinner on the
-// button node rather than in module state.
+// drop a press on another of the header's buttons.
 function syncTerminalReloadEnabled() {
   const btn = document.querySelector('#detail-header .action-btn-reload');
   if (!btn) return;

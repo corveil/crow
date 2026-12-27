@@ -28,7 +28,8 @@ extension MCPToolCatalog {
         title: "Set a Crow session's status",
         description: """
             Move a work session on Crow's board: active (working on it), paused \
-            (parked) or inReview (waiting on review). With status inReview and \
+            (set aside: Crow snoozes it with no end time) or inReview (waiting on \
+            review). active also ends a snooze. With status inReview and \
             move_ticket true, Crow also moves the session's ticket to In Review on \
             GitHub, GitLab or Jira, a change people outside Crow see; without \
             move_ticket only the Crow session moves. No agent is prompted. Refused \
@@ -65,7 +66,7 @@ extension MCPToolCatalog {
         runAs: { arguments, invoke, caller in
             let call = try setSessionStatusCall(arguments, caller: caller)
             let result = try await invoke(call.method, call.params)
-            var out = pick(result, ["session_id", "status", "warning"])
+            var out = pick(result, ["session_id", "status", "warning", "snoozed_until"])
             out["ticket_moved"] = .bool(call.method == "mark-in-review" && result["warning"] == nil)
             return .object(out)
         })

@@ -2001,3 +2001,16 @@ private func codexHost(
         #expect(!String(decoding: data, as: UTF8.self).contains("deterministicDispatch"))
     }
 }
+
+// MARK: - sidebar.moveIdleToLater (crow#1987)
+
+@Test func moveIdleToLaterIsOnUnlessTurnedOff() throws {
+    #expect(AppConfig().sidebar.moveIdleToLater)
+    for json in ["{}", #"{"sidebar":{"hideSessionDetails":true}}"#] {
+        #expect(try JSONDecoder().decode(AppConfig.self, from: Data(json.utf8)).sidebar.moveIdleToLater, "\(json)")
+    }
+    var config = AppConfig()
+    config.sidebar.moveIdleToLater = false
+    let decoded = try JSONDecoder().decode(AppConfig.self, from: JSONEncoder().encode(config))
+    #expect(!decoded.sidebar.moveIdleToLater)
+}

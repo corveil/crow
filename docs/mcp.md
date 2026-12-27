@@ -116,7 +116,7 @@ the same credential rules as `sessions:prompt`, a tighter rate limit, and URL ru
 its own: see [`sessions:spawn`](#sessionsspawn-create_manager-start_work-start_review-explore_todo-ticket_todo-and-spawn_child).
 
 **Moving a session along the board runs no agent.** `set_session_status` sets a work
-session to `active`, `paused` or `inReview`, and with `move_ticket` also moves its
+session to `active`, `paused` (set aside: snoozed with no end time) or `inReview`, and with `move_ticket` also moves its
 ticket to In Review on GitHub, GitLab or Jira. It needs `sessions:status`, which the
 consent page never ticks for you. It can't complete, archive or delete a session, or
 touch a Manager. Under the same scope, `retry_auto_merge` has Crow's auto-merge
@@ -230,14 +230,21 @@ watcher verdicts — and reports each reason with its underlying message:
 `waiting_on_input` · `idle_too_long` · `checks_failing` · `auto_merge_stuck` ·
 `auto_rebase_stuck`
 
+It is about stuck work, so it isn't the same list as `needs_you` on `list_sessions` rows, which
+is what the sidebar shows under **Needs you**. Failing checks are stuck but wait on the agent, not
+on you. An agent that exited, a second PR, a release that waits on you and a review that ended without a
+verdict need you and are only in `needs_you`.
+
 Once an `auto_merge_stuck` session's blocker is fixed, [`retry_auto_merge`](#retry_auto_merge)
 (`sessions:status`) has Crow try the merge again without waiting for a `crowd` restart.
 
 `list_sessions` keeps each row's activity and readiness fields,
 `parent_session_id`: the session that spawned it, or `null` (crow#1820),
 the snooze fields `snoozed_until`, `snoozed_at`, `snooze_wake_on`, `last_snooze_wake_at`,
-`last_snooze_wake_reason` and `snooze_woke` (crow#1828; see
-[Snooze](cli-reference.md#snooze-crow-snooze-session-crow-unsnooze-session)), and
+`last_snooze_wake_reason`, `snooze_woke` and `snoozed_for_idle` (crow#1828; see
+[Snooze](cli-reference.md#snooze-crow-snooze-session-crow-unsnooze-session)),
+`state` (`needs_you`, `working`, `later` or `done`) and `needs_you`, what it waits on you for
+(crow#1987; see [the four sections](automation.md#the-sidebars-four-sections)), and
 `review_failure`: why a review ended without a verdict, or `null` (crow#1921), and
 `review_prompt_stop`: `{message, since}` when Crow stopped prompting the agent about a
 "changes requested" review, or `null` (crow#1919). It also has the PR's
@@ -583,11 +590,11 @@ also lets the holder prompt a session.
 | Argument | |
 | --- | --- |
 | `session_id` | Required. The session's UUID. |
-| `status` | Required. `active`, `paused` or `inReview`. |
+| `status` | Required. `active`, `paused` or `inReview`. `paused` snoozes the session with no end time and leaves its status `active`; `active` ends a snooze. |
 | `move_ticket` | Only with `inReview`. `true` also moves the session's ticket to In Review on its GitHub, GitLab or Jira board. Defaults to `false`. |
 
 With `move_ticket: true` it calls `mark-in-review`, the RPC behind `crow
-mark-in-review` and the web menu's **Mark In Review**, which moves the ticket first and
+mark-in-review` and the web menu's **Move ticket to In Review**, which moves the ticket first and
 then the session. People outside Crow see that change. Otherwise it calls `set-status`,
 which changes only the Crow session. It returns `{session_id, status, ticket_moved,
 warning?}`. `warning` means the session moved and the ticket didn't, because that

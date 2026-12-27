@@ -65,35 +65,30 @@ public enum SessionChildren {
     ///
     /// `waiting_children` is **Waiting on N**: an SDK session whose own run
     /// ended while `liveChildren` of its own children hold it
-    /// (``holdsParent(_:)``). An active
-    /// session draws any of these; an In review or Paused SDK session draws
-    /// Waiting on N alone, since its completion is held the same way.
+    /// (``holdsParent(_:)``). Any open session draws these, in review or not
+    /// (crow#1987); a finished one draws none.
     public static func pillKind(row: [String: JSONValue], liveChildren: Int = 0) -> String? {
         let status = row["status"]?.stringValue
-        let active = status == SessionStatus.active.rawValue
+        guard status != SessionStatus.completed.rawValue, status != SessionStatus.archived.rawValue
+        else { return nil }
         let activity = row["activity"]?.stringValue
         let usageLimited = isPresent(row["usage_limit"])
         let exited = row["agent_state"]?.stringValue == AgentReadinessState.exited.rawValue
         if row["agent_runtime"]?.stringValue == AgentRuntime.sdk.rawValue {
-            let kind: String? = {
-                if !exited, let pending = row["pending_request"]?.objectValue {
-                    return pending["kind"]?.stringValue == "user_input" ? "question" : "approval"
-                }
-                if isWorking(row) { return "working" }
-                if exited { return "exited" }
-                if usageLimited { return "usage_limit" }
-                if isPresent(row["last_error_class"]) && activity == "waiting" { return "failed" }
-                if liveChildren > 0 { return waitingOnChildren }
-                if row["unseen_completion"]?.boolValue == true { return "completed" }
-                return nil
-            }()
-            if active { return kind }
-            let held = status == SessionStatus.inReview.rawValue || status == SessionStatus.paused.rawValue
-            return held && kind == waitingOnChildren ? kind : nil
+            if !exited, let pending = row["pending_request"]?.objectValue {
+                return pending["kind"]?.stringValue == "user_input" ? "question" : "approval"
+            }
+            if isWorking(row) { return "working" }
+            if exited { return "exited" }
+            if usageLimited { return "usage_limit" }
+            if isPresent(row["last_error_class"]) && activity == "waiting" { return "failed" }
+            if liveChildren > 0 { return waitingOnChildren }
+            if row["unseen_completion"]?.boolValue == true { return "completed" }
+            return nil
         }
-        guard active, row["kind"]?.stringValue != SessionKind.manager.rawValue else { return nil }
+        guard row["kind"]?.stringValue != SessionKind.manager.rawValue else { return nil }
         if exited { return "exited" }
-        if let attention = row["attention"]?.stringValue {
+        if let attention = row["attention"]?.stringValue, !SessionNeeds.isIdleNotice(attention) {
             return attention == "question" ? "question" : "approval"
         }
         if usageLimited { return "usage_limit" }

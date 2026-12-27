@@ -19,10 +19,16 @@ public enum BrandmarkColor: String, Codable, Sendable, Equatable, CaseIterable {
 public struct SidebarSettings: Codable, Sendable, Equatable {
     public var hideSessionDetails: Bool
     public var brandmarkColor: BrandmarkColor
+    /// Move a session to Later by itself once it has been idle for a week
+    /// (crow#1987, ``SessionSnooze/idleLimit``).
+    public var moveIdleToLater: Bool
 
-    public init(hideSessionDetails: Bool = false, brandmarkColor: BrandmarkColor = .default) {
+    public init(
+        hideSessionDetails: Bool = false, brandmarkColor: BrandmarkColor = .default, moveIdleToLater: Bool = true
+    ) {
         self.hideSessionDetails = hideSessionDetails
         self.brandmarkColor = brandmarkColor
+        self.moveIdleToLater = moveIdleToLater
     }
 
     /// Per-key defaults, matching `ConfigDefaults` and `TerminalSettings`.
@@ -39,7 +45,8 @@ public struct SidebarSettings: Codable, Sendable, Equatable {
         hideSessionDetails = try c.decodeIfPresent(Bool.self, forKey: .hideSessionDetails) ?? false
         let rawColor = (try? c.decodeIfPresent(String.self, forKey: .brandmarkColor)) ?? nil
         brandmarkColor = rawColor.flatMap(BrandmarkColor.init(rawValue:)) ?? .default
+        moveIdleToLater = try c.decodeIfPresent(Bool.self, forKey: .moveIdleToLater) ?? true
     }
 
-    enum CodingKeys: String, CodingKey { case hideSessionDetails, brandmarkColor }
+    enum CodingKeys: String, CodingKey { case hideSessionDetails, brandmarkColor, moveIdleToLater }
 }

@@ -28,6 +28,7 @@ extension PRLinkReconciler {
                 .first { $0.branch == worktree.branch && $0.reasons.contains(.worktree) }?.repo ?? ""
         }
         if current != previous { appState.prOffers = current }
+        secondPRsRead = true
         for offer in SecondPROffers.added(current, since: previous) {
             CrowLog.automation(
                 "pr-offer: session=\(offer.sessionID.uuidString) offered \(offer.url) "

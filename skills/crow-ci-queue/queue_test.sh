@@ -334,6 +334,17 @@ check "and reads as foreign, so normalize never strips it" "16 99" "$(r '[.forei
 mv "$TMP/sessions.bak" "$FIX/sessions.json"
 labeled 11 17 99
 
+echo "status: a session snoozed with no end time is left out (crow#1987)"
+# S15 is read through list-links, S12 inline.
+jq '(.sessions[] | select(.id == "S12" or .id == "S15")) += {"snoozed_until": "9999-12-31T23:59:59Z", "snoozed_for_idle": false}
+    | (.sessions[] | select(.id == "S16")) += {"snoozed_until": "2026-10-24T09:00:00Z", "snoozed_for_idle": false}
+    | (.sessions[] | select(.id == "S17")) += {"snoozed_until": "9999-12-31T23:59:59Z", "snoozed_for_idle": true}' \
+  "$FIX/sessions.json" > "$TMP/s.json" && cp "$FIX/sessions.json" "$TMP/sessions.bak" && mv "$TMP/s.json" "$FIX/sessions.json"
+st=$(q status --repo o/r)
+check "a timed snooze and a week idle still queue" "11" "$(r .holder.number)"
+check "the held ones don't" "16 17" "$(r '[.queue[].number] | map(tostring) | join(" ")')"
+mv "$TMP/sessions.bak" "$FIX/sessions.json"
+
 echo "status: queue file — add, order, hold"
 mkpr 40 '{"created": "2026-10-23T10:59:00Z"}'
 echo '{"repo": "O/R", "add": [40], "order": [16, 40], "hold": [12]}' > "$TMP/queues/o-r.json"

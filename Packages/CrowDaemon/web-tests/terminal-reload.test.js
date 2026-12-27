@@ -149,7 +149,7 @@ console.log('\nmanager sessions get an action cluster at all (the #680 gap):');
   // Work-session buttons sit inside `if (s.kind !== 'manager')`, so before
   // CROW-979 a Manager with no links rendered no header row whatsoever — which is
   // exactly the surface with no tabs to hang a control off either. CROW-1293
-  // adds Delete immediately left of Reload; the cluster is still that pair.
+  // adds Delete immediately left of Reload, and an extra Manager can be snoozed.
   mount('manager');
   const cluster = window.document.querySelector('#detail-header .actions-cluster');
   const labels = cluster
@@ -159,7 +159,7 @@ console.log('\nmanager sessions get an action cluster at all (the #680 gap):');
       })
     : [];
   check('cluster exists for a manager', !!cluster);
-  check('holds Delete then Reload', labels.join('|') === 'Delete|Reload');
+  check('holds Delete then Reload, then Snooze', labels.join('|') === 'Delete|Reload|Snooze…');
 }
 
 console.log('\nrefreshTerminals only repaints the header when the button is stale:');

@@ -161,50 +161,36 @@ const STATUS_COLOR = {
 };
 const AGENT_GLYPH = { 'claude-code': '✦', cursor: '▲', codex: '◆', 'open-code': '◇', opencode: '◇', grok: '⚡', antigravity: '↑', muse: '✶' };
 
-// Sidebar session groups (Managers now live in the nav pill row, not a group).
-// Every status of a work session or job must land in some group: one that
-// matches none renders nowhere (crow#1813). "Paused" is its own section rather
-// than part of Active, so what is running and what was set aside stay apart. A
-// paused review stays under Reviews, which comes first.
-const GROUPS = [
-  { title: 'Jobs', match: (s) => s.status === 'active' && s.kind === 'job' },
-  { title: 'Active', match: (s) => s.status === 'active' && s.kind === 'work' },
-  { title: 'Reviews', match: (s) => s.kind === 'review' && s.status !== 'completed' && s.status !== 'archived' },
-  { title: 'In Review', match: (s) => s.status === 'inReview' && s.kind !== 'manager' },
-  { title: 'Paused', match: (s) => s.status === 'paused' && (s.kind === 'work' || s.kind === 'job') },
-  { title: 'Completed', match: (s) => (s.status === 'completed' || s.status === 'archived') && s.kind !== 'manager' },
-];
+// The sidebar has four headings (crow#1987): Needs you, Working, Later and
+// Done. `sessionSection` (session-needs.js) picks one for every session, so
+// none is without a place. An idle session with nothing for you to do is under
+// Working. A job or a review is marked with an icon on its row, and In Review
+// is a line there about its PR.
 
 // Assign sessions to sidebar sections without the duplicate rows that used to
 // render for one PR (CROW-877):
-//   1. dedup by session id — a payload that repeats an id renders once;
-//   2. first-match grouping — each session lands in the FIRST group it matches,
-//      not every one, so a `kind:'review'` + `status:'inReview'` session can't
-//      appear in both "Reviews" and "In Review";
-//   3. collapse same-PR duplicates, only ever WITHIN a section: only among
-//      completed/archived rows — a merged PR (its completed work row + completed
-//      review clone both land in "Completed") and any pile-up of identical
-//      completed `review-<repo>-<pr>` clones become one row.
-// Collapsing only rows that share a section is deliberate: a live work
-// row in "Active"/"In Review" is never hidden by an open review clone in
-// "Reviews", and a collapse survivor can never be a row that matches no group:
-// a finished row's section is always Completed. Restricting collapse to
-// TERMINAL rows is equally deliberate: two live sessions can legitimately share
-// a PR within one section (e.g. a manual "Start Review" racing the auto-review
-// clone lands two open reviews in "Reviews"), and hiding either would strand a
-// running agent with no way to select or delete it (CROW-877 review).
-// Managers carry no PR link and match no GROUP, so they drop out here and are
-// rendered by renderSidebar's dedicated extra-Manager pass. The primary is the
-// nav pill (`isPrimaryManager`), not a row in that pass.
+//   1. dedup by session id: a payload that repeats an id renders once;
+//   2. collapse same-PR duplicates, only ever among finished rows that need
+//      nothing: a merged PR (its completed work row and its completed review
+//      clone both land in Done) and any pile-up of identical completed
+//      `review-<repo>-<pr>` clones become one row.
+// A live session is never hidden. Two can legitimately share a PR (a manual
+// "Start Review" racing the auto-review clone), and hiding either would strand
+// a running agent with no way to select or delete it.
+//
+// Managers: the primary is the nav pill (`isPrimaryManager`), and has a row
+// only while it needs you. The extra ones draw above the headings, in the order
+// they were dragged into, unless one of them or of the sessions it started
+// needs you (Needs you), or it is snoozed (Later): see `managersOnTop`.
 function isTerminal(s) {
   return s.status === 'completed' || s.status === 'archived';
 }
-// Collapse a PR's duplicate rows in Completed, keeping one survivor each. The
+// Collapse a PR's duplicate rows in Done, keeping one survivor each. The
 // survivor takes the place of the first of them; every other row keeps its own.
 // Returns { rows, collapsedIds }: the rows to render, plus the ids folded away
 // so the section's select-all can still reach them (they'd otherwise be
 // undeletable from the sidebar — CROW-877 review). Only terminal rows collapse,
-// so a live session is never hidden, and no snoozed one. A pair collapses only when at least one
+// so a live session is never hidden, and no review that failed. A pair collapses only when at least one
 // side is a review CLONE — a merged PR's work row + its completed review clone,
 // or a pile-up of completed clones. Two independent work/job sessions that
 // happen to share a PR (a follow-up session, or a manual `add-link`) are NEVER
@@ -217,7 +203,7 @@ function collapsePRDuplicates(rows) {
   const collapsedIds = [];
   for (const s of rows) {
     const url = prUrlForSession(s);
-    if (!url || !isTerminal(s) || s.kind === 'manager' || snoozedInSidebar(s)) { out.push(s); continue; }
+    if (!url || s.kind === 'manager' || sessionSection(s) !== DONE_TITLE) { out.push(s); continue; }
     const idx = byPR.get(url);
     if (idx === undefined) { byPR.set(url, out.length); out.push(s); continue; }
     const prior = out[idx];
@@ -232,139 +218,101 @@ function collapsePRDuplicates(rows) {
   return { rows: out, collapsedIds };
 }
 // `now` (ms) is for tests; it decides whether a terminal row's Working hold
-// has ended (crow#1819). Reads the hold, never moves it: trackWorkingShelf
+// has ended (crow#1819). Reads the hold, never moves it: trackWorkingHolds
 // does that once per render, so the switcher can call this too.
+//
+// Returns the sections that hold something, in order, each `{title, families,
+// rows, allIds}`: a family is a session followed by the ones that draw under it.
 function groupSessions(list, now) {
   const at = now != null ? now : Date.now();
-  const titles = SECTION_TITLES;
-  const unique = [...new Map(list.map((s) => [s.id, s])).values()];
-  // Same-PR duplicates fold before families are worked out (crow#1984), so a
-  // row that takes a clone's place never lands inside another family.
-  const { rows: kept, collapsedIds } = collapsePRDuplicates(unique);
-  // A nested session goes where its parent does (crow#1984): each bucket holds
-  // families, a session followed by the ones that draw under it.
-  const roots = nestedRoots(unique, new Set(collapsedIds));
-  const nested = nestedByRoot(kept, roots);
-  const buckets = titles.map((title) => ({ title, assigned: [] }));
-  for (const s of kept) {
-    // A snoozed session, extra Managers included, sits in Snoozed until it
-    // wakes (crow#1828): it says when it comes back.
-    if (snoozedInSidebar(s)) {
-      buckets[titles.indexOf(SNOOZED_TITLE)].assigned.push([s]);
-      continue;
-    }
-    if (roots.has(s.id)) continue;
-    const gi = GROUPS.findIndex((g) => g.match(s));
-    if (gi < 0) continue;
-    let title = GROUPS[gi].title;
-    const family = [s].concat(nested.get(s.id) || []);
-    if (SHELF_FROM.has(title) && familyOnWorkingShelf(family, at)) title = WORKING_TITLE;
-    buckets[titles.indexOf(title)].assigned.push(family);
+  const { families, collapsedIds } = sessionFamilies(list);
+  const buckets = new Map(SECTION_TITLES.map((title) => [title, []]));
+  for (const family of families) {
+    const title = familySection(family);
+    if (family[0].kind === 'manager' && title === WORKING_TITLE) continue; // managersOnTop
+    buckets.get(title).push(family);
   }
   const out = [];
-  for (const b of buckets) {
-    if (!b.assigned.length) continue;
-    const families = b.title === SNOOZED_TITLE ? bySoonestWake(b.assigned.flat()).map((s) => [s])
-      : (INBOX_SORTED.has(b.title) ? familiesByInboxNewest(b.assigned) : b.assigned);
-    const rows = families.flat();
+  for (const [title, assigned] of buckets) {
+    if (!assigned.length) continue;
+    const sorted = title === LATER_TITLE ? familiesBySoonestWake(assigned)
+      : title === DONE_TITLE ? assigned
+      : title === WORKING_TITLE ? runningFirst(familiesByInboxNewest(assigned), at)
+      : familiesByInboxNewest(assigned);
+    const rows = sorted.flat();
+    const ids = rows.map((r) => r.id);
     // `allIds` = rendered survivors + folded-away ids, so a section's "select
     // all" (and thus bulk-delete) still reaches the hidden collapsed rows.
-    // Only finished rows fold, and those are all in Completed.
-    const ids = rows.map((r) => r.id);
-    out.push({ title: b.title, families, rows, allIds: b.title === 'Completed' ? ids.concat(collapsedIds) : ids });
+    // Only finished rows fold, and those are all in Done.
+    out.push({ title, families: sorted, rows, allIds: title === DONE_TITLE ? ids.concat(collapsedIds) : ids });
   }
   return out;
 }
 
+// Every session, in families. A nested session goes where its parent does
+// (crow#1984).
+function sessionFamilies(list) {
+  const unique = [...new Map(list.map((s) => [s.id, s])).values()];
+  // Same-PR duplicates fold before families are worked out, so a row that
+  // takes a clone's place never lands inside another family.
+  const { rows: kept, collapsedIds } = collapsePRDuplicates(unique);
+  const roots = nestedRoots(unique, new Set(collapsedIds));
+  const nested = nestedByRoot(kept, roots);
+  const families = kept.filter((s) => !roots.has(s.id)).map((s) => [s].concat(nested.get(s.id) || []));
+  return { families, collapsedIds };
+}
+
+// A family moves as one: it is under Needs you while any of it needs you.
+// Otherwise it is where its first session is, since only sessions with one
+// place nest together (nestingShelf).
+function familySection(family) {
+  return family.some(needsYou) ? NEEDS_TITLE : sessionSection(family[0]);
+}
+
+// The extra Managers above the headings, each with its nested sessions.
+function managersOnTop(list) {
+  return sessionFamilies(list).families
+    .filter((f) => f[0].kind === 'manager' && !isPrimaryManager(f[0]) && familySection(f) === WORKING_TITLE);
+}
+
 // ---------------------------------------------------------------------------
-// Working shelf and inbox order (crow#1819)
+// Working, and its order (crow#1819, crow#1987)
 // ---------------------------------------------------------------------------
-// A work or review row whose agent (or its background subagents) is working,
-// and that waits on nothing, leaves Active, In Review or Reviews for a
-// collapsible Working section below Active. So does an SDK parent waiting on
-// its children (crow#1830). When it finishes, fails or asks, it goes back to
-// its own section, which sorts by `inbox_at` (newest first), so it lands at the
-// top. Jobs keep their section and extra Managers their drag order.
-const WORKING_TITLE = 'Working';
-const SNOOZED_TITLE = 'Snoozed';
-// The sections a working row leaves for the shelf.
-const SHELF_FROM = new Set(['Active', 'Reviews', 'In Review']);
-// The sections sorted by `inbox_at`, Working included.
-const INBOX_SORTED = new Set(['Active', 'Working', 'Reviews', 'In Review']);
-// GROUPS' order with Working right after Active, and Snoozed (crow#1828) right
-// above Completed.
-const SECTION_TITLES = GROUPS.map((g) => g.title)
-  .flatMap((title) => (title === 'Active' ? [title, WORKING_TITLE] : [title]))
-  .flatMap((title) => (title === 'Completed' ? [SNOOZED_TITLE, title] : [title]));
+// Working holds every open session that needs nothing from you and isn't set
+// aside. The ones that are running come first, a parent waiting on its children
+// (crow#1830) among them, then the idle ones; each part has the newest
+// `inbox_at` first, so a session that just finished is at the top of the idle
+// ones, with its Unread pill.
+//
 // crowd holds an SDK session at `working` for 2 s after its run ends
 // (`RuntimeSessionStatus.workingExitHold`), so a chained turn doesn't bounce
 // its row. A terminal session's hooks have no hold: the browser holds its row
-// on the shelf for as long. A row that now needs you is never held.
+// for as long. A row that now needs you is never held.
 const WORKING_GRACE_MS = 2000;
 // An SDK session's last background subagent ended while a command or Monitor
 // runs on: the browser holds its row for the turn that reads the subagent's
 // end, as long as crowd waits for one (`RuntimeSessionStatus.backgroundExitHold`).
 // crowd's own hold can't say so here: the live command keeps `working` anyway.
 const AGENT_WAKE_GRACE_MS = 5000;
-const shelfWasWorking = new Set(); // terminal rows last seen working, SDK rows last seen with background subagents
-const shelfHoldUntil = new Map(); // row id → when its hold ends (ms)
-let shelfRepaintTimer = null;
-// Whether the Working section is folded to its heading, per browser.
-const WORKING_COLLAPSED_KEY = 'crow.sidebar.workingCollapsed';
-let workingCollapsed = (() => {
-  try { return localStorage.getItem(WORKING_COLLAPSED_KEY) === '1'; } catch (_) { return false; }
-})();
-
-function setWorkingCollapsed(collapsed) {
-  workingCollapsed = !!collapsed;
-  try {
-    if (workingCollapsed) localStorage.setItem(WORKING_COLLAPSED_KEY, '1');
-    else localStorage.removeItem(WORKING_COLLAPSED_KEY);
-  } catch (_) { /* private mode: it holds for this page */ }
-  renderSidebar();
-}
-
-// The other status sections (Jobs, Active, Reviews, In Review, Paused,
-// Completed) fold too. Each starts open, and this browser remembers the folded
-// ones, by title.
-const SECTIONS_COLLAPSED_KEY = 'crow.sidebar.sectionsCollapsed';
-const sectionsCollapsed = (() => {
-  try {
-    const raw = JSON.parse(localStorage.getItem(SECTIONS_COLLAPSED_KEY) || '[]');
-    return new Set(Array.isArray(raw) ? raw.filter((t) => typeof t === 'string') : []);
-  } catch (_) { return new Set(); }
-})();
-
-function setSectionCollapsed(title, collapsed) {
-  if (collapsed) sectionsCollapsed.add(title); else sectionsCollapsed.delete(title);
-  try {
-    if (sectionsCollapsed.size) localStorage.setItem(SECTIONS_COLLAPSED_KEY, JSON.stringify([...sectionsCollapsed]));
-    else localStorage.removeItem(SECTIONS_COLLAPSED_KEY);
-  } catch (_) { /* private mode: it holds for this page */ }
-  renderSidebar();
-}
-
-// Something waits on the operator: a question, an approval, or a review Crow
-// stopped prompting about (crow#1919).
-function needsYou(s) {
-  return !!(s.attention || s.pending_request) || reviewPromptStopped(s);
-}
+const heldWasWorking = new Set(); // terminal rows last seen working, SDK rows last seen with background subagents
+const workingHoldUntil = new Map(); // row id → when its hold ends (ms)
+let holdRepaintTimer = null;
 
 // Whether `s` reads Working at `now` (ms): the one test for the Working pill
 // (sdkStatusPill, terminalStatusPill, a group heading's), the session
-// switcher's card and the primary Manager's dot (activityIndicator), and the
-// Working section (crow#1979). True through the browser's holds below, so the pill
+// switcher's card and the primary Manager's dot (activityIndicator), and which
+// rows come first under Working (crow#1979). True through the browser's holds below, so the pill
 // stays as long as the row does. crowd's `SessionChildren.pillKind` has the
 // same rule for a child's chip.
 function readsWorking(s, now) {
-  return workingNow(s) || (shelfHoldUntil.get(s.id) || 0) > now;
+  return workingNow(s) || (workingHoldUntil.get(s.id) || 0) > now;
 }
 
 // The agent is running a turn, or its subagents are, and it waits on nothing.
 // crowd's 2 s hold keeps `agent_state` at `working`, so a chained turn stays
 // put.
 function workingNow(s) {
-  if (s.activity !== 'working' || needsYou(s) || agentExited(s) || s.usage_limit) return false;
+  if (s.activity !== 'working' || agentWaits(s) || agentExited(s) || s.usage_limit) return false;
   return s.agent_runtime !== 'sdk' || s.agent_state === 'working' || backgroundAgentsWorking(s);
 }
 
@@ -383,74 +331,69 @@ function hasBackgroundAgents(s) {
   return sdkBackgroundWork(s).some((t) => t.kind === 'subagent' || t.kind === 'workflow');
 }
 
-function onWorkingShelf(s, now) {
+// Running, or waiting on sessions that may be: these come first under Working.
+function isRunning(s, now) {
   return readsWorking(s, now) || waitingOnChildren(s);
 }
 
+function runningFirst(families, now) {
+  const running = families.filter((f) => f.some((s) => isRunning(s, now)));
+  return running.concat(families.filter((f) => !running.includes(f)));
+}
+
 // An SDK parent whose own run ended while a child is live: its row reads
-// Waiting on N (crow#1830), and it stays on the shelf with the work it waits
-// on, from Active or In Review alike. It comes back when the last child
-// finishes, or at once when it needs you, fails, or its agent exits, as
-// sdkStatusPill decides.
+// Waiting on N (crow#1830), and it stays with the work it waits on. It comes
+// back when the last child finishes, or at once when it needs you, fails, or
+// its agent exits, as sdkStatusPill decides.
 function waitingOnChildren(s) {
   return !!waitingOnChildrenPillOf(s);
 }
 
-function shelfSection(s) {
-  const g = GROUPS.find((x) => x.match(s));
-  return g && SHELF_FROM.has(g.title) ? g.title : null;
-}
-
 // Start and end rows' holds from the rows as they are now. Run before each
 // render: a terminal row seen working, then not, is held for the grace,
-// unless it now needs you, its agent exited, or it left the shelf's sections.
+// unless it now needs you, its agent exited, or it finished.
 // So is an SDK row whose background subagents have ended while a command or
 // Monitor runs on; crowd holds every other SDK row itself.
-function trackWorkingShelf(list, now) {
+function trackWorkingHolds(list, now) {
   const seen = new Set();
   for (const s of list) {
     seen.add(s.id);
     const sdk = s.agent_runtime === 'sdk';
-    if (!shelfSection(s)) {
-      shelfWasWorking.delete(s.id);
-      shelfHoldUntil.delete(s.id);
+    if (isTerminal(s) || s.kind === 'manager') {
+      heldWasWorking.delete(s.id);
+      workingHoldUntil.delete(s.id);
       continue;
     }
     if (workingNow(s)) {
-      if (!sdk || hasBackgroundAgents(s)) shelfWasWorking.add(s.id);
-      else shelfWasWorking.delete(s.id);
-      shelfHoldUntil.delete(s.id);
+      if (!sdk || hasBackgroundAgents(s)) heldWasWorking.add(s.id);
+      else heldWasWorking.delete(s.id);
+      workingHoldUntil.delete(s.id);
       continue;
     }
-    if (needsYou(s) || agentExited(s) || (sdk && (s.activity !== 'working' || s.usage_limit))) {
-      shelfWasWorking.delete(s.id);
-      shelfHoldUntil.delete(s.id);
+    if (agentWaits(s) || agentExited(s) || (sdk && (s.activity !== 'working' || s.usage_limit))) {
+      heldWasWorking.delete(s.id);
+      workingHoldUntil.delete(s.id);
       continue;
     }
-    if (shelfWasWorking.delete(s.id)) {
-      shelfHoldUntil.set(s.id, now + (sdk ? AGENT_WAKE_GRACE_MS : WORKING_GRACE_MS));
+    if (heldWasWorking.delete(s.id)) {
+      workingHoldUntil.set(s.id, now + (sdk ? AGENT_WAKE_GRACE_MS : WORKING_GRACE_MS));
     }
   }
-  for (const id of [...shelfWasWorking]) if (!seen.has(id)) shelfWasWorking.delete(id);
-  for (const [id, until] of [...shelfHoldUntil]) if (!seen.has(id) || until <= now) shelfHoldUntil.delete(id);
+  for (const id of [...heldWasWorking]) if (!seen.has(id)) heldWasWorking.delete(id);
+  for (const [id, until] of [...workingHoldUntil]) if (!seen.has(id) || until <= now) workingHoldUntil.delete(id);
   // The holds differ in length, so the timer is for the one that ends first;
   // its repaint comes back here for the next.
-  if (shelfHoldUntil.size) scheduleShelfRepaint(Math.min(...shelfHoldUntil.values()) - now);
+  if (workingHoldUntil.size) scheduleHoldRepaint(Math.min(...workingHoldUntil.values()) - now);
 }
 
 // Repaint when a hold ends, so the row goes back without waiting on a poll.
 // The held ids are in the sidebar's signature, so that render rebuilds.
-function scheduleShelfRepaint(ms) {
-  if (shelfRepaintTimer) clearTimeout(shelfRepaintTimer);
-  shelfRepaintTimer = setTimeout(() => {
-    shelfRepaintTimer = null;
+function scheduleHoldRepaint(ms) {
+  if (holdRepaintTimer) clearTimeout(holdRepaintTimer);
+  holdRepaintTimer = setTimeout(() => {
+    holdRepaintTimer = null;
     renderSidebar();
   }, ms + 50);
-}
-
-// The rows held on the shelf at `now`, for the sidebar's signature.
-function heldOnShelf(now) {
-  return [...shelfHoldUntil].filter(([, until]) => until > now).map(([id]) => id).sort();
 }
 
 function inboxTime(s) {
@@ -476,40 +419,25 @@ function familiesByInboxNewest(families) {
 }
 
 // ---------------------------------------------------------------------------
-// Snoozed section (crow#1828)
+// Later (crow#1828, crow#1987)
 // ---------------------------------------------------------------------------
-// A snoozed session (`snoozed_until` set) leaves its section for a Snoozed one
-// above Completed. It is folded to its heading by default, soonest wake first,
-// and each row says when it wakes. When crowd wakes it, it goes back to its own
-// section with a Woke pill until it is opened (session-row.js). The menu items
-// and the snooze dialog are in session-snooze.js. Folded unless this browser
-// unfolded it.
-const SNOOZED_EXPANDED_KEY = 'crow.sidebar.snoozedExpanded';
-let snoozedExpanded = (() => {
-  try { return localStorage.getItem(SNOOZED_EXPANDED_KEY) === '1'; } catch (_) { return false; }
-})();
+// A session you snoozed (`snoozed_until` set), or that crowd set aside after a
+// week with nothing happening. Later is folded by default, soonest wake first,
+// and each row says when it comes back. A woken session has a Woke pill until
+// it is opened (session-row.js). The menu items and the snooze dialog are in
+// session-snooze.js.
 
-function setSnoozedExpanded(expanded) {
-  snoozedExpanded = !!expanded;
-  try {
-    if (snoozedExpanded) localStorage.setItem(SNOOZED_EXPANDED_KEY, '1');
-    else localStorage.removeItem(SNOOZED_EXPANDED_KEY);
-  } catch (_) { /* private mode: it holds for this page */ }
-  renderSidebar();
-}
-
-// Whether the row belongs in the Snoozed section: crowd holds a snooze for
-// it. The primary Manager is never snoozed: it stays the nav pill.
+// Whether crowd holds a snooze for it. The primary Manager is never snoozed: it stays the nav pill.
 function snoozedInSidebar(s) {
   return !!(s && s.snoozed_until) && !isPrimaryManager(s);
 }
 
 // Soonest wake first; an indefinite snooze (year 9999) last.
-function bySoonestWake(rows) {
-  const t = (s) => { const v = Date.parse(s.snoozed_until); return isNaN(v) ? Infinity : v; };
-  return rows.map((s, i) => ({ s, i, t: t(s) }))
+function familiesBySoonestWake(families) {
+  const wake = (s) => { const v = Date.parse(s.snoozed_until); return isNaN(v) ? Infinity : v; };
+  return families.map((family, i) => ({ family, i, t: Math.min(...family.map(wake)) }))
     .sort((a, b) => (a.t === b.t ? a.i - b.i : (a.t < b.t ? -1 : 1)))
-    .map((x) => x.s);
+    .map((x) => x.family);
 }
 
 // ---------------------------------------------------------------------------
@@ -533,28 +461,33 @@ let managerReorderChainGen = 0;
 // destroy the row under the pointer.
 let managerDrag = null;
 
-// SDK sessions (#1621): `unseen_completion` is true when the latest turn
-// completed after the operator last opened the session. Opening one records
-// the visit; terminal sessions never call it, unless they show a Woke pill
-// (`snooze_woke`, crow#1828), which the visit clears too. One call per
-// session at a time.
+// The operator opened the session: `mark-session-visited`. It clears an SDK
+// session's `unseen_completion` (#1621) and the Woke pill (`snooze_woke`,
+// crow#1828), and restarts the week after which an idle session of any kind
+// moves to Later (crow#1987). One call per session at a time.
 const markVisitedInFlight = new Set();
-function markSessionVisitedIfSDK(session) {
+// Session id → when its last visit was recorded, so one that stays open on
+// screen is visited again every hour rather than on every refresh.
+const markedVisitedAt = new Map();
+const VISIT_REPEAT_MS = 3600 * 1000;
+function markSessionVisited(session) {
   if (!session || markVisitedInFlight.has(session.id)) return;
-  if (session.agent_runtime !== 'sdk' && session.snooze_woke !== true) return;
   markVisitedInFlight.add(session.id);
   Promise.resolve()
     .then(() => rpc('mark-session-visited', { session_id: session.id }))
+    .then(() => { markedVisitedAt.set(session.id, Date.now()); })
     .catch(() => { /* the next open or refresh retries */ })
     .then(() => { markVisitedInFlight.delete(session.id); });
 }
 
-// The open session finished a turn while it was on screen: it has been seen.
+// The open session finished a turn or woke from its snooze (crow#1828) while
+// it was on screen: it has been seen. One that just stays open is in use.
 function markOpenSessionSeen() {
   if (!selectedId || selectedBoard || document.hidden) return;
   const open = sessions.find((x) => x.id === selectedId);
-  // A session that woke from its snooze while open has been seen too (crow#1828).
-  if (open && (open.unseen_completion === true || open.snooze_woke === true)) markSessionVisitedIfSDK(open);
+  if (!open) return;
+  const stale = Date.now() - (markedVisitedAt.get(open.id) || 0) >= VISIT_REPEAT_MS;
+  if (open.unseen_completion === true || open.snooze_woke === true || stale) markSessionVisited(open);
 }
 
 async function refreshSessions() {
@@ -738,11 +671,8 @@ function sidebarSignature() {
     boardData.tickets && boardData.tickets.done_last_24h,
     boardData.reviews && boardData.reviews.unseen,
     scratchOpenCount(),
-    // The Inbox's count (crow#1714): its requests aren't in `sessions`. And
-    // whether its pill shows, which follows the SDK runtime flag: a flag
-    // flipped by `loadUIConfig` must repaint the top stack.
-    typeof inboxCount === 'function' ? inboxCount() : 0,
-    typeof inboxOffered === 'function' ? inboxOffered() : false,
+    // The Inbox's count (crow#1714), the same as the Needs you heading's.
+    inboxCount(),
     typeof mergeTrainOffered === 'function' ? mergeTrainOffered() : false,
     // The bell's unread badge (CROW-909) — not store-backed, so name it here so
     // an appended notification actually repaints the badge.
@@ -800,7 +730,7 @@ function sidebarPlan(now) {
   // while list-sessions is in flight. A cached empty workspace keeps the
   // remembered "No sessions" state instead of shimmering (CROW-613).
   if (!sessionsLoaded && !sessions.length && !sidebarCacheHit) {
-    add('skeleton-divider', '', () => el('div', 'divider', 'Active'));
+    add('skeleton-divider', '', () => el('div', 'divider', WORKING_TITLE));
     for (let i = 0; i < 4; i++) {
       add('skeleton:' + i, String(!!uiConfig.hideSessionDetails), () => skeletonRow(i));
     }
@@ -811,10 +741,9 @@ function sidebarPlan(now) {
   // Extra Managers render as rows, no section header. The primary is the nav
   // pill (`isPrimaryManager`), not "first manager in the array" — a drop must
   // not be able to move the pill onto a different session (CROW-1294).
-  // A snoozed extra Manager is under Snoozed instead (crow#1828).
-  const extras = extraManagersOf(sessions).filter((m) => !snoozedInSidebar(m));
-  const drag = !selectionMode && extras.length > 1;
-  const nestedRows = nestedByRoot(sessions, nestedRoots(sessions));
+  // One that needs you is under Needs you, and a snoozed one under Later.
+  const managers = managersOnTop(sessions);
+  const drag = !selectionMode && managers.length > 1;
 
   // The sessions nested under `parent`: the line that counts and folds them,
   // then their rows (only the open session's while the line is folded).
@@ -828,18 +757,19 @@ function sidebarPlan(now) {
       () => nestedHeading(parent, rows, collapsed, pill), pill);
     for (const s of rows) if (!collapsed || s.id === selectedId) addRow(s, false, true);
   };
-  for (const m of extras) {
+  for (const [m, ...children] of managers) {
     addRow(m, drag);
-    addNested(m, nestedRows.get(m.id) || []);
+    addNested(m, children);
   }
 
-  // Sessions New is starting, until their own rows arrive,
-  // and the ones crowd refused (quick-spawn.js, crow#1834).
+  // Sessions New is starting, until their own rows arrive, and the ones crowd
+  // refused (quick-spawn.js, crow#1834): first under Working, and there while
+  // it is folded too.
   const starting = typeof quickSpawnShown === 'function' ? quickSpawnShown(sessions) : [];
-  if (starting.length) {
-    add('quick-spawn-divider', '', () => el('div', 'divider', 'Starting'));
-    for (const p of starting) add('quick-spawn:' + p.id, quickSpawnRowSignature(p), () => quickSpawnRow(p));
-  }
+  // What waits on you that is no session: a dispatch run to approve, a job that
+  // keeps failing, a repo whose merges cost more than usual. The Inbox answers
+  // them, and they count here as they do there.
+  const loose = inboxLooseEntries();
 
   // A section's families, as groupSessions orders them: each session, then the
   // ones nested under it.
@@ -850,38 +780,32 @@ function sidebarPlan(now) {
     }
   };
 
+  const groups = new Map(groupSessions(sessions, now).map((g) => [g.title, g]));
   let shown = 0;
-  for (const { title, families, rows, allIds } of groupSessions(sessions, now)) {
+  for (const title of SECTION_TITLES) {
+    const { families, rows, allIds } = groups.get(title) || { families: [], rows: [], allIds: [] };
+    const needs = title === NEEDS_TITLE;
+    const extra = needs ? loose.length : title === WORKING_TITLE ? starting.length : 0;
+    if (!rows.length && !extra) continue;
+    // Needs you counts what waits, as the Inbox does, not the rows its families
+    // bring along.
+    const count = needs ? inboxCount() : rows.length + extra;
     const selection = selectionMode ? [allIds, allSelected(allIds)] : null;
+    const folded = sectionsFolded.has(title);
+    const pill = folded ? foldedSectionPill(title, rows) : null;
+    addHeading('divider:' + title, JSON.stringify([count, folded, pillSignature(pill), selection]), selection,
+      () => sectionHeader(title, count, allIds, folded, pill), pill);
+    // Rows under a folded heading exist too, so no "No sessions".
+    shown += rows.length + extra;
     if (title === WORKING_TITLE) {
-      addHeading('divider:' + title, JSON.stringify([rows.length, workingCollapsed, selection]), selection,
-        () => workingShelfHeader(rows.length, allIds));
-      // A folded shelf still counts: its sessions exist, so no "No sessions".
-      shown += rows.length;
-      if (workingCollapsed) continue;
-      addFamilies(families);
-      continue;
+      for (const p of starting) add('quick-spawn:' + p.id, quickSpawnRowSignature(p), () => quickSpawnRow(p));
     }
-    if (title === SNOOZED_TITLE) {
-      addHeading('divider:' + title, JSON.stringify([rows.length, snoozedExpanded, selection]), selection,
-        () => snoozedHeader(rows.length, allIds));
-      shown += rows.length;
-      if (!snoozedExpanded) continue;
-      addFamilies(families);
-      continue;
-    }
-    const collapsed = sectionsCollapsed.has(title);
-    // Folded, the heading shows its most urgent row's pill, as a folded
-    // parent's line does, so a session that needs you isn't hidden.
-    const pill = collapsed ? groupPill(rows, SECTION_PILL_RANK) : null;
-    addHeading('divider:' + title, JSON.stringify([rows.length, collapsed, pillSignature(pill), selection]), selection,
-      () => sectionHeader(title, rows.length, allIds, collapsed, pill), pill);
-    // Rows under a folded heading still count, as the folded shelf's do.
-    shown += rows.length;
-    if (!collapsed) addFamilies(families);
+    if (folded) continue;
+    addFamilies(families);
+    if (needs) for (const entry of loose) add('loose:' + inboxEntryKey(entry), inboxLooseSignature(entry), () => inboxLooseRow(entry));
   }
-  const anyManager = extras.length > 0 || sessions.some(isPrimaryManager);
-  if ((sessionsLoaded || sidebarCacheHit) && !shown && !anyManager && !starting.length) {
+  const anyManager = managers.length > 0 || sessions.some(isPrimaryManager);
+  if ((sessionsLoaded || sidebarCacheHit) && !shown && !anyManager) {
     add('empty', '', () => el('div', 'empty', 'No sessions'));
   }
   // Last child: the phone-width status bar (CROW-1584), hidden on desktop.
@@ -968,7 +892,7 @@ function renderSidebar() {
   // Before anything else, even mid-drag: a row that stopped working starts
   // its hold now, not on the render after the drag (crow#1819).
   const now = Date.now();
-  trackWorkingShelf(sessions, now);
+  trackWorkingHolds(sessions, now);
   if (managerDrag) {
     // A poll mid-drag must not rebuild the row the pointer is holding.
     // Clearing the signature makes the next render (after pointerup) rebuild.
@@ -1064,17 +988,6 @@ function applyExtraManagerOrder(list, orderIds) {
     }
   }
   return next;
-}
-
-function managersInSidebarOrder(list) {
-  const primary = [];
-  const extras = [];
-  for (const m of list) {
-    if (m.kind !== 'manager') continue;
-    if (isPrimaryManager(m)) primary.push(m);
-    else extras.push(m);
-  }
-  return primary.concat(extras);
 }
 
 function attachExtraManagerDrag(row, session) {
@@ -1252,14 +1165,31 @@ function toggleSelect(id) {
   renderSidebar();
 }
 
-// A status section's heading (Jobs, Active, Completed, …). `ids` is the
-// section's full id set (survivors + PR-collapsed rows), so "select all"
-// reaches the hidden rows too.
+// What each section holds, for its heading's tooltip.
+const SECTION_WHAT = {
+  [NEEDS_TITLE]: 'what waits on you',
+  [WORKING_TITLE]: 'the open sessions that need nothing from you, idle ones included',
+  [LATER_TITLE]: 'the sessions set aside: snoozed, or idle for a week',
+  [DONE_TITLE]: 'the finished sessions',
+};
+
+// `ids` is the section's full id set (survivors + PR-collapsed rows), so
+// "select all" reaches the hidden rows too.
 function sectionHeader(title, count, ids, collapsed, pill) {
   return foldableHeader({
-    title, count, ids, collapsed, pill, what: 'the ' + title + ' section',
-    onToggle: () => setSectionCollapsed(title, !sectionsCollapsed.has(title)),
+    title, count, ids, collapsed, pill, what: SECTION_WHAT[title],
+    cls: title === NEEDS_TITLE ? 'divider-needs' : '',
+    onToggle: () => setSectionFolded(title, !sectionsFolded.has(title)),
   });
+}
+
+// Folded, Needs you shows its most urgent row's pill, and Working the red ones
+// (a usage limit), so neither hides them. Later and Done are out of the way on
+// purpose.
+function foldedSectionPill(title, rows) {
+  if (title !== NEEDS_TITLE && title !== WORKING_TITLE) return null;
+  const pill = groupPill(rows, SECTION_PILL_RANK);
+  return pill && title === WORKING_TITLE && pill.color !== 'var(--red)' ? null : pill;
 }
 
 // A section's heading: a toggle that folds the section to its heading and
@@ -1296,22 +1226,6 @@ function selectAllButton(ids) {
     renderSidebar();
   };
   return btn;
-}
-
-// The Working section's heading (crow#1819).
-function workingShelfHeader(count, ids) {
-  return foldableHeader({
-    title: WORKING_TITLE, count, ids, collapsed: workingCollapsed, cls: 'divider-shelf',
-    what: 'the sessions that are working', onToggle: () => setWorkingCollapsed(!workingCollapsed),
-  });
-}
-
-// The Snoozed section's heading (crow#1828): folded by default.
-function snoozedHeader(count, ids) {
-  return foldableHeader({
-    title: SNOOZED_TITLE, count, ids, collapsed: !snoozedExpanded, cls: 'divider-shelf divider-snoozed',
-    what: 'the snoozed sessions', onToggle: () => setSnoozedExpanded(!snoozedExpanded),
-  });
 }
 
 // "N selected" + cancel + bulk-delete, mirroring the desktop bulkActionBar.

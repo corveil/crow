@@ -57,8 +57,10 @@ func makeEngineSessionHandlers(
 
         // The operator opened the session (#1621). A run that completed
         // after this is an unseen completion (`unseen_completion` on SDK
-        // sessions). The web UI calls it when it opens an SDK session, and
-        // when a refresh finds the open one with an unseen completion.
+        // sessions), and the week before an idle session moves to Later
+        // counts from it (crow#1987). The web UI calls it when it opens a
+        // session, when a refresh finds something unseen in the open one, and
+        // hourly while one stays open.
         "mark-session-visited": { @Sendable params in
             guard let idStr = params["session_id"]?.stringValue,
                   let id = UUID(uuidString: idStr) else {
@@ -228,10 +230,18 @@ func makeEngineSessionHandlers(
                 result["review_prompt_stop"] = ReviewPromptStopJSON.field(for: s, appState: capturedAppState)
                 // Can the agent take input, and when did it last accept a
                 // prompt (CROW-1475)? One tmux read for the pane command.
+                let paneCommands = TerminalRouter.paneCurrentCommands()
                 result.merge(
                     AgentStateReport.fields(
                         for: s, appState: capturedAppState,
-                        paneCommands: TerminalRouter.paneCurrentCommands()),
+                        paneCommands: paneCommands),
+                    uniquingKeysWith: { _, new in new })
+                // What it needs the operator for, and which of the sidebar's
+                // four sections that puts it in (crow#1987), as on
+                // `list-sessions`.
+                result.merge(
+                    SessionNeeds.fields(for: s, needs: SessionNeeds.needs(
+                        for: s, appState: capturedAppState, config: recConfig, paneCommands: paneCommands)),
                     uniquingKeysWith: { _, new in new })
                 return result
             }

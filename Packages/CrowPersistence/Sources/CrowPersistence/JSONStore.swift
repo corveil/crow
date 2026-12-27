@@ -65,6 +65,12 @@ public struct StoreData: Codable, Sendable {
     /// writes this store drops it, and the next start migrates again, which
     /// touches only sessions with no setting.
     public var mergeSettingsMigratedAt: Date?
+    /// Since when the operator opening a terminal session is recorded in its
+    /// `lastVisitedAt` (crow#1987): crowd's first start that does so. Before
+    /// it, only SDK sessions' visits were, so no terminal session's idle week
+    /// starts earlier. Optional for the same backward-compat reason as
+    /// `hookStates`.
+    public var terminalVisitsSince: Date?
 
     public init(
         sessions: [Session] = [],
@@ -79,7 +85,8 @@ public struct StoreData: Codable, Sendable {
         todos: [TodoItem]? = nil,
         reviewRounds: [String: ReviewRoundLedger]? = nil,
         prRoundHistory: [String: PRRoundHistory]? = nil,
-        mergeSettingsMigratedAt: Date? = nil
+        mergeSettingsMigratedAt: Date? = nil,
+        terminalVisitsSince: Date? = nil
     ) {
         self.sessions = sessions
         self.worktrees = worktrees
@@ -94,6 +101,7 @@ public struct StoreData: Codable, Sendable {
         self.reviewRounds = reviewRounds
         self.prRoundHistory = prRoundHistory
         self.mergeSettingsMigratedAt = mergeSettingsMigratedAt
+        self.terminalVisitsSince = terminalVisitsSince
     }
 }
 
@@ -196,6 +204,7 @@ public final class JSONStore: Sendable {
         decoder.dateDecodingStrategy = .iso8601
         guard var decoded = try? decoder.decode(StoreData.self, from: raw) else { return false }
         SettledSessionMigration.apply(to: &decoded, raw: raw)
+        PausedSessionMigration.apply(to: &decoded)
 
         writeLock.lock()
         defer { writeLock.unlock() }
@@ -262,6 +271,10 @@ public final class JSONStore: Sendable {
                 let snoozed = SettledSessionMigration.apply(to: &decoded, raw: data)
                 if snoozed > 0 {
                     CrowLog.info("[JSONStore] \(snoozed) settled session(s) are now snoozed with no end time (crow#1984)")
+                }
+                let paused = PausedSessionMigration.apply(to: &decoded)
+                if paused > 0 {
+                    CrowLog.info("[JSONStore] \(paused) paused session(s) are now snoozed with no end time (crow#1987)")
                 }
                 self._data = decoded
             } catch {

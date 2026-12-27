@@ -74,6 +74,9 @@
     body.appendChild(S.group('Sidebar'));
     body.appendChild(S.toggleField('Hide session details', S.cfg.sidebar, 'hideSessionDetails',
       'Hides ticket title and repo/branch lines in sidebar rows.'));
+    if (typeof S.cfg.sidebar.moveIdleToLater !== 'boolean') S.cfg.sidebar.moveIdleToLater = true;
+    body.appendChild(S.toggleField('Move idle sessions to Later', S.cfg.sidebar, 'moveIdleToLater',
+      'On by default. A session with nothing happening for 7 days moves to Later by itself, and comes back when it needs you or works again. CLI: crow ui set --move-idle-to-later true|false.'));
     if (S.cfg.sidebar.brandmarkColor !== 'pink') S.cfg.sidebar.brandmarkColor = 'gold';
     body.appendChild(S.selectField('Brandmark color', S.cfg.sidebar, 'brandmarkColor', [
       ['gold', 'Gold, Crow\'s accent (default)'], ['pink', 'Pink, Corveil\'s'],

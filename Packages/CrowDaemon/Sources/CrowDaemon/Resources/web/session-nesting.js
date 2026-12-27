@@ -5,8 +5,8 @@
 // `list-sessions` gives each row the session that started it
 // (`parent_session_id`). A session whose parent is listed draws indented
 // under the parent's own row, and nowhere else: a family sits in one place,
-// in its parent's section, or under its parent's row at the top for an extra
-// Manager. A line under the parent counts the sessions and folds them; this
+// under Needs you while any of it needs you, else in its parent's section, or
+// under its parent's row at the top for an extra Manager. A line under the parent counts the sessions and folds them; this
 // browser remembers the folded ones, and a folded line shows its most urgent
 // session's pill. The session you have open stays visible under it.
 //
@@ -47,12 +47,16 @@ function pruneNestedCollapsed(list) {
 }
 
 // Sessions nest only among their own kind of row, so none is hidden with a
-// parent that is finished or snoozed: open sessions under an open parent, and
-// finished ones under a finished parent. A snoozed session is in Snoozed, in
-// the order the snoozes end, and nests nowhere (crow#1828).
+// parent that is finished or set aside: open sessions under an open parent,
+// snoozed ones under a snoozed parent, finished ones under a finished parent. A
+// review that failed is finished and still needs you, so it nests as an open
+// one.
 function nestingShelf(s) {
-  if (snoozedInSidebar(s)) return null;
-  return s.kind !== 'manager' && isTerminal(s) ? 'over' : 'open';
+  switch (sessionSection(s)) {
+    case LATER_TITLE: return 'later';
+    case DONE_TITLE: return 'done';
+    default: return 'open';
+  }
 }
 
 // The session each nested session draws under, by id: the topmost one above
@@ -68,7 +72,7 @@ function nestedRoots(list, folded = new Set()) {
   const roots = new Map();
   for (const s of byId.values()) {
     const shelf = nestingShelf(s);
-    if (!shelf || s.kind === 'manager') continue;
+    if (s.kind === 'manager') continue;
     const seen = new Set([s.id]);
     let root = null;
     let p = byId.get(s.parent_session_id);
@@ -85,7 +89,7 @@ function nestedRoots(list, folded = new Set()) {
 }
 
 // The sessions that draw under each parent, by its id, in the order they draw:
-// newest `inbox_at` first.
+// the ones that need you first, then newest `inbox_at` first.
 function nestedByRoot(list, roots) {
   const out = new Map();
   const seen = new Set();
@@ -96,17 +100,11 @@ function nestedByRoot(list, roots) {
     if (!out.has(root)) out.set(root, []);
     out.get(root).push(s);
   }
-  for (const [id, rows] of out) out.set(id, byInboxNewest(rows));
+  for (const [id, rows] of out) {
+    const sorted = byInboxNewest(rows);
+    out.set(id, sorted.filter(needsYou).concat(sorted.filter((s) => !needsYou(s))));
+  }
   return out;
-}
-
-// A family moves to Working and back as one: it is there while any of it
-// works, unless one of it needs you or has failed.
-const HOLDS_FAMILY_BACK = new Set(['plan', 'approval', 'question', 'exited', 'usage_limit', 'failed', 'review_failed']);
-function familyOnWorkingShelf(family, now) {
-  if (family.length === 1) return onWorkingShelf(family[0], now);
-  return family.some((s) => onWorkingShelf(s, now))
-    && !family.some((s) => HOLDS_FAMILY_BACK.has((groupMemberPill(s) || {}).kind));
 }
 
 // ---- A folded line's pill -------------------------------------------------
@@ -125,45 +123,37 @@ const SECTION_PILL_RANK = Object.assign({}, GROUP_PILL_RANK, { working: 5.5 });
 
 // The pill for a row's `attention`, or null. An exited agent's is stale.
 function attentionPill(s) {
-  if (!s.attention || agentExited(s)) return null;
-  if (s.attention === 'question') {
+  const attention = attentionOf(s);
+  if (!attention || agentExited(s)) return null;
+  if (attention === 'question') {
     return { kind: 'question', label: 'Needs you', color: 'var(--orange)', pulse: true, title: 'Needs you: the agent asked you a question' };
   }
   return { kind: 'approval', label: 'Needs you', color: 'var(--orange)', pulse: true,
     title: 'Waiting for you to approve a tool' };
 }
 
-// A member's state as sdkStatusPill names it, for a terminal row too. An open
-// session that isn't active (In review, Paused) says all of them but Working
-// and an unseen completion, which its own row doesn't draw. One that is over
-// says only that its review failed: a request it left behind is stale.
+// A member's state as sdkStatusPill names it, for a terminal row too. One that
+// is over says only that its review failed: a request it left behind is stale.
+// What its PR needs you for comes after what its agent does.
 function groupMemberPill(s) {
-  if (!s || s.kind === 'manager') return null;
-  if (reviewPromptStopped(s)) {
-    return { kind: 'question', label: 'Needs you', color: 'var(--orange)', pulse: true, title: s.review_prompt_stop.message };
-  }
+  if (!s) return null;
   if (isTerminal(s)) {
-    return s.review_failure
+    return s.review_failure && needsYou(s)
       ? { kind: 'review_failed', label: 'Review failed', color: 'var(--red)',
         title: s.review_failure + '.\nNo verdict was posted. Start the review again.' }
       : null;
   }
-  // An approved PR that waits for Ship or Hold (crow#1977) needs the operator
-  // whatever its agent does.
-  if (mergeAsked(s)) {
-    return { kind: 'question', label: 'Needs you', color: 'var(--orange)', pulse: true, title: s.merge_ask.message };
-  }
-  // So does a release that waits on them (crow#2017).
-  const release = releaseAsks(s);
-  if (release) return { kind: 'question', label: 'Needs you', color: 'var(--orange)', pulse: true, title: release };
   const pill = s.agent_runtime === 'sdk' ? sdkStatusPill(s) : terminalMemberPill(s);
-  if (s.status === 'active') return pill;
-  return pill && pill.kind !== 'working' && pill.kind !== 'completed' ? pill : attentionPill(s);
+  if (pill && ['plan', 'approval', 'question', 'exited', 'failed'].includes(pill.kind)) return pill;
+  const need = sessionNeeds(s)[0];
+  if (need) return { kind: 'question', label: 'Needs you', color: 'var(--orange)', pulse: true, title: need.message };
+  return pill;
 }
 
 function terminalMemberPill(s) {
   if (agentExited(s)) return { kind: 'exited', label: 'Agent exited', color: 'var(--red)', title: 'The agent is not running' };
-  if (s.attention) return attentionPill(s);
+  if (attentionOf(s)) return attentionPill(s);
+  if (hasNeed(s, 'run_failed')) return { kind: 'failed', label: 'Failed', color: 'var(--red)', title: 'The last turn failed' };
   if (s.usage_limit) return { kind: 'usage_limit', label: usageLimitLabel(s.usage_limit), color: 'var(--red)' };
   if (readsWorking(s, Date.now())) return { kind: 'working', label: 'Working', color: 'var(--green)', pulse: true, title: 'Working' };
   return null;

@@ -268,7 +268,8 @@ public final class SDKJobRunner {
 
     /// Adopt an SDK job session a previous crowd was driving, from its stored
     /// prompts. Its watch counts from the session's creation, so a run older
-    /// than `maxWatchDuration` isn't resumed. Returns whether it is driven now.
+    /// than `maxWatchDuration` isn't resumed, unless the operator had it set
+    /// aside and let it go since then. Returns whether it is driven now.
     @discardableResult
     public func adopt(_ sessionID: UUID, startedAt: Date? = nil) -> Bool {
         guard runs[sessionID] == nil, !settled.contains(sessionID),
@@ -337,6 +338,9 @@ public final class SDKJobRunner {
             onRunEnded(id, JobRunEnd(at: now(), detail: "Its session left the SDK runtime before the run ended."))
             return
         }
+        // Set aside with no end time: the run waits, whatever its turns did,
+        // and picks up on the first pass after that (crow#1987).
+        if session?.isHeld == true { return }
         let view = try await store.recoveryView(session: id, turnLimit: Self.turnWindow)
         let turns = Dictionary(view.recentTurns.map { ($0.turnID, $0) }, uniquingKeysWith: { first, _ in first })
         var sent = 0
@@ -357,7 +361,8 @@ public final class SDKJobRunner {
         }
         let lastTurn = last.outcome
         let decision = Self.sdkFinishDecision(
-            now: now(), status: session?.status, startedAt: run.startedAt, maxWatchDuration: maxWatchDuration,
+            now: now(), status: session?.status, startedAt: max(run.startedAt, session?.snoozeHoldEndedAt ?? .distantPast),
+            maxWatchDuration: maxWatchDuration,
             promptCount: run.prompts.count, sent: sent, lastTurn: lastTurn,
             turnActive: view.status?.activeTurnID != nil, requestPending: !view.pendingRequests.isEmpty)
         switch decision {
