@@ -487,6 +487,72 @@ struct SessionNeedsTests {
         #expect(session(f, f.sdk.id).lastSnoozeWakeAt == nil, "back at work, with no Woke pill")
     }
 
+    /// A turn as each kind of session reports it, all of it between two checks.
+    enum ShortTurn: CaseIterable { case terminal, terminalAfterRestart, sdk }
+
+    @Test("It comes back after a turn that fell between two checks", arguments: ShortTurn.allCases)
+    func comesBackAfterAShortTurn(turn: ShortTurn) {
+        let f = Self.fixture()
+        let id = turn == .sdk ? f.sdk.id : f.term.id
+        let hook = f.appState.hookState(for: id)
+        // Its last turn from before the move doesn't count.
+        hook.lastPromptAt = f.clock.now
+        hook.lastTopLevelStopAt = f.clock.now
+        f.clock.advance(SessionSnooze.idleLimit)
+        f.controller.tick()
+        f.clock.advance(30)
+        f.controller.tick()
+        #expect(session(f, id).snoozedForIdle)
+
+        let started = f.clock.now.addingTimeInterval(5), ended = f.clock.now.addingTimeInterval(20)
+        switch turn {
+        case .terminal:
+            hook.lastPromptAt = started
+            hook.lastTopLevelStopAt = ended
+        case .terminalAfterRestart:
+            // Only the turn's end is stored.
+            hook.lastPromptAt = nil
+            hook.lastTopLevelStopAt = ended
+        case .sdk:
+            hook.runtimeStatus = RuntimeSessionStatus(
+                runner: .live, activity: .idle, agentState: .idle,
+                latestRunStatus: .completed, latestRunCompletedAt: Snooze.stamp(ended))
+        }
+        f.clock.advance(30)
+        f.controller.tick()
+        #expect(!session(f, id).isSnoozed)
+        #expect(session(f, id).lastSnoozeWakeAt == nil, "nothing needs you, so no Woke pill")
+        #expect(state(f, id) == .working)
+        f.clock.advance(30)
+        f.controller.tick()
+        #expect(!session(f, id).isSnoozed, "a new week starts")
+    }
+
+    @Test("A short turn that ends in a question is a wake")
+    func shortTurnThatAsks() {
+        let f = Self.fixture()
+        f.clock.advance(SessionSnooze.idleLimit)
+        f.controller.tick()
+        f.clock.advance(15)
+        f.appState.hookState(for: f.term.id).lastPromptAt = f.clock.now
+        notify(f, "question")
+        f.clock.advance(15)
+        f.controller.tick()
+        #expect(session(f, f.term.id).lastSnoozeWakeReason == .question)
+    }
+
+    @Test("A short turn doesn't end a snooze the operator started")
+    func shortTurnInAnOperatorsSnooze() throws {
+        let f = Self.fixture()
+        try f.controller.snooze(sessionID: f.term.id, until: SessionSnooze.indefiniteUntil, wakeOn: [])
+        f.clock.advance(15)
+        f.appState.hookState(for: f.term.id).lastPromptAt = f.clock.now
+        f.appState.hookState(for: f.term.id).lastTopLevelStopAt = f.clock.now
+        f.clock.advance(15)
+        f.controller.tick()
+        #expect(session(f, f.term.id).isSnoozed)
+    }
+
     @Test("Turned off, nothing moves")
     func turnedOff() {
         let f = Self.fixture()

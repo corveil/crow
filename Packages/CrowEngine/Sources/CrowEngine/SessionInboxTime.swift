@@ -30,14 +30,25 @@ public enum SessionInboxTime {
         let runtime = session.agentRuntime == .sdk ? hook?.runtimeStatus : nil
         let parse = RuntimeSessionStatus.parseTimestamp
         return latest(createdAt: session.createdAt, [
-            hook?.lastPromptAt,
-            runtime?.workingSince.flatMap(parse),
-            hook?.lastTopLevelStopAt,
-            runtime?.latestRunCompletedAt.flatMap(parse),
+            lastTurnAt(for: session, appState: appState),
             hook?.pendingNotification?.timestamp,
             runtime?.attentionSince,
             runtime?.pendingRequest.flatMap { parse($0.createdAt) },
         ])
+    }
+
+    /// When the agent last started or ended a turn, whichever is later: the
+    /// inputs of `inboxAt` that say it worked. Nil when crowd knows of none.
+    public static func lastTurnAt(for session: Session, appState: AppState) -> Date? {
+        let hook = appState.existingHookState(for: session.id)
+        let runtime = session.agentRuntime == .sdk ? hook?.runtimeStatus : nil
+        let parse = RuntimeSessionStatus.parseTimestamp
+        return [
+            hook?.lastPromptAt,
+            runtime?.workingSince.flatMap(parse),
+            hook?.lastTopLevelStopAt,
+            runtime?.latestRunCompletedAt.flatMap(parse),
+        ].compactMap { $0 }.max()
     }
 
     /// The latest of `createdAt` and every date given.

@@ -182,13 +182,6 @@ public final class SessionSnoozeController {
                 changed = true
                 continue
             }
-            // Crow set it aside for being idle, and it isn't any more.
-            if session.snoozedForIdle, SessionNeeds.isWorking(session, appState: appState) {
-                end(session.id) { _ in }
-                CrowLog.info("[Snooze] session \(session.id.uuidString) unsnoozed: it is working again")
-                changed = true
-                continue
-            }
             let current = appState.prStatus[session.id].map(SnoozePRSnapshot.init)
             var reason = SessionSnooze.wakeReason(
                 session, request: Self.request(for: session, appState: appState),
@@ -203,6 +196,12 @@ public final class SessionSnoozeController {
             }
             if let reason {
                 wake(session, reason: reason, at: at)
+            } else if session.snoozedForIdle, workedSinceSnooze(session) {
+                // Crow set it aside for being idle, and it isn't any more. No
+                // wake: nothing needs the operator.
+                end(session.id) { _ in }
+                CrowLog.info("[Snooze] session \(session.id.uuidString) unsnoozed: its agent worked again")
+                changed = true
             } else if let current {
                 seen[session.id] = current
             }
@@ -210,6 +209,15 @@ public final class SessionSnoozeController {
         prSeen = seen
         if setAsideIdle(at: at, config: config, panes: panes) { changed = true }
         if changed { onChange?() }
+    }
+
+    /// Whether the session's agent works now, or ran a turn since the snooze
+    /// began, which can start and end between two checks.
+    private func workedSinceSnooze(_ session: Session) -> Bool {
+        if SessionNeeds.isWorking(session, appState: appState) { return true }
+        guard let since = session.snoozedAt,
+              let turn = SessionInboxTime.lastTurnAt(for: session, appState: appState) else { return false }
+        return turn > since
     }
 
     /// One tmux read, and whether tmux was asked and couldn't answer.
