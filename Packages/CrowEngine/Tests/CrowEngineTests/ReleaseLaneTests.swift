@@ -243,19 +243,6 @@ struct ReleaseLaneTests {
         #expect(scene.api.locks().first?.contains("acme/web@v2.0.0") == true)
     }
 
-    @Test func runningAFailedReleaseAgainWaitsForTheLaneToo() async throws {
-        let scene = try await LaneScene()
-        try scene.setRecipe("acme/web", lane: "acme-prod")
-        try scene.add("acme/web@v2.0.0", .running)
-        try scene.add("acme/api@v0.5.1", .deployFailed) { record in
-            record.run = ReleaseRun(id: 7, url: "https://github.com/acme/api/actions/runs/7", status: "completed", readAt: scene.now)
-            record.run?.conclusion = "failure"
-        }
-        let card = try scene.api.service.get(["release": "acme/api@v0.5.1"]).release["card"]?.objectValue
-        let offer = card?["approvals"]?.objectValue?.list("offers").first { $0["kind"] == "rerun" }
-        #expect(offer?.strings("locks") == ["Waits for acme/web@v2.0.0: it is deploying"])
-    }
-
     /// Releases that are over cost next to nothing, however many there are.
     /// It took most of a minute when each was compared with every other.
     @Test func aLongHistoryIsListedFast() async throws {
@@ -270,6 +257,37 @@ struct ReleaseLaneTests {
         #expect(took < .seconds(10), "\(took)")
         // Each failure is answered by the later ones.
         #expect(scene.api.locks().isEmpty)
+    }
+
+    /// It is run again, or rolled back, where it was deployed, whatever the
+    /// recipe says since. The new tag goes where the recipe says now.
+    @Test(arguments: ["elsewhere", "between", "unreadable"])
+    func aRecipeThatChangesFreesNothingForTheOneThatFailed(_ change: String) async throws {
+        let scene = try await LaneScene()
+        try scene.setRecipe("acme/web", lane: "acme-prod")
+        try scene.add("acme/web@v2.0.0", .running)
+        // Planned with another lane: the shared one is named only in between.
+        if change == "between" { try scene.setRecipe("acme/api", lane: "before") }
+        try scene.add("acme/api@v0.5.1", .deployFailed) { record in
+            record.run = ReleaseRun(id: 7, url: "https://github.com/acme/api/actions/runs/7", status: "completed", readAt: scene.now)
+            record.run?.conclusion = "failure"
+            record.rollback = ReleaseRollback(commands: ["./back"], note: nil, at: scene.now, session: nil)
+        }
+        func locks() throws -> [[String]] {
+            let card = try scene.api.service.get(["release": "acme/api@v0.5.1"]).release["card"]?.objectValue
+            let offers = card?["approvals"]?.objectValue?.list("offers") ?? []
+            return ["rerun", "rollback"].map { kind in offers.first { $0["kind"] == .string(kind) }?.strings("locks") ?? ["none offered"] }
+        }
+        if change == "between" { try scene.setRecipe("acme/api", lane: "acme-prod") }
+        let held = ["Waits for acme/web@v2.0.0: it is deploying"]
+        #expect(try locks() == [held, held])
+        switch change {
+        case "unreadable":
+            try Data("{".utf8).write(to: scene.api.store.recipeURL("acme/api"))
+        default: try scene.setRecipe("acme/api", lane: "elsewhere")
+        }
+        #expect(try locks() == [held, held])
+        if change != "unreadable" { #expect(!scene.api.locks().contains(held[0])) }
     }
 
     // MARK: Order and hours

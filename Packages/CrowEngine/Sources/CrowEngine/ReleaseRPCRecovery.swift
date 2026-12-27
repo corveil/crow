@@ -119,7 +119,8 @@ extension ReleaseRPC {
             try requireOn()
             return try texts(params, "commands")
         }
-        return try edit(params) { record, _ in
+        // A later release may have been tagged while it was rolled back.
+        return try edit(params, handsOn: true) { record, _ in
             let result = try text(params, "result")
             let note = try text(params, "note")
             let remove = try flag(params, "remove")

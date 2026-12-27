@@ -271,6 +271,8 @@ public actor ReleaseRunner {
                     "\(what): \(ReleaseApprovals.words(action))\(detail.map { ". \($0)" } ?? ""). Don't run or cancel anything yourself: the card asks the operator.",
                     at: now())
                 try store.save(record)
+                // Nothing came of it, and a later release may have been tagged.
+                if isOn() { try ReleaseHandOn.run(id, in: store, now: now()) }
             }
             log("[release] \(id): \(actionID): \(outcome)\(detail.map { ". \($0)" } ?? "")")
             return true

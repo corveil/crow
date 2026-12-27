@@ -580,6 +580,21 @@ struct ReleaseRecoveryRollbackTests {
         #expect(scene.github.record.actions.last?.approval == "rollback-1")
     }
 
+    /// A later tag came, and its deploy ended, while this one was rolled back.
+    @Test func aRollbackThatEndsAfterALaterTagIsReplaced() async throws {
+        let scene = try await live()
+        try scene.change { $0.tests = [ReleaseTest(id: "t1", title: "Buy a plan")] }
+        try await scene.rollback(["commands": commands])
+        try await scene.approve("rollback")
+        scene.github.wait(minutes: 1)
+        let later = try scene.github.anotherRelease("v0.6.1", state: .live)
+        try scene.github.store.transaction { try ReleaseHandOn.run(later, in: $0, now: scene.github.now) }
+        #expect(scene.github.record.replaced == nil)
+        try await scene.rollback(["result": "done"])
+        #expect(scene.github.record.replaced?.by == later.description)
+        #expect(try scene.record("v0.6.1").openTests.map(\.title) == ["Buy a plan"])
+    }
+
     @Test func commandsThatChangeNeedANewApproval() async throws {
         let scene = try await deployFailed()
         try await scene.rollback(["commands": commands])

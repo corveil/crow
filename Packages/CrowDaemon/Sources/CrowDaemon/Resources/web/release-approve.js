@@ -330,6 +330,12 @@ function releaseApprovalBlock(r, read) {
   if (approvals.run_url) actions.appendChild(releaseLink('Open the run', approvals.run_url, 'agent-request-btn secondary release-open-run'));
   approvals.offers.filter((offer) => !goesOn(offer)).forEach(addOffer);
   if (approvals.can_close) button(actions, 'Close without testing…', 'secondary release-close-btn', () => closeRelease(r));
+  else if (approvals.close_lock) {
+    const b = button(actions, 'Close without testing…', 'secondary release-close-btn', () => closeRelease(r));
+    b.disabled = true;
+    b.setAttribute('aria-describedby', 'release-close-lock');
+    block.appendChild(el('div', 'release-note', approvals.close_lock)).id = 'release-close-lock';
+  }
   if (approvals.stopped) {
     block.appendChild(el('div', 'release-note', 'Stopped by ' + approvals.stopped.by + ', ' + releaseWhen(approvals.stopped.at)
       + '. Nothing is approved or tagged.'));

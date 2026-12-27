@@ -254,7 +254,7 @@ After the deploy, **Close without testing** ends a release that still has open t
 - was tagged or started again by Crow, and GitHub can't be read since;
 - went in a way Crow can't tell, until you close it, or a later version of it is tagged.
 
-Two releases of one lane that are approved at the same moment are taken one after the other: the second is refused, and says why. The lock is read from the records, so it holds after a restart. A record or a recipe that can't be read locks the tag as well.
+Two releases of one lane that are approved at the same moment are taken one after the other: the second is refused, and says why. The lock is read from the records, so it holds after a restart. A release that was tagged counts in each lane its recipe named since the plan, also when it is run again or rolled back: a recipe that changes frees nothing. A record or a recipe that can't be read locks the tag as well.
 
 A release [ordered](cli-reference.md#crow-release-order) after another waits until that one is live, in whatever lane it is. One that was rolled back isn't live.
 

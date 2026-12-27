@@ -78,25 +78,29 @@ struct ReleaseLane {
         return recipes.values.filter { $0.repo != repo && $0.current?.recipe.lane == lane }.map(\.repo).sorted()
     }
 
-    /// The lanes a release may be deploying to: by its repo's recipe now, and
-    /// by the versions it was planned, approved and followed with. A recipe
-    /// that changes during a deploy frees nothing.
+    /// The lanes a release may deploy to: each one its repo's recipe named since
+    /// it was planned. A run that goes on, or is run again, deploys where the
+    /// workflow at its tag says, so a recipe that changes later frees nothing.
     private static func lanes(of record: ReleaseRecord, _ history: ReleaseRecipeHistory?) -> Set<String> {
         guard let history else { return [] }
-        let versions = [record.recipeVersion, record.watch?.recipeVersion] + record.approvals.map(\.recipeVersion)
-        return Set(([history.current] + versions.map { $0.flatMap(history.version) }).compactMap { $0?.recipe.lane })
+        return Set(history.versions.filter { $0.version >= record.recipeVersion ?? 0 }.compactMap(\.recipe.lane))
     }
 
     /// What `record` waits for, oldest first. Empty: the lane is free.
     func locks(for record: ReleaseRecord) -> [Lock] {
-        let mine = Set([recipes[record.repo]?.current?.recipe.lane].compactMap { $0 })
+        let history = recipes[record.repo]
+        // A new tag goes where the recipe says now. One that was tagged is run
+        // again, or rolled back, where it went.
+        let mine = record.isTagged ? Self.lanes(of: record, history) : Set([history?.current?.recipe.lane].compactMap { $0 })
+        // Where it goes isn't known, so it waits for all.
+        let isLost = unreadableRecipes.contains(record.repo)
         func shares(_ repo: String, _ lanes: Set<String>) -> Bool {
-            repo == record.repo || !lanes.isDisjoint(with: mine) || (!mine.isEmpty && unreadableRecipes.contains(repo))
+            isLost || repo == record.repo || !lanes.isDisjoint(with: mine) || (!mine.isEmpty && unreadableRecipes.contains(repo))
         }
         var locks = holders.filter { $0.lock.id != record.id && shares($0.repo, $0.lanes) }.map(\.lock)
         for name in unreadableRecords {
             let repo = name.split(separator: "@").first.map(String.init) ?? name
-            if shares(repo, Set([recipes[repo]?.current?.recipe.lane].compactMap { $0 })) {
+            if shares(repo, Set((recipes[repo]?.versions ?? []).compactMap(\.recipe.lane))) {
                 locks.append(Lock(id: name, why: "its record can't be read, so whether it is deploying isn't known"))
             }
         }

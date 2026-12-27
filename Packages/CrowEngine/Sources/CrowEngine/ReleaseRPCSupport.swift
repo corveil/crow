@@ -485,7 +485,8 @@ public struct ReleaseRPC: Sendable {
     }
 
     func edit(
-        _ params: [String: JSONValue], _ change: (inout ReleaseRecord, ReleaseStore.Transaction) throws -> Void
+        _ params: [String: JSONValue], handsOn: Bool = false,
+        _ change: (inout ReleaseRecord, ReleaseStore.Transaction) throws -> Void
     ) throws -> [String: JSONValue] {
         try refusing {
             let id = try release(params)
@@ -494,7 +495,9 @@ public struct ReleaseRPC: Sendable {
                 try change(&record, store)
                 endStaleTag(&record, in: store)
                 try store.save(record)
-                return try reply(record, in: store)
+                guard handsOn else { return try reply(record, in: store) }
+                try ReleaseHandOn.run(id, in: store, now: now())
+                return try reply(try Self.existing(id, in: store), in: store)
             }
         }
     }

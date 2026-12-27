@@ -580,10 +580,10 @@ async function run() {
       approve_counting: [['Cancel', 'Hold…', 'Stop…'], 'Approved. Tagging in a few seconds'],
       approve_stopped: [['Take back the stop'], 'Stopped'],
       approve_tests: [['Approve 2 tests…', 'File 1 finding…', 'Close without testing…'], 'Live'],
-      approve_outside: [['Approve the recipe…', 'Approve 1 check…'], 'Tagged. Nothing has started yet'],
+      approve_outside: [['Approve the recipe…', 'Approve 1 check…', 'Close without testing… (off)'], 'Tagged. Nothing has started yet'],
       approve_waiting: [['Tag and deploy… (off)', 'Hold…', 'Stop…'], 'Waiting for acme/api@v0.5.10'],
       approve_quiet: [['Keep it', 'Tag and deploy…', 'Hold…', 'Stop…'], 'Ready to tag'],
-      approve_deploying: [['Cancel the run…'], 'Deploying'],
+      approve_deploying: [['Cancel the run…', 'Close without testing… (off)'], 'Deploying'],
       approve_failed_before_deploy: [['Run again…', 'Fix it in the next version…'], 'It failed before the deploy. Production is unchanged'],
       approve_deploy_failed: [['Run again…', 'Fix it in the next version…', 'Roll back…'], 'The deploy failed'],
       approve_rollback: [['Run again…', 'Roll back…', 'Fix it in the next version…'], 'The deploy failed'],
@@ -799,6 +799,9 @@ async function run() {
     eq('the reason goes along', T.called('release-close').pop().params, { release: ID, reason: 'Due today' });
 
     await T.land(state('approve_deploying'));
+    eq('why it can’t be closed is said beside the button',
+      [T.$('.release-close-btn').disabled, T.$('#' + T.$('.release-close-btn').getAttribute('aria-describedby')).textContent],
+      [true, 'It can\'t be closed during a deploy']);
     const approvedBefore = T.called('release-approve').length;
     await press(T, '[data-offer="cancel_run-1"]');
     eq('its other button lets the run go on', dialog(T).querySelector('.text-prompt-btn:not(.primary)').textContent, 'Let it run');

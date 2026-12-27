@@ -397,7 +397,7 @@ public actor ReleaseWatcher {
             if timing.next(record, after: now()) == nil { record.watch?.ended = true }
             if record != before { try store.save(record) }
             cameToNothing = Self.mayRun(before) && !Self.mayRun(record)
-            if handsOn(), record.isTagged, !before.isTagged || record.watch?.state != before.watch?.state {
+            if handsOn(), record.isTagged, record != before {
                 do {
                     try ReleaseHandOn.run(id, in: store, now: now())
                 } catch {
