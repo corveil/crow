@@ -95,10 +95,21 @@ public struct ReleasePlanner: Sendable {
         try await fetch(clone)
 
         var warnings: [String] = []
-        guard let target = commit ?? origin.defaultBranch else {
-            throw ReleaseError("origin of \(repo) names no default branch: pass the commit to release")
+        let head: String
+        if let commit {
+            head = try await resolve(commit, in: clone, origin: origin, what: "commit", warnings: &warnings)
+        } else {
+            // The branch's tip itself: a tag can have the branch's name.
+            guard let main = origin.defaultBranch, let tip = origin.branches[main] else {
+                throw ReleaseError("origin of \(repo) names no default branch: pass the commit to release")
+            }
+            guard let sha = await self.commit(tip, in: clone) else {
+                throw ReleaseError(
+                    "\(main) of origin is at \(tip.prefix(12)), which the fetch didn't bring into \(clone): "
+                        + "try again, or check that the clone fetches \(main)")
+            }
+            head = sha
         }
-        let head = try await resolve(target, in: clone, origin: origin, what: "commit")
         if let main = origin.defaultBranch, let tip = origin.branches[main], await isAncestor(head, of: tip, in: clone) {
             // On the default branch.
         } else {
@@ -112,7 +123,8 @@ public struct ReleasePlanner: Sendable {
 
         let start: Start
         if let since {
-            start = Start(name: since, commit: try await resolve(since, in: clone, origin: origin, what: "since"))
+            start = Start(name: since, commit: try await resolve(
+                since, in: clone, origin: origin, what: "since", warnings: &warnings))
         } else if let keeping {
             start = keeping
         } else {
@@ -190,23 +202,37 @@ public struct ReleasePlanner: Sendable {
         }
     }
 
-    /// A tag of `origin`, a SHA, or a branch of `origin`: never a local
-    /// branch, which can be behind, or one `origin` no longer has.
-    private func resolve(_ text: String, in clone: String, origin: Origin, what: String) async throws -> String {
+    /// What someone typed: a full SHA, a tag of `origin`, a shorter SHA, or a
+    /// branch of `origin`. Never a local branch, which can be behind, or one
+    /// `origin` no longer has. A tag wins over a branch of the same name, as in
+    /// git, and that is a warning.
+    private func resolve(
+        _ text: String, in clone: String, origin: Origin, what: String, warnings: inout [String]
+    ) async throws -> String {
         let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let isSHA = (7...40).contains(name.count) && name.allSatisfy { $0.isASCII && $0.isHexDigit }
-        var candidates: [String] = []
-        if let tagged = origin.tags[name] { candidates.append(tagged) }
-        if isSHA { candidates.append(name.lowercased()) }
-        let branch = name.hasPrefix("origin/") ? String(name.dropFirst("origin/".count)) : name
-        if let tip = origin.branches[branch] { candidates.append(tip) }
-        for candidate in candidates {
-            if let sha = try? await io.git(clone, ["rev-parse", "--verify", "--quiet", "\(candidate)^{commit}"])
-                .trimmingCharacters(in: .whitespacesAndNewlines), sha.count >= 40 {
-                return sha
+        if isSHA, name.count == 40, let sha = await commit(name.lowercased(), in: clone) { return sha }
+        if let tagged = origin.tags[name] {
+            guard let sha = await commit(tagged, in: clone) else {
+                throw ReleaseError("the tag \(name) of origin is at \(tagged.prefix(12)), which isn't a commit in \(clone)")
             }
+            if let tip = origin.branches[name], tip != sha {
+                warnings.append(
+                    "\(name) is a tag and a branch of origin, and --\(what) took the tag: write origin/\(name) for the branch")
+            }
+            return sha
         }
+        if isSHA, let sha = await commit(name.lowercased(), in: clone) { return sha }
+        let branch = name.hasPrefix("origin/") ? String(name.dropFirst("origin/".count)) : name
+        if let tip = origin.branches[branch], let sha = await commit(tip, in: clone) { return sha }
         throw ReleaseError("\(what) '\(text)' isn't a commit, a tag or a branch of origin")
+    }
+
+    /// The full SHA of the commit `sha` names in the clone; nil when it has none.
+    private func commit(_ sha: String, in clone: String) async -> String? {
+        let found = try? await io.git(clone, ["rev-parse", "--verify", "--quiet", "\(sha)^{commit}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return found.flatMap { $0.count >= 40 ? $0 : nil }
     }
 
     /// The nearest tag of `origin` at or before `head` that matches `pattern`:

@@ -365,6 +365,9 @@ public struct ReleaseRecipeHistory: Codable, Equatable, Sendable {
         }
     }
 
+    /// Raise it for any key or kind of check a recipe gains, an optional one
+    /// too: ``ReleaseRecipe`` refuses what it doesn't know, so an older `crowd`
+    /// would move the file aside as damaged. It leaves a newer schema alone.
     public static let currentSchema = 1
 
     public var schema: Int

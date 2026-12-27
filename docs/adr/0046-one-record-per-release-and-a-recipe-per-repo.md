@@ -63,6 +63,7 @@ The operator approved a design for one release flow ([the comment on #1996](http
 - A plan needs a local clone and GitHub, and it fetches `origin` into the clone. If GitHub can't say which pull request each commit came from, nothing is recorded.
 - Tags with a `/` or `@` in them, and repos that deploy on merge without a tag, aren't covered.
 - A field added to the record later must be optional or raise its `schema`. An older Crow refuses a newer schema and leaves the file alone.
+- The recipe's format is stricter: any new key or kind of check must raise the recipe file's `schema`, an optional one too. An older Crow refuses what it doesn't know, so without that it would move a newer recipe aside as damaged.
 
 ## Alternatives considered
 

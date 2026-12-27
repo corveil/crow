@@ -239,6 +239,38 @@ struct ReleaseRecordPlanTests {
         #expect(try await repo.service().plan(["release": id]).release["since"] == .string("v0.5.5"))
     }
 
+    /// Git prefers a tag to a branch of the same name.
+    @Test func aTagNamedLikeTheDefaultBranchIsNotTheDefault() async throws {
+        let repo = try await ReleaseFixture()
+        let (tagged, tip) = (try await repo.head("HEAD~1"), try await repo.head())
+        try await repo.git(repo.work, "tag", "main", tagged)
+        try await repo.git(repo.work, "push", "--quiet", "origin", "refs/tags/main")
+        let result = try await repo.service().plan(["release": id])
+        #expect(result.release["commit"] == .string(tip))
+        #expect(result.release.list("changes").count == 3)
+        #expect(result.strings("warnings") == [])
+
+        // Typed, it is the tag, which is said, and origin/main is the branch.
+        func changes(_ commit: String) async throws -> [String: JSONValue] {
+            try await repo.service().changes(["repo": .string("acme/api"), "commit": .string(commit)])
+        }
+        let typed = try await changes("main")
+        #expect(typed["commit"] == .string(tagged))
+        #expect(typed.strings("warnings").first?.contains("write origin/main for the branch") == true)
+        let branch = try await changes("origin/main")
+        #expect(branch["commit"] == .string(tip))
+        #expect(branch.strings("warnings") == [])
+    }
+
+    /// A tag can be spelled as a SHA, and must not move a pin.
+    @Test func aFullSHAIsThatCommitWhateverIsTagged() async throws {
+        let repo = try await ReleaseFixture()
+        let pinned = try await repo.service().plan(["release": id]).release
+        let tip = try await repo.head()
+        try await repo.git(repo.work, "push", "--quiet", "origin", "HEAD~1:refs/tags/\(tip)")
+        #expect(try await repo.service().plan(["release": id]).release["commit"] == pinned["commit"])
+    }
+
     @Test func aCommitThatIsAlreadyTaggedSaysNothingChanged() async throws {
         let repo = try await ReleaseFixture()
         try await repo.git(repo.work, "tag", "v0.6.0-rc.1")
