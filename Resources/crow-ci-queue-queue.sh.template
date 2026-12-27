@@ -455,8 +455,9 @@ seen_repos() { # seen_repos <entries-file> → JSON array of the tracked repos w
 # Entries (one per tracked PR, with its facts) → {status, repos, ignored}.
 #
 # Only PRs set to Ship are queued: they carry crow:merge and merge on their own
-# once green, so the queue can advance past them. Without the label a PR is set
-# to Ask me or Hold, and a person decides when it merges. A PR on Hold isn't
+# once green, so the queue can advance past them. One chosen Ship while it had
+# ci:full has no label, only the setting. Without either a PR is set to Ask me
+# or Hold, and a person decides when it merges. A PR on Hold isn't
 # queued even while it still carries the label, which crowd takes off on its
 # next poll (crow#1977). Both go in manual_merge, with their setting, and are
 # never stripped or labeled, or the queue would cancel a suite it can never
@@ -487,6 +488,9 @@ def build($repo; $entries; $cfg; $labeled):
   | ($cfg.order // []) as $order
   | [$entries[] | select(.facts != null)
      | .facts + {session, added, merge_setting: (.session.autonomy // null)}
+     # crowd leaves crow:merge off a Ship PR while it has ci:full.
+     | if .merge_setting == "ship" then
+         .merge_label = true | .reasons -= ["no crow:merge"] | .ready = ((.reasons | length) == 0) else . end
      | (.number as $n | any($hold[]; . == $n)) as $held
      | .held = $held
      | if $held then .ready = false | .reasons += ["held by the operator"] else . end] as $prs
@@ -831,16 +835,17 @@ def short: (. // "") | .[0:9];
 . as $f
 | (age($f.run.completed_at // null) // 0) as $since_done
 # Contention: another labeled PR that is queued — tracked, on the branch of
-# its session (see `own`), carrying crow:merge and not on Hold. Others are only
+# its session (see `own`), carrying crow:merge or set to Ship, and not on Hold. Others are only
 # reported.
 | def tracked: . as $l | any(($queued // [])[]; .number == $l.number);
   def on_hold: . as $l | any(($queued // [])[]; .number == $l.number and .merge_setting == "hold");
+  def ships: . as $l | .merge_label or any(($queued // [])[]; .number == $l.number and .merge_setting == "ship");
   def owned: . as $l | any(($queued // [])[]; .number == $l.number and (.added or .branch == null or .branch == $l.head_ref));
   [($labeled // [])[] | select(.number != $f.number)] as $other_labeled
 | (if $queued == null or $labeled == null then null
-   else [$other_labeled[] | select(owned and .merge_label and (on_hold | not)) | .number] end) as $others
+   else [$other_labeled[] | select(owned and ships and (on_hold | not)) | .number] end) as $others
 | (if $labeled == null then null
-   else [$other_labeled[] | select((owned and .merge_label and (on_hold | not)) | not)
+   else [$other_labeled[] | select((owned and ships and (on_hold | not)) | not)
          | "#\(.number) (" + (if on_hold then "set to Hold"
                               elif owned then "no crow:merge, not set to Ship"
                               elif tracked then "not on the branch of its session"

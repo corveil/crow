@@ -494,7 +494,7 @@ When the watcher can't act, it says so (#888):
 
 ### The merge gate
 
-The rule for merging (open, not a draft, `crow:merge`, `MERGEABLE`, checks `SUCCESS`, `CLEAN`, and the review rule with its merge-without-review and self-review relaxations) is written once, as `MergeGate` in CrowEngine (crow#1817). The watcher, the operator's **Merge PR** and the CI queue all ask it, and [`crow merge-gate --pr <url>`](cli-reference.md#the-merge-setting-crow-merge-gate-crow-set-autonomy-crow-mark-wip) prints its answer, `{pass, reasons}`, without writing anything. A PR on Ask me or Hold never passes it.
+The rule for merging (open, not a draft, `crow:merge` or [Ship chosen while it had `ci:full`](#the-merge-setting), `MERGEABLE`, checks `SUCCESS`, `CLEAN`, and the review rule with its merge-without-review and self-review relaxations) is written once, as `MergeGate` in CrowEngine (crow#1817). The watcher, the operator's **Merge PR** and the CI queue all ask it, and [`crow merge-gate --pr <url>`](cli-reference.md#the-merge-setting-crow-merge-gate-crow-set-autonomy-crow-mark-wip) prints its answer, `{pass, reasons}`, without writing anything. A PR on Ask me or Hold never passes it.
 
 Who asks decides what counts as an approval:
 
@@ -526,7 +526,11 @@ The setting shows as a word on the session's sidebar row (once it has an open PR
 
 The workspace is the folder the session's worktree sits in; another workspace's lists and default don't count. Crow stores the setting when it first sees the PR, so changing a default later doesn't move a PR that is already open. Managers and review sessions have no setting. `/crow-cascade-epic` sets each session's at kickoff: Ask me for its human gate, Ship for its auto gate.
 
-**The `crow:merge` label mirrors the setting**, both ways. Crow puts it on a PR set to Ship, drafts included, and takes it off any other. When a person adds it on GitHub the PR becomes Ship; when a person removes it, Ask me. Crow tells the two apart by remembering the label it last saw, and it ignores a mismatch for three minutes after it wrote the label itself, because GitHub's answer can lag. A setting you choose in Crow is newer than any label already on the PR: Crow writes the label each time, so one added on GitHub a moment before you chose Hold comes off. The label still means something with the watcher off: the setting is mirrored either way, but nothing merges. A GitLab MR has a setting and no label. Two limits:
+**The `crow:merge` label mirrors the setting**, both ways. Crow puts it on a PR set to Ship, drafts included, and takes it off any other. When a person adds it on GitHub the PR becomes Ship; when a person removes it, Ask me. Crow tells the two apart by remembering the label it last saw, and it ignores a mismatch for three minutes after it wrote the label itself, because GitHub's answer can lag. A setting you choose in Crow is newer than any label already on the PR: Crow writes the label each time, so one added on GitHub a moment before you chose Hold comes off. The label still means something with the watcher off: the setting is mirrored either way, but nothing merges. A GitLab MR has a setting and no label.
+
+**Crow doesn't add the label while the PR has `ci:full`.** On a repo with a label-gated suite, GitHub starts the whole suite again for any label change, so choosing Ship on a green PR would throw its result away and wait for a second one. Crow merges such a PR on its stored setting, with every other gate unchanged. Until it merges, only Crow shows that it will: GitHub shows no `crow:merge`, so nobody can call the merge off there by removing it, and another person's Crow sees no label. Crow adds the label if `ci:full` comes off first. A PR set to Ship before it gets `ci:full` has the label as usual. Taking the label off (Ship to Ask me) isn't put off, and does start the suite again: a leftover `crow:merge` could have another Crow merge the PR. Moving to Hold takes `ci:full` off first, so that starts none.
+
+Two limits of the label:
 
 - Crow can't tell who used your GitHub account. An agent that runs `gh pr edit --add-label crow:merge` looks like you adding it, so its PR becomes Ship. The agents' text tells them not to, and the merge gate still needs an approval.
 - With two Crows following one PR, each reads the other's label change as a person's.

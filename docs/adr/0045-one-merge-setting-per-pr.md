@@ -31,6 +31,16 @@ Each PR a session owns has one stored setting: **Ship** (Crow merges it when the
 - crowd can't tell which person, or which agent, used the GitHub account that changed a label. An agent that adds `crow:merge` with `gh` reads as the operator choosing Ship. The merge gate, which still needs an approval, is what stands behind that.
 - After an older build has run on the store, Ask me can come back as Hold. That is the safe side.
 
+## Amendment, 2026-12-27: no label while the PR has `ci:full`
+
+A repo with a label-gated suite runs it again for any label event. Mirroring Ship onto a PR that already had `ci:full` therefore threw away a suite that had passed or was running. On corveil/corveil it happened to 11 of the 19 PRs merged in the 18 hours after the same problem was fixed for `crow:reviewing` (crow#1975), and 9 of the 11 were already green on that commit.
+
+- crowd doesn't add `crow:merge` while the PR has `ci:full`, and adds it if `ci:full` comes off. The stored setting ships the PR; the rest of the merge gate is unchanged.
+- That holds only while crowd has never seen the label on the PR. Once seen, a missing label was taken off by a person, and that still means Ask me.
+- Cost: such a PR shows Ship only in Crow. Nobody can call the merge off on GitHub by removing the label, and another Crow can't see it.
+- Taking the label off isn't put off, though it runs the suite again. A leftover label could have another Crow merge the PR. It happened once in two weeks. Hold takes `ci:full` off first, so it starts no suite.
+- Not chosen: having the workflow reuse a green result when another label changes. Its required check would have to post a result for a suite that didn't run, which corveil's ADR 0082 rules out, and the PR would still wait for a runner.
+
 ## Alternatives considered
 
 - **Keep the label as the only state.** It has two values, not three, and any agent with `gh` writes it.

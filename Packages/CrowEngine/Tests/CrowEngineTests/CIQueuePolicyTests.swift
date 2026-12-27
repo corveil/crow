@@ -251,6 +251,17 @@ struct CIQueuePolicyTests {
 
     // MARK: Building the queue
 
+    /// Ship chosen once the PR had `ci:full`: crowd leaves `crow:merge` off,
+    /// and the PR is queued all the same.
+    @Test func aShipPRWithoutTheLabelIsQueued() throws {
+        var pr = try Self.pr(14) { Self.graphQL($0, labels: ["ci:full"], timeline: [.on("2026-10-23T10:05:00Z")]) }
+        #expect(CIQueuePolicy.build(repo: "o/r", entries: [Self.entry(pr)], controls: nil).manualMerge.count == 1)
+        pr.gate.shipsUnlabeled = true
+        let s = CIQueuePolicy.build(repo: "o/r", entries: [Self.entry(pr)], controls: nil)
+        #expect(s.holder?.number == 14)
+        #expect(s.manualMerge.isEmpty)
+    }
+
     @Test func standardQueueShape() throws {
         let s = CIQueuePolicy.build(repo: "o/r", entries: try Self.standardQueue(), controls: nil)
         #expect(s.holder?.number == 11)

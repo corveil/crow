@@ -62,6 +62,15 @@ struct MergePipelineSimulatorTests {
             name: "two Crows, a queue each",
             prs: (1...6).map { SimulatedPR(number: $0, crow: $0 % 2, opens: $0 * 2) },
             limits: limits(merged: 6, suites: 2.17, updates: 2.34, wait: 42)),
+        // Approved with `ci:full` first, Ship chosen later: one PR's suite has
+        // passed by then, the other's is still running.
+        Scenario(
+            name: "Ship chosen after ci:full",
+            prs: [
+                SimulatedPR(number: 1, setting: .ask, ships: 40),
+                SimulatedPR(number: 2, opens: 60, setting: .ask, ships: 80),
+            ],
+            limits: limits(merged: 2, suites: 1, updates: 0, wait: 18.75)),
     ]
 
     @Test func theScenariosStayWithinTheirLimits() async throws {

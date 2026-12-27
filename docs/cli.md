@@ -16,7 +16,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | Command | Summary |
 | --- | --- |
 | [`crow add-link`](#crow-add-link) | Add a link to a session (idempotent for --type pr) |
-| [`crow add-merge-label`](#crow-add-merge-label) | Set the session's PR to Ship and add the crow:merge label |
+| [`crow add-merge-label`](#crow-add-merge-label) | Set the session's PR to Ship and add crow:merge, unless it has ci:full |
 | [`crow add-worktree`](#crow-add-worktree) | Register a worktree for a session |
 | [`crow agent-events`](#crow-agent-events) | Print an SDK session's runtime events after a cursor |
 | [`crow agents`](#crow-agents) | Show and change which coding agent Crow launches |
@@ -332,7 +332,7 @@ crow add-link --session <session> --label <label> --url <url> [--type <type>] [-
 
 ## `crow add-merge-label`
 
-Set the session's PR to Ship and add the crow:merge label.
+Set the session's PR to Ship and add crow:merge, unless it has ci:full.
 
 ```
 crow add-merge-label --session <session>
@@ -3952,7 +3952,7 @@ crow set-autonomy --session <session> <ship|ask|hold|clear>
 
 The one merge setting per PR (crow#1977). The crow:merge label on the PR mirrors it: adding the label on GitHub sets ship, removing it sets ask.
 
-ship: Crow merges the PR once it is approved, its checks pass and the merge gate has nothing else against it (crow merge-gate). Crow puts crow:merge on it.
+ship: Crow merges the PR once it is approved, its checks pass and the merge gate has nothing else against it (crow merge-gate). Crow puts crow:merge on it, except while it has ci:full, when the label would run its full suite again.
 
 ask (Ask me): Crow never merges it on its own. Once it is approved, the session shows as needing you, with Ship and Hold buttons.
 

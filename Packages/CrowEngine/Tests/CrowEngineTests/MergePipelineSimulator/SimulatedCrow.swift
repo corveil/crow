@@ -106,6 +106,17 @@ final class SimulatedCrow {
 
     func owns(_ pr: Int) -> Bool { sessions[pr] != nil }
 
+    /// The operator chooses a merge setting for one of its PRs.
+    func choose(_ setting: SessionAutonomy, for pr: Int) async {
+        guard let id = sessions[pr] else { return }
+        _ = try? await tracker.setMergeSetting(sessionID: id, to: setting)
+        await runAttempts()
+    }
+
+    private func runAttempts() async {
+        while !attempts.waiting.isEmpty { await attempts.waiting.removeFirst()() }
+    }
+
     /// What the merge gate says about one of its PRs.
     func gate(_ pr: Int, _ facts: MergeGateFacts) -> MergeGateVerdict {
         let session = appState.sessions.first { $0.id == sessions[pr] }
@@ -122,7 +133,7 @@ final class SimulatedCrow {
         if now >= nextPoll {
             nextPoll = now + 60
             tracker.applyPRStatuses(viewerPRs: sessions.keys.sorted().compactMap(github.record))
-            while !attempts.waiting.isEmpty { await attempts.waiting.removeFirst()() }
+            await runAttempts()
         }
         if now >= nextTick {
             await queue.tick()

@@ -490,6 +490,12 @@ check "and is never the holder" "11" "$(jq -r .holder.number <<< "$out")"
 out=$(q advance --repo o/r --pr 14); rc=$?
 check "advance --pr on it exits 2" "2" "$rc"
 contains "and says why" "$out" "#14 isn't set to Ship (it has no crow:merge)"
+# Ship chosen once it had ci:full: crowd leaves crow:merge off, and it's queued.
+set_merge S14 ship
+st=$(q status)
+check "a Ship PR with ci:full and no crow:merge is queued" "14 true" "$(pr 14 '"\(.number) \(.ready)"')"
+check "and stripped while another holds" "true" "$(r '.to_strip | any(. == 14)')"
+mv "$TMP/sessions.bak" "$FIX/sessions.json"
 mkpr 14 '{"labels": []}'
 
 
@@ -624,6 +630,10 @@ labeled 12 14! 99
 out=$(wh); rc=$?
 check "a labeled PR without crow:merge is not contention" "10" "$rc"
 contains "it is reported as not set to Ship" "$out" "#14 (no crow:merge, not set to Ship)"
+set_merge S14 ship
+out=$(wh); rc=$?
+check "set to Ship, it is contention without the label" "0 CONTENTION" "$rc $(grep -o 'EVENT=[A-Z_]*' <<< "$out" | sed 's/EVENT=//')"
+mv "$TMP/sessions.bak" "$FIX/sessions.json"
 set_merge S16 hold
 labeled 12 16 99
 out=$(wh); rc=$?

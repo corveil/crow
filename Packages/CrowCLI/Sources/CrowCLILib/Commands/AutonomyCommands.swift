@@ -51,7 +51,8 @@ public struct SetAutonomy: ParsableCommand {
 
         ship: Crow merges the PR once it is approved, its checks pass and the \
         merge gate has nothing else against it (crow merge-gate). Crow puts \
-        crow:merge on it.
+        crow:merge on it, except while it has ci:full, when the label would \
+        run its full suite again.
 
         ask (Ask me): Crow never merges it on its own. Once it is approved, the \
         session shows as needing you, with Ship and Hold buttons.
