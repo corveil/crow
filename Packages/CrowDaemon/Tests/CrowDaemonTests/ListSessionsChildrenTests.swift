@@ -100,6 +100,25 @@ import CrowPersistence
         #expect(listed[loner.id.uuidString]?["children"] == nil)
     }
 
+    /// crow#2032: what the sidebar nests by once a parent is deleted.
+    @Test @MainActor func aRowNamesTheNextSessionUpOnceItsParentIsDeleted() async throws {
+        let (appState, parent, withPR, _, _) = family()
+        let handedOff = Session(name: "Manager 2", kind: .manager, parentSessionID: withPR.id)
+        appState.sessions.append(handedOff)
+        let router = router(appState, devRoot: try tempDevRoot())
+        var row = try #require(rows(try await call(router, "list-sessions"))[handedOff.id.uuidString])
+        #expect(row["family_parent_id"] == .null)
+
+        SessionLineage.remove(withPR.id, from: &appState.sessions)
+        let listed = rows(try await call(router, "list-sessions"))
+        row = try #require(listed[handedOff.id.uuidString])
+        #expect(row["family_parent_id"] == .string(parent.id.uuidString))
+        #expect(row["parent_session_id"] == .string(withPR.id.uuidString), "who started it stays")
+        // It is no child of the grandparent's: no chip, no hold, no count.
+        let children = try #require(listed[parent.id.uuidString]?["children"]?.arrayValue)
+        #expect(!children.contains { $0.objectValue?["id"] == .string(handedOff.id.uuidString) })
+    }
+
     @Test @MainActor func completingAParentByHandSaysHowManyChildrenAreLive() async throws {
         let (appState, parent, _, _, loner) = family()
         let router = router(appState, devRoot: try tempDevRoot())

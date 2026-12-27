@@ -27,6 +27,24 @@ public enum SessionLineage {
         return caller
     }
 
+    /// Take a deleted session out of `sessions` without splitting its family in
+    /// the sidebar (crow#2032). Each session nested below it goes on from the
+    /// next one up that still exists (``Session/familyParentID``), so a chain
+    /// holds however many of its sessions are deleted, in any order. Their
+    /// ``Session/parentSessionID`` stays as it was.
+    ///
+    /// crowd holds the sessions twice, in `AppState` and in the store: call it
+    /// on both.
+    public static func remove(_ id: UUID, from sessions: inout [Session]) {
+        let above = sessions.first(where: { $0.id == id })?.nestingParentID
+        sessions.removeAll { $0.id == id }
+        let next = above.flatMap { above in sessions.contains { $0.id == above } ? above : nil }
+        for index in sessions.indices where sessions[index].nestingParentID == id {
+            // Parents that loop could name the session itself.
+            sessions[index].familyParentID = next == sessions[index].id ? nil : next
+        }
+    }
+
     /// Whether `caller` is a work, review or job session: an agent acting on
     /// its own task, not the operator (crow#1916). A Manager session acts for
     /// the operator. No caller, or one that names no session in `sessions`,

@@ -75,6 +75,23 @@ import Testing
     #expect(store.data.terminals.filter { $0.sessionID == sessionID }.isEmpty)
 }
 
+/// crow#2032: deleting a session leaves the ones below it in its family.
+@Test func deleteKeepsTheFamilyTogether() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let repo = SessionRepository(store: JSONStore(directory: dir))
+    let top = Session(name: "top")
+    let middle = Session(name: "middle", parentSessionID: top.id)
+    let below = Session(name: "below", parentSessionID: middle.id)
+    for session in [top, middle, below] { repo.save(session) }
+
+    repo.delete(id: middle.id)
+
+    #expect(repo.find(id: below.id)?.nestingParentID == top.id)
+    #expect(repo.find(id: below.id)?.parentSessionID == middle.id)
+}
+
 @Test func allReturnsSessions() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
