@@ -83,6 +83,11 @@ public actor ReleaseWatcher {
     /// The next look at each release that is under way.
     private var due: [ReleaseID: Date] = [:]
     private var misses: [ReleaseID: Int] = [:]
+    /// Goes up when a repo's recipe or allowed addresses change, so a look
+    /// that began before that knows it read the old ones.
+    private var changes: [String: Int] = [:]
+    /// How long the workflow of a run under way usually takes, by run.
+    private var longest: [Int: Int] = [:]
     private var looking: [ReleaseID: Task<String?, Never>] = [:]
     private var running = false
     private var ticking = false
@@ -116,12 +121,18 @@ public actor ReleaseWatcher {
         timer = nil
     }
 
-    /// Each release under way is due now: Crow wasn't looking until now.
+    /// Each release that hadn't ended is due now. One whose time ran out while
+    /// Crow wasn't looking gets its time again: it was never looked at.
     func load() {
-        for record in store.transaction({ $0.records().records }) {
+        for record in store.transaction({ $0.records().records }) where record.watch?.ended != true {
             guard let id = try? ReleaseID(repo: record.repo, version: record.version) else { continue }
-            due[id] = timing.next(record, after: now()).map { _ in now() }
+            renewIfLapsed(record, id)
+            due[id] = now()
         }
+    }
+
+    private func renewIfLapsed(_ record: ReleaseRecord, _ id: ReleaseID) {
+        if record.watch?.ended == false, timing.next(record, after: now()) == nil { try? resume(id) }
     }
 
     var nextLook: Date? { due.values.min() }
@@ -154,6 +165,10 @@ public actor ReleaseWatcher {
     func tick() async {
         let time = now()
         let ids = due.filter { $0.value <= time }.keys.sorted { $0.description < $1.description }
+        // Long past due: this Mac was asleep, which is no different from off.
+        for id in ids where time.timeIntervalSince(due[id] ?? time) > timing.idle {
+            if let record = try? store.transaction({ try $0.record(id) }) { renewIfLapsed(record, id) }
+        }
         await withTaskGroup(of: Void.self) { group in
             for id in ids { group.addTask { _ = await self.look(id) } }
         }
@@ -163,20 +178,43 @@ public actor ReleaseWatcher {
 
     /// A release was planned, or planned again.
     func planned(_ id: ReleaseID) {
+        try? resume(id)
         due[id] = now()
         schedule()
     }
 
     /// The repo's recipe changed, or an address in it was allowed: what
-    /// couldn't be told before may be plain now.
+    /// couldn't be told before may be plain now, and what a wrong recipe
+    /// called live may not be. That last one only for the newest live release
+    /// and within a day: an address answers with what runs now, so it can say
+    /// nothing about an older one.
     func recipeChanged(_ repo: String) {
-        let records = store.transaction { $0.records().records.filter { $0.repo == repo } }
+        changes[repo, default: 0] += 1
+        let (records, recipes) = store.transaction { store in
+            (store.records().records.filter { $0.repo == repo }, try? store.recipe(repo))
+        }
+        let lastLive = records.compactMap(\.live?.at).max()
         for record in records {
             guard let id = try? ReleaseID(repo: record.repo, version: record.version) else { continue }
-            if record.watch?.state == .cantTell { try? resume(id) }
-            if due[id] != nil || record.watch?.state == .cantTell { due[id] = now() }
+            let doubtful = record.live.map { live in
+                live.at == lastLive && now().timeIntervalSince(live.at) < timing.day && !Self.stands(live, recipes)
+            } ?? false
+            if record.watch?.state == .cantTell || doubtful {
+                try? resume(id)
+                due[id] = now()
+            } else if due[id] != nil {
+                due[id] = now()
+            }
         }
         schedule()
+    }
+
+    /// Whether what showed the version live still counts: the repo's recipe
+    /// tells it in the same way as the one it was seen with.
+    private static func stands(_ live: ReleaseLive, _ recipes: ReleaseRecipeHistory?) -> Bool {
+        guard let version = live.recipeVersion else { return true }
+        guard let then = recipes?.version(version)?.recipe, let now = recipes?.current?.recipe else { return false }
+        return now.tellsLive(as: then)
     }
 
     /// `crow release watch`: look now, and go on following it, also when it had
@@ -216,22 +254,37 @@ public actor ReleaseWatcher {
 
     /// What a look starts from.
     private struct Start: Sendable {
+        /// Without a `live` that no longer counts.
         var record: ReleaseRecord
+        var liveStands: Bool
         var recipe: ReleaseRecipeHistory.Version?
         var plannedRecipe: ReleaseRecipe?
         var allowed: Set<String>
     }
 
     private func lookOnce(_ id: ReleaseID) async -> String? {
+        let change = changes[id.repo]
+        let problem = await lookNow(id)
+        if changes[id.repo] != change {
+            // It read the old recipe or the old list of addresses.
+            try? resume(id)
+            due[id] = now()
+        }
+        return problem
+    }
+
+    private func lookNow(_ id: ReleaseID) async -> String? {
         let start: Start
         do {
             let found = try store.transaction { store -> Start? in
-                guard let record = try store.record(id) else { return nil }
+                guard var record = try store.record(id) else { return nil }
                 let recipes = try store.recipe(id.repo)
+                let liveStands = record.live.map { Self.stands($0, recipes) } ?? true
+                if !liveStands { record.live = nil }
                 // A list that can't be read allows nothing.
                 let allowed = try? store.allowedURLs(id.repo)
                 return Start(
-                    record: record, recipe: recipes?.current,
+                    record: record, liveStands: liveStands, recipe: recipes?.current,
                     plannedRecipe: record.recipeVersion.flatMap { recipes?.version($0)?.recipe },
                     allowed: Set(allowed?.urls.map(\.url) ?? []))
             }
@@ -284,6 +337,7 @@ public actor ReleaseWatcher {
             guard record.commit == start.record.commit else { return record }
             let before = record
             change(&record)
+            if timing.next(record, after: now()) == nil { record.watch?.ended = true }
             if record != before { try store.save(record) }
             if let state = record.watch?.state, state != before.watch?.state {
                 log("[release] \(id): \(state.rawValue)")
@@ -314,12 +368,13 @@ public actor ReleaseWatcher {
             facts.runs[starts.workflow] = try await reader.run(
                 of: starts.workflow, tag: id.version, commit: record.commit, repo: id.repo)
         }
-        if let main = ReleaseWatchJudge.mainWorkflow(recipe), let run = facts.runs[main] {
-            if record.run?.id == run.id, let known = record.run?.longestRecent {
-                facts.longestRecent = known
+        for (workflow, run) in facts.runs {
+            if let known = longest[run.id] ?? (record.run?.id == run.id ? record.run?.longestRecent : nil) {
+                facts.longestRecent[workflow] = known
             } else if !run.isDone {
-                facts.longestRecent = try? await reader.longestRecent(of: main, except: run.id, repo: id.repo)
+                facts.longestRecent[workflow] = try? await reader.longestRecent(of: workflow, except: run.id, repo: id.repo)
             }
+            longest[run.id] = run.isDone ? nil : facts.longestRecent[workflow]
         }
         if recipe.publish != nil || recipe.live.contains(where: { $0.kind == .releaseFiles }) {
             facts.published = try await reader.published(id.version, repo: id.repo)
@@ -346,6 +401,7 @@ public actor ReleaseWatcher {
         _ facts: ReleaseFacts, note: String?, to record: inout ReleaseRecord, start: Start, now: Date
     ) {
         noteReads(&record, start: start, now: now)
+        if !start.liveStands { record.live = nil }
         var tag = record.watch?.tag
         if facts.tag != tag?.commit { tag = facts.tag.map { ReleaseWatch.Tag(commit: $0, seenAt: now) } }
         let judge = ReleaseWatchJudge(
@@ -357,9 +413,17 @@ public actor ReleaseWatcher {
         record.watch?.recipeVersion = tag == nil ? nil : start.recipe?.version
         record.watch?.problem = note
         record.watch?.ended = verdict.ended
-        if let run = judge.run { record.run = run }
+        if var run = judge.run {
+            // The same as before but for the time: nothing to write.
+            if let before = record.run {
+                let read = run.readAt
+                run.readAt = before.readAt
+                if run != before { run.readAt = read }
+            }
+            record.run = run
+        }
         if record.live == nil, let evidence = verdict.evidence {
-            record.live = ReleaseLive(at: now, evidence: evidence)
+            record.live = ReleaseLive(at: now, evidence: evidence, recipeVersion: start.recipe?.version)
         }
     }
 

@@ -249,7 +249,7 @@ public struct ReleaseAction: Codable, Equatable, Sendable {
     }
 }
 
-/// The workflow run the tag started, as last read (#2016).
+/// The workflow run the tag started, as it was last seen (#2016).
 public struct ReleaseRun: Codable, Equatable, Sendable {
     public var id: Int
     public var url: String
@@ -265,6 +265,7 @@ public struct ReleaseRun: Codable, Equatable, Sendable {
     /// although its deploy passed.
     public var deployStatus: String?
     public var deployConclusion: String?
+    /// When it was first read as it is here.
     public var readAt: Date
 
     public init(id: Int, url: String, status: String, readAt: Date) {
@@ -285,11 +286,17 @@ public struct ReleaseRun: Codable, Equatable, Sendable {
 public struct ReleaseLive: Codable, Equatable, Sendable {
     public var at: Date
     public var evidence: String
+    /// The recipe whose checks showed it. It counts only while the repo's
+    /// recipe still tells what is live in the same way.
+    public var recipeVersion: Int?
 
-    public init(at: Date, evidence: String) {
+    public init(at: Date, evidence: String, recipeVersion: Int? = nil) {
         self.at = at
         self.evidence = evidence
+        self.recipeVersion = recipeVersion
     }
+
+    enum CodingKeys: String, CodingKey { case at, evidence, recipeVersion = "recipe_version" }
 }
 
 /// One test of the released version (#2020).

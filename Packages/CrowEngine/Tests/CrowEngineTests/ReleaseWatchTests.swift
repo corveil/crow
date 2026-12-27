@@ -47,6 +47,8 @@ final class ReleaseWatchFixture: @unchecked Sendable {
     var draft = false
     var offline = false
     var version: Result<String, ReleaseError> = .success(#"{"build":{"version":"0.5.9"}}"#)
+    /// Runs before each answer of GitHub's.
+    var beforeAnswer: (@Sendable (_ path: String) async -> Void)?
     let id = try! ReleaseID("acme/api@v0.6.0")
 
     deinit { try? FileManager.default.removeItem(at: folder) }
@@ -58,7 +60,10 @@ final class ReleaseWatchFixture: @unchecked Sendable {
         ReleaseWatcher(
             store: ReleaseStore(directory: folder, log: { _ in }),
             io: .init(
-                gh: { [self] in try answer($0) },
+                gh: { [self] args in
+                    await beforeAnswer?(args[3])
+                    return try answer(args)
+                },
                 readURL: { [self] url in lock.withLock { _urlReads.append(url) }; return version }),
             now: { [self] in now }, log: { _ in })
     }
@@ -389,6 +394,11 @@ struct ReleaseWatchDeployTests {
         #expect(github.watch.detail.contains("Deploy to prod"))
     }
 
+    @Test func aKnownRedJobDoesntMakeASkippedDeployAFailure() async throws {
+        let github = try await looked { $0.runs = [$0.deployRun(skipped, smoke: "failure", conclusion: "failure")] }
+        #expect(github.watch.reason == .deploySkipped)
+    }
+
     @Test func aDeploySkippedWithNothingRedIsNoFailure() async throws {
         let github = try await looked { $0.runs = [$0.deployRun(skipped)] }
         #expect(github.watch.reason == .deploySkipped)
@@ -543,6 +553,60 @@ struct ReleaseWatchPublishTests {
         let missing = try await looked { $0.runs = [run($0, "success")]; $0.files = ["api-0.6.0.zip"] }
         #expect(missing.watch.reason == .notPublished)
         #expect(missing.watch.detail.contains("api-v0.6.0.txt"))
+    }
+
+    private static let publishKnownRed = Fixture.publishRecipe.replacingOccurrences(of: "\"publish\"", with:
+        "\"known_red\": [{\"workflow\": \"deploy.yml\", \"job\": \"Smoke test\", \"why\": \"Needs a VPN\"}], \"publish\"")
+
+    /// The run is red only through that job, so the outcome is the same as
+    /// when it is green.
+    @Test(arguments: ["success", "failure"])
+    func aKnownRedJobDoesntChangeTheOutcome(smoke: String) async throws {
+        func with(_ files: [String]?) async throws -> Fixture {
+            try await looked(Self.publishKnownRed) {
+                var run = run($0, smoke)
+                run.jobs = [.init(name: "Release", conclusion: "success"), .init(name: "Smoke test", conclusion: smoke)]
+                $0.runs = [run]
+                $0.files = files
+            }
+        }
+        #expect(try await with(nil).watch.reason == .notPublished)
+        #expect(try await with(Fixture.published).watch.state == .published)
+    }
+
+    @Test func aKnownRedJobDoesntHideAnotherFailure() async throws {
+        let github = try await looked(Self.publishKnownRed) {
+            var run = run($0, "failure")
+            run.jobs.append(.init(name: "Smoke test", conclusion: "failure"))
+            $0.runs = [run]
+        }
+        #expect(github.watch.state == .publishFailed)
+    }
+
+    @Test(arguments: ["skipped", "neutral", "stale"])
+    func aRunThatEndedWithNothingRedIsNoFailure(conclusion: String) async throws {
+        let github = try await looked { $0.runs = [run($0, conclusion)] }
+        #expect(github.watch.reason == .notPublished)
+    }
+
+    @Test func eachWorkflowIsMeasuredAgainstItsOwnRuns() async throws {
+        let recipe = Fixture.publishRecipe.replacingOccurrences(of: "\"tag_starts\": [", with:
+            "\"tag_starts\": [{\"workflow\": \"slow.yml\", \"does\": \"Builds\"},")
+        let github = try await looked(recipe) {
+            var slow = run($0, nil, done: false), slowBefore = run($0, "success"), before = run($0, "success")
+            (slow.id, slow.workflow) = (701, "slow.yml")
+            (slowBefore.id, slowBefore.workflow, slowBefore.tag, slowBefore.commit, slowBefore.minutes) =
+                (601, "slow.yml", "v0.5.9", Fixture.other, 120)
+            (before.id, before.tag, before.commit, before.minutes) = (600, "v0.5.9", Fixture.other, 10)
+            $0.runs = [run($0, "success"), slow, slowBefore, before]
+        }
+        github.wait(minutes: 200)
+        await github.watcher().look(github.id)
+        #expect(github.watch.state == .running)
+        github.wait(minutes: 45)
+        await github.watcher().look(github.id)
+        #expect(github.watch.reason == .runOverdue)
+        #expect(github.watch.detail.contains("slow.yml") && github.watch.detail.contains("2 h 0 min"))
     }
 
     @Test func aTagThatStartsNothing() async throws {
@@ -727,6 +791,127 @@ struct ReleaseWatchFollowTests {
         #expect(github.watch.history.prefix(2) == before.history.prefix(2))
         #expect(github.watch.tag == before.tag)
         #expect(github.watch.history.last?.at == github.now)
+    }
+
+    /// The time limits count what Crow could have seen, not time it was off.
+    @Test func aLongStopDoesntEndARelease() async throws {
+        let github = Fixture()
+        try github.plan(Fixture.deployRecipe)
+        github.tag = Fixture.planned
+        github.runs = [github.deployRun(going, done: false)]
+        await github.watcher().look(github.id)
+
+        github.wait(minutes: 60 * 24 * 8)
+        let still = github.watcher()
+        await still.load()
+        await still.tick()
+        #expect(github.watch.reason == .runOverdue)
+        #expect(await still.nextLook != nil)
+
+        github.runs = [github.deployRun(passed)]
+        github.version = .success(#"{"build":{"version":"0.6.0"}}"#)
+        github.wait(minutes: 60 * 24 * 8)
+        let restarted = github.watcher()
+        await restarted.load()
+        await restarted.tick()
+        #expect(github.watch.state == .live)
+    }
+
+    /// One that waited long enough while Crow was looking stays ended.
+    @Test func aRestartDoesntFollowAPlanNobodyTaggedAgain() async throws {
+        let github = Fixture()
+        try github.plan(Fixture.deployRecipe)
+        let watcher = github.watcher()
+        await watcher.look(github.id)
+        github.wait(minutes: 60 * 24 * 31)
+        await watcher.look(github.id)
+        #expect(github.watch.ended && github.watch.state == .planned)
+        let asked = github.calls.count
+        let restarted = github.watcher()
+        await restarted.load()
+        await restarted.tick()
+        #expect(github.calls.count == asked)
+        await restarted.planned(github.id)
+        #expect(!github.watch.ended)
+    }
+
+    /// The look under way read the list before the operator's yes.
+    @Test func aYesDuringALookIsNotLost() async throws {
+        let github = Fixture()
+        try github.plan(Fixture.deployRecipe, allow: false)
+        github.tag = Fixture.planned
+        github.runs = [github.deployRun(passed)]
+        github.version = .success(#"{"build":{"version":"0.6.0"}}"#)
+        let watcher = github.watcher(), service = github.service(watcher)
+        github.beforeAnswer = { path in
+            guard path.hasSuffix("/jobs") else { return }
+            github.beforeAnswer = nil
+            _ = try? await service.allowURL([
+                "repo": .string("acme/api"), "url": .string(Fixture.versionURL), "allowed": .bool(true),
+            ])
+        }
+        await watcher.look(github.id)
+        #expect(github.watch.reason == .urlNotAllowed)
+        #expect(await watcher.nextLook == github.now)
+        await watcher.tick()
+        #expect(github.watch.state == .live)
+        #expect(await watcher.nextLook == nil)
+    }
+
+    /// What a wrong recipe called live isn't live under the right one.
+    @Test func aCorrectedRecipeLooksForItselfWhatIsLive() async throws {
+        let github = Fixture()
+        try github.plan(#"{"tag_starts": []}"#)
+        github.tag = Fixture.planned
+        github.runs = [github.deployRun(passed)]
+        let watcher = github.watcher()
+        await watcher.look(github.id)
+        #expect(github.record.live?.recipeVersion == 1)
+
+        try github.setRecipe(Fixture.deployRecipe)
+        await watcher.recipeChanged("acme/api")
+        await watcher.tick()
+        #expect(github.urlReads.count == 1)
+        #expect(github.watch.reason == .notSeenLive)
+        #expect(github.record.live == nil, "a release that waits for this one must wait again")
+
+        github.version = .success(#"{"build":{"version":"0.6.0"}}"#)
+        await watcher.look(github.id)
+        #expect(github.watch.state == .live)
+        #expect(github.record.live?.recipeVersion == 2)
+    }
+
+    /// A new known red job says nothing about what is live, and by now the
+    /// address may answer with the next version.
+    @Test func anotherChangeToTheRecipeKeepsWhatWasSeenLive() async throws {
+        let github = Fixture()
+        try github.plan(Fixture.deployRecipe)
+        github.tag = Fixture.planned
+        github.runs = [github.deployRun(passed)]
+        github.version = .success(#"{"build":{"version":"0.6.0"}}"#)
+        let watcher = github.watcher()
+        await watcher.look(github.id)
+        let live = github.record.live
+        try github.setRecipe(Fixture.deployRecipe.replacingOccurrences(of: "Needs a VPN", with: "Needs the VPN"))
+        github.version = .success(#"{"build":{"version":"0.7.0"}}"#)
+        await watcher.recipeChanged("acme/api")
+        #expect(await watcher.nextLook == nil)
+        _ = try await watcher.watch(github.id)
+        #expect(github.watch.state == .live)
+        #expect(github.record.live == live)
+    }
+
+    @Test func aLookThatSawNothingNewWritesNothing() async throws {
+        let github = Fixture()
+        try github.plan(Fixture.deployRecipe)
+        github.tag = Fixture.planned
+        github.runs = [github.deployRun(going, done: false)]
+        let watcher = github.watcher()
+        await watcher.look(github.id)
+        let before = github.record
+        github.wait(minutes: 1)
+        await watcher.look(github.id)
+        #expect(github.record == before)
     }
 
     @Test func nothingIsAskedOnceNoReleaseIsUnderWay() async throws {

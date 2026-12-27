@@ -109,7 +109,7 @@ struct ReleaseWatchJudge {
     private func deploy(workflow: String, job: String, _ recipe: ReleaseRecipe) -> Verdict {
         guard let run = facts.runs[workflow] else { return notStarted(workflow) }
         let red = redJobs.filter { $0.known == nil }
-        let runIsRed = run.isDone && run.conclusion.map(Self.red.contains) == true
+        let runIsRed = endedRed(run, workflow)
         switch Self.deployJob(job, in: run) {
         case .failed(let conclusion):
             return Verdict(
@@ -124,7 +124,7 @@ struct ReleaseWatchJudge {
                 state: .failedBeforeDeploy,
                 detail: "The run of \(workflow) ended before any job started, so production is unchanged")
         case .neverRan where run.isDone:
-            return .cantTell(.deploySkipped, "The run ended and skipped '\(job)', although nothing failed", ended: true)
+            return .cantTell(.deploySkipped, "The run ended and skipped '\(job)', although nothing unexpected failed", ended: true)
         case .missing where run.isDone:
             // Not "failed before the deploy": the recipe may have the name wrong.
             let names = run.jobs.map(\.name).joined(separator: ", ")
@@ -161,9 +161,9 @@ struct ReleaseWatchJudge {
         if let (workflow, run) = runs.first(where: { !$0.1.isDone }) {
             return going(run, workflow: workflow, until: "the GitHub release")
         }
-        if red.isEmpty, runs.allSatisfy({ $0.1.conclusion == "success" }) {
+        if red.isEmpty, !runs.contains(where: { endedRed($0.1, $0.0) }) {
             // A workflow can leave a draft for a person to publish.
-            return .cantTell(.notPublished, "The run passed, but there is more to do: \(Self.lowercasedFirst(have))")
+            return .cantTell(.notPublished, "Nothing unexpected failed, but there is more to do: \(Self.lowercasedFirst(have))")
         }
         return Verdict(state: .publishFailed, detail: Self.sentences([have, Self.list(red) ?? "The run ended red"]))
     }
@@ -279,8 +279,18 @@ struct ReleaseWatchJudge {
             : Verdict(state: .tagged, detail: "Tagged. Waiting for \(workflow) to start")
     }
 
+    /// Whether a run ended red for a reason the recipe doesn't know. A job it
+    /// knows to be red makes the whole run red, and that says nothing.
+    private func endedRed(_ run: ReleaseFacts.Run, _ workflow: String) -> Bool {
+        guard run.isDone, let conclusion = run.conclusion, Self.red.contains(conclusion) else { return false }
+        let deployIsRed = run.jobs.contains {
+            recipe?.deploy == .githubJob(workflow: workflow, job: $0.name) && $0.conclusion.map(Self.red.contains) == true
+        }
+        return deployIsRed || !redJobs.contains { $0.workflow == workflow && $0.known != nil }
+    }
+
     private func going(_ run: ReleaseFacts.Run, workflow: String, until what: String) -> Verdict {
-        let longest = facts.longestRecent ?? 0
+        let longest = facts.longestRecent[workflow] ?? 0
         let limit = longest > 0 ? max(TimeInterval(longest * 2), timing.overdueFloor) : timing.overdueUnknown
         let started = run.startedAt ?? tagSeen
         guard now.timeIntervalSince(started) <= limit else {
@@ -322,7 +332,7 @@ struct ReleaseWatchJudge {
         kept.attempt = run.attempt
         kept.startedAt = run.startedAt
         kept.conclusion = run.conclusion
-        kept.longestRecent = facts.longestRecent
+        kept.longestRecent = facts.longestRecent[workflow]
         if case .githubJob(_, let name)? = recipe.deploy, let job = run.jobs.last(where: { $0.name == name }) {
             kept.deployStatus = job.status
             kept.deployConclusion = job.conclusion

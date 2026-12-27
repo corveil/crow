@@ -115,7 +115,8 @@ public struct ReleaseWatch: Codable, Equatable, Sendable {
     public var recipeVersion: Int?
     /// Why the last looks failed, while they do.
     public var problem: String?
-    /// Nothing is left to follow, so Crow stopped looking.
+    /// Crow stopped looking: nothing is left to follow, or it waited long
+    /// enough. Not set while `crowd` was only off.
     public var ended: Bool
     /// When someone last asked Crow to follow it again.
     public var resumedAt: Date?

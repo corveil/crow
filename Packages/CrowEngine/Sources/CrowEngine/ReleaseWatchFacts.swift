@@ -42,9 +42,9 @@ struct ReleaseFacts: Equatable, Sendable {
     var tag: String?
     /// The run the tag started, by the recipe's name of its workflow.
     var runs: [String: Run] = [:]
-    /// The longest of the last runs of the workflow the release is judged by,
-    /// in seconds; 0 when it has none, nil when it isn't known.
-    var longestRecent: Int?
+    /// The longest of the last runs of each workflow, in seconds; 0 when it
+    /// has none, and no entry when it isn't known.
+    var longestRecent: [String: Int] = [:]
     /// The version's GitHub release; nil when it isn't there or is a draft.
     var published: Published?
     /// What each version URL answered. Empty before there is a reason to ask.

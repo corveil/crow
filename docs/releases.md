@@ -59,18 +59,18 @@ crow release watch --release acme/api@v0.6.0     # look right now
 |---|---|
 | `github_unreachable` | Three looks in a row failed. `watch.problem` has the error |
 | `run_not_started` | No run 10 minutes after the tag |
-| `run_overdue` | The run takes over twice as long as the longest of its last five, and over half an hour (3 hours with no earlier run) |
+| `run_overdue` | The run takes over twice as long as the longest of its workflow's last five, and over half an hour (3 hours with no earlier run) |
 | `no_recipe`, `no_live_check` | The repo has no recipe, or one that can't say what is live. The session's agent looks |
 | `no_deploy_job`, `deploy_skipped` | The run has no job by the recipe's name, or skipped it with nothing red |
 | `url_not_allowed` | You haven't allowed the version URL yet |
 | `not_seen_live` | The deploy passed, and the check doesn't show this version, or couldn't be read |
 | `not_published` | The run passed, and the GitHub release is missing, a draft, or lacks a file |
 
-`watch.history` has each change with its time. `run` is the run as last read. `live` is set once, when this version was first seen live or published. A release that waits for it (`crow release order`) is then free.
+`watch.history` has each change with its time. `run` is the run as last seen. `live` is set when this version was first seen live or published, and stays: the next release changes what the address answers, not that this one was live. It counts only while the recipe tells what is live in the same way. If you correct that part, Crow checks again at the next look, by itself for the newest live release within a day, else with `crow release watch`. A release that waits for it (`crow release order`) is then free.
 
 Crow judges by the repo's **newest** recipe, draft or not, so a wrong name in it can be fixed while a release is under way. `watch.recipe_version` says which one it used.
 
-**How often it looks:** every 30 seconds while tagged or running, every minute for a new plan. After that it slows down, and stops when the outcome is settled: at once for `live`, a day after a failure in case someone runs it again, a week for one it can't tell, 30 days for a plan nobody tags. `watching` is `false` then, and `crow release watch` starts it again. With no release under way Crow asks GitHub nothing.
+**How often it looks:** every 30 seconds while tagged or running, every minute for a new plan. After that it slows down, and stops when the outcome is settled: at once for `live`, a day after a failure in case someone runs it again, a week for one it can't tell, 30 days for a plan nobody tags. Time that `crowd` was off or the Mac asleep doesn't end a release: Crow looks again and carries on. `watching` is `false` then, and `crow release watch` starts it again. With no release under way Crow asks GitHub nothing.
 
 It only reads: every call to GitHub is a `GET`.
 

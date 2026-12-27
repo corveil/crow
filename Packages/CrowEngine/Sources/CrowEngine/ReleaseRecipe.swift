@@ -40,6 +40,13 @@ public struct ReleaseRecipe: Equatable, Sendable {
 }
 
 extension ReleaseRecipe {
+    /// Whether both tell what is live in the same way, so what one showed
+    /// still counts under the other. The known red jobs have no part in it.
+    func tellsLive(as other: ReleaseRecipe) -> Bool {
+        tagStarts.map(\.workflow) == other.tagStarts.map(\.workflow) && deploy == other.deploy && live == other.live
+            && publish == other.publish
+    }
+
     /// The addresses its checks read, each once.
     var versionURLs: [String] {
         var found: [String] = []
