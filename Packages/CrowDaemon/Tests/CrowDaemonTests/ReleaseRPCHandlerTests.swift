@@ -18,9 +18,14 @@ struct ReleaseRPCHandlerTests {
             clone: { _ in "/clone" },
             git: { _, args in
                 switch args.first {
-                case "ls-remote": "ref: refs/heads/main\tHEAD\n\(Self.sha)\tHEAD\n\(Self.tagged)\trefs/tags/v0.5.0\n"
+                case "ls-remote": """
+                    ref: refs/heads/main\tHEAD
+                    \(Self.sha)\tHEAD
+                    \(Self.sha)\trefs/heads/main
+                    \(Self.tagged)\trefs/tags/v0.5.0
+
+                    """
                 case "rev-parse": args.last?.hasPrefix(Self.tagged) == true ? Self.tagged : Self.sha
-                case "for-each-ref": "refs/remotes/origin/main\n"
                 case "describe": "v0.5.0\n"
                 case "log": "\(Self.sha)\tFix a typo\n"
                 default: ""

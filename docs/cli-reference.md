@@ -3257,7 +3257,7 @@ crow release plan --release acme/api@v0.6.0 --commit main --move       # pin it 
 crow release plan --release acme/api@web-v1.0 --since 4f2c91a          # no earlier web-v tag
 ```
 
-`--commit` and `--since` take a SHA, or a tag or branch of `origin`; a branch never means your local one. Planning again lists the changes again and keeps the pin, holds, questions and order. Another commit needs `--move`. Refused: a version `origin` already has a tag for, a commit that isn't on `origin`, and a release Crow has already acted on. `--session` and `--page` set the record's session and page; a new plan takes `$CROW_SESSION_ID`.
+`--commit` and `--since` take a SHA, or a tag or branch of `origin`; a branch never means your local one. Planning again lists the changes again and keeps the pin, holds, questions and order, and a start you chose with `--since` (`since_chosen`). A start Crow found can move to a newer tag, which is a warning. Another commit needs `--move`. Refused: a version `origin` already has a tag for, a commit that isn't on a branch `origin` has now, and a release Crow has already acted on. `--session` and `--page` set the record's session and page; a new plan takes `$CROW_SESSION_ID`.
 
 ### `crow release changes`
 

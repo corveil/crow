@@ -16,7 +16,11 @@ final class ReleaseFixture: @unchecked Sendable {
     var storeFolder: URL { root.appendingPathComponent("releases") }
 
     /// Every `git` the planner ran, without the clone.
-    private(set) var gitRuns: [[String]] = []
+    var gitRuns: [[String]] { lock.withLock { started } }
+    /// Those that have answered.
+    var gitAnswers: [[String]] { lock.withLock { answered } }
+    private var started: [[String]] = []
+    private var answered: [[String]] = []
     private(set) var queries = 0
     var gitHubFails = false
     /// The merged pull requests of a commit, by SHA, when a subject isn't enough.
@@ -81,14 +85,22 @@ final class ReleaseFixture: @unchecked Sendable {
 
     func remoteTags() async throws -> String { try await git(clone, "ls-remote", "--tags", "origin") }
 
+    /// The queue the planner fetches in.
+    let gate = ChildSpawnFetchGate(retryDelayNanoseconds: 0)
+    /// Runs before each `git` of the planner; what it throws is git's failure.
+    var beforeGit: (@Sendable ([String]) async throws -> Void)?
+
     var planner: ReleasePlanner {
         ReleasePlanner(io: .init(
             clone: { [self] repo in repo == "acme/api" ? clone : nil },
             git: { [self] folder, args in
-                lock.withLock { gitRuns.append(args) }
-                return try await git(folder, args)
+                lock.withLock { started.append(args) }
+                try await beforeGit?(args)
+                let output = try await git(folder, args)
+                lock.withLock { answered.append(args) }
+                return output
             },
-            gh: { [self] args in try await answer(args.last ?? "") }))
+            gh: { [self] args in try await answer(args.last ?? "") }), fetchGate: gate)
     }
 
     /// A new one on the same files is a restarted crowd.

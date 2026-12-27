@@ -3377,7 +3377,7 @@ Record a release: pin its commit and list the changes since the last tag.
 crow release plan --release <release> [--commit <commit>] [--since <since>] [--move] [--session <session>] [--page <page>]
 ```
 
-Nothing is tagged. Run it again to list the changes again: the holds, questions and order stay, and so does the pinned commit unless --commit names another one and you pass --move. A version origin already has a tag for is refused.
+Nothing is tagged. Run it again to list the changes again: the holds, questions and order stay, and so does the pinned commit unless --commit names another one and you pass --move. A start you chose with --since stays until you pass another. A version origin already has a tag for is refused.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

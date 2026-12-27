@@ -18,13 +18,27 @@ public struct ReleaseScope: Equatable, Sendable {
 /// (crow#2015). It reads, and fetches `origin` into the clone. It never
 /// creates or pushes a tag.
 ///
-/// `origin` decides which tags exist: a tag that is only in the clone is not a
-/// release, and one that was moved counts where `origin` has it.
+/// `origin` decides which tags and branches exist, as `ls-remote` lists them. A
+/// tag that is only in the clone is not a release, one that was moved counts
+/// where `origin` has it, and a branch deleted on `origin` is gone, although a
+/// fetch that doesn't prune leaves its `refs/remotes/origin/…` in the clone.
 public struct ReleasePlanner: Sendable {
+    /// Where a range starts: what it was called, and its commit.
+    public struct Start: Equatable, Sendable {
+        public var name: String
+        public var commit: String
+
+        public init(name: String, commit: String) {
+            self.name = name
+            self.commit = commit
+        }
+    }
+
     public struct IO: Sendable {
         /// The path of a local clone of `owner/name`; nil when there is none.
         public var clone: @Sendable (_ repo: String) async -> String?
-        /// `git` in a clone: stdout, or a ``ReleaseError``.
+        /// `git` in a clone: stdout, or a ``ReleaseError``. A `fetch` is
+        /// stopped when its task is cancelled: the fetch gate limits it.
         public var git: @Sendable (_ clone: String, _ args: [String]) async throws -> String
         /// `gh`: stdout, or a ``ReleaseError``.
         public var gh: @Sendable (_ args: [String]) async throws -> String
@@ -46,9 +60,13 @@ public struct ReleasePlanner: Sendable {
     static let batch = 50
 
     let io: IO
+    let fetchGate: ChildSpawnFetchGate
 
-    public init(io: IO) {
+    /// - Parameter fetchGate: the queue `crowd`'s other fetches of a clone
+    ///   wait in.
+    public init(io: IO, fetchGate: ChildSpawnFetchGate = .shared) {
         self.io = io
+        self.fetchGate = fetchGate
     }
 
     /// - Parameters:
@@ -57,44 +75,47 @@ public struct ReleasePlanner: Sendable {
     ///     branch.
     ///   - since: the same, where the range starts; nil: the last tag that
     ///     matches `pattern`.
-    ///   - fallbackSince: the start to use when no tag matches.
+    ///   - keeping: a start someone chose earlier, used unless `since` names
+    ///     another. Its commit counts: a branch it was named by may have moved.
     public func scope(
         repo: String, version: String? = nil, commit: String? = nil, since: String? = nil,
-        pattern: String = "v[0-9]*", fallbackSince: String? = nil
+        pattern: String = "v[0-9]*", keeping: Start? = nil
     ) async throws -> ReleaseScope {
         guard let clone = await io.clone(repo) else {
             throw ReleaseError("no clone of \(repo) in any workspace folder: clone it into one first")
         }
-        // The tags before the fetch, so every tag listed is in the clone.
-        let origin = try Origin(try await io.git(clone, ["ls-remote", "--symref", "origin", "HEAD", "refs/tags/*"]))
+        // Listed before the fetch, so what is listed is in the clone.
+        let origin = try Origin(try await io.git(clone, ["ls-remote", "--symref", "origin", "HEAD", "refs/heads/*", "refs/tags/*"]))
         if let version, let tagged = origin.tags[version] {
             throw ReleaseError(
                 "\(repo) already has the tag \(version), at \(tagged.prefix(12)). A version is tagged once: plan the next one")
         }
-        do {
-            _ = try await io.git(clone, ["fetch", "--quiet", "origin"])
-        } catch let error as ReleaseError where error.description.contains("lock") {
-            // Another session is fetching the same clone and holds a ref lock.
-            _ = try await io.git(clone, ["fetch", "--quiet", "origin"])
-        }
+        try await fetch(clone)
 
         var warnings: [String] = []
         guard let target = commit ?? origin.defaultBranch else {
             throw ReleaseError("origin of \(repo) names no default branch: pass the commit to release")
         }
         let head = try await resolve(target, in: clone, origin: origin, what: "commit")
-        let containing = try await io.git(
-            clone, ["for-each-ref", "--contains", head, "--format=%(refname)", "refs/remotes/origin"])
-            .split(separator: "\n").map(String.init)
-        guard !containing.isEmpty else {
-            throw ReleaseError("\(head.prefix(12)) isn't on any branch of origin: push it first")
-        }
-        if let main = origin.defaultBranch, !containing.contains("refs/remotes/origin/\(main)") {
-            warnings.append("\(head.prefix(12)) isn't on \(main), the default branch")
+        if let main = origin.defaultBranch, let tip = origin.branches[main], await isAncestor(head, of: tip, in: clone) {
+            // On the default branch.
+        } else {
+            guard try await isOnABranch(head, in: clone, origin: origin) else {
+                throw ReleaseError("\(head.prefix(12)) isn't on any branch of origin: push it first")
+            }
+            if let main = origin.defaultBranch {
+                warnings.append("\(head.prefix(12)) isn't on \(main), the default branch")
+            }
         }
 
-        let start = try await self.start(
-            since, before: head, in: clone, origin: origin, pattern: pattern, fallback: fallbackSince)
+        let start: Start
+        if let since {
+            start = Start(name: since, commit: try await resolve(since, in: clone, origin: origin, what: "since"))
+        } else if let keeping {
+            start = keeping
+        } else {
+            start = try await lastTag(before: head, in: clone, origin: origin, pattern: pattern)
+        }
         guard await isAncestor(start.commit, of: head, in: clone) else {
             throw ReleaseError("\(start.name) isn't an ancestor of \(head.prefix(12)), so the changes between them would be wrong")
         }
@@ -117,24 +138,44 @@ public struct ReleasePlanner: Sendable {
 
     // MARK: - git
 
+    /// In the queue `crowd`'s other fetches of this clone wait in: two that
+    /// overlap can fail on a ref lock (``ChildSpawnFetchGate``).
+    private func fetch(_ clone: String) async throws {
+        let git = io.git
+        let result = await fetchGate.fetch(["fetch", "origin"], in: clone) { args, clone in
+            do {
+                return .success(try await git(clone, args))
+            } catch {
+                return .failure(StartWorkIOError(error.localizedDescription))
+            }
+        }
+        if case .failure(let error) = result {
+            throw ReleaseError("git fetch origin failed in \(clone): \(error.description)")
+        }
+    }
+
     struct Commit: Equatable, Sendable {
         var sha: String
         var subject: String
     }
 
-    /// What `ls-remote --symref origin HEAD refs/tags/*` lists.
+    /// What `ls-remote --symref origin HEAD refs/heads/* refs/tags/*` lists.
     struct Origin: Equatable {
         var defaultBranch: String?
+        /// The tip of each branch.
+        var branches: [String: String] = [:]
         /// The commit of each tag: an annotated tag's own, not the tag object.
         var tags: [String: String] = [:]
 
         init(_ text: String) throws {
-            let tagPrefix = "refs/tags/", headPrefix = "ref: refs/heads/", peeled = "^{}"
+            let tagPrefix = "refs/tags/", branchPrefix = "refs/heads/", headPrefix = "ref: refs/heads/", peeled = "^{}"
             for line in text.split(separator: "\n") {
                 let parts = line.split(separator: "\t").map(String.init)
                 guard parts.count == 2 else { continue }
                 if parts[1] == "HEAD", parts[0].hasPrefix(headPrefix) {
                     defaultBranch = String(parts[0].dropFirst(headPrefix.count))
+                } else if parts[1].hasPrefix(branchPrefix) {
+                    branches[String(parts[1].dropFirst(branchPrefix.count))] = parts[0]
                 } else if parts[1].hasPrefix(tagPrefix) {
                     let name = String(parts[1].dropFirst(tagPrefix.count))
                     if name.hasSuffix(peeled) {
@@ -148,7 +189,7 @@ public struct ReleasePlanner: Sendable {
     }
 
     /// A tag of `origin`, a SHA, or a branch of `origin`: never a local
-    /// branch, which can be behind.
+    /// branch, which can be behind, or one `origin` no longer has.
     private func resolve(_ text: String, in clone: String, origin: Origin, what: String) async throws -> String {
         let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let isSHA = (7...40).contains(name.count) && name.allSatisfy { $0.isASCII && $0.isHexDigit }
@@ -156,9 +197,7 @@ public struct ReleasePlanner: Sendable {
         if let tagged = origin.tags[name] { candidates.append(tagged) }
         if isSHA { candidates.append(name.lowercased()) }
         let branch = name.hasPrefix("origin/") ? String(name.dropFirst("origin/".count)) : name
-        if !branch.isEmpty, branch.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "._-/+".contains($0)) }) {
-            candidates.append("refs/remotes/origin/\(branch)")
-        }
+        if let tip = origin.branches[branch] { candidates.append(tip) }
         for candidate in candidates {
             if let sha = try? await io.git(clone, ["rev-parse", "--verify", "--quiet", "\(candidate)^{commit}"])
                 .trimmingCharacters(in: .whitespacesAndNewlines), sha.count >= 40 {
@@ -168,10 +207,18 @@ public struct ReleasePlanner: Sendable {
         throw ReleaseError("\(what) '\(text)' isn't a commit, a tag or a branch of origin")
     }
 
-    private func start(
-        _ since: String?, before head: String, in clone: String, origin: Origin, pattern: String, fallback: String?
-    ) async throws -> (name: String, commit: String) {
-        if let since { return (since, try await resolve(since, in: clone, origin: origin, what: "since")) }
+    /// The nearest tag before `head` that matches `pattern` and `origin` has.
+    private func lastTag(
+        before head: String, in clone: String, origin: Origin, pattern: String
+    ) async throws -> Start {
+        // `git describe` sees only the clone's tags. One it never fetched
+        // would be passed over, and an older one taken, without a word.
+        if let option = try? await io.git(clone, ["config", "--get", "remote.origin.tagOpt"]),
+           option.contains("--no-tags") {
+            throw ReleaseError(
+                "\(clone) doesn't fetch tags (its remote.origin.tagOpt is --no-tags), so the last one can't be found: "
+                    + "pass --since with the commit or tag of the last release")
+        }
         // A tag only in the clone was never released: look past it.
         var excluded: [String] = []
         while excluded.count <= 100 {
@@ -180,14 +227,23 @@ public struct ReleasePlanner: Sendable {
             guard let tag = try? await io.git(clone, args).trimmingCharacters(in: .whitespacesAndNewlines),
                   !tag.isEmpty else { break }
             if origin.tags[tag] != nil {
-                return (tag, try await resolve(tag, in: clone, origin: origin, what: "tag"))
+                return Start(name: tag, commit: try await resolve(tag, in: clone, origin: origin, what: "tag"))
             }
             excluded.append(tag)
         }
-        if let fallback { return (fallback, try await resolve(fallback, in: clone, origin: origin, what: "since")) }
         throw ReleaseError(
             "no tag of origin that looks like \(pattern) comes before \(head.prefix(12)): "
                 + "pass --since with the commit or tag of the last release")
+    }
+
+    /// Whether a branch `origin` has now holds `commit`. A tip that isn't in
+    /// the clone, moved since it was listed, is passed over.
+    private func isOnABranch(_ commit: String, in clone: String, origin: Origin) async throws -> Bool {
+        let tips = Set(origin.branches.values).sorted()
+        guard !tips.isEmpty else { return false }
+        return try await io.git(
+            clone, ["rev-list", "--max-count=1", "--ignore-missing", commit, "--not"] + tips)
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func isAncestor(_ ancestor: String, of head: String, in clone: String) async -> Bool {
@@ -289,18 +345,20 @@ public struct ReleasePlanner: Sendable {
 // MARK: - Live
 
 extension ReleasePlanner.IO {
-    /// The real `git` and `gh`, each stopped after `limit`.
+    /// The real `git` and `gh`, each stopped after `limit`, but for a fetch:
+    /// the fetch gate has its own limit, and says how to get past it.
     ///
     /// - Parameter workspaceFolders: the folders to look for clones in, read
     ///   on each call so a workspace added later counts.
     public static func live(
         workspaceFolders: @escaping @Sendable () -> [String], limit: Duration = .seconds(60)
     ) -> Self {
-        @Sendable func run(_ args: [String], cwd: String?) async throws -> String {
-            let run = await StartWorkTimeLimit.run(limit) {
+        @Sendable func run(_ args: [String], cwd: String?, limited: Bool = true) async throws -> String {
+            @Sendable func start() async -> StartWorkSetupRun {
                 await StartWorkProcess.run(
                     args, env: ["GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"], cwd: cwd, killOnCancel: true)
             }
+            let run = limited ? await StartWorkTimeLimit.run(limit, start) : await start()
             let command = args.first ?? ""
             guard let run else {
                 throw ReleaseError("\(command) didn't answer within \(limit.components.seconds)s")
@@ -316,7 +374,9 @@ extension ReleasePlanner.IO {
                     .filter { $0.isUsable && $0.remote?.slug == repo && $0.remote.map { isGitHub($0.host) } == true }
                 return StartWorkPlacement.preferringFolder(clones).first?.path
             },
-            git: { clone, args in try await run(["git", "-C", clone] + args, cwd: nil) },
+            git: { clone, args in
+                try await run(["git", "-C", clone] + args, cwd: nil, limited: args.first != "fetch")
+            },
             gh: { args in try await run(["gh"] + args, cwd: NSTemporaryDirectory()) })
     }
 

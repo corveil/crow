@@ -26,6 +26,9 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
     /// Where the list of changes starts: the last tag, or what `--since` named.
     public var since: String
     public var sinceCommit: String
+    /// Whether `--since` named the start. Planning again then keeps it, and
+    /// looks for the last tag otherwise.
+    public var sinceChosen: Bool
     public var changes: [ReleaseChange]
 
     public var holds: [ReleaseHold]
@@ -51,7 +54,7 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
     public var page: String?
 
     public init(
-        id: ReleaseID, commit: String, createdAt: Date, since: String, sinceCommit: String,
+        id: ReleaseID, commit: String, createdAt: Date, since: String, sinceCommit: String, sinceChosen: Bool = false,
         changes: [ReleaseChange], recipeVersion: Int? = nil, session: String? = nil, page: String? = nil
     ) {
         schema = Self.currentSchema
@@ -62,6 +65,7 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
         plannedAt = createdAt
         self.since = since
         self.sinceCommit = sinceCommit
+        self.sinceChosen = sinceChosen
         self.changes = changes
         holds = []
         questions = []
@@ -91,7 +95,7 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case schema, repo, version, commit, createdAt = "created_at", plannedAt = "planned_at"
-        case since, sinceCommit = "since_commit", changes, holds, questions, after
+        case since, sinceCommit = "since_commit", sinceChosen = "since_chosen", changes, holds, questions, after
         case recipeVersion = "recipe_version", approvals, actions, run, live, tests, session, page
     }
 }

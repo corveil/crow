@@ -36,14 +36,15 @@ The operator approved a design for one release flow ([the comment on #1996](http
 - A plan can move to another commit only when asked to, and not at all once Crow has done something for it. An approval names the commit and recipe version it was given for, so it covers nothing else.
 - A hold blocks the release, not one change: a pinned commit can't leave a change out.
 - A record can wait for others: "B waits until A is live". A circle is refused.
-- `origin` decides which tags exist. A version it already has can't be planned.
+- `origin` decides which tags and branches exist, as they are now, not what is left of them in the clone. A version it already has can't be planned.
+- Planning again keeps a start the operator or an agent chose. A start Crow found can move to a newer tag, and says so.
 
 **The recipe** says what a tag starts, which job is the deploy, how to tell what is live, which jobs are known to be red, what is published when nothing deploys, and the **lane**: the production system the repo shares with others, where only one deploy may run at a time.
 
 - It is data. `crowd` takes three kinds of check: a GitHub job, an `https` version URL, and the files on a GitHub release. Anything else is refused with a reason, a shell command and an unknown key included. A recipe is drafted from what is in the repo, and anyone who can merge there can change that. A check that needs a command is run by the session's agent, under the operator's approval of reads.
 - Each change adds a version, and an approval belongs to one version. So a changed recipe is a draft again, and a record's recipe version always says what it was planned with.
 
-**Where they live:** `releases/` in Crow's Application Support folder, one JSON file each, mode 0600, written through a temp file and a rename. Not in the development root, where a sandboxed agent can write: these files say what was approved and what was already done.
+**Where they live:** `releases/` in Crow's Application Support folder, one JSON file each, mode 0600, written through a temp file that is flushed to disk and then renamed. Not in the development root, where a sandboxed agent can write: these files say what was approved and what was already done.
 
 **A file that can't be read** is moved aside to `….json.corrupt`, and that release or recipe then fails with where the file is, until a person repairs or deletes it. Crow never starts it over by itself. Read as empty, it would forget a tag that was already pushed.
 

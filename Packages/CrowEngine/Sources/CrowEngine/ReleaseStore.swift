@@ -145,13 +145,14 @@ public final class ReleaseStore: @unchecked Sendable {
 
     // MARK: - Files
 
+    /// Names with a leading dot too: a repo can be called `.github`.
     private func names(in path: String) -> [String] {
         let url = directory.appendingPathComponent(path)
-        return ((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? [])
-            .filter { !$0.hasPrefix(".") }.sorted()
+        return ((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []).sorted()
     }
 
-    /// The names of the `.json` files in a folder, those moved aside too.
+    /// The names of the `.json` files in a folder, those moved aside too. A
+    /// temp file ends in `.tmp`, so it is none of them.
     private func jsonNames(in path: String) -> [String] {
         Set(names(in: path).compactMap { file -> String? in
             for suffix in [".json", ".json.\(Self.corruptExtension)"] where file.hasSuffix(suffix) {
@@ -220,6 +221,8 @@ public final class ReleaseStore: @unchecked Sendable {
 
     /// Through a temp file that `open(2)` creates 0600, then a rename: a
     /// reader sees the old file or the new one, and other users see neither.
+    /// It is on the disk before the rename, so a power cut can't leave a file
+    /// that lost what it said.
     private func write<T: Encodable>(_ value: T, to url: URL) throws {
         let fm = FileManager.default
         let folder = url.deletingLastPathComponent()
@@ -236,6 +239,7 @@ public final class ReleaseStore: @unchecked Sendable {
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         do {
             try handle.write(contentsOf: data)
+            guard Self.flush(fd) else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
             try handle.close()
         } catch {
             try? fm.removeItem(at: temp)
@@ -246,5 +250,21 @@ public final class ReleaseStore: @unchecked Sendable {
             try? fm.removeItem(at: temp)
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
+        // The rename itself. The new file is in place by now, so a file system
+        // that can't flush a folder doesn't make this a failed write.
+        let folderFD = open(folder.path, O_RDONLY)
+        if folderFD >= 0 {
+            _ = Self.flush(folderFD)
+            close(folderFD)
+        }
+    }
+
+    /// `fsync` on macOS leaves the data in the drive's cache; `F_FULLFSYNC`
+    /// doesn't, where the file system has it.
+    private static func flush(_ fd: Int32) -> Bool {
+        #if canImport(Darwin)
+        if fcntl(fd, F_FULLFSYNC) == 0 { return true }
+        #endif
+        return fsync(fd) == 0
     }
 }

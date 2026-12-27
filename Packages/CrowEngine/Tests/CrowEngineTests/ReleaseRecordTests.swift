@@ -65,7 +65,7 @@ struct ReleaseRecordPlanTests {
         for key in ["run", "live"] { #expect(release[key] == .null) }
 
         #expect(try await repo.remoteTags() == tags)
-        let reads: Set = ["ls-remote", "fetch", "rev-parse", "for-each-ref", "describe", "merge-base", "log"]
+        let reads: Set = ["ls-remote", "fetch", "rev-parse", "rev-list", "config", "describe", "merge-base", "log"]
         #expect(Set(repo.gitRuns.compactMap(\.first)).isSubset(of: reads))
     }
 
@@ -148,6 +148,110 @@ struct ReleaseRecordPlanTests {
         // The start is remembered, so planning again doesn't ask for it.
         let again = try await repo.service().plan(["release": web])
         #expect(again.release["since"] == .string(start))
+    }
+
+    /// A release candidate's tag is nearer than the start someone chose.
+    @Test func aStartSomeoneChoseSurvivesPlanningAgain() async throws {
+        let repo = try await ReleaseFixture()
+        try await repo.git(repo.work, "tag", "v0.6.0-rc.1", "HEAD~1")
+        try await repo.push()
+        let service = repo.service()
+        let first = try await service.plan(["release": id, "since": .string("v0.5.0")])
+        #expect(first.release.list("changes").count == 3)
+        #expect(first.release["since_chosen"] == .bool(true))
+        _ = try service.hold(["release": id, "reason": .string("r"), "change": .string("#11")])
+
+        let again = try await service.plan(["release": id])
+        #expect(again.release["since"] == .string("v0.5.0"))
+        #expect(again.release["changes"] == first.release["changes"])
+        #expect(again.strings("warnings") == [])
+        // Until another start is named.
+        let later = try await service.plan(["release": id, "since": .string("v0.6.0-rc.1")])
+        #expect(later.release.list("changes").count == 1)
+        #expect(try await service.plan(["release": id]).release["since"] == .string("v0.6.0-rc.1"))
+    }
+
+    @Test func aStartNamedByABranchStaysAtItsCommit() async throws {
+        let repo = try await ReleaseFixture()
+        try await repo.git(repo.work, "push", "--quiet", "origin", "HEAD~2:refs/heads/last-release")
+        let start = try await repo.head("HEAD~2")
+        _ = try await repo.service().plan(["release": id, "since": .string("last-release")])
+        try await repo.git(repo.work, "push", "--quiet", "origin", "HEAD:refs/heads/last-release")
+        let again = try await repo.service().plan(["release": id]).release
+        #expect(again["since_commit"] == .string(start))
+        #expect(again.list("changes").count == 2)
+    }
+
+    @Test func aStartNobodyChoseThatMovesIsAWarning() async throws {
+        let repo = try await ReleaseFixture()
+        let service = repo.service()
+        #expect(try await service.plan(["release": id]).release["since_chosen"] == .bool(false))
+        try await repo.git(repo.work, "tag", "v0.6.0-rc.1", "HEAD~1")
+        try await repo.push()
+        let again = try await service.plan(["release": id])
+        #expect(again.release["since"] == .string("v0.6.0-rc.1"))
+        #expect(again.strings("warnings").first?.contains("pass --since v0.5.0") == true)
+        #expect(try await service.plan(["release": id]).strings("warnings") == [])
+    }
+
+    @Test func aCloneThatFetchesNoTagsNeedsAStart() async throws {
+        let repo = try await ReleaseFixture()
+        try await repo.git(repo.clone, "config", "remote.origin.tagOpt", "--no-tags")
+        #expect(await refusal { _ = try await repo.service().plan(["release": id]) }.contains("doesn't fetch tags"))
+        let release = try await repo.service().plan(["release": id, "since": .string("v0.5.0")]).release
+        #expect(release.list("changes").count == 3)
+    }
+
+    /// A fetch that doesn't prune leaves the branch's ref in the clone.
+    @Test func aBranchDeletedOnOriginIsGone() async throws {
+        let repo = try await ReleaseFixture()
+        try await repo.git(repo.work, "checkout", "--quiet", "-b", "hotfix")
+        let fix = try await repo.commit("Fix it now")
+        try await repo.push()
+        _ = try await repo.service().plan(["release": id, "commit": .string("hotfix")])
+        try await repo.git(repo.work, "push", "--quiet", "origin", "--delete", "hotfix")
+
+        let other: JSONValue = .string("acme/api@v0.7.0")
+        let name = await refusal { _ = try await repo.service().plan(["release": other, "commit": .string("hotfix")]) }
+        #expect(name.contains("isn't a commit, a tag or a branch of origin"))
+        let sha = await refusal { _ = try await repo.service().plan(["release": other, "commit": .string(fix)]) }
+        #expect(sha.contains("isn't on any branch of origin"))
+        // The pin of the plan made before is gone from origin as well.
+        #expect(await refusal { _ = try await repo.service().plan(["release": id]) }.contains("isn't on any branch"))
+        // The leftover is there, and the plan didn't touch it.
+        #expect(try await repo.git(repo.clone, "rev-parse", "refs/remotes/origin/hotfix").hasPrefix(fix))
+    }
+
+    @Test func aPlanWaitsForAFetchOfTheSameClone() async throws {
+        let repo = try await ReleaseFixture()
+        let (started, start) = AsyncStream<Void>.makeStream()
+        let (finished, finish) = AsyncStream<Void>.makeStream()
+        let other = Task {
+            await repo.gate.queued(in: repo.clone) {
+                start.finish()
+                for await _ in finished {}
+            }
+        }
+        for await _ in started {}
+        let plan = Task { try await repo.service().plan(["release": id]) }
+        // The fetch comes right after this answer, unless it has to wait.
+        while !repo.gitAnswers.contains(where: { $0.first == "ls-remote" }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!repo.gitRuns.contains { $0.first == "fetch" })
+        finish.finish()
+        await other.value
+        #expect(try await plan.value["created"] == .bool(true))
+        #expect(repo.gitRuns.contains { $0.first == "fetch" })
+    }
+
+    @Test(arguments: [("error: cannot lock ref 'refs/remotes/origin/main'", 2), ("access is blocked", 1)])
+    func onlyARefLockIsTriedAgain(_ stderr: String, _ tries: Int) async throws {
+        let repo = try await ReleaseFixture()
+        repo.beforeGit = { if $0.first == "fetch" { throw ReleaseError(stderr) } }
+        #expect(await refusal { _ = try await repo.service().plan(["release": id]) }.contains(stderr))
+        #expect(repo.gitRuns.filter { $0.first == "fetch" }.count == tries)
     }
 
     @Test func aCommitThatWasNotPushedIsRefused() async throws {
@@ -404,6 +508,14 @@ struct ReleaseRecordStoreTests {
         let error = #expect(throws: ReleaseError.self) { try store().transaction { try $0.save(try record("acme/api@v1.0")) } }
         #expect(error?.description.contains("newer Crow") == true)
         #expect(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @Test func aRepoWhoseNameStartsWithADotIsListed() throws {
+        let dotted = try record("acme/.github@v1.0")
+        try store().transaction { try $0.save(dotted) }
+        #expect(store().transaction { $0.records() }.records == [dotted])
+        try Data("{".utf8).write(to: store().recordURL(ReleaseID("acme/.github@v1.0")))
+        #expect(store().transaction { $0.records() }.unreadable.map(\.name) == ["acme/.github@v1.0"])
     }
 
     @Test func theNewestReleaseIsFirst() throws {

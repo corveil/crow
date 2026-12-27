@@ -529,7 +529,7 @@ One record per release and one recipe per repo (crow#2015, docs/releases.md). Th
 
 ```
 crow release plan --release owner/name@v1.2.0 [--commit SHA|tag|branch] [--since SHA|tag|branch] [--move] [--session UUID] [--page URL]
-                                                 → {"created":bool,"warnings":[…],"release":{id,commit,since,changes,holds,questions,after,blockers,recipe,…}}
+                                                 → {"created":bool,"warnings":[…],"release":{id,commit,since,since_chosen,changes,holds,questions,after,blockers,recipe,…}}
 crow release changes --repo owner/name [--commit …] [--since …]  → {commit,since,changes:[{id,pr,title,url,author,merged_at,commits}],warnings}   records nothing
 crow release hold --release R --reason "..." [--change 123]      → {"release":{…}}
 crow release ask --release R --question "..." [--change 123]     → {"release":{…}}

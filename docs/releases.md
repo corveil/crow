@@ -12,7 +12,9 @@ crow release plan --release acme/api@v0.6.0
 
 `plan` fetches `origin` in your local clone, pins the tip of the default branch (or `--commit`), finds the last tag before it, and lists every pull request and direct commit since. The last tag is the nearest one `origin` has that is named the same way: `v0.6.0` looks for `v` and a digit, `web-v1.0` for `web-v` and a digit. With no such tag, pass `--since`.
 
-Run it again to list the changes again. The commit stays pinned unless you pass another `--commit` with `--move`.
+Run it again to list the changes again. The commit stays pinned unless you pass another `--commit` with `--move`. A start you chose with `--since` stays too, until you pass another one. A start Crow found is looked up again, and a warning says when it moved, as it does once a release candidate is tagged.
+
+`origin`'s branches and tags decide, as they are now. A branch deleted there is gone, although your clone may still have its ref.
 
 A release is **blocked** while `blockers` isn't empty:
 

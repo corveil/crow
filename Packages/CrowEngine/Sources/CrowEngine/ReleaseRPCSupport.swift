@@ -41,17 +41,23 @@ public struct ReleaseRPC: Sendable {
             let before = try store.transaction { try $0.record(id) }
             if let before { try Self.requireUntouched(before) }
             // Without --commit an existing plan keeps its pin: listing its
-            // changes again must not quietly ship newer ones.
+            // changes again must not quietly ship newer ones. A start someone
+            // chose stays too, or the changes before a newer tag would go.
+            let chosen = before.flatMap {
+                $0.sinceChosen ? ReleasePlanner.Start(name: $0.since, commit: $0.sinceCommit) : nil
+            }
             let scope = try await planner.scope(
                 repo: id.repo, version: id.version, commit: commit ?? before?.commit, since: since,
-                pattern: id.tagPattern, fallbackSince: before?.since)
+                pattern: id.tagPattern, keeping: chosen)
+            let sinceChosen = since != nil || chosen != nil
 
             return try store.transaction { store in
                 let recipe = try store.recipe(id.repo)?.current?.version
                 guard var record = try store.record(id) else {
                     let record = ReleaseRecord(
                         id: id, commit: scope.commit, createdAt: now(), since: scope.since,
-                        sinceCommit: scope.sinceCommit, changes: scope.changes, recipeVersion: recipe,
+                        sinceCommit: scope.sinceCommit, sinceChosen: sinceChosen, changes: scope.changes,
+                        recipeVersion: recipe,
                         session: session ?? caller, page: page)
                     try store.save(record)
                     return try reply(record, in: store, [
@@ -66,9 +72,16 @@ public struct ReleaseRPC: Sendable {
                         "\(id) is pinned to \(record.commit.prefix(12)), not \(scope.commit.prefix(12)). "
                             + "Pass --move to pin it to the other commit")
                 }
+                var warnings = scope.warnings
+                if !sinceChosen, record.sinceCommit != scope.sinceCommit {
+                    warnings.append(
+                        "the changes now start at \(scope.since), the last tag, and not at \(record.since): "
+                            + "pass --since \(record.since) to start there again")
+                }
                 record.commit = scope.commit
                 record.since = scope.since
                 record.sinceCommit = scope.sinceCommit
+                record.sinceChosen = sinceChosen
                 record.changes = scope.changes
                 record.plannedAt = now()
                 record.recipeVersion = recipe
@@ -76,7 +89,7 @@ public struct ReleaseRPC: Sendable {
                 if let page { record.page = page }
                 try store.save(record)
                 return try reply(record, in: store, [
-                    "created": .bool(false), "warnings": .array(scope.warnings.map(JSONValue.string)),
+                    "created": .bool(false), "warnings": .array(warnings.map(JSONValue.string)),
                 ])
             }
         }

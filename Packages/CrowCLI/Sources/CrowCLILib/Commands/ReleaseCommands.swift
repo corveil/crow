@@ -43,8 +43,9 @@ public struct ReleasePlan: ParsableCommand {
         discussion: """
         Nothing is tagged. Run it again to list the changes again: the holds, \
         questions and order stay, and so does the pinned commit unless \
-        --commit names another one and you pass --move. A version origin \
-        already has a tag for is refused.
+        --commit names another one and you pass --move. A start you chose with \
+        --since stays until you pass another. A version origin already has a \
+        tag for is refused.
         """
     )
 

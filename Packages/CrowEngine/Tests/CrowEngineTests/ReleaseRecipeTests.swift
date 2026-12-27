@@ -194,8 +194,10 @@ struct ReleaseRecipeStoreTests {
         let service = repo.service()
         let deploys = try json(ReleaseRecipeFormatTests.deploys)
         _ = try service.setRecipe(["repo": .string("acme/infra"), "recipe": deploys])
+        _ = try service.setRecipe(["repo": .string("acme/.github"), "recipe": deploys])
         _ = try service.setRecipe(["repo": .string("acme/site"), "recipe": json(ReleaseRecipeFormatTests.publishes)])
-        #expect(try service.setRecipe(["repo": api, "recipe": deploys]).strings("lane_shared_with") == ["acme/infra"])
+        #expect(try service.setRecipe(["repo": api, "recipe": deploys]).strings("lane_shared_with")
+            == ["acme/.github", "acme/infra"])
     }
 
     @Test func aRecipeNothingCanCheckSaysSo() async throws {
