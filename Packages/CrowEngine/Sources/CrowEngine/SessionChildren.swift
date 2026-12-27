@@ -16,7 +16,8 @@ import Foundation
 ///   (``SessionCompletionController/decideSessionCompletions(candidateSessions:linksBySessionID:openIssueURLs:closedIssueURLs:prsByURL:prDataComplete:childrenByParentID:)``);
 /// - `crow set-status <id> completed` says how many children are still live.
 ///
-/// "Live" is ``ChildSpawn/isLive(_:)``, the same rule the spawn cap counts.
+/// "Live" is ``ChildSpawn/isLive(_:)``. The spawn cap is narrower: it counts
+/// only the live children `spawn-child` started.
 public enum SessionChildren {
     /// Every parent's children, oldest first, keyed by the parent's id. The
     /// primary Manager is no one's parent here, nor in the sidebar's

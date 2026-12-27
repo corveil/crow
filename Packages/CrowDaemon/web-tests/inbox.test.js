@@ -65,6 +65,7 @@ const epilogue = `
   },
   setRpc(fn) { rpc = fn; },
   setAlert(fn) { alertModal = fn; },
+  setOpenSettings(fn) { window.openSettings = fn; },
 };
 `;
 
@@ -930,12 +931,31 @@ async function run() {
       [...card.querySelectorAll('.agent-request-actions > button')].map((b) => b.textContent),
       ['Open session', 'Not separate work', 'Spawn a child']);
 
+    // The SDK runtime off for work sessions: every spawn would be refused, so
+    // the open cards say it before a click (review of #2012).
+    const runtime = (work) => () => ({ config: JSON.stringify({ sdkRuntime: { enabled: true, byKind: { work } } }) });
+    const offNote = () => T.$('#board .inbox-card[data-offer="' + PR + '"] .inbox-offer-sdk-off');
+    check('no SDK note before the config is known', !offNote());
+    T.server['get-config'] = runtime('terminal');
+    await T.loadUIConfig();
+    await settle();
+    check('the runtime off for work sessions: the card says so, up front',
+      !!offNote() && /SDK runtime, which is off for work sessions/.test(offNote().textContent));
+    const opens = [];
+    T.setOpenSettings((tab) => opens.push(tab));
+    T.click(T.$('#board .inbox-card[data-offer="' + PR + '"] .inbox-offer-settings'));
+    eq('…and opens the setting', opens, ['experimental']);
+    T.server['get-config'] = runtime('sdk');
+    await T.loadUIConfig();
+    await settle();
+    check('turned on, the note and its button go', !offNote() && !T.$('#board .inbox-offer-settings'));
+
     // Spawn a child: spawn-child with the session as parent and the PR.
     const alerts = [];
     T.setAlert((body, opts) => alerts.push({ body, title: opts && opts.title }));
     let release;
     T.server['spawn-child'] = (p) => new Promise((r) => { release = () => r({ session_id: 'child', pr_url: p.pr_url }); });
-    T.click(T.button(card, 'Spawn a child'));
+    T.click(T.button(T.$('#board .inbox-card[data-offer="' + PR + '"]'), 'Spawn a child'));
     await settle();
     eq('Spawn a child sends spawn-child with the parent and the PR, asking crowd to tell the parent',
       T.called('spawn-child').map((c) => c.params), [{ parent_session_id: 'P', pr_url: PR, notify_takeover: true }]);

@@ -509,8 +509,10 @@ async function loadUIConfig() {
     const workRuntime = uiConfig.sdkRuntimeEnabled && !!cfg.sdkRuntime.byKind && cfg.sdkRuntime.byKind.work === 'sdk';
     if (uiConfig.sdkWorkRuntime !== workRuntime) {
       uiConfig.sdkWorkRuntime = workRuntime;
-      // An open new-session draft says when it is off.
+      // An open new-session draft and the Inbox's second-PR cards say when
+      // it is off.
       if (typeof quickSpawnRerender === 'function') quickSpawnRerender();
+      if (typeof inboxChanged === 'function') inboxChanged();
     }
     uiConfig.sdkPromptSuggestions = !(cfg.sdkRuntime && cfg.sdkRuntime.promptSuggestions === false);
     // Off hides a suggestion already shown at once; the runner stops asking

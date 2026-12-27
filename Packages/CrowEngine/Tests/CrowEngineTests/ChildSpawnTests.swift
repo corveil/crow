@@ -50,7 +50,6 @@ struct ChildSpawnTests {
         let all = [spawned, quiet, lineage, archived]
         #expect(spawned.isSpawnedChild && quiet.isSpawnedChild && !lineage.isSpawnedChild)
         #expect(ChildSpawn.spawnedLiveChildren(of: parent, in: all).map(\.id) == [spawned.id, quiet.id])
-        #expect(ChildSpawn.liveChildren(of: parent, in: all).count == 3, "the spawn cap still counts every live child")
     }
 
     @Test func withChildrenAndTheArchiveQuestion() throws {
@@ -117,11 +116,11 @@ struct ChildSpawnTests {
     private func session(
         _ name: String, kind: SessionKind = .work, agent: AgentKind = .claudeCode, mode: String? = nil,
         model: String? = nil, effort: String? = nil, parent: UUID? = nil, status: SessionStatus = .active,
-        createdAt: Date = Date()
+        createdAt: Date = Date(), spawned: Bool = false
     ) -> Session {
         Session(
             name: name, status: status, kind: kind, agentKind: agent, agentPermissionMode: mode, agentModel: model,
-            agentEffort: effort, createdAt: createdAt, parentSessionID: parent)
+            agentEffort: effort, createdAt: createdAt, parentSessionID: parent, notifyParent: spawned ? true : nil)
     }
 
     @Test func aChildNeverStartsInAutoUnlessItsParentIsInAuto() {
@@ -162,13 +161,14 @@ struct ChildSpawnTests {
         let old = Date(timeIntervalSince1970: 1_000)
         var sessions = [parent]
         for i in 0..<5 {
-            sessions.append(session("child-\(i)", parent: parent.id, createdAt: old.addingTimeInterval(Double(i))))
+            sessions.append(session(
+                "child-\(i)", parent: parent.id, createdAt: old.addingTimeInterval(Double(i)), spawned: true))
         }
-        sessions.append(session("done", parent: parent.id, status: .completed))
-        sessions.append(session("gone", parent: parent.id, status: .archived))
-        sessions.append(session("someone else's", parent: UUID()))
+        sessions.append(session("done", parent: parent.id, status: .completed, spawned: true))
+        sessions.append(session("gone", parent: parent.id, status: .archived, spawned: true))
+        sessions.append(session("someone else's", parent: UUID(), spawned: true))
 
-        #expect(ChildSpawn.liveChildren(of: parent.id, in: sessions).map(\.name)
+        #expect(ChildSpawn.spawnedLiveChildren(of: parent.id, in: sessions).map(\.name)
             == ["child-0", "child-1", "child-2", "child-3", "child-4"])
         let refusal = try #require(ChildSpawn.capRefusal(parent: parent, sessions: sessions, cap: 5))
         #expect(refusal.code == "child_cap")
@@ -176,6 +176,24 @@ struct ChildSpawnTests {
         #expect(!refusal.message.contains("done"))
         #expect(refusal.message.contains("--max-live-children"))
         #expect(ChildSpawn.capRefusal(parent: parent, sessions: sessions, cap: 6) == nil)
+    }
+
+    /// Review of #2012: every ticket a Manager starts records it as parent.
+    /// Those sessions, in review and paused ones included, take no room.
+    @Test func sessionsThatOnlyRecordTheirParentDontCountAgainstTheCap() {
+        let extra = session("Manager 2", kind: .manager)
+        for parent in [Session(id: AppState.managerSessionID, name: "Manager", kind: .manager), extra] {
+            var sessions = [parent]
+            for status in [SessionStatus.active, .active, .inReview, .inReview, .inReview, .paused] {
+                sessions.append(session("ticket", parent: parent.id, status: status))
+            }
+            #expect(ChildSpawn.capRefusal(parent: parent, sessions: sessions, cap: 5) == nil)
+            #expect(ChildSpawn.capRefusal(parent: parent, sessions: sessions, cap: 1) == nil)
+            sessions.append(session("spawned", parent: parent.id, spawned: true))
+            let refusal = ChildSpawn.capRefusal(parent: parent, sessions: sessions, cap: 1)
+            #expect(refusal?.message.contains("spawned (") == true)
+            #expect(refusal?.message.contains("ticket (") == false)
+        }
     }
 
     // MARK: Held PRs

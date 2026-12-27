@@ -769,7 +769,8 @@ one under a parent the caller may name, and the parent shapes it:
   should stop working there, but over MCP the answer goes to the caller, not to the
   parent's agent, so a running parent isn't told. The parent's 3d opt-out is how the
   operator keeps a session's worktrees out of a grant's reach.
-- **The parent's cap.** A parent has `defaults.maxLiveChildren` live children (5).
+- **The parent's cap.** A parent has `defaults.maxLiveChildren` live children (5),
+  counting only those `spawn-child` started.
   Children a grant starts count against it, so they can leave the parent's own agent
   refused until one finishes. 3c bounds how fast a grant can fill it.
 - A token or OAuth caller that names no parent starts a top-level ticketless session.

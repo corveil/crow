@@ -196,8 +196,8 @@ public final class SessionCompletionController {
     /// remembers the ticket a hold was decided on; this read finds one whose
     /// hold began before crowd did (a restart). It reads while children are
     /// still live, so the evidence is in hand before the last child goes,
-    /// whether it completes, is archived or is deleted. Empty without
-    /// `childrenByParentID` (the flag off), and under the floor guard.
+    /// whether it completes, is archived or is deleted. Empty when no
+    /// session has children, and under the floor guard.
     nonisolated static func issueURLsToLookUp(
         candidateSessions: [Session],
         linksBySessionID: [UUID: [SessionLink]],
@@ -415,8 +415,7 @@ public final class SessionCompletionController {
     /// any a direct read found closed. They count as closed until their
     /// session completes or the ticket shows up open, so a parent released
     /// after its ticket left the closed-issue search completes however its
-    /// last child went (completed, archived or deleted), or with the flag
-    /// turned off.
+    /// last child went (completed, archived or deleted).
     private(set) var knownClosedIssueURLs: Set<String> = []
     /// When each ticket was last read, so an open one is read once per
     /// ``issueLookupInterval``, not on every poll.

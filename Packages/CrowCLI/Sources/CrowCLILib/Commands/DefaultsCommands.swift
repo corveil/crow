@@ -100,7 +100,8 @@ public struct DefaultsSet: ParsableCommand {
         --max-live-children is how many live children (not completed or \
         archived) one session may have at once through `crow spawn-child` \
         (crow#1823): 1 to 50, default 5. The next spawn is refused and lists \
-        the live ones.
+        the live ones. Other sessions that record it as parent, such as a \
+        Manager's tickets, don't count.
 
         --child-notice-minutes is the fewest minutes between two lines about \
         one child in its parent's child notices (crow#1831): 1 to 1440, \

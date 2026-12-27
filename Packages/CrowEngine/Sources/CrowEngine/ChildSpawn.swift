@@ -84,26 +84,25 @@ extension ChildSpawn {
         session.status != .completed && session.status != .archived
     }
 
-    /// The parent's children that still count against the cap, oldest first.
-    public static func liveChildren(of parent: UUID, in sessions: [Session]) -> [Session] {
-        sessions.filter { $0.parentSessionID == parent && isLive($0) }.sorted { $0.createdAt < $1.createdAt }
-    }
-
     /// The parent's live children `spawn-child` started
-    /// (``Session/isSpawnedChild``), oldest first: the ones `--with-children`
-    /// stops or archives with it (crow#1831), and the web's Stop asks about.
+    /// (``Session/isSpawnedChild``), oldest first: the ones that count against
+    /// its cap, that `--with-children` stops or archives with it (crow#1831),
+    /// and that the web's Stop asks about. A session that only records its
+    /// parent isn't one: every ticket a Manager starts does (crow#1986).
     public static func spawnedLiveChildren(of parent: UUID, in sessions: [Session]) -> [Session] {
-        liveChildren(of: parent, in: sessions).filter(\.isSpawnedChild)
+        sessions.filter { $0.parentSessionID == parent && $0.isSpawnedChild && isLive($0) }
+            .sorted { $0.createdAt < $1.createdAt }
     }
 
-    /// The refusal for a parent at its cap, listing the live children, or nil.
+    /// The refusal for a parent at its cap, listing the live children that
+    /// count, or nil.
     public static func capRefusal(parent: Session, sessions: [Session], cap: Int) -> ChildSpawnRefusal? {
-        let live = liveChildren(of: parent.id, in: sessions)
+        let live = spawnedLiveChildren(of: parent.id, in: sessions)
         guard live.count >= cap else { return nil }
         let list = live.map { "\($0.name) (\($0.id.uuidString), \($0.status.rawValue))" }.joined(separator: "; ")
         return ChildSpawnRefusal(
             "child_cap",
-            "\(parent.name) already has \(live.count) live children, the most one session may have "
+            "\(parent.name) already has \(live.count) live children from spawn-child, the most one session may have "
                 + "(defaults.maxLiveChildren = \(cap)): \(list). Complete or archive one first, or raise the cap "
                 + "with crow defaults set --max-live-children N.")
     }

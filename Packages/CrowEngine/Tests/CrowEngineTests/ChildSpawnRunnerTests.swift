@@ -215,11 +215,21 @@ final class ChildSpawnRunnerTests {
 
     @Test func theSixthLiveChildIsRefused() async {
         let parent = addParent()
-        for i in 0..<2 { appState.sessions.append(Session(name: "child-\(i)", parentSessionID: parent.id)) }
+        for i in 0..<2 { appState.sessions.append(Session(name: "child-\(i)", parentSessionID: parent.id, notifyParent: true)) }
         let refusal = await refusal(task(parent), config: config(cap: 2))
         #expect(refusal?.code == "child_cap")
         #expect(refusal?.message.contains("child-0") == true)
         #expect(refusal?.message.contains("child-1") == true)
+    }
+
+    /// Review of #2012: tickets a Manager started leave its cap alone.
+    @Test func ticketSessionsLeaveRoomForAChild() async throws {
+        let parent = addParent()
+        for i in 0..<5 { appState.sessions.append(Session(name: "ticket-\(i)", parentSessionID: parent.id)) }
+        let spawned = try await runner(config(cap: 1)).run(task(parent), appState: appState, store: store)
+        #expect(appState.sessions.first { $0.id == spawned.sessionID }?.isSpawnedChild == true)
+        // The one it started fills a cap of 1.
+        #expect(await refusal(task(parent), config: config(cap: 1))?.code == "child_cap")
     }
 
     @Test func aPathOutsideTheWorkspaceIsRefused() throws {
@@ -709,7 +719,7 @@ final class ChildSpawnRunnerTests {
         let runner = runner(config(cap: 1))
         let plan = try await runner.prepare(task(parent), snapshot: ChildSpawnSnapshot.read(appState, parent: parent.id))
         // Another spawn landed first.
-        appState.sessions.append(Session(name: "raced", parentSessionID: parent.id))
+        appState.sessions.append(Session(name: "raced", parentSessionID: parent.id, notifyParent: true))
         #expect(throws: ChildSpawnRefusal.self) {
             _ = try ChildSpawnRunner.commit(plan, appState: self.appState, store: self.store, cap: 1)
         }

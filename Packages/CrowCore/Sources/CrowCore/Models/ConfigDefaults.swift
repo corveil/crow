@@ -70,8 +70,9 @@ public struct ConfigDefaults: Codable, Sendable, Equatable {
     public var managerWorkspace: String?
 
     /// How many live children (not completed or archived) one session may
-    /// have at once (crow#1823). `spawn-child` refuses the next one and lists
-    /// the live ones. Set with `crow defaults set --max-live-children N`,
+    /// have at once through `spawn-child` (crow#1823), which refuses the next
+    /// one and lists the live ones. Other sessions that record the parent, such
+    /// as a Manager's tickets, don't count. Set with `crow defaults set --max-live-children N`,
     /// within ``maxLiveChildrenRange``.
     public var maxLiveChildren: Int
 

@@ -64,7 +64,7 @@ struct ChildSpawnRPCHandlerTests {
         let f = try fixture(cap: 1)
         defer { try? FileManager.default.removeItem(atPath: f.root) }
         let parent = Session(name: "parent")
-        f.appState.sessions = [parent, Session(name: "first-child", parentSessionID: parent.id)]
+        f.appState.sessions = [parent, Session(name: "first-child", parentSessionID: parent.id, notifyParent: true)]
         let text = await message(f, [
             "task": .string("x"), "repo": .string("widgets"), "parent_session_id": .string(parent.id.uuidString),
         ])

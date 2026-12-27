@@ -36,10 +36,10 @@ public struct SpawnChild: ParsableCommand {
         the output's parent_notice says whether it was told (sent, queued or \
         not_sent). The child inherits the parent's model and effort, and never \
         starts in auto permission mode unless the parent is in it. A parent \
-        may have defaults.maxLiveChildren live children (5; crow defaults set \
-        --max-live-children). Needs the SDK runtime on for work sessions. Run \
-        outside a session with no --parent, it starts a top-level ticketless \
-        session (name its --workspace).
+        may have defaults.maxLiveChildren live spawned children (5; crow \
+        defaults set --max-live-children). Needs the SDK runtime on for work \
+        sessions. Run outside a session with no --parent, it starts a \
+        top-level ticketless session (name its --workspace).
 
         --host (the machines.picker trial, crow#1941) picks the machine a \
         session with no parent runs on: this, another of your machines by \
