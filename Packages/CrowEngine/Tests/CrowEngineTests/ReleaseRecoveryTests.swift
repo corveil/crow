@@ -115,6 +115,18 @@ private final class Scene: @unchecked Sendable {
         try await rollback(["result": .string(result)].merging(note.map { ["note": .string($0)] } ?? [:]) { $1 })
     }
 
+    /// Crow pushed the tag just now, and it hasn't been seen.
+    func pushed() throws {
+        try change { record in
+            var action = ReleaseAction(id: "a1", kind: ReleaseAction.tag, approval: "tag-1", startedAt: github.now)
+            action.outcome = "pushed"
+            action.finishedAt = github.now
+            record.actions = [action]
+            record.approvals = [ReleaseApproval(
+                id: "tag-1", kind: .tag, by: "Sam Doe", at: github.now, commit: record.commit, recipeVersion: 1, items: [])]
+        }
+    }
+
     /// What the next release of the repo would wait for.
     func laneLocks() -> [String] {
         github.store.transaction { store in
@@ -307,6 +319,26 @@ struct ReleaseRecoveryRerunTests {
         await scene.look(minutes: 11)
         #expect(scene.waits?.contains("Decide how to go on") == true)
         #expect(scene.offer("rerun")?["id"] == "rerun-2")
+        #expect(scene.github.posts.count == 1)
+    }
+
+    /// GitHub took it, and can't be read since: that isn't the old failure.
+    @Test func whileGitHubCantBeReadItMayBeRunningAgain() async throws {
+        let scene = try await deployFailed()
+        scene.github.onPost = { _ in scene.run(attempt: 2, going, done: false) }
+        scene.github.beforeAnswer = { [github = scene.github] _ in if !github.posts.isEmpty { github.offline = true } }
+        try await scene.approve("rerun")
+        await scene.runner.idle()
+        for _ in 0..<12 { await scene.look(minutes: 1) }
+        #expect(scene.headline == "GitHub can't be read. Crow can't tell how it goes on" && scene.production == "Not known")
+        #expect(scene.offers.isEmpty && scene.choices.isEmpty && scene.waits == nil && !scene.finished)
+        #expect(scene.approvals["can_close"] == false)
+        #expect(scene.laneLocks() == ["Waits for acme/api@v0.6.0: GitHub can't be read, so whether it is deploying isn't known"])
+
+        scene.github.beforeAnswer = nil
+        scene.github.offline = false
+        await scene.look(minutes: 1)
+        #expect(scene.headline == "Deploying" && scene.laneLocks() == ["Waits for acme/api@v0.6.0: it is deploying"])
         #expect(scene.github.posts.count == 1)
     }
 
@@ -842,14 +874,7 @@ struct ReleaseRecoveryStopTests {
     /// Someone deleted the tag before its run was seen. Stopping is the way out.
     @Test func aPushedTagThatIsGoneCanBeStopped() async throws {
         let scene = try await Scene()
-        try scene.change { record in
-            var action = ReleaseAction(id: "a1", kind: ReleaseAction.tag, approval: "tag-1", startedAt: scene.github.now)
-            action.outcome = "pushed"
-            action.finishedAt = scene.github.now
-            record.actions = [action]
-            record.approvals = [ReleaseApproval(
-                id: "tag-1", kind: .tag, by: "Sam Doe", at: scene.github.now, commit: record.commit, recipeVersion: 1, items: [])]
-        }
+        try scene.pushed()
         // Not seen yet is normal at first.
         #expect(scene.laneLocks() == ["Waits for acme/api@v0.6.0: it is being tagged"] && scene.approvals["can_stop"] == false)
         scene.github.tag = Fixture.planned
@@ -871,6 +896,49 @@ struct ReleaseRecoveryStopTests {
         #expect(scene.github.record.stopped?.movedTo == "acme/api@v0.6.1")
         _ = try await scene.service.stop(["release": release, "stopped": false])
         #expect(scene.laneLocks().count == 1)
+    }
+
+    /// Git took the push, and GitHub's API answers nothing. That says nothing
+    /// about the tag, so the lane holds and nobody is told to stop it.
+    @Test func aPushedTagIsntGoneWhileGitHubCantBeRead() async throws {
+        let scene = try await Scene()
+        await scene.look()
+        try scene.pushed()
+        // It is read once, too early for that to say anything.
+        await scene.look(minutes: 1)
+        scene.github.tag = Fixture.planned
+        scene.github.runs = [scene.github.deployRun(going, done: false)]
+        scene.github.offline = true
+        for _ in 0..<12 { await scene.look(minutes: 1) }
+
+        #expect(scene.headline == "GitHub can't be read. Crow can't tell how it goes on" && scene.production == "Not known")
+        #expect(scene.waits == nil && !scene.finished)
+        #expect(scene.approvals["can_stop"] == false && scene.approvals["can_close"] == false)
+        #expect(await refusal { _ = try await scene.service.stop(["release": release, "stopped": true]) }.contains("too late to stop"))
+        #expect(await refusal { _ = try await scene.service.close(["release": release, "reason": "x"]) }.contains("GitHub can't be read"))
+        #expect(scene.laneLocks() == ["Waits for acme/api@v0.6.0: GitHub can't be read, so whether it is deploying isn't known"])
+        #expect(scene.offer("tag") == nil)
+
+        // After a day it can be closed. A deploy that shows then counts.
+        scene.github.wait(minutes: 24 * 60)
+        #expect(scene.waits?.contains("couldn't be read for a day") == true)
+        _ = try await scene.service.close(["release": release, "reason": "Seen on GitHub by hand"])
+        #expect(scene.headline == "Closed without testing" && scene.finished && scene.waits == nil && scene.laneLocks().isEmpty)
+        scene.github.offline = false
+        scene.github.runs = [scene.github.deployRun(going, done: false)]
+        await scene.look(minutes: 1)
+        #expect(scene.headline == "Deploying" && scene.laneLocks() == ["Waits for acme/api@v0.6.0: it is deploying"])
+    }
+
+    @Test func aPushedTagShowsOnceGitHubCanBeReadAgain() async throws {
+        let scene = try await Scene()
+        try scene.pushed()
+        scene.github.offline = true
+        for _ in 0..<12 { await scene.look(minutes: 1) }
+        scene.github.offline = false
+        scene.github.tag = Fixture.planned
+        await scene.look(minutes: 1)
+        #expect(scene.github.watch.state == .tagged && scene.laneLocks() == ["Waits for acme/api@v0.6.0: it is deploying"])
     }
 
     @Test func oneThatGitHubCouldntBeAskedAboutForADayCanBeClosed() async throws {

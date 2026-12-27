@@ -25,7 +25,7 @@ extension ReleaseApprovals {
             return Choice(id: "\(kind.rawValue)-\(record.watch?.history.count ?? 0).\(given + 1)", kind: kind, title: title)
         }
         if quiet { return [choice(.keep, "Keep it")] }
-        guard record.isTagged, !record.isClosed, record.replaced == nil, !overtaken, !isUnderWay, stage != .rolledBack
+        guard record.isTagged, !record.isClosed, record.replaced == nil, !overtaken, !isUnderWay, stage != .rolledBack, stage != .unread
         else { return [] }
         let back = record.rollback == nil ? [choice(.rollback, "Roll back")] : []
         if stage == .halfRolledBack {
@@ -48,7 +48,7 @@ extension ReleaseApprovals {
         _ record: ReleaseRecord, stage: ReleaseStage, choice: ReleaseChoice.Kind?, lane: [ReleaseLane.Lock],
         publishes: Bool, now: Date
     ) -> [Recovery] {
-        guard let watch = record.watch else { return [] }
+        guard let watch = record.watch, stage != .unread else { return [] }
         let lane = lane.map(\.words)
         let isUnderWay = record.isRerunning(at: now) || record.openRollback != nil
         var found: [Recovery] = []

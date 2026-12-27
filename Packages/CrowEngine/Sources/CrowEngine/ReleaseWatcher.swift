@@ -55,6 +55,8 @@ public actor ReleaseWatcher {
             if record.isRerunning(at: looked) || record.openCancel.map({ looked.timeIntervalSince($0.startedAt) < 3 * 3600 }) == true {
                 return looked.addingTimeInterval(busy)
             }
+            // It may be deploying, so this doesn't end by itself.
+            if record.closed == nil, record.stage(at: looked) == .unread { return looked.addingTimeInterval(slow) }
             if ![.tagged, .running].contains(watch.state), record.isWatchedAfterRollback(at: looked) {
                 return looked.addingTimeInterval(slow)
             }
@@ -306,6 +308,8 @@ public actor ReleaseWatcher {
         var recipe: ReleaseRecipeHistory.Version?
         var plannedRecipe: ReleaseRecipe?
         var allowed: Set<String>
+        /// When the look began.
+        var at: Date
     }
 
     private func lookOnce(_ id: ReleaseID) async -> String? {
@@ -336,7 +340,7 @@ public actor ReleaseWatcher {
                 return Start(
                     record: record, liveStands: liveStands, recipe: recipes?.current,
                     plannedRecipe: record.recipeVersion.flatMap { recipes?.version($0)?.recipe },
-                    allowed: Set(allowed?.urls.map(\.url) ?? []))
+                    allowed: Set(allowed?.urls.map(\.url) ?? []), at: now())
             }
             guard let found else {
                 due[id] = nil
@@ -498,6 +502,7 @@ public actor ReleaseWatcher {
         if record.live == nil, let evidence = verdict.evidence {
             record.live = ReleaseLive(at: now, evidence: evidence, recipeVersion: start.recipe?.version)
         }
+        record.noteUnseen(readRun: judge.run != nil, began: start.at, at: now)
         // After the run: a new attempt ends what followed the roll-back.
         record.noteRollbackDuringDeploy(at: now)
         let goesOn = record.isWatchedAfterRollback(at: now)

@@ -41,7 +41,7 @@ enum ReleaseHandOn {
         // The one before it, and itself when a later tag came during its deploy.
         for source in [index - 1, index] where source >= 0 && source + 1 < tagged.count {
             let old = tagged[source]
-            guard old.closed == nil, old.replaced == nil, old.stage(at: now) != .deploying else { continue }
+            guard old.closed == nil, old.replaced == nil, ![.deploying, .unread].contains(old.stage(at: now)) else { continue }
             // Skip those that were replaced themselves.
             guard let next = tagged[(source + 1)...].first(where: { $0.replaced == nil }) else { continue }
             guard var changed = try store.record(ReleaseID(old.id)) else { continue }

@@ -9,9 +9,12 @@ enum ReleaseStage: Equatable {
     case planned
     /// Its tag was approved, is being pushed, or was pushed and not seen yet.
     case tagging
-    /// Crow pushed its tag, and it isn't on GitHub any more. Whether it started
-    /// something isn't known.
+    /// Crow pushed its tag, and a read of GitHub showed that it isn't there any
+    /// more. Whether it started something isn't known.
     case tagGone
+    /// Its tag was pushed, or its run started again, and GitHub couldn't be
+    /// read since. It may be deploying.
+    case unread
     /// The deploy goes on, or may: production can change at any moment.
     case deploying
     case failed
@@ -26,14 +29,13 @@ enum ReleaseStage: Equatable {
 }
 
 enum ReleaseRecovery {
-    /// How long a run that was started again may take to show its new attempt.
-    static let rerunShowsWithin: TimeInterval = 10 * 60
+    /// How long a tag that was pushed, or the new attempt of a run that was
+    /// started again, may take to show on GitHub.
+    static let showsWithin: TimeInterval = 10 * 60
     /// "Keep waiting" counts for this long. Then the card asks again.
     static let waitsFor: TimeInterval = 60 * 60
     /// A plan nothing happened to for this long is asked about, once.
     static let quietFor: TimeInterval = 7 * 24 * 3600
-    /// How long a tag that was pushed may take to show.
-    static let tagShowsWithin: TimeInterval = 10 * 60
     /// GitHub couldn't be reached for this long: nobody knows how it went.
     static let unreachableFor: TimeInterval = 24 * 3600
     /// How long a release that was rolled back is still looked at: someone may
@@ -52,14 +54,40 @@ extension ReleaseRecord {
     /// GitHub was asked to run the failed jobs again, and the new attempt
     /// hasn't shown yet. What Crow saw of the run is about the old one.
     func isRerunning(at now: Date) -> Bool {
-        guard let action = lastAction(ReleaseAction.rerun), action.run == run?.id,
-              (run?.attempt ?? 1) <= (action.attempt ?? 1) else { return false }
-        switch action.outcome.flatMap(ReleaseAction.RerunOutcome.init) {
-        case nil: return true
-        case .started, .outside:
-            return now.timeIntervalSince(action.finishedAt ?? action.startedAt) < ReleaseRecovery.rerunShowsWithin
-        case .notDone: return false
-        }
+        guard let action = unshownRerun else { return false }
+        return action.outcome == nil || action.isJustDone(at: now)
+    }
+
+    /// The run again whose new attempt hasn't shown, unless nothing came of it.
+    private var unshownRerun: ReleaseAction? {
+        guard let action = lastAction(ReleaseAction.rerun), action.outcome != ReleaseAction.RerunOutcome.notDone.rawValue,
+              action.unseenAt == nil, action.run == run?.id, (run?.attempt ?? 1) <= (action.attempt ?? 1) else { return nil }
+        return action
+    }
+
+    /// The tag that went to GitHub and isn't seen there: not yet, or not any
+    /// more.
+    private var unshownTag: ReleaseAction? {
+        guard !isTagged, watch?.tag == nil, let action = tagAction,
+              [ReleaseAction.TagOutcome.pushed.rawValue, ReleaseAction.TagOutcome.outside.rawValue].contains(action.outcome) else { return nil }
+        return action
+    }
+
+    /// Since when GitHub couldn't be read, while the release is ``ReleaseStage/unread``.
+    var unreadSince: Date? { (isTagged ? unshownRerun : unshownTag).map { $0.finishedAt ?? $0.startedAt } }
+
+    /// GitHub couldn't be read for so long that waiting may be in vain.
+    func isLongUnread(at now: Date) -> Bool {
+        stage(at: now) == .unread && unreadSince.map { now.timeIntervalSince($0) >= ReleaseRecovery.unreachableFor } == true
+    }
+
+    /// GitHub was read, and it shows neither the tag nor the new attempt.
+    /// - Parameter began: when the read began. One from before they can have
+    ///   shown says nothing.
+    mutating func noteUnseen(readRun: Bool, began: Date, at now: Date) {
+        guard let action = isTagged ? (readRun ? unshownRerun : nil) : unshownTag, action.unseenAt == nil, action.outcome != nil,
+              !action.isJustDone(at: began), let index = actions.firstIndex(where: { $0.id == action.id }) else { return }
+        actions[index].unseenAt = now
     }
 
     /// The cancel that was asked for, while the run hasn't ended.
@@ -110,14 +138,14 @@ extension ReleaseRecord {
 
     func stage(at now: Date) -> ReleaseStage {
         guard isTagged else {
-            let settled = tagAction?.outcome.flatMap(ReleaseAction.TagOutcome.init)
-            let onItsWay = watch?.tag == nil && (settled == .pushed || settled == .outside)
             if countingTag != nil || isPushing { return .tagging }
-            guard onItsWay, let action = tagAction else { return .planned }
-            let pushed = action.finishedAt ?? action.startedAt
-            return now.timeIntervalSince(pushed) < ReleaseRecovery.tagShowsWithin ? .tagging : .tagGone
+            guard let action = unshownTag else { return .planned }
+            // Only a read that didn't find it says that it is gone.
+            if action.unseenAt != nil { return .tagGone }
+            return action.isJustDone(at: now) ? .tagging : .unread
         }
         if isRerunning(at: now) || openRollback != nil { return .deploying }
+        if unshownRerun != nil { return .unread }
         // What Crow sees of a deploy goes before what was reported.
         let stage = watchedStage(at: now)
         if stage == .deploying { return stage }
@@ -202,6 +230,9 @@ extension ReleaseRecord {
 }
 
 extension ReleaseAction {
+    /// So short ago that GitHub may not show it yet.
+    func isJustDone(at now: Date) -> Bool { now.timeIntervalSince(finishedAt ?? startedAt) < ReleaseRecovery.showsWithin }
+
     /// Whether this attempt of a run started after what the action was about.
     func isBefore(run: Int, attempt: Int, startedAt: Date?) -> Bool {
         run == self.run ? attempt > (self.attempt ?? 1) : (startedAt ?? .distantFuture) > self.startedAt

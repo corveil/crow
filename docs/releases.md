@@ -233,7 +233,9 @@ Crow looks at a release for a day after its roll-back. When someone runs it agai
 
 **Stop** ends the approvals of a release that isn't tagged; the recipe's stays. Its changes, open holds, open questions and open tests move to the next plan of the repo, as soon as there is one. A hold on a change that shipped meanwhile doesn't move. You can take a stop back, and approve again: its holds then count here again, and the next plan keeps its copies.
 
-When Crow pushed a tag and it isn't on GitHub any more, as when someone deleted it before its run was seen, the card says so. See that nothing deploys, then stop the release.
+When Crow pushed a tag and it isn't on GitHub any more, as when someone deleted it before its run was seen, the card says so. See that nothing deploys, then stop the release. The card says it only once a read of GitHub didn't find the tag.
+
+While GitHub can't be read after a push, or after a run was started again, the release may be deploying. The card says that Crow can't tell, the release holds its lane, and it can't be stopped or closed. After a day it can be closed.
 
 After 7 days in which nothing happened to a plan, Crow asks once whether to stop it. **Keep it** ends the question for good.
 
@@ -249,6 +251,7 @@ After the deploy, **Close without testing** ends a release that still has open t
 - failed, until you choose **Fix it in the next version**, or it is rolled back;
 - was out and its roll-back failed, until you say how to go on or close it;
 - had its tag pushed by Crow and lost it on GitHub, until you stop it;
+- was tagged or started again by Crow, and GitHub can't be read since;
 - went in a way Crow can't tell, until you close it, or a later version of it is tagged.
 
 Two releases of one lane that are approved at the same moment are taken one after the other: the second is refused, and says why. The lock is read from the records, so it holds after a restart. A record or a recipe that can't be read locks the tag as well.

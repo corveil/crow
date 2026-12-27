@@ -59,6 +59,7 @@ struct ReleaseCard: Equatable {
 
     /// A look that shows the old version is normal just after a deploy.
     static let slowToShow: TimeInterval = 15 * 60
+    private static let unreadable = "GitHub couldn't be read for a day. Look at the run, then close it or wait"
 
     /// - Parameters:
     ///   - waitsFor: the releases it waits for that aren't live.
@@ -198,6 +199,7 @@ struct ReleaseCard: Equatable {
             func step(_ mark: Mark, _ text: String, at: Date? = nil) -> Step {
                 Step(key: "deploy", label: publishes ? "Publish" : "Deploy", mark: mark, text: text, at: at)
             }
+            if stage == .unread { return step(.unknown, "can't tell yet") }
             guard tagged != nil else { return step(.later, "not yet") }
             let since = record.watch?.since
             if record.isRerunning(at: now) { return step(.now, "running again") }
@@ -265,6 +267,8 @@ struct ReleaseCard: Equatable {
         // MARK: Words
 
         var headline: String {
+            if record.isClosed, tagged == nil { return closed }
+            if stage == .unread, !record.isClosed { return "GitHub can't be read. Crow can't tell how it goes on" }
             guard tagged != nil else {
                 if state == .taggedElsewhere { return "\(record.version) was tagged at another commit" }
                 if record.stopped != nil { return "Stopped" }
@@ -289,10 +293,7 @@ struct ReleaseCard: Equatable {
             }
             // Closed or replaced, it can still be run again on GitHub.
             if stage == .deploying, !isUnderWay, record.closed != nil || record.replaced != nil { return outcome }
-            if record.isClosed {
-                let left = record.leftObjects.count
-                return "Closed without testing" + (left > 0 ? ". \(count(left, "test object")) to clean up" : "")
-            }
+            if record.isClosed { return closed }
             if record.isRerunning(at: now) { return "Running the failed jobs again" }
             if record.openRollback != nil { return "Being rolled back" }
             if stage == .rolledBack { return "Rolled back" }
@@ -307,6 +308,11 @@ struct ReleaseCard: Equatable {
             case .look: return "\(outcome). Being looked into"
             default: return outcome
             }
+        }
+
+        private var closed: String {
+            let left = record.leftObjects.count
+            return "Closed without testing" + (left > 0 ? ". \(count(left, "test object")) to clean up" : "")
         }
 
         /// How it went, whatever was chosen since.
@@ -347,6 +353,7 @@ struct ReleaseCard: Equatable {
         }
 
         var production: String? {
+            if stage == .unread, !publishes { return "Not known" }
             guard tagged != nil, !publishes, state != .nothingToDeploy else { return nil }
             if record.openRollback != nil { return "The session is rolling it back" }
             if stage == .rolledBack {
@@ -408,6 +415,12 @@ struct ReleaseCard: Equatable {
         /// What waits on the operator besides an approval.
         private var decision: Waits? {
             let since = record.watch?.since ?? record.plannedAt
+            if stage == .unread {
+                // GitHub comes back by itself, as a rule.
+                guard approvals != nil, !record.isClosed, record.isLongUnread(at: now), let from = record.unreadSince else { return nil }
+                return Waits(
+                    text: ReleaseCard.unreadable, since: from.addingTimeInterval(ReleaseRecovery.unreachableFor))
+            }
             guard tagged != nil || state == .taggedElsewhere else {
                 guard !overtaken, record.stopped == nil else { return nil }
                 if stage == .tagGone, approvals != nil {
@@ -451,7 +464,7 @@ struct ReleaseCard: Equatable {
                     // Crow has stopped looking, and the next release waits.
                     return Waits(text: "Crow can't tell how it went. Look at the run, then close it or wait", since: since)
                 case .githubUnreachable where approvals != nil && stage == .unclear:
-                    return Waits(text: "GitHub couldn't be read for a day. Look at the run, then close it or wait", since: since)
+                    return Waits(text: ReleaseCard.unreadable, since: since)
                 case .urlNotAllowed:
                     return Waits(text: "Allow the version URL in Settings → Integrations → Releases", since: since)
                 case .notPublished: return Waits(text: "The GitHub release isn't complete. Look at it", since: since)
@@ -475,7 +488,7 @@ struct ReleaseCard: Equatable {
             if isUnderWay { return false }
             if stage == .deploying, record.closed != nil || record.replaced != nil { return false }
             if record.isClosed || record.replaced != nil || stage == .rolledBack { return true }
-            if choice == .rollback { return false }
+            if stage == .unread || choice == .rollback { return false }
             if stage == .halfRolledBack { return true } // answered
             switch state {
             case .planned: return overtaken || record.stopped != nil

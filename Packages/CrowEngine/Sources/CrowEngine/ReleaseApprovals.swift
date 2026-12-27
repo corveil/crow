@@ -125,11 +125,14 @@ struct ReleaseApprovals: Equatable {
         let later = others.contains { record.isOvertaken(by: $0) && $0.isInSeries(with: record) }
         let isUnderWay = record.isRerunning(at: now) || record.openRollback != nil
         choices = Self.choices(record, stage: stage, current: choice, isUnderWay: isUnderWay, overtaken: later, quiet: quietSince != nil)
-        runURL = tagged && record.watch?.state == .cantTell
+        runURL = stage == .unread || (tagged && record.watch?.state == .cantTell)
             ? record.run?.url ?? "https://github.com/\(record.repo)/actions" : nil
         let isOver = record.isClosed || record.replaced != nil
-        closeLock = tagged && !isOver && (stage == .deploying || stage == .tagging) ? "It can't be closed during a deploy" : nil
-        canClose = tagged && !isOver
+        let longUnread = record.isLongUnread(at: now)
+        closeLock = isOver ? nil
+            : stage == .unread ? (longUnread ? nil : "It can't be closed while it may be deploying, and GitHub can't be read")
+            : tagged && stage == .deploying ? "It can't be closed during a deploy" : nil
+        canClose = !isOver && longUnread || tagged && !isOver
             && ([.unclear, .rolledBack, .halfRolledBack].contains(stage)
                 || (stage == .out && (!record.openTests.isEmpty || record.watch?.reason == .noLiveCheck)))
 
@@ -138,7 +141,7 @@ struct ReleaseApprovals: Equatable {
             return
         }
         // Nobody is asked for what a release that isn't out, or is over, needs.
-        let isTestable = !isOver && ![.failed, .unclear, .rolledBack, .halfRolledBack, .tagGone].contains(stage) && !isUnderWay
+        let isTestable = !isOver && ![.failed, .unclear, .rolledBack, .halfRolledBack, .tagGone, .unread].contains(stage) && !isUnderWay
         var offers: [Offer] = []
         func offer(
             _ kind: Kind, id: String? = nil, _ title: String, items: [String], locks: [String] = [], warnings: [String] = [],
@@ -155,7 +158,7 @@ struct ReleaseApprovals: Equatable {
                 .recipe, id: "recipe-\(current.version)", "How \(record.repo) releases (version \(current.version))",
                 items: current.recipe.words, since: max(current.savedAt, record.plannedAt),
                 // It is for the tag. The next plan asks for it again.
-                isNeeded: !tagged && stage != .tagGone)
+                isNeeded: !tagged && stage != .tagGone && stage != .unread)
         }
         if tagged, !isOver, !later {
             for found in Self.recovery(record, stage: stage, choice: choice, lane: lane, publishes: current?.recipe.deploy == nil, now: now) {

@@ -446,6 +446,9 @@ public struct ReleaseAction: Codable, Equatable, Sendable {
     /// A roll-back that was reported while that attempt still deployed. The
     /// deploy may have finished over it, so it says nothing about production.
     public var duringDeploy: Bool?
+    /// When a read of GitHub, long enough after a tag or a run again, didn't
+    /// show it. Nil: it showed, or GitHub wasn't read since.
+    public var unseenAt: Date?
 
     public init(id: String, kind: String, approval: String?, startedAt: Date) {
         self.id = id
@@ -456,7 +459,7 @@ public struct ReleaseAction: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, kind, approval, startedAt = "started_at", finishedAt = "finished_at", outcome, detail
-        case run, attempt, duringDeploy = "during_deploy"
+        case run, attempt, duringDeploy = "during_deploy", unseenAt = "unseen_at"
     }
 }
 

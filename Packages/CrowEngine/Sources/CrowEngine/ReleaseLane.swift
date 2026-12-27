@@ -114,6 +114,8 @@ extension ReleaseRecord {
         case .tagging: return "it is being tagged"
         case .tagGone:
             return overtaken || stopped != nil ? nil : "its tag was pushed and isn't on GitHub any more. See that nothing deploys, then stop it"
+        case .unread:
+            return isClosed ? nil : "GitHub can't be read, so whether it is deploying isn't known"
         case .deploying:
             if openRollback != nil { return "it is being rolled back" }
             if isRerunning(at: now) { return "its failed jobs are being run again" }
