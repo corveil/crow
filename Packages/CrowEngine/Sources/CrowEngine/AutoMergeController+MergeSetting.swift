@@ -70,11 +70,19 @@ extension AutoMergeController {
     /// sessions that link one PR, as one setting for the PR
     /// (``StoredMergeSetting/shared(_:)``). A session with none yet, joining a
     /// PR crowd already follows, brings only what it starts with: the label it
-    /// finds may be one crowd put there for another. Nil for no session.
+    /// finds may be one crowd put there for another. A setting that came from
+    /// another PR's label says nothing about this one, so a session that moved
+    /// here from that PR starts again. Nil for no session.
     nonisolated static func syncLabel(
         sharing sessions: [(stored: StoredMergeSetting?, start: SessionAutonomy.Resolution)],
         prURL: String, labeled: Bool, settling: Bool
     ) -> LabelSync? {
+        let sessions = sessions.map { session in
+            let fromAnotherPR = session.stored?.source == .label && session.stored?.label.map {
+                $0.prURL.caseInsensitiveCompare(prURL) != .orderedSame
+            } == true
+            return (stored: fromAnotherPR ? nil : session.stored, start: session.start)
+        }
         let seen = sessions.compactMap { $0.stored?.labelSeen(onPR: prURL) }
         let settings = sessions.map { session in
             session.stored == nil && !seen.isEmpty
@@ -179,7 +187,7 @@ extension AutoMergeController {
             if let present = sync.write {
                 do {
                     try await controller.writeMergeLabel(
-                        sessionID: sessionID, prURL: url, present: present, backend: backend)
+                        sessionID: sessionID, prURL: url, present: present, backend: backend, ifStillWanted: true)
                 } catch {
                     failures.append("couldn't \(present ? "add crow:merge to" : "take crow:merge off") it: "
                         + String(error.localizedDescription.prefix(200)))
@@ -267,8 +275,15 @@ extension AutoMergeController {
 
     /// Put `crow:merge` on the PR or take it off, and remember that crowd did,
     /// so the next polls don't read the change as a person's, in any session
-    /// that links the PR.
-    func writeMergeLabel(sessionID: UUID, prURL: String, present: Bool, backend: CodeBackend) async throws {
+    /// that links the PR. One write at a time per PR, so the last one asked
+    /// for is the last to land. With `ifStillWanted`, a write the setting no
+    /// longer calls for by its turn is dropped.
+    func writeMergeLabel(
+        sessionID: UUID, prURL: String, present: Bool, backend: CodeBackend, ifStillWanted: Bool = false
+    ) async throws {
+        while labelWriting.contains(prURL) { try await Task.sleep(nanoseconds: 20_000_000) }
+        if ifStillWanted, let session = appState.sessions.first(where: { $0.id == sessionID }),
+           let mode = owner.knownMergeSetting(for: session)?.mode, (mode == .ship) != present { return }
         labelWriting.insert(prURL)
         defer { labelWriting.remove(prURL) }
         if present {

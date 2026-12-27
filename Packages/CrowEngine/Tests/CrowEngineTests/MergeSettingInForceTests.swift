@@ -166,6 +166,83 @@ struct MergeSettingInForceTests {
         #expect(h.calls(with: "--match-head-commit").count == 1)
     }
 
+    // MARK: - A label that changed on GitHub since the last poll
+
+    /// The setting chosen last wins, whatever the label said by then.
+    @Test(arguments: [SessionAutonomy.hold, .ask, nil])
+    func aSettingChosenAfterAnUnseenLabelWins(chosen: SessionAutonomy?) async throws {
+        let h = Base.harness(setting: .ask, shell: GitHub(latestReviewStates: ["APPROVED"]))
+        h.shell.crowSession = h.session.id
+        let start = Date()
+        h.tracker.mergeIO.now = { start }
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [Base.pr(labeled: false, reviewDecision: "APPROVED")])
+        _ = try await h.shell.run(args: ["gh", "pr", "edit", Base.prURL, "--add-label", "crow:merge"], env: [:], cwd: nil)
+
+        #expect(try await h.tracker.setMergeSetting(sessionID: h.session.id, to: chosen).isEmpty)
+        #expect(h.shell.labels.isEmpty)
+        // A poll that read the PR before the write, then two after it settled.
+        for (after, labeled) in [(30.0, true), (300, false), (500, false)] {
+            h.tracker.mergeIO.now = { start + after }
+            h.tracker.autoMerge.applyAutoMerge(viewerPRs: [Base.pr(labeled: labeled, reviewDecision: "APPROVED")])
+            await Base.settle()
+            try await Base.drain(h)
+        }
+        #expect(h.setting?.mode == chosen ?? .ask)
+        #expect(h.calls(with: "--match-head-commit").isEmpty)
+    }
+
+    /// The same when GitHub refuses the write: the next poll corrects the
+    /// label and doesn't take it for a newer choice.
+    @Test func aSettingChosenAfterAnUnseenLabelWinsWhenTheWriteFails() async throws {
+        let h = Base.harness(setting: .ask, shell: GitHub(labels: ["crow:merge"], failing: ["--remove-label"]))
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [Base.pr(labeled: false)])
+        let warnings = try await h.tracker.setMergeSetting(sessionID: h.session.id, to: .hold)
+        #expect(warnings.first?.contains("take crow:merge off") == true)
+        h.shell.failing = []
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [Base.pr()])
+        try await Base.waitFor { h.shell.labels.isEmpty }
+        #expect(h.setting?.mode == .hold)
+    }
+
+    /// The other way: a label removed on GitHub, then Ship chosen.
+    @Test func shipChosenAfterAnUnseenRemovalPutsTheLabelBack() async throws {
+        let h = Base.harness(setting: .ship, shell: GitHub(labels: ["crow:merge"]))
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [Base.pr()])
+        _ = try await h.shell.run(args: ["gh", "pr", "edit", Base.prURL, "--remove-label", "crow:merge"], env: [:], cwd: nil)
+        _ = try await h.tracker.setMergeSetting(sessionID: h.session.id, to: .ship)
+        #expect(h.shell.labels == ["crow:merge"])
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [Base.pr(labeled: false)])
+        #expect(h.setting?.mode == .ship)
+        try await Base.drain(h)
+    }
+
+    /// A write crowd decided on before the operator changed the setting.
+    @Test func aWriteTheSettingNoLongerWantsIsDropped() async throws {
+        let h = Base.harness(setting: .ship)
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [Base.pr(labeled: false)])
+        _ = try await h.tracker.setMergeSetting(sessionID: h.session.id, to: .hold)
+        await Base.settle()
+        try await Base.waitFor { h.tracker.autoMerge.labelWriting.isEmpty }
+        #expect(h.shell.labels.isEmpty)
+        #expect(h.setting?.mode == .hold)
+    }
+
+    // MARK: - A session that moves to another PR
+
+    /// A label speaks for its own PR. A setting someone chose for the session
+    /// goes with it.
+    @Test(arguments: [(SessionAutonomy.Source.label, SessionAutonomy.ask), (.set, .ship)])
+    func onlyAChosenSettingFollowsASessionToAnotherPR(source: SessionAutonomy.Source, expected: SessionAutonomy) {
+        let first = "https://github.com/acme/tools/pull/41"
+        let sync = AutoMergeController.syncLabel(
+            sharing: [(
+                stored: .init(mode: .ship, source: source, label: .init(prURL: first, present: true)),
+                start: .init(mode: .ask, source: .default))],
+            prURL: Base.prURL, labeled: false, settling: false)
+        #expect(sync?.setting.mode == expected)
+        #expect(sync?.write == (expected == .ship ? true : nil))
+    }
+
     // MARK: - Hold and a reviewer on another Crow
 
     /// The other Crow's `merge-gate` can't see this session's setting, so its

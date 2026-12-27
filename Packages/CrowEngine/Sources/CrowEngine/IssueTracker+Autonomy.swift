@@ -111,19 +111,23 @@ extension IssueTracker {
             throw SessionActionError.loosensOwnSetting(verb: verb, current: before ?? .ask)
         }
         let sessions = [session] + appState.sessions.filter { $0.id != sessionID && sharing.contains($0.id) }
-        let label = sessions.lazy.compactMap { $0.mergeSetting?.label }.first
+        let prURL = appState.links(for: sessionID).first { $0.linkType == .pr }?.url
         var setting: StoredMergeSetting?
         if let mode {
-            setting = .init(mode: mode, source: .set, label: label)
-        } else if label != nil {
-            // The PR has been seen, so store the default: left unset, the next
-            // poll would read the `crow:merge` this setting put there as a
-            // person's.
+            setting = .init(mode: mode, source: .set)
+        } else if prURL != nil {
+            // Store the default: left unset, the next poll would read the
+            // `crow:merge` this setting put there as a person's.
             setting = .shared(sessions.map {
                 let start = startingMergeSetting(for: $0)
-                return StoredMergeSetting(mode: start.mode, source: start.source, label: label)
+                return StoredMergeSetting(mode: start.mode, source: start.source)
             })
         }
+        // This choice is newer than any label on the PR, and crowd may not have
+        // seen the last change to it. Until the write below lands, take the
+        // label to say the opposite: a poll that finds it so has it to correct,
+        // and one that doesn't has nothing to read as a person's change.
+        if let prURL, let mode = setting?.mode { setting?.label = .init(prURL: prURL, present: mode != .ship) }
         for id in sharing { storeMergeSetting(sessionID: id, setting) }
         touch(sessionID: sessionID)
         let after = appState.sessions.first(where: { $0.id == sessionID }).flatMap { autonomy(for: $0) }?.mode ?? .ask
@@ -161,17 +165,17 @@ extension IssueTracker {
         }
         var warnings: [String] = []
         let ship = mode == .ship
-        if session.mergeSetting?.labelSeen(onPR: prLink.url) != ship {
-            appState.isAddingMergeLabel[sessionID] = true
-            defer { appState.isAddingMergeLabel[sessionID] = false }
-            do {
-                try await autoMerge.writeMergeLabel(
-                    sessionID: sessionID, prURL: prLink.url, present: ship, backend: backend)
-            } catch {
-                warnings.append("Couldn't \(ship ? "add crow:merge to" : "take crow:merge off") \(prLink.url): "
-                    + String(error.localizedDescription.prefix(200)))
-            }
+        // Written even when the last poll saw it as it should be: it may have
+        // changed on GitHub since. gh takes a label that is already so.
+        appState.isAddingMergeLabel[sessionID] = true
+        do {
+            try await autoMerge.writeMergeLabel(
+                sessionID: sessionID, prURL: prLink.url, present: ship, backend: backend, ifStillWanted: true)
+        } catch {
+            warnings.append("Couldn't \(ship ? "add crow:merge to" : "take crow:merge off") \(prLink.url): "
+                + String(error.localizedDescription.prefix(200)))
         }
+        appState.isAddingMergeLabel[sessionID] = false
         if !ship, let failure = await autoMerge.turnOffGitHubAutoMerge(sessionID: sessionID, prURL: prLink.url) {
             warnings.append(failure.prefix(1).uppercased() + failure.dropFirst())
         }
