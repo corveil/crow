@@ -90,7 +90,7 @@ crow flag list | jq -r '.flags[] | select(.key == "release.approvals") | .enable
 ```
 
 1. **Rename the Manager** as its CLAUDE.md says, such as `release api v2.4.0`.
-2. **Is one planned or under way?** Use it: `D` is its `folder`. A record with another `session` belongs to that session. Say so, and take it over only when the operator asked for that here: `crow release plan --release {V} --session "$CROW_SESSION_ID"`.
+2. **Is one planned or under way?** Use it: `D` is its `folder`. A record with another `session` belongs to that session. Say so, and take it over only when the operator asked for that here: `crow release plan --release {V} --session "$CROW_SESSION_ID"`. A record with no session gets this one the same way, without asking: Crow wakes only the session on the record.
 3. **None planned:** take the version the operator named, else `next_version_guess`, and say which. With neither, ask. Then plan it:
 
    ```bash
