@@ -326,8 +326,8 @@ function sidebarIconColumn() {
 
 // Left sidebar-top stack (CROW-917 / CROW-1237 / CROW-1241): the Tickets card over
 // the nav pills, two to a row: Scorecard · Reviews, Scratch · Inbox, then
-// Manager (crow#1857). The Inbox and the Manager may be
-// absent, and the pills after them close up, so Scorecard never sits alone on a
+// Merge train · Manager (crow#1857). The Inbox, the Merge train and the
+// Manager may be absent, and the pills after them close up, so Scorecard never sits alone on a
 // row. Four pills on one row ellipsize at the default sidebar width.
 // Equal-size rows are CSS (`.nav-pills-row > .nav-pill`); badges append here
 // without a layout branch.
@@ -347,6 +347,11 @@ function sidebarLeftStack() {
   // The Inbox (crow#1714), with its count of open questions and approvals,
   // shows only where the SDK runtime is (inboxOffered).
   if (inboxOffered()) pills.push(inboxPill());
+
+  // The Merge train page (crow#1978), while the train or the CI queue is on.
+  if (mergeTrainOffered()) {
+    pills.push(navPill('Merge train', selectedBoard === 'merge-train', () => selectBoard('merge-train')));
+  }
 
   // The primary Manager pill shows only when a primary Manager exists. It is
   // the primary Manager (`is_primary_manager` / the well-known id), not

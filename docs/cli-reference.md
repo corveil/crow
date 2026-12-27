@@ -2267,6 +2267,20 @@ crow ci-queue start --repo corveil/corveil
 
 The decisions only you can make arrive as `ciQueueDecision` notifications with buttons, and each button is one of these verbs (`status` lists them under `decisions[].actions[].cli`). Turning it off with `crow ci-queue set --enabled false` stops every queue write at once and leaves each PR as it is.
 
+### `crow merge-train status | compare`
+
+The merge train (crow#1978, a trial): one train per repo plans every branch update, `ci:full` and merge of its Ship PRs. In this version it only plans, so both verbs read and nothing on GitHub changes. The states, the outcomes and how each number is counted are in [`docs/merge-train.md`](merge-train.md).
+
+```bash
+crow flag on merge.trainShadow --days 14            # start planning (off by default)
+crow merge-train status --repo acme/api             # each PR's place, state, next step and why it waits
+crow merge-train status | jq '.repos[].cars[] | select(.state == "needs_you") | {number, stop, reasons}'
+crow merge-train compare --repo acme/api --days 7   # the plan beside what happened, per PR (1 to 14 days)
+crow merge-train compare | jq '.repos[] | {repo, planned, happened}'
+```
+
+`status` gives `cars` in the order the train takes them, `turn` (the PR being updated or tested), what `merged` in the last 24 hours, and the last 20 `log` rows. `compare` gives `planned` and `happened` with the suites per merged PR, `planned.merges_refused` for merges the gate stopped right before, and each PR's `outcome`. A number with nothing to count is `null`.
+
 ### `crow flag list | on | off | clear | verdict`
 
 Trial flags (crow#1810), Settings → Experimental → Trials. Each new behavior that might not stay ships behind a flag defined in Crow's code, with an owner, the metric the trial reports against, and a scope (`global`, or `perSession`). Turning one on starts a one-week trial. When it ends, its owner records **keep** (leave it on) or **kill** (turn it off); either verdict means a follow-up that deletes the flag. Past its expiry with no verdict the flag stays on, and shows as `needs_verdict` here, in Settings and on the control room. The lifecycle and how to add a flag are in [`docs/trial-flags.md`](trial-flags.md).

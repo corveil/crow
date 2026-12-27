@@ -68,6 +68,20 @@ extension ExperimentSpec {
             + "ci:full or why it is waiting (target: none).",
         scope: .global,
         issue: 2007)
+
+    /// The merge train, planning only (crow#1978, ADR 0047). Read by crowd on
+    /// every pass: on, it plans each branch update, `ci:full` and merge of the
+    /// repo's Ship PRs and logs them beside what happens. It can't write to
+    /// GitHub. Global: one train per repo.
+    public static let mergeTrainShadow = ExperimentSpec(
+        key: "merge.trainShadow",
+        summary: "Plan every branch update, ci:full and merge of each repo's Ship PRs as one merge train, and log "
+            + "the plan beside what happens. It changes nothing on GitHub.",
+        owner: "dhilgaertner",
+        metric: "Full suites per merged PR in the plan (target: 1.5 or fewer), and planned merges the merge gate "
+            + "would refuse (target: none), from crow merge-train compare.",
+        scope: .global,
+        issue: 1978)
 }
 
 /// Every trial flag this build of Crow knows (crow#1810).
@@ -80,6 +94,7 @@ public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
     public static let all: [ExperimentSpec] = [
         .machinesIdentity, .machinesFleet, .machinesDispatch, .machinesPicker, .ciFullChip,
+        .mergeTrainShadow,
     ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it

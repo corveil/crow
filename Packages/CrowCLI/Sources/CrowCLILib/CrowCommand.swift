@@ -66,6 +66,7 @@ public struct CrowCommand: ParsableCommand {
             Terminal.self,
             Automation.self,
             CIQueue.self,
+            MergeTrainCommand.self,
             TrialFlag.self,
             WebDiag.self,
             Attribution.self,

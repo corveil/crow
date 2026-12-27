@@ -5,8 +5,9 @@ const { loadClientSource, loadSettingsSource } = require('./load-client');
 // crow#1787: the CI queue controller's web surfaces. Runs the real client +
 // Settings scripts under jsdom against a stubbed rpc, and checks:
 //   - Settings → Experimental has the "Serialize the ci:full suite" toggle,
-//     and it round-trips ciQueue.enabled through set-config;
-//   - the queue view renders each repo from get-ci-queue: the holder, the
+//     and it round-trips ciQueue.enabled through set-config, with a link to
+//     the Merge train page, where the queue is (crow#1978);
+//   - the queue view there renders each repo from get-ci-queue: the holder, the
 //     queue in order with why a PR isn't ready, let-run, Ask me and Hold
 //     PRs, and the open decisions;
 //   - every row button calls ci-queue-control with the repo, action and PR,
@@ -19,6 +20,7 @@ const epilogue = `
 ;globalThis.__t = {
   setRpc(fn) { rpc = fn; },
   openSettings: (tab) => window.openSettings(tab),
+  selectBoard: (key) => selectBoard(key),
   saveSettings: () => window.CrowSettings && window.CrowSettings.save && window.CrowSettings.save(),
   notifActions: (a) => notifActions(a),
   notifActionButton: (a, done) => notifActionButton(a, done),
@@ -112,7 +114,11 @@ function load() {
     if (method === 'get-config') return Promise.resolve({ config: JSON.stringify(state.config), dev_root: '/dev' });
     if (method === 'set-config') { state.saved.push(JSON.parse(params.config)); return Promise.resolve({ config: params.config }); }
     if (method === 'get-ci-queue') return Promise.resolve(state.status);
+    if (method === 'ci-queue-control' && state.controlFails) return Promise.reject(new Error('crowd says no'));
     if (method === 'ci-queue-control') return Promise.resolve({ ok: true, summary: 'held #' + params.pr });
+    if (method === 'get-merge-train' || method === 'get-merge-train-comparison') {
+      return Promise.resolve({ enabled: false, shadow: true, repos: [] });
+    }
     if (method === 'set-autonomy') return Promise.resolve({ ok: true });
     return Promise.reject(new Error('not stubbed: ' + method));
   });
@@ -121,9 +127,10 @@ function load() {
 
 const settle = () => new Promise((r) => setImmediate(r));
 const body = (doc) => doc.querySelector('.settings-body');
+const board = (doc) => doc.getElementById('board');
 const button = (root, label) => Array.from(root.querySelectorAll('button')).find((b) => b.textContent === label);
-const rowFor = (doc, n) => Array.from(doc.querySelectorAll('.st-ciq-row'))
-  .find((r) => r.querySelector('.st-ciq-pr') && r.querySelector('.st-ciq-pr').textContent === '#' + n);
+const rowFor = (doc, n) => Array.from(doc.querySelectorAll('.ciq-row'))
+  .find((r) => r.querySelector('.ciq-pr') && r.querySelector('.ciq-pr').textContent === '#' + n);
 
 (async () => {
   console.log('Settings → Experimental: the CI queue toggle');
@@ -136,6 +143,9 @@ const rowFor = (doc, n) => Array.from(doc.querySelectorAll('.st-ciq-row'))
     const toggle = doc.querySelector('.st-ci-queue-toggle');
     check('the toggle is there, off by default', !!toggle && !toggle.checked);
     check('its help names the CLI', /crow ci-queue set --enabled/.test(body(doc).textContent));
+    const open = doc.querySelector('.st-ci-queue-open');
+    check('it links to the queue, and no longer draws it', !!open && open.getAttribute('href') === '#/merge-train'
+      && !state.calls.some(([m]) => m === 'get-ci-queue'));
     check('no "(experimental)" suffix', !/\(experimental\)/.test(body(doc).textContent));
     toggle.checked = true;
     toggle.onchange();
@@ -149,13 +159,13 @@ const rowFor = (doc, n) => Array.from(doc.querySelectorAll('.st-ciq-row'))
   console.log('\nThe queue view');
   {
     const { T, doc, state } = load();
-    await T.openSettings('experimental');
+    T.selectBoard('merge-train');
     await settle(); await settle();
     check('get-ci-queue was read', state.calls.some(([m]) => m === 'get-ci-queue'));
-    check('the repo is listed', /o\/r/.test(doc.querySelector('.st-ciq-repo-name').textContent));
-    const holder = doc.querySelector('.st-ciq-holder');
+    check('the repo is listed', /o\/r/.test(doc.querySelector('.ciq-repo-name').textContent));
+    const holder = doc.querySelector('.ciq-holder');
     check('the holder row says its suite is running', !!holder && /suite running/.test(holder.textContent));
-    const order = Array.from(doc.querySelectorAll('.st-ciq-queue .st-ciq-pr')).map((a) => a.textContent);
+    const order = Array.from(doc.querySelectorAll('.ciq-queue .ciq-pr')).map((a) => a.textContent);
     check('the queue keeps its order', order.join(' ') === '#12 #16 #15 #17');
     check('next is marked', /next/.test(rowFor(doc, 12).textContent));
     check('a not-ready PR says why', /not ready: draft/.test(rowFor(doc, 15).textContent));
@@ -167,8 +177,8 @@ const rowFor = (doc, n) => Array.from(doc.querySelectorAll('.st-ciq-row'))
       && !!button(rowFor(doc, 14), 'Ship') && !!button(rowFor(doc, 14), 'Hold'));
     check('a PR on Hold says so and is never offered', /on Hold/.test(rowFor(doc, 19).textContent)
       && !rowFor(doc, 19).querySelector('button'));
-    check('foreign ci:full PRs are reported', /#99 \(app\/dependabot\)/.test(body(doc).textContent));
-    const decision = doc.querySelector('.st-ciq-decision');
+    check('foreign ci:full PRs are reported', /#99 \(app\/dependabot\)/.test(board(doc).textContent));
+    const decision = doc.querySelector('.ciq-decision');
     check('the open decision shows with its buttons', !!decision && !!button(decision, 'Keep waiting'));
 
     state.calls.length = 0;
@@ -196,7 +206,7 @@ const rowFor = (doc, n) => Array.from(doc.querySelectorAll('.st-ciq-row'))
       state.calls.some(([m, p]) => m === 'set-autonomy' && p.session_id === 'S14' && p.autonomy === 'hold'));
 
     state.calls.length = 0;
-    button(doc.querySelector('.st-ciq-repo-head'), 'Stop for this repo').click();
+    button(doc.querySelector('.ciq-repo-head'), 'Stop for this repo').click();
     await settle();
     check('Stop for this repo stops it', state.calls.some(([m, p]) => m === 'ci-queue-control' && p.action === 'stop' && p.pr === undefined));
 
@@ -206,14 +216,24 @@ const rowFor = (doc, n) => Array.from(doc.querySelectorAll('.st-ciq-row'))
     check('a decision button calls its RPC', state.calls.some(([m, p]) => m === 'ci-queue-control' && p.action === 'ack' && p.pr === 11));
   }
 
-  console.log('\nAn off queue says so');
+  console.log('\nA button that fails says so');
+  {
+    const { T, doc, state } = load();
+    T.selectBoard('merge-train');
+    await settle(); await settle();
+    state.controlFails = true;
+    button(rowFor(doc, 16), 'Hold').click();
+    await settle(); await settle();
+    check('the failure is on the page', /Failed: crowd says no/.test(doc.querySelector('.ciq-failed').textContent));
+  }
+
+  console.log('\nAn off queue is left out');
   {
     const { T, doc, state } = load();
     state.status = { enabled: false, repos: [], ignored: [], decisions: [] };
-    await T.openSettings('experimental');
+    T.selectBoard('merge-train');
     await settle(); await settle();
-    check('"The CI queue is off."', /The CI queue is off\./.test(body(doc).textContent));
-    check('no repo cards', !doc.querySelector('.st-ciq-repo'));
+    check('no queue on the page', !/CI queue/.test(board(doc).textContent) && !doc.querySelector('.ciq-repo'));
   }
 
   console.log('\nNotification buttons');

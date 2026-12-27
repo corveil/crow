@@ -203,6 +203,7 @@ Working on the desktop shell or the web UI? See [docs/development.md](docs/devel
 - [**Architecture**](docs/architecture.md) — Packages, key components, data flow
 - [**Architecture Decision Records**](docs/adr/README.md) — Why Crow is built the way it is
 - [**Skill evals**](docs/skill-evals.md) — `claude plugin eval` on Haiku: does each bundled skill beat a no-skill baseline, and the rule for one that doesn't
+- [**The merge train**](docs/merge-train.md) — One train per repo plans every branch update, `ci:full` and merge of your Ship PRs (trial, planning only)
 - [**What each merge costs**](docs/merge-numbers.md) — The Scorecard's Pipeline and Evals cards: how each number is counted, and when it alerts
 - [**Field evals**](docs/field-evals.md) — Replays failures real sessions keep having, on Claude Code itself: did an edit to a prompt or skill help?
 - [**macOS release signing**](docs/macos-release-signing.md) — How release builds are signed and notarized

@@ -872,6 +872,13 @@ public enum CrowDaemon {
                 eventHub: eventHub)
         }
 
+        // The merge train (crow#1978, a trial): plans, logs, and never writes
+        // to GitHub.
+        let mergeTrain = await MainActor.run {
+            startMergeTrain(
+                appState: appState, tracker: tracker, storeURL: store.storeURL, devRoot: options.devRoot)
+        }
+
         // What each merge costs (crow#1982): reads GitHub every quarter of an
         // hour, and never writes to it.
         let mergeNumbers = await MainActor.run {
@@ -1061,6 +1068,7 @@ public enum CrowDaemon {
             httpPort: options.httpPort,
             seenOrigin: .shared,
             ciQueue: ciQueue,
+            mergeTrain: mergeTrain,
             mergeNumbers: mergeNumbers,
             webDiag: .live,
             dispatcher: dispatcher,

@@ -160,6 +160,9 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow mcp token mint`](#crow-mcp-token-mint) | Mint a scoped MCP bearer token |
 | [`crow mcp token revoke`](#crow-mcp-token-revoke) | Revoke an MCP bearer token or an OAuth grant |
 | [`crow merge-gate`](#crow-merge-gate) | Say whether Crow's automation may merge a PR now, and if not, why |
+| [`crow merge-train`](#crow-merge-train) | Show the merge train's plan for each repo's Ship PRs, beside what happened (trial) |
+| [`crow merge-train compare`](#crow-merge-train-compare) | Compare what the merge train planned with what happened, per PR |
+| [`crow merge-train status`](#crow-merge-train-status) | Show each repo's train: every PR's place, state, next step and why it waits |
 | [`crow new-session`](#crow-new-session) | Create a new session |
 | [`crow new-terminal`](#crow-new-terminal) | Create a terminal tab inside Crow (tmux) |
 | [`crow notifications`](#crow-notifications) | Read and write notification settings |
@@ -2812,6 +2815,53 @@ Prints {pass, reasons, codes, review: {pass, rule, reasons}} plus the PR, its se
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--pr` | `<pr>` | yes | The PR URL |
+
+---
+
+## `crow merge-train`
+
+Show the merge train's plan for each repo's Ship PRs, beside what happened (trial).
+
+```
+crow merge-train <status|compare>
+```
+
+One train per repo plans every branch update, ci:full and merge of its Ship PRs, approved ones first, one at a time where the base takes only up-to-date branches. In this version it runs in shadow: it logs the plan and changes nothing on GitHub. A trial, off by default: crow flag on merge.trainShadow. See docs/merge-train.md.
+
+Subcommands: [`status`](#crow-merge-train-status), [`compare`](#crow-merge-train-compare).
+
+---
+
+## `crow merge-train compare`
+
+Compare what the merge train planned with what happened, per PR.
+
+```
+crow merge-train compare [--repo <repo>] [--days <days>]
+```
+
+planned and happened have the suites per merged PR for the PRs both sides have numbers for (compared). merges_refused counts merges the gate stopped right before the train would have planned them. forced_suites are ones another PR's merge out of turn cost, which the train would not have made. What happened is read every minute, so a suite that started and was replaced within one can be missed: crow get-merge-numbers has the exact counts.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | no | Compare one repo only (owner/name) |
+| `--days` | `<days>` | no | How far back to look, 1 to 14 days. Default: `7`. |
+
+---
+
+## `crow merge-train status`
+
+Show each repo's train: every PR's place, state, next step and why it waits.
+
+```
+crow merge-train status [--repo <repo>]
+```
+
+Reads crowd's last pass (every minute). state is queued, ready, updating, testing, merging or needs_you, and stop says what needs you: conflict, red_checks or stale_approval. next_step is what the train would do now. merged lists the last 24 hours. repos is empty while the trial is off.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | no | Show one repo only (owner/name) |
 
 ---
 

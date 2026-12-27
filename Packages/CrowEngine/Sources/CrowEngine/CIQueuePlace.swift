@@ -1,9 +1,8 @@
 import Foundation
 
 /// Where an unlabeled PR stands with whatever decides when it gets `ci:full`,
-/// for the CI chip on its session (crow#2007). The CI queue controller fills
-/// it in today. Another source, such as the merge train (crow#1978), can feed
-/// the same chip by returning one of these.
+/// for the CI chip on its session (crow#2007). The merge train (crow#1978)
+/// fills it in, or the CI queue controller while that is on.
 public struct CIQueuePlace: Equatable, Sendable {
     public enum Phase: String, Sendable {
         /// Not its turn, or something holds it back.
@@ -17,10 +16,31 @@ public struct CIQueuePlace: Equatable, Sendable {
     public var phase: Phase
     /// Why, in words for a tooltip: "not approved yet", "held by the operator".
     public var reasons: [String]
+    /// Its place on the merge train; nil from the CI queue.
+    public var train: Train?
 
-    public init(phase: Phase, reasons: [String] = []) {
+    public struct Train: Equatable, Sendable {
+        /// From 1.
+        public var place: Int
+        public var of: Int
+        public var state: MergeTrainState
+        public var stop: MergeTrainStop?
+        /// The train only plans.
+        public var shadow: Bool
+
+        public init(place: Int, of: Int, state: MergeTrainState, stop: MergeTrainStop? = nil, shadow: Bool) {
+            self.place = place
+            self.of = of
+            self.state = state
+            self.stop = stop
+            self.shadow = shadow
+        }
+    }
+
+    public init(phase: Phase, reasons: [String] = [], train: Train? = nil) {
         self.phase = phase
         self.reasons = reasons
+        self.train = train
     }
 }
 

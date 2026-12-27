@@ -123,19 +123,27 @@ const PR_CI_GLYPH = {
   waiting: { glyph: '⧗', icon: 'hourglass', color: 'var(--text-muted)', label: 'Waiting for ci:full' },
   next: { glyph: '≡', icon: 'queue', color: 'var(--accent)', label: 'CI queue: next' },
   updating: { glyph: '≡', icon: 'queue', color: 'var(--orange)', label: 'CI queue: updating' },
+  needsYou: { glyph: '!', icon: 'warning', color: 'var(--red)', label: 'Needs you' },
   running: { glyph: '▷', icon: 'playCircle', color: 'var(--orange)', label: 'ci:full · running', a11yLabel: 'ci:full label, suite running' },
   passed: { glyph: '✔', icon: 'checkCircle', color: 'var(--green)', label: 'ci:full · passed', a11yLabel: 'ci:full label, suite passed' },
   failed: { glyph: '✕', icon: 'closeCircle', color: 'var(--red)', label: 'ci:full · failed', a11yLabel: 'ci:full label, suite failed' },
 };
 
-// A queue place ({ phase, reasons }) as [chip state, tooltip]. The one spot
-// that knows a queue's words: crowd's CIQueuePlace is the same shape whatever
-// fills it in, so the merge train (#1978) can feed this chip. An unknown
-// phase, from a newer crowd, reads as waiting.
+// A queue place ({ phase, reasons, train }) as [chip state, tooltip, words].
+// The one spot that knows a queue's words. crowd's CIQueuePlace comes from the
+// CI queue, or, with `train`, from the merge train (crow#1978): then the words
+// are the PR's place and state on it. An unknown phase, from a newer crowd,
+// reads as waiting.
 function ciQueueChipState(queue) {
   const state = queue && (queue.phase === 'next' || queue.phase === 'updating') ? queue.phase : 'waiting';
-  const reasons = queue && Array.isArray(queue.reasons) ? queue.reasons.filter(Boolean) : [];
-  return [state, reasons.length ? 'CI queue: ' + reasons.join(', ') + '.' : ''];
+  const reasons = queue && Array.isArray(queue.reasons) ? queue.reasons.filter(Boolean).join(', ') : '';
+  const train = queue && queue.train;
+  if (!train) return [state, reasons ? 'CI queue: ' + reasons + '.' : '', ''];
+  const says = trainStateText(train.state, train.stop);
+  return [train.state === 'needs_you' ? 'needsYou' : state,
+    'Merge train, place ' + train.place + ' of ' + train.of + ': ' + says.toLowerCase() + (reasons ? ' (' + reasons + ')' : '')
+      + '.' + (train.shadow ? ' The train only plans; it changes nothing yet.' : ''),
+    'Train ' + train.place + ' of ' + train.of];
 }
 
 // The CI chip for one PR, or null. `ci` is the live row's `ci_full`, which
@@ -145,8 +153,11 @@ function prCIGlyph(pr, ci) {
   if (!pr || !ci || pr.is_merged || pr.is_open === false) return null;
   let state;
   let detail = '';
+  const [place, placeDetail, train] = ciQueueChipState(ci.queue);
+  const extra = {};
   if (!ci.label) {
-    [state, detail] = ciQueueChipState(ci.queue);
+    [state, detail] = [place, placeDetail];
+    if (train) extra.label = train + ' · ' + trainStateText(ci.queue.train.state, ci.queue.train.stop).toLowerCase();
   } else if (ci.suite === 'passed') {
     state = 'passed';
   } else if (ci.suite === 'failed') {
@@ -157,7 +168,16 @@ function prCIGlyph(pr, ci) {
     state = 'running';
     if (ci.suite !== 'running') detail = 'The suite has no result on this commit yet.';
   }
-  return detail ? Object.assign({}, PR_CI_GLYPH[state], { detail }) : PR_CI_GLYPH[state];
+  const glyph = PR_CI_GLYPH[state];
+  // The label's own words come first, then the place.
+  if (ci.label && train) {
+    extra.label = glyph.label + ' · ' + train.toLowerCase();
+    extra.a11yLabel = glyph.a11yLabel + ', ' + train.toLowerCase();
+    detail = [detail, placeDetail].filter(Boolean).join(' ');
+  }
+  if (ci.queue) extra.href = MERGE_TRAIN_ROUTE;
+  if (detail) extra.detail = detail;
+  return Object.assign({}, glyph, extra);
 }
 
 // Whether the CI chip already says what the checks part would: "No checks"

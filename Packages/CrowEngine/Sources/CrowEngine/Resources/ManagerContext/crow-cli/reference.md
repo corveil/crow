@@ -809,6 +809,15 @@ crow ci-queue start    --repo owner/name        → resume a stopped repo
 
 Each action verb is one `ci-queue-control` call and prints `{"ok":true, "summary":...}`. Every `decisions[]` entry lists its buttons under `actions`, each with the `cli` that answers it. While `ciQueue.enabled` is on, `/crow-ci-queue` refuses to start a second queue. Controls persist in `{devRoot}/.claude/ci-queues/{owner}-{name}.json`. See `docs/ci-queue-controller.md`.
 
+## Merge Train Commands
+
+The merge train (crow#1978, trial flag `merge.trainShadow`): per repo it plans every branch update, `ci:full` and merge of the Ship PRs, and logs the plan beside what happened. It changes nothing on GitHub, so never tell the operator that a planned step was taken.
+
+```
+crow merge-train status [--repo owner/name]     → {"enabled", "shadow", "repos":[{repo, turn, cars:[{place, number, title, url, state: queued|ready|updating|testing|merging|needs_you, stop: conflict|red_checks|stale_approval|null, next_step, reasons[], session}], merged[], unreadable[], log[]}]}
+crow merge-train compare [--repo owner/name] [--days 1-14]  → {"since", "repos":[{repo, merged, compared, target_suites_per_pr, planned:{suites_per_pr, forced_suites, merges, merges_refused}, happened:{suites_per_pr, merged_out_of_turn}, prs:[{number, outcome, planned_suites, suites, planned[], happened[]}]}]}
+```
+
 ## Trial Flag Commands
 
 Trial flags (crow#1810): a new behavior runs for a week behind a flag defined in Crow's code, with an owner (GitHub handle) and a metric, then gets a keep-or-kill verdict. Past expiry with no verdict a flag **stays on** and reads `needs_verdict`. Gate code only through `ExperimentFlags.isOn(.someFlag, session:, in: config)`.

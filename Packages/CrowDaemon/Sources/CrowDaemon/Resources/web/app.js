@@ -93,7 +93,8 @@ refreshBoard('scratch');
 // Keep the open ticket/review/scratch board fresh.
 // Slow fallback — board changes are push-driven via the daemon's poll nudge.
 setInterval(() => {
-  if (selectedBoard === 'tickets' || selectedBoard === 'reviews' || selectedBoard === 'scratch') {
+  if (selectedBoard === 'tickets' || selectedBoard === 'reviews' || selectedBoard === 'scratch'
+      || selectedBoard === 'merge-train') {
     refreshBoard(selectedBoard);
   }
   // The Inbox follows list-sessions; only its waiting times move here.

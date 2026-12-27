@@ -11,13 +11,14 @@ public struct CIFullSnapshot: Sendable, Equatable {
     public let suite: PRStatus.FullSuiteState?
     /// The missing label is the only reason the checks read as unknown.
     public let awaitsLabel: Bool
-    /// The PR's place in the CI queue. Nil when it is labeled, the queue is
-    /// off, or the queue doesn't have it.
+    /// The PR's place on the merge train, or in the CI queue while that is on.
+    /// Nil when neither has it. The queue gives none to a labeled PR.
     public let queue: CIQueuePlace?
 
     /// ```
     /// {"label": bool, "suite": "pending|running|passed|failed" | null,
-    ///  "awaits_label": bool, "queue": {"phase", "reasons": []} | null}
+    ///  "awaits_label": bool, "queue": {"phase", "reasons": [],
+    ///  "train": {"place", "of", "state", "stop", "shadow"}, only from the train} | null}
     /// ```
     public var json: JSONValue {
         .object([
@@ -25,7 +26,16 @@ public struct CIFullSnapshot: Sendable, Equatable {
             "suite": suite.map { .string($0.rawValue) } ?? .null,
             "awaits_label": .bool(awaitsLabel),
             "queue": queue.map {
-                .object(["phase": .string($0.phase.rawValue), "reasons": .array($0.reasons.map { .string($0) })])
+                var place: [String: JSONValue] = [
+                    "phase": .string($0.phase.rawValue), "reasons": .array($0.reasons.map { .string($0) }),
+                ]
+                if let train = $0.train {
+                    place["train"] = .object([
+                        "place": .int(train.place), "of": .int(train.of), "state": .string(train.state.rawValue),
+                        "stop": train.stop.map { .string($0.rawValue) } ?? .null, "shadow": .bool(train.shadow),
+                    ])
+                }
+                return .object(place)
             } ?? .null,
         ])
     }
@@ -37,16 +47,20 @@ public struct CIFullSnapshot: Sendable, Equatable {
 public struct CIFullChipSource {
     private let appState: AppState
     private let queue: CIQueueController?
+    private let train: MergeTrain?
     /// The repos where some session's PR shows the convention, so a sibling
     /// PR whose head has no checks yet still counts.
     private let repos: Set<String>
 
     /// Nil when the trial flag is off.
-    public init?(appState: AppState, config: AppConfig?, queue: CIQueueController?) {
+    public init?(appState: AppState, config: AppConfig?, queue: CIQueueController?, train: MergeTrain? = nil) {
         let config = config ?? AppConfig()
         guard ExperimentFlags.isOn(.ciFullChip, in: config) else { return nil }
         self.appState = appState
+        // While the queue is on it is what adds `ci:full`, and the train only
+        // plans, so the queue is the one to show.
         self.queue = config.ciQueue.enabled ? queue : nil
+        self.train = config.ciQueue.enabled ? nil : train
         repos = Set(appState.sessions.compactMap { session in
             guard let pr = appState.prStatus[session.id], Self.showsConvention(pr) else { return nil }
             return Self.pullRequest(of: session.id, in: appState)?.repo
@@ -56,7 +70,10 @@ public struct CIFullChipSource {
     public func snapshot(for sessionID: UUID) -> CIFullSnapshot? {
         guard let pr = appState.prStatus[sessionID], pr.isOpen, !pr.isMerged else { return nil }
         let ref = Self.pullRequest(of: sessionID, in: appState)
-        let place = pr.fullSuite == nil ? ref.flatMap { queue?.place(repo: $0.repo, number: $0.number) } : nil
+        let place = ref.flatMap { ref in
+            train?.place(repo: ref.repo, number: ref.number)
+                ?? (pr.fullSuite == nil ? queue?.place(repo: ref.repo, number: ref.number) : nil)
+        }
         guard Self.showsConvention(pr) || place != nil || ref.map({ repos.contains($0.repo) }) == true else {
             return nil
         }

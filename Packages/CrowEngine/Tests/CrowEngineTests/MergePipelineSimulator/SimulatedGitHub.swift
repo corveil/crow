@@ -513,3 +513,28 @@ extension CIQueueController.IO {
             now: { github.now })
     }
 }
+
+extension MergeTrain.IO {
+    static func simulated(_ github: SimulatedGitHub) -> Self {
+        let reads = CIQueueController.IO.simulated(github)
+        return .init(
+            readPR: reads.readPR, labeledOpen: reads.labeledOpen, behindBy: reads.behindBy,
+            requiresUpToDate: { _, _ in github.settings.strict }, now: { github.now })
+    }
+}
+
+extension MergeTrain.Actuator {
+    static func simulated(_ github: SimulatedGitHub) -> Self {
+        let writes = CIQueueController.IO.simulated(github)
+        return .init(
+            addLabel: { await writes.addLabel($0, $1, CIGateConvention.fullSuiteLabel) },
+            removeLabel: { await writes.removeLabel($0, $1, CIGateConvention.fullSuiteLabel) },
+            updateBranch: writes.updateBranch,
+            merge: { _, n, head in
+                do {
+                    try github.mergeNow(n, matchHead: head)
+                    return nil
+                } catch { return CIQueueIOError(error.localizedDescription) }
+            })
+    }
+}

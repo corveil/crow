@@ -12,7 +12,8 @@ func makeSnapshotHandlers(
     store: JSONStore,
     rebuildScorecard: (@MainActor @Sendable () async -> Void)?,
     devRoot: String,
-    ciQueue: CIQueueController? = nil
+    ciQueue: CIQueueController? = nil,
+    mergeTrain: MergeTrain? = nil
 ) -> [String: CommandRouter.Handler] {
     // The explicit annotation is load-bearing, not decoration: a large
     // dictionary of closures without a contextual type blows Swift's
@@ -37,7 +38,8 @@ func makeSnapshotHandlers(
             let snapshots = await MainActor.run {
                 snapshotLiveSessions(
                     from: appState, stored: store.data,
-                    ciFull: CIFullChipSource(appState: appState, config: config, queue: ciQueue))
+                    ciFull: CIFullChipSource(
+                        appState: appState, config: config, queue: ciQueue, train: mergeTrain))
             }
             return encodeLiveSessions(snapshots)
         },

@@ -25,6 +25,10 @@ struct Scenario {
     var name: String
     var settings = SimulatedGitHub.Settings()
     var queue = true
+    /// The merge train acts (crow#1978), and the parts it replaces are off:
+    /// the CI queue, the auto-merge watcher, auto-rebase, and the reviewer's
+    /// `ci:full`.
+    var train = false
     /// `reviewInProgressLabelEnabled`.
     var showsReviewing = false
     var prs: [SimulatedPR]
@@ -99,7 +103,7 @@ struct PipelineMetrics: Equatable {
 final class MergePipelineSimulation {
     let github: SimulatedGitHub
     private let scenario: Scenario
-    private var crows: [SimulatedCrow] = []
+    private(set) var crows: [SimulatedCrow] = []
     private var agenda: [(at: Date, order: Int, act: @MainActor () async -> Void)] = []
     private var scheduled = 0
     private let directory = FileManager.default.temporaryDirectory
@@ -114,7 +118,8 @@ final class MergePipelineSimulation {
         github.held = Set(scenario.prs.filter(\.held).map(\.number))
         for i in 0...(scenario.prs.map(\.crow).max() ?? 0) {
             let crow = try SimulatedCrow(
-                github: github, prs: scenario.prs.filter { $0.crow == i }, queueEnabled: scenario.queue,
+                github: github, prs: scenario.prs.filter { $0.crow == i }, queueEnabled: scenario.queue && !scenario.train,
+                trainEnabled: scenario.train,
                 offset: TimeInterval(i * 15), directory: directory.appendingPathComponent("crow-\(i)"))
             crow.onChecksFailing = { [weak self] in self?.fixLater($0) }
             crows.append(crow)
@@ -221,7 +226,7 @@ final class MergePipelineSimulation {
                 guard isOpen(number) else { return }
                 if github.prs[number]?.content == content {
                     github.approve(number)
-                    github.setLabel(number, CIGateConvention.fullSuiteLabel, on: true)
+                    if !scenario.train { github.setLabel(number, CIGateConvention.fullSuiteLabel, on: true) }
                 } else {
                     review(number, after: 0)
                 }
