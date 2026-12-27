@@ -47,6 +47,10 @@ public final class SessionSnoozeController {
     /// extra Manager's. Unset (tests), only the marks count.
     public var paneCommands: (@MainActor () -> [UUID: String]?)?
     private let now: @Sendable () -> Date
+    /// The needs Crow can't rule out yet for a session, and why
+    /// (`IssueTracker.unsettledNeeds(for:)`): its PR verdicts are in memory,
+    /// so after a restart it has to work each one out again.
+    public var unsettledNeeds: (@MainActor (Session) -> [SessionNeedKind: NeedUnsettled])?
     /// When ``start()`` ran: see ``SessionSnooze/needsSettle``.
     private var startedAt: Date?
     /// Each snoozed session's PR as the last check saw it: the PR rules wake
@@ -107,10 +111,14 @@ public final class SessionSnoozeController {
     ) {
         // Too soon after crowd started to know what is there: the first check
         // after ``SessionSnooze/needsSettle`` records it. So does the first
-        // that can read the session's pane, when this one couldn't.
+        // that can read the session's pane, when this one couldn't. A PR Crow
+        // hasn't read since it started may already be stuck. One it is still
+        // trying to rebase or merge isn't, and giving up on it is news.
+        let unread = (unsettledNeeds?(session) ?? [:]).filter { $0.value == .unread }
         let known = settling(at) || panes.failed(for: session) ? nil : SessionSnooze.newNeed(
             known: nil, needs: SessionNeeds.needs(
-                for: session, appState: appState, config: config?(), paneCommands: panes.commands, now: at)).known
+                for: session, appState: appState, config: config?(), paneCommands: panes.commands, now: at),
+            unsettled: Set(unread.keys)).known
         shellSeen.remove(session.id)
         write(session.id) { s in
             s.snoozedUntil = until
@@ -218,9 +226,9 @@ public final class SessionSnoozeController {
         PaneRead(commands: paneCommands?(), asked: paneCommands != nil)
     }
 
-    /// ``SessionSnooze/newNeed(known:needs:)`` for a snoozed session, except
-    /// that an exit only the pane shows waits for a second check, and a read
-    /// that failed neither forgets an exit that was known nor starts the
+    /// ``SessionSnooze/newNeed(known:needs:unsettled:)`` for a snoozed session,
+    /// except that an exit only the pane shows waits for a second check, and a
+    /// read that failed neither forgets an exit that was known nor starts the
     /// record.
     private func compareNeeds(
         _ session: Session, config: AppConfig?, panes: PaneRead, at: Date
@@ -240,13 +248,31 @@ public final class SessionSnoozeController {
         } else {
             shellSeen.remove(session.id)
         }
-        let compared = SessionSnooze.newNeed(known: known, needs: needs)
+        var unsettled = Set((unsettledNeeds?(session) ?? [:]).keys)
+        if known?.contains(.agentExited) == true, !agentSeen(session, panes: panes, at: at) {
+            unsettled.insert(.agentExited)
+        }
+        let compared = SessionSnooze.newNeed(known: known, needs: needs, unsettled: unsettled)
         return (compared.wake, compared.known)
     }
 
+    /// Whether the session's agent is up. One that exited hasn't come back
+    /// while it only reads as starting, or while its pane isn't there yet
+    /// after a reboot.
+    private func agentSeen(_ session: Session, panes: PaneRead, at: Date) -> Bool {
+        if session.agentRuntime != .sdk, let commands = panes.commands,
+           let pane = AgentStateReport.agentTerminal(for: session, appState: appState), commands[pane.id] == nil {
+            return false
+        }
+        switch SessionNeeds.agentState(for: session, appState: appState, paneCommands: panes.commands, now: at) {
+        case nil, .starting?, .exited?: return false
+        case .idle?, .working?, .waitingPermission?, .usageLimited?: return true
+        }
+    }
+
     /// Snooze every session that has been idle for a week, with no end time,
-    /// until something needs the operator or its agent works again. Returns
-    /// whether any was.
+    /// until something needs the operator or its agent works again. One whose
+    /// PR Crow may be about to give up on isn't idle. Returns whether any was.
     private func setAsideIdle(at: Date, config: AppConfig?, panes: PaneRead) -> Bool {
         let visitsSince = terminalVisitsSince(at)
         guard let config, config.sidebar.moveIdleToLater, !settling(at) else { return false }
@@ -257,6 +283,7 @@ public final class SessionSnoozeController {
             guard SessionNeeds.idleForAWeek(
                 session, needs: needs, appState: appState, terminalVisitsSince: visitsSince, now: at)
             else { continue }
+            if unsettledNeeds?(session).values.contains(.trying) == true { continue }
             begin(session, until: SessionSnooze.indefiniteUntil, wakeOn: SnoozePRWake.allCases, at: at, idle: true,
                   panes: panes)
             CrowLog.info("[Snooze] session \(session.id.uuidString) moved to Later: idle for a week")

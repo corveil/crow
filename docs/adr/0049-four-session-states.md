@@ -18,9 +18,9 @@ The sidebar has four headings: **Needs you**, **Working**, **Later** and **Done*
 
 - **Working is every open session that needs nothing**, idle ones included, with the running ones first. The header says Idle for one that is.
 - **Snooze is the one way to set a session aside.** `paused` is no longer stored: a paused session loads as active and snoozed with no end time. The word is still accepted by `set-status` and MCP, and means that.
-- **A session the operator snoozes with no end time is held** (`Session.isHeld`), as a paused one was: Crow doesn't continue its cut-short turn or drive its job run until the snooze ends. The operator chose this over a snooze that only hides, so that nothing paused starts working again after the upgrade. A timed snooze and the move after a week idle hold nothing.
+- **A session the operator snoozes with no end time is held** (`Session.isHeld`), as a paused one was: Crow doesn't continue its cut-short turn, drive its job run, or put its PR on the CI queue or the merge train until the snooze ends. The operator chose this over a snooze that only hides, so that nothing paused starts working again after the upgrade. A timed snooze and the move after a week idle hold nothing.
 - **A session idle for 7 days is snoozed by crowd**, with no end time. That snooze also ends when the agent works again. `sidebar.moveIdleToLater` turns it off.
-- **A snooze ends when a new need appears.** What was already there when it began is remembered (`snoozeKnownNeeds`), so a session snoozed with a blocked merge isn't woken by it.
+- **A snooze ends when a new need appears.** What was already there when it began is remembered (`snoozeKnownNeeds`), so a session snoozed with a blocked merge isn't woken by it. Crow's PR verdicts are in memory, so after a restart one that is missing may only not have been found yet. It is forgotten once Crow has looked and it isn't so (`IssueTracker.unsettledNeeds`), not after a fixed time.
 - **`status` stays**: `active`, `inReview`, `completed`, `archived`. It drives retention, tickets and automation, and In Review is about the PR. It is a line on the row now.
 
 The same 24 invented sessions before and after, [on a desktop](./assets/0049-sidebar-desktop.png) and [on a phone](./assets/0049-sidebar-phone.png).
@@ -34,7 +34,7 @@ The same 24 invented sessions before and after, [on a desktop](./assets/0049-sid
 - The Inbox lists terminal sessions and PR trouble too, which it can only describe and link to, not answer.
 - `crow list-sessions` reads each terminal agent's state and each PR's merge verdict for every row. All of it is already in memory.
 - An older Crow reading the store sees a snoozed session where it had a paused one. It doesn't lose it.
-- For the first 5 minutes after crowd starts, a snooze doesn't compare agents and PRs with what was there, because neither has been read yet. A merge that blocks in that window wakes its session after it.
+- For the first 5 minutes after crowd starts, a snooze doesn't compare agents and PRs with what was there, because neither has been read yet. A merge that blocks in that window wakes its session after it, unless nothing was recorded for the session yet, as with one that was paused: then what Crow is still finding out counts as already there.
 
 ## Alternatives considered
 

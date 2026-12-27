@@ -4286,7 +4286,7 @@ crowd checks every 30 s, browsers or not, and ends the snooze at its time, or ea
 
 Give one of --until (ISO 8601; with no zone it is local time), --for (90m, 3h, 1h30m, 2d, 1w) or --indefinitely. It is refused while the agent waits on an approval; with a question open it is allowed, and the question stays open. The primary Manager and a completed or archived session can't be snoozed.
 
-With --indefinitely Crow also starts no work in the session by itself: it doesn't continue a turn a runner's exit cut short, and a job run's remaining prompts wait until the snooze ends.
+With --indefinitely Crow also starts no work in the session by itself: it doesn't continue a turn a runner's exit cut short, a job run's remaining prompts wait until the snooze ends, and its PR isn't on the CI queue or the merge train.
 
 Crow snoozes a session by itself, with no end time, once it has been idle for 7 days (snoozed_for_idle: true). Such a snooze also ends when the agent works again. Turn it off with crow ui set --move-idle-to-later false.
 

@@ -43,7 +43,8 @@ function sessionNeeds(s) {
 function hasNeed(s, kind) { return sessionNeeds(s).some((n) => n.kind === kind); }
 
 // The heading `s` belongs under on its own. Its family can move it
-// (groupSessions). A review that failed is finished, and still needs you.
+// (groupSessions). A finished session can still need you: a review that failed,
+// or a release that others wait for.
 function sessionSection(s) {
   const needs = sessionNeeds(s).length > 0;
   if (isTerminal(s)) return needs ? NEEDS_TITLE : DONE_TITLE;

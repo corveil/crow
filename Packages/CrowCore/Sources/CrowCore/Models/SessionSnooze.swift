@@ -271,7 +271,8 @@ public enum SessionSnooze {
     /// How long after crowd starts a snooze compares nothing with
     /// ``Session/snoozeKnownNeeds``: until then PRs haven't been read and
     /// agents are still coming back, so a session can read as stopped, or as
-    /// having nothing blocked, when neither is so.
+    /// having nothing blocked, when neither is so. What takes longer than
+    /// this to find out is `unsettled` in ``newNeed(known:needs:unsettled:)``.
     public static let needsSettle: TimeInterval = 300
 
     /// The first of `needs` that wasn't there when the session was snoozed,
@@ -279,14 +280,20 @@ public enum SessionSnooze {
     /// gone is forgotten, so it wakes the session if it comes back. A
     /// session snoozed before Crow kept this (`known` nil) remembers what is
     /// there now, and wakes for nothing.
+    ///
+    /// `unsettled` are the kinds Crow can't rule out yet. One of them that
+    /// isn't in `needs` hasn't gone: Crow restarted and hasn't found it again.
+    /// It stays known, and counts as known when nothing was recorded.
     public static func newNeed(
-        known: [SessionNeedKind]?, needs: [SessionNeed]
+        known: [SessionNeedKind]?, needs: [SessionNeed], unsettled: Set<SessionNeedKind> = []
     ) -> (wake: SnoozeWakeReason?, known: [SessionNeedKind]) {
-        let now = SessionNeedKind.allCases.filter { kind in
-            kind.baselineWake != nil && needs.contains { $0.kind == kind }
+        func kept(_ isKept: (SessionNeedKind) -> Bool) -> [SessionNeedKind] {
+            SessionNeedKind.allCases.filter { $0.baselineWake != nil && isKept($0) }
         }
-        guard let known else { return (nil, now) }
-        return (now.first { !known.contains($0) }?.baselineWake, now)
+        let now = Set(needs.map(\.kind))
+        guard let known else { return (nil, kept { now.contains($0) || unsettled.contains($0) }) }
+        return (kept { now.contains($0) && !known.contains($0) }.first?.baselineWake,
+                kept { now.contains($0) || (known.contains($0) && unsettled.contains($0)) })
     }
 
     // MARK: - A week idle

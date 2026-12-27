@@ -771,6 +771,7 @@ public enum CrowDaemon {
                 snooze.config = { ConfigStore.loadConfig(devRoot: options.devRoot) }
                 snooze.paneCommands = { TerminalRouter.paneCurrentCommands() }
                 snooze.onChange = { Task { await eventHub.broadcast() } }
+                snooze.unsettledNeeds = { [weak tracker] in tracker?.unsettledNeeds(for: $0) ?? [:] }
                 snooze.start()
             }
         }

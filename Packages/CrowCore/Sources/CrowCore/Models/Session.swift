@@ -368,9 +368,10 @@ public struct Session: Identifiable, Codable, Sendable {
 
     /// Whether the operator set the session aside with no end time, which
     /// `paused` used to say (crow#1987). Crow then starts no work in it by
-    /// itself: it doesn't continue a turn a runner's exit cut short, and
-    /// doesn't drive its job run. A snooze until a time, and the one Crow
-    /// makes after a week idle, only move the session to Later.
+    /// itself: it doesn't continue a turn a runner's exit cut short, doesn't
+    /// drive its job run, and leaves its PR off the CI queue and the merge
+    /// train. A snooze until a time, and the one Crow makes after a week idle,
+    /// only move the session to Later.
     public var isHeld: Bool {
         guard let snoozedUntil, !snoozedForIdle, SessionSnooze.isOpen(self) else { return false }
         return SessionSnooze.isIndefinite(snoozedUntil)

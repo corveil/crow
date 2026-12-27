@@ -35,6 +35,10 @@ public final class PRLinkReconciler {
     /// Internal (not private) so `@testable` tests can seed it.
     var canonicalRepoSlugCache: [String: String] = [:]
 
+    /// Whether a poll has looked for second PRs since crowd started: until
+    /// then `appState.prOffers` is empty because nobody looked (crow#1987).
+    var secondPRsRead = false
+
     /// Reads and keeps each clone's `origin`. Internal so `@testable` tests
     /// can put a fake git behind it.
     var originCache = RepoOriginCache()

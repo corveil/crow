@@ -87,6 +87,18 @@ final class PRStatusController {
             .max { ($0.reviewedAt, $0.prompts) < ($1.reviewedAt, $1.prompts) }
     }
 
+    /// Whether `status`'s change request has had every prompt it gets, so Crow
+    /// stops once the gates before that one pass: a first poll, a busy agent or
+    /// a cooldown hides the stop without ending it (crow#1987).
+    func stopsPrompting(_ status: PRStatus, prURL: String) -> Bool {
+        guard owner.respondToChangesRequestedProvider(),
+              PRStatus.changesRequestedState(status: status) == .needsRefine,
+              let reviewedAt = status.lastChangesRequestedAt,
+              let record = changesRequestedPrompts(prURL: prURL), record.covers(reviewAt: reviewedAt)
+        else { return false }
+        return record.prompts >= ChangesRequestedPrompts.limit
+    }
+
     private func prLinks(url: String) -> [SessionLink] {
         appState.links.values.joined().filter { $0.linkType == .pr && $0.url == url }
     }

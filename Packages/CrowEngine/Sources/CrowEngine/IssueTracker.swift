@@ -323,6 +323,10 @@ public final class IssueTracker {
     /// still run from this pass.
     lazy var prStatus = PRStatusController(owner: self)
 
+    /// PRs whose Ask me question was settled either way since crowd started,
+    /// by URL: a poll can come without the reviews that decide it (crow#1987).
+    var mergeAsksDecided: Set<String> = []
+
     public init(appState: AppState, providerManager: ProviderManager, store: JSONStore) {
         self.appState = appState
         self.providerManager = providerManager
