@@ -919,6 +919,9 @@ struct ChildNoticeTests {
         #expect(AgentInputOrigin.childNotice.startsStoppedRunner)
         #expect(AgentInputOrigin.childNotice.attentionSource == .automation)
         #expect(AgentInputOrigin.childNotice.rawValue == "child_notice")
+        // The AWS sign-in message (crow#2014) goes the same way: the session asked for it.
+        #expect(AgentInputOrigin.awsSignIn.startsStoppedRunner && !AgentInputOrigin.awsSignIn.endsStop)
+        #expect(AgentInputOrigin.awsSignIn.attentionSource == .automation)
     }
 
     @Test("Committed batches from the event store become news")

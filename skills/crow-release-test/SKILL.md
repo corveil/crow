@@ -185,6 +185,14 @@ These came from the operator or from mistakes in the reference run. Keep them ev
 - **Don't touch objects the operator owns** unless they name the exact one. Match its id and name first.
 - **Never print secrets:** API keys, test keys, run tokens, webhook URLs, the gateway key (never run `env`). Keys never go on argv. Inspect config files by shape only.
 - **Saved sign-ins are live sessions.** `D/state/auth/*.json` is written only by `R sign-in` (mode 600, the app's own cookies only). Never `cat` it, paste it into a brief, a subagent prompt or a `D/auto/` file, or copy it anywhere else: subagents get the run folder and load it through `pw_harness.cjs`. The operator signs in; the agent never types credentials. Phase 6 deletes it.
+- **Wait for an AWS sign-in through Crow; never ask the operator to say they signed in.** Just before work that needs an AWS profile, ask Crow. When `signed_in` isn't true, say what waits (`crow` needs `dangerouslyDisableSandbox: true`):
+
+  ```bash
+  crow aws check --profile {p}
+  crow aws wait --session "$CROW_SESSION_ID" --profile {p} --step "take the ops baselines"
+  ```
+
+  With `waiting: false` it is signed in after all: go on. With `waiting: true` the operator sees it in Crow's Inbox, with buttons to sign in on their Mac or from a phone. Do what needs no AWS, then end the turn. Crow sends this session one message naming the steps once the profile reaches the expected account. Repeat `--step` for each step; withdraw with `crow aws cancel-wait`. `state: not_added` means that Crow doesn't know the profile yet: tell the operator once to add it, with its account number, in Settings → Integrations → AWS, and leave the wait in place. `other_account` is a sign-in to the wrong account: run nothing against it. If this Crow has no `crow aws`, give the operator the profile's sign-in step instead.
 - **Read code at the tag (cases) or `origin/main` (findings) with `git show` and `git grep`.** Never check out or edit the clone.
 - **Never type credentials** in a browser, and never probe privilege escalation as another user. The operator does those. Moving the profile's **standing test member** onto a `TEST` role over the API is an admin write on a test identity (tier 4), not acting as another user; reading pages in that member's window is allowed.
 - **Never overwrite a status the operator set**, and never set `pass` or `fail` until every expected result is covered.
@@ -203,7 +211,7 @@ Missing environments were found on day 2 last time. Find them in the first ten m
    - the profile's local stack prerequisites (Docker, a compiler, a recent Node), if it has one. A staging host is probed only if the profile still lists one; a profile without one routes `staging` to the local stack;
    - Node (Playwright needs a recent one; check `ls ~/.nvm/versions/node`) and Playwright where the profile says it lives. Signed-in UI checks (tier 6) run on it, so a missing Playwright is found now, not at tier 6;
    - whether this session has `mcp__claude-in-chrome__*` tools, and `crow gateway get --workspace {ws}` for the workspace a Chrome Manager would use (a gateway workspace gets no Chrome tools). Only `needs: chrome` cases and fallbacks need one.
-   - ops access, by probing rather than asking: the profile's ops checks (for example `aws sts get-caller-identity --profile {p}`). Start any expired device sign-in now, so it is approved during kickoff, not at the end. Copy the profile's ops runner and sign-in step into `release.json` as `ops.runner` and `ops.signin` (its release config seed has them).
+   - ops access, by probing rather than asking: the profile's ops checks (for an AWS profile, `crow aws check --profile {p}`). When it isn't signed in, wait on it now (**Standing rules**, the AWS sign-in rule), naming the ops steps, so it is approved during kickoff, not at the end. Copy the profile's ops runner and sign-in step into `release.json` as `ops.runner` and `ops.signin` (its release config seed has them).
 5. **Chrome and identity preflight**: logged-in UI runs on **saved sign-ins**: a headed Chromium on this machine, one per identity, that the operator signs in to. Skip this only if the release has no logged-in UI and no permission changes at all.
    - Copy the profile's `sign_in` block (sign-in URL, identity URL, the fields that hold email, role and org) into `release.json`.
    - **Get both emails before the first sign-in.** `R sign-in` refuses without an expected email. Take them from `identities` in `release.json` (a resumed or carry-over pass), or from the profile when it names the accounts. Otherwise ask now, in **one** AskUserQuestion with two questions: "Which account is the admin?" and "Which account is the standing test member?" Offer the accounts you know as options (the profile's named member, the email on the operator's CLI profile); the operator types another under "Other". Record each answer in `identities.{admin,member}.email` before you run `R sign-in`.
@@ -285,7 +293,7 @@ R scope --repo {owner/repo} --path {clone} --dir D [--tag vX] [--prev vY] [--cus
    R ops-baseline --dir D
    ```
 
-   It writes `D/ops/baseline.json` and prints each count. `zero_drops` (a `drops` check whose query matched nothing before the deploy) is a routing error that `check-cases` reports too: a "0 after" result could not tell "fixed" from "the query never matched". Fix the query against the tag's log text and run it again; it re-runs only the queries that changed. `access` means the sign-in expired: give the operator its `next` step, then run it again. Never skip this step because the deploy already happened: the baseline window is in the past, and logs keep it.
+   It writes `D/ops/baseline.json` and prints each count. `zero_drops` (a `drops` check whose query matched nothing before the deploy) is a routing error that `check-cases` reports too: a "0 after" result could not tell "fixed" from "the query never matched". Fix the query against the tag's log text and run it again; it re-runs only the queries that changed. `access` means the sign-in expired: wait for it (**Standing rules**; for anything but AWS, give the operator its `next` step), then run it again. Never skip this step because the deploy already happened: the baseline window is in the past, and logs keep it.
 
 The routing vocabulary, one `checks` entry per expected result:
 
@@ -414,7 +422,7 @@ if (!s.ok) { /* s.waiting: record every case of this identity open with it */ }
    R ops-run --dir D
    ```
 
-   It records each run in `D/ops/runs.json` and writes the day's source, `D/auto/ops-{date}.json`, with the prefix `Runs ({date}, ops):`. Each case gets its verdict, the expected results it covered, both counts in the evidence, and what it still waits for. A sign-in that expired mid-run is recorded as `waiting_on: access` with the profile's sign-in step, never as a fail. `needs_baseline` lists checks with no current baseline: run `R ops-baseline`, then `ops-run` again. Re-check a `fail` once (`R ops-run --dir D --rerun`) before you merge it.
+   It records each run in `D/ops/runs.json` and writes the day's source, `D/auto/ops-{date}.json`, with the prefix `Runs ({date}, ops):`. Each case gets its verdict, the expected results it covered, both counts in the evidence, and what it still waits for. A sign-in that expired mid-run is recorded as `waiting_on: access` with the profile's sign-in step, never as a fail: wait for it (**Standing rules**) with the step "run the ops checks again". `needs_baseline` lists checks with no current baseline: run `R ops-baseline`, then `ops-run` again. Re-check a `fail` once (`R ops-run --dir D --rerun`) before you merge it.
 2. Merge, write, tally and update the mirror as after any tier.
 3. **Register the re-check job** if `R ops-run` printed anything under `later` (any `when` after today, ops or not):
 
@@ -493,7 +501,7 @@ For "what do you need from me?" (or "what's open?"), answer from `R tally`'s `wa
 `/crow-release-test {slug} ops` is what the daily job runs, in a fresh Manager. It does only this, then stops:
 
 1. Read `D/release.json` and `D/approvals.md`, and dump `results` (`ArtifactData list`, `out_dir` = `D/dbdump`). Write nothing outside what the ops line and the earlier approvals cover.
-2. `R ops-run --dir D` (sandbox off). If it prints `access`, the cloud sign-in has expired: the cases are already recorded as waiting on `access`, so carry on, and tell the operator the `next` step.
+2. `R ops-run --dir D` (sandbox off). If it prints `access`, the cloud sign-in has expired: the cases are already recorded as waiting on `access`, so wait for it (**Standing rules**) with the step "run `R ops-run` again", and carry on. For anything but AWS, tell the operator the `next` step.
 3. **Other due checks.** `due_other` lists checks whose `when` has come that aren't ops queries (a weekly page read over the API, say), until a source dated on or after that day covers them: each runs once. Run those within their tier's approvals (`public`, `api` and `cli` reads with no new OK), and write them to `D/auto/timed-{date}.json` with the prefix `Runs ({date}, timed):`. One that needs a person or a browser stays open with `waiting_on` set to `operator` or `agent` and its `next`.
 4. `R merge --dir D`, write the batches, dump again, `R tally --dir D`, then the mirror (`R mirror` and the profile's update recipe).
 5. Link anything new, such as a page made for a new fail, to this Manager and to the lead's session (`release.json` `ops.job.lead_session`): `crow add-link --session {id} --secondary --label … --url …`. A new fail also goes into `D/findings.md` as a held finding.
@@ -568,7 +576,7 @@ The lead's resume (`/crow-release-test {slug}`) reads the same files: a pass who
 | A write was denied by the permission classifier | If `D/approvals.md` covers it, retry once with that line quoted in your message. If not, ask the operator for an explicit OK that names the action and the cleanup, append it to `D/approvals.md`, then retry once. |
 | `gaps` → `no db dump` | Dump the earlier page's results to `P/dbdump` first (Carry-over passes, step 1). |
 | `ops-baseline` → `zero_drops` | The query matched nothing before the deploy: check its text and log groups against the tag, fix the case, and run `ops-baseline` again. |
-| `ops-baseline` or `ops-run` → `access` | The cloud sign-in expired. Give the operator the `next` step (outside the sandbox), then run it again. The cases wait on `access` meanwhile. |
+| `ops-baseline` or `ops-run` → `access` | The cloud sign-in expired. Wait for an AWS one through Crow (**Standing rules**); for another, give the operator the `next` step. Then run it again. The cases wait on `access` meanwhile. |
 | `ops-run` → `needs_baseline` | No baseline for that query (new, or changed since): `R ops-baseline --dir D`, then `ops-run` again. |
 | `ops-baseline` / `due` → `needs deploy_at` | Record when prod started serving the tag in `release.json` (Phase 0 step 3). |
 | The re-check job never fired, or fired once and stopped | `crow job list`: its `runs` say why (a busy Manager, a failed launch). `ops-job` again re-registers a deleted job; `R due --dir D` says what is still to run. |

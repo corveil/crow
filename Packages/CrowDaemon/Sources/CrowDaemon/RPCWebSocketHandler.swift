@@ -168,7 +168,9 @@ enum RPCWebSocketHandler {
                             let lane = RPCLanePolicy.lane(for: request)
                             let (routed, held) = RPCReplyDigest.take(from: request)
                             let accepted = await dispatcher.dispatch(lane: lane) {
-                                let response = await commandRouter.handle(request: routed)
+                                let response = await RPCCaller.$isWebUI.withValue(true) {
+                                    await commandRouter.handle(request: routed)
+                                }
                                 if let held, let text = RPCReplyDigest.frame(
                                     for: response, method: routed.method, held: held) {
                                     outCont.yield(RPCOutboundFrame(text: text))
@@ -498,6 +500,15 @@ enum RPCWebSocketHandler {
             // remote peer doesn't get to start that. `machine-get`'s fleet
             // status stays un-gated, like the heartbeat's.
             return "previewing the live-state push is local-only"
+        case "aws-profile-set", "aws-profile-remove":
+            // Which AWS profiles Crow asks about, and the account each should
+            // reach (crow#2014). Set once, on the machine whose profiles they
+            // are; a remote peer doesn't point it at another.
+            return "adding or removing an AWS profile is local-only"
+        case AWSSignInRPC.loginStartMethod:
+            // Gated on the mode: `browser` opens a window on the daemon host,
+            // like `open-terminal`. `device` stays open, so a phone can sign in.
+            return AWSSignInRPC.remoteDenial(request)
         case "notifications-add-sound":
             // Copies a file from a path on the daemon host into the sound library
             // (CROW-1147). A remote `/rpc` peer must not read arbitrary host

@@ -15,6 +15,8 @@ import Glibc
 /// - stdin, stdout and stderr are pipes. Stdout is read off-thread; stderr is
 ///   drained and dropped, so a chatty child can never block on a full pipe and
 ///   nothing it says reaches crowd's log.
+///   `mergeStderr` sends stderr into the stdout pipe instead, for a caller
+///   that reads it (the AWS CLI's, crow#2014).
 /// - SIGPIPE is reset to its default in the child (crowd ignores it).
 ///
 /// Nothing here logs: arguments, environment and output may hold a sign-in
@@ -41,7 +43,8 @@ final class ClaudeChildProcess: @unchecked Sendable {
     }
 
     static func start(
-        executable: String, arguments: [String], environment: [String: String], cwd: String
+        executable: String, arguments: [String], environment: [String: String], cwd: String,
+        mergeStderr: Bool = false
     ) throws -> ClaudeChildProcess {
         var inPipe: [Int32] = [-1, -1], outPipe: [Int32] = [-1, -1], errPipe: [Int32] = [-1, -1]
         guard pipe(&inPipe) == 0 else { throw SpawnError(description: "pipe failed") }
@@ -68,7 +71,7 @@ final class ClaudeChildProcess: @unchecked Sendable {
         defer { posix_spawn_file_actions_destroy(&actions) }
         posix_spawn_file_actions_adddup2(&actions, inPipe[0], STDIN_FILENO)
         posix_spawn_file_actions_adddup2(&actions, outPipe[1], STDOUT_FILENO)
-        posix_spawn_file_actions_adddup2(&actions, errPipe[1], STDERR_FILENO)
+        posix_spawn_file_actions_adddup2(&actions, mergeStderr ? outPipe[1] : errPipe[1], STDERR_FILENO)
         _ = cwd.withCString { posix_spawn_file_actions_addchdir_np(&actions, $0) }
 
         posix_spawnattr_init(&attrs)
@@ -261,16 +264,17 @@ struct ClaudeCommandResult: Sendable, Equatable {
 
 enum ClaudeCommand {
     /// Run a command to completion: stdout kept up to `cap` bytes (the rest is
-    /// read and dropped), stderr drained, the whole process group stopped at
+    /// read and dropped), stderr drained (or in `stdout` with `mergeStderr`), the whole process group stopped at
     /// `timeout`.
     static func run(
         executable: String, arguments: [String], environment: [String: String], cwd: String,
-        timeout: Duration = ClaudeAuth.commandTimeout, cap: Int = ClaudeAuth.outputCap
+        timeout: Duration = ClaudeAuth.commandTimeout, cap: Int = ClaudeAuth.outputCap, mergeStderr: Bool = false
     ) async -> ClaudeCommandResult {
         let child: ClaudeChildProcess
         do {
             child = try ClaudeChildProcess.start(
-                executable: executable, arguments: arguments, environment: environment, cwd: cwd)
+                executable: executable, arguments: arguments, environment: environment, cwd: cwd,
+                mergeStderr: mergeStderr)
         } catch {
             return ClaudeCommandResult(exitCode: nil, stdout: "")
         }

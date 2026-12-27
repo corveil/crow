@@ -40,7 +40,12 @@ const { WEB, loadClientSource } = require('./load-client');
 //     no SDK session, the error drawn as text, Open job and Open session, and
 //     the card gone once crowd stops listing it;
 //   - merge alerts (crow#1982): one card per repo, not per number, kept in
-//     place while it stands, and gone once crowd stops listing it.
+//     place while it stands, and gone once crowd stops listing it;
+//   - AWS sign-ins (crow#2014): one card per `aws_waits` entry, naming who
+//     waits with which steps, Sign in on this Mac only in a local browser, the
+//     link and code only on the page that started the sign-in, Cancel, why the
+//     last one failed, the account found, and no sign-in for a profile that
+//     isn't added.
 const epilogue = `
 ;globalThis.__t = {
   get sessions() { return sessions; }, set sessions(v) { sessions = v; },
@@ -68,6 +73,7 @@ const epilogue = `
   },
   setRpc(fn) { rpc = fn; },
   setAlert(fn) { alertModal = fn; },
+  uiConfig,
   setOpenSettings(fn) { window.openSettings = fn; },
 };
 `;
@@ -185,7 +191,7 @@ function load() {
     T.calls.push({ method, params });
     if (method === 'list-sessions') {
       return { sessions: T.server.sessions, flags: T.server.flags || {}, failing_jobs: T.server.failing_jobs,
-        merge_alerts: T.server.merge_alerts };
+        merge_alerts: T.server.merge_alerts, aws_waits: T.server.aws_waits };
     }
     // Open Scorecard goes there; what it draws is scorecard.test.js's.
     if (method === 'get-scorecard' || method === 'get-merge-numbers') throw new Error('not here');
@@ -1196,6 +1202,124 @@ async function run() {
     T.server.merge_alerts = undefined;
     await T.land([PRIMARY]);
     eq('…and so does the last one', T.inboxCount(), 0);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nAWS sign-ins: list-sessions aws_waits (crow#2014)');
+  {
+    const T = load();
+    T.sessionsLoaded = true;
+    const LINK = 'https://device.sso.us-east-1.amazonaws.com/?user_code=WXYZ-TEST';
+    const work = { id: 'W', name: 'release-run', status: 'active', kind: 'work', agent_runtime: 'terminal' };
+    const since = [ago(9), ago(4)];
+    const aws = (over) => Object.assign({
+      profile: 'demo', state: 'signed_out', signed_in: false, expected_account: '111122223333', found_account: null,
+      message: 'AWS profile demo is signed out.', since: since[0], signing_in: null, sign_in_error: null,
+      sessions: [{ session_id: 'W', session_name: 'release-run', steps: ['read the logs', '<img src=x>'], since: since[0] },
+        { session_id: 'gone', session_name: 'other-run', steps: ['roll out'], since: since[1] }],
+    }, over || {});
+    const card = () => T.$('#board .inbox-card-aws');
+    const text = (sel) => (card().querySelector(sel) || {}).textContent;
+    const buttons = () => [...card().querySelectorAll('.agent-request-actions button')].map((b) => b.textContent);
+    const land = async (...waits) => { T.server.aws_waits = waits; await T.land([PRIMARY, work]); };
+
+    await land(aws());
+    T.renderSidebar();
+    eq('one card per profile, with no SDK session', T.pillBadge().textContent, '1');
+    check('…not called a question', /1 item waits in the Inbox/.test(T.pillBadge().title));
+    T.selectBoard('inbox');
+    await settle();
+    eq('where the profile stands', text('.inbox-aws-state'), 'AWS profile demo is signed out.');
+    eq('who waits, with which steps, as text', [...card().querySelectorAll('.inbox-aws-wait')].map((w) => w.textContent),
+      ['release-run waits to:read the logs<img src=x>', 'other-run waits to:roll out']);
+    eq('a remote browser offers only the phone', buttons(), ['Sign in from my phone']);
+    T.click(T.button(card(), 'release-run'));
+    eq('the session opens from its name', T.opened, ['W']);
+
+    T.uiConfig.isLocal = true;
+    T.renderBoard();
+    eq('a local browser offers both', buttons(), ['Sign in on this Mac', 'Sign in from my phone']);
+
+    // From a phone: the link and the code, once crowd has them.
+    let answer = null;
+    T.server['aws-login-start'] = () => new Promise((resolve) => { answer = resolve; });
+    T.click(T.button(card(), 'Sign in from my phone'));
+    await settle();
+    eq('it asks for the device flow', T.called('aws-login-start').pop().params, { profile: 'demo', mode: 'device' });
+    eq('nothing else can start meanwhile', buttons(), ['Cancel sign-in']);
+    check('…nor be cancelled before it has an id', T.button(card(), 'Cancel sign-in').disabled);
+    answer({ flow_id: 'f1', url: LINK, code: 'WXYZ-TEST' });
+    await settle();
+    eq('the link', card().querySelector('.inbox-aws-link').href, LINK);
+    check('…opens elsewhere, without a referrer', card().querySelector('.inbox-aws-link').rel === 'noopener noreferrer'
+      && card().querySelector('.inbox-aws-link').target === '_blank');
+    eq('the code', text('.inbox-aws-code'), 'WXYZ-TEST');
+    await land(aws());
+    check('a list-sessions read before the sign-in started doesn\'t drop it', !!card().querySelector('.inbox-aws-code'));
+    const running = { signing_in: { flow_id: 'f1', mode: 'device' } };
+    await land(aws(running));
+    const drawn = card();
+    await land(aws(running));
+    check('the next poll keeps the card', card() === drawn);
+
+    // Cancelled here.
+    T.click(T.button(card(), 'Cancel sign-in'));
+    await settle();
+    eq('Cancel names the sign-in', T.called('aws-login-cancel').pop().params, { flow_id: 'f1' });
+    await land(aws({ sign_in_error: 'The sign-in was cancelled. Start it again when you\'re ready.' }));
+    check('the link is gone', !card().querySelector('.inbox-aws-flow'));
+    eq('…and the card says why', text('.agent-request-error'), 'The sign-in was cancelled. Start it again when you\'re ready.');
+
+    // A sign-in another page started.
+    await land(aws({ signing_in: { flow_id: 'f2', mode: 'browser' } }));
+    check('no link here for it', !card().querySelector('.inbox-aws-link') && /is running/.test(text('.inbox-aws-flow')));
+    eq('it can be cancelled or replaced', buttons(), ['Cancel sign-in', 'Sign in on this Mac', 'Sign in from my phone']);
+    T.click(T.button(card(), 'Cancel sign-in'));
+    await settle();
+    eq('Cancel names that one', T.called('aws-login-cancel').pop().params, { flow_id: 'f2' });
+
+    // On this Mac: no code. It ends: this page's panel goes.
+    await land(aws());
+    T.server['aws-login-start'] = () => ({ flow_id: 'f3', url: 'https://oidc.us-east-1.amazonaws.com/authorize?x=1', code: null });
+    T.click(T.button(card(), 'Sign in on this Mac'));
+    await settle();
+    eq('it asks for the browser', T.called('aws-login-start').pop().params, { profile: 'demo', mode: 'browser' });
+    check('no code to show', !card().querySelector('.inbox-aws-code') && !!card().querySelector('.inbox-aws-link'));
+    await land(aws({ signing_in: { flow_id: 'f3', mode: 'browser' } }));
+    await land(aws({ state: 'other_account', found_account: '444455556666',
+      message: 'AWS profile demo is signed in to account 444455556666, not the expected 111122223333.' }));
+    check('it ended', !card().querySelector('.inbox-aws-flow'));
+    check('the account that was found', text('.inbox-aws-state').includes('444455556666'));
+    eq('the number can be corrected', buttons(), ['Open Settings', 'Sign in on this Mac', 'Sign in from my phone']);
+
+    // Links that aren't AWS's, and a start that failed.
+    for (const url of ['https://amazonaws.com.evil.test/', 'http://device.sso.us-east-1.amazonaws.com/', 'javascript:alert(1)',
+      'https://user:pw@device.sso.us-east-1.amazonaws.com/', null]) {
+      T.server['aws-login-start'] = () => ({ flow_id: 'bad', url, code: null });
+      T.click(T.button(card(), 'Sign in from my phone'));
+      await settle();
+      check('refused: ' + url, !card().querySelector('.inbox-aws-link') && /did not return/.test(text('.agent-request-error')));
+      eq('…and its sign-in stopped', T.called('aws-login-cancel').pop().params, { flow_id: 'bad' });
+    }
+    T.server['aws-login-start'] = () => { throw new Error('AWS profile demo has no SSO sign-in set up.'); };
+    T.click(T.button(card(), 'Sign in from my phone'));
+    await settle();
+    eq('a failed start says why', text('.agent-request-error'), 'AWS profile demo has no SSO sign-in set up.');
+
+    // A profile the operator hasn't added.
+    let opened = null;
+    T.setOpenSettings((tab) => { opened = tab; });
+    await land(aws({ profile: 'new-one', state: 'not_added', message: 'AWS profile new-one isn\'t added to Crow yet.' }));
+    eq('no sign-in before it is added', buttons(), ['Open Settings']);
+    T.click(T.button(card(), 'Open Settings'));
+    eq('Open Settings goes to Integrations', opened, 'integrations');
+
+    await land();
+    T.renderSidebar();
+    eq('signed in, or withdrawn: the card is gone', [T.inboxCount(), T.$$('#board .inbox-card-aws').length], [0, 0]);
+    T.server.aws_waits = undefined;
+    await T.land([PRIMARY, work]);
+    eq('a crowd without it lists none', T.inboxCount(), 0);
   }
 
   // -------------------------------------------------------------------------

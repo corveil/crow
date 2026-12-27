@@ -706,6 +706,23 @@ public enum CrowDaemon {
         }
         Task.detached { await ChildNoticeController.follow(runtimeEventStore, controller: childNotices) }
 
+        // Noticing an AWS sign-in (crow#2014): asks the AWS CLI about the
+        // profiles the operator added while a session waits on one, and sends
+        // that session one message once it is signed in, under the same holds
+        // as a child notice. It never reads a credential.
+        let awsSignIn = await MainActor.run { () -> AWSSignInService in
+            let service = AWSSignInService(
+                appState: appState,
+                router: AgentInputRouter(
+                    appState: appState, runtime: agentRuntimeSupervisor, requests: agentRequests,
+                    attention: sessionService?.attention),
+                readiness: { childNotices.readiness(parentID: $0) },
+                host: .live(),
+                changed: { await eventHub.broadcast() })
+            service.start()
+            return service
+        }
+
         // Write-actions that mutate session state run locally on the daemon's
         // own SessionService / store — the sole authority (ADR 0007).
 
@@ -1036,6 +1053,7 @@ public enum CrowDaemon {
             tuiRecorder: tuiRecorder,
             agentRuntimeStatus: agentRuntimeStatus,
             claudeAuth: claudeAuth,
+            awsSignIn: awsSignIn,
             agentRuntime: agentRuntimeSupervisor,
             agentEventStore: agentEventStore.store,
             reviewSerializer: reviewSerializer,
@@ -1232,6 +1250,7 @@ public enum CrowDaemon {
         await agentEventStore.stop()
         // A sign-in still running stops with crowd (its whole process group).
         await claudeAuth.shutdown()
+        await awsSignIn.shutdown()
         #if canImport(Network)
         // Close the OTLP listener and the SQLite handle before we exit or re-exec —
         // the re-exec'd image binds the same port and opens the same db file (#772).

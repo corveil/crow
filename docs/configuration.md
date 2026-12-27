@@ -10,6 +10,7 @@ All persistent state lives under `~/Library/Application Support/crow/` (see `Pac
 | --------------------------------------------------------------------- | ------------------------------------------------------------- |
 | `~/Library/Application Support/crow/devroot`                          | Pointer file containing the development root path            |
 | `~/Library/Application Support/crow/machine.json`                     | This install's machine id, hardware hash and label, mode 0600 ([machine identity](#machine-identity)) |
+| `~/Library/Application Support/crow/aws-sign-in.json`                 | The AWS profiles you added, each with its account number, and the sessions waiting for a sign-in, mode 0600. No credentials ([AWS sign-ins](automation.md#aws-sign-ins)) |
 | `~/Library/Application Support/crow/bin/corveil/<version>/corveil` | Managed `corveil` CLI downloads (CROW-1210; only when auto-update is on) |
 | `~/.local/share/crow/crow.sock`                                       | Unix socket for CLI ↔ server IPC (owned by `crowd` by default) |
 | `{devRoot}/.claude/config.json`                                       | Workspace configuration (see below)                          |

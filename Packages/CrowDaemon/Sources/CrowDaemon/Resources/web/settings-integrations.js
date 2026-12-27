@@ -341,6 +341,7 @@
   function renderIntegrations(body) {
     renderClaudeCard(body);
     renderCodexCard(body);
+    renderAwsCard(body);
     body.appendChild(S.group('Corveil'));
     body.appendChild(el('div', 'st-help',
       'Connect Crow to your Corveil account to provision AI-gateway keys and ship '
@@ -348,6 +349,137 @@
     renderCorveilCard(body);
     renderMachineCard(body);
     renderMachineWeights(body);
+  }
+
+  // ---- AWS (crow#2014) ------------------------------------------------------
+  //
+  // The AWS profiles Crow may ask about, each with the account number it should
+  // reach. Until one is added Crow runs no AWS command for it. Read from
+  // `get-aws-sign-in`; adding and removing go through `aws-profile-set` and
+  // `aws-profile-remove`, which only this web UI in a local browser may call
+  // (an agent's `crow` can't). Not part of the Save flow: they live in
+  // aws-sign-in.json, not config.json.
+  let awsState = null;   // the last answer, so a re-render paints at once
+  let awsNote = '';      // the line under the form (added / failed)
+  let awsDraft = { name: '', account: '' };
+
+  function awsErrText(e) { return (e && e.message) || String(e || 'error'); }
+
+  function renderAwsCard(body) {
+    awsNote = '';
+    body.appendChild(S.group('AWS'));
+    body.appendChild(el('div', 'st-help',
+      'A session whose steps need AWS can wait for a sign-in: it shows in the Inbox, and Crow tells the session '
+      + 'once you have signed in. Add each profile once, with the account number it should reach. Crow then asks '
+      + 'the AWS CLI whether it is signed in, only while a session waits or asks. It reads no file in ~/.aws and '
+      + 'keeps no credential.'));
+    const card = el('div', 'st-aws');
+    body.appendChild(card);
+    if (awsState) paintAwsCard(card);
+    else card.appendChild(el('div', 'st-perm-status', 'Loading…'));
+    loadAws(card);
+  }
+
+  async function loadAws(card) {
+    let res;
+    try {
+      res = await rpc('get-aws-sign-in');
+    } catch (e) {
+      if (card.isConnected && !awsState) {
+        card.replaceChildren(el('div', 'st-perm-status', 'Could not read the AWS profiles: ' + awsErrText(e)));
+      }
+      return;
+    }
+    const before = JSON.stringify(awsState && awsState.profiles);
+    awsState = { profiles: (res && res.profiles) || [] };
+    if (!card.isConnected) return;
+    // The same profiles: leave the form alone, someone may be typing in it.
+    if (JSON.stringify(awsState.profiles) === before) return;
+    paintAwsCard(card);
+  }
+
+  function paintAwsCard(card) {
+    card.replaceChildren();
+    const profiles = awsState.profiles;
+    if (!profiles.length) card.appendChild(el('div', 'st-empty', 'No AWS profiles yet: Crow runs no AWS command.'));
+    for (const p of profiles) {
+      const row = el('div', 'st-row st-aws-profile');
+      const main = el('div', 'st-row-main');
+      main.appendChild(el('div', 'st-row-title', p.name));
+      main.appendChild(el('div', 'st-row-sub', 'Account ' + p.account));
+      row.appendChild(main);
+      if (S.isLocal) {
+        const remove = el('button', 'action-btn action-danger', 'Remove');
+        remove.type = 'button';
+        remove.setAttribute('aria-label', 'Remove AWS profile ' + p.name);
+        remove.onclick = () => removeAwsProfile(card, p);
+        row.appendChild(remove);
+      }
+      card.appendChild(row);
+    }
+    if (!S.isLocal) {
+      card.appendChild(S.readonlyNote(
+        'Add or remove AWS profiles from a local browser (on the machine running crowd).'));
+      return;
+    }
+    const field = (key, placeholder, mode) => {
+      const input = el('input', 'st-input st-aws-' + key);
+      input.type = 'text';
+      input.placeholder = placeholder;
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      if (mode) input.inputMode = mode;
+      input.value = awsDraft[key];
+      input.oninput = () => { awsDraft[key] = input.value; };
+      input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); addAwsProfile(card); } };
+      return input;
+    };
+    card.appendChild(S.field('Profile name', field('name', 'my-profile'),
+      'As in your AWS config. Using a name from the list changes its account number.'));
+    card.appendChild(S.field('Account number', field('account', '123456789012', 'numeric'),
+      'The 12-digit account a sign-in to this profile should reach. If it reaches another one, no session is told to go on.'));
+    const add = el('button', 'action-btn action-primary st-aws-add', 'Add profile');
+    add.type = 'button';
+    add.onclick = () => addAwsProfile(card);
+    card.appendChild(S.field(null, add));
+    const note = el('div', 'st-perm-status st-aws-note', awsNote);
+    note.setAttribute('role', 'status');
+    card.appendChild(note);
+  }
+
+  async function awsWrite(card, method, params, done) {
+    const buttons = card.querySelectorAll('button');
+    buttons.forEach((b) => { b.disabled = true; });
+    try {
+      const res = await rpc(method, params);
+      awsState = { profiles: (res && res.profiles) || [] };
+      awsNote = done();
+    } catch (e) {
+      awsNote = 'Failed: ' + awsErrText(e);
+    }
+    if (card.isConnected) paintAwsCard(card);
+  }
+
+  function addAwsProfile(card) {
+    const name = awsDraft.name.trim();
+    const account = awsDraft.account.trim();
+    if (!name || !account) {
+      awsNote = 'Enter the profile name and its account number.';
+      paintAwsCard(card);
+      return;
+    }
+    return awsWrite(card, 'aws-profile-set', { name, account }, () => {
+      awsDraft = { name: '', account: '' };
+      return 'Saved ' + name + '.';
+    });
+  }
+
+  async function removeAwsProfile(card, p) {
+    if (!await confirmModal(
+      'Remove the AWS profile ' + p.name + '? Crow stops asking about it, and a session that waits on it isn’t told '
+      + 'about a sign-in. Your AWS config stays as it is.',
+      { title: 'Remove AWS profile', okLabel: 'Remove', danger: true })) return;
+    await awsWrite(card, 'aws-profile-remove', { name: p.name }, () => 'Removed ' + p.name + '.');
   }
 
   // ---- This machine (crow#1821) -------------------------------------------

@@ -76,7 +76,7 @@ aws_call() { # aws_call <args…> → stdout; exits 3 on a sign-in problem, 1 on
     printf '%s' "$o"; return 0
   fi
   if grep -qiE 'expired|sso session|sso login|Unable to locate credentials|InvalidClientTokenId|UnrecognizedClientException|could not be refreshed|Error loading SSO Token' "$ERR"; then
-    out access "the $PROFILE sign-in has expired: run \`aws sso login --profile $PROFILE\` outside the sandbox, then run the check again" 3
+    out access "the $PROFILE sign-in has expired: wait for it with \`crow aws wait --profile $PROFILE\`, or run \`aws sso login --profile $PROFILE\` outside the sandbox, then run the check again" 3
   fi
   out error "aws logs $1 failed: $(tr '\n' ' ' < "$ERR" | head -c 300)" 1
 }

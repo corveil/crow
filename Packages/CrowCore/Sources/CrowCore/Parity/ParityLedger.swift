@@ -182,6 +182,8 @@ public enum ParityLedger {
         "notifications-add-sound",
         "skin-add",
         "page-register",
+        "aws-profile-set",
+        "aws-profile-remove",
     ]
 
     /// Why the Claude sign-in writes have no `crow` verb (crow#1616).
@@ -189,6 +191,22 @@ public enum ParityLedger {
         The CLI path is Claude Code's own `claude auth login` / `claude auth \
         logout`, which this runs unmodified for the Settings card (a phone has \
         no terminal to run them in).
+        """
+
+    /// Why an AWS profile can't be added or removed with a `crow` verb (crow#2014).
+    static let awsProfileNoCLI = """
+        Adding a profile is the operator's yes to Crow asking AWS about it, and \
+        its account number is what a sign-in is checked against. An agent \
+        drives the CLI, so a verb would let it give that yes itself. The web \
+        UI's Settings → Integrations → AWS is the only way in, and `crow aws \
+        status` reads the result.
+        """
+
+    /// Why the Inbox's AWS sign-in has no `crow` verb (crow#2014).
+    static let awsLoginNoCLI = """
+        The CLI path is the AWS CLI's own `aws sso login`, which this runs \
+        unmodified for the Inbox (a phone has no terminal to run it in). A verb \
+        would print a one-time sign-in link and code into an agent's transcript.
         """
 
     /// Why the live agent-event stream has no `crow` verb (crow#1620).
@@ -477,6 +495,16 @@ public enum ParityLedger {
         .write("claude-auth-login-code", noCLI: claudeAuthNoCLI),
         .write("claude-auth-login-cancel", noCLI: claudeAuthNoCLI),
         .write("claude-auth-logout", noCLI: claudeAuthNoCLI),
+        // Noticing an AWS sign-in (crow#2014): what a session waits on, and
+        // whether a profile is signed in. Not exported over MCP.
+        .read("get-aws-sign-in", cli: "aws status"),
+        .write("aws-check", cli: "aws check"),
+        .write("aws-wait", cli: "aws wait"),
+        .write("aws-wait-cancel", cli: "aws cancel-wait"),
+        .write("aws-profile-set", noCLI: awsProfileNoCLI),
+        .write("aws-profile-remove", noCLI: awsProfileNoCLI),
+        .write("aws-login-start", noCLI: awsLoginNoCLI),
+        .write("aws-login-cancel", noCLI: awsLoginNoCLI),
         // CROW-812. Ledgered here rather than in #884 because that PR and the
         // gate itself (#883) landed concurrently, so neither saw the other —
         // `main` fails this check without these two rows.

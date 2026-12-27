@@ -675,6 +675,18 @@ You can snooze a session until a time, so it stays out of your way until then. I
 
 Each snooze, wake and unsnooze is one `[Snooze]` line in crowd's log. A wake line names its reason, and a snooze line made within 10 minutes of a wake is marked as a noise wake.
 
+## AWS sign-ins
+
+A session that needs AWS can wait for you to sign in without asking you to type that you did (crow#2014). `crow-release-review` and `crow-release-test` do this. Any session can, with [`crow aws wait`](cli-reference.md#aws-sign-ins-crow-aws).
+
+- **Add each profile once.** Settings → Integrations → AWS takes a profile name from your AWS config and the 12-digit account it should reach. Until you add one, Crow runs no AWS command for it; a session can still wait on it, and the Inbox says what is missing. Profiles are added and removed only in the web UI, in a browser on the machine that runs `crowd`. The `crow` CLI can't do it, so an agent can't by mistake. An agent that runs as you and sets out to imitate the web UI still could.
+- **The Inbox card** names the sessions that wait and their steps. **Sign in on this Mac** shows only in a local browser and lets the AWS CLI open the browser window. **Sign in from my phone** shows a link and a code that work on any device. Both run `aws sso login`, for up to 10 minutes; the link and code show only on the page that started the sign-in. Signing in from your own terminal works just as well.
+- **When it is signed in**, each waiting session gets one message naming the steps it can now run. A busy session gets it after its turn, and a sign-in that ended meanwhile sends nothing. If the profile reaches another account, no session is told to go on and the card says which account it found.
+- **What Crow asks, and when.** `aws sts get-caller-identity --profile <name>`, of which it keeps the account number and whether it worked. It asks only while a session waits (when a modified time in `~/.aws/sso/cache` changes, and once a minute) and when a session asks. It opens no file under `~/.aws`, and what the CLI printed, the link and the code are never logged.
+- **A wait** survives a `crowd` restart. It ends when the session is told, withdraws it (`crow aws cancel-wait`), or is completed, archived or deleted.
+
+The device sign-in needs AWS CLI 2.22 or newer. Each change of state is one `[aws-sign-in]` line in crowd's log.
+
 ## Catch up
 
 Crow completes a work session only on positive evidence that it is finished ([Lifecycle](#lifecycle)): its ticket closed, with its PR, if any, merged or closed; or, with no ticket, its PR merged or closed. A session whose problem someone else fixed on main, or whose work a teammate's PR overtook, sees none of that, so it stays in the sidebar until you read it end to end. So does one whose PR merged or closed while its ticket stays open, which Crow keeps open on purpose: the ticket may have work left. The bundled `crow-catch-up` skill does that reading (crow#1829). It is installed in every dev root, works by name in any session, and is ported from tstack's `catch-up` skill.
@@ -790,6 +802,7 @@ Claude Code's OpenTelemetry exporter is wired up so each session emits standard 
 | Automation notification push     | `Packages/CrowDaemon/Sources/CrowDaemon/CrowDaemon.swift` (`wireTrackerAutomations`) + `EventHub.notifyFrame`             |
 | Notification events + defaults   | `Packages/CrowCore/Sources/CrowCore/Models/NotificationEvent.swift`                                                       |
 | Snooze (crow#1828)               | `Packages/CrowCore/Sources/CrowCore/Models/SessionSnooze.swift` (the rules) + `Packages/CrowEngine/Sources/CrowEngine/SessionSnoozeController.swift` (the 30 s check) + `Packages/CrowDaemon/Sources/CrowDaemon/SnoozeRPCHandlers.swift` + `.../web/session-snooze.js` |
+| AWS sign-ins (crow#2014)         | `Packages/CrowCore/Sources/CrowCore/Agent/AWSSignIn.swift` (the rules) + `Packages/CrowDaemon/Sources/CrowDaemon/AWSSignInService.swift` (asking, waits, sign-ins) + `AWSSignInRPCHandlers.swift` + `.../web/inbox.js` (the card) |
 | Nested sessions (crow#1984)      | `.../web/session-nesting.js` (`nestedRoots`, `nestedByRoot`) + `.../web/sidebar.js` (`groupSessions`) |
 | Catch up (crow#1829)             | `skills/crow-catch-up/SKILL.md` (the skill, twinned in `Resources/`, installed by `Scaffolder` for Managers and, in the session plugin, for every other session: [ADR 0044](adr/0044-session-skills-plugin.md)) |
 | Chime / browser notification     | `Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/notifications.js` (`onServerNotify`, `emitEvent`)                             |

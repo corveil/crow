@@ -34,6 +34,11 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow autostart install`](#crow-autostart-install) | Register crowd to start at login (idempotent; re-points after an upgrade) |
 | [`crow autostart status`](#crow-autostart-status) | Report whether crowd is set to start at login, and whether it's running |
 | [`crow autostart uninstall`](#crow-autostart-uninstall) | Remove the login item (leaves a running crowd alone) |
+| [`crow aws`](#crow-aws) | Wait for an AWS sign-in: Crow notices it and tells the session |
+| [`crow aws cancel-wait`](#crow-aws-cancel-wait) | Withdraw a session's wait: it no longer needs the sign-in |
+| [`crow aws check`](#crow-aws-check) | Ask now whether an AWS profile is signed in to the expected account |
+| [`crow aws status`](#crow-aws-status) | List the AWS profiles Crow knows and the sessions that wait on one |
+| [`crow aws wait`](#crow-aws-wait) | Say that a session waits on an AWS profile, and which steps wait |
 | [`crow backfill`](#crow-backfill) | Reconcile and upload historical on-disk session transcripts |
 | [`crow backfill scan`](#crow-backfill-scan) | List on-disk sessions with reconstructed metadata and upload status |
 | [`crow backfill upload`](#crow-backfill-upload) | Upload selected historical sessions (idempotent) |
@@ -684,6 +689,91 @@ crow autostart uninstall [--json]
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--json` | — | no | Print the status as JSON |
+
+---
+
+## `crow aws`
+
+Wait for an AWS sign-in: Crow notices it and tells the session.
+
+```
+crow aws <wait|cancel-wait|check|status>
+```
+
+A session whose next steps need AWS says so with crow aws wait, then ends its turn. The Inbox shows what it waits on, with buttons to sign in on this Mac or from a phone. When the profile is signed in to the expected account, wherever that was done, the session gets one message naming the steps it can now run. Nobody has to type that they signed in.
+
+The operator adds each profile once, with the account number it should reach, in Settings → Integrations → AWS. There is no verb for that. Until then Crow runs no AWS command for it.
+
+Crow asks with aws sts get-caller-identity and keeps only the account number and whether it worked. It opens no file under ~/.aws. It asks only while a session waits (when a sign-in is written there, and once a minute), and for crow aws check and crow aws wait.
+
+Subcommands: [`wait`](#crow-aws-wait), [`cancel-wait`](#crow-aws-cancel-wait), [`check`](#crow-aws-check), [`status`](#crow-aws-status).
+
+---
+
+## `crow aws cancel-wait`
+
+Withdraw a session's wait: it no longer needs the sign-in.
+
+```
+crow aws cancel-wait --session <session> [--profile <profile>]
+```
+
+Without --profile, every wait of the session goes. cancelled lists the profiles it no longer waits on.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| `--profile` | `<profile>` | no | Only the wait on this AWS profile |
+
+---
+
+## `crow aws check`
+
+Ask now whether an AWS profile is signed in to the expected account.
+
+```
+crow aws check --profile <profile>
+```
+
+For just before a step that needs AWS. Go on only with signed_in: true. Anything else: crow aws wait. It exits 0 either way.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--profile` | `<profile>` | yes | AWS profile name |
+
+---
+
+## `crow aws status`
+
+List the AWS profiles Crow knows and the sessions that wait on one.
+
+```
+crow aws status
+```
+
+Reads what Crow has stored and last heard. It runs no AWS command.
+
+---
+
+## `crow aws wait`
+
+Say that a session waits on an AWS profile, and which steps wait.
+
+```
+crow aws wait --session <session> --profile <profile> [--step <step> ...]
+```
+
+Asks AWS first. With waiting: false the profile is signed in to the expected account, so run the steps now: no message follows. With waiting: true, do what needs no AWS and end the turn: Crow sends the session one message when it can go on, after its turn if it is busy.
+
+state says where the profile stands: signed_in, signed_out, other_account (found_account is the one it reached), not_added (the operator adds it in Settings → Integrations → AWS), no_profile, no_cli, no_answer or failed. message says it in words.
+
+Waiting again on the same profile adds steps to the wait. The wait survives a crowd restart, and ends when the session is completed, archived or deleted.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| `--profile` | `<profile>` | yes | AWS profile name |
+| `--step` | `<step>` _(repeatable)_ | no | A step that waits on the sign-in, in a few words (repeatable) |
 
 ---
 

@@ -415,6 +415,12 @@ struct ParityGateTests {
     /// — is what makes adding one a deliberate, visible act instead of a single
     /// `.noCLI(…)` row lost among 85.
     static let knownWriteExemptions: Set<String> = [
+        // crow#2014: AWS profiles are the operator's to add, in Settings; the
+        // Inbox's sign-in runs `aws sso login`, which is also the CLI path.
+        "aws-login-cancel",
+        "aws-login-start",
+        "aws-profile-remove",
+        "aws-profile-set",
         "batch-start-review",
         // crow#1616: Claude sign-in for SDK sessions. The CLI path is Claude
         // Code's own `claude auth login` / `logout`, which these run unmodified.
