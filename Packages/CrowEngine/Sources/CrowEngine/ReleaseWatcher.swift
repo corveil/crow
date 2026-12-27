@@ -83,9 +83,10 @@ public actor ReleaseWatcher {
     /// The next look at each release that is under way.
     private var due: [ReleaseID: Date] = [:]
     private var misses: [ReleaseID: Int] = [:]
-    /// Goes up when a repo's recipe or allowed addresses change, so a look
-    /// that began before that knows it read the old ones.
-    private var changes: [String: Int] = [:]
+    /// Goes up when what a look starts from changes (the recipe, the allowed
+    /// addresses, the release that replaced this one), so a look that began
+    /// before that knows it read the old state.
+    private var changes: [ReleaseID: Int] = [:]
     /// How long the workflow of a run under way usually takes, by run.
     private var longest: [Int: Int] = [:]
     private var looking: [ReleaseID: Task<String?, Never>] = [:]
@@ -188,7 +189,17 @@ public actor ReleaseWatcher {
     /// called live may not be, for a day. A release that a later one replaced
     /// is left alone: an address answers with what runs now.
     func recipeChanged(_ repo: String) {
-        changes[repo, default: 0] += 1
+        for id in lookAgain(repo) {
+            changes[id, default: 0] += 1
+            if due[id] != nil { due[id] = now() }
+        }
+        schedule()
+    }
+
+    /// Makes the repo's releases due that can't be told, or whose `live` is in
+    /// doubt, unless a later one replaced them. Returns the others.
+    private func lookAgain(_ repo: String) -> [ReleaseID] {
+        var others: [ReleaseID] = []
         let (records, recipes) = store.transaction { store in
             (store.records().records.filter { $0.repo == repo }, try? store.recipe(repo))
         }
@@ -198,13 +209,14 @@ public actor ReleaseWatcher {
                 now().timeIntervalSince($0.at) < timing.day && !Self.stands($0, recipes)
             } ?? false
             if record.watch?.state == .cantTell || doubtful, !Self.isReplaced(record, among: records) {
+                changes[id, default: 0] += 1
                 try? resume(id)
                 due[id] = now()
-            } else if due[id] != nil {
-                due[id] = now()
+            } else {
+                others.append(id)
             }
         }
-        schedule()
+        return others
     }
 
     /// Whether what showed the version live still counts: the repo's recipe
@@ -221,12 +233,18 @@ public actor ReleaseWatcher {
     private static func isReplaced(_ record: ReleaseRecord, among records: [ReleaseRecord]) -> Bool {
         guard let tagged = record.watch?.tag?.seenAt else { return false }
         return records.contains { other in
-            guard other.repo == record.repo, other.id != record.id, let watch = other.watch, let tag = watch.tag,
-                  tag.commit == other.commit else { return false }
-            switch watch.state {
-            case .planned, .taggedElsewhere, .tagged, .failedBeforeDeploy: return false
-            default: return (tag.seenAt, other.createdAt) > (tagged, record.createdAt)
-            }
+            guard other.repo == record.repo, other.id != record.id, mayRun(other), let tag = other.watch?.tag else { return false }
+            return (tag.seenAt, other.createdAt) > (tagged, record.createdAt)
+        }
+    }
+
+    /// Whether a release may have changed what runs in production, or may be
+    /// about to.
+    private static func mayRun(_ record: ReleaseRecord) -> Bool {
+        guard let watch = record.watch, watch.tag?.commit == record.commit else { return false }
+        switch watch.state {
+        case .planned, .taggedElsewhere, .tagged, .failedBeforeDeploy: return false
+        default: return true
         }
     }
 
@@ -276,10 +294,10 @@ public actor ReleaseWatcher {
     }
 
     private func lookOnce(_ id: ReleaseID) async -> String? {
-        let change = changes[id.repo]
+        let change = changes[id]
         let problem = await lookNow(id)
-        if changes[id.repo] != change {
-            // It read the old recipe or the old list of addresses.
+        if changes[id] != change {
+            // It started from the old recipe, addresses or later release.
             try? resume(id)
             due[id] = now()
         }
@@ -347,6 +365,7 @@ public actor ReleaseWatcher {
     /// Changes the record as it is now, if it still is the release that was
     /// looked at, and says when to look again.
     private func save(_ id: ReleaseID, _ start: Start, _ change: (inout ReleaseRecord) -> Void) throws {
+        var cameToNothing = false
         let record = try store.transaction { store -> ReleaseRecord? in
             guard var record = try store.record(id) else { return nil }
             // Planned at another commit meanwhile: what was read is about the
@@ -356,12 +375,16 @@ public actor ReleaseWatcher {
             change(&record)
             if timing.next(record, after: now()) == nil { record.watch?.ended = true }
             if record != before { try store.save(record) }
+            cameToNothing = Self.mayRun(before) && !Self.mayRun(record)
             if let state = record.watch?.state, state != before.watch?.state {
                 log("[release] \(id): \(state.rawValue)")
             }
             return record
         }
         due[id] = record.flatMap { timing.next($0, after: now()) }
+        // It never reached production, so the release before it still runs, and
+        // what couldn't be asked about that one can be asked again.
+        if cameToNothing { _ = lookAgain(id.repo) }
     }
 
     // MARK: - Reading
@@ -397,7 +420,7 @@ public actor ReleaseWatcher {
             facts.published = try await reader.published(id.version, repo: id.repo)
         }
         // Not before the version may have changed, and not once it was seen live.
-        if record.live == nil, ReleaseWatchJudge.deployEnded(recipe, facts) || (recipe.publish != nil && facts.published != nil) {
+        if record.live == nil, ReleaseWatchJudge.mayHaveChanged(recipe, facts) {
             for case .versionURL(let url, _, _) in recipe.live {
                 guard start.allowed.contains(url) else {
                     facts.readings[url] = .notAllowed

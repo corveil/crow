@@ -25,7 +25,7 @@ public struct ReleaseWatch: Codable, Equatable, Sendable {
         case published
         case publishedWithFailedCheck = "published_with_failed_check"
         case publishFailed = "publish_failed"
-        /// The tag starts nothing.
+        /// The tag starts nothing, and the recipe has no check for what is live.
         case nothingToDeploy = "nothing_to_deploy"
         /// See ``Reason``. Never a failure by itself.
         case cantTell = "cant_tell"

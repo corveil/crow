@@ -106,18 +106,18 @@ final class ReleaseWatchFixture: @unchecked Sendable {
     }
 
     /// Another release of the repo, tagged now at a commit of its own.
-    func laterRelease(_ version: String, state: ReleaseWatch.State) throws -> ReleaseID {
-        let later = try ReleaseID(repo: id.repo, version: version)
+    func anotherRelease(_ version: String, state: ReleaseWatch.State) throws -> ReleaseID {
+        let another = try ReleaseID(repo: id.repo, version: version)
         try store.transaction { store in
             var record = ReleaseRecord(
-                id: later, commit: Self.other, createdAt: now, since: id.version, sinceCommit: Self.planned, changes: [])
+                id: another, commit: Self.other, createdAt: now, since: id.version, sinceCommit: Self.planned, changes: [])
             record.watch = ReleaseWatch(at: now, state: state, detail: "")
             record.watch?.tag = .init(commit: Self.other, seenAt: now)
             record.watch?.ended = true
             if state == .live { record.live = ReleaseLive(at: now, evidence: "", recipeVersion: 1) }
             try store.save(record)
         }
-        return later
+        return another
     }
 
     var record: ReleaseRecord { try! store.transaction { try $0.record(id)! } }
@@ -630,6 +630,43 @@ struct ReleaseWatchPublishTests {
         #expect(github.watch.detail.hasPrefix("Nothing to deploy"))
         #expect(github.record.live != nil, "a release that waits for this one may go on")
     }
+
+    /// Deployed by hand, or by a service that watches the tags.
+    @Test func aTagThatStartsNothingIsLiveOnceTheChecksSaySo() async throws {
+        let github = Fixture()
+        try github.plan(
+            #"{"tag_starts": [], "live": [{"kind": "version_url", "url": "\#(Fixture.versionURL)", "field": "build.version"}]}"#,
+            allow: false)
+        let next = try ReleaseID("acme/app@v3.1.0")
+        try github.store.transaction { store in
+            try store.save(ReleaseRecord(
+                id: next, commit: Fixture.other, createdAt: github.now, since: "v3.0.0", sinceCommit: Fixture.other,
+                changes: []))
+        }
+        let watcher = github.watcher(), service = github.service(watcher)
+        _ = try service.order(["release": .string(next.description), "after": .string("acme/api@v0.6.0")])
+        func blockers() throws -> Int { try service.get(["release": .string(next.description)]).release.list("blockers").count }
+
+        github.tag = Fixture.planned
+        await watcher.look(github.id)
+        #expect(github.watch.reason == .urlNotAllowed)
+        #expect(github.urlReads.isEmpty)
+
+        _ = try await service.allowURL([
+            "repo": .string("acme/api"), "url": .string(Fixture.versionURL), "allowed": .bool(true),
+        ])
+        await watcher.tick()
+        #expect(github.watch.state == .cantTell && github.watch.reason == .notSeenLive)
+        #expect(github.watch.detail.contains("still answers 0.5.9"))
+        #expect(github.record.live == nil && !github.watch.ended)
+        #expect(try blockers() == 1)
+
+        github.version = .success(#"{"build":{"version":"0.6.0"}}"#)
+        github.wait(minutes: 1)
+        await watcher.tick()
+        #expect(github.watch.state == .live && github.watch.ended)
+        #expect(try blockers() == 0)
+    }
 }
 
 @Suite("ReleaseWatch: the version URL (crow#2016)")
@@ -948,7 +985,7 @@ struct ReleaseWatchFollowTests {
         #expect(github.watch.state == .liveWithFailedCheck && live != nil)
 
         github.wait(minutes: 60)
-        let next = try github.laterRelease("v0.7.0", state: .live)
+        let next = try github.anotherRelease("v0.7.0", state: .live)
         github.version = .success(#"{"build":{"version":"0.7.0"}}"#)
         try github.setRecipe(Fixture.deployRecipe.replacingOccurrences(of: "\"live\": [", with:
             "\"live\": [{\"kind\": \"github_job\", \"workflow\": \"deploy.yml\", \"job\": \"Build\"},"))
@@ -980,7 +1017,7 @@ struct ReleaseWatchFollowTests {
 
         github.wait(minutes: 60)
         // One that never reached the deploy replaced nothing.
-        let next = try github.laterRelease("v0.7.0", state: .failedBeforeDeploy)
+        let next = try github.anotherRelease("v0.7.0", state: .failedBeforeDeploy)
         try github.setRecipe(Fixture.deployRecipe)
         await watcher.recipeChanged("acme/api")
         #expect(!github.watch.ended)
@@ -999,6 +1036,33 @@ struct ReleaseWatchFollowTests {
         await restarted.recipeChanged("acme/api")
         #expect(github.watch.ended)
         #expect(await restarted.nextLook == nil)
+    }
+
+    /// The recipe changed while v0.6.0 ran, so v0.5.9 was left alone. Then
+    /// v0.6.0 failed before its deploy, and v0.5.9 is what runs after all.
+    @Test(arguments: [ReleaseWatch.State.cantTell, .live])
+    func aReleaseIsLookedAtAgainWhenTheNextOneCameToNothing(state: ReleaseWatch.State) async throws {
+        let github = Fixture()
+        try github.plan(#"{"tag_starts": []}"#)
+        let older = try github.anotherRelease("v0.5.9", state: state)
+        func olderEnded() throws -> Bool? { try github.store.transaction { try $0.record(older)?.watch?.ended } }
+
+        github.wait(minutes: 60)
+        try github.setRecipe(Fixture.deployRecipe)
+        github.tag = Fixture.planned
+        github.runs = [github.deployRun(going, done: false)]
+        let watcher = github.watcher()
+        await watcher.look(github.id)
+        #expect(github.watch.state == .running)
+        await watcher.recipeChanged("acme/api")
+        #expect(try olderEnded() == true)
+
+        github.wait(minutes: 1)
+        github.runs = [github.deployRun(skipped, build: "failure", conclusion: "failure")]
+        await watcher.look(github.id)
+        #expect(github.watch.state == .failedBeforeDeploy)
+        #expect(try olderEnded() == false)
+        #expect(await watcher.nextLook == github.now)
     }
 
     /// GitHub is unreachable and the record can't be written: it isn't due

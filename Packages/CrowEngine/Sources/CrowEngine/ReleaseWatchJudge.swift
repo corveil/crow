@@ -63,6 +63,13 @@ struct ReleaseWatchJudge {
             return deploy(workflow: workflow, job: job, recipe)
         }
         if case .releaseFiles(let files)? = recipe.publish { return publish(files, recipe) }
+        if !recipe.live.isEmpty {
+            // Deployed by hand, or by a service that watches the tags: the
+            // recipe's checks are all there is to go by.
+            return passed(
+                "\(record.version) is on GitHub, and it starts nothing there", recipe, red: [], good: .live,
+                failedCheck: .liveWithFailedCheck)
+        }
         return Verdict(
             state: .nothingToDeploy, detail: "Nothing to deploy: the tag starts nothing",
             evidence: "\(record.version) is on GitHub, and it starts nothing", ended: true)
@@ -96,10 +103,14 @@ struct ReleaseWatchJudge {
         }
     }
 
-    /// Whether the deploy job ran to its end, so production may have changed
-    /// and its version is worth reading.
-    static func deployEnded(_ recipe: ReleaseRecipe, _ facts: ReleaseFacts) -> Bool {
-        guard case .githubJob(let workflow, let name)? = recipe.deploy, let run = facts.runs[workflow] else { return false }
+    /// Whether production may have changed, so its version is worth reading:
+    /// the deploy job ran to its end, or the GitHub release is there. When the
+    /// tag starts nothing on GitHub, it may have from the tag on.
+    static func mayHaveChanged(_ recipe: ReleaseRecipe, _ facts: ReleaseFacts) -> Bool {
+        guard case .githubJob(let workflow, let name)? = recipe.deploy else {
+            return recipe.publish == nil || facts.published != nil
+        }
+        guard let run = facts.runs[workflow] else { return false }
         switch deployJob(name, in: run) {
         case .passed, .failed: return true
         case .missing, .going, .neverRan: return false

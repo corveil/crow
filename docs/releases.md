@@ -45,10 +45,10 @@ crow release watch --release acme/api@v0.6.0     # look right now
 | `running` | The run is under way, and the deploy job isn't done |
 | `failed_before_deploy` | Something failed and the deploy job never ran: production is unchanged |
 | `deploy_failed` | The deploy job failed |
-| `live` | The deploy job passed, and the recipe's checks show this version |
+| `live` | The deploy job passed, and the recipe's checks show this version. When the tag starts nothing on GitHub, the checks alone decide |
 | `live_with_failed_check` | The same, and a job the recipe doesn't expect to be red failed |
 | `published`, `published_with_failed_check`, `publish_failed` | The same for a repo with no deploy: the GitHub release exists and has its files, or the run failed without them |
-| `nothing_to_deploy` | The tag starts nothing |
+| `nothing_to_deploy` | The tag starts nothing, and the recipe has no `live` check |
 | `cant_tell` | Crow can't tell yet, and `watch.reason` says why |
 
 **The deploy job decides, not the color of the run.** `watch.red_jobs` lists the other jobs that ended red. One in the recipe's `known_red` has its reason in `known`, and changes nothing.
@@ -63,7 +63,7 @@ crow release watch --release acme/api@v0.6.0     # look right now
 | `no_recipe`, `no_live_check` | The repo has no recipe, or one that can't say what is live. The session's agent looks |
 | `no_deploy_job`, `deploy_skipped` | The run has no job by the recipe's name, or skipped it with nothing red |
 | `url_not_allowed` | You haven't allowed the version URL yet |
-| `not_seen_live` | The deploy passed, and the check doesn't show this version, or couldn't be read |
+| `not_seen_live` | The deploy passed or the tag starts none, and the check doesn't show this version, or couldn't be read |
 | `not_published` | The run passed, and the GitHub release is missing, a draft, or lacks a file |
 
 `watch.history` has each change with its time. `run` is the run as last seen. `live` is set when this version was first seen live or published, and stays: the next release changes what the address answers, not that this one was live. It counts only while the recipe tells what is live in the same way. If you correct that part, Crow checks again, by itself within a day and after that with `crow release watch`. A release that a later one has replaced keeps its `live`, because an address only answers for what runs now. A release that waits for it (`crow release order`) is then free.
@@ -78,7 +78,7 @@ It only reads: every call to GitHub is a `GET`.
 
 Crow reads a `version_url` only after you allow it for that repo, once, in the web UI: **Settings → Integrations → Releases**. There is no `crow` verb for it, because an agent writes the recipe the address is in. If the recipe changes to another address, that one needs its own yes. `crow release urls` lists them.
 
-It is a plain `GET` over `https`, with no cookies or credentials, made after the deploy job ends. Crow doesn't follow a redirect to another server.
+It is a plain `GET` over `https`, with no cookies or credentials, made after the deploy job ends, or from the tag on when the tag starts nothing on GitHub. Crow doesn't follow a redirect to another server.
 
 ### Checks added after the plan
 
@@ -107,7 +107,7 @@ A recipe is a JSON file that says how a repo releases. Every field:
 
 | Field | What it says |
 |---|---|
-| `tag_starts` | Every workflow a tag starts, and what it does. `[]`: a tag starts nothing. |
+| `tag_starts` | Every workflow a tag starts, and what it does. `[]`: a tag starts nothing on GitHub. If the repo is deployed by hand or by another service, give it a `live` check, or Crow takes a tagged release as done. |
 | `deploy` | The job that deploys, a `github_job`. A release is judged by this job, not by the color of the run. |
 | `live` | How to tell which version is live: any of the three kinds. `[]` when only a command can tell; the session's agent then looks. |
 | `known_red` | Jobs that are red on a good release, and why. Never the deploy job. |
