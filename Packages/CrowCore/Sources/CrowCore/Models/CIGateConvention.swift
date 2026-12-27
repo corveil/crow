@@ -51,7 +51,11 @@ public enum CIGateConvention {
     /// Whether `labels` carries the `ci:full` label (case-insensitive, matching
     /// how `crow:merge` is matched elsewhere).
     public static func hasFullSuiteLabel(_ labels: [LabelInfo]) -> Bool {
-        labels.contains { $0.name.caseInsensitiveCompare(fullSuiteLabel) == .orderedSame }
+        hasFullSuiteLabel(names: labels.map(\.name))
+    }
+
+    public static func hasFullSuiteLabel(names: [String]) -> Bool {
+        names.contains { $0.caseInsensitiveCompare(fullSuiteLabel) == .orderedSame }
     }
 
     /// Filter an **expected** (non-actionable) `CI Gate` red out of the raw

@@ -197,7 +197,7 @@ struct MergeSettingInForceTests {
         let h = Base.harness(setting: .ask, shell: GitHub(labels: ["crow:merge"], failing: ["--remove-label"]))
         h.tracker.autoMerge.applyAutoMerge(viewerPRs: [Base.pr(labeled: false)])
         let warnings = try await h.tracker.setMergeSetting(sessionID: h.session.id, to: .hold)
-        #expect(warnings.first?.contains("take crow:merge off") == true)
+        #expect(warnings.contains { $0.contains("take crow:merge off") })
         h.shell.failing = []
         h.tracker.autoMerge.applyAutoMerge(viewerPRs: [Base.pr()])
         try await Base.waitFor { h.shell.labels.isEmpty }
@@ -264,6 +264,114 @@ struct MergeSettingInForceTests {
             #expect(h.shell.labels == ["ci:full"])
             try await Base.drain(h)
         }
+    }
+
+    /// `crow:merge` coming off first would start a full suite.
+    @Test func holdTakesTheSuiteLabelOffFirst() async throws {
+        let order = ["ci:full", "crow:merge"]
+        let chosen = Base.harness(setting: .ship, shell: GitHub(labels: ["crow:merge", "ci:full"]))
+        _ = try await chosen.tracker.setMergeSetting(sessionID: chosen.session.id, to: .hold)
+        #expect(chosen.calls(with: "--remove-label").compactMap(\.last) == order)
+
+        let polled = Base.harness(setting: .hold, shell: GitHub(labels: ["crow:merge", "ci:full"]))
+        polled.state.sessions[0].mergeSetting?.label = .init(prURL: Base.prURL, present: true)
+        polled.tracker.autoMerge.applyAutoMerge(viewerPRs: [Base.pr(otherLabels: ["ci:full"])])
+        try await Base.waitFor { polled.shell.labels.isEmpty }
+        #expect(polled.calls(with: "--remove-label").compactMap(\.last) == order)
+    }
+
+    // MARK: - Ship chosen while the PR has ci:full
+
+    /// An approved PR with `ci:full` and no `crow:merge`, on Ask me.
+    private func approvedWithSuite(checks: String = "SUCCESS") -> (h: Base.Harness, pr: PRRecord) {
+        let h = Base.harness(setting: .ask, shell: GitHub(labels: ["ci:full"], latestReviewStates: ["APPROVED"]))
+        h.shell.crowSession = h.session.id
+        let pr = Base.pr(
+            labeled: false, reviewDecision: "APPROVED", checksState: checks, otherLabels: ["ci:full"])
+        h.tracker.autoMerge.targetedPRFetch = { _ in .init(prs: [pr], complete: true, events: []) }
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [pr])
+        return (h, pr)
+    }
+
+    /// The label would run the suite again (corveil#6430).
+    @Test(arguments: [true, false])
+    func shipMergesAGreenPRWithoutTouchingItsLabels(verb: Bool) async throws {
+        let (h, _) = approvedWithSuite()
+        if verb {
+            #expect(try await h.tracker.addMergeLabel(sessionID: h.session.id) == nil)
+        } else {
+            #expect(try await h.tracker.setMergeSetting(sessionID: h.session.id, to: .ship).isEmpty)
+        }
+        try await Base.waitFor { h.calls(with: "--match-head-commit").count == 1 }
+        try await Base.drain(h)
+        #expect(h.shell.labels == ["ci:full"])
+        #expect(h.setting?.mode == .ship)
+    }
+
+    @Test func shipWaitsForARunningSuiteThenMerges() async throws {
+        let (h, running) = approvedWithSuite(checks: "PENDING")
+        _ = try await h.tracker.setMergeSetting(sessionID: h.session.id, to: .ship)
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [running])
+        await Base.settle()
+        #expect(h.calls(with: "--match-head-commit").isEmpty)
+        #expect(h.state.autoMergeState[h.session.id]?.message.contains("its checks aren't all passing") == true)
+        #expect(h.state.autoMergeState[h.session.id]?.message.contains("crow:merge") == false)
+
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [
+            Base.pr(labeled: false, reviewDecision: "APPROVED", otherLabels: ["ci:full"]),
+        ])
+        try await Base.waitFor { h.calls(with: "--match-head-commit").count == 1 }
+        try await Base.drain(h)
+        #expect(h.shell.labels == ["ci:full"])
+    }
+
+    /// `crow merge-gate`, which an agent and the queue script read, agrees.
+    @Test func theGateReportNeedsNoLabelOnceShipped() async throws {
+        let (h, _) = approvedWithSuite(checks: "PENDING")
+        _ = try await h.tracker.setMergeSetting(sessionID: h.session.id, to: .ship)
+        #expect(try await h.tracker.mergeGate(prURL: Base.prURL).verdict.pass)
+        // Nobody else's Crow can know, so without the session it still does.
+        h.state.sessions = []
+        #expect(try await h.tracker.mergeGate(prURL: Base.prURL).verdict.reasons.contains(.noMergeLabel))
+    }
+
+    /// Without an approval nothing changes: it never merges.
+    @Test func anUnapprovedPRStillWaits() async throws {
+        let h = Base.harness(setting: .ask, shell: GitHub(labels: ["ci:full"]))
+        h.shell.crowSession = h.session.id
+        let pr = Base.pr(labeled: false, reviewDecision: "REVIEW_REQUIRED", otherLabels: ["ci:full"])
+        h.tracker.autoMerge.targetedPRFetch = { _ in .init(prs: [pr], complete: true, events: []) }
+        _ = try await h.tracker.setMergeSetting(sessionID: h.session.id, to: .ship)
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [pr])
+        await Base.settle()
+        #expect(h.calls(with: "--match-head-commit").isEmpty)
+        #expect(h.shell.labels == ["ci:full"])
+    }
+
+    @Test func theLabelGoesOnOnceTheSuiteLabelIsOff() async throws {
+        let (h, _) = approvedWithSuite(checks: "PENDING")
+        _ = try await h.tracker.setMergeSetting(sessionID: h.session.id, to: .ship)
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [
+            Base.pr(labeled: false, reviewDecision: "APPROVED", checksState: "FAILURE"),
+        ])
+        try await Base.waitFor { h.setting?.label?.present == true }
+        #expect(h.shell.labels.contains("crow:merge"))
+    }
+
+    /// A label Crow or a person did put on, and a person took off, is a
+    /// person's no, with `ci:full` or without.
+    @Test func aLabelTakenOffOnGitHubStillStopsTheMerge() async throws {
+        let h = Base.harness(
+            setting: .ship, shell: GitHub(labels: ["ci:full"], latestReviewStates: ["APPROVED"]))
+        h.shell.crowSession = h.session.id
+        h.state.sessions[0].mergeSetting?.label = .init(prURL: Base.prURL, present: true)
+        let pr = Base.pr(labeled: false, reviewDecision: "APPROVED", otherLabels: ["ci:full"])
+        // Before a poll has settled the setting, then after.
+        h.tracker.autoMerge.evaluateAutoMerge(session: h.state.sessions[0], byURL: [Base.prURL: pr])
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [pr])
+        await Base.settle()
+        #expect(h.setting?.mode == .ask)
+        #expect(h.calls(with: "--match-head-commit").isEmpty)
     }
 
     // MARK: - A PR the poll read without its reviews

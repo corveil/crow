@@ -18,8 +18,9 @@
 #   10 HEARTBEAT — nothing needs a decision yet; re-arm
 #   2  usage error, or another watcher already holds the repo (one per repo)
 #
-# The queue: open PRs carrying crow:merge that a live work session links from
-# its own branch, or that a queue file adds, in repos with the CI Gate
+# The queue: open PRs set to Ship (or carrying crow:merge) that a live work
+# session links from its own branch, or that a queue file adds, in repos with
+# the CI Gate
 # convention (ADR 0082, CIGateConvention.swift). Needs jq 1.6+. Reads GitHub
 # via `gh` and Crow via `crow`; override with GH_BIN / CROW_BIN / PS_BIN (tests do).
 #
@@ -264,11 +265,26 @@ fetch_pr() { # fetch_pr <owner/name> <number> → facts (exit 0), or {"error": �
      && jq_true '.data.repository.pullRequest != null' <<< "$resp" \
      && out=$(jq -c "$QUEUE_DEFS $FACTS_JQ" <<< "$resp" 2>&1) \
      && jq_true '.number != null' <<< "$out"; then
-    gate_review "$out"
+    gate_review "$(ship_label "$out")"
     return 0
   fi
   jq -cn --arg e "$(head -c 300 <<< "${out:-$resp}")" --arg pr "$repo#$n" '{error: "could not read \($pr): \($e)"}'
   return 1
+}
+
+# crowd leaves crow:merge off a PR set to Ship while it has ci:full, since the
+# label would run its suite again, and merges it on the setting. So such a PR
+# counts as labeled. Applied to every read, or status would call a PR ready and
+# advance would refuse it. UNLABELED_SHIP_PRS holds the lowercased URLs of the
+# PRs whose session is on Ship, set by `collect`. Not an older crowd's
+# full-send: it merges only a labeled PR.
+UNLABELED_SHIP_PRS='[]'
+ship_label() { # ship_label <facts> → facts
+  # shellcheck disable=SC2016
+  jq -c --argjson ship "$UNLABELED_SHIP_PRS" '
+    if (.url | ascii_downcase) as $u | any($ship[]; . == $u) then
+      .merge_label = true | .reasons -= ["no crow:merge"] | .ready = ((.reasons | length) == 0)
+    else . end' <<< "$1"
 }
 
 # The review rule is the merge gate's (crow#1817): `crow merge-gate --pr <url>`
@@ -455,8 +471,9 @@ seen_repos() { # seen_repos <entries-file> → JSON array of the tracked repos w
 # Entries (one per tracked PR, with its facts) → {status, repos, ignored}.
 #
 # Only PRs set to Ship are queued: they carry crow:merge and merge on their own
-# once green, so the queue can advance past them. Without the label a PR is set
-# to Ask me or Hold, and a person decides when it merges. A PR on Hold isn't
+# once green, so the queue can advance past them. One chosen Ship while it had
+# ci:full has no label, only the setting. Without either a PR is set to Ask me
+# or Hold, and a person decides when it merges. A PR on Hold isn't
 # queued even while it still carries the label, which crowd takes off on its
 # next poll (crow#1977). Both go in manual_merge, with their setting, and are
 # never stripped or labeled, or the queue would cancel a suite it can never
@@ -542,6 +559,8 @@ collect() { # collect <owner/name or empty>
     [$ss[] | select(.autonomy == "ship" or (.autonomy == "send" and .autonomy_enabled == true)) | .id] as $ids
     | [.[] | select(.session != null) | select(.session.id as $i | any($ids[]; . == $i))
        | .url | ascii_downcase] | unique' <<< "$tracked") || SHIP_PRS='[]'
+  UNLABELED_SHIP_PRS=$(jq -c -s '[.[] | select(.session.autonomy == "ship") | .url | ascii_downcase] | unique' \
+    <<< "$tracked") || UNLABELED_SHIP_PRS='[]'
   entries=$(mktemp "${TMPDIR:-/tmp}/crow-ci-queue.XXXXXX")
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
@@ -831,16 +850,17 @@ def short: (. // "") | .[0:9];
 . as $f
 | (age($f.run.completed_at // null) // 0) as $since_done
 # Contention: another labeled PR that is queued — tracked, on the branch of
-# its session (see `own`), carrying crow:merge and not on Hold. Others are only
+# its session (see `own`), carrying crow:merge or set to Ship, and not on Hold. Others are only
 # reported.
 | def tracked: . as $l | any(($queued // [])[]; .number == $l.number);
   def on_hold: . as $l | any(($queued // [])[]; .number == $l.number and .merge_setting == "hold");
+  def ships: . as $l | .merge_label or any(($queued // [])[]; .number == $l.number and .merge_setting == "ship");
   def owned: . as $l | any(($queued // [])[]; .number == $l.number and (.added or .branch == null or .branch == $l.head_ref));
   [($labeled // [])[] | select(.number != $f.number)] as $other_labeled
 | (if $queued == null or $labeled == null then null
-   else [$other_labeled[] | select(owned and .merge_label and (on_hold | not)) | .number] end) as $others
+   else [$other_labeled[] | select(owned and ships and (on_hold | not)) | .number] end) as $others
 | (if $labeled == null then null
-   else [$other_labeled[] | select((owned and .merge_label and (on_hold | not)) | not)
+   else [$other_labeled[] | select((owned and ships and (on_hold | not)) | not)
          | "#\(.number) (" + (if on_hold then "set to Hold"
                               elif owned then "no crow:merge, not set to Ship"
                               elif tracked then "not on the branch of its session"

@@ -218,7 +218,7 @@ public enum SessionAutonomy: String, Codable, Sendable, CaseIterable {
 
     /// The contract a Ship session's agent is given (its seed).
     public static let shipSeed = """
-    This PR is set to **Ship**: Crow merges it once it is approved, its checks pass and the merge gate has nothing else against it (`crow merge-gate --pr <url>` shows what still holds it). Crow puts `crow:merge` on it. Don't approve or merge the PR yourself. If the work isn't ready, open the PR as a draft.
+    This PR is set to **Ship**: Crow merges it once it is approved, its checks pass and the merge gate has nothing else against it (`crow merge-gate --pr <url>` shows what still holds it). Crow puts `crow:merge` on it, except while it has `ci:full`, when that would run its suite again. Don't approve or merge the PR yourself. If the work isn't ready, open the PR as a draft.
     """
 
     /// The contract an Ask me session's agent is given.
@@ -296,6 +296,14 @@ public struct StoredMergeSetting: Codable, Sendable, Equatable {
     /// when crowd hasn't seen that PR.
     public func labelSeen(onPR url: String) -> Bool? {
         label.flatMap { $0.prURL == url ? $0.present : nil }
+    }
+
+    /// Whether the PR at `url` is set to Ship and crowd never put `crow:merge`
+    /// on it, so a missing label says nothing. crowd doesn't add it while the
+    /// PR has `ci:full`: GitHub would run the full suite again for it. False
+    /// once the label was seen, since then a person took it off.
+    public func shipsUnlabeled(onPR url: String) -> Bool {
+        mode == .ship && labelSeen(onPR: url) == false
     }
 }
 

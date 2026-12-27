@@ -325,4 +325,19 @@ struct SessionAutonomyTests {
         session.mergeSetting?.mode = .hold
         #expect(try JSONDecoder().decode(OldSession.self, from: JSONEncoder().encode(session)).autonomy == "stop")
     }
+
+    /// Only a Ship setting whose PR crowd saw without the label.
+    @Test func shipsUnlabeledOnlyWhileTheLabelWasNeverSeen() {
+        let url = "https://github.com/acme/tools/pull/42"
+        func ships(_ mode: SessionAutonomy, _ present: Bool?, on pr: String = url) -> Bool {
+            StoredMergeSetting(mode: mode, source: .set, label: present.map { .init(prURL: pr, present: $0) })
+                .shipsUnlabeled(onPR: url)
+        }
+        #expect(ships(.ship, false))
+        #expect(!ships(.ship, true), "a person took it off")
+        #expect(!ships(.ship, nil))
+        #expect(!ships(.ship, false, on: url + "0"))
+        #expect(!ships(.ask, false))
+        #expect(!ships(.hold, false))
+    }
 }

@@ -119,8 +119,9 @@ are an epic: `/crow-cascade-epic`.
 
 Each session's PR has one merge setting: **Ship** (Crow merges it when the merge
 gate passes), **Ask me** (a person decides, once it is approved) or **Hold**
-(Crow leaves it alone). Crow keeps `crow:merge` on a Ship PR and off the rest.
-Adding the label sets the PR to Ship.
+(Crow leaves it alone). Crow keeps `crow:merge` on a Ship PR and off the rest,
+except that it doesn't add it while the PR has `ci:full`. Adding the label sets
+the PR to Ship.
 
 - **An agent sets a PR to Ship, or adds the label, only when it was told to for
   that PR**, by the operator. Finished work, green checks and an approval are

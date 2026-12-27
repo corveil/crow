@@ -13,6 +13,13 @@ import CrowProvider
 // The stored setting remembers whether the label was on the PR when crowd last
 // looked. A poll that sees something else saw a person change it; a poll that
 // sees the same, while the setting says otherwise, has a label to write.
+//
+// Except that crowd never adds `crow:merge` while the PR has `ci:full`. GitHub
+// starts the label-gated suite for every label event, so the label would throw
+// away a suite that passed or is running. The PR ships on its stored setting
+// alone, and gets the label if `ci:full` comes off. Taking the label off isn't
+// put off, though that starts a suite too: left on, it could have another Crow
+// merge a PR nobody wants merged.
 
 extension AutoMergeController {
     /// Failures in a row to bring a PR into line with its setting before crowd
@@ -176,7 +183,8 @@ extension AutoMergeController {
         // In flight means Crow itself just merged it.
         let maybeOff = sync.setting.mode == .ship && wasArmed
             && !autoMergeInFlight.contains(link.url)
-        guard sync.write != nil || armed || suite || maybeOff else {
+        let write = sync.write == true && Self.labelWaits(on: pr) ? nil : sync.write
+        guard write != nil || armed || suite || maybeOff else {
             settingInLine(sessionID: sessionID, prURL: link.url)
             return nil
         }
@@ -184,21 +192,22 @@ extension AutoMergeController {
         let url = link.url
         return { controller in
             var failures: [String] = []
-            if let present = sync.write {
-                do {
-                    try await controller.writeMergeLabel(
-                        sessionID: sessionID, prURL: url, present: present, backend: backend, ifStillWanted: true)
-                } catch {
-                    failures.append("couldn't \(present ? "add crow:merge to" : "take crow:merge off") it: "
-                        + String(error.localizedDescription.prefix(200)))
-                }
-            }
+            // Before `crow:merge`, or taking that off starts a suite first.
             if suite {
                 do {
                     try await backend.removeLabel(prURL: url, name: CIGateConvention.fullSuiteLabel)
                     CrowLog.automation("merge-setting: took ci:full off \(url), which is on Hold")
                 } catch {
                     failures.append("couldn't take ci:full off it, so a push may still start its full suite: "
+                        + String(error.localizedDescription.prefix(200)))
+                }
+            }
+            if let present = write {
+                do {
+                    try await controller.writeMergeLabel(
+                        sessionID: sessionID, prURL: url, present: present, backend: backend, ifStillWanted: true)
+                } catch {
+                    failures.append("couldn't \(present ? "add crow:merge to" : "take crow:merge off") it: "
                         + String(error.localizedDescription.prefix(200)))
                 }
             }
@@ -267,6 +276,23 @@ extension AutoMergeController {
                 + "To try now, run `crow retry-auto-merge --session \(session.id.uuidString)`.",
             permanent: false)
         return true
+    }
+
+    /// Whether `crow:merge` has to stay off `pr` for now: it has `ci:full`, so
+    /// adding the label would run its full suite again.
+    nonisolated static func labelWaits(on pr: ViewerPR) -> Bool {
+        !hasAutoMergeLabel(pr: pr) && CIGateConvention.hasFullSuiteLabel(pr.labels)
+    }
+
+    /// The PR read fresh, when ``labelWaits(on:)`` says it gets no label now.
+    /// Nil when it can have one, or couldn't be read.
+    func readIfLabelWaits(session: Session, prURL: String) async -> TargetedFetch? {
+        let fetched = await fetchTargeted(session: session, prURL: prURL, assumeLabel: false)
+        guard let pr = fetched.byURL[prURL], Self.labelWaits(on: pr) else { return nil }
+        CrowLog.automation(
+            "merge-setting: \(prURL) ships without crow:merge while it has ci:full, so its suite doesn't run again "
+            + "(session \(session.id.uuidString))")
+        return fetched
     }
 
     nonisolated static func canMirrorLabel(_ backend: CodeBackend) -> Bool {

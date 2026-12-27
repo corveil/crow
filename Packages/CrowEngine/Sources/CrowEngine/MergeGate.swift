@@ -146,11 +146,19 @@ public struct MergeGateRules: Sendable, Equatable {
     /// The repo self-reviews (``WorkspaceInfo/selfReviewRepos``, CROW-1767):
     /// on the merge-without-review path the head's `crow/review` must pass.
     public var selfReview: Bool
+    /// The PR's session is set to Ship and crowd never put `crow:merge` on it
+    /// (``StoredMergeSetting/shipsUnlabeled(onPR:)``). While the PR has
+    /// `ci:full` it then needs no label.
+    public var shipsUnlabeled: Bool
 
-    public init(approval: MergeGateApproval = .decision, mergeWithoutReview: Bool = false, selfReview: Bool = false) {
+    public init(
+        approval: MergeGateApproval = .decision, mergeWithoutReview: Bool = false, selfReview: Bool = false,
+        shipsUnlabeled: Bool = false
+    ) {
         self.approval = approval
         self.mergeWithoutReview = mergeWithoutReview
         self.selfReview = selfReview
+        self.shipsUnlabeled = shipsUnlabeled
     }
 
     /// `reviewDecision == "APPROVED"`, nothing relaxed: the rule every caller
@@ -267,7 +275,8 @@ public enum MergeGate {
     /// The PR state half (``stateReasons(_:requireMergeLabel:)``) plus the
     /// review half (``reviewReasons(_:rules:)``). This is exactly the
     /// watcher's bar, minus its per-session bookkeeping: open, not a draft, `crow:merge`
-    /// (when `requireMergeLabel`), `MERGEABLE`, checks `SUCCESS`, `CLEAN`,
+    /// (when `requireMergeLabel`, and not ``MergeGateRules/shipsUnlabeled``),
+    /// `MERGEABLE`, checks `SUCCESS`, `CLEAN`,
     /// and the review rule. `setting` is its session's merge setting: Hold and
     /// Ask me add their reason first. Nil when no session of this Crow owns it.
     public static func evaluate(
@@ -279,7 +288,8 @@ public enum MergeGate {
         case .ship, nil: []
         }
         // Off is what the label should be then: its setting already says why.
-        let state = stateReasons(facts, requireMergeLabel: requireMergeLabel && reasons.isEmpty)
+        let unlabeled = rules.shipsUnlabeled && CIGateConvention.hasFullSuiteLabel(names: facts.labels)
+        let state = stateReasons(facts, requireMergeLabel: requireMergeLabel && reasons.isEmpty && !unlabeled)
         reasons += state
         // A closed or merged PR has nothing left to explain.
         guard !state.contains(.notOpen) else { return MergeGateVerdict(reasons: reasons) }
